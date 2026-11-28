@@ -1,0 +1,353 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>dev-pixi · M4 fallback/switch/self-check</title>
+<style>
+  html,body{margin:0;padding:0;background:#05080d;color:#cfe3f5;font:13px/1.45 Menlo,Consolas,monospace}
+  #wrap{padding:14px 18px}
+  #stage{width:1000px;height:620px;position:relative}
+  #stage canvas{image-rendering:pixelated;display:block;background:#05080d;outline:1px solid #13202a}
+  h1{font-size:13px;color:#8fb4d0;margin:0 0 8px}
+  #readout{white-space:pre;color:#9fd8c8;font-size:11px;margin-top:12px}
+  #out{white-space:pre;color:#6f9;font-size:11px;margin-top:12px}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <h1>M4 · 降级/开关/测试 — fallback 决策 + localStorage + 真实 boot + 无远程请求 + 生命周期切换</h1>
+  <div id="stage"></div>
+  <div id="readout">…</div>
+  <pre id="out">running…</pre>
+</div>
+<script src="vendor/pixi.min.js"></script>
+<script src="src/data.js"></script>
+<script src="src/sprites.js"></script>
+<script src="src/pixi/furniture.js"></script>
+<script src="src/pixi/assets.js"></script>
+<script src="src/pixi/app.js"></script>
+<script src="src/pixi/fallback.js"></script>
+<script src="src/pixi/camera.js"></script>
+<script src="src/pixi/lighting.js"></script>
+<script src="src/pixi/fx.js"></script>
+<script src="src/pixi/scene.js"></script>
+<script src="src/pixi/renderer.js"></script>
+<script src="src/engine.js"></script>
+<script>
+(function () {
+  "use strict";
+  var AO = window.AgentOffice;
+  var failures = [];
+  var checks = 0;
+  var finished = false;
+  var live = {};
+
+  function check(name, cond) { checks++; if (!cond) failures.push("FAIL " + name); }
+
+  function finish() {
+    if (finished) return;
+    finished = true;
+    var pass = failures.length === 0;
+    document.title = pass ? "PASS" : "FAIL";
+    var out = [];
+    out.push(pass ? "ALL CHECKS PASS (" + checks + " checks)" :
+      failures.length + "/" + checks + " checks failed");
+    failures.forEach(function (f) { out.push(f); });
+    out.push("live: " + JSON.stringify(live));
+    if (remoteRequests.length) out.push("remote: " + remoteRequests.join(" , "));
+    document.getElementById("out").textContent = out.join("\n");
+    window.__done = true;
+  }
+
+  // ---- 0) remote-request tracker: any http(s) to a foreign origin ----------
+  var remoteRequests = [];
+  function foreign(url) {
+    if (!url) return false;
+    if (!/^https?:/i.test(url)) return false;           // data:/blob:/file: are local
+    try {
+      var u = new URL(url, location.href);
+      return u.origin !== location.origin;
+    } catch (e) { return false; }
+  }
+  var origFetch = window.fetch;
+  window.fetch = function () {
+    var u = arguments[0];
+    if (typeof u === "string" && foreign(u)) remoteRequests.push("fetch:" + u);
+    else if (u && foreign(u.url)) remoteRequests.push("fetch:" + u.url);
+    return origFetch.apply(this, arguments);
+  };
+  var origXhrOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (m, u) {
+    if (foreign(String(u))) remoteRequests.push("xhr:" + u);
+    return origXhrOpen.apply(this, arguments);
+  };
+
+  var M = AO.PixiFallback;
+  function P(obj) { return { get: function (k) { return obj[k] != null ? obj[k] : null; } }; }
+  var OK = { webgl: true, reducedMotion: false, stored: null };
+
+  // ---- 1) pure fallback decision matrix (gate 1: mode parsing) -------------
+  check("default→dom", M.resolve(P({}), OK).renderer === "dom");
+  check("default reason", M.resolve(P({}), OK).reason === "default");
+  check("param dom", M.resolve(P({ renderer: "dom" }), OK).renderer === "dom");
+  check("param pixi+webgl", M.resolve(P({ renderer: "pixi" }), OK).renderer === "pixi");
+  check("pixi no-webgl→dom", (function () {
+    var d = M.resolve(P({ renderer: "pixi" }), { webgl: false, reducedMotion: false });
+    return d.renderer === "dom" && d.reason === "no-webgl";
+  })());
+  check("pixi reduced-motion→dom", (function () {
+    var d = M.resolve(P({ renderer: "pixi" }), { webgl: true, reducedMotion: true });
+    return d.renderer === "dom" && d.reason === "reduced-motion";
+  })());
+  check("fx off", M.resolve(P({ fx: "off" }), OK).fx === false);
+  check("fx default on", M.resolve(P({}), OK).fx === true);
+  check("stored pixi honored", (function () {
+    var d = M.resolve(P({}), { webgl: true, reducedMotion: false, stored: "pixi" });
+    return d.renderer === "pixi" && d.reason === "stored";
+  })());
+  check("stored pixi + no-webgl→dom", (function () {
+    var d = M.resolve(P({}), { webgl: false, reducedMotion: false, stored: "pixi" });
+    return d.renderer === "dom" && d.reason === "no-webgl";
+  })());
+  check("param dom beats stored pixi", M.resolve(P({ renderer: "dom" }), {
+    webgl: true, reducedMotion: false, stored: "pixi"
+  }).renderer === "dom");
+  check("param pixi beats stored dom", M.resolve(P({ renderer: "pixi" }), {
+    webgl: true, reducedMotion: false, stored: "dom"
+  }).renderer === "pixi");
+
+  // invalid values → dom (gate 1: pixi2 / empty / __proto__)
+  check("invalid param pixi2→dom", (function () {
+    var d = M.resolve(P({ renderer: "pixi2" }), OK);
+    return d.renderer === "dom" && d.reason === "invalid-param";
+  })());
+  check("invalid param empty→dom", M.resolve(P({ renderer: "" }), OK).reason === "invalid-param");
+  check("invalid param __proto__→dom", (function () {
+    var d = M.resolve(P({ renderer: "__proto__" }), OK);
+    return d.renderer === "dom" && d.reason === "invalid-param";
+  })());
+  check("invalid param beats stored pixi", (function () {
+    var d = M.resolve(P({ renderer: "pixi2" }), { webgl: true, reducedMotion: false, stored: "pixi" });
+    return d.renderer === "dom" && d.reason === "invalid-param";
+  })());
+  check("invalid stored→default dom", (function () {
+    var d = M.resolve(P({}), { webgl: true, reducedMotion: false, stored: "pixi2" });
+    return d.renderer === "dom" && d.reason === "default";
+  })());
+
+  // ---- 2) persistence (gate 5): select() writes, URL param does not ---------
+  try {
+    M.clearStored();
+    check("select pixi persists", M.select("pixi") === true && M.readStored() === "pixi");
+    check("select dom persists", M.select("dom") === true && M.readStored() === "dom");
+    check("select invalid → false + cleared", M.select("pixi2") === false && M.readStored() === null);
+    check("select __proto__ rejected", M.select("__proto__") === false && M.readStored() === null);
+
+    // URL override is session-only: apply(renderer=…) must NOT touch storage.
+    M.clearStored();
+    M.apply(P({ renderer: "pixi" }), OK);
+    check("apply URL pixi does not persist", M.readStored() === null);
+    M.apply(P({ renderer: "dom" }), OK);
+    check("apply URL dom does not persist", M.readStored() === null);
+
+    // invalid stored value is cleared by apply (gate 1 "清掉").
+    try { localStorage.setItem(M.KEY, "pixi2"); } catch (e) {}
+    var dClear = M.apply(P({}), { webgl: true, reducedMotion: false, stored: "pixi2" });
+    check("apply clears invalid stored", M.readStored() === null && dClear.reason === "default");
+    M.clearStored();
+  } catch (e) {
+    failures.push("FAIL storage: " + (e && e.message ? e.message : e));
+  }
+
+  // ---- 3) WebGL-fail test hook (gate 3) ------------------------------------
+  var hadWebgl = M.canWebGL();
+  window.__forceWebGLFail = true;
+  check("webgl fail flag honored", M.canWebGL() === false);
+  window.__forceWebGLFail = false;
+  check("webgl flag restored", M.canWebGL() === hadWebgl);
+
+  // ---- 4) live boot: whatever the REAL environment resolves to -------------
+  var det = M.detect();
+  var realParams = new URLSearchParams(location.search);
+  var decision = M.apply(realParams, det);
+  live.decision = decision;
+  live.webgl = det.webgl;
+  live.reducedMotion = det.reducedMotion;
+  var engine = new AO.Engine("launch");
+
+  function stageCanvasCount() {
+    return document.getElementById("stage").querySelectorAll("canvas").length;
+  }
+
+  if (decision.renderer !== "pixi") {
+    // DOM fallback: no pixi canvas may be mounted in the stage.
+    check("fallback leaves no canvas", stageCanvasCount() === 0);
+    check("fallback reason set", ["default", "no-webgl", "reduced-motion", "param", "invalid-param"].indexOf(decision.reason) !== -1);
+    if (realParams.get("webgl") === "fail") {
+      check("webgl=fail → no-webgl reason", decision.reason === "no-webgl");
+    }
+    live.fps = 0;
+    check("no remote requests (dom)", remoteRequests.length === 0);
+    finish();
+    return;
+  }
+
+  // ---- 5) pixi path --------------------------------------------------------
+  check("pixi implies webgl", det.webgl === true);
+  check("hasM3 true (all M3 modules loaded)", !!(AO.PixiLighting && AO.PixiCamera && AO.PixiFx));
+  var renderer;
+  try {
+    renderer = AO.OfficeRenderer.create({ resolution: 2, preserveDrawingBuffer: true, autoTicker: false });
+    renderer.mount(document.getElementById("stage"));
+  } catch (e) {
+    failures.push("FAIL pixi create: " + (e && e.stack ? e.stack : e));
+    finish(); return;
+  }
+  var scene = renderer.scene;
+  check("hasM3 on scene", scene.hasM3 === true);
+  try {
+    for (var i = 0; i < 120; i++) {
+      engine.step();
+      renderer.sync(engine.world, null);
+      renderer.update(16);
+    }
+  } catch (e) {
+    failures.push("FAIL pixi run: " + (e && e.stack ? e.stack : e));
+    finish(); return;
+  }
+
+  var tries = 0;
+  (function poll() {
+    renderer.sync(engine.world, null);
+    if (!scene.ready || Object.keys(scene.sprites).length < engine.world.agents.length) {
+      if (++tries <= 600) { setTimeout(poll, 25); return; }
+      failures.push("FAIL furniture/sprites never ready (ready=" + scene.ready +
+        ", sprites=" + Object.keys(scene.sprites).length + ")");
+      finish(); return;
+    }
+    try {
+      check("canvas mounted", stageCanvasCount() === 1);
+      check("agent count", Object.keys(scene.sprites).length === engine.world.agents.length);
+      check("moments fired", scene.fx.counts.dispatch > 0 && scene.fx.counts.done > 0);
+      check("sprint text live", !!scene.sprint && !!scene.sprint.meta && !!scene.sprint.meta.text);
+      check("sprint board in overlay (1 instance)", (function () {
+        var n = 0;
+        scene.overlay.children.forEach(function (c) { if (c.name === "sprintBoard") n++; });
+        return n === 1;
+      })());
+
+      // M3 pixel regression (the "nonBgPct=100 is meaningless" fix): per-agent
+      // texture must have SOME opaque pixel AND no semi-transparent (0<a<255)
+      // alpha — i.e. crisp NEAREST rasterization, no AA/feathering.
+      var crisp = (function () {
+        var totalSemi = 0, opaqueAgents = 0, n = 0;
+        for (var id in scene.textures) {
+          var cv = scene.textures[id].canvas;
+          var ctx = cv.getContext("2d");
+          var d = ctx.getImageData(0, 0, cv.width, cv.height).data;
+          var opaque = 0, semi = 0;
+          for (var i = 3; i < d.length; i += 4) {
+            var a = d[i];
+            if (a === 0) continue;
+            if (a === 255) opaque++; else semi++;
+          }
+          totalSemi += semi;
+          if (opaque > 0) opaqueAgents++;
+          n++;
+        }
+        return { agents: n, opaqueAgents: opaqueAgents, semi: totalSemi,
+                 ok: n === engine.world.agents.length && opaqueAgents === n && totalSemi === 0 };
+      })();
+      live.pixel = crisp;
+      check("agent textures crisp (no semi-transparent)", crisp.ok);
+
+      // 5 moments are all explicitly triggerable (delta from pre-count).
+      var fxAll = true;
+      ["dispatch", "done", "blocked", "merge", "celebrate"].forEach(function (n) {
+        var before = scene.fx.counts[n];
+        var payload = n === "dispatch" ? { from: AO.PixiFx.BOARD, to: { x: 600, y: 300 }, color: "#55d6c2" } :
+          (n === "done" ? { at: { x: 600, y: 300 } } : undefined);
+        renderer.play(n, payload);
+        if (scene.fx.counts[n] !== before + 1) fxAll = false;
+      });
+      check("5 fx explicitly triggerable", fxAll);
+
+      // reduced-motion: no camera push + instant fx.
+      var rm = AO.OfficeRenderer.create({ resolution: 1, autoTicker: false, reducedMotion: true });
+      var rmScene = rm.scene;
+      rm.play("dispatch", { from: AO.PixiFx.BOARD, to: { x: 600, y: 300 }, color: "#55d6c2" });
+      rm.update(16);
+      check("reduced-motion camera no push", rmScene.world.scale.x === 1);
+      check("reduced-motion fx instant", rmScene.fx.effects.length === 0);
+      rm.destroy();
+
+      // Real wall-clock FPS: a synchronous render burst measured with Date.now()
+      // (the real epoch clock, which --virtual-time-budget does NOT virtualize).
+      // This is SwiftShader software-GL throughput; the ≥55 gate is a real-GPU
+      // acceptance (M5). The burst caps at ~2s of real work.
+      var frames = 0;
+      var t0 = Date.now();
+      do {
+        engine.step();
+        renderer.sync(engine.world, null);
+        renderer.update(16);
+        renderer.app.renderer.render(renderer.app.stage);
+        frames++;
+      } while (Date.now() - t0 < 5000);
+      var elapsedMs = Date.now() - t0;
+      live.frames = frames;
+      live.renderMs = elapsedMs;
+      live.fps = elapsedMs > 0 ? Math.round(frames * 1000 / elapsedMs) : 0;
+      live.view = [renderer.app.view.width, renderer.app.view.height];
+      check("renders without error", frames > 0);
+
+      // ---- lifecycle switch (gate 4 + regression #3: destroy must NOT
+      //      destroy shared textures, and re-entry must not leave a 2nd canvas).
+      var firstId = null, heldTex = null;
+      for (var id in scene.textures) { firstId = id; heldTex = scene.textures[id].texture; break; }
+      renderer.select(firstId);
+      var selBefore = renderer.selectedId;
+
+      renderer.destroy();
+      check("destroy leaves 0 canvas", stageCanvasCount() === 0);
+      if (heldTex) check("texture survives destroy (no texture:true)", heldTex.baseTexture.valid === true);
+
+      var r2 = AO.OfficeRenderer.create({ resolution: 1, autoTicker: false });
+      r2.mount(document.getElementById("stage"));
+      check("recreate → exactly 1 canvas (no 2nd)", stageCanvasCount() === 1);
+      r2.sync(engine.world, selBefore);
+      check("selection preserved across switch", r2.selectedId === selBefore);
+      check("world unchanged across switch", engine.world.agents.length === 6);
+      r2.destroy();
+      check("2nd destroy → 0 canvas", stageCanvasCount() === 0);
+
+      var r3 = AO.OfficeRenderer.create({ resolution: 1, autoTicker: false });
+      r3.mount(document.getElementById("stage"));
+      check("3rd recreate → exactly 1 canvas", stageCanvasCount() === 1);
+      r3.sync(engine.world, selBefore);
+      r3.destroy();
+      check("3rd destroy → 0 canvas", stageCanvasCount() === 0);
+
+      // re-rasterization still yields crisp (non-black) textures after destroy
+      // cycles — proves the texture cache was not poisoned.
+      AO.PixiAssets.rasterizeAgent(AO.AGENTS[0], 4).then(function (r) {
+        var ctx = r.canvas.getContext("2d");
+        var d = ctx.getImageData(0, 0, r.canvas.width, r.canvas.height).data;
+        var opaque = 0;
+        for (var i = 3; i < d.length; i += 4) if (d[i] === 255) opaque++;
+        check("re-rasterize after destroy → non-black", opaque > 0);
+        check("no remote requests (pixi)", remoteRequests.length === 0);
+        finish();
+      }).catch(function (e) {
+        failures.push("FAIL re-rasterize: " + (e && e.message ? e.message : e));
+        finish();
+      });
+    } catch (e) {
+      failures.push("FAIL pixi assert: " + (e && e.stack ? e.stack : e));
+      finish();
+    }
+  })();
+})();
+</script>
+</body>
+</html>

@@ -34,6 +34,7 @@ DEFAULT_PAGES = sorted(path.name for path in ROOT.glob("dev-*.html"))
 SMOKE_PAGES = [
     "dev-check.html", "dev-consistency.html", "dev-paths.html",
     "dev-actions.html", "dev-path-debug.html", "dev-brand.html",
+    "dev-pixi.html", "dev-pixi-m2.html", "dev-pixi-m3.html",
 ]
 # These pages read or mutate the shared local bridge (agents, missions, chats,
 # company state, memory). Running them in parallel makes counts flaky because
@@ -93,27 +94,60 @@ def result_from_page(source):
     return False, title or "NO RESULT", pre
 
 
-def run_page(chrome, port, page, budget, timeout):
+# Pages that build a Pixi renderer need a WebGL context — SwiftShader provides
+# software GL so the suite exercises the real render path in headless CI.
+SWIFTSHADER = ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+PIXI_GL_PAGES = {"dev-pixi-m2.html", "dev-pixi-m3.html"}
+
+
+def expand_pages(pages):
+    """Map raw page names to (label, page, query, gpu_flags) logical pages.
+
+    dev-pixi.html expands to three runs covering the three M4 fallback/switch
+    paths: the real pixi path, the forced-dom path, and the WebGL-unavailable
+    fallback path (?webgl=fail). The latter two need no GPU, so they run even
+    on a machine without SwiftShader — the fallback path is tested, never
+    skipped (M4 gate #7).
+    """
+    expanded = []
+    for page in pages:
+        if page == "dev-pixi.html":
+            expanded.append(("dev-pixi.html[pixi]", "dev-pixi.html", "renderer=pixi",
+                             list(SWIFTSHADER)))
+            expanded.append(("dev-pixi.html[dom]", "dev-pixi.html", "renderer=dom",
+                             ["--disable-gpu"]))
+            expanded.append(("dev-pixi.html[webgl-fail]", "dev-pixi.html",
+                             "renderer=pixi&webgl=fail", ["--disable-gpu"]))
+        elif page in PIXI_GL_PAGES:
+            expanded.append((page, page, "", list(SWIFTSHADER)))
+        else:
+            expanded.append((page, page, "", ["--disable-gpu"]))
+    return expanded
+
+
+def run_page(chrome, port, label, page, query, gpu_flags, budget, timeout):
     profile = tempfile.mkdtemp(prefix="ao-e2e-")
     url = "http://127.0.0.1:%s/%s?e2e=1" % (port, quote(page))
+    if query:
+        url += "&" + query
     command = [
-        chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
+        chrome, "--headless=new", "--no-sandbox",
         "--hide-scrollbars", "--user-data-dir=" + profile,
         "--virtual-time-budget=" + str(budget), "--dump-dom", url,
-    ]
+    ] + gpu_flags
     started = time.time()
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
         ok, title, pre = result_from_page(result.stdout or "")
         failures = [line for line in pre.splitlines() if line.startswith("FAIL")]
         return {
-            "page": page, "ok": ok, "title": title,
+            "page": label, "ok": ok, "title": title,
             "durationMs": int((time.time() - started) * 1000),
             "failures": failures[-8:],
             "stderr": (result.stderr or "")[-400:] if not ok else "",
         }
     except subprocess.TimeoutExpired:
-        return {"page": page, "ok": False, "title": "TIMEOUT",
+        return {"page": label, "ok": False, "title": "TIMEOUT",
                 "durationMs": int((time.time() - started) * 1000),
                 "failures": [], "stderr": ""}
     finally:
@@ -139,24 +173,27 @@ def main():
     missing = [page for page in pages if not (ROOT / page).exists()]
     if missing:
         raise SystemExit("missing pages: " + ", ".join(missing))
+    specs = expand_pages(pages)
     server, port = start_server()
     started = time.time()
-    print("browser suite: %s pages, %s workers, chromium=%s" %
-          (len(pages), args.jobs, chrome), flush=True)
+    print("browser suite: %s logical pages, %s workers, chromium=%s" %
+          (len(specs), args.jobs, chrome), flush=True)
     results = []
-    bridge_pages = [page for page in pages if page in BRIDGE_PAGES]
-    safe_pages = [page for page in pages if page not in BRIDGE_PAGES]
+    bridge_specs = [spec for spec in specs if spec[1] in BRIDGE_PAGES]
+    safe_specs = [spec for spec in specs if spec[1] not in BRIDGE_PAGES]
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-            futures = [pool.submit(run_page, chrome, port, page, args.budget, args.timeout)
-                       for page in safe_pages]
+            futures = [pool.submit(run_page, chrome, port, spec[0], spec[1],
+                                   spec[2], spec[3], args.budget, args.timeout)
+                       for spec in safe_specs]
             for future in concurrent.futures.as_completed(futures):
                 row = future.result()
                 results.append(row)
                 print(("PASS  " if row["ok"] else "FAIL  ") + row["page"] +
                       "  " + row["title"] + "  " + str(row["durationMs"]) + "ms", flush=True)
-        for page in bridge_pages:
-            row = run_page(chrome, port, page, args.budget, args.timeout)
+        for spec in bridge_specs:
+            row = run_page(chrome, port, spec[0], spec[1], spec[2], spec[3],
+                           args.budget, args.timeout)
             results.append(row)
             print(("PASS  " if row["ok"] else "FAIL  ") + row["page"] +
                   "  " + row["title"] + "  " + str(row["durationMs"]) + "ms", flush=True)
