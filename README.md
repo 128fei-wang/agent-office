@@ -879,6 +879,7 @@ python3 scripts/browser_suite.py --smoke --jobs 2
 ## 开源与贡献
 
 - License: [MIT](LICENSE)
+- 第三方：PixiJS 7.4.2（MIT，`vendor/pixi.min.js`，仅用于 the-floor 2.5D 世界层）
 - 贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md)
 - 安全边界：[SECURITY.md](SECURITY.md)
 - 行为准则：[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)

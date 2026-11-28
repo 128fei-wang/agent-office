@@ -1,0 +1,196 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>dev-pixi-m2 · 真实数据接入 (AO.OfficeRenderer.sync)</title>
+<style>
+  html,body{margin:0;padding:0;background:#05080d;color:#cfe3f5;font:13px/1.45 Menlo,Consolas,monospace}
+  #wrap{padding:14px 18px}
+  #stage{width:1000px;height:620px;position:relative}
+  #stage canvas{image-rendering:pixelated;display:block;background:#05080d;outline:1px solid #13202a}
+  h1{font-size:13px;color:#8fb4d0;margin:0 0 8px}
+  #readout{white-space:pre;color:#9fd8c8;font-size:11px;margin-top:12px}
+  #verify{white-space:pre;color:#6f9;font-size:11px;margin-top:12px}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <h1>M2 · AO.OfficeRenderer.sync(world, selectedId) 吃真实数据 + 点击选中</h1>
+  <div id="stage"></div>
+  <div id="readout">…</div>
+  <pre id="verify">building…</pre>
+</div>
+<script src="vendor/pixi.min.js"></script>
+<script src="src/data.js"></script>
+<script src="src/sprites.js"></script>
+<script src="src/pixi/furniture.js"></script>
+<script src="src/pixi/assets.js"></script>
+<script src="src/pixi/app.js"></script>
+<script src="src/pixi/scene.js"></script>
+<script src="src/pixi/renderer.js"></script>
+<script src="src/engine.js"></script>
+<script>
+(function () {
+  "use strict";
+  var AO = window.AgentOffice;
+  window.__errors = [];
+  window.addEventListener("error", function (e) {
+    window.__errors.push(String(e.message || e));
+  });
+
+  // §5 facade: one renderer, one canvas, sync(world, selectedId) every tick.
+  var renderer = AO.OfficeRenderer.create({ resolution: 1, preserveDrawingBuffer: true });
+  renderer.mount(document.getElementById("stage"));
+  var app = renderer.app;
+  var controller = renderer.scene;
+
+  var engine = new AO.Engine("launch");
+  var selectedId = null;
+
+  // Click → canvas px → hitTest → select. Maps client px back to the canvas
+  // backing-store px (resolution:1 here, so 1:1 with CSS size).
+  app.view.addEventListener("pointerdown", function (e) {
+    var r = app.view.getBoundingClientRect();
+    var sx = (e.clientX - r.left) * (app.view.width / r.width);
+    var sy = (e.clientY - r.top) * (app.view.height / r.height);
+    var id = renderer.hitTest(sx, sy);
+    if (id) { selectedId = id; renderer.select(id); }
+  });
+
+  function readout() {
+    var w = engine.world;
+    var done = w.tasks.filter(function (t) { return t.status === "done"; }).length;
+    var active = w.tasks.filter(function (t) { return t.status === "in_progress"; }).length;
+    var lines = w.agents.map(function (a) {
+      return a.id + " " + a.name + " · " + a.state +
+        " @(" + Math.round(a.x) + "," + Math.round(a.y) + ")" +
+        (a.flip ? " ←" : " →") + " task=" + (a.taskId || "-");
+    });
+    document.getElementById("readout").textContent =
+      "tick=" + w.tick + " day=" + w.day +
+      " · tasks " + done + "/" + w.tasks.length + " done, " + active + " in_progress\n" +
+      lines.join("\n");
+  }
+
+  // Read back the framebuffer to prove the scene is not blank and each agent
+  // body actually rasterizes (a non-background pixel ~28px above its feet).
+  window.__pixelStats = function () {
+    try {
+      var c = document.createElement("canvas");
+      c.width = app.view.width; c.height = app.view.height;
+      var ctx = c.getContext("2d");
+      ctx.drawImage(app.view, 0, 0, c.width, c.height);
+      var img = ctx.getImageData(0, 0, c.width, c.height);
+      var w = img.width, h = img.height, d = img.data;
+      var nonBg = 0;
+      for (var i = 0; i < d.length; i += 4) {
+        if (Math.abs(d[i] - 5) + Math.abs(d[i + 1] - 8) + Math.abs(d[i + 2] - 13) > 24) nonBg++;
+      }
+      var samples = {};
+      for (var id in controller.sprites) {
+        var sp = controller.sprites[id];
+        var px = Math.round(sp.x), py = Math.round(sp.y - 28);
+        if (px < 0 || px >= w || py < 0 || py >= h) { samples[id] = "out"; continue; }
+        var o = (py * w + px) * 4;
+        samples[id] = [d[o], d[o + 1], d[o + 2]];
+      }
+      return {
+        canvas: w + "x" + h,
+        nonBgPixels: nonBg,
+        nonBgPct: Math.round((nonBg / (w * h)) * 1000) / 10,
+        agentBodySamples: samples
+      };
+    } catch (e) {
+      return { error: String((e && e.message) || e) };
+    }
+  };
+
+  // Acceptance checks for M2.
+  window.__verify = function () {
+    var w = engine.world;
+    var starts = {};
+    AO.START_POSITIONS.forEach(function (p, i) { starts[AO.AGENTS[i].id] = p; });
+    var moved = 0, states = {};
+    w.agents.forEach(function (a) {
+      var s = starts[a.id];
+      if (s && (Math.abs(a.x - s.x) > 1 || Math.abs(a.y - s.y) > 1)) moved++;
+      states[a.state] = (states[a.state] || 0) + 1;
+    });
+    var done = w.tasks.filter(function (t) { return t.status === "done"; }).length;
+    var active = w.tasks.filter(function (t) { return t.status === "in_progress"; }).length;
+
+    // Synthetic hit-test at the first live sprite's centre.
+    var firstId = null, hit = null, hitCentre = null;
+    for (var id in controller.sprites) {
+      firstId = id;
+      var b = controller.sprites[id].getBounds();
+      hitCentre = { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) };
+      hit = renderer.hitTest(hitCentre.x, hitCentre.y);
+      break;
+    }
+
+    return {
+      tick: w.tick,
+      agents: w.agents.length,
+      pixiSprites: Object.keys(controller.sprites).length,
+      movedFromStart: moved,
+      states: states,
+      tasks: { total: w.tasks.length, done: done, in_progress: active },
+      sprintText: controller.sprint ? controller.sprint.meta.text : null,
+      hitTest: { firstId: firstId, centre: hitCentre, hit: hit },
+      selectedId: renderer.selectedId,
+      // M4 regression: this page loads ONLY the M2 modules (no camera/lighting/fx),
+      // so the scene must run cleanly AND report hasM3 === false. If a load-order
+      // change later pulls M3 in (or silently drops it), this line flips.
+      hasM3: controller.hasM3,
+      noErrors: window.__errors.length === 0,
+      pixels: window.__pixelStats(),
+      errors: window.__errors,
+      webgl: PIXI.utils.isWebGLSupported()
+    };
+  };
+
+  window.__pose = function () {
+    app.renderer.render(app.stage);
+    return window.__verify();
+  };
+
+  // Engine is decoupled from rendering: advance it now.
+  var TARGET = parseInt(new URLSearchParams(location.search).get("ticks")) || 120;
+  for (var i = 0; i < TARGET; i++) engine.step();
+
+  var tries = 0;
+  (function waitFurniture() {
+    if (!controller.ready && ++tries <= 600) { setTimeout(waitFurniture, 25); return; }
+    if (!controller.ready) {
+      document.getElementById("verify").textContent = JSON.stringify({
+        ready: controller.ready, errors: window.__errors, webgl: PIXI.utils.isWebGLSupported()
+      }, null, 2);
+      window.__done = true;
+      return;
+    }
+    // Poll sync until every live agent has a materialized sprite.
+    var sTries = 0;
+    (function poll() {
+      renderer.sync(engine.world, selectedId);
+      var n = Object.keys(controller.sprites).length;
+      if (n < engine.world.agents.length && ++sTries <= 600) { setTimeout(poll, 25); return; }
+      // Programmatic selection demo: select the first live agent (shows ring).
+      var firstId = null;
+      for (var id in controller.sprites) { firstId = id; break; }
+      if (firstId) { selectedId = firstId; renderer.select(firstId); renderer.sync(engine.world, selectedId); }
+      app.renderer.render(app.stage);
+      readout();
+      var v = window.__verify();
+      document.getElementById("verify").textContent = JSON.stringify(v, null, 2);
+      // M4 regression gate: scene runs + no errors + hasM3 strictly false.
+      var ok = controller.ready === true && window.__errors.length === 0 &&
+        controller.hasM3 === false && v.pixiSprites === engine.world.agents.length;
+      document.title = ok ? "PASS" : "FAIL";
+      window.__done = true;
+    })();
+  })();
+})();
+</script>
+</body>
+</html>
