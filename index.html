@@ -183,9 +183,14 @@
 
           <div class="stage-viewport" id="stageViewport">
             <div class="stage" id="stage">
+              <div class="env-layer" id="envLayer" aria-hidden="true">
+                <i class="env-grid"></i><i class="env-glow"></i>
+                <i class="env-scan"></i><i class="env-vignette"></i>
+              </div>
               <div class="office-layer" id="officeLayer"></div>
               <div class="ambience-layer" id="ambienceLayer" aria-hidden="true"></div>
               <div class="char-layer" id="charLayer"></div>
+              <div class="hud-layer" id="hudLayer" aria-hidden="true"></div>
               <div class="confetti-layer" id="confettiLayer"></div>
             </div>
             <div class="done-banner" id="doneBanner" role="status" aria-live="polite">
@@ -362,6 +367,9 @@
   <script src="src/chat-hub.js?v=1.28.0"></script>
   <script src="src/missions.js?v=1.28.0"></script>
   <script src="src/shell.js?v=1.28.0"></script>
+  <script src="src/motion.js?v=1.29.0"></script>
+  <script src="src/hud.js?v=1.29.0"></script>
+  <script src="src/cinema.js?v=1.29.0"></script>
   <script src="src/render.js?v=1.28.0"></script>
   <script src="src/main.js?v=1.28.0"></script>
 </body>

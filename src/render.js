@@ -973,6 +973,8 @@
       if (!real) this.updateMeetingRoom();
       if (this.drawerMode && !this.drawer.hidden) this.syncDrawerLive();
       if (this.traceLab) this.traceLab.refresh();
+      if (AO.HUD) AO.HUD.sync(this.world, this.selectedId);
+      if (AO.Cinema) AO.Cinema.observe(this.world, this);
     }
 
     drawerSignature() {

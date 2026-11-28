@@ -498,6 +498,7 @@
   renderer.features = featureShell;
 
   renderer.build();
+  if (AO.Motion) AO.Motion.start();
   const missionLive = AO.MissionLive ? new AO.MissionLive(renderer) : null;
   renderer.missionLive = missionLive;
   AO.missionLive = missionLive;
