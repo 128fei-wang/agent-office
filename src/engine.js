@@ -1939,7 +1939,11 @@
         this.say(a, "还没人拍板吗…");
       }
       if (a.blockedTicks > 6 && !this.world.meeting && !this.world.done) {
-        this.callMeeting("阻塞清除会", "把卡住的问题当场定下来");
+        const bt = this.world.tasks.find((t) => t.status === "blocked");
+        this.callMeeting(
+          "阻塞清除会",
+          (bt && bt.blockedReason) || "把卡住的问题当场定下来"
+        );
       }
       if (!this.world.tasks.some((t) => t.status === "blocked")) {
         a.state = "idle";
@@ -2160,13 +2164,6 @@
             note: ev.text
           });
           this.addMessage("alert", "⚠ " + ev.text, owner ? owner.id : null);
-          const qa = this.world.agents.find((a) => a.role === "qa");
-          this.callMeeting("阻塞清除会", ev.text, [
-            "a1",
-            task.assignee,
-            qa ? qa.id : null,
-            this.world.agents.find((a) => a.role === "design") ? "a2" : null
-          ].filter(Boolean));
           return;
         }
 
