@@ -110,6 +110,58 @@
   }
   const renderer = new AO.Renderer(engine);
 
+  // M4: Pixi world layer behind a feature switch (default dom, gray pixi).
+  // fallback.js decides the mode; on pixi we mount the canvas and hide the DOM
+  // world layers (office/char/ambience) while the DOM renderer keeps driving the
+  // HUD + side panels. Any Pixi failure leaves the DOM renderer intact.
+  let pixi = null;
+  function showDomLayers() {
+    ["officeLayer", "charLayer", "ambienceLayer"].forEach(function (id) {
+      const el = document.getElementById(id);
+      if (el) el.style.display = "";
+    });
+  }
+  function teardownPixi() {
+    if (!pixi) return;
+    try { pixi.destroy(); } catch (_) {}
+    pixi = null;
+    showDomLayers();
+  }
+  (function mountPixi() {
+    if (!AO.PixiFallback || !AO.OfficeRenderer) return;
+    let decision;
+    try { decision = AO.PixiFallback.apply(params, AO.PixiFallback.detect()); }
+    catch (e) { return; }
+    if (decision.renderer !== "pixi") return;
+    try {
+      pixi = AO.OfficeRenderer.create({ autoTicker: true, fxEnabled: decision.fx });
+      const stageEl = document.getElementById("stage");
+      if (stageEl) pixi.mount(stageEl);
+      ["officeLayer", "charLayer", "ambienceLayer"].forEach(function (id) {
+        const el = document.getElementById(id);
+        if (el) el.style.display = "none";
+      });
+      // keep the DOM inspector/HUD in lockstep with Pixi selection
+      pixi.scene.onSelect = function (id) { renderer.select(id); };
+      // Pixi canvas hit-testing (logical px == getBounds space under autoDensity).
+      pixi.view.addEventListener("pointerdown", function (e) {
+        const r = pixi.view.getBoundingClientRect();
+        const id = pixi.hitTest(e.clientX - r.left, e.clientY - r.top);
+        if (id) pixi.select(id);
+      });
+      // WebGL context loss → preventDefault (keep the browser from clearing the
+      // buffer first), then tear down cleanly and fall back to DOM. Failure is
+      // never a half-broken canvas: we drop Pixi entirely, never swallow-and-run.
+      pixi.view.addEventListener("webglcontextlost", function (e) {
+        if (e && e.preventDefault) e.preventDefault();
+        teardownPixi();
+      });
+      pixi.sync(engine.world, renderer.selectedId);
+    } catch (e) {
+      teardownPixi();
+    }
+  })();
+
   const startSpeed = Number(params.get("speed")) || 1;
   const advanceTicks = Math.max(
     0,
@@ -316,6 +368,7 @@
     if (!engine.paused) {
       engine.step();
       renderer.render();
+      if (pixi) pixi.sync(engine.world, renderer.selectedId);
     }
     schedule();
   }
