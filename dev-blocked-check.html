@@ -1,0 +1,83 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>blocked-state check</title>
+<style>body{background:#05080d;color:#cfe3f5;font:12px/1.5 Menlo,monospace;padding:16px}pre{white-space:pre-wrap}</style>
+</head>
+<body><pre id="out">…</pre>
+<script src="src/data.js"></script>
+<script src="src/engine.js"></script>
+<script>
+(function () {
+  "use strict";
+  var AO = window.AgentOffice;
+  var results = [];
+  var out = { errors: [], meetings: [], results: results };
+  window.addEventListener("error", function (e) { out.errors.push(String(e.message || e)); });
+  function check(name, ok, detail) { results.push({ name: name, ok: !!ok, detail: detail == null ? "" : String(detail) }); }
+
+  var engine = new AO.Engine("launch");
+  var MAX = 260;
+  var firstBlockTick = -1;
+  var ownerId = null;
+  var blockedReason = "";
+  var ownerTimeline = [];
+  var meetings = [];
+  var lastMeeting = null;
+
+  for (var tick = 0; tick < MAX; tick++) {
+    engine.step();
+    var w = engine.world;
+    var blockedTask = w.tasks.find(function (t) { return t.status === "blocked"; });
+    if (blockedTask && firstBlockTick < 0) {
+      firstBlockTick = tick + 1;
+      ownerId = blockedTask.assignee;
+      blockedReason = blockedTask.blockedReason || "";
+    }
+    if (firstBlockTick > 0 && ownerId) {
+      var o = w.agents.find(function (a) { return a.id === ownerId; });
+      var dt = (tick + 1) - firstBlockTick;
+      if (dt >= -1 && dt <= 14) ownerTimeline.push([tick + 1, o ? o.state : "?", o ? o.blockedTicks : -1]);
+    }
+    if (w.meeting && (!lastMeeting || w.meeting.startTick !== lastMeeting.startTick)) {
+      lastMeeting = { tick: tick + 1, startTick: w.meeting.startTick, title: w.meeting.title, agenda: w.meeting.agenda };
+      meetings.push(lastMeeting);
+    }
+    if (w.done) break;
+  }
+
+  var blockedTicks = ownerTimeline.filter(function (row) { return row[1] === "blocked"; });
+  var firstWalking = ownerTimeline.find(function (row) { return row[0] > firstBlockTick && row[1] === "walking"; });
+  var blockerMeeting = meetings.find(function (m) { return m.title === "阻塞清除会"; });
+  var tooEarly = meetings.find(function (m) {
+    return m.title === "阻塞清除会" && m.tick < firstBlockTick + 6;
+  });
+
+  check("blocked seen", firstBlockTick > 0, "firstBlockTick=" + firstBlockTick);
+  check("blocked holds >=6 ticks", blockedTicks.length >= 6, "blockedTicks=" + blockedTicks.length);
+  check("blocked ticks are consecutive 1..6",
+    blockedTicks.length >= 6 && blockedTicks.slice(0, 6).every(function (row, i) { return row[2] === i + 1; }),
+    JSON.stringify(blockedTicks.slice(0, 6)));
+  check("leaves blocked after 6", !!firstWalking && firstWalking[0] >= firstBlockTick + 6,
+    firstWalking ? "walking@" + firstWalking[0] : "none");
+  check("blocker meeting exists", !!blockerMeeting, blockerMeeting ? "tick=" + blockerMeeting.tick : "none");
+  check("blocker meeting is not immediate", !tooEarly,
+    tooEarly ? "early@" + tooEarly.tick : "none");
+  check("blocker meeting uses blockedReason",
+    !!blockerMeeting && !!blockedReason && String(blockerMeeting.agenda || "").indexOf(blockedReason) >= 0,
+    JSON.stringify({ reason: blockedReason, agenda: blockerMeeting && blockerMeeting.agenda }));
+  check("no runtime errors", out.errors.length === 0, JSON.stringify(out.errors));
+
+  out.pass = results.every(function (r) { return r.ok; });
+  out.firstBlockTick = firstBlockTick;
+  out.ownerId = ownerId;
+  out.blockedReason = blockedReason;
+  out.ownerTimeline = ownerTimeline;
+  out.meetings = meetings;
+  document.getElementById("out").textContent = JSON.stringify(out, null, 2);
+  document.title = out.pass ? "PASS" : "FAIL";
+  window.__verify = out;
+  window.__done = true;
+})();
+</script>
+</body>
+</html>
