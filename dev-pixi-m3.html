@@ -1,0 +1,290 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>dev-pixi-m3 · 相机/灯光/fx (M3)</title>
+<style>
+  html,body{margin:0;padding:0;background:#05080d;color:#cfe3f5;font:13px/1.45 Menlo,Consolas,monospace}
+  #wrap{padding:14px 18px}
+  #stage{width:1000px;height:620px;position:relative}
+  #stage canvas{image-rendering:pixelated;display:block;background:#05080d;outline:1px solid #13202a}
+  h1{font-size:13px;color:#8fb4d0;margin:0 0 8px}
+  #readout{white-space:pre;color:#9fd8c8;font-size:11px;margin-top:12px}
+  #verify{white-space:pre;color:#6f9;font-size:11px;margin-top:12px}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <h1>M3 · 相机(focus/reset/推近) · 灯光(day/night) · fx(5 时刻)</h1>
+  <div id="stage"></div>
+  <div id="readout">…</div>
+  <pre id="verify">building…</pre>
+</div>
+<script src="vendor/pixi.min.js"></script>
+<script src="src/data.js"></script>
+<script src="src/sprites.js"></script>
+<script src="src/pixi/furniture.js"></script>
+<script src="src/pixi/assets.js"></script>
+<script src="src/pixi/app.js"></script>
+<script src="src/pixi/camera.js"></script>
+<script src="src/pixi/lighting.js"></script>
+<script src="src/pixi/fx.js"></script>
+<script src="src/pixi/scene.js"></script>
+<script src="src/pixi/renderer.js"></script>
+<script src="src/engine.js"></script>
+<script>
+(function () {
+  "use strict";
+  var AO = window.AgentOffice;
+  window.__errors = [];
+  window.onerror = function (msg, src, line, col, err) {
+    var detail = String(msg);
+    if (err && err.stack) detail += " | " + err.stack.split("\n").slice(0, 3).join(" ");
+    window.__errors.push(detail);
+    var v = document.getElementById("verify");
+    if (v && v.textContent === "building…") {
+      v.textContent = "EARLY ERROR: " + detail;
+    }
+  };
+
+  // Main renderer (auto-ticker off → we drive update(dt) deterministically).
+  var renderer;
+  try {
+    renderer = AO.OfficeRenderer.create({
+      resolution: 1, preserveDrawingBuffer: true, autoTicker: false
+    });
+    renderer.mount(document.getElementById("stage"));
+  } catch (e) {
+    document.getElementById("verify").textContent = "CREATE ERROR: " + (e && e.stack ? e.stack : String(e));
+    return;
+  }
+  var app = renderer.app;
+  var scene = renderer.scene;
+
+  var engine;
+  try {
+    engine = new AO.Engine("launch");
+  } catch (e) {
+    document.getElementById("verify").textContent = "ENGINE ERROR: " + (e && e.stack ? e.stack : String(e));
+    return;
+  }
+  var selectedId = null;
+
+  // Sample one backing-store pixel (resolution:1 → 1:1 with CSS size).
+  function sample(x, y) {
+    try {
+      var c = document.createElement("canvas");
+      c.width = app.view.width; c.height = app.view.height;
+      var ctx = c.getContext("2d");
+      ctx.drawImage(app.view, 0, 0, c.width, c.height);
+      var d = ctx.getImageData(x, y, 1, 1).data;
+      return [d[0], d[1], d[2]];
+    } catch (e) { return null; }
+  }
+
+  function readout() {
+    var w = engine.world;
+    var st = {};
+    w.tasks.forEach(function (t) { st[t.status] = (st[t.status] || 0) + 1; });
+    document.getElementById("readout").textContent =
+      "tick=" + w.tick + " day=" + w.day + " · tasks " + JSON.stringify(st) +
+      " · done=" + w.done + "\nfx auto: " + JSON.stringify(scene.fx.counts);
+  }
+
+  // Advance the engine, syncing + observing every tick so status transitions
+  // are caught (dispatch → done → blocked fire from the LIVE world).
+  var TARGET = parseInt(new URLSearchParams(location.search).get("ticks")) || 160;
+  try {
+    for (var i = 0; i < TARGET; i++) {
+      engine.step();
+      renderer.sync(engine.world, selectedId);
+      renderer.update(16);
+    }
+  } catch (e) {
+    document.getElementById("verify").textContent = "RUN ERROR @tick" + i + ": " + (e && e.stack ? e.stack : String(e));
+    return;
+  }
+
+  var tries = 0;
+  (function waitFurniture() {
+    if (!scene.ready && ++tries <= 600) { setTimeout(waitFurniture, 25); return; }
+    if (!scene.ready) {
+      document.getElementById("verify").textContent = JSON.stringify({
+        ready: scene.ready, errors: window.__errors, webgl: PIXI.utils.isWebGLSupported()
+      }, null, 2);
+      window.__done = true;
+      return;
+    }
+    var sTries = 0;
+    (function poll() {
+      try {
+        renderer.sync(engine.world, selectedId);
+        var n = Object.keys(scene.sprites).length;
+        if (n < engine.world.agents.length && ++sTries <= 600) { setTimeout(poll, 25); return; }
+        window.__done = true;
+        var v = window.__verify();
+        document.getElementById("verify").textContent = JSON.stringify(v, null, 2);
+        var ok = window.__errors.length === 0 &&
+          v.hasM3 === true &&
+          v.explicit.mergeFired === true && v.explicit.celebrateFired === true &&
+          v.onceOnly.dispatch === true && v.onceOnly.done === true && v.onceOnly.blocked === true &&
+          v.camera.pushedIn === true && v.camera.resetBack === true &&
+          v.reducedMotion.noPush === true && v.reducedMotion.instantFx === true &&
+          v.lighting.changed === true && v.pixels.allAgentsCrisp === true;
+        document.title = ok ? "PASS" : "FAIL";
+        readout();
+      } catch (e) {
+        document.getElementById("verify").textContent = "POLL ERROR: " + (e && e.stack ? e.stack : String(e));
+      }
+    })();
+  })();
+
+  window.__verify = function () {
+    var out = { errors: window.__errors, webgl: PIXI.utils.isWebGLSupported() };
+
+    // 1) auto-detected moments from the live launch run.
+    out.auto = {
+      dispatch: scene.fx.counts.dispatch,
+      done: scene.fx.counts.done,
+      blocked: scene.fx.counts.blocked,
+      merge: scene.fx.counts.merge,
+      celebrate: scene.fx.counts.celebrate
+    };
+    out.autoLog = scene.fx.log.slice();
+
+    // 2) explicit reproduction of the two completion moments (merge + celebrate).
+    //    The auto launch run can already reach merge/celebrate, so each must be
+    //    asserted as a +1 DELTA from its pre-play count, never an absolute "=== 1"
+    //    (that was the M3 test bug: celebrate had auto-fired once, so "=== 1" read
+    //    false on the explicit re-fire even though the moment fired correctly).
+    var beforeMerge = scene.fx.counts.merge;
+    var beforeCelebrate = scene.fx.counts.celebrate;
+    renderer.play("merge");
+    renderer.play("celebrate");
+    renderer.update(16);
+    out.explicit = {
+      mergeFired: scene.fx.counts.merge === beforeMerge + 1,
+      celebrateFired: scene.fx.counts.celebrate === beforeCelebrate + 1,
+      activeAfterPlay: scene.fx.effects.length
+    };
+
+    // 2b) same task / same status transition fires exactly once (prevStatus dedup):
+    //     re-observing the SAME settled world must not increment any auto count.
+    var beforeObs = {
+      dispatch: scene.fx.counts.dispatch,
+      done: scene.fx.counts.done,
+      blocked: scene.fx.counts.blocked
+    };
+    scene.fx.observe(engine.world);
+    out.onceOnly = {
+      dispatch: scene.fx.counts.dispatch === beforeObs.dispatch,
+      done: scene.fx.counts.done === beforeObs.done,
+      blocked: scene.fx.counts.blocked === beforeObs.blocked
+    };
+
+    // hasM3 must be true here (camera/lighting/fx are all loaded in this page).
+    out.hasM3 = scene.hasM3 === true;
+
+    // 3) camera: focus → push in (scale > 1), reset → back to 1.
+    renderer.reset();
+    renderer.update(16);
+    var s0 = scene.world.scale.x;
+    var a1 = engine.world.agents[0];
+    renderer.focus(a1.id);
+    var eased = 0;
+    while (scene.camera.settled === false && eased < 120) { renderer.update(16); eased++; }
+    var s1 = scene.world.scale.x;
+    renderer.reset();
+    var e2 = 0;
+    while (scene.camera.settled === false && e2 < 120) { renderer.update(16); e2++; }
+    var s2 = scene.world.scale.x;
+    out.camera = {
+      focusId: a1.id,
+      beforeFocus: Math.round(s0 * 100) / 100,
+      focused: Math.round(s1 * 100) / 100,
+      afterReset: Math.round(s2 * 100) / 100,
+      mode: scene.camera.mode,
+      pushedIn: s1 > 1.01,
+      resetBack: Math.abs(s2 - 1) < 0.01
+    };
+
+    // 4) lighting: day vs night change a sampled pixel.
+    var px = [500, 560];
+    scene.setTheme("day");
+    app.renderer.render(app.stage);
+    var dayPx = sample(px[0], px[1]);
+    scene.setTheme("night");
+    app.renderer.render(app.stage);
+    var nightPx = sample(px[0], px[1]);
+    scene.setTheme("day");
+    app.renderer.render(app.stage);
+    out.lighting = {
+      day: dayPx, night: nightPx,
+      theme: scene.lighting.theme,
+      changed: dayPx && nightPx &&
+        (Math.abs(dayPx[0] - nightPx[0]) + Math.abs(dayPx[1] - nightPx[1]) +
+         Math.abs(dayPx[2] - nightPx[2])) > 6
+    };
+
+    // 5) reduced-motion: a second renderer must NOT push the camera, and its
+    //    fx are instant (no lingering effects after one update).
+    var rm = AO.OfficeRenderer.create({
+      resolution: 1, autoTicker: false, reducedMotion: true
+    });
+    var rmScene = rm.scene;
+    rm.play("dispatch", { from: AO.PixiFx.BOARD, to: { x: 600, y: 300 }, color: "#55d6c2" });
+    rm.update(16);
+    out.reducedMotion = {
+      cameraScale: rmScene.world.scale.x,
+      noPush: rmScene.world.scale.x === 1,
+      lingeringFx: rmScene.fx.effects.length,
+      instantFx: rmScene.fx.effects.length === 0
+    };
+    rm.destroy();
+
+    // 6) pixel integrity still holds (furniture/agents crisp, no AA).
+    out.pixels = window.__pixelStats();
+    return out;
+  };
+
+  window.__pixelStats = function () {
+    // Per-agent texture alpha, not the composited framebuffer. A composited
+    // "nonBgPct" is meaningless (walls/furniture make every pixel non-background),
+    // so the meaningful pixel checks are: (a) each agent texture has SOME opaque
+    // pixel (>0 → it actually rasterized, not blank), and (b) no pixel has a
+    // half-transparent alpha (0<a<255 → would be anti-aliasing/feathering). Both
+    // hold by construction because assets.js rasterizes NEAREST at integer scale.
+    try {
+      var perAgent = {};
+      var totalOpaque = 0, totalSemi = 0, count = 0;
+      for (var id in scene.textures) {
+        var cv = scene.textures[id].canvas;
+        var ctx = cv.getContext("2d");
+        var img = ctx.getImageData(0, 0, cv.width, cv.height);
+        var d = img.data, opaque = 0, semi = 0;
+        for (var i = 3; i < d.length; i += 4) {
+          var a = d[i];
+          if (a === 0) continue;
+          if (a === 255) opaque++;
+          else semi++;
+        }
+        perAgent[id] = { opaque: opaque, semi: semi, crisp: semi === 0 && opaque > 0 };
+        totalOpaque += opaque; totalSemi += semi; count++;
+      }
+      return {
+        agents: count,
+        totalOpaquePixels: totalOpaque,
+        totalSemiTransparent: totalSemi,
+        allAgentsCrisp: totalSemi === 0 && count > 0 && totalOpaque > 0,
+        perAgent: perAgent,
+        pixiSprites: Object.keys(scene.sprites).length,
+        liveAgents: engine.world.agents.length
+      };
+    } catch (e) {
+      return { error: String((e && e.message) || e) };
+    }
+  };
+})();
+</script>
+</body>
+</html>
