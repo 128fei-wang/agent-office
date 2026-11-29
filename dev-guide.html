@@ -24,6 +24,8 @@
     check('guide demo status',/演示模式开启/.test(($('.guide-status')||{}).textContent||''));
     check('guide demo toggle',!!$('[data-guide-demo-toggle]'));
     check('guide quick actions',$$('[data-guide-action]').length>=6);
+    check('guide leads with "assign first"',/先派个活/.test(($$('.guide-section')[0]||{}).textContent||''));
+    check('guide boss action present',!!$('[data-guide-action="boss"]'));
     $('[data-guide-demo-toggle]').click();
     await wait(800);
     check('guide toggle turns demo off',/恢复演示/.test($('#demoQuickBtn').textContent));

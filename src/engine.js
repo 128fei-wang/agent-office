@@ -2514,6 +2514,10 @@
       const clean = String(title || "").trim().slice(0, 60);
       if (!clean) return { ok: false, reason: "empty" };
       const role = this.inferRole(clean);
+      const assignee =
+        w.agents.find(function (a) { return a.role === role; }) ||
+        w.agents.find(function (a) { return a.role === "engineer"; }) ||
+        null;
       w.injected += 1;
       const id = "u" + w.injected;
       w.tasks.push(this.makeTask({
@@ -2540,9 +2544,12 @@
       });
       const manager = this.agentById("a1");
       if (manager) {
-        this.say(manager, "老板派活了：「" + clean + "」，谁来接？", { feed: true, kind: "chat" });
+        const who = assignee && assignee.id !== manager.id
+          ? "，交给 " + assignee.name + " 来做"
+          : "";
+        this.say(manager, "老板派活了：「" + clean + "」" + who + "。", { feed: true, kind: "chat" });
       }
-      return { ok: true, id: id, role: role };
+      return { ok: true, id: id, role: role, assignee: assignee ? assignee.name : null };
     }
   }
 

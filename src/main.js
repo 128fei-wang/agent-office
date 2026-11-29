@@ -354,7 +354,7 @@
     renderer.render();
     if (pixi) pixi.sync(engine.world, renderer.selectedId);
     if (result && result.ok) {
-      renderer.toast(AO.t("bossTaskAccepted") || "已派给团队");
+      renderer.toast(AO.t("bossTaskAccepted", { name: result.assignee || "" }) || "已派给团队");
     }
   }
 

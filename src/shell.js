@@ -666,9 +666,9 @@
       const zh = AO.lang !== "en";
       const sections = zh ? [
         {
-          title: "关闭演示 / 预设",
-          body: "右上角演示开关（当前显示「关闭演示」）；或左侧 设置 → 演示与预设；或 工具 → 演示与预设。关闭后暂停模拟、隐藏 6 个本地角色和演示 Agent。",
-          action: "settings", label: "打开设置"
+          title: "先派个活试试",
+          body: "页面底部「老板」输入框里写一句话，比如「帮我调研一下竞品」，团队会自动分给对应的角色开工，你马上能看到进展。",
+          action: "boss", label: "去发个任务"
         },
         {
           title: "接入真实 Agent",
@@ -699,12 +699,17 @@
           title: "工具与升级",
           body: "工具面板包含 AI 设置、MCP、演示开关、本地升级包和自动升级。按 ? 可以随时打开本指南。",
           action: "tools", label: "打开工具"
+        },
+        {
+          title: "想用真 AI？关闭演示（进阶）",
+          body: "右上角演示开关（当前显示「关闭演示」）；或左侧 设置 → 演示与预设；或 工具 → 演示与预设。关闭后暂停模拟、隐藏 6 个本地角色和演示 Agent。",
+          action: "settings", label: "打开设置"
         }
       ] : [
         {
-          title: "Turn off demo / presets",
-          body: "Use the topbar demo switch (it reads “Turn off demo” while demo is on), or Settings → Demo & presets, or Tools → Demo & presets. It pauses simulation and hides the six local roles and demo agent.",
-          action: "settings", label: "Open settings"
+          title: "Assign something first",
+          body: "Type one sentence into the “Boss” bar at the bottom — e.g. “research our competitors” — and the team routes it to the right role and starts working right away.",
+          action: "boss", label: "Assign a task"
         },
         {
           title: "Connect real agents",
@@ -735,6 +740,11 @@
           title: "Tools and updates",
           body: "The Tools panel contains AI setup, MCP, the demo switch, manual update and automatic update. Press ? to open this guide at any time.",
           action: "tools", label: "Open tools"
+        },
+        {
+          title: "Ready for real AI? Turn off demo",
+          body: "Use the topbar demo switch (it reads “Turn off demo” while demo is on), or Settings → Demo & presets, or Tools → Demo & presets. It pauses simulation and hides the six local roles and demo agent.",
+          action: "settings", label: "Open settings"
         }
       ];
       if (!demo) {
@@ -744,9 +754,14 @@
       }
       return {
         title: zh ? "使用指南" : "Usage guide",
-        heroTitle: zh ? "5 分钟从演示切到真实工作流" : "From demo to a real workflow in 5 minutes",
-        hero: zh ? "关闭演示 → 接入真实 Agent → 3 步接入 AI → 创建任务 → 审批和汇报。" :
-          "Turn off demo → connect real agents → connect AI in 3 steps → create a mission → approve and review.",
+        heroTitle: demo
+          ? (zh ? "先派个活，看 AI 团队怎么干" : "Assign something — watch the team work")
+          : (zh ? "真实工作流" : "Real workflow"),
+        hero: demo
+          ? (zh ? "底部输入一句话 → 团队接单开工 → 想用真 AI 再切真实。" :
+              "Type one sentence at the bottom → the team picks it up → switch to real AI when ready.")
+          : (zh ? "接入真实 Agent → 3 步接入 AI → 创建任务 → 审批和汇报。" :
+              "Connect real agents → connect AI in 3 steps → create a mission → approve and review."),
         status: demo ? (zh ? "演示模式开启 · " + AO.AGENTS.length + " 个本地角色" :
           "Demo mode on · " + AO.AGENTS.length + " local roles") :
           (zh ? "真实模式 · " + agents.length + " 个外部 Agent（" + online + " 在线）" :
@@ -823,6 +838,10 @@
         else if (kind === "tools" && self.renderer && self.renderer.update) self.renderer.update.open();
         else if (kind === "missions" && self.renderer && self.renderer.missions) self.renderer.missions.open();
         else if (kind === "settings" && self.renderer && self.renderer.features) self.renderer.features.settings.open();
+        else if (kind === "boss") {
+          const input = document.getElementById("bossTaskInput");
+          if (input) window.setTimeout(function () { input.focus(); }, 60);
+        }
       });
       document.addEventListener("keydown", function (event) {
         if (event.key === "Escape" && self.root && !self.root.hidden) self.close();
