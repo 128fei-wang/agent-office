@@ -3125,7 +3125,10 @@
       const agents = this.data.agents || [];
       let fields = "";
       if (isMission) {
+        const sec = (k) => '<p class="mission-form-section">' + esc(this.t(k)) + '</p>';
         fields =
+          sec("missionSectionBasic") +
+          '<div class="mission-form-group">' +
           '<div class="mission-template-row"><span>' + esc(this.t("missionTemplates")) + '</span>' +
           this.missionTemplates().map((template) =>
             '<button type="button" data-mission-template="' + template.key + '">' +
@@ -3136,6 +3139,9 @@
           esc(this.t("missionDescPh")) + '"></textarea></label>' +
           '<label>' + esc(this.t("missionAcceptLabel")) + '<textarea name="acceptance" rows="2" placeholder="' +
           esc(this.t("missionAcceptPh")) + '"></textarea></label>' +
+          '</div>' +
+          sec("missionSectionSchedule") +
+          '<div class="mission-form-group">' +
           '<div class="mission-form-grid"><label>' + esc(this.t("missionPriority")) +
           '<select name="priority"><option>P0</option><option selected>P1</option><option>P2</option></select></label>' +
           '<label>' + esc(this.t("missionBudget")) + '<input name="budget" type="number" min="0" step="1" placeholder="0" /></label>' +
@@ -3143,6 +3149,9 @@
           '<label>' + esc(this.t("missionScheduleAt")) + '<input name="scheduleAt" type="datetime-local" /></label></div>' +
           '<p class="mission-note">' + esc(this.t("missionScheduleHint")) + '</p>' +
           '<p class="mission-note">' + esc(this.t("missionTokenEstimateOnly")) + '</p>' +
+          '</div>' +
+          sec("missionSectionAuto") +
+          '<div class="mission-form-group">' +
           '<div class="mission-autorun-option"><label class="mission-check"><input id="missionAutoRun" name="autoRun" type="checkbox"' +
           (this.ai.available ? ' checked' : ' disabled') + ' /> ' +
           esc(this.t("missionAutoRun")) + '</label><div class="mission-ai-state-wrap" data-mission-ai-state>' +
@@ -3152,6 +3161,9 @@
             '<p class="mission-note mission-ai-note">' + esc(this.t("missionAiUnavailableHint")) + '</p>') +
           (this.realOnly() ? '<p class="mission-note mission-real-mode-note">' +
             esc(this.t("missionRealOnlyHint")) + '</p>' : '') +
+          '</div>' +
+          sec("missionSectionTeam") +
+          '<div class="mission-form-group">' +
           '<div class="mission-team-section" id="missionTeamPicker">' +
           this.renderTeamPickerHTML() + '</div>' +
           '<label>' + esc(this.t("missionFiles")) + '<input id="missionCreateFiles" type="file" multiple />' +
@@ -3161,7 +3173,8 @@
               ' <button type="button" data-form-file-remove="' + index + '">×</button></span>';
           }).join("") + '</div></label>' +
           '<p class="mission-note">' + esc(this.t("missionAutoTeamHint")) + '</p>' +
-          '<p class="mission-note">' + esc(this.t("missionBudgetHint")) + '</p>';
+          '<p class="mission-note">' + esc(this.t("missionBudgetHint")) + '</p>' +
+          '</div>';
       } else if (isGroup) {
         fields = '<label>' + esc(this.t("missionGroupName")) +
           '<input name="title" maxlength="120" placeholder="' + esc(this.t("missionGroupNamePh")) + '" /></label>' +
