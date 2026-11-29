@@ -27,7 +27,7 @@ ALLOWED_FILES = {
     "favicon.svg",
 }
 # Directories whose contents are public front-end assets.
-ALLOWED_DIRS = {"src", "assets"}
+ALLOWED_DIRS = {"src", "assets", "vendor"}
 
 STATE_DIR = Path(os.environ.get("BRIDGE_STATE_DIR") or (Path.home() / ".agent-office")).expanduser()
 SESSION_FILE = STATE_DIR / "browser-session.token"

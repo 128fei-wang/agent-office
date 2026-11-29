@@ -58,14 +58,17 @@ class ServeTest(unittest.TestCase):
 
     def test_app_assets_are_served(self):
         for path in ("/", "/index.html", "/src/main.js", "/styles.css",
-                     "/site.webmanifest", "/assets/brand/favicon-32.png"):
+                     "/site.webmanifest", "/assets/brand/favicon-32.png",
+                     "/vendor/pixi.min.js", "/src/pixi/app.js"):
             self.assertEqual(self.status(path), 200, path)
 
     def test_source_and_secret_paths_are_hidden(self):
         for path in ("/bridge.py", "/serve.py", "/start.sh", "/README.md",
                      "/providers.example.json", "/.git/HEAD", "/.gitignore",
                      "/tests/test_bridge.py", "/scripts/eval_phase1.py",
-                     "/dev-external.html", "/docs/MCP.md", "/VERSION"):
+                     "/dev-external.html", "/dev-pixi.html",
+                     "/dev-pixi-m2.html", "/dev-pixi-m3.html",
+                     "/docs/MCP.md", "/VERSION"):
             self.assertEqual(self.status(path), 404, path)
 
 
