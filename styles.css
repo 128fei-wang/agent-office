@@ -2444,6 +2444,7 @@ body.sim-paused .stage-head::after {
 .board-panel {
   display: flex;
   flex-direction: column;
+  min-width: 0; /* let the 1fr grid track shrink below min-content (long task lines) */
 }
 
 .goal-ring {
@@ -5625,6 +5626,17 @@ body.app-ready .stage-viewport {
 @keyframes uiRight {
   from { opacity: 0; transform: translateX(12px); }
   to { opacity: 1; transform: none; }
+}
+
+/* Mobile: the layout stacks to one full-width column. A horizontal slide-in
+   (uiLeft/uiRight) would push the panels ~12px past the viewport edge during
+   the reveal, flashing a horizontal scrollbar for the animation's duration.
+   Reveal vertically instead, matching the center column's uiUp. */
+@media (max-width: 980px) {
+  body.app-ready .team-panel,
+  body.app-ready .board-panel {
+    animation-name: uiDrop;
+  }
 }
 
 @keyframes uiUp {

@@ -1533,6 +1533,7 @@ html[data-theme="day"] .chat-hub .chat-dialog { background: #fffdf8; }
     top: 0;
     bottom: 0;
     width: auto;
+    height: auto; /* stretch to full viewport; base min(650px, 100vh-48px) would cap it */
     grid-template-columns: minmax(0, 1fr);
     border: 0;
     border-radius: 0;

@@ -742,6 +742,7 @@ html[data-theme="day"] .chat-hub.chat-v2 .chat-quote { background: rgba(14, 139,
   .chat-window.chat-hub.chat-v2 {
     inset: 0;
     width: auto;
+    height: auto; /* stretch to full viewport; base min(700px, 100vh-40px) would cap it */
     border: 0;
     border-radius: 0;
     grid-template-columns: minmax(0, 1fr);
