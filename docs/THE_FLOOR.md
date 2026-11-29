@@ -106,8 +106,9 @@ Acceptance on main: smoke **12/12**, `python3 -m unittest discover -s tests`
   re-tessellating every frame. The bake is **NEAREST** (verified at runtime:
   both cache textures report `scaleMode === 0`), so pixels stay crisp at 1.0×
   and at the 1.04× camera push — no linear-filter grey edge. On software GL
-  (SwiftShader) the full-step frame rate ~3× (headless ~90 fps vs ~30 on a 5 s
-  sample) at identical pixels — no resolution, fx or renderer change, so it is
+  (SwiftShader) a clean 5 s full-step sample went 154 fps (no cache) → 357 fps
+  (baked), a 2.3× win at identical pixels — no resolution, fx or renderer
+  change, so it is
   an optimization, not a renderer downgrade. A clean reproducible **30 s**
   capture is not a headless number: SwiftShader + virtual-time budget pollute
   the segments (a measured "30 s" loop ran 56 s wall with segments [377, 78]),
