@@ -93,6 +93,14 @@ class BrandingTest(unittest.TestCase):
         main = (ROOT / "src/main.js").read_text("utf-8")
         self.assertIn("serviceWorker.register", main)
 
+    def test_first_run_guide_auto_opens_once(self):
+        """A new visitor gets the start-here guide once, then never again."""
+        main = (ROOT / "src/main.js").read_text("utf-8")
+        self.assertIn("agent-office.guide-seen.v1", main)
+        self.assertIn("autoOpenGuideOnce", main)
+        self.assertIn("featureShell.guide.open()", main)
+        self.assertIn('localStorage.setItem("agent-office.guide-seen.v1", "1")', main)
+
     def test_root_favicon_matches_brand_source(self):
         self.assertEqual((ROOT / "favicon.svg").read_bytes(),
                          (BRAND / "agent-office-favicon.svg").read_bytes())

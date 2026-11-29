@@ -614,6 +614,34 @@
   const agentParam = params.get("agent");
   if (agentParam) renderer.openAgentDrawer(agentParam);
 
+  // First-run onboarding: a brand-new visitor lands on six idle demo agents
+  // with no "what do I do first" hint. Open the usage guide (the 5-min setup
+  // "start here" content) once, after the boot overlay and the demo cinematic
+  // finish, then remember it so it never auto-opens again. The guide stays
+  // reachable any time via the 指南 button or the "?" key.
+  (function autoOpenGuideOnce() {
+    if (!featureShell || !featureShell.guide) return;
+    let seen = "";
+    try { seen = localStorage.getItem("agent-office.guide-seen.v1") || ""; } catch (_) {}
+    if (seen === "1") return;
+    // Don't stack the guide on top of a deep-linked view (missions, AI, etc.).
+    const DEEP_LINKS = ["guide", "missions", "ai", "update", "external", "hire",
+      "company", "features", "command", "chat", "trace", "task", "agent", "audit"];
+    for (let i = 0; i < DEEP_LINKS.length; i++) {
+      if (params.get(DEEP_LINKS[i])) return;
+    }
+    let opened = false;
+    function openGuide() {
+      if (opened) return;
+      opened = true;
+      try { localStorage.setItem("agent-office.guide-seen.v1", "1"); } catch (_) {}
+      featureShell.guide.open();
+    }
+    // The boot screen (z 500) and demo cinematic (z 900) sit above the guide
+    // modal (z 261); wait until both have cleared before opening.
+    window.setTimeout(openGuide, 6200);
+  })();
+
   window.AgentOfficeApp = { engine: engine, renderer: renderer };
 
   document.addEventListener("agent-office:restored", function () {
