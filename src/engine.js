@@ -2496,6 +2496,54 @@
       if (manager) this.say(manager, "又来活了，谁接一下？");
       return chosen;
     }
+
+    // A real "boss" task typed by the user in demo mode. Mirrors injectEvent()
+    // but with a custom title and an inferred role, so a brand-new visitor can
+    // go from "I don't know what to do" to "an agent is doing my thing" in one
+    // sentence — the local simulation then picks it up like any other task.
+    inferRole(text) {
+      const t = String(text || "").toLowerCase();
+      if (/查|调研|调研|分析|数据|竞品|研究|资料|市场|行业|报告|评估/.test(t)) return "research";
+      if (/设计|画|图|ui|视觉|海报|logo|配色|线框|原型|样式/.test(t)) return "design";
+      if (/测|qa|验收|回归|bug|缺陷|质量|用例/.test(t)) return "qa";
+      return "engineer";
+    }
+
+    submitTask(title) {
+      const w = this.world;
+      const clean = String(title || "").trim().slice(0, 60);
+      if (!clean) return { ok: false, reason: "empty" };
+      const role = this.inferRole(clean);
+      w.injected += 1;
+      const id = "u" + w.injected;
+      w.tasks.push(this.makeTask({
+        id: id,
+        title: clean,
+        role: role,
+        effort: 3 + Math.round(this.rand() * 3),
+        priority: 3,
+        deps: [],
+        desc: "老板直接派下来的任务"
+      }, this.scenarioId, w.tick));
+      if (w.done) {
+        w.done = false;
+        w.finishedAt = null;
+      }
+      w.humanReview = null;
+      this.addMessage("alert", "📌 老板派活：" + clean, null);
+      this.recordEvent({
+        kind: "boss",
+        taskId: id,
+        action: "老板派任务 · " + clean,
+        status: "new",
+        note: "来自老板的临时任务"
+      });
+      const manager = this.agentById("a1");
+      if (manager) {
+        this.say(manager, "老板派活了：「" + clean + "」，谁来接？", { feed: true, kind: "chat" });
+      }
+      return { ok: true, id: id, role: role };
+    }
   }
 
   AO.Engine = Engine;

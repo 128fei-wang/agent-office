@@ -248,6 +248,40 @@
       }
       const live = document.getElementById("realModeLive");
       if (live) live.innerHTML = liveHTML();
+      this.renderOnboard(list);
+    },
+
+    // Real mode with nothing connected is a cold empty state — three rows of
+    // "offline / unconfigured" read as broken. Instead of a wall, show a
+    // two-step onboarding (add an agent → connect AI) so the "real workspace"
+    // is a path forward, not a dead end.
+    renderOnboard(agentList) {
+      const onboard = document.getElementById("realModeOnboard");
+      if (!onboard) return;
+      const live = AO.missionLive;
+      const overview = live && live.lastOverview;
+      const aiReady = !!(overview && overview.ai && overview.ai.available);
+      const coldStart = (!agentList || !agentList.length) && !aiReady;
+      onboard.hidden = !coldStart;
+      if (!coldStart) return;
+      const step = function (n, title, hint, action, label, ready) {
+        const btn = action ?
+          '<button type="button" class="real-onboard-go" data-real-' + action + '>' +
+          esc(label) + '</button>' : "";
+        return '<div class="real-onboard-step' + (ready ? ' ready' : '') + '"><span>' + n + '</span>' +
+          '<div><b>' + esc(title) + '</b><em>' + esc(hint) + '</em></div>' + btn + '</div>';
+      };
+      onboard.innerHTML =
+        '<div class="real-onboard-head"><b>' + esc(AO.t("realModeOnboardTitle")) +
+        '</b><p>' + esc(AO.t("realModeOnboardIntro")) + '</p></div>' +
+        '<div class="real-onboard-steps">' +
+        step(1, AO.t("realModeOnboardStep1"), AO.t("realModeOnboardStep1Hint"),
+          "open-external", AO.t("realModeOnboardGo")) +
+        step(2, AO.t("realModeOnboardStep2"), AO.t("realModeOnboardStep2Hint"),
+          "open-ai", AO.t("realModeOnboardGo")) +
+        step(3, AO.t("realModeOnboardStep3"), AO.t("realModeOnboardStep3Hint"),
+          "", "", true) +
+        '</div>';
     },
 
     async stopDemoAgent(options) {

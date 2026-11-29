@@ -1190,6 +1190,24 @@ html[data-theme="day"] .mission-next-card > b { color: #263a43; }
 .mission-form-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 7px; }
 .mission-form-body .mission-token-limit { margin-top: 7px; }
 .mission-form-body .mission-token-limit input { max-width: 260px; }
+.mission-form-body .mission-prompt-label textarea { min-height: 64px; font-size: 9px; }
+.mission-form-body .mission-advanced { margin-top: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); }
+.mission-form-body .mission-advanced > summary {
+  padding: 9px 12px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--muted);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  user-select: none;
+}
+.mission-form-body .mission-advanced > summary::-webkit-details-marker { display: none; }
+.mission-form-body .mission-advanced > summary::before { content: "▸ "; color: #b58cff; }
+.mission-form-body .mission-advanced[open] > summary { border-bottom: 1px solid var(--line); }
+.mission-form-body .mission-advanced[open] > summary::before { content: "▾ "; }
+.mission-form-body .mission-advanced-body { padding: 12px; }
+.mission-form-body .mission-advanced-body > label { display: flex; flex-direction: column; gap: 4px; margin-bottom: 9px; color: var(--muted); font-size: 7px; }
 .mission-real-mode-note {
   margin: 7px 0 !important;
   padding: 6px 8px;

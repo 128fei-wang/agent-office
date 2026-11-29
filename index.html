@@ -216,6 +216,7 @@
                 <h3 data-i18n="realModeTitle">真实运营模式</h3>
                 <p data-i18n="realModeDesc">本地模拟角色、剧本任务和演示 Agent 已停止。任务中心只使用真实外部 Agent。</p>
                 <p class="real-mode-note" data-i18n="realModeOfflineNote">外部 Agent 离线只表示没有心跳；创建任务后仍可由本机 AI 按分配身份执行。要真实外部执行，请启动对应连接器。</p>
+                <div class="real-mode-onboard" id="realModeOnboard" hidden></div>
                 <div class="real-mode-live" id="realModeLive"></div>
                 <div class="real-mode-agents" id="realModeAgents"></div>
                 <div class="real-mode-actions">
@@ -237,6 +238,15 @@
               <div>
                 <button type="button" class="primary" data-real-open-missions data-i18n="realModeOpenMissions">打开任务中心</button>
                 <button type="button" data-real-cover-open data-i18n="realModeOpenPanel">真实模式面板</button>
+              </div>
+            </div>
+            <div class="boss-task-bar" id="bossBar" hidden>
+              <div class="boss-task-bar-inner">
+                <span class="boss-task-bar-tag" data-i18n="bossBarTag">老板</span>
+                <input id="bossTaskInput" type="text" maxlength="60" autocomplete="off"
+                  spellcheck="false" data-i18n-placeholder="bossTaskPh"
+                  placeholder="发个任务，让 AI 团队去做…" aria-label="给 AI 团队发任务" />
+                <button id="bossTaskSend" class="btn primary" type="button" data-i18n="bossTaskSend">发任务</button>
               </div>
             </div>
           </div>

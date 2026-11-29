@@ -3127,28 +3127,16 @@
       if (isMission) {
         const sec = (k) => '<p class="mission-form-section">' + esc(this.t(k)) + '</p>';
         fields =
-          sec("missionSectionBasic") +
+          sec("missionSectionPrompt") +
           '<div class="mission-form-group">' +
           '<div class="mission-template-row"><span>' + esc(this.t("missionTemplates")) + '</span>' +
           this.missionTemplates().map((template) =>
             '<button type="button" data-mission-template="' + template.key + '">' +
             esc(template.label) + '</button>').join("") + '</div>' +
-          '<label>' + esc(this.t("missionTitleLabel")) + '<input name="title" maxlength="120" required placeholder="' +
-          esc(this.t("missionTitlePh")) + '" /></label>' +
-          '<label>' + esc(this.t("missionDescLabel")) + '<textarea name="description" rows="4" required placeholder="' +
-          esc(this.t("missionDescPh")) + '"></textarea></label>' +
-          '<label>' + esc(this.t("missionAcceptLabel")) + '<textarea name="acceptance" rows="2" placeholder="' +
-          esc(this.t("missionAcceptPh")) + '"></textarea></label>' +
-          '</div>' +
-          sec("missionSectionSchedule") +
-          '<div class="mission-form-group">' +
-          '<div class="mission-form-grid"><label>' + esc(this.t("missionPriority")) +
-          '<select name="priority"><option>P0</option><option selected>P1</option><option>P2</option></select></label>' +
-          '<label>' + esc(this.t("missionBudget")) + '<input name="budget" type="number" min="0" step="1" placeholder="0" /></label>' +
-          '<label>' + esc(this.t("missionDeadline")) + '<input name="deadline" type="date" /></label>' +
-          '<label>' + esc(this.t("missionScheduleAt")) + '<input name="scheduleAt" type="datetime-local" /></label></div>' +
-          '<p class="mission-note">' + esc(this.t("missionScheduleHint")) + '</p>' +
-          '<p class="mission-note">' + esc(this.t("missionTokenEstimateOnly")) + '</p>' +
+          '<label class="mission-prompt-label">' + esc(this.t("missionPromptLabel")) +
+          '<textarea name="description" rows="3" required placeholder="' +
+          esc(this.t("missionPromptPh")) + '"></textarea></label>' +
+          '<p class="mission-note">' + esc(this.t("missionPromptHint")) + '</p>' +
           '</div>' +
           sec("missionSectionAuto") +
           '<div class="mission-form-group">' +
@@ -3166,15 +3154,31 @@
           '<div class="mission-form-group">' +
           '<div class="mission-team-section" id="missionTeamPicker">' +
           this.renderTeamPickerHTML() + '</div>' +
+          '<p class="mission-note">' + esc(this.t("missionAutoTeamHint")) + '</p>' +
+          '</div>' +
+          '<details class="mission-advanced" data-mission-advanced>' +
+          '<summary>' + esc(this.t("missionAdvanced")) + '</summary>' +
+          '<div class="mission-advanced-body">' +
+          '<label>' + esc(this.t("missionTitleLabel")) + '<input name="title" maxlength="120" placeholder="' +
+          esc(this.t("missionTitlePhOpt")) + '" /></label>' +
+          '<label>' + esc(this.t("missionAcceptLabel")) + '<textarea name="acceptance" rows="2" placeholder="' +
+          esc(this.t("missionAcceptPh")) + '"></textarea></label>' +
+          '<div class="mission-form-grid"><label>' + esc(this.t("missionPriority")) +
+          '<select name="priority"><option>P0</option><option selected>P1</option><option>P2</option></select></label>' +
+          '<label>' + esc(this.t("missionBudget")) + '<input name="budget" type="number" min="0" step="1" placeholder="0" /></label>' +
+          '<label>' + esc(this.t("missionDeadline")) + '<input name="deadline" type="date" /></label>' +
+          '<label>' + esc(this.t("missionScheduleAt")) + '<input name="scheduleAt" type="datetime-local" /></label></div>' +
+          '<p class="mission-note">' + esc(this.t("missionScheduleHint")) + '</p>' +
+          '<p class="mission-note">' + esc(this.t("missionTokenEstimateOnly")) + '</p>' +
+          '<p class="mission-note">' + esc(this.t("missionBudgetHint")) + '</p>' +
           '<label>' + esc(this.t("missionFiles")) + '<input id="missionCreateFiles" type="file" multiple />' +
           '<div id="missionCreateFilesList" class="mission-form-files">' +
           this.formFiles.map(function (file, index) {
             return '<span class="mission-file-chip">' + esc(file.name) +
               ' <button type="button" data-form-file-remove="' + index + '">×</button></span>';
           }).join("") + '</div></label>' +
-          '<p class="mission-note">' + esc(this.t("missionAutoTeamHint")) + '</p>' +
-          '<p class="mission-note">' + esc(this.t("missionBudgetHint")) + '</p>' +
-          '</div>';
+          '</div>' +
+          '</details>';
       } else if (isGroup) {
         fields = '<label>' + esc(this.t("missionGroupName")) +
           '<input name="title" maxlength="120" placeholder="' + esc(this.t("missionGroupNamePh")) + '" /></label>' +
@@ -3495,9 +3499,12 @@
             });
           }
           const autoRun = data.get("autoRun") === "on" && !!this.ai.available;
+          const rawTitle = String(data.get("title") || "").trim();
+          const description = String(data.get("description") || "").trim();
+          const title = rawTitle || (description ? description.slice(0, 24) : "");
           const payload = {
-            title: String(data.get("title") || "").trim(),
-            description: String(data.get("description") || "").trim(),
+            title: title,
+            description: description,
             acceptance: String(data.get("acceptance") || "").trim(),
             priority: String(data.get("priority") || "P1"),
             budget: Number(data.get("budget") || 0),
@@ -3510,7 +3517,7 @@
             memberIds: team,
             preferredExecutors: preferred
           };
-          if (!payload.title || payload.description.length < 8) {
+          if (description.length < 8) {
             this.toast(this.t("missionFormInvalid"));
             this.formBusy = false;
             if (submit) { submit.disabled = false; submit.textContent = this.t("missionCreate"); }

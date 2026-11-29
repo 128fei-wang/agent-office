@@ -328,7 +328,53 @@
       syncDemoQuick();
     });
   }
-  document.addEventListener("agent-office:demo-change", syncDemoQuick);
+
+  // Boss bar: a first-class "send a task" affordance shown only in demo mode.
+  // It turns a brand-new visitor from a spectator into a user — one sentence
+  // and the local simulation picks the task up and works it.
+  const bossBar = document.getElementById("bossBar");
+  const bossTaskInput = document.getElementById("bossTaskInput");
+  const bossTaskSend = document.getElementById("bossTaskSend");
+
+  function syncBossBar() {
+    if (!bossBar) return;
+    const demoOn = !AO.DemoMode || AO.DemoMode.enabled;
+    bossBar.hidden = !demoOn;
+  }
+
+  function submitBossTask() {
+    if (!bossTaskInput) return;
+    const text = String(bossTaskInput.value || "").trim();
+    if (!text) {
+      if (bossTaskInput) bossTaskInput.focus();
+      return;
+    }
+    const result = engine.submitTask(text);
+    bossTaskInput.value = "";
+    renderer.render();
+    if (pixi) pixi.sync(engine.world, renderer.selectedId);
+    if (result && result.ok) {
+      renderer.toast(AO.t("bossTaskAccepted") || "已派给团队");
+    }
+  }
+
+  if (bossTaskSend) {
+    bossTaskSend.addEventListener("click", submitBossTask);
+  }
+  if (bossTaskInput) {
+    bossTaskInput.addEventListener("keydown", function (event) {
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        submitBossTask();
+      }
+    });
+  }
+  syncBossBar();
+
+  document.addEventListener("agent-office:demo-change", function () {
+    syncDemoQuick();
+    syncBossBar();
+  });
   document.addEventListener("agent-office:cover-change", syncDemoQuick);
 
   if (langBtn) {
