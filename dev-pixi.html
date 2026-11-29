@@ -301,6 +301,30 @@
       live.view = [renderer.app.view.width, renderer.app.view.height];
       check("renders without error", frames > 0);
 
+      // ---- cache bake regression (6330d84): bg/room are baked once into a
+      //      NEAREST texture, so pixels stay crisp at 1.0x AND at the 1.04x
+      //      camera push (no linear-filter grey edge). The cacheAsBitmap setter
+      //      early-returns on an unchanged value, so a rebuild must toggle
+      //      off->on (scene.bakeStatic) or a stale texture silently survives.
+      //      _cacheData is a Pixi internal, but it is stable in the vendored
+      //      v7.4.2 and this page is a test harness, not production code.
+      var bgTex = scene.bg._cacheData && scene.bg._cacheData.sprite && scene.bg._cacheData.sprite.texture;
+      var roomTex = scene.room._cacheData && scene.room._cacheData.sprite && scene.room._cacheData.sprite.texture;
+      check("bg baked into a single texture", !!bgTex);
+      check("room baked into a single texture", !!roomTex);
+      check("bg cache is NEAREST (no linear blur)", bgTex && bgTex.baseTexture.scaleMode === 0);
+      check("room cache is NEAREST (no linear blur)", roomTex && roomTex.baseTexture.scaleMode === 0);
+      var staleTex = roomTex;
+      scene.room.cacheAsBitmap = true; // same value -> Pixi early-return
+      renderer.app.renderer.render(renderer.app.stage);
+      var afterSame = scene.room._cacheData && scene.room._cacheData.sprite && scene.room._cacheData.sprite.texture;
+      check("same-value set does not re-bake (documents early-return)", afterSame === staleTex);
+      scene.room.cacheAsBitmap = false;
+      scene.room.cacheAsBitmap = true; // toggle -> fresh bake
+      renderer.app.renderer.render(renderer.app.stage);
+      var afterToggle = scene.room._cacheData && scene.room._cacheData.sprite && scene.room._cacheData.sprite.texture;
+      check("toggle off->on re-bakes a fresh texture (no stale cache)", afterToggle !== staleTex);
+
       // ---- lifecycle switch (gate 4 + regression #3: destroy must NOT
       //      destroy shared textures, and re-entry must not leave a 2nd canvas).
       var firstId = null, heldTex = null;

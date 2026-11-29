@@ -102,17 +102,23 @@ Acceptance on main: smoke **12/12**, `python3 -m unittest discover -s tests`
 
 - **Static layers are baked once (`cacheAsBitmap`).** The `bg` and `room`
   layers are `cacheAsBitmap`, so the ~30 background vector Graphics and the
-  furniture sprites rasterize once into a single NEAREST texture instead of
-  re-tessellating every frame. On software GL (SwiftShader) this ~3× the
-  sustained frame rate (headless full-step ~90 fps vs ~30, stable over 40 s)
-  at identical pixels — no resolution, fx or renderer change, so it is an
-  optimization, not a renderer downgrade. The earlier "30 s collapse" was
-  diagnosed as software-GL throttling; measurement shows the pure-CPU baseline
-  is flat (not thermal) and the scene is flat (no leak) — the win is purely
-  removing per-frame re-tessellation. A tight `render()`-only microbenchmark
-  still degrades under SwiftShader (a headless artifact, not reproducible in
-  the full step and absent on a real GPU), so real-GPU 30 s FPS remains an
-  M5 hardware check.
+  furniture sprites rasterize once into a single texture instead of
+  re-tessellating every frame. The bake is **NEAREST** (verified at runtime:
+  both cache textures report `scaleMode === 0`), so pixels stay crisp at 1.0×
+  and at the 1.04× camera push — no linear-filter grey edge. On software GL
+  (SwiftShader) the full-step frame rate ~3× (headless ~90 fps vs ~30 on a 5 s
+  sample) at identical pixels — no resolution, fx or renderer change, so it is
+  an optimization, not a renderer downgrade. A clean reproducible **30 s**
+  capture is not a headless number: SwiftShader + virtual-time budget pollute
+  the segments (a measured "30 s" loop ran 56 s wall with segments [377, 78]),
+  so "stable over 40 s" is not claimed and sustained 30 s FPS remains a
+  real-GPU M5 check. The earlier "30 s collapse" was diagnosed as software-GL
+  throttling; measurement shows the pure-CPU baseline is flat (not thermal)
+  and the scene is flat (no leak) — the win is purely removing per-frame
+  re-tessellation. The bake goes through `bakeStatic` (a `false`→`true`
+  toggle) because Pixi's setter early-returns on an unchanged value; that
+  guarantees a future resize / re-theme / second rebuild re-bakes instead of
+  showing a stale texture.
 - **Default is DOM.** Pixi is opt-in; there is no plan to flip the default
   until the M5 real-device pass is done.
 - The Pixi layer renders the actor/office world only; HUD, panels, chat and

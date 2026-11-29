@@ -368,6 +368,17 @@
     return sp;
   }
 
+  // Force (re-)bake a static layer into a single texture. cacheAsBitmap's
+  // setter early-returns on an unchanged value, so a second rebuild (resize,
+  // re-theme, re-rasterize) would silently keep the stale texture. Toggling
+  // off->on is the only way to invalidate it — Pixi uses this same idiom
+  // internally for cacheAsBitmapResolution / cacheAsBitmapMultisample changes.
+  function bakeStatic(layer) {
+    layer.cacheAsBitmap = false;
+    layer.cacheAsBitmap = true;
+    return layer;
+  }
+
   // ---------------------------------------------------------------------------
   // Public builder. Returns a controller with the scene graph + live-sync hooks.
   // ---------------------------------------------------------------------------
@@ -386,7 +397,7 @@
     // re-tessellated by the rasterizer every frame otherwise. Bake it once into
     // a single NEAREST texture so each frame draws one quad — identical pixels,
     // no resolution/fx/fallback change (this is not a "降级").
-    bg.cacheAsBitmap = true;
+    bakeStatic(bg);
 
     // Layer order is fixed: bg → room → actors → light → fx. Containers are
     // created empty up front so z-order never depends on async rasterization
@@ -466,7 +477,9 @@
       sortByDepth(room);
       // Furniture is static once placed; bake the room into one texture (a
       // single draw call) instead of re-drawing every sprite each frame.
-      room.cacheAsBitmap = true;
+      // bakeStatic (not a bare `= true`) so a future second rebuild can't
+      // leave a stale cache — the setter early-returns on an unchanged value.
+      bakeStatic(room);
       // The sprint board lives in the dedicated overlay layer (NOT room), so
       // this furniture rebuild can never destroy it. No null-out, no "guess
       // whether rebuild ate its child" — ownership is by container, not luck.
