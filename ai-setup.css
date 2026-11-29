@@ -252,6 +252,7 @@
 .ai-badge.detected { color: var(--cyan); border-color: rgba(85, 214, 194, 0.4); background: rgba(85, 214, 194, 0.08); }
 .ai-badge.ok { color: var(--green, #7bd88f); border-color: rgba(123, 216, 143, 0.35); }
 .ai-badge.warn { color: var(--amber); border-color: rgba(242, 181, 68, 0.32); }
+.ai-badge.recommended { color: var(--cyan); border-color: rgba(85, 214, 194, 0.45); background: rgba(85, 214, 194, 0.10); }
 
 .ai-picked {
   display: flex;

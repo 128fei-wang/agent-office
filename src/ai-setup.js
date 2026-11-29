@@ -173,6 +173,10 @@
       this.render();
       this.focusClose();
       await this.load();
+      if (!this.selectedId && !this.loadError) {
+        const preferred = this.providers.find(function (item) { return item.id === "deepseek"; });
+        if (preferred) this.choose(preferred.id);
+      }
     }
 
     close() {
@@ -402,6 +406,7 @@
 
     badges(provider) {
       const out = [];
+      if (provider.id === "deepseek") out.push('<span class="ai-badge recommended">' + esc(this.t("aiSetupRecommended")) + '</span>');
       if (provider.detected) out.push('<span class="ai-badge detected">' + esc(this.t("aiSetupDetected")) + '</span>');
       if (provider.local) out.push('<span class="ai-badge">' + esc(this.t("aiSetupLocalBadge")) + '</span>');
       if (provider.configured) out.push('<span class="ai-badge">' + esc(this.t("aiSetupConfiguredBadge")) + '</span>');

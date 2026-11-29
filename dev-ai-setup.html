@@ -21,17 +21,27 @@
     check('wizard opens',!$('#aiSetupRoot').hidden);
     check('three steps',$$('#aiSetupRoot .ai-step').length===3);
     check('three step labels',/选服务/.test($('#aiSetupRoot').textContent)&&/填连接/.test($('#aiSetupRoot').textContent)&&/测试启用/.test($('#aiSetupRoot').textContent));
-    const cards=$$('#aiSetupRoot [data-ai-provider]');
-    check('provider cards',cards.length>=5,cards.length+'');
-    if(!cards.length){finish();return;}
-    const picked=cards.find(c=>c.classList.contains('detected'))||cards[0];
-    const pickedName=(picked.querySelector('.ai-provider-copy b')||{}).textContent||'';
-    picked.click();await wait(200);
+    const autoAdvanced=!!$('#aiSetupRoot [name="aiModel"]');
+    let pickedName='DeepSeek';
+    if(autoAdvanced){
+      const p=setup.provider();
+      check('default provider is DeepSeek',!!(p&&p.id==='deepseek'),p&&p.id);
+      pickedName=(p&&(p.name||p.id))||'DeepSeek';
+    }else{
+      const cards=$$('#aiSetupRoot [data-ai-provider]');
+      check('provider cards',cards.length>=5,cards.length+'');
+      if(!cards.length){finish();return;}
+      const picked=cards.find(c=>c.classList.contains('detected'))||cards[0];
+      pickedName=(picked.querySelector('.ai-provider-copy b')||{}).textContent||'';
+      picked.click();await wait(200);
+    }
     check('step 2 connection form',!!$('#aiSetupRoot [name="aiModel"]')&&!!$('#aiSetupRoot [data-ai-setup-next]'));
     check('pricing fields rendered',!!$('#aiSetupRoot [name="aiPriceIn"]')&&!!$('#aiSetupRoot [name="aiPriceOut"]')&&!!$('#aiSetupRoot [name="aiPriceCurrency"]'));
     if($('#aiSetupRoot [name="aiPriceIn"]'))$('#aiSetupRoot [name="aiPriceIn"]').value='1';
     if($('#aiSetupRoot [name="aiPriceOut"]'))$('#aiSetupRoot [name="aiPriceOut"]').value='2';
     if($('#aiSetupRoot [name="aiPriceCurrency"]'))$('#aiSetupRoot [name="aiPriceCurrency"]').value='USD';
+    const keyField=$('#aiSetupRoot [name="aiKey"]');
+    if(keyField){keyField.value='sk-test-key';}
     check('picked provider shown',new RegExp(pickedName.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).test($('#aiSetupRoot').textContent));
     const next=$('#aiSetupRoot [data-ai-setup-next]');
     if(next){next.click();await wait(150);}

@@ -550,6 +550,7 @@ html[data-theme="day"] .mcp-row select { background: #fffaf2; border-color: #e0d
 .ai-blocked-card > b { width: 100%; color: var(--amber); font-size: 8px; }
 .ai-blocked-card > p { flex: 1; min-width: 180px; margin: 0; color: var(--muted); font-size: 7px; line-height: 1.5; }
 .ai-blocked-card .btn { flex: none; height: 25px; padding: 0 9px; font-size: 7px; }
+.ai-blocked-actions { display: flex; gap: 6px; align-items: center; }
 .ai-detected-note {
   margin: 7px 0 0;
   padding: 6px 8px;

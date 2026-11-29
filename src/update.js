@@ -4,6 +4,7 @@
   const AO = window.AgentOffice;
   const CHECK_KEY = "agent-office.update-check.v1";
   const AUTO_CHECK_MS = 6 * 60 * 60 * 1000;
+  const AI_HINT_DISMISS_KEY = "agent-office.ai-hint-dismissed.v1";
 
   function esc(value) {
     return String(value == null ? "" : value)
@@ -116,6 +117,9 @@
               if (self.external) self.external.open();
             } else if (aiAction === "test") {
               self.testProvider(aiButton.getAttribute("data-ai-provider"));
+            } else if (aiAction === "dismiss") {
+              try { localStorage.setItem(AI_HINT_DISMISS_KEY, "1"); } catch (err) {}
+              self.render();
             }
             return;
           }
@@ -661,6 +665,10 @@
         esc(this.t("realModeOpenMissions")) + '</button></div></div>';
     }
 
+    aiHintDismissed() {
+      try { return localStorage.getItem(AI_HINT_DISMISS_KEY) === "1"; } catch (err) { return false; }
+    }
+
     aiBlock() {
       if (!this.ai && !this.aiLoading && !this.aiError) return "";
       const ai = this.ai || { providers: [], available: false, provider: "" };
@@ -668,6 +676,7 @@
       const active = providers.find((item) => item.id === ai.provider) || null;
       const detected = providers.filter((item) => item.detected);
       const configuredCount = providers.filter((item) => item.configured).length;
+      const dismissed = this.aiHintDismissed();
       const state = ai.available ? this.t("aiAvailable") :
         (ai.configError ? this.t("aiConfigBroken") :
           (configuredCount ? this.t("aiConfiguredUnreachable") : this.t("aiUnavailable")));
@@ -689,9 +698,12 @@
         (active ? ' · ' + esc(active.name || active.id) : "") + '</b><p>' +
         esc(active ? (active.model || "") + (active.detected ? ' · ' + this.t("aiSetupDetected") : "") : this.t("aiAvailable")) +
         '</p></div></div>' :
-        '<div class="ai-blocked-card"><b>' + esc(this.t("aiUnavailable")) + '</b><p>' +
-        esc(this.t("aiSetupSub")) + '</p><button type="button" class="btn primary" data-ai-action="setup">' +
-        esc(this.t("aiSetupOpen")) + '</button></div>';
+        (dismissed ? "" :
+          '<div class="ai-blocked-card"><b>' + esc(this.t("aiUnavailable")) + '</b><p>' +
+          esc(this.t("aiSetupSub")) + '</p><div class="ai-blocked-actions">' +
+          '<button type="button" class="btn primary" data-ai-action="setup">' + esc(this.t("aiSetupOpen")) + '</button>' +
+          '<button type="button" class="btn ghost" data-ai-action="dismiss">' + esc(this.t("aiHintDismiss")) + '</button>' +
+          '</div></div>');
       const detectedNote = (!ai.available && detected.length) ?
         '<p class="ai-detected-note">' + esc(this.t("aiSetupDetectedHint", {
           env: detected[0].keyEnv || "environment"
