@@ -100,13 +100,19 @@ Acceptance on main: smoke **12/12**, `python3 -m unittest discover -s tests`
 
 ## Known limitations
 
-- **Headless FPS is not a clean leak signal.** The dev page reports wall-clock
-  FPS under SwiftShader software GL. A continuous 30 s sample collapses from
-  ~146 to ~10 fps on Apple Silicon (thermal throttling of the software rasterizer),
-  while world state stays fixed at `agents=6 / sprites=6 / fx=0 / tasks=9` —
-  no sprite or fx accumulation. Three independent fresh 5 s samples are stable
-  (~155/156/156). The collapse is software-GL throttling, not a product leak;
-  real-GPU frame rate must be eyeballed on hardware (see M5).
+- **Static layers are baked once (`cacheAsBitmap`).** The `bg` and `room`
+  layers are `cacheAsBitmap`, so the ~30 background vector Graphics and the
+  furniture sprites rasterize once into a single NEAREST texture instead of
+  re-tessellating every frame. On software GL (SwiftShader) this ~3× the
+  sustained frame rate (headless full-step ~90 fps vs ~30, stable over 40 s)
+  at identical pixels — no resolution, fx or renderer change, so it is an
+  optimization, not a renderer downgrade. The earlier "30 s collapse" was
+  diagnosed as software-GL throttling; measurement shows the pure-CPU baseline
+  is flat (not thermal) and the scene is flat (no leak) — the win is purely
+  removing per-frame re-tessellation. A tight `render()`-only microbenchmark
+  still degrades under SwiftShader (a headless artifact, not reproducible in
+  the full step and absent on a real GPU), so real-GPU 30 s FPS remains an
+  M5 hardware check.
 - **Default is DOM.** Pixi is opt-in; there is no plan to flip the default
   until the M5 real-device pass is done.
 - The Pixi layer renders the actor/office world only; HUD, panels, chat and

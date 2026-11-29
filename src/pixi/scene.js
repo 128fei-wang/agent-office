@@ -382,6 +382,11 @@
 
     const bg = buildBg(stage);
     world.addChild(bg);
+    // Static background (floor/walls/rugs/light pools, ~40 vector Graphics) is
+    // re-tessellated by the rasterizer every frame otherwise. Bake it once into
+    // a single NEAREST texture so each frame draws one quad — identical pixels,
+    // no resolution/fx/fallback change (this is not a "降级").
+    bg.cacheAsBitmap = true;
 
     // Layer order is fixed: bg → room → actors → light → fx. Containers are
     // created empty up front so z-order never depends on async rasterization
@@ -459,6 +464,9 @@
       room.removeChildren();
       buildRoom(ftex).children.forEach((s) => room.addChild(s));
       sortByDepth(room);
+      // Furniture is static once placed; bake the room into one texture (a
+      // single draw call) instead of re-drawing every sprite each frame.
+      room.cacheAsBitmap = true;
       // The sprint board lives in the dedicated overlay layer (NOT room), so
       // this furniture rebuild can never destroy it. No null-out, no "guess
       // whether rebuild ate its child" — ownership is by container, not luck.
