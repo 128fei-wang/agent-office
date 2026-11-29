@@ -227,6 +227,33 @@
 .update-result.ok { border-color: rgba(123, 216, 143, 0.38); }
 .update-result.ok b { color: var(--green); }
 
+.update-remote-note {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 2px 0 14px;
+  padding: 10px 12px;
+  border: 1px solid rgba(85, 214, 194, 0.28);
+  border-radius: 6px;
+  background: rgba(85, 214, 194, 0.05);
+}
+.update-remote-note .update-remote-icon {
+  color: var(--cyan);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.update-remote-note b {
+  display: block;
+  font-size: 9px;
+  color: var(--text);
+}
+.update-remote-note p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 8px;
+  line-height: 1.55;
+}
+
 .update-hint {
   margin: 10px 0 0;
   color: var(--muted);

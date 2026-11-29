@@ -81,6 +81,12 @@
         .replace(/\/+$/, "");
     }
 
+    isRemoteHost() {
+      const host = window.location.hostname || "";
+      if (!host) return false; // file:// 双击打开 = 本机
+      return ["127.0.0.1", "localhost", "::1"].indexOf(host) < 0;
+    }
+
     t(key, vars) {
       return AO.t(key, vars);
     }
@@ -625,11 +631,12 @@
       const options = agents.map((agent) =>
         '<option value="' + esc(agent.id) + '"' + (agent.id === this.mcpAgentId ? " selected" : "") + '>' +
         esc(agent.name || agent.id) + ' · ' + esc(agent.roleLabelZh || agent.role || "external") + '</option>').join("");
+      const remote = this.isRemoteHost();
       return '<div class="update-section update-mcp">' +
         '<div class="update-ai-head"><div><span>MCP DEPLOY</span><h3>' + esc(this.t("mcpTitle")) + '</h3></div>' +
-        '<b class="ai-status ' + (agents.length ? "ok" : "off") + '">' + esc(agents.length ? this.t("mcpReady") : this.t("mcpNoAgent")) + '</b></div>' +
+        '<b class="ai-status ' + (agents.length ? "ok" : "off") + '">' + esc(remote ? this.t("remotePreviewBadge") : (agents.length ? this.t("mcpReady") : this.t("mcpNoAgent"))) + '</b></div>' +
         '<p class="update-hint">' + esc(this.t("mcpHint")) + '</p>' +
-        (this.mcpError ? '<div class="update-result bad"><b>' + esc(this.t("mcpLoadError")) +
+        (this.mcpError && !remote ? '<div class="update-result bad"><b>' + esc(this.t("mcpLoadError")) +
           '</b><p>' + esc(this.mcpError) + '</p></div>' : "") +
         (this.mcpLoading ? '<div class="update-loading small"><div class="update-spinner"></div><span>' +
           esc(this.t("mcpLoading")) + '</span></div>' : "") +
@@ -677,6 +684,7 @@
       const detected = providers.filter((item) => item.detected);
       const configuredCount = providers.filter((item) => item.configured).length;
       const dismissed = this.aiHintDismissed();
+      const remote = this.isRemoteHost();
       const state = ai.available ? this.t("aiAvailable") :
         (ai.configError ? this.t("aiConfigBroken") :
           (configuredCount ? this.t("aiConfiguredUnreachable") : this.t("aiUnavailable")));
@@ -693,7 +701,8 @@
             esc(provider.id) + '">' + esc(this.t("aiTest")) + '</button>' : '') +
           '</div>';
       }).join("");
-      const readyCard = ai.available ?
+      const readyCard = remote ? "" :
+        (ai.available ?
         '<div class="ai-ready-card"><span>✓</span><div><b>' + esc(this.t("aiSetupSuccess")) +
         (active ? ' · ' + esc(active.name || active.id) : "") + '</b><p>' +
         esc(active ? (active.model || "") + (active.detected ? ' · ' + this.t("aiSetupDetected") : "") : this.t("aiAvailable")) +
@@ -703,17 +712,17 @@
           esc(this.t("aiSetupSub")) + '</p><div class="ai-blocked-actions">' +
           '<button type="button" class="btn primary" data-ai-action="setup">' + esc(this.t("aiSetupOpen")) + '</button>' +
           '<button type="button" class="btn ghost" data-ai-action="dismiss">' + esc(this.t("aiHintDismiss")) + '</button>' +
-          '</div></div>');
+          '</div></div>'));
       const detectedNote = (!ai.available && detected.length) ?
         '<p class="ai-detected-note">' + esc(this.t("aiSetupDetectedHint", {
           env: detected[0].keyEnv || "environment"
         })) + '</p>' : "";
       return '<div class="update-section update-ai">' +
         '<div class="update-ai-head"><div><span>AI SETTINGS</span><h3>' + esc(this.t("aiTitle")) + '</h3></div>' +
-        '<b class="ai-status ' + (ai.available ? "ok" : "off") + '">' + esc(state) +
-        (ai.provider ? ' · ' + esc(ai.provider) : '') + '</b></div>' +
+        '<b class="ai-status ' + (ai.available ? "ok" : "off") + '">' + esc(remote ? this.t("remotePreviewBadge") : state) +
+        (remote ? "" : (ai.provider ? ' · ' + esc(ai.provider) : '')) + '</b></div>' +
         '<p class="update-hint">' + esc(this.t("aiHint")) + '</p>' +
-        (this.aiError ? '<div class="update-result bad"><b>' + esc(this.t("aiLoadError")) +
+        (this.aiError && !remote ? '<div class="update-result bad"><b>' + esc(this.t("aiLoadError")) +
           '</b><p>' + esc(this.aiError) + '</p></div>' : "") +
         (this.aiLoading ? '<div class="update-loading small"><div class="update-spinner"></div><span>' +
           esc(this.t("aiLoading")) + '</span></div>' : "") +
@@ -786,13 +795,21 @@
       return html;
     }
 
+    remoteNotice() {
+      return '<div class="update-remote-note"><span class="update-remote-icon">◈</span>' +
+        '<div><b>' + esc(this.t("remotePreview")) + '</b><p>' +
+        esc(this.t("remotePreviewHint")) + '</p></div></div>';
+    }
+
     render() {
       if (!this.root || !this.isOpen) return;
       const data = this.data;
       const job = this.job;
       const busy = job && (job.status === "running" || job.status === "restarting" ||
         job.status === "reloading");
+      const remote = this.isRemoteHost();
       let body = "";
+      if (remote) body += this.remoteNotice();
       body += '<div class="update-versions">' +
         '<div><span>' + esc(this.t("updateCurrent")) + '</span><b>' +
         esc(data ? data.currentVersion : (job && job.currentVersion) || "—") + '</b></div>' +
@@ -805,7 +822,7 @@
         body += '<div class="update-loading"><div class="update-spinner"></div>' +
           '<span>' + esc(this.t("updateChecking")) + '</span></div>';
       }
-      if (this.error) {
+      if (this.error && !remote) {
         body += '<div class="update-result bad"><b>' + esc(this.t("updateError")) +
           '</b><p>' + esc(this.error) + '</p></div>';
       }
