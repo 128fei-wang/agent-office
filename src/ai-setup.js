@@ -14,6 +14,17 @@
     ollama: "OL"
   };
 
+  // 每个服务「去哪里拿 key」的官方控制台入口；本地服务（workbuddy/ollama）无需 key。
+  const KEY_SOURCES = {
+    deepseek: "https://platform.deepseek.com/api_keys",
+    gemini: "https://aistudio.google.com/apikey",
+    openai: "https://platform.openai.com/api-keys",
+    anthropic: "https://console.anthropic.com/settings/keys",
+    kimi: "https://platform.moonshot.cn/console/api-keys",
+    qwen: "https://dashscope.console.aliyun.com/apiKey",
+    doubao: "https://console.volcengine.com/ark"
+  };
+
   function esc(value) {
     return String(value == null ? "" : value)
       .replace(/&/g, "&amp;")
@@ -415,6 +426,15 @@
       return out.join("");
     }
 
+    keySourceHint(provider) {
+      const url = KEY_SOURCES[provider.id];
+      if (!url) return "";
+      const name = provider.name || provider.id;
+      return '<p class="ai-key-hint">' + esc(this.t("aiSetupGetKey")) + ' ' +
+        '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' +
+        esc(name) + ' ↗</a></p>';
+    }
+
     providerCard(provider) {
       const glyph = GLYPHS[provider.id] || String(provider.name || provider.id).slice(0, 2).toUpperCase();
       return '<button type="button" class="ai-provider-card' + (provider.detected ? ' detected' : '') +
@@ -468,6 +488,7 @@
             (provider.keyOptional ? ' aria-describedby="aiKeyOptional"' : '') + ' />' +
             (provider.keyOptional ? '<small id="aiKeyOptional">' + esc(this.t("aiSetupKeyOptional")) + '</small>' : '') +
             '</label>' : '') +
+          (!envMode ? this.keySourceHint(provider) : '') +
           '<label class="ai-field"><span>' + esc(this.t("aiSetupModel")) + '</span>' +
           '<input type="text" name="aiModel" value="' + esc(this.draft.model) + '" spellcheck="false" /></label>' +
           (baseVisible ? '<label class="ai-field"><span>' + esc(this.t("aiSetupBase")) + '</span>' +

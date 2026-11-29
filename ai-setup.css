@@ -323,6 +323,14 @@
 }
 .ai-field input:focus { border-color: rgba(85, 214, 194, 0.55); }
 .ai-field small { color: var(--muted-2); font-size: 9.5px; }
+.ai-key-hint {
+  margin: -5px 0 11px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+.ai-key-hint a { color: var(--cyan); text-decoration: none; }
+.ai-key-hint a:hover { text-decoration: underline; }
 .ai-advanced {
   margin: 2px 0 11px;
   padding: 8px 10px;
