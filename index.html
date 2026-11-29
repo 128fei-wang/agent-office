@@ -70,6 +70,7 @@
         </div>
         <div class="brand-copy">
           <h1>AGENT OFFICE</h1>
+          <small class="brand-version" id="appVersion" title="版本">v1.28.0</small>
           <p class="brand-tagline" data-i18n="tagline">看见 AI 团队，把事做完。</p>
           <small class="brand-proof" data-i18n="taglineProof">谁在干 · 干到哪 · 交付了什么</small>
         </div>
@@ -382,5 +383,13 @@
   <script src="src/pixi/scene.js?v=1.30.0"></script>
   <script src="src/pixi/renderer.js?v=1.30.0"></script>
   <script src="src/main.js?v=1.28.0"></script>
+  <script>
+    /* 显示实际运行版本（serve.py 注入 window.AGENT_OFFICE_VERSION）；
+       静态托管无注入时保留 index.html 里烘焙的 v1.28.0。 */
+    if (window.AGENT_OFFICE_VERSION) {
+      var v = document.getElementById("appVersion");
+      if (v) v.textContent = "v" + window.AGENT_OFFICE_VERSION;
+    }
+  </script>
 </body>
 </html>

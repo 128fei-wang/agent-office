@@ -41,6 +41,14 @@ def session_token():
         return ""
 
 
+def app_version():
+    """Read the running version from the repo VERSION file, or '' when absent."""
+    try:
+        return (Path.cwd() / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
 def is_public(path):
     """Return True when ``path`` (a URL path, no query string) may be served."""
     rel = unquote(path).lstrip("/")
@@ -70,14 +78,20 @@ class Handler(SimpleHTTPRequestHandler):
 
     def _serve_index(self):
         token = session_token()
+        version = app_version()
         try:
             data = (Path.cwd() / "index.html").read_text(encoding="utf-8")
         except OSError:
             self.send_error(404)
             return
+        inject = ""
         if token:
-            inject = ("<script>window.AGENT_OFFICE_SESSION = %s;</script>\n"
-                      % json.dumps(token))
+            inject += ("<script>window.AGENT_OFFICE_SESSION = %s;</script>\n"
+                       % json.dumps(token))
+        if version:
+            inject += ("<script>window.AGENT_OFFICE_VERSION = %s;</script>\n"
+                       % json.dumps(version))
+        if inject:
             head_close = data.lower().find("</head>")
             if head_close >= 0:
                 data = data[:head_close] + inject + data[head_close:]
