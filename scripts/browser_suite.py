@@ -182,16 +182,33 @@ def main():
     results = []
     bridge_specs = [spec for spec in specs if spec[1] in BRIDGE_PAGES]
     safe_specs = [spec for spec in specs if spec[1] not in BRIDGE_PAGES]
+    # SwiftShader pages share one software GL context; running them in the
+    # parallel pool makes the pixi page randomly time out when it loses the
+    # CPU/GL race. Keep CPU-only pages parallel, run GPU pages strictly one at
+    # a time. This is determinism, not a retry.
+    gpu_specs = [spec for spec in safe_specs
+                 if "--use-angle=swiftshader" in (spec[3] or [])]
+    cpu_specs = [spec for spec in safe_specs if spec not in gpu_specs]
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-            futures = [pool.submit(run_page, chrome, port, spec[0], spec[1],
-                                   spec[2], spec[3], args.budget, args.timeout)
-                       for spec in safe_specs]
-            for future in concurrent.futures.as_completed(futures):
-                row = future.result()
-                results.append(row)
-                print(("PASS  " if row["ok"] else "FAIL  ") + row["page"] +
-                      "  " + row["title"] + "  " + str(row["durationMs"]) + "ms", flush=True)
+        if cpu_specs:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+                futures = [pool.submit(run_page, chrome, port, spec[0], spec[1],
+                                       spec[2], spec[3], args.budget, args.timeout)
+                           for spec in cpu_specs]
+                for future in concurrent.futures.as_completed(futures):
+                    row = future.result()
+                    results.append(row)
+                    print(("PASS  " if row["ok"] else "FAIL  ") + row["page"] +
+                          "  " + row["title"] + "  " + str(row["durationMs"]) + "ms", flush=True)
+        if gpu_specs:
+            print("gpu: serial (%d page%s)" % (len(gpu_specs), "" if len(gpu_specs) == 1 else "s"),
+                  flush=True)
+        for spec in gpu_specs:
+            row = run_page(chrome, port, spec[0], spec[1], spec[2], spec[3],
+                           args.budget, args.timeout)
+            results.append(row)
+            print(("PASS  " if row["ok"] else "FAIL  ") + row["page"] +
+                  "  " + row["title"] + "  " + str(row["durationMs"]) + "ms", flush=True)
         for spec in bridge_specs:
             row = run_page(chrome, port, spec[0], spec[1], spec[2], spec[3],
                            args.budget, args.timeout)
