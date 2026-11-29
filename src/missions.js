@@ -3512,6 +3512,7 @@
             autoRun: autoRun,
             autoDiscuss: autoRun,
             scheduleAt: String(data.get("scheduleAt") || ""),
+            deadline: String(data.get("deadline") || ""),
             language: AO.lang,
             realOnly: this.realOnly(),
             memberIds: team,

@@ -61,6 +61,7 @@ pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radi
     check('no token cap field rendered',!form.elements.tokenBudget);
     check('token estimate note rendered',/Token 上限|预估|不设/.test(form.textContent));
     check('scheduled start field rendered',!!form.elements.scheduleAt);
+    check('deadline field rendered',!!form.elements.deadline);
     check('auto team preselected',checkedPicks.length>=2);
     const pickInfo=(id)=>(view.data.agents||[]).find(a=>a.id===id)||{};
     check('external agents recommended',checkedPicks.every(el=>pickInfo(el.getAttribute('data-team-agent')).source==='external'),
@@ -96,6 +97,7 @@ pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radi
       }
     }
     if(form.elements.autoRun)form.elements.autoRun.checked=false;
+    if(form.elements.deadline)form.elements.deadline.value='2030-01-15';
     await wait(1200);
     if(chosenKey)check('executor survives recommendation refresh',view.taskExecutors[chosenKey]===chosenAgent,
       chosenKey+'='+view.taskExecutors[chosenKey]+'/'+chosenAgent);
@@ -114,6 +116,7 @@ pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radi
     }
     check('mission created',!!mission,mission&&mission.id);
     if(!mission){finish();return;}
+    check('deadline carried through',mission.deadline==='2030-01-15',mission&&mission.deadline);
     check('group conversation created',!!mission.conversationId);
     check('auto tasks generated',(mission.tasks||[]).length>=4,'tasks='+(mission.tasks||[]).length);
     if(chosenKey&&chosenAgent){
