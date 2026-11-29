@@ -112,6 +112,20 @@
     celebrating: 0xf2b544   // amber  — 庆祝中
   };
 
+  // State → badge glyph colour (matches .agent-badge state rules in styles.css).
+  // Kept separate from STATE_COLORS because coffee/celebrating differ there.
+  const BADGE_COLORS = {
+    working: 0x55d6c2,
+    reviewing: 0xc9a0dc,
+    meeting: 0xf2b544,
+    blocked: 0xff6b6b,
+    coffee: 0xd9a56f,
+    celebrating: 0x7bd88f
+  };
+  function badgeColor(st) {
+    return BADGE_COLORS[st] != null ? BADGE_COLORS[st] : 0x55d6c2;
+  }
+
   function hex(c) {
     return (c >> 16 & 255) + "," + (c >> 8 & 255) + "," + (c & 255);
   }
@@ -767,52 +781,220 @@
   // Live actor layer (M2). Sprites are created/updated from world.agents.
   // ---------------------------------------------------------------------------
 
-  function buildDecoration(sp, agent, roleColor) {
-    const badge = new PIXI.Graphics();
-    badge.name = "badge";
-    const ring = new PIXI.Graphics();
-    ring.name = "ring";
-    sp.addChild(badge);
-    sp.addChild(ring);
-    sp._badge = badge;
-    sp._ring = ring;
-    sp._roleColor = roleColor;
+  // Character skin (M5 tier-2 "角色皮肤"). The DOM renderer wraps every agent
+  // in shadow + aura + elliptical selection ring + state badge + speech bubble
+  // + nametag + progress bar (render.js buildCharacters / updateCharacters and
+  // styles.css .agent-*). The rasterized sprite is scaled by agentScale and
+  // flips; the skin lives in UNSCALED decor containers so its text/glyphs stay
+  // crisp — matching the DOM, where the sprite is 44px and the skin is drawn in
+  // stage-space px, both scaled uniformly by the stage transform.
+  //
+  // node (foot at (0,0), +y down)
+  //   ├─ _under  (shadow, aura, ring)             — behind the sprite
+  //   ├─ _sprite (scaled, flips)                  — the rasterized agent
+  //   └─ _over   (badge, bubble, nametag, progress) — in front of the sprite
+
+  function makeNametag(name, roleColor) {
+    const nt = new PIXI.Container();
+    const bg = new PIXI.Graphics();
+    const text = makeText(name, 0, 0, {
+      size: 8.5, fill: 0xcfe0ef, ls: 0.5, weight: "400", ax: 0, ay: 0.5
+    });
+    nt.addChild(bg);
+    nt.addChild(text);
+    nt._bg = bg;
+    nt._text = text;
+    layoutNametag(nt, roleColor);
+    return nt;
   }
 
-  function updateDecoration(sp, agent, selectedId) {
-    const st = agent.state || "idle";
-    const sc = STATE_COLORS[st] != null ? STATE_COLORS[st] : STATE_COLORS.idle;
+  function layoutNametag(nt, roleColor) {
+    const nw = nt._text.width;
+    const dot = 4, gap = 4, padX = 5, bh = 12;
+    const bw = padX + dot + gap + nw + padX;
+    nt._bg.clear();
+    rect(nt._bg, -bw / 2, 0, bw, bh, 0x080e14, 0.82, 3, 0xffffff, 0.12);
+    nt._bg.beginFill(roleColor, 1);
+    nt._bg.drawCircle(-bw / 2 + padX + dot / 2, bh / 2, dot / 2);
+    nt._bg.endFill();
+    nt._text.x = -bw / 2 + padX + dot + gap;
+    nt._text.y = bh / 2;
+    nt.y = 2; // .nametag { top: 2px } — just below the feet
+  }
 
-    // Foot-anchored local space: (0,0) is the feet, texture head is at y≈-68.
-    // Badge rides just above the head; ring outlines head→feet.
-    const badge = sp._badge;
-    if (badge) {
-      badge.clear();
-      badge.beginFill(sc, 1);
-      badge.drawCircle(0, -72, 5);
-      badge.endFill();
+  function buildSkin(node, agent, roleColor) {
+    const under = new PIXI.Container();
+    under.name = "under";
+    const over = new PIXI.Container();
+    over.name = "over";
+
+    // shadow — soft ellipse under the feet (.agent-shadow)
+    const shadow = new PIXI.Graphics();
+    shadow.name = "shadow";
+    ellipse(shadow, 0, -2, 17, 4, 0x000000, 0.42);
+
+    // aura — role glow behind the body (.agent-aura); redrawn per state
+    const aura = new PIXI.Graphics();
+    aura.name = "aura";
+
+    // selection ring — ellipse at the feet (.agent-ring)
+    const ring = new PIXI.Graphics();
+    ring.name = "ring";
+
+    under.addChild(shadow);
+    under.addChild(aura);
+    under.addChild(ring);
+
+    // state badge — chip + glyph up-right of the head (.agent-badge)
+    const badge = new PIXI.Container();
+    badge.name = "badge";
+    badge._bg = new PIXI.Graphics();
+    badge._glyph = makeText("·", 0, 0, {
+      size: 8, fill: 0xffffff, ls: 0, weight: "700", ax: 0.5, ay: 0.5
+    });
+    badge.addChild(badge._bg);
+    badge.addChild(badge._glyph);
+    badge.x = 12;   // .agent-badge { left: 12px }
+    badge.y = -59;  // .agent-badge { top: -59px }
+
+    // speech bubble — above the head (.agent-bubble)
+    const bubble = new PIXI.Container();
+    bubble.name = "bubble";
+    bubble._bg = new PIXI.Graphics();
+    bubble._tail = new PIXI.Graphics();
+    bubble._text = makeText("", 0, 0, {
+      size: 11, fill: 0x17202b, ls: 0, weight: "600", ax: 0.5, ay: 0.5
+    });
+    bubble.addChild(bubble._bg);
+    bubble.addChild(bubble._tail);
+    bubble.addChild(bubble._text);
+    bubble.y = -56; // .agent-bubble { bottom: 56px }
+    bubble.visible = false;
+
+    // nametag — role dot + name, centred below the feet (.nametag)
+    const nametag = makeNametag(agent.name, roleColor);
+
+    // progress — thin bar below the feet, under the nametag (.agent-progress)
+    const progress = new PIXI.Graphics();
+    progress.name = "progress";
+    progress.visible = false;
+
+    over.addChild(badge);
+    over.addChild(bubble);
+    over.addChild(nametag);
+    over.addChild(progress);
+
+    node._under = under;
+    node._over = over;
+    node._aura = aura;
+    node._ring = ring;
+    node._badge = badge;
+    node._bubble = bubble;
+    node._nametag = nametag;
+    node._progress = progress;
+    node._roleColor = roleColor;
+  }
+
+  function layoutBubble(bubble) {
+    const tw = bubble._text.width;
+    const bw = tw + 14;
+    const bh = bubble._text.height + 8;
+    bubble._bg.clear();
+    rect(bubble._bg, -bw / 2, -bh, bw, bh, 0xf3eee2, 1, 6);
+    bubble._bg.lineStyle(2, 0x121a23, 1, 0.5);
+    bubble._bg.drawRoundedRect(-bw / 2, -bh, bw, bh, 6);
+    bubble._bg.lineStyle(0);
+    bubble._text.x = 0;
+    bubble._text.y = -bh / 2;
+    // tail — a small downward "V" at the bottom centre
+    bubble._tail.clear();
+    poly(bubble._tail, [-3, 0, 3, 0, 0, 5], 0xf3eee2, 1, 0x121a23, 1);
+  }
+
+  function updateSkin(node, agent, selectedId, taskMap, tick) {
+    const st = agent.state || "idle";
+    const roleColor = node._roleColor;
+
+    // --- aura ---
+    const aura = node._aura;
+    let auraColor = null, auraBase = 0;
+    if (st === "blocked") { auraColor = 0xff6b6b; auraBase = 0.7; }
+    else if (st === "celebrating") { auraColor = 0x7bd88f; auraBase = 0.6; }
+    else if (st === "working" || st === "reviewing" || st === "meeting") { auraColor = roleColor; auraBase = 0.55; }
+    aura.clear();
+    if (auraColor != null) {
+      // concentric ellipses approximate the radial-gradient centre glow
+      ellipse(aura, 0, -22, 7, 6, auraColor, 0.30);
+      ellipse(aura, 0, -22, 15, 12, auraColor, 0.16);
+      ellipse(aura, 0, -22, 23, 18, auraColor, 0.09);
+      ellipse(aura, 0, -22, 30, 24, auraColor, 0.04);
+    }
+    aura.alpha = auraBase;
+    aura.visible = auraBase > 0;
+
+    // --- selection ring ---
+    const ring = node._ring;
+    ring.clear();
+    if (agent.id === selectedId) {
+      ring.lineStyle(4, roleColor, 0.18, 0.5);
+      ring.drawEllipse(0, -2, 20, 6);
+      ring.lineStyle(2, roleColor, 0.85, 0.5);
+      ring.drawEllipse(0, -2, 20, 6);
+      ring.lineStyle(0);
     }
 
-    const ring = sp._ring;
-    if (ring) {
-      ring.clear();
-      if (agent.id === selectedId) {
-        ring.lineStyle(2, sp._roleColor, 1, 0.5);
-        ring.drawRoundedRect(-22, -70, 44, 72, 4);
-        ring.lineStyle(0);
-      }
+    // --- state badge ---
+    const badge = node._badge;
+    badge._glyph.text = AO.STATE_BADGES[st] || "·";
+    badge._glyph.tint = badgeColor(st);
+    const bw = Math.max(15, badge._glyph.width + 6);
+    badge._bg.clear();
+    rect(badge._bg, 0, 0, bw, 15, 0x0a1118, 0.92, 4, 0xffffff, 0.16);
+    badge._glyph.x = bw / 2;
+    badge._glyph.y = 7.5;
+
+    // --- speech bubble ---
+    const bubble = node._bubble;
+    const showBubble = !!agent.bubble && agent.bubbleUntil > (tick || 0);
+    if (showBubble && bubble._text.text !== agent.bubble) {
+      bubble._text.text = agent.bubble;
+      layoutBubble(bubble);
+    }
+    bubble.visible = showBubble;
+
+    // --- progress bar ---
+    const progress = node._progress;
+    const task = agent.taskId && taskMap ? taskMap[agent.taskId] : null;
+    const showProgress = !!task && (st === "working" || st === "reviewing");
+    progress.clear();
+    progress.visible = showProgress;
+    if (showProgress) {
+      rect(progress, -17, 18, 34, 3, 0x060e14, 0.7, 1.5);
+      const pct = st === "reviewing" ? 100 :
+        Math.max(0, Math.min(100, Number(task.progress) || 0));
+      const fw = 34 * pct / 100;
+      if (fw > 0) rect(progress, -17, 18, fw, 3, roleColor, 1, 1.5);
     }
   }
 
   function makeAgentSprite(agent, tex, agentScale) {
-    const sp = new PIXI.Sprite(tex.texture);
-    sp.anchor.set(0.5, 1); // foot at (x, y)
-    sp.roundPixels = true;
-    sp._agentId = agent.id;
+    const node = new PIXI.Container();
+    node.name = "agent";
+    node._agentId = agent.id;
+
     const role = AO.ROLES[agent.role] || { color: "#55d6c2" };
-    buildDecoration(sp, agent, colorToInt(role.color));
+    buildSkin(node, agent, colorToInt(role.color));
+
+    const sp = new PIXI.Sprite(tex.texture);
+    sp.anchor.set(0.5, 1); // foot at (0, 0)
+    sp.roundPixels = true;
     sp.scale.set(agentScale, agentScale);
-    return sp;
+    node._sprite = sp;
+
+    node.addChild(node._under);
+    node.addChild(sp);
+    node.addChild(node._over);
+    return node;
   }
 
   // Force (re-)bake a static layer into a single texture. cacheAsBitmap's
@@ -853,10 +1035,10 @@
     world.addChild(dressing);
     bakeStatic(dressing);
 
-    // Layer order is fixed: bg → dressing → room → actors → light → fx. Containers are
-    // created empty up front so z-order never depends on async rasterization
-    // timing. Light sits above actors (washes them) and below fx (moments draw
-    // on top of the wash).
+    // Layer order is fixed: bg → dressing → room → overlay → ambience → actors →
+    // light → fx. Containers are created empty up front so z-order never depends
+    // on async rasterization timing. Light sits above actors (washes them) and
+    // below fx (moments draw on top of the wash).
     const room = new PIXI.Container(); room.name = "roomLayer";
     const actors = new PIXI.Container(); actors.name = "actorLayer";
     const fx = new PIXI.Container(); fx.name = "fxLayer";
@@ -868,6 +1050,19 @@
     const overlay = new PIXI.Container(); overlay.name = "overlayLayer";
     world.addChild(room);
     world.addChild(overlay);
+
+    // M5 tier-2: ambience (dust/beams/monitors/projector/steam/scan/roomba/
+    // pendants) sits between overlay and actors — the DOM's ambienceLayer sits
+    // between officeLayer and charLayer. Optional: when ambience.js isn't
+    // loaded (M2 sync-only harness), the scene just skips the layer.
+    const ambience = (AO.PixiAmbience && AO.PixiAmbience.create)
+      ? AO.PixiAmbience.create(world, {
+        reducedMotion: !!opts.reducedMotion,
+        enabled: opts.fxEnabled !== false   // ?fx=off hides ambience, like the DOM
+      })
+      : null;
+    if (ambience) world.addChild(ambience.container);
+
     world.addChild(actors);
 
     // M3: lighting + camera + fx controllers. These are optional — when the
@@ -916,6 +1111,7 @@
       onSelect: null,
       camera: camera,
       lighting: lighting,
+      ambience: ambience,
       fx: moments
     };
 
@@ -942,19 +1138,34 @@
     });
 
     // Secretary — a static NPC (not part of world.agents), same as the DOM
-    // layer's `.npc.secretary`. Not selectable.
+    // layer's `.npc.secretary`. Not selectable: shadow + sprite + nametag only
+    // (no aura/badge/bubble/progress — matches buildCharacters' npc branch).
     if (AO.SECRETARY) {
       AO.PixiAssets.rasterizeAgent(AO.SECRETARY, px).then((r) => {
+        const secRole = AO.ROLES[AO.SECRETARY.role] || { color: AO.SECRETARY.shirt };
+        const roleColor = colorToInt(secRole.color);
+        const node = new PIXI.Container();
+        node.name = "secretary";
+        node._agentId = "sec";
+
+        const shadow = new PIXI.Graphics();
+        ellipse(shadow, 0, -2, 17, 4, 0x000000, 0.42);
+
         const sp = new PIXI.Sprite(r.texture);
         sp.anchor.set(0.5, 1);
         sp.scale.set(agentScale, agentScale);
         sp.roundPixels = true;
-        sp.x = AO.SECRETARY.x;
-        sp.y = AO.SECRETARY.y;
-        sp._depth = AO.SECRETARY.y;
-        sp._agentId = "sec";
-        controller.secSprite = sp;
-        actors.addChild(sp);
+
+        const nametag = makeNametag(AO.SECRETARY.name + " · EA", roleColor);
+
+        node.addChild(shadow);
+        node.addChild(sp);
+        node.addChild(nametag);
+        node.x = AO.SECRETARY.x;
+        node.y = AO.SECRETARY.y;
+        node._depth = AO.SECRETARY.y;
+        controller.secSprite = node;
+        actors.addChild(node);
         sortByDepth(actors);
       });
     }
@@ -980,22 +1191,29 @@
       this.lastWorld = worldState;
       if (selectedId != null) this.selectedId = selectedId;
 
+      const taskMap = {};
+      if (Array.isArray(worldState.tasks)) {
+        worldState.tasks.forEach((t) => { taskMap[t.id] = t; });
+      }
+
       worldState.agents.forEach((a) => {
         this.ensureAgentTexture(a);
         const tex = this.textures[a.id];
         if (!tex) return; // rasterizing — appears next tick
-        let sp = this.sprites[a.id];
-        if (!sp) {
-          sp = makeAgentSprite(a, tex, agentScale);
-          this.sprites[a.id] = sp;
-          actors.addChild(sp);
+        let node = this.sprites[a.id];
+        if (!node) {
+          node = makeAgentSprite(a, tex, agentScale);
+          this.sprites[a.id] = node;
+          actors.addChild(node);
         }
-        sp.x = Math.round(a.x);
-        sp.y = Math.round(a.y);
-        sp._depth = a.y;
-        sp.scale.x = (a.flip ? -1 : 1) * agentScale;
-        sp.scale.y = agentScale;
-        updateDecoration(sp, a, this.selectedId);
+        node.x = Math.round(a.x);
+        node.y = Math.round(a.y);
+        node._depth = a.y;
+        // Only the rasterized sprite flips; the skin (nametag/bubble/badge)
+        // must stay readable, matching the DOM `.flip .sprite` rule.
+        node._sprite.scale.x = (a.flip ? -1 : 1) * agentScale;
+        node._sprite.scale.y = agentScale;
+        updateSkin(node, a, this.selectedId, taskMap, worldState.tick);
       });
 
       const seen = {};
@@ -1064,9 +1282,13 @@
 
     controller.refreshDecoration = function () {
       if (!this.lastWorld) return;
+      const taskMap = {};
+      if (Array.isArray(this.lastWorld.tasks)) {
+        this.lastWorld.tasks.forEach((t) => { taskMap[t.id] = t; });
+      }
       this.lastWorld.agents.forEach((a) => {
-        const sp = this.sprites[a.id];
-        if (sp) updateDecoration(sp, a, this.selectedId);
+        const node = this.sprites[a.id];
+        if (node) updateSkin(node, a, this.selectedId, taskMap, this.lastWorld.tick);
       });
     };
 
@@ -1078,11 +1300,13 @@
 
     controller.hitTest = function (screenX, screenY) {
       // getBounds() is camera-agnostic (includes world position/scale), so we
-      // can compare directly against the app.view pixel space.
+      // can compare directly against the app.view pixel space. Hit-test the
+      // sprite only (not the skin) to keep click targets tidy — the DOM uses a
+      // dedicated 48×62 .agent-hit box, and the 44×53 sprite bounds are close.
       let best = null;
       for (const id in this.sprites) {
-        const sp = this.sprites[id];
-        const b = sp.getBounds();
+        const node = this.sprites[id];
+        const b = node._sprite ? node._sprite.getBounds() : node.getBounds();
         if (screenX >= b.x && screenX <= b.x + b.width &&
             screenY >= b.y && screenY <= b.y + b.height) {
           best = id; // later children draw on top; iterate keeps the last hit
@@ -1098,6 +1322,7 @@
     // headless harness for deterministic verification.
     controller.update = function (dt) {
       if (this.camera) this.camera.update(dt);
+      if (this.ambience) this.ambience.update(dt);
       if (this.fx) this.fx.update(dt);
       return this;
     };
