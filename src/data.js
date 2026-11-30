@@ -37,6 +37,22 @@
 
   const AO = (window.AgentOffice = window.AgentOffice || {});
 
+  // Direct navigation (download links, <img>) cannot send the browser-session
+  // header that fetch uses. The bridge accepts the same token as ?session=,
+  // so append it only for loopback URLs.
+  AO.withSession = function (url) {
+    try {
+      const token = window.AGENT_OFFICE_SESSION;
+      if (!token) return url;
+      const parsed = new URL(url, location.href);
+      if (!/^(127\.0\.0\.1|localhost|\[::1\])$/.test(parsed.hostname)) return url;
+      parsed.searchParams.set("session", token);
+      return parsed.toString();
+    } catch (err) {
+      return url;
+    }
+  };
+
   AO.STAGE = { w: 1000, h: 620 };
 
   AO.ROLES = {

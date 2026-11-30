@@ -4,7 +4,7 @@
 
 # Agent Office
 
-[English](README.en.md) · [架构](docs/ARCHITECTURE.md) · [品牌标识](docs/BRAND.md) · [星环大屏](docs/STAR_RING.md) · [外部 Agent 配对](docs/PAIRING.md) · [模型 API](docs/PROVIDERS.md) · [AI 三步接入](docs/AI_SETUP.md) · [任务委派](docs/TASK_DELEGATION.md) · [一人公司](docs/COMPANY_OS.md) · [任务工作台](docs/MISSIONS.md) · [默认工作流](docs/WORKFLOW.md) · [聊天工作台](docs/CHAT_UI.md) · [团队记忆](docs/MEMORY.md) · [Token 与模型调用](docs/USAGE.md) · [交付验证](docs/VERIFICATION.md) · [MCP 部署](docs/MCP.md) · [2026 趋势](docs/TRENDS.md) · [动画状态机](docs/ANIMATION.md) · [使用指南](docs/GUIDE.md) · [布局说明](docs/LAYOUT.md) · [自行升级](docs/UPGRADING.md) · [事件协议](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
+[English](README.en.md) · [架构](docs/ARCHITECTURE.md) · [品牌标识](docs/BRAND.md) · [星环大屏](docs/STAR_RING.md) · [外部 Agent 配对](docs/PAIRING.md) · [模型 API](docs/PROVIDERS.md) · [AI 三步接入](docs/AI_SETUP.md) · [任务委派](docs/TASK_DELEGATION.md) · [一人公司](docs/COMPANY_OS.md) · [任务工作台](docs/MISSIONS.md) · [默认工作流](docs/WORKFLOW.md) · [交付包](docs/DELIVERY.md) · [聊天工作台](docs/CHAT_UI.md) · [团队记忆](docs/MEMORY.md) · [Token 与模型调用](docs/USAGE.md) · [交付验证](docs/VERIFICATION.md) · [MCP 部署](docs/MCP.md) · [2026 趋势](docs/TRENDS.md) · [动画状态机](docs/ANIMATION.md) · [使用指南](docs/GUIDE.md) · [布局说明](docs/LAYOUT.md) · [自行升级](docs/UPGRADING.md) · [事件协议](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
@@ -48,25 +48,6 @@ python3 serve.py 5173
 python3 bridge.py          # 外部 Agent bridge，127.0.0.1:8787
 ```
 
-## 真正的电商运营系统（Shop Ops）
-
-如果你要的是能直接操作的系统，而不是又一份方案：**`shop-ops/` 是独立可启动的电商运营系统**。
-
-```bash
-python3 shop-ops/server.py --open
-# 打开 http://127.0.0.1:8790
-```
-
-也可以在 Agent Office 左侧点 **「电商」**：bridge 会自动启动本地 Shop Ops，再打开同一地址；已启动时直接复用。
-
-包含选品评分、商品详情页 5 屏编辑与实时预览、内容种草、投放计划、首周复盘（CTR/CVR/AOV/自然流量/ROI、CSV 导出）、改价审批、回写队列、SHA-256 审计链和对账差异。数据保存在本地 SQLite，零第三方依赖，不联网。
-
-预算审批被驳回时，系统只把投放切到 **自然流量兜底**，不会停掉整个任务；这一点也修进了 bridge 的自动执行逻辑：驳回 spend/login/authorization 只阻塞依赖任务，其余任务继续。
-
-![Shop Ops 电商运营系统](docs/screenshots/shop-ops.png)
-
-详见 [shop-ops/README.md](shop-ops/README.md)。
-
 ## 默认任务执行标准：多 Agent 工作流 v2.0
 
 从这一版起，**每个新建任务默认启用 `multi-agent-v2`**，不是文档建议，而是写进任务数据和执行提示的默认标准：
@@ -92,6 +73,7 @@ python3 shop-ops/server.py --open
 - **星环大屏**：`starring.html` 全屏作业视图。章鱼触手抓任务、蜘蛛丝连协作、神经脉冲回传核心；任务、Agent、事件围绕 Mission Core 形成可旋转星环。真实 bridge 可用时显示 LIVE ORBIT，离线时明确切到 DEMO ORBIT。
 - **可验证交付**：真实任务显示文件哈希、语法/结构检查、通过/未验证/失败和真实 diff；失败交付会阻塞任务；可手动在 macOS seatbelt / Linux bubblewrap 沙箱里运行 Python/Node 测试，并生成可验证的本机签名证据回执。
 - **可追溯（演示模式）**：每个 agent 认领了什么、调用了哪个 skill/tool、改了哪个文件哪几行、提交/评审/返工/阻塞的完整时间线，都能点开看。
+- **交付包**：任务详情把多 Agent 的产物组装成可下载项目包（`DELIVERY.md` + `MANIFEST.json`），显示文件数、参与 Agent、运行入口、多版本选择和交付警告；没有文件的任务明确显示「未交付」，不再只给一堆散落附件。
 - **可审计**：每个任务带基础工作检查清单（测试、无障碍、性能、安全、回滚、监控…）；审计面板实时汇总「已覆盖 / 风险 / 遗漏 / 待验证」，并给出补齐建议。
 - **可导出**：一键导出 Markdown 审计报告或 JSON 原始证据，包含任务、agent、技能、文件行号、评审与遗漏项。
 - **两个场景**：「产品发布冲刺」和「支付事故响应」。

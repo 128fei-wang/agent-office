@@ -28,6 +28,16 @@ Open **任务 / TASKS** in the top bar or use `?missions=1`.
 
 ![Usage evaluation](screenshots/missions-eval.jpg)
 
+## Delivery package
+
+Mission artifacts stay per-task for audit, but the mission detail also assembles
+them into one delivery folder: normalized paths, newest/substantial version per
+path, boss source files, the workflow contract, `DELIVERY.md`, `MANIFEST.json`
+and run hints. The overview shows a `DELIVERY PACKAGE` card with ready/partial/empty
+status, file/task/agent/code counts, entry point and warnings; `GET
+/missions/<id>/delivery.zip` downloads the assembled project. See
+[DELIVERY.md](DELIVERY.md).
+
 ## Task charter
 
 Every mission freezes a charter on creation:

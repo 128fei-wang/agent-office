@@ -81,20 +81,30 @@
 - **验收**：`tests/test_starring.py` 7 项通过；`starring.html?e2e=1` 在 Chromium 中自检 **15 项**全部 PASS（模型、Agent、任务、links、HUD、canvas 像素、source label、crawler、multi-lane flow、web streams、orbit motes、bloom、atmosphere）；browser suite `--pages starring.html` PASS。实时链路用临时 bridge + 临时 state clone 验证，原 missions 未改动。
 - **仍不声称**：Canvas 2D 本地大屏，不是 WebGL/VR、历史回放或视频墙；实时模式要求本机 bridge/session 和 5173/5174 origin。
 
-### 验收复审：可发现性与可读性（1.28.x）
+### 多 Agent 任务交付包（1.28.x）
 
-- **Shop Ops 进入产品导航**：左侧「电商」按钮、创建抽屉「电商运营系统」和命令面板都能调用浏览器专用 `/shop-ops/start`；bridge 先探活，已运行则复用，未运行则 `start_new_session` 启动，端口被其他服务占用时明确报错，不误开别的页面。
-- **引导文案**：删除已废弃的「Token 上限」说法，改为多 Agent 工作流 v2.0 + Token 预估；工具步骤补充星环与电商入口。
+- **问题**：任务产物以随机前缀散落在 uploads，重复版本和占位文件混在一起；用户下载 `deliverables.zip` 后仍不知道团队做了什么，也不知道从哪里运行。
+- **组装**：新增 `delivery.py`，按路径归一化（去掉 `files/` 前缀）、选择最新且非占位版本、跳过密钥/路径穿越、把老板上传资料放入 `source/`、工作流契约放入 `workflow/`，生成 `DELIVERY.md`、`MANIFEST.json` 和（缺失时）`README.md`。
+- **可见**：任务概览显示 DELIVERY 卡片：ready/partial/empty、文件/任务/Agent/代码数、入口、运行提示、多版本说明和警告；`delivery.zip` 下载真实组装包。
+- **下载鉴权修复**：`<a href>`/`<img>` 无法发送 session header，之前会 401；新增 `AO.withSession`，任务附件、图片、聊天附件、交付包下载都自动带 `?session=`。
+- **实证**：`msn-784765f7` 组装出 **44 个唯一文件 / 9 个任务 / 6 个 Agent**，包含 `src/index.js`、`src/adapters/*`、测试、发布脚本和老板上传的 docx；`msn-831800fe` 明确显示「未交付」。
+- **验收**：`tests/test_delivery.py` 5 项通过；真实 `delivery.zip` 102KB、47 entries，含 `DELIVERY.md`、`MANIFEST.json`、`source/`；真实 UI 检查 7 项通过；下载链接含 session。
+- **仍不声称**：组装不执行代码、不自动补缺失入口；`partial` 不等于可运行系统。
+
+### 验收复审：平台边界与可读性（1.28.x）
+
+- **产品边界纠正**：电商运营系统被错误做成平台导航模块；现已从左侧 rail、功能抽屉、命令面板、bridge 路由和主 README 撤下。它只作为独立示例交付物保留在 `examples/ecommerce-ops/`，不再代表 Agent Office 的功能。
+- **引导文案**：删除已废弃的「Token 上限」说法，改为多 Agent 工作流 v2.0 + Token 预估；工具步骤不再宣传电商入口。
 - **旧任务**：标准面板的 legacy 标记从 `STANDARD v2.0` 改为 `LEGACY · V2.0 OFF`，避免误读为已启用。
 - **旧报告可读性**：历史报告里嵌在字符串中的 JSON 风险/证据会在 UI 中展开为「ID · [等级] · 描述」，不再直接显示原始 JSON。
-- **验收**：`tests/test_shop_ops.py` 8 项通过；`src/shop-ops.js`、`shell.js`、`i18n.js` JavaScriptCore 语法通过；静态检查包含 `data-shop-ops`、脚本入口、抽屉动作和 bridge 路由。
+- **验收**：`tests/test_shop_ops.py` 6 项通过（独立示例，不涉及平台导航）；`shell.js`、`i18n.js`、`missions.js` JavaScriptCore 语法通过。
 
-### Shop Ops 可运行电商系统（1.28.x）
+### Shop Ops 示例交付物（1.28.x，不是平台内置功能）
 
-- **可启动**：`python3 shop-ops/server.py --open`，默认 `http://127.0.0.1:8790`；Python 标准库 + SQLite，无第三方依赖、无外部资源。
+- **可启动**：`python3 examples/ecommerce-ops/server.py --open`，默认 `http://127.0.0.1:8790`；仅作为示例交付物，不在 Agent Office 导航或 bridge 中注册。
 - **可用功能**：选品评分/状态、详情页 5 屏编辑与预览、内容草稿/发布、投放计划与预算审批、首周复盘与 CSV、改价审批、回写重试、SHA-256 审计链、对账差异只读。
 - **针对真实事故**：首周投放预算被驳回后，Shop Ops 自动把计划转成 `organic_fallback`（0 预算）；bridge 的 `resume_mission_after_approval` 也改为驳回 spend/login/authorization 只阻塞相关任务，其他任务继续，只有 decision 驳回仍暂停等待新方向。
-- **验收**：`tests/test_shop_ops.py` 8 项通过（临时数据库，含 bridge 探活）；`tests/test_bridge.py::test_rejected_spend_gate_continues_other_tasks` 通过。
+- **验收**：`tests/test_shop_ops.py` 6 项通过（临时数据库，独立示例）；`tests/test_bridge.py::test_rejected_spend_gate_continues_other_tasks` 通过。
 - **真实浏览器 UI 验收（2026-11-30）**：headless Chromium/CDP 驱动真实页面，20/20 通过——七个标签页、表单新建 SKU、5 屏详情保存与预览、内容草稿转可发布、0 预算投放、复盘数据保存、改价审批（599→579）、回写重试、重试上限、SHA-256 审计链。
 
 - **仍不声称**：本地单用户系统，没有真实平台账号、支付/登录、多租户或生产级电商中台；真实平台 API 需要另行授权配置。

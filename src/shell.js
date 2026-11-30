@@ -157,12 +157,6 @@
         const button = document.getElementById(id);
         if (button) button.click();
       };
-      if (action === "shop-ops") {
-        this.close();
-        if (AO.ShopOps) AO.ShopOps.open();
-        else this.renderer.toast("电商运营系统未加载，请刷新页面");
-        return;
-      }
       if (action === "mission-center") {
         this.close();
         click("missionBtn");
@@ -703,7 +697,7 @@
         },
         {
           title: "工具与升级",
-          body: "工具面板包含 AI 设置、MCP、演示开关、本地升级包和自动升级；左侧「星环」打开大屏，「电商」自动启动电商运营系统。按 ? 可以随时打开本指南。",
+          body: "工具面板包含 AI 设置、MCP、演示开关、本地升级包和自动升级；左侧「星环」打开大屏。按 ? 可以随时打开本指南。",
           action: "tools", label: "打开工具"
         },
         {
@@ -744,7 +738,7 @@
         },
         {
           title: "Tools and updates",
-          body: "The Tools panel contains AI setup, MCP, the demo switch, manual update and automatic update. The left rail opens Star Ring and starts Shop Ops on demand. Press ? to open this guide at any time.",
+          body: "The Tools panel contains AI setup, MCP, the demo switch, manual update and automatic update. The left rail opens Star Ring. Press ? to open this guide at any time.",
           action: "tools", label: "Open tools"
         },
         {
@@ -950,9 +944,6 @@
       this.add(list, "✦ 星环大屏", "✦ Star Ring", "章鱼 / 蜘蛛 / 神经网络星环",
         "Octopus / spider / neural star ring", "star ring 星环 大屏",
         function () { window.open("starring.html", "_blank", "noopener"); });
-      this.add(list, "▦ 电商运营系统", "▦ Shop Ops", "选品、详情、投放、复盘、审计",
-        "Selection, detail, campaigns, review, audit", "shop ops 电商 运营 选品 复盘 审计",
-        function () { if (AO.ShopOps) AO.ShopOps.open(); });
       this.add(list, "◉ Boss Inbox", "◉ Boss Inbox", "待处理审批与历史",
         "Pending approvals and history", "approval inbox 审批 老板",
         function () {

@@ -58,6 +58,10 @@ try:
 except Exception:  # the standard is optional for old installations
     workflow_standard = None
 try:
+    import delivery as delivery_engine
+except Exception:  # delivery packaging is optional for old installations
+    delivery_engine = None
+try:
     import verification as verification_engine
 except Exception:  # verification is optional for old installations
     verification_engine = None
@@ -83,6 +87,8 @@ STATE_DIR = Path(os.environ.get("BRIDGE_STATE_DIR") or (Path.home() / ".agent-of
 STATE_FILE = Path(os.environ.get("BRIDGE_STATE") or (STATE_DIR / "bridge-state.json")).expanduser()
 LOCK = threading.RLock()
 DEMO_STOP = threading.Event()
+DELIVERY_LOCK = threading.Lock()
+
 # Serialises the verify-then-commit step of run merges so two concurrent
 # approvals cannot race the same worktree (RUNNER_DESIGN §8 B5).
 MERGE_LOCK = threading.Lock()
@@ -1617,6 +1623,26 @@ def start_mission_discussion(mission_id, preferred=""):
     return mission.get("discussion")
 
 
+def _mission_delivery_note(mission):
+    if not delivery_engine or not mission or not MISSION_STORE:
+        return ""
+    try:
+        view = delivery_engine.summary(
+            mission,
+            [a for a in MISSION_STORE.data.get("artifacts", [])
+             if a.get("missionId") == mission.get("id")],
+        )
+        note = "交付包：%d 个文件 / %d 个 Agent / 状态 %s。" % (
+            view.get("fileCount", 0), view.get("agentCount", 0), view.get("status", "empty"))
+        if view.get("runHints"):
+            note += " 运行提示：" + "；".join(view["runHints"][:2]) + "。"
+        if view.get("warnings"):
+            note += " 注意：" + "；".join(view["warnings"][:2]) + "。"
+        return note
+    except Exception:
+        return ""
+
+
 def _autorun_message(mission_id, text):
     if not MISSION_STORE:
         return
@@ -1900,7 +1926,11 @@ def _run_mission_autorun(mission_id, preferred="", force_discuss=False):
             mission = MISSION_STORE.find_mission(mission_id)
             auto = (mission or {}).get("autoRun") or {}
         if auto.get("status") == "done":
-            _autorun_message(mission_id, "AI 全自动执行完成：全部任务已完成并留下汇报与交付物。")
+            with MISSION_STORE.lock:
+                mission = MISSION_STORE.find_mission(mission_id)
+                note = _mission_delivery_note(mission)
+            _autorun_message(mission_id, "AI 全自动执行完成：全部任务已完成并留下汇报与交付物。" +
+                             (("\n" + note) if note else ""))
     except Exception as exc:
         with MISSION_STORE.lock:
             try:
@@ -2143,6 +2173,17 @@ def _mission_task_prompt(mission, task):
             workflow_block = workflow_standard.prompt_block(mission, task)
         except Exception:
             workflow_block = ""
+    system_task = any(word in (str(mission.get("title") or "") + " " +
+                               str(mission.get("description") or "")).lower()
+                      for word in ("系统", "平台", "应用", "网站", "商城", "电商", "工具",
+                                   "system", "platform", "application", "website", "service",
+                                   "app", "dashboard", "api"))
+    if system_task:
+        workflow_block += (
+            "\n这是可运行系统/应用开发任务：实现类交付必须包含可运行入口"
+            "（package.json + 启动脚本，或 server.py/app.py + requirements.txt，或 index.html + 启动方式）、"
+            "依赖清单和 README 启动命令；只交文档、片段或“已完成”不算交付。"
+        )
     return (
         "你是 Agent Office 的「" + str(task.get("assigneeName") or task.get("role")) + "」。\n"
         "任务：" + str(task.get("title")) + "\n"
@@ -4206,76 +4247,6 @@ def demo_loop():
             time.sleep(1)
 
 
-SHOP_OPS_LOCK = threading.Lock()
-try:
-    SHOP_OPS_PORT = int(os.environ.get("SHOP_OPS_PORT") or 8790)
-except (TypeError, ValueError):
-    SHOP_OPS_PORT = 8790
-
-
-def _shop_ops_ping(port=None) -> bool:
-    """True only when the local Shop Ops API responds, not just any listener."""
-    port = int(port or SHOP_OPS_PORT)
-    try:
-        with urllib.request.urlopen(
-                "http://127.0.0.1:%d/api/state" % port, timeout=0.9) as response:
-            data = json.loads(response.read(200000).decode("utf-8"))
-        return isinstance(data, dict) and "campaigns" in data and "products" in data
-    except Exception:
-        return False
-
-
-def _port_in_use(port) -> bool:
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.settimeout(0.35)
-            return sock.connect_ex(("127.0.0.1", int(port))) == 0
-    except OSError:
-        return False
-
-
-def start_shop_ops(port=None):
-    """Start the local Shop Ops server once and return its browser URL.
-
-    Called by the browser-only /shop-ops/start endpoint. The server is a child
-    of the bridge but detached (new session), so it survives closing the app
-    window. Existing healthy instances are reused; a foreign listener on the
-    port is refused instead of being mistaken for Shop Ops.
-    """
-    port = int(port or SHOP_OPS_PORT)
-    url = "http://127.0.0.1:%d" % port
-    with SHOP_OPS_LOCK:
-        if _shop_ops_ping(port):
-            return {"running": True, "started": False, "url": url}
-        if _port_in_use(port):
-            raise RuntimeError(
-                "port %d is already used by another local service; stop it or set SHOP_OPS_PORT" % port)
-        script = ROOT / "shop-ops" / "server.py"
-        if not script.is_file():
-            raise RuntimeError("shop-ops/server.py is missing; sync or reinstall the app")
-        log_path = STATE_DIR / "shop-ops.log"
-        try:
-            STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-            log_handle = open(log_path, "ab")
-        except OSError as exc:
-            raise RuntimeError("cannot open the Shop Ops log: " + str(exc)[:160])
-        try:
-            proc = subprocess.Popen(
-                [sys.executable, str(script), "--port", str(port)],
-                cwd=str(ROOT), stdout=log_handle, stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        finally:
-            log_handle.close()
-        for _ in range(40):
-            time.sleep(0.25)
-            if _shop_ops_ping(port):
-                return {"running": True, "started": True, "pid": proc.pid, "url": url}
-            if proc.poll() is not None:
-                break
-        raise RuntimeError("Shop Ops did not start; see " + str(log_path))
-
-
 def start_demo() -> None:
     global DEMO_THREAD
     with LOCK:
@@ -4702,14 +4673,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_json(payload)
 
-    def handle_shop_ops(self):
-        try:
-            payload = start_shop_ops()
-        except Exception as exc:
-            self.send_json({"error": str(exc)[:400], "code": "shop_ops_error"}, 409)
-            return
-        self.send_json({"ok": True, **payload})
-
     def handle_run_action(self, path, body):
         """Browser-only run lifecycle: /runs/<runId>/merge and /runs/<runId>/kill."""
         if not self._require_browser_write():
@@ -5129,7 +5092,7 @@ class Handler(BaseHTTPRequestHandler):
                 },
             })
             return
-        if path in ("/missions", "/missions/overview", "/shop-ops/start", "/missions/agents",
+        if path in ("/missions", "/missions/overview", "/missions/agents",
                     "/conversations", "/approvals", "/mission-tasks",
                     "/files", "/memories", "/search", "/model-calls") or path.startswith(
                         ("/missions/", "/conversations/", "/files/")):
@@ -5292,6 +5255,33 @@ class Handler(BaseHTTPRequestHandler):
                                         "code": "forbidden"}, 403)
                         return
                     self.send_evidence(parts[2])
+                    return
+            if path.startswith("/missions/") and path.endswith("/delivery.zip"):
+                parts = path.split("/")
+                if len(parts) == 4 and delivery_engine:
+                    mission_id = parts[2]
+                    mission = MISSION_STORE.find_mission(mission_id)
+                    if not mission:
+                        self.send_json({"error": "mission not found"}, 404)
+                        return
+                    if visible is not None and mission_id not in visible:
+                        self.send_json({"error": "not a member of this mission",
+                                        "code": "forbidden"}, 403)
+                        return
+                    try:
+                        artifacts = [a for a in MISSION_STORE.data.get("artifacts", [])
+                                     if a.get("missionId") == mission_id]
+                        dest = STATE_DIR / "deliveries" / mission_id
+                        with DELIVERY_LOCK:
+                            delivery_engine.build(mission, artifacts, dest)
+                            payload = delivery_engine.zip_dir(dest)
+                        filename = (str(mission.get("title") or "mission") +
+                                    "-delivery.zip").replace(" ", "-")
+                        self.send_bytes(payload, "application/zip", filename)
+                    except Exception as exc:
+                        self.send_json({"error": "cannot assemble delivery: " + str(exc)[:300],
+                                        "code": "delivery_error"}, 500)
+                        return
                     return
             if path.startswith("/missions/") and path.endswith("/deliverables.zip"):
                 parts = path.split("/")
@@ -5589,9 +5579,6 @@ class Handler(BaseHTTPRequestHandler):
         agent_write = path == "/events" or (
             path.startswith("/agents/") and path.endswith("/heartbeat"))
         if not agent_write and not self._require_browser_write():
-            return
-        if path == "/shop-ops/start":
-            self.handle_shop_ops()
             return
         if path == "/memories":
             if not MISSION_STORE:

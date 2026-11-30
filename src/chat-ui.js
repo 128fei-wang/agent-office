@@ -250,7 +250,8 @@
     const base = String(bridge || "").replace(/\/+$/, "");
     const path = artifact && artifact.url ? artifact.url : "/files/" +
       encodeURIComponent((artifact && artifact.id) || "") + "/raw";
-    return /^https?:\/\//i.test(path) ? path : base + path;
+    const url = /^https?:\/\//i.test(path) ? path : base + path;
+    return AO && AO.withSession ? AO.withSession(url) : url;
   }
 
   function attachments(items, bridge, options) {

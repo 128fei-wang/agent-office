@@ -4,7 +4,7 @@
 
 # Agent Office
 
-[中文](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Brand](docs/BRAND.md) · [Star Ring](docs/STAR_RING.md) · [External agent pairing](docs/PAIRING.md) · [Model APIs](docs/PROVIDERS.md) · [AI setup](docs/AI_SETUP.md) · [Task delegation](docs/TASK_DELEGATION.md) · [One-person company](docs/COMPANY_OS.md) · [Mission Control](docs/MISSIONS.md) · [Default workflow](docs/WORKFLOW.md) · [Chat workspace](docs/CHAT_UI.md) · [MCP deployment](docs/MCP.md) · [2026 trends](docs/TRENDS.md) · [Delivery verification](docs/VERIFICATION.md) · [Animation states](docs/ANIMATION.md) · [Usage guide](docs/GUIDE.md) · [Layout notes](docs/LAYOUT.md) · [Self-update](docs/UPGRADING.md) · [Event protocol](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
+[中文](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Brand](docs/BRAND.md) · [Star Ring](docs/STAR_RING.md) · [External agent pairing](docs/PAIRING.md) · [Model APIs](docs/PROVIDERS.md) · [AI setup](docs/AI_SETUP.md) · [Task delegation](docs/TASK_DELEGATION.md) · [One-person company](docs/COMPANY_OS.md) · [Mission Control](docs/MISSIONS.md) · [Default workflow](docs/WORKFLOW.md) · [Delivery package](docs/DELIVERY.md) · [Chat workspace](docs/CHAT_UI.md) · [MCP deployment](docs/MCP.md) · [2026 trends](docs/TRENDS.md) · [Delivery verification](docs/VERIFICATION.md) · [Animation states](docs/ANIMATION.md) · [Usage guide](docs/GUIDE.md) · [Layout notes](docs/LAYOUT.md) · [Self-update](docs/UPGRADING.md) · [Event protocol](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
@@ -48,10 +48,6 @@ python3 serve.py 5173
 python3 bridge.py          # external agent bridge on 127.0.0.1:8787
 ```
 
-## Shop Ops: the actual e-commerce system
-
-`shop-ops/` is a runnable local e-commerce operations system, not another document: selection scoring, 5-screen product detail editor with live preview, content drafts, campaign planning, first-week review (CTR/CVR/AOV/organic share/ROI + CSV), price approvals, callback retry, SHA-256 audit chain and read-only reconciliation. Start with `python3 shop-ops/server.py --open` and open <http://127.0.0.1:8790>. SQLite persistence, no third-party dependencies.
-
 ## What you get
 
 - **Six initial agents** — PM, researcher, designer, two engineers, QA. Each has a desk, energy, morale, memory, and a distinct voice. Two hot desks allow hiring up to eight.
@@ -60,6 +56,7 @@ python3 bridge.py          # external agent bridge on 127.0.0.1:8787
 - **Incidents** — CEO scope changes, mismatched API fields, CDN alerts, payment outages. “Inject incident” adds another at any time.
 - **Full narrative** — sprint board, goal ring, live feed, meeting notes, launch celebration, easter eggs.
 - **Traceability** — every claim, skill/tool call, file and line range changed, review, rework, and blocker is inspectable.
+- **Delivery package** — the mission detail assembles all agent artifacts into one download (`DELIVERY.md` + `MANIFEST.json`) with unique file count, contributing agents, entry point, duplicate-version choice and delivery warnings. Missions with no files explicitly show “not delivered” instead of a pile of loose attachments.
 - **Auditability** — each task carries a definition-of-done checklist (tests, accessibility, performance, security, rollback, monitoring…). The audit view aggregates covered / at-risk / missed / unverified work and proposes follow-ups.
 - **Exports** — Markdown audit report, raw JSON evidence, and a standup summary, including tasks, agents, skills, file line ranges, reviews, and omissions.
 - **Two scenarios** — product launch sprint and payment incident response.

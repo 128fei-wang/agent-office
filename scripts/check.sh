@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 fail=0
 
 if command -v python3 >/dev/null 2>&1; then
-  python3 -m py_compile bridge.py updater.py missions.py workflow.py verification.py execution.py evidence.py pricing.py scripts/render-svg.py shop-ops/server.py
+  python3 -m py_compile bridge.py updater.py missions.py workflow.py delivery.py verification.py execution.py evidence.py pricing.py scripts/render-svg.py examples/ecommerce-ops/server.py
   echo "OK  bridge.py / updater.py / missions.py / verification.py / execution.py / evidence.py syntax"
 else
   echo "SKIP python3"
@@ -24,7 +24,7 @@ required=(
   index.html styles.css trace.css hiring.css external.css theme.css company.css update.css missions.css features.css chat-v2.css memory.css usage.css ai-setup.css logos.css mission-live.css demo-mode.css favicon.svg favicon.ico site.webmanifest sw.js starring.html starring.css src/starring.js src/starring-model.js
   start.sh update.sh serve.py scripts/sync-local.sh scripts/browser_suite.py bridge.py updater.py missions.py workflow.py verification.py execution.py evidence.py pricing.py ocr_vision.swift README.md README.en.md LICENSE CONTRIBUTING.md
   CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md VERSION
-  src/data.js src/i18n.js src/shop-ops.js src/sprites.js src/logos.js src/chat-ui.js src/chat-hub.js src/memory.js src/usage.js src/demo-mode.js src/engine.js src/fx.js src/trace.js
+  src/data.js src/i18n.js src/sprites.js src/logos.js src/chat-ui.js src/chat-hub.js src/memory.js src/usage.js src/demo-mode.js src/engine.js src/fx.js src/trace.js
   src/hiring.js src/external.js src/company.js src/update.js src/ai-setup.js src/mission-live.js src/missions.js src/shell.js src/render.js src/main.js
   missions.py tests/test_missions.py tests/test_context.py
   dev-check.html dev-paths.html dev-consistency.html dev-actions.html dev-chat.html
@@ -37,7 +37,7 @@ required=(
   assets/brand/agent-office-app-icon.svg assets/brand/agent-office-touch.svg assets/brand/agent-office-maskable.svg
   assets/brand/favicon-16.png assets/brand/favicon-32.png assets/brand/favicon-48.png assets/brand/favicon.ico assets/brand/apple-touch-icon.png
   assets/brand/icon-192.png assets/brand/icon-512.png assets/brand/icon-maskable-512.png assets/brand/icon-256.png assets/brand/og-image.png
-  assets/brand/agent-office-logo.png assets/brand/AppIcon.icns assets/brand/icon.iconset/icon_16x16.png scripts/build-icons.sh scripts/render-svg.py scripts/install-macos-icon.sh tests/test_branding.py tests/test_starring.py tests/test_shop_ops.py tests/test_workflow.py docs/BRAND.md docs/STAR_RING.md docs/WORKFLOW.md shop-ops/README.md shop-ops/server.py shop-ops/index.html shop-ops/shop.css shop-ops/shop.js shop-ops/start.sh docs/ARCHITECTURE.md docs/LAYOUT.md docs/MCP.md docs/AI_SETUP.md docs/PAIRING.md docs/PROVIDERS.md docs/TASK_DELEGATION.md docs/COMPANY_OS.md docs/MISSIONS.md docs/UPGRADING.md docs/EVENT_PROTOCOL.md docs/ROADMAP.md docs/TRENDS.md docs/CHAT_UI.md docs/MEMORY.md docs/USAGE.md docs/VERIFICATION.md docs/VALIDATION_1.27.md docs/ANIMATION.md docs/GUIDE.md docs/ACCEPTANCE.md
+  assets/brand/agent-office-logo.png assets/brand/AppIcon.icns assets/brand/icon.iconset/icon_16x16.png scripts/build-icons.sh scripts/render-svg.py scripts/install-macos-icon.sh tests/test_branding.py tests/test_starring.py tests/test_shop_ops.py tests/test_workflow.py tests/test_delivery.py docs/DELIVERY.md docs/BRAND.md docs/STAR_RING.md docs/WORKFLOW.md examples/ecommerce-ops/README.md examples/ecommerce-ops/server.py examples/ecommerce-ops/index.html examples/ecommerce-ops/shop.css examples/ecommerce-ops/shop.js examples/ecommerce-ops/start.sh docs/ARCHITECTURE.md docs/LAYOUT.md docs/MCP.md docs/AI_SETUP.md docs/PAIRING.md docs/PROVIDERS.md docs/TASK_DELEGATION.md docs/COMPANY_OS.md docs/MISSIONS.md docs/UPGRADING.md docs/EVENT_PROTOCOL.md docs/ROADMAP.md docs/TRENDS.md docs/CHAT_UI.md docs/MEMORY.md docs/USAGE.md docs/VERIFICATION.md docs/VALIDATION_1.27.md docs/ANIMATION.md docs/GUIDE.md docs/ACCEPTANCE.md
 )
 for f in "${required[@]}"; do
   if [ ! -e "$f" ]; then

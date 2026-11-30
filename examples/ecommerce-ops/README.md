@@ -1,3 +1,6 @@
+> **定位说明：这是一个独立的示例交付物，不是 Agent Office 的内置功能。**
+> Agent Office 是聚合多个 Agent 协作完成任务的平台；本目录仅保留一份示例产物，便于对照“任务交付应该长什么样”。它不在 Agent Office 导航、命令面板或 bridge 中注册。
+
 # Shop Ops · 电商运营系统
 
 这是一个**能启动、能录入、能审批、能复盘**的本地电商运营系统，不是又一份方案文档。
@@ -7,7 +10,7 @@
 ## 启动
 
 ```bash
-python3 shop-ops/server.py --open
+python3 examples/ecommerce-ops/server.py --open
 # 或
 ./shop-ops/start.sh
 ```

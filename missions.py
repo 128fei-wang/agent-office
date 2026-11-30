@@ -29,6 +29,7 @@ import zipfile
 from pathlib import Path
 
 import workflow as workflow_standard
+import delivery
 
 BOSS_GATES = ("spend", "decision", "login", "authorization")
 REPORT_FIELDS = ("summary", "done", "next", "risks", "solution")
@@ -1224,6 +1225,11 @@ class MissionStore:
         if not summary:
             out["tasks"] = [self.public_task(t, mission) for t in tasks]
             out["contextInsight"] = self.context_insight(mission)
+            out["delivery"] = delivery.summary(
+                mission,
+                [a for a in self.data.get("artifacts", [])
+                 if a.get("missionId") == mission.get("id")],
+            )
         return out
 
     def public_conversation(self, conversation):
@@ -1604,9 +1610,10 @@ class MissionStore:
             "关键流程有可评审方案；边界状态有说明。", ["ui", "ux", "prototype"],
             ["requirements"], "设计说明、关键界面/流程")
         add("build", "实现与技术方案", "engineer",
-            "给出技术方案并完成实现；遇阻先提替代方案，不等待。",
-            "实现覆盖验收标准；关键路径可验证。", ["frontend", "backend", "api"],
-            ["requirements"], "代码/实现说明、验证证据")
+            "给出技术方案并完成实现；遇阻先提替代方案，不等待。系统/应用类任务必须交付可运行入口、依赖清单、启动命令和 README，不能只交说明。",
+            "实现覆盖验收标准；系统类任务提供可运行入口、依赖清单和启动命令；关键路径可验证。",
+            ["frontend", "backend", "api"], ["requirements"],
+            "可运行项目/代码、入口与启动说明、验证证据")
         add("qa", "验收与回归", "qa",
             "按验收标准做功能、边界、可访问性和回归检查；风险要有解决方案。",
             "关键路径通过；风险有处理建议。", ["test", "accessibility", "regression"],

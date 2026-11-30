@@ -210,6 +210,10 @@
 
     t(key, vars) { return AO.t(key, vars); }
     bridge() { return String((this.external && this.external.bridgeUrl) || AO.BRIDGE_DEFAULT || "").replace(/\/+$/, ""); }
+    fileURL(path) {
+      const url = this.bridge() + path;
+      return AO.withSession ? AO.withSession(url) : url;
+    }
     realOnly() { return !!(AO.DemoMode && !AO.DemoMode.enabled); }
     visibleAgents(list) {
       const agents = list || [];
@@ -1581,6 +1585,51 @@
         '</details></div>';
     }
 
+    deliveryHTML(m) {
+      const d = m.delivery;
+      if (!d) return "";
+      const status = d.status || "empty";
+      const label = status === "ready" ? this.t("missionDeliveryReady") :
+        status === "partial" ? this.t("missionDeliveryPartial") : this.t("missionDeliveryEmpty");
+      const warnings = (d.warnings || []).slice(0, 4);
+      const runHints = (d.runHints || []).slice(0, 3);
+      const agents = (d.agents || []).slice(0, 8);
+      const files = (d.files || []).slice(0, 10);
+      const entry = (d.entrypoints || []).length ? d.entrypoints.join(" · ") : this.t("missionDeliveryNoEntry");
+      const download = d.fileCount ?
+        '<a class="mission-delivery-download" href="' +
+        esc(this.fileURL("/missions/" + encodeURIComponent(m.id) + "/delivery.zip")) +
+        '" download>↓ ' + esc(this.t("missionDeliveryDownload")) + '</a>' : "";
+      return '<div class="mission-delivery status-' + esc(status) + '">' +
+        '<div class="mission-delivery-head"><span>DELIVERY PACKAGE</span><b>' +
+        esc(this.t("missionDeliveryTitle")) + '</b><em class="mission-delivery-pill ' +
+        esc(status) + '">' + esc(label) + '</em></div>' +
+        '<div class="mission-delivery-metrics"><span><b>' + Number(d.fileCount || 0) +
+        '</b>' + esc(this.t("missionDeliveryFiles")) + '</span><span><b>' +
+        Number(d.tasksWithFiles || 0) + '</b>' + esc(this.t("missionDeliveryTasks")) +
+        '</span><span><b>' + Number(d.agentCount || 0) + '</b>' +
+        esc(this.t("missionDeliveryAgents")) + '</span><span><b>' +
+        Number(d.codeFiles || 0) + '</b>' + esc(this.t("missionDeliveryCode")) + '</span></div>' +
+        '<p class="mission-delivery-entry"><b>' + esc(this.t("missionDeliveryEntry")) +
+        '</b>' + esc(entry) + '</p>' +
+        (runHints.length ? '<p class="mission-delivery-run"><b>' + esc(this.t("missionDeliveryRun")) +
+          '</b>' + esc(runHints.join(" · ")) + '</p>' : '') +
+        (warnings.length ? '<div class="mission-delivery-warnings"><b>' +
+          esc(this.t("missionDeliveryWarnings")) + '</b>' + warnings.map(function (w) {
+            return '<span>' + esc(w) + '</span>';
+          }).join("") + '</div>' : '') +
+        (d.fileCount ? '<details class="mission-delivery-details"><summary>' +
+          esc(this.t("missionDeliveryContributors")) + ' · ' + esc(this.t("missionDeliveryFiles")) +
+          '</summary><div class="mission-delivery-agents">' + agents.map(function (a) {
+            return '<span><b>' + esc(a.name || a.id) + '</b>' + Number(a.files || 0) +
+              ' files · ' + Number(a.taskCount || 0) + ' tasks</span>';
+          }).join("") + '</div><div class="mission-delivery-files">' + files.map(function (f) {
+            return '<code>' + esc(f.path) + '</code>';
+          }).join("") + '</div></details>' : '<p class="mission-delivery-empty">' +
+          esc(this.t("missionDeliveryNoFiles")) + '</p>') +
+        download + '</div>';
+    }
+
     overviewTab() {
       const m = this.mission;
       if (!m) return "";
@@ -1605,7 +1654,7 @@
         esc(this.t("missionTabTasks")) + '</span></div><div><b>' + (stats.review || 0) + '</b><span>' +
         esc(this.t("statusReview")) + '</span></div><div><b>' + (stats.approvals || 0) + '</b><span>' +
         esc(this.t("missionApprovals")) + '</span></div></div>' +
-        this.autorunHTML(m) + this.workflowHTML(m) +
+        this.autorunHTML(m) + this.workflowHTML(m) + this.deliveryHTML(m) +
         '<div class="mission-coverage ' + ((coverageDone || coverage.noIdle) ? 'ok' : 'bad') + '"><b>' +
         esc(coverageDone ? this.t("missionAllDoneCoverage") :
           (coverage.noIdle ? this.t("missionNoIdle") : this.t("missionIdle"))) + '</b><p>' +
@@ -2127,8 +2176,8 @@
         '<input type="file" id="missionFilesUpload" multiple' +
         (this.filesUploading ? " disabled" : "") + ' /></label>' : "";
       const downloadAll = this.mission && artifacts.length ?
-        '<a class="mission-file-add mission-download-all" href="' + esc(this.bridge() +
-          "/missions/" + encodeURIComponent(this.mission.id) + "/deliverables.zip") +
+        '<a class="mission-file-add mission-download-all" href="' + esc(this.fileURL(
+          "/missions/" + encodeURIComponent(this.mission.id) + "/delivery.zip")) +
         '" download>↓ ' + esc(this.t("missionDownloadAll")) + '</a>' : "";
       return '<div class="mission-panel mission-files">' + upload + downloadAll +
         (artifacts.length ? artifacts.map((a) =>
@@ -2254,7 +2303,7 @@
       return '<div class="mission-attachments">' + attachments.map((a) => {
         if (a.kind === "image") {
           return '<button type="button" class="mission-img" data-artifact-open="' + esc(a.id) + '">' +
-            '<img src="' + esc(this.bridge() + a.url) + '" alt="' + esc(a.name) + '" loading="lazy" />' +
+            '<img src="' + esc(this.fileURL(a.url)) + '" alt="' + esc(a.name) + '" loading="lazy" />' +
             '<span>' + esc(a.name) + '</span>' + (a.visionSummary ? '<b>OCR</b>' : '') + '</button>';
         }
         return '<button type="button" class="mission-file" data-artifact-open="' + esc(a.id) + '">' +
@@ -2263,13 +2312,13 @@
     }
 
     artifactRow(artifact) {
-      const raw = this.bridge() + (artifact.url || ("/files/" + artifact.id + "/raw"));
+      const raw = this.fileURL(artifact.url || ("/files/" + artifact.id + "/raw"));
       const download = '<a class="mission-file-dl" href="' + esc(raw) + '" download="' +
         esc(artifact.name) + '" title="' + esc(this.t("missionDownload")) + '" ' +
         'aria-label="' + esc(this.t("missionDownload")) + '">↓</a>';
       if (artifact.kind === "image") {
         return '<div class="mission-file-wrap"><button type="button" class="mission-file-row image" data-artifact-open="' +
-          esc(artifact.id) + '"><img src="' + esc(this.bridge() + artifact.url) + '" alt="" />' +
+          esc(artifact.id) + '"><img src="' + esc(this.fileURL(artifact.url)) + '" alt="" />' +
           '<span><b>' + esc(artifact.name) + '</b><em>' + fmtSize(artifact.size) +
           (artifact.visionSummary ? ' · OCR' : '') + '</em></span></button>' + download + '</div>';
       }
@@ -3392,11 +3441,11 @@
         '<section class="mission-artifact"><header><div><span>' + esc(a.kind === "image" ?
           "IMAGE" : "DOCUMENT") + '</span><h3>' + esc(a.name) + '</h3></div>' +
         '<a class="mission-artifact-download" href="' +
-        esc(this.bridge() + (a.url || ("/files/" + a.id + "/raw"))) + '" download="' +
+        esc(this.fileURL(a.url || ("/files/" + a.id + "/raw"))) + '" download="' +
         esc(a.name) + '">↓ ' + esc(this.t("missionDownload")) + '</a>' +
         '<button type="button" data-artifact-close>×</button></header>' +
         '<div class="mission-artifact-body">' +
-        (a.kind === "image" ? '<img src="' + esc(this.bridge() + a.url) + '" alt="' + esc(a.name) + '" />' : '') +
+        (a.kind === "image" ? '<img src="' + esc(this.fileURL(a.url)) + '" alt="' + esc(a.name) + '" />' : '') +
         (a.extractedText ? '<pre>' + esc(a.extractedText) + '</pre>' :
           (a.kind === "image" ? '<p class="mission-note">' + esc(this.t("missionNoOcr")) + '</p>' : '')) +
         (a.kind === "image" ? '<button type="button" class="mission-primary" data-artifact-vision ' +
