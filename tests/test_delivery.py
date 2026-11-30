@@ -64,6 +64,7 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(view["entrypoints"], ["src/index.js"])
         self.assertEqual(view["agentCount"], 1)
         self.assertTrue(any("多版本" in warning for warning in view["warnings"]))
+        self.assertEqual(view["status"], "ready")
 
     def test_build_writes_manifest_delivery_md_and_zip(self):
         index = self.add("src/index.js", "console.log('ok');\n" * 40)
@@ -85,6 +86,41 @@ class DeliveryTest(unittest.TestCase):
         self.assertIn("src/index.js", names)
         self.assertIn("DELIVERY.md", names)
         self.assertEqual(view["status"], "ready")
+
+    def test_nested_project_entrypoint_is_detected(self):
+        start = self.add("srv-mgmt/start.sh", "#!/usr/bin/env bash\ncd \"$(dirname \"$0\")\"\n")
+        server = self.add("srv-mgmt/app/server.py", "print('ok')\n")
+        readme = self.add("srv-mgmt/README.md", "# App\n\nbash start.sh\n")
+        task = {"id": "t1", "title": "部署", "assigneeId": "a1", "assigneeName": "甲",
+                "artifactIds": [start, server, readme], "status": "done",
+                "verification": {"status": "passed"}}
+        view = delivery.summary(self.mission(tasks=[task]), self.artifacts)
+        self.assertIn("srv-mgmt/start.sh", view["entrypoints"])
+        self.assertEqual(view["runHints"][0], "bash srv-mgmt/start.sh")
+        self.assertEqual(view["status"], "ready")
+
+    def test_orphaned_newer_artifact_does_not_override_task_result(self):
+        task_file = self.add("src/app.js", "console.log('task result');\n" * 30,
+                             created="2026-01-01T00:00:00Z")
+        orphan = self.add("src/app.js", "console.log('failed retry');\n" * 40,
+                          created="2026-01-02T00:00:00Z")
+        task = {"id": "t1", "title": "实现", "assigneeId": "a1", "assigneeName": "甲",
+                "artifactIds": [task_file], "status": "done",
+                "verification": {"status": "passed"}}
+        view = delivery.summary(self.mission(tasks=[task]), self.artifacts)
+        self.assertEqual([row["artifactId"] for row in view["files"]], [task_file])
+        self.assertTrue(any("superseded" in row.get("reason", "") for row in view["skipped"]))
+        self.assertNotEqual(orphan, task_file)
+
+    def test_run_sh_is_a_runnable_entrypoint(self):
+        run = self.add("run.sh", "#!/usr/bin/env bash\npython3 app.py\n")
+        app = self.add("app.py", "print('ok')\n")
+        task = {"id": "t1", "title": "部署", "assigneeId": "a1", "assigneeName": "甲",
+                "artifactIds": [run, app], "status": "done",
+                "verification": {"status": "passed"}}
+        view = delivery.summary(self.mission(tasks=[task]), self.artifacts)
+        self.assertIn("run.sh", view["entrypoints"])
+        self.assertEqual(view["runHints"][0], "bash run.sh")
 
     def test_unsafe_and_secret_names_are_skipped(self):
         safe = self.add("../../etc/passwd", "root:x:0:0")

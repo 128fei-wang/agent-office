@@ -123,6 +123,29 @@ class MissionTest(unittest.TestCase):
         self.assertEqual(updated["acceptance"], "Edited acceptance")
         self.assertEqual(updated["priority"], "P0")
 
+    def test_system_ui_depends_on_the_built_backend(self):
+        mission = self.make(
+            title="Internal server system",
+            description="开发一个可运行的管理系统平台，包含后端 API 和界面。",
+        )
+        by_key = {task["key"]: task for task in mission["tasks"]}
+        self.assertIn("build", by_key)
+        self.assertIn("build-ui", by_key)
+        self.assertIn(by_key["build"]["id"], by_key["build-ui"]["deps"])
+        self.assertIn(by_key["build-ui"]["id"], by_key["build-deploy"]["deps"])
+
+    def test_task_dependencies_can_be_edited_without_cycles(self):
+        mission = self.make()
+        by_key = {task["key"]: task for task in mission["tasks"]}
+        updated = self.store.update_task(by_key["design"]["id"], {
+            "deps": [by_key["requirements"]["id"]],
+        })
+        self.assertEqual(updated["deps"], [by_key["requirements"]["id"]])
+        with self.assertRaises(missions.MissionError):
+            self.store.update_task(by_key["requirements"]["id"], {
+                "deps": [by_key["design"]["id"]],
+            })
+
     def test_plan_assigns_every_member_and_creates_group(self):
         mission = self.make()
         self.assertTrue(mission["conversationId"])

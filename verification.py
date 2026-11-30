@@ -147,7 +147,14 @@ def _syntax_check(name, text, path=""):
         except (OSError, subprocess.SubprocessError) as exc:
             return "skipped", "Shell 检查未完成：" + str(exc)[:120], "runtime"
     if suffix in (".html", ".htm"):
-        if "<html" not in text.lower() or "</html>" not in text.lower():
+        lower = text.lower()
+        # Server-side templates are often fragments: child templates inherit the
+        # <html> root from a layout, and partials are included into one. Treating
+        # those as malformed pages blocks valid Jinja/Django deliveries.
+        template_markers = ("{%", "{{", "{#")
+        if "<html" not in lower or "</html>" not in lower:
+            if any(marker in text for marker in template_markers):
+                return "skipped", "HTML 模板片段，根标签由父模板或运行时提供", "syntax"
             return "failed", "HTML 缺少 html 根标签", "syntax"
         try:
             HTMLParser().feed(text)

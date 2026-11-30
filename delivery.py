@@ -111,6 +111,10 @@ def selected_files(mission, artifacts):
     such as ``files/src/index.js`` and ``src/index.js`` merge as intended.
     """
     task_by_artifact = _task_index(mission)
+    # A failed or superseded run leaves its artifacts in history, but the task
+    # now points at the latest delivery. Do not let an orphaned newer file
+    # override the task's actual result in the package.
+    referenced = set(task_by_artifact)
     groups = {}
     skipped = []
     for artifact in artifacts or []:
@@ -119,6 +123,11 @@ def selected_files(mission, artifacts):
         artifact_id = str(artifact.get("id") or "")
         if str(artifact.get("missionId") or "") and mission:
             if artifact.get("missionId") != mission.get("id"):
+                continue
+        if mission and referenced and artifact_id not in referenced:
+            if str(artifact.get("uploadedBy") or "") not in ("boss", "user", "system"):
+                skipped.append({"name": str(artifact.get("name") or "file"),
+                                "reason": "superseded artifact is not referenced by any current task"})
                 continue
         name = str(artifact.get("name") or "file")
         path = normalize_path(name)
@@ -163,22 +172,49 @@ def selected_files(mission, artifacts):
     return files, duplicates, skipped
 
 
+def _entry_candidates(paths):
+    """Return runnable entry files, including projects nested under one root."""
+    names = ("start.sh", "run.sh", "package.json", "server.py", "app.py", "main.py",
+             "src/index.js", "index.js", "index.html")
+    rows = []
+    for path in paths:
+        if Path(path).name not in names:
+            continue
+        depth = path.count("/")
+        # Ignore fixtures/docs nested more than a normal project root.
+        if depth > 3:
+            continue
+        rows.append((depth, path))
+    rows.sort()
+    return [path for _, path in rows[:8]]
+
+
 def _run_hints(files):
     paths = {row["path"] for row in files}
     hints = []
+    entries = _entry_candidates(paths)
+    # Prefer a concrete start script at the root or in the delivered project root.
+    for path in entries:
+        name = Path(path).name
+        if name in ("start.sh", "run.sh") and path.count("/") <= 2:
+            hints.insert(0, "bash " + path)
+            break
+    has_start_script = any(Path(path).name in ("start.sh", "run.sh") for path in entries)
     if "package.json" in paths:
         hints.append("npm install")
-        try:
-            package = next(row for row in files if row["path"] == "package.json")
-            # The content is copied later; do not assume parsed scripts here.
-        except StopIteration:
-            pass
         hints.append("npm start（若 package.json 有 start；否则 npm run dev）")
-    if "index.html" in paths:
+    if "index.html" in paths and not has_start_script:
         hints.append("python3 -m http.server 8000（然后打开 http://127.0.0.1:8000）")
-    for name in ("server.py", "app.py", "main.py"):
-        if name in paths:
-            hints.append("python3 " + name)
+    for path in entries:
+        name = Path(path).name
+        root = str(Path(path).parent)
+        if name == "package.json" and root not in ("", "."):
+            hints.append("cd %s && npm install && npm start" % root)
+        elif name == "index.html" and root not in ("", ".") and not has_start_script:
+            hints.append("cd %s && python3 -m http.server 8000" % root)
+        elif name in ("server.py", "app.py", "main.py") and path.count("/") <= 2 \
+                and not has_start_script:
+            hints.append("python3 " + path)
     for name in ("src/index.js", "index.js"):
         if name in paths:
             hints.append("node " + name)
@@ -209,10 +245,11 @@ def summary(mission, artifacts):
     agent_rows.sort(key=lambda item: (-item["files"], item["name"]))
     entrypoints = []
     paths = {row["path"] for row in files}
-    for name in ("package.json", "server.py", "app.py", "src/index.js", "index.js",
-                 "index.html", "Dockerfile"):
-        if name in paths:
-            entrypoints.append(name)
+    for path in _entry_candidates(paths):
+        if path not in entrypoints:
+            entrypoints.append(path)
+    if "Dockerfile" in paths and "Dockerfile" not in entrypoints:
+        entrypoints.append("Dockerfile")
     code_files = [row for row in files if _is_code(row["path"])]
     docs = [row for row in files if row["path"].lower().endswith((".md", ".txt", ".pdf", ".docx"))]
     warnings = []
@@ -235,7 +272,10 @@ def summary(mission, artifacts):
         warnings.append("有验证失败的任务交付：" + "、".join(failed_verification[:5]))
     if duplicates:
         warnings.append("有 %d 个路径存在多版本，已选最新/最完整版本" % len(duplicates))
-    status = "empty" if not files else ("partial" if warnings else "ready")
+    # Multiple versions are evidence of a rerun, not an incomplete package.
+    blocking_warnings = [warning for warning in warnings
+                         if "多版本" not in warning and "没有 README.md" not in warning]
+    status = "empty" if not files else ("partial" if blocking_warnings else "ready")
     return {
         "version": DELIVERY_VERSION,
         "status": status,

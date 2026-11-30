@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Regression tests for delivered artifact path handling."""
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import bridge  # noqa: E402
+
+
+class DeliverablePathTest(unittest.TestCase):
+    def test_project_root_is_preserved(self):
+        self.assertEqual(
+            bridge._safe_deliverable_name("backend/app/routers/auth.py", "deliverable.md"),
+            "backend/app/routers/auth.py",
+        )
+        self.assertEqual(
+            bridge._safe_deliverable_name("backend/app/services/audit.py", "deliverable.md"),
+            "backend/app/services/audit.py",
+        )
+
+    def test_traversal_is_removed(self):
+        self.assertEqual(
+            bridge._safe_deliverable_name("../../etc/passwd", "deliverable.md"),
+            "etc/passwd",
+        )
+
+    def test_very_deep_paths_keep_the_root(self):
+        self.assertEqual(
+            bridge._safe_deliverable_name("project/a/b/c/d/e/f/g/h/i.py", "deliverable.md"),
+            "project/c/d/e/f/g/h/i.py",
+        )
+
+    def test_dependency_artifacts_follow_the_task_graph(self):
+        mission = {
+            "tasks": [
+                {"id": "build", "deps": [], "artifactIds": ["a1", "a2"]},
+                {"id": "ui", "deps": ["build"], "artifactIds": ["a3"]},
+                {"id": "deploy", "deps": ["build", "ui"], "artifactIds": ["a4"]},
+            ]
+        }
+        ids, artifacts = bridge._dependency_task_artifacts(
+            mission, {"id": "deploy", "deps": ["build", "ui"]})
+        self.assertEqual(ids, ["build", "ui"])
+        self.assertEqual(artifacts, ["a1", "a2", "a3"])
+
+    def test_report_repair_recovers_summary_from_done(self):
+        repaired, changed = bridge._repair_ai_report({
+            "done": ["完成了后端接口"], "next": ["验收"],
+        })
+        self.assertTrue(changed)
+        self.assertIn("完成了后端接口", repaired["summary"])
+        self.assertTrue(repaired["solution"])
+
+    def test_context_pack_prefers_dependency_project_files(self):
+        import threading
+        from unittest import mock
+
+        artifacts = {
+            "up": {"id": "up", "name": "brief.docx", "uploadedBy": "boss",
+                   "extractedText": "the mission brief"},
+            "b1": {"id": "b1", "name": "srv/app/server.py", "uploadedBy": "engineer",
+                   "extractedText": "from .db import connect\n" * 20, "size": 400},
+            "b2": {"id": "b2", "name": "srv/README.md", "uploadedBy": "engineer",
+                   "extractedText": "# App\n\npython -m app.server\n", "size": 100},
+            "d1": {"id": "d1", "name": "design.md", "uploadedBy": "designer",
+                   "extractedText": "design notes", "size": 50},
+            "v1": {"id": "v1", "name": "video.md", "uploadedBy": "video",
+                   "extractedText": "video notes", "size": 50},
+        }
+
+        class FakeStore:
+            lock = threading.RLock()
+            data = {"approvals": []}
+
+            def memory_context(self, agent_ids):
+                return ""
+
+            def find_artifact(self, artifact_id):
+                return artifacts.get(artifact_id)
+
+        mission = {
+            "id": "m1",
+            "artifactIds": ["up", "d1", "b1", "b2", "v1"],
+            "tasks": [
+                {"id": "build", "deps": [], "artifactIds": ["b1", "b2"]},
+                {"id": "ui", "deps": ["build"], "artifactIds": ["d1"]},
+            ],
+            "decisions": [],
+        }
+        with mock.patch.object(bridge, "MISSION_STORE", FakeStore()):
+            context = bridge._mission_context_pack(
+                mission, task={"id": "ui", "deps": ["build"]})
+        self.assertIn("the mission brief", context)
+        self.assertIn("srv/app/server.py", context)
+        self.assertIn("srv/README.md", context)
+        self.assertIn("依赖任务已产出的项目文件", context)
+
+    def test_fenced_file_paths_are_not_rewritten(self):
+        rows = bridge._parse_fenced_files(
+            "```file:backend/app/routers/auth.py\nprint('ok')\n```\n")
+        self.assertEqual(rows[0]["name"], "backend/app/routers/auth.py")
+
+
+if __name__ == "__main__":
+    unittest.main()

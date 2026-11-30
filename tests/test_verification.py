@@ -55,6 +55,25 @@ class VerificationTest(unittest.TestCase):
         self.assertGreaterEqual(report["failed"], 1)
         self.assertTrue(any("语法" in check["detail"] for check in report["checks"]))
 
+    def test_html_template_fragment_is_not_a_syntax_failure(self):
+        rows = [
+            self.artifact(
+                "templates/dashboard.html",
+                "{% extends \"base.html\" %}{% block body %}<h1>{{ title }}</h1>{% endblock %}",
+            ),
+            self.artifact(
+                "templates/base.html",
+                "<!doctype html><html><body>{% block body %}{% endblock %}</body></html>",
+            ),
+        ]
+        report = verification.verify_task({}, rows)
+        self.assertEqual(report["status"], "passed")
+        self.assertEqual(report["failed"], 0)
+        self.assertTrue(any(
+            check["kind"] == "syntax" and check["status"] == "skipped"
+            for check in report["checks"]
+        ))
+
     def test_placeholder_is_rejected(self):
         report = verification.verify_task({}, [
             self.artifact("交付说明.md", "已完成任务并提交交付物。"),

@@ -1636,12 +1636,34 @@ class MissionStore:
                 "产出脚本、分镜或演示素材；标注依赖。",
                 "脚本可拍摄/可演示；素材清单完整。", ["script", "video", "storyboard"],
                 ["requirements"], "脚本/分镜/素材清单")
+        # Large system/app requests need vertical slices: backend, UI and
+        # deploy are separate model calls with their own acceptance evidence.
+        # A single "build everything" task tends to time out or produce a
+        # loose pile of files; three smaller tasks are both faster and easier
+        # to verify independently.
+        system_intent = bool(re.search(
+            r"系统|平台|应用|网站|商城|电商|工具|服务|dashboard|api|system|platform|application|website|service|app",
+            text))
+        if system_intent:
+            add("build-ui", "界面与交互实现", "design",
+                "实现可运行的前端页面/组件，接后端 API；覆盖登录、权限状态、空态、错误态和角色切换；交付入口文件与启动说明。",
+                "页面可启动、关键流程可点击；权限/只读/禁止下载/审批状态在界面上有可见差异。",
+                ["ui", "frontend", "html", "css", "javascript"],
+                # UI must be built against the backend that actually exists.
+                # Depending only on design let it start in parallel and produce
+                # a second, disconnected implementation.
+                ["design", "build"], "可运行前端页面、组件、样式、状态与启动说明")
+            add("build-deploy", "部署与运行包", "engineer",
+                "把后端与前端组装成一条命令启动的本地原型；补齐 README、依赖、启动脚本、测试入口和部署模板；不接真实设备。",
+                "一条命令可启动；README 含依赖/启动/测试；部署模板与本地原型边界清晰。",
+                ["deploy", "shell", "docs", "test"],
+                ["build", "build-ui"], "README、启动脚本、依赖清单、docker-compose/部署模板、测试入口")
         by_key = {task["key"]: task["id"] for task in tasks}
         # G7 waits for every G6 delivery task, not only design/build. This
         # keeps the QA verifier independent and makes wave order deterministic.
         qa_task = next((task for task in tasks if task.get("key") == "qa"), None)
         if qa_task:
-            delivery_keys = ["design", "build"] + [
+            delivery_keys = ["design", "build", "build-ui", "build-deploy"] + [
                 key for key in ("content", "video") if key in by_key
             ]
             qa_task["deps"] = [by_key[key] for key in delivery_keys if key in by_key]
@@ -2050,6 +2072,34 @@ class MissionStore:
             task["blockedReason"] = str(body.get("blockedReason") or "")[:500]
         if status and status != "blocked":
             task.pop("blockedReason", None)
+        if body.get("deps") is not None:
+            raw_deps = body.get("deps")
+            if not isinstance(raw_deps, list):
+                raise MissionError("deps must be a list", "bad_deps", 400)
+            known = {row.get("id") for row in mission.get("tasks") or []}
+            deps = []
+            for dep in raw_deps:
+                dep = str(dep or "")
+                if not dep or dep == task.get("id"):
+                    continue
+                if dep not in known:
+                    raise MissionError("dependency task not found", "bad_deps", 400)
+                if dep not in deps:
+                    deps.append(dep)
+            # Reject cycles before saving: a dependency graph that loops back
+            # would leave every task permanently unready.
+            by_id = {row.get("id"): row for row in mission.get("tasks") or []}
+            stack = list(deps)
+            seen = set()
+            while stack:
+                dep = stack.pop()
+                if dep == task.get("id"):
+                    raise MissionError("dependency cycle", "bad_deps", 400)
+                if dep in seen:
+                    continue
+                seen.add(dep)
+                stack.extend((by_id.get(dep) or {}).get("deps") or [])
+            task["deps"] = deps
         workflow_standard.refresh_task(mission, task)
         task["updatedAt"] = now_iso()
         mission["updatedAt"] = now_iso()

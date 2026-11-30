@@ -76,7 +76,9 @@ DEFAULT_TASK_STAGE = ["G6"]
 TASK_SCOPES = {
     "requirements": "需求边界、验收标准、非目标与未知项清单",
     "design": "信息架构、关键流程、界面方案与设计说明",
-    "build": "实现代码、配置、运行说明与构建证据",
+    "build": "后端/领域逻辑、数据模型、API、权限与审计实现",
+    "build-ui": "前端页面、组件、样式、交互状态与 API 对接",
+    "build-deploy": "启动脚本、依赖、docker-compose、部署模板、README 与测试入口",
     "content": "文案、内容稿、术语表与渠道素材",
     "video": "脚本、分镜、演示素材与素材清单",
     "qa": "验收矩阵、缺陷、回归结果与测试证据（对其他任务只读）",
