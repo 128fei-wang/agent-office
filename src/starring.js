@@ -1539,11 +1539,11 @@
     const back = S.agentList.slice().sort(function (a, b) { return a.depth - b.depth; });
     back.filter(function (p) { return p.depth < 0.48; }).forEach(function (p) { drawAgent(p, t); });
     drawOuterNodes(t);
-    drawCrawlers(t);
     drawLinks(t);
     (S.taskList || []).slice().sort(function (a, b) { return a.depth - b.depth; }).forEach(function (p) { drawTaskNode(p, t); });
     Object.values(S.gatePos || {}).forEach(function (p) { drawGateNode(p, t); });
     back.filter(function (p) { return p.depth >= 0.48; }).forEach(function (p) { drawAgent(p, t); });
+    drawCrawlers(t);
     // hover/selection marker on empty canvas
     if (S.hover && S.hover.type === "agent" && S.agentPos[S.hover.id]) {
       const p = S.agentPos[S.hover.id];
