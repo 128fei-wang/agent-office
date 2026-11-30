@@ -425,6 +425,12 @@
       return Object.assign(p, meta || {});
     };
     const agents = m.agents || [];
+    // Drop tentacle-chain state for agents that left the selected mission;
+    // otherwise switching between large missions keeps hundreds of stale chains.
+    const activeAgentIds = new Set(agents.map(function (a) { return a.id; }));
+    Object.keys(S.octoArms || {}).forEach(function (id) {
+      if (!activeAgentIds.has(id)) delete S.octoArms[id];
+    });
     S.agentPos = {};
     S.agentList = agents.map(function (a, i) {
       const angle = -Math.PI / 2 + (i / Math.max(1, agents.length)) * TAU + 0.18;

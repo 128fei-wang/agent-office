@@ -1784,6 +1784,22 @@ def _verification_failed(task):
     return verification.get("status") == "failed"
 
 
+def _classify_generated_test_run(test_run):
+    """Classify sandbox test output without turning missing deps into failures."""
+    if not isinstance(test_run, dict):
+        return "skipped", ""
+    status = str(test_run.get("status") or "skipped")
+    reason = str(test_run.get("reason") or "")
+    output = str(test_run.get("output") or "")
+    dependency_missing = bool(re.search(
+        r"ModuleNotFoundError|ImportError|No module named|"
+        r"command not found|No such file or directory",
+        output, re.I))
+    if status == "failed" and dependency_missing:
+        return "unavailable", "测试依赖未安装，沙箱未执行： " + reason[:200]
+    return status, reason
+
+
 def _verification_failure_detail(task, limit=3):
     """Human-readable failure list for the blocked task and auto-run error."""
     verification = (task or {}).get("verification") or {}
@@ -2912,17 +2928,9 @@ def run_mission_task(mission_id, task_id, preferred="", previous_artifacts=None,
                 if has_tests and (task.get("key") in test_keys or task.get("role") == "qa"):
                     test_run = test_execution.run_task_tests(
                         task, test_artifacts, allowed_root=MISSION_STORE.upload_dir)
-                    test_status = test_run.get("status")
-                    test_output = str(test_run.get("output") or "")
-                    dependency_missing = bool(re.search(
-                        r"ModuleNotFoundError|ImportError|No module named|"
-                        r"command not found|No such file or directory",
-                        test_output, re.I))
-                    if test_status == "failed" and dependency_missing:
-                        test_status = "unavailable"
-                        test_run["status"] = "unavailable"
-                        test_run["reason"] = "测试依赖未安装，沙箱未执行： " + str(
-                            test_run.get("reason") or "")[:200]
+                    test_status, test_reason = _classify_generated_test_run(test_run)
+                    test_run["status"] = test_status
+                    test_run["reason"] = test_reason
                     verification["testRun"] = {
                         "status": test_status,
                         "reason": test_run.get("reason"),

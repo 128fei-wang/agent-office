@@ -33,6 +33,21 @@ class DeliverablePathTest(unittest.TestCase):
             "project/c/d/e/f/g/h/i.py",
         )
 
+    def test_generated_test_dependency_failures_are_not_false_failures(self):
+        missing = bridge._classify_generated_test_run({
+            "status": "failed", "reason": "exit 1",
+            "output": "ModuleNotFoundError: No module named 'flask'",
+        })
+        self.assertEqual(missing[0], "unavailable")
+        self.assertIn("依赖未安装", missing[1])
+        assertion = bridge._classify_generated_test_run({
+            "status": "failed", "reason": "exit 1",
+            "output": "AssertionError: 1 != 2",
+        })
+        self.assertEqual(assertion[0], "failed")
+        passed = bridge._classify_generated_test_run({"status": "passed", "reason": "ok"})
+        self.assertEqual(passed[0], "passed")
+
     def test_api_paths_are_extracted_for_frontend_prompts(self):
         text = (
             '@app.get("/api/share")\n'

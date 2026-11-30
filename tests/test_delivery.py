@@ -134,6 +134,23 @@ class DeliveryTest(unittest.TestCase):
         self.assertTrue(view["skipped"])
         self.assertTrue(paths)
 
+    def test_delivery_reports_verification_and_test_results(self):
+        good = self.add("src/app.py", "print('ok')\n" * 30)
+        task = {"id": "t1", "title": "实现", "assigneeId": "a1", "assigneeName": "甲",
+                "artifactIds": [good], "status": "done",
+                "verification": {"status": "passed", "testRun": {"status": "passed"}}}
+        empty = {"id": "t2", "title": "验收", "assigneeId": "a2", "assigneeName": "乙",
+                 "artifactIds": [], "status": "done", "verification": {"status": "unverified"}}
+        view = delivery.summary(self.mission(tasks=[task, empty]), self.artifacts)
+        self.assertEqual(view["verification"]["passed"], 1)
+        self.assertEqual(view["verification"]["missing"], 1)
+        self.assertEqual(view["verification"]["testsPassed"], 1)
+        dest = self.tmp / "verify-package"
+        delivery.build(self.mission(tasks=[task, empty]), self.artifacts, dest)
+        text = (dest / "DELIVERY.md").read_text("utf-8")
+        self.assertIn("## 验证", text)
+        self.assertIn("1 通过", text)
+
     def test_empty_mission_is_explicitly_empty(self):
         view = delivery.summary(self.mission(title="空任务", tasks=[]), [])
         self.assertEqual(view["status"], "empty")

@@ -1596,6 +1596,16 @@
       const agents = (d.agents || []).slice(0, 8);
       const files = (d.files || []).slice(0, 10);
       const entry = (d.entrypoints || []).length ? d.entrypoints.join(" · ") : this.t("missionDeliveryNoEntry");
+      const verify = d.verification || {};
+      const verifyStrip = (verify.passed || verify.failed || verify.testsPassed || verify.testsFailed || verify.testsSkipped) ?
+        '<div class="mission-delivery-verify">' +
+        '<span class="ok"><b>' + Number(verify.passed || 0) + '</b>' + esc(this.t("missionDeliveryVerified")) + '</span>' +
+        (verify.failed ? '<span class="bad"><b>' + Number(verify.failed) + '</b>' + esc(this.t("missionDeliveryFailed")) + '</span>' : '') +
+        (verify.testsPassed || verify.testsFailed || verify.testsSkipped ?
+          '<span><b>' + Number(verify.testsPassed || 0) + '/' +
+          Number((verify.testsPassed || 0) + (verify.testsFailed || 0) + (verify.testsSkipped || 0)) +
+          '</b>' + esc(this.t("missionDeliveryTests")) + '</span>' : '') +
+        '</div>' : '';
       const download = d.fileCount ?
         '<a class="mission-delivery-download" href="' +
         esc(this.fileURL("/missions/" + encodeURIComponent(m.id) + "/delivery.zip")) +
@@ -1610,6 +1620,7 @@
         '</span><span><b>' + Number(d.agentCount || 0) + '</b>' +
         esc(this.t("missionDeliveryAgents")) + '</span><span><b>' +
         Number(d.codeFiles || 0) + '</b>' + esc(this.t("missionDeliveryCode")) + '</span></div>' +
+        verifyStrip +
         '<p class="mission-delivery-entry"><b>' + esc(this.t("missionDeliveryEntry")) +
         '</b>' + esc(entry) + '</p>' +
         (runHints.length ? '<p class="mission-delivery-run"><b>' + esc(this.t("missionDeliveryRun")) +

@@ -272,6 +272,27 @@ def summary(mission, artifacts):
         warnings.append("有验证失败的任务交付：" + "、".join(failed_verification[:5]))
     if duplicates:
         warnings.append("有 %d 个路径存在多版本，已选最新/最完整版本" % len(duplicates))
+    verification = {"passed": 0, "failed": 0, "unverified": 0, "missing": 0,
+                    "testsPassed": 0, "testsFailed": 0, "testsSkipped": 0}
+    for task in tasks:
+        report = task.get("verification") or {}
+        state = str(report.get("status") or "")
+        if state == "passed":
+            verification["passed"] += 1
+        elif state == "failed":
+            verification["failed"] += 1
+        elif state in ("unverified", "none", ""):
+            verification["missing"] += 1
+        else:
+            verification["unverified"] += 1
+        test_run = report.get("testRun") or {}
+        test_state = str(test_run.get("status") or "")
+        if test_state == "passed":
+            verification["testsPassed"] += 1
+        elif test_state == "failed":
+            verification["testsFailed"] += 1
+        elif test_state:
+            verification["testsSkipped"] += 1
     # Multiple versions are evidence of a rerun, not an incomplete package.
     blocking_warnings = [warning for warning in warnings
                          if "多版本" not in warning and "没有 README.md" not in warning]
@@ -288,6 +309,7 @@ def summary(mission, artifacts):
         "codeFiles": len(code_files),
         "docFiles": len(docs),
         "entrypoints": entrypoints,
+        "verification": verification,
         "runHints": _run_hints(files),
         "agents": agent_rows,
         "files": files,
@@ -315,6 +337,14 @@ def _markdown(mission, view):
         "",
     ]
     lines += ["- " + hint for hint in view["runHints"]] or ["- 没有检测到自动运行入口，请查看文件与 README。"]
+    verification = view.get("verification") or {}
+    lines += ["", "## 验证", "", "- 任务验证：%s 通过 · %s 失败 · %s 未验证" % (
+        verification.get("passed", 0), verification.get("failed", 0),
+        verification.get("missing", 0) + verification.get("unverified", 0))]
+    if verification.get("testsPassed") or verification.get("testsFailed") or verification.get("testsSkipped"):
+        lines.append("- 自动化测试：%s 通过 · %s 失败 · %s 未执行" % (
+            verification.get("testsPassed", 0), verification.get("testsFailed", 0),
+            verification.get("testsSkipped", 0)))
     lines += ["", "## 文件", ""]
     for row in view["files"]:
         lines.append("- `" + row["path"] + "` · " + str(row["size"]) + " B" +

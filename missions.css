@@ -3077,6 +3077,11 @@ html[data-theme="day"] .mission-wf-stage, html[data-theme="day"] .mission-task-c
 .mission-delivery-metrics { display: flex; gap: 10px; margin: 7px 0 5px; flex-wrap: wrap; }
 .mission-delivery-metrics span { color: var(--muted-2); font-size: 6px; }
 .mission-delivery-metrics b { margin-right: 3px; color: var(--text); font-family: var(--mono); font-size: 10px; font-weight: 500; }
+.mission-delivery-verify { display: flex; gap: 8px; margin: 4px 0 3px; flex-wrap: wrap; }
+.mission-delivery-verify span { color: var(--muted-2); font-size: 5.8px; }
+.mission-delivery-verify b { margin-right: 3px; color: var(--text); font-family: var(--mono); font-size: 9px; font-weight: 500; }
+.mission-delivery-verify .ok b { color: var(--teal); }
+.mission-delivery-verify .bad b { color: var(--red); }
 .mission-delivery-entry, .mission-delivery-run { margin: 3px 0; color: var(--muted); font-size: 6.2px; line-height: 1.5; }
 .mission-delivery-entry b, .mission-delivery-run b { margin-right: 5px; color: var(--muted-2); font-weight: 500; }
 .mission-delivery-warnings { margin: 5px 0; padding: 4px 5px; border-left: 2px solid rgba(242, 181, 68, .5); background: rgba(242, 181, 68, .045); }
