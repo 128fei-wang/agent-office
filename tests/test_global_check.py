@@ -22,6 +22,7 @@ class GlobalCheckTest(unittest.TestCase):
             "RESULT: PASS",
             "REQUIRE_BROWSER",
             "CHROME_BIN",
+            "$HOME/.local/bin/node",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)

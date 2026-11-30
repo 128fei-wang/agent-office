@@ -76,17 +76,25 @@ run_step "repository and syntax checks" bash scripts/check.sh
 # temporary state files; parallelizing them hides real ordering bugs.
 run_step "python unit and integration tests" python3 -m unittest discover -s tests
 
+NODE=""
 if command -v node >/dev/null 2>&1; then
+  NODE=$(command -v node)
+elif [ -x "$HOME/.local/bin/node" ]; then
+  # User-local installs (no Homebrew/sudo) are common on this machine.
+  NODE="$HOME/.local/bin/node"
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+if [ -n "$NODE" ]; then
   js_fail=0
   for f in src/*.js; do
-    if ! node --check "$f" >/dev/null 2>&1; then
+    if ! "$NODE" --check "$f" >/dev/null 2>&1; then
       echo "FAIL js syntax: $f" >&2
       js_fail=1
     fi
   done
   if [ "$js_fail" -eq 0 ]; then
     echo ""
-    echo "PASS  javascript syntax (src/*.js)"
+    echo "PASS  javascript syntax (src/*.js, $($NODE --version))"
     PASS=$((PASS + 1))
   else
     echo ""

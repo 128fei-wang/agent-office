@@ -11,9 +11,16 @@ else
   echo "SKIP python3"
 fi
 
+NODE=""
 if command -v node >/dev/null 2>&1; then
+  NODE=$(command -v node)
+elif [ -x "$HOME/.local/bin/node" ]; then
+  NODE="$HOME/.local/bin/node"
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+if [ -n "$NODE" ]; then
   for f in src/*.js; do
-    node --check "$f"
+    "$NODE" --check "$f"
     echo "OK  $f syntax"
   done
 else
