@@ -1960,6 +1960,8 @@
     mantle.addColorStop(0, rgba(color, 0.06));
     mantle.addColorStop(0.55, rgba(color, selected ? 0.32 : 0.2));
     mantle.addColorStop(1, rgba(color, 0.05));
+    const breathe = 1 + Math.sin(t * 0.85 + (hash(a.id) % 11)) * 0.04;
+    ctx.scale(breathe, 1 + Math.cos(t * 0.7 + (hash(a.id) % 7)) * 0.025);
     ctx.fillStyle = mantle;
     ctx.strokeStyle = rgba(color, selected ? 0.8 : 0.42);
     ctx.lineWidth = Math.max(0.7, 0.9 * scale);
@@ -2003,6 +2005,19 @@
     ctx.beginPath(); ctx.arc(p.x, p.y, bodyR * 0.84, -2.35, -1.05); ctx.stroke();
     ctx.fillStyle = "rgba(245,255,255,0.8)";
     ctx.beginPath(); ctx.arc(p.x - bodyR * 0.22, p.y - bodyR * 0.28, Math.max(0.8, bodyR * 0.07), 0, TAU); ctx.fill();
+    // Chromatophores: slow pigment pulses under the glass shell.
+    for (let i = 0; i < 6; i += 1) {
+      const ca = (hash(a.id) % 17) * 0.11 + i * TAU / 6 + t * 0.035;
+      const cr = bodyR * (0.42 + (i % 3) * 0.13);
+      const cx = p.x + Math.cos(ca) * cr;
+      const cy = p.y + Math.sin(ca) * cr * 0.82;
+      const pulse = 0.5 + 0.5 * Math.sin(t * 1.55 + i * 1.7 + (hash(a.id) % 13));
+      ctx.fillStyle = rgba(i % 2 ? COLORS.ice : color, 0.05 + pulse * 0.12);
+      ctx.beginPath(); ctx.arc(cx, cy, Math.max(0.6, bodyR * (0.045 + pulse * 0.035)), 0, TAU); ctx.fill();
+      ctx.strokeStyle = rgba(color, 0.08 + pulse * 0.12);
+      ctx.lineWidth = 0.35;
+      ctx.beginPath(); ctx.arc(cx, cy, Math.max(1, bodyR * (0.1 + pulse * 0.04)), 0, TAU); ctx.stroke();
+    }
     // inner neural web on the head
     ctx.strokeStyle = rgba(COLORS.void, 0.55);
     ctx.lineWidth = 0.55;
