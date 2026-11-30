@@ -815,7 +815,12 @@ class BridgeTest(unittest.TestCase):
         })
         self.assertEqual(status, 201, data)
         mission = data["mission"]
+        self.assertTrue(mission["workflow"]["enabled"])
+        self.assertEqual(mission["workflow"]["version"], "2.0")
+        self.assertTrue(mission["workflow"]["contract"]["artifactId"])
         task = next(t for t in mission["tasks"] if t["status"] == "assigned")
+        self.assertTrue(task["taskCard"]["successCriteria"])
+        self.assertNotEqual(task["verifierId"], task["assigneeId"])
         status, result = self.request(
             "/missions/%s/tasks/%s/run" % (mission["id"], task["id"]), "POST", {})
         self.assertEqual(status, 200, result)
@@ -823,6 +828,14 @@ class BridgeTest(unittest.TestCase):
         self.assertTrue(result["artifact"]["extractedText"])
         self.assertIn("Mock deliverable", result["artifact"]["extractedText"])
         self.assertTrue(result["provider"])
+        self.assertTrue(result["verification"]["workflow"]["independent"])
+        task_dir = Path(self.tmp.name) / "uploads" / ("task-" + task["id"])
+        self.assertTrue(task_dir.is_dir(), task_dir)
+        self.assertTrue(any(task_dir.iterdir()))
+        self.assertTrue(any(
+            "多 Agent 工作流 v2.0" in json.dumps(row.get("payload") or {}, ensure_ascii=False)
+            for row in MockProviderHandler.seen
+        ))
         self.assertGreater(result["usage"]["tokensIn"], 0)
         self.assertGreater(result["task"]["actual"]["tokens"], 0)
         status, calls = self.request("/model-calls?missionId=" + mission["id"])

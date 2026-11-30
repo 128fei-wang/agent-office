@@ -4,7 +4,7 @@
 
 # Agent Office
 
-[English](README.en.md) · [架构](docs/ARCHITECTURE.md) · [品牌标识](docs/BRAND.md) · [星环大屏](docs/STAR_RING.md) · [外部 Agent 配对](docs/PAIRING.md) · [模型 API](docs/PROVIDERS.md) · [AI 三步接入](docs/AI_SETUP.md) · [任务委派](docs/TASK_DELEGATION.md) · [一人公司](docs/COMPANY_OS.md) · [任务工作台](docs/MISSIONS.md) · [聊天工作台](docs/CHAT_UI.md) · [团队记忆](docs/MEMORY.md) · [Token 与模型调用](docs/USAGE.md) · [交付验证](docs/VERIFICATION.md) · [MCP 部署](docs/MCP.md) · [2026 趋势](docs/TRENDS.md) · [动画状态机](docs/ANIMATION.md) · [使用指南](docs/GUIDE.md) · [布局说明](docs/LAYOUT.md) · [自行升级](docs/UPGRADING.md) · [事件协议](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
+[English](README.en.md) · [架构](docs/ARCHITECTURE.md) · [品牌标识](docs/BRAND.md) · [星环大屏](docs/STAR_RING.md) · [外部 Agent 配对](docs/PAIRING.md) · [模型 API](docs/PROVIDERS.md) · [AI 三步接入](docs/AI_SETUP.md) · [任务委派](docs/TASK_DELEGATION.md) · [一人公司](docs/COMPANY_OS.md) · [任务工作台](docs/MISSIONS.md) · [默认工作流](docs/WORKFLOW.md) · [聊天工作台](docs/CHAT_UI.md) · [团队记忆](docs/MEMORY.md) · [Token 与模型调用](docs/USAGE.md) · [交付验证](docs/VERIFICATION.md) · [MCP 部署](docs/MCP.md) · [2026 趋势](docs/TRENDS.md) · [动画状态机](docs/ANIMATION.md) · [使用指南](docs/GUIDE.md) · [布局说明](docs/LAYOUT.md) · [自行升级](docs/UPGRADING.md) · [事件协议](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
@@ -64,6 +64,20 @@ python3 shop-ops/server.py --open
 ![Shop Ops 电商运营系统](docs/screenshots/shop-ops.png)
 
 详见 [shop-ops/README.md](shop-ops/README.md)。
+
+## 默认任务执行标准：多 Agent 工作流 v2.0
+
+从这一版起，**每个新建任务默认启用 `multi-agent-v2`**，不是文档建议，而是写进任务数据和执行提示的默认标准：
+
+- **任务卡**：目标、输入、输出、A/B/C 权限、成功标准、非目标、停止条件
+- **契约**：任务创建时自动生成可下载的 `工作流契约-v1.0.md`，含接口、数据模型、文件所有权、测试入口、依赖和波次
+- **波次**：按依赖排 DAG，同波互不依赖，单波 ≤ 5；QA 等全部施工任务完成后再验收
+- **独立验收**：每个任务指定非作者 Verifier；单 Agent 任务使用系统独立校验；验收结果记录作者/Verifier/是否独立
+- **文件隔离**：每个任务的交付物写入 `uploads/task-<taskId>/`，模型不能选择目录外路径
+- **可见门禁**：任务详情显示 G0–G8 阶段、G0–G8 门禁、当前波次、契约和标准检查；旧任务明确标记未启用
+- **停止条件**：契约需推翻、验收不成立、范围超出任务卡 50%、连续两波未过门禁即暂停汇报
+
+详见 [docs/WORKFLOW.md](docs/WORKFLOW.md)。诚实边界：当前执行仍是顺序推进；文件系统隔离已做，Git worktree/并行 Worker 和第二个模型的独立复核尚未默认开启。
 
 ## 你会看到什么
 

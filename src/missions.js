@@ -1475,6 +1475,77 @@
       return "";
     }
 
+    workflowHTML(m) {
+      const wf = m.workflow || {};
+      if (!wf.enabled) {
+        return wf.legacy ? '<div class="mission-workflow is-legacy"><b>STANDARD v2.0</b><span>' +
+          esc(this.t("missionWorkflowLegacy")) + '</span></div>' : "";
+      }
+      const lang = AO.lang === "en" ? "En" : "Zh";
+      const stages = (wf.stages || []).map((stage) => {
+        const status = stage.status || "pending";
+        const title = stage.id + " " + (stage["title" + lang] || "") + " · " +
+          (stage["gate" + lang] || "");
+        return '<i class="mission-wf-stage is-' + esc(status) + '" title="' + esc(title) + '">' +
+          '<b>' + esc(stage.id) + '</b><span>' + esc(stage["title" + lang] || "") + '</span></i>';
+      }).join("");
+      const gates = (wf.gates || []).map((gate) =>
+        '<div class="mission-wf-gate is-' + esc(gate.status || "pending") + '"><b>' +
+        esc(gate.id) + '</b><span>' + esc(gate["title" + lang] || "") + '</span><em>' +
+        esc(gate.status || "pending") + '</em><small>' + esc(gate.detail || "") + '</small></div>'
+      ).join("");
+      const waves = (wf.waves || []).map((wave) =>
+        '<div class="mission-wf-wave"><b>W' + esc(wave.index) + '</b><span>' +
+        esc((wave.taskKeys || []).join(" · ")) + '</span><em>' +
+        esc(wave.status || "pending") + '</em></div>'
+      ).join("");
+      const contract = wf.contract || {};
+      const ownership = (contract.fileOwnership || []).map((row) =>
+        '<div class="mission-wf-owner"><b>' + esc(row.key || row.taskId) + '</b><span>' +
+        esc(row.assigneeName || row.assigneeId || "") + '</span><em>' +
+        esc(row.verifierName || row.verifierId || "") + '</em></div>'
+      ).join("");
+      const independent = wf.independentVerification || {};
+      const checks = ((wf.checks || {}).checks || []).map((check) =>
+        '<span class="' + (check.ok ? 'ok' : 'bad') + '">' + esc(check.id) + ' · ' +
+        esc(check.detail) + '</span>'
+      ).join("");
+      const currentWave = wf.currentWave ? "W" + wf.currentWave.index : "—";
+      const currentLabel = wf["currentStageLabel" + lang] || wf.currentStage || "—";
+      const mode = wf.mode === "multi-agent" ? "MULTI-AGENT" : "SINGLE-AGENT";
+      const contractButton = contract.artifactId ?
+        '<button type="button" class="mission-mini" data-artifact-open="' +
+        esc(contract.artifactId) + '">' + esc(this.t("missionWorkflowContractReady")) + '</button>' : "";
+      return '<div class="mission-workflow status-' + esc(wf.status || "ready") + '">' +
+        '<div class="mission-wf-head"><span>STANDARD</span><b>' +
+        esc(this.t("missionWorkflowTitle")) + '</b><em>' + esc(this.t("missionWorkflowDefault")) +
+        '</em><i class="mission-wf-status is-' + esc(wf.status || "ready") + '"></i></div>' +
+        '<div class="mission-wf-stages">' + stages + '</div>' +
+        '<div class="mission-wf-meta"><span>' + esc(this.t("missionWorkflowCurrent")) + ' <b>' +
+        esc(currentLabel) + '</b></span><span>' + esc(this.t("missionWorkflowWave")) + ' <b>' +
+        esc(currentWave) + '</b></span><span>' + esc(this.t("missionWorkflowIndependent")) + ' <b>' +
+        esc(independent["label" + lang] || independent.labelZh || "") + '</b></span><span>' + esc(this.t("missionWorkflowMode")) +
+        ' <b>' + esc(mode) + '</b></span></div>' +
+        '<details class="mission-wf-details"><summary>' +
+        esc(this.t("missionWorkflowDetails")) + '</summary>' +
+        '<div class="mission-wf-contract"><b>' + esc(this.t("missionWorkflowContract")) + ' v' +
+        esc(contract.version || "1.0") + '</b><p>' + esc(contract.objective || "") + '</p>' +
+        '<p><b>' + esc(this.t("missionWorkflowSuccess")) + '：</b>' +
+        esc(contract.acceptance || "") + '</p><p><b>' + esc(this.t("missionWorkflowNonGoals")) +
+        '：</b>' + esc(contract.nonGoals || "") + '</p>' +
+        '<p><b>' + esc(this.t("missionWorkflowOwnership")) + '</b></p>' +
+        '<div class="mission-wf-owners">' + ownership + '</div>' +
+        '<p><b>' + esc(this.t("missionWorkflowGates")) + '</b></p>' +
+        '<div class="mission-wf-gates">' + gates + '</div>' +
+        '<p><b>' + esc(this.t("missionWorkflowWave")) + '</b> · ' +
+        esc(this.t("missionWorkflowWaveSize")) + ' ≤ 5 · ' +
+        esc(this.t("missionWorkflowLimits")) + '：20 / 30 / 10 min / 2 retries</p>' +
+        '<div class="mission-wf-waves">' + waves + '</div>' +
+        '<p><b>' + esc(this.t("missionWorkflowChecks")) + '</b></p>' +
+        '<div class="mission-wf-checks">' + checks + '</div>' + contractButton +
+        '</details></div>';
+    }
+
     overviewTab() {
       const m = this.mission;
       if (!m) return "";
@@ -1499,7 +1570,7 @@
         esc(this.t("missionTabTasks")) + '</span></div><div><b>' + (stats.review || 0) + '</b><span>' +
         esc(this.t("statusReview")) + '</span></div><div><b>' + (stats.approvals || 0) + '</b><span>' +
         esc(this.t("missionApprovals")) + '</span></div></div>' +
-        this.autorunHTML(m) +
+        this.autorunHTML(m) + this.workflowHTML(m) +
         '<div class="mission-coverage ' + ((coverageDone || coverage.noIdle) ? 'ok' : 'bad') + '"><b>' +
         esc(coverageDone ? this.t("missionAllDoneCoverage") :
           (coverage.noIdle ? this.t("missionNoIdle") : this.t("missionIdle"))) + '</b><p>' +
@@ -1765,13 +1836,40 @@
         '<small>' + esc(this.t("missionVerificationLocal")) + '</small></div>' : "";
       const current = task.id === this.currentTaskId() &&
         task.status !== "done";
+      const card = task.taskCard || null;
+      const cardLang = AO.lang === "en" ? "En" : "Zh";
+      const cardStage = task["stageLabel" + cardLang] || task.stage || "";
+      const listText = (value) => (Array.isArray(value) ? value : [value])
+        .filter(Boolean).join("；");
+      const cardHTML = card ?
+        '<details class="mission-task-card"><summary>' +
+        esc(this.t("missionWorkflowTaskCard")) + ' · ' + esc(cardStage) + '</summary>' +
+        '<div class="mission-task-card-body">' +
+        '<p><b>' + esc(this.t("missionWorkflowStage")) + '</b>' + esc(cardStage) +
+        ' · ' + esc(this.t("missionWorkflowWave")) + ' ' + esc(task.wave || 1) + '</p>' +
+        '<p><b>' + esc(this.t("missionGoal")) + '</b>' + esc(card.goal || "") + '</p>' +
+        '<p><b>' + esc(this.t("missionWorkflowInputs")) + '</b>' + esc(listText(card.inputs)) + '</p>' +
+        '<p><b>' + esc(this.t("missionWorkflowOutputs")) + '</b>' + esc(listText(card.outputs)) + '</p>' +
+        '<p><b>' + esc(this.t("missionWorkflowSuccess")) + '</b>' + esc(card.successCriteria || "") + '</p>' +
+        '<p><b>' + esc(this.t("missionWorkflowNonGoals")) + '</b>' + esc(card.nonGoals || "") + '</p>' +
+        '<p><b>' + esc(this.t("missionWorkflowStop")) + '</b>' + esc(listText(card.stopConditions)) + '</p>' +
+        '<p><b>' + esc(this.t("missionWorkflowPermissions")) + '</b>' +
+        esc(card.permissions ? ("A " + (card.permissions.A || "") + " / B " +
+          (card.permissions.B || "") + " / C " + (card.permissions.C || "")) : "") + '</p>' +
+        '<p><b>' + esc(this.t("missionWorkflowOwnership")) + '</b>' +
+        esc((task.ownership || {}).scope || "") + '</p>' +
+        '<p><b>' + esc(this.t("missionWorkflowVerifier")) + '</b>' +
+        esc(task.verifierName || "") + ' · ' + esc(this.t("missionWorkflowAuthorVerify")) + '</p>' +
+        '</div></details>' : "";
       return '<details class="mission-task ' + this.taskClass(task.status) +
         (current ? " is-current" : "") + '" data-mission-task="' + esc(task.id) + '"' +
         (current ? " open" : "") + '><summary>' +
         '<input type="checkbox" class="mission-task-check" data-task-select="' + esc(task.id) + '"' +
         (this.selectedTasks.has(task.id) ? " checked" : "") +
         ' onclick="event.stopPropagation()" aria-label="' + esc(this.t("missionSelectTask")) + '" />' +
-        '<span class="mission-task-status"></span><b>' + esc(task.title) + '</b><em>' +
+        '<span class="mission-task-status"></span>' +
+        (task.stage ? '<i class="mission-task-stage-tag">' + esc(task.stage) + '</i>' : '') +
+        '<b>' + esc(task.title) + '</b><em>' +
         esc(task.assigneeName || task.assigneeId) + '</em>' +
         (current ? '<i class="mission-task-live">' + esc(this.t("missionCurrent")) + '</i>' : '') +
         ((task.status === "done" || task.status === "review") ?
@@ -1789,6 +1887,11 @@
         (task.deps && task.deps.length ? '<span>' + esc(this.t("missionDeps")) + '：' +
           esc(task.deps.join(" · ")) + '</span>' : '') +
         (task.assignmentReason ? '<span>' + esc(task.assignmentReason) + '</span>' : '') +
+        (task.stage ? '<span class="mission-wf-task-line">' +
+          esc(this.t("missionWorkflowStage")) + '：' + esc(cardStage) + ' · ' +
+          esc(this.t("missionWorkflowWave")) + ' ' + esc(task.wave || 1) + '</span>' : '') +
+        (task.verifierName ? '<span>' + esc(this.t("missionWorkflowVerifier")) + '：' +
+          esc(task.verifierName) + ' · ' + esc(this.t("missionWorkflowAuthorVerify")) + '</span>' : '') +
         (task.estimate ? '<span>' + esc(this.t("missionEstimate")) + '：~' +
           fmtDuration(task.estimate.minutes) + ' · ~' + fmtTokens(task.estimate.tokens) +
           ' tokens</span>' : '') +
@@ -1803,6 +1906,7 @@
               this.mission.evaluation.taskCosts[task.id].currency) : '') + '</span>' : '') +
         (approval ? '<span class="mission-gate">' + esc(this.approvalType(approval.type)) + ' · ' +
           esc(approval.status) + '</span>' : '') + '</div>' +
+        cardHTML +
         (task.report ? '<div class="mission-report compact"><b>' + esc(this.t("missionReport")) + '</b><p>' +
           esc(task.report.summary) + '</p><span class="mission-solution">' + esc(this.t("missionSolution")) +
           '：' + esc(task.report.solution) + '</span></div>' : '') +
@@ -2062,7 +2166,7 @@
         this.messageAvatar(message).replace("mission-avatar", "mission-message-avatar") +
         '<div class="mission-bubble"><div class="mission-message-top"><b>' +
         esc(message.senderName || this.t("missionAgent")) + '</b><span>' +
-        esc(fmtTime(message.createdAt)) + '</span><button type="button" class="mission-copy" data-copy-message="' +
+        esc(fmtTime(message.createdAt)) + '</span><button type="button" class="mission-copy-btn" data-copy-message="' +
         esc(message.id) + '" title="' + esc(this.t("chatCopy")) + '" aria-label="' +
         esc(this.t("chatCopy")) + '">⧉</button></div>' +
         (message.text ? '<div class="mission-message-text">' + AO.ChatUI.markdown(message.text) + '</div>' : '') +
@@ -3137,6 +3241,7 @@
           '<textarea name="description" rows="3" required placeholder="' +
           esc(this.t("missionPromptPh")) + '"></textarea></label>' +
           '<p class="mission-note">' + esc(this.t("missionPromptHint")) + '</p>' +
+          '<p class="mission-note mission-standard-note">✦ ' + esc(this.t("missionStandardHint")) + '</p>' +
           '</div>' +
           sec("missionSectionAuto") +
           '<div class="mission-form-group">' +
@@ -3378,7 +3483,9 @@
           (agent.id === current ? " selected" : "") + '>' + esc(this.agentName(agent)) +
           (agent.match ? " · " + agent.match + "%" : "") +
           (top && agent.id === top.id ? " ★" : "") + '</option>').join("");
-        return '<div class="mission-plan-row"><span>' + esc(task.title) + '</span>' +
+        return '<div class="mission-plan-row"><span>' +
+          (task.stage ? '<i class="mission-plan-stage">' + esc(task.stage) + '</i>' : '') +
+          esc(task.title) + '</span>' +
           (options ? '<select class="mission-task-executor" data-task-executor="' + esc(task.key) +
             '" title="' + esc(this.t("missionExecutor")) + '">' + options + '</select>' :
             '<b>' + esc(this.t("missionUnassigned")) + '</b>') +

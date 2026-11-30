@@ -17,6 +17,9 @@ Mission Control is the task workspace on top of Agent Office:
 
 Open **任务 / TASKS** in the top bar or use `?missions=1`.
 
+> **Default execution standard:** every new mission enables Multi-Agent Workflow v2.0 (`multi-agent-v2`): G0–G8 task cards, a downloadable contract, dependency waves (≤ 5 per wave), file ownership, a non-author verifier and gates. Legacy missions are marked as not migrated. See [WORKFLOW.md](WORKFLOW.md).
+
+
 ![Mission Control](screenshots/missions.jpg)
 
 ![Agent recommendation and per-task executors](screenshots/missions-team.jpg)

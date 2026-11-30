@@ -57,6 +57,7 @@ pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radi
       if(picks.length>=6)break;
     }
     check('agent picker rendered',picks.length>=6,'agents='+picks.length);
+    check('default workflow note rendered',!!$('.mission-standard-note')&&/v2\.0/.test($('.mission-standard-note').textContent));
     const checkedPicks=Array.from(d.querySelectorAll('[data-team-agent]:checked'));
     check('no token cap field rendered',!form.elements.tokenBudget);
     check('token estimate note rendered',/Token 上限|预估|不设/.test(form.textContent));
@@ -70,6 +71,7 @@ pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radi
     check('recommended agent badge',!!d.querySelector('.mission-agent-pick.recommended'));
     check('agent logo marks',Array.from(d.querySelectorAll('.mission-agent-pick .mission-avatar')).filter(el=>el.textContent.trim()).length>=6);
     check('recommendation plan rendered',(d.querySelectorAll('.mission-plan-row').length||0)>=4);
+    check('recommendation stages rendered',(d.querySelectorAll('.mission-plan-stage').length||0)>=4);
     const firstPick=d.querySelector('[data-team-agent]:checked');
     let pickId='';
     if(firstPick){
@@ -119,6 +121,13 @@ pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radi
     check('deadline carried through',mission.deadline==='2030-01-15',mission&&mission.deadline);
     check('group conversation created',!!mission.conversationId);
     check('auto tasks generated',(mission.tasks||[]).length>=4,'tasks='+(mission.tasks||[]).length);
+    check('workflow v2 attached',!!mission.workflow&&mission.workflow.enabled===true&&mission.workflow.version==='2.0',mission.workflow&&mission.workflow.id);
+    check('workflow G0-G8 stages',(mission.workflow.stages||[]).length===9,(mission.workflow.stages||[]).map(s=>s.id).join(','));
+    check('workflow task cards',(mission.tasks||[]).every(t=>!!t.taskCard&&!!t.taskCard.successCriteria&&!!t.taskCard.nonGoals));
+    check('workflow waves bounded',(mission.workflow.waves||[]).length>=3&&(mission.workflow.waves||[]).every(w=>w.size<=5));
+    check('workflow verifier independent',(mission.tasks||[]).every(t=>t.verifierId&&t.verifierId!==t.assigneeId),'verifiers='+(mission.tasks||[]).filter(t=>t.verifierId!==t.assigneeId).length+'/'+(mission.tasks||[]).length);
+    check('workflow contract artifact',(mission.artifacts||[]).some(a=>a.id===mission.workflow.contract.artifactId&&/文件所有权/.test(a.extractedText||'')));
+    check('workflow validation ok',mission.workflow.checks&&mission.workflow.checks.ok===true,JSON.stringify(mission.workflow.checks));
     if(chosenKey&&chosenAgent){
       const chosenTask=(mission.tasks||[]).find(t=>t.key===chosenKey);
       check('per-task executor honored',!!chosenTask&&chosenTask.assigneeId===chosenAgent,
@@ -133,6 +142,9 @@ pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radi
     check('no budget in evaluation',mission.evaluation&&mission.evaluation.tokenBudget===0);
     check('member logos generated',(mission.members||[]).every(m=>!!m.logoText));
     view.detailTab='overview';view.render();await wait(120);
+    check('workflow panel rendered',!!$('.mission-workflow')&&(d.querySelectorAll('.mission-wf-stage').length||0)===9);
+    check('workflow contract button',!!$('.mission-workflow [data-artifact-open]'));
+    check('workflow gates rendered',(d.querySelectorAll('.mission-wf-gate').length||0)>=8);
     check('AI settings shortcut',view.ai&&view.ai.available?true:!!d.querySelector('[data-mission-ai-settings]'));
     view.detailTab='eval';view.render();await wait(200);
     check('evaluation tab renders',/预计/.test($('.mission-detail-body').textContent)&&/Token/i.test($('.mission-detail-body').textContent));
@@ -166,6 +178,9 @@ pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radi
     view.detailTab='tasks';view.render();await wait(120);
     check('task agent filter rendered',!!d.querySelector('[data-task-agent-filter]'));
     check('task progress bars rendered',d.querySelectorAll('.mission-task-progress').length>=mission.tasks.length);
+    check('task stage tags rendered',d.querySelectorAll('.mission-task-stage-tag').length>=mission.tasks.length);
+    check('task cards rendered',d.querySelectorAll('.mission-task-card').length>=mission.tasks.length);
+    check('task verifier lines rendered',/独立 Verifier|Independent verifier/.test($('.mission-detail-body').textContent));
     const filterMember=mission.members[0];
     view.taskAgentFilter=filterMember.id;view.render();await wait(120);
     const filteredRows=d.querySelectorAll('.mission-task').length;

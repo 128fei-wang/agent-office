@@ -2096,7 +2096,7 @@ html[data-theme="day"] .mission-command-btn.primary { color: #1f6f64; background
 .mission-report-summary .chat-code code { font-size: 7.5px; }
 .mission-message-text .chat-code,
 .mission-report-summary .chat-code { margin: 5px 0; }
-.mission-copy {
+.mission-copy-btn {
   width: 17px;
   height: 17px;
   margin-left: auto;
@@ -2110,9 +2110,9 @@ html[data-theme="day"] .mission-command-btn.primary { color: #1f6f64; background
   font-size: 9px;
   cursor: pointer;
 }
-.mission-copy:hover { border-color: var(--line); color: var(--text); background: var(--panel-2); }
-.mission-report-head .mission-copy { margin-left: auto; }
-html[data-theme="day"] .mission-copy:hover { background: #f4ecdf; }
+.mission-copy-btn:hover { border-color: var(--line); color: var(--text); background: var(--panel-2); }
+.mission-report-head .mission-copy-btn { margin-left: auto; }
+html[data-theme="day"] .mission-copy-btn:hover { background: #f4ecdf; }
 html[data-density="comfortable"] .mission-message-text .chat-markdown,
 html[data-density="comfortable"] .mission-report-summary .chat-markdown { font-size: 9.5px; line-height: 1.6; }
 
@@ -2904,4 +2904,149 @@ html[data-theme="day"] .mission-receipts > small { color: #73858e; }
     background: transparent;
     color: var(--muted);
   }
+}
+
+/* --------------------------------------------------- workflow v2.0 standard */
+.mission-workflow {
+  margin: 8px 0;
+  padding: 8px;
+  border: 1px solid rgba(85, 214, 194, 0.22);
+  border-radius: 6px;
+  background:
+    radial-gradient(circle at 100% 0%, rgba(85, 214, 194, 0.08), transparent 45%),
+    rgba(4, 12, 17, 0.62);
+}
+.mission-workflow.is-legacy {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  border-color: rgba(143, 165, 183, 0.2);
+  color: var(--muted-2);
+  font-size: 6.8px;
+}
+.mission-workflow.is-legacy b { color: var(--muted); font-family: var(--mono); font-size: 6px; letter-spacing: .08em; }
+.mission-wf-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mission-wf-head > span {
+  padding: 2px 4px;
+  border-radius: 2px;
+  background: rgba(85, 214, 194, 0.12);
+  color: var(--cyan);
+  font-family: var(--mono);
+  font-size: 5.4px;
+  letter-spacing: .12em;
+}
+.mission-wf-head > b { color: var(--text); font-size: 7.6px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mission-wf-head > em { color: var(--muted-2); font-size: 6px; font-style: normal; }
+.mission-wf-status { width: 5px; height: 5px; margin-left: auto; flex: none; border-radius: 50%; background: var(--muted-2); }
+.mission-wf-status.is-done { background: var(--green); }
+.mission-wf-status.is-running { background: var(--amber); box-shadow: 0 0 6px rgba(242, 181, 68, .6); }
+.mission-wf-status.is-review { background: var(--purple); }
+.mission-wf-status.is-blocked { background: var(--red); }
+.mission-wf-stages { display: flex; flex-wrap: wrap; gap: 3px; margin: 7px 0 6px; }
+.mission-wf-stage {
+  display: flex;
+  flex: 1 1 42px;
+  flex-direction: column;
+  min-width: 38px;
+  padding: 3px 4px;
+  border: 1px solid var(--line-soft);
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.015);
+  color: var(--muted-2);
+  font-style: normal;
+}
+.mission-wf-stage b { color: var(--muted); font-family: var(--mono); font-size: 6px; }
+.mission-wf-stage span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 5.8px; }
+.mission-wf-stage.is-done { border-color: rgba(116, 214, 163, .32); background: rgba(116, 214, 163, .06); }
+.mission-wf-stage.is-done b { color: var(--green); }
+.mission-wf-stage.is-running { border-color: rgba(242, 181, 68, .45); background: rgba(242, 181, 68, .06); }
+.mission-wf-stage.is-running b { color: var(--amber); }
+.mission-wf-stage.is-review { border-color: rgba(181, 140, 255, .4); }
+.mission-wf-stage.is-review b { color: var(--purple); }
+.mission-wf-stage.is-blocked { border-color: rgba(255, 107, 107, .45); }
+.mission-wf-stage.is-blocked b { color: var(--red); }
+.mission-wf-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--muted-2); font-size: 6px; }
+.mission-wf-meta b { color: var(--text); font-weight: 500; }
+.mission-wf-details { margin-top: 6px; border-top: 1px solid var(--line-soft); padding-top: 5px; }
+.mission-wf-details > summary { color: var(--muted); cursor: pointer; font-size: 6.2px; list-style: none; }
+.mission-wf-details > summary::-webkit-details-marker { display: none; }
+.mission-wf-details > summary::before { content: "▸ "; color: var(--cyan); }
+.mission-wf-details[open] > summary::before { content: "▾ "; }
+.mission-wf-contract { margin-top: 6px; color: var(--muted); font-size: 6.3px; line-height: 1.55; }
+.mission-wf-contract > b { display: block; margin-bottom: 3px; color: var(--cyan); font-family: var(--mono); font-size: 6px; letter-spacing: .06em; }
+.mission-wf-contract p { margin: 3px 0; }
+.mission-wf-contract p > b { color: var(--muted-2); font-weight: 500; }
+.mission-wf-owners, .mission-wf-waves { display: flex; flex-direction: column; gap: 2px; margin: 3px 0 6px; }
+.mission-wf-owner, .mission-wf-wave {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, .9fr);
+  gap: 4px;
+  padding: 2px 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 5.9px;
+}
+.mission-wf-owner b, .mission-wf-wave b { color: var(--cyan); font-family: var(--mono); font-weight: 500; }
+.mission-wf-owner span, .mission-wf-wave span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mission-wf-owner em, .mission-wf-wave em { color: var(--muted-2); font-style: normal; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mission-wf-gates { display: flex; flex-direction: column; gap: 2px; margin: 3px 0 6px; }
+.mission-wf-gate {
+  display: grid;
+  grid-template-columns: 20px 54px 48px minmax(0, 1fr);
+  gap: 4px;
+  align-items: baseline;
+  font-size: 5.9px;
+}
+.mission-wf-gate b { color: var(--muted-2); font-family: var(--mono); font-weight: 500; }
+.mission-wf-gate span { color: var(--muted); }
+.mission-wf-gate em { color: var(--muted-2); font-style: normal; }
+.mission-wf-gate small { color: var(--muted-2); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mission-wf-gate.is-passed b, .mission-wf-gate.is-passed em { color: var(--green); }
+.mission-wf-gate.is-running b, .mission-wf-gate.is-running em { color: var(--amber); }
+.mission-wf-gate.is-blocked b, .mission-wf-gate.is-blocked em { color: var(--red); }
+.mission-wf-checks { display: flex; flex-wrap: wrap; gap: 3px; margin: 3px 0 6px; }
+.mission-wf-checks span { padding: 2px 4px; border-radius: 2px; background: rgba(116, 214, 163, .07); color: var(--green); font-family: var(--mono); font-size: 5.4px; }
+.mission-wf-checks span.bad { background: rgba(255, 107, 107, .08); color: var(--red); }
+.mission-wf-contract > .mission-mini { margin-top: 4px; }
+
+.mission-task-stage-tag {
+  flex: none;
+  padding: 1px 3px;
+  border: 1px solid rgba(85, 214, 194, .26);
+  border-radius: 2px;
+  color: var(--cyan);
+  font-family: var(--mono);
+  font-size: 5.4px;
+  font-style: normal;
+}
+.mission-task-card { margin: 0 8px 7px; border: 1px solid var(--line-soft); border-radius: 4px; background: rgba(255, 255, 255, .015); }
+.mission-task-card > summary { padding: 4px 6px; color: var(--muted); cursor: pointer; font-size: 6.2px; list-style: none; }
+.mission-task-card > summary::-webkit-details-marker { display: none; }
+.mission-task-card > summary::before { content: "▸ "; color: var(--cyan); }
+.mission-task-card[open] > summary::before { content: "▾ "; }
+.mission-task-card-body { padding: 0 6px 6px; color: var(--muted); font-size: 6.2px; line-height: 1.5; }
+.mission-task-card-body p { margin: 3px 0; }
+.mission-task-card-body p > b { display: inline-block; min-width: 48px; color: var(--muted-2); font-weight: 500; }
+.mission-standard-note { border-left: 2px solid rgba(85, 214, 194, .4); padding-left: 6px; color: #9ad9cf !important; }
+html[data-theme="day"] .mission-workflow { background: #f5fbf8; border-color: rgba(26, 140, 122, .22); }
+html[data-theme="day"] .mission-wf-contract { color: #536b66; }
+html[data-theme="day"] .mission-wf-stage, html[data-theme="day"] .mission-task-card { background: #fff; }
+@media (max-width: 760px) {
+  .mission-wf-stages { gap: 2px; }
+  .mission-wf-stage { flex-basis: 30%; }
+  .mission-wf-meta { gap: 3px 7px; }
+  .mission-wf-gate { grid-template-columns: 18px 48px 42px minmax(0, 1fr); }
+  .mission-wf-owner, .mission-wf-wave { grid-template-columns: minmax(0, 1fr) minmax(0, .9fr); }
+  .mission-wf-owner em, .mission-wf-wave em { display: none; }
+}
+.mission-plan-stage {
+  display: inline-block;
+  margin-right: 3px;
+  padding: 0 3px;
+  border: 1px solid rgba(85, 214, 194, .22);
+  border-radius: 2px;
+  color: var(--cyan);
+  font-family: var(--mono);
+  font-size: 5.2px;
+  font-style: normal;
 }

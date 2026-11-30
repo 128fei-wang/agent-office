@@ -5,6 +5,10 @@
 ### Added
 - **Shop Ops runnable e-commerce system**: a real local web app under `shop-ops/` with SQLite persistence, selection scoring, 5-screen detail editor/live preview, content drafts, campaign planning, first-week review + CSV, price approvals, callback retry, SHA-256 audit chain and read-only reconciliation. Start: `python3 shop-ops/server.py --open` → `http://127.0.0.1:8790`.
 - **Rejected spend gates no longer stop the mission**: rejected spend/login/authorization approvals mark only the dependent task blocked and continue the remaining auto-run with a fallback instruction (spend → zero-budget/organic). A rejected decision still pauses for a new direction. Added `test_rejected_spend_gate_continues_other_tasks`.
+- **Default Multi-Agent Workflow v2.0**: every new mission now gets G0–G8 stages, task cards (goal/inputs/outputs/A-B-C permissions/success/non-goals/stop conditions), a downloadable contract, dependency waves (≤ 5 per wave), file ownership, a non-author verifier per task, G0–G8 gates and standard checks. The bridge injects the standard into execution prompts, enriches verification with author/verifier identity, and writes each task's deliverables into `uploads/task-<taskId>/`. Mission Control shows the standard panel, task cards, stages, waves and verifier; legacy missions are marked as not migrated. Added `workflow.py`, `docs/WORKFLOW.md` and `tests/test_workflow.py`.
+
+### Fixed
+- **Mission overview text collapsed into a vertical column**: the copy-message icon reused the `.mission-copy` class, whose 17×17 button rule overrode the overview paragraph style. The button is now `.mission-copy-btn`, so goals, acceptance, non-goals and constraints render normally.
 
 ### Added
 - **Star Ring big screen**: `starring.html` is a full-screen mission view that combines octopus arms, spider silk and a neural web around a rotating mission core. Agent nodes are octopus/spider hybrids; tasks, dependencies, approvals and recent activity become orbital nodes and flowing synapses.

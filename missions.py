@@ -28,6 +28,8 @@ import time
 import zipfile
 from pathlib import Path
 
+import workflow as workflow_standard
+
 BOSS_GATES = ("spend", "decision", "login", "authorization")
 REPORT_FIELDS = ("summary", "done", "next", "risks", "solution")
 TASK_STATUSES = ("queued", "assigned", "in_progress", "review", "blocked", "done")
@@ -1024,7 +1026,7 @@ class MissionStore:
             mission, task = self.find_task(task_id)
             if not mission or not task:
                 raise MissionError("task not found", "not_found", 404)
-            task["verification"] = report
+            task["verification"] = workflow_standard.enrich_verification(mission, task, report)
             task["updatedAt"] = now_iso()
             mission["updatedAt"] = now_iso()
             self._save()
@@ -1193,6 +1195,7 @@ class MissionStore:
             "members": mission.get("members", []),
             "rules": mission.get("rules", []),
             "charter": mission.get("charter", {}),
+            "workflow": workflow_standard.public_summary(mission),
             "coverage": {
                 "total": len(mission.get("members", [])),
                 "assigned": len(mission.get("members", [])) - len(idle),
@@ -1388,11 +1391,16 @@ class MissionStore:
         self._assign_tasks(mission)
         self._ensure_no_idle(mission)
         self._promote_ready(mission)
+        workflow_standard.attach(mission, mission["tasks"])
         self.data["missions"].append(mission)
+        contract_artifact = self._write_workflow_contract(mission)
         self._system_message(
             mission, "mission-created",
             "任务已创建。\n\n**目标**\n" + description +
             "\n\n**验收**\n" + acceptance +
+            "\n\n**执行标准**\n" + workflow_standard.NAME_ZH + " v" +
+            workflow_standard.WORKFLOW_VERSION + "（默认）：G0–G8 · 任务卡 · 契约 · 波次 · 独立验收。" +
+            (("\n契约文件：" + contract_artifact.get("name")) if contract_artifact else "") +
             "\n\n**老板门禁**\n" + " / ".join(BOSS_GATES) +
             "\n\n**规则**\n" + "\n".join("- " + rule for rule in rules) +
             "\n\n**分配**\n" + "\n".join(
@@ -1413,6 +1421,41 @@ class MissionStore:
             })
         self._save()
         return self.public_mission(mission)
+
+    def _write_workflow_contract(self, mission):
+        """Create a downloadable contract for the default v2.0 standard."""
+        workflow = mission.get("workflow") or {}
+        contract = workflow.get("contract") or {}
+        if not workflow.get("enabled"):
+            return None
+        try:
+            text = workflow_standard.contract_markdown(mission)
+            name = "工作流契约-v%s.md" % (contract.get("version") or "1.0")
+            contract_dir = self.upload_dir / "workflow"
+            contract_dir.mkdir(parents=True, exist_ok=True)
+            path = contract_dir / (secrets.token_hex(10) + "-workflow-contract.md")
+            path.write_text(text, "utf-8")
+            artifact = self.add_artifact({
+                "name": name,
+                "mime": "text/markdown",
+                "size": len(text.encode("utf-8")),
+                "kind": "document",
+                "path": str(path),
+                "missionId": mission.get("id"),
+                "conversationId": mission.get("conversationId"),
+                "uploadedBy": "system",
+                "extractedText": text[:20000],
+                "extraction": "text",
+            })
+            contract["artifactId"] = artifact.get("id")
+            contract["artifactName"] = artifact.get("name")
+            mission["updatedAt"] = now_iso()
+            self._save()
+            return artifact
+        except Exception as exc:
+            contract["artifactError"] = str(exc)[:300]
+            self._save()
+            return None
 
     def recommend(self, directory, body):
         description = _text(body.get("description"), 6000)
@@ -1465,14 +1508,16 @@ class MissionStore:
                 })
             ranked.sort(key=lambda a: (a["score"], a["match"]), reverse=True)
             top = ranked[:3]
-            output.append({
+            row = {
                 "key": task["key"],
                 "title": task["title"],
                 "role": task["role"],
                 "estimate": estimate_task(task, temp, top[0] if top else None,
                                           load.get(top[0]["id"], 0) if top else 0),
                 "recommended": top,
-            })
+            }
+            row.update(workflow_standard.preview_task(task, temp))
+            output.append(row)
             if top:
                 preferred[task["key"]] = top[0]["id"]
                 if top[0]["id"] not in suggested:
@@ -1585,6 +1630,14 @@ class MissionStore:
                 "脚本可拍摄/可演示；素材清单完整。", ["script", "video", "storyboard"],
                 ["requirements"], "脚本/分镜/素材清单")
         by_key = {task["key"]: task["id"] for task in tasks}
+        # G7 waits for every G6 delivery task, not only design/build. This
+        # keeps the QA verifier independent and makes wave order deterministic.
+        qa_task = next((task for task in tasks if task.get("key") == "qa"), None)
+        if qa_task:
+            delivery_keys = ["design", "build"] + [
+                key for key in ("content", "video") if key in by_key
+            ]
+            qa_task["deps"] = [by_key[key] for key in delivery_keys if key in by_key]
         for task in tasks:
             task["deps"] = [by_key.get(dep, dep) for dep in task.get("deps") or []]
         return tasks
@@ -1990,6 +2043,7 @@ class MissionStore:
             task["blockedReason"] = str(body.get("blockedReason") or "")[:500]
         if status and status != "blocked":
             task.pop("blockedReason", None)
+        workflow_standard.refresh_task(mission, task)
         task["updatedAt"] = now_iso()
         mission["updatedAt"] = now_iso()
         if status == "done":
