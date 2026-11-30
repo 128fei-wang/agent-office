@@ -12,3 +12,8 @@ last-update.json
 update.lock
 
 build/
+
+# Shop Ops local database
+shop-ops/data/*.db
+shop-ops/data/*.db-wal
+shop-ops/data/*.db-shm

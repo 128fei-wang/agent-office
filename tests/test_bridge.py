@@ -1105,6 +1105,44 @@ class BridgeTest(unittest.TestCase):
         self.assertTrue(all(t["status"] == "done" for t in latest["tasks"]), latest)
         self.request("/missions/%s" % mission_id, "DELETE")
 
+    def test_rejected_spend_gate_continues_other_tasks(self):
+        status, data = self.request("/missions", "POST", {
+            "title": "Rejected spend fallback mission",
+            "description": "NEEDS_APPROVAL: build a landing page and verify it end to end.",
+            "acceptance": "All non-spend work completes after the spend gate is rejected.",
+            "autoDiscuss": False,
+            "autoRun": True,
+        })
+        self.assertEqual(status, 201, data)
+        mission_id = data["mission"]["id"]
+        deadline = time.time() + 45
+        latest = data["mission"]
+        while time.time() < deadline:
+            _, detail = self.request("/missions/%s" % mission_id)
+            latest = detail["mission"]
+            if (latest.get("autoRun") or {}).get("status") == "waiting_boss":
+                break
+            time.sleep(0.2)
+        pending = [a for a in latest.get("approvals", []) if a.get("status") == "pending"]
+        self.assertTrue(pending, latest)
+        status, resolved = self.request(
+            "/approvals/%s/resolve" % pending[0]["id"], "POST",
+            {"decision": "rejected", "note": "no paid spend; continue organic"})
+        self.assertEqual(status, 200, resolved)
+        deadline = time.time() + 25
+        while time.time() < deadline:
+            _, detail = self.request("/missions/%s" % mission_id)
+            latest = detail["mission"]
+            auto = latest.get("autoRun") or {}
+            if auto.get("status") in ("done", "error"):
+                break
+            time.sleep(0.2)
+        auto = latest.get("autoRun") or {}
+        self.assertNotEqual(auto.get("error"), "老板驳回了审批，自动执行已停止")
+        self.assertTrue(any(t.get("status") == "blocked" for t in latest.get("tasks", [])), latest)
+        self.assertTrue(any(t.get("status") == "done" for t in latest.get("tasks", [])), latest)
+        self.request("/missions/%s" % mission_id, "DELETE")
+
     def test_update_check_status_and_bad_token(self):
         status, data = self.request("/update/check?refresh=1")
         self.assertEqual(status, 200)

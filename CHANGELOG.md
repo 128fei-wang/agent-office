@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 ### Added
+- **Shop Ops runnable e-commerce system**: a real local web app under `shop-ops/` with SQLite persistence, selection scoring, 5-screen detail editor/live preview, content drafts, campaign planning, first-week review + CSV, price approvals, callback retry, SHA-256 audit chain and read-only reconciliation. Start: `python3 shop-ops/server.py --open` → `http://127.0.0.1:8790`.
+- **Rejected spend gates no longer stop the mission**: rejected spend/login/authorization approvals mark only the dependent task blocked and continue the remaining auto-run with a fallback instruction (spend → zero-budget/organic). A rejected decision still pauses for a new direction. Added `test_rejected_spend_gate_continues_other_tasks`.
+
+### Added
 - **Star Ring big screen**: `starring.html` is a full-screen mission view that combines octopus arms, spider silk and a neural web around a rotating mission core. Agent nodes are octopus/spider hybrids; tasks, dependencies, approvals and recent activity become orbital nodes and flowing synapses.
 - **Open or demo data**: the page reads `/missions/overview` and `/missions/<id>` when the local bridge is available and falls back to an explicitly labelled demo orbit. A topbar toggle switches source; mission list selects a live mission. Screenshots and browser checks use demo data only.
 - **Interaction and resilience**: click agents/tasks/gates, drag to orbit, wheel zoom, pause, reset, fullscreen, keyboard shortcuts, responsive HUD, reduced-motion static rendering, `?e2e=1` self-test and `?still=1` screenshot mode. No external image, font or CDN request.

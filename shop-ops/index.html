@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shop Ops · 电商运营系统</title>
+<meta name="description" content="本地优先的电商运营系统：选品、详情页、内容、投放、首周复盘、改价审批、回调与审计。" />
+<meta name="theme-color" content="#06111a" />
+<link rel="stylesheet" href="shop.css" />
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sidebar" aria-label="主导航">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span class="brand-copy"><b>SHOP OPS</b><em>电商运营系统 · v1</em></span>
+    </div>
+    <nav class="nav" id="nav">
+      <button type="button" data-tab="dashboard" class="active"><span class="nav-ico">◫</span><span>运营总览</span><i>01</i></button>
+      <button type="button" data-tab="selection"><span class="nav-ico">◇</span><span>选品</span><i>02</i></button>
+      <button type="button" data-tab="detail"><span class="nav-ico">▤</span><span>商品与详情页</span><i>03</i></button>
+      <button type="button" data-tab="content"><span class="nav-ico">✎</span><span>内容种草</span><i>04</i></button>
+      <button type="button" data-tab="campaigns"><span class="nav-ico">↗</span><span>投放计划</span><i>05</i></button>
+      <button type="button" data-tab="review"><span class="nav-ico">⌁</span><span>首周复盘</span><i>06</i></button>
+      <button type="button" data-tab="ops"><span class="nav-ico">▣</span><span>改价与审计</span><i>07</i></button>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="sys-line"><i class="dot online"></i><span>LOCAL SYSTEM</span><b>RUNNING</b></div>
+      <div class="sys-line"><span>DB</span><b>SQLite</b></div>
+      <div class="sys-line"><span>BRIDGE</span><b>NO CLOUD</b></div>
+      <p>所有数据只保存在本机。没有外部 CDN、字体或图片请求。</p>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="page-head">
+        <span class="eyebrow">SHOP OPS / <i id="topMission">电商运营：选品到首周复盘</i></span>
+        <h1 id="pageTitle">运营总览</h1>
+      </div>
+      <div class="top-actions">
+        <span class="runtime-chip"><i></i>系统运行中</span>
+        <span class="clock" id="clock">--:--:--</span>
+        <button type="button" class="icon-btn" id="refreshBtn" title="刷新数据" aria-label="刷新数据">↻</button>
+        <a class="icon-btn" href="/api/export/review.csv" title="导出首周复盘 CSV" aria-label="导出首周复盘 CSV">⇩</a>
+      </div>
+    </header>
+
+    <div class="view" id="view-dashboard" data-view="dashboard"></div>
+    <div class="view" id="view-selection" data-view="selection" hidden></div>
+    <div class="view" id="view-detail" data-view="detail" hidden></div>
+    <div class="view" id="view-content" data-view="content" hidden></div>
+    <div class="view" id="view-campaigns" data-view="campaigns" hidden></div>
+    <div class="view" id="view-review" data-view="review" hidden></div>
+    <div class="view" id="view-ops" data-view="ops" hidden></div>
+  </main>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="boot" id="boot"><i></i><span>连接本地数据库…</span></div>
+<noscript><div class="noscript">需要启用 JavaScript 才能使用 Shop Ops。</div></noscript>
+<script src="shop.js"></script>
+</body>
+</html>

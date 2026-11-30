@@ -48,6 +48,10 @@ python3 serve.py 5173
 python3 bridge.py          # external agent bridge on 127.0.0.1:8787
 ```
 
+## Shop Ops: the actual e-commerce system
+
+`shop-ops/` is a runnable local e-commerce operations system, not another document: selection scoring, 5-screen product detail editor with live preview, content drafts, campaign planning, first-week review (CTR/CVR/AOV/organic share/ROI + CSV), price approvals, callback retry, SHA-256 audit chain and read-only reconciliation. Start with `python3 shop-ops/server.py --open` and open <http://127.0.0.1:8790>. SQLite persistence, no third-party dependencies.
+
 ## What you get
 
 - **Six initial agents** — PM, researcher, designer, two engineers, QA. Each has a desk, energy, morale, memory, and a distinct voice. Two hot desks allow hiring up to eight.

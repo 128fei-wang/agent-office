@@ -1958,6 +1958,7 @@ def resume_mission_after_approval(approval):
             return
         task_id = approval.get("taskId") or ""
         blocked_by_verification = False
+        resume_after_rejection = False
         if approval.get("status") == "approved":
             if task_id:
                 _, task = MISSION_STORE.find_task(task_id)
@@ -1977,12 +1978,40 @@ def resume_mission_after_approval(approval):
                         MISSION_STORE.update_task(task_id, {"status": "done"})
             provider = auto.get("provider") or ""
         else:
-            MISSION_STORE.set_autorun(
-                mission_id, status="error", error="老板驳回了审批，自动执行已停止",
-                finishedAt=now_iso(),
-            )
-            provider = ""
-    if approval.get("status") == "approved" and not blocked_by_verification:
+            gate_type = approval.get("type") or "decision"
+            if gate_type == "decision":
+                # A rejected product/business decision needs a new direction.
+                # Keep this gate blocking; it is not a fallback-able spend gate.
+                MISSION_STORE.set_autorun(
+                    mission_id, status="error",
+                    error="老板驳回了决策，自动执行已暂停；请给出新的方向后继续",
+                    finishedAt=now_iso(),
+                )
+                provider = ""
+            else:
+                # A rejected spend/login/authorization gate must not kill the
+                # whole mission. The dependent task is already marked blocked by
+                # resolve_approval; continue the remaining work with an explicit
+                # fallback instruction (for spend: organic / zero-budget plan).
+                fallback = {
+                    "spend": "预算被驳回：立即转 0 预算/自然流量方案，继续内容、搜索、详情页和其他非付费任务。",
+                    "login": "登录/授权被驳回：跳过依赖该账号的步骤，用公开数据或模拟数据继续，并标注待授权。",
+                    "authorization": "授权被驳回：跳过依赖该授权的写操作，继续只读/可本地完成的交付。",
+                }.get(gate_type, "审批被驳回：跳过依赖该门禁的步骤，继续其他可执行任务。")
+                MISSION_STORE._system_message(
+                    mission, "system",
+                    "老板驳回「" + str(approval.get("title") or "审批") + "」。"
+                    + fallback + " 这不等于整个任务停止。",
+                )
+                MISSION_STORE.set_autorun(
+                    mission_id, status="running", error="",
+                    finishedAt="",
+                    currentTaskId="", currentTaskTitle="", currentTaskStartedAt="",
+                    currentAgentId="", currentAgentName="", currentRole="",
+                )
+                provider = auto.get("provider") or ""
+                resume_after_rejection = True
+    if (approval.get("status") == "approved" and not blocked_by_verification) or resume_after_rejection:
         start_mission_autorun(mission_id, provider)
 
 

@@ -48,6 +48,23 @@ python3 serve.py 5173
 python3 bridge.py          # 外部 Agent bridge，127.0.0.1:8787
 ```
 
+## 真正的电商运营系统（Shop Ops）
+
+如果你要的是能直接操作的系统，而不是又一份方案：**`shop-ops/` 是独立可启动的电商运营系统**。
+
+```bash
+python3 shop-ops/server.py --open
+# 打开 http://127.0.0.1:8790
+```
+
+包含选品评分、商品详情页 5 屏编辑与实时预览、内容种草、投放计划、首周复盘（CTR/CVR/AOV/自然流量/ROI、CSV 导出）、改价审批、回写队列、SHA-256 审计链和对账差异。数据保存在本地 SQLite，零第三方依赖，不联网。
+
+预算审批被驳回时，系统只把投放切到 **自然流量兜底**，不会停掉整个任务；这一点也修进了 bridge 的自动执行逻辑：驳回 spend/login/authorization 只阻塞依赖任务，其余任务继续。
+
+![Shop Ops 电商运营系统](docs/screenshots/shop-ops.png)
+
+详见 [shop-ops/README.md](shop-ops/README.md)。
+
 ## 你会看到什么
 
 - **6 个初始 agent**：产品经理、研究员、设计师、两个工程师、测试。每人有自己的工位、精力、士气、记忆和说话方式；办公室另有 2 个热桌，可通过 UI 增聘到 8 人。

@@ -80,6 +80,14 @@
 - **验收**：`tests/test_starring.py` 6 项通过；`starring.html?e2e=1` 在 Chromium 中自检 PASS（模型、Agent、任务、links、HUD、canvas 像素、source label）；browser suite `--pages starring.html` PASS。实时链路用临时 bridge + 临时 state clone 验证，原 missions 未改动。
 - **仍不声称**：Canvas 2D 本地大屏，不是 WebGL/VR、历史回放或视频墙；实时模式要求本机 bridge/session 和 5173/5174 origin。
 
+### Shop Ops 可运行电商系统（1.28.x）
+
+- **可启动**：`python3 shop-ops/server.py --open`，默认 `http://127.0.0.1:8790`；Python 标准库 + SQLite，无第三方依赖、无外部资源。
+- **可用功能**：选品评分/状态、详情页 5 屏编辑与预览、内容草稿/发布、投放计划与预算审批、首周复盘与 CSV、改价审批、回写重试、SHA-256 审计链、对账差异只读。
+- **针对真实事故**：首周投放预算被驳回后，Shop Ops 自动把计划转成 `organic_fallback`（0 预算）；bridge 的 `resume_mission_after_approval` 也改为驳回 spend/login/authorization 只阻塞相关任务，其他任务继续，只有 decision 驳回仍暂停等待新方向。
+- **验收**：`tests/test_shop_ops.py` 6 项通过（临时数据库）；`tests/test_bridge.py::test_rejected_spend_gate_continues_other_tasks` 通过；Shop Ops 页面 / API / 审计链手工实测。
+- **仍不声称**：本地单用户系统，没有真实平台账号、支付/登录、多租户或生产级电商中台；真实平台 API 需要另行授权配置。
+
 ## 1.27.0 验收证据
 
 ### 成本表与 MCP 签名（1.27.0）
