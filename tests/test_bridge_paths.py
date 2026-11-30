@@ -69,6 +69,8 @@ class DeliverablePathTest(unittest.TestCase):
                    "extractedText": "design notes", "size": 50},
             "v1": {"id": "v1", "name": "video.md", "uploadedBy": "video",
                    "extractedText": "video notes", "size": 50},
+            "orphan": {"id": "orphan", "name": "failed-rerun.py", "uploadedBy": "engineer",
+                       "extractedText": "ORPHANED_BROKEN_CODE", "size": 50},
         }
 
         class FakeStore:
@@ -83,7 +85,7 @@ class DeliverablePathTest(unittest.TestCase):
 
         mission = {
             "id": "m1",
-            "artifactIds": ["up", "d1", "b1", "b2", "v1"],
+            "artifactIds": ["up", "d1", "b1", "b2", "v1", "orphan"],
             "tasks": [
                 {"id": "build", "deps": [], "artifactIds": ["b1", "b2"]},
                 {"id": "ui", "deps": ["build"], "artifactIds": ["d1"]},
@@ -97,11 +99,25 @@ class DeliverablePathTest(unittest.TestCase):
         self.assertIn("srv/app/server.py", context)
         self.assertIn("srv/README.md", context)
         self.assertIn("依赖任务已产出的项目文件", context)
+        self.assertNotIn("ORPHANED_BROKEN_CODE", context)
 
     def test_fenced_file_paths_are_not_rewritten(self):
         rows = bridge._parse_fenced_files(
             "```file:backend/app/routers/auth.py\nprint('ok')\n```\n")
         self.assertEqual(rows[0]["name"], "backend/app/routers/auth.py")
+
+    def test_plain_file_labels_are_extracted(self):
+        text = (
+            "file:README.md\n# Demo\n\n```bash\npython app.py\n```\n\n"
+            "file:app.py\n```python\nprint('hello')\n```\n\n"
+            "file:templates/index.html\n```html\n<html>{{ title }}</html>\n```\n"
+        )
+        rows = bridge._parse_fenced_files(text)
+        by_name = {row["name"]: row["content"] for row in rows}
+        self.assertIn("README.md", by_name)
+        self.assertIn("python app.py", by_name["README.md"])
+        self.assertEqual(by_name["app.py"], "print('hello')")
+        self.assertEqual(by_name["templates/index.html"], "<html>{{ title }}</html>")
 
 
 if __name__ == "__main__":

@@ -257,6 +257,7 @@ a { color: inherit; text-decoration: none; }
 .star-legend .running { background: var(--green); }
 .star-legend .review { background: var(--amber); }
 .star-legend .blocked { background: var(--red); }
+.star-legend .courier { background: var(--purple); box-shadow: 0 0 6px var(--purple); }
 .star-ticker { flex: 1; min-width: 0; overflow: hidden; color: #9ec2cf; white-space: nowrap; text-overflow: ellipsis; }
 .star-ticker b { color: var(--teal); font-weight: 600; }
 .star-sync { display: flex; align-items: center; gap: 6px; color: #547b8b; white-space: nowrap; }

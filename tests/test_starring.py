@@ -58,6 +58,17 @@ class StarRingTest(unittest.TestCase):
         css = (ROOT / "starring.css").read_text("utf-8")
         self.assertIn("opacity: 0.14", css)
 
+    def test_delivery_couriers_are_wired(self):
+        js = (ROOT / "src" / "starring.js").read_text("utf-8")
+        for needle in ("buildDeliveryRoutes", "buildDeliverySpiders", "drawDeliverySpiders",
+                       "drawDeliverySilk", "drawDeliveryBursts", "legScale", "courier: true",
+                       "delivery spiders present", "delivery spiders grow legs with orbit"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, js)
+        html = (ROOT / "starring.html").read_text("utf-8")
+        self.assertIn("SPIDER COURIERS", html)
+        self.assertIn("SPIDER COURIER", html)
+
     def test_no_obvious_console_error_fixture(self):
         # Keep the browser self-test hook wired; the page flips its title to
         # PASS only after the canvas/model/self-check assertions run.

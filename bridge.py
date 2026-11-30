@@ -1365,7 +1365,12 @@ def _mission_context_pack(mission, limit=6500, agent_ids=None, task=None):
                 artifact = MISSION_STORE.find_artifact(artifact_id)
                 if artifact and str(artifact.get("uploadedBy") or "") in ("boss", "user"):
                     upload_ids.append(artifact_id)
-            selected_ids = upload_ids + dependency_artifact_ids + raw_ids[-10:]
+            referenced_ids = set()
+            for mission_task in mission.get("tasks") or []:
+                referenced_ids.update(str(aid) for aid in (mission_task.get("artifactIds") or []) if aid)
+            recent_referenced = [aid for aid in raw_ids if aid in referenced_ids][-10:]
+            own_ids = [str(aid) for aid in (task.get("artifactIds") or []) if aid] if task else []
+            selected_ids = upload_ids + dependency_artifact_ids + own_ids + recent_referenced
             seen_ids = set()
             for artifact_id in selected_ids:
                 # The contract is already injected as a compact prompt block.
@@ -2428,17 +2433,46 @@ def _deliverable_usable(text):
 
 
 def _parse_fenced_files(text):
-    """Extract ```file:path ...``` blocks from a focused deliverable response."""
+    """Extract ``file:path`` blocks from a focused deliverable response.
+
+    Models use two formats in practice: a fenced `` ```file:path`` block, and a
+    plain ``file:path`` line followed by the whole file body (which may itself
+    contain Markdown fences). Both are accepted; otherwise a valid backend is
+    saved as one big Markdown artifact and downstream agents build on nothing.
+    """
+    text = str(text or "")
     rows = []
+    seen = set()
     pattern = re.compile(
-        r"```(?:[a-zA-Z0-9_+.-]+)?\s*file:([^\n`]+)\n(.*?)```",
+        r"```(?:[a-zA-Z0-9_+.-]+)?[ \t]*file:([^\n`]+)\n(.*?)```",
         re.S,
     )
-    for name, body in pattern.findall(str(text or "")):
+    for name, body in pattern.findall(text):
         name = name.strip().replace("\\", "/").lstrip("/")
-        if not name or ".." in name.split("/") or len(name) > 160:
+        if not name or ".." in name.split("/") or len(name) > 160 or name in seen:
             continue
+        seen.add(name)
         rows.append({"name": name, "content": body.rstrip()})
+    marker = re.compile(r"(?m)^[ \t]*file:([^\n`]+)[ \t]*$")
+    matches = list(marker.finditer(text))
+    for index, match in enumerate(matches):
+        name = match.group(1).strip().replace("\\", "/").lstrip("/")
+        if not name or ".." in name.split("/") or len(name) > 160 or name in seen:
+            continue
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        body = text[match.end():end].strip("\n")
+        # A labeled section is usually one code fence plus prose; strip the
+        # outer fence while keeping every line inside it.
+        if body.startswith("```"):
+            first_newline = body.find("\n")
+            if first_newline >= 0:
+                body = body[first_newline + 1:]
+            body = re.sub(r"\n```[ \t]*$", "", body.rstrip())
+        body = body.strip("\n")
+        if not body.strip():
+            continue
+        seen.add(name)
+        rows.append({"name": name, "content": body})
     return rows[:20]
 
 

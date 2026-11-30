@@ -39,6 +39,7 @@
     agentList: [], taskList: [], linkList: [], pulseList: [],
     stars: [], dust: [], shoots: [], coreParticles: [],
     crawlers: [], streamList: [], orbitFlow: [], flowCount: 0, flares: [], bokeh: [],
+    deliverySpiders: [], deliveryBursts: [], deliveryRoutes: [], deliveryStats: { routes: 0, progress: 0 },
     mist: [], glints: [], bloom: null, bloomCtx: null, bloomBlur: null,
     bloomBlurCtx: null, bloomWide: null, bloomWideCtx: null, canBlur: true,
     bg: null, bgCtx: null, raf: 0, hudAt: 0, tickerAt: 0, loadToken: 0,
@@ -191,7 +192,10 @@
     const set = function (id, value) { const el = $(id); if (el) el.textContent = value; };
     set("starMissionId", String(mission.id || "—").replace(/^msn-/, "MSN ").toUpperCase());
     set("starMissionTitle", mission.title || "UNTITLED MISSION");
-    set("starMissionSub", (m.mode === "live" ? "实时任务轨道" : "演示任务轨道") + " · " + (mission.description ? short(mission.description, 46) : "章鱼触手 · 蜘蛛丝 · 神经网络"));
+    const courierCount = (S.deliverySpiders || []).length;
+    set("starMissionSub", (m.mode === "live" ? "实时任务轨道" : "演示任务轨道") +
+      " · " + (mission.description ? short(mission.description, 36) : "章鱼 Agent · 蜘蛛快递 · 神经网络") +
+      " · 蛛丝快递 " + courierCount + " 条");
     set("kpiAgents", String(stats.agents || 0).padStart(2, "0"));
     set("kpiAgentsSub", (stats.activeAgents || 0) + " ACTIVE");
     set("kpiTasks", String(stats.tasks || 0).padStart(2, "0"));
@@ -238,9 +242,9 @@
     }
 
     const arms = $("anatomyArms");
-    if (arms) arms.textContent = String((m.agents || []).length * 4);
+    if (arms) arms.textContent = String((m.agents || []).length * 8);
     const silk = $("anatomySilk");
-    if (silk) silk.textContent = String((m.links || []).filter(function (l) { return l.kind === "task" || l.kind === "dependency"; }).length);
+    if (silk) silk.textContent = String((S.deliverySpiders || []).length || (m.links || []).filter(function (l) { return l.kind === "task" || l.kind === "dependency"; }).length);
     const neural = $("anatomyNeural");
     if (neural) neural.textContent = String((m.links || []).filter(function (l) { return l.kind === "neural"; }).length);
 
@@ -475,6 +479,7 @@
       }
     });
     buildFlow();
+    buildDeliverySpiders();
     if (!S.coreParticles.length) {
       S.coreParticles = Array.from({ length: 18 }, function (_, i) {
         return { angle: rand(i + 1) * TAU, radius: 0.35 + rand(i + 8) * 0.75, speed: 0.006 + rand(i + 3) * 0.012, size: 0.7 + rand(i + 5) * 1.8 };
@@ -541,6 +546,254 @@
       { kind: "spoke", angle: -Math.PI / 2 + 4.0, radius: 0.56, speed: -0.014, phase: 4.3, size: 0.80, color: COLORS.teal }
     ];
     S.flowCount = S.pulseList.length + S.streamList.length + S.orbitFlow.length;
+  }
+
+  // ---------- delivery couriers: spiders carry each finished task to the next agent ----------
+  function buildDeliveryRoutes() {
+    const tasks = (S.model && S.model.tasks) || [];
+    const agents = (S.model && S.model.agents) || [];
+    const agentIds = agents.map(function (a) { return a.id; });
+    const byTask = {};
+    tasks.forEach(function (t) { byTask[t.id] = t; });
+    const routes = [];
+    const seen = {};
+    const add = function (fromId, toId, task, kind) {
+      if (!fromId || !toId || fromId === toId) return;
+      if (!S.agentPos[fromId] || !S.agentPos[toId]) return;
+      const id = (task ? task.id : "handoff") + ">" + fromId + ">" + toId;
+      if (seen[id]) return;
+      seen[id] = true;
+      routes.push({
+        id: id,
+        fromId: fromId,
+        toId: toId,
+        task: task || null,
+        kind: kind || "delivery",
+        label: task ? task.title : "HANDOFF",
+        color: task ? (task.color || COLORS.teal) : COLORS.teal,
+        progress: task ? task.progress : 0
+      });
+    };
+    const delivered = tasks.filter(function (t) {
+      return t.agentId && (t.status === "done" || t.status === "review");
+    });
+    delivered.forEach(function (task) {
+      const targets = [];
+      tasks.forEach(function (next) {
+        if (!next.agentId || next.agentId === task.agentId) return;
+        if ((next.deps || []).indexOf(task.id) >= 0) targets.push(next.agentId);
+      });
+      if (!targets.length) {
+        const idx = agentIds.indexOf(task.agentId);
+        if (idx >= 0 && agentIds.length > 1) targets.push(agentIds[(idx + 1) % agentIds.length]);
+      }
+      Array.from(new Set(targets)).forEach(function (toId) {
+        add(task.agentId, toId, task, "delivery");
+      });
+    });
+    // Early in a mission nothing is delivered yet. Keep one handoff courier
+    // alive from the working agent so the orbit shows where work is going.
+    if (!routes.length && agents.length > 1) {
+      const active = agents.find(function (a) {
+        return ["running", "review", "blocked"].indexOf(a.status) >= 0;
+      }) || agents[0];
+      const idx = agentIds.indexOf(active.id);
+      if (idx >= 0) add(active.id, agentIds[(idx + 1) % agentIds.length], null, "handoff");
+    }
+    // Too many parallel couriers turns the orbit into noise. Keep the most
+    // advanced deliveries first and cap the visual routes.
+    routes.sort(function (a, b) {
+      return (b.task ? b.task.progress : 0) - (a.task ? a.task.progress : 0);
+    });
+    return routes.slice(0, 8);
+  }
+
+  function buildDeliverySpiders() {
+    const routes = buildDeliveryRoutes();
+    const stats = (S.model && S.model.stats) || {};
+    const completion = clamp(stats.completion || 0, 0, 100) / 100;
+    const delivered = Number(stats.done) || 0;
+    const previous = {};
+    (S.deliverySpiders || []).forEach(function (s) { previous[s.id] = s; });
+    S.deliveryRoutes = routes;
+    S.deliverySpiders = routes.map(function (route, i) {
+      const seed = hash(route.id + "|" + i);
+      const old = previous[route.id] || {};
+      const growth = 0.95 + completion * 1.65 + Math.min(0.36, delivered * 0.03);
+      return {
+        id: route.id,
+        route: route,
+        fromId: route.fromId,
+        toId: route.toId,
+        label: route.label,
+        color: route.color,
+        phase: old.phase != null ? old.phase : (seed % 997) / 997,
+        lastU: old.lastU,
+        size: growth,
+        legScale: 1 + completion * 1.15,
+        gait: 1 + completion * 1.9,
+        speed: 0.07 + completion * 0.22 + (seed % 7) * 0.004,
+        curveSign: seed % 2 ? 1 : -1,
+        packet: true
+      };
+    });
+    S.deliveryStats = {
+      routes: routes.length,
+      progress: Math.round(completion * 100),
+      delivered: delivered
+    };
+  }
+
+  function deliveryCurve(spider) {
+    const a = S.agentPos[spider.fromId];
+    const b = S.agentPos[spider.toId];
+    if (!a || !b) return null;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const lift = Math.min(86, len * 0.34) * (spider.curveSign || 1);
+    const nx = -dy / len;
+    const ny = dx / len;
+    const p0 = { x: a.x, y: a.y };
+    const p3 = { x: b.x, y: b.y };
+    return {
+      p0: p0,
+      c1: { x: a.x + dx * 0.28 + nx * lift, y: a.y + dy * 0.28 + ny * lift },
+      c2: { x: a.x + dx * 0.72 + nx * lift, y: a.y + dy * 0.72 + ny * lift },
+      p3: p3
+    };
+  }
+
+  function deliveryPoint(spider, u) {
+    const curve = deliveryCurve(spider);
+    if (!curve) return null;
+    return bezierPoint(curve.p0, curve.c1, curve.c2, curve.p3, clamp(u, 0, 1));
+  }
+
+  function spawnDeliveryBurst(x, y, color, size, t) {
+    S.deliveryBursts.push({
+      x: x, y: y, born: t, color: color, size: size, ring: true, life: 1.05
+    });
+    const count = 10;
+    for (let i = 0; i < count; i += 1) {
+      const angle = (i / count) * TAU + rand(i + 71) * 0.5;
+      const speed = 18 + rand(i + 13) * 34;
+      S.deliveryBursts.push({
+        x: x, y: y, born: t, color: color, ring: false, life: 0.72 + rand(i + 31) * 0.45,
+        vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+        size: 0.7 + rand(i + 51) * 1.6
+      });
+    }
+  }
+
+  function drawDeliverySilk(t) {
+    if (!S.deliverySpiders.length) return;
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    S.deliverySpiders.forEach(function (spider) {
+      const curve = deliveryCurve(spider);
+      if (!curve) return;
+      const strength = 0.14 + (S.deliveryStats.progress || 0) / 100 * 0.26;
+      ctx.setLineDash([1.5, 4.6]);
+      ctx.lineDashOffset = -t * (10 + spider.speed * 45);
+      ctx.strokeStyle = rgba(spider.color, strength);
+      ctx.lineWidth = Math.max(0.7, spider.size * 0.8);
+      ctx.beginPath();
+      ctx.moveTo(curve.p0.x, curve.p0.y);
+      ctx.bezierCurveTo(curve.c1.x, curve.c1.y, curve.c2.x, curve.c2.y, curve.p3.x, curve.p3.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = rgba(COLORS.ice, 0.06 + strength * 0.25);
+      ctx.lineWidth = 0.45;
+      ctx.beginPath();
+      ctx.moveTo(curve.p0.x, curve.p0.y);
+      ctx.bezierCurveTo(curve.c1.x, curve.c1.y, curve.c2.x, curve.c2.y, curve.p3.x, curve.p3.y);
+      ctx.stroke();
+      // A live mote runs just ahead of the courier, leaving a silk shimmer.
+      const u = (t * spider.speed + spider.phase) % 1;
+      const q = deliveryPoint(spider, Math.min(0.99, u + 0.018));
+      if (q) {
+        const g = ctx.createRadialGradient(q.x, q.y, 0, q.x, q.y, 8 + spider.size * 4);
+        g.addColorStop(0, rgba(spider.color, 0.34));
+        g.addColorStop(1, rgba(spider.color, 0));
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.arc(q.x, q.y, 8 + spider.size * 4, 0, TAU); ctx.fill();
+      }
+    });
+    ctx.restore();
+  }
+
+  function drawDeliveryBursts(t) {
+    if (!S.deliveryBursts.length) return;
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    S.deliveryBursts = S.deliveryBursts.filter(function (b) {
+      return t - b.born < b.life;
+    });
+    S.deliveryBursts.forEach(function (b) {
+      const age = clamp((t - b.born) / b.life, 0, 1);
+      if (b.ring) {
+        ctx.strokeStyle = rgba(b.color, (1 - age) * 0.55);
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, 3 + age * (18 + b.size * 6), 0, TAU);
+        ctx.stroke();
+        ctx.strokeStyle = rgba(COLORS.ice, (1 - age) * 0.3);
+        ctx.lineWidth = 0.6;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, 1 + age * (10 + b.size * 3), 0, TAU);
+        ctx.stroke();
+      } else {
+        const x = b.x + (b.vx || 0) * age;
+        const y = b.y + (b.vy || 0) * age;
+        ctx.fillStyle = rgba(b.color, (1 - age) * 0.9);
+        ctx.beginPath();
+        ctx.arc(x, y, Math.max(0.4, b.size * (1 - age * 0.55)), 0, TAU);
+        ctx.fill();
+      }
+    });
+    ctx.restore();
+  }
+
+  function drawDeliverySpiders(t) {
+    if (!S.deliverySpiders.length) return;
+    drawDeliverySilk(t);
+    S.deliverySpiders.forEach(function (spider, i) {
+      const curve = deliveryCurve(spider);
+      if (!curve) return;
+      const u = (t * spider.speed + spider.phase) % 1;
+      if (spider.lastU != null && u < spider.lastU) {
+        spawnDeliveryBurst(curve.p3.x, curve.p3.y, spider.color, spider.size, t);
+      }
+      spider.lastU = u;
+      const p = deliveryPoint(spider, u);
+      const p2 = deliveryPoint(spider, Math.min(0.997, u + 0.012));
+      if (!p || !p2) return;
+      const heading = Math.atan2(p2.y - p.y, p2.x - p.x);
+      drawCrawler(
+        { x: p.x, y: p.y, scale: 0.86 + (S.agentPos[spider.fromId] ? S.agentPos[spider.fromId].scale * 0.18 : 0.1) },
+        heading,
+        {
+          size: spider.size,
+          color: spider.color,
+          phase: spider.phase * TAU,
+          legScale: spider.legScale,
+          gait: spider.gait,
+          courier: true,
+          packet: true
+        },
+        t
+      );
+      if (S.W > 980 && (S.deliverySpiders.length <= 5 || i % 2 === 0)) {
+        ctx.save();
+        ctx.font = "600 5.4px " + FONT_MONO;
+        ctx.textAlign = "center";
+        ctx.fillStyle = rgba(spider.color, 0.86);
+        ctx.fillText(short(spider.label, 16), p.x, p.y - 13 - spider.size * 4.5);
+        ctx.restore();
+      }
+    });
+    drawDeliveryBursts(t);
   }
 
   function updatePositions() {
@@ -1551,59 +1804,64 @@
       ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(0.5, (bodyR * 0.22) * fade), 0, TAU); ctx.fill();
     }
     ctx.globalCompositeOperation = "source-over";
-    // spider legs (behind body): four pairs of jointed legs
-    const legSpeed = status === "running" ? 4.4 : status === "review" ? 2.4 : 1.7;
+    // Octopus mantle: the elongated hood behind the head marks this node as
+    // an agent, not a courier. Spiders are the separate delivery layer below.
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(outward);
+    const mantle = ctx.createLinearGradient(-bodyR * 1.6, 0, bodyR * 0.5, 0);
+    mantle.addColorStop(0, rgba(color, 0.06));
+    mantle.addColorStop(0.55, rgba(color, selected ? 0.32 : 0.2));
+    mantle.addColorStop(1, rgba(color, 0.05));
+    ctx.fillStyle = mantle;
+    ctx.strokeStyle = rgba(color, selected ? 0.8 : 0.42);
+    ctx.lineWidth = Math.max(0.7, 0.9 * scale);
+    ctx.beginPath();
+    ctx.ellipse(-bodyR * 0.72, 0, bodyR * 1.35, bodyR * 0.92, 0, 0, TAU);
+    ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = rgba(COLORS.ice, selected ? 0.4 : 0.16);
+    ctx.lineWidth = 0.55;
+    ctx.beginPath();
+    ctx.ellipse(-bodyR * 0.9, -bodyR * 0.08, bodyR * 0.78, bodyR * 0.5, -0.2, Math.PI * 0.9, Math.PI * 1.6);
+    ctx.stroke();
+    ctx.restore();
+    // Eight octopus arms fan out and curl; each tip keeps a faint bioluminescent
+    // bead so the agent reads as a living cephalopod from a distance.
     for (let i = 0; i < 8; i += 1) {
-      const side = i < 4 ? -1 : 1;
-      const spread = (0.18 + (i % 4) * 0.26) * side;
-      const base = outward + spread;
-      const step = Math.sin(t * legSpeed + i * Math.PI / 2 + (hash(a.id) % 10) + (side > 0 ? Math.PI : 0));
-      const lift = Math.max(0, step) * bodyR * 0.18;
-      const kneeA = base + side * (0.18 + (i % 4) * 0.04) + step * 0.025;
-      const tipA = base + side * (0.48 + (i % 4) * 0.07) + step * 0.045;
-      const kneeR = bodyR * (1.8 + (i % 4) * 0.12) + lift * 0.45;
-      const tipR = bodyR * (2.9 + (i % 4) * 0.17) + lift;
-      const knee = { x: p.x + Math.cos(kneeA) * kneeR, y: p.y + Math.sin(kneeA) * kneeR };
-      const tip = { x: p.x + Math.cos(tipA) * tipR, y: p.y + Math.sin(tipA) * tipR };
-      ctx.strokeStyle = rgba(color, selected ? 0.82 : 0.48);
-      ctx.lineWidth = Math.max(0.8, 1.85 * scale);
-      ctx.beginPath(); ctx.moveTo(p.x + Math.cos(base) * bodyR * 0.7, p.y + Math.sin(base) * bodyR * 0.7); ctx.lineTo(knee.x, knee.y); ctx.lineTo(tip.x, tip.y); ctx.stroke();
-      ctx.fillStyle = rgba(color, 0.72);
-      ctx.beginPath(); ctx.arc(knee.x, knee.y, 1.3, 0, TAU); ctx.fill();
-      ctx.beginPath(); ctx.arc(tip.x, tip.y, 1.05, 0, TAU); ctx.fill();
-    }
-    // octopus arms (front)
-    for (let i = 0; i < 4; i += 1) {
-      const side = i < 2 ? -1 : 1;
-      const spread = (i % 2 ? 0.74 : 1.22) * side;
-      const base = outward + spread;
-      const phase = t * (0.75 + i * 0.08) + i * 1.7 + (hash(a.id) % 10);
-      const reach = bodyR * (2.8 + (i % 2) * 0.55);
+      const base = outward + (i - 3.5) * 0.46 + Math.sin(t * 0.55 + i) * 0.035;
+      const phase = t * (0.7 + i * 0.055) + i * 1.37 + (hash(a.id) % 10);
+      const reach = bodyR * (2.35 + (i % 3) * 0.4 + (i % 2) * 0.18);
       const sx = p.x + Math.cos(base) * bodyR * 0.55;
       const sy = p.y + Math.sin(base) * bodyR * 0.55;
-      const c1 = { x: p.x + Math.cos(base + 0.12) * reach * 0.48 + Math.cos(phase) * 4, y: p.y + Math.sin(base + 0.12) * reach * 0.48 + Math.sin(phase * 0.8) * 5 };
-      const c2 = { x: p.x + Math.cos(base - 0.18) * reach * 0.86 + Math.cos(phase + 1.4) * 7, y: p.y + Math.sin(base - 0.18) * reach * 0.86 + Math.sin(phase + 1.2) * 8 };
-      const ex = p.x + Math.cos(base + 0.22) * reach + Math.cos(phase + 2.1) * 7;
-      const ey = p.y + Math.sin(base + 0.22) * reach + Math.sin(phase + 1.7) * 8;
+      const c1 = {
+        x: p.x + Math.cos(base + 0.1) * reach * 0.44 + Math.cos(phase) * 4.5,
+        y: p.y + Math.sin(base + 0.1) * reach * 0.44 + Math.sin(phase * 0.8) * 5
+      };
+      const c2 = {
+        x: p.x + Math.cos(base - 0.17) * reach * 0.8 + Math.cos(phase + 1.4) * 7.5,
+        y: p.y + Math.sin(base - 0.17) * reach * 0.8 + Math.sin(phase + 1.2) * 8.5
+      };
+      const ex = p.x + Math.cos(base + 0.24) * reach + Math.cos(phase + 2.1) * 8;
+      const ey = p.y + Math.sin(base + 0.24) * reach + Math.sin(phase + 1.7) * 9;
       ctx.strokeStyle = rgba(COLORS.void, 0.48);
-      ctx.lineWidth = Math.max(2.2, 4.4 * scale);
+      ctx.lineWidth = Math.max(2.0, 4.0 * scale);
       ctx.beginPath(); ctx.moveTo(sx, sy); ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, ex, ey); ctx.stroke();
       strokeTapered({ x: sx, y: sy }, c1, c2, { x: ex, y: ey },
-        Math.max(1.8, 3.4 * scale), color, selected ? 0.95 : 0.72);
-      ctx.strokeStyle = rgba(COLORS.ice, selected ? 0.5 : 0.22);
-      ctx.lineWidth = Math.max(0.4, 0.7 * scale);
+        Math.max(1.7, 3.1 * scale), color, selected ? 0.95 : 0.7);
+      ctx.strokeStyle = rgba(COLORS.ice, selected ? 0.5 : 0.2);
+      ctx.lineWidth = Math.max(0.4, 0.65 * scale);
       ctx.beginPath(); ctx.moveTo(sx, sy); ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, ex, ey); ctx.stroke();
-      for (let d = 0; d < 4; d += 1) {
-        const u = 0.30 + d * 0.16;
+      for (let d = 0; d < 3; d += 1) {
+        const u = 0.34 + d * 0.21;
         const q = bezierPoint({ x: sx, y: sy }, c1, c2, { x: ex, y: ey }, u);
-        ctx.strokeStyle = rgba(COLORS.ice, 0.18);
-        ctx.lineWidth = 0.55;
-        ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(0.8, 1.5 * scale), 0, TAU); ctx.stroke();
-        ctx.fillStyle = rgba(color, 0.48);
-        ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(0.45, 0.7 * scale), 0, TAU); ctx.fill();
+        ctx.strokeStyle = rgba(COLORS.ice, 0.14);
+        ctx.lineWidth = 0.5;
+        ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(0.7, 1.25 * scale), 0, TAU); ctx.stroke();
+        ctx.fillStyle = rgba(color, 0.42);
+        ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(0.4, 0.6 * scale), 0, TAU); ctx.fill();
       }
-      ctx.fillStyle = rgba(color, 0.4);
-      ctx.beginPath(); ctx.arc(ex, ey, Math.max(1, 1.6 * scale), 0, TAU); ctx.fill();
+      ctx.fillStyle = rgba(color, 0.55);
+      ctx.beginPath(); ctx.arc(ex, ey, Math.max(0.9, 1.5 * scale), 0, TAU); ctx.fill();
     }
     // aura
     const aura = ctx.createRadialGradient(p.x, p.y, bodyR * 0.5, p.x, p.y, bodyR * 3);
@@ -1755,48 +2013,55 @@
   function drawCrawler(p, heading, crawler, t) {
     const s = crawler.size * (0.82 + p.scale * 0.34) * (0.9 + (S.flowScale || 1) * 0.1);
     const bodyR = 6.4 * s;
-    const aura = ctx.createRadialGradient(p.x, p.y, bodyR * 0.4, p.x, p.y, bodyR * 4.2);
-    aura.addColorStop(0, rgba(crawler.color, 0.11));
+    const legScale = crawler.legScale || 1;
+    const gait = crawler.gait || 1;
+    const aura = ctx.createRadialGradient(p.x, p.y, bodyR * 0.4, p.x, p.y, bodyR * (crawler.courier ? 6.2 : 4.2));
+    aura.addColorStop(0, rgba(crawler.color, crawler.courier ? 0.22 : 0.11));
     aura.addColorStop(1, rgba(crawler.color, 0));
     ctx.fillStyle = aura;
-    ctx.beginPath(); ctx.arc(p.x, p.y, bodyR * 4.2, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(p.x, p.y, bodyR * (crawler.courier ? 6.2 : 4.2), 0, TAU); ctx.fill();
     ctx.save();
     ctx.translate(p.x, p.y);
     ctx.rotate(heading);
     // Dragline: a faint silk thread behind the crawler.
-    ctx.strokeStyle = rgba(crawler.color, 0.26);
-    ctx.lineWidth = 0.55;
+    ctx.strokeStyle = rgba(crawler.color, crawler.courier ? 0.4 : 0.26);
+    ctx.lineWidth = crawler.courier ? 0.85 : 0.55;
     ctx.beginPath();
     ctx.moveTo(0, 0);
-    ctx.quadraticCurveTo(-bodyR * 3.4, Math.sin(t * 1.2 + crawler.phase) * bodyR * 0.5,
-      -bodyR * 7.5, Math.sin(t * 0.8 + crawler.phase) * bodyR * 0.8);
+    ctx.quadraticCurveTo(-bodyR * 3.4 * legScale, Math.sin(t * 1.2 * gait + crawler.phase) * bodyR * 0.5,
+      -bodyR * 7.5 * legScale, Math.sin(t * 0.8 * gait + crawler.phase) * bodyR * 0.8);
     ctx.stroke();
     // Eight legs in an alternating gait. Lift is outward, stride is forward.
     for (let i = 0; i < 8; i += 1) {
       const side = i < 4 ? -1 : 1;
       const idx = i % 4;
-      const step = t * 4.1 + crawler.phase + idx * 1.57 + (side > 0 ? Math.PI : 0);
+      const step = t * 4.1 * gait + crawler.phase + idx * 1.57 + (side > 0 ? Math.PI : 0);
       const stride = Math.sin(step);
-      const lift = Math.max(0, stride) * bodyR * 0.58;
+      const lift = Math.max(0, stride) * bodyR * 0.58 * legScale;
       const bx = (idx - 1.5) * bodyR * 0.48;
       const by = side * bodyR * 0.22;
-      const kx = bx + stride * bodyR * 0.42 - bodyR * 0.12;
-      const ky = side * (bodyR * 1.12 + lift * 0.35);
-      const tx = bx + stride * bodyR * 0.82;
-      const ty = side * (bodyR * 1.72 + lift);
+      const kx = bx + stride * bodyR * 0.42 * legScale - bodyR * 0.12;
+      const ky = side * (bodyR * 1.12 * legScale + lift * 0.35);
+      const tx = bx + stride * bodyR * 0.82 * legScale;
+      const ty = side * (bodyR * 1.72 * legScale + lift);
       ctx.strokeStyle = "rgba(3,9,13,0.9)";
       ctx.lineWidth = Math.max(1.2, 2.1 * s);
       ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(kx, ky); ctx.lineTo(tx, ty); ctx.stroke();
-      ctx.strokeStyle = rgba(crawler.color, 0.72);
-      ctx.lineWidth = Math.max(0.55, 0.95 * s);
+      ctx.strokeStyle = rgba(crawler.color, crawler.courier ? 0.88 : 0.72);
+      ctx.lineWidth = Math.max(0.55, (crawler.courier ? 1.15 : 0.95) * s);
       ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(kx, ky); ctx.lineTo(tx, ty); ctx.stroke();
       ctx.fillStyle = rgba(crawler.color, 0.68);
       ctx.beginPath(); ctx.arc(kx, ky, Math.max(0.55, 0.8 * s), 0, TAU); ctx.fill();
       ctx.beginPath(); ctx.arc(tx, ty, Math.max(0.45, 0.65 * s), 0, TAU); ctx.fill();
+      if (crawler.courier) {
+        ctx.strokeStyle = rgba(COLORS.ice, 0.26);
+        ctx.lineWidth = 0.35;
+        ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(kx, ky); ctx.lineTo(tx, ty); ctx.stroke();
+      }
     }
     // Body: abdomen + cephalothorax, with a soft rim light.
     ctx.shadowColor = crawler.color;
-    ctx.shadowBlur = 12;
+    ctx.shadowBlur = crawler.courier ? 22 : 12;
     ctx.fillStyle = "rgba(3,9,13,0.94)";
     ctx.strokeStyle = rgba(crawler.color, 0.92);
     ctx.lineWidth = Math.max(0.7, 0.95 * s);
@@ -1826,6 +2091,41 @@
     ctx.lineWidth = 0.7;
     ctx.beginPath(); ctx.moveTo(bodyR * 0.9, -bodyR * 0.1); ctx.lineTo(bodyR * 1.15, -bodyR * 0.2); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(bodyR * 0.9, bodyR * 0.1); ctx.lineTo(bodyR * 1.15, bodyR * 0.2); ctx.stroke();
+    if (crawler.packet) {
+      // The courier carries a glowing deliverable: a tiny document cube with
+      // two data lines and a status gem, held above the cephalothorax.
+      const px = bodyR * 0.18;
+      const py = -bodyR * 1.18;
+      const pw = Math.max(4.2, bodyR * 0.58);
+      const ph = Math.max(5.2, bodyR * 0.72);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(Math.sin(t * 2.2 + crawler.phase) * 0.08);
+      ctx.shadowColor = crawler.color;
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = "rgba(232,255,255,0.94)";
+      ctx.strokeStyle = rgba(crawler.color, 0.98);
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      ctx.moveTo(-pw * 0.5, -ph * 0.5);
+      ctx.lineTo(pw * 0.22, -ph * 0.5);
+      ctx.lineTo(pw * 0.5, -ph * 0.22);
+      ctx.lineTo(pw * 0.5, ph * 0.5);
+      ctx.lineTo(-pw * 0.5, ph * 0.5);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = rgba(crawler.color, 0.55);
+      ctx.lineWidth = 0.35;
+      ctx.beginPath();
+      ctx.moveTo(-pw * 0.3, -ph * 0.18); ctx.lineTo(pw * 0.28, -ph * 0.18);
+      ctx.moveTo(-pw * 0.3, 0); ctx.lineTo(pw * 0.28, 0);
+      ctx.moveTo(-pw * 0.3, ph * 0.18); ctx.lineTo(pw * 0.12, ph * 0.18);
+      ctx.stroke();
+      ctx.fillStyle = rgba(crawler.color, 0.96);
+      ctx.beginPath(); ctx.arc(pw * 0.28, ph * 0.28, Math.max(0.8, pw * 0.12), 0, TAU); ctx.fill();
+      ctx.restore();
+    }
     ctx.restore();
   }
 
@@ -1941,6 +2241,7 @@
     Object.values(S.gatePos || {}).forEach(function (p) { drawGateNode(p, t); });
     back.filter(function (p) { return p.depth >= 0.48; }).forEach(function (p) { drawAgent(p, t); });
     drawCrawlers(t);
+    drawDeliverySpiders(t);
     drawFlares(t);
     drawBokeh(t);
     // hover/selection marker on empty canvas
@@ -2207,6 +2508,10 @@
     check("model has tasks", (S.model.tasks || []).length >= 1, String((S.model.tasks || []).length));
     check("model has links", (S.model.links || []).length >= 1, String((S.model.links || []).length));
     check("crawling spiders present", (S.crawlers || []).length >= 2, String((S.crawlers || []).length));
+    check("delivery spiders present", (S.deliverySpiders || []).length >= 1, String((S.deliverySpiders || []).length));
+    check("delivery spiders carry packets", (S.deliverySpiders || []).every(function (s) { return s.packet; }));
+    check("delivery spiders grow legs with orbit", (S.deliverySpiders || []).every(function (s) { return s.legScale >= 1; }));
+    check("delivery silk routes present", (S.deliveryRoutes || []).length >= 1, String((S.deliveryRoutes || []).length));
     check("multi-lane data flow", (S.pulseList || []).length >= (S.linkList || []).length * 2,
       (S.pulseList || []).length + " packets / " + (S.linkList || []).length + " links");
     check("web flow streams", (S.streamList || []).length >= 20, String((S.streamList || []).length));

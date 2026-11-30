@@ -95,13 +95,13 @@
 
   function pickMission(missions) {
     const rows = (missions || []).filter(Boolean);
-    const active = rows.filter(function (m) {
-      return ["active", "running", "review"].indexOf(statusKey(m.status)) >= 0;
+    // Mission summaries do not always include tasks; choose the mission the
+    // user touched most recently so the big screen follows the current run.
+    const visible = rows.filter(function (m) { return !m.archived; });
+    visible.sort(function (a, b) {
+      return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
     });
-    const withTasks = active.filter(function (m) { return (m.tasks || []).length; });
-    if (withTasks.length) return withTasks[0];
-    if (active.length) return active[0];
-    return rows[0] || null;
+    return visible[0] || rows[0] || null;
   }
 
   function normalizeTask(task, agents, index) {
