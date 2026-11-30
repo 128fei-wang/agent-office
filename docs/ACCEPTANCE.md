@@ -94,7 +94,7 @@
 - **可启动**：`python3 shop-ops/server.py --open`，默认 `http://127.0.0.1:8790`；Python 标准库 + SQLite，无第三方依赖、无外部资源。
 - **可用功能**：选品评分/状态、详情页 5 屏编辑与预览、内容草稿/发布、投放计划与预算审批、首周复盘与 CSV、改价审批、回写重试、SHA-256 审计链、对账差异只读。
 - **针对真实事故**：首周投放预算被驳回后，Shop Ops 自动把计划转成 `organic_fallback`（0 预算）；bridge 的 `resume_mission_after_approval` 也改为驳回 spend/login/authorization 只阻塞相关任务，其他任务继续，只有 decision 驳回仍暂停等待新方向。
-- **验收**：`tests/test_shop_ops.py` 6 项通过（临时数据库）；`tests/test_bridge.py::test_rejected_spend_gate_continues_other_tasks` 通过。
+- **验收**：`tests/test_shop_ops.py` 8 项通过（临时数据库，含 bridge 探活）；`tests/test_bridge.py::test_rejected_spend_gate_continues_other_tasks` 通过。
 - **真实浏览器 UI 验收（2026-11-30）**：headless Chromium/CDP 驱动真实页面，20/20 通过——七个标签页、表单新建 SKU、5 屏详情保存与预览、内容草稿转可发布、0 预算投放、复盘数据保存、改价审批（599→579）、回写重试、重试上限、SHA-256 审计链。
 
 - **仍不声称**：本地单用户系统，没有真实平台账号、支付/登录、多租户或生产级电商中台；真实平台 API 需要另行授权配置。
