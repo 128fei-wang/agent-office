@@ -2558,7 +2558,7 @@
         return task.report && task.report.summary;
       }).slice(-6).map(function (task) {
         const report = task.report || {};
-        const next = (report.next || []).slice(0, 3).join("、");
+        const next = (report.next || []).map(reportItemText).slice(0, 3).join("、");
         return "- " + (task.title || task.id) + "：" + (report.summary || "").slice(0, 300) +
           (next ? "；下一步：" + next : "");
       });
