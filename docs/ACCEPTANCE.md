@@ -72,6 +72,14 @@
 - **验收**：Python **139** 项通过（1 项 Node 跳过）；`tests/test_branding.py` 校验 19 个品牌/安装文件、PNG 尺寸、manifest 图标可解析、index 的 favicon/Apple/PWA/OG/Twitter 元数据、根 favicon 与源一致、SVG 无远程引用、ICNS/ICO 容器、iconset 尺寸与品牌色；浏览器 smoke **6/6**（含 `dev-brand.html`），完整 **29/29** 页面通过。
 - **仍不声称**：GitHub 仓库 Social preview 需在 Settings 手动上传 `og-image.png`（REST API 无该设置）；标识不改变生产执行/身份/多租户等缺口，9.8 仍是目标。
 
+### 星环大屏（1.28.x）
+
+- **页面**：`starring.html` 独立全屏大屏；Canvas 2D 星环 + 章鱼触手 + 8 条蜘蛛腿 + 蛛丝 + 神经脉冲；真实/演示数据一键切换。
+- **数据**：实时读取 `/missions/overview` 与 `/missions/<id>`；无 bridge 或 mission 无任务时明确显示 `DEMO ORBIT`；demo 不包含真实用户数据；只读，不写 missions/providers。
+- **交互**：点击节点、拖拽旋转、滚轮缩放、暂停、重置、全屏、mission 切换、键盘快捷键；窄屏隐藏侧栏并显示紧凑 KPI。
+- **验收**：`tests/test_starring.py` 6 项通过；`starring.html?e2e=1` 在 Chromium 中自检 PASS（模型、Agent、任务、links、HUD、canvas 像素、source label）；browser suite `--pages starring.html` PASS。实时链路用临时 bridge + 临时 state clone 验证，原 missions 未改动。
+- **仍不声称**：Canvas 2D 本地大屏，不是 WebGL/VR、历史回放或视频墙；实时模式要求本机 bridge/session 和 5173/5174 origin。
+
 ## 1.27.0 验收证据
 
 ### 成本表与 MCP 签名（1.27.0）

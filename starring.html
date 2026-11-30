@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Office · 星环大屏</title>
+<meta name="description" content="Agent Office 星环大屏：章鱼、蜘蛛与神经网络组成的多 Agent 作业轨道。" />
+<meta name="theme-color" content="#02060b" />
+<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.28.0" type="image/svg+xml" />
+<link rel="stylesheet" href="starring.css?v=1.28.0" />
+</head>
+<body>
+<div class="star-shell" id="starShell">
+  <canvas id="starCanvas" aria-label="多 Agent 星环大屏：任务环、Agent 触手、蜘蛛丝与神经网络连接" role="img"></canvas>
+  <div class="star-atmosphere" aria-hidden="true"></div>
+  <div class="star-scanlines" aria-hidden="true"></div>
+  <div class="star-vignette" aria-hidden="true"></div>
+
+  <header class="star-topbar">
+    <a class="star-brand" href="index.html" title="返回 Agent Office">
+      <img src="assets/brand/agent-office-mark.svg?v=1.28.0" alt="" width="38" height="38" />
+      <span class="star-brand-copy">
+        <b>AGENT OFFICE</b>
+        <em>STAR RING // 星环大屏</em>
+      </span>
+    </a>
+    <div class="star-mission">
+      <span class="star-kicker">MISSION ORBIT / <i id="starMissionId">—</i></span>
+      <h1 id="starMissionTitle">正在接入任务轨道…</h1>
+      <p id="starMissionSub">章鱼触手 · 蜘蛛丝 · 神经网络 · 多 Agent 作业</p>
+    </div>
+    <div class="star-top-actions">
+      <span class="star-source" id="starSource" data-mode="demo"><i></i><b>DEMO ORBIT</b></span>
+      <span class="star-clock" id="starClock">--:--:--</span>
+      <button type="button" class="star-icon-btn" id="starDemoBtn" title="切换演示 / 实时数据" aria-label="切换演示 / 实时数据">◌</button>
+      <button type="button" class="star-icon-btn" id="starPauseBtn" title="暂停 / 继续（Space）" aria-label="暂停 / 继续">Ⅱ</button>
+      <button type="button" class="star-icon-btn" id="starResetBtn" title="重置视角（R）" aria-label="重置视角">↺</button>
+      <button type="button" class="star-icon-btn" id="starFullBtn" title="全屏（F）" aria-label="全屏">⛶</button>
+      <a class="star-icon-btn star-back" href="index.html" title="返回办公室" aria-label="返回办公室">←</a>
+    </div>
+  </header>
+
+  <div class="star-mobile-kpis" id="starMobileKpis"></div>
+
+  <aside class="star-panel star-left">
+    <section class="star-card star-kpis">
+      <div class="star-card-head"><span>LIVE TELEMETRY</span><i>01</i></div>
+      <div class="star-kpi-grid">
+        <div class="star-kpi"><b id="kpiAgents">—</b><span>CREW</span><em id="kpiAgentsSub">—</em></div>
+        <div class="star-kpi"><b id="kpiTasks">—</b><span>TASKS</span><em id="kpiTasksSub">—</em></div>
+        <div class="star-kpi"><b id="kpiLinks">—</b><span>SYNAPSES</span><em>NEURAL LINKS</em></div>
+        <div class="star-kpi accent"><b id="kpiProgress">—</b><span>ORBIT</span><em id="kpiProgressSub">COMPLETION</em></div>
+      </div>
+      <div class="star-progress"><i id="starProgressBar"></i></div>
+      <div class="star-kpi-foot"><span id="starTokens">TOKENS —</span><span id="starCost">COST —</span></div>
+    </section>
+
+    <section class="star-card star-orbits">
+      <div class="star-card-head"><span>MISSION ORBITS</span><i>02</i></div>
+      <div class="star-orbit-list" id="starMissionList"></div>
+    </section>
+
+    <section class="star-card star-anatomy">
+      <div class="star-card-head"><span>ORBITAL ANATOMY</span><i>03</i></div>
+      <div class="star-anatomy-grid">
+        <div><b>⌁</b><span>OCTOPUS ARMS</span><em id="anatomyArms">—</em></div>
+        <div><b>✳</b><span>SPIDER SILK</span><em id="anatomySilk">—</em></div>
+        <div><b>◈</b><span>NEURAL WEB</span><em id="anatomyNeural">—</em></div>
+      </div>
+      <p class="star-anatomy-note">八爪触手抓任务，蛛丝连协作，神经突触把状态回传到核心。</p>
+    </section>
+
+    <section class="star-card star-gates-card">
+      <div class="star-card-head"><span>FLIGHT GATES</span><i>04</i></div>
+      <div class="star-gate-list" id="starGateList"></div>
+    </section>
+  </aside>
+
+  <aside class="star-panel star-right">
+    <section class="star-card star-crew">
+      <div class="star-card-head"><span>OCTOPUS CREW</span><i>05</i></div>
+      <div class="star-crew-list" id="starCrewList"></div>
+    </section>
+    <section class="star-card star-selected" id="starSelectedCard">
+      <div class="star-card-head"><span>SYNAPSE DETAIL</span><i>06</i></div>
+      <div id="starSelected"></div>
+    </section>
+    <section class="star-card star-feed-card">
+      <div class="star-card-head"><span>SIGNAL FEED</span><i>07</i></div>
+      <div class="star-feed" id="starFeed"></div>
+    </section>
+  </aside>
+
+  <footer class="star-footer">
+    <div class="star-legend">
+      <span><i class="dot done"></i>DELIVERED</span>
+      <span><i class="dot running"></i>RUNNING</span>
+      <span><i class="dot review"></i>REVIEW</span>
+      <span><i class="dot blocked"></i>BLOCKED</span>
+    </div>
+    <div class="star-ticker" id="starTicker">INITIALIZING ORBITAL LINK…</div>
+    <div class="star-sync"><span id="starSync">SYNC —</span><i></i></div>
+  </footer>
+
+  <div class="star-tooltip" id="starTooltip" hidden></div>
+  <div class="star-loader" id="starLoader"><i></i><span>LINKING ORBITAL GRID…</span></div>
+  <div class="star-toast" id="starToast" role="status" aria-live="polite"></div>
+</div>
+<script src="src/data.js?v=1.28.0"></script>
+<script src="src/starring-model.js?v=1.28.0"></script>
+<script src="src/starring.js?v=1.28.0"></script>
+</body>
+</html>

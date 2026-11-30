@@ -4,7 +4,7 @@
 
 # Agent Office
 
-[中文](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Brand](docs/BRAND.md) · [External agent pairing](docs/PAIRING.md) · [Model APIs](docs/PROVIDERS.md) · [AI setup](docs/AI_SETUP.md) · [Task delegation](docs/TASK_DELEGATION.md) · [One-person company](docs/COMPANY_OS.md) · [Mission Control](docs/MISSIONS.md) · [Chat workspace](docs/CHAT_UI.md) · [MCP deployment](docs/MCP.md) · [2026 trends](docs/TRENDS.md) · [Delivery verification](docs/VERIFICATION.md) · [Animation states](docs/ANIMATION.md) · [Usage guide](docs/GUIDE.md) · [Layout notes](docs/LAYOUT.md) · [Self-update](docs/UPGRADING.md) · [Event protocol](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
+[中文](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Brand](docs/BRAND.md) · [Star Ring](docs/STAR_RING.md) · [External agent pairing](docs/PAIRING.md) · [Model APIs](docs/PROVIDERS.md) · [AI setup](docs/AI_SETUP.md) · [Task delegation](docs/TASK_DELEGATION.md) · [One-person company](docs/COMPANY_OS.md) · [Mission Control](docs/MISSIONS.md) · [Chat workspace](docs/CHAT_UI.md) · [MCP deployment](docs/MCP.md) · [2026 trends](docs/TRENDS.md) · [Delivery verification](docs/VERIFICATION.md) · [Animation states](docs/ANIMATION.md) · [Usage guide](docs/GUIDE.md) · [Layout notes](docs/LAYOUT.md) · [Self-update](docs/UPGRADING.md) · [Event protocol](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
@@ -19,6 +19,8 @@ A zero-dependency, local-first pixel-art office, one-person company and mission 
 No Node and no build step at runtime. The brand mark is a bundled local SVG/PNG; every character sprite and every piece of furniture is drawn in code.
 
 ![Agent Office](docs/screenshots/office.jpg)
+
+![Agent Office Star Ring](docs/screenshots/star-ring.png)
 
 > **Status:** early-stage open-source prototype. It is not a production observability platform or a hardened VM. Delivery verification checks file presence, placeholders and syntax/structure without executing generated apps; project tests are explicit opt-in actions inside a macOS seatbelt / Linux bubblewrap process sandbox. Evidence receipts are bridge-local HMAC evidence, not external-agent identity signatures. See the [Roadmap](docs/ROADMAP.md) for the boundaries.
 >

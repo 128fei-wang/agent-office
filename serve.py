@@ -21,6 +21,7 @@ from urllib.parse import unquote, urlparse
 # Root-level files the app links to directly (in addition to any root *.css).
 ALLOWED_FILES = {
     "index.html",
+    "starring.html",
     "site.webmanifest",
     "sw.js",
     "favicon.ico",
@@ -76,11 +77,11 @@ class Handler(SimpleHTTPRequestHandler):
             return False
         return True
 
-    def _serve_index(self):
+    def _serve_html(self, name="index.html"):
         token = session_token()
         version = app_version()
         try:
-            data = (Path.cwd() / "index.html").read_text(encoding="utf-8")
+            data = (Path.cwd() / name).read_text(encoding="utf-8")
         except OSError:
             self.send_error(404)
             return
@@ -106,8 +107,8 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         rel = unquote(urlparse(self.path).path).lstrip("/")
-        if rel in ("", "index.html"):
-            self._serve_index()
+        if rel in ("", "index.html", "starring.html"):
+            self._serve_html("index.html" if rel == "" else rel)
             return
         if self._route():
             super().do_GET()

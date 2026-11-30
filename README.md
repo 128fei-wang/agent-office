@@ -4,7 +4,7 @@
 
 # Agent Office
 
-[English](README.en.md) · [架构](docs/ARCHITECTURE.md) · [品牌标识](docs/BRAND.md) · [外部 Agent 配对](docs/PAIRING.md) · [模型 API](docs/PROVIDERS.md) · [AI 三步接入](docs/AI_SETUP.md) · [任务委派](docs/TASK_DELEGATION.md) · [一人公司](docs/COMPANY_OS.md) · [任务工作台](docs/MISSIONS.md) · [聊天工作台](docs/CHAT_UI.md) · [团队记忆](docs/MEMORY.md) · [Token 与模型调用](docs/USAGE.md) · [交付验证](docs/VERIFICATION.md) · [MCP 部署](docs/MCP.md) · [2026 趋势](docs/TRENDS.md) · [动画状态机](docs/ANIMATION.md) · [使用指南](docs/GUIDE.md) · [布局说明](docs/LAYOUT.md) · [自行升级](docs/UPGRADING.md) · [事件协议](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
+[English](README.en.md) · [架构](docs/ARCHITECTURE.md) · [品牌标识](docs/BRAND.md) · [星环大屏](docs/STAR_RING.md) · [外部 Agent 配对](docs/PAIRING.md) · [模型 API](docs/PROVIDERS.md) · [AI 三步接入](docs/AI_SETUP.md) · [任务委派](docs/TASK_DELEGATION.md) · [一人公司](docs/COMPANY_OS.md) · [任务工作台](docs/MISSIONS.md) · [聊天工作台](docs/CHAT_UI.md) · [团队记忆](docs/MEMORY.md) · [Token 与模型调用](docs/USAGE.md) · [交付验证](docs/VERIFICATION.md) · [MCP 部署](docs/MCP.md) · [2026 趋势](docs/TRENDS.md) · [动画状态机](docs/ANIMATION.md) · [使用指南](docs/GUIDE.md) · [布局说明](docs/LAYOUT.md) · [自行升级](docs/UPGRADING.md) · [事件协议](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
@@ -19,6 +19,8 @@
 运行时没有 Node、没有构建步骤、没有外部美术资源。品牌标识是仓库内置的本地 SVG/PNG；所有角色精灵和办公室都由代码画出来。
 
 ![Agent Office](docs/screenshots/office.jpg)
+
+![Agent Office 星环大屏](docs/screenshots/star-ring.png)
 
 > **Status:** early-stage open-source prototype. 不是生产级可观测平台，也不是硬化虚拟机。交付验证只做文件存在性、占位内容与语法/结构检查，不运行生成的应用代码；项目测试需要手动触发，在 macOS seatbelt / Linux bubblewrap 进程级沙箱内执行。证据回执是本机 HMAC，不等同外部 Agent 身份签名。边界见 [Roadmap](docs/ROADMAP.md)。
 >
@@ -54,6 +56,7 @@ python3 bridge.py          # 外部 Agent bridge，127.0.0.1:8787
 - **意外**：CEO 临时加需求、接口字段对不上、CDN 告警、支付事故……点「制造意外」可以随时再塞一个。
 - **完整叙事**：任务看板、白板目标、实时消息流、会议纪要、上线庆祝和彩蛋。
 - **电影感**：演示首屏有 Sprint 开场简报；真实任务开始/等待审批/完成有过场动画、Agent 协作数据网、跟随聚光和办公室环境动效。
+- **星环大屏**：`starring.html` 全屏作业视图。章鱼触手抓任务、蜘蛛丝连协作、神经脉冲回传核心；任务、Agent、事件围绕 Mission Core 形成可旋转星环。真实 bridge 可用时显示 LIVE ORBIT，离线时明确切到 DEMO ORBIT。
 - **可验证交付**：真实任务显示文件哈希、语法/结构检查、通过/未验证/失败和真实 diff；失败交付会阻塞任务；可手动在 macOS seatbelt / Linux bubblewrap 沙箱里运行 Python/Node 测试，并生成可验证的本机签名证据回执。
 - **可追溯（演示模式）**：每个 agent 认领了什么、调用了哪个 skill/tool、改了哪个文件哪几行、提交/评审/返工/阻塞的完整时间线，都能点开看。
 - **可审计**：每个任务带基础工作检查清单（测试、无障碍、性能、安全、回滚、监控…）；审计面板实时汇总「已覆盖 / 风险 / 遗漏 / 待验证」，并给出补齐建议。

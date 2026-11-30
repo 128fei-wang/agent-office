@@ -1,0 +1,80 @@
+# 星环大屏 · STAR RING
+
+> 入口：`starring.html` · 版本：1.28.x · 本地优先，无外部图片 / 字体 / CDN
+
+星环大屏是 Agent Office 的「全屏作业视图」，不是办公室场景的放大版。它把一次多 Agent 任务拆成四层空间语言：
+
+| 层 | 视觉 | 表达 |
+|---|---|---|
+| **OCTOPUS** | 每个 Agent 是一个八爪章鱼/蜘蛛混合体：4 条章鱼触手 + 8 条分节蜘蛛腿 | 触手抓任务，蜘蛛腿站在协作网上 |
+| **SPIDER SILK** | 从 Agent 连到任务、从任务连到依赖、从 Agent 连到外环的蛛丝 | 谁和谁在协作，哪条依赖正在拉扯 |
+| **NEURAL WEB** | 带流动突触的曲线网络、脉冲点、环形神经束 | 工具调用、事件和证据的回传路径 |
+| **STAR RING** | 核心恒星 + 任务环 + Agent 环 + 信号环 + 极环 | 任务围绕 Mission Core 运转；完成度就是核心的亮度与进度弧 |
+
+## 参考与取舍（GitHub 调研）
+
+- [openclaw-office](https://github.com/wickedapp/openclaw-office)：虚拟 AI 办公室、实时工作流、多步委派链、成本/活动统计。保留「实时作业要有空间隐喻」，但不复用它的等距办公室，改用轨道。
+- [RagaAI Catalyst](https://github.com/raga-ai-hub/RagaAI-Catalyst)：多 Agent tracing、execution graph、timeline。星环把 trace 压缩成可一眼看懂的连线与脉冲。
+- [Langfuse](https://github.com/langfuse/langfuse) / [AgentOps](https://github.com/AgentOps-AI/agentops)：成本、调用、评估可观测性。HUD 保留 token/cost/完成度，不把大屏做成纯装饰。
+- [TensorSpace](https://github.com/tensorspace-team/tensorspace) / [Netron](https://github.com/lutzroeder/netron)：神经网络的空间化、分层、可交互。星环借「层级 + 空间」而不是做模型结构图。
+- [AntV G6](https://github.com/antvis/G6)：图布局与交互；这里用自定义 Canvas 轨道，避免引入运行时依赖。
+- [paperclip](https://github.com/paperclipai/paperclip)：Agent 工作台/编排的宏观信息层级。大屏只保留一屏能读懂的 KPI，不复制工作台表单。
+
+结论：同类产品大多在「office / trace / graph / dashboard」中选一个。Agent Office 的差异化是把 **任务空间、协作空间、神经空间** 叠成一个可旋转的星环，并且从真实 mission 数据驱动。
+
+## 数据
+
+优先读取本机 bridge：
+
+- `GET /missions/overview`：mission 列表、成员、统计、活动流；
+- `GET /missions/<id>`：选中 mission 的 tasks、审批、交付与决策；
+- 浏览器 session 由 `serve.py` 注入；只允许本机 loopback。
+
+自动模式：
+
+1. bridge 有任务且 mission 活跃 → **LIVE ORBIT**；
+2. bridge 离线 / mission 没有任务 → **DEMO ORBIT**（明确标注，不伪装成真实）；
+3. 顶栏按钮可在演示 / 实时之间切换；实时会保留当前视角。
+
+实时数据只读，不会修改 missions、providers 或上传目录。演示数据完全在 `src/starring-model.js` 内生成，不含真实用户数据。
+
+## 交互
+
+- 点击 Agent / 任务 / Gate：右侧 `SYNAPSE DETAIL` 显示任务、进度、连接数；
+- 拖拽：旋转星环视角（yaw/pitch）；
+- 滚轮：缩放 0.86–1.22；
+- `Space` 暂停/继续；`F` 全屏；`R` 重置视角；`D` 切换演示/实时；
+- 左上 mission 列表点击切换 mission（实时会重新拉取该 mission 详情）；
+- 全屏按钮 / 返回办公室按钮。
+
+## 文件
+
+| 文件 | 作用 |
+|---|---|
+| `starring.html` | 大屏页面与 HUD 骨架 |
+| `starring.css` | 大屏响应式布局、卡片、KPI、移动端 |
+| `src/starring-model.js` | demo / live 数据归一化、任务/Agent/link 模型 |
+| `src/starring.js` | Canvas 星环、章鱼/蜘蛛、蛛丝、神经脉冲、交互、自检 |
+| `docs/screenshots/star-ring.png` | 演示数据截图 |
+
+## 视觉与性能
+
+- Canvas 2D + DPR 上限 2；背景星云/星场在 resize 时离屏渲染，动画只画前景；
+- Agent 按深度排序，前后景分层；触手/蜘蛛腿有独立相位，不整屏同步摆动；
+- `prefers-reduced-motion`：只渲染一帧，不启动循环；
+- `?e2e=1`：固定演示数据、渲染一帧、把 title 设为 `PASS`，供无头浏览器套件使用；避免持续 rAF 卡住 `--dump-dom`；
+- `?still=1`：实时/演示加载完成后只画一帧，供截图和嵌入；
+- `?demo=1` / `?live=1`：显式数据源；`?mission=<id>` 深链 mission；`?bridge=http://127.0.0.1:<port>` 仅允许 loopback 测试。
+
+## 验收
+
+```bash
+python3 -m unittest tests.test_starring -v
+python3 scripts/browser_suite.py --pages starring.html --chrome /Applications/Chromium.app/Contents/MacOS/Chromium
+./scripts/check.sh
+```
+
+- `tests/test_starring.py`：6 项文件/本地资源/入口/模型/自检钩子检查；
+- `starring.html?e2e=1`：模型、Agent、任务、link、HUD、canvas 像素、source label 全部 PASS；
+- 实时链路：用临时 bridge + 临时 state clone 验证（不触碰真实 missions）；本机 app 的 5173 服务也必须注入 browser session；
+- 已知边界：只做本机大屏，没有 WebGL 3D、历史回放、录制/导出视频；实时 bridge 只允许 5173/5174 origin；离屏/嵌入时以 demo 或 still 为主。

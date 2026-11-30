@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Star Ring big screen**: `starring.html` is a full-screen mission view that combines octopus arms, spider silk and a neural web around a rotating mission core. Agent nodes are octopus/spider hybrids; tasks, dependencies, approvals and recent activity become orbital nodes and flowing synapses.
+- **Open or demo data**: the page reads `/missions/overview` and `/missions/<id>` when the local bridge is available and falls back to an explicitly labelled demo orbit. A topbar toggle switches source; mission list selects a live mission. Screenshots and browser checks use demo data only.
+- **Interaction and resilience**: click agents/tasks/gates, drag to orbit, wheel zoom, pause, reset, fullscreen, keyboard shortcuts, responsive HUD, reduced-motion static rendering, `?e2e=1` self-test and `?still=1` screenshot mode. No external image, font or CDN request.
+
+### Verified
+- `tests/test_starring.py`: **6** checks (page/source files, local-only assets, app entry links, model exports, serve allowlist, self-test hook).
+- `starring.html?e2e=1`: model/agents/tasks/links/HUD/canvas pixels/source label all PASS; browser suite `--pages starring.html` PASS.
+- Live validation used a temporary bridge and state clone; original missions were not modified. Demo screenshot is in `docs/screenshots/star-ring.png`.
+- Star Ring-specific tests pass; the full local suite still includes the slow Pixi fallback browser test and was not re-run as a single claim in this change.
+
+### Still not 9.8
+- This is a local Canvas 2D big screen, not WebGL/VR or a video wall. No historical replay/recording, no remote multi-tenant display, and live data requires the local bridge/session and allowed 5173/5174 origin.
+
 ## [1.28.0] - 2026-11-28
 
 ### Added

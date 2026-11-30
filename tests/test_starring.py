@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Star Ring big-screen page is local, wired into the app, and self-checkable."""
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class StarRingTest(unittest.TestCase):
+    def test_page_and_sources_exist(self):
+        for name in ("starring.html", "starring.css", "src/starring.js", "src/starring-model.js"):
+            with self.subTest(name=name):
+                self.assertTrue((ROOT / name).is_file(), name)
+        html = (ROOT / "starring.html").read_text("utf-8")
+        for needle in ("starCanvas", "starring.css", "src/data.js", "src/starring-model.js", "src/starring.js", "star-topbar", "starMobileKpis"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, html)
+
+    def test_page_has_no_remote_assets(self):
+        html = (ROOT / "starring.html").read_text("utf-8")
+        self.assertNotRegex(html, r'(?:src|href)="https?://')
+        for name in ("src/starring.js", "src/starring-model.js", "starring.css"):
+            text = (ROOT / name).read_text("utf-8")
+            with self.subTest(name=name):
+                self.assertNotIn("@import", text)
+                self.assertNotRegex(text, r'url\(\s*["\']?https?://')
+
+    def test_app_links_to_big_screen(self):
+        html = (ROOT / "index.html").read_text("utf-8")
+        self.assertIn('href="starring.html"', html)
+        self.assertIn("rail-starring", html)
+        self.assertIn("star-screen-trigger", html)
+
+    def test_model_exposes_demo_and_live_normalizer(self):
+        model = (ROOT / "src" / "starring-model.js").read_text("utf-8")
+        self.assertIn("AO.StarRingModel", model)
+        self.assertIn("demo:", model)
+        self.assertIn("normalizeLive:", model)
+
+    def test_serve_allowlist_includes_page(self):
+        serve = (ROOT / "serve.py").read_text("utf-8")
+        self.assertIn('"starring.html"', serve)
+        self.assertIn('"starring.html"):', serve)
+
+    def test_no_obvious_console_error_fixture(self):
+        # Keep the browser self-test hook wired; the page flips its title to
+        # PASS only after the canvas/model/self-check assertions run.
+        js = (ROOT / "src" / "starring.js").read_text("utf-8")
+        self.assertIn("runSelfTest", js)
+        self.assertIn('document.title = failed ? "FAIL" : "PASS"', js)
+        self.assertIn("getImageData", js)
+
+
+if __name__ == "__main__":
+    unittest.main()

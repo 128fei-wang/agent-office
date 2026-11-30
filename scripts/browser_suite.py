@@ -30,7 +30,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_PAGES = sorted(path.name for path in ROOT.glob("dev-*.html"))
+DEFAULT_PAGES = sorted(path.name for path in ROOT.glob("dev-*.html")) + ["starring.html"]
 SMOKE_PAGES = [
     "dev-check.html", "dev-consistency.html", "dev-paths.html",
     "dev-actions.html", "dev-path-debug.html", "dev-brand.html",

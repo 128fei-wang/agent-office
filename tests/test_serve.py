@@ -57,7 +57,8 @@ class ServeTest(unittest.TestCase):
             return exc.code
 
     def test_app_assets_are_served(self):
-        for path in ("/", "/index.html", "/src/main.js", "/styles.css",
+        for path in ("/", "/index.html", "/starring.html", "/src/main.js", "/styles.css",
+                     "/starring.css", "/src/starring.js", "/src/starring-model.js",
                      "/site.webmanifest", "/assets/brand/favicon-32.png",
                      "/vendor/pixi.min.js", "/src/pixi/app.js"):
             self.assertEqual(self.status(path), 200, path)
