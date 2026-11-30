@@ -80,8 +80,12 @@ class FallbackBrowserTest(unittest.TestCase):
     def test_dev_pixi_page_passes(self):
         result = subprocess.run(
             [sys.executable, "-I", str(SUITE), "--pages", "dev-pixi.html",
-             "--chrome", _chrome(), "--jobs", "1"],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=300,
+             "--chrome", _chrome(), "--jobs", "1",
+             # SwiftShader on shared CI runners can take well over the default
+             # 240s. Keep the page timeout below the subprocess timeout so the
+             # assertion reports the page result instead of a Python timeout.
+             "--timeout", "480"],
+            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=540,
         )
         self.assertEqual(
             result.returncode, 0,
