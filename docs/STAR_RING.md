@@ -10,6 +10,8 @@
 |---|---|---|
 | **OCTOPUS** | 每个 Agent 是一个八爪章鱼/蜘蛛混合体：4 条章鱼触手 + 8 条分节蜘蛛腿 | 触手抓任务，蜘蛛腿站在协作网上 |
 | **SPIDER SILK** | 从 Agent 连到任务、从任务连到依赖、从 Agent 连到外环的蛛丝 | 谁和谁在协作，哪条依赖正在拉扯 |
+| **SPIDER CRAWLERS** | 4 只小蜘蛛沿外环和蛛丝爬行：8 条腿交替步态、身体起伏、拖丝和柔光 | 让「蜘蛛网」成为正在工作的协作网，而不是静态装饰 |
+| **DATA FLOW** | 每根神经链接多包脉冲 + 尾巴、16 根蛛丝的数据包、6 圈蛛网环流、3 条内轨道光点 | 任务、工具调用和证据在 Agent 之间持续流动 |
 | **NEURAL WEB** | 带流动突触的曲线网络、脉冲点、环形神经束 | 工具调用、事件和证据的回传路径 |
 | **STAR RING** | 核心恒星 + 任务环 + Agent 环 + 信号环 + 极环 | 任务围绕 Mission Core 运转；完成度就是核心的亮度与进度弧 |
 
@@ -63,6 +65,10 @@
 
 - Canvas 2D + DPR 上限 2；背景星云/星场在 resize 时离屏渲染，动画只画前景；
 - Agent 按深度排序，前后景分层；触手/蜘蛛腿有独立相位，不整屏同步摆动；
+- **蜘蛛爬行**：4 只 crawler（2 只沿外环、2 只沿蛛丝）以 8 腿交替步态移动，带拖丝、关节高光和柔光；Agent 自身的 8 条蜘蛛腿也会按状态加速/减速摆动；
+- **数据流**：每根链接 2–3 个带彗尾的脉冲；16 根蛛丝 + 6 圈蛛网 + 3 条内轨道持续流动；核心下方显示 `DATA FLOW N PKT`，左侧 `SYNAPSES` 下方显示 `N PKT FLOW`；
+- **光效**：核心外晕、3 层扩散光波、旋转光弧、环上扫光、低透明度体积光束、节点柔光；所有光效使用 `lighter` 混合但保持低 alpha；
+- **舒适度**：扫描线透明度从 0.32 降到 0.14，暗角从 0.72 降到 0.55，背景星场和光束降低对比；所有运动为慢速正弦/缓动，不使用频闪；
 - `prefers-reduced-motion`：只渲染一帧，不启动循环；
 - `?e2e=1`：固定演示数据、渲染一帧、把 title 设为 `PASS`，供无头浏览器套件使用；避免持续 rAF 卡住 `--dump-dom`；
 - `?still=1`：实时/演示加载完成后只画一帧，供截图和嵌入；
@@ -76,7 +82,7 @@ python3 scripts/browser_suite.py --pages starring.html --chrome /Applications/Ch
 ./scripts/check.sh
 ```
 
-- `tests/test_starring.py`：6 项文件/本地资源/入口/模型/自检钩子检查；
-- `starring.html?e2e=1`：模型、Agent、任务、link、HUD、canvas 像素、source label 全部 PASS；
+- `tests/test_starring.py`：7 项文件/本地资源/入口/模型/自检钩子/爬行与数据流检查；
+- `starring.html?e2e=1`：模型、Agent、任务、link、HUD、canvas 像素、source label、crawler、data-flow lanes 全部 PASS；
 - 实时链路：用临时 bridge + 临时 state clone 验证（不触碰真实 missions）；本机 app 的 5173 服务也必须注入 browser session；
 - 已知边界：只做本机大屏，没有 WebGL 3D、历史回放、录制/导出视频；实时 bridge 只允许 5173/5174 origin；离屏/嵌入时以 demo 或 still 为主。

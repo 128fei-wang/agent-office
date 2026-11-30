@@ -37,6 +37,7 @@
     agentPos: {}, taskPos: {}, gatePos: {}, outerPos: {}, missionPos: {},
     agentList: [], taskList: [], linkList: [], pulseList: [],
     stars: [], dust: [], shoots: [], coreParticles: [],
+    crawlers: [], streamList: [], orbitFlow: [], flowCount: 0,
     bg: null, bgCtx: null, raf: 0, hudAt: 0, tickerAt: 0, loadToken: 0,
     toastTimer: 0, tooltipEl: null, statusLine: "", frame: 0
   };
@@ -190,6 +191,7 @@
     set("kpiTasks", String(stats.tasks || 0).padStart(2, "0"));
     set("kpiTasksSub", (stats.done || 0) + " DELIVERED");
     set("kpiLinks", String(stats.links || 0).padStart(2, "0"));
+    set("kpiLinksSub", String(S.flowCount || stats.links || 0) + " PKT FLOW");
     set("kpiProgress", (stats.completion || 0) + "%");
     set("kpiProgressSub", (stats.review || 0) + " REVIEW · " + (stats.blocked || 0) + " BLOCKED");
     set("starTokens", "TOKENS " + fmtTokens(stats.tokens || 0));
@@ -466,15 +468,73 @@
         }
       }
     });
-    S.pulseList = S.linkList.map(function (l, i) {
-      return { link: l, phase: rand(hash(l.a + l.b) + i), speed: 0.12 + (hash(l.a + l.b) % 11) / 90 };
-    });
+    buildFlow();
     if (!S.coreParticles.length) {
       S.coreParticles = Array.from({ length: 18 }, function (_, i) {
         return { angle: rand(i + 1) * TAU, radius: 0.35 + rand(i + 8) * 0.75, speed: 0.006 + rand(i + 3) * 0.012, size: 0.7 + rand(i + 5) * 1.8 };
       });
     }
     updatePositions();
+  }
+
+  function buildFlow() {
+    // Data lanes: each synapse carries multiple packets, the spider web gets
+    // its own spoke/ring traffic, and three inner lanes keep the core alive.
+    const wide = S.W > 900;
+    S.pulseList = [];
+    (S.linkList || []).forEach(function (link, i) {
+      const count = link.kind === "task" ? 3 : 2;
+      for (let j = 0; j < count; j += 1) {
+        S.pulseList.push({
+          link: link,
+          phase: rand(hash(link.a + link.b) + i * 7 + j),
+          speed: (link.kind === "task" ? 0.14 : 0.10) + (hash(link.a + link.b) % 9) / 100 + j * 0.012,
+          tail: 0.018 + j * 0.004
+        });
+      }
+    });
+    S.streamList = [];
+    const spokes = 16;
+    for (let i = 0; i < spokes; i += 1) {
+      const color = i % 4 === 0 ? COLORS.amber : i % 3 === 0 ? COLORS.purple : COLORS.teal;
+      S.streamList.push({
+        kind: "spoke", index: i, phase: rand(i + 11),
+        speed: 0.055 + rand(i + 22) * 0.07, dir: i % 2 ? 1 : -1, color: color
+      });
+      if (wide) {
+        S.streamList.push({
+          kind: "spoke", index: i, phase: rand(i + 91),
+          speed: 0.045 + rand(i + 77) * 0.06, dir: i % 2 ? -1 : 1,
+          color: i % 5 === 0 ? COLORS.teal : COLORS.purple
+        });
+      }
+    }
+    for (let ring = 0; ring < 6; ring += 1) {
+      const count = wide ? 3 : 2;
+      for (let j = 0; j < count; j += 1) {
+        S.streamList.push({
+          kind: "ring", ring: ring, phase: rand(ring * 13 + j * 7 + 5),
+          speed: (ring % 2 ? -1 : 1) * (0.045 + rand(ring * 5 + j) * 0.05),
+          color: ring === 5 ? COLORS.amber : ring % 2 ? COLORS.purple : COLORS.teal
+        });
+      }
+    }
+    S.orbitFlow = Array.from({ length: wide ? 28 : 16 }, function (_, i) {
+      return {
+        angle: rand(i + 31) * TAU,
+        radius: 0.30 + (i % 3) * 0.055 + rand(i + 41) * 0.02,
+        speed: (0.07 + rand(i + 51) * 0.09) * (i % 2 ? 1 : -1),
+        size: 0.8 + rand(i + 61) * 1.6,
+        color: i % 7 === 0 ? COLORS.amber : i % 3 === 0 ? COLORS.purple : COLORS.teal
+      };
+    });
+    S.crawlers = [
+      { kind: "ring", angle: -Math.PI / 2 + 0.7, radius: 0.84, speed: 0.052, phase: 0.4, size: 1.45, color: COLORS.teal },
+      { kind: "ring", angle: -Math.PI / 2 + 3.5, radius: 0.84, speed: -0.038, phase: 2.2, size: 1.08, color: COLORS.purple },
+      { kind: "spoke", angle: -Math.PI / 2 + 0.25, radius: 0.64, speed: 0.018, phase: 1.6, size: 0.98, color: COLORS.amber },
+      { kind: "spoke", angle: -Math.PI / 2 + 4.0, radius: 0.56, speed: -0.014, phase: 4.3, size: 0.80, color: COLORS.teal }
+    ];
+    S.flowCount = S.pulseList.length + S.streamList.length + S.orbitFlow.length;
   }
 
   function updatePositions() {
@@ -564,6 +624,81 @@
   function drawBackground() {
     if (S.bg) ctx.drawImage(S.bg, 0, 0, S.W, S.H);
     else { ctx.fillStyle = "#02060b"; ctx.fillRect(0, 0, S.W, S.H); }
+  }
+
+  function drawAmbientLight(t) {
+    // Broad, low-alpha light volume. This is the "room light" behind the
+    // rings; it keeps the scene readable instead of piling up sharp glows.
+    const breathe = 0.5 + 0.5 * Math.sin(t * 0.32);
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const core = ctx.createRadialGradient(S.cx, S.cy, 0, S.cx, S.cy, S.R * 1.25);
+    core.addColorStop(0, "rgba(85,214,194," + (0.045 + breathe * 0.025) + ")");
+    core.addColorStop(0.42, "rgba(85,214,194,0.018)");
+    core.addColorStop(1, "rgba(85,214,194,0)");
+    ctx.fillStyle = core;
+    ctx.fillRect(0, 0, S.W, S.H);
+    const side = ctx.createRadialGradient(S.W * 0.82, S.H * 0.28, 0, S.W * 0.82, S.H * 0.28, S.R * 0.95);
+    side.addColorStop(0, "rgba(181,140,255,0.035)");
+    side.addColorStop(1, "rgba(181,140,255,0)");
+    ctx.fillStyle = side;
+    ctx.fillRect(0, 0, S.W, S.H);
+    for (let i = 0; i < 3; i += 1) {
+      const a = -0.95 + i * 2.15 + Math.sin(t * 0.025 + i) * 0.16;
+      const spread = 0.065 + i * 0.012;
+      const len = S.R * (1.05 + i * 0.06);
+      const x1 = S.cx + Math.cos(a - spread) * len;
+      const y1 = S.cy + Math.sin(a - spread) * len * S.tilt;
+      const x2 = S.cx + Math.cos(a + spread) * len;
+      const y2 = S.cy + Math.sin(a + spread) * len * S.tilt;
+      const beam = ctx.createLinearGradient(S.cx, S.cy, x1, y1);
+      beam.addColorStop(0, "rgba(232,255,250,0.040)");
+      beam.addColorStop(0.5, "rgba(85,214,194,0.016)");
+      beam.addColorStop(1, "rgba(85,214,194,0)");
+      ctx.fillStyle = beam;
+      ctx.beginPath();
+      ctx.moveTo(S.cx, S.cy);
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawLightSweep(t) {
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    for (let i = 0; i < 2; i += 1) {
+      const start = t * 0.15 + i * Math.PI + 0.25;
+      ctx.beginPath();
+      ctx.ellipse(S.cx, S.cy, S.R * 0.62 * S.camera.zoom,
+        S.R * 0.62 * S.tilt * S.camera.zoom, 0, start, start + 0.56);
+      ctx.strokeStyle = rgba(COLORS.ice, 0.055);
+      ctx.lineWidth = 7;
+      ctx.stroke();
+      ctx.strokeStyle = rgba(COLORS.ice, 0.16);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    const sweep = t * 0.05;
+    for (let i = 0; i < 2; i += 1) {
+      const a = sweep + i * Math.PI + 0.4;
+      const len = S.R * 1.02;
+      const g = ctx.createLinearGradient(S.cx, S.cy,
+        S.cx + Math.cos(a) * len, S.cy + Math.sin(a) * len);
+      g.addColorStop(0, "rgba(235,255,255,0.06)");
+      g.addColorStop(0.5, "rgba(85,214,194,0.02)");
+      g.addColorStop(1, "rgba(85,214,194,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(S.cx, S.cy);
+      ctx.lineTo(S.cx + Math.cos(a - 0.018) * len, S.cy + Math.sin(a - 0.018) * len);
+      ctx.lineTo(S.cx + Math.cos(a + 0.018) * len, S.cy + Math.sin(a + 0.018) * len);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   // ---------- rings / web / core ----------
@@ -756,6 +891,55 @@
     ctx.restore();
   }
 
+  function drawWebFlow(t) {
+    const inner = S.R * 0.255;
+    const outer = S.R * 0.84;
+    const webRot = S.rot * 0.24;
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    (S.streamList || []).forEach(function (stream) {
+      let p, back, color = stream.color || COLORS.teal;
+      if (stream.kind === "spoke") {
+        const a = -Math.PI / 2 + stream.index / 16 * TAU + webRot;
+        const u = ((t * stream.speed + stream.phase) % 1 + 1) % 1;
+        const radius = inner + (outer - inner) * u;
+        p = project(a, radius);
+        back = project(a, radius - stream.dir * (outer - inner) * 0.045);
+      } else {
+        const a = -Math.PI / 2 + stream.phase * TAU + webRot + t * stream.speed;
+        const radius = inner + (outer - inner) * (stream.ring + 1) / 7;
+        p = project(a, radius);
+        back = project(a - Math.sign(stream.speed) * 0.06, radius);
+      }
+      ctx.strokeStyle = rgba(color, 0.13);
+      ctx.lineWidth = 0.8;
+      ctx.beginPath(); ctx.moveTo(back.x, back.y); ctx.lineTo(p.x, p.y); ctx.stroke();
+      ctx.fillStyle = rgba(color, 0.58);
+      ctx.beginPath(); ctx.arc(p.x, p.y, 0.85, 0, TAU); ctx.fill();
+      ctx.fillStyle = rgba(color, 0.10);
+      ctx.beginPath(); ctx.arc(p.x, p.y, 3.6, 0, TAU); ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  function drawOrbitFlow(t) {
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    (S.orbitFlow || []).forEach(function (f) {
+      const a = f.angle + t * f.speed;
+      const p = project(a, S.R * f.radius);
+      const tail = project(a - Math.sign(f.speed) * 0.035, S.R * f.radius);
+      ctx.strokeStyle = rgba(f.color, 0.16);
+      ctx.lineWidth = 0.7;
+      ctx.beginPath(); ctx.moveTo(tail.x, tail.y); ctx.lineTo(p.x, p.y); ctx.stroke();
+      ctx.fillStyle = rgba(f.color, 0.55);
+      ctx.beginPath(); ctx.arc(p.x, p.y, f.size, 0, TAU); ctx.fill();
+      ctx.fillStyle = rgba(f.color, 0.08);
+      ctx.beginPath(); ctx.arc(p.x, p.y, f.size * 4, 0, TAU); ctx.fill();
+    });
+    ctx.restore();
+  }
+
   function drawCore(t) {
     const pulse = 1 + Math.sin(t * 1.7) * 0.035;
     const r = 16 + S.R * 0.035;
@@ -766,8 +950,33 @@
     glow.addColorStop(1, "rgba(85,214,194,0)");
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
+    const halo = ctx.createRadialGradient(S.cx, S.cy, r * 0.8, S.cx, S.cy, r * 7.2);
+    halo.addColorStop(0, "rgba(85,214,194,0.075)");
+    halo.addColorStop(0.42, "rgba(181,140,255,0.022)");
+    halo.addColorStop(1, "rgba(85,214,194,0)");
+    ctx.fillStyle = halo;
+    ctx.beginPath(); ctx.arc(S.cx, S.cy, r * 7.2, 0, TAU); ctx.fill();
+    for (let i = 0; i < 3; i += 1) {
+      const start = t * 0.22 + i * TAU / 3;
+      ctx.beginPath();
+      ctx.arc(S.cx, S.cy, r * (1.55 + i * 0.42), start, start + 0.62);
+      ctx.strokeStyle = rgba(i === 1 ? COLORS.purple : COLORS.ice, 0.12);
+      ctx.lineWidth = 5.5;
+      ctx.stroke();
+      ctx.strokeStyle = rgba(COLORS.ice, 0.22);
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+    }
     ctx.fillStyle = glow;
     ctx.beginPath(); ctx.arc(S.cx, S.cy, r * 5.8, 0, TAU); ctx.fill();
+    // Slow light waves keep the core alive without a sharp strobe.
+    for (let i = 0; i < 3; i += 1) {
+      const phase = ((t * 0.11 + i / 3) % 1);
+      const rr = r * 1.2 + phase * S.R * 0.92;
+      ctx.strokeStyle = rgba(i % 2 ? COLORS.purple : COLORS.teal, 0.10 * (1 - phase));
+      ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(S.cx, S.cy, rr, 0, TAU); ctx.stroke();
+    }
     // star spikes
     for (let i = 0; i < 8; i += 1) {
       const a = t * 0.035 + i / 8 * TAU;
@@ -820,6 +1029,9 @@
     ctx.fillStyle = "rgba(85,214,194,.62)";
     ctx.font = "500 6px " + FONT_MONO;
     ctx.fillText("MISSION CORE", S.cx, S.cy + r + 38);
+    ctx.fillStyle = "rgba(181,140,255,.52)";
+    ctx.font = "500 5.4px " + FONT_MONO;
+    ctx.fillText("DATA FLOW " + String(S.flowCount || 0) + " PKT", S.cx, S.cy + r + 47);
     ctx.restore();
   }
 
@@ -871,22 +1083,37 @@
       ctx.beginPath(); ctx.arc(g.a.x, g.a.y, width + 0.7, 0, TAU); ctx.fill();
       ctx.beginPath(); ctx.arc(g.b.x, g.b.y, width + 0.7, 0, TAU); ctx.fill();
     });
-    // flowing neural pulses
+    // Flowing packets: multiple lanes per link, each with a short comet tail.
     if (!S.paused && !S.reduced) {
+      ctx.globalCompositeOperation = "lighter";
       S.pulseList.forEach(function (p) {
         const g = linkGeometry(p.link);
         if (!g) return;
         const ph = ((t * p.speed + p.phase) % 1);
-        const pos = curvePoint(g.a, g.b, g.c, ph);
         const task = p.link.kind === "task" && S.taskPos[p.link.b] ? S.taskPos[p.link.b].data : null;
         const color = task ? task.color : p.link.kind === "dependency" ? COLORS.amber : p.link.kind === "neural" ? COLORS.purple : COLORS.teal;
-        ctx.globalCompositeOperation = "lighter";
-        ctx.fillStyle = rgba(color, 0.75);
-        ctx.beginPath(); ctx.arc(pos.x, pos.y, 1.1 + (1 - ph) * 0.8, 0, TAU); ctx.fill();
-        ctx.fillStyle = rgba(color, 0.16);
-        ctx.beginPath(); ctx.arc(pos.x, pos.y, 5, 0, TAU); ctx.fill();
-        ctx.globalCompositeOperation = "source-over";
+        const points = [];
+        for (let k = 3; k >= 0; k -= 1) {
+          const u = (ph - k * (p.tail || 0.02) + 1) % 1;
+          points.push(curvePoint(g.a, g.b, g.c, u));
+        }
+        ctx.strokeStyle = rgba(color, 0.18);
+        ctx.lineWidth = 1.05;
+        ctx.beginPath();
+        ctx.moveTo(points[0].x, points[0].y);
+        for (let k = 1; k < points.length; k += 1) ctx.lineTo(points[k].x, points[k].y);
+        ctx.stroke();
+        for (let k = 0; k < points.length - 1; k += 1) {
+          ctx.fillStyle = rgba(color, 0.09 + k * 0.035);
+          ctx.beginPath(); ctx.arc(points[k].x, points[k].y, 1.1 + k * 0.28, 0, TAU); ctx.fill();
+        }
+        const pos = points[points.length - 1];
+        ctx.fillStyle = rgba(color, 0.82);
+        ctx.beginPath(); ctx.arc(pos.x, pos.y, 1.15 + (1 - ph) * 0.75, 0, TAU); ctx.fill();
+        ctx.fillStyle = rgba(color, 0.15);
+        ctx.beginPath(); ctx.arc(pos.x, pos.y, 5.2, 0, TAU); ctx.fill();
       });
+      ctx.globalCompositeOperation = "source-over";
     }
     ctx.restore();
   }
@@ -992,14 +1219,19 @@
     ctx.save();
     ctx.globalAlpha = alpha;
     // spider legs (behind body): four pairs of jointed legs
+    const legSpeed = status === "running" ? 4.4 : status === "review" ? 2.4 : 1.7;
     for (let i = 0; i < 8; i += 1) {
       const side = i < 4 ? -1 : 1;
       const spread = (0.18 + (i % 4) * 0.26) * side;
       const base = outward + spread;
-      const kneeA = base + side * (0.18 + (i % 4) * 0.04);
-      const tipA = base + side * (0.48 + (i % 4) * 0.07);
-      const knee = { x: p.x + Math.cos(kneeA) * bodyR * (1.8 + (i % 4) * 0.12), y: p.y + Math.sin(kneeA) * bodyR * (1.8 + (i % 4) * 0.12) };
-      const tip = { x: p.x + Math.cos(tipA) * bodyR * (2.9 + (i % 4) * 0.17), y: p.y + Math.sin(tipA) * bodyR * (2.9 + (i % 4) * 0.17) };
+      const step = Math.sin(t * legSpeed + i * Math.PI / 2 + (hash(a.id) % 10) + (side > 0 ? Math.PI : 0));
+      const lift = Math.max(0, step) * bodyR * 0.18;
+      const kneeA = base + side * (0.18 + (i % 4) * 0.04) + step * 0.025;
+      const tipA = base + side * (0.48 + (i % 4) * 0.07) + step * 0.045;
+      const kneeR = bodyR * (1.8 + (i % 4) * 0.12) + lift * 0.45;
+      const tipR = bodyR * (2.9 + (i % 4) * 0.17) + lift;
+      const knee = { x: p.x + Math.cos(kneeA) * kneeR, y: p.y + Math.sin(kneeA) * kneeR };
+      const tip = { x: p.x + Math.cos(tipA) * tipR, y: p.y + Math.sin(tipA) * tipR };
       ctx.strokeStyle = rgba(color, selected ? 0.82 : 0.48);
       ctx.lineWidth = Math.max(0.8, 1.85 * scale);
       ctx.beginPath(); ctx.moveTo(p.x + Math.cos(base) * bodyR * 0.7, p.y + Math.sin(base) * bodyR * 0.7); ctx.lineTo(knee.x, knee.y); ctx.lineTo(tip.x, tip.y); ctx.stroke();
@@ -1171,6 +1403,94 @@
     });
   }
 
+  function drawCrawler(p, heading, crawler, t) {
+    const s = crawler.size * (0.82 + p.scale * 0.34);
+    const bodyR = 6.4 * s;
+    const aura = ctx.createRadialGradient(p.x, p.y, bodyR * 0.4, p.x, p.y, bodyR * 4.2);
+    aura.addColorStop(0, rgba(crawler.color, 0.11));
+    aura.addColorStop(1, rgba(crawler.color, 0));
+    ctx.fillStyle = aura;
+    ctx.beginPath(); ctx.arc(p.x, p.y, bodyR * 4.2, 0, TAU); ctx.fill();
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(heading);
+    // Dragline: a faint silk thread behind the crawler.
+    ctx.strokeStyle = rgba(crawler.color, 0.26);
+    ctx.lineWidth = 0.55;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(-bodyR * 3.4, Math.sin(t * 1.2 + crawler.phase) * bodyR * 0.5,
+      -bodyR * 7.5, Math.sin(t * 0.8 + crawler.phase) * bodyR * 0.8);
+    ctx.stroke();
+    // Eight legs in an alternating gait. Lift is outward, stride is forward.
+    for (let i = 0; i < 8; i += 1) {
+      const side = i < 4 ? -1 : 1;
+      const idx = i % 4;
+      const step = t * 4.1 + crawler.phase + idx * 1.57 + (side > 0 ? Math.PI : 0);
+      const stride = Math.sin(step);
+      const lift = Math.max(0, stride) * bodyR * 0.58;
+      const bx = (idx - 1.5) * bodyR * 0.48;
+      const by = side * bodyR * 0.22;
+      const kx = bx + stride * bodyR * 0.42 - bodyR * 0.12;
+      const ky = side * (bodyR * 1.12 + lift * 0.35);
+      const tx = bx + stride * bodyR * 0.82;
+      const ty = side * (bodyR * 1.72 + lift);
+      ctx.strokeStyle = "rgba(3,9,13,0.9)";
+      ctx.lineWidth = Math.max(1.2, 2.1 * s);
+      ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(kx, ky); ctx.lineTo(tx, ty); ctx.stroke();
+      ctx.strokeStyle = rgba(crawler.color, 0.72);
+      ctx.lineWidth = Math.max(0.55, 0.95 * s);
+      ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(kx, ky); ctx.lineTo(tx, ty); ctx.stroke();
+      ctx.fillStyle = rgba(crawler.color, 0.68);
+      ctx.beginPath(); ctx.arc(kx, ky, Math.max(0.55, 0.8 * s), 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(tx, ty, Math.max(0.45, 0.65 * s), 0, TAU); ctx.fill();
+    }
+    // Body: abdomen + cephalothorax, with a soft rim light.
+    ctx.shadowColor = crawler.color;
+    ctx.shadowBlur = 12;
+    ctx.fillStyle = "rgba(3,9,13,0.94)";
+    ctx.strokeStyle = rgba(crawler.color, 0.92);
+    ctx.lineWidth = Math.max(0.7, 0.95 * s);
+    ctx.beginPath();
+    ctx.ellipse(-bodyR * 0.48, 0, bodyR * 0.78, bodyR * 0.6, 0, 0, TAU);
+    ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(bodyR * 0.52, 0, bodyR * 0.48, 0, TAU);
+    ctx.fill(); ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = rgba(crawler.color, 0.55);
+    ctx.beginPath(); ctx.arc(-bodyR * 0.6, 0, bodyR * 0.16, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(-bodyR * 0.35, -bodyR * 0.15, bodyR * 0.1, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(-bodyR * 0.35, bodyR * 0.15, bodyR * 0.1, 0, TAU); ctx.fill();
+    // Eyes and fangs.
+    ctx.fillStyle = "rgba(220,255,250,0.92)";
+    ctx.beginPath(); ctx.arc(bodyR * 0.68, -bodyR * 0.19, Math.max(0.6, 0.9 * s), 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(bodyR * 0.68, bodyR * 0.19, Math.max(0.6, 0.9 * s), 0, TAU); ctx.fill();
+    ctx.strokeStyle = rgba(crawler.color, 0.7);
+    ctx.lineWidth = 0.7;
+    ctx.beginPath(); ctx.moveTo(bodyR * 0.9, -bodyR * 0.1); ctx.lineTo(bodyR * 1.15, -bodyR * 0.2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(bodyR * 0.9, bodyR * 0.1); ctx.lineTo(bodyR * 1.15, bodyR * 0.2); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawCrawlers(t) {
+    (S.crawlers || []).forEach(function (crawler) {
+      let p, ahead;
+      if (crawler.kind === "ring") {
+        const angle = crawler.angle + t * crawler.speed;
+        const radius = S.R * (crawler.radius + Math.sin(t * 0.55 + crawler.phase) * 0.006);
+        p = project(angle, radius);
+        ahead = project(angle + (crawler.speed >= 0 ? 0.012 : -0.012), radius);
+      } else {
+        const angle = crawler.angle + Math.sin(t * 0.09 + crawler.phase) * 0.018;
+        const radius = S.R * (crawler.radius + Math.sin(t * 0.12 + crawler.phase) * 0.10);
+        p = project(angle, radius);
+        ahead = project(angle, radius + (crawler.speed >= 0 ? 2.5 : -2.5));
+      }
+      drawCrawler(p, Math.atan2(ahead.y - p.y, ahead.x - p.x), crawler, t);
+    });
+  }
+
   function drawDust(t) {
     if (!S.dust.length) {
       for (let i = 0; i < 70; i += 1) {
@@ -1207,14 +1527,19 @@
     ctx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
     ctx.clearRect(0, 0, S.W, S.H);
     drawBackground();
+    drawAmbientLight(t);
     drawDust(t);
     drawRings(t);
+    drawLightSweep(t);
     drawWeb(t);
+    drawWebFlow(t);
+    drawOrbitFlow(t);
     drawCore(t);
     // far/back agents first
     const back = S.agentList.slice().sort(function (a, b) { return a.depth - b.depth; });
     back.filter(function (p) { return p.depth < 0.48; }).forEach(function (p) { drawAgent(p, t); });
     drawOuterNodes(t);
+    drawCrawlers(t);
     drawLinks(t);
     (S.taskList || []).slice().sort(function (a, b) { return a.depth - b.depth; }).forEach(function (p) { drawTaskNode(p, t); });
     Object.values(S.gatePos || {}).forEach(function (p) { drawGateNode(p, t); });
@@ -1474,6 +1799,11 @@
     check("model has agents", (S.model.agents || []).length >= 1, String((S.model.agents || []).length));
     check("model has tasks", (S.model.tasks || []).length >= 1, String((S.model.tasks || []).length));
     check("model has links", (S.model.links || []).length >= 1, String((S.model.links || []).length));
+    check("crawling spiders present", (S.crawlers || []).length >= 2, String((S.crawlers || []).length));
+    check("multi-lane data flow", (S.pulseList || []).length >= (S.linkList || []).length * 2,
+      (S.pulseList || []).length + " packets / " + (S.linkList || []).length + " links");
+    check("web flow streams", (S.streamList || []).length >= 20, String((S.streamList || []).length));
+    check("orbit flow motes", (S.orbitFlow || []).length >= 12, String((S.orbitFlow || []).length));
     check("crew cards rendered", document.querySelectorAll("[data-star-agent]").length === S.model.agents.length);
     check("mission selector rendered", document.querySelectorAll("[data-mission-id]").length >= 1);
     check("canvas has size", canvas.width > 0 && canvas.height > 0, canvas.width + "x" + canvas.height);

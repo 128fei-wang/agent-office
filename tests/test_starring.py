@@ -43,6 +43,19 @@ class StarRingTest(unittest.TestCase):
         self.assertIn('"starring.html"', serve)
         self.assertIn('"starring.html"):', serve)
 
+    def test_crawlers_and_data_flow_effects_are_wired(self):
+        js = (ROOT / "src" / "starring.js").read_text("utf-8")
+        for needle in ("drawCrawlers", "drawCrawler", "drawAmbientLight",
+                       "drawLightSweep", "drawWebFlow", "drawOrbitFlow",
+                       "crawlers: []", "streamList: []", "orbitFlow: []",
+                       "DATA FLOW", "multi-lane data flow"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, js)
+        html = (ROOT / "starring.html").read_text("utf-8")
+        self.assertIn('id="kpiLinksSub"', html)
+        css = (ROOT / "starring.css").read_text("utf-8")
+        self.assertIn("opacity: 0.14", css)
+
     def test_no_obvious_console_error_fixture(self):
         # Keep the browser self-test hook wired; the page flips its title to
         # PASS only after the canvas/model/self-check assertions run.

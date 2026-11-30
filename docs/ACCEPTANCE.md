@@ -74,10 +74,11 @@
 
 ### 星环大屏（1.28.x）
 
-- **页面**：`starring.html` 独立全屏大屏；Canvas 2D 星环 + 章鱼触手 + 8 条蜘蛛腿 + 蛛丝 + 神经脉冲；真实/演示数据一键切换。
+- **页面**：`starring.html` 独立全屏大屏；Canvas 2D 星环 + 章鱼触手 + 8 条蜘蛛腿 + 爬行蜘蛛 + 蛛丝 + 神经脉冲；真实/演示数据一键切换。
 - **数据**：实时读取 `/missions/overview` 与 `/missions/<id>`；无 bridge 或 mission 无任务时明确显示 `DEMO ORBIT`；demo 不包含真实用户数据；只读，不写 missions/providers。
 - **交互**：点击节点、拖拽旋转、滚轮缩放、暂停、重置、全屏、mission 切换、键盘快捷键；窄屏隐藏侧栏并显示紧凑 KPI。
-- **验收**：`tests/test_starring.py` 6 项通过；`starring.html?e2e=1` 在 Chromium 中自检 PASS（模型、Agent、任务、links、HUD、canvas 像素、source label）；browser suite `--pages starring.html` PASS。实时链路用临时 bridge + 临时 state clone 验证，原 missions 未改动。
+- **动效与光效**：4 只 crawler 沿外环/蛛丝爬行（8 腿交替步态、拖丝、柔光），Agent 的蜘蛛腿按状态摆动；每条链接 2–3 个带彗尾脉冲，16 根蛛丝 + 6 圈蛛网 + 3 条内轨道持续流动；核心光晕/扩散光波/旋转光弧/扫光与体积光束；扫描线与暗角降低对比，核心和 HUD 显示 `DATA FLOW N PKT`。
+- **验收**：`tests/test_starring.py` 7 项通过；`starring.html?e2e=1` 在 Chromium 中自检 PASS（模型、Agent、任务、links、HUD、canvas 像素、source label、crawler、multi-lane flow、web streams、orbit motes）；browser suite `--pages starring.html` PASS。实时链路用临时 bridge + 临时 state clone 验证，原 missions 未改动。
 - **仍不声称**：Canvas 2D 本地大屏，不是 WebGL/VR、历史回放或视频墙；实时模式要求本机 bridge/session 和 5173/5174 origin。
 
 ### Shop Ops 可运行电商系统（1.28.x）
