@@ -150,6 +150,21 @@ class WorkflowTest(unittest.TestCase):
                        "先列 3-7 步计划"):
             self.assertIn(needle, prompt)
 
+    def test_task_prompt_does_not_repeat_the_full_contract(self):
+        import bridge
+        old_store = bridge.MISSION_STORE
+        bridge.MISSION_STORE = self.store
+        try:
+            mission = self.make()
+            task = next(item for item in mission["tasks"] if item["key"] == "design")
+            prompt = bridge._mission_task_prompt(mission, task)
+            self.assertIn("执行标准：多 Agent 工作流 v2.0", prompt)
+            self.assertIn("依赖 需求边界与验收", prompt)
+            self.assertNotIn("任务：需求边界与验收", prompt)
+            self.assertNotIn("## 4. 文件所有权", prompt)
+        finally:
+            bridge.MISSION_STORE = old_store
+
     def test_recommendation_exposes_stage_and_task_card(self):
         result = self.store.recommend(self.directory, {
             "description": "Build and test a landing page with copy, design and QA.",
