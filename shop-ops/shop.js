@@ -373,7 +373,7 @@
       '</div>' +
       '<div class="grid two section">' +
         '<section class="card"><div class="card-head"><h2>回写队列</h2><span>' + queue.length + ' TASKS</span></div><div class="card-body">' +
-          (queue.length ? queue.map(q => '<div class="queue-row"><div><b>' + esc(q.sku) + ' · ' + esc(q.status) + '</b><span>' + esc(q.idempotency_key) + ' · 尝试 ' + q.attempts + ' 次 · ' + esc(q.last_error || "—") + '</span></div>' + (q.status !== "SUCCESS" ? '<button type="button" class="btn sm" data-action="retry" data-id="' + esc(q.id) + '">重试</button>' : statusPill("success")) + '</div>').join("") : '<div class="empty">队列为空。</div>') +
+          (queue.length ? queue.map(q => '<div class="queue-row"><div><b>' + esc(q.id) + ' · ' + esc(q.sku) + ' · ' + esc(q.status) + '</b><span>' + esc(q.idempotency_key) + ' · 尝试 ' + q.attempts + ' 次 · ' + esc(q.last_error || "—") + '</span></div>' + (q.status !== "SUCCESS" ? '<button type="button" class="btn sm" data-action="retry" data-id="' + esc(q.id) + '">重试</button>' : statusPill("success")) + '</div>').join("") : '<div class="empty">队列为空。</div>') +
         '</div></section>' +
         '<section class="card"><div class="card-head"><h2>对账差异 / READ ONLY</h2><span>' + diffs.length + ' ROWS</span></div><div class="card-body">' +
           (diffs.length ? diffs.map(r => '<div class="diff-row"><div><b>' + esc(r.day) + ' · ' + esc(r.channel) + '</b><span>平台 ' + money(r.platform_amount) + ' / 本地 ' + money(r.local_amount) + ' · ' + esc(r.note || "") + '</span></div>' + statusPill(r.status) + '</div>').join("") : '<div class="empty">没有差异。</div>') +
