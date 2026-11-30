@@ -47,8 +47,10 @@ class StarRingTest(unittest.TestCase):
         js = (ROOT / "src" / "starring.js").read_text("utf-8")
         for needle in ("drawCrawlers", "drawCrawler", "drawAmbientLight",
                        "drawLightSweep", "drawWebFlow", "drawOrbitFlow",
+                       "drawGyro", "drawRingBands", "drawNebula", "drawAurora",
+                       "drawAxis", "drawBloom", "drawBokeh", "strokeTapered",
                        "crawlers: []", "streamList: []", "orbitFlow: []",
-                       "DATA FLOW", "multi-lane data flow"):
+                       "DATA FLOW", "multi-lane data flow", "bloom pipeline"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, js)
         html = (ROOT / "starring.html").read_text("utf-8")

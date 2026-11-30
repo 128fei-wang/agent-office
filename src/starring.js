@@ -34,10 +34,13 @@
     startedAt: performance.now(), lastFrame: 0, rot: 0, autoRot: 0.00034,
     camera: { yaw: 0, pitch: 0.5, zoom: 1, targetZoom: 1 },
     drag: null, dragged: false, pointer: { x: 0, y: 0 },
+    parallax: { x: 0, y: 0 }, breath: 1, flowScale: 1,
     agentPos: {}, taskPos: {}, gatePos: {}, outerPos: {}, missionPos: {},
     agentList: [], taskList: [], linkList: [], pulseList: [],
     stars: [], dust: [], shoots: [], coreParticles: [],
-    crawlers: [], streamList: [], orbitFlow: [], flowCount: 0,
+    crawlers: [], streamList: [], orbitFlow: [], flowCount: 0, flares: [], bokeh: [],
+    mist: [], glints: [], bloom: null, bloomCtx: null, bloomBlur: null,
+    bloomBlurCtx: null, bloomWide: null, bloomWideCtx: null, canBlur: true,
     bg: null, bgCtx: null, raf: 0, hudAt: 0, tickerAt: 0, loadToken: 0,
     toastTimer: 0, tooltipEl: null, statusLine: "", frame: 0
   };
@@ -100,6 +103,9 @@
     if (!el) return;
     if (text) el.querySelector("span").textContent = text;
     el.classList.toggle("done", !!done);
+    // Headless still/E2E screenshots can capture the fade transition mid-way.
+    // These modes are explicitly static, so remove the loader immediately.
+    if (done && (STILL || E2E || S.reduced)) el.style.display = "none";
   }
 
   function bridgeBase() {
@@ -529,7 +535,7 @@
       };
     });
     S.crawlers = [
-      { kind: "ring", angle: -Math.PI / 2 + 0.7, radius: 0.84, speed: 0.052, phase: 0.4, size: 1.45, color: COLORS.teal },
+      { kind: "ring", angle: -Math.PI / 2 + 0.7, radius: 0.84, speed: 0.044, phase: 0.4, size: 2.0, color: COLORS.teal, queen: true },
       { kind: "ring", angle: -Math.PI / 2 + 3.5, radius: 0.84, speed: -0.038, phase: 2.2, size: 1.08, color: COLORS.purple },
       { kind: "spoke", angle: -Math.PI / 2 + 0.25, radius: 0.64, speed: 0.018, phase: 1.6, size: 0.98, color: COLORS.amber },
       { kind: "spoke", angle: -Math.PI / 2 + 4.0, radius: 0.56, speed: -0.014, phase: 4.3, size: 0.80, color: COLORS.teal }
@@ -556,12 +562,14 @@
     const a = angle + S.camera.yaw + S.rot;
     const sin = Math.sin(a);
     const cos = Math.cos(a);
+    const depth = (sin + 1) / 2;
+    const parallax = S.parallax || { x: 0, y: 0 };
     return {
-      x: S.cx + cos * radius * S.camera.zoom,
-      y: S.cy + sin * radius * S.tilt * S.camera.zoom,
+      x: S.cx + cos * radius * S.camera.zoom * (S.breath || 1) + parallax.x * (0.3 + depth * 0.7),
+      y: S.cy + sin * radius * S.tilt * S.camera.zoom * (S.breath || 1) + parallax.y * (0.3 + depth * 0.7),
       z: sin,
-      depth: (sin + 1) / 2,
-      scale: 0.78 + ((sin + 1) / 2) * 0.28
+      depth: depth,
+      scale: 0.78 + depth * 0.28
     };
   }
 
@@ -619,6 +627,197 @@
     b.restore();
     S.bg = c;
     S.bgCtx = b;
+    buildGlints();
+    buildMist();
+    buildBloom();
+  }
+
+  function buildGlints() {
+    S.glints = Array.from({ length: 42 }, function (_, i) {
+      return {
+        x: rand(i + 900) * S.W,
+        y: rand(i + 940) * S.H,
+        size: 0.6 + rand(i + 980) * 1.5,
+        phase: rand(i + 1020) * TAU,
+        speed: 0.15 + rand(i + 1060) * 0.35,
+        color: i % 9 === 0 ? COLORS.amber : i % 5 === 0 ? COLORS.purple : COLORS.ice
+      };
+    });
+  }
+
+  function buildMist() {
+    S.bokeh = Array.from({ length: 14 }, function (_, i) {
+      return {
+        x: rand(i + 1400) * S.W,
+        y: rand(i + 1440) * S.H,
+        r: 12 + rand(i + 1480) * 34,
+        phase: rand(i + 1520) * TAU,
+        speed: 0.004 + rand(i + 1560) * 0.008,
+        color: i % 4 === 0 ? COLORS.purple : i % 3 === 0 ? COLORS.teal : COLORS.ice
+      };
+    });
+    S.mist = Array.from({ length: 5 }, function (_, i) {
+      return {
+        angle: rand(i + 1100) * TAU,
+        radius: 0.18 + rand(i + 1140) * 0.75,
+        size: 0.22 + rand(i + 1180) * 0.32,
+        phase: rand(i + 1220) * TAU,
+        speed: 0.008 + rand(i + 1260) * 0.012,
+        color: i % 3 === 0 ? COLORS.purple : i % 2 ? COLORS.teal : "#6ba7c9"
+      };
+    });
+  }
+
+  function buildBloom() {
+    if (typeof ctx.filter !== "string") { S.canBlur = false; return; }
+    S.canBlur = true;
+    const scale = S.W > 900 ? 0.28 : 0.22;
+    const w = Math.max(1, Math.round(S.W * scale));
+    const h = Math.max(1, Math.round(S.H * scale));
+    const make = function () {
+      const c = document.createElement("canvas");
+      c.width = w; c.height = h;
+      return c;
+    };
+    S.bloom = make(); S.bloomCtx = S.bloom.getContext("2d");
+    S.bloomBlur = make(); S.bloomBlurCtx = S.bloomBlur.getContext("2d");
+    S.bloomWide = make(); S.bloomWideCtx = S.bloomWide.getContext("2d");
+  }
+
+  function drawGlints(t) {
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    S.glints.forEach(function (g) {
+      const twinkle = 0.35 + 0.65 * Math.max(0, Math.sin(t * g.speed + g.phase));
+      const x = g.x + Math.sin(t * 0.012 + g.phase) * 2;
+      const y = g.y + Math.cos(t * 0.01 + g.phase) * 2;
+      const len = g.size * (2.2 + twinkle * 2.6);
+      ctx.strokeStyle = rgba(g.color, 0.06 + twinkle * 0.12);
+      ctx.lineWidth = 0.6;
+      ctx.beginPath(); ctx.moveTo(x - len, y); ctx.lineTo(x + len, y); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x, y - len); ctx.lineTo(x, y + len); ctx.stroke();
+      ctx.fillStyle = rgba(g.color, 0.18 + twinkle * 0.4);
+      ctx.beginPath(); ctx.arc(x, y, g.size * 0.55, 0, TAU); ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  function drawAurora(t) {
+    const bands = [
+      { y: 0.30, amp: 0.075, color: COLORS.teal, alpha: 0.024, phase: 0.0 },
+      { y: 0.70, amp: 0.055, color: COLORS.purple, alpha: 0.020, phase: 2.1 }
+    ];
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    bands.forEach(function (band) {
+      const y = S.H * band.y + Math.sin(t * 0.018 + band.phase) * S.H * 0.025;
+      const g = ctx.createLinearGradient(0, y - S.H * 0.13, 0, y + S.H * 0.13);
+      g.addColorStop(0, rgba(band.color, 0));
+      g.addColorStop(0.45, rgba(band.color, band.alpha));
+      g.addColorStop(1, rgba(band.color, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(-S.W * 0.1, y);
+      ctx.bezierCurveTo(S.W * 0.24, y - S.H * band.amp, S.W * 0.68,
+        y + S.H * band.amp, S.W * 1.1, y - S.H * 0.02);
+      ctx.lineTo(S.W * 1.1, y + S.H * 0.18);
+      ctx.bezierCurveTo(S.W * 0.62, y + S.H * (0.18 + band.amp), S.W * 0.2,
+        y + S.H * (0.18 - band.amp), -S.W * 0.1, y + S.H * 0.18);
+      ctx.closePath();
+      ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  function drawNebula(t) {
+    const clouds = [
+      { x: 0.18, y: 0.22, r: 0.42, color: COLORS.purple, phase: 0.4 },
+      { x: 0.82, y: 0.20, r: 0.34, color: COLORS.teal, phase: 2.2 },
+      { x: 0.50, y: 0.86, r: 0.48, color: COLORS.amber, phase: 4.1 },
+      { x: 0.24, y: 0.76, r: 0.30, color: COLORS.pink, phase: 5.2 }
+    ];
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    clouds.forEach(function (cloud, i) {
+      const x = S.W * cloud.x + Math.sin(t * 0.012 + cloud.phase) * S.W * 0.035;
+      const y = S.H * cloud.y + Math.cos(t * 0.010 + cloud.phase) * S.H * 0.025;
+      const r = Math.max(S.W, S.H) * cloud.r;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, rgba(cloud.color, i === 2 ? 0.020 : 0.028));
+      g.addColorStop(0.48, rgba(cloud.color, 0.010));
+      g.addColorStop(1, rgba(cloud.color, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  function drawAxis(t) {
+    const top = S.cy - S.R * 1.03;
+    const bottom = S.cy + S.R * 1.03;
+    const beam = ctx.createLinearGradient(S.cx, top, S.cx, bottom);
+    beam.addColorStop(0, "rgba(85,214,194,0)");
+    beam.addColorStop(0.22, "rgba(85,214,194,0.055)");
+    beam.addColorStop(0.5, "rgba(232,255,250,0.11)");
+    beam.addColorStop(0.78, "rgba(85,214,194,0.055)");
+    beam.addColorStop(1, "rgba(85,214,194,0)");
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    ctx.strokeStyle = beam;
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(S.cx, top); ctx.lineTo(S.cx, bottom); ctx.stroke();
+    for (let i = 0; i < 14; i += 1) {
+      const y = top + (bottom - top) * i / 13;
+      const w = i % 4 === 0 ? 7 : 3;
+      ctx.strokeStyle = "rgba(85,214,194," + (0.05 + 0.03 * Math.sin(t * 0.7 + i)) + ")";
+      ctx.beginPath(); ctx.moveTo(S.cx - w, y); ctx.lineTo(S.cx + w, y); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawMist(t) {
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    S.mist.forEach(function (m) {
+      const a = m.angle + t * m.speed;
+      const x = S.cx + Math.cos(a) * S.R * m.radius;
+      const y = S.cy + Math.sin(a) * S.R * m.radius * S.tilt;
+      const r = S.R * m.size;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, rgba(m.color, 0.022));
+      g.addColorStop(0.55, rgba(m.color, 0.009));
+      g.addColorStop(1, rgba(m.color, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  function drawBloom() {
+    if (!S.canBlur || !S.bloom || S.reduced) return;
+    const b = S.bloomCtx, blur = S.bloomBlurCtx, wide = S.bloomWideCtx;
+    if (!b || !blur || !wide) return;
+    b.clearRect(0, 0, S.bloom.width, S.bloom.height);
+    b.globalCompositeOperation = "source-over";
+    b.filter = "brightness(1.3) contrast(1.18) saturate(1.12)";
+    b.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, S.bloom.width, S.bloom.height);
+    b.filter = "none";
+    blur.clearRect(0, 0, S.bloomBlur.width, S.bloomBlur.height);
+    blur.filter = "blur(5px)";
+    blur.drawImage(S.bloom, 0, 0);
+    blur.filter = "none";
+    wide.clearRect(0, 0, S.bloomWide.width, S.bloomWide.height);
+    wide.filter = "blur(15px)";
+    wide.drawImage(S.bloom, 0, 0);
+    wide.filter = "none";
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = "lighter";
+    ctx.globalAlpha = 0.26;
+    ctx.drawImage(S.bloomBlur, 0, 0, canvas.width, canvas.height);
+    ctx.globalAlpha = 0.11;
+    ctx.drawImage(S.bloomWide, 0, 0, canvas.width, canvas.height);
+    ctx.restore();
   }
 
   function drawBackground() {
@@ -698,6 +897,18 @@
       ctx.closePath();
       ctx.fill();
     }
+    const sweepAngle = t * 0.12;
+    const sweepGradient = ctx.createLinearGradient(S.cx, S.cy,
+      S.cx + Math.cos(sweepAngle) * S.R * 1.08, S.cy + Math.sin(sweepAngle) * S.R * 1.08);
+    sweepGradient.addColorStop(0, "rgba(85,214,194,0.035)");
+    sweepGradient.addColorStop(0.6, "rgba(85,214,194,0.012)");
+    sweepGradient.addColorStop(1, "rgba(85,214,194,0)");
+    ctx.fillStyle = sweepGradient;
+    ctx.beginPath();
+    ctx.moveTo(S.cx, S.cy);
+    ctx.arc(S.cx, S.cy, S.R * 1.04, sweepAngle - 0.34, sweepAngle);
+    ctx.closePath();
+    ctx.fill();
     ctx.restore();
   }
 
@@ -728,6 +939,61 @@
       ctx.lineWidth = i % 5 === 0 ? 1.2 : 0.7;
       ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
     }
+    ctx.restore();
+  }
+
+  function drawGyro(t) {
+    // Three great circles at different tilts give the ring a volumetric,
+    // armillary-sphere read. They are visual only; data rings stay readable.
+    const rings = [
+      { r: 0.72, tilt: 0.34, rot: 0.55 + t * 0.018, color: COLORS.purple, alpha: 0.10 },
+      { r: 0.88, tilt: 0.18, rot: -0.78 + t * 0.013, color: COLORS.teal, alpha: 0.085 },
+      { r: 1.00, tilt: 0.11, rot: 1.08 - t * 0.010, color: COLORS.amber, alpha: 0.055 }
+    ];
+    ctx.save();
+    ctx.translate(S.cx, S.cy);
+    ctx.globalCompositeOperation = "lighter";
+    rings.forEach(function (ring, index) {
+      ctx.save();
+      ctx.rotate(ring.rot);
+      const rx = S.R * ring.r * S.camera.zoom;
+      const ry = S.R * ring.r * ring.tilt * S.camera.zoom;
+      ctx.strokeStyle = rgba(ring.color, ring.alpha * 0.16);
+      ctx.lineWidth = 7;
+      ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, 0, TAU); ctx.stroke();
+      ctx.strokeStyle = rgba(ring.color, ring.alpha);
+      ctx.lineWidth = 0.8;
+      ctx.setLineDash([2, 11]);
+      ctx.lineDashOffset = -t * (7 + index * 2);
+      ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, 0, TAU); ctx.stroke();
+      ctx.setLineDash([]);
+      for (let j = 0; j < 3; j += 1) {
+        const a = t * (0.11 + index * 0.025) + j * TAU / 3 + index * 0.8;
+        const x = Math.cos(a) * rx;
+        const y = Math.sin(a) * ry;
+        ctx.fillStyle = rgba(ring.color, 0.7);
+        ctx.beginPath(); ctx.arc(x, y, 1.5, 0, TAU); ctx.fill();
+        ctx.fillStyle = rgba(ring.color, 0.12);
+        ctx.beginPath(); ctx.arc(x, y, 5.5, 0, TAU); ctx.fill();
+      }
+      ctx.restore();
+    });
+    ctx.restore();
+  }
+
+  function drawRingBands(t) {
+    const bands = [
+      [0.62, COLORS.teal, 0.026],
+      [0.84, COLORS.purple, 0.018]
+    ];
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    bands.forEach(function (band, i) {
+      ctx.strokeStyle = rgba(band[1], band[2] + Math.sin(t * 0.4 + i) * 0.004);
+      ctx.lineWidth = S.R * (i ? 0.085 : 0.11);
+      ringPath(band[0]);
+      ctx.stroke();
+    });
     ctx.restore();
   }
 
@@ -892,6 +1158,7 @@
   }
 
   function drawWebFlow(t) {
+    const fs = S.flowScale || 1;
     const inner = S.R * 0.255;
     const outer = S.R * 0.84;
     const webRot = S.rot * 0.24;
@@ -912,17 +1179,18 @@
         back = project(a - Math.sign(stream.speed) * 0.06, radius);
       }
       ctx.strokeStyle = rgba(color, 0.13);
-      ctx.lineWidth = 0.8;
+      ctx.lineWidth = 0.8 * fs;
       ctx.beginPath(); ctx.moveTo(back.x, back.y); ctx.lineTo(p.x, p.y); ctx.stroke();
       ctx.fillStyle = rgba(color, 0.58);
-      ctx.beginPath(); ctx.arc(p.x, p.y, 0.85, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(p.x, p.y, 0.85 * fs, 0, TAU); ctx.fill();
       ctx.fillStyle = rgba(color, 0.10);
-      ctx.beginPath(); ctx.arc(p.x, p.y, 3.6, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(p.x, p.y, 3.6 * fs, 0, TAU); ctx.fill();
     });
     ctx.restore();
   }
 
   function drawOrbitFlow(t) {
+    const fs = S.flowScale || 1;
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
     (S.orbitFlow || []).forEach(function (f) {
@@ -930,12 +1198,12 @@
       const p = project(a, S.R * f.radius);
       const tail = project(a - Math.sign(f.speed) * 0.035, S.R * f.radius);
       ctx.strokeStyle = rgba(f.color, 0.16);
-      ctx.lineWidth = 0.7;
+      ctx.lineWidth = 0.7 * fs;
       ctx.beginPath(); ctx.moveTo(tail.x, tail.y); ctx.lineTo(p.x, p.y); ctx.stroke();
       ctx.fillStyle = rgba(f.color, 0.55);
-      ctx.beginPath(); ctx.arc(p.x, p.y, f.size, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(p.x, p.y, f.size * fs, 0, TAU); ctx.fill();
       ctx.fillStyle = rgba(f.color, 0.08);
-      ctx.beginPath(); ctx.arc(p.x, p.y, f.size * 4, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(p.x, p.y, f.size * 4 * fs, 0, TAU); ctx.fill();
     });
     ctx.restore();
   }
@@ -967,6 +1235,27 @@
       ctx.lineWidth = 0.9;
       ctx.stroke();
     }
+    ctx.save();
+    ctx.translate(S.cx, S.cy);
+    ctx.rotate(-0.16);
+    for (let i = 0; i < 3; i += 1) {
+      const rx = r * (2.15 + i * 0.48);
+      const ry = r * (0.52 + i * 0.06);
+      ctx.strokeStyle = rgba(i === 0 ? COLORS.teal : COLORS.amber, 0.12 - i * 0.025);
+      ctx.lineWidth = 1.1;
+      ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, 0, TAU); ctx.stroke();
+      const orbit = t * (0.18 + i * 0.03) + i * 2.1;
+      ctx.strokeStyle = rgba(COLORS.ice, 0.22 - i * 0.04);
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, orbit, orbit + 0.7); ctx.stroke();
+    }
+    for (let i = 0; i < 12; i += 1) {
+      const a = t * (0.30 + (i % 3) * 0.05) + i * TAU / 12;
+      ctx.fillStyle = rgba(i % 3 ? COLORS.teal : COLORS.amber, 0.36);
+      ctx.beginPath(); ctx.arc(Math.cos(a) * r * 2.45, Math.sin(a) * r * 0.62,
+        i % 4 ? 0.8 : 1.3, 0, TAU); ctx.fill();
+    }
+    ctx.restore();
     ctx.fillStyle = glow;
     ctx.beginPath(); ctx.arc(S.cx, S.cy, r * 5.8, 0, TAU); ctx.fill();
     // Slow light waves keep the core alive without a sharp strobe.
@@ -1074,9 +1363,23 @@
       }
       if (selected && (link.a === selected || link.b === selected)) { alpha += 0.25; width += 0.55; }
       ctx.setLineDash(dash);
-      ctx.strokeStyle = rgba(color, alpha);
+      const grad = ctx.createLinearGradient(g.a.x, g.a.y, g.b.x, g.b.y);
+      grad.addColorStop(0, rgba(COLORS.teal, alpha * 1.15));
+      grad.addColorStop(0.45, rgba(color, alpha));
+      grad.addColorStop(1, rgba(color, alpha * 0.32));
+      ctx.strokeStyle = grad;
       ctx.lineWidth = width;
       ctx.beginPath(); ctx.moveTo(g.a.x, g.a.y); ctx.quadraticCurveTo(g.c.x, g.c.y, g.b.x, g.b.y); ctx.stroke();
+      if (link.kind === "task" && !S.reduced) {
+        const task = S.taskPos[link.b] ? S.taskPos[link.b].data : null;
+        if (task && task.status !== "done") {
+          ctx.setLineDash([1, 7]);
+          ctx.lineDashOffset = -t * 24;
+          ctx.strokeStyle = rgba(color, 0.42);
+          ctx.lineWidth = Math.max(0.7, width * 0.9);
+          ctx.beginPath(); ctx.moveTo(g.a.x, g.a.y); ctx.quadraticCurveTo(g.c.x, g.c.y, g.b.x, g.b.y); ctx.stroke();
+        }
+      }
       ctx.setLineDash([]);
       // synapse endpoints
       ctx.fillStyle = rgba(color, alpha * 1.5);
@@ -1085,6 +1388,7 @@
     });
     // Flowing packets: multiple lanes per link, each with a short comet tail.
     if (!S.paused && !S.reduced) {
+      const fs = S.flowScale || 1;
       ctx.globalCompositeOperation = "lighter";
       S.pulseList.forEach(function (p) {
         const g = linkGeometry(p.link);
@@ -1092,26 +1396,30 @@
         const ph = ((t * p.speed + p.phase) % 1);
         const task = p.link.kind === "task" && S.taskPos[p.link.b] ? S.taskPos[p.link.b].data : null;
         const color = task ? task.color : p.link.kind === "dependency" ? COLORS.amber : p.link.kind === "neural" ? COLORS.purple : COLORS.teal;
+        if (p._last != null && ph < p._last && S.flares.length < 42) {
+          S.flares.push({ x: g.b.x, y: g.b.y, color: color, born: t, size: task ? 12 : 8 });
+        }
+        p._last = ph;
         const points = [];
         for (let k = 3; k >= 0; k -= 1) {
           const u = (ph - k * (p.tail || 0.02) + 1) % 1;
           points.push(curvePoint(g.a, g.b, g.c, u));
         }
         ctx.strokeStyle = rgba(color, 0.18);
-        ctx.lineWidth = 1.05;
+        ctx.lineWidth = 1.05 * fs;
         ctx.beginPath();
         ctx.moveTo(points[0].x, points[0].y);
         for (let k = 1; k < points.length; k += 1) ctx.lineTo(points[k].x, points[k].y);
         ctx.stroke();
         for (let k = 0; k < points.length - 1; k += 1) {
           ctx.fillStyle = rgba(color, 0.09 + k * 0.035);
-          ctx.beginPath(); ctx.arc(points[k].x, points[k].y, 1.1 + k * 0.28, 0, TAU); ctx.fill();
+          ctx.beginPath(); ctx.arc(points[k].x, points[k].y, (1.1 + k * 0.28) * fs, 0, TAU); ctx.fill();
         }
         const pos = points[points.length - 1];
         ctx.fillStyle = rgba(color, 0.82);
-        ctx.beginPath(); ctx.arc(pos.x, pos.y, 1.15 + (1 - ph) * 0.75, 0, TAU); ctx.fill();
+        ctx.beginPath(); ctx.arc(pos.x, pos.y, (1.15 + (1 - ph) * 0.75) * fs, 0, TAU); ctx.fill();
         ctx.fillStyle = rgba(color, 0.15);
-        ctx.beginPath(); ctx.arc(pos.x, pos.y, 5.2, 0, TAU); ctx.fill();
+        ctx.beginPath(); ctx.arc(pos.x, pos.y, 5.2 * fs, 0, TAU); ctx.fill();
       });
       ctx.globalCompositeOperation = "source-over";
     }
@@ -1205,6 +1513,20 @@
     ctx.restore();
   }
 
+  function strokeTapered(p0, c1, c2, p3, width, color, alpha) {
+    const steps = 10;
+    ctx.lineCap = "round";
+    for (let i = 0; i < steps; i += 1) {
+      const t0 = i / steps;
+      const t1 = (i + 1) / steps;
+      const a = bezierPoint(p0, c1, c2, p3, t0);
+      const b = bezierPoint(p0, c1, c2, p3, t1);
+      ctx.strokeStyle = rgba(color, alpha * (1 - t0 * 0.5));
+      ctx.lineWidth = Math.max(0.5, width * (1 - t0 * 0.68));
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
+  }
+
   function drawAgent(p, t) {
     const a = p.data;
     const selected = S.selectedAgent === a.id;
@@ -1218,6 +1540,17 @@
     const alpha = 0.72 + p.depth * 0.28;
     ctx.save();
     ctx.globalAlpha = alpha;
+    // Orbital motion trail: a short fading wake behind each hybrid.
+    const trailDir = S.autoRot >= 0 ? -1 : 1;
+    const trailLen = status === "running" ? 7 : status === "review" ? 5 : 3;
+    ctx.globalCompositeOperation = "lighter";
+    for (let i = 1; i <= trailLen; i += 1) {
+      const q = project(p.angle + trailDir * i * 0.014, p.radius);
+      const fade = (1 - i / (trailLen + 1));
+      ctx.fillStyle = rgba(color, fade * (status === "running" ? 0.16 : 0.08));
+      ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(0.5, (bodyR * 0.22) * fade), 0, TAU); ctx.fill();
+    }
+    ctx.globalCompositeOperation = "source-over";
     // spider legs (behind body): four pairs of jointed legs
     const legSpeed = status === "running" ? 4.4 : status === "review" ? 2.4 : 1.7;
     for (let i = 0; i < 8; i += 1) {
@@ -1255,17 +1588,19 @@
       ctx.strokeStyle = rgba(COLORS.void, 0.48);
       ctx.lineWidth = Math.max(2.2, 4.4 * scale);
       ctx.beginPath(); ctx.moveTo(sx, sy); ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, ex, ey); ctx.stroke();
-      ctx.strokeStyle = rgba(color, selected ? 0.95 : 0.7);
-      ctx.lineWidth = Math.max(1.2, 2.2 * scale);
-      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, ex, ey); ctx.stroke();
+      strokeTapered({ x: sx, y: sy }, c1, c2, { x: ex, y: ey },
+        Math.max(1.8, 3.4 * scale), color, selected ? 0.95 : 0.72);
       ctx.strokeStyle = rgba(COLORS.ice, selected ? 0.5 : 0.22);
       ctx.lineWidth = Math.max(0.4, 0.7 * scale);
       ctx.beginPath(); ctx.moveTo(sx, sy); ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, ex, ey); ctx.stroke();
-      for (let d = 0; d < 3; d += 1) {
-        const u = 0.32 + d * 0.2;
+      for (let d = 0; d < 4; d += 1) {
+        const u = 0.30 + d * 0.16;
         const q = bezierPoint({ x: sx, y: sy }, c1, c2, { x: ex, y: ey }, u);
-        ctx.fillStyle = rgba(color, 0.55);
-        ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(0.7, 1.25 * scale), 0, TAU); ctx.fill();
+        ctx.strokeStyle = rgba(COLORS.ice, 0.18);
+        ctx.lineWidth = 0.55;
+        ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(0.8, 1.5 * scale), 0, TAU); ctx.stroke();
+        ctx.fillStyle = rgba(color, 0.48);
+        ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(0.45, 0.7 * scale), 0, TAU); ctx.fill();
       }
       ctx.fillStyle = rgba(color, 0.4);
       ctx.beginPath(); ctx.arc(ex, ey, Math.max(1, 1.6 * scale), 0, TAU); ctx.fill();
@@ -1286,6 +1621,20 @@
     ctx.strokeStyle = rgba(color, 0.9);
     ctx.lineWidth = selected ? 1.8 : 0.9;
     ctx.beginPath(); ctx.arc(p.x, p.y, bodyR, 0, TAU); ctx.fill(); ctx.stroke();
+    // Glass shell: a specular highlight and a short rim light make the orb
+    // read as a lens instead of a flat filled circle.
+    const glass = ctx.createRadialGradient(p.x - bodyR * 0.48, p.y - bodyR * 0.52,
+      0, p.x, p.y, bodyR * 1.05);
+    glass.addColorStop(0, "rgba(255,255,255,0.34)");
+    glass.addColorStop(0.32, "rgba(220,255,250,0.08)");
+    glass.addColorStop(1, "rgba(220,255,250,0)");
+    ctx.fillStyle = glass;
+    ctx.beginPath(); ctx.arc(p.x, p.y, bodyR, 0, TAU); ctx.fill();
+    ctx.strokeStyle = rgba(COLORS.ice, selected ? 0.6 : 0.34);
+    ctx.lineWidth = 0.8;
+    ctx.beginPath(); ctx.arc(p.x, p.y, bodyR * 0.84, -2.35, -1.05); ctx.stroke();
+    ctx.fillStyle = "rgba(245,255,255,0.8)";
+    ctx.beginPath(); ctx.arc(p.x - bodyR * 0.22, p.y - bodyR * 0.28, Math.max(0.8, bodyR * 0.07), 0, TAU); ctx.fill();
     // inner neural web on the head
     ctx.strokeStyle = rgba(COLORS.void, 0.55);
     ctx.lineWidth = 0.55;
@@ -1404,7 +1753,7 @@
   }
 
   function drawCrawler(p, heading, crawler, t) {
-    const s = crawler.size * (0.82 + p.scale * 0.34);
+    const s = crawler.size * (0.82 + p.scale * 0.34) * (0.9 + (S.flowScale || 1) * 0.1);
     const bodyR = 6.4 * s;
     const aura = ctx.createRadialGradient(p.x, p.y, bodyR * 0.4, p.x, p.y, bodyR * 4.2);
     aura.addColorStop(0, rgba(crawler.color, 0.11));
@@ -1466,6 +1815,13 @@
     ctx.fillStyle = "rgba(220,255,250,0.92)";
     ctx.beginPath(); ctx.arc(bodyR * 0.68, -bodyR * 0.19, Math.max(0.6, 0.9 * s), 0, TAU); ctx.fill();
     ctx.beginPath(); ctx.arc(bodyR * 0.68, bodyR * 0.19, Math.max(0.6, 0.9 * s), 0, TAU); ctx.fill();
+    if (crawler.queen) {
+      ctx.strokeStyle = rgba(COLORS.amber, 0.38);
+      ctx.lineWidth = 0.7;
+      ctx.beginPath(); ctx.arc(0, 0, bodyR * 1.05, 0, TAU); ctx.stroke();
+      ctx.fillStyle = rgba(COLORS.amber, 0.75);
+      ctx.beginPath(); ctx.arc(-bodyR * 0.48, -bodyR * 0.52, Math.max(0.7, 1.1 * s), 0, TAU); ctx.fill();
+    }
     ctx.strokeStyle = rgba(crawler.color, 0.7);
     ctx.lineWidth = 0.7;
     ctx.beginPath(); ctx.moveTo(bodyR * 0.9, -bodyR * 0.1); ctx.lineTo(bodyR * 1.15, -bodyR * 0.2); ctx.stroke();
@@ -1489,6 +1845,40 @@
       }
       drawCrawler(p, Math.atan2(ahead.y - p.y, ahead.x - p.x), crawler, t);
     });
+  }
+
+  function drawFlares(t) {
+    const fs = S.flowScale || 1;
+    S.flares = S.flares.filter(function (f) { return t - f.born < 0.9; });
+    if (!S.flares.length) return;
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    S.flares.forEach(function (f) {
+      const age = clamp((t - f.born) / 0.9, 0, 1);
+      const radius = (2 + age * f.size) * fs;
+      ctx.strokeStyle = rgba(f.color, (1 - age) * 0.42);
+      ctx.lineWidth = 1.1 * fs;
+      ctx.beginPath(); ctx.arc(f.x, f.y, radius, 0, TAU); ctx.stroke();
+      ctx.fillStyle = rgba(f.color, (1 - age) * 0.55);
+      ctx.beginPath(); ctx.arc(f.x, f.y, Math.max(0.7, 2.2 * (1 - age)), 0, TAU); ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  function drawBokeh(t) {
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    S.bokeh.forEach(function (b) {
+      const x = b.x + Math.sin(t * b.speed + b.phase) * 26;
+      const y = b.y + Math.cos(t * b.speed * 0.8 + b.phase) * 18;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, b.r);
+      g.addColorStop(0, rgba(b.color, 0.030));
+      g.addColorStop(0.55, rgba(b.color, 0.010));
+      g.addColorStop(1, rgba(b.color, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(x, y, b.r, 0, TAU); ctx.fill();
+    });
+    ctx.restore();
   }
 
   function drawDust(t) {
@@ -1527,9 +1917,16 @@
     ctx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
     ctx.clearRect(0, 0, S.W, S.H);
     drawBackground();
+    drawGlints(t);
+    drawAurora(t);
+    drawNebula(t);
     drawAmbientLight(t);
+    drawMist(t);
     drawDust(t);
+    drawGyro(t);
+    drawAxis(t);
     drawRings(t);
+    drawRingBands(t);
     drawLightSweep(t);
     drawWeb(t);
     drawWebFlow(t);
@@ -1544,12 +1941,15 @@
     Object.values(S.gatePos || {}).forEach(function (p) { drawGateNode(p, t); });
     back.filter(function (p) { return p.depth >= 0.48; }).forEach(function (p) { drawAgent(p, t); });
     drawCrawlers(t);
+    drawFlares(t);
+    drawBokeh(t);
     // hover/selection marker on empty canvas
     if (S.hover && S.hover.type === "agent" && S.agentPos[S.hover.id]) {
       const p = S.agentPos[S.hover.id];
       ctx.strokeStyle = rgba(COLORS.ice, 0.2); ctx.lineWidth = 0.7;
       ctx.beginPath(); ctx.arc(p.x, p.y, 35, 0, TAU); ctx.stroke();
     }
+    drawBloom();
     S.frame += 1;
   }
 
@@ -1557,6 +1957,11 @@
     if (S.paused || S.reduced) return;
     const t = (now - S.startedAt) / 1000;
     if (!S.drag) S.rot += S.autoRot * (S.mode === "live" ? 1 : 1.4);
+    const targetX = S.drag ? 0 : ((S.pointer.x / Math.max(1, S.W)) - 0.5) * 16;
+    const targetY = S.drag ? 0 : ((S.pointer.y / Math.max(1, S.H)) - 0.5) * 10;
+    S.parallax.x = lerp(S.parallax.x, targetX, 0.045);
+    S.parallax.y = lerp(S.parallax.y, targetY, 0.045);
+    S.breath = 1 + Math.sin(t * 0.22) * 0.005;
     updatePositions();
     // ease zoom
     if (Math.abs(S.camera.zoom - S.camera.targetZoom) > 0.001) {
@@ -1584,6 +1989,8 @@
     S.W = Math.max(1, window.innerWidth);
     S.H = Math.max(1, window.innerHeight);
     S.dpr = Math.min(2, window.devicePixelRatio || 1);
+    S.flowScale = clamp(S.W / 1500, 1, 1.35);
+    if (!S.pointer.x && !S.pointer.y) S.pointer = { x: S.W / 2, y: S.H / 2 };
     if (!canvas) return;
     canvas.width = Math.round(S.W * S.dpr);
     canvas.height = Math.round(S.H * S.dpr);
@@ -1804,6 +2211,9 @@
       (S.pulseList || []).length + " packets / " + (S.linkList || []).length + " links");
     check("web flow streams", (S.streamList || []).length >= 20, String((S.streamList || []).length));
     check("orbit flow motes", (S.orbitFlow || []).length >= 12, String((S.orbitFlow || []).length));
+    check("bloom pipeline", !S.canBlur || !!S.bloom, S.canBlur ? "canvas filter" : "fallback");
+    check("atmosphere layers", (S.glints || []).length >= 20 && (S.mist || []).length >= 4,
+      (S.glints || []).length + " glints / " + (S.mist || []).length + " mist");
     check("crew cards rendered", document.querySelectorAll("[data-star-agent]").length === S.model.agents.length);
     check("mission selector rendered", document.querySelectorAll("[data-mission-id]").length >= 1);
     check("canvas has size", canvas.width > 0 && canvas.height > 0, canvas.width + "x" + canvas.height);
