@@ -33,6 +33,17 @@ class DeliverablePathTest(unittest.TestCase):
             "project/c/d/e/f/g/h/i.py",
         )
 
+    def test_api_paths_are_extracted_for_frontend_prompts(self):
+        text = (
+            '@app.get("/api/share")\n'
+            '@app.route("/api/files/<int:fid>/versions", methods=["GET"])\n'
+            'if path == "/api/chat": pass\n'
+        )
+        paths = bridge._api_paths_from_text(text)
+        self.assertIn("/api/share", paths)
+        self.assertIn("/api/files/<id>/versions", paths)
+        self.assertIn("/api/chat", paths)
+
     def test_dependency_artifacts_follow_the_task_graph(self):
         mission = {
             "tasks": [

@@ -247,6 +247,13 @@
     if (silk) silk.textContent = String((S.deliverySpiders || []).length || (m.links || []).filter(function (l) { return l.kind === "task" || l.kind === "dependency"; }).length);
     const neural = $("anatomyNeural");
     if (neural) neural.textContent = String((m.links || []).filter(function (l) { return l.kind === "neural"; }).length);
+    const note = document.querySelector(".star-anatomy-note");
+    if (note && S.deliveryStats) {
+      note.innerHTML = "八爪章鱼是 Agent；蜘蛛背着交付物沿蛛丝爬向下一个 Agent。当前 <b>" +
+        (S.deliveryStats.routes || 0) + "</b> 条快递路线 · 体型 <b>" +
+        Number(S.deliveryStats.growth || 0).toFixed(1) + "×</b> · 速度 <b>" +
+        (Number(S.deliveryStats.speed || 0.07) / 0.07).toFixed(1) + "×</b>";
+    }
 
     const crew = $("starCrewList");
     if (crew) {
@@ -619,7 +626,7 @@
     S.deliverySpiders = routes.map(function (route, i) {
       const seed = hash(route.id + "|" + i);
       const old = previous[route.id] || {};
-      const growth = 0.95 + completion * 1.65 + Math.min(0.36, delivered * 0.03);
+      const growth = Math.min(2.45, 0.95 + completion * 1.5 + Math.min(0.3, delivered * 0.025));
       return {
         id: route.id,
         route: route,
@@ -630,17 +637,20 @@
         phase: old.phase != null ? old.phase : (seed % 997) / 997,
         lastU: old.lastU,
         size: growth,
-        legScale: 1 + completion * 1.15,
+        legScale: 1 + completion * 1.0,
         gait: 1 + completion * 1.9,
-        speed: 0.07 + completion * 0.22 + (seed % 7) * 0.004,
+        speed: 0.07 + completion * 0.18 + (seed % 7) * 0.004,
         curveSign: seed % 2 ? 1 : -1,
         packet: true
       };
     });
+    const lead = S.deliverySpiders[0] || null;
     S.deliveryStats = {
       routes: routes.length,
       progress: Math.round(completion * 100),
-      delivered: delivered
+      delivered: delivered,
+      growth: lead ? lead.size : 0.95,
+      speed: lead ? lead.speed : 0.07
     };
   }
 
@@ -651,7 +661,7 @@
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const len = Math.hypot(dx, dy) || 1;
-    const lift = Math.min(86, len * 0.34) * (spider.curveSign || 1);
+    const lift = Math.min(120, len * 0.46) * (spider.curveSign || 1);
     const nx = -dy / len;
     const ny = dx / len;
     const p0 = { x: a.x, y: a.y };
@@ -769,6 +779,7 @@
       const p = deliveryPoint(spider, u);
       const p2 = deliveryPoint(spider, Math.min(0.997, u + 0.012));
       if (!p || !p2) return;
+      spider.x = p.x; spider.y = p.y; spider.u = u;
       const heading = Math.atan2(p2.y - p.y, p2.x - p.x);
       drawCrawler(
         { x: p.x, y: p.y, scale: 0.86 + (S.agentPos[spider.fromId] ? S.agentPos[spider.fromId].scale * 0.18 : 0.1) },
@@ -784,12 +795,22 @@
         },
         t
       );
-      if (S.W > 980 && (S.deliverySpiders.length <= 5 || i % 2 === 0)) {
+      const focused = S.hover && S.hover.type === "courier" && S.hover.id === spider.id;
+      if (focused) {
         ctx.save();
-        ctx.font = "600 5.4px " + FONT_MONO;
+        ctx.strokeStyle = rgba(COLORS.ice, 0.7);
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 11 + spider.size * 5, 0, TAU);
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (focused || (S.deliverySpiders.length <= 3 && i === 0)) {
+        ctx.save();
+        ctx.font = "600 5.8px " + FONT_MONO;
         ctx.textAlign = "center";
-        ctx.fillStyle = rgba(spider.color, 0.86);
-        ctx.fillText(short(spider.label, 16), p.x, p.y - 13 - spider.size * 4.5);
+        ctx.fillStyle = rgba(spider.color, 0.92);
+        ctx.fillText(short(spider.label, 18), p.x, p.y - 13 - spider.size * 4.5);
         ctx.restore();
       }
     });
@@ -2323,6 +2344,14 @@
       const d = Math.hypot(p.x - x, p.y - y);
       if (d < 13 && d < bestD) { bestD = d; best = { type: "gate", id: p.id, data: p.data }; }
     });
+    (S.deliverySpiders || []).forEach(function (spider) {
+      if (spider.x == null || spider.y == null) return;
+      const d = Math.hypot(spider.x - x, spider.y - y);
+      if (d < 10 + spider.size * 5 && d < bestD) {
+        bestD = d;
+        best = { type: "courier", id: spider.id, data: spider };
+      }
+    });
     return best;
   }
 
@@ -2337,6 +2366,15 @@
     } else if (hit.type === "task") {
       title = short(hit.data.title, 28);
       sub = hit.data.statusLabel + " · " + Math.round(hit.data.progress) + "% · " + hit.data.agentName;
+    } else if (hit.type === "courier") {
+      const spider = hit.data;
+      const route = spider.route || {};
+      title = "🕷 " + short(spider.label, 24);
+      const fromAgent = (S.model && S.model.agents || []).find(function (a) { return a.id === route.fromId; });
+      const toAgent = (S.model && S.model.agents || []).find(function (a) { return a.id === route.toId; });
+      sub = "DELIVERY · " + (fromAgent ? short(fromAgent.name, 12) : "AGENT") + " → " +
+        (toAgent ? short(toAgent.name, 12) : "AGENT") + " · 体型 " + spider.size.toFixed(1) +
+        "× · 速度 " + (spider.speed / 0.07).toFixed(1) + "×";
     } else {
       title = hit.data.label || hit.id;
       sub = String(hit.data.status || "").toUpperCase();
@@ -2379,6 +2417,11 @@
       if (hit) {
         if (hit.type === "agent") selectAgent(hit.id);
         else if (hit.type === "task") selectTask(hit.id);
+        else if (hit.type === "courier") {
+          const task = hit.data.route && hit.data.route.task;
+          if (task) selectTask(task.id);
+          else showToast("HANDOFF // " + short(hit.data.label, 28));
+        }
         else if (hit.type === "gate") showToast(hit.data.label + " // " + String(hit.data.status).toUpperCase());
       }
     }

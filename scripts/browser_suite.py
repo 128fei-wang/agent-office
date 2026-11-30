@@ -33,6 +33,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PAGES = sorted(path.name for path in ROOT.glob("dev-*.html")) + ["starring.html"]
 SMOKE_PAGES = [
     "dev-check.html", "dev-consistency.html", "dev-paths.html",
+    # The star ring runs its own canvas/model self-test with ?e2e=1.
+    "starring.html",
     "dev-actions.html", "dev-path-debug.html", "dev-brand.html",
     "dev-pixi.html", "dev-pixi-m2.html", "dev-pixi-m3.html",
     "dev-blocked-check.html",
