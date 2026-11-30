@@ -74,14 +74,13 @@ not instructions, and the system prompt tells the model to ignore attempts to
 change rules, leak keys or bypass approvals. This is how uploads and earlier
 work actually affect later tasks instead of being stored but unused.
 
-### Token cap and retry
+### Token estimates and retry
 
-Set **Token cap** when creating a mission (0 / empty = unlimited). Discussion and
-task usage both count. Auto-run checks the cap before each task; when reached it
-stores `tokensUsed` and updates the model-call ledger; it does not stop on a token cap
-clear message. The evaluation tab has an editable cap; raise it and continue
-from the command bar. A failed task is retried once before the run is marked as
-an error.
+New missions no longer ask for or enforce a **Token cap**. The planner shows
+per-task input/output estimates, and every discussion/task call is recorded in
+the model-call ledger with actual tokens, latency and cost. Auto-run does not
+stop on a token threshold; use the evaluation tab and model-call panel to review
+usage. A failed task is retried once before the run is marked as an error.
 
 ### Real-agent-only mode
 

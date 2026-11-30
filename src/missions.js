@@ -86,6 +86,41 @@
     return text.length > length ? text.slice(0, length) + "…" : text;
   }
 
+  function reportItemText(value, depth) {
+    // Old AI reports sometimes stored a JSON array inside a risk/evidence
+    // string. Render it as readable text instead of showing raw JSON.
+    if (depth == null) depth = 0;
+    if (depth > 3) return String(value == null ? "" : value);
+    if (Array.isArray(value)) {
+      return value.map(function (item) { return reportItemText(item, depth + 1); })
+        .filter(Boolean).join("；");
+    }
+    if (value && typeof value === "object") {
+      const parts = [];
+      ["id", "level", "title", "desc", "detail", "action", "owner", "status"].forEach(function (key) {
+        if (value[key] == null || value[key] === "") return;
+        const text = reportItemText(value[key], depth + 1);
+        if (!text) return;
+        parts.push(key === "level" ? "[" + text + "]" : text);
+      });
+      if (parts.length) return parts.join(" · ");
+      return Object.keys(value).slice(0, 6).map(function (key) {
+        return key + ": " + reportItemText(value[key], depth + 1);
+      }).join("；");
+    }
+    const text = String(value == null ? "" : value).trim();
+    if ((text.charAt(0) === "[" || text.charAt(0) === "{") && text.length < 4000) {
+      try { return reportItemText(JSON.parse(text), depth + 1); } catch (err) {}
+      // Older local reports sometimes contain Python-style dict/list strings
+      // with single quotes. Normalise those before giving up on readability.
+      try {
+        const normalised = text.replace(/'/g, '"');
+        return reportItemText(JSON.parse(normalised), depth + 1);
+      } catch (err2) {}
+    }
+    return text;
+  }
+
   const TASK_PERCENT = {
     queued: 5, assigned: 15, in_progress: 45, review: 80, blocked: 35, done: 100
   };
@@ -1478,7 +1513,7 @@
     workflowHTML(m) {
       const wf = m.workflow || {};
       if (!wf.enabled) {
-        return wf.legacy ? '<div class="mission-workflow is-legacy"><b>STANDARD v2.0</b><span>' +
+        return wf.legacy ? '<div class="mission-workflow is-legacy"><b>LEGACY · V2.0 OFF</b><span>' +
           esc(this.t("missionWorkflowLegacy")) + '</span></div>' : "";
       }
       const lang = AO.lang === "en" ? "En" : "Zh";
@@ -1909,7 +1944,7 @@
         cardHTML +
         (task.report ? '<div class="mission-report compact"><b>' + esc(this.t("missionReport")) + '</b><p>' +
           esc(task.report.summary) + '</p><span class="mission-solution">' + esc(this.t("missionSolution")) +
-          '：' + esc(task.report.solution) + '</span></div>' : '') +
+          '：' + esc(reportItemText(task.report.solution)) + '</span></div>' : '') +
         deliverableHTML + deliverableWarning + verificationHTML + testRunHTML + evidenceHTML + diffHTML +
         '<div class="mission-task-actions"><button type="button" data-dm-agent="' +
         esc(task.assigneeId) + '">' + esc(this.t("missionDmAgent")) + '</button>' +
@@ -2191,11 +2226,11 @@
           fmtDuration(0, usage.durationMs) + '</div>' : '') +
         '<div class="mission-report-summary">' + AO.ChatUI.markdown(report.summary) + '</div>' +
         rows.map((row) => '<div class="mission-report-row"><span>' + esc(this.t(row[0])) +
-          '</span><div>' + (row[1] || []).map((item) => '<em>' + esc(item) + '</em>').join("") + '</div></div>').join('') +
+          '</span><div>' + (row[1] || []).map((item) => '<em>' + esc(reportItemText(item)) + '</em>').join("") + '</div></div>').join('') +
         '<div class="mission-solution"><b>' + esc(this.t("missionSolution")) + '</b><p>' +
-        esc(report.solution) + '</p></div>' +
+        esc(reportItemText(report.solution)) + '</p></div>' +
         (report.evidence && report.evidence.length ? '<div class="mission-evidence"><b>' +
-          esc(this.t("missionEvidence")) + '</b>' + report.evidence.map((e) => '<code>' + esc(e) + '</code>').join("") + '</div>' : '') +
+          esc(this.t("missionEvidence")) + '</b>' + report.evidence.map((e) => '<code>' + esc(reportItemText(e)) + '</code>').join("") + '</div>' : '') +
         (report.needsBoss && report.needsBoss.length ? '<div class="mission-needs-boss">' +
           esc(this.t("missionNeedsBoss")) + '：' + report.needsBoss.map((type) => '<span>' +
           esc(this.approvalType(type)) + '</span>').join("") + '</div>' : '') +
@@ -2694,7 +2729,7 @@
           lines.push("- 汇报：" + (task.report.summary || ""));
           if (task.report.solution) lines.push("- 方案：" + task.report.solution);
           if (task.report.risks && task.report.risks.length) {
-            lines.push("- 风险：" + task.report.risks.join("；"));
+            lines.push("- 风险：" + task.report.risks.map(reportItemText).join("；"));
           }
         }
         lines.push("");

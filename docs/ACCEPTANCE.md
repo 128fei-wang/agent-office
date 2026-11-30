@@ -81,6 +81,14 @@
 - **验收**：`tests/test_starring.py` 7 项通过；`starring.html?e2e=1` 在 Chromium 中自检 **15 项**全部 PASS（模型、Agent、任务、links、HUD、canvas 像素、source label、crawler、multi-lane flow、web streams、orbit motes、bloom、atmosphere）；browser suite `--pages starring.html` PASS。实时链路用临时 bridge + 临时 state clone 验证，原 missions 未改动。
 - **仍不声称**：Canvas 2D 本地大屏，不是 WebGL/VR、历史回放或视频墙；实时模式要求本机 bridge/session 和 5173/5174 origin。
 
+### 验收复审：可发现性与可读性（1.28.x）
+
+- **Shop Ops 进入产品导航**：左侧「电商」按钮、创建抽屉「电商运营系统」和命令面板都能调用浏览器专用 `/shop-ops/start`；bridge 先探活，已运行则复用，未运行则 `start_new_session` 启动，端口被其他服务占用时明确报错，不误开别的页面。
+- **引导文案**：删除已废弃的「Token 上限」说法，改为多 Agent 工作流 v2.0 + Token 预估；工具步骤补充星环与电商入口。
+- **旧任务**：标准面板的 legacy 标记从 `STANDARD v2.0` 改为 `LEGACY · V2.0 OFF`，避免误读为已启用。
+- **旧报告可读性**：历史报告里嵌在字符串中的 JSON 风险/证据会在 UI 中展开为「ID · [等级] · 描述」，不再直接显示原始 JSON。
+- **验收**：`tests/test_shop_ops.py` 8 项通过；`src/shop-ops.js`、`shell.js`、`i18n.js` JavaScriptCore 语法通过；静态检查包含 `data-shop-ops`、脚本入口、抽屉动作和 bridge 路由。
+
 ### Shop Ops 可运行电商系统（1.28.x）
 
 - **可启动**：`python3 shop-ops/server.py --open`，默认 `http://127.0.0.1:8790`；Python 标准库 + SQLite，无第三方依赖、无外部资源。

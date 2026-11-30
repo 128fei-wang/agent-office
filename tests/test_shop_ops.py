@@ -147,5 +147,24 @@ class ShopOpsTest(unittest.TestCase):
         self.assertTrue(self.state()["auditVerify"]["valid"])
 
 
+    def test_bridge_probe_recognizes_shop_ops(self):
+        import bridge
+        self.assertTrue(bridge._shop_ops_ping(self.port))
+        self.assertFalse(bridge._shop_ops_ping(free_port()))
+
+    def test_launcher_is_wired_into_agent_office(self):
+        index = (ROOT / "index.html").read_text("utf-8")
+        launcher = (ROOT / "src" / "shop-ops.js").read_text("utf-8")
+        shell = (ROOT / "src" / "shell.js").read_text("utf-8")
+        bridge = (ROOT / "bridge.py").read_text("utf-8")
+        self.assertIn("data-shop-ops", index)
+        self.assertIn("src/shop-ops.js", index)
+        self.assertIn('data-feature-action="shop-ops"', index)
+        self.assertIn("/shop-ops/start", launcher)
+        self.assertIn('action === "shop-ops"', shell)
+        self.assertIn("def start_shop_ops", bridge)
+        self.assertIn('if path == "/shop-ops/start"', bridge)
+
+
 if __name__ == "__main__":
     unittest.main()

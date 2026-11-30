@@ -157,6 +157,12 @@
         const button = document.getElementById(id);
         if (button) button.click();
       };
+      if (action === "shop-ops") {
+        this.close();
+        if (AO.ShopOps) AO.ShopOps.open();
+        else this.renderer.toast("电商运营系统未加载，请刷新页面");
+        return;
+      }
       if (action === "mission-center") {
         this.close();
         click("missionBtn");
@@ -682,7 +688,7 @@
         },
         {
           title: "创建任务",
-          body: "创建 → 任务管理。写目标、验收、预算和 Token 上限；系统会推荐团队、拆解任务，并允许逐个任务指定执行者。",
+          body: "创建 → 任务管理。写目标、验收和预算；系统会推荐团队、拆解任务，并默认启用多 Agent 工作流 v2.0（任务卡 / 契约 / 波次 / 独立验收）。不再设置 Token 上限，创建后显示 Token 预估。",
           action: "missions", label: "打开任务中心"
         },
         {
@@ -697,7 +703,7 @@
         },
         {
           title: "工具与升级",
-          body: "工具面板包含 AI 设置、MCP、演示开关、本地升级包和自动升级。按 ? 可以随时打开本指南。",
+          body: "工具面板包含 AI 设置、MCP、演示开关、本地升级包和自动升级；左侧「星环」打开大屏，「电商」自动启动电商运营系统。按 ? 可以随时打开本指南。",
           action: "tools", label: "打开工具"
         },
         {
@@ -723,7 +729,7 @@
         },
         {
           title: "Create a mission",
-          body: "Create → Mission Management. Add goal, acceptance, budget and token cap; the system recommends a team, plans tasks and lets you override each executor.",
+          body: "Create → Mission Management. Add goal, acceptance and budget; the system recommends a team, plans tasks and enables Multi-Agent Workflow v2.0 by default (task cards / contract / waves / independent verification). Token caps are gone; token estimates are shown after creation.",
           action: "missions", label: "Open Mission Control"
         },
         {
@@ -738,7 +744,7 @@
         },
         {
           title: "Tools and updates",
-          body: "The Tools panel contains AI setup, MCP, the demo switch, manual update and automatic update. Press ? to open this guide at any time.",
+          body: "The Tools panel contains AI setup, MCP, the demo switch, manual update and automatic update. The left rail opens Star Ring and starts Shop Ops on demand. Press ? to open this guide at any time.",
           action: "tools", label: "Open tools"
         },
         {
@@ -941,6 +947,12 @@
       this.add(list, "▤ 打开任务中心", "▤ Open Mission Control", "任务、群聊、审批、文件",
         "Tasks, chats, approvals, files", "mission control tasks 任务中心",
         function () { if (view) view.open(); });
+      this.add(list, "✦ 星环大屏", "✦ Star Ring", "章鱼 / 蜘蛛 / 神经网络星环",
+        "Octopus / spider / neural star ring", "star ring 星环 大屏",
+        function () { window.open("starring.html", "_blank", "noopener"); });
+      this.add(list, "▦ 电商运营系统", "▦ Shop Ops", "选品、详情、投放、复盘、审计",
+        "Selection, detail, campaigns, review, audit", "shop ops 电商 运营 选品 复盘 审计",
+        function () { if (AO.ShopOps) AO.ShopOps.open(); });
       this.add(list, "◉ Boss Inbox", "◉ Boss Inbox", "待处理审批与历史",
         "Pending approvals and history", "approval inbox 审批 老板",
         function () {

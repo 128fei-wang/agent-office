@@ -24,7 +24,7 @@ required=(
   index.html styles.css trace.css hiring.css external.css theme.css company.css update.css missions.css features.css chat-v2.css memory.css usage.css ai-setup.css logos.css mission-live.css demo-mode.css favicon.svg favicon.ico site.webmanifest sw.js starring.html starring.css src/starring.js src/starring-model.js
   start.sh update.sh serve.py scripts/sync-local.sh scripts/browser_suite.py bridge.py updater.py missions.py workflow.py verification.py execution.py evidence.py pricing.py ocr_vision.swift README.md README.en.md LICENSE CONTRIBUTING.md
   CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md VERSION
-  src/data.js src/i18n.js src/sprites.js src/logos.js src/chat-ui.js src/chat-hub.js src/memory.js src/usage.js src/demo-mode.js src/engine.js src/fx.js src/trace.js
+  src/data.js src/i18n.js src/shop-ops.js src/sprites.js src/logos.js src/chat-ui.js src/chat-hub.js src/memory.js src/usage.js src/demo-mode.js src/engine.js src/fx.js src/trace.js
   src/hiring.js src/external.js src/company.js src/update.js src/ai-setup.js src/mission-live.js src/missions.js src/shell.js src/render.js src/main.js
   missions.py tests/test_missions.py tests/test_context.py
   dev-check.html dev-paths.html dev-consistency.html dev-actions.html dev-chat.html

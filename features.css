@@ -1695,3 +1695,17 @@ html[data-theme="day"] .rail-chat-moved { border-color: #cfe5dd; background: #f2
   text-transform: uppercase;
 }
 .command-group:first-child { margin-top: 2px; }
+
+/* Shop Ops launcher sits beside Star Ring; the bridge starts the local app on demand. */
+.feature-rail .rail-shop {
+  width: 100%; min-height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 2px; padding: 3px 2px; border: 1px solid rgba(242, 181, 68, .24); border-radius: 6px;
+  background: linear-gradient(180deg, rgba(242, 181, 68, .10), rgba(242, 181, 68, .035)); color: #f2cf8b;
+  cursor: pointer;
+}
+.feature-rail .rail-shop b { font: 500 16px/1 var(--mono); color: #f2b544; }
+.feature-rail .rail-shop span { font: 500 9.5px/1.1 var(--ui); letter-spacing: .3px; color: #b69255; }
+.feature-rail .rail-shop:hover { border-color: rgba(242, 181, 68, .62); background: rgba(242, 181, 68, .16); }
+.feature-rail .rail-shop[data-busy] { opacity: .55; pointer-events: none; }
+html[data-theme="day"] .feature-rail .rail-shop { background: rgba(242, 181, 68, .10); color: #8a6418; }
+html[data-theme="day"] .feature-rail .rail-shop span { color: #8a6418; }
