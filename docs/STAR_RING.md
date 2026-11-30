@@ -8,9 +8,9 @@
 
 | 层 | 视觉 | 表达 |
 |---|---|---|
-| **OCTOPUS** | 每个 Agent 是一个八爪章鱼/蜘蛛混合体：4 条章鱼触手 + 8 条分节蜘蛛腿 | 触手抓任务，蜘蛛腿站在协作网上 |
+| **OCTOPUS** | 每个 Agent 是一只八爪章鱼：8 条 Verlet 约束触手、逐段收细、吸盘环、肌肉波和发光末端 | 章鱼 = 参与开发的 Agent，触手在星环上持续呼吸/摆动 |
 | **SPIDER SILK** | 从 Agent 连到任务、从任务连到依赖、从 Agent 连到外环的蛛丝 | 谁和谁在协作，哪条依赖正在拉扯 |
-| **SPIDER CRAWLERS** | 4 只蜘蛛（含一只放大的女王）沿外环和蛛丝爬行：8 条腿交替步态、身体起伏、拖丝和柔光 | 让「蜘蛛网」成为正在工作的协作网，而不是静态装饰 |
+| **SPIDER CRAWLERS** | 4 只装饰蜘蛛 + 最多 8 只交付蜘蛛。蜘蛛腿由 CPG 交替四足步态驱动、两段 IK 落脚；交付蜘蛛背着文件方块沿任务依赖路线爬向下一个 Agent | 蜘蛛 = 交付快递；项目越完成，蜘蛛越大、腿越长、速度越快 |
 | **DATA FLOW** | 每根神经链接多包脉冲 + 尾巴、16 根蛛丝的数据包、6 圈蛛网环流、3 条内轨道光点 | 任务、工具调用和证据在 Agent 之间持续流动 |
 | **NEURAL WEB** | 带流动突触的曲线网络、脉冲点、环形神经束 | 工具调用、事件和证据的回传路径 |
 | **STAR RING** | 核心恒星 + 任务环 + Agent 环 + 信号环 + 极环 | 任务围绕 Mission Core 运转；完成度就是核心的亮度与进度弧 |
@@ -54,6 +54,8 @@
 ## 交互
 
 - 点击 Agent / 任务 / Gate：右侧 `SYNAPSE DETAIL` 显示任务、进度、连接数；
+- 悬停交付蜘蛛：显示「从哪个 Agent → 到哪个 Agent、体型倍数、速度倍数」；
+- 点击交付蜘蛛：选中它正在投递的任务；
 - 拖拽：旋转星环视角（yaw/pitch）；
 - 滚轮：缩放 0.86–1.22；
 - `Space` 暂停/继续；`F` 全屏；`R` 重置视角；`D` 切换演示/实时；
@@ -74,7 +76,9 @@
 
 - Canvas 2D + DPR 上限 2；背景星云/星场在 resize 时离屏渲染，动画只画前景；
 - Agent 按深度排序，前后景分层；触手/蜘蛛腿有独立相位，不整屏同步摆动；
-- **蜘蛛爬行**：4 只 crawler（2 只沿外环、2 只沿蛛丝）以 8 腿交替步态移动，带拖丝、关节高光和柔光；Agent 自身的 8 条蜘蛛腿也会按状态加速/减速摆动；
+- **章鱼生物仿真**：8 条触手使用 Verlet 点链 + 距离约束 + 各向阻尼，叠加肌肉波目标轨迹；逐段收细、吸盘环、冰蓝高光和发光末端。不同 Agent/触手有独立相位，不会整屏同步；
+- **蜘蛛生物仿真**：8 条腿由交替四足 CPG（central pattern generator）驱动 stance/swing 周期，脚点沿丝面种植，两段 IK 求膝/踝关节；交付蜘蛛的体型、腿长、步频和路线速度都随任务完成度增长；
+- **蛛丝快递**：交付路线根据任务依赖计算，蜘蛛携带文件方块、丝线流光、到达爆裂粒子和悬停详情；最多 8 条路线，避免纯噪声；
 - **光效**：核心外晕、吸积盘、3 层扩散光波、旋转光弧、环上扫光、体积光束、雷达扫描、节点柔光；离屏双层 bloom 把高亮元素扩散成电影感光晕；所有光效使用 `lighter` 混合但保持低 alpha；
 - **空间感**：三条不同倾角的 gyro 大圆、纵向光轴、缓慢移动的星云/极光、前景 bokeh 和轨道运动拖尾，让星环看起来有体积而不是平面图表；
 - **材质**：Agent 球体有玻璃高光、边缘光和内部神经纹理；章鱼触手改为逐段收细并带吸盘环；蜘蛛女王放大并保留 8 腿步态、拖丝和琥珀识别环；
@@ -93,7 +97,7 @@ python3 scripts/browser_suite.py --pages starring.html --chrome /Applications/Ch
 ./scripts/check.sh
 ```
 
-- `tests/test_starring.py`：7 项文件/本地资源/入口/模型/自检钩子/爬行与数据流检查；
-- `starring.html?e2e=1`：模型、Agent、任务、link、HUD、canvas 像素、source label、crawler、data-flow lanes、web streams、orbit motes、bloom、atmosphere 全部 PASS（15 项）；
+- `tests/test_starring.py`：8 项文件/本地资源/入口/模型/自检钩子/爬行与数据流/章鱼与蜘蛛仿真检查；
+- `starring.html?e2e=1`：模型、Agent、任务、link、HUD、canvas 像素、source label、crawler、data-flow lanes、web streams、orbit motes、bloom、atmosphere 全部 PASS（21 项）；
 - 实时链路：用临时 bridge + 临时 state clone 验证（不触碰真实 missions）；本机 app 的 5173 服务也必须注入 browser session；
 - 已知边界：只做本机大屏，没有 WebGL 3D、历史回放、录制/导出视频；实时 bridge 只允许 5173/5174 origin；离屏/嵌入时以 demo 或 still 为主。

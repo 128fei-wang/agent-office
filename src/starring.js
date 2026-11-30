@@ -40,6 +40,7 @@
     stars: [], dust: [], shoots: [], coreParticles: [],
     crawlers: [], streamList: [], orbitFlow: [], flowCount: 0, flares: [], bokeh: [],
     deliverySpiders: [], deliveryBursts: [], deliveryRoutes: [], deliveryStats: { routes: 0, progress: 0 },
+    octoArms: {},
     mist: [], glints: [], bloom: null, bloomCtx: null, bloomBlur: null,
     bloomBlurCtx: null, bloomWide: null, bloomWideCtx: null, canBlur: true,
     bg: null, bgCtx: null, raf: 0, hudAt: 0, tickerAt: 0, loadToken: 0,
@@ -1801,6 +1802,131 @@
     }
   }
 
+  function octoArmsFor(agent) {
+    if (!S.octoArms) S.octoArms = {};
+    if (!S.octoArms[agent.id]) {
+      S.octoArms[agent.id] = Array.from({ length: 8 }, function (_, i) {
+        const phase = i * 1.37 + (hash(agent.id) % 97) / 19;
+        const base = (i - 3.5) * 0.46;
+        const points = [];
+        for (let k = 0; k < 8; k += 1) {
+          const r = 0.55 + k * 0.58;
+          const ang = base + Math.sin(phase + k * 0.5) * 0.16 + k * 0.03;
+          points.push({ x: Math.cos(ang) * r, y: Math.sin(ang) * r, px: Math.cos(ang) * r, py: Math.sin(ang) * r });
+        }
+        return { phase: phase, points: points };
+      });
+    }
+    return S.octoArms[agent.id];
+  }
+
+  function updateOctoArms(agent, arms, t, status) {
+    const active = status === "running" ? 1.25 : status === "blocked" ? 0.55 : 0.92;
+    const seg = 0.58;
+    arms.forEach(function (arm, i) {
+      const base = (i - 3.5) * 0.46 + Math.sin(t * 0.5 + i * 1.3) * 0.025;
+      const anchor = arm.points[0];
+      anchor.x = Math.cos(base) * 0.55;
+      anchor.y = Math.sin(base) * 0.55;
+      anchor.px = anchor.x; anchor.py = anchor.y;
+      for (let k = 1; k < arm.points.length; k += 1) {
+        const point = arm.points[k];
+        const vx = (point.x - point.px) * (0.86 - active * 0.02);
+        const vy = (point.y - point.py) * (0.86 - active * 0.02);
+        point.px = point.x; point.py = point.y;
+        const targetR = (0.55 + k * seg) * (1 + Math.sin(t * 1.1 + arm.phase + k * 0.4) * 0.035);
+        const targetAng = base + Math.sin(t * (0.65 + active * 0.22) + arm.phase + k * 0.34) * 0.2 + k * 0.018;
+        const tx = Math.cos(targetAng) * targetR;
+        const ty = Math.sin(targetAng) * targetR;
+        point.x += vx + (tx - point.x) * (0.018 + active * 0.006) +
+          Math.cos(targetAng + Math.PI / 2) * Math.sin(t * 2.4 + arm.phase + k * 0.55) * 0.006;
+        point.y += vy + (ty - point.y) * (0.018 + active * 0.006) +
+          Math.sin(targetAng + Math.PI / 2) * Math.sin(t * 2.1 + arm.phase + k * 0.6) * 0.006;
+      }
+      for (let pass = 0; pass < 2; pass += 1) {
+        for (let k = 1; k < arm.points.length; k += 1) {
+          const a = arm.points[k - 1];
+          const b = arm.points[k];
+          const dx = b.x - a.x, dy = b.y - a.y;
+          const dist = Math.hypot(dx, dy) || 0.0001;
+          const correction = (dist - seg) / dist;
+          b.x -= dx * correction * 0.55;
+          b.y -= dy * correction * 0.55;
+          if (k > 1) {
+            a.x += dx * correction * 0.45;
+            a.y += dy * correction * 0.45;
+          }
+        }
+        anchor.x = Math.cos(base) * 0.55;
+        anchor.y = Math.sin(base) * 0.55;
+      }
+      for (let k = 1; k < arm.points.length; k += 1) {
+        const point = arm.points[k];
+        const radius = Math.hypot(point.x, point.y) || 1;
+        if (radius > 5.2) {
+          point.x = point.x / radius * 5.2;
+          point.y = point.y / radius * 5.2;
+        }
+      }
+    });
+  }
+
+  function drawOctoArms(p, bodyR, color, selected, t) {
+    const agent = p.data;
+    const arms = octoArmsFor(agent);
+    updateOctoArms(agent, arms, t, agent.status);
+    const scale = p.scale;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(Math.atan2(p.y - S.cy, p.x - S.cx));
+    arms.forEach(function (arm, i) {
+      const points = arm.points;
+      ctx.strokeStyle = rgba(COLORS.void, selected ? 0.6 : 0.42);
+      ctx.lineWidth = Math.max(2.4, 4.0 * scale);
+      ctx.beginPath();
+      ctx.moveTo(points[0].x * bodyR, points[0].y * bodyR);
+      for (let k = 1; k < points.length; k += 1) ctx.lineTo(points[k].x * bodyR, points[k].y * bodyR);
+      ctx.stroke();
+      for (let k = 1; k < points.length; k += 1) {
+        const a = points[k - 1], b = points[k];
+        const ax = a.x * bodyR, ay = a.y * bodyR;
+        const bx = b.x * bodyR, by = b.y * bodyR;
+        const width = Math.max(0.65, (3.5 - k * 0.3) * scale);
+        ctx.strokeStyle = rgba(color, (selected ? 0.94 : 0.76) - k * 0.065);
+        ctx.lineWidth = width;
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+        ctx.strokeStyle = rgba(COLORS.ice, selected ? 0.42 : 0.2);
+        ctx.lineWidth = Math.max(0.3, width * 0.22);
+        ctx.beginPath(); ctx.moveTo(ax, ay - width * 0.18); ctx.lineTo(bx, by - width * 0.2); ctx.stroke();
+        if (k % 2 === 0) {
+          const dx = bx - ax, dy = by - ay;
+          const len = Math.hypot(dx, dy) || 1;
+          const sx = bx - (dy / len) * width * 0.9;
+          const sy = by + (dx / len) * width * 0.9;
+          ctx.fillStyle = rgba(COLORS.ice, 0.42);
+          ctx.beginPath(); ctx.arc(sx, sy, Math.max(0.45, width * 0.22), 0, TAU); ctx.fill();
+          ctx.strokeStyle = rgba(color, 0.5);
+          ctx.lineWidth = 0.35;
+          ctx.beginPath(); ctx.arc(sx, sy, Math.max(0.8, width * 0.45), 0, TAU); ctx.stroke();
+        }
+      }
+      const tip = points[points.length - 1];
+      const tipX = tip.x * bodyR, tipY = tip.y * bodyR;
+      const glow = ctx.createRadialGradient(tipX, tipY, 0, tipX, tipY, Math.max(4, bodyR * 0.5));
+      glow.addColorStop(0, rgba(color, 0.38));
+      glow.addColorStop(1, rgba(color, 0));
+      ctx.fillStyle = glow;
+      ctx.beginPath(); ctx.arc(tipX, tipY, Math.max(4, bodyR * 0.5), 0, TAU); ctx.fill();
+      ctx.fillStyle = rgba(COLORS.ice, 0.68);
+      ctx.beginPath(); ctx.arc(tipX, tipY, Math.max(0.8, widthSafe(scale) * 0.8), 0, TAU); ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  function widthSafe(scale) {
+    return Math.max(1, 1.8 * scale);
+  }
+
   function drawAgent(p, t) {
     const a = p.data;
     const selected = S.selectedAgent === a.id;
@@ -1846,44 +1972,7 @@
     ctx.ellipse(-bodyR * 0.9, -bodyR * 0.08, bodyR * 0.78, bodyR * 0.5, -0.2, Math.PI * 0.9, Math.PI * 1.6);
     ctx.stroke();
     ctx.restore();
-    // Eight octopus arms fan out and curl; each tip keeps a faint bioluminescent
-    // bead so the agent reads as a living cephalopod from a distance.
-    for (let i = 0; i < 8; i += 1) {
-      const base = outward + (i - 3.5) * 0.46 + Math.sin(t * 0.55 + i) * 0.035;
-      const phase = t * (0.7 + i * 0.055) + i * 1.37 + (hash(a.id) % 10);
-      const reach = bodyR * (2.35 + (i % 3) * 0.4 + (i % 2) * 0.18);
-      const sx = p.x + Math.cos(base) * bodyR * 0.55;
-      const sy = p.y + Math.sin(base) * bodyR * 0.55;
-      const c1 = {
-        x: p.x + Math.cos(base + 0.1) * reach * 0.44 + Math.cos(phase) * 4.5,
-        y: p.y + Math.sin(base + 0.1) * reach * 0.44 + Math.sin(phase * 0.8) * 5
-      };
-      const c2 = {
-        x: p.x + Math.cos(base - 0.17) * reach * 0.8 + Math.cos(phase + 1.4) * 7.5,
-        y: p.y + Math.sin(base - 0.17) * reach * 0.8 + Math.sin(phase + 1.2) * 8.5
-      };
-      const ex = p.x + Math.cos(base + 0.24) * reach + Math.cos(phase + 2.1) * 8;
-      const ey = p.y + Math.sin(base + 0.24) * reach + Math.sin(phase + 1.7) * 9;
-      ctx.strokeStyle = rgba(COLORS.void, 0.48);
-      ctx.lineWidth = Math.max(2.0, 4.0 * scale);
-      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, ex, ey); ctx.stroke();
-      strokeTapered({ x: sx, y: sy }, c1, c2, { x: ex, y: ey },
-        Math.max(1.7, 3.1 * scale), color, selected ? 0.95 : 0.7);
-      ctx.strokeStyle = rgba(COLORS.ice, selected ? 0.5 : 0.2);
-      ctx.lineWidth = Math.max(0.4, 0.65 * scale);
-      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, ex, ey); ctx.stroke();
-      for (let d = 0; d < 3; d += 1) {
-        const u = 0.34 + d * 0.21;
-        const q = bezierPoint({ x: sx, y: sy }, c1, c2, { x: ex, y: ey }, u);
-        ctx.strokeStyle = rgba(COLORS.ice, 0.14);
-        ctx.lineWidth = 0.5;
-        ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(0.7, 1.25 * scale), 0, TAU); ctx.stroke();
-        ctx.fillStyle = rgba(color, 0.42);
-        ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(0.4, 0.6 * scale), 0, TAU); ctx.fill();
-      }
-      ctx.fillStyle = rgba(color, 0.55);
-      ctx.beginPath(); ctx.arc(ex, ey, Math.max(0.9, 1.5 * scale), 0, TAU); ctx.fill();
-    }
+    drawOctoArms(p, bodyR, color, selected, t);
     // aura
     const aura = ctx.createRadialGradient(p.x, p.y, bodyR * 0.5, p.x, p.y, bodyR * 3);
     aura.addColorStop(0, rgba(color, selected ? 0.22 : 0.12));
@@ -2031,6 +2120,35 @@
     });
   }
 
+  function spiderLegIK(hipX, hipY, footX, footY, len1, len2, bend) {
+    let dx = footX - hipX;
+    let dy = footY - hipY;
+    let dist = Math.hypot(dx, dy) || 0.0001;
+    const maxDist = len1 + len2 - 0.01;
+    if (dist > maxDist) {
+      footX = hipX + dx / dist * maxDist;
+      footY = hipY + dy / dist * maxDist;
+      dx = footX - hipX; dy = footY - hipY; dist = maxDist;
+    }
+    const minDist = Math.abs(len1 - len2) + 0.01;
+    if (dist < minDist) {
+      footX = hipX + dx / dist * minDist;
+      footY = hipY + dy / dist * minDist;
+      dx = footX - hipX; dy = footY - hipY; dist = minDist;
+    }
+    const a = (len1 * len1 - len2 * len2 + dist * dist) / (2 * dist);
+    const h = Math.sqrt(Math.max(0, len1 * len1 - a * a));
+    const ux = dx / dist, uy = dy / dist;
+    const mx = hipX + ux * a;
+    const my = hipY + uy * a;
+    return {
+      kx: mx - uy * h * bend,
+      ky: my + ux * h * bend,
+      fx: footX,
+      fy: footY
+    };
+  }
+
   function drawCrawler(p, heading, crawler, t) {
     const s = crawler.size * (0.82 + p.scale * 0.34) * (0.9 + (S.flowScale || 1) * 0.1);
     const bodyR = 6.4 * s;
@@ -2052,32 +2170,61 @@
     ctx.quadraticCurveTo(-bodyR * 3.4 * legScale, Math.sin(t * 1.2 * gait + crawler.phase) * bodyR * 0.5,
       -bodyR * 7.5 * legScale, Math.sin(t * 0.8 * gait + crawler.phase) * bodyR * 0.8);
     ctx.stroke();
-    // Eight legs in an alternating gait. Lift is outward, stride is forward.
+    // Eight legs driven by an alternating-tetrapod central pattern generator.
+    // Each foot has a stance/swing cycle and a two-bone IK solve; the joints
+    // stay attached to the hip while the foot plants on the silk.
     for (let i = 0; i < 8; i += 1) {
       const side = i < 4 ? -1 : 1;
       const idx = i % 4;
-      const step = t * 4.1 * gait + crawler.phase + idx * 1.57 + (side > 0 ? Math.PI : 0);
-      const stride = Math.sin(step);
-      const lift = Math.max(0, stride) * bodyR * 0.58 * legScale;
-      const bx = (idx - 1.5) * bodyR * 0.48;
-      const by = side * bodyR * 0.22;
-      const kx = bx + stride * bodyR * 0.42 * legScale - bodyR * 0.12;
-      const ky = side * (bodyR * 1.12 * legScale + lift * 0.35);
-      const tx = bx + stride * bodyR * 0.82 * legScale;
-      const ty = side * (bodyR * 1.72 * legScale + lift);
-      ctx.strokeStyle = "rgba(3,9,13,0.9)";
-      ctx.lineWidth = Math.max(1.2, 2.1 * s);
-      ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(kx, ky); ctx.lineTo(tx, ty); ctx.stroke();
-      ctx.strokeStyle = rgba(crawler.color, crawler.courier ? 0.88 : 0.72);
-      ctx.lineWidth = Math.max(0.55, (crawler.courier ? 1.15 : 0.95) * s);
-      ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(kx, ky); ctx.lineTo(tx, ty); ctx.stroke();
-      ctx.fillStyle = rgba(crawler.color, 0.68);
-      ctx.beginPath(); ctx.arc(kx, ky, Math.max(0.55, 0.8 * s), 0, TAU); ctx.fill();
-      ctx.beginPath(); ctx.arc(tx, ty, Math.max(0.45, 0.65 * s), 0, TAU); ctx.fill();
-      if (crawler.courier) {
-        ctx.strokeStyle = rgba(COLORS.ice, 0.26);
-        ctx.lineWidth = 0.35;
-        ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(kx, ky); ctx.lineTo(tx, ty); ctx.stroke();
+      const group = (i < 4 ? idx % 2 === 0 : idx % 2 === 1);
+      const phaseOffset = group ? 0 : Math.PI;
+      const cycle = ((t * gait * 1.25 + phaseOffset / TAU + crawler.phase / TAU) % 1 + 1) % 1;
+      const duty = 0.62;
+      const stride = bodyR * 0.56 * legScale;
+      const reach = bodyR * 1.62 * legScale;
+      const hipX = (idx - 1.5) * bodyR * 0.45;
+      const hipY = side * bodyR * 0.18;
+      let footX, footY, lift;
+      if (cycle < duty) {
+        const u = cycle / duty;
+        footX = hipX + stride * (0.85 - 1.7 * u);
+        footY = side * reach;
+        lift = 0;
+      } else {
+        const u = (cycle - duty) / (1 - duty);
+        footX = hipX + stride * (-0.85 + 1.7 * u);
+        footY = side * (reach - Math.sin(u * Math.PI) * bodyR * 0.62 * legScale);
+        lift = Math.sin(u * Math.PI);
+      }
+      const knee = spiderLegIK(
+        hipX, hipY, footX, footY,
+        bodyR * 1.02 * legScale, bodyR * 0.92 * legScale, -side
+      );
+      ctx.strokeStyle = "rgba(3,9,13,0.92)";
+      ctx.lineWidth = Math.max(1.1, 2.3 * s);
+      ctx.beginPath();
+      ctx.moveTo(hipX, hipY); ctx.lineTo(knee.kx, knee.ky); ctx.lineTo(knee.fx, knee.fy);
+      ctx.stroke();
+      ctx.strokeStyle = rgba(crawler.color, crawler.courier ? 0.92 : 0.72);
+      ctx.lineWidth = Math.max(0.5, (crawler.courier ? 1.15 : 0.9) * s);
+      ctx.beginPath();
+      ctx.moveTo(hipX, hipY); ctx.lineTo(knee.kx, knee.ky); ctx.lineTo(knee.fx, knee.fy);
+      ctx.stroke();
+      ctx.strokeStyle = rgba(COLORS.ice, crawler.courier ? 0.3 : 0.16);
+      ctx.lineWidth = 0.35;
+      ctx.beginPath();
+      ctx.moveTo(hipX, hipY); ctx.lineTo(knee.kx, knee.ky); ctx.lineTo(knee.fx, knee.fy);
+      ctx.stroke();
+      ctx.fillStyle = rgba(crawler.color, 0.82);
+      ctx.beginPath(); ctx.arc(knee.kx, knee.ky, Math.max(0.55, 0.8 * s), 0, TAU); ctx.fill();
+      ctx.fillStyle = rgba(crawler.color, lift > 0.1 ? 0.5 : 0.92);
+      ctx.beginPath(); ctx.arc(knee.fx, knee.fy, Math.max(0.45, 0.7 * s), 0, TAU); ctx.fill();
+      if (crawler.courier && lift === 0) {
+        ctx.strokeStyle = rgba(COLORS.ice, 0.24);
+        ctx.lineWidth = 0.4;
+        ctx.beginPath();
+        ctx.arc(knee.fx, knee.fy, Math.max(1.2, bodyR * 0.16), 0, TAU);
+        ctx.stroke();
       }
     }
     // Body: abdomen + cephalothorax, with a soft rim light.
@@ -2552,6 +2699,11 @@
     check("model has links", (S.model.links || []).length >= 1, String((S.model.links || []).length));
     check("crawling spiders present", (S.crawlers || []).length >= 2, String((S.crawlers || []).length));
     check("delivery spiders present", (S.deliverySpiders || []).length >= 1, String((S.deliverySpiders || []).length));
+    check("octopus arms simulated", Object.keys(S.octoArms || {}).length >= (S.model.agents || []).length,
+      Object.keys(S.octoArms || {}).length + " agents");
+    check("octopus arm chains", Object.values(S.octoArms || {}).every(function (arms) {
+      return arms.length === 8 && arms.every(function (a) { return a.points.length === 8; });
+    }));
     check("delivery spiders carry packets", (S.deliverySpiders || []).every(function (s) { return s.packet; }));
     check("delivery spiders grow legs with orbit", (S.deliverySpiders || []).every(function (s) { return s.legScale >= 1; }));
     check("delivery silk routes present", (S.deliveryRoutes || []).length >= 1, String((S.deliveryRoutes || []).length));

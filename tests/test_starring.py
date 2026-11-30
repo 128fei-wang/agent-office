@@ -62,7 +62,8 @@ class StarRingTest(unittest.TestCase):
         js = (ROOT / "src" / "starring.js").read_text("utf-8")
         for needle in ("buildDeliveryRoutes", "buildDeliverySpiders", "drawDeliverySpiders",
                        "drawDeliverySilk", "drawDeliveryBursts", "legScale", "courier: true",
-                       "delivery spiders present", "delivery spiders grow legs with orbit"):
+                       "delivery spiders present", "delivery spiders grow legs with orbit",
+                       "updateOctoArms", "spiderLegIK", "octopus arms simulated"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, js)
         html = (ROOT / "starring.html").read_text("utf-8")
