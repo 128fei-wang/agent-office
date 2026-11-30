@@ -2,6 +2,8 @@
 
 > 入口：`starring.html` · 版本：1.28.x · 本地优先，无外部图片 / 字体 / CDN
 
+![星环大屏演示](screenshots/star-ring.png)
+
 星环大屏是 Agent Office 的「全屏作业视图」，不是办公室场景的放大版。它把一次多 Agent 任务拆成四层空间语言：
 
 | 层 | 视觉 | 表达 |

@@ -741,7 +741,7 @@
     S.agentList.forEach(function (p, i) {
       const offset = i % 2 ? 0.22 : -0.18;
       const anchor = project(p.angle + offset, S.R * 0.84);
-      webStrand(p, anchor, 8 + (i % 3) * 7, COLORS.teal, 0.06, 0.45);
+      webStrand(p, anchor, 8 + (i % 3) * 7, COLORS.teal, 0.09, 0.5);
     });
     // selected agent / task silk emphasis
     const selected = S.selectedAgent && S.agentPos[S.selectedAgent];
