@@ -4,8 +4,12 @@ name: Attach promo video to latest release
 # latest GitHub release so the README has a stable, native download URL.
 on:
   push:
+    branches:
+      - main
     paths:
       - ".github/workflows/promo-asset.yml"
+      - "docs/media/agent-office-10s.mp4"
+      - "docs/media/agent-office-10s-poster.jpg"
   workflow_dispatch:
 
 permissions:

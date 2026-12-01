@@ -3,7 +3,10 @@
 ## [Unreleased]
 
 ### Added
-- **10-second promo video**: `docs/media/agent-office-10s.mp4` (1920×1080, H.264, silent, 30 fps) with a local poster frame, embedded at the top of both READMEs. It uses demo Star Ring data only; no real mission or agent data is recorded.
+- **10-second promo video**: `docs/media/agent-office-10s.mp4` (1920×1080, H.264 + AAC stereo, 30 fps, 10.00 s) with an original synthesized soundtrack, four camera beats, kinetic lower-thirds, a courier-growth telemetry card and a local poster. Embedded at the top of both READMEs. It uses demo Star Ring data only; no real mission or agent data is recorded.
+
+### Fixed
+- **Promo was silent and effectively one shot**: the first promo shipped without an audio track and with a single continuous Star Ring capture. It is now re-cut into four scenes with an original 120 BPM cue (no samples, no licensing), animated progress/telemetry, and a verified AAC track. Chrome's decoder reports decoded audio bytes and 300 video frames; `tests/test_promo_media.py` fails if a future replacement drops either track or breaks fast-start metadata.
 
 ## [1.29.1] - 2026-12-01
 
