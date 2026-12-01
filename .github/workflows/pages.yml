@@ -27,6 +27,8 @@ jobs:
         run: |
           mkdir -p _site
           cp -R index.html styles.css trace.css hiring.css external.css theme.css company.css update.css missions.css features.css ai-setup.css logos.css mission-live.css demo-mode.css favicon.svg favicon.ico site.webmanifest sw.js starring.html starring.css assets src _site/
+          mkdir -p _site/docs
+          cp -R docs/media _site/docs/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
