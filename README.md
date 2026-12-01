@@ -16,13 +16,13 @@
 > 谁在干 · 干到哪 · 交付了什么，一眼看清。
 
 <p align="center">
-  <a href="https://github.com/128fei-wang/agent-office/releases/download/v1.29.1/agent-office-10s.mp4">
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4">
     <img src="docs/media/agent-office-10s-poster.jpg" alt="▶ 10 秒 Agent Office 宣传片" width="720">
   </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/128fei-wang/agent-office/releases/download/v1.29.1/agent-office-10s.mp4">▶ 10 秒宣传片 · v1.29.1</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4">▶ 10 秒宣传片 · v1.29.1</a>
 </p>
 
 一个零依赖、本地优先的「多 agent 可视化办公室 + 一人公司 + 任务工作台」：6 个自主协作的 agent 在像素办公室里认领任务、互相评审、开会、处理突发需求，最后把产品发上线；同时提供任务章程、外部 Agent 优先推荐、可编辑职务与头像、逐任务分配、时间与 token 消耗评估、可选价格表（含 DeepSeek 缓存命中/峰谷价）与真实成本核算、群聊与私聊、文档/图片上传与识别、老板审批门禁、结构化汇报、可追责的工作账本、交付验证与文件哈希证据、本机签名证据回执、沙箱测试执行、审计、Trace Lab、Evals、外部 Agent 配对、任务委派、中英文切换、自行升级，以及左侧功能导航栏、双栏群聊/单聊聊天工作台、QQ/微信聊天窗口风格、白天/夜间主题和移动端布局。
