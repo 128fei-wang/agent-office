@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- **10-second promo video**: `docs/media/agent-office-10s.mp4` (1920×1080, H.264, silent, 30 fps) with a local poster frame, embedded at the top of both READMEs. It uses demo Star Ring data only; no real mission or agent data is recorded.
+
 ## [1.29.1] - 2026-12-01
 
 ### Fixed
