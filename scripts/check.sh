@@ -5,7 +5,22 @@ cd "$(dirname "$0")/.."
 fail=0
 
 if command -v python3 >/dev/null 2>&1; then
-  python3 -m py_compile bridge.py updater.py missions.py workflow.py delivery.py verification.py execution.py evidence.py pricing.py scripts/render-svg.py examples/ecommerce-ops/server.py
+  # Compile in memory instead of py_compile: py_compile writes .pyc next to the
+  # sources (or under PYTHONPYCACHEPREFIX), which fails on read-only checkouts
+  # and in restricted sandboxes whose cache prefix is not writable.
+  python3 - bridge.py updater.py missions.py workflow.py delivery.py verification.py execution.py evidence.py pricing.py scripts/render-svg.py examples/ecommerce-ops/server.py <<'PY'
+import sys
+
+failed = []
+for name in sys.argv[1:]:
+    try:
+        compile(open(name, "r", encoding="utf-8").read(), name, "exec")
+    except (OSError, SyntaxError, ValueError) as exc:
+        failed.append("%s: %s" % (name, exc))
+if failed:
+    print("\n".join(failed))
+    sys.exit(1)
+PY
   echo "OK  bridge.py / updater.py / missions.py / verification.py / execution.py / evidence.py syntax"
 else
   echo "SKIP python3"
@@ -33,7 +48,7 @@ required=(
   CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md VERSION
   src/data.js src/i18n.js src/sprites.js src/logos.js src/chat-ui.js src/chat-hub.js src/memory.js src/usage.js src/demo-mode.js src/engine.js src/fx.js src/trace.js
   src/hiring.js src/external.js src/company.js src/update.js src/ai-setup.js src/mission-live.js src/missions.js src/shell.js src/render.js src/main.js
-  missions.py tests/test_missions.py tests/test_context.py
+  missions.py tests/test_missions.py tests/test_context.py tests/test_isolation.py tests/test_runner.py
   dev-check.html dev-paths.html dev-consistency.html dev-actions.html dev-chat.html
   dev-fx.html dev-audit.html dev-tracelab.html dev-hiring.html dev-external.html
   dev-delegation.html dev-theme.html dev-company.html dev-i18n.html

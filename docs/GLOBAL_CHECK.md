@@ -34,6 +34,13 @@ CHROME_BIN=/path/to/chrome bash scripts/global-check.sh
 
 命令不读取 `providers.json`、不使用 API key、不访问网络；bridge 测试使用临时状态和本地端口。
 
+## 环境受限时
+
+- 测试套件在 `tests/_bootstrap.py` 创建的一次性临时状态目录中运行，不读写 `~/.agent-office`；`discover -s tests`、`-m unittest tests.test_x` 和直接 `python3 tests/test_x.py` 都受保护。
+- 应用目录只读（CI 检出、只读挂载）时，更新可用性（`canApply`）断言会 SKIP，其余 bridge 测试照常运行。
+- macOS 上 `sandbox-exec` 存在但无法应用沙箱配置时（嵌套沙箱/受限 CI），沙箱执行测试自动 SKIP；`GET /execution/capabilities` 返回 `available: false` 并说明原因，不会降级为无沙箱执行。
+- 语法检查在内存中 `compile()`，不写 `.pyc`；只读源码树或不可写的 `PYTHONPYCACHEPREFIX` 不再造成假失败。
+
 ## 输出
 
 最后一行是 `RESULT: PASS`，前面有 `GLOBAL CHECK: N passed, N failed, N skipped · Ns`。

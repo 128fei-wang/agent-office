@@ -58,6 +58,23 @@ class ExecutionCapabilityTest(unittest.TestCase):
         self.assertIn("/workspace", command)
         self.assertNotIn("--share-net", command)
 
+    def test_node_reporter_counts_cover_tap_and_spec(self):
+        tap = "# tests 3\n# pass 2\n# fail 1\n"
+        spec = "✔ ok\n✖ bad\nℹ tests 3\nℹ pass 2\nℹ fail 1\n"
+        expected = {"tests": 3, "passed": 2, "failed": 1}
+        self.assertEqual(execution._parse_counts("node-test", tap), expected)
+        self.assertEqual(execution._parse_counts("node-test", spec), expected)
+
+    @unittest.skipUnless(sys.platform == "darwin", "seatbelt probe is macOS-specific")
+    def test_seatbelt_preflight_rejects_denied_apply(self):
+        from unittest import mock
+        denied = mock.Mock(returncode=71)
+        with mock.patch.object(execution.subprocess, "run", return_value=denied):
+            self.assertFalse(execution._seatbelt_preflight())
+        allowed = mock.Mock(returncode=0)
+        with mock.patch.object(execution.subprocess, "run", return_value=allowed):
+            self.assertTrue(execution._seatbelt_preflight())
+
     @unittest.skipUnless(sys.platform == "darwin", "seatbelt profile is macOS-specific")
     def test_seatbelt_profile_denies_network_and_home(self):
         profile = execution._profile(Path("/tmp/agent-office-workspace"), [])

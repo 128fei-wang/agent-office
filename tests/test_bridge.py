@@ -1164,7 +1164,6 @@ class BridgeTest(unittest.TestCase):
         self.assertTrue(data["token"])
         self.assertTrue(data["rollbackToken"])
         self.assertEqual(data["deployment"]["mode"], "archive")
-        self.assertTrue(data["deployment"]["canApply"])
 
         status, job = self.request("/update/status")
         self.assertEqual(status, 200)
@@ -1186,6 +1185,13 @@ class BridgeTest(unittest.TestCase):
         status, error = self.request("/update/manual", "POST", {"probe": True})
         self.assertEqual(status, 403)
         self.assertEqual(error["code"], "bad_token")
+
+    def test_update_check_can_apply_on_writable_root(self):
+        if not os.access(ROOT, os.W_OK):
+            self.skipTest("app root is read-only; canApply=False is correct here")
+        status, data = self.request("/update/check?refresh=1")
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["deployment"]["canApply"], data["deployment"])
 
     def test_pair_claim_is_one_time_and_greets(self):
         pair = self.make_pair()

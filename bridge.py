@@ -567,13 +567,17 @@ def providers_payload() -> dict:
 
 def _write_provider_overrides(overrides):
     """Persist provider settings atomically with owner-only permissions."""
-    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    try:
-        os.chmod(STATE_DIR, 0o700)
-    except OSError:
-        pass
+    target = Path(PROVIDERS_FILE)
+    # The atomic temp file must live on the same filesystem as its destination;
+    # PROVIDERS_FILE can be overridden independently of STATE_DIR.
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if target.parent == STATE_DIR:
+        try:
+            os.chmod(STATE_DIR, 0o700)
+        except OSError:
+            pass
     fd, tmp_name = tempfile.mkstemp(
-        dir=str(STATE_DIR), prefix=".providers-", suffix=".json"
+        dir=str(target.parent), prefix=".providers-", suffix=".json"
     )
     try:
         os.fchmod(fd, 0o600)

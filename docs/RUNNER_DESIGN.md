@@ -191,7 +191,7 @@
 **B2 G3 边界规则**：
 - 无测试命令 / 无测试文件（文档类任务）→ 任务必须显式声明 `no_tests`，G3 由「diff + 人审」兜，不自动 done。
 - 自定义测试命令（如 `./scripts/test.sh`）不在 `execution.py` allowlist 里 → 派发时**必须进 allowlist**，runner 拒跑未知命令（不静默放行）。
-- 「有用例真实通过」按 runner 归一解析：pytest `N passed`（N≥1，0 failed/0 error）、unittest `Ran N tests ... OK`（N≥1）、node `# pass`（≥1，0 fail）。**0 用例通过 ≠ 通过**（「测试命令 exit 0 但一个用例都没跑」判不过 G3）。
+- 「有用例真实通过」按 runner 归一解析：pytest `N passed`（N≥1，0 failed/0 error）、unittest `Ran N tests ... OK`（N≥1）、node `# pass` / `ℹ pass`（TAP 与 Node 22+ spec reporter，≥1，0 fail）。**0 用例通过 ≠ 通过**（「测试命令 exit 0 但一个用例都没跑」判不过 G3）。
 
 **B3 diff 采集规则**：
 - `git diff <base>` 看不到未 `git add` 的新文件 → 采集前 `git add -N`（intent-to-add），或同时用 `git status --porcelain` 逐文件 hash，确保**新建文件也进 diffHash 和 merge**。

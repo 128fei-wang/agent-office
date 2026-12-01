@@ -160,7 +160,9 @@ def diff_empty(diff: str, porcelain: str) -> bool:
 
 
 def parse_test_output(output: str, exit_code):
-    """Return (passed, n_passed, n_failed). Recognises unittest / pytest / tap.
+    """Return (passed, n_passed, n_failed).
+
+    Recognises unittest / pytest / TAP and the Node 22+ spec reporter.
 
     ``0 test cases actually passing`` never counts as passing (RUNNER_DESIGN
     §12 B2): if we cannot find a positive case count we stay conservative.
@@ -183,10 +185,13 @@ def parse_test_output(output: str, exit_code):
         m = re.search(r"(\d+)\s+error", output)
         if m:
             n_failed = (n_failed or 0) + int(m.group(1))
-        m = re.search(r"#\s*pass\s*(\d+)", output)
+        # Node 18/20 print TAP ("# pass 1"); Node 22+ default to the spec
+        # reporter ("ℹ pass 1"). Accept both so a green suite is not reported
+        # as "no test evidence".
+        m = re.search(r"(?:#|ℹ)\s*pass\s+(\d+)", output)
         if m:
             n_passed = int(m.group(1))
-        m = re.search(r"#\s*fail\s*(\d+)", output)
+        m = re.search(r"(?:#|ℹ)\s*fail\s+(\d+)", output)
         if m:
             n_failed = int(m.group(1))
     if exit_code != 0:

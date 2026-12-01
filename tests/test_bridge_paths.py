@@ -7,6 +7,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+try:  # package import (`-m unittest tests.test_x`)
+    from . import _bootstrap  # noqa: F401
+except ImportError:  # top-level module import (`discover -s tests`, direct run)
+    import _bootstrap  # noqa: F401
+
 import bridge  # noqa: E402
 
 

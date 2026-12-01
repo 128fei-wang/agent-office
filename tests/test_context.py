@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Tests for mission context memory and prompt safety. Standard library only."""
-import os
 import sys
 import tempfile
 import unittest
@@ -9,9 +8,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-_STATE = tempfile.TemporaryDirectory(prefix="ao-context-test-")
-os.environ["BRIDGE_STATE_DIR"] = _STATE.name
-os.environ.pop("BRIDGE_STATE", None)
+try:  # package import (`-m unittest tests.test_x`)
+    from . import _bootstrap  # noqa: F401
+except ImportError:  # top-level module import (`discover -s tests`, direct run)
+    import _bootstrap  # noqa: F401
 
 import bridge  # noqa: E402
 import missions  # noqa: E402
@@ -19,6 +19,7 @@ import missions  # noqa: E402
 
 class ContextPackTest(unittest.TestCase):
     def setUp(self):
+        self._original_store = bridge.MISSION_STORE
         self.dir = tempfile.TemporaryDirectory(prefix="ao-context-files-")
         self.store = missions.MissionStore(
             Path(self.dir.name) / "missions.json",
@@ -57,6 +58,7 @@ class ContextPackTest(unittest.TestCase):
             "Matches the uploaded brief.", decided_by="ai-team")
 
     def tearDown(self):
+        bridge.MISSION_STORE = self._original_store
         self.dir.cleanup()
 
     def test_context_pack_includes_uploads_decisions_and_reports(self):

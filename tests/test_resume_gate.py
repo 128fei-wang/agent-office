@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Approval resume must not bypass the delivery verification gate."""
-import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -10,25 +10,35 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+try:  # package import (`-m unittest tests.test_x`)
+    from . import _bootstrap  # noqa: F401
+except ImportError:  # top-level module import (`discover -s tests`, direct run)
+    import _bootstrap  # noqa: F401
+
 bridge = None
 
 
+_FOLDER = None
+_ORIGINAL_STORE = None
+
+
 def setUpModule():
-    """Import bridge with an isolated state dir, then restore the caller env."""
-    global bridge
-    folder = tempfile.mkdtemp(prefix="ao-resume-gate-")
-    keys = ("BRIDGE_STATE_DIR", "BRIDGE_STATE", "BRIDGE_PROVIDERS")
-    saved = {key: os.environ.get(key) for key in keys}
-    os.environ["BRIDGE_STATE_DIR"] = folder
-    os.environ["BRIDGE_STATE"] = str(Path(folder) / "bridge-state.json")
-    os.environ["BRIDGE_PROVIDERS"] = str(Path(folder) / "providers.json")
+    """Give this module its own mission store; the suite bootstrap owns the rest."""
+    global bridge, _FOLDER, _ORIGINAL_STORE
+    _FOLDER = tempfile.mkdtemp(prefix="ao-resume-gate-")
     import bridge as bridge_module
+    import missions as missions_module
     bridge = bridge_module
-    for key, value in saved.items():
-        if value is None:
-            os.environ.pop(key, None)
-        else:
-            os.environ[key] = value
+    _ORIGINAL_STORE = bridge.MISSION_STORE
+    bridge.MISSION_STORE = missions_module.MissionStore(
+        Path(_FOLDER) / "missions.json", Path(_FOLDER) / "uploads")
+
+
+def tearDownModule():
+    if bridge is not None and _ORIGINAL_STORE is not None:
+        bridge.MISSION_STORE = _ORIGINAL_STORE
+    if _FOLDER:
+        shutil.rmtree(_FOLDER, ignore_errors=True)
 
 
 class ApprovalResumeGateTest(unittest.TestCase):

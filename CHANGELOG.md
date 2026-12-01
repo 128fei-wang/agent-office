@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.29.0] - 2026-12-01
+
 ### Added
 - **Mission delivery package**: artifact assembly now normalizes paths, chooses the newest/substantial version per path, skips secrets/traversal, separates boss source files and the workflow contract, and generates `DELIVERY.md` / `MANIFEST.json` plus run hints. Mission Control shows ready/partial/empty, file/task/agent/code counts, entry points and warnings; `GET /missions/<id>/delivery.zip` streams the assembled project. Browser download links now append the session token so they no longer return 401.
 - **Corrected the product boundary**: the e-commerce sample was mistakenly surfaced as a left-rail/command-palette/feature-drawer module with a bridge launcher. It is now unlisted and documented as a standalone sample deliverable, not an Agent Office capability. Also fixed the guide’s outdated “Token cap” copy, clarified legacy missions as `LEGACY · V2.0 OFF`, and formatted old JSON-in-string report risks/evidence as readable text.
@@ -11,8 +13,18 @@
 - **Star Ring motion and light pass**: four crawling spiders with an 8-leg alternating gait, draglines and soft glow; the agent hybrid legs now animate with task status; multi-packet comet trails on every link, 16 spoke streams, 6 web rings, 3 inner orbit lanes and a visible `DATA FLOW N PKT` counter; ambient light volume, core halo/waves, rotating ring light and soft sweep; scanlines/vignette softened for a calmer read. Updated demo screenshot and added self-test checks.
 - **Default Multi-Agent Workflow v2.0**: every new mission now gets G0–G8 stages, task cards (goal/inputs/outputs/A-B-C permissions/success/non-goals/stop conditions), a downloadable contract, dependency waves (≤ 5 per wave), file ownership, a non-author verifier per task, G0–G8 gates and standard checks. The bridge injects the standard into execution prompts, enriches verification with author/verifier identity, and writes each task's deliverables into `uploads/task-<taskId>/`. Mission Control shows the standard panel, task cards, stages, waves and verifier; legacy missions are marked as not migrated. Added `workflow.py`, `docs/WORKFLOW.md` and `tests/test_workflow.py`.
 
+- **Star Ring biological simulation**: each Agent is now an octopus with eight Verlet-constrained tentacle chains (distance constraints, muscle-wave targets, tapered segments, sucker rings, mantle breathing and chromatophore pulses). Spider couriers use an alternating-tetrapod central pattern generator with stance/swing foot planting and two-bone IK; they carry glowing document packets, grow longer legs/body and speed up with mission completion. Hover/click shows the from/to Agents, size and speed multipliers. The screenshot and `docs/STAR_RING.md` were updated; `starring.html?e2e=1` now runs **21** checks.
+- **One-command global check**: `scripts/global-check.sh` runs repository/syntax checks, the full Python suite, `src/*.js` syntax (auto-detects user-local Node), a 13-page browser smoke including Star Ring E2E, and shell entrypoint syntax. `--no-browser` and `REQUIRE_BROWSER=1` are supported; the command never uses provider keys or network.
+- **Delivery verification surface**: the delivery package summary, `MANIFEST.json`, `DELIVERY.md` and Mission Control now show task verification and automated-test counts instead of only file counts. Reruns merge previous artifacts so a partial repair cannot delete the rest of the project; frontend/deploy prompts receive the backend's real `/api` paths.
+
 ### Fixed
 - **Mission overview text collapsed into a vertical column**: the copy-message icon reused the `.mission-copy` class, whose 17×17 button rule overrode the overview paragraph style. The button is now `.mission-copy-btn`, so goals, acceptance, non-goals and constraints render normally.
+- **Node 22+ test output was ignored**: `execution._parse_counts` and `runner.parse_test_output` only recognised the TAP reporter (`# tests` / `# pass`); Node 22+ and Node 26 print the spec reporter (`ℹ tests` / `ℹ pass`), so counts were empty and the G3 "a real test case passed" gate rejected a green suite. Both parsers now accept TAP and spec output, covered by `tests/test_runner.py` and the executor tests.
+- **The test suite wrote into the real `~/.agent-office`**: `bridge` resolves `STATE_DIR` / `PROVIDERS_FILE` / `MISSION_STORE` at import time, and several test modules imported it before any isolation env existed, so provider temp files and missions landed in the live state directory (and any write-restricted environment failed). `tests/_bootstrap.py` now creates one throw-away state directory before the first bridge import; leaked `MISSION_STORE` overrides are restored, and `tests/test_isolation.py` guards the invariant.
+- **macOS sandbox availability was overstated**: `execution.available()` only checked that `/usr/bin/sandbox-exec` exists, so a nested sandbox failed with `sandbox_apply: Operation not permitted` instead of reporting `unavailable`. A functional seatbelt preflight now gates availability and capabilities, still without an unsandboxed fallback.
+- **Syntax check no longer writes `.pyc`**: `scripts/check.sh` compiles in memory, so read-only checkouts and an unwritable `PYTHONPYCACHEPREFIX` no longer turn a passing syntax check into `PermissionError`.
+- **Provider override writes stay on one filesystem**: the atomic temp file now lives next to `PROVIDERS_FILE`, so an overridden providers path cannot break `os.replace` across filesystems or leak into `STATE_DIR`.
+- **Update check on a read-only app root**: the `canApply` assertion moved to its own test that skips when the app directory is not writable; the bad-token and manual-update assertions still run.
 
 ### Added
 - **Star Ring big screen**: `starring.html` is a full-screen mission view that combines octopus arms, spider silk and a neural web around a rotating mission core. Agent nodes are octopus/spider hybrids; tasks, dependencies, approvals and recent activity become orbital nodes and flowing synapses.
@@ -20,10 +32,13 @@
 - **Interaction and resilience**: click agents/tasks/gates, drag to orbit, wheel zoom, pause, reset, fullscreen, keyboard shortcuts, responsive HUD, reduced-motion static rendering, `?e2e=1` self-test and `?still=1` screenshot mode. No external image, font or CDN request.
 
 ### Verified
-- `tests/test_starring.py`: **6** checks (page/source files, local-only assets, app entry links, model exports, serve allowlist, self-test hook).
-- `starring.html?e2e=1`: model/agents/tasks/links/HUD/canvas pixels/source label all PASS; browser suite `--pages starring.html` PASS.
+- `tests/test_starring.py`: **8** checks (page/source files, local-only assets, app entry links, model exports, serve allowlist, self-test hook, delivery-courier wiring, Star Ring biological simulation).
+- `starring.html?e2e=1`: **21/21** checks PASS (model, agents, tasks, links, HUD, canvas pixels, source label, octopus tentacle chains, delivery spiders, silk routes; no runtime exception); browser suite `--pages starring.html` PASS.
 - Live validation used a temporary bridge and state clone; original missions were not modified. Demo screenshot is in `docs/screenshots/star-ring.png`.
 - Star Ring-specific tests pass; the full local suite still includes the slow Pixi fallback browser test and was not re-run as a single claim in this change.
+- Test isolation + parser fixes: **220** Python tests pass; `REQUIRE_BROWSER=1 bash scripts/global-check.sh` → **5 passed / 0 failed / 0 skipped** (`RESULT: PASS`); the real `~/.agent-office` stayed byte-identical before and after the suite.
+- Read-only checkout: bridge tests **50/50** pass with the `canApply` check skipped; `PYTHONPYCACHEPREFIX=/dev/null/nope bash scripts/check.sh` exits **0**.
+- Local release gate on 2026-12-01: Node **v26.13.1**, Chromium **160.0.8156.0**, **220** Python tests pass, **13/13** browser smoke pages pass, `REQUIRE_BROWSER=1 bash scripts/global-check.sh` → **5 passed / 0 failed / 0 skipped** (`RESULT: PASS`).
 
 ### Still not 9.8
 - This is a local Canvas 2D big screen, not WebGL/VR or a video wall. No historical replay/recording, no remote multi-tenant display, and live data requires the local bridge/session and allowed 5173/5174 origin.

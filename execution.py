@@ -73,6 +73,22 @@ def backend():
     return ""
 
 
+def _seatbelt_preflight():
+    """sandbox-exec is only usable if it can actually apply a profile."""
+    if not SANDBOX_EXEC.is_file():
+        return False
+    try:
+        result = subprocess.run(
+            [str(SANDBOX_EXEC), "-p", "(version 1)(allow default)", "/usr/bin/true"],
+            capture_output=True, text=True, timeout=4,
+            env={"PATH": "/usr/bin:/bin", "HOME": tempfile.gettempdir()},
+            stdin=subprocess.DEVNULL,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+
 def _bwrap_preflight():
     if not BWRAP:
         return False
@@ -95,8 +111,10 @@ def available():
     be = backend()
     if be == "linux-bwrap":
         available.cached = _bwrap_preflight()
+    elif be == "macos-seatbelt":
+        available.cached = _seatbelt_preflight()
     else:
-        available.cached = bool(be)
+        available.cached = False
     return bool(available.cached)
 
 
@@ -210,6 +228,8 @@ def capabilities():
         limitations.append("Linux bubblewrap 下运行时装在用户目录，为避免暴露 home，测试不会执行。")
     if be == "linux-bwrap" and not available():
         limitations.insert(0, "bubblewrap 已安装但无法创建用户命名空间；测试不会执行。")
+    if be == "macos-seatbelt" and not available():
+        limitations.insert(0, "sandbox-exec 存在但无法应用沙箱配置；测试不会执行。")
     if not node:
         limitations.append("未检测到 Node.js，Node 测试不会执行。")
     elif not test_node:
@@ -709,8 +729,12 @@ def _parse_counts(runner, output):
                 counts[key] = int(match.group(1))
         counts["tests"] = counts.get("passed", 0) + counts.get("failed", 0) + counts.get("errors", 0)
     elif runner == "node-test":
-        for key, pattern in (("tests", r"^# tests (\d+)"), ("passed", r"^# pass (\d+)"),
-                             ("failed", r"^# fail (\d+)")):
+        # Node 18/20 print TAP ("# tests 1"); Node 22+ default to the spec
+        # reporter ("ℹ tests 1"). Accept both so counts survive upgrades and
+        # "0 test cases" is still detected instead of looking like a pass.
+        for key, pattern in (("tests", r"^\s*(?:#|ℹ)\s*tests\s+(\d+)"),
+                             ("passed", r"^\s*(?:#|ℹ)\s*pass\s+(\d+)"),
+                             ("failed", r"^\s*(?:#|ℹ)\s*fail\s+(\d+)")):
             match = re.search(pattern, output, re.MULTILINE)
             if match:
                 counts[key] = int(match.group(1))
@@ -762,10 +786,14 @@ def run_task_tests(task, artifacts, command="", allowed_root=None,
     started = time.time()
     be = backend()
     if not be or not available():
+        if not be:
+            message = "当前平台没有受支持的沙箱后端（macOS sandbox-exec / Linux bubblewrap）；未执行测试"
+        elif be == "linux-bwrap":
+            message = "bubblewrap 无法创建隔离命名空间；未执行测试（不会降级为无沙箱）"
+        else:
+            message = "sandbox-exec 无法应用沙箱配置（嵌套执行或系统限制）；未执行测试（不会降级为无沙箱）"
         return _result(
-            "unavailable",
-            ("当前平台没有受支持的沙箱后端（macOS sandbox-exec / Linux bubblewrap）；未执行测试"
-             if not be else "bubblewrap 无法创建隔离命名空间；未执行测试（不会降级为无沙箱）"),
+            "unavailable", message,
             sandboxed=False,
             backend="",
             durationMs=int((time.time() - started) * 1000),

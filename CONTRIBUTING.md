@@ -21,8 +21,8 @@ python3 bridge.py
 
 ## What to run before opening a PR
 
-- `python3 -m py_compile bridge.py`
-- `python3 -m unittest discover -s tests -v`
+- `bash scripts/check.sh` (in-memory Python/JS syntax check and required files; no `.pyc` writes)
+- `python3 -m unittest discover -s tests -v` (the suite uses a throw-away state directory and never reads or writes `~/.agent-office`)
 - `node --check src/*.js` (if Node is available; the app itself does not require Node)
 - Browser self-checks:
   - `dev-check.html`
