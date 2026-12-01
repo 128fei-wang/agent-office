@@ -16,13 +16,13 @@
 > Who's on it · How far · What shipped.
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4">
+  <a href="https://github.com/128fei-wang/agent-office/releases/download/v1.29.1/agent-office-10s.mp4">
     <img src="docs/media/agent-office-10s-poster.jpg" alt="▶ Watch the 10-second Agent Office promo" width="720">
   </a>
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4">▶ Watch the 10-second promo · v1.29.1</a>
+  <a href="https://github.com/128fei-wang/agent-office/releases/download/v1.29.1/agent-office-10s.mp4">▶ Watch the 10-second promo · v1.29.1</a>
 </p>
 
 A zero-dependency, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, task delegation, real-time chat, bilingual UI, self-update, a left function navigation rail, a two-pane group/DM chat workspace with QQ/WeChat styles, day/night themes and a mobile layout.
