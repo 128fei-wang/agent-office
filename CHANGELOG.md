@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.29.1] - 2026-12-01
+
+### Fixed
+- **Static version badge**: the baked fallback in `index.html` now matches the release (`v1.29.1`); `serve.py` already injects the runtime version, but static hosting and offline opening no longer show the old `v1.28.0` badge. Asset cache queries are bumped with it.
+
 ## [1.29.0] - 2026-12-01
 
 ### Added
