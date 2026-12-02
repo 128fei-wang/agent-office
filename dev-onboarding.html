@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8" /><title>Onboarding self-check</title>
+<style>body{background:#0b1118;color:#cfe0ee;font:12px/1.6 ui-monospace,Menlo,monospace;padding:14px}iframe{position:fixed;left:-3800px;top:0;width:1440px;height:900px;border:0}pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radius:8px;padding:12px}</style></head>
+<body><h1>ONBOARDING SELF-CHECK</h1><pre id="out">running…</pre><iframe id="f"></iframe><script>
+(function(){
+  const out=document.getElementById('out'),lines=[];let failed=0;
+  function check(n,ok,extra){lines.push((ok?'PASS':'FAIL')+'  '+n+(extra?'  '+extra:''));if(!ok)failed++;}
+  function wait(ms){return new Promise(r=>setTimeout(r,ms));}
+  function finish(){out.textContent=lines.join('\n')+'\n\n'+(failed?'FAILED: '+failed:'ALL CHECKS PASS');document.title=failed?'FAIL':'PASS';document.body.setAttribute('data-result',failed?'fail':'pass');}
+  const f=document.getElementById('f');
+  f.src='index.html?intro=0&ticks=0&noStream=1&lang=zh';
+  f.addEventListener('load',()=>setTimeout(()=>run().catch(err=>{lines.push('FAIL  exception '+((err&&err.stack)||err));failed++;finish();}),7000));
+  async function run(){
+    const d=f.contentDocument,w=f.contentWindow,app=w.AgentOfficeApp;
+    const $=(s)=>d.querySelector(s),$$=(s)=>Array.from(d.querySelectorAll(s));
+    check('app exposed',!!app&&!!app.renderer);
+    if(!app){finish();return;}
+    check('onboarding helper exposed',!!w.AgentOffice.Onboarding);
+    check('bridge chip present',!!$('#bridgeStatusChip'));
+    const chip=$('#bridgeStatusChip');
+    check('bridge chip state explicit',!!chip&&(chip.hidden||/本地文件|Bridge|bridge/.test(chip.textContent||'')),
+      chip&&chip.hidden?'hidden (bridge online)':(chip&&chip.textContent||''));
+
+    // The guide auto-opens once for a fresh visitor. It must be short enough
+    // to act on: three primary steps, with advanced material collapsed.
+    let guide=$('.feature-guide');
+    for(let i=0;i<10&&!guide;i++){await wait(300);guide=$('.feature-guide');}
+    check('first-run guide auto-opens',!!guide);
+    if(!guide){finish();return;}
+    check('guide has three primary steps',$$('.guide-step').length===3,'steps='+$$('.guide-step').length);
+    check('guide keeps advanced details collapsed',!!$('.guide-advanced')&&!$('.guide-advanced').open);
+    check('guide has at least seven sections',$$('.guide-section').length>=7,'sections='+$$('.guide-section').length);
+    check('guide leads with a sample task',!!$('[data-guide-action="boss"]'));
+    check('guide has an AI path',!!$('[data-guide-action="ai"]'));
+    check('guide has a mission path',!!$('[data-guide-action="missions"]'));
+    check('guide hero names the 30 second promise',/30 秒|30 SEC/.test((guide.querySelector('.guide-hero')||{}).textContent||''));
+
+    $('[data-guide-action="boss"]').click();
+    await wait(1600);
+    check('sample task closes the guide',!$('.feature-guide'));
+    check('sample task reaches the boss bar',!!$('#bossTaskInput')&&!!$('#bossTaskSend'));
+    const toast=($('#toast')||{}).textContent||'';
+    const feed=($('#liveFeed')||{}).textContent||'';
+    check('sample task gives feedback',/示例任务|sample task|已派出/i.test(toast)||/帮我调研|Research our competitors/i.test(feed),
+      'toast='+toast.slice(0,80));
+    check('demo mode remains explicit',/演示模式|Demo mode/.test((($('.guide-status')||{}).textContent)||'')||
+      d.documentElement.dataset.demo==='on'||/演示模式|Demo mode/.test((($('#demoQuickBtn')||{}).textContent)||''));
+    check('local AI start helper exposed',typeof w.AgentOffice.Onboarding.useLocalAI==='function');
+    const demo=w.AgentOffice.DemoMode;
+    if(demo && demo.enabled){
+      demo.setEnabled(false,{silent:true});
+      await wait(700);
+      check('real mode offers local AI start',!!$('[data-real-use-local-ai]'));
+      check('real mode keeps external agent optional',!!$('[data-real-open-external]'));
+      demo.setEnabled(true,{silent:true});
+      await wait(400);
+      check('demo restores after real-mode check',demo.enabled===true);
+    }
+    finish();
+  }
+})();
+</script></body></html>

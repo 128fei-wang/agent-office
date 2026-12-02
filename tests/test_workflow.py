@@ -106,6 +106,13 @@ class WorkflowTest(unittest.TestCase):
         gates = {gate["id"]: gate for gate in mission["workflow"]["gates"]}
         self.assertNotEqual(gates["G7"]["status"], "passed")
 
+    def test_standby_ownership_scopes_are_unique(self):
+        # Multiple idle agents get standby tasks with the same title; the
+        # key must keep their file-ownership scopes distinct.
+        a = workflow.ownership_for({"key": "standby-ext-a", "title": "环境与协作预检"})
+        b = workflow.ownership_for({"key": "standby-ext-b", "title": "环境与协作预检"})
+        self.assertNotEqual(a["scope"], b["scope"])
+
     def test_task_edit_refreshes_card_and_verifier(self):
         mission = self.make()
         task = next(item for item in mission["tasks"] if item["key"] == "build")

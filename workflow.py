@@ -220,7 +220,13 @@ def ownership_for(task):
     key = task.get("key") or "standby"
     scope = TASK_SCOPES.get(key)
     if not scope:
-        scope = STANDBY_SCOPE + " · " + _clip(task.get("title") or task.get("id") or key, 80)
+        # Standby tasks are added per idle agent. Two agents can share the same
+        # standby title, so include the task key to keep ownership scopes
+        # unique; otherwise the workflow's own ownership gate blocks a valid
+        # mission.
+        scope = (STANDBY_SCOPE + " · " +
+                 _clip(task.get("title") or task.get("id") or key, 80) +
+                 " [" + key + "]")
     return {
         "scope": scope,
         "sharedFiles": [],

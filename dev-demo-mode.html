@@ -24,6 +24,19 @@
     check('demo mode tool in drawer',!!$('[data-feature-action="demo"]'));
     if(!demo){finish();return;}
 
+    // Self-contained fixture: real mode needs at least one external agent.
+    const seedExt=app.renderer.external;
+    try {
+      await seedExt.request("/agents",{method:"POST",body:JSON.stringify({
+        id:"ext-devmode-self",name:"Claude Code · Self-check",runtime:"claude-code",
+        skills:["edit","test","review"]})});
+      await seedExt.request("/events",{method:"POST",body:JSON.stringify({
+        agentId:"ext-devmode-self",kind:"task",action:"自检真实事件",taskId:"real-anim-test",
+        skill:"test",tokensIn:12,tokensOut:6,durationMs:500})});
+      await seedExt.refresh();
+      await wait(300);
+    } catch(err) { lines.push("FAIL  seed external agent  "+(err&&err.message||err)); failed++; }
+
     demo.setEnabled(false,{silent:true});
     await wait(900);
     check('html marks real mode',d.documentElement.dataset.demo==='off');
@@ -37,7 +50,7 @@
     check('char layer hidden by css',w.getComputedStyle($('.char-layer')).display==='none');
     check('top stats show real metrics',w.getComputedStyle($('.top-stats')).display!=='none'&&/\//.test(($('#statTasks')||{}).textContent||''));
     const live=w.AgentOffice.missionLive;
-    const realAgent=app.renderer.external.agents[0];
+    const realAgent=app.renderer.external.agents.find(a=>a.id==="ext-devmode-self")||app.renderer.external.agents[0];
     live.stop();
     live.applyOverview({approvals:[],missions:[{id:'real-anim-test',title:'真实动画测试',archived:false,
       stats:{tasks:8,done:2,progress:25,approvals:0},members:[realAgent],
@@ -81,6 +94,14 @@
     check('real completion cinema',!!$('.real-cinema.kind-done'));
     check('real confetti burst',$$('.real-confetti').length>0);
     check('real celebration in roster',/任务完成/.test(($('.external-card.mission-active .team-state')||{}).textContent||''));
+    let seedMissionId="";
+    try {
+      const seededMission=await seedExt.request("/missions",{method:"POST",body:JSON.stringify({
+        title:"自检真实任务",description:"为真实模式自检创建一条任务，验证真实看板与活动流。",
+        acceptance:"任务创建成功，真实看板显示任务与活动。",memberIds:["ext-devmode-self"],
+        autoRun:false,autoDiscuss:false})});
+      seedMissionId=seededMission.mission&&seededMission.mission.id||"";
+    } catch(err) { lines.push("FAIL  seed real mission  "+(err&&err.message||err)); failed++; }
     await live.poll();
     await wait(350);
     const idleStates = $$('.real-char.state-idle, .real-char.state-reviewing, .real-char.state-coffee, .real-char.state-chatting').length;
@@ -194,6 +215,8 @@
     check('simulation feed restored',$$('.feed-row').length>0);
     check('simulation resumed',app.engine.paused===false);
     try { localStorage.setItem('agent-office.demo-mode.v1','on'); } catch (err) {}
+    try { if(seedMissionId) await seedExt.request("/missions/"+seedMissionId,{method:"DELETE"}); } catch (err) {}
+    try { await seedExt.request("/agents/ext-devmode-self",{method:"DELETE"}); await seedExt.refresh(); } catch (err) {}
     finish();
   }
 })();

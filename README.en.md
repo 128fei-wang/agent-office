@@ -591,14 +591,14 @@ The page runs both scenarios and reports completion, task states, meeting/review
 - `dev-activity.html` — task progress on characters/team cards, one-shot celebration returning to ambient office activity, and the New sprint reset.
 - `dev-guide.html` — topbar demo toggle, in-app usage guide and quick actions.
 
-Run the 32 bridge integration tests, 14 updater unit tests, 13 mission unit tests, 1 context test (60 total) and repository checks with:
+Run the full 227-test Python suite and repository checks with:
 
 ```bash
 python3 -m unittest discover -s tests -v
 bash scripts/check.sh
 ```
 
-CI runs Python/JS syntax checks and required-file checks. Browser self-checks are currently manual; browser E2E in CI is on the roadmap.
+The full self-check suite covers 37 logical browser pages (33 dev pages, Star Ring and the onboarding journey). CI runs Python/JS syntax checks and required-file checks; the full browser pass is available locally or on a browser-capable job.
 
 ## Open source
 

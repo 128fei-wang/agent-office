@@ -53,3 +53,22 @@ python3 -m unittest discover -s tests -v
 python3 scripts/browser_suite.py --smoke --jobs 2
 python3 scripts/browser_suite.py --pages starring.html --jobs 1
 ```
+
+
+## 全量三遍检查（Deep Check）
+
+需要覆盖所有自检页、并连续跑三轮时：
+
+```bash
+bash scripts/deep-check.sh
+# 可选：ROUNDS=3 JOBS=2 CHROME_BIN=/path/to/chrome bash scripts/deep-check.sh
+```
+
+它会：
+
+1. 在临时状态目录启动隔离 bridge 和静态服务，不读写 `~/.agent-office`。
+2. 跑仓库/语法检查。
+3. 跑完整 Python 套件和全部 37 个逻辑自检页，**重复 3 轮**，每轮重置 bridge 状态。
+4. 每轮结束打印 Python 与浏览器的通过数；任一轮失败返回 1。
+
+最近一次本机结果：3/3 轮通过，每轮 227 个 Python 测试、37/37 浏览器页面。

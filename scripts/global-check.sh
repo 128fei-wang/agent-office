@@ -135,7 +135,7 @@ fi
 # The delivery package and generated test harness are covered by the unit
 # suite. This extra check catches accidental syntax breakage in the entrypoint
 # scripts themselves.
-run_step "shell entrypoints" bash -c 'for f in start.sh update.sh scripts/global-check.sh scripts/sync-local.sh; do bash -n "$f" || exit 1; done'
+run_step "shell entrypoints" bash -c 'for f in start.sh update.sh scripts/global-check.sh scripts/deep-check.sh scripts/sync-local.sh; do bash -n "$f" || exit 1; done'
 
 ELAPSED=$(( $(date +%s) - STARTED ))
 echo ""

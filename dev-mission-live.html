@@ -24,6 +24,17 @@
     live.syncTopbar({approvals:[]});
     check('topbar approval clears',!!$('#approvalQuickBtn')&&$('#approvalQuickBtn').hidden);
 
+    const extApi=app.renderer.external;
+    try {
+      for (const item of [
+        {id:"ext-live-codex",name:"Codex · QA",runtime:"codex",skills:["test","review"]},
+        {id:"ext-live-workbuddy",name:"WorkBuddy",runtime:"workbuddy",skills:["chat","writing"]}
+      ]) {
+        await extApi.request("/agents",{method:"POST",body:JSON.stringify(item)});
+      }
+      await extApi.refresh();
+      await wait(350);
+    } catch(err) { lines.push("FAIL  seed external agents  "+(err&&err.message||err)); failed++; }
     const ext=app.renderer.external.agents||[];
     const codex=ext.find(a=>/codex/i.test(a.name))||ext[0];
     check('external logo mapped',!!codex&&!!codex.logoUrl,/codex|openai|claude|workbuddy/.test(codex&&codex.logoUrl||''));
@@ -68,6 +79,12 @@
     check('hud clears',!!$('.mission-live-hud')&&$('.mission-live-hud').hidden);
     check('chip clears',!$('.mission-desk-chip'));
     check('team activity clears',!$('.team-card.mission-active'));
+    try {
+      for (const id of ["ext-live-codex","ext-live-workbuddy"]) {
+        await extApi.request("/agents/"+id,{method:"DELETE"});
+      }
+      await extApi.refresh();
+    } catch (err) {}
     finish();
   }
 })();

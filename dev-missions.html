@@ -27,6 +27,23 @@ pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radi
     check('app exposed',!!app);
     if(!app){finish();return;}
     const view=app.renderer.missions, ext=app.renderer.external, bridge=ext.bridgeUrl;
+    // Self-contained fixture: recommendation must have real external agents
+    // to rank, independent of what other self-check pages left behind.
+    const seededAgents=[
+      ["ext-msn-codex","Codex · Engineer","codex",["edit","test","review","frontend"]],
+      ["ext-msn-claude","Claude · Product","claude-code",["research","prd","writing"]],
+      ["ext-msn-deepseek","DeepSeek · Research","deepseek",["research","analysis"]],
+      ["ext-msn-workbuddy","WorkBuddy · Design","workbuddy",["design","copy","writing"]],
+      ["ext-msn-gemini","Gemini · Growth","gemini",["growth","marketing","analysis"]],
+      ["ext-msn-doubao","Doubao · QA","doubao",["test","review","qa"]]
+    ];
+    try {
+      for (const [id,name,runtime,skills] of seededAgents) {
+        await ext.request("/agents",{method:"POST",body:JSON.stringify({id,name,runtime,skills})});
+      }
+      await ext.refresh();
+      await wait(400);
+    } catch(err) { lines.push("FAIL  seed external agents  "+(err&&err.message||err)); failed++; }
     check('mission view constructed',!!view);
     check('mission button rendered',!!$('#missionBtn')&&/任务/.test($('#missionBtn').textContent));
     check('mission overlay opens',!$('#missionLab').hidden);
@@ -483,6 +500,10 @@ pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radi
     check('mission cleanup',del.status===200);
     const after=await (await fetch(bridge+'/missions')).json();
     check('mission removed',!(after.missions||[]).some(m=>m.id===mission.id||m.id===copyId));
+    try {
+      for (const [id] of seededAgents) await ext.request("/agents/"+id,{method:"DELETE"});
+      await ext.refresh();
+    } catch (err) {}
     finish();
   }
 })();

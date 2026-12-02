@@ -128,9 +128,12 @@ def expand_pages(pages):
     return expanded
 
 
-def run_page(chrome, port, label, page, query, gpu_flags, budget, timeout):
+def run_page(chrome, port, label, page, query, gpu_flags, budget, timeout, base_url=""):
     profile = tempfile.mkdtemp(prefix="ao-e2e-")
-    url = "http://127.0.0.1:%s/%s?e2e=1" % (port, quote(page))
+    if base_url:
+        url = base_url.rstrip("/") + "/" + quote(page) + "?e2e=1"
+    else:
+        url = "http://127.0.0.1:%s/%s?e2e=1" % (port, quote(page))
     if query:
         url += "&" + query
     command = [
@@ -165,6 +168,8 @@ def main():
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--budget", type=int, default=110000)
     parser.add_argument("--timeout", type=int, default=240)
+    parser.add_argument("--base-url", default="",
+                        help="use an already-running app origin (e.g. http://127.0.0.1:5174) instead of starting a temporary static server")
     args = parser.parse_args()
     chrome = chrome_binary(args.chrome)
     if args.smoke:
@@ -177,7 +182,10 @@ def main():
     if missing:
         raise SystemExit("missing pages: " + ", ".join(missing))
     specs = expand_pages(pages)
-    server, port = start_server()
+    server = None
+    port = 0
+    if not args.base_url:
+        server, port = start_server()
     started = time.time()
     print("browser suite: %s logical pages, %s workers, chromium=%s" %
           (len(specs), args.jobs, chrome), flush=True)
@@ -195,7 +203,8 @@ def main():
         if cpu_specs:
             with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
                 futures = [pool.submit(run_page, chrome, port, spec[0], spec[1],
-                                       spec[2], spec[3], args.budget, args.timeout)
+                                       spec[2], spec[3], args.budget, args.timeout,
+                                       args.base_url)
                            for spec in cpu_specs]
                 for future in concurrent.futures.as_completed(futures):
                     row = future.result()
@@ -207,19 +216,20 @@ def main():
                   flush=True)
         for spec in gpu_specs:
             row = run_page(chrome, port, spec[0], spec[1], spec[2], spec[3],
-                           args.budget, args.timeout)
+                           args.budget, args.timeout, args.base_url)
             results.append(row)
             print(("PASS  " if row["ok"] else "FAIL  ") + row["page"] +
                   "  " + row["title"] + "  " + str(row["durationMs"]) + "ms", flush=True)
         for spec in bridge_specs:
             row = run_page(chrome, port, spec[0], spec[1], spec[2], spec[3],
-                           args.budget, args.timeout)
+                           args.budget, args.timeout, args.base_url)
             results.append(row)
             print(("PASS  " if row["ok"] else "FAIL  ") + row["page"] +
                   "  " + row["title"] + "  " + str(row["durationMs"]) + "ms", flush=True)
     finally:
-        server.shutdown()
-        server.server_close()
+        if server:
+            server.shutdown()
+            server.server_close()
     failed = [row for row in results if not row["ok"]]
     print("\n%d/%d browser pages passed in %.1fs" %
           (len(results) - len(failed), len(results), time.time() - started), flush=True)

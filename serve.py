@@ -11,6 +11,7 @@ written to the state dir) and requires it from browser callers; serving it only
 through index.html keeps the browser able to talk to the bridge without putting
 any credential in a raw static file the browser fetches on its own.
 """
+import fnmatch
 import json
 import os
 import sys
@@ -29,6 +30,9 @@ ALLOWED_FILES = {
 }
 # Directories whose contents are public front-end assets.
 ALLOWED_DIRS = {"src", "assets", "vendor"}
+# Development self-check pages are normally hidden from the public server.
+# The deep-check runner opts in explicitly; production keeps them 404.
+DEV_MODE = os.environ.get("AGENT_OFFICE_DEV") == "1"
 
 STATE_DIR = Path(os.environ.get("BRIDGE_STATE_DIR") or (Path.home() / ".agent-office")).expanduser()
 SESSION_FILE = STATE_DIR / "browser-session.token"
@@ -60,6 +64,8 @@ def is_public(path):
         return False
     if len(parts) == 1:
         name = parts[0]
+        if DEV_MODE and fnmatch.fnmatch(name, "dev-*.html"):
+            return True
         return name in ALLOWED_FILES or name.endswith(".css")
     return parts[0] in ALLOWED_DIRS
 
@@ -89,6 +95,20 @@ class Handler(SimpleHTTPRequestHandler):
         if token:
             inject += ("<script>window.AGENT_OFFICE_SESSION = %s;</script>\n"
                        % json.dumps(token))
+            if DEV_MODE and name.startswith("dev-"):
+                # Dev pages run their own raw fetch calls against the bridge.
+                # Mirror the app's session-header wrapper so the full browser
+                # suite exercises the same authenticated path as the UI.
+                inject += (
+                    "<script>(function(){var t=window.AGENT_OFFICE_SESSION;"
+                    "if(!t||!window.fetch)return;var b='http://127.0.0.1:8787';"
+                    "try{b=localStorage.getItem('agent-office.bridge-url')||b;}catch(e){}"
+                    "var f=window.fetch;window.fetch=function(i,o){o=o||{};"
+                    "var u=typeof i==='string'?i:(i&&i.url)||'';"
+                    "if(u.indexOf(b)===0){var h=new Headers(o.headers||{});"
+                    "if(!h.has('X-Agent-Office-Session'))h.set('X-Agent-Office-Session',t);"
+                    "o=Object.assign({},o,{headers:h});}return f.call(window,i,o);};"
+                    "})();</script>\n")
         if version:
             inject += ("<script>window.AGENT_OFFICE_VERSION = %s;</script>\n"
                        % json.dumps(version))
@@ -109,6 +129,12 @@ class Handler(SimpleHTTPRequestHandler):
         rel = unquote(urlparse(self.path).path).lstrip("/")
         if rel in ("", "index.html", "starring.html"):
             self._serve_html("index.html" if rel == "" else rel)
+            return
+        # Dev self-check pages talk to the bridge directly, so they need the
+        # same session token injection as index.html. This path is only
+        # enabled by AGENT_OFFICE_DEV=1.
+        if DEV_MODE and fnmatch.fnmatch(rel, "dev-*.html"):
+            self._serve_html(rel)
             return
         if self._route():
             super().do_GET()
