@@ -43,6 +43,7 @@ Open **Tools → AI model service → Connect AI in 3 steps**:
 Restart the bridge after changing environment variables:
 
 ```bash
+export NVIDIA_API_KEY="<your NVIDIA key>"
 export DEEPSEEK_API_KEY=sk-...
 export GEMINI_API_KEY=...
 export DOUBAO_API_KEY=...
@@ -53,6 +54,15 @@ Claude-compatible gateways commonly use `ANTHROPIC_AUTH_TOKEN`,
 `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`; these are supported in addition to
 `ANTHROPIC_API_KEY`. OpenAI-compatible gateways also accept `OPENAI_BASE_URL` /
 `OPENAI_API_BASE` and `OPENAI_MODEL`.
+
+### NVIDIA NIM
+
+NVIDIA NIM is the preferred first-run provider when configured. Use
+`https://integrate.api.nvidia.com/v1` with an `NVIDIA_API_KEY`; the free tier is
+rate-limited rather than token-billed, and the model catalogue can change. The
+default `minimaxai/minimax-m3.1-flash` is fast for chat; switch to a larger
+model in Advanced if you need more reasoning. Never put the key in the repo or
+a public screenshot.
 
 ### Option C: `~/.agent-office/providers.json`
 
@@ -101,6 +111,7 @@ BRIDGE_PROVIDERS=/absolute/path/to/providers.json python3 bridge.py
 
 | id | Provider | Protocol | Default model | Default base URL | Key env |
 | --- | --- | --- | --- | --- | --- |
+| `nvidia` | NVIDIA NIM | OpenAI-compatible | `minimaxai/minimax-m3.1-flash` | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY`, `NVIDIA_NIM_API_KEY` or `NVAPI_KEY` |
 | `doubao` | 豆包 / Volcengine Ark | OpenAI-compatible | `doubao-seed-1-6-250615` | `https://ark.cn-beijing.volces.com/api/v3` | `DOUBAO_API_KEY` or `ARK_API_KEY` |
 | `deepseek` | DeepSeek | OpenAI-compatible | `deepseek-chat` | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` |
 | `workbuddy` | Tencent WorkBuddy | OpenAI-compatible local gateway | `hy3` | `http://127.0.0.1:10108/v1` | `WORKBUDDY_API_KEY` (optional) |

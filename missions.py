@@ -2469,10 +2469,14 @@ class MissionStore:
         return rows
 
     def get_mission(self, mission_id):
-        mission = self.find_mission(mission_id)
-        if not mission:
-            return None
-        return self.public_mission(mission)
+        # Take a consistent snapshot. Autorun updates autoRun and task statuses
+        # in sequence; an unlocked read can otherwise return autoRun="done"
+        # with a task still showing "review".
+        with self.lock:
+            mission = self.find_mission(mission_id)
+            if not mission:
+                return None
+            return self.public_mission(mission)
 
     def get_conversation(self, conversation_id):
         return self.public_conversation(self.find_conversation(conversation_id))

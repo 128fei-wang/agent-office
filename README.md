@@ -141,7 +141,7 @@ python3 bridge.py          # 外部 Agent bridge，127.0.0.1:8787
 - **实时群聊**：bridge 提供 SSE 消息流；创始人、角色 Agent 和系统事件进入各自频道。任务房间要求 `assignmentId + executionId`，防止同一个 Agent 把不同任务的汇报发错群。
 - **中英文切换**：顶部 `EN / 中` 或 `?lang=en`；主界面、任务状态、群聊、公司模板和生成内容都支持两种语言。
 - **工具与自行升级**：顶部 `工具` / `U` 打开升级中心；可检查官方 GitHub Release，也可选择本地 `.tar.gz` / `.zip` 升级包手动安装。先备份到 `~/.agent-office/backups`，再更新、校验、重启 bridge 并刷新页面；支持失败自动恢复、一键回滚和 `./update.sh` 命令行。
-- **常用模型 API**：外部 Agent 弹窗内置豆包、DeepSeek、WorkBuddy、Gemini、Claude、OpenAI、Kimi、Qwen、Ollama；配置一次 bridge 密钥即可「接入」并「试跑」，真实 token/延迟进入 Trace。
+- **常用模型 API**：外部 Agent 弹窗内置 NVIDIA NIM、豆包、DeepSeek、WorkBuddy、Gemini、Claude、OpenAI、Kimi、Qwen、Ollama；配置一次 bridge 密钥即可「接入」并「试跑」，真实 token/延迟进入 Trace。
 - **重命名**：本地 agent 在 Inspector / 完整档案里点 ✎；外部 agent 在外部档案里点「重命名」。本地名字写入 localStorage，外部名字同步到 bridge。
 - **进度快照**：`AUDIT` 底部可「保存进度 / 恢复进度」，把当前 world（任务、agent、ledger、会议、历史）存到浏览器 localStorage。刷新后手动恢复，适合演示中途保存现场。
 
@@ -189,6 +189,7 @@ python3 bridge.py          # 外部 Agent bridge，127.0.0.1:8787
 
 外部 Agent 弹窗顶部有 **MODEL APIS** 栏，内置：
 
+- **NVIDIA NIM**（`https://integrate.api.nvidia.com/v1`，默认模型 `minimaxai/minimax-m3.1-flash`；配置后首次使用优先选它）
 - **豆包 / Volcengine Ark**
 - **DeepSeek**
 - **WorkBuddy**（需要本地 OpenAI 兼容网关）
@@ -439,7 +440,7 @@ bridge 只绑定 `127.0.0.1`，不把 API key 放前端；外部 endpoint 目前
 
 打开 **工具 → AI 模型服务 → 3 步接入 AI**，或直接点 Mission Control 里的 **AI 设置**：
 
-1. **选服务**：豆包、DeepSeek、WorkBuddy、Gemini、Claude、OpenAI、Kimi、Qwen、Ollama；本机已检测到的凭据和已配置服务排在最前。
+1. **选服务**：NVIDIA NIM、豆包、DeepSeek、WorkBuddy、Gemini、Claude、OpenAI、Kimi、Qwen、Ollama；NVIDIA NIM 配置后是默认首选，本机已检测到的凭据和已配置服务排在最前。
 2. **填连接**：复用本机环境、粘贴 API Key，或展开高级设置修改模型和接口地址。
 3. **测试并启用**：bridge 发起一次真实最小调用；测试通过后才写入配置，失败不会覆盖旧配置。
 
@@ -889,7 +890,7 @@ open http://127.0.0.1:5173/dev-check.html
 
 `dev-ai-setup.html`、`dev-mission-live.html` 和 `dev-demo-mode.html` 会验证 3 步 AI 接入、首页 MISSION LIVE、演示关闭 / 真实 Agent 模式、真实任务看板和恢复演示。`dev-activity.html` 会验证任务进度到角色进度条、完成后庆祝自动回到日常活动，以及「新一轮」重置。
 
-当前 227 个 Python 测试（bridge 集成、更新器、任务工作台、上下文、交付验证、证据回执、沙箱执行器、成本与 MCP 签名、品牌安装面、文件格式修复与生成前端、真实模式本机 AI 兜底）不依赖浏览器：
+当前 228 个 Python 测试（bridge 集成、更新器、任务工作台、上下文、交付验证、证据回执、沙箱执行器、成本与 MCP 签名、品牌安装面、文件格式修复与生成前端、真实模式本机 AI 兜底）不依赖浏览器：
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -907,7 +908,7 @@ python3 scripts/browser_suite.py --smoke --jobs 2
 
 ## 全局功能测试（给其他 agent / CI）
 
-一条命令跑完仓库检查、227 个 Python 测试、前端 JS 语法和真实浏览器自检（含星环）：
+一条命令跑完仓库检查、228 个 Python 测试、前端 JS 语法和真实浏览器自检（含星环）：
 
 ```bash
 bash scripts/global-check.sh

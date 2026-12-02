@@ -159,10 +159,13 @@
         try { await ext.refresh(); } catch (err) {}
       }
       const providers = ext.providers || [];
+      const readyDefault = providers.find(function (item) {
+        return item.default && (item.configured || item.detected || item.localReady);
+      });
       const detected = providers.find(function (item) { return item.detected; });
       const configured = providers.find(function (item) { return item.configured; });
       const localReady = providers.find(function (item) { return item.localReady; });
-      const ready = detected || configured || localReady;
+      const ready = readyDefault || detected || configured || localReady;
       if (ready) return ready;
       await new Promise(function (resolve) { window.setTimeout(resolve, 350); });
     }

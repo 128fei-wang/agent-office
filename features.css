@@ -1287,6 +1287,27 @@ html[data-theme="day"] .feature-rail .rail-starring span { color: #7558a7; }
   white-space: nowrap;
 }
 .guide-status button.ghost { border-color: rgba(242, 181, 68, 0.34); background: rgba(242, 181, 68, 0.08); color: #f2c66d; }
+.guide-default-model {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 9px;
+  padding: 9px 12px;
+  border: 1px solid rgba(118, 185, 0, 0.38);
+  border-radius: 7px;
+  background: rgba(118, 185, 0, 0.08);
+}
+.guide-default-model > span {
+  color: #76b900;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 1.2px;
+}
+.guide-default-model b { color: #eaffd6; font-size: 12px; }
+.guide-default-model em { color: #9db47f; font-size: 10.5px; font-style: normal; }
+html[data-theme="day"] .guide-default-model { border-color: #b9d88e; background: #f4fbe9; }
+html[data-theme="day"] .guide-default-model b { color: #355711; }
+html[data-theme="day"] .guide-default-model em { color: #657a4a; }
 .guide-steps { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .guide-step {
   align-items: flex-start;

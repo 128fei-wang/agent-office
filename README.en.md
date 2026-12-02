@@ -123,7 +123,7 @@ This is the core product capability. The simulation is not “agents looking bus
 - **Real-time group chat** — SSE message stream; founder, role agents and system events live in separate channels. Task rooms require `assignmentId + executionId`, so an agent working on multiple tasks cannot report into the wrong room.
 - **Bilingual** — `EN / 中` toggle or `?lang=en`; shell, task statuses, chat, company template and generated content support both languages.
 - **Tools & self-update** — click **TOOLS** / press `U` to check the official GitHub release or install a local `.tar.gz` / `.zip` archive manually; Agent Office backs up to `~/.agent-office/backups`, updates, verifies, restarts the bridge and reloads the page. Failed verification restores the backup; rollback and a terminal `./update.sh` are available.
-- **Model APIs** — Doubao, DeepSeek, WorkBuddy, Gemini, Claude, OpenAI, Kimi, Qwen, and Ollama presets. Configure the key in the bridge once, then connect and run a single prompt; real token and latency data lands in Trace.
+- **Model APIs** — NVIDIA NIM (default when configured), Doubao, DeepSeek, WorkBuddy, Gemini, Claude, OpenAI, Kimi, Qwen, and Ollama presets. Configure the key in the bridge once, then connect and run a single prompt; real token and latency data lands in Trace.
 - **Rename** — local agents via ✎ in the inspector or dossier; external agents from the external drawer. Local names persist in localStorage, external names sync to the bridge.
 - **Snapshots** — save / restore the current world (tasks, agents, ledger, meetings, history) to localStorage.
 
@@ -171,9 +171,11 @@ See [docs/PAIRING.md](docs/PAIRING.md) for the full sequence and API.
 
 ### Model APIs
 
-The external-agent modal has a **MODEL APIS** rail with presets for Doubao
-(Volcengine Ark), DeepSeek, WorkBuddy, Gemini, Claude, OpenAI, Kimi, Qwen, and
-Ollama. Keys live only in the bridge, either as environment variables or in
+The external-agent modal has a **MODEL APIS** rail with presets for NVIDIA NIM
+(`https://integrate.api.nvidia.com/v1`, default model
+`minimaxai/minimax-m3.1-flash`), Doubao (Volcengine Ark), DeepSeek, WorkBuddy,
+Gemini, Claude, OpenAI, Kimi, Qwen, and Ollama. NVIDIA NIM is the preferred
+first-run provider once configured. Keys live only in the bridge, either as environment variables or in
 `~/.agent-office/providers.json` — outside the static web root, so the page
 server cannot serve it. The frontend, Trace Lab, and exports never contain a
 key.
@@ -413,7 +415,7 @@ The top-of-rail Group messages shortcut and Communication’s built-group list b
 
 Open **Tools → AI model service → Connect AI in 3 steps**, or use **AI settings** in Mission Control:
 
-1. **Service** — Doubao, DeepSeek, WorkBuddy, Gemini, Claude, OpenAI, Kimi, Qwen or Ollama. Detected local credentials and configured services sort first.
+1. **Service** — NVIDIA NIM, Doubao, DeepSeek, WorkBuddy, Gemini, Claude, OpenAI, Kimi, Qwen or Ollama. NVIDIA NIM is the default first choice once configured; detected local credentials and configured services sort first.
 2. **Connect** — reuse the local environment, paste an API key, or expand Advanced to edit the model and base URL.
 3. **Test & enable** — the bridge makes one real minimal call. Configuration is saved only after the test passes; a failure never overwrites the old config.
 
@@ -591,7 +593,7 @@ The page runs both scenarios and reports completion, task states, meeting/review
 - `dev-activity.html` — task progress on characters/team cards, one-shot celebration returning to ambient office activity, and the New sprint reset.
 - `dev-guide.html` — topbar demo toggle, in-app usage guide and quick actions.
 
-Run the full 227-test Python suite and repository checks with:
+Run the full 228-test Python suite and repository checks with:
 
 ```bash
 python3 -m unittest discover -s tests -v

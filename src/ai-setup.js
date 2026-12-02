@@ -3,6 +3,7 @@
 
   const AO = window.AgentOffice;
   const GLYPHS = {
+    nvidia: "NV",
     doubao: "豆",
     deepseek: "DS",
     workbuddy: "WB",
@@ -16,6 +17,7 @@
 
   // 每个服务「去哪里拿 key」的官方控制台入口；本地服务（workbuddy/ollama）无需 key。
   const KEY_SOURCES = {
+    nvidia: "https://build.nvidia.com/settings/api-keys",
     deepseek: "https://platform.deepseek.com/api_keys",
     gemini: "https://aistudio.google.com/apikey",
     openai: "https://platform.openai.com/api-keys",
@@ -203,7 +205,9 @@
       }
       await this.load();
       if (!this.selectedId && !this.loadError) {
-        const preferred = this.providers.find(function (item) { return item.id === "deepseek"; });
+        const preferred = this.providers.find(function (item) {
+          return item.default && (item.configured || item.detected || item.localReady);
+        }) || this.providers.find(function (item) { return item.id === "deepseek"; });
         if (preferred) this.choose(preferred.id);
       }
     }
@@ -267,6 +271,7 @@
         const data = await this.fetchJson("/providers", { timeout: 10000 });
         this.providers = (data.providers || []).slice().sort(function (a, b) {
           const score = function (item) {
+            if (item.default && (item.configured || item.detected || item.localReady)) return -1;
             if (item.detected) return 0;
             if (item.configured) return 1;
             if (item.localReady) return 2;
@@ -436,6 +441,7 @@
 
     badges(provider) {
       const out = [];
+      if (provider.default) out.push('<span class="ai-badge default">' + esc(this.t("aiSetupDefaultBadge")) + '</span>');
       if (provider.id === "deepseek") out.push('<span class="ai-badge recommended">' + esc(this.t("aiSetupRecommended")) + '</span>');
       if (provider.detected) out.push('<span class="ai-badge detected">' + esc(this.t("aiSetupDetected")) + '</span>');
       if (provider.local) out.push('<span class="ai-badge">' + esc(this.t("aiSetupLocalBadge")) + '</span>');

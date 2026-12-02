@@ -137,6 +137,16 @@ class DeliverablePathTest(unittest.TestCase):
             "```file:backend/app/routers/auth.py\nprint('ok')\n```\n")
         self.assertEqual(rows[0]["name"], "backend/app/routers/auth.py")
 
+    def test_nvidia_nim_is_the_default_openai_provider(self):
+        meta = bridge.PROVIDER_CATALOG["nvidia"]
+        self.assertEqual(meta["protocol"], "openai")
+        self.assertTrue(meta.get("default"))
+        self.assertEqual(meta["baseUrl"], "https://integrate.api.nvidia.com/v1")
+        self.assertIn("NVIDIA_API_KEY", meta["env"])
+        public = bridge.provider_public("nvidia")
+        self.assertTrue(public.get("default"))
+        self.assertEqual(public.get("model"), "minimaxai/minimax-m3.1-flash")
+
     def test_real_mode_materialises_a_configured_provider(self):
         from unittest import mock
 

@@ -783,6 +783,9 @@
       const agents = (ext && ext.agents) || [];
       const online = agents.filter(function (agent) { return agent.status === "online"; }).length;
       const copy = this.copy(demo, agents, online);
+      const defaultProvider = ext && (ext.providers || []).find(function (item) {
+        return item.default && (item.configured || item.detected || item.localReady);
+      });
       if (this.root.hidden) this.lastFocus = document.activeElement;
       this.root.hidden = false;
       const heroPrimary = demo
@@ -805,6 +808,13 @@
           '<button type="button" data-guide-action="copy-start">' +
           esc(AO.lang === "en" ? "Copy command" : "复制启动命令") + '</button></div>'
         : '';
+      const defaultModelCard = defaultProvider
+        ? '<div class="guide-default-model"><span>' +
+          esc(AO.lang === "en" ? "DEFAULT MODEL" : "默认模型") + '</span><b>' +
+          esc(defaultProvider.name || defaultProvider.id) + '</b><em>' +
+          esc(defaultProvider.model || "") + ' · ' +
+          esc(AO.lang === "en" ? "ready" : "已就绪") + '</em></div>'
+        : '';
       this.root.innerHTML = '<div class="feature-modal-backdrop" data-guide-close></div>' +
         '<section class="feature-settings feature-guide" role="dialog" aria-modal="true" aria-labelledby="guideTitle"><header><span>GUIDE / START HERE</span><h2 id="guideTitle">' +
         esc(copy.title) + '</h2><button type="button" data-guide-close>×</button></header>' +
@@ -817,6 +827,7 @@
         esc(copy.status) + '</b><p>' + esc(copy.statusText) + '</p></div>' +
         '<button type="button" data-guide-demo-toggle class="' + (demo ? 'ghost' : 'primary') + '">' +
         esc(demo ? copy.closeDemo : copy.restoreDemo) + '</button></div>' +
+        defaultModelCard +
         '<div class="guide-steps">' +
         copy.primary.map((section, index) => this.sectionHTML(index, section, demo, 'guide-step')).join("") +
         '</div>' +

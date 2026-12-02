@@ -232,6 +232,22 @@ UPDATE_JOB = {
 # Provider presets. Keys are never stored in or returned to the browser.
 # Every remote provider is called from the bridge process only.
 PROVIDER_CATALOG = {
+    "nvidia": {
+        "name": "NVIDIA NIM",
+        "vendor": "NVIDIA",
+        "protocol": "openai",
+        "baseUrl": "https://integrate.api.nvidia.com/v1",
+        "model": "minimaxai/minimax-m3.1-flash",
+        "env": ["NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY", "NVAPI_KEY"],
+        "baseEnv": "AGENT_OFFICE_NVIDIA_BASE_URL",
+        "baseEnvAliases": ["NVIDIA_BASE_URL", "NVIDIA_NIM_BASE_URL"],
+        "modelEnv": "AGENT_OFFICE_NVIDIA_MODEL",
+        "modelEnvAliases": ["NVIDIA_MODEL", "NVIDIA_NIM_MODEL"],
+        "skills": ["chat", "reasoning", "coding"],
+        "color": "#76b900",
+        "default": True,
+        "note": "NVIDIA NIM OpenAI-compatible endpoint; free tier is rate-limited. Models include minimaxai/minimax-m3.1-flash and nvidia/nemotron-3.5-lightning-30b-a3b.",
+    },
     "doubao": {
         "name": "豆包 Doubao",
         "vendor": "Volcengine Ark",
@@ -535,6 +551,7 @@ def provider_public(provider_id: str, overrides=None) -> dict:
         return {}
     out = dict(settings)
     out.pop("apiKey", None)
+    out["default"] = bool(PROVIDER_CATALOG.get(provider_id, {}).get("default"))
     out["detected"] = out.get("keySource") == "environment" or (
         out.get("keyOptional") and out.get("baseSource") == "environment"
     )
@@ -1187,7 +1204,7 @@ def mission_provider_candidates(preferred=""):
     order = []
     if preferred in available:
         order.append(preferred)
-    for provider_id in ("workbuddy", "ollama", "gemini", "openai", "anthropic",
+    for provider_id in ("nvidia", "workbuddy", "ollama", "gemini", "openai", "anthropic",
                         "deepseek", "doubao", "qwen", "kimi"):
         if provider_id in available and provider_id not in order:
             order.append(provider_id)
