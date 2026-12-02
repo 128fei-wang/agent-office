@@ -137,6 +137,25 @@ class DeliverablePathTest(unittest.TestCase):
             "```file:backend/app/routers/auth.py\nprint('ok')\n```\n")
         self.assertEqual(rows[0]["name"], "backend/app/routers/auth.py")
 
+    def test_real_mode_materialises_a_configured_provider(self):
+        from unittest import mock
+
+        fake = {"id": "ext-deepseek", "name": "DeepSeek · API", "source": "external"}
+        with mock.patch.object(bridge, "mission_provider_candidates", return_value=["deepseek"]), \
+                mock.patch.object(bridge, "ensure_provider_agent", return_value=(fake, True)) as ensure, \
+                mock.patch.object(bridge, "save_state") as save:
+            self.assertTrue(bridge.ensure_real_mode_provider_agents())
+        ensure.assert_called_once_with("deepseek")
+        save.assert_called_once()
+
+    def test_real_mode_without_a_configured_provider_stays_empty(self):
+        from unittest import mock
+
+        with mock.patch.object(bridge, "mission_provider_candidates", return_value=[]), \
+                mock.patch.object(bridge, "save_state") as save:
+            self.assertFalse(bridge.ensure_real_mode_provider_agents())
+        save.assert_not_called()
+
     def test_plain_file_labels_are_extracted(self):
         text = (
             "file:README.md\n# Demo\n\n```bash\npython app.py\n```\n\n"

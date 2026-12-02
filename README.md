@@ -39,11 +39,11 @@
 
 ## 快速开始
 
-**方式一：直接打开**
+**方式一：只看演示（无需安装）**
 
-双击 `index.html`，用 Chrome / Safari 打开即可。
+双击 `index.html`，用 Chrome / Safari 打开即可。这是**纯本地模拟**：不需要 API Key，也不会调用 AI；真实任务、外部 Agent 和模型设置需要方式二。
 
-**方式二：本地服务（推荐）**
+**方式二：完整使用（推荐）**
 
 ```bash
 cd agent-office
@@ -51,6 +51,8 @@ cd agent-office
 # 打开 http://127.0.0.1:5173
 # 同时启动 external agent bridge：http://127.0.0.1:8787
 ```
+
+如果页面提示「bridge 未连接 / Failed to fetch」，说明你打开的是本地文件或服务没启动。运行上面的 `./start.sh`，再打开 `http://127.0.0.1:5173` 即可。
 
 或者手动启动两个进程：
 

@@ -79,6 +79,7 @@
       this.busy = false;
       this.error = "";
       this.loadError = "";
+      this.offline = false;
       this.result = null;
       this.success = false;
       this.previousFocus = null;
@@ -109,7 +110,17 @@
           return;
         }
         if (event.target.closest("[data-ai-setup-retry]")) {
+          self.offline = false;
           self.load();
+          return;
+        }
+        if (event.target.closest("[data-ai-copy-start]")) {
+          if (AO.Onboarding) AO.Onboarding.copyStart();
+          return;
+        }
+        if (event.target.closest("[data-ai-use-demo]")) {
+          self.close();
+          if (AO.Onboarding) window.setTimeout(function () { AO.Onboarding.sampleTask(); }, 120);
           return;
         }
         if (event.target.closest("[data-ai-setup-back]")) {
@@ -175,6 +186,7 @@
       this.busy = false;
       this.error = "";
       this.loadError = "";
+      this.offline = false;
       this.result = null;
       this.success = false;
       this.root.hidden = false;
@@ -183,6 +195,12 @@
       syncAppInert();
       this.render();
       this.focusClose();
+      if (location.protocol === "file:") {
+        this.offline = true;
+        this.busy = false;
+        this.render();
+        return;
+      }
       await this.load();
       if (!this.selectedId && !this.loadError) {
         const preferred = this.providers.find(function (item) { return item.id === "deepseek"; });
@@ -259,7 +277,8 @@
         if (data.configError) this.loadError = data.configError;
       } catch (err) {
         this.providers = [];
-        this.loadError = err.message || this.t("aiSetupLoadFailed");
+        this.offline = true;
+        this.loadError = "";
       } finally {
         this.busy = false;
         this.render();
@@ -447,6 +466,22 @@
 
     stepBody() {
       const provider = this.provider();
+      if (this.offline) {
+        const zh = AO.lang !== "en";
+        const command = AO.Onboarding ? AO.Onboarding.startCommand() : "./start.sh";
+        return '<div class="ai-offline"><b>' +
+          esc(zh ? "本机 bridge 未连接" : "Local bridge is not connected") + '</b><p>' +
+          esc(zh
+            ? "真实 AI 需要先在项目目录启动本地服务；演示模式不需要 bridge，也不会产生费用。"
+            : "Real AI needs the local service. The demo does not need the bridge and costs nothing.") +
+          '</p><code>' + esc(command) + '</code><div class="ai-offline-actions">' +
+          '<button type="button" class="ai-btn primary" data-ai-copy-start>' +
+          esc(zh ? "复制启动命令" : "Copy start command") + '</button>' +
+          '<button type="button" class="ai-btn" data-ai-use-demo>' +
+          esc(zh ? "先用演示" : "Use the demo") + '</button>' +
+          '<button type="button" class="ai-btn" data-ai-setup-retry>' +
+          esc(zh ? "重新检测" : "Retry") + '</button></div></div>';
+      }
       if (this.loadError) {
         return '<div class="ai-setup-error"><b>' + esc(this.t("aiSetupLoadFailed")) + '</b><p>' +
           esc(this.loadError) + '</p><button type="button" class="ai-btn" data-ai-setup-retry>' +
@@ -536,6 +571,12 @@
     }
 
     footer() {
+      if (this.offline) {
+        return '<span class="ai-privacy">' +
+          esc(this.t("aiSetupPrivacy")) + '</span><div class="ai-setup-actions">' +
+          '<button type="button" class="ai-btn" data-ai-setup-close>' +
+          esc(this.t("close")) + '</button></div>';
+      }
       if (this.step === 1) {
         return '<span class="ai-privacy">' + esc(this.t("aiSetupPrivacy")) + '</span>' +
           '<div class="ai-setup-actions"><button type="button" class="ai-btn" data-ai-setup-close>' +

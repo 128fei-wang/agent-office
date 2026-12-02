@@ -664,122 +664,113 @@
 
     copy(demo, agents, online) {
       const zh = AO.lang !== "en";
-      const sections = zh ? [
+      const offline = !!(AO.Onboarding && AO.Onboarding.state &&
+        AO.Onboarding.state.online === false);
+      const primary = [
         {
-          title: "先派个活试试",
-          body: "页面底部「老板」输入框里写一句话，比如「帮我调研一下竞品」，团队会自动分给对应的角色开工，你马上能看到进展。",
-          action: "boss", label: "去发个任务"
+          title: zh ? "先派个活，30 秒看到结果" : "Assign a task, see a result in 30s",
+          body: zh
+            ? "不用配置、不用 API Key。点一下，示例任务会直接发给团队；你只负责看它怎么接单、怎么干、怎么交付。"
+            : "No setup and no API key. Click once and a sample task goes straight to the team; watch it claim, work and deliver.",
+          action: "boss", label: zh ? "发示例任务" : "Send a sample task"
         },
         {
-          title: "接入真实 Agent",
-          body: "人脉 → 添加外部 Agent。支持 Codex、Claude、WorkBuddy、Doubao、DeepSeek、Gemini 等品牌 Logo、模型 API、连接码和 MCP。离线只表示没有心跳，本机 AI 仍可按分配身份执行；要外部进程真正执行，请启动对应连接器。",
-          action: "external", label: "接入 Agent"
+          title: zh ? "想用真 AI：接入一个模型" : "Use real AI: connect one model",
+          body: zh
+            ? "只需要一个 API Key（DeepSeek / 豆包 / Claude 等）。选服务、粘贴 Key、测试通过即可。外部 Agent 不是必需的，接好的模型会作为本机 AI 同事执行任务。"
+            : "Only one API key is needed (DeepSeek, Doubao, Claude and more). Pick a service, paste the key and test. External agents are optional; the connected model becomes a local AI teammate.",
+          action: "ai", label: zh ? "接入 AI" : "Connect AI"
         },
         {
-          title: "3 步接入 AI",
-          body: "工具 → AI 模型服务 → 3 步接入：选服务、填连接、测试并启用。密钥只写入本机 bridge，不进入浏览器或任务记录。",
-          action: "ai", label: "接入 AI"
-        },
-        {
-          title: "创建任务",
-          body: "创建 → 任务管理。写目标、验收和预算；系统会推荐团队、拆解任务，并默认启用多 Agent 工作流 v2.0（任务卡 / 契约 / 波次 / 独立验收）。不再设置 Token 上限，创建后显示 Token 预估。",
-          action: "missions", label: "打开任务中心"
-        },
-        {
-          title: "执行与审批",
-          body: "只有花费、拍板、扫码登录、授权四类事项会暂停等你；技术问题由 Agent 讨论解决。首页 MISSION LIVE 显示任务、进度、已运行时间和停止按钮。",
-          action: "missions", label: "查看任务"
-        },
-        {
-          title: "完成后开启下一轮",
-          body: "全部任务完成后显示「本轮已完成 · 全员收尾」。点「开启下一轮」复用团队、交付物、决策和汇报作为上下文；也可以先查看复盘。",
-          action: "missions", label: "查看已完成任务"
-        },
-        {
-          title: "工具与升级",
-          body: "工具面板包含 AI 设置、MCP、演示开关、本地升级包和自动升级；左侧「星环」打开大屏。按 ? 可以随时打开本指南。",
-          action: "tools", label: "打开工具"
-        },
-        {
-          title: "想用真 AI？关闭演示（进阶）",
-          body: "右上角演示开关（当前显示「关闭演示」）；或左侧 设置 → 演示与预设；或 工具 → 演示与预设。关闭后暂停模拟、隐藏 6 个本地角色和演示 Agent。",
-          action: "settings", label: "打开设置"
-        }
-      ] : [
-        {
-          title: "Assign something first",
-          body: "Type one sentence into the “Boss” bar at the bottom — e.g. “research our competitors” — and the team routes it to the right role and starts working right away.",
-          action: "boss", label: "Assign a task"
-        },
-        {
-          title: "Connect real agents",
-          body: "People → Add external agent. Codex, Claude, WorkBuddy, Doubao, DeepSeek, Gemini and more support brand logos, model APIs, pairing codes and MCP. Offline only means no heartbeat; local AI can still execute under the assigned identity. Start the connector for real external execution.",
-          action: "external", label: "Connect agent"
-        },
-        {
-          title: "Connect AI in 3 steps",
-          body: "Tools → AI model service → Connect AI: choose a service, enter the connection, test and enable. Keys stay in the local bridge, never in browser or task records.",
-          action: "ai", label: "Connect AI"
-        },
-        {
-          title: "Create a mission",
-          body: "Create → Mission Management. Add goal, acceptance and budget; the system recommends a team, plans tasks and enables Multi-Agent Workflow v2.0 by default (task cards / contract / waves / independent verification). Token caps are gone; token estimates are shown after creation.",
-          action: "missions", label: "Open Mission Control"
-        },
-        {
-          title: "Execution and approvals",
-          body: "Only spend, decision, login and authorization pause for you; technical issues are solved by agents. MISSION LIVE on the home page shows task, progress, elapsed time and Stop.",
-          action: "missions", label: "View missions"
-        },
-        {
-          title: "Start the next round",
-          body: "When all tasks are done, the mission shows “Round complete · everyone wrapped up”. Start next round reuses the team, deliverables, decisions and reports as context; review the previous round first if you prefer.",
-          action: "missions", label: "View completed mission"
-        },
-        {
-          title: "Tools and updates",
-          body: "The Tools panel contains AI setup, MCP, the demo switch, manual update and automatic update. The left rail opens Star Ring. Press ? to open this guide at any time.",
-          action: "tools", label: "Open tools"
-        },
-        {
-          title: "Ready for real AI? Turn off demo",
-          body: "Use the topbar demo switch (it reads “Turn off demo” while demo is on), or Settings → Demo & presets, or Tools → Demo & presets. It pauses simulation and hides the six local roles and demo agent.",
-          action: "settings", label: "Open settings"
+          title: zh ? "开始你的第一个任务" : "Create your first task",
+          body: zh
+            ? "在任务中心写一句话目标，系统会自动拆解、分工、执行和验收。需要外部程序时再接入 Agent；先跑起来不需要。"
+            : "Write one sentence in Mission Control; the system plans, assigns, executes and verifies. Add an external agent later if you need one — it is not required to start.",
+          action: "missions", label: zh ? "打开任务中心" : "Open Mission Control"
         }
       ];
       if (!demo) {
-        sections[0].body = zh ?
-          "右上角「恢复演示」按钮；或左侧 设置 → 演示与预设；或 工具 → 演示与预设。当前本地角色和演示 Agent 已隐藏。" :
-          "Use the topbar Restore demo button, or Settings → Demo & presets, or Tools → Demo & presets. Local roles and the demo agent are currently hidden.";
+        primary[0] = {
+          title: zh ? "想先看看？恢复演示，30 秒上手" : "Just looking? Restore the demo and start in 30s",
+          body: zh
+            ? "演示是本地模拟，不调用 AI，也不需要任何配置。点一下就能看到团队接单、协作和交付。"
+            : "The demo is a local simulation: no AI calls and no setup. Click once to watch the team claim, collaborate and deliver.",
+          action: "demo-on", label: zh ? "恢复演示" : "Restore demo"
+        };
       }
+      const advanced = [
+        {
+          title: zh ? "接入外部 Agent（可选）" : "Connect external agents (optional)",
+          body: zh
+            ? "人脉 → 添加外部 Agent。Codex、Claude、DeepSeek、豆包、Gemini 等都可以；离线只表示没有心跳，本机模型仍可按分配身份执行。"
+            : "People → Add external agent. Codex, Claude, DeepSeek, Doubao, Gemini and more are supported. Offline only means no heartbeat; local AI can still execute under the assigned identity.",
+          action: "external", label: zh ? "接入外部 Agent" : "Connect external agent"
+        },
+        {
+          title: zh ? "执行、审批与停止" : "Execution, approvals and stop",
+          body: zh
+            ? "只有花费、拍板、扫码登录、授权四类事项会暂停等你；技术问题由团队讨论解决。首页 MISSION LIVE 显示进度、运行时间和停止按钮。"
+            : "Only spend, decision, login and authorization pause for you; technical issues are handled by the team. MISSION LIVE shows progress, elapsed time and Stop.",
+          action: "missions", label: zh ? "查看任务" : "View missions"
+        },
+        {
+          title: zh ? "工具与升级" : "Tools and updates",
+          body: zh
+            ? "工具面板包含 AI 设置、MCP、演示开关、本地升级包和自动升级；左侧「星环」打开大屏。按 ? 可随时打开本指南。"
+            : "Tools contains AI setup, MCP, the demo switch, manual update and automatic update. The left rail opens Star Ring. Press ? for this guide.",
+          action: "tools", label: zh ? "打开工具" : "Open tools"
+        },
+        {
+          title: demo ? (zh ? "关闭演示（进阶）" : "Turn off demo (advanced)") :
+            (zh ? "恢复演示" : "Restore demo"),
+          body: demo ? (zh
+            ? "演示只影响本地模拟；关闭后任务推荐和新建任务只使用真实 Agent。真实任务、上传、审批和汇报不会删除。"
+            : "Demo only affects local simulation. When off, recommendations and new tasks use real agents only. Real missions, uploads, approvals and reports are preserved.")
+            : (zh
+            ? "真实模式暂停本地模拟。恢复演示不会删除任何真实 Agent、任务、上传、审批或汇报。"
+            : "Real mode pauses local simulation. Restoring the demo does not delete any real agent, mission, upload, approval or report."),
+          action: demo ? "settings" : "demo-on",
+          label: demo ? (zh ? "打开设置" : "Open settings") : (zh ? "恢复演示" : "Restore demo")
+        }
+      ];
+      const status = demo
+        ? (zh ? "演示模式开启 · 本地模拟，不调用 AI" : "Demo mode on · local simulation, no AI calls")
+        : (zh ? "真实模式 · " + agents.length + " 个外部 Agent（" + online + " 在线）" :
+            "Real mode · " + agents.length + " external agents (" + online + " online)");
+      const statusText = demo
+        ? (zh ? "不需要 Key，也不会产生费用。想用真 AI 时再接入模型。"
+            : "No key and no cost. Connect a model when you want real AI.")
+        : (zh ? "真实任务会使用已接入的模型或外部 Agent 执行；外部 Agent 离线仍可由本机模型代执行。"
+            : "Real tasks run on the connected model or external agents; offline agents can still be executed by local AI.");
       return {
         title: zh ? "使用指南" : "Usage guide",
-        heroTitle: demo
-          ? (zh ? "先派个活，看 AI 团队怎么干" : "Assign something — watch the team work")
-          : (zh ? "真实工作流" : "Real workflow"),
-        hero: demo
-          ? (zh ? "底部输入一句话 → 团队接单开工 → 想用真 AI 再切真实。" :
-              "Type one sentence at the bottom → the team picks it up → switch to real AI when ready.")
-          : (zh ? "接入真实 Agent → 3 步接入 AI → 创建任务 → 审批和汇报。" :
-              "Connect real agents → connect AI in 3 steps → create a mission → approve and review."),
-        status: demo ? (zh ? "演示模式开启 · " + AO.AGENTS.length + " 个本地角色" :
-          "Demo mode on · " + AO.AGENTS.length + " local roles") :
-          (zh ? "真实模式 · " + agents.length + " 个外部 Agent（" + online + " 在线）" :
-            "Real-agent mode · " + agents.length + " external agents (" + online + " online)"),
-        statusText: demo ? (zh ? "本地模拟正在运行。关闭后只使用真实外部 Agent；真实任务、上传、审批和汇报不会删除。" :
-          "Local simulation is running. When off, only real external agents are used; real missions, uploads, approvals and reports are preserved.") :
-          (zh ? "本地角色和剧本已隐藏；任务推荐与新建任务只使用真实外部 Agent。" :
-            "Local roles and scripts are hidden; recommendations and new missions use real external agents only."),
+        heroTitle: offline
+          ? (zh ? "先启动本机服务，才能用真实 AI" : "Start the local service to use real AI")
+          : (demo ? (zh ? "先派个活，看看 AI 团队怎么干" : "Assign something — watch the team work") :
+             (zh ? "真实工作流，3 步开始" : "Real workflow in 3 steps")),
+        hero: offline
+          ? (zh ? "你现在打开的是本地文件或 bridge 未启动，所以只能看演示。真实 AI/任务需要先运行本地服务；演示模式不受影响。"
+              : "You opened a local file or the bridge is not running, so only the demo works. Start the local service for real AI and tasks; the demo still works.")
+          : (demo ? (zh ? "不用配置。点「发示例任务」马上看到结果；想用真 AI 再接入模型。"
+              : "No setup. Click Send a sample task to see a result; connect a model when you want real AI.")
+             : (zh ? "接入模型（或外部 Agent）→ 用本机 AI 开始 → 写一句话目标。"
+              : "Connect a model (or external agent) → start with local AI → write one goal.")),
+        status: status,
+        statusText: statusText,
+        offline: offline,
+        command: offline && AO.Onboarding ? AO.Onboarding.startCommand() : "",
         closeDemo: zh ? "关闭演示" : "Turn off demo",
         restoreDemo: zh ? "恢复演示" : "Restore demo",
-        sections: sections,
-        foot: zh ? "关闭演示只隐藏本地模拟，不会删除外部 Agent、任务、上传、审批或汇报。完整文档在仓库 docs/GUIDE.md。" :
-          "Turning off demo only hides local simulation; external agents, missions, uploads, approvals and reports are preserved. Full documentation: docs/GUIDE.md in the repo."
+        primary: primary,
+        advanced: advanced,
+        foot: zh
+          ? "关闭演示只隐藏本地模拟，不会删除外部 Agent、任务、上传、审批或汇报。完整文档在仓库 docs/GUIDE.md。"
+          : "Turning off demo only hides local simulation; external agents, missions, uploads, approvals and reports are preserved. Full documentation: docs/GUIDE.md."
       };
     }
 
-    sectionHTML(index, section, demo) {
-      return '<section class="guide-section"><span>0' + (index + 1) + '</span><div><h3>' +
+    sectionHTML(index, section, demo, extraClass) {
+      return '<section class="guide-section ' + (extraClass || '') + '"><span>0' + (index + 1) + '</span><div><h3>' +
         esc(section.title) + '</h3><p>' + esc(section.body) + '</p>' +
         '<button type="button" data-guide-action="' + esc(section.action) + '">' +
         esc(section.label) + '</button></div></section>';
@@ -794,19 +785,47 @@
       const copy = this.copy(demo, agents, online);
       if (this.root.hidden) this.lastFocus = document.activeElement;
       this.root.hidden = false;
+      const heroPrimary = demo
+        ? '<button type="button" class="primary" data-guide-action="boss">' +
+          esc(AO.lang === "en" ? "Send a sample task" : "发示例任务") + '</button>'
+        : (copy.offline
+          ? '<button type="button" class="primary" data-guide-action="copy-start">' +
+            esc(AO.lang === "en" ? "Copy start command" : "复制启动命令") + '</button>'
+          : '<button type="button" class="primary" data-guide-action="use-local-ai">' +
+            esc(AO.lang === "en" ? "Start with local AI" : "用本机 AI 开始") + '</button>');
+      const heroSecondary = copy.offline
+        ? '<button type="button" data-guide-action="ai">' + esc(AO.lang === "en" ? "AI setup" : "接入 AI") + '</button>'
+        : '<button type="button" data-guide-action="ai">' + esc(AO.lang === "en" ? "Connect AI" : "接入 AI") + '</button>';
+      const offlineCard = copy.offline
+        ? '<div class="guide-offline"><div><b>' + esc(AO.lang === "en" ? "Local bridge is not connected" : "本机 bridge 未连接") +
+          '</b><p>' + esc(AO.lang === "en"
+            ? "Run this in the project folder, then open http://127.0.0.1:5173. The demo still works."
+            : "在项目目录运行下面命令，然后打开 http://127.0.0.1:5173。演示模式仍然可用。") +
+          '</p><code>' + esc(copy.command) + '</code></div>' +
+          '<button type="button" data-guide-action="copy-start">' +
+          esc(AO.lang === "en" ? "Copy command" : "复制启动命令") + '</button></div>'
+        : '';
       this.root.innerHTML = '<div class="feature-modal-backdrop" data-guide-close></div>' +
         '<section class="feature-settings feature-guide" role="dialog" aria-modal="true" aria-labelledby="guideTitle"><header><span>GUIDE / START HERE</span><h2 id="guideTitle">' +
         esc(copy.title) + '</h2><button type="button" data-guide-close>×</button></header>' +
         '<div class="feature-settings-body guide-body">' +
-        '<div class="guide-hero"><span>5 MIN SETUP</span><h3>' + esc(copy.heroTitle) +
-        '</h3><p>' + esc(copy.hero) + '</p></div>' +
+        '<div class="guide-hero"><span>' + esc(copy.offline ? (AO.lang === "en" ? "SETUP NEEDED" : "需要先启动服务") : (AO.lang === "en" ? "30 SEC START" : "30 秒上手")) +
+        '</span><h3>' + esc(copy.heroTitle) + '</h3><p>' + esc(copy.hero) + '</p>' +
+        '<div class="guide-hero-actions">' + heroPrimary + heroSecondary + '</div></div>' +
+        offlineCard +
         '<div class="guide-status ' + (demo ? 'on' : 'off') + '"><i></i><div><b>' +
         esc(copy.status) + '</b><p>' + esc(copy.statusText) + '</p></div>' +
         '<button type="button" data-guide-demo-toggle class="' + (demo ? 'ghost' : 'primary') + '">' +
         esc(demo ? copy.closeDemo : copy.restoreDemo) + '</button></div>' +
-        '<div class="guide-grid">' +
-        copy.sections.map((section, index) => this.sectionHTML(index, section, demo)).join("") +
-        '</div><p class="guide-foot">' + esc(copy.foot) + '</p></div></section>';
+        '<div class="guide-steps">' +
+        copy.primary.map((section, index) => this.sectionHTML(index, section, demo, 'guide-step')).join("") +
+        '</div>' +
+        '<details class="guide-advanced"><summary>' +
+        esc(AO.lang === "en" ? "More capabilities (optional)" : "更多能力（可选，不影响开始）") +
+        '</summary><div class="guide-grid">' +
+        copy.advanced.map((section, index) => this.sectionHTML(index + copy.primary.length, section, demo)).join("") +
+        '</div></details>' +
+        '<p class="guide-foot">' + esc(copy.foot) + '</p></div></section>';
       this.bindOnce();
       syncAppInert();
       const close = this.root.querySelector("[data-guide-close]");
@@ -832,16 +851,29 @@
         const action = event.target.closest("[data-guide-action]");
         if (!action) return;
         const kind = action.getAttribute("data-guide-action");
+        if (kind === "copy-start") {
+          if (AO.Onboarding) AO.Onboarding.copyStart();
+          return;
+        }
         self.close();
-        if (kind === "external" && self.renderer && self.renderer.external) self.renderer.external.open();
+        if (kind === "boss") {
+          if (AO.Onboarding) window.setTimeout(function () { AO.Onboarding.sampleTask(); }, 80);
+          else {
+            const input = document.getElementById("bossTaskInput");
+            if (input) window.setTimeout(function () { input.focus(); }, 60);
+          }
+        } else if (kind === "use-local-ai") {
+          if (AO.Onboarding) AO.Onboarding.useLocalAI();
+        } else if (kind === "demo-on") {
+          if (AO.DemoMode) {
+            AO.DemoMode.setEnabled(true);
+            if (self.renderer && self.renderer.toast) self.renderer.toast(AO.t("demoModeRestored"));
+          }
+        } else if (kind === "external" && self.renderer && self.renderer.external) self.renderer.external.open();
         else if (kind === "ai") { if (AO.aiSetup) AO.aiSetup.open(); }
         else if (kind === "tools" && self.renderer && self.renderer.update) self.renderer.update.open();
         else if (kind === "missions" && self.renderer && self.renderer.missions) self.renderer.missions.open();
         else if (kind === "settings" && self.renderer && self.renderer.features) self.renderer.features.settings.open();
-        else if (kind === "boss") {
-          const input = document.getElementById("bossTaskInput");
-          if (input) window.setTimeout(function () { input.focus(); }, 60);
-        }
       });
       document.addEventListener("keydown", function (event) {
         if (event.key === "Escape" && self.root && !self.root.hidden) self.close();

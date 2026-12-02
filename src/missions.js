@@ -457,6 +457,10 @@
           if (self.renderer && self.renderer.external) self.renderer.external.open();
           return;
         }
+        if (event.target.closest("[data-mission-use-local-ai]")) {
+          self.useLocalAgent();
+          return;
+        }
         if (event.target.closest("[data-mission-next-round]")) {
           self.startNextRound();
           return;
@@ -3390,13 +3394,14 @@
           agents.map((a) => '<label><input type="radio" name="memberId" value="' + esc(a.id) + '" /> ' +
             esc(this.agentName(a)) + ' <em>' + esc(a.role) + '</em></label>').join("") + '</div>';
       }
+      const noTeam = isMission && this.realOnly() && !(this.data.agents || []).length;
       return '<div class="mission-form-backdrop" data-mission-form-close></div><section class="mission-form">' +
         '<header><span>' + esc(isMission ? "NEW MISSION" : (isGroup ? "NEW GROUP" : "NEW DM")) + '</span><h3>' +
         esc(title) + '</h3><button type="button" data-mission-form-close>×</button></header>' +
         '<form id="missionCreateForm"><div class="mission-form-body">' + fields + '</div>' +
         '<footer><button type="button" class="mission-mini" data-mission-form-close>' +
         esc(this.t("cancel")) + '</button><button type="submit" class="mission-primary" ' +
-        (this.formBusy ? 'disabled' : '') + '>' + esc(this.formBusy ? this.t("missionWorking") :
+        (this.formBusy || noTeam ? 'disabled' : '') + '>' + esc(this.formBusy ? this.t("missionWorking") :
           (isMission ? this.t("missionCreate") : this.t("missionCreateChat"))) + '</button></footer></form></section>';
     }
 
@@ -3514,13 +3519,49 @@
       return best;
     }
 
+    async useLocalAgent() {
+      if (this.localAgentBusy) return;
+      this.localAgentBusy = true;
+      try {
+        const ext = this.renderer && this.renderer.external;
+        if (!ext) return;
+        const online = AO.Onboarding ? await AO.Onboarding.checkBridge(true) : ext.bridgeOnline;
+        if (!online) {
+          this.toast(this.t("missionBridgeOffline"));
+          if (AO.aiSetup) AO.aiSetup.open();
+          return;
+        }
+        const provider = AO.Onboarding ? await AO.Onboarding.readyProvider() : null;
+        if (!provider) {
+          this.toast(this.t("missionRealOnlyEmptyHint"));
+          if (AO.aiSetup) AO.aiSetup.open();
+          return;
+        }
+        if (typeof ext.connectProvider === "function") await ext.connectProvider(provider.id);
+        try { await ext.refresh(); } catch (err) {}
+        const data = await this.api("/missions/overview", null, 8000);
+        this.data.agents = this.visibleAgents(data.agents || []);
+        this.recommendation = null;
+        this.selectedAgents = [];
+        this.autoTeam = true;
+        await this.refreshRecommendation(true);
+        this.render();
+      } catch (err) {
+        this.toast(this.t("missionBridgeOffline"));
+      } finally {
+        this.localAgentBusy = false;
+      }
+    }
+
     renderTeamPickerHTML() {
       if (this.realOnly() && !(this.data.agents || []).length) {
         return '<div class="mission-empty mission-real-empty"><b>' +
           esc(this.t("missionRealOnlyEmpty")) + '</b><p>' +
-          esc(this.t("missionRealOnlyEmptyHint")) + '</p>' +
+          esc(this.t("missionUseLocalAIHint")) + '</p>' +
+          '<div class="mission-empty-actions"><button type="button" class="primary" data-mission-use-local-ai>' +
+          esc(this.t("missionUseLocalAI")) + '</button>' +
           '<button type="button" data-mission-open-external>' +
-          esc(this.t("realModeAddAgent")) + '</button></div>';
+          esc(this.t("realModeAddAgent")) + '</button></div></div>';
       }
       if (this.recommendBusy && !this.recommendation) {
         return '<div class="mission-team-loading">' + esc(this.t("missionRecommendLoading")) + '</div>';

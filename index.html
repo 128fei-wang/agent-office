@@ -101,6 +101,7 @@
         </div>
         <button id="resetBtn" class="btn ghost" type="button" data-i18n="reset" title="重置模拟（会确认）">重置</button>
         <button id="approvalQuickBtn" class="btn approval-quick" type="button" hidden>审批 <b>0</b></button>
+        <button id="bridgeStatusChip" class="btn ghost bridge-chip" type="button" hidden></button>
         <button id="demoQuickBtn" class="btn ghost demo-quick" type="button" aria-pressed="true" title="演示模式开关">关闭演示</button>
         <button id="realOpsBtn" class="btn ghost real-ops-trigger" type="button" hidden
           aria-expanded="true" title="打开/关闭真实模式面板">真实模式面板</button>
@@ -224,7 +225,8 @@
                 <div class="real-mode-live" id="realModeLive"></div>
                 <div class="real-mode-agents" id="realModeAgents"></div>
                 <div class="real-mode-actions">
-                  <button type="button" class="primary" data-real-create-mission data-i18n="realModeCreateMission">创建真实任务</button>
+                  <button type="button" class="primary" data-real-use-local-ai data-i18n="realModeUseLocalAI">用本机 AI 开始</button>
+                  <button type="button" data-real-create-mission data-i18n="realModeCreateMission">创建真实任务</button>
                   <button type="button" data-real-open-missions data-i18n="realModeOpenMissions">打开任务中心</button>
                   <button type="button" data-real-open-external data-i18n="realModeManageAgents">管理外部 Agent</button>
                   <button type="button" data-real-open-ai data-i18n="realModeAiSetup">接入 AI</button>
@@ -381,6 +383,7 @@
   <script src="src/mission-live.js?v=1.29.1"></script>
   <script src="src/chat-hub.js?v=1.29.1"></script>
   <script src="src/missions.js?v=1.29.1"></script>
+  <script src="src/onboarding.js?v=1.29.1"></script>
   <script src="src/shell.js?v=1.29.1"></script>
   <script src="src/motion.js?v=1.29.1"></script>
   <script src="src/hud.js?v=1.29.1"></script>

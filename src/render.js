@@ -1286,6 +1286,8 @@
       if (real && !ext.length && !waitingPairs.length) {
         html += '<div class="team-real-empty"><b>' + esc(AO.t("realModeTeamTitle")) +
           '</b><p>' + esc(AO.t("realModeTeamEmpty")) + '</p>' +
+          '<button type="button" class="local-ai" data-real-use-local-ai>' +
+          esc(AO.t("realModeUseLocalAI")) + '</button>' +
           '<button type="button" data-real-open-external>' +
           esc(AO.t("realModeAddAgent")) + '</button></div>';
       }

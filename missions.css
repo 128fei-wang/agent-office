@@ -1224,6 +1224,18 @@ html[data-theme="day"] .mission-next-card > b { color: #263a43; }
   border-radius: 5px; background: rgba(85, 214, 194, 0.1); color: #baf8ee;
   font: inherit; font-size: 8px; cursor: pointer;
 }
+.mission-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px;
+}
+.mission-real-empty button.primary {
+  border-color: rgba(85, 214, 194, 0.62);
+  background: linear-gradient(180deg, rgba(85, 214, 194, 0.26), rgba(85, 214, 194, 0.12));
+  color: #eafffb;
+  font-weight: 700;
+}
 html[data-theme="day"] .mission-real-mode-note {
   border-color: #e2c98d;
   background: #fff6e5;

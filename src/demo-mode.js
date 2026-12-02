@@ -276,11 +276,11 @@
         '</b><p>' + esc(AO.t("realModeOnboardIntro")) + '</p></div>' +
         '<div class="real-onboard-steps">' +
         step(1, AO.t("realModeOnboardStep1"), AO.t("realModeOnboardStep1Hint"),
-          "open-external", AO.t("realModeOnboardGo")) +
-        step(2, AO.t("realModeOnboardStep2"), AO.t("realModeOnboardStep2Hint"),
           "open-ai", AO.t("realModeOnboardGo")) +
+        step(2, AO.t("realModeOnboardStep2"), AO.t("realModeOnboardStep2Hint"),
+          "use-local-ai", AO.t("realModeOnboardGo")) +
         step(3, AO.t("realModeOnboardStep3"), AO.t("realModeOnboardStep3Hint"),
-          "", "", true) +
+          "open-external", AO.t("realModeOnboardGo")) +
         '</div>';
     },
 
@@ -334,6 +334,12 @@
       } catch (err) {}
     },
 
+    async useLocalAI() {
+      if (AO.Onboarding) return AO.Onboarding.useLocalAI();
+      this.openAI();
+      return false;
+    },
+
     openExternal() {
       const view = renderer();
       if (view && view.external) view.external.open();
@@ -378,6 +384,11 @@
     const ai = event.target.closest("[data-real-open-ai]");
     if (ai) {
       DemoMode.openAI();
+      return;
+    }
+    const local = event.target.closest("[data-real-use-local-ai]");
+    if (local) {
+      DemoMode.useLocalAI();
       return;
     }
     const external = event.target.closest("[data-real-open-external]");

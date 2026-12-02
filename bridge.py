@@ -1197,6 +1197,26 @@ def mission_provider_candidates(preferred=""):
     return order
 
 
+def ensure_real_mode_provider_agents():
+    """Give real mode a usable team when a model is already configured.
+
+    The first mission in real mode previously failed with "connect an external
+    agent first" even though the local model was ready. A configured provider
+    is a managed local agent; materialise it before planning/creating a
+    mission so the empty state is a path forward, not a dead end.
+    """
+    created = False
+    for provider_id in mission_provider_candidates():
+        try:
+            _, was_created = ensure_provider_agent(provider_id)
+            created = created or was_created
+        except Exception:
+            continue
+    if created:
+        save_state()
+    return created
+
+
 def _extract_json_object(raw):
     start = raw.find("{")
     while start >= 0:
@@ -5019,6 +5039,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/missions/recommend":
                 directory = mission_agent_directory()
+                if body.get("realOnly") and not any(
+                        a.get("source") == "external" for a in directory):
+                    ensure_real_mode_provider_agents()
+                    directory = mission_agent_directory()
                 with MISSION_STORE.lock:
                     result = MISSION_STORE.recommend(directory, body)
                 self.send_json({"ok": True, **result})
@@ -5030,6 +5054,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(cached["body"], cached["status"])
                     return
                 directory = mission_agent_directory()
+                if body.get("realOnly") and not any(
+                        a.get("source") == "external" for a in directory):
+                    ensure_real_mode_provider_agents()
+                    directory = mission_agent_directory()
                 with MISSION_STORE.lock:
                     mission = MISSION_STORE.create_mission(body, directory)
                     provider_id = str(body.get("providerId") or "")

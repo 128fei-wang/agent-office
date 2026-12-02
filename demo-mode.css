@@ -627,6 +627,19 @@ html[data-demo="off"] .stage-viewport {
   line-height: 1.55;
 }
 
+.team-real-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.team-real-empty button.local-ai {
+  border-color: rgba(85, 214, 194, 0.55);
+  background: linear-gradient(180deg, rgba(85, 214, 194, 0.24), rgba(85, 214, 194, 0.1));
+  color: #eafffb;
+  font-weight: 700;
+}
+
 .real-feed-empty {
   padding: 18px 16px;
 }

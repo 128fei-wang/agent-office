@@ -39,11 +39,11 @@ No Node and no build step at runtime. The brand mark is a bundled local SVG/PNG;
 
 ## Quick start
 
-**Option 1: open the file**
+**Option 1: demo only (no install)**
 
-Double-click `index.html` in Chrome or Safari.
+Double-click `index.html` in Chrome or Safari. This is a **local simulation** only: no API key, no AI calls. Real missions, external agents and model setup require Option 2.
 
-**Option 2: local server (recommended)**
+**Option 2: full app (recommended)**
 
 ```bash
 cd agent-office
@@ -51,6 +51,8 @@ cd agent-office
 # app:    http://127.0.0.1:5173
 # bridge: http://127.0.0.1:8787
 ```
+
+If the page says “bridge offline / Failed to fetch”, you opened a local file or the service is not running. Run `./start.sh` and open `http://127.0.0.1:5173`.
 
 Or start both processes manually:
 

@@ -681,6 +681,19 @@
       if (opened) return;
       opened = true;
       try { localStorage.setItem("agent-office.guide-seen.v1", "1"); } catch (_) {}
+      // Never steal focus from someone already working. If a task form, AI
+      // setup, chat or another modal is open, the user has found the product;
+      // keep the guide one click away instead of interrupting them.
+      const active = document.activeElement;
+      const typing = active && (active.tagName === "INPUT" ||
+        active.tagName === "TEXTAREA" || active.isContentEditable);
+      const busy = !!document.querySelector(
+        ".mission-lab:not([hidden]), .ai-setup-root:not([hidden]), " +
+        ".external-modal:not([hidden]), .company-lab:not([hidden]), " +
+        ".update-modal:not([hidden]), .trace-lab:not([hidden]), .chat-window, " +
+        "#detailDrawer.open, .feature-modal-root:not([hidden])");
+      const boss = document.getElementById("bossTaskInput");
+      if (typing || busy || (boss && String(boss.value || "").trim())) return;
       featureShell.guide.open();
     }
     // The boot screen (z 500) and demo cinematic (z 900) sit above the guide
