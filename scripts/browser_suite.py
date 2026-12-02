@@ -90,7 +90,10 @@ def result_from_page(source):
     pre = html.unescape(pre_match.group(1)) if pre_match else ""
     if title == "FAIL" or title.startswith("ERROR") or re.search(r"^FAIL\s", pre, re.M):
         return False, title or "FAIL", pre
-    if title in PASS_TITLES or re.match(r"^TRACE\b.*DONE$", title):
+    # dev-trace is an informational capture, not a pass/fail assertion. Accept
+    # only its explicit TRACE <tick> DONE|NOTDONE titles; a broad `.*DONE$`
+    # would also accept unrelated titles such as "NOTDONE".
+    if title in PASS_TITLES or re.match(r"^TRACE \d+ (?:DONE|NOTDONE)$", title):
         return True, title, pre
     if "ALL CHECKS PASS" in pre:
         return True, title or "PASS", pre
