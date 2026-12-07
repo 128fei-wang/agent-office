@@ -1244,11 +1244,17 @@ class MissionStore:
         )}
         out["pinned"] = bool(conversation.get("pinned"))
         out["muted"] = bool(conversation.get("muted"))
+        out["imported"] = conversation.get("imported") or None
+        local_reply = conversation.get("localReply")
+        if local_reply is None:
+            local_reply = not bool(conversation.get("imported"))
+        out["localReply"] = bool(local_reply)
         out["readSeq"] = read_seq
         out["lastSeq"] = int(last.get("seq") or 0) if last else 0
         out["unreadCount"] = sum(
             1 for m in messages
-            if int(m.get("seq") or 0) > read_seq and m.get("senderType") == "agent")
+            if int(m.get("seq") or 0) > read_seq
+            and m.get("senderType") in ("agent", "assistant"))
         out["lastMessage"] = ({
             "id": last.get("id"), "seq": int(last.get("seq") or 0),
             "text": (last.get("text") or "")[:120],
@@ -2245,8 +2251,11 @@ class MissionStore:
         })
 
     def _append_message(self, conversation, data):
+        created_at = _text(data.get("createdAt"), 40)
+        if not created_at:
+            created_at = now_iso()
         message = {
-            "id": _mid("msg"),
+            "id": _text(data.get("id"), 80) or _mid("msg"),
             "seq": self._next_message(),
             "conversationId": conversation["id"],
             "missionId": conversation.get("missionId") or "",
@@ -2258,12 +2267,14 @@ class MissionStore:
             "meta": data.get("meta") if isinstance(data.get("meta"), dict) else {},
             "attachmentIds": _list(data.get("attachmentIds")),
             "usage": data.get("usage") if isinstance(data.get("usage"), dict) else {},
-            "createdAt": now_iso(),
+            "createdAt": created_at,
         }
         self.data["messages"].append(message)
         conversation["updatedAt"] = message["createdAt"]
-        if len(self.data["messages"]) > 5000:
-            self.data["messages"] = self.data["messages"][-5000:]
+        # Imported history can be much larger than a live session. Keep enough
+        # room for a full migration while still bounding a runaway local store.
+        if len(self.data["messages"]) > 20000:
+            self.data["messages"] = self.data["messages"][-20000:]
         return self.public_message(message)
 
     def post_message(self, conversation_id, body):
@@ -2380,6 +2391,132 @@ class MissionStore:
         })
         self._save()
         return self.public_conversation(conversation)
+
+    def import_conversation(self, body, directory):
+        """Create a conversation from an external archive without a system message.
+
+        The caller supplies a stable id so an interrupted migration can be
+        resumed; an existing id is left untouched and reported as not created.
+        Members are resolved against the live agent directory, so imported
+        identities can be adopted later by reconnecting the same agent id.
+        """
+        conversation_id = _text(body.get("id"), 80)
+        if not conversation_id:
+            raise MissionError("imported conversation id is required", "bad_id", 400)
+        existing = self.find_conversation(conversation_id)
+        if existing:
+            return {"conversation": self.public_conversation(existing),
+                    "created": False}
+        kind = str(body.get("kind") or "group")
+        if kind not in ("group", "direct"):
+            kind = "group"
+        member_ids = _list(body.get("memberIds"))
+        by_id = {agent["id"]: agent for agent in directory}
+        members = [by_id[item] for item in member_ids if item in by_id]
+        title = _text(body.get("title"), 120) or "Imported conversation"
+        created_at = _text(body.get("createdAt"), 40) or now_iso()
+        conversation = {
+            "id": conversation_id,
+            "kind": kind,
+            "title": title,
+            "missionId": "",
+            "members": members,
+            "pinned": False,
+            "muted": False,
+            "readSeq": 0,
+            "localReply": False,
+            "createdAt": created_at,
+            "updatedAt": _text(body.get("updatedAt"), 40) or created_at,
+            "imported": {
+                "source": _text(body.get("source"), 40) or "import",
+                "ref": _text(body.get("ref"), 160),
+                "importedAt": now_iso(),
+            },
+        }
+        self.data["conversations"].append(conversation)
+        self._save()
+        return {"conversation": self.public_conversation(conversation),
+                "created": True}
+
+    def import_messages(self, conversation_id, rows):
+        """Append archived messages, preserving original times and ids.
+
+        Imported messages bypass the live sender-membership check on purpose:
+        they are historical records, not new posts. Re-running is idempotent
+        because an existing message id is skipped.
+        """
+        conversation = self.find_conversation(conversation_id)
+        if not conversation:
+            raise MissionError("conversation not found", "not_found", 404)
+        existing_ids = {m.get("id") for m in self.data["messages"]}
+        imported = 0
+        skipped = 0
+        last_seq = int(conversation.get("readSeq") or 0)
+        newest = ""
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            message_id = _text(row.get("id"), 80)
+            if message_id and message_id in existing_ids:
+                skipped += 1
+                continue
+            text = _text(row.get("text"), 8000)
+            if not text:
+                skipped += 1
+                continue
+            sender_type = str(row.get("senderType") or "agent")
+            if sender_type not in ("boss", "agent", "system"):
+                sender_type = "agent"
+            message = self._append_message(conversation, {
+                "id": message_id or None,
+                "senderId": row.get("senderId"),
+                "senderName": row.get("senderName"),
+                "senderType": sender_type,
+                "type": str(row.get("type") or "text"),
+                "text": text,
+                "meta": row.get("meta"),
+                "createdAt": row.get("createdAt"),
+            })
+            imported += 1
+            last_seq = int(message.get("seq") or last_seq)
+            if str(message.get("createdAt") or "") > newest:
+                newest = message.get("createdAt") or ""
+            if message_id:
+                existing_ids.add(message_id)
+        if imported:
+            # Imported history is archive context, not unread work.
+            conversation["readSeq"] = last_seq
+            if newest:
+                conversation["updatedAt"] = newest
+            self._save()
+        return {"imported": imported, "skipped": skipped, "lastSeq": last_seq}
+
+    def post_assistant_message(self, conversation_id, text, provider="", model=""):
+        """Post an explicit local-assistant reply under its own identity.
+
+        It must never borrow an imported agent's name: the UI and audit trail
+        need to distinguish a local model answer from a real external agent.
+        """
+        conversation = self.find_conversation(conversation_id)
+        if not conversation:
+            raise MissionError("conversation not found", "not_found", 404)
+        text = _text(text, 8000)
+        if not text:
+            raise MissionError("assistant reply is empty", "empty_message", 400)
+        message = self._append_message(conversation, {
+            "senderId": "local-assistant",
+            "senderName": "本地助手" + ((" · " + provider) if provider else ""),
+            "senderType": "assistant",
+            "type": "text",
+            "text": text,
+            "meta": {
+                "localAssistant": True,
+                "provider": provider,
+                "model": model,
+            },
+        })
+        self._save()
+        return self.public_message(message)
 
     def list_conversations(self, mission_id="", kind=""):
         rows = []

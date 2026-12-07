@@ -19,6 +19,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import uuid
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1236,6 +1237,105 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(status, 200)
         status, _ = self.request("/pair/%s" % pair["code"])
         self.assertEqual(status, 404)
+
+    def test_clawchat_import_is_idempotent_and_readable_by_member(self):
+        suffix = uuid.uuid4().hex[:8]
+        agent_id = "cc-usr-" + suffix
+        conversation_id = "cc-cnv-" + suffix
+        payload = {
+            "agents": [{
+                "id": agent_id, "name": "Migrated Agent", "runtime": "clawchat",
+                "role": "engineer", "skills": ["edit", "test"],
+            }],
+            "conversations": [{
+                "id": conversation_id, "kind": "group", "title": "Migrated " + suffix,
+                "memberIds": [agent_id],
+                "createdAt": "2026-01-01T00:00:00Z",
+                "updatedAt": "2026-01-01T00:01:00Z",
+                "source": "clawchat", "ref": "cnv-" + suffix,
+            }],
+            "messages": [{
+                "id": "cc-msg-" + suffix, "conversationId": conversation_id,
+                "senderId": agent_id, "senderName": "Migrated Agent",
+                "senderType": "agent", "type": "text",
+                "text": "接续历史消息", "createdAt": "2026-01-01T00:00:30Z",
+            }],
+        }
+        try:
+            status, data = self.request("/migrations/clawchat", "POST", payload)
+            self.assertEqual(status, 201, data)
+            result = data["result"]
+            self.assertEqual(result["conversations"]["created"], 1)
+            self.assertEqual(result["messages"]["imported"], 1)
+            status, again = self.request("/migrations/clawchat", "POST", payload)
+            self.assertEqual(status, 201, again)
+            self.assertEqual(again["result"]["conversations"]["created"], 0)
+            self.assertEqual(again["result"]["messages"]["imported"], 0)
+            self.assertEqual(again["result"]["messages"]["skipped"], 1)
+            status, conversation = self.request("/conversations/" + conversation_id)
+            self.assertEqual(status, 200, conversation)
+            self.assertEqual(conversation["conversation"]["messageCount"], 1)
+            self.assertEqual(
+                conversation["conversation"]["imported"]["source"], "clawchat")
+            self.assertFalse(conversation["conversation"]["localReply"])
+            status, posted = self.request(
+                "/conversations/" + conversation_id + "/messages", "POST",
+                {"senderType": "boss", "type": "text",
+                 "text": "这条应该走本地代答按钮"})
+            self.assertEqual(status, 201, posted)
+            self.assertFalse(posted["replyPending"])
+            status, rows = self.request(
+                "/conversations/" + conversation_id + "/messages")
+            self.assertEqual(status, 200, rows)
+            texts = [row.get("text") or "" for row in rows["messages"]]
+            self.assertTrue(any("没有真实 Agent 在线" in text for text in texts), texts)
+            status, local = self.request(
+                "/conversations/" + conversation_id + "/local-reply", "POST", {})
+            self.assertEqual(status, 201, local)
+            assistant = local["message"]
+            self.assertEqual(assistant["senderId"], "local-assistant")
+            self.assertEqual(assistant["senderType"], "assistant")
+            self.assertTrue(assistant["meta"]["localAssistant"])
+            self.assertIn("本地助手", assistant["senderName"])
+            mcp = {
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "agent_office_read_messages",
+                            "arguments": {"conversationId": conversation_id}},
+            }
+            status, result = self.request("/mcp?agentId=" + agent_id, "POST", mcp)
+            self.assertEqual(status, 200, result)
+            body = json.loads(result["result"]["content"][0]["text"])
+            self.assertEqual(body["messages"][0]["text"], "接续历史消息")
+            self.assertEqual(body["messages"][0]["createdAt"], "2026-01-01T00:00:30Z")
+        finally:
+            self.request("/conversations/" + conversation_id, "DELETE")
+            self.request("/agents/" + agent_id, "DELETE")
+
+    def test_pair_code_can_adopt_imported_agent(self):
+        suffix = uuid.uuid4().hex[:8]
+        agent_id = "cc-adopt-" + suffix
+        status, created = self.request("/agents", "POST", {
+            "id": agent_id, "name": "Imported Worker", "runtime": "clawchat",
+            "role": "engineer", "skills": ["edit"],
+        })
+        self.assertEqual(status, 200, created)
+        try:
+            status, pair = self.request("/pair/code", "POST", {
+                "adoptAgentId": agent_id,
+            })
+            self.assertEqual(status, 200, pair)
+            self.assertEqual(pair["pair"]["adoptAgentId"], agent_id)
+            # The setup message tells the agent to claim without a browser
+            # session; the one-time code is the credential.
+            status, claimed = self.anon_request(
+                "/pair/%s/claim" % pair["pair"]["code"], "POST",
+                {"name": "Imported Worker", "runtime": "claude",
+                 "skills": ["edit", "test"]})
+            self.assertEqual(status, 200, claimed)
+            self.assertEqual(claimed["agent"]["id"], agent_id)
+            self.assertEqual(claimed["agent"]["runtime"], "claude")
+        finally:
+            self.request("/agents/" + agent_id, "DELETE")
 
     def test_cannot_cancel_claimed_pair(self):
         pair = self.make_pair()

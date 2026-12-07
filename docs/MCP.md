@@ -63,6 +63,7 @@ Supported JSON-RPC methods:
 | `agent_office_upload_deliverable` | attach a text deliverable to a task assigned to this MCP identity |
 | `agent_office_send_message` | send a chat message as the MCP identity |
 | `agent_office_list_conversations` | conversations containing the MCP identity |
+| `agent_office_read_messages` | read messages in a member conversation, with `since` for incremental polling |
 
 The MCP agent still has to be a member of a conversation to send a message and
 must be the assignee of a task to report on it. The existing mission rules

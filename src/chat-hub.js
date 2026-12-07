@@ -916,7 +916,13 @@
         '<button type="button" data-chat-quick="decision">' + icon("quote", 13) +
         esc(this.t("chatQuickDecision", "请求拍板")) + "</button>" +
         '<button type="button" data-chat-quick="files">' + icon("clip", 13) +
-        esc(this.t("chatQuickFiles", "上传文件")) + "</button></div>";
+        esc(this.t("chatQuickFiles", "上传文件")) + "</button>" +
+        (this.active && this.active.localReply === false ?
+          '<button type="button" data-chat-quick="local" title="' +
+          esc(this.t("chatQuickLocalHint", "用本机模型回答上一条老板消息，不冒用 Agent 身份")) +
+          '">' + icon("sparkle", 13) +
+          esc(this.t("chatQuickLocal", "本地代答")) + "</button>" : "") +
+        "</div>";
       return '<div class="chat-composer-wrap">' + reply + quick +
         (pending ? '<div class="chat-pending-files" id="chatPendingFiles">' + pending + "</div>" : "") +
         '<form class="chat-composer" id="chatSendForm">' +
@@ -1831,6 +1837,10 @@
         if (file) file.click();
         return;
       }
+      if (kind === "local") {
+        this.requestLocalReply();
+        return;
+      }
       const input = this.root.querySelector("#chatDraft");
       if (!input) return;
       const text = kind === "decision" ?
@@ -1841,6 +1851,40 @@
       input.dispatchEvent(new Event("input", { bubbles: true }));
       try { input.setSelectionRange(input.value.length, input.value.length); } catch (err) {}
       input.focus();
+    }
+
+    async requestLocalReply() {
+      if (!this.active || this.localReplying) return;
+      const conversationId = this.active.id;
+      this.localReplying = true;
+      this.toast(this.t("chatLocalReplying", "本地助手正在回复…"));
+      try {
+        const res = await this.api(
+          "/conversations/" + encodeURIComponent(conversationId) + "/local-reply",
+          { method: "POST", body: JSON.stringify({}) },
+          90000
+        );
+        const message = res.message;
+        if (!message || !this.active || this.active.id !== conversationId) return;
+        if (!this.messages.some((row) => row.id === message.id)) this.messages.push(message);
+        this.lastSeq = Math.max(this.lastSeq, Number(message.seq) || 0);
+        this.active.lastSeq = this.lastSeq;
+        this.active.updatedAt = message.createdAt || this.active.updatedAt;
+        this.active.lastMessage = {
+          id: message.id, seq: message.seq, text: message.text,
+          senderId: message.senderId, senderName: message.senderName,
+          senderType: message.senderType, type: message.type,
+          attachmentCount: 0, createdAt: message.createdAt
+        };
+        this.renderMessages(true);
+        this.renderConversationList();
+        this.markRead();
+      } catch (err) {
+        this.toast(this.t("chatLocalReplyFailed", "本地代答失败：{error}",
+          { error: (err && err.message) || err }));
+      } finally {
+        this.localReplying = false;
+      }
     }
 
     onClick(event) {

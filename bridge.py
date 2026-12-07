@@ -1234,6 +1234,85 @@ def ensure_real_mode_provider_agents():
     return created
 
 
+def import_clawchat(payload):
+    """Import archived chats and external agent profiles in one call.
+
+    The CLI sends stable ids and original timestamps. Agents are created or
+    refreshed first so conversation members can resolve against the directory;
+    conversations and their messages are then appended idempotently. Errors on
+    one row are collected instead of aborting the rest of the batch.
+    """
+    if not MISSION_STORE:
+        raise ValueError("mission store is not available")
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be an object")
+    agent_rows = payload.get("agents") if isinstance(payload.get("agents"), list) else []
+    conversation_rows = (payload.get("conversations")
+                         if isinstance(payload.get("conversations"), list) else [])
+    message_rows = payload.get("messages") if isinstance(payload.get("messages"), list) else []
+    errors = []
+    created_agents = 0
+    updated_agents = 0
+    with LOCK:
+        for row in agent_rows:
+            if not isinstance(row, dict):
+                continue
+            agent_id = str(row.get("id") or "").strip()[:80]
+            if not agent_id:
+                errors.append("agent row without id")
+                continue
+            existed = bool(find_agent(agent_id))
+            try:
+                create_agent_from_payload(row, agent_id)
+            except ValueError as exc:
+                errors.append("agent " + agent_id + ": " + str(exc)[:160])
+                continue
+            if existed:
+                updated_agents += 1
+            else:
+                created_agents += 1
+        if agent_rows:
+            save_state()
+    directory = mission_agent_directory()
+    created_conversations = 0
+    imported_messages = 0
+    skipped_messages = 0
+    by_conversation = {}
+    for row in message_rows:
+        if not isinstance(row, dict):
+            continue
+        conversation_id = str(row.get("conversationId") or "").strip()[:80]
+        if not conversation_id:
+            errors.append("message row without conversationId")
+            continue
+        by_conversation.setdefault(conversation_id, []).append(row)
+    with MISSION_STORE.lock:
+        for row in conversation_rows:
+            if not isinstance(row, dict):
+                continue
+            try:
+                result = MISSION_STORE.import_conversation(row, directory)
+            except missions.MissionError as exc:
+                errors.append("conversation " + str(row.get("id") or "?") + ": " + str(exc)[:160])
+                continue
+            if result.get("created"):
+                created_conversations += 1
+        for conversation_id, rows in by_conversation.items():
+            try:
+                result = MISSION_STORE.import_messages(conversation_id, rows)
+            except missions.MissionError as exc:
+                errors.append("messages " + conversation_id + ": " + str(exc)[:160])
+                continue
+            imported_messages += int(result.get("imported") or 0)
+            skipped_messages += int(result.get("skipped") or 0)
+    return {
+        "agents": {"created": created_agents, "updated": updated_agents},
+        "conversations": {"created": created_conversations},
+        "messages": {"imported": imported_messages, "skipped": skipped_messages},
+        "errors": errors[:30],
+    }
+
+
 def _extract_json_object(raw):
     start = raw.find("{")
     while start >= 0:
@@ -3096,6 +3175,14 @@ MCP_TOOLS = [
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
+        "name": "agent_office_read_messages",
+        "description": "Read messages from a conversation the MCP agent belongs to.",
+        "inputSchema": {"type": "object", "properties": {
+            "conversationId": {"type": "string"},
+            "since": {"type": "integer", "description": "Return messages with seq greater than this."},
+        }, "required": ["conversationId"], "additionalProperties": False},
+    },
+    {
         "name": "agent_office_submit_evidence",
         "description": "Submit a run's completion claim. Requires the run-scoped "
                        "AGENT_OFFICE_RUN_TOKEN header; the bridge recomputes all "
@@ -3275,6 +3362,24 @@ def mcp_tool_call(agent_id, agent, name, arguments, identity_verified=False,
         rows = [c for c in MISSION_STORE.list_conversations()
                 if any(m.get("id") == agent_id for m in c.get("members", []))]
         return mcp_text_result({"conversations": rows})
+    if name == "agent_office_read_messages":
+        conversation_id = str(args.get("conversationId") or "").strip()
+        conversation = MISSION_STORE.find_conversation(conversation_id)
+        if not conversation:
+            return mcp_text_result({"ok": False, "error": "conversation not found"}, True)
+        if not any(m.get("id") == agent_id for m in conversation.get("members", [])):
+            return mcp_text_result(
+                {"ok": False, "error": "agent is not a member of this conversation"}, True)
+        try:
+            since = int(args.get("since") or 0)
+        except (TypeError, ValueError):
+            since = 0
+        rows = MISSION_STORE.list_messages(conversation_id, since)
+        return mcp_text_result({
+            "conversation": MISSION_STORE.public_conversation(conversation),
+            "messages": rows[-200:],
+            "lastSeq": max([int(m.get("seq") or 0) for m in rows] or [since]),
+        })
     return mcp_text_result({"ok": False, "error": "unknown tool: " + name}, True)
 
 
@@ -3635,13 +3740,16 @@ def pair_setup_markdown(base: str, pair: dict) -> str:
     exp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(pair["expiresAt"]))
     role_line = ("- Role: `" + str(pair.get("roleId")) + "` (claim binds the existing role slot)\n"
                  if pair.get("roleId") else "")
+    adopt_line = ("- Reconnect identity: `" + str(pair.get("adoptAgentId")) +
+                  "` (claim reuses this archived profile and its conversations)\n"
+                  if pair.get("adoptAgentId") else "")
     return (
         "# Agent Office · External Agent Pairing\n\n"
         "You are connecting an external agent to Agent Office.\n\n"
         "- Bridge: `" + base + "`\n"
         "- Connect code: `" + code + "`\n"
         "- Expires: " + exp + " (one-time)\n"
-        + role_line + "\n"
+        + role_line + adopt_line + "\n"
         "## 1. Claim this identity\n\n"
         "```bash\n"
         "curl -X POST " + base + "/pair/" + code + "/claim \\\n"
@@ -3672,7 +3780,13 @@ def pair_setup_markdown(base: str, pair: dict) -> str:
         "curl -X PATCH " + base + "/assignments/<assignment-id> \\\n"
         "  -H 'Content-Type: application/json' \\\n"
         "  -d '{\"status\":\"completed\",\"progress\":100,\"result\":\"done\",\"evidence\":[\"tests/12-passed\"]}'\n"
-        "```\n"
+        "```\n\n"
+        "## 6. Chat rooms\n\n"
+        "MCP tools are available at `" + base + "/mcp?agentId=<agent-id>`. Use\n"
+        "`agent_office_list_conversations`, `agent_office_read_messages` and\n"
+        "`agent_office_send_message` to continue imported project groups. Pass the\n"
+        "last seen `seq` as `since` when polling for new messages. An adopted agent\n"
+        "is already a member of the conversations it had in the source archive.\n"
     )
 
 
@@ -4714,6 +4828,23 @@ class Handler(BaseHTTPRequestHandler):
         visible = self._visible_mission_ids()
         return visible is None or mission_id in visible
 
+    def _can_read_conversation(self, conversation):
+        """Conversation access for agents: mission membership or chat membership.
+
+        Imported project groups are standalone conversations without a mission
+        id; their agent members still need to read the archive to continue work.
+        """
+        if self.browser:
+            return True
+        if not self.agent:
+            return False
+        visible = self._visible_mission_ids()
+        if visible is None or conversation.get("missionId") in visible:
+            return True
+        agent_id = self.agent.get("id")
+        return any(m.get("id") == agent_id
+                   for m in conversation.get("members") or [])
+
     def _require_browser_write(self):
         """Mission/company writes are browser-only. Agents act through /mcp,
         never raw REST. Returns True if allowed, otherwise sends the error."""
@@ -5224,6 +5355,20 @@ class Handler(BaseHTTPRequestHandler):
                         body, mission_agent_directory())
                 self.send_json({"ok": True, "conversation": conversation}, 201)
                 return
+            if path.startswith("/conversations/") and path.endswith("/local-reply"):
+                conversation_id = path.split("/")[2]
+                try:
+                    message = run_local_assistant_reply(
+                        conversation_id, str(body.get("text") or ""))
+                except ValueError as exc:
+                    text = str(exc)
+                    status = 404 if "not found" in text else (
+                        409 if "already replying" in text else (
+                            503 if "not configured" in text else 502))
+                    self.send_json({"error": text, "code": "local_reply_failed"}, status)
+                    return
+                self.send_json({"ok": True, "message": message}, 201)
+                return
             if path.startswith("/conversations/") and path.endswith("/messages"):
                 conversation_id = path.split("/")[2]
                 with MISSION_STORE.lock:
@@ -5511,8 +5656,11 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 conversations = MISSION_STORE.list_conversations(mission_id, kind)
                 if visible is not None:
-                    conversations = [c for c in conversations
-                                     if c.get("missionId") in visible]
+                    conversations = [
+                        c for c in conversations
+                        if c.get("missionId") in visible
+                        or any(m.get("id") == caller for m in c.get("members") or [])
+                    ]
                 record_read("conversations", caller, mission_id)
                 self.send_json({"conversations": conversations})
                 return
@@ -5704,7 +5852,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not conversation:
                         self.send_json({"error": "conversation not found"}, 404)
                         return
-                    if visible is not None and conversation.get("missionId") not in visible:
+                    if not self._can_read_conversation(conversation):
                         self.send_json({"error": "not a member of this mission",
                                         "code": "forbidden"}, 403)
                         return
@@ -5725,7 +5873,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not conversation:
                     self.send_json({"error": "conversation not found"}, 404)
                     return
-                if visible is not None and conversation.get("missionId") not in visible:
+                if not self._can_read_conversation(conversation):
                     self.send_json({"error": "not a member of this mission",
                                     "code": "forbidden"}, 403)
                     return
@@ -5936,12 +6084,26 @@ class Handler(BaseHTTPRequestHandler):
         # Everything past /mcp is a browser-facing write surface (missions,
         # memories, conversations, approvals, providers, updates, company,
         # messages, assignments, pairing). Agents act through /mcp, never raw
-        # REST, so these require a trusted browser Origin. The two agent-facing
-        # write endpoints (/events, /agents/<id>/heartbeat) are deliberately
-        # exempt: they only accept a known agent id and expose no read data.
-        agent_write = path == "/events" or (
-            path.startswith("/agents/") and path.endswith("/heartbeat"))
+        # REST, so these require a trusted browser Origin. Three agent-facing
+        # write endpoints are deliberately exempt: /events and
+        # /agents/<id>/heartbeat only accept a known agent id and expose no read
+        # data; /pair/<code>/claim is the documented setup step an agent runs
+        # itself, and the one-time code is the credential.
+        agent_write = (path == "/events" or
+                       (path.startswith("/agents/") and path.endswith("/heartbeat")) or
+                       (path.startswith("/pair/") and path.endswith("/claim")))
         if not agent_write and not self._require_browser_write():
+            return
+        if path == "/migrations/clawchat":
+            try:
+                result = import_clawchat(body)
+            except ValueError as exc:
+                self.send_json({"error": str(exc), "code": "bad_import"}, 400)
+                return
+            except missions.MissionError as exc:
+                self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+                return
+            self.send_json({"ok": True, "result": result}, 201)
             return
         if path == "/memories":
             if not MISSION_STORE:
@@ -6007,6 +6169,8 @@ class Handler(BaseHTTPRequestHandler):
                 code = new_pair_code()
                 expires_at = time.time() + 30 * 60
                 role_id = str(body.get("roleId") or "")[:40]
+                adopt_agent_id = str(body.get("adoptAgentId") or "")[:80]
+                adopt_agent = None
                 role_name = ""
                 if role_id:
                     company = STATE.get("company")
@@ -6017,6 +6181,13 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     role_name = str(role.get("titleZh") if (company or {}).get("language") != "en"
                                     else role.get("titleEn"))[:80]
+                if adopt_agent_id:
+                    adopt_agent = find_agent(adopt_agent_id)
+                    if not adopt_agent:
+                        self.send_json({"error": "unknown agent to reconnect"}, 404)
+                        return
+                    if not role_name:
+                        role_name = str(adopt_agent.get("name") or adopt_agent_id)[:80]
                 pair = {
                     "code": code,
                     "createdAt": now_iso(),
@@ -6024,6 +6195,7 @@ class Handler(BaseHTTPRequestHandler):
                     "status": "pending",
                     "agentId": None,
                     "roleId": role_id or None,
+                    "adoptAgentId": adopt_agent_id or None,
                     "nameHint": str(body.get("nameHint") or role_name or "")[:40],
                 }
                 STATE.setdefault("pairs", []).append(pair)
@@ -6071,6 +6243,24 @@ class Handler(BaseHTTPRequestHandler):
                         STATE["agents"].append(agent)
                     agent["name"] = name
                     agent["runtime"] = str(body.get("runtime") or "role-slot")[:40]
+                    agent["endpoint"] = str(body.get("endpoint") or "")[:300]
+                    if isinstance(body.get("skills"), list) and body["skills"]:
+                        agent["skills"] = body["skills"]
+                    if body.get("note"):
+                        agent["note"] = str(body["note"])[:300]
+                    agent["lastSeen"] = now_iso()
+                    agent["lastSeenTs"] = time.time()
+                elif pair.get("adoptAgentId"):
+                    # Reconnect an identity imported from an archive (for
+                    # example a ClawChat migration). Only a code generated by
+                    # the browser can name the id, so this is an authorized
+                    # adoption, never a body-supplied takeover.
+                    agent = find_agent(pair["adoptAgentId"])
+                    if not agent:
+                        self.send_json({"error": "agent to reconnect no longer exists"}, 409)
+                        return
+                    agent["name"] = name
+                    agent["runtime"] = str(body.get("runtime") or agent.get("runtime") or "external")[:40]
                     agent["endpoint"] = str(body.get("endpoint") or "")[:300]
                     if isinstance(body.get("skills"), list) and body["skills"]:
                         agent["skills"] = body["skills"]
@@ -6496,6 +6686,36 @@ def _mission_scheduler_loop():
                         error="scheduled start failed: " + str(exc)[:300],
                         finishedAt=now_iso())
 
+def _member_online(member):
+    agent = find_agent(str(member.get("id") or ""))
+    if agent:
+        return online(agent)
+    return (str(member.get("source") or "") == "external"
+            and bool(member.get("online")))
+
+
+def _conversation_has_online_agent(conversation):
+    return any(_member_online(member)
+               for member in conversation.get("members") or [])
+
+
+def _post_no_agent_notice(conversation):
+    """Tell the boss why no reply was generated, at most once per 10 minutes."""
+    now = time.time()
+    last = float(conversation.get("noAgentNoticeAt") or 0)
+    if now - last < 600:
+        return
+    conversation["noAgentNoticeAt"] = now
+    MISSION_STORE._append_message(conversation, {
+        "senderId": "system", "senderName": "System", "senderType": "system",
+        "type": "system",
+        "text": "当前没有真实 Agent 在线，本条未生成代答。"
+                "需要本机模型代答时，点输入框上方的「本地代答」。",
+        "meta": {"noAgentNotice": True},
+    })
+    MISSION_STORE._save()
+
+
 def _chat_reply_member(conversation, text):
     members = conversation.get("members") or []
     if not members:
@@ -6608,6 +6828,81 @@ def _chat_reply_worker(conversation_id, trigger_text):
             CHAT_REPLY_ACTIVE.discard(conversation_id)
 
 
+LOCAL_REPLY_LOCK = threading.Lock()
+LOCAL_REPLY_ACTIVE = set()
+
+
+def run_local_assistant_reply(conversation_id, trigger_text=""):
+    """Generate one explicit local-assistant reply under its own identity."""
+    if not MISSION_STORE:
+        raise ValueError("mission store is not available")
+    with LOCAL_REPLY_LOCK:
+        if conversation_id in LOCAL_REPLY_ACTIVE:
+            raise ValueError("local assistant is already replying")
+        LOCAL_REPLY_ACTIVE.add(conversation_id)
+    try:
+        with MISSION_STORE.lock:
+            conversation = MISSION_STORE.find_conversation(conversation_id)
+            if not conversation:
+                raise ValueError("conversation not found")
+            rows = MISSION_STORE.list_messages(conversation_id)
+            mission = MISSION_STORE.find_mission(conversation.get("missionId") or "")
+        if not str(trigger_text or "").strip():
+            for row in reversed(rows):
+                if row.get("senderType") == "boss" and str(row.get("text") or "").strip():
+                    trigger_text = str(row.get("text") or "")
+                    break
+        trigger_text = str(trigger_text or "").strip()
+        history = []
+        for row in rows[-12:]:
+            if not row.get("text"):
+                continue
+            who = row.get("senderName") or ("老板" if row.get("senderType") == "boss" else "Agent")
+            history.append(who + "： " + str(row.get("text"))[:500])
+        candidates = mission_provider_candidates()
+        if not candidates:
+            raise ValueError("no local model provider is configured")
+        provider_id = candidates[0]
+        language = "中文" if re.search(r"[一-鿿]", trigger_text or "") else "the user's language"
+        system = (
+            "你是 Agent Office 的本地助手。你不是群里的任何 Agent，"
+            "不要冒用他们的名字、身份或工作记录。"
+            "请用 " + language + " 简洁回复，通常 1-4 句，直接给出判断、下一步或需要老板决定的事项。"
+            "明确说明你是本地模型代答；不要编造已经执行过的操作、文件修改或外部调用；"
+            "技术问题自己给方案，不要把技术问题原样抛回给老板；不要索要或输出 API Key。"
+        )
+        prompt = (
+            "最近的对话记录：\n" + "\n".join(history[-10:]) +
+            "\n\n老板刚刚说：\n" +
+            (trigger_text[:2000] if trigger_text else "请总结当前群内状态，并指出需要老板决定的事项。") +
+            "\n\n请以本地助手的身份回复老板，不要冒充群里的 Agent。"
+        )
+        started = time.time()
+        try:
+            result = provider_chat(provider_id, prompt, system=system, max_tokens=700)
+        except Exception as exc:
+            _record_model_call(provider_id, "local-chat", mission, None,
+                               agent_id="local-assistant", agent_name="本地助手",
+                               prompt_chars=len(prompt), system_chars=len(system),
+                               started_at=started, error=str(exc)[:300])
+            raise ValueError("local model call failed: " + str(exc)[:180])
+        reply = str(result.get("text") or "").strip()[:4000]
+        if not reply:
+            raise ValueError("local model returned an empty reply")
+        _record_model_call(provider_id, "local-chat", mission, None,
+                           agent_id="local-assistant", agent_name="本地助手",
+                           prompt_chars=len(prompt), system_chars=len(system),
+                           result=result, started_at=started)
+        model = str(result.get("model") or "")
+        with MISSION_STORE.lock:
+            message = MISSION_STORE.post_assistant_message(
+                conversation_id, reply, provider=provider_id, model=model)
+        return message
+    finally:
+        with LOCAL_REPLY_LOCK:
+            LOCAL_REPLY_ACTIVE.discard(conversation_id)
+
+
 def queue_chat_reply(conversation_id, message):
     if not conversation_id or not message:
         return False
@@ -6618,6 +6913,21 @@ def queue_chat_reply(conversation_id, message):
     text = str(message.get("text") or "").strip()
     if not text:
         return False
+    with MISSION_STORE.lock:
+        conversation = MISSION_STORE.find_conversation(conversation_id)
+        if not conversation:
+            return False
+        # A real online agent will answer from its own runtime. Generating a
+        # local model reply as well would put words in its mouth and produce a
+        # second, conflicting answer.
+        if _conversation_has_online_agent(conversation):
+            return False
+        allow_local = conversation.get("localReply")
+        if allow_local is None:
+            allow_local = not bool(conversation.get("imported"))
+        if not allow_local:
+            _post_no_agent_notice(conversation)
+            return False
     with CHAT_REPLY_LOCK:
         if conversation_id in CHAT_REPLY_ACTIVE:
             return False

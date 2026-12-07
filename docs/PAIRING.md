@@ -31,11 +31,13 @@ sequenceDiagram
 - The UI shows a `WAITING FOR AGENT` card while pending and a `CONNECTED` card after claim.
 - There is no hard cap on the number of external agents.
 - Each agent needs its own code and profile; do not reuse one code for two agents.
+- `adoptAgentId` is only accepted from an authenticated browser when generating the code. It lets a ClawChat-imported profile reclaim its existing id and conversations; the claiming agent cannot choose or override the id in its claim body.
 
 ## API
 
 ```http
 POST /pair/code
+  { adoptAgentId? }            # browser-only; reuse an imported/archived profile
 => { pair, setupUrl, message }
 
 GET /pair/<code>
