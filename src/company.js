@@ -210,7 +210,8 @@
       try {
         if (new URLSearchParams(window.location.search).get("noStream") === "1") return;
       } catch (err) {}
-      const url = this.external.bridgeUrl.replace(/\/+$/, "") + "/stream?since=" + this.lastMessageId;
+      const url = this.external.bridgeUrl.replace(/\/+$/, "") + "/stream?since=" + this.lastMessageId +
+        (window.__aoSessionQS ? window.__aoSessionQS() : "");
       try {
         this.stream = new EventSource(url);
         this.stream.addEventListener("message", (event) => {

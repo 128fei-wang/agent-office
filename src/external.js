@@ -325,7 +325,10 @@
 
     async request(path, options, timeoutMs) {
       const controller = new AbortController();
-      const timer = window.setTimeout(function () { controller.abort(); }, timeoutMs || 2600);
+      // The local bridge serialises state behind one lock; a populated
+      // mission/event store can take a few seconds. A 2.6s timeout made the
+      // UI declare "bridge offline" while /health was perfectly healthy.
+      const timer = window.setTimeout(function () { controller.abort(); }, timeoutMs || 12000);
       try {
         const url = this.bridgeUrl.replace(/\/+$/, "") + path;
         const res = await fetch(url, Object.assign({
@@ -383,8 +386,9 @@
     async refresh() {
       if (this.busy) return;
       this.busy = true;
+      let health = null;
       try {
-        const health = await this.request("/health");
+        health = await this.request("/health", null, 4000);
         this.bridgeOnline = true;
         this.demo = !!health.demo;
         try {
@@ -482,12 +486,14 @@
         this.renderPairs();
         this.renderProviders();
       } catch (err) {
-        this.bridgeOnline = false;
-        this.demo = false;
+        // If /health succeeded, the bridge is online even when a slower data
+        // request timed out. Do not turn a transient timeout into "offline".
+        this.bridgeOnline = !!health;
+        this.demo = health ? !!health.demo : false;
         this.agents = this.profiles.map(function (p) {
           return Object.assign({}, p, { status: "offline", eventCount: 0 });
         });
-        this.setStatus(false, null);
+        this.setStatus(!!health, health);
         this.notifyRoster();
         this.renderList();
         this.renderPairs();

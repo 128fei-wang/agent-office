@@ -158,7 +158,8 @@
       const self = this;
       try {
         this.eventStream = new EventSource(this.bridge() +
-          "/missions/stream?since=999999999");
+          "/missions/stream?since=999999999" +
+          (window.__aoSessionQS ? window.__aoSessionQS() : ""));
         this.eventStream.addEventListener("overview", function () {
           if (!document.hidden) self.poll();
         });

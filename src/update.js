@@ -61,6 +61,8 @@
       this.waiting = false;
       this.bootId = "";
       this.checkedAt = 0;
+      this.recoveryTimer = null;
+      this.recoveryAttempts = 0;
       this.ai = null;
       this.aiLoading = false;
       this.aiError = "";
@@ -100,6 +102,12 @@
         this.root.addEventListener("click", function (event) {
           if (event.target.closest("[data-update-close]")) {
             self.close();
+            return;
+          }
+          if (event.target.closest("[data-update-reconnect]")) {
+            // A page loaded before the bridge became healthy keeps a stale
+            // session/error state. A reload is the most reliable recovery.
+            window.location.reload();
             return;
           }
           const mcpButton = event.target.closest("[data-mcp-action]");
@@ -222,8 +230,10 @@
       this.root.setAttribute("aria-hidden", "false");
       document.body.classList.add("update-open");
       this.render();
+      this.recoveryAttempts = 0;
       this.loadAI();
       this.loadMCP();
+      this.scheduleBridgeRecovery();
       if (!this.data || Date.now() - this.checkedAt > 5 * 60 * 1000) {
         this.check(false, false);
       } else if (this.job && (this.job.status === "running" || this.job.status === "restarting")) {
@@ -241,6 +251,7 @@
       this.root.hidden = true;
       this.root.setAttribute("aria-hidden", "true");
       document.body.classList.remove("update-open");
+      if (this.recoveryTimer) { window.clearTimeout(this.recoveryTimer); this.recoveryTimer = null; }
       if (this.btn) this.btn.focus();
     }
 
@@ -801,6 +812,29 @@
         esc(this.t("remotePreviewHint")) + '</p></div></div>';
     }
 
+    scheduleBridgeRecovery() {
+      if (this.recoveryTimer) window.clearTimeout(this.recoveryTimer);
+      this.recoveryTimer = null;
+      if (!this.isOpen) return;
+      const issue = this.error || this.aiError || this.mcpError;
+      if (!issue || this.recoveryAttempts >= 8) return;
+      this.recoveryTimer = window.setTimeout(async () => {
+        this.recoveryTimer = null;
+        if (!this.isOpen) return;
+        this.recoveryAttempts += 1;
+        if (this.external && !this.external.bridgeOnline) {
+          try { await this.external.refresh(); } catch (err) {}
+        }
+        this.error = "";
+        this.aiError = "";
+        this.mcpError = "";
+        this.loadAI(true);
+        this.loadMCP();
+        this.check(false, false);
+        window.setTimeout(() => this.scheduleBridgeRecovery(), 1200);
+      }, 1200);
+    }
+
     render() {
       if (!this.root || !this.isOpen) return;
       const data = this.data;
@@ -809,6 +843,13 @@
         job.status === "reloading");
       const remote = this.isRemoteHost();
       let body = "";
+      if (this.error || this.aiError || this.mcpError) {
+        body += '<div class="update-reconnect"><div><b>' +
+          esc(this.t("updateReconnectTitle")) + '</b><p>' +
+          esc(this.t("updateReconnectHint")) + '</p></div>' +
+          '<button type="button" data-update-reconnect>' +
+          esc(this.t("updateReconnect")) + '</button></div>';
+      }
       if (remote) body += this.remoteNotice();
       body += '<div class="update-versions">' +
         '<div><span>' + esc(this.t("updateCurrent")) + '</span><b>' +
