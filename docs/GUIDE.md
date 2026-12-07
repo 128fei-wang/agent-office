@@ -1,8 +1,10 @@
 # 使用指南
 
-> 适用版本：1.29.1 · 本地入口 `http://127.0.0.1:5173`
+> 适用版本：1.30.0 · 本地入口 `http://127.0.0.1:5173`
 
-这份指南按第一次使用的顺序写：先看演示（0 配置）→ 需要真 AI 时接入模型 → 用本机 AI 创建任务 → 看执行与审批 → 完成后开启下一轮。外部 Agent 是可选进阶，不是开始任务的前提。
+这份指南按第一次使用的顺序写：启动完整版 → 看首次指南或发一条示例任务 → 需要真 AI 时接入模型 → 用本机 AI 创建任务 → 看执行与审批 → 完成后开启下一轮。外部 Agent 是可选进阶，不是开始任务的前提。
+
+运行 `./start.sh` 并打开 `http://127.0.0.1:5173` 后，首次进入会自动显示 **3 步指南**；最快路径是点 **「发一条示例任务」**，不需要先关闭演示或研究设置。直接双击 `index.html` 只能看本地演示，真实任务需要完整版。
 
 > **星环大屏：** 左侧「星环」或顶栏 ✦ 打开 `starring.html`，可全屏展示实时 mission；bridge 离线时显示明确标注的演示轨道。
 
@@ -89,11 +91,11 @@
 
 入口：**工具 → AI 模型服务 → 3 步接入 AI**。
 
-1. **选服务**：豆包、DeepSeek、WorkBuddy、Gemini、Claude、OpenAI、Kimi、Qwen、Ollama。
+1. **选服务**：NVIDIA NIM（默认预设，配置后优先选中）、豆包、DeepSeek、WorkBuddy、Gemini、Claude、OpenAI、Kimi、Qwen、Ollama。
 2. **填连接**：复用本机环境变量，或粘贴 API Key；高级设置可改模型和接口地址。
 3. **测试并启用**：bridge 发起一次真实最小调用，通过后才保存。
 
-密钥只写入本机 `~/.agent-office/providers.json`（权限 `0600`），不会进入浏览器存储、任务记录、日志或仓库。
+NVIDIA NIM 的默认接口是 `https://integrate.api.nvidia.com/v1`，默认模型 `minimaxai/minimax-m3.1-flash`。密钥只写入本机 `~/.agent-office/providers.json`（权限 `0600`），不会进入浏览器存储、任务记录、日志或仓库；公开仓库不包含任何 Key。
 
 ---
 
@@ -111,6 +113,10 @@
 任务卡里的「交付物」区会列出模型实际生成的文件。正文过短、只有“已完成”或没有文件时，任务不会算完成；点「重新交付」会重新请求完整交付物。文件页的「下载全部交付物」会打包 ZIP 和 MANIFEST。实现任务可产出代码/测试/脚本文件，而不是只给一段总结。
 
 **交付验证**：任务卡新增「交付验证」区，点「运行验证」会对真实文件做存在性、大小、SHA-256、占位内容、JSON/Python/JavaScript/Shell/HTML/CSS 语法/结构检查。显示「检查通过 / 未验证 / 验证失败」；失败会阻止自动执行把任务标记完成。注意：「运行验证」只做静态检查；旁边的「运行测试」会在受支持的沙箱（macOS seatbelt / Linux bubblewrap）里手动运行测试，支持 Python unittest/pytest、Node --test 和允许列表自定义命令；禁用网络、禁止读用户目录、只写临时工作区，结果记录 exit code 与输出。任务卡还会显示本机 HMAC 签名证据回执，链上有效不等于外部 Agent 身份已验证。完整说明见 [交付验证与证据回执](VERIFICATION.md)。
+
+## 3.6 从 ClawChat 迁入（可选）
+
+如果已有 ClawChat 群聊、私聊和 Agent，运行 `bash migrate-clawchat.sh` 可把历史、成员和身份导入 Agent Office；重复运行只补新增消息。用 `python3 clawchat_migrate.py invite "Claude Code"` 生成接管码，让原 Agent 回到原群聊。导入会话不会冒用 Agent 名字自动回复；需要本机模型回答时点「本地代答」，消息会署名「本地助手」。完整命令、隐私边界和回滚见 [ClawChat 迁移](CLAWCHAT_MIGRATION.md)。
 
 ## 4. 创建任务
 

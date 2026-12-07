@@ -6,11 +6,12 @@
 - `README.md` + `README.en.md`
 - `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`
 - `CHANGELOG.md`, `VERSION`, `.editorconfig`, `.gitignore`
-- `docs/ARCHITECTURE.md`, `docs/PAIRING.md`, `docs/PROVIDERS.md`, `docs/TASK_DELEGATION.md`, `docs/COMPANY_OS.md`, `docs/MISSIONS.md`, `docs/UPGRADING.md`, `docs/EVENT_PROTOCOL.md`, `docs/ROADMAP.md`
+- `docs/ARCHITECTURE.md`, `docs/PAIRING.md`, `docs/PROVIDERS.md`, `docs/TASK_DELEGATION.md`, `docs/COMPANY_OS.md`, `docs/MISSIONS.md`, `docs/UPGRADING.md`, `docs/EVENT_PROTOCOL.md`, `docs/ROADMAP.md`, `docs/CLAWCHAT_MIGRATION.md`
 - `.github/workflows/ci.yml` (syntax, bridge integration tests, required files)
 - `.github/workflows/pages.yml` (optional static UI demo; the bridge is local-only)
 - issue templates + PR template
 - screenshots in `docs/screenshots/`
+- `clawchat_migrate.py`, `agent_office_connect.py`, `migrate-clawchat.sh` + `docs/CLAWCHAT_MIGRATION.md`
 - `tests/test_bridge.py` (bridge integration tests)
 - `tests/test_updater.py` (self-update unit tests)
 - `tests/test_missions.py` (mission planning, reports, approvals and file extraction)
@@ -23,11 +24,11 @@
 1. Create the GitHub repository (suggested name: `agent-office`).
 2. Confirm or change the MIT license and copyright holder.
 3. Set the description:
-   `A local-first multi-agent office and one-person-company workspace with realtime chat, task isolation, audit, Trace Lab, external-agent pairing and bilingual UI.`
+   `A local-first multi-agent office and one-person-company workspace with realtime chat, a default NVIDIA NIM setup, task isolation, audit, Trace Lab, external-agent pairing, ClawChat migration and bilingual UI.`
 4. Add topics:
-   `agents`, `multi-agent`, `observability`, `llm`, `agentops`, `opentelemetry`, `simulation`, `pixel-art`, `local-first`, `one-person-company`, `group-chat`, `i18n`.
+   `agents`, `multi-agent`, `observability`, `llm`, `agentops`, `opentelemetry`, `simulation`, `pixel-art`, `local-first`, `one-person-company`, `group-chat`, `i18n`, `nvidia-nim`, `clawchat`.
 5. Upload `assets/brand/og-image.png` as the social preview (or `docs/screenshots/office.jpg` for a product screenshot).
-6. Tag releases and publish notes from `CHANGELOG.md` (currently `v1.29.1`).
+6. Tag releases and publish notes from `CHANGELOG.md` (currently `v1.30.0`).
 7. Enable Issues and Discussions (recommended).
 8. Enable GitHub Pages with **Source: GitHub Actions** if you want a live UI demo
    (the static office works; external-agent pairing needs a local bridge).

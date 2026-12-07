@@ -4,13 +4,13 @@
 
 # Agent Office
 
-[中文](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Brand](docs/BRAND.md) · [Star Ring](docs/STAR_RING.md) · [External agent pairing](docs/PAIRING.md) · [Model APIs](docs/PROVIDERS.md) · [AI setup](docs/AI_SETUP.md) · [Task delegation](docs/TASK_DELEGATION.md) · [One-person company](docs/COMPANY_OS.md) · [Mission Control](docs/MISSIONS.md) · [Default workflow](docs/WORKFLOW.md) · [Delivery package](docs/DELIVERY.md) · [Chat workspace](docs/CHAT_UI.md) · [MCP deployment](docs/MCP.md) · [2026 trends](docs/TRENDS.md) · [Delivery verification](docs/VERIFICATION.md) · [Animation states](docs/ANIMATION.md) · [Usage guide](docs/GUIDE.md) · [Layout notes](docs/LAYOUT.md) · [Self-update](docs/UPGRADING.md) · [Event protocol](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
+[中文](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Brand](docs/BRAND.md) · [Star Ring](docs/STAR_RING.md) · [External agent pairing](docs/PAIRING.md) · [ClawChat migration](docs/CLAWCHAT_MIGRATION.md) · [Model APIs](docs/PROVIDERS.md) · [AI setup](docs/AI_SETUP.md) · [Task delegation](docs/TASK_DELEGATION.md) · [One-person company](docs/COMPANY_OS.md) · [Mission Control](docs/MISSIONS.md) · [Default workflow](docs/WORKFLOW.md) · [Delivery package](docs/DELIVERY.md) · [Chat workspace](docs/CHAT_UI.md) · [MCP deployment](docs/MCP.md) · [2026 trends](docs/TRENDS.md) · [Delivery verification](docs/VERIFICATION.md) · [Animation states](docs/ANIMATION.md) · [Usage guide](docs/GUIDE.md) · [Layout notes](docs/LAYOUT.md) · [Self-update](docs/UPGRADING.md) · [Event protocol](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.29.1-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.30.0-55d6c2.svg)
 
 > **Watch an AI team get work done.**<br>
 > Who's on it · How far · What shipped.
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.29.1</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.30.0</a>
 </p>
 
 A zero-dependency, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, task delegation, real-time chat, bilingual UI, self-update, a left function navigation rail, a two-pane group/DM chat workspace with QQ/WeChat styles, day/night themes and a mobile layout.
@@ -35,13 +35,13 @@ No Node and no build step at runtime. The brand mark is a bundled local SVG/PNG;
 
 > **Status:** early-stage open-source prototype. It is not a production observability platform or a hardened VM. Delivery verification checks file presence, placeholders and syntax/structure without executing generated apps; project tests are explicit opt-in actions inside a macOS seatbelt / Linux bubblewrap process sandbox. Evidence receipts are bridge-local HMAC evidence, not external-agent identity signatures. See the [Roadmap](docs/ROADMAP.md) for the boundaries.
 >
-> **First time?** Read the [Usage guide](docs/GUIDE.md). Turn off demo with the topbar **Turn off demo** button, or Settings → Demo & presets.
+> **First time?** You do not need to study the settings first. Run `./start.sh`, open the full app, and the three-step guide appears automatically. The fastest path is **Send a sample task** to see the full loop, or configure a model under **Tools → AI model service** and click **Start with local AI**. External agents are optional and advanced, not a prerequisite for creating a mission. See the [Usage guide](docs/GUIDE.md).
 
 ## Quick start
 
 **Option 1: demo only (no install)**
 
-Double-click `index.html` in Chrome or Safari. This is a **local simulation** only: no API key, no AI calls. Real missions, external agents and model setup require Option 2.
+Double-click `index.html` in Chrome or Safari. This is a **local simulation** only: no API key, no AI calls. Sample tasks, scripted missions and the office animation run immediately; real missions, external agents and model setup require Option 2. The page clearly labels itself **local file · demo only** instead of pretending an offline bridge is live.
 
 **Option 2: full app (recommended)**
 
@@ -52,7 +52,11 @@ cd agent-office
 # bridge: http://127.0.0.1:8787
 ```
 
-If the page says “bridge offline / Failed to fetch”, you opened a local file or the service is not running. Run `./start.sh` and open `http://127.0.0.1:5173`.
+The first launch opens a **three-step guide**: start the local service → send a sample task → connect a model when you need real AI. You can skip it and keep using the demo; there is no need to turn the demo off first.
+
+**NVIDIA NIM** is built in as the default first-use preset (`https://integrate.api.nvidia.com/v1`, model `minimaxai/minimax-m3.1-flash`). Add your own key and it becomes the default first choice; the key is stored only in the local `~/.agent-office/providers.json`, never in the browser, logs or repo. Without a key, use the sample task and demo.
+
+If the page says “bridge offline / Failed to fetch”, you opened a local file or the service is not running. Run `./start.sh` and open `http://127.0.0.1:5173`; the macOS AgentOffice.app launcher waits for a healthy bridge before opening the window.
 
 Or start both processes manually:
 
@@ -121,8 +125,9 @@ This is the core product capability. The simulation is not “agents looking bus
 - **Mission chat and files** — task groups, ad-hoc groups and DMs; document/image uploads and downloads, DOCX/XLSX extraction, optional OCR/vision, structured reports and inline approvals. Tasks can be filtered by agent with live progress, accepted, sent back, blocked, edited, reassigned or batch-processed; the Boss Inbox shows mission, task, requester and time with pending/resolved history and bulk approval; conversations are searchable with AI-powered private/group replies and a typing state, missions support scheduled start, duplicate, archive, Markdown export and delete, `Cmd/Ctrl + K` opens the command palette, and mission/task/approval changes stream over local SSE in under a second. Real mode keeps the animated office, external-agent desks, real metrics, team morale and an activity feed.
 - **One-person company** — generate 8 AI employees, 11 dependency-aware tasks, 4 department channels and an isolated room per task; ready tasks auto-dispatch and dependencies unlock automatically.
 - **Real-time group chat** — SSE message stream; founder, role agents and system events live in separate channels. Task rooms require `assignmentId + executionId`, so an agent working on multiple tasks cannot report into the wrong room.
+- **ClawChat migration** — import ClawChat groups, DMs, members and full message history with their original IDs and timestamps; an imported agent can reclaim its old identity with a one-time pairing code and return to the same conversations. Imported chats never generate replies under an agent's name; when needed, the local model answers explicitly as a **local assistant**.
 - **Bilingual** — `EN / 中` toggle or `?lang=en`; shell, task statuses, chat, company template and generated content support both languages.
-- **Tools & self-update** — click **TOOLS** / press `U` to check the official GitHub release or install a local `.tar.gz` / `.zip` archive manually; Agent Office backs up to `~/.agent-office/backups`, updates, verifies, restarts the bridge and reloads the page. Failed verification restores the backup; rollback and a terminal `./update.sh` are available.
+- **Tools & self-update** — click **TOOLS** / press `U` to check the official GitHub release or install a local `.tar.gz` / `.zip` archive manually; Agent Office backs up to `~/.agent-office/backups`, updates, verifies, restarts the bridge and reloads the page. Failed verification restores the backup; rollback and a terminal `./update.sh` are available. A slow data request no longer turns into a false “bridge offline”: the panel keeps the health result, retries automatically and offers **Reconnect**, and home/company SSE streams carry the browser session token.
 - **Model APIs** — NVIDIA NIM (default when configured), Doubao, DeepSeek, WorkBuddy, Gemini, Claude, OpenAI, Kimi, Qwen, and Ollama presets. Configure the key in the bridge once, then connect and run a single prompt; real token and latency data lands in Trace.
 - **Rename** — local agents via ✎ in the inspector or dossier; external agents from the external drawer. Local names persist in localStorage, external names sync to the bridge.
 - **Snapshots** — save / restore the current world (tasks, agents, ledger, meetings, history) to localStorage.
@@ -297,6 +302,23 @@ Endpoints:
 
 The bridge binds `127.0.0.1` only. No API key ever lives in the frontend; the endpoint field on an agent profile is metadata, not a proxy. External events enter the ledger, Trace, and OTLP. Task state changes only through an explicit Assignment writeback. External completion is self-reported, bypasses local review, and leaves unverified checks as audit gaps.
 
+## Import ClawChat history and agent identities (optional)
+
+If you already have groups, DMs and agents in ClawChat, migrate the history and identities into Agent Office:
+
+```bash
+bash migrate-clawchat.sh
+# step by step: python3 clawchat_migrate.py inspect / export / import / verify
+```
+
+- **What moves** — group/DM titles, members and full messages, preserving original message IDs, timestamps, @mentions and attachment URLs. Import is idempotent; a rerun only appends new messages.
+- **Identity reclaim** — every participant gets an offline external-agent profile with the stable ID `cc-<source user id>`. Run `python3 clawchat_migrate.py invite "Claude Code"` to mint a one-time adoption code; the agent claims it and returns to its original conversations instead of creating a duplicate identity.
+- **Live connection** — the agent process can run `python3 agent_office_connect.py --agent "Claude Code"` to heartbeat and poll new messages through MCP. The connector never fabricates replies and stops counting as online within 40 seconds after the process exits.
+- **Privacy boundary** — it reads only the local ClawChat `messages.sqlite` mirror and identity/workspace fields in `local_agents.json`; access tokens, refresh tokens, balances and keys are never read or exported. Attachments keep their original URLs rather than downloading the bytes; overlong messages are truncated and marked.
+- **Local answers** — imported conversations never put words in a real agent's mouth. With no real agent online, a boss message only posts a system notice; **Local reply** asks the configured local model to answer explicitly as `本地助手 · provider`, marked as `meta.localAssistant`.
+
+See [docs/CLAWCHAT_MIGRATION.md](docs/CLAWCHAT_MIGRATION.md) for commands, verification, online-state rules, idempotency and rollback.
+
 ## One-person company, group chat and isolation
 
 Open **One-person company** in the top bar or use `?company=1`.
@@ -470,6 +492,7 @@ The endpoint is `http://127.0.0.1:8787/mcp`; `X-Agent-Id` binds the MCP client t
 - `agent_office_report_task`
 - `agent_office_send_message`
 - `agent_office_list_conversations`
+- `agent_office_read_messages` — read a conversation the agent belongs to, with `since` for incremental polling
 
 MCP is an additional connection method alongside pairing codes and model APIs. The bridge stays localhost-only.
 
@@ -588,19 +611,20 @@ The page runs both scenarios and reports completion, task states, meeting/review
 - `dev-missions.html` — task creation, free team selection, recommendation cards, per-task executors, brand logos, estimated/actual usage, the Eval tab, auto plan/no-idle coverage, document/image attachments, groups, DMs, approval resolution, report solution validation, token budget editor and cleanup.
 - `dev-chat.html` — the two-pane chat workspace, Markdown/code, copy/quote, search, attachments, pin, rename, unread and mobile layout. `dev-features.html` — left navigation rail, Create/Communication grouping, add friend/external-agent entry points, chat entry points, settings center, AI settings and MCP deployment.
 - `dev-ai-setup.html` — 3-step AI setup, environment credentials, test-before-save and auto-run state.
+- `dev-onboarding.html` — first-run guide, three primary steps, sample task and local-AI start path.
 - `dev-mission-live.html` — homepage MISSION LIVE HUD, external agent hot desk, team activity and task bubble.
 - `dev-demo-mode.html` — demo shutdown, real-agent-only recommendations, REAL OPS board/feed and restoring demo.
 - `dev-activity.html` — task progress on characters/team cards, one-shot celebration returning to ambient office activity, and the New sprint reset.
 - `dev-guide.html` — topbar demo toggle, in-app usage guide and quick actions.
 
-Run the full 228-test Python suite and repository checks with:
+Run the full 238-test Python suite (one environment-dependent test can skip) and repository checks with:
 
 ```bash
 python3 -m unittest discover -s tests -v
 bash scripts/check.sh
 ```
 
-The full self-check suite covers 37 logical browser pages (33 dev pages, Star Ring and the onboarding journey). CI runs Python/JS syntax checks and required-file checks; the full browser pass is available locally or on a browser-capable job.
+The full self-check suite covers 37 logical browser runs: 34 dev pages (`dev-pixi` expands into three render paths) plus Star Ring. CI runs Python/JS syntax checks and required-file checks; the full browser pass is available locally or on a browser-capable job.
 
 ## Open source
 
@@ -622,6 +646,7 @@ The full self-check suite covers 37 logical browser pages (33 dev pages, Star Ri
 - Trace Lab token / cost / duration values are **reproducible simulated telemetry**, not real billing. The real model-call ledger computes cost from actual provider tokens and your optional price table. The OTLP JSON follows OpenTelemetry / GenAI semantics so real data can replace it, but there is no trace ingest endpoint yet.
 - The rule engine's “autonomy” is a designed behavior space, not open-ended reasoning. The ledger and audit model are reusable for real agents.
 - External task delegation is **pull-based and self-reported**: the bridge does not push a webhook, and external completion bypasses local review. Unverified checks remain as risk/missed audit gaps.
+- ClawChat migration copies history, members, identities and workspace paths only. It **does not start** ClawChat's local agent processes and does not copy access tokens or attachment bytes (media keeps its original URL). A local-assistant reply is explicitly labelled and is not a real agent's work record.
 - Assignments are scoped to the current scenario and `runId`; a new run does not automatically reuse old delegation results.
 - The one-person company auto-dispatches tasks, but real completion requires binding a worker agent. Model API agents are one-shot and excluded from task rooms.
 - SSE is a localhost stream by default; remote mode requires a bridge token and can use TLS, but there is no per-user identity model. Company data lives in `~/.agent-office/bridge-state.json`.

@@ -14,6 +14,7 @@ The bridge now recognises:
 
 | Provider | API key env | Base URL env | Model env |
 | --- | --- | --- | --- |
+| NVIDIA NIM | `NVIDIA_API_KEY`, `NVIDIA_NIM_API_KEY`, `NVAPI_KEY` | `AGENT_OFFICE_NVIDIA_BASE_URL`, `NVIDIA_BASE_URL`, `NVIDIA_NIM_BASE_URL` | `AGENT_OFFICE_NVIDIA_MODEL`, `NVIDIA_MODEL`, `NVIDIA_NIM_MODEL` |
 | Claude | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` | `AGENT_OFFICE_ANTHROPIC_BASE_URL`, `ANTHROPIC_BASE_URL` | `AGENT_OFFICE_ANTHROPIC_MODEL`, `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` |
 | OpenAI | `OPENAI_API_KEY` | `AGENT_OFFICE_OPENAI_BASE_URL`, `OPENAI_BASE_URL`, `OPENAI_API_BASE` | `AGENT_OFFICE_OPENAI_MODEL`, `OPENAI_MODEL` |
 | DeepSeek | `DEEPSEEK_API_KEY` | `AGENT_OFFICE_DEEPSEEK_BASE_URL`, `DEEPSEEK_BASE_URL` | `AGENT_OFFICE_DEEPSEEK_MODEL`, `DEEPSEEK_MODEL` |
@@ -27,9 +28,10 @@ The UI marks these as **detected locally** and never sends the key to the page.
 Open **Tools → AI model service → Connect AI in 3 steps**, or the same action in
 Mission Control.
 
-1. **Service** — pick a provider card. Detected local credentials and configured
-   providers sort first. Local providers show whether the gateway is actually
-   online.
+1. **Service** — pick a provider card. **NVIDIA NIM is the default first choice
+   once configured** (`minimaxai/minimax-m3.1-flash`). Detected local credentials
+   and configured providers sort first. Local providers show whether the gateway
+   is actually online.
 2. **Connect** — reuse the detected environment, paste an API key, or edit the
    model and advanced base URL. The key field can stay blank when a key is
    already saved.

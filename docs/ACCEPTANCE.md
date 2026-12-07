@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.29.1 · 更新：2026-12-01
+> 版本：1.30.0 · 更新：2026-12-07
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -12,7 +12,7 @@
 | 功能/工具 | 8.9 | 9.8 | 任务、讨论、审批、模型调用、记忆、群聊、MCP、外部 Agent、升级、跨平台测试执行、证据回执、价格表与 MCP HMAC 签名已打通；公钥身份签名仍缺 |
 | UI/布局/动画 | 9.1 | 9.8 | 真实模式与演示共用角色语言、路径、会议/审批/交付状态；1.28 顶栏与启动屏使用同一产品标识，日间/夜间与移动布局已验收 |
 | 数据可信 | 8.8 | 9.8 | Token 和成本来自真实 provider 响应与用户价格表，交付文件有哈希/语法证据，汇报有本机 HMAC 回执与哈希链；价格表由用户维护，外部公钥身份和独立复核未完成 |
-| 工程/安全 | 8.1 | 9.8 | 139 个 Python 测试、Linux CI 19 项沙箱测试、Windows 兼容 job、134 项任务 UI 检查、29 个浏览器页（6 项 smoke 含品牌页）；bridge 仍是大型单文件，未做多租户，TLS 为可选 |
+| 工程/安全 | 8.1 | 9.8 | 238 个 Python 测试（1 个按环境跳过）、37 个浏览器自检页（13 项 smoke 含品牌页）、Linux CI 沙箱测试与 Windows 兼容 job 仍由 CI 覆盖；bridge 仍是大型单文件，未做多租户，TLS 为可选 |
 | 品牌/安装面 | 9.2 | 9.8 | 像素标识、字标、favicon、Apple touch、PWA（any/maskable + 网络直通 SW）、OG/Twitter、macOS ICNS、Windows ICO 全部本地打包；GitHub 社交预览仍需手动上传 |
 | 生产执行 | 7.7 | 9.8 | macOS seatbelt 已实测；Linux bubblewrap 已在 GitHub CI 实跑 19 项（含 Node --test）；支持 Python unittest/pytest、Node 和允许列表自定义命令；Windows 原生沙箱仍无、公钥身份仍未做 |
 | **综合（Agent 控制台）** | **8.8** | **9.8** | 产品形态、可视化、品牌识别和任务闭环已到可演示/可试用水平 |
@@ -31,7 +31,7 @@
 | Node / pytest 实跑 | 代码路径存在，本机无 Node/pytest | 环境 | 安装 Node（>=18）和 pytest，或 CI 中实跑 | 两种 runner 在沙箱内真实通过 |
 | 流式聊天 / 分支 | 未做 | 纯工程 | 不需要你 | 流式增量、停止、重试、编辑/分支、断线恢复与测试 |
 | 持久队列 / checkpoint | 重启恢复已做，队列未做 | 纯工程 | 不需要你 | 崩溃后续跑、幂等、去重、可观测、故障注入测试 |
-| bridge 拆分 / 类型检查 | 单文件约 5.7k 行 | 纯工程 | 不需要你 | 模块边界、类型/JSDoc、回归和迁移文档 |
+| bridge 拆分 / 类型检查 | 单文件约 7k 行 | 纯工程 | 不需要你 | 模块边界、类型/JSDoc、回归和迁移文档 |
 | 可访问性 / 负载 / 安全审计 | 基础键盘/焦点，未做专项 | 工程 + 外部评审 | 需要独立评审或用户验收 | 键盘全流程、屏幕阅读器、压测、渗透/威胁复核 |
 | 价格自动更新 | 用户价格表已做，自动抓取未做 | 数据源 | 你提供价格来源/API，或授权联网抓取 | 可追溯来源、更新时间、失败回退，不猜价 |
 | 独立模型评测 | 确定性 Evals 已有，模型评审未做 | 外部服务 | 你指定评测模型/预算 | 独立模型复核事实/证据，和自评分开记录 |
@@ -59,6 +59,15 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.30.0 验收证据（2026-12-07）
+
+- **范围**：首次使用 3 步指南 / 示例任务 / 本机 AI 起步；NVIDIA NIM 默认预设；bridge 慢请求不再误报离线；ClawChat 历史与身份迁移、接管、连接器和本地代答身份隔离。
+- **Python**：`python3 -m unittest discover -s tests -v` → **238 tests**, `OK (skipped=1)`；新增 `tests/test_clawchat_migrate.py`、`tests/test_agent_connect.py` 和 bridge 集成用例。
+- **浏览器**：`ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 轮通过**；每轮 **238** 个 Python 测试、**37/37** 个逻辑自检页，包括 `dev-onboarding.html`、`starring.html` 和 Pixi 回退路径。
+- **隔离**：deep-check 使用临时 state 和独立 bridge/静态服务，未读写真实 `~/.agent-office`；自动化测试不使用 provider key 或真实 ClawChat 会话。
+- **仓库检查**：`bash scripts/check.sh`、Python/JS 语法和 shell 入口检查通过。
+- **边界**：本机 HMAC 不等同公钥/第三方身份；Windows 原生沙箱仍 unavailable；单机多用户/远程租户未做；9.8 仍是目标，不把本次发布写成 9.8。
 
 ## 1.29.0 验收证据（2026-12-01）
 

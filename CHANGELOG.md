@@ -2,10 +2,13 @@
 
 ## [Unreleased]
 
+## [1.30.0] - 2026-12-07
+
 ### Added
 - **NVIDIA NIM as the default model**: a first-class OpenAI-compatible provider at `https://integrate.api.nvidia.com/v1` with `minimaxai/minimax-m3.1-flash`, `NVIDIA_API_KEY` / `NVIDIA_NIM_API_KEY` / `NVAPI_KEY` detection, a Default badge, first-run default-model card, and preferred selection in AI setup, onboarding and real-mode local-AI missions. Keys remain in the local `~/.agent-office/providers.json` (0600) and are never committed or returned to the browser.
+- **ClawChat history and identity migration**: `migrate-clawchat.sh` and `clawchat_migrate.py` import ClawChat groups, DMs, members and full message history with original ids and timestamps; create stable `cc-*` external-agent profiles; adopt an imported profile with a one-time pairing code so the same agent returns to its original conversations; expose `agent_office_read_messages` over MCP for incremental reads; and keep imported chats from automatically answering under an agent name. `agent_office_connect.py` provides an optional heartbeat/poll loop that never fabricates replies. Import is idempotent and reads only the local ClawChat mirror, never access tokens, balances or keys. Documented in `docs/CLAWCHAT_MIGRATION.md`.
 - **10-second promo video**: `docs/media/agent-office-10s.mp4` (1920×1080, H.264 + AAC stereo, 30 fps, 10.00 s) with an original synthesized soundtrack, four camera beats, kinetic lower-thirds, a courier-growth telemetry card and a local poster. Embedded at the top of both READMEs. It uses demo Star Ring data only; no real mission or agent data is recorded.
-- **Full three-round check**: `scripts/deep-check.sh` starts an isolated bridge, runs the repository checks, all 228 Python tests and every one of the 37 logical browser self-check pages, resets state between rounds, and repeats three times. `scripts/browser_suite.py` can now target an already-running app origin, and `serve.py` exposes dev pages plus session-aware fetches only under `AGENT_OFFICE_DEV=1`. Added `dev-onboarding.html` to exercise the real first-run guide and sample task.
+- **Full three-round check**: `scripts/deep-check.sh` starts an isolated bridge, runs the repository checks, all 238 Python tests and every one of the 37 logical browser self-check pages, resets state between rounds, and repeats three times. `scripts/browser_suite.py` can now target an already-running app origin, and `serve.py` exposes dev pages plus session-aware fetches only under `AGENT_OFFICE_DEV=1`. Added `dev-onboarding.html` to exercise the real first-run guide and sample task.
 - **Workflow ownership regression test**: standby scopes now include the task key, and a unit test keeps two idle agents with the same standby title from producing duplicate file-ownership scopes.
 
 ### Fixed
@@ -13,6 +16,15 @@
 - **Mission snapshots could race autorun**: `MissionStore.get_mission` now takes the store lock, so a poll cannot return `autoRun=done` with a task still showing `review`. This was exposed by the third full-check round under load.
 - **First-run onboarding was too complex to finish**: the auto-opened guide was an eight-card wall of technical terms, direct-opening `index.html` silently left the bridge offline, and AI setup failed with a bare “Failed to fetch”. The guide is now three primary steps with one-click “send a sample task”; direct file mode shows a persistent “本地文件 · 仅演示” chip, an offline card with the exact `./start.sh` command, and a “先用演示” path. AI setup explains the missing bridge instead of failing silently. Real mode now offers “用本机 AI 开始”: a configured model becomes a managed local agent, opens the mission form, and real-only mission creation no longer dead-ends on “connect an external agent first”. External agents remain optional and advanced. README and `docs/GUIDE.md` now state that direct-open is demo-only and local AI is the recommended first real path.
 - **Promo was silent and effectively one shot**: the first promo shipped without an audio track and with a single continuous Star Ring capture. It is now re-cut into four scenes with an original 120 BPM cue (no samples, no licensing), animated progress/telemetry, and a verified AAC track. Chrome's decoder reports decoded audio bytes and 300 video frames; `tests/test_promo_media.py` fails if a future replacement drops either track or breaks fast-start metadata.
+
+### Verified
+- Python: `python3 -m unittest discover -s tests -v` → **238 tests**, `OK (skipped=1)`; the skipped test is environment-dependent. This includes the new ClawChat import/adoption and connector tests.
+- Browser: `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; every round ran **238** Python tests and **37/37** logical browser pages (34 dev pages with `dev-pixi` expanded, plus Star Ring), including `dev-onboarding.html`. The run uses a temporary state directory and a separate bridge/static server.
+- No API keys, provider config, real `~/.agent-office` state or real ClawChat conversations are used by the automated tests; test state is created in throw-away directories.
+
+### Still not 9.8
+- This release improves first-run usability, the default model path and conversation migration. It does not claim 9.8: public-key/third-party identity, a native Windows sandbox, remote multi-tenant identity, independent load/security review and the remaining roadmap items are still open.
+
 
 ## [1.29.1] - 2026-12-01
 
