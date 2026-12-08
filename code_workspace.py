@@ -525,6 +525,18 @@ class CodeWorkspaceStore:
             "checkpointAt": run.get("checkpointAt") or "",
             "continuedBy": run.get("continuedBy") or "",
             "continuedAt": run.get("continuedAt") or "",
+            "reviewComments": [
+                {
+                    "id": comment.get("id") or "",
+                    "file": comment.get("file") or "",
+                    "line": comment.get("line") if isinstance(comment.get("line"), int) else 0,
+                    "side": "old" if comment.get("side") == "old" else "new",
+                    "body": comment.get("body") or "",
+                    "createdAt": comment.get("createdAt") or "",
+                }
+                for comment in (run.get("reviewComments") or [])
+                if isinstance(comment, dict)
+            ],
         }
 
     def find_by_runner_run(self, runner_run_id):
@@ -647,6 +659,65 @@ class CodeWorkspaceStore:
             self._save()
             return {"run": created, "parentId": run_id,
                     "checkpoint": snapshot.get("checkpointCommit") or ""}
+
+    def add_comment(self, run_id, body=None):
+        """Attach a line-anchored review comment to a Code Workspace run."""
+        body = body if isinstance(body, dict) else {}
+        file_name = _text(body.get("file"), 500)
+        if (not file_name or file_name.startswith(("/", "\\"))
+                or "\x00" in file_name or "\n" in file_name or "\r" in file_name
+                or any(part in ("", ".", "..") for part in
+                       file_name.replace("\\", "/").split("/"))):
+            raise CodeWorkspaceError(
+                "comment file must be a relative repository path", "bad_comment", 400)
+        try:
+            line = int(body.get("line"))
+        except (TypeError, ValueError):
+            line = -1
+        if line < 0 or line > 1000000:
+            raise CodeWorkspaceError("comment line is invalid", "bad_comment", 400)
+        text = _text(body.get("body"), 2000)
+        if not text:
+            raise CodeWorkspaceError("comment body is required", "bad_comment", 400)
+        side = "old" if str(body.get("side") or "") == "old" else "new"
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError("run not found", "not_found", 404)
+            comments = run.get("reviewComments")
+            if not isinstance(comments, list):
+                comments = []
+                run["reviewComments"] = comments
+            if len(comments) >= 100:
+                raise CodeWorkspaceError("too many review comments", "too_many_comments", 409)
+            comments.append({
+                "id": "rc-" + uuid.uuid4().hex[:10],
+                "file": file_name,
+                "line": line,
+                "side": side,
+                "body": text,
+                "createdAt": _now(),
+            })
+            run["updatedAt"] = _now()
+            self._save()
+            return self._public_run(run)
+
+    def delete_comment(self, run_id, comment_id):
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError("run not found", "not_found", 404)
+            comments = run.get("reviewComments")
+            if not isinstance(comments, list):
+                comments = []
+            kept = [comment for comment in comments
+                    if not isinstance(comment, dict) or comment.get("id") != comment_id]
+            if len(kept) == len(comments):
+                raise CodeWorkspaceError("comment not found", "not_found", 404)
+            run["reviewComments"] = kept
+            run["updatedAt"] = _now()
+            self._save()
+            return self._public_run(run)
 
     def mark_committed(self, run_id, merge_commit=""):
         with self.lock:

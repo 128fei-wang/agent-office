@@ -6272,6 +6272,10 @@ class Handler(BaseHTTPRequestHandler):
                     result = CODE_WORKSPACES.pr_run(run_id, body)
                     self.send_json({"ok": True, **result})
                     return
+                if action == "comments":
+                    result = CODE_WORKSPACES.add_comment(run_id, body)
+                    self.send_json({"ok": True, "run": result}, 201)
+                    return
                 if action == "continue":
                     result = CODE_WORKSPACES.continue_run(
                         run_id, body, auto_callback=_code_auto_merge)
@@ -6788,6 +6792,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": str(exc), "code": exc.code}, exc.status)
                 return
             self.send_json({"ok": bool(ok)}, 200 if ok else 404)
+            return
+        if (path.startswith("/code/runs/") and path.count("/") == 5
+                and path.split("/")[4] == "comments"):
+            if not CODE_WORKSPACES:
+                self.send_json({"error": "Code Workspace is not available",
+                                "code": "no_code_workspace"}, 503)
+                return
+            run_id, comment_id = path.split("/")[3], path.split("/")[5]
+            try:
+                result = CODE_WORKSPACES.delete_comment(run_id, comment_id)
+            except code_workspace_module.CodeWorkspaceError as exc:
+                self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+                return
+            self.send_json({"ok": True, "run": result})
             return
         with LOCK:
             if path == "/company":

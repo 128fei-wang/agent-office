@@ -174,6 +174,20 @@
 .code-diff-line.meta { color: var(--code-dim); }
 .code-diff-line.add { color: #a8e8c2; background: rgba(50, 150, 90, 0.13); }
 .code-diff-line.del { color: #ffb3b3; background: rgba(160, 50, 55, 0.13); }
+.code-diff-line.clickable { cursor: pointer; }
+.code-diff-line.clickable:hover { background: rgba(126, 215, 255, 0.10); }
+.code-diff-line.selected { background: rgba(126, 215, 255, 0.16); box-shadow: inset 2px 0 0 var(--code-accent); }
+.code-diff-hint { margin: 8px 0 0; color: var(--code-dim); font-family: var(--mono); font-size: 8.5px; line-height: 1.5; }
+.code-comment { position: relative; margin: 3px 0 8px 18px; padding: 7px 28px 7px 9px; border-left: 2px solid var(--code-accent); border-radius: 0 8px 8px 0; background: rgba(126, 215, 255, 0.07); white-space: normal; }
+.code-comment-head { margin-bottom: 3px; color: var(--code-accent); font: 8px/1.4 var(--mono); word-break: break-all; }
+.code-comment-body { color: var(--code-text); font: 10px/1.55 var(--ui); white-space: pre-wrap; word-break: break-word; }
+.code-comment-del { position: absolute; top: 4px; right: 5px; width: 20px; height: 20px; border: 0; border-radius: 5px; background: transparent; color: var(--code-dim); font-size: 14px; line-height: 1; cursor: pointer; }
+.code-comment-del:hover { color: var(--code-red); background: rgba(255, 154, 154, 0.08); }
+.code-comment-form { display: flex; flex-direction: column; gap: 7px; margin: 10px 0 0; padding: 10px; border: 1px solid rgba(126, 215, 255, 0.22); border-radius: 9px; background: rgba(126, 215, 255, 0.05); }
+.code-comment-form-head { color: var(--code-accent); font: 8.5px/1.4 var(--mono); word-break: break-all; }
+.code-comment-form textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--code-line); border-radius: 7px; background: rgba(3, 8, 12, 0.55); color: var(--code-text); font: 11px/1.5 var(--mono); padding: 8px 9px; resize: vertical; outline: none; }
+.code-comment-form textarea:focus { border-color: rgba(126, 215, 255, 0.5); }
+.code-comment-form-actions { display: flex; gap: 7px; }
 .code-command { display: block; margin-top: 8px; padding: 8px; border-radius: 7px; background: #050a0d; color: var(--code-muted); font: 9.5px/1.5 var(--mono); word-break: break-all; }
 .code-side-detail .code-panel-kicker { margin-top: 14px; }
 .code-side-detail .code-panel-kicker:first-child { margin-top: 0; }
@@ -189,6 +203,8 @@ html[data-theme="day"] .code-backdrop { background: rgba(55, 44, 30, 0.3); }
 html[data-theme="day"] .code-window { background: linear-gradient(155deg, #fffaf1, #f2eadc); box-shadow: 0 42px 130px rgba(50, 42, 30, 0.24); }
 html[data-theme="day"] .code-side { background: rgba(255, 250, 241, 0.6); }
 html[data-theme="day"] .code-form input, html[data-theme="day"] .code-form textarea, html[data-theme="day"] .code-form select { background: #fffdf8; }
+html[data-theme="day"] .code-comment-form textarea { background: #fffdf8; }
+html[data-theme="day"] .code-comment { background: rgba(22, 112, 138, 0.06); }
 html[data-theme="day"] .code-diff, html[data-theme="day"] .code-output, html[data-theme="day"] .code-command { background: #fffdf8; }
 
 @media (max-width: 900px) {

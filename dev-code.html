@@ -28,7 +28,9 @@
       testCommand:'python3 -m unittest',permission:'review',createdAt:'2026-01-01T00:01:00Z',
       committedAt:'',pushedAt:'',prUrl:'',reviewReason:'',failReason:'',
       logTail:'[native] reading login.css\n[native] wrote login.css',diff:'diff --git a/login.css b/login.css\n--- a/login.css\n+++ b/login.css\n@@ -1 +1 @@\n-old\n+overflow-x: hidden',
-      testOutput:'Ran 3 tests in 0.01s\nOK',agentOutput:'agent: patched login.css'};
+      testOutput:'Ran 3 tests in 0.01s\nOK',agentOutput:'agent: patched login.css',
+      reviewComments:[{id:'rc-test',file:'login.css',line:1,side:'new',
+        body:'Keep the overflow guard and add a narrow-screen test.'}]};
     w.fetch=function(url,opts){
       const text=String(url);
       if(text.indexOf('/code/workspaces')>=0&&(!opts||opts.method!=='POST')){
@@ -36,6 +38,17 @@
       }
       if(text.indexOf('/code/runs?workspaceId=')>=0){
         return Promise.resolve({ok:true,json:()=>Promise.resolve({runs:[run]})});
+      }
+      if(text.indexOf('/code/runs/cr-test/comments')>=0){
+        if(opts&&opts.method==='DELETE'){
+          run.reviewComments=[];
+        }else if(opts&&opts.body){
+          const body=JSON.parse(opts.body);
+          run.reviewComments=run.reviewComments.concat([{
+            id:'rc-new',file:body.file,line:body.line,side:body.side,body:body.body
+          }]);
+        }
+        return Promise.resolve({ok:true,json:()=>Promise.resolve({run:run})});
       }
       if(text.indexOf('/code/runs/cr-test')>=0){
         return Promise.resolve({ok:true,json:()=>Promise.resolve({run:run})});
@@ -69,6 +82,16 @@
     check('approve action',!!$('[data-code-action="commit"]'));
     check('feedback box',!!$('#codeFeedback'));
     check('continue action',!!$('[data-code-action="continue"]'));
+    check('inline comment rendered',/Keep the overflow guard/.test($('#codeMain').textContent));
+    const diffLine=$('[data-code-diff-file="login.css"][data-code-diff-line="1"][data-code-diff-side="new"]');
+    check('diff line clickable',!!diffLine);
+    if(diffLine){diffLine.click();await wait(250);}
+    check('comment composer',!!$('#codeCommentForm'));
+    const commentBox=$('#codeCommentText');
+    if(commentBox){commentBox.value='Add a narrow-screen test.';commentBox.dispatchEvent(new w.Event('input',{bubbles:true}));}
+    const commentForm=$('#codeCommentForm');
+    if(commentForm){commentForm.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await wait(350);}
+    check('comment submitted',/Add a narrow-screen test\./.test($('#codeMain').textContent));
     const back=$('[data-code-back]');
     if(back){back.click();await wait(300);}
     check('back returns to workspace',/启动 Agent/.test($('#codeMain').textContent));

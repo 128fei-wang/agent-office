@@ -1928,6 +1928,18 @@ class BridgeTest(unittest.TestCase):
                          "the source repository must stay untouched until push/merge")
         self.assertTrue(Path(run["worktree"]).is_dir())
 
+        status, data = self.request("/code/runs/" + run_id + "/comments", "POST", {
+            "file": "hello.txt", "line": 1, "side": "new",
+            "body": "Keep the greeting and cover the empty-name case.",
+        })
+        self.assertEqual(status, 201, data)
+        comment_id = data["run"]["reviewComments"][0]["id"]
+        self.assertEqual(data["run"]["reviewComments"][0]["file"], "hello.txt")
+        status, data = self.request("/code/runs/" + run_id + "/comments", "POST", {
+            "file": "../outside.txt", "line": 1, "body": "must not escape",
+        })
+        self.assertEqual(status, 400, data)
+
         status, data = self.request("/code/runs/" + run_id + "/continue", "POST", {
             "feedback": "keep the existing file and add second.txt",
             "agentCmd": ("printf 'second\\n' > second.txt; git add -A; "
@@ -1939,6 +1951,8 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(data["parentId"], run_id)
         self.assertTrue(data["checkpoint"])
         self.assertIn("keep the existing file", data["run"].get("prompt") or "")
+        self.assertIn("Keep the greeting and cover the empty-name case.",
+                      data["run"].get("prompt") or "")
         self.assertLessEqual(len(data["run"].get("prompt") or ""), 12000)
         continued = {}
         deadline = time.time() + 20
@@ -1952,6 +1966,11 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(continued["status"], "waiting_approval", continued)
         self.assertIn("second.txt", continued.get("diff") or "")
         self.assertNotIn("hello.txt", continued.get("diff") or "")
+
+        status, data = self.request(
+            "/code/runs/" + run_id + "/comments/" + comment_id, "DELETE")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["run"]["reviewComments"], [])
 
         # The child agent committed its own work, so its worktree is clean but
         # HEAD is ahead of the checkpoint base. Continue must still work.

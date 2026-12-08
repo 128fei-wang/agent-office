@@ -27,18 +27,83 @@
     return (lang === "en" ? en : zh)[status] || status || "—";
   }
 
-  function diffHTML(diff) {
-    const lines = String(diff || "").split("\n").slice(0, 3000);
-    if (!lines.some(function (line) { return line.trim(); })) {
+  function diffRows(diff) {
+    const raw = String(diff || "").split("\n");
+    if (raw.length && raw[raw.length - 1] === "") raw.pop();
+    const rows = [];
+    let file = "", oldLine = 0, newLine = 0, inHunk = false;
+    raw.slice(0, 3000).forEach(function (line) {
+      let kind = "meta", side = "", number = 0;
+      if (line.startsWith("diff --git ")) {
+        const match = line.match(/ b\/(.+)$/);
+        if (match) file = match[1];
+        inHunk = false;
+      } else if (line.startsWith("@@")) {
+        const match = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+        if (match) {
+          oldLine = parseInt(match[1], 10);
+          newLine = parseInt(match[3], 10);
+        }
+        inHunk = true;
+      } else if (inHunk) {
+        if (line.charAt(0) === "+") {
+          kind = "add"; side = "new"; number = newLine++;
+        } else if (line.charAt(0) === "-") {
+          kind = "del"; side = "old"; number = oldLine++;
+        } else if (line.charAt(0) !== "\\") {
+          kind = "context"; side = "new"; number = newLine;
+          oldLine += 1;
+          newLine += 1;
+        }
+      } else if (line.startsWith("--- ")) {
+        const path = line.slice(4).split("\t")[0].trim();
+        if (path !== "/dev/null" && !file) file = path.replace(/^a\//, "");
+      } else if (line.startsWith("+++ ")) {
+        const path = line.slice(4).split("\t")[0].trim();
+        if (path !== "/dev/null") file = path.replace(/^b\//, "");
+      }
+      rows.push({ text: line, kind: kind, file: file, side: side, number: number });
+    });
+    return rows;
+  }
+
+  function commentBubble(comment) {
+    return '<div class="code-comment" data-code-comment="' + esc(comment.id) + '">' +
+      '<button type="button" class="code-comment-del" data-code-comment-delete="' +
+      esc(comment.id) + '" aria-label="Delete comment">×</button>' +
+      '<div class="code-comment-head">' + esc(comment.file) + ':' + esc(comment.line) +
+      ' · ' + esc(comment.side === "old" ? "old" : "new") + '</div>' +
+      '<div class="code-comment-body">' + esc(comment.body) + '</div></div>';
+  }
+
+  function diffHTML(diff, comments, draft) {
+    const rows = diffRows(diff);
+    if (!rows.some(function (row) { return row.text.trim(); })) {
       return '<div class="code-empty">No diff yet.</div>';
     }
-    return '<pre class="code-diff">' + lines.map(function (line) {
-      let cls = "";
-      if (/^(diff --git|index |--- |\+\+\+ |@@)/.test(line)) cls = "meta";
-      else if (line.charAt(0) === "+") cls = "add";
-      else if (line.charAt(0) === "-") cls = "del";
-      return '<span class="code-diff-line ' + cls + '">' + esc(line) + "</span>";
-    }).join("") + "</pre>";
+    const grouped = {};
+    (Array.isArray(comments) ? comments : []).forEach(function (comment) {
+      const key = [comment.file, comment.side === "old" ? "old" : "new",
+        Number(comment.line)].join("\u0000");
+      (grouped[key] || (grouped[key] = [])).push(comment);
+    });
+    return '<div class="code-diff">' + rows.map(function (row) {
+      const clickable = row.file && row.side && row.number > 0;
+      const selected = clickable && draft && draft.file === row.file &&
+        draft.side === row.side && draft.line === row.number;
+      let html = '<div class="code-diff-line ' + row.kind +
+        (clickable ? " clickable" : "") + (selected ? " selected" : "") + '"' +
+        (clickable ? ' role="button" tabindex="0" data-code-diff-file="' + esc(row.file) +
+          '" data-code-diff-line="' + row.number + '" data-code-diff-side="' + esc(row.side) + '"' : "") +
+        '>' + esc(row.text || " ") + '</div>';
+      if (clickable) {
+        const key = [row.file, row.side, row.number].join("\u0000");
+        (grouped[key] || []).forEach(function (comment) {
+          html += commentBubble(comment);
+        });
+      }
+      return html;
+    }).join("") + '</div>';
   }
 
   function diffStats(diff) {
@@ -69,6 +134,8 @@
       this.lastFocus = null;
       this.pollTimer = null;
       this.providers = [];
+      this.feedback = "";
+      this.commentDraft = null;
       this.form = {
         prompt: "", agentCmd: "", testCommand: "", base: "", permission: "review",
         executor: "native", providerId: "nvidia"
@@ -110,6 +177,8 @@
           self.selectedWorkspaceId = ws.getAttribute("data-code-workspace");
           self.selectedRunId = "";
           self.detail = null;
+          self.feedback = "";
+          self.commentDraft = null;
           self.stopPoll();
           self.form.base = "";
           self.render();
@@ -120,6 +189,8 @@
           self.adding = true;
           self.selectedRunId = "";
           self.detail = null;
+          self.feedback = "";
+          self.commentDraft = null;
           self.stopPoll();
           self.render();
           return;
@@ -127,8 +198,25 @@
         if (event.target.closest("[data-code-back]")) {
           self.selectedRunId = "";
           self.detail = null;
+          self.feedback = "";
+          self.commentDraft = null;
           self.stopPoll();
           self.render();
+          return;
+        }
+        const deleteComment = event.target.closest("[data-code-comment-delete]");
+        if (deleteComment) {
+          self.deleteComment(deleteComment.getAttribute("data-code-comment-delete"));
+          return;
+        }
+        if (event.target.closest("[data-code-comment-cancel]")) {
+          self.commentDraft = null;
+          self.renderMain();
+          return;
+        }
+        const diffLine = event.target.closest("[data-code-diff-file]");
+        if (diffLine) {
+          self.selectDiffLine(diffLine);
           return;
         }
         const run = event.target.closest("[data-code-run]");
@@ -143,6 +231,21 @@
         const field = event.target && event.target.getAttribute("data-code-field");
         if (field && Object.prototype.hasOwnProperty.call(self.form, field)) {
           self.form[field] = event.target.value;
+          return;
+        }
+        if (event.target && event.target.id === "codeFeedback") {
+          self.feedback = event.target.value;
+          return;
+        }
+        if (event.target && event.target.id === "codeCommentText" && self.commentDraft) {
+          self.commentDraft.text = event.target.value;
+        }
+      });
+      this.root.addEventListener("keydown", function (event) {
+        if ((event.key === "Enter" || event.key === " ") &&
+            event.target && event.target.matches("[data-code-diff-file]")) {
+          event.preventDefault();
+          self.selectDiffLine(event.target);
         }
       });
       this.root.addEventListener("change", function (event) {
@@ -163,6 +266,11 @@
         if (form.id === "codeRunForm") {
           event.preventDefault();
           self.createRun(form);
+          return;
+        }
+        if (form.id === "codeCommentForm") {
+          event.preventDefault();
+          self.createComment(form);
         }
       });
       document.addEventListener("keydown", function (event) {
@@ -197,6 +305,8 @@
     close() {
       if (!this.root) return;
       this.stopPoll();
+      this.feedback = "";
+      this.commentDraft = null;
       this.root.hidden = true;
       this.root.innerHTML = "";
       this.root.setAttribute("aria-hidden", "true");
@@ -302,6 +412,8 @@
       this.stopPoll();
       this.error = "";
       this.detail = null;
+      this.feedback = "";
+      this.commentDraft = null;
       this.renderMain();
       await this.refreshRun();
     }
@@ -457,7 +569,10 @@
           '<button type="button" class="code-run-row" data-code-run="' + esc(run.id) + '">' +
           '<span class="code-status ' + esc(run.status) + '">' + esc(statusLabel(run.status, AO.lang)) + '</span>' +
           '<b>' + esc((run.prompt || run.branch || run.id).slice(0, 90)) + '</b>' +
-          '<em>' + esc(run.branch || "") + '</em></button>').join("") + '</div>' :
+          '<em>' + esc(run.branch || "") +
+          ((Array.isArray(run.reviewComments) && run.reviewComments.length) ?
+            ' · ' + run.reviewComments.length + ' ' + esc(this.t("条评论", "comments")) : "") +
+          '</em></button>').join("") + '</div>' :
           '<div class="code-empty">' + esc(this.t("还没有运行。", "No runs yet.")) + '</div>') +
         '</section></div>';
     }
@@ -466,6 +581,7 @@
       const run = this.detail;
       if (!run) return '<div class="code-loading">' + esc(this.t("加载运行…", "Loading run…")) + "</div>";
       const stats = diffStats(run.diff);
+      const comments = Array.isArray(run.reviewComments) ? run.reviewComments : [];
       const active = ["starting", "queued", "running"].indexOf(run.status) >= 0;
       const actions = [];
       if (active) actions.push('<button type="button" class="code-danger" data-code-action="stop">' +
@@ -494,7 +610,8 @@
         ' <b>' + esc(run.permission === "auto" ? this.t("自动提交", "Auto-commit") :
           this.t("审核后提交", "Review")) + '</b></span><span>' + esc(this.t("变更", "Changes")) +
         ' <b>' + stats.files + '</b> files <b class="code-add">+' + stats.add + '</b> / <b class="code-del">−' +
-        stats.del + '</b></span></div>' +
+        stats.del + '</b></span><span>' + esc(this.t("行内评论", "Inline comments")) + ' <b>' +
+        comments.length + '</b></span></div>' +
         (run.failReason ? '<div class="code-alert fail"><b>' + esc(this.t("失败", "Failed")) +
           '</b> ' + esc(run.failReason) + '</div>' : "") +
         (run.reviewReason ? '<div class="code-alert review"><b>' + esc(this.t("需要人工复核", "Needs review")) +
@@ -502,12 +619,18 @@
         (run.autoError ? '<div class="code-alert review"><b>auto</b> ' + esc(run.autoError) + '</div>' : "") +
         ((run.status === "waiting_approval" || run.status === "failed") ?
           '<label class="code-feedback"><span>' + esc(this.t("审阅反馈", "Review feedback")) +
+          (comments.length ? ' · ' + comments.length + ' ' + esc(this.t("条行内评论会一起带入",
+            "inline comments included")) : "") +
           '</span><textarea id="codeFeedback" rows="2" placeholder="' +
           esc(this.t("例如：保留现有 API，补一个边界测试，再继续。",
-            "e.g. keep the API, add an edge-case test and continue.")) + '"></textarea></label>' : "") +
+            "e.g. keep the API, add an edge-case test and continue.")) + '">' +
+          esc(this.feedback) + '</textarea></label>' : "") +
         '<div class="code-actions">' + actions.join("") + '</div>' +
         '<div class="code-detail-grid"><section class="code-panel"><div class="code-panel-kicker">DIFF</div>' +
-        diffHTML(run.diff) + '</section><section class="code-panel code-side-detail">' +
+        '<p class="code-diff-hint">' + esc(this.t("点任意新增/删除/上下文行添加行内评论；继续时会自动带入。",
+          "Click any added, deleted or context line to comment; comments are included when you continue.")) + '</p>' +
+        diffHTML(run.diff, comments, this.commentDraft) + this.commentFormHTML() +
+        '</section><section class="code-panel code-side-detail">' +
         (run.logTail ? '<div class="code-panel-kicker">LIVE OUTPUT</div><pre class="code-output code-live">' +
           esc(String(run.logTail).slice(0, 24000)) + '</pre>' :
           (active ? '<div class="code-panel-kicker">LIVE OUTPUT</div><div class="code-empty">' +
@@ -522,6 +645,84 @@
         (run.prUrl ? '<div class="code-panel-kicker">PULL REQUEST</div><a class="code-pr" href="' +
           esc(run.prUrl) + '" target="_blank" rel="noopener">' + esc(run.prUrl) + '</a>' : "") +
         '</section></div>';
+    }
+
+    commentFormHTML() {
+      const draft = this.commentDraft;
+      if (!draft) return "";
+      return '<form id="codeCommentForm" class="code-comment-form">' +
+        '<div class="code-comment-form-head">' + esc(this.t("行内评论", "Inline comment")) +
+        ' · ' + esc(draft.file) + ':' + draft.line + ' (' + esc(draft.side) + ')</div>' +
+        '<textarea name="body" id="codeCommentText" rows="2" maxlength="2000" required placeholder="' +
+        esc(this.t("这条行具体要改什么？", "What should change on this line?")) + '">' +
+        esc(draft.text || "") + '</textarea>' +
+        '<div class="code-comment-form-actions"><button type="submit" class="code-primary">' +
+        esc(this.t("保存评论", "Add comment")) + '</button>' +
+        '<button type="button" class="code-ghost" data-code-comment-cancel>' +
+        esc(this.t("取消", "Cancel")) + '</button></div></form>';
+    }
+
+    selectDiffLine(node) {
+      if (!node) return;
+      const main = this.root.querySelector("#codeMain");
+      const scrollTop = main ? main.scrollTop : 0;
+      this.commentDraft = {
+        file: node.getAttribute("data-code-diff-file") || "",
+        line: Number(node.getAttribute("data-code-diff-line") || 0),
+        side: node.getAttribute("data-code-diff-side") === "old" ? "old" : "new",
+        text: ""
+      };
+      this.renderMain();
+      if (main) main.scrollTop = scrollTop;
+      const input = this.root.querySelector("#codeCommentText");
+      if (input) {
+        try { input.focus({ preventScroll: true }); } catch (err) { input.focus(); }
+      }
+    }
+
+    async createComment(form) {
+      if (this.busy || !this.selectedRunId || !this.commentDraft) return;
+      const body = form.elements.body.value.trim();
+      if (!body) return;
+      const draft = this.commentDraft;
+      const main = this.root.querySelector("#codeMain");
+      const scrollTop = main ? main.scrollTop : 0;
+      this.busy = true;
+      try {
+        const data = await this.api("/code/runs/" +
+          encodeURIComponent(this.selectedRunId) + "/comments", {
+          method: "POST",
+          body: JSON.stringify({
+            file: draft.file, line: draft.line, side: draft.side, body: body
+          })
+        });
+        this.detail = data.run || this.detail;
+        this.commentDraft = null;
+        this.renderMain();
+        if (main) main.scrollTop = scrollTop;
+        this.toast(this.t("评论已保存", "Comment saved"));
+      } catch (err) {
+        this.toast(err.message || String(err));
+      } finally {
+        this.busy = false;
+      }
+    }
+
+    async deleteComment(commentId) {
+      if (this.busy || !this.selectedRunId || !commentId) return;
+      this.busy = true;
+      try {
+        const data = await this.api("/code/runs/" +
+          encodeURIComponent(this.selectedRunId) + "/comments/" +
+          encodeURIComponent(commentId), { method: "DELETE" });
+        this.detail = data.run || this.detail;
+        this.renderMain();
+        this.toast(this.t("评论已删除", "Comment deleted"));
+      } catch (err) {
+        this.toast(err.message || String(err));
+      } finally {
+        this.busy = false;
+      }
     }
 
     async createWorkspace(form) {
@@ -589,7 +790,7 @@
         let body = {};
         if (action === "continue") {
           const feedback = this.root.querySelector("#codeFeedback");
-          body = { feedback: feedback ? feedback.value.trim() : "" };
+          body = { feedback: (feedback ? feedback.value : this.feedback || "").trim() };
         }
         if (action === "push") {
           const workspace = this.selectedWorkspace();
@@ -604,6 +805,8 @@
         if (action === "continue" && result.run) {
           this.selectedRunId = result.run.id;
           this.detail = result.run;
+          this.feedback = "";
+          this.commentDraft = null;
           await this.loadRuns();
           await this.refreshRun();
           this.toast(this.t("已从 checkpoint 继续", "Continued from checkpoint"));

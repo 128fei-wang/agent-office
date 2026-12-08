@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [1.36.0] - 2026-12-08
+
+### Added
+- **Inline diff review comments**: click an added, deleted or context line in a Code Workspace diff to attach a comment anchored to `file:line` and the old/new side. Comments render under their line, can be deleted, and are stored per run in `~/.agent-office/code-workspaces.json`.
+- **Comments feed Continue**: `POST /code/runs/<id>/continue` now includes every inline comment in the child run prompt, after the free-form review feedback, while keeping the prompt within the 12 KB budget. The UI shows the comment count and warns that comments are included.
+
+### Verified
+- Python: `python3 -m unittest discover -s tests -v` → **243 tests**, `OK (skipped=1)`; the bridge test covers comment creation, path-escape rejection, prompt inclusion and deletion.
+- Browser: `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **38/38** browser pages, including `dev-code.html` line anchors, rendered comment, composer and comment submission.
+
+### Still not 9.8
+- Inline comments are local, per-run notes, not threaded GitHub review comments with replies/resolution or multi-user identity.
+- There is still no per-tool rewind, interactive PTY, app preview, remote/mobile, multi-repo or workflow DSL.
+
 ## [1.35.0] - 2026-12-08
 
 ### Added

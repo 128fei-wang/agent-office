@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.35.0 · 更新：2026-12-08
+> 版本：1.36.0 · 更新：2026-12-08
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,13 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.36.0 验收证据（2026-12-08）
+
+- **范围**：Code Workspace diff 行级评论（file + line + new/old side）、评论渲染/删除、继续时把评论拼入子 run prompt。
+- **Python**：`python3 -m unittest discover -s tests -v` → **243 tests**, `OK (skipped=1)`；bridge 集成测试断言评论创建、`../` 路径拒绝、继续 prompt 包含评论、删除后列表为空。
+- **浏览器**：`ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 轮通过**；每轮 **38/38** 个逻辑自检页，`dev-code.html` 校验 diff 行锚点、既有评论气泡、评论输入框和提交。
+- **边界**：评论是本地单机、单 run 的审阅备注，不是 GitHub PR review thread；没有回复、提及、resolve 或多用户身份。
 
 ## 1.35.0 验收证据（2026-12-08）
 
