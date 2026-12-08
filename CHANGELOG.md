@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [1.43.0] - 2026-12-08
+
+### Added
+- **BOSS GATES bulk approval**: pending non-decision approvals in the left queue now have checkboxes, `ALL` selection and `APPROVE` / `REJECT` bulk actions. Selected approvals are resolved sequentially through the same `POST /approvals/<id>/resolve` endpoint, then the LIVE model refreshes and the toast reports `BULK DONE // done/total`.
+- **Decision safeguards**: `decision` approvals stay single-select with a `DECIDE` state and a visible `DECISION 审批需单独处理` hint; bulk actions filter them out so a specific option is never skipped.
+- **Queue capacity**: the BOSS GATES queue scrolls and can show up to six pending approvals without pushing the rest of FLIGHT OPS out of view. Demo mode keeps every new control disabled with a read-only note.
+
+### Fixed
+- **Flaky MCP signed-report test**: the forged-signature case forced the last two hex chars to `00`, which could accidentally reproduce the valid signature when it already ended in `00` (1/256). The test now flips the first nibble, so it deterministically sends a different signature.
+
+### Verified
+- Python: `python3 -m unittest discover -s tests` → **250 tests**, `OK (skipped=1)`.
+- Browser: `starring.html?e2e=1` → **43 checks PASS**, including the bulk bar, bulk checkboxes and demo read-only state.
+- Live probe with temporary state: two spend approvals plus one decision approval; `ALL` selected the two spend gates, bulk approval resolved both to `approved`, the decision stayed `pending`, and the toast showed `BULK DONE // 2/2`. Real `~/.agent-office` state was not touched.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **250** Python tests and **38/38** logical browser pages.
+
+### Still not 9.8
+- The ring cannot add workspaces, edit missions, or batch-resolve decision approvals that require a specific option.
+- PR creation still depends on a locally installed and authenticated `gh`.
+
 ## [1.42.0] - 2026-12-08
 
 ### Added

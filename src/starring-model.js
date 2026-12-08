@@ -547,7 +547,10 @@
       {
         id: "apr-demo-login", type: "authorization", title: "发布账号登录授权",
         description: "发布窗口需要生产环境登录权限。",
-        status: "approved", createdAt: codeNow, options: [{ label: "已授权" }]
+        status: "pending", createdAt: codeNow, service: "github.com",
+        scopes: ["repo:write", "deploy:production"],
+        taskId: tasks[6] ? tasks[6].id : "",
+        options: [{ label: "已授权" }]
       }
     ], tasks);
     const artifacts = normalizeArtifacts([

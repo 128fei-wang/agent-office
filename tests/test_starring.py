@@ -192,6 +192,27 @@ class StarRingTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, css)
 
+    def test_bulk_gate_actions_are_wired(self):
+        js = (ROOT / "src" / "starring.js").read_text("utf-8")
+        for needle in ("selectedApprovals", "function renderGateQueue", "async function performBulkApproval",
+                       'data-star-bulk="approved"', 'data-star-bulk="rejected"',
+                       "data-star-approval-select", "starBulkAll", "BULK APPROVING",
+                       "BULK DONE", "DECISION 审批需单独处理",
+                       'approval.type !== "decision"'):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, js)
+        html = (ROOT / "starring.html").read_text("utf-8")
+        self.assertIn('id="starBulkBar"', html)
+        css = (ROOT / "starring.css").read_text("utf-8")
+        for needle in (".star-bulk-bar", ".star-bulk-all", ".star-gate-pick",
+                       "grid-template-columns: 10px 5px minmax(0, 1fr) auto"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, css)
+        model = (ROOT / "src" / "starring-model.js").read_text("utf-8")
+        for needle in ('"发布账号登录授权"', 'scopes: ["repo:write", "deploy:production"]'):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, model)
+
     def test_no_obvious_console_error_fixture(self):
         # Keep the browser self-test hook wired; the page flips its title to
         # PASS only after the canvas/model/self-check assertions run.

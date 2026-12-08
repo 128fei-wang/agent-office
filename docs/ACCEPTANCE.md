@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.42.0 · 更新：2026-12-08
+> 版本：1.43.0 · 更新：2026-12-08
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -12,7 +12,7 @@
 | 功能/工具 | 8.9 | 9.8 | 任务、讨论、审批、模型调用、记忆、群聊、MCP、外部 Agent、升级、跨平台测试执行、证据回执、价格表与 MCP HMAC 签名已打通；公钥身份签名仍缺 |
 | UI/布局/动画 | 9.1 | 9.8 | 真实模式与演示共用角色语言、路径、会议/审批/交付状态；1.28 顶栏与启动屏使用同一产品标识，日间/夜间与移动布局已验收 |
 | 数据可信 | 8.8 | 9.8 | Token 和成本来自真实 provider 响应与用户价格表，交付文件有哈希/语法证据，汇报有本机 HMAC 回执与哈希链；价格表由用户维护，外部公钥身份和独立复核未完成 |
-| 工程/安全 | 8.1 | 9.8 | 249 个 Python 测试（1 个按环境跳过）、38 个浏览器自检页（14 项 smoke 含品牌页）、Linux CI 沙箱测试与 Windows 兼容 job 仍由 CI 覆盖；bridge 仍是大型单文件，未做多租户，TLS 为可选 |
+| 工程/安全 | 8.1 | 9.8 | 250 个 Python 测试（1 个按环境跳过）、38 个浏览器自检页（14 项 smoke 含品牌页）、Linux CI 沙箱测试与 Windows 兼容 job 仍由 CI 覆盖；bridge 仍是大型单文件，未做多租户，TLS 为可选 |
 | 品牌/安装面 | 9.2 | 9.8 | 像素标识、字标、favicon、Apple touch、PWA（any/maskable + 网络直通 SW）、OG/Twitter、macOS ICNS、Windows ICO 全部本地打包；GitHub 社交预览仍需手动上传 |
 | 生产执行 | 7.7 | 9.8 | macOS seatbelt 已实测；Linux bubblewrap 已在 GitHub CI 实跑 19 项（含 Node --test）；支持 Python unittest/pytest、Node 和允许列表自定义命令；Windows 原生沙箱仍无、公钥身份仍未做 |
 | **综合（Agent 控制台）** | **8.8** | **9.8** | 产品形态、可视化、品牌识别和任务闭环已到可演示/可试用水平 |
@@ -59,6 +59,17 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.43.0 验收证据（2026-12-08）
+
+- **范围**：`BOSS GATES` 队列支持 checkbox 多选、`ALL` 全选、`APPROVE` / `REJECT` 批量处理；队列可滚动，最多展示 6 条 pending；`decision` 审批显示 `DECIDE` 并排除在批量外。
+- **批量实现**：逐条调用 `POST /approvals/<id>/resolve`；完成后 toast `BULK DONE // done/total`，刷新 LIVE 数据；DEMO 下 checkbox/ALL/批量按钮全部禁用。
+- **Python**：`python3 -m unittest discover -s tests` → **250 tests**, `OK (skipped=1)`；新增批量审批接线测试。
+- **浏览器**：`starring.html?e2e=1` → **43/43 PASS**，覆盖批量栏、批量 checkbox 和 DEMO 只读。
+- **LIVE 实测**：临时 bridge + mission 创建 2 条 spend 和 1 条 decision 审批；星环 `ALL` 选中 2 条 spend，批量批准后均为 `approved`，decision 保持 `pending`，toast `BULK DONE // 2/2`。未读写真实 `~/.agent-office`。
+- **全量**：`ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 轮通过**；每轮 **250** 个 Python 测试、**38/38** 个逻辑自检页。
+- **测试稳定性**：修复 MCP signed-report 的伪造签名用例：原逻辑把签名尾两位改成 `00`，有 1/256 概率与原签名相同；改为翻转首位后连续 3 次通过，并重新跑完 3 轮深检。
+- **边界**：不覆盖添加 workspace、mission 编辑；decision 审批必须单条处理；PR 依赖本机 `gh`。
 
 ## 1.42.0 验收证据（2026-12-08）
 

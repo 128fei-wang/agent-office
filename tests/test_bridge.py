@@ -757,9 +757,13 @@ class BridgeTest(unittest.TestCase):
         bad_sig = hmac.new(bytes.fromhex(secret),
                            (stamp + ".").encode("utf-8") + bad_raw,
                            hashlib.sha256).hexdigest()
+        # Flip the first nibble. Forcing a "00" tail can accidentally
+        # reproduce the valid signature when it already ends in "00" (1/256),
+        # which made this test intermittently accept the forged request.
+        bad_sig = ("0" if bad_sig[0] != "0" else "1") + bad_sig[1:]
         status, rejected = self.request("/mcp", "POST", bad, headers={
             "X-Agent-Id": agent_id,
-            "X-Agent-Signature": bad_sig[:-2] + "00",
+            "X-Agent-Signature": bad_sig,
             "X-Agent-Timestamp": stamp,
         })
         self.assertEqual(status, 200, rejected)

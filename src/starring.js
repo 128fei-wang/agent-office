@@ -52,7 +52,8 @@
     bloomBlurCtx: null, bloomWide: null, bloomWideCtx: null, canBlur: true,
     bg: null, bgCtx: null, raf: 0, hudAt: 0, tickerAt: 0, loadToken: 0,
     toastTimer: 0, tooltipEl: null, statusLine: "", frame: 0, acting: false,
-    workspaceList: [], launchBusy: false
+    workspaceList: [], launchBusy: false,
+    selectedApprovals: new Set(), bulkBusy: false
   };
 
   function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, Number(n) || 0)); }
@@ -278,6 +279,65 @@
     }
   }
 
+  function renderGateQueue() {
+    const m = S.model;
+    if (!m) return;
+    const approvals = (m.approvals || []).filter(function (approval) {
+      return approval.status === "review";
+    });
+    const gatesEl = $("opsGates");
+    if (gatesEl) gatesEl.textContent = String(approvals.length).padStart(2, "0");
+    const demo = S.mode !== "live";
+    const bulkable = approvals.filter(function (approval) { return approval.type !== "decision"; });
+    const pendingIds = new Set(approvals.map(function (approval) { return approval.id; }));
+    S.selectedApprovals.forEach(function (id) {
+      if (!pendingIds.has(id)) S.selectedApprovals.delete(id);
+    });
+    const gateQueue = $("starGateQueue");
+    if (gateQueue) {
+      gateQueue.innerHTML = approvals.length ? approvals.slice(0, 6).map(function (approval) {
+        const meta = [
+          String(approval.type || "gate").toUpperCase(),
+          approval.amount ? approval.currency + " " + approval.amount : approval.taskTitle
+        ].filter(Boolean).join(" · ");
+        const canPick = approval.type !== "decision";
+        const checked = S.selectedApprovals.has(approval.id);
+        return '<div class="star-gate-queue-row" data-star-approval="' + esc(approval.id) +
+          '" role="button" tabindex="0" title="' + esc(approval.title + " · " + meta) + '">' +
+          '<span class="star-gate-pick">' + (canPick ?
+            '<input type="checkbox" data-star-approval-select="' + esc(approval.id) + '"' +
+            (checked ? " checked" : "") + (demo ? " disabled" : "") + ' aria-label="选择审批" />' : "") +
+          '</span><i></i><span class="star-gate-queue-copy"><b>' + esc(short(approval.title, 26)) +
+          '</b><em>' + esc(short(meta, 34)) + '</em></span><strong>' +
+          (canPick ? "WAIT" : "DECIDE") + '</strong></div>';
+      }).join("") : '<div class="star-gate-empty">NO PENDING GATE</div>';
+    }
+    const bulkBar = $("starBulkBar");
+    if (bulkBar) {
+      if (bulkable.length > 1) {
+        const selected = bulkable.filter(function (approval) {
+          return S.selectedApprovals.has(approval.id);
+        }).length;
+        bulkBar.hidden = false;
+        bulkBar.innerHTML = '<label class="star-bulk-all"><input type="checkbox" id="starBulkAll"' +
+          (selected === bulkable.length ? " checked" : "") + (demo ? " disabled" : "") +
+          ' /> ALL</label><span class="star-bulk-count">' + selected + ' SELECTED</span>' +
+          '<button type="button" class="star-action-btn" data-star-bulk="approved"' +
+          (selected && !demo ? "" : " disabled") + '>APPROVE</button>' +
+          '<button type="button" class="star-action-btn danger" data-star-bulk="rejected"' +
+          (selected && !demo ? "" : " disabled") + '>REJECT</button>' +
+          (approvals.some(function (approval) { return approval.type === "decision"; }) ?
+            '<em>DECISION 审批需单独处理</em>' : "") +
+          (demo ? '<em>DEMO ORBIT · 只读演示</em>' : "");
+        const all = $("starBulkAll");
+        if (all) all.indeterminate = selected > 0 && selected < bulkable.length;
+      } else {
+        bulkBar.hidden = true;
+        bulkBar.innerHTML = "";
+      }
+    }
+  }
+
   function renderHud() {
     const m = S.model;
     if (!m) return;
@@ -320,20 +380,7 @@
       return n + (r.comments || 0);
     }, 0)).padStart(2, "0"));
     set("opsCargo", String((m.cargo && m.cargo.files) || stats.cargoFiles || 0));
-    set("opsGates", String(approvals.length).padStart(2, "0"));
-    const gateQueue = $("starGateQueue");
-    if (gateQueue) {
-      gateQueue.innerHTML = approvals.length ? approvals.slice(0, 3).map(function (approval) {
-        const meta = [
-          String(approval.type || "gate").toUpperCase(),
-          approval.amount ? approval.currency + " " + approval.amount : approval.taskTitle
-        ].filter(Boolean).join(" · ");
-        return '<button type="button" class="star-gate-queue-row" data-star-approval="' +
-          esc(approval.id) + '" title="' + esc(approval.title + " · " + meta) + '">' +
-          '<i></i><span class="star-gate-queue-copy"><b>' + esc(short(approval.title, 26)) +
-          '</b><em>' + esc(short(meta, 34)) + '</em></span><strong>WAIT</strong></button>';
-      }).join("") : '<div class="star-gate-empty">NO PENDING GATE</div>';
-    }
+    renderGateQueue();
     const opsNote = $("starOpsNote");
     if (opsNote) {
       const cargo = m.cargo || {};
@@ -3352,6 +3399,47 @@
     document.querySelectorAll("[data-star-action]").forEach(function (btn) { btn.disabled = false; });
   }
 
+  async function performBulkApproval(decision) {
+    if (S.bulkBusy) return;
+    if (S.mode !== "live") {
+      showToast("DEMO ORBIT // 只读演示，接入 bridge 后可批量审批");
+      return;
+    }
+    const ids = Array.from(S.selectedApprovals).filter(function (id) {
+      return (S.model.approvals || []).some(function (approval) {
+        return approval.id === id && approval.status === "review" && approval.type !== "decision";
+      });
+    });
+    if (!ids.length) return;
+    S.bulkBusy = true;
+    document.querySelectorAll("[data-star-bulk]").forEach(function (btn) { btn.disabled = true; });
+    showToast((decision === "approved" ? "BULK APPROVING // " : "BULK REJECTING // ") +
+      ids.length + " 条门禁…");
+    let done = 0;
+    let failed = 0;
+    for (let i = 0; i < ids.length; i += 1) {
+      try {
+        await postJson("/approvals/" + encodeURIComponent(ids[i]) + "/resolve", {
+          decision: decision, optionId: "", note: ""
+        }, 15000);
+        done += 1;
+      } catch (e) {
+        failed += 1;
+      }
+    }
+    S.selectedApprovals.clear();
+    S.bulkBusy = false;
+    renderGateQueue();
+    showToast("BULK DONE // " + done + "/" + ids.length +
+      (failed ? " · " + failed + " FAILED" : ""));
+    try {
+      const model = await loadLive(S.selectedMission);
+      applyModel(model, { keepSelection: true });
+    } catch (e) {
+      showToast("BULK DONE · SYNC LAG");
+    }
+  }
+
   function renderLaunchWorkspaces() {
     const select = $("starLaunchWorkspace");
     const empty = $("starLaunchEmpty");
@@ -3521,10 +3609,45 @@
       if (row) selectAgent(row.getAttribute("data-star-agent"));
     });
     const gateQueue = $("starGateQueue");
-    if (gateQueue) gateQueue.addEventListener("click", function (ev) {
-      const row = ev.target.closest("[data-star-approval]");
-      if (row) selectApproval(row.getAttribute("data-star-approval"));
-    });
+    if (gateQueue) {
+      gateQueue.addEventListener("click", function (ev) {
+        const pick = ev.target.closest("[data-star-approval-select]");
+        if (pick) {
+          const id = pick.getAttribute("data-star-approval-select");
+          if (pick.checked) S.selectedApprovals.add(id);
+          else S.selectedApprovals.delete(id);
+          renderGateQueue();
+          return;
+        }
+        const row = ev.target.closest("[data-star-approval]");
+        if (row) selectApproval(row.getAttribute("data-star-approval"));
+      });
+      gateQueue.addEventListener("keydown", function (ev) {
+        if (ev.key !== "Enter" && ev.key !== " ") return;
+        if (ev.target.closest("[data-star-approval-select]")) return;
+        const row = ev.target.closest("[data-star-approval]");
+        if (!row) return;
+        ev.preventDefault();
+        selectApproval(row.getAttribute("data-star-approval"));
+      });
+    }
+    const bulkBar = $("starBulkBar");
+    if (bulkBar) {
+      bulkBar.addEventListener("click", function (ev) {
+        const all = ev.target.closest("#starBulkAll");
+        if (all) {
+          const bulkable = ((S.model && S.model.approvals) || []).filter(function (approval) {
+            return approval.status === "review" && approval.type !== "decision";
+          });
+          if (all.checked) bulkable.forEach(function (approval) { S.selectedApprovals.add(approval.id); });
+          else S.selectedApprovals.clear();
+          renderGateQueue();
+          return;
+        }
+        const action = ev.target.closest("[data-star-bulk]");
+        if (action) performBulkApproval(action.getAttribute("data-star-bulk"));
+      });
+    }
     const codeList = $("starCodeList");
     if (codeList) codeList.addEventListener("click", function (ev) {
       const row = ev.target.closest("[data-star-code]");
@@ -3707,7 +3830,16 @@
     check("atmosphere layers", (S.glints || []).length >= 20 && (S.mist || []).length >= 4,
       (S.glints || []).length + " glints / " + (S.mist || []).length + " mist");
     check("gate queue rendered", document.querySelectorAll("[data-star-approval]").length ===
-      Math.min(3, (S.model.approvals || []).filter(function (a) { return a.status === "review"; }).length));
+      Math.min(6, (S.model.approvals || []).filter(function (a) { return a.status === "review"; }).length));
+    const bulkBar = document.querySelector("#starBulkBar");
+    const bulkButtons = document.querySelectorAll("[data-star-bulk]");
+    check("bulk approval bar wired", !!bulkBar && !bulkBar.hidden && bulkButtons.length === 2 &&
+      Array.prototype.every.call(bulkButtons, function (btn) { return btn.disabled; }));
+    const bulkPicks = (S.model.approvals || []).filter(function (a) {
+      return a.status === "review" && a.type !== "decision";
+    }).length;
+    check("bulk approval picks", document.querySelectorAll("[data-star-approval-select]").length === bulkPicks,
+      String(bulkPicks));
     const launchBtn = document.querySelector("#starLaunchBtn");
     check("launch run wired", !!launchBtn && launchBtn.disabled &&
       !!document.querySelector("#starLaunchForm") && !!document.querySelector("#starLaunchPrompt"));

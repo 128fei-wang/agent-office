@@ -1,6 +1,6 @@
 # 星环大屏 · STAR RING
 
-> 入口：`starring.html` · 版本：1.42.0 · 本地优先，无外部图片 / 字体 / CDN
+> 入口：`starring.html` · 版本：1.43.0 · 本地优先，无外部图片 / 字体 / CDN
 >
 > 视觉方向：**Deep-Space Observatory / 深空观测站**。不是把更多数据堆上大屏，而是让一个主角、三种语义色和一层可读的仪表结构同时成立。
 
@@ -87,6 +87,19 @@
 - **LIVE 实测**：临时 Git 仓库 + 独立 bridge，通过星环 UI 打开控制台、选择 workspace、执行 Agent CLI，真实创建 run；run 进入 `starting → waiting_approval`，并被星环自动选中。真实 `~/.agent-office` 未读写。
 - **边界**：星环不添加新 workspace（路径确认仍在 Code Workspace），也不替代 diff/review；它只负责启动。
 
+## BOSS GATES 批量审批（1.43）
+
+![星环批量审批](screenshots/star-ring-bulk.png)
+
+1.43 把 BOSS GATES 队列做成可多选的门禁收件箱：
+
+- **多选**：每条非 `decision` 审批前有 checkbox；队列支持滚动，最多展示 6 条 pending；`ALL` 可全选/取消。
+- **批量动作**：`APPROVE` / `REJECT` 对已选条目逐条调用 `POST /approvals/<id>/resolve`，完成后 toast 显示 `BULK DONE // done/total`，并刷新 LIVE 数据。
+- **decision 排除**：`decision` 类型没有 checkbox，状态显示 `DECIDE`，队列下方提示 `DECISION 审批需单独处理`；批量操作不会绕过选项。
+- **DEMO 只读**：checkbox、ALL、批量按钮全部禁用，并提示只读演示。
+- **LIVE 实测**：临时 bridge + mission 创建 2 条 spend 审批和 1 条 decision 审批；星环全选 2 条 spend 并批量批准，两条变为 `approved`，decision 保持 `pending`，toast `BULK DONE // 2/2`。真实 `~/.agent-office` 未读写。
+- **边界**：批量审批只处理非 decision 类型；审批备注/选项仍在单条详情里填写。
+
 ## 空间语言
 
 | 层 | 视觉 | 表达 |
@@ -124,6 +137,7 @@
 - 点击 Agent / 任务 / Gate：右侧显示任务、进度、连接数；悬停才展开画布标签；
 - 点击 **CODE ORBIT 工程舱**、左栏 `FLIGHT OPS` 行或 `BOSS GATES` 队列行：显示分支、diff 文件/增删、测试状态、checkpoint、行内评论和关联任务；
 - 点击 **APPROVAL RING** 或 `BOSS GATES` 队列：显示审批类型、关联任务、选项和金额；LIVE 下可直接 `APPROVE` / `REJECT`（可填备注、可选择 decision option），DEMO 下按钮禁用；
+- 在 `BOSS GATES` 队列勾选多条非 decision 审批，或点 `ALL` 全选，再点 `APPROVE` / `REJECT` 批量处理；decision 审批显示 `DECIDE`，必须单条处理；
 - 点击 **CODE ORBIT** 的 `waiting_approval` 工程舱：LIVE 下出现 `CONTINUE` 和 `APPROVE & COMMIT`；`CONTINUE` 可带反馈从 checkpoint 创建子 run，`APPROVE & COMMIT` 由 bridge 重新校验 worktree/diff 后合并；DEMO 下只读；
 - 点击 **running / queued** 的 code run：LIVE 下出现 `STOP RUN`，由 bridge 终止真实 runner；
 - 点击 **done / committed** 的 code run：LIVE 下出现 `PUSH BRANCH`；已 push 未建 PR 时出现 `OPEN PR`；已有 PR 时显示 `OPEN PR ↗` 外链；
@@ -150,6 +164,7 @@
 | `docs/screenshots/star-ring-code-actions.png` | 1.40 Code 控制与 BOSS GATES 队列截图（演示模式下明确只读） |
 | `docs/screenshots/star-ring-push.png` | 1.41 commit → push → PR 状态与动作截图（演示模式） |
 | `docs/screenshots/star-ring-launch.png` | 1.42 LAUNCH RUN 启动控制台截图（临时测试 workspace） |
+| `docs/screenshots/star-ring-bulk.png` | 1.43 BOSS GATES 多选/批量审批截图（演示模式只读） |
 
 ## 视觉与性能
 
@@ -171,8 +186,8 @@ python3 scripts/browser_suite.py --pages starring.html --chrome /Applications/Ch
 ./scripts/check.sh
 ```
 
-- `tests/test_starring.py`：14 项文件/本地资源/入口/模型/自检钩子/爬行与数据流/章鱼与蜘蛛仿真/Code+Approval+Cargo 图层/观测站视觉 token/控制动作接线/门禁队列与 Code 控制接线/push+PR 接线/LAUNCH RUN 接线；
-- `starring.html?e2e=1`：模型、Agent、任务、link、code run、approval、cargo、三类详情、HUD、canvas 像素、source label、crawler、data-flow lanes、web streams、orbit motes、bloom、atmosphere、BOSS GATES 队列、审批/提交/继续/停止/push 动作按钮、LAUNCH RUN 控制台全部 PASS（41 项）；
-- **LIVE 动作实测**：用临时 state 启动独立 bridge + 5174 页面，创建 spend 审批并点击 `APPROVE`（`pending` → `approved`）；创建临时 Git 仓库与 `waiting_approval` run，点击 `CONTINUE` 后子 run 进入 `waiting_approval` 且 prompt 带反馈；启动 `sleep` run 点击 `STOP`，run 被真实终止；走 `APPROVE & COMMIT` → `PUSH BRANCH`，bare remote 上真实出现分支；点击 `OPEN PR` 时本机无 `gh`，UI 展示 `gh_missing`；打开 `＋ LAUNCH RUN`，选择 workspace、Agent CLI 和 prompt，真实创建新 run，并进入 `starting → waiting_approval`。整个过程不读写真实 `~/.agent-office`；
-- 全量：`python3 -m unittest discover -s tests` → **249 tests**, `OK (skipped=1)`；`ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 轮通过**，每轮 **249** 个 Python 测试、**38/38** 个逻辑自检页；
-- 已知边界：只做本机大屏，没有 WebGL 3D、历史回放、录制/导出视频；实时 bridge 只允许 5173/5174 origin；离屏/嵌入时以 demo 或 still 为主。控制面覆盖 start、审批 resolve、commit、continue、stop、push、PR，不覆盖添加 workspace、批量审批或 mission 编辑；PR 依赖本机 `gh` 登录。
+- `tests/test_starring.py`：15 项文件/本地资源/入口/模型/自检钩子/爬行与数据流/章鱼与蜘蛛仿真/Code+Approval+Cargo 图层/观测站视觉 token/控制动作接线/门禁队列与 Code 控制接线/push+PR 接线/LAUNCH RUN 接线/批量审批接线；
+- `starring.html?e2e=1`：模型、Agent、任务、link、code run、approval、cargo、三类详情、HUD、canvas 像素、source label、crawler、data-flow lanes、web streams、orbit motes、bloom、atmosphere、BOSS GATES 队列、批量审批栏、审批/提交/继续/停止/push 动作按钮、LAUNCH RUN 控制台全部 PASS（43 项）；
+- **LIVE 动作实测**：用临时 state 启动独立 bridge + 5174 页面，创建 spend 审批并点击 `APPROVE`；创建 2 条 spend + 1 条 decision 审批，在星环全选 2 条 spend 批量批准，二者变为 `approved`，decision 保持 `pending`，toast `BULK DONE // 2/2`；创建临时 Git 仓库与 `waiting_approval` run，点击 `CONTINUE` 后子 run 进入 `waiting_approval` 且 prompt 带反馈；启动 `sleep` run 点击 `STOP`，run 被真实终止；走 `APPROVE & COMMIT` → `PUSH BRANCH`，bare remote 上真实出现分支；点击 `OPEN PR` 时本机无 `gh`，UI 展示 `gh_missing`；打开 `＋ LAUNCH RUN`，选择 workspace、Agent CLI 和 prompt，真实创建新 run，并进入 `starting → waiting_approval`。整个过程不读写真实 `~/.agent-office`；
+- 全量：`python3 -m unittest discover -s tests` → **250 tests**, `OK (skipped=1)`；`ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 轮通过**，每轮 **250** 个 Python 测试、**38/38** 个逻辑自检页；
+- 已知边界：只做本机大屏，没有 WebGL 3D、历史回放、录制/导出视频；实时 bridge 只允许 5173/5174 origin；离屏/嵌入时以 demo 或 still 为主。控制面覆盖 start、审批 resolve、批量审批（非 decision）、commit、continue、stop、push、PR，不覆盖添加 workspace 或 mission 编辑；decision 审批必须单条处理；PR 依赖本机 `gh` 登录。
