@@ -18,7 +18,7 @@ jobs:
   deploy:
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -32,5 +32,17 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
+      # GitHub's artifact index can lag the upload for a few seconds; without
+      # this wait, deploy-pages occasionally reports "No artifacts named
+      # github-pages" even though the artifact exists.
+      - name: Let the Pages artifact index
+        run: sleep 5
       - id: deployment
+        uses: actions/deploy-pages@v4
+      # One retry covers the rare case where the artifact is still not visible
+      # to the first deploy attempt. If the first attempt succeeded, this is
+      # skipped; both attempts use the same run-scoped artifact.
+      - name: Retry Pages deployment once
+        if: failure()
+        id: deployment_retry
         uses: actions/deploy-pages@v4
