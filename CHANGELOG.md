@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+## [1.40.0] - 2026-12-08
+
+### Added
+- **BOSS GATES queue**: the left FLIGHT OPS column now lists up to three pending approvals with type, amount/task and WAIT state. Clicking a row selects the approval and opens the same action panel as the Approval Ring, so operators no longer have to hunt for a hexagon on the canvas.
+- **Continue from checkpoint with feedback**: `review` and `blocked` code runs now offer a feedback field and `CONTINUE`. The action calls `POST /code/runs/<id>/continue`, creates a child run from the checkpoint, includes the feedback and existing inline comments in the prompt, and selects the child run after refresh.
+- **Stop active runs**: `running` and `queued` code runs now offer `STOP RUN`; the action calls `POST /code/runs/<id>/stop` and lets the bridge/runner report the real final state.
+- **Short-screen HUD scrolling**: at `max-height: 820px` the left and right HUD columns scroll as a whole instead of clipping the mission list, selected detail or signal feed; the 1440×900 and 1920×1080 layouts are unchanged.
+
+### Safety
+- Continue/stop use the same browser session header and status checks as Code Workspace; demo mode keeps every control disabled with an explicit read-only note.
+- Continue feedback is capped at the bridge's 6000-character feedback budget and the child run still inherits the parent's worktree policy, test command and approval binding.
+- Stop terminates the real runner process; the UI never marks a run stopped locally before the bridge confirms it.
+
+### Verified
+- Python: `python3 -m unittest discover -s tests` → **247 tests**, `OK (skipped=1)`.
+- Browser: `starring.html?e2e=1` → **39 checks PASS**, including the BOSS GATES queue and continue/stop action affordances in demo read-only state.
+- Live probes with temporary state: a real `waiting_approval` run was continued through the UI with feedback; the child run reached `waiting_approval` with the feedback in its prompt. A second `sleep` run was stopped through the UI and the runner reported `killed`. Real `~/.agent-office` state was not touched.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **247** Python tests and **38/38** logical browser pages.
+
+### Still not 9.8
+- The ring cannot start a new run, push a branch, open a PR, resolve approvals in bulk or edit missions.
+- It remains a local Canvas 2D view: no WebGL/VR, historical replay or video export.
+
 ## [1.39.0] - 2026-12-08
 
 ### Added

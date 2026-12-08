@@ -313,6 +313,20 @@
       return n + (r.comments || 0);
     }, 0)).padStart(2, "0"));
     set("opsCargo", String((m.cargo && m.cargo.files) || stats.cargoFiles || 0));
+    set("opsGates", String(approvals.length).padStart(2, "0"));
+    const gateQueue = $("starGateQueue");
+    if (gateQueue) {
+      gateQueue.innerHTML = approvals.length ? approvals.slice(0, 3).map(function (approval) {
+        const meta = [
+          String(approval.type || "gate").toUpperCase(),
+          approval.amount ? approval.currency + " " + approval.amount : approval.taskTitle
+        ].filter(Boolean).join(" · ");
+        return '<button type="button" class="star-gate-queue-row" data-star-approval="' +
+          esc(approval.id) + '" title="' + esc(approval.title + " · " + meta) + '">' +
+          '<i></i><span class="star-gate-queue-copy"><b>' + esc(short(approval.title, 26)) +
+          '</b><em>' + esc(short(meta, 34)) + '</em></span><strong>WAIT</strong></button>';
+      }).join("") : '<div class="star-gate-empty">NO PENDING GATE</div>';
+    }
     const opsNote = $("starOpsNote");
     if (opsNote) {
       const cargo = m.cargo || {};
@@ -408,13 +422,26 @@
   }
 
   function codeActions(run) {
-    if (run.status !== "review") return "";
     const live = S.mode === "live";
-    return '<div class="star-actions">' +
-      '<button type="button" class="star-action-btn" data-star-action="commit" data-star-action-id="' +
-      esc(run.id) + '"' + (live ? "" : ' disabled title="LIVE ORBIT required"') +
-      '>APPROVE &amp; COMMIT</button>' +
-      (live ? "" : '<div class="star-action-note">DEMO ORBIT · 只读演示；LIVE 后可直接合并</div>') +
+    const disabled = live ? "" : ' disabled title="LIVE ORBIT required"';
+    const parts = [];
+    if (run.status === "running" || run.status === "queued") {
+      parts.push('<button type="button" class="star-action-btn danger" data-star-action="stop" ' +
+        'data-star-action-id="' + esc(run.id) + '"' + disabled + '>STOP RUN</button>');
+    }
+    if (run.status === "review" || run.status === "blocked") {
+      parts.push('<input class="star-action-input" id="starActionFeedback" type="text" maxlength="240" ' +
+        'placeholder="反馈（可选；留空沿用原任务）"' + (live ? "" : " disabled") + ' />');
+      parts.push('<button type="button" class="star-action-btn" data-star-action="continue" ' +
+        'data-star-action-id="' + esc(run.id) + '"' + disabled + '>CONTINUE</button>');
+    }
+    if (run.status === "review") {
+      parts.push('<button type="button" class="star-action-btn" data-star-action="commit" ' +
+        'data-star-action-id="' + esc(run.id) + '"' + disabled + '>APPROVE &amp; COMMIT</button>');
+    }
+    if (!parts.length) return "";
+    return '<div class="star-actions">' + parts.join("") +
+      (live ? "" : '<div class="star-action-note">DEMO ORBIT · 只读演示；LIVE 后可直接停止 / 继续 / 合并</div>') +
       '</div>';
   }
 
@@ -3236,6 +3263,7 @@
     S.acting = true;
     document.querySelectorAll("[data-star-action]").forEach(function (btn) { btn.disabled = true; });
     let message = "";
+    let continueId = "";
     try {
       if (action === "approve" || action === "reject") {
         const decision = action === "approve" ? "approved" : "rejected";
@@ -3252,6 +3280,18 @@
         showToast("MERGING // 正在校验并提交 code run…");
         await postJson("/code/runs/" + encodeURIComponent(id) + "/commit", {}, 30000);
         message = "MERGED // code run 已合并";
+      } else if (action === "continue") {
+        const feedback = $("starActionFeedback");
+        showToast("CONTINUING // 正在从 checkpoint 继续…");
+        const data = await postJson("/code/runs/" + encodeURIComponent(id) + "/continue", {
+          feedback: feedback ? feedback.value : ""
+        }, 30000);
+        continueId = data.run && data.run.id ? data.run.id : "";
+        message = "CONTINUED // 已从 checkpoint 继续";
+      } else if (action === "stop") {
+        showToast("STOPPING // 正在停止 code run…");
+        await postJson("/code/runs/" + encodeURIComponent(id) + "/stop", {}, 20000);
+        message = "STOPPED // code run 已停止";
       } else {
         S.acting = false;
         document.querySelectorAll("[data-star-action]").forEach(function (btn) { btn.disabled = false; });
@@ -3268,6 +3308,9 @@
     try {
       const model = await loadLive(S.selectedMission);
       applyModel(model, { keepSelection: true });
+      if (continueId && (model.codeRuns || []).some(function (r) { return r.id === continueId; })) {
+        selectCode(continueId);
+      }
     } catch (e) {
       showToast(message + " · SYNC LAG");
     }
@@ -3301,6 +3344,11 @@
     if (crew) crew.addEventListener("click", function (ev) {
       const row = ev.target.closest("[data-star-agent]");
       if (row) selectAgent(row.getAttribute("data-star-agent"));
+    });
+    const gateQueue = $("starGateQueue");
+    if (gateQueue) gateQueue.addEventListener("click", function (ev) {
+      const row = ev.target.closest("[data-star-approval]");
+      if (row) selectApproval(row.getAttribute("data-star-approval"));
     });
     const codeList = $("starCodeList");
     if (codeList) codeList.addEventListener("click", function (ev) {
@@ -3440,6 +3488,15 @@
         selectCode(reviewCode.id);
         const commitBtn = document.querySelector('[data-star-action="commit"]');
         check("code commit action wired", !!commitBtn && commitBtn.disabled);
+        const continueBtn = document.querySelector('[data-star-action="continue"]');
+        const feedback = document.querySelector("#starActionFeedback");
+        check("code continue action wired", !!continueBtn && !!feedback && continueBtn.disabled);
+      }
+      const runningCode = (S.model.codeRuns || []).find(function (r) { return r.status === "running"; });
+      if (runningCode) {
+        selectCode(runningCode.id);
+        const stopBtn = document.querySelector('[data-star-action="stop"]');
+        check("code stop action wired", !!stopBtn && stopBtn.disabled);
       }
     }
     const firstApproval = (S.model.approvals || []).find(function (a) { return a.status === "review"; });
@@ -3464,6 +3521,8 @@
     check("bloom pipeline", !S.canBlur || !!S.bloom, S.canBlur ? "canvas filter" : "fallback");
     check("atmosphere layers", (S.glints || []).length >= 20 && (S.mist || []).length >= 4,
       (S.glints || []).length + " glints / " + (S.mist || []).length + " mist");
+    check("gate queue rendered", document.querySelectorAll("[data-star-approval]").length ===
+      Math.min(3, (S.model.approvals || []).filter(function (a) { return a.status === "review"; }).length));
     check("crew cards rendered", document.querySelectorAll("[data-star-agent]").length === S.model.agents.length);
     check("mission selector rendered", document.querySelectorAll("[data-mission-id]").length >= 1);
     check("canvas has size", canvas.width > 0 && canvas.height > 0, canvas.width + "x" + canvas.height);

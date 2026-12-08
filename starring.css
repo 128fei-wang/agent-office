@@ -191,6 +191,25 @@ a { color: inherit; text-decoration: none; }
 .star-ops-strip > div { padding: 5px 3px; border: 1px solid rgba(85,214,194,.1); border-radius: 3px; background: rgba(85,214,194,.035); text-align: center; }
 .star-ops-strip b { display: block; color: #d9fbf8; font: 500 13px/1 var(--mono); }
 .star-ops-strip span { display: block; margin-top: 3px; color: #607f8e; font: 600 5.8px/1 var(--mono); letter-spacing: .3px; white-space: nowrap; }
+.star-queue-label {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  margin-top: 8px; color: #6f8fa0; font: 600 5.8px/1 var(--mono); letter-spacing: .55px;
+}
+.star-queue-label b { color: var(--amber); font-weight: 600; }
+.star-gate-queue { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; }
+.star-gate-queue-row {
+  display: grid; grid-template-columns: 5px minmax(0, 1fr) auto; align-items: center; gap: 6px;
+  padding: 5px 6px; border: 1px solid rgba(230, 184, 108, .16); border-radius: 3px;
+  background: rgba(230, 184, 108, .04); text-align: left; cursor: pointer;
+  transition: background .15s, border-color .15s;
+}
+.star-gate-queue-row:hover { background: rgba(230, 184, 108, .09); border-color: rgba(230, 184, 108, .32); }
+.star-gate-queue-row > i { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 7px rgba(230, 184, 108, .45); }
+.star-gate-queue-copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.star-gate-queue-copy b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #d9e9ef; font: 500 8.4px/1.2 var(--ui); }
+.star-gate-queue-copy em { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #8a7a5d; font: 400 6.2px/1.2 var(--mono); font-style: normal; }
+.star-gate-queue-row strong { color: var(--amber); font: 600 5.8px/1 var(--mono); letter-spacing: .35px; }
+.star-gate-empty { padding: 4px 2px; color: #4d7181; font: 400 5.8px/1.4 var(--mono); }
 .star-code-list { display: flex; flex-direction: column; gap: 3px; margin-top: 7px; max-height: 76px; overflow: auto; }
 .star-code-row {
   display: grid; grid-template-columns: 6px minmax(0, 1fr) auto; align-items: center; gap: 5px;
@@ -437,6 +456,22 @@ a { color: inherit; text-decoration: none; }
   .star-legend { display: none; }
   .star-ticker { font-size: 5.8px; }
 }
+/* Short laptop screens: let each HUD column scroll as a whole instead of
+   clipping the mission list, selected detail or signal feed. */
+@media (max-height: 820px) and (min-width: 861px) {
+  .star-panel {
+    overflow-y: auto; overscroll-behavior: contain;
+    scrollbar-width: none; padding-right: 2px;
+  }
+  .star-panel::-webkit-scrollbar { display: none; }
+  .star-left .star-orbits, .star-right .star-crew, .star-right .star-feed-card {
+    flex: 0 0 auto; overflow: visible; min-height: 0;
+  }
+  .star-left .star-orbit-list, .star-right .star-crew-list, .star-right .star-feed {
+    overflow: visible;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001s !important; animation-iteration-count: 1 !important; transition-duration: .001s !important; }
 }

@@ -137,6 +137,24 @@ class StarRingTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, css)
 
+    def test_gate_queue_and_code_control_actions_are_wired(self):
+        js = (ROOT / "src" / "starring.js").read_text("utf-8")
+        for needle in ('data-star-action="continue"', 'data-star-action="stop"',
+                       'id="starActionFeedback"', "/code/runs/", "/continue", "/stop",
+                       "$(\"starGateQueue\")", "data-star-approval", "opsGates",
+                       "STOP RUN", "CONTINUE", "APPROVE &amp; COMMIT"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, js)
+        html = (ROOT / "starring.html").read_text("utf-8")
+        for needle in ('id="starGateQueue"', 'id="opsGates"', "BOSS GATES"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, html)
+        css = (ROOT / "starring.css").read_text("utf-8")
+        for needle in (".star-gate-queue-row", ".star-gate-queue-copy", ".star-gate-empty",
+                       "@media (max-height: 820px)"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, css)
+
     def test_no_obvious_console_error_fixture(self):
         # Keep the browser self-test hook wired; the page flips its title to
         # PASS only after the canvas/model/self-check assertions run.
