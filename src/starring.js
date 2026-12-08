@@ -30,12 +30,15 @@
     W: 0, H: 0, dpr: 1, cx: 0, cy: 0, R: 1, tilt: 0.46,
     model: null, mode: "demo", wantMode: FORCE_LIVE ? "live" : "auto",
     selectedAgent: "", selectedTask: "", selectedMission: "",
+    selectedCode: "", selectedApproval: "", selectedArtifact: "",
     hover: null, paused: false, reduced: REDUCED, e2e: E2E,
     startedAt: performance.now(), lastFrame: 0, rot: 0, autoRot: 0.00034,
     camera: { yaw: 0, pitch: 0.5, zoom: 1, targetZoom: 1 },
     drag: null, dragged: false, pointer: { x: 0, y: 0 },
     parallax: { x: 0, y: 0 }, breath: 1, flowScale: 1,
     agentPos: {}, taskPos: {}, gatePos: {}, outerPos: {}, missionPos: {},
+    codePos: {}, codeList: [], codeLinks: [],
+    approvalPos: {}, approvalList: [], artifactPos: {}, artifactList: [],
     agentList: [], taskList: [], linkList: [], pulseList: [],
     stars: [], dust: [], shoots: [], coreParticles: [],
     crawlers: [], streamList: [], orbitFlow: [], flowCount: 0, flares: [], bokeh: [],
@@ -123,13 +126,48 @@
   async function json(path, timeoutMs) {
     const controller = new AbortController();
     const timer = setTimeout(function () { controller.abort(); }, timeoutMs || 4500);
+    const headers = {};
+    if (window.AGENT_OFFICE_SESSION) {
+      headers["X-Agent-Office-Session"] = window.AGENT_OFFICE_SESSION;
+    }
     try {
-      const res = await fetch(bridgeBase() + path, { cache: "no-store", signal: controller.signal });
+      const res = await fetch(bridgeBase() + path, {
+        cache: "no-store", signal: controller.signal, headers: headers
+      });
       if (!res.ok) throw new Error("HTTP " + res.status);
       return await res.json();
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async function loadCodeRuns(missionId) {
+    const workspaces = await json("/code/workspaces", 5000);
+    const rows = [];
+    await Promise.all((workspaces.workspaces || []).slice(0, 6).map(async function (workspace) {
+      try {
+        const data = await json("/code/runs?workspaceId=" +
+          encodeURIComponent(workspace.id), 4000);
+        (data.runs || []).forEach(function (run) {
+          if (run.missionId === missionId ||
+              (!run.missionId && ["starting", "queued", "running", "waiting_approval"].indexOf(run.status) >= 0)) {
+            rows.push(run);
+          }
+        });
+      } catch (e) {}
+    }));
+    const activeRank = { running: 0, waiting_approval: 1, starting: 2, queued: 3, failed: 4, done: 5 };
+    rows.sort(function (a, b) {
+      return (activeRank[a.status] == null ? 9 : activeRank[a.status]) -
+        (activeRank[b.status] == null ? 9 : activeRank[b.status]) ||
+        String(b.startedAt || b.createdAt || "").localeCompare(String(a.startedAt || a.createdAt || ""));
+    });
+    return Promise.all(rows.slice(0, 6).map(async function (run) {
+      try {
+        const data = await json("/code/runs/" + encodeURIComponent(run.id), 4000);
+        return data.run || run;
+      } catch (e) { return run; }
+    }));
   }
 
   async function loadLive(missionId) {
@@ -144,7 +182,11 @@
       const res = await json("/missions/" + encodeURIComponent(chosen.id), 5000);
       detail = res && res.mission ? res : { mission: res };
     } catch (e) { detail = null; }
-    return AO.StarRingModel.normalizeLive(overview, detail, { missionId: chosen.id });
+    let codeRuns = [];
+    try { codeRuns = await loadCodeRuns(chosen.id); } catch (e) { codeRuns = []; }
+    return AO.StarRingModel.normalizeLive(overview, detail, {
+      missionId: chosen.id, codeRuns: codeRuns
+    });
   }
 
   function applyModel(model, options) {
@@ -160,6 +202,9 @@
       }) || model.agents[0] || {}).id || "";
     }
     if (previousTask && !model.tasks.some(function (t) { return t.id === previousTask; })) S.selectedTask = "";
+    if (S.selectedCode && !(model.codeRuns || []).some(function (r) { return r.id === S.selectedCode; })) S.selectedCode = "";
+    if (S.selectedApproval && !(model.approvals || []).some(function (a) { return a.id === S.selectedApproval; })) S.selectedApproval = "";
+    if (S.selectedArtifact && !(model.artifacts || []).some(function (a) { return a.id === S.selectedArtifact; })) S.selectedArtifact = "";
     if (options.keepSelection && previousAgent) S.selectedAgent = previousAgent;
     buildScene();
     renderHud();
@@ -194,9 +239,11 @@
     set("starMissionId", String(mission.id || "—").replace(/^msn-/, "MSN ").toUpperCase());
     set("starMissionTitle", mission.title || "UNTITLED MISSION");
     const courierCount = (S.deliverySpiders || []).length;
+    const codeRuns = m.codeRuns || [];
+    const approvals = (m.approvals || []).filter(function (a) { return a.status === "review"; });
     set("starMissionSub", (m.mode === "live" ? "实时任务轨道" : "演示任务轨道") +
-      " · " + (mission.description ? short(mission.description, 36) : "章鱼 Agent · 蜘蛛快递 · 神经网络") +
-      " · 蛛丝快递 " + courierCount + " 条");
+      " · " + (mission.description ? short(mission.description, 32) : "章鱼 Agent · 蜘蛛快递 · 神经网络") +
+      " · CODE " + codeRuns.length + " · REVIEW " + approvals.length + " · 蛛丝快递 " + courierCount + " 条");
     set("kpiAgents", String(stats.agents || 0).padStart(2, "0"));
     set("kpiAgentsSub", (stats.activeAgents || 0) + " ACTIVE");
     set("kpiTasks", String(stats.tasks || 0).padStart(2, "0"));
@@ -214,7 +261,40 @@
       mobileKpis.innerHTML = '<span><b>' + String(stats.agents || 0).padStart(2, "0") + '</b> CREW</span>' +
         '<span><b>' + String(stats.tasks || 0).padStart(2, "0") + '</b> TASKS</span>' +
         '<span><b>' + (stats.completion || 0) + '%</b> ORBIT</span>' +
-        '<span><b>' + (stats.links || 0) + '</b> LINKS</span>';
+        '<span><b>' + codeRuns.length + '</b> CODE</span>' +
+        '<span><b>' + approvals.length + '</b> REVIEW</span>';
+    }
+    set("opsCode", String(codeRuns.length).padStart(2, "0"));
+    set("opsReview", String(codeRuns.filter(function (r) {
+      return r.status === "review";
+    }).length + approvals.length).padStart(2, "0"));
+    set("opsComments", String(codeRuns.reduce(function (n, r) {
+      return n + (r.comments || 0);
+    }, 0)).padStart(2, "0"));
+    set("opsCargo", String((m.cargo && m.cargo.files) || stats.cargoFiles || 0));
+    const opsNote = $("starOpsNote");
+    if (opsNote) {
+      const cargo = m.cargo || {};
+      opsNote.innerHTML = "CODE <b>" + codeRuns.length + "</b> · CHECKPOINT <b>" +
+        codeRuns.filter(function (r) { return r.checkpoint; }).length + "</b> · CARGO <b>" +
+        (cargo.files || (m.artifacts || []).length) + "</b> · VERIFY <b>" +
+        (cargo.passed || 0) + "</b>/<b>" + (cargo.failed || 0) + "</b> · UP-LINK";
+    }
+    const codeList = $("starCodeList");
+    if (codeList) {
+      if (!codeRuns.length) {
+        codeList.innerHTML = '<div class="star-code-empty">NO CODE RUNS // 工程舱待命</div>';
+      } else {
+        codeList.innerHTML = codeRuns.map(function (run) {
+          return '<button type="button" class="star-code-row' +
+            (run.id === S.selectedCode ? " active" : "") + '" data-star-code="' + esc(run.id) +
+            '" style="--c:' + esc(run.color) + '"><i></i><span class="star-code-copy"><b>' +
+            esc(short(run.branch, 20)) + '</b><span>' + esc(short(run.taskTitle || run.agentName || "code ops", 22)) +
+            ' · ' + run.diffFiles + 'F · ' + (run.comments || 0) + 'C' +
+            (run.checkpoint ? ' · ◇' : '') + '</span></span><span class="star-code-state">' +
+            esc(run.statusLabel) + '</span></button>';
+        }).join("");
+      }
     }
 
     const list = $("starMissionList");
@@ -236,7 +316,9 @@
         const status = g.status || "queued";
         return '<div class="star-gate-row ' + esc(status) + '">' +
           '<span class="star-gate-icon">' + (status === "done" ? "✓" : String(i + 1)) + '</span>' +
-          '<span class="star-gate-copy"><b>' + esc(g.label) + '</b><span>' + esc(short(mission.title, 28)) + '</span></span>' +
+          '<span class="star-gate-copy"><b>' + esc(g.label) + '</b><span>' +
+          esc(g.key === "approve" && approvals.length ? approvals.length + " WAITING" :
+            short(mission.title, 28)) + '</span></span>' +
           '<span class="star-gate-state">' + esc(String(status).toUpperCase()) + '</span>' +
           '</div>';
       }).join("");
@@ -291,6 +373,61 @@
     if (!el) return;
     const m = S.model;
     if (!m) return;
+    const codeRun = (m.codeRuns || []).find(function (r) { return r.id === S.selectedCode; });
+    if (codeRun) {
+      el.innerHTML = '<div class="star-selected-head">' +
+        '<div class="star-selected-orb" style="--c:' + esc(codeRun.color) + '">&lt;/&gt;</div>' +
+        '<div><h3>' + esc(short(codeRun.branch || codeRun.title, 34)) + '</h3><p>CODE ' +
+        esc(codeRun.statusLabel) + ' · ' + esc(codeRun.taskTitle || codeRun.agentName || "UNLINKED") +
+        '</p></div></div>' +
+        '<div class="star-selected-meta"><span>FILES <b>' + codeRun.diffFiles +
+        '</b></span><span>DIFF <b class="star-add">+' + codeRun.add + '</b> / <b class="star-del">-' +
+        codeRun.del + '</b></span><span>COMMENTS <b>' + codeRun.comments + '</b></span><span>CHECKPOINT <b>' +
+        (codeRun.checkpoint ? "YES" : "—") + '</b></span></div>' +
+        '<div class="star-selected-tasks">' +
+        (codeRun.testCommand ? '<div class="star-selected-task"><i style="background:' +
+          esc(codeRun.testStatus === "failed" ? COLORS.red : COLORS.green) + '"></i>TEST ' +
+          esc(codeRun.testStatus.toUpperCase()) + ' · ' + esc(short(codeRun.testCommand, 34)) + '</div>' : "") +
+        (codeRun.commentList || []).slice(0, 3).map(function (comment) {
+          return '<div class="star-selected-comment"><b>' + esc(comment.file) + ':' + comment.line +
+            '</b><span>' + esc(short(comment.body, 78)) + '</span></div>';
+        }).join("") +
+        (codeRun.failReason || codeRun.reviewReason ? '<div class="star-selected-task"><i style="background:' +
+          COLORS.amber + '"></i>' + esc(short(codeRun.failReason || codeRun.reviewReason, 80)) + '</div>' : "") +
+        '</div>';
+      return;
+    }
+    const approval = (m.approvals || []).find(function (a) { return a.id === S.selectedApproval; });
+    if (approval) {
+      el.innerHTML = '<div class="star-selected-head">' +
+        '<div class="star-selected-orb" style="--c:' + esc(approval.color) + '">◇</div>' +
+        '<div><h3>' + esc(short(approval.title, 32)) + '</h3><p>APPROVAL · ' +
+        esc(String(approval.type || "").toUpperCase()) + ' · ' + esc(approval.statusLabel) + '</p></div></div>' +
+        '<div class="star-selected-meta"><span>TASK <b>' + esc(short(approval.taskTitle || "—", 22)) +
+        '</b></span><span>OPTIONS <b>' + approval.optionCount + '</b></span>' +
+        (approval.amount ? '<span>AMOUNT <b>' + esc(approval.currency) + " " + approval.amount + '</b></span>' : "") +
+        '</div><div class="star-selected-tasks">' +
+        (approval.options || []).slice(0, 3).map(function (option) {
+          return '<div class="star-selected-task"><i style="background:' + esc(approval.color) + '"></i>' +
+            esc(short(option, 58)) + '</div>';
+        }).join("") +
+        '<div class="star-selected-comment"><span>' + esc(short(approval.description || "等待老板审批", 120)) +
+        '</span></div></div>';
+      return;
+    }
+    const artifact = (m.artifacts || []).find(function (a) { return a.id === S.selectedArtifact; });
+    if (artifact) {
+      el.innerHTML = '<div class="star-selected-head">' +
+        '<div class="star-selected-orb" style="--c:' + esc(artifact.color) + '">▧</div>' +
+        '<div><h3>' + esc(short(artifact.name, 32)) + '</h3><p>' + esc(artifact.kindLabel) +
+        ' · ' + esc(artifact.mime || "FILE") + '</p></div></div>' +
+        '<div class="star-selected-meta"><span>SIZE <b>' + artifact.size + ' B</b></span>' +
+        '<span>TASK <b>' + esc(short(artifact.taskTitle || "—", 22)) + '</b></span>' +
+        '<span>AT <b>' + esc(fmtClock(artifact.createdAt)) + '</b></span></div>' +
+        '<div class="star-selected-tasks"><div class="star-selected-task"><i style="background:' +
+        esc(artifact.color) + '"></i>DELIVERY CARGO · 已归档到 mission 证据链</div></div>';
+      return;
+    }
     let agent = m.agents.find(function (a) { return a.id === S.selectedAgent; });
     const task = m.tasks.find(function (t) { return t.id === S.selectedTask; });
     if (task && !agent) agent = null;
@@ -324,9 +461,19 @@
     S.statusLine = event.title;
   }
 
+  function clearEntitySelection() {
+    S.selectedCode = "";
+    S.selectedApproval = "";
+    S.selectedArtifact = "";
+    document.querySelectorAll("[data-star-code]").forEach(function (row) {
+      row.classList.remove("active");
+    });
+  }
+
   function selectAgent(id) {
     S.selectedAgent = id;
     S.selectedTask = "";
+    clearEntitySelection();
     renderSelected();
     const rows = document.querySelectorAll("[data-star-agent]");
     rows.forEach(function (row) { row.classList.toggle("selected", row.getAttribute("data-star-agent") === id); });
@@ -334,8 +481,46 @@
 
   function selectTask(id) {
     S.selectedTask = id;
+    clearEntitySelection();
     const task = S.model && S.model.tasks.find(function (t) { return t.id === id; });
     if (task && task.agentId) S.selectedAgent = task.agentId;
+    renderSelected();
+  }
+
+  function selectCode(id) {
+    const run = S.model && (S.model.codeRuns || []).find(function (r) { return r.id === id; });
+    S.selectedCode = run ? id : "";
+    S.selectedApproval = "";
+    S.selectedArtifact = "";
+    S.selectedTask = run && run.taskId ? run.taskId : "";
+    if (run && run.agentId) S.selectedAgent = run.agentId;
+    renderSelected();
+    document.querySelectorAll("[data-star-code]").forEach(function (row) {
+      row.classList.toggle("active", row.getAttribute("data-star-code") === S.selectedCode);
+    });
+  }
+
+  function selectApproval(id) {
+    const approval = S.model && (S.model.approvals || []).find(function (a) { return a.id === id; });
+    S.selectedCode = "";
+    S.selectedApproval = approval ? id : "";
+    S.selectedArtifact = "";
+    S.selectedTask = approval && approval.taskId ? approval.taskId : "";
+    document.querySelectorAll("[data-star-code]").forEach(function (row) {
+      row.classList.remove("active");
+    });
+    renderSelected();
+  }
+
+  function selectArtifact(id) {
+    const artifact = S.model && (S.model.artifacts || []).find(function (a) { return a.id === id; });
+    S.selectedCode = "";
+    S.selectedApproval = "";
+    S.selectedArtifact = artifact ? id : "";
+    S.selectedTask = artifact && artifact.taskId ? artifact.taskId : "";
+    document.querySelectorAll("[data-star-code]").forEach(function (row) {
+      row.classList.remove("active");
+    });
     renderSelected();
   }
 
@@ -465,6 +650,47 @@
       const angle = -Math.PI / 2 + (i / Math.max(1, Math.min(6, (m.missions || []).length))) * TAU;
       S.missionPos[mission.id] = add(angle, S.R * 0.99, { id: mission.id, type: "mission", data: mission, angle: angle, radius: S.R * 0.99 });
     });
+    // New control-plane layers: code runs, approvals and delivery cargo.
+    const codeRuns = (m.codeRuns || []).slice(0, 6);
+    S.codePos = {};
+    S.codeList = codeRuns.map(function (run, i) {
+      const angle = -Math.PI / 2 + 0.10 + (i / Math.max(1, codeRuns.length)) * TAU;
+      const pos = add(angle, S.R * 0.735, {
+        id: run.id, type: "code", data: run, angle: angle, radius: S.R * 0.735
+      });
+      S.codePos[run.id] = pos;
+      return pos;
+    });
+    S.approvalPos = {};
+    const approvalRows = (m.approvals || []).filter(function (a) {
+      return a.status === "review";
+    }).slice(0, 4);
+    S.approvalList = approvalRows.map(function (approval, i) {
+      const angle = -Math.PI / 2 - 0.12 + (i / Math.max(1, approvalRows.length)) * TAU;
+      const pos = add(angle, S.R * 0.905, {
+        id: approval.id, type: "approval", data: approval,
+        angle: angle, radius: S.R * 0.905
+      });
+      S.approvalPos[approval.id] = pos;
+      return pos;
+    });
+    S.artifactPos = {};
+    const artifactRows = (m.artifacts || []).slice(0, 6);
+    S.artifactList = artifactRows.map(function (artifact, i) {
+      const angle = -Math.PI / 2 + 0.28 + (i / Math.max(1, artifactRows.length)) * TAU;
+      const pos = add(angle, S.R * 0.955, {
+        id: artifact.id, type: "artifact", data: artifact,
+        angle: angle, radius: S.R * 0.955
+      });
+      S.artifactPos[artifact.id] = pos;
+      return pos;
+    });
+    S.codeLinks = S.codeList.map(function (pos) {
+      const run = pos.data;
+      const anchor = (run.taskId && S.taskPos[run.taskId]) ? run.taskId :
+        (run.agentId && S.agentPos[run.agentId]) ? run.agentId : "";
+      return anchor ? { a: anchor, b: run.id, run: run } : null;
+    }).filter(Boolean);
     // Logical links, with a small set of extra neural arcs for a living network.
     const byId = {};
     S.agentList.forEach(function (p) { byId[p.id] = p; });
@@ -837,6 +1063,9 @@
     apply(Object.values(S.gatePos || {}));
     apply(S.outerList || []);
     apply(Object.values(S.missionPos || {}));
+    apply(S.codeList || []);
+    apply(S.approvalList || []);
+    apply(S.artifactList || []);
   }
 
   function project(angle, radius) {
@@ -1325,7 +1554,10 @@
       [S.R * 0.255, "GATE VECTOR"],
       [S.R * 0.41, "TASK LATTICE"],
       [S.R * 0.62, "OCTOPUS CREW"],
-      [S.R * 0.84, "SIGNAL WEB"]
+      [S.R * 0.735, "CODE ORBIT"],
+      [S.R * 0.84, "SIGNAL WEB"],
+      [S.R * 0.905, "APPROVAL RING"],
+      [S.R * 0.955, "CARGO BELT"]
     ];
     labels.forEach(function (row) {
       const p = project(-Math.PI / 2 - 0.1, row[0]);
@@ -2116,7 +2348,11 @@
   function drawOuterNodes(t) {
     (S.outerList || []).forEach(function (p) {
       const e = p.data;
-      const color = e.status === "blocked" ? COLORS.red : e.kind === "artifact" ? COLORS.amber : e.kind === "task" ? COLORS.teal : COLORS.purple;
+      const color = e.status === "blocked" ? COLORS.red :
+        e.kind === "artifact" ? COLORS.amber :
+        e.kind === "code" ? COLORS.green :
+        e.kind === "approval" ? COLORS.amber :
+        e.kind === "task" ? COLORS.teal : COLORS.purple;
       const pulse = 1 + Math.sin(t * 2 + hash(e.id) % 7) * 0.18;
       ctx.fillStyle = rgba(color, 0.5);
       ctx.beginPath(); ctx.arc(p.x, p.y, 2.2 * pulse * p.scale, 0, TAU); ctx.fill();
@@ -2139,6 +2375,226 @@
         ctx.fillText(short(m.title, 16), p.x, p.y + 10);
       }
     });
+  }
+
+  function codeCurve(a, b, bend) {
+    if (!a || !b) return null;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const lift = Math.min(86, len * 0.28) * (bend || 1);
+    return {
+      p0: { x: a.x, y: a.y },
+      c: {
+        x: (a.x + b.x) / 2 + (-dy / len) * lift,
+        y: (a.y + b.y) / 2 + (dx / len) * lift
+      },
+      p3: { x: b.x, y: b.y }
+    };
+  }
+
+  function drawCodeUplinks(t) {
+    if (!(S.codeLinks || []).length) return;
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    S.codeLinks.forEach(function (link, i) {
+      const a = S.taskPos[link.a] || S.agentPos[link.a];
+      const b = S.codePos[link.b];
+      const curve = codeCurve(a, b, i % 2 ? -1 : 1);
+      if (!curve) return;
+      const color = link.run.color || COLORS.teal;
+      const active = link.run.status === "running" || link.run.status === "review";
+      ctx.strokeStyle = rgba(color, active ? 0.28 : 0.14);
+      ctx.lineWidth = link.run.status === "running" ? 1.2 : 0.75;
+      ctx.setLineDash([2.5, 5]);
+      ctx.lineDashOffset = -t * (active ? 18 : 7);
+      ctx.beginPath();
+      ctx.moveTo(curve.p0.x, curve.p0.y);
+      ctx.quadraticCurveTo(curve.c.x, curve.c.y, curve.p3.x, curve.p3.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const packets = active ? 2 : 1;
+      for (let j = 0; j < packets; j += 1) {
+        const u = (t * (0.16 + j * 0.02) + i * 0.19 + j * 0.43) % 1;
+        const mt = 1 - u;
+        const x = mt * mt * curve.p0.x + 2 * mt * u * curve.c.x + u * u * curve.p3.x;
+        const y = mt * mt * curve.p0.y + 2 * mt * u * curve.c.y + u * u * curve.p3.y;
+        const glow = ctx.createRadialGradient(x, y, 0, x, y, 6);
+        glow.addColorStop(0, rgba(color, 0.7));
+        glow.addColorStop(1, rgba(color, 0));
+        ctx.fillStyle = glow;
+        ctx.beginPath(); ctx.arc(x, y, 6, 0, TAU); ctx.fill();
+      }
+    });
+    ctx.restore();
+  }
+
+  function drawApprovalLinks(t) {
+    if (!(S.approvalList || []).length) return;
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    S.approvalList.forEach(function (p, i) {
+      const task = S.taskPos[p.data.taskId];
+      const anchor = task || { x: S.cx, y: S.cy };
+      const curve = codeCurve(anchor, p, i % 2 ? 1 : -1);
+      if (!curve) return;
+      const color = p.data.color || COLORS.amber;
+      ctx.strokeStyle = rgba(color, 0.25);
+      ctx.lineWidth = 0.8;
+      ctx.setLineDash([1.5, 5]);
+      ctx.lineDashOffset = -t * 11;
+      ctx.beginPath();
+      ctx.moveTo(curve.p0.x, curve.p0.y);
+      ctx.quadraticCurveTo(curve.c.x, curve.c.y, curve.p3.x, curve.p3.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const u = (t * 0.1 + i * 0.31) % 1;
+      const mt = 1 - u;
+      const x = mt * mt * curve.p0.x + 2 * mt * u * curve.c.x + u * u * curve.p3.x;
+      const y = mt * mt * curve.p0.y + 2 * mt * u * curve.c.y + u * u * curve.p3.y;
+      ctx.fillStyle = rgba(color, 0.75);
+      ctx.beginPath(); ctx.arc(x, y, 1.6, 0, TAU); ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  function drawCodeNode(p, t) {
+    const run = p.data;
+    const color = run.color || COLORS.teal;
+    const focus = S.selectedCode === run.id ||
+      (S.hover && S.hover.type === "code" && S.hover.id === run.id);
+    const active = run.status === "running";
+    const review = run.status === "review";
+    const pulse = 1 + Math.sin(t * 2.2 + hash(run.id) % 9) * 0.08;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.globalAlpha = 0.72 + p.depth * 0.24;
+    if (active || review) {
+      ctx.strokeStyle = rgba(color, active ? 0.32 : 0.22);
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.arc(0, 0, (12 + Math.sin(t * 2 + 1) * 1.6) * p.scale * pulse, 0, TAU);
+      ctx.stroke();
+    }
+    ctx.rotate(Math.PI / 4);
+    const r = (active ? 7 : 6) * p.scale;
+    ctx.fillStyle = rgba(color, active ? 0.32 : 0.16);
+    ctx.strokeStyle = rgba(color, focus ? 1 : 0.68);
+    ctx.lineWidth = focus ? 1.7 : 0.9;
+    ctx.beginPath(); ctx.rect(-r, -r, r * 2, r * 2); ctx.fill(); ctx.stroke();
+    ctx.rotate(-Math.PI / 4);
+    ctx.fillStyle = rgba(COLORS.ice, 0.82);
+    ctx.font = "700 " + Math.max(4.8, 6.2 * p.scale) + "px " + FONT_MONO;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("</>", 0, 0.5);
+    if (run.checkpoint) {
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = rgba(COLORS.ice, 0.86);
+      ctx.strokeStyle = rgba(color, 0.9);
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      ctx.moveTo(9 * p.scale, -11 * p.scale);
+      ctx.lineTo(13 * p.scale, -7 * p.scale);
+      ctx.lineTo(9 * p.scale, -3 * p.scale);
+      ctx.lineTo(5 * p.scale, -7 * p.scale);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.rotate(-Math.PI / 4);
+    }
+    if (run.comments) {
+      for (let i = 0; i < Math.min(3, run.comments); i += 1) {
+        const a = t * 0.9 + i * (TAU / 3);
+        const cx = Math.cos(a) * (14 + p.scale * 2);
+        const cy = Math.sin(a) * (8 + p.scale);
+        ctx.fillStyle = rgba(COLORS.amber, 0.85);
+        ctx.beginPath(); ctx.arc(cx, cy, 1.35, 0, TAU); ctx.fill();
+      }
+    }
+    ctx.restore();
+    if (focus || S.W > 1240 || active || review) {
+      drawNodeLabel(p, short(run.branch || run.title, focus ? 24 : 14),
+        run.statusLabel + " · " + run.diffFiles + "F +" + run.add + "/-" + run.del, color, focus, 13);
+    }
+    if (focus) {
+      ctx.save();
+      ctx.strokeStyle = rgba(COLORS.ice, 0.72);
+      ctx.lineWidth = 0.8;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 18 + p.scale * 3, 0, TAU); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawCodeNodes(t) {
+    (S.codeList || []).forEach(function (p) { drawCodeNode(p, t); });
+  }
+
+  function drawApprovalNode(p, t) {
+    const approval = p.data;
+    const color = approval.color || COLORS.amber;
+    const focus = S.selectedApproval === approval.id ||
+      (S.hover && S.hover.type === "approval" && S.hover.id === approval.id);
+    const scan = (t * 0.38) % 1;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.globalAlpha = 0.78 + p.depth * 0.2;
+    ctx.strokeStyle = rgba(color, 0.18);
+    ctx.lineWidth = 0.7;
+    ctx.beginPath(); ctx.arc(0, 0, 12 * p.scale, 0, TAU); ctx.stroke();
+    ctx.rotate(Math.PI / 6);
+    ctx.fillStyle = rgba(color, 0.14);
+    ctx.strokeStyle = rgba(color, focus ? 0.96 : 0.55);
+    ctx.lineWidth = focus ? 1.6 : 0.9;
+    ctx.beginPath();
+    ctx.moveTo(0, -8 * p.scale); ctx.lineTo(7 * p.scale, -4 * p.scale);
+    ctx.lineTo(7 * p.scale, 4 * p.scale); ctx.lineTo(0, 8 * p.scale);
+    ctx.lineTo(-7 * p.scale, 4 * p.scale); ctx.lineTo(-7 * p.scale, -4 * p.scale);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.rotate(-Math.PI / 6);
+    ctx.strokeStyle = rgba(color, 0.55 + scan * 0.4);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, -10 * p.scale);
+    ctx.lineTo(0, 10 * p.scale);
+    ctx.stroke();
+    ctx.fillStyle = rgba(color, 0.92);
+    ctx.font = "700 " + Math.max(5, 6.5 * p.scale) + "px " + FONT_MONO;
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText("!", 0, 0.5);
+    ctx.restore();
+    if (focus || S.W > 1240) {
+      drawNodeLabel(p, short(approval.title, 20), "APPROVAL · " + approval.type.toUpperCase(),
+        color, focus, 13);
+    }
+  }
+
+  function drawApprovalNodes(t) {
+    (S.approvalList || []).forEach(function (p) { drawApprovalNode(p, t); });
+  }
+
+  function drawArtifactNode(p, t) {
+    const artifact = p.data;
+    const color = artifact.color || COLORS.purple;
+    const focus = S.selectedArtifact === artifact.id ||
+      (S.hover && S.hover.type === "artifact" && S.hover.id === artifact.id);
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.globalAlpha = 0.58 + p.depth * 0.28;
+    ctx.rotate(t * 0.18 + (hash(artifact.id) % 10) * 0.12 + Math.PI / 4);
+    ctx.fillStyle = rgba(color, focus ? 0.4 : 0.16);
+    ctx.strokeStyle = rgba(color, focus ? 0.95 : 0.5);
+    ctx.lineWidth = focus ? 1.4 : 0.7;
+    const s = (focus ? 5.2 : 4.1) * p.scale;
+    ctx.beginPath(); ctx.rect(-s, -s, s * 2, s * 2); ctx.fill(); ctx.stroke();
+    ctx.rotate(-t * 0.18);
+    ctx.restore();
+    if (focus) {
+      drawNodeLabel(p, short(artifact.name, 26), artifact.kindLabel + " · " + artifact.size + "B",
+        color, true, 9);
+    }
+  }
+
+  function drawArtifactNodes(t) {
+    (S.artifactList || []).forEach(function (p) { drawArtifactNode(p, t); });
   }
 
   function spiderLegIK(hipX, hipY, footX, footY, len1, len2, bend) {
@@ -2428,6 +2884,11 @@
     drawLinks(t);
     (S.taskList || []).slice().sort(function (a, b) { return a.depth - b.depth; }).forEach(function (p) { drawTaskNode(p, t); });
     Object.values(S.gatePos || {}).forEach(function (p) { drawGateNode(p, t); });
+    drawCodeUplinks(t);
+    drawApprovalLinks(t);
+    drawCodeNodes(t);
+    drawApprovalNodes(t);
+    drawArtifactNodes(t);
     back.filter(function (p) { return p.depth >= 0.48; }).forEach(function (p) { drawAgent(p, t); });
     drawCrawlers(t);
     drawDeliverySpiders(t);
@@ -2512,6 +2973,27 @@
       const d = Math.hypot(p.x - x, p.y - y);
       if (d < 13 && d < bestD) { bestD = d; best = { type: "gate", id: p.id, data: p.data }; }
     });
+    (S.codeList || []).forEach(function (p) {
+      const d = Math.hypot(p.x - x, p.y - y);
+      if (d < 13 + p.scale * 3 && d < bestD) {
+        bestD = d;
+        best = { type: "code", id: p.id, data: p.data };
+      }
+    });
+    (S.approvalList || []).forEach(function (p) {
+      const d = Math.hypot(p.x - x, p.y - y);
+      if (d < 12 + p.scale * 2 && d < bestD) {
+        bestD = d;
+        best = { type: "approval", id: p.id, data: p.data };
+      }
+    });
+    (S.artifactList || []).forEach(function (p) {
+      const d = Math.hypot(p.x - x, p.y - y);
+      if (d < 10 && d < bestD) {
+        bestD = d;
+        best = { type: "artifact", id: p.id, data: p.data };
+      }
+    });
     (S.deliverySpiders || []).forEach(function (spider) {
       if (spider.x == null || spider.y == null) return;
       const d = Math.hypot(spider.x - x, spider.y - y);
@@ -2534,6 +3016,20 @@
     } else if (hit.type === "task") {
       title = short(hit.data.title, 28);
       sub = hit.data.statusLabel + " · " + Math.round(hit.data.progress) + "% · " + hit.data.agentName;
+    } else if (hit.type === "code") {
+      const run = hit.data;
+      title = "</> " + short(run.branch || run.title, 26);
+      sub = "CODE " + run.statusLabel + " · " + run.diffFiles + " files +" + run.add + "/-" + run.del +
+        (run.comments ? " · " + run.comments + " comments" : "") +
+        (run.checkpoint ? " · checkpoint" : "");
+    } else if (hit.type === "approval") {
+      title = "◇ " + short(hit.data.title, 24);
+      sub = "APPROVAL · " + String(hit.data.type || "").toUpperCase() + " · " + hit.data.statusLabel +
+        (hit.data.taskTitle ? " · " + short(hit.data.taskTitle, 16) : "");
+    } else if (hit.type === "artifact") {
+      title = "▧ " + short(hit.data.name, 24);
+      sub = String(hit.data.kindLabel || "FILE") + " · " + hit.data.size + " B" +
+        (hit.data.taskTitle ? " · " + short(hit.data.taskTitle, 16) : "");
     } else if (hit.type === "courier") {
       const spider = hit.data;
       const route = spider.route || {};
@@ -2585,6 +3081,9 @@
       if (hit) {
         if (hit.type === "agent") selectAgent(hit.id);
         else if (hit.type === "task") selectTask(hit.id);
+        else if (hit.type === "code") selectCode(hit.id);
+        else if (hit.type === "approval") selectApproval(hit.id);
+        else if (hit.type === "artifact") selectArtifact(hit.id);
         else if (hit.type === "courier") {
           const task = hit.data.route && hit.data.route.task;
           if (task) selectTask(task.id);
@@ -2624,13 +3123,22 @@
       const row = ev.target.closest("[data-star-agent]");
       if (row) selectAgent(row.getAttribute("data-star-agent"));
     });
+    const codeList = $("starCodeList");
+    if (codeList) codeList.addEventListener("click", function (ev) {
+      const row = ev.target.closest("[data-star-code]");
+      if (row) selectCode(row.getAttribute("data-star-code"));
+    });
     document.addEventListener("keydown", function (ev) {
       if (ev.target && /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName)) return;
       if (ev.code === "Space") { ev.preventDefault(); togglePause(); }
       else if (ev.key === "f" || ev.key === "F") fullscreen();
       else if (ev.key === "r" || ev.key === "R") resetCamera();
       else if (ev.key === "d" || ev.key === "D") switchMode();
-      else if (ev.key === "Escape" && !document.fullscreenElement) { S.selectedTask = ""; renderSelected(); }
+      else if (ev.key === "Escape" && !document.fullscreenElement) {
+        S.selectedTask = "";
+        clearEntitySelection();
+        renderSelected();
+      }
     });
     document.addEventListener("visibilitychange", function () {
       if (document.hidden) { cancelAnimationFrame(S.raf); }
@@ -2728,6 +3236,28 @@
     check("delivery spiders carry packets", (S.deliverySpiders || []).every(function (s) { return s.packet; }));
     check("delivery spiders grow legs with orbit", (S.deliverySpiders || []).every(function (s) { return s.legScale >= 1; }));
     check("delivery silk routes present", (S.deliveryRoutes || []).length >= 1, String((S.deliveryRoutes || []).length));
+    check("code runs present", (S.model.codeRuns || []).length >= 1, String((S.model.codeRuns || []).length));
+    check("code orbit nodes", (S.codeList || []).length === (S.model.codeRuns || []).length,
+      (S.codeList || []).length + " nodes");
+    check("code uplinks", (S.codeLinks || []).length >= 1, String((S.codeLinks || []).length));
+    check("approval ring nodes", (S.approvalList || []).length >= 1, String((S.approvalList || []).length));
+    check("cargo shards", (S.artifactList || []).length >= 1, String((S.artifactList || []).length));
+    check("code HUD rows", document.querySelectorAll("[data-star-code]").length === (S.model.codeRuns || []).length);
+    const firstCode = (S.model.codeRuns || [])[0];
+    if (firstCode) {
+      selectCode(firstCode.id);
+      check("code detail opens", /CODE|CHECKPOINT|COMMENTS/.test(document.querySelector("#starSelected").textContent));
+    }
+    const firstApproval = (S.model.approvals || []).find(function (a) { return a.status === "review"; });
+    if (firstApproval) {
+      selectApproval(firstApproval.id);
+      check("approval detail opens", /APPROVAL|OPTIONS/.test(document.querySelector("#starSelected").textContent));
+    }
+    const firstArtifact = (S.model.artifacts || [])[0];
+    if (firstArtifact) {
+      selectArtifact(firstArtifact.id);
+      check("artifact detail opens", /SIZE|DELIVERY CARGO/.test(document.querySelector("#starSelected").textContent));
+    }
     check("multi-lane data flow", (S.pulseList || []).length >= (S.linkList || []).length * 2,
       (S.pulseList || []).length + " packets / " + (S.linkList || []).length + " links");
     check("web flow streams", (S.streamList || []).length >= 20, String((S.streamList || []).length));
@@ -2747,6 +3277,41 @@
     } catch (e) { pixels = 0; }
     check("canvas has content", pixels > 100, String(pixels));
     check("source label", !!document.querySelector("#starSource b"), document.querySelector("#starSource b") && document.querySelector("#starSource b").textContent);
+    try {
+      const probe = AO.StarRingModel.normalizeLive({
+        missions: [{
+          id: "msn-probe", title: "Probe mission", status: "active",
+          members: [{ id: "a-probe", name: "Probe Agent", role: "engineer" }],
+          stats: {}, updatedAt: "2026-01-01T00:00:00Z"
+        }],
+        agents: [{ id: "a-probe", name: "Probe Agent", role: "engineer" }],
+        activity: []
+      }, {
+        mission: {
+          id: "msn-probe", title: "Probe mission", status: "active",
+          tasks: [{ id: "task-probe", title: "Probe task", status: "in_progress", assigneeId: "a-probe", progress: 40 }],
+          approvals: [{ id: "apr-probe", type: "spend", title: "Probe approval", status: "pending", taskId: "task-probe" }],
+          artifacts: [{ id: "art-probe", name: "probe.ts", kind: "code", size: 12 }],
+          delivery: { fileCount: 3, codeFiles: 2, verification: { passed: 1 } },
+          evaluation: { actualTokens: 1234, modelCost: 0.02, currency: "USD" }
+        }
+      }, {
+        missionId: "msn-probe",
+        codeRuns: [{
+          id: "cr-probe", status: "waiting_approval", missionId: "msn-probe",
+          taskId: "task-probe", branch: "ao/cr-probe", testOutput: "OK",
+          checkpointCommit: "abc123", reviewComments: [{ id: "rc-probe", file: "probe.ts", line: 1, body: "probe comment" }]
+        }]
+      });
+      check("live code normalized", probe.codeRuns.length === 1 &&
+        probe.codeRuns[0].comments === 1 && probe.codeRuns[0].checkpoint);
+      check("live approval normalized", probe.approvals.length === 1 &&
+        probe.approvals[0].status === "review");
+      check("live cargo normalized", probe.cargo.files === 3 && probe.artifacts.length === 1);
+      check("live telemetry normalized", probe.stats.tokens === 1234 && probe.stats.cost === 0.02);
+    } catch (err) {
+      check("live model probe", false, String(err && err.message || err));
+    }
     check("no runtime exception", !S.runtimeError, S.runtimeError || "");
     const pre = document.createElement("pre");
     pre.id = "out";

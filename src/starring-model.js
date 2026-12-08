@@ -23,6 +23,20 @@
     backlog: "QUEUED",
     standby: "STANDBY"
   };
+  const CODE_LABELS = {
+    running: "BUILDING",
+    review: "REVIEW",
+    done: "SHIPPED",
+    blocked: "FAILED",
+    queued: "QUEUED"
+  };
+  const CODE_COLORS = {
+    running: "#7bd88f",
+    review: "#f2b544",
+    done: "#55d6c2",
+    blocked: "#ff6b6b",
+    queued: "#61758a"
+  };
 
   function hash(str) {
     let h = 2166136261;
@@ -59,6 +73,37 @@
 
   function taskLabel(raw) {
     return TASK_LABELS[taskStatus(raw)] || TASK_LABELS.standby;
+  }
+
+  function codeStatus(raw) {
+    const s = String(raw || "").toLowerCase();
+    if (s === "waiting_approval" || s === "review") return "review";
+    if (s === "failed" || s === "error" || s === "blocked") return "blocked";
+    if (s === "done" || s === "committed" || s === "pushed") return "done";
+    if (s === "running") return "running";
+    return "queued";
+  }
+
+  function codeLabel(raw) {
+    return CODE_LABELS[codeStatus(raw)] || CODE_LABELS.queued;
+  }
+
+  function diffSummary(text) {
+    let files = 0, add = 0, del = 0;
+    String(text || "").split("\n").forEach(function (line) {
+      if (line.startsWith("diff --git ")) files += 1;
+      else if (line.charAt(0) === "+" && !line.startsWith("+++")) add += 1;
+      else if (line.charAt(0) === "-" && !line.startsWith("---")) del += 1;
+    });
+    return { files: files, add: add, del: del };
+  }
+
+  function testStatus(output) {
+    const text = String(output || "");
+    if (!text.trim()) return "not-run";
+    if (/(^|\n)\s*OK\b|passed|success|0 failures/i.test(text)) return "passed";
+    if (/FAILED|failed|error/i.test(text)) return "failed";
+    return "passed";
   }
 
   function roleLabel(role) {
@@ -129,6 +174,7 @@
       deps: (task.deps || task.dependencies || task.dependsOn || []).slice(0, 4),
       estimate: task.estimate || null,
       actual: task.actual || null,
+      artifactIds: (task.artifactIds || []).slice(0, 8),
       kind: "task",
       index: index
     };
@@ -190,6 +236,154 @@
       a.color = candidate;
       used[candidate] = true;
     });
+  }
+
+  function normalizeCodeRun(run, agents, tasks) {
+    if (!run || !run.id) return null;
+    const status = codeStatus(run.status);
+    const task = (tasks || []).find(function (t) { return t.id === run.taskId; }) || null;
+    let agent = task ? (agents || []).find(function (a) { return a.id === task.agentId; }) : null;
+    if (!agent && (agents || []).length) agent = agents[0];
+    const diff = diffSummary(run.diff);
+    const comments = Array.isArray(run.reviewComments) ? run.reviewComments : [];
+    const progress = status === "done" ? 100 : status === "review" ? 90 :
+      status === "running" ? 64 : status === "blocked" ? 36 : 12;
+    return {
+      id: run.id,
+      branch: run.branch || run.id,
+      prompt: run.prompt || "",
+      title: run.prompt || run.branch || run.id,
+      status: status,
+      statusLabel: codeLabel(status),
+      color: CODE_COLORS[status] || CODE_COLORS.queued,
+      taskId: run.taskId || "",
+      taskTitle: task ? task.title : "",
+      agentId: task ? task.agentId : (agent ? agent.id : ""),
+      agentName: task ? task.agentName : (agent ? agent.name : "UNASSIGNED"),
+      agentColor: agent ? agent.color : CODE_COLORS[status],
+      diffFiles: diff.files,
+      add: diff.add,
+      del: diff.del,
+      comments: comments.length,
+      commentList: comments.slice(0, 4).map(function (comment) {
+        return {
+          id: comment.id || "",
+          file: comment.file || "",
+          line: Number(comment.line) || 0,
+          side: comment.side === "old" ? "old" : "new",
+          body: comment.body || ""
+        };
+      }),
+      checkpoint: !!run.checkpointCommit || !!run.checkpointRef,
+      checkpointCommit: run.checkpointCommit || "",
+      permission: run.permission || "review",
+      executor: run.executor || "cli",
+      testStatus: testStatus(run.testOutput),
+      testCommand: run.testCommand || "",
+      prUrl: run.prUrl || "",
+      failReason: run.failReason || "",
+      reviewReason: run.reviewReason || "",
+      updatedAt: run.endedAt || run.startedAt || run.createdAt || "",
+      startedAt: run.startedAt || run.createdAt || "",
+      progress: progress,
+      kind: "code"
+    };
+  }
+
+  function normalizeCodeRuns(rows, agents, tasks) {
+    const seen = {};
+    return (rows || []).map(function (run) {
+      return normalizeCodeRun(run, agents, tasks);
+    }).filter(function (run) {
+      if (!run || seen[run.id]) return false;
+      seen[run.id] = true;
+      return true;
+    }).sort(function (a, b) {
+      const weight = { running: 0, review: 1, blocked: 2, queued: 3, done: 4 };
+      return (weight[a.status] - weight[b.status]) ||
+        String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+    }).slice(0, 8);
+  }
+
+  function normalizeApproval(row, tasks) {
+    if (!row || !row.id) return null;
+    const pending = row.status === "pending" || row.status === "review";
+    const approved = row.status === "approved" || row.status === "resolved";
+    const status = pending ? "review" : approved ? "done" : "blocked";
+    const task = (tasks || []).find(function (t) { return t.id === row.taskId; }) || null;
+    return {
+      id: row.id,
+      title: row.title || row.type || "APPROVAL",
+      type: row.type || "approval",
+      description: row.description || "",
+      status: status,
+      statusLabel: pending ? "WAITING" : approved ? "APPROVED" : "REJECTED",
+      color: pending ? "#f2b544" : approved ? "#55d6c2" : "#ff6b6b",
+      taskId: row.taskId || "",
+      taskTitle: task ? task.title : ((row.task || {}).title || ""),
+      amount: Number(row.amount) || 0,
+      currency: row.currency || "",
+      options: (row.options || []).map(function (option) {
+        return option.label || option.id || String(option);
+      }).slice(0, 4),
+      optionCount: (row.options || []).length,
+      createdAt: row.createdAt || "",
+      kind: "approval"
+    };
+  }
+
+  function normalizeApprovals(rows, tasks) {
+    return (rows || []).map(function (row) {
+      return normalizeApproval(row, tasks);
+    }).filter(Boolean).sort(function (a, b) {
+      return (a.status === "review" ? 0 : 1) - (b.status === "review" ? 0 : 1) ||
+        String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
+    }).slice(0, 6);
+  }
+
+  function normalizeArtifact(row, tasks) {
+    if (!row || !row.id) return null;
+    const task = (tasks || []).find(function (t) {
+      return (t.artifactIds || []).indexOf(row.id) >= 0;
+    }) || null;
+    return {
+      id: row.id,
+      name: row.name || row.id,
+      kind: row.kind || "file",
+      mime: row.mime || "",
+      size: Number(row.size) || 0,
+      taskId: task ? task.id : "",
+      taskTitle: task ? task.title : "",
+      createdAt: row.createdAt || "",
+      color: row.kind === "image" ? "#ff7fa8" :
+        row.kind === "code" ? "#7bd88f" : "#b58cff",
+      kindLabel: String(row.kind || "file").toUpperCase(),
+      kindType: "artifact"
+    };
+  }
+
+  function normalizeArtifacts(rows, tasks) {
+    return (rows || []).map(function (row) {
+      return normalizeArtifact(row, tasks);
+    }).filter(Boolean).slice(0, 10);
+  }
+
+  function cargoSummary(delivery, artifacts) {
+    delivery = delivery || {};
+    const verification = delivery.verification || {};
+    return {
+      files: Number(delivery.fileCount) || 0,
+      code: Number(delivery.codeFiles) || 0,
+      docs: Number(delivery.docFiles) || 0,
+      tasks: Number(delivery.tasksWithFiles) || 0,
+      agents: Number(delivery.agentCount) || 0,
+      passed: Number(verification.passed) || 0,
+      failed: Number(verification.failed) || 0,
+      missing: Number(verification.missing) || 0,
+      warnings: (delivery.warnings || []).length,
+      entrypoints: (delivery.entrypoints || []).slice(0, 3),
+      artifacts: (artifacts || []).length
+    };
   }
 
   function buildLinks(agents, tasks) {
@@ -286,6 +480,64 @@
     uniqueColors(agents);
     const derivedDone = tasks.filter(function (t) { return t.status === "done"; }).length;
     const derivedCompletion = Math.round(tasks.reduce(function (n, t) { return n + t.progress; }, 0) / Math.max(1, tasks.length));
+    const codeNow = new Date().toISOString();
+    const codeRuns = normalizeCodeRuns([
+      {
+        id: "cr-demo-hero", branch: "ao/cr-hero-nav", status: "running",
+        prompt: "Hero 与导航接入发布主题", taskId: tasks[3] ? tasks[3].id : "",
+        testCommand: "npm test", testOutput: "Ran 8 tests\nOK", permission: "review",
+        startedAt: codeNow, checkpointCommit: "7c1a9f2",
+        reviewComments: [
+          { id: "rc-demo-1", file: "src/pages/Home.tsx", line: 42, side: "new", body: "CTA 的空状态要保留，否则首屏会塌。" },
+          { id: "rc-demo-2", file: "src/styles/hero.css", line: 18, side: "old", body: "这里不要动断点，移动端已经验收过。" }
+        ],
+        diff: "diff --git a/src/pages/Home.tsx b/src/pages/Home.tsx\n--- a/src/pages/Home.tsx\n+++ b/src/pages/Home.tsx\n@@ -1 +1 @@\n-old\n+<Hero copy={copy} />\n"
+      },
+      {
+        id: "cr-demo-pricing", branch: "ao/cr-pricing-faq", status: "waiting_approval",
+        prompt: "定价页与 FAQ 的发布前复核", taskId: tasks[4] ? tasks[4].id : "",
+        testCommand: "npm test", testOutput: "Ran 8 tests\nOK", permission: "review",
+        startedAt: codeNow,
+        reviewComments: [
+          { id: "rc-demo-3", file: "src/pages/Pricing.tsx", line: 27, side: "new", body: "对比表在窄屏下需要横向滚动提示。" }
+        ],
+        diff: "diff --git a/src/pages/Pricing.tsx b/src/pages/Pricing.tsx\n--- a/src/pages/Pricing.tsx\n+++ b/src/pages/Pricing.tsx\n@@ -1 +1 @@\n-old\n+<PricingCard highlighted />\n"
+      },
+      {
+        id: "cr-demo-release", branch: "ao/cr-release-check", status: "done",
+        prompt: "端到端测试与发布检查", taskId: tasks[6] ? tasks[6].id : "",
+        testCommand: "npm test", testOutput: "Ran 12 tests\nOK", permission: "auto",
+        startedAt: codeNow, checkpointCommit: "d2f4a80",
+        diff: "diff --git a/tests/e2e/launch.spec.ts b/tests/e2e/launch.spec.ts\n--- a/tests/e2e/launch.spec.ts\n+++ b/tests/e2e/launch.spec.ts\n@@ -1 +1 @@\n-old\n+test('publish', async () => {})\n"
+      }
+    ], agents, tasks);
+    const approvals = normalizeApprovals([
+      {
+        id: "apr-demo-spend", type: "spend", title: "发布投放预算确认",
+        description: "上线后 24 小时的投放预算，需老板确认。",
+        amount: 1200, currency: "CNY", status: "pending",
+        taskId: tasks[4] ? tasks[4].id : "", createdAt: codeNow,
+        options: [{ label: "批准 1200" }, { label: "减半" }]
+      },
+      {
+        id: "apr-demo-login", type: "authorization", title: "发布账号登录授权",
+        description: "发布窗口需要生产环境登录权限。",
+        status: "approved", createdAt: codeNow, options: [{ label: "已授权" }]
+      }
+    ], tasks);
+    const artifacts = normalizeArtifacts([
+      { id: "art-demo-1", name: "release-manifest.json", kind: "code", mime: "application/json", size: 2480, createdAt: codeNow },
+      { id: "art-demo-2", name: "hero.tsx", kind: "code", mime: "text/typescript", size: 8120, createdAt: codeNow },
+      { id: "art-demo-3", name: "launch-report.md", kind: "doc", mime: "text/markdown", size: 6400, createdAt: codeNow },
+      { id: "art-demo-4", name: "pricing-check.png", kind: "image", mime: "image/png", size: 124000, createdAt: codeNow },
+      { id: "art-demo-5", name: "e2e-results.json", kind: "code", mime: "application/json", size: 3200, createdAt: codeNow },
+      { id: "art-demo-6", name: "rollback-plan.md", kind: "doc", mime: "text/markdown", size: 4100, createdAt: codeNow }
+    ], tasks);
+    const cargo = cargoSummary({
+      fileCount: 18, codeFiles: 11, docFiles: 4, tasksWithFiles: 6, agentCount: 5,
+      warnings: [], entrypoints: ["index.html", "src/pages/Home.tsx"],
+      verification: { passed: 9, failed: 0, missing: 1 }
+    }, artifacts);
     const mission = {
       id: "demo-sprint-01",
       title: "产品发布冲刺 · SPRINT 01",
@@ -294,9 +546,28 @@
       progress: derivedCompletion,
       deadline: "",
       autoRun: { status: "running" },
-      stats: { tasks: tasks.length, done: derivedDone, review: tasks.filter(function (t) { return t.status === "review"; }).length, blocked: tasks.filter(function (t) { return t.status === "blocked"; }).length, approvals: 1 },
+      workflow: { status: "ready", version: "2.0" },
+      delivery: { status: "partial", fileCount: cargo.files },
+      stats: { tasks: tasks.length, done: derivedDone, review: tasks.filter(function (t) { return t.status === "review"; }).length, blocked: tasks.filter(function (t) { return t.status === "blocked"; }).length, approvals: approvals.filter(function (a) { return a.status === "review"; }).length },
       updatedAt: new Date().toISOString()
     };
+    const demoFeed = demoEvents(mission, agents).concat(codeRuns.map(function (run, i) {
+      return {
+        id: "demo-code-event-" + i, at: new Date(Date.now() - (i + 1) * 54000).toISOString(),
+        title: "CODE " + run.statusLabel + " · " + run.branch,
+        detail: run.taskTitle || run.title,
+        actorId: run.agentId, actorName: run.agentName,
+        status: run.status, kind: "code", missionTitle: mission.title
+      };
+    })).concat(approvals.filter(function (a) { return a.status === "review"; }).map(function (a) {
+      return {
+        id: "demo-approval-event-" + a.id, at: a.createdAt || codeNow,
+        title: "APPROVAL · " + a.title, detail: a.taskTitle || a.type,
+        actorName: "BOSS GATE", status: "review", kind: "approval", missionTitle: mission.title
+      };
+    })).sort(function (a, b) {
+      return String(b.at || "").localeCompare(String(a.at || ""));
+    }).slice(0, 12);
     return finalize({
       mode: "demo",
       sourceLabel: "DEMO ORBIT",
@@ -309,7 +580,11 @@
       ],
       agents: agents,
       tasks: tasks,
-      events: demoEvents(mission, agents),
+      codeRuns: codeRuns,
+      approvals: approvals,
+      artifacts: artifacts,
+      cargo: cargo,
+      events: demoFeed,
       gates: [
         { key: "discuss", label: "DISCUSS", status: "done", progress: 100, color: "#55d6c2" },
         { key: "approve", label: "APPROVE", status: "review", progress: 74, color: "#f2b544" },
@@ -329,7 +604,13 @@
         tokens: 18420,
         cost: 0.0317,
         currency: "USD",
-        approvals: 1
+        approvals: approvals.filter(function (a) { return a.status === "review"; }).length,
+        codeRuns: codeRuns.length,
+        activeCodeRuns: codeRuns.filter(function (r) { return r.status === "running" || r.status === "review"; }).length,
+        codeComments: codeRuns.reduce(function (n, r) { return n + r.comments; }, 0),
+        checkpoints: codeRuns.filter(function (r) { return r.checkpoint; }).length,
+        artifacts: artifacts.length,
+        cargoFiles: cargo.files
       },
       updatedAt: new Date().toISOString()
     }, tasks);
@@ -375,6 +656,16 @@
       const a = agents.find(function (x) { return x.id === t.agentId; });
       if (a) { t.agentName = a.name; }
     });
+    const codeRuns = normalizeCodeRuns((options.codeRuns || []).filter(function (run) {
+      return !run.missionId || run.missionId === mission.id;
+    }), agents, tasks);
+    const approvalRows = (full.approvals || mission.approvals || overview.approvals || []).filter(function (a) {
+      return !a.missionId || a.missionId === mission.id;
+    });
+    const approvals = normalizeApprovals(approvalRows, tasks);
+    const artifacts = normalizeArtifacts(full.artifacts || mission.artifacts || [], tasks);
+    const cargo = cargoSummary(full.delivery || mission.delivery || {}, artifacts);
+    const pendingApprovals = approvals.filter(function (a) { return a.status === "review"; }).length;
     const status = missionStatus(mission.status);
     const stats = Object.assign({}, mission.stats || {});
     const done = tasks.filter(function (t) { return t.status === "done"; }).length || stats.done || 0;
@@ -385,7 +676,7 @@
     const scopedActivity = activity.filter(function (e) {
       return !e.missionId || e.missionId === mission.id;
     });
-    const events = (scopedActivity.length ? scopedActivity : activity).slice(0, 10).map(function (e) {
+    const baseEvents = (scopedActivity.length ? scopedActivity : activity).slice(0, 10).map(function (e) {
       return {
         id: e.id,
         at: e.at,
@@ -398,13 +689,44 @@
         missionTitle: e.missionTitle || mission.title
       };
     });
+    const codeEvents = codeRuns.slice(0, 4).map(function (run, i) {
+      return {
+        id: "code-event-" + run.id + "-" + i,
+        at: run.updatedAt || run.startedAt || new Date().toISOString(),
+        title: "CODE " + run.statusLabel + " · " + run.branch,
+        detail: run.taskTitle || run.title,
+        actorId: run.agentId,
+        actorName: run.agentName || "CODE OPS",
+        status: run.status,
+        kind: "code",
+        missionTitle: mission.title
+      };
+    });
+    const approvalEvents = approvals.filter(function (a) {
+      return a.status === "review";
+    }).slice(0, 3).map(function (approval) {
+      return {
+        id: "approval-event-" + approval.id,
+        at: approval.createdAt || new Date().toISOString(),
+        title: "APPROVAL · " + approval.title,
+        detail: approval.taskTitle || approval.type,
+        actorId: "",
+        actorName: "BOSS GATE",
+        status: "review",
+        kind: "approval",
+        missionTitle: mission.title
+      };
+    });
+    const events = baseEvents.concat(codeEvents, approvalEvents).sort(function (a, b) {
+      return String(b.at || "").localeCompare(String(a.at || ""));
+    }).slice(0, 12);
     const gateStatus = function (g) {
       if (g === "discuss") {
         const d = (mission.discussion || {}).status;
         return d === "done" || d === "partial" ? "done" : d === "running" || d === "queued" ? "running" : "queued";
       }
       if (g === "approve") {
-        if (stats.approvals) return "review";
+        if (pendingApprovals || stats.approvals) return "review";
         return "done";
       }
       if (g === "execute") {
@@ -416,7 +738,7 @@
     };
     const gates = [
       { key: "discuss", label: "DISCUSS", status: gateStatus("discuss"), progress: gateStatus("discuss") === "done" ? 100 : 40, color: "#55d6c2" },
-      { key: "approve", label: "APPROVE", status: gateStatus("approve"), progress: stats.approvals ? 56 : 100, color: "#f2b544" },
+      { key: "approve", label: "APPROVE", status: gateStatus("approve"), progress: (pendingApprovals || stats.approvals) ? 56 : 100, color: "#f2b544" },
       { key: "execute", label: "EXECUTE", status: gateStatus("execute"), progress: completion, color: "#7bd88f" },
       { key: "ship", label: "DELIVER", status: gateStatus("ship"), progress: completion >= 100 ? 100 : Math.round(completion * 0.6), color: "#b58cff" }
     ];
@@ -429,9 +751,12 @@
         updatedAt: m.updatedAt || ""
       };
     });
-    const tokens = tasks.reduce(function (n, t) {
+    const evaluation = full.evaluation || mission.evaluation || {};
+    const taskTokens = tasks.reduce(function (n, t) {
       return n + Number((t.actual && t.actual.tokens) || 0);
     }, 0);
+    const tokens = Number(evaluation.actualTokens) || taskTokens;
+    const cost = Number(evaluation.modelCost) || 0;
     return finalize({
       mode: "live",
       sourceLabel: "LIVE ORBIT",
@@ -443,12 +768,18 @@
         progress: completion,
         deadline: mission.deadline || "",
         autoRun: mission.autoRun || {},
-        stats: { tasks: tasks.length, done: done, review: stats.review || 0, blocked: stats.blocked || 0, approvals: stats.approvals || 0 },
+        workflow: mission.workflow || {},
+        delivery: mission.delivery || {},
+        stats: { tasks: tasks.length, done: done, review: stats.review || 0, blocked: stats.blocked || 0, approvals: pendingApprovals },
         updatedAt: mission.updatedAt || ""
       },
       missions: missionRows,
       agents: agents,
       tasks: tasks,
+      codeRuns: codeRuns,
+      approvals: approvals,
+      artifacts: artifacts,
+      cargo: cargo,
       events: events,
       gates: gates,
       stats: {
@@ -462,9 +793,15 @@
         completion: completion,
         links: 0,
         tokens: tokens,
-        cost: 0,
-        currency: mission.currency || "USD",
-        approvals: stats.approvals || 0
+        cost: cost,
+        currency: (evaluation.currency) || mission.currency || "USD",
+        approvals: pendingApprovals,
+        codeRuns: codeRuns.length,
+        activeCodeRuns: codeRuns.filter(function (r) { return r.status === "running" || r.status === "review"; }).length,
+        codeComments: codeRuns.reduce(function (n, r) { return n + r.comments; }, 0),
+        checkpoints: codeRuns.filter(function (r) { return r.checkpoint; }).length,
+        artifacts: artifacts.length,
+        cargoFiles: cargo.files
       },
       updatedAt: new Date().toISOString()
     }, tasks);
@@ -475,6 +812,10 @@
     const links = buildLinks(agents, tasks || []);
     model.links = links;
     model.stats.links = links.length;
+    model.codeRuns = Array.isArray(model.codeRuns) ? model.codeRuns : [];
+    model.approvals = Array.isArray(model.approvals) ? model.approvals : [];
+    model.artifacts = Array.isArray(model.artifacts) ? model.artifacts : [];
+    model.cargo = model.cargo || cargoSummary({}, model.artifacts);
     if (!model.stats.tasks) model.stats.tasks = (tasks || []).length;
     if (!model.stats.agents) model.stats.agents = agents.length;
     if (model.stats.completion == null) {
@@ -496,6 +837,9 @@
     statusKey: statusKey,
     taskStatus: taskStatus,
     taskLabel: taskLabel,
+    codeStatus: codeStatus,
+    codeLabel: codeLabel,
+    diffSummary: diffSummary,
     missionStatus: missionStatus
   };
 })();

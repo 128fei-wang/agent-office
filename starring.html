@@ -6,8 +6,8 @@
 <title>Agent Office · 星环大屏</title>
 <meta name="description" content="Agent Office 星环大屏：章鱼 Agent、蜘蛛快递与神经网络组成的多 Agent 作业轨道。" />
 <meta name="theme-color" content="#02060b" />
-<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.36.0" type="image/svg+xml" />
-<link rel="stylesheet" href="starring.css?v=1.36.0" />
+<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.37.0" type="image/svg+xml" />
+<link rel="stylesheet" href="starring.css?v=1.37.0" />
 </head>
 <body>
 <div class="star-shell" id="starShell">
@@ -18,7 +18,7 @@
 
   <header class="star-topbar">
     <a class="star-brand" href="index.html" title="返回 Agent Office">
-      <img src="assets/brand/agent-office-mark.svg?v=1.36.0" alt="" width="38" height="38" />
+      <img src="assets/brand/agent-office-mark.svg?v=1.37.0" alt="" width="38" height="38" />
       <span class="star-brand-copy">
         <b>AGENT OFFICE</b>
         <em>STAR RING // 星环大屏</em>
@@ -60,14 +60,21 @@
       <div class="star-orbit-list" id="starMissionList"></div>
     </section>
 
-    <section class="star-card star-anatomy">
-      <div class="star-card-head"><span>ORBITAL ANATOMY</span><i>03</i></div>
-      <div class="star-anatomy-grid">
-        <div><b>⌁</b><span>OCTOPUS ARMS</span><em id="anatomyArms">—</em></div>
-        <div><b>✳</b><span>SPIDER COURIERS</span><em id="anatomySilk">—</em></div>
-        <div><b>◈</b><span>NEURAL WEB</span><em id="anatomyNeural">—</em></div>
+    <section class="star-card star-systems">
+      <div class="star-card-head"><span>FLIGHT OPS</span><i>03</i></div>
+      <div class="star-ops-grid">
+        <div><b>⌁ <em id="anatomyArms">—</em></b><span>ARMS</span></div>
+        <div><b>✳ <em id="anatomySilk">—</em></b><span>SILK</span></div>
+        <div><b>◈ <em id="anatomyNeural">—</em></b><span>NEURAL</span></div>
       </div>
-      <p class="star-anatomy-note">八爪章鱼是 Agent；蜘蛛背着交付物沿蛛丝爬向下一个 Agent，随项目进度长大、腿变长、速度变快。</p>
+      <div class="star-ops-strip">
+        <div><b id="opsCode">—</b><span>CODE RUNS</span></div>
+        <div><b id="opsReview">—</b><span>REVIEW</span></div>
+        <div><b id="opsComments">—</b><span>COMMENTS</span></div>
+        <div><b id="opsCargo">—</b><span>CARGO</span></div>
+      </div>
+      <div class="star-code-list" id="starCodeList"></div>
+      <p class="star-ops-note" id="starOpsNote">CODE ORBIT = 工程舱 · APPROVAL RING = 老板门禁 · CARGO = 交付证据 · OCTOPUS / SPIDER COURIERS / NEURAL</p>
     </section>
 
     <section class="star-card star-gates-card">
@@ -98,6 +105,9 @@
       <span><i class="dot review"></i>REVIEW</span>
       <span><i class="dot blocked"></i>BLOCKED</span>
       <span><i class="dot courier"></i>SPIDER COURIER</span>
+      <span><i class="dot code"></i>CODE RUN</span>
+      <span><i class="dot approval"></i>APPROVAL</span>
+      <span><i class="dot cargo"></i>CARGO</span>
     </div>
     <div class="star-ticker" id="starTicker">INITIALIZING ORBITAL LINK…</div>
     <div class="star-sync"><span id="starSync">SYNC —</span><i></i></div>
@@ -107,8 +117,8 @@
   <div class="star-loader" id="starLoader"><i></i><span>LINKING ORBITAL GRID…</span></div>
   <div class="star-toast" id="starToast" role="status" aria-live="polite"></div>
 </div>
-<script src="src/data.js?v=1.36.0"></script>
-<script src="src/starring-model.js?v=1.36.0"></script>
-<script src="src/starring.js?v=1.36.0"></script>
+<script src="src/data.js?v=1.37.0"></script>
+<script src="src/starring-model.js?v=1.37.0"></script>
+<script src="src/starring.js?v=1.37.0"></script>
 </body>
 </html>

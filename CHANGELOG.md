@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [1.37.0] - 2026-12-08
+
+### Added
+- **Star Ring control-plane layers**: Code Workspace runs now appear as `</>` engineering capsules on a CODE ORBIT, connected to their task/agent with directional uplinks; comments orbit as amber motes, checkpoints appear as ice diamonds, and testing status is shown in the selected run detail.
+- **Approval Ring and Cargo Belt**: pending boss approvals become amber hexagonal sentinels with scan lines; mission artifacts become rotating cargo shards on an outer belt. Both are selectable and feed the same HUD as tasks and agents.
+- **FLIGHT OPS HUD**: code runs, review count, comment count, cargo count, checkpoint count and a selectable run list are now visible alongside the existing mission telemetry. The signal feed and ticker include code and approval events.
+- **Live Star Ring auth fix**: the big screen now sends `X-Agent-Office-Session` with bridge requests, so LIVE ORBIT actually reaches `/missions/overview`, `/missions/<id>` and the Code Workspace endpoints instead of silently falling back to demo.
+
+### Verified
+- Python: `python3 -m unittest discover -s tests -v` → **244 tests**, `OK (skipped=1)`.
+- Browser: `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round ran **244** Python tests and **38/38** browser pages. `starring.html?e2e=1` runs **34** checks covering code/approval/cargo nodes, HUD rows, live model normalization and all three detail views.
+- Demo data only; real missions, providers and uploads are not modified.
+
+### Still not 9.8
+- The Star Ring is a read-only situational view: it cannot approve, commit a code run or edit a mission from the canvas.
+- It remains Canvas 2D, with no WebGL/VR, historical replay, or video export; the live bridge is local-only.
+
 ## [1.36.0] - 2026-12-08
 
 ### Added

@@ -174,6 +174,37 @@ a { color: inherit; text-decoration: none; }
 .star-anatomy-grid em { display: block; margin-top: 3px; font: 500 8px/1 var(--mono); color: #c6edf2; font-style: normal; }
 .star-anatomy-note { margin: 7px 0 0; font: 400 6px/1.5 var(--mono); color: #4f7484; letter-spacing: .2px; }
 
+.star-systems { flex: none; }
+.star-ops-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+.star-ops-grid > div { padding: 5px 3px; border: 1px solid rgba(181,140,255,.12); border-radius: 3px; background: rgba(3,11,16,.44); text-align: center; }
+.star-ops-grid b { display: block; color: var(--purple); font: 500 10px/1 var(--mono); }
+.star-ops-grid b em { color: #d9c8ff; font-style: normal; }
+.star-ops-grid span { display: block; margin-top: 4px; color: #5c7d92; font: 600 5px/1 var(--mono); letter-spacing: .4px; }
+.star-ops-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-top: 6px; }
+.star-ops-strip > div { padding: 5px 3px; border: 1px solid rgba(85,214,194,.1); border-radius: 3px; background: rgba(85,214,194,.035); text-align: center; }
+.star-ops-strip b { display: block; color: #d9fbf8; font: 500 12px/1 var(--mono); }
+.star-ops-strip span { display: block; margin-top: 3px; color: #557b8a; font: 600 4.8px/1 var(--mono); letter-spacing: .35px; white-space: nowrap; }
+.star-code-list { display: flex; flex-direction: column; gap: 3px; margin-top: 7px; max-height: 76px; overflow: auto; }
+.star-code-row {
+  display: grid; grid-template-columns: 6px minmax(0, 1fr) auto; align-items: center; gap: 5px;
+  padding: 4px 3px; border: 1px solid transparent; border-radius: 3px; background: transparent;
+  text-align: left; color: #a4c3ce;
+}
+.star-code-row:hover { background: rgba(85,214,194,.06); border-color: rgba(85,214,194,.15); }
+.star-code-row.active { background: rgba(85,214,194,.08); border-color: rgba(85,214,194,.3); }
+.star-code-row > i { width: 5px; height: 5px; border-radius: 50%; background: var(--c, var(--teal)); box-shadow: 0 0 7px var(--c, var(--teal)); }
+.star-code-copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.star-code-copy b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #cfe9ef; font: 500 7.5px/1.2 var(--ui); }
+.star-code-copy span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #567b8b; font: 400 5.4px/1.2 var(--mono); }
+.star-code-state { color: var(--c, var(--teal)); font: 600 5.4px/1 var(--mono); letter-spacing: .4px; white-space: nowrap; }
+.star-code-empty { padding: 8px 3px; color: #4d7181; font: 400 5.8px/1.5 var(--mono); }
+.star-ops-note { margin: 6px 0 0; color: #4d7181; font: 400 5.4px/1.4 var(--mono); letter-spacing: .15px; }
+.star-ops-note b { color: var(--teal); font-weight: 600; }
+.star-selected-comment { display: flex; flex-direction: column; gap: 2px; padding: 4px 5px; border-left: 1px solid rgba(242,181,68,.34); background: rgba(242,181,68,.045); }
+.star-selected-comment b { color: var(--amber); font: 500 5.8px/1.2 var(--mono); }
+.star-selected-comment span { color: #a9c7cf; font: 400 6.5px/1.35 var(--ui); }
+.star-add { color: var(--green); }
+.star-del { color: var(--red); }
 .star-gates-card { flex: none; }
 .star-gate-list { display: flex; flex-direction: column; gap: 6px; }
 .star-gate-row { display: grid; grid-template-columns: 16px 1fr auto; gap: 7px; align-items: center; }
@@ -258,6 +289,9 @@ a { color: inherit; text-decoration: none; }
 .star-legend .review { background: var(--amber); }
 .star-legend .blocked { background: var(--red); }
 .star-legend .courier { background: var(--purple); box-shadow: 0 0 6px var(--purple); }
+.star-legend .code { background: #7bd88f; }
+.star-legend .approval { background: var(--amber); }
+.star-legend .cargo { background: #ff7fa8; }
 .star-ticker { flex: 1; min-width: 0; overflow: hidden; color: #9ec2cf; white-space: nowrap; text-overflow: ellipsis; }
 .star-ticker b { color: var(--teal); font-weight: 600; }
 .star-sync { display: flex; align-items: center; gap: 6px; color: #547b8b; white-space: nowrap; }
@@ -310,6 +344,9 @@ a { color: inherit; text-decoration: none; }
   .star-footer { left: 28px; right: 28px; bottom: 20px; height: 40px; font-size: 7.5px; }
 }
 
+@media (max-width: 1500px) {
+  .star-legend span:nth-child(n+6) { display: none; }
+}
 @media (max-width: 1280px) {
   .star-topbar { grid-template-columns: minmax(230px, .9fr) minmax(300px, 1.4fr) minmax(320px, 1fr); gap: 10px; padding: 0 14px; }
   .star-panel { width: 224px; }

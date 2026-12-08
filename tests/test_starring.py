@@ -70,6 +70,28 @@ class StarRingTest(unittest.TestCase):
         self.assertIn("SPIDER COURIERS", html)
         self.assertIn("SPIDER COURIER", html)
 
+    def test_code_approval_and_cargo_layers_are_wired(self):
+        js = (ROOT / "src" / "starring.js").read_text("utf-8")
+        for needle in ("loadCodeRuns", "X-Agent-Office-Session", "S.codeList",
+                       "drawCodeUplinks", "drawCodeNodes", "drawApprovalLinks", "drawApprovalNodes",
+                       "drawArtifactNodes", "selectedCode", "selectedApproval", "selectedArtifact",
+                       "code runs present", "approval ring nodes", "cargo shards", "code HUD rows"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, js)
+        html = (ROOT / "starring.html").read_text("utf-8")
+        for needle in ("FLIGHT OPS", "starCodeList", "opsCode", "opsReview", "opsComments", "opsCargo"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, html)
+        model = (ROOT / "src" / "starring-model.js").read_text("utf-8")
+        for needle in ("normalizeCodeRuns", "normalizeApprovals", "normalizeArtifacts",
+                       "reviewComments", "checkpoint", "codeRuns", "cargoSummary"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, model)
+        css = (ROOT / "starring.css").read_text("utf-8")
+        for needle in (".star-ops-strip", ".star-code-row", ".star-selected-comment"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, css)
+
     def test_no_obvious_console_error_fixture(self):
         # Keep the browser self-test hook wired; the page flips its title to
         # PASS only after the canvas/model/self-check assertions run.
