@@ -439,6 +439,18 @@
       parts.push('<button type="button" class="star-action-btn" data-star-action="commit" ' +
         'data-star-action-id="' + esc(run.id) + '"' + disabled + '>APPROVE &amp; COMMIT</button>');
     }
+    if (run.status === "done" && run.committedAt && !run.pushedAt) {
+      parts.push('<button type="button" class="star-action-btn" data-star-action="push" ' +
+        'data-star-action-id="' + esc(run.id) + '"' + disabled + '>PUSH BRANCH</button>');
+    }
+    if (run.status === "done" && run.pushedAt && !run.prUrl) {
+      parts.push('<button type="button" class="star-action-btn" data-star-action="pr" ' +
+        'data-star-action-id="' + esc(run.id) + '"' + disabled + '>OPEN PR</button>');
+    }
+    if (run.prUrl && /^https:\/\//.test(run.prUrl)) {
+      parts.push('<a class="star-action-link" href="' + esc(run.prUrl) +
+        '" target="_blank" rel="noopener">OPEN PR ↗</a>');
+    }
     if (!parts.length) return "";
     return '<div class="star-actions">' + parts.join("") +
       (live ? "" : '<div class="star-action-note">DEMO ORBIT · 只读演示；LIVE 后可直接停止 / 继续 / 合并</div>') +
@@ -491,6 +503,11 @@
           return '<div class="star-selected-comment"><b>' + esc(comment.file) + ':' + comment.line +
             '</b><span>' + esc(short(comment.body, 78)) + '</span></div>';
         }).join("") +
+        (codeRun.committedAt ? '<div class="star-selected-task"><i style="background:' +
+          (codeRun.prUrl || codeRun.pushedAt ? COLORS.green : COLORS.amber) + '"></i>' +
+          (codeRun.prUrl ? 'PR OPEN · ' + esc(short(codeRun.prUrl, 34)) :
+            codeRun.pushedAt ? 'PUSHED · ' + esc(short(codeRun.pushedBranch || "origin", 22)) + ' · PR READY' :
+              'COMMITTED · ' + esc(short(codeRun.mergeCommit || "merge", 12)) + ' · NOT PUSHED') + '</div>' : "") +
         (codeRun.failReason || codeRun.reviewReason ? '<div class="star-selected-task"><i style="background:' +
           COLORS.amber + '"></i>' + esc(short(codeRun.failReason || codeRun.reviewReason, 80)) + '</div>' : "") +
         '</div>' + codeActions(codeRun);
@@ -3292,6 +3309,17 @@
         showToast("STOPPING // 正在停止 code run…");
         await postJson("/code/runs/" + encodeURIComponent(id) + "/stop", {}, 20000);
         message = "STOPPED // code run 已停止";
+      } else if (action === "push") {
+        showToast("PUSHING // 正在推送分支…");
+        await postJson("/code/runs/" + encodeURIComponent(id) + "/push", { remote: "origin" }, 120000);
+        message = "PUSHED // 分支已推送";
+      } else if (action === "pr") {
+        const run = (S.model.codeRuns || []).find(function (r) { return r.id === id; });
+        showToast("OPENING PR // 正在创建 Pull Request…");
+        const data = await postJson("/code/runs/" + encodeURIComponent(id) + "/pr", {
+          title: run ? short(run.prompt || run.branch || "Agent Office run", 120) : ""
+        }, 120000);
+        message = data.url ? "PR CREATED // " + short(data.url, 38) : "PR CREATED // 请在 GitHub 查看";
       } else {
         S.acting = false;
         document.querySelectorAll("[data-star-action]").forEach(function (btn) { btn.disabled = false; });
@@ -3497,6 +3525,12 @@
         selectCode(runningCode.id);
         const stopBtn = document.querySelector('[data-star-action="stop"]');
         check("code stop action wired", !!stopBtn && stopBtn.disabled);
+      }
+      const doneCode = (S.model.codeRuns || []).find(function (r) { return r.status === "done"; });
+      if (doneCode) {
+        selectCode(doneCode.id);
+        const pushBtn = document.querySelector('[data-star-action="push"]');
+        check("code push action wired", !!pushBtn && pushBtn.disabled);
       }
     }
     const firstApproval = (S.model.approvals || []).find(function (a) { return a.status === "review"; });

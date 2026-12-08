@@ -294,6 +294,10 @@
       executor: run.executor || "cli",
       testStatus: testStatus(run.testOutput),
       testCommand: run.testCommand || "",
+      committedAt: run.committedAt || "",
+      pushedAt: run.pushedAt || "",
+      pushedBranch: run.pushedBranch || "",
+      mergeCommit: run.mergeCommit || "",
       prUrl: run.prUrl || "",
       failReason: run.failReason || "",
       reviewReason: run.reviewReason || "",
@@ -528,6 +532,7 @@
         prompt: "端到端测试与发布检查", taskId: tasks[6] ? tasks[6].id : "",
         testCommand: "npm test", testOutput: "Ran 12 tests\nOK", permission: "auto",
         startedAt: codeNow, checkpointCommit: "d2f4a80",
+        committedAt: codeNow, mergeCommit: "d2f4a80",
         diff: "diff --git a/tests/e2e/launch.spec.ts b/tests/e2e/launch.spec.ts\n--- a/tests/e2e/launch.spec.ts\n+++ b/tests/e2e/launch.spec.ts\n@@ -1 +1 @@\n-old\n+test('publish', async () => {})\n"
       }
     ], agents, tasks);

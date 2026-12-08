@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+## [1.41.0] - 2026-12-08
+
+### Added
+- **Push and PR from the Star Ring**: a committed run now offers `PUSH BRANCH` (`POST /code/runs/<id>/push`, remote `origin`); after a push it offers `OPEN PR` (`POST /code/runs/<id>/pr`, bridge invokes `gh pr create`); once a PR exists the panel shows an `OPEN PR ↗` link instead of a duplicate action.
+- **Commit / push / PR status line**: the code detail now states `COMMITTED · <merge> · NOT PUSHED`, `PUSHED · <branch> · PR READY` or `PR OPEN · <url>`, so the delivery stage is visible without opening the Code Workspace.
+- **Honest PR failure**: if `gh` is not installed or not authenticated, the bridge error is surfaced as an action failure toast; the UI never marks a PR created locally.
+
+### Safety
+- Push uses the workspace's `origin`; the bridge still requires the run to be committed and pushes the run branch from the isolated worktree.
+- PR creation only runs after a successful push and validates the resulting `https://…/pull/<n>` URL before exposing it as a link.
+- Demo mode keeps the new actions disabled with the same read-only note.
+
+### Verified
+- Python: `python3 -m unittest discover -s tests` → **248 tests**, `OK (skipped=1)`.
+- Browser: `starring.html?e2e=1` → **40 checks PASS**, including the push action affordance and demo read-only state.
+- Live probe with temporary state: a real run was approved and committed through the Star Ring UI, `PUSH BRANCH` produced the branch on a real bare remote, and `OPEN PR` surfaced the missing-`gh` error instead of a fake success. Real `~/.agent-office` state was not touched.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **248** Python tests and **38/38** logical browser pages.
+
+### Still not 9.8
+- The ring cannot start a new run, resolve approvals in bulk, edit missions or replace the Code Workspace diff/review surface.
+- PR creation depends on a locally installed and authenticated `gh`; without it, the star ring can push but not open the PR.
+
 ## [1.40.0] - 2026-12-08
 
 ### Added

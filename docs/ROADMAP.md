@@ -61,7 +61,7 @@ This is an early open-source prototype, not a production observability or agent-
 - [x] Linux bubblewrap real CI execution, including Node `node --test`, read-only `/tmp` and Python 3.11 discovery fixes (1.27.0).
 - [x] Product mark, pixel wordmark, favicon/PWA/Apple touch/OG, macOS ICNS/Windows ICO, header/boot branding, brand guide and build pipeline (1.28.0).
 - [x] Star Ring full-screen mission view with octopus/spider Agent hybrids, spider silk, neural pulses, live/demo data and responsive HUD (1.28.x).
-- [x] Star Ring control actions: approve/reject pending approvals, approve & commit waiting code runs, continue from a checkpoint with feedback, stop active runs, and a clickable BOSS GATES queue, live-only with demo read-only (1.39–1.40).
+- [x] Star Ring control actions: approve/reject pending approvals, approve & commit waiting code runs, continue from a checkpoint with feedback, stop active runs, push the committed branch, open a PR, and a clickable BOSS GATES queue, live-only with demo read-only (1.39–1.41).
 - [ ] Windows native sandbox backend and automatic project-test execution.
 - [ ] Fetch and update provider prices automatically; user-supplied prices/cost are done (1.27.0).
 - [ ] Durable queue/scheduler, checkpoints and idempotent resume.
