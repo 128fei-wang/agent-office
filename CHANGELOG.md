@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [1.34.0] - 2026-12-08
+
+### Added
+- **Live agent output in Code Workspace**: `runner.py` now tees the agent subprocess output to a per-run log while still collecting the same bytes as `agent_output` evidence. `GET /code/runs/<id>` returns `logTail`, and the run detail panel polls it while the run is active, showing the actual agent/tool output before the run finishes instead of only a status spinner.
+- **Bounded live-log safety**: the endpoint returns only the last 24 KB, the UI caps rendering at 24 KB, and the evidence copy remains capped at 160 KB; logs live under the run directory and never enter the repository.
+
+### Verified
+- Python: `python3 -m unittest discover -s tests -v` → **243 tests**, `OK (skipped=1)`; the bridge test asserts `logTail` contains the agent output.
+- Browser: `dev-code.html` verifies the live-output block; the full deep-check is recorded below after the final run.
+- No provider keys or real `~/.agent-office` state are used by the tests.
+
+### Still not 9.8
+- Live output is a polled tail, not a PTY/terminal with stdin, resize, or command approval. App preview, inline diff comments, checkpoint/rewind, remote/mobile, multi-repo and workflow DSL remain open.
+
 ## [1.33.0] - 2026-12-08
 
 ### Added

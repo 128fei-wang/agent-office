@@ -500,6 +500,10 @@
         '<div class="code-actions">' + actions.join("") + '</div>' +
         '<div class="code-detail-grid"><section class="code-panel"><div class="code-panel-kicker">DIFF</div>' +
         diffHTML(run.diff) + '</section><section class="code-panel code-side-detail">' +
+        (run.logTail ? '<div class="code-panel-kicker">LIVE OUTPUT</div><pre class="code-output code-live">' +
+          esc(String(run.logTail).slice(0, 24000)) + '</pre>' :
+          (active ? '<div class="code-panel-kicker">LIVE OUTPUT</div><div class="code-empty">' +
+            esc(this.t("等待 Agent 输出…", "Waiting for agent output…")) + '</div>' : "")) +
         '<div class="code-panel-kicker">COMMAND</div><code class="code-command">' + esc(run.agentCmd) + '</code>' +
         (run.testCommand ? '<div class="code-panel-kicker">TEST</div><code class="code-command">' +
           esc(run.testCommand) + '</code>' : "") +

@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.33.0 · 更新：2026-12-08
+> 版本：1.34.0 · 更新：2026-12-08
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,14 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.34.0 验收证据（2026-12-08）
+
+- **范围**：runner 将 Agent 输出实时 tee 到 per-run 日志；`GET /code/runs/<id>` 返回 `logTail`；Code Workspace 在运行中轮询并展示真实 Agent 输出。
+- **Python**：`python3 -m unittest discover -s tests -v` → **243 tests**, `OK (skipped=1)`；bridge 集成测试断言 `logTail` 含 Agent 输出，且完整 Agent 输出仍进入 evidence。
+- **浏览器**：`dev-code.html` 校验 LIVE OUTPUT 区块；完整 `deep-check.sh` 待最终 3 轮结果。
+- **安全**：日志只保留尾部，UI 和接口都限长；日志在 `~/.agent-office/code/logs`，不进入仓库。
+- **边界**：这是轮询日志，不是带 stdin/resize/命令审批的 PTY 终端；应用预览、inline diff 评论、checkpoint/rewind、远程/手机、多仓库、workflow DSL 仍未做。
 
 ## 1.33.0 验收证据（2026-12-08）
 

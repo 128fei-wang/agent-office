@@ -49,30 +49,62 @@ _ALLOWED_TEST_HINTS = (
 )
 
 
-def _shell(cmd, cwd, timeout, env=None, on_spawn=None):
-    """Run a shell command in its own process group; returns
-    (returncode_or_None_on_timeout, output, timed_out).
+def _shell(cmd, cwd, timeout, env=None, on_spawn=None, log_path=None):
+    """Run a shell command, optionally tee-ing its output to a live log.
 
-    ``on_spawn(proc)``, when given, is called immediately after the child is
-    spawned (before waiting) so the caller can record the child's process-group
-    id — which is the bridge's kill target while the run is still in flight.
+    The runner owns evidence collection; this teeing is only so the Code
+    Workspace can show progress while the agent is still running. The same
+    bytes are still captured and later written as ``agent_output`` evidence.
     """
     merged = dict(os.environ)
     if env:
         merged.update(env)
+    log_handle = None
+    if log_path:
+        try:
+            path = Path(log_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            log_handle = open(path, "ab")
+        except OSError:
+            log_handle = None
     proc = subprocess.Popen(
         cmd, cwd=str(cwd), env=merged, shell=True,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         start_new_session=True)
+    chunks = []
+
+    def reader():
+        try:
+            while True:
+                chunk = proc.stdout.read(4096)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                if log_handle is not None:
+                    try:
+                        log_handle.write(chunk)
+                        log_handle.flush()
+                    except OSError:
+                        pass
+        finally:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+
+    import threading
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
     if on_spawn:
         try:
             on_spawn(proc)
         except Exception:
             pass  # recording liveness must never kill the run itself
+    timed_out = False
     try:
-        out, _ = proc.communicate(timeout=timeout)
-        return proc.returncode, out.decode("utf-8", "replace"), False
+        proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
+        timed_out = True
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
@@ -81,8 +113,15 @@ def _shell(cmd, cwd, timeout, env=None, on_spawn=None):
             proc.kill()
         except OSError:
             pass
-        out, _ = proc.communicate()
-        return None, out.decode("utf-8", "replace"), True
+        proc.wait()
+    thread.join(timeout=2)
+    if log_handle is not None:
+        try:
+            log_handle.close()
+        except OSError:
+            pass
+    out = b"".join(chunks).decode("utf-8", "replace")
+    return (None if timed_out else proc.returncode), out, timed_out
 
 
 def install_git_wrapper(tmp_dir: Path, audit_path: Path) -> Path:
@@ -247,6 +286,7 @@ def main(argv):
     parser.add_argument("--worktree", required=True)
     parser.add_argument("--base-commit", required=True)
     parser.add_argument("--agent-cmd", default="")
+    parser.add_argument("--output-log", default="")
     parser.add_argument("--test-command", default="")
     parser.add_argument("--claim", default="")          # JSON, agent self-report
     parser.add_argument("--no-tests", action="store_true")
@@ -360,7 +400,7 @@ def main(argv):
             args.agent_cmd, worktree, args.timeout,
             env={"AGENT_OFFICE_RUN_TOKEN": token,
                  "PATH": str(wrap_dir) + os.pathsep + os.environ.get("PATH", "")},
-            on_spawn=_on_spawn)
+            on_spawn=_on_spawn, log_path=args.output_log or None)
         git_blocked = read_git_audit(audit_path, conn, run_id, args.agent_id)
     shutil.rmtree(git_tmp, ignore_errors=True)
     if exit_code is None:

@@ -251,6 +251,7 @@ class CodeWorkspaceStore:
             branch = "ao/" + run_key
             worktree = self.root / "worktrees" / run_key
             log_path = self.root / "logs" / (run_key + ".log")
+            agent_log = self.root / "logs" / (run_key + "-agent.log")
             worktree.parent.mkdir(parents=True, exist_ok=True)
             log_path.parent.mkdir(parents=True, exist_ok=True)
             created = self._git(repo, "worktree", "add", "-b", branch, str(worktree),
@@ -268,6 +269,7 @@ class CodeWorkspaceStore:
                 "--worktree", str(worktree),
                 "--base-commit", base_commit,
                 "--agent-cmd", agent_cmd,
+                "--output-log", str(agent_log),
                 "--timeout", str(timeout),
             ]
             if test_command:
@@ -294,6 +296,7 @@ class CodeWorkspaceStore:
                 "timeout": timeout,
                 "pid": 0,
                 "log": str(log_path),
+                "agentLog": str(agent_log),
                 "createdAt": _now(),
                 "startedAt": _now(),
                 "endedAt": "",
@@ -410,12 +413,14 @@ class CodeWorkspaceStore:
             public["diff"] = self._evidence(public["runnerRunId"], "diff")
             public["testOutput"] = self._evidence(public["runnerRunId"], "test_output")
             public["agentOutput"] = self._evidence(public["runnerRunId"], "agent_output")
+            public["logTail"] = self._log_tail(public["agentLog"])
             public["claim"] = self._parse_claim(
                 self._evidence(public["runnerRunId"], "claim"))
         else:
             public["diff"] = ""
             public["testOutput"] = ""
             public["agentOutput"] = ""
+            public["logTail"] = self._log_tail(public.get("agentLog") or "")
             public["claim"] = {}
         return public
 
@@ -431,6 +436,14 @@ class CodeWorkspaceStore:
         finally:
             conn.close()
         return str(row["content"] or "")[:250000] if row else ""
+
+    @staticmethod
+    def _log_tail(path, limit=24000):
+        try:
+            raw = Path(path).read_text("utf-8", "replace") if path else ""
+        except OSError:
+            return ""
+        return raw[-limit:] if len(raw) > limit else raw
 
     @staticmethod
     def _parse_claim(raw):
@@ -472,6 +485,7 @@ class CodeWorkspaceStore:
             "autoCommittedAt": run.get("autoCommittedAt") or "",
             "autoError": run.get("autoError") or "",
             "log": run.get("log") or "",
+            "agentLog": run.get("agentLog") or "",
         }
 
     def find_by_runner_run(self, runner_run_id):

@@ -27,7 +27,7 @@
       prompt:'修复登录页移动端横向溢出',agentCmd:'claude -p "$AGENT_OFFICE_PROMPT"',
       testCommand:'python3 -m unittest',permission:'review',createdAt:'2026-01-01T00:01:00Z',
       committedAt:'',pushedAt:'',prUrl:'',reviewReason:'',failReason:'',
-      diff:'diff --git a/login.css b/login.css\n--- a/login.css\n+++ b/login.css\n@@ -1 +1 @@\n-old\n+overflow-x: hidden',
+      logTail:'[native] reading login.css\n[native] wrote login.css',diff:'diff --git a/login.css b/login.css\n--- a/login.css\n+++ b/login.css\n@@ -1 +1 @@\n-old\n+overflow-x: hidden',
       testOutput:'Ran 3 tests in 0.01s\nOK',agentOutput:'agent: patched login.css'};
     w.fetch=function(url,opts){
       const text=String(url);
@@ -62,6 +62,7 @@
     check('run row clickable',!!row);
     if(row){row.click();await wait(500);}
     check('run detail opens',/ao\/cr-test/.test($('#codeMain').textContent));
+    check('live output rendered',/reading login.css/.test($('#codeMain').textContent));
     check('diff rendered',/overflow-x: hidden/.test($('#codeMain').textContent));
     check('test output rendered',/Ran 3 tests/.test($('#codeMain').textContent));
     check('agent output rendered',/patched login.css/.test($('#codeMain').textContent));

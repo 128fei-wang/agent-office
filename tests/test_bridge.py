@@ -1916,6 +1916,7 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(run["status"], "waiting_approval", run)
         self.assertIn("hello.txt", run.get("diff") or "")
         self.assertIn("agent working", run.get("agentOutput") or "")
+        self.assertIn("agent working", run.get("logTail") or "")
         self.assertFalse((repo / "hello.txt").exists(),
                          "the source repository must stay untouched until push/merge")
         self.assertTrue(Path(run["worktree"]).is_dir())

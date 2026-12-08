@@ -165,6 +165,7 @@
   font: 10px/1.55 var(--mono); white-space: pre;
 }
 .code-output { max-height: 200px; white-space: pre-wrap; word-break: break-word; }
+.code-live { max-height: 260px; border-color: rgba(126, 215, 255, 0.22); }
 .code-diff-line { display: block; min-width: max-content; padding: 0 4px; }
 .code-diff-line.meta { color: var(--code-dim); }
 .code-diff-line.add { color: #a8e8c2; background: rgba(50, 150, 90, 0.13); }
