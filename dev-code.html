@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Code workspace self-check</title>
+<style>body{background:#0b1118;color:#cfe0ee;font:12px/1.6 ui-monospace,Menlo,monospace;padding:14px}iframe{position:fixed;left:-3800px;top:0;width:1440px;height:900px;border:0}pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radius:8px;padding:12px}</style>
+</head><body><h1>CODE WORKSPACE SELF-CHECK</h1><pre id="out">running…</pre><iframe id="f"></iframe><script>
+(function(){
+  const out=document.getElementById('out'),lines=[];let failed=0;let watchdog=null;
+  function check(n,ok,extra){lines.push((ok?'PASS':'FAIL')+'  '+n+(extra?'  '+extra:''));if(!ok)failed++;}
+  function wait(ms){return new Promise(r=>setTimeout(r,ms));}
+  function done(){if(watchdog)clearTimeout(watchdog);out.textContent=lines.join('\n')+'\n\n'+(failed?'FAILED: '+failed:'ALL CHECKS PASS');document.title=failed?'FAIL':'PASS';document.body.setAttribute('data-result',failed?'fail':'pass');}
+  const f=document.getElementById('f');
+  f.src='index.html?intro=0&ticks=0&noStream=1&lang=zh';
+  f.addEventListener('load',()=>setTimeout(()=>run().catch(err=>{lines.push('FAIL  exception '+((err&&err.stack)||err));failed++;done();}),2800));
+  async function run(){
+    watchdog=setTimeout(function(){lines.push('FAIL  watchdog timeout 35s');failed++;done();},35000);
+    const d=f.contentDocument,w=f.contentWindow,app=w.AgentOfficeApp;
+    const $=s=>d.querySelector(s),$$=s=>Array.from(d.querySelectorAll(s));
+    check('app exposed',!!app&&!!app.renderer&&!!app.renderer.features);
+    if(!app){done();return;}
+    const code=app.renderer.features.code;
+    check('code panel constructed',!!code&&!!$('#codeRoot'));
+    if(!code){done();return;}
+    const realFetch=w.fetch;
+    const workspace={id:'ws-test',name:'Demo Repo',path:'/tmp/demo-repo',base:'main',
+      remote:'origin',createdAt:'2026-01-01T00:00:00Z',runCount:1,lastRunAt:'2026-01-01T00:01:00Z'};
+    const run={id:'cr-test',workspaceId:'ws-test',branch:'ao/cr-test',worktree:'/tmp/demo-repo-worktree',
+      baseCommit:'abcdef1234567890',runnerRunId:'run-test',status:'waiting_approval',
+      prompt:'修复登录页移动端横向溢出',agentCmd:'claude -p "$AGENT_OFFICE_PROMPT"',
+      testCommand:'python3 -m unittest',permission:'review',createdAt:'2026-01-01T00:01:00Z',
+      committedAt:'',pushedAt:'',prUrl:'',reviewReason:'',failReason:'',
+      diff:'diff --git a/login.css b/login.css\n--- a/login.css\n+++ b/login.css\n@@ -1 +1 @@\n-old\n+overflow-x: hidden',
+      testOutput:'Ran 3 tests in 0.01s\nOK',agentOutput:'agent: patched login.css'};
+    w.fetch=function(url,opts){
+      const text=String(url);
+      if(text.indexOf('/code/workspaces')>=0&&(!opts||opts.method!=='POST')){
+        return Promise.resolve({ok:true,json:()=>Promise.resolve({workspaces:[workspace]})});
+      }
+      if(text.indexOf('/code/runs?workspaceId=')>=0){
+        return Promise.resolve({ok:true,json:()=>Promise.resolve({runs:[run]})});
+      }
+      if(text.indexOf('/code/runs/cr-test')>=0){
+        return Promise.resolve({ok:true,json:()=>Promise.resolve({run:run})});
+      }
+      return realFetch(url,opts);
+    };
+    code.open();await wait(700);
+    check('panel opens',!$('#codeRoot').hidden&&!!$('.code-window'));
+    check('workspace listed',/Demo Repo/.test($('#codeWorkspaceList').textContent));
+    check('start form',!!$('#codeRunForm')&&!!$('#codeRunForm').elements.agentCmd);
+    check('run listed',/修复登录页移动端横向溢出/.test($('#codeMain').textContent));
+    const row=$('[data-code-run="cr-test"]');
+    check('run row clickable',!!row);
+    if(row){row.click();await wait(500);}
+    check('run detail opens',/ao\/cr-test/.test($('#codeMain').textContent));
+    check('diff rendered',/overflow-x: hidden/.test($('#codeMain').textContent));
+    check('test output rendered',/Ran 3 tests/.test($('#codeMain').textContent));
+    check('agent output rendered',/patched login.css/.test($('#codeMain').textContent));
+    check('approve action',!!$('[data-code-action="commit"]'));
+    const back=$('[data-code-back]');
+    if(back){back.click();await wait(300);}
+    check('back returns to workspace',/启动 Agent/.test($('#codeMain').textContent));
+    const add=$('[data-code-add-workspace]');
+    if(add){add.click();await wait(200);}
+    check('add repository form',!!$('#codeWorkspaceForm'));
+    code.close();await wait(150);
+    check('panel closes',!!$('#codeRoot')&&$('#codeRoot').hidden);
+    done();
+  }
+})();
+</script></body></html>

@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [1.31.0] - 2026-12-08
+
+### Added
+- **Code Workspace**: a local Git worktree control plane for coding agents, inspired by the best parts of T3 Code. Register an absolute local repo path, run a configurable agent command in an isolated `ao/cr-*` worktree, review the diff and test evidence, then commit, push the feature branch, or open a GitHub PR when `gh` is authenticated. Every run keeps the source checkout untouched; the existing runner remains the authority for the four gates, receipt hashes and worktree freeze. The new panel exposes workspace/run lists, prompts, command/test fields, diff and test output, review/auto-commit policies, stop, commit, push and PR actions. Added `code_workspace.py`, `src/code-workspace.js`, `code-workspace.css`, `dev-code.html`, `docs/CODE_WORKSPACE.md` and bridge/UI tests.
+- **T3 Code comparison**: documented the capabilities adopted and the remaining gaps (remote/mobile clients, multi-repo projects, embedded terminal/browser, workflow DSL, source-host account integrations and per-provider native permission protocols) in `docs/CODE_WORKSPACE.md`, so the product does not claim parity it has not built.
+
+### Fixed
+- **Worktree runs no longer lack an operation surface**: `runner.py` already collected worktree evidence and `merge_run` could commit, but there was no browser path to register a repo, start a run, inspect the diff, push the branch or open a PR. The Code Workspace endpoint and panel now connect those pieces without changing the evidence rules.
+
+### Verified
+- Python: `python3 -m unittest discover -s tests -v` → **240 tests**, `OK (skipped=1)`; new bridge tests cover worktree isolation, diff and agent-output evidence, review commit, auto-commit and push to a local bare remote.
+- Browser: `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; every round ran **240** Python tests and **38/38** logical browser pages, including the new `dev-code.html`.
+- `bash scripts/check.sh` passes with the new module, panel, CSS, docs and self-check page; no provider keys or real `~/.agent-office` state are used by the tests.
+
+### Still not 9.8
+- The Code Workspace closes the local worktree/diff/commit/push/PR gap. Remote/mobile control, multi-repo projects, embedded terminal/browser, T3-style workflow scripts, native per-provider permission protocols and source-host account integrations remain open. 9.8 is still the target, not a claim.
+
 ## [1.30.0] - 2026-12-07
 
 ### Added

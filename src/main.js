@@ -640,6 +640,7 @@
   if (params.get("external") === "1" && renderer.external) renderer.external.open();
   if (params.get("company") === "1" && renderer.company) renderer.company.open();
   if (params.get("missions") === "1" && renderer.missions) renderer.missions.open();
+  if (params.get("code") === "1" && featureShell && featureShell.code) featureShell.code.open();
   if (params.get("update") === "1" && renderer.update) renderer.update.open();
   if (params.get("ai") === "setup" && renderer.aiSetup) {
     window.setTimeout(function () { renderer.aiSetup.open(); }, 120);

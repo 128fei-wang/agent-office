@@ -1,6 +1,6 @@
 # 星环大屏 · STAR RING
 
-> 入口：`starring.html` · 版本：1.30.0 · 本地优先，无外部图片 / 字体 / CDN
+> 入口：`starring.html` · 版本：1.31.0 · 本地优先，无外部图片 / 字体 / CDN
 
 ![星环大屏演示](screenshots/star-ring.png)
 

@@ -4,13 +4,13 @@
 
 # Agent Office
 
-[中文](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Brand](docs/BRAND.md) · [Star Ring](docs/STAR_RING.md) · [External agent pairing](docs/PAIRING.md) · [ClawChat migration](docs/CLAWCHAT_MIGRATION.md) · [Model APIs](docs/PROVIDERS.md) · [AI setup](docs/AI_SETUP.md) · [Task delegation](docs/TASK_DELEGATION.md) · [One-person company](docs/COMPANY_OS.md) · [Mission Control](docs/MISSIONS.md) · [Default workflow](docs/WORKFLOW.md) · [Delivery package](docs/DELIVERY.md) · [Chat workspace](docs/CHAT_UI.md) · [MCP deployment](docs/MCP.md) · [2026 trends](docs/TRENDS.md) · [Delivery verification](docs/VERIFICATION.md) · [Animation states](docs/ANIMATION.md) · [Usage guide](docs/GUIDE.md) · [Layout notes](docs/LAYOUT.md) · [Self-update](docs/UPGRADING.md) · [Event protocol](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
+[中文](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Brand](docs/BRAND.md) · [Star Ring](docs/STAR_RING.md) · [External agent pairing](docs/PAIRING.md) · [ClawChat migration](docs/CLAWCHAT_MIGRATION.md) · [Code workspace](docs/CODE_WORKSPACE.md) · [Model APIs](docs/PROVIDERS.md) · [AI setup](docs/AI_SETUP.md) · [Task delegation](docs/TASK_DELEGATION.md) · [One-person company](docs/COMPANY_OS.md) · [Mission Control](docs/MISSIONS.md) · [Default workflow](docs/WORKFLOW.md) · [Delivery package](docs/DELIVERY.md) · [Chat workspace](docs/CHAT_UI.md) · [MCP deployment](docs/MCP.md) · [2026 trends](docs/TRENDS.md) · [Delivery verification](docs/VERIFICATION.md) · [Animation states](docs/ANIMATION.md) · [Usage guide](docs/GUIDE.md) · [Layout notes](docs/LAYOUT.md) · [Self-update](docs/UPGRADING.md) · [Event protocol](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.30.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.31.0-55d6c2.svg)
 
 > **Watch an AI team get work done.**<br>
 > Who's on it · How far · What shipped.
@@ -22,10 +22,10 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.30.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.31.0</a>
 </p>
 
-A zero-dependency, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, task delegation, real-time chat, bilingual UI, self-update, a left function navigation rail, a two-pane group/DM chat workspace with QQ/WeChat styles, day/night themes and a mobile layout.
+A zero-dependency, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, a Git worktree code workspace (diff / commit / push / PR), task delegation, real-time chat, bilingual UI, self-update, a left function navigation rail, a two-pane group/DM chat workspace with QQ/WeChat styles, day/night themes and a mobile layout.
 
 No Node and no build step at runtime. The brand mark is a bundled local SVG/PNG; every character sprite and every piece of furniture is drawn in code.
 
@@ -125,6 +125,7 @@ This is the core product capability. The simulation is not “agents looking bus
 - **Mission chat and files** — task groups, ad-hoc groups and DMs; document/image uploads and downloads, DOCX/XLSX extraction, optional OCR/vision, structured reports and inline approvals. Tasks can be filtered by agent with live progress, accepted, sent back, blocked, edited, reassigned or batch-processed; the Boss Inbox shows mission, task, requester and time with pending/resolved history and bulk approval; conversations are searchable with AI-powered private/group replies and a typing state, missions support scheduled start, duplicate, archive, Markdown export and delete, `Cmd/Ctrl + K` opens the command palette, and mission/task/approval changes stream over local SSE in under a second. Real mode keeps the animated office, external-agent desks, real metrics, team morale and an activity feed.
 - **One-person company** — generate 8 AI employees, 11 dependency-aware tasks, 4 department channels and an isolated room per task; ready tasks auto-dispatch and dependencies unlock automatically.
 - **Real-time group chat** — SSE message stream; founder, role agents and system events live in separate channels. Task rooms require `assignmentId + executionId`, so an agent working on multiple tasks cannot report into the wrong room.
+- **Code workspace** — register a local Git repository, run a coding agent in an isolated worktree, review the diff and tests, commit, push the feature branch, or open a PR when `gh` is installed and authenticated.
 - **ClawChat migration** — import ClawChat groups, DMs, members and full message history with their original IDs and timestamps; an imported agent can reclaim its old identity with a one-time pairing code and return to the same conversations. Imported chats never generate replies under an agent's name; when needed, the local model answers explicitly as a **local assistant**.
 - **Bilingual** — `EN / 中` toggle or `?lang=en`; shell, task statuses, chat, company template and generated content support both languages.
 - **Tools & self-update** — click **TOOLS** / press `U` to check the official GitHub release or install a local `.tar.gz` / `.zip` archive manually; Agent Office backs up to `~/.agent-office/backups`, updates, verifies, restarts the bridge and reloads the page. Failed verification restores the backup; rollback and a terminal `./update.sh` are available. A slow data request no longer turns into a false “bridge offline”: the panel keeps the health result, retries automatically and offers **Reconnect**, and home/company SSE streams carry the browser session token.
@@ -301,6 +302,17 @@ Endpoints:
 - `POST /demo/start` / `POST /demo/stop`
 
 The bridge binds `127.0.0.1` only. No API key ever lives in the frontend; the endpoint field on an agent profile is metadata, not a proxy. External events enter the ledger, Trace, and OTLP. Task state changes only through an explicit Assignment writeback. External completion is self-reported, bypasses local review, and leaves unverified checks as audit gaps.
+
+## Code workspace (the core T3 Code capability)
+
+Open the feature drawer → **Code workspace**, or use `?code=1`. Register a local Git repository, enter a prompt and an agent command (the prompt arrives as `$AGENT_OFFICE_PROMPT`). Every run:
+
+- creates an isolated `ao/cr-*` worktree and branch from a fixed base commit without touching the current checkout;
+- has `runner.py` collect the diff, test output, exit code and receipt; four gates must pass before review;
+- shows file/add/delete counts, the diff, agent output, test output, failure and review reasons;
+- commits after human review, pushes the feature branch, and opens a PR when `gh` is installed and authenticated.
+
+Commit policy supports **review before commit** and **auto-commit when gates pass** (auto-commit never auto-pushes). See [Code workspace](docs/CODE_WORKSPACE.md) for the workflow, API, safety boundaries and the remaining T3 Code gaps.
 
 ## Import ClawChat history and agent identities (optional)
 
@@ -609,7 +621,7 @@ The page runs both scenarios and reports completion, task states, meeting/review
 - `dev-update.html` — tools entry, automatic update, manual section, file selection, backup, confirmation, progress, restart detection and completion state.
 - `dev-update-manual.html` — local archive selection, upload headers, progress and completion state.
 - `dev-missions.html` — task creation, free team selection, recommendation cards, per-task executors, brand logos, estimated/actual usage, the Eval tab, auto plan/no-idle coverage, document/image attachments, groups, DMs, approval resolution, report solution validation, token budget editor and cleanup.
-- `dev-chat.html` — the two-pane chat workspace, Markdown/code, copy/quote, search, attachments, pin, rename, unread and mobile layout. `dev-features.html` — left navigation rail, Create/Communication grouping, add friend/external-agent entry points, chat entry points, settings center, AI settings and MCP deployment.
+- `dev-chat.html` — the two-pane chat workspace, Markdown/code, copy/quote, search, attachments, pin, rename, unread and mobile layout. `dev-code.html` — Code Workspace repo list, start form, run detail, diff, test output, review action and close. `dev-features.html` — left navigation rail, Create/Communication grouping, add friend/external-agent entry points, chat entry points, settings center, AI settings and MCP deployment.
 - `dev-ai-setup.html` — 3-step AI setup, environment credentials, test-before-save and auto-run state.
 - `dev-onboarding.html` — first-run guide, three primary steps, sample task and local-AI start path.
 - `dev-mission-live.html` — homepage MISSION LIVE HUD, external agent hot desk, team activity and task bubble.
@@ -617,14 +629,14 @@ The page runs both scenarios and reports completion, task states, meeting/review
 - `dev-activity.html` — task progress on characters/team cards, one-shot celebration returning to ambient office activity, and the New sprint reset.
 - `dev-guide.html` — topbar demo toggle, in-app usage guide and quick actions.
 
-Run the full 238-test Python suite (one environment-dependent test can skip) and repository checks with:
+Run the full 240-test Python suite (one environment-dependent test can skip) and repository checks with:
 
 ```bash
 python3 -m unittest discover -s tests -v
 bash scripts/check.sh
 ```
 
-The full self-check suite covers 37 logical browser runs: 34 dev pages (`dev-pixi` expands into three render paths) plus Star Ring. CI runs Python/JS syntax checks and required-file checks; the full browser pass is available locally or on a browser-capable job.
+The full self-check suite covers 38 logical browser runs: 35 dev pages (`dev-pixi` expands into three render paths) plus Star Ring. CI runs Python/JS syntax checks and required-file checks; the full browser pass is available locally or on a browser-capable job.
 
 ## Open source
 
@@ -647,6 +659,7 @@ The full self-check suite covers 37 logical browser runs: 34 dev pages (`dev-pix
 - The rule engine's “autonomy” is a designed behavior space, not open-ended reasoning. The ledger and audit model are reusable for real agents.
 - External task delegation is **pull-based and self-reported**: the bridge does not push a webhook, and external completion bypasses local review. Unverified checks remain as risk/missed audit gaps.
 - ClawChat migration copies history, members, identities and workspace paths only. It **does not start** ClawChat's local agent processes and does not copy access tokens or attachment bytes (media keeps its original URL). A local-assistant reply is explicitly labelled and is not a real agent's work record.
+- Code Workspace is local Git + optional `gh` PR only. It has no remote/mobile control, multi-repo projects, embedded terminal/browser or T3-style workflow scripts, and does not implement each provider's native permission protocol. It never auto-merges the user's current branch.
 - Assignments are scoped to the current scenario and `runId`; a new run does not automatically reuse old delegation results.
 - The one-person company auto-dispatches tasks, but real completion requires binding a worker agent. Model API agents are one-shot and excluded from task rooms.
 - SSE is a localhost stream by default; remote mode requires a bridge token and can use TLS, but there is no per-user identity model. Company data lives in `~/.agent-office/bridge-state.json`.

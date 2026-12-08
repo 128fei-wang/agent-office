@@ -437,6 +437,10 @@ def main(argv):
         agentdb.add_run_evidence(conn, run_id, "test_output", test_output)
     if claim:
         agentdb.add_run_evidence(conn, run_id, "claim", agentdb.canonical(claim))
+    if agent_out:
+        # The agent's own terminal output is local evidence, not a trusted
+        # claim. Keep a bounded copy for the review surface (Code Workspace).
+        agentdb.add_run_evidence(conn, run_id, "agent_output", agent_out[-160000:])
     if deliverable_changed:
         agentdb.add_event(conn, "run", args.agent_id, "run", run_id,
                           {"deliverable_tests_changed": deliverable_changed})

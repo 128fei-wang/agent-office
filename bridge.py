@@ -82,6 +82,10 @@ try:
     import runner as runner_module
 except Exception:  # runner's diff collection is optional too
     runner_module = None
+try:
+    import code_workspace as code_workspace_module
+except Exception:  # Code Workspace is optional on older installations
+    code_workspace_module = None
 
 STATE_DIR = Path(os.environ.get("BRIDGE_STATE_DIR") or (Path.home() / ".agent-office")).expanduser()
 STATE_FILE = Path(os.environ.get("BRIDGE_STATE") or (STATE_DIR / "bridge-state.json")).expanduser()
@@ -201,6 +205,12 @@ if MISSION_STORE:
         MISSION_STORE.recover_interrupted_runs()
     except Exception:
         pass
+CODE_WORKSPACES = None
+if code_workspace_module:
+    try:
+        CODE_WORKSPACES = code_workspace_module.CodeWorkspaceStore(STATE_DIR)
+    except Exception as exc:
+        print("Code Workspace disabled: " + str(exc)[:300], file=sys.stderr)
 
 MISSION_DISCUSS_LOCK = threading.Lock()
 MISSION_AUTORUN_LOCK = threading.Lock()
@@ -5600,6 +5610,32 @@ class Handler(BaseHTTPRequestHandler):
                 },
             })
             return
+        if path == "/code/workspaces" or path == "/code/runs" or path.startswith("/code/runs/"):
+            if not CODE_WORKSPACES:
+                self.send_json({"error": "Code Workspace is not available",
+                                "code": "no_code_workspace"}, 503)
+                return
+            if not self.browser:
+                self.send_json({"error": "browser session required",
+                                "code": "unauthorized"}, 401)
+                return
+            try:
+                if path == "/code/workspaces":
+                    self.send_json({"workspaces": CODE_WORKSPACES.list_workspaces()})
+                    return
+                if path == "/code/runs":
+                    workspace_id = (qs.get("workspaceId") or [""])[0]
+                    self.send_json({"runs": CODE_WORKSPACES.list_runs(workspace_id)})
+                    return
+                parts = path.split("/")
+                if len(parts) == 4 and parts[2] == "runs":
+                    self.send_json({"run": CODE_WORKSPACES.get_run(parts[3])})
+                    return
+            except code_workspace_module.CodeWorkspaceError as exc:
+                self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+                return
+            self.send_json({"error": "not found"}, 404)
+            return
         if path in ("/missions", "/missions/overview", "/missions/agents",
                     "/conversations", "/approvals", "/mission-tasks",
                     "/files", "/memories", "/search", "/model-calls") or path.startswith(
@@ -6031,7 +6067,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/":
                 self.send_json({
                     "service": "agent-office-bridge",
-                    "endpoints": ["/health", "/update/check", "/update/status", "/update/apply", "/update/rollback", "/update/manual/token", "/update/manual", "/execution/capabilities", "/missions", "/missions/overview", "/missions/agents", "/missions/<id>", "/missions/<id>/discuss", "/missions/<id>/autorun", "/missions/<id>/autorun/stop", "/missions/<id>/budget", "/missions/<id>/tasks/<taskId>/run", "/missions/<id>/tasks/<taskId>/verify", "/missions/<id>/tasks/<taskId>/run-tests", "/missions/<id>/evidence", "/missions/<id>/evidence/bundle", "/missions/<id>/evidence/verify", "/mission-tasks", "/mission-tasks/<id>", "/conversations", "/conversations/<id>/messages", "/approvals", "/approvals/<id>/resolve", "/files", "/files/<id>", "/files/<id>/raw", "/files/<id>/vision", "/missions/stream", "/mcp", "/company", "/rooms", "/messages", "/stream", "/agents", "/providers", "/assignments", "/assignments/<id>", "/events?since=N", "/pair/code", "/pairs", "/pair/<code>/claim", "/providers/<id>/configure", "/providers/<id>/connect", "/providers/<id>/test", "/providers/<id>/run", "/agents/<id>/signing-key", "/runs/<id>/merge", "/runs/<id>/kill", "/demo/start", "/demo/stop"],
+                    "endpoints": ["/health", "/update/check", "/update/status", "/update/apply", "/update/rollback", "/update/manual/token", "/update/manual", "/execution/capabilities", "/missions", "/missions/overview", "/missions/agents", "/missions/<id>", "/missions/<id>/discuss", "/missions/<id>/autorun", "/missions/<id>/autorun/stop", "/missions/<id>/budget", "/missions/<id>/tasks/<taskId>/run", "/missions/<id>/tasks/<taskId>/verify", "/missions/<id>/tasks/<taskId>/run-tests", "/missions/<id>/evidence", "/missions/<id>/evidence/bundle", "/missions/<id>/evidence/verify", "/mission-tasks", "/mission-tasks/<id>", "/conversations", "/conversations/<id>/messages", "/approvals", "/approvals/<id>/resolve", "/files", "/files/<id>", "/files/<id>/raw", "/files/<id>/vision", "/missions/stream", "/mcp", "/company", "/rooms", "/messages", "/stream", "/agents", "/providers", "/assignments", "/assignments/<id>", "/events?since=N", "/pair/code", "/pairs", "/pair/<code>/claim", "/providers/<id>/configure", "/providers/<id>/connect", "/providers/<id>/test", "/providers/<id>/run", "/agents/<id>/signing-key", "/runs/<id>/merge", "/runs/<id>/kill", "/code/workspaces", "/code/runs", "/code/runs/<id>", "/code/runs/<id>/commit", "/code/runs/<id>/push", "/code/runs/<id>/pr", "/code/runs/<id>/stop", "/demo/start", "/demo/stop"],
                 })
                 return
         self.send_json({"error": "not found"}, 404)
@@ -6093,6 +6129,80 @@ class Handler(BaseHTTPRequestHandler):
                        (path.startswith("/agents/") and path.endswith("/heartbeat")) or
                        (path.startswith("/pair/") and path.endswith("/claim")))
         if not agent_write and not self._require_browser_write():
+            return
+        if path == "/code/workspaces":
+            if not CODE_WORKSPACES:
+                self.send_json({"error": "Code Workspace is not available",
+                                "code": "no_code_workspace"}, 503)
+                return
+            try:
+                workspace = CODE_WORKSPACES.add_workspace(
+                    body.get("path"), body.get("name"))
+            except code_workspace_module.CodeWorkspaceError as exc:
+                self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+                return
+            self.send_json({"workspace": workspace}, 201)
+            return
+        if path == "/code/runs":
+            if not CODE_WORKSPACES:
+                self.send_json({"error": "Code Workspace is not available",
+                                "code": "no_code_workspace"}, 503)
+                return
+            try:
+                run = CODE_WORKSPACES.start_run(
+                    body.get("workspaceId"), body,
+                    auto_callback=lambda runner_run_id: merge_run(runner_run_id))
+            except code_workspace_module.CodeWorkspaceError as exc:
+                self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+                return
+            self.send_json({"run": run}, 201)
+            return
+        if path.startswith("/code/runs/"):
+            if not CODE_WORKSPACES:
+                self.send_json({"error": "Code Workspace is not available",
+                                "code": "no_code_workspace"}, 503)
+                return
+            parts = path.split("/")
+            if len(parts) != 5:
+                self.send_json({"error": "not found"}, 404)
+                return
+            run_id, action = parts[3], parts[4]
+            try:
+                run = CODE_WORKSPACES.get_run(run_id)
+                if action == "commit":
+                    if not run.get("runnerRunId"):
+                        self.send_json({"error": "runner has not produced a run yet",
+                                        "code": "run_pending"}, 409)
+                        return
+                    status, payload = merge_run(run["runnerRunId"])
+                    if status != 200:
+                        self.send_json(payload, status)
+                        return
+                    stored = CODE_WORKSPACES.mark_committed(
+                        run_id, payload.get("mergeCommit") or "")
+                    self.send_json({"ok": True, "run": stored,
+                                    "mergeCommit": payload.get("mergeCommit") or ""})
+                    return
+                if action == "push":
+                    result = CODE_WORKSPACES.push_run(run_id, body)
+                    self.send_json({"ok": True, **result})
+                    return
+                if action == "pr":
+                    result = CODE_WORKSPACES.pr_run(run_id, body)
+                    self.send_json({"ok": True, **result})
+                    return
+                if action == "stop":
+                    if not run.get("runnerRunId"):
+                        self.send_json({"error": "runner has not produced a run yet",
+                                        "code": "run_pending"}, 409)
+                        return
+                    status, payload = kill_run(run["runnerRunId"])
+                    self.send_json(payload, status)
+                    return
+            except code_workspace_module.CodeWorkspaceError as exc:
+                self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+                return
+            self.send_json({"error": "not found"}, 404)
             return
         if path == "/migrations/clawchat":
             try:

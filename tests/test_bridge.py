@@ -1850,6 +1850,100 @@ class BridgeTest(unittest.TestCase):
             conn.close()
             self.request("/company", "DELETE")
 
+    def test_code_workspace_worktree_review_commit_and_push(self):
+        repo = Path(self.tmp.name) / ("code-repo-" + uuid.uuid4().hex[:8])
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Code Test"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "code@example.test"], check=True)
+        (repo / "README.md").write_text("base\n", "utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"], check=True)
+        remote = Path(self.tmp.name) / ("code-remote-" + uuid.uuid4().hex[:8])
+        subprocess.run(["git", "init", "--bare", str(remote)], check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(remote)],
+                       check=True)
+
+        status, data = self.request("/code/workspaces", "POST",
+                                    {"path": str(repo), "name": "Code Test"})
+        self.assertEqual(status, 201, data)
+        workspace_id = data["workspace"]["id"]
+        status, data = self.request("/code/runs", "POST", {
+            "workspaceId": workspace_id,
+            "prompt": "write hello.txt",
+            "agentCmd": "printf 'agent working\\n'; printf 'hello\\n' > hello.txt",
+            "permission": "review",
+        })
+        self.assertEqual(status, 201, data)
+        run_id = data["run"]["id"]
+        run = {}
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            status, data = self.request("/code/runs/" + run_id)
+            self.assertEqual(status, 200, data)
+            run = data["run"]
+            if run["status"] in ("waiting_approval", "failed", "done"):
+                break
+            time.sleep(0.2)
+        self.assertEqual(run["status"], "waiting_approval", run)
+        self.assertIn("hello.txt", run.get("diff") or "")
+        self.assertIn("agent working", run.get("agentOutput") or "")
+        self.assertFalse((repo / "hello.txt").exists(),
+                         "the source repository must stay untouched until push/merge")
+        self.assertTrue(Path(run["worktree"]).is_dir())
+
+        status, data = self.request("/code/runs/" + run_id + "/commit", "POST", {})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data.get("mergeCommit"))
+        status, data = self.request("/code/runs/" + run_id)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["run"]["status"], "done")
+        self.assertTrue(data["run"]["committedAt"])
+
+        status, data = self.request("/code/runs/" + run_id + "/push", "POST",
+                                    {"remote": "origin"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["run"]["pushedBranch"], data["run"]["branch"])
+        refs = subprocess.run(
+            ["git", "-C", str(remote), "show-ref", "--verify",
+             "refs/heads/" + data["run"]["branch"]],
+            capture_output=True, text=True)
+        self.assertEqual(refs.returncode, 0, refs.stderr)
+
+    def test_code_workspace_auto_commit_policy(self):
+        repo = Path(self.tmp.name) / ("code-auto-" + uuid.uuid4().hex[:8])
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Code Test"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "code@example.test"], check=True)
+        (repo / "README.md").write_text("base\n", "utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"], check=True)
+        status, data = self.request("/code/workspaces", "POST",
+                                    {"path": str(repo), "name": "Auto Code"})
+        self.assertEqual(status, 201, data)
+        status, data = self.request("/code/runs", "POST", {
+            "workspaceId": data["workspace"]["id"],
+            "prompt": "write auto.txt",
+            "agentCmd": "printf 'auto\\n' > auto.txt",
+            "permission": "auto",
+        })
+        self.assertEqual(status, 201, data)
+        run_id = data["run"]["id"]
+        run = {}
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            status, data = self.request("/code/runs/" + run_id)
+            self.assertEqual(status, 200, data)
+            run = data["run"]
+            if run["status"] in ("done", "failed"):
+                break
+            time.sleep(0.2)
+        self.assertEqual(run["status"], "done", run)
+        self.assertTrue(run["committedAt"], run)
+        self.assertIn("auto.txt", run.get("diff") or "")
+
     def test_missing_agent_event_is_rejected(self):
         status, data = self.request("/events", "POST", {"agentId": "ext-missing", "kind": "skill"})
         self.assertEqual(status, 400)

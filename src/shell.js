@@ -42,6 +42,7 @@
     ".command-root:not([hidden])",
     ".memory-root:not([hidden])",
     ".usage-root:not([hidden])",
+    ".code-root:not([hidden])",
     ".chat-window",
     "#detailDrawer.open"
   ].join(", ");
@@ -225,6 +226,11 @@
       if (action === "usage") {
         this.close();
         if (this.shell && this.shell.usage) this.shell.usage.open();
+        return;
+      }
+      if (action === "code") {
+        this.close();
+        if (this.shell && this.shell.code) this.shell.code.open();
         return;
       }
       if (action === "group") {
@@ -1008,6 +1014,12 @@
           const usage = renderer.features && renderer.features.usage;
           if (usage) usage.open();
         });
+      this.add(list, "⌘ 代码工作区", "⌘ Code workspace", "Worktree、diff、测试、提交、推送与 PR",
+        "Worktree, diff, tests, commit, push and PR", "code worktree git diff commit push pr 代码 工作区 仓库",
+        function () {
+          const code = renderer.features && renderer.features.code;
+          if (code) code.open();
+        });
       this.add(list, "◇ 团队记忆", "◇ Company memory", "跨任务的判断、偏好与事实",
         "Cross-mission facts, choices and preferences", "memory remember 记忆 经验 偏好",
         function () {
@@ -1265,6 +1277,7 @@
       this.guide = new GuideCenter(renderer);
       this.memory = AO.MemoryPanel ? new AO.MemoryPanel(renderer) : null;
       this.usage = AO.UsagePanel ? new AO.UsagePanel(renderer) : null;
+      this.code = AO.CodeWorkspacePanel ? new AO.CodeWorkspacePanel(renderer) : null;
       this.drawer = new FeatureDrawer(renderer, deps, this);
       this.rail = new RailMenu(renderer, this);
       this.command = new CommandPalette(renderer);

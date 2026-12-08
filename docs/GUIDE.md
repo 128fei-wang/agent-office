@@ -1,6 +1,6 @@
 # 使用指南
 
-> 适用版本：1.30.0 · 本地入口 `http://127.0.0.1:5173`
+> 适用版本：1.31.0 · 本地入口 `http://127.0.0.1:5173`
 
 这份指南按第一次使用的顺序写：启动完整版 → 看首次指南或发一条示例任务 → 需要真 AI 时接入模型 → 用本机 AI 创建任务 → 看执行与审批 → 完成后开启下一轮。外部 Agent 是可选进阶，不是开始任务的前提。
 
@@ -117,6 +117,10 @@ NVIDIA NIM 的默认接口是 `https://integrate.api.nvidia.com/v1`，默认模�
 ## 3.6 从 ClawChat 迁入（可选）
 
 如果已有 ClawChat 群聊、私聊和 Agent，运行 `bash migrate-clawchat.sh` 可把历史、成员和身份导入 Agent Office；重复运行只补新增消息。用 `python3 clawchat_migrate.py invite "Claude Code"` 生成接管码，让原 Agent 回到原群聊。导入会话不会冒用 Agent 名字自动回复；需要本机模型回答时点「本地代答」，消息会署名「本地助手」。完整命令、隐私边界和回滚见 [ClawChat 迁移](CLAWCHAT_MIGRATION.md)。
+
+## 3.7 代码工作区（本地编码 Agent）
+
+打开左侧功能抽屉 → **代码工作区**，或 `?code=1`。添加本地 Git 仓库的绝对路径，填任务描述和 Agent 命令（命令从 `$AGENT_OFFICE_PROMPT` 读取描述）。每次运行使用独立 `ao/cr-*` worktree；面板显示 diff、测试输出和门禁结果，审核后提交，随后可推送分支，安装 `gh` 后可开 PR。提交策略有「审核后提交」和「门禁通过后自动提交」，自动提交不会自动 push。完整说明与 T3 Code 差异见 [代码工作区](CODE_WORKSPACE.md)。
 
 ## 4. 创建任务
 

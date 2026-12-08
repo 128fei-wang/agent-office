@@ -4,13 +4,13 @@
 
 # Agent Office
 
-[English](README.en.md) · [架构](docs/ARCHITECTURE.md) · [品牌标识](docs/BRAND.md) · [星环大屏](docs/STAR_RING.md) · [外部 Agent 配对](docs/PAIRING.md) · [ClawChat 迁移](docs/CLAWCHAT_MIGRATION.md) · [模型 API](docs/PROVIDERS.md) · [AI 三步接入](docs/AI_SETUP.md) · [任务委派](docs/TASK_DELEGATION.md) · [一人公司](docs/COMPANY_OS.md) · [任务工作台](docs/MISSIONS.md) · [默认工作流](docs/WORKFLOW.md) · [交付包](docs/DELIVERY.md) · [聊天工作台](docs/CHAT_UI.md) · [团队记忆](docs/MEMORY.md) · [Token 与模型调用](docs/USAGE.md) · [交付验证](docs/VERIFICATION.md) · [MCP 部署](docs/MCP.md) · [2026 趋势](docs/TRENDS.md) · [动画状态机](docs/ANIMATION.md) · [使用指南](docs/GUIDE.md) · [布局说明](docs/LAYOUT.md) · [自行升级](docs/UPGRADING.md) · [事件协议](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
+[English](README.en.md) · [架构](docs/ARCHITECTURE.md) · [品牌标识](docs/BRAND.md) · [星环大屏](docs/STAR_RING.md) · [外部 Agent 配对](docs/PAIRING.md) · [ClawChat 迁移](docs/CLAWCHAT_MIGRATION.md) · [代码工作区](docs/CODE_WORKSPACE.md) · [模型 API](docs/PROVIDERS.md) · [AI 三步接入](docs/AI_SETUP.md) · [任务委派](docs/TASK_DELEGATION.md) · [一人公司](docs/COMPANY_OS.md) · [任务工作台](docs/MISSIONS.md) · [默认工作流](docs/WORKFLOW.md) · [交付包](docs/DELIVERY.md) · [聊天工作台](docs/CHAT_UI.md) · [团队记忆](docs/MEMORY.md) · [Token 与模型调用](docs/USAGE.md) · [交付验证](docs/VERIFICATION.md) · [MCP 部署](docs/MCP.md) · [2026 趋势](docs/TRENDS.md) · [动画状态机](docs/ANIMATION.md) · [使用指南](docs/GUIDE.md) · [布局说明](docs/LAYOUT.md) · [自行升级](docs/UPGRADING.md) · [事件协议](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.30.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.31.0-55d6c2.svg)
 
 > **看见 AI 团队，把事做完。**<br>
 > 谁在干 · 干到哪 · 交付了什么，一眼看清。
@@ -22,10 +22,10 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.30.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.31.0</a>
 </p>
 
-一个零依赖、本地优先的「多 agent 可视化办公室 + 一人公司 + 任务工作台」：6 个自主协作的 agent 在像素办公室里认领任务、互相评审、开会、处理突发需求，最后把产品发上线；同时提供任务章程、外部 Agent 优先推荐、可编辑职务与头像、逐任务分配、时间与 token 消耗评估、可选价格表（含 DeepSeek 缓存命中/峰谷价）与真实成本核算、群聊与私聊、文档/图片上传与识别、老板审批门禁、结构化汇报、可追责的工作账本、交付验证与文件哈希证据、本机签名证据回执、沙箱测试执行、审计、Trace Lab、Evals、外部 Agent 配对、任务委派、中英文切换、自行升级，以及左侧功能导航栏、双栏群聊/单聊聊天工作台、QQ/微信聊天窗口风格、白天/夜间主题和移动端布局。
+一个零依赖、本地优先的「多 agent 可视化办公室 + 一人公司 + 任务工作台」：6 个自主协作的 agent 在像素办公室里认领任务、互相评审、开会、处理突发需求，最后把产品发上线；同时提供任务章程、外部 Agent 优先推荐、可编辑职务与头像、逐任务分配、时间与 token 消耗评估、可选价格表（含 DeepSeek 缓存命中/峰谷价）与真实成本核算、群聊与私聊、文档/图片上传与识别、老板审批门禁、结构化汇报、可追责的工作账本、交付验证与文件哈希证据、本机签名证据回执、沙箱测试执行、审计、Trace Lab、Evals、外部 Agent 配对、代码工作区（Git worktree / diff / PR）、任务委派、中英文切换、自行升级，以及左侧功能导航栏、双栏群聊/单聊聊天工作台、QQ/微信聊天窗口风格、白天/夜间主题和移动端布局。
 
 运行时没有 Node、没有构建步骤、没有外部美术资源。品牌标识是仓库内置的本地 SVG/PNG；所有角色精灵和办公室都由代码画出来。
 
@@ -143,6 +143,7 @@ python3 bridge.py          # 外部 Agent bridge，127.0.0.1:8787
 - **不空岗、不等待**：每个成员都有主任务或真实待命巡检；阻塞汇报必须带解决方案/替代路径；任务记录分配理由和覆盖率。
 - **一人公司工作台**：一键生成 8 个 AI 员工、11 个依赖任务、4 个部门频道和每个任务的隔离房间；任务自动派发，依赖完成后自动解锁下一个任务。
 - **实时群聊**：bridge 提供 SSE 消息流；创始人、角色 Agent 和系统事件进入各自频道。任务房间要求 `assignmentId + executionId`，防止同一个 Agent 把不同任务的汇报发错群。
+- **代码工作区**：登记本地 Git 仓库后，每个编码任务在独立 worktree 中运行 Agent；审阅 diff 和测试后提交、推送分支，或在安装并登录 `gh` 后一键开 PR。
 - **ClawChat 迁移**：一条命令导入 ClawChat 的群聊、私聊、成员和完整历史消息，保留原消息 ID 与时间；导入的 Agent 可用一次性连接码接管原身份，回到原群聊。导入会话不会冒用 Agent 名字自动回复，必要时由本机模型以「本地助手」身份代答。
 - **中英文切换**：顶部 `EN / 中` 或 `?lang=en`；主界面、任务状态、群聊、公司模板和生成内容都支持两种语言。
 - **工具与自行升级**：顶部 `工具` / `U` 打开升级中心；可检查官方 GitHub Release，也可选择本地 `.tar.gz` / `.zip` 升级包手动安装。先备份到 `~/.agent-office/backups`，再更新、校验、重启 bridge 并刷新页面；支持失败自动恢复、一键回滚和 `./update.sh` 命令行。bridge 数据请求变慢时工具面板不再误报离线：保留健康检查结果、自动重试并提供「重新连接」，首页和公司 SSE 也会带浏览器会话 token。
@@ -350,6 +351,17 @@ bridge 只绑定 `127.0.0.1`，不把 API key 放前端；外部 endpoint 目前
 - 本地名称写入 `agent-office.names.v1`；外部名称通过 `PATCH /agents/<id>` 写回 bridge。
 
 > 外部事件会进入 Trace/Ledger；任务状态只在显式 Assignment 回写时改变。外部完成是自报完成，不经过本地评审，审计会保留未验证缺口。
+
+## 代码工作区（对标 T3 Code 的核心能力）
+
+打开左侧功能抽屉 → **代码工作区**，或访问 `?code=1`。登记一个本地 Git 仓库，填任务描述和 Agent 命令（提示词通过 `$AGENT_OFFICE_PROMPT` 注入），每次运行都会：
+
+- 从固定 base commit 创建独立 `ao/cr-*` worktree 和分支，不改动当前 checkout；
+- 由 `runner.py` 采集 diff、测试输出、退出码和 receipt，四道门禁通过后才进入待审核；
+- 面板显示文件/增删行、diff、Agent 输出、测试输出和失败/review 原因；
+- 人工审核后提交；可推送 feature branch；安装 `gh` 后可创建 PR。
+
+提交策略支持 **审核后提交** 和 **门禁通过后自动提交**（自动提交也不会自动 push）。完整操作、API、安全边界和与 T3 Code 的差异见 [代码工作区](docs/CODE_WORKSPACE.md)。
 
 ## 从 ClawChat 迁入历史与 Agent 身份（可选）
 
@@ -576,6 +588,7 @@ MCP 和配对码、模型 API 一样，是外部 Agent 的连接方式之一；B
 | [openai/openai-agents-python](https://github.com/openai/openai-agents-python) | Handoffs、guardrails、human-in-the-loop、tracing | handoff/评审事件、基础工作 guardrails、Trace |
 | [humanlayer/humanlayer](https://github.com/humanlayer/humanlayer) | 人类审批和 coding agent 控制面 | 批准例外 / 打回发布，决策进入 ledger |
 | [All-Hands-AI/OpenHands](https://github.com/All-Hands-AI/OpenHands) | 多 backend 控制中心、session、automation | Trace Lab 作为独立控制面，可接真实事件 |
+| [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | 每 thread worktree、diff 审阅、commit/push/PR、权限模式、远程客户端 | Code Workspace 已补 worktree/diff/commit/push/PR 与 review/auto 策略；远程/手机、多仓库、终端和 workflow 仍未做，见 [差异表](docs/CODE_WORKSPACE.md) |
 | [Aider-AI/aider](https://github.com/Aider-AI/aider) | repo map、lint/test、git diff | 文件/行号/diff 证据和 verification 检查 |
 | [SWE-agent/SWE-agent](https://github.com/SWE-agent/SWE-agent) | Agent-Computer Interface、trajectory | 结构化行动轨迹与 tool/file 证据链 |
 
@@ -698,6 +711,7 @@ agent-office/
 │   ├── usage.js        模型调用台账、Token 与延迟查询
 │   ├── chat-hub.js     双栏聊天工作台、未读/固定/静音、草稿、附件、@提及
 │   ├── onboarding.js   首次使用指南、示例任务、本机 AI 起步
+│   ├── code-workspace.js 代码工作区：worktree、diff、提交、推送、PR
 │   ├── shell.js        左侧导航栏、设置和聊天窗口风格
 │   ├── render.js       DOM 渲染、办公室搭建、面板更新
 │   └── main.js         启动、循环、控件、快捷键
@@ -729,6 +743,7 @@ agent-office/
 ├── dev-activity.html   自检任务进度条、完成后动画循环和「新一轮」
 ├── dev-guide.html      自检右上角演示开关、使用指南和快捷入口
 ├── dev-onboarding.html 自检首次使用指南、示例任务和本机 AI 起步
+├── dev-code.html      自检代码工作区、diff、测试输出和审核操作
 ├── trace.css           Trace Lab / Evals / 审批样式
 ├── hiring.css          Add Agent / 热桌样式
 ├── external.css        外部 Agent / 重命名 / 委派样式
@@ -740,9 +755,11 @@ agent-office/
 ├── features.css        功能栏 / 设置 / 聊天窗口风格样式
 ├── chat-v2.css         Signal Studio 聊天工作台视觉系统
 ├── memory.css          团队记忆面板样式
+├── code-workspace.css  代码工作区面板、diff 和移动端样式
 ├── usage.css           模型调用 / Token / 上下文面板样式
 ├── bridge.py           外部 Agent 本地 bridge（配对 / 模型 API / 任务 / 文件 / 审批 / 升级 / ClawChat 迁移）
 ├── missions.py         任务章程、自动分配、群聊、文件、审批和汇报规则
+├── code_workspace.py   本地 Git worktree 控制面、run 生命周期和推送/PR
 ├── clawchat_migrate.py ClawChat 历史/身份迁移与验证 CLI
 ├── agent_office_connect.py 接管 Agent 的心跳与消息轮询连接器
 ├── migrate-clawchat.sh 一键迁移入口
@@ -764,6 +781,7 @@ agent-office/
 ├── docs/MEMORY.md      团队记忆与全局搜索设计/API/验收
 ├── docs/USAGE.md       Token 预估、上下文洞察与模型调用台账
 ├── docs/CLAWCHAT_MIGRATION.md ClawChat 迁移、接管、在线判定与回滚
+├── docs/CODE_WORKSPACE.md 代码工作区、T3 Code 差异与安全边界
 ├── docs/GUIDE.md       使用指南：关闭演示、接 Agent、AI、任务与下一轮
 ├── docs/UPGRADING.md   自行升级、备份、回滚和安全边界
 └── start.sh            本地静态服务器 + bridge
@@ -915,11 +933,11 @@ open http://127.0.0.1:5173/dev-check.html
 
 `dev-missions.html` 会验证任务创建、自由选人、推荐卡片、逐任务执行 Agent、品牌 Logo、预计/实际消耗、Eval 面板、自动组队/拆解、无空岗、文档/图片附件、任务群、群聊、私聊、审批、汇报必须带解决方案、技术问题不能升级给老板和清理。
 
-`dev-chat.html` 会验证双栏聊天工作台、Markdown/代码、复制/引用、搜索、附件、固定、重命名、未读和移动端布局；`dev-features.html` 会验证左侧导航栏、创建/沟通分组、添加好友/外部 Agent 入口、聊天入口、设置中心、AI 设置和 MCP 部署。
+`dev-chat.html` 会验证双栏聊天工作台、Markdown/代码、复制/引用、搜索、附件、固定、重命名、未读和移动端布局；`dev-code.html` 会验证代码工作区的仓库列表、启动表单、run 详情、diff、测试输出、审核按钮和关闭。`dev-features.html` 会验证左侧导航栏、创建/沟通分组、添加好友/外部 Agent 入口、聊天入口、设置中心、AI 设置和 MCP 部署。
 
 `dev-ai-setup.html`、`dev-mission-live.html` 和 `dev-demo-mode.html` 会验证 3 步 AI 接入、首页 MISSION LIVE、演示关闭 / 真实 Agent 模式、真实任务看板和恢复演示。`dev-onboarding.html` 会验证首次使用指南、3 个主步骤、示例任务和本机 AI 起步。`dev-activity.html` 会验证任务进度到角色进度条、完成后庆祝自动回到日常活动，以及「新一轮」重置。
 
-当前 238 个 Python 测试（bridge 集成、更新器、任务工作台、上下文、交付验证、证据回执、沙箱执行器、成本与 MCP 签名、品牌安装面、文件格式修复与生成前端、真实模式本机 AI 兜底、ClawChat 迁移与本机代答）；其中浏览器相关用例会使用本机 Chrome，1 个环境相关测试按条件跳过：
+当前 240 个 Python 测试（bridge 集成、更新器、任务工作台、上下文、交付验证、证据回执、沙箱执行器、成本与 MCP 签名、品牌安装面、文件格式修复与生成前端、真实模式本机 AI 兜底、ClawChat 迁移与本机代答）；其中浏览器相关用例会使用本机 Chrome，1 个环境相关测试按条件跳过：
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -933,11 +951,11 @@ python3 scripts/browser_suite.py --jobs 4
 python3 scripts/browser_suite.py --smoke --jobs 2
 ```
 
-共享本机 bridge 的页面（任务、聊天、公司、记忆、外部 Agent、AI 设置等）会串行执行，其余页面并行；这样不会因为一个页面删除 Agent/任务导致另一个页面计数失败。当前 37 个逻辑自检页全部通过：34 个 dev 页面（`dev-pixi` 展开为 3 条渲染路径）+ 星环大屏；`--smoke` 为 13 个逻辑页面。
+共享本机 bridge 的页面（任务、聊天、公司、记忆、外部 Agent、AI 设置等）会串行执行，其余页面并行；这样不会因为一个页面删除 Agent/任务导致另一个页面计数失败。当前 38 个逻辑自检页全部通过：35 个 dev 页面（`dev-pixi` 展开为 3 条渲染路径）+ 星环大屏；`--smoke` 为 14 个逻辑页面。
 
 ## 全局功能测试（给其他 agent / CI）
 
-一条命令跑完仓库检查、238 个 Python 测试、前端 JS 语法和真实浏览器自检（含星环）：
+一条命令跑完仓库检查、240 个 Python 测试、前端 JS 语法和真实浏览器自检（含星环）：
 
 ```bash
 bash scripts/global-check.sh
@@ -961,7 +979,7 @@ bash scripts/global-check.sh --no-browser
 - 发布清单：[docs/OPEN_SOURCE_CHECKLIST.md](docs/OPEN_SOURCE_CHECKLIST.md)
 - Roadmap / 已知缺口：[docs/ROADMAP.md](docs/ROADMAP.md)
 
-仓库已经公开；当前版本 `1.30.0`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
+仓库已经公开；当前版本 `1.31.0`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
 
 ## 已知限制
 
@@ -972,6 +990,7 @@ bash scripts/global-check.sh --no-browser
 - 规则引擎的「自主性」是设计好的行为空间，不是开放式推理；但工作账本和审计模型可以直接复用到真实 agent。
 - 外部 Agent 的任务委派是**拉取式 + 自报完成**：bridge 不会主动推送 webhook，完成证据由外部 Agent 自报，未经过本地评审；未验证的基础工作会保留为风险/遗漏。
 - ClawChat 迁移只复制历史、成员、身份和工作区路径；**不会启动** ClawChat 的本地 Agent 进程，也不复制访问令牌或附件本体（媒体保留原 URL）。「本地代答」消息明确署名本地助手，不是真实 Agent 的工作记录。
+- 代码工作区目前只做本地 Git 与 `gh` PR：没有远程/手机控制、多仓库项目、内嵌终端/浏览器、T3 workflow 脚本，也没有各 provider 的原生权限协议。它不自动 merge 用户当前分支。
 - Assignment 绑定当前场景和 `runId`；新运行不会自动套用旧运行的委派结果。
 - 一人公司的任务自动派发，但真实完成仍需要绑定角色并连接执行 Agent；模型 API Agent 只做单次调用，不参与任务房间。
 - SSE 是 localhost 实时流，没有鉴权；公司数据保存在 `~/.agent-office/bridge-state.json`。
