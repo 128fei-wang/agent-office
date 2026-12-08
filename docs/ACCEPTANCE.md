@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.37.0 · 更新：2026-12-08
+> 版本：1.38.0 · 更新：2026-12-08
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -12,7 +12,7 @@
 | 功能/工具 | 8.9 | 9.8 | 任务、讨论、审批、模型调用、记忆、群聊、MCP、外部 Agent、升级、跨平台测试执行、证据回执、价格表与 MCP HMAC 签名已打通；公钥身份签名仍缺 |
 | UI/布局/动画 | 9.1 | 9.8 | 真实模式与演示共用角色语言、路径、会议/审批/交付状态；1.28 顶栏与启动屏使用同一产品标识，日间/夜间与移动布局已验收 |
 | 数据可信 | 8.8 | 9.8 | Token 和成本来自真实 provider 响应与用户价格表，交付文件有哈希/语法证据，汇报有本机 HMAC 回执与哈希链；价格表由用户维护，外部公钥身份和独立复核未完成 |
-| 工程/安全 | 8.1 | 9.8 | 244 个 Python 测试（1 个按环境跳过）、38 个浏览器自检页（14 项 smoke 含品牌页）、Linux CI 沙箱测试与 Windows 兼容 job 仍由 CI 覆盖；bridge 仍是大型单文件，未做多租户，TLS 为可选 |
+| 工程/安全 | 8.1 | 9.8 | 245 个 Python 测试（1 个按环境跳过）、38 个浏览器自检页（14 项 smoke 含品牌页）、Linux CI 沙箱测试与 Windows 兼容 job 仍由 CI 覆盖；bridge 仍是大型单文件，未做多租户，TLS 为可选 |
 | 品牌/安装面 | 9.2 | 9.8 | 像素标识、字标、favicon、Apple touch、PWA（any/maskable + 网络直通 SW）、OG/Twitter、macOS ICNS、Windows ICO 全部本地打包；GitHub 社交预览仍需手动上传 |
 | 生产执行 | 7.7 | 9.8 | macOS seatbelt 已实测；Linux bubblewrap 已在 GitHub CI 实跑 19 项（含 Node --test）；支持 Python unittest/pytest、Node 和允许列表自定义命令；Windows 原生沙箱仍无、公钥身份仍未做 |
 | **综合（Agent 控制台）** | **8.8** | **9.8** | 产品形态、可视化、品牌识别和任务闭环已到可演示/可试用水平 |
@@ -59,6 +59,16 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.38.0 验收证据（2026-12-08）
+
+- **范围**：星环大屏按 **Deep-Space Observatory / 深空观测站** 重做。先完成 GitHub 同类作品前五名交叉对比（mission-control、Prisma、openclaw-office、agent-office-3d、ai-visualizer；agentbox 因是桌面 GUI/看板未入前五），再按“一个主角、三色语义、密度预算、标签按需、状态驱动运动、Bloom 后清晰读数”施工。
+- **视觉**：六只章鱼机身统一混向钢蓝，身份色只保留在 HUD 圆点与详情；蛛网从 16×6 降到 12×4；外环事件从 8 降到 4；内轨光点从 28 降到 18；已交付任务的方块与已交付 Code run 的工程舱退为刻度点；章鱼触手改为 Verlet + Catmull-Rom 平滑渐变带；交付蜘蛛缩小，任务色只留在文件包；核心百分比在 Bloom 之后重绘。
+- **交互**：默认自动聚焦一个活跃 Agent 填充 `SYNAPSE DETAIL`，但不显示画布标签；悬停/点击才展开；移动端只显示当前选中 Agent 的标签，避免六个标签互相遮挡。
+- **Python**：`python3 -m unittest discover -s tests` → **245 tests**, `OK (skipped=1)`；新增 `tests/test_starring.py::test_calm_observatory_visual_system_is_wired`，锁定密度 token、平滑触手、Bloom 后读数、按需标签和冷却色板。
+- **浏览器**：`starring.html?e2e=1` **34 项检查全部 PASS**；`python3 scripts/browser_suite.py --pages starring.html` PASS。
+- **全量**：`ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 轮通过**；每轮 **245** 个 Python 测试、**38/38** 个逻辑自检页。
+- **边界**：星环仍是只读态势屏；Canvas 2D，无 WebGL/VR、历史回放、录制/导出视频；实时 bridge 只允许本机 5173/5174 origin。
 
 ## 1.37.0 验收证据（2026-12-08）
 

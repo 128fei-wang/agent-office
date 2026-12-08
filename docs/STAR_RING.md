@@ -1,49 +1,54 @@
 # 星环大屏 · STAR RING
 
-> 入口：`starring.html` · 版本：1.37.0 · 本地优先，无外部图片 / 字体 / CDN
+> 入口：`starring.html` · 版本：1.38.0 · 本地优先，无外部图片 / 字体 / CDN
+>
+> 视觉方向：**Deep-Space Observatory / 深空观测站**。不是把更多数据堆上大屏，而是让一个主角、三种语义色和一层可读的仪表结构同时成立。
 
 ![星环大屏演示](screenshots/star-ring.png)
 
-星环大屏是 Agent Office 的「全屏作业视图」，不是办公室场景的放大版。它把一次多 Agent 任务拆成四层空间语言：
+## 为什么重做
+
+1.37 的星环已经把 Code run、审批、Cargo 接进了轨道，但视觉上仍然是“功能堆叠”：六只 Agent 各有高饱和身份色，任务、事件、蛛网节点同时争夺注意力，标签常驻，Bloom 又把文字糊掉。用户反馈“感觉不到科技感，也不舒心”。根因不是光效不够，而是**没有主角、没有密度预算、没有排版层级**。
+
+1.38 按“观测站”重做：
+
+| 原则 | 做法 | 结果 |
+|---|---|---|
+| **一个主角** | 核心星体是唯一最高亮度对象；Agent 缩为轨道上的观测点 | 第一眼先看到任务完成度，而不是六个彩色章鱼 |
+| **三色语义** | 冰蓝/钢蓝 = 中性、运行、交付；琥珀 = 待审/门禁；红 = 阻塞 | 身份色退到 HUD 圆点，画布不再出现彩虹 |
+| **密度预算** | 蛛网 12 辐 × 4 环；外环只保留 4 条最新信号；已交付任务退为刻度点 | 中央从“碎屑场”变成可读的轨道结构 |
+| **标签按需** | 默认不显示 Agent 标签；悬停/点击才展开；移动端只显示当前选中的 Agent | 大屏不靠标签墙解释自己 |
+| **状态驱动运动** | 运行中的 Code run 才有数据包；审批只有 pending 才入环；交付蜘蛛只在有交付路线时出现 | 动的东西都有业务含义 |
+| **先 Bloom，后读数** | 核心百分比在 Bloom 之后单独绘制 | 光晕保留，数字和仪表文字保持清晰 |
+| **负空间** | 左右 HUD 改为无边框 editorial 分区，去掉第四张同权重卡片 | 视线可以停下来，而不是一直扫描 |
+
+## GitHub 前五名交叉对比（2026-12-08）
+
+选择标准：同类（多 Agent / 任务态势 / 可视化控制面）、以视觉与态势为主、公开可运行、star 数与设计完成度综合排序。`agentbox`（约 486 stars）是桌面 GUI/看板，不是全屏视觉作品，未进入前五。
+
+| 作品 | 值得学的地方 | 不照搬的地方 | 在星环里的落点 |
+|---|---|---|---|
+| [builderz-labs/mission-control](https://github.com/builderz-labs/mission-control)（约 6.5k stars） | 冷静的控制面层级：Fleet、Activity、spend、task inbox → run → review → receipt；信息有明确的主次和留白 | 表格/表单式的管理后台布局 | 左右 HUD 的 editorial 分区、KPI 主次、FLIGHT OPS 与信号流；核心仍用空间叙事而非表格 |
+| [yeahhe365/Prisma](https://github.com/yeahhe365/Prisma)（约 334 stars） | Process Flow 节点、状态 tone、计时、可展开详情 | 流程图式的平面节点网络 | 轨道节点 + `SYNAPSE DETAIL` 的按需展开；节点保留空间位置，不变成流程图 |
+| [wickedapp/openclaw-office](https://github.com/wickedapp/openclaw-office)（约 219 stars） | 等距办公室、飞行任务信封、多步委托链；运动对应业务动作 | 等距房间与大量常驻角色 | 章鱼 = Agent、蜘蛛 = 交付快递、蛛丝 = 协作依赖；运动只表达“谁把什么交给谁” |
+| [jefferysha0627/agent-office-3d](https://github.com/jefferysha0627/agent-office-3d)（约 135 stars） | 高对比状态屏、明确的“需要确认”状态、可读性优先 | 3D 场景与更强的游戏化材质 | 三色语义、审批门禁独立成层、阻塞状态保留红色但降低面积 |
+| [jaredrhod/ai-visualizer](https://github.com/jaredrhod/ai-visualizer)（约 130 stars） | 最强的视觉工艺：一个白色月牙主角、颜色岛屿、硬亮度上限、稀疏网格、Bloom 后清晰文字、状态驱动运动；“never still, never a storm” | 单一信号总线的数据模型 | 一个核心主角、亮度预算、状态色只出现在语义位置、Bloom 后重绘读数、慢速呼吸而非频闪 |
+
+结论：同类产品大多在 **office / trace / graph / dashboard** 中选一个方向。Agent Office 的差异化仍然是把任务空间、协作空间、神经空间、工程/审批/交付控制面叠成一个可旋转的星环，并且从真实 mission 数据驱动；但 1.38 明确了“观测站”的视觉纪律，不再用装饰量代替信息层级。
+
+## 空间语言
 
 | 层 | 视觉 | 表达 |
 |---|---|---|
-| **OCTOPUS** | 每个 Agent 是一只八爪章鱼：8 条 Verlet 约束触手、逐段收细、吸盘环、肌肉波和发光末端 | 章鱼 = 参与开发的 Agent，触手在星环上持续呼吸/摆动 |
-| **SPIDER SILK** | 从 Agent 连到任务、从任务连到依赖、从 Agent 连到外环的蛛丝 | 谁和谁在协作，哪条依赖正在拉扯 |
-| **SPIDER CRAWLERS** | 4 只装饰蜘蛛 + 最多 8 只交付蜘蛛。蜘蛛腿由 CPG 交替四足步态驱动、两段 IK 落脚；交付蜘蛛背着文件方块沿任务依赖路线爬向下一个 Agent | 蜘蛛 = 交付快递；项目越完成，蜘蛛越大、腿越长、速度越快 |
-| **DATA FLOW** | 每根神经链接多包脉冲 + 尾巴、16 根蛛丝的数据包、6 圈蛛网环流、3 条内轨道光点 | 任务、工具调用和证据在 Agent 之间持续流动 |
-| **NEURAL WEB** | 带流动突触的曲线网络、脉冲点、环形神经束 | 工具调用、事件和证据的回传路径 |
-| **CODE ORBIT** | 工程舱（`</>` 菱形）+ 带方向的数据上行链路 + 评论卫星 + checkpoint 标记 | Code Workspace 的 run、分支、diff、测试和 review 状态进入任务轨道 |
-| **APPROVAL RING** | 琥珀色六边形门禁、扫描线、任务到门禁的虚线链路 | 老板审批是独立于执行的门禁层，不混进任务节点 |
-| **CARGO BELT** | 外环旋转的交付物碎片，按文件类型着色 | artifact / evidence 在轨道上可见，和蜘蛛快递一起表达「交付了什么」 |
-| **STAR RING** | 核心恒星 + 任务环 + Agent 环 + Code 环 + 信号环 + 审批/货舱环 + 极环 | 任务围绕 Mission Core 运转；完成度就是核心的亮度与进度弧 |
-
-## 参考与取舍（GitHub 调研）
-
-- [openclaw-office](https://github.com/wickedapp/openclaw-office)：虚拟 AI 办公室、实时工作流、多步委派链、成本/活动统计。保留「实时作业要有空间隐喻」，但不复用它的等距办公室，改用轨道。
-- [RagaAI Catalyst](https://github.com/raga-ai-hub/RagaAI-Catalyst)：多 Agent tracing、execution graph、timeline。星环把 trace 压缩成可一眼看懂的连线与脉冲。
-- [Langfuse](https://github.com/langfuse/langfuse) / [AgentOps](https://github.com/AgentOps-AI/agentops)：成本、调用、评估可观测性。HUD 保留 token/cost/完成度，不把大屏做成纯装饰。
-- [TensorSpace](https://github.com/tensorspace-team/tensorspace) / [Netron](https://github.com/lutzroeder/netron)：神经网络的空间化、分层、可交互。星环借「层级 + 空间」而不是做模型结构图。
-- [AntV G6](https://github.com/antvis/G6)：图布局与交互；这里用自定义 Canvas 轨道，避免引入运行时依赖。
-- [paperclip](https://github.com/paperclipai/paperclip)：Agent 工作台/编排的宏观信息层级。大屏只保留一屏能读懂的 KPI，不复制工作台表单。
-
-本次「控制面元素入轨」补充调研：
-
-- [builderz-labs/mission-control](https://github.com/builderz-labs/mission-control)：task inbox → run → review → completion receipt；把 run 检视、失败复盘、spend、approval、activity stream 放进一个控制面。星环对应新增 Code Ops / Approval Ring / Cargo；不复制它的表单和表格。
-- [jaredrhod/ai-visualizer](https://github.com/jaredrhod/ai-visualizer)：状态机驱动的 signal bus；同一个状态改变粒子、核心、雷达和 HUD。星环的 Code/Approval/Cargo 也共享 mission model，而不是独立装饰层。
-- [yeahhe365/Prisma](https://github.com/yeahhe365/Prisma)：Process Flow 节点图 + 节点展开内部状态 + 计时。星环用轨道节点和 `SYNAPSE DETAIL` 做同一件事，但保留空间叙事而不是流程图。
-- [honorstudio/claude-ville](https://github.com/honorstudio/claude-ville)：实时多 Agent 工作世界的态势感知；星环只抽取「谁在干、卡在哪、交付了什么」，不嵌入它的 3D 场景。
-
-结论：同类产品大多在「office / trace / graph / dashboard」中选一个。Agent Office 的差异化是把 **任务空间、协作空间、神经空间、工程/审批/交付控制面** 叠成一个可旋转的星环，并且从真实 mission 数据驱动。
-
-本次视觉升级补充参考（只借鉴设计与管线，不引入运行时依赖）：
-
-- [DataV-Team/DataV](https://github.com/DataV-Team/DataV)：大屏装饰边框、飞线/流向表达。对应本次的 HUD 角标、渐变连线和方向性数据包。
-- [yyhsong/iDataV](https://github.com/yyhsong/iDataV)：大屏信息层级与 KPI 组合。对应左侧遥测、任务轨道和门禁分区。
-- [vasturiano/3d-force-graph](https://github.com/vasturiano/3d-force-graph)：3D 图节点/方向粒子与 bloom 示例。对应多包脉冲、到达闪光和「发光优先」的节点语言。
-- [tengbao/vanta](https://github.com/tengbao/vanta)：动态大气背景。对应缓慢移动的星云、极光和前景 bokeh，而不是纯黑底。
-- [PavelDoGreat/WebGL-Fluid-Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation)：光流/体积感参考。对应低透明度体积光束和柔和 bloom，不复制流体算法。
-- [three.js UnrealBloomPass](https://threejs.org/examples/webgl_postprocessing_unreal_bloom.html)：bloom 的阈值/强度/半径思路。对应 Canvas 2D 的离屏双层 bloom。
+| **CORE** | 冰蓝/青绿核心、完成度弧、Bloom 后清晰读数 | 当前 mission 的完成度是唯一主角 |
+| **OCTOPUS CREW** | 每只 Agent 是一只八爪章鱼：平滑 Catmull-Rom 触手带、钢蓝机身、玻璃高光、状态进度弧 | 章鱼 = 参与开发的 Agent；身份色只在 HUD 圆点，画布统一为仪表钢蓝 |
+| **SPIDER SILK** | 12 辐 × 4 环的稀疏蛛网、Agent 单根弱丝 | 协作关系是背景结构，不是前景噪声 |
+| **SPIDER CRAWLERS** | 4 只装饰蜘蛛（女王缩小），CPG 四足步态、两段 IK 落脚 | 蜘蛛 = 快递与巡检；女王不再压过主角 |
+| **DELIVERY COURIERS** | 钢蓝机身 + 任务色只出现在文件包上；体型小于 Agent | 交付物有颜色，快递员不抢戏 |
+| **CODE ORBIT** | `</>` 工程舱、方向性上行链路、评论卫星、checkpoint 菱形；已交付 run 退为小菱形刻度 | Code Workspace 的 run、分支、diff、测试和 review 状态进入任务轨道 |
+| **APPROVAL RING** | 琥珀六边形门禁、扫描线、任务虚线链路；只显示 pending | 审批是独立于执行的门禁层 |
+| **CARGO BELT** | 外环旋转的交付物碎片，按文件类型着色 | artifact / evidence 在轨道上可见，和蜘蛛快递一起表达“交付了什么” |
+| **SIGNAL FEED** | 右栏 6 行最新信号 | 外环只留 4 个最新事件点，长尾留在可读列表里 |
 
 ## 数据
 
@@ -52,7 +57,7 @@
 - `GET /missions/overview`：mission 列表、成员、统计、活动流、审批；
 - `GET /missions/<id>`：选中 mission 的 tasks、审批、artifact、delivery、workflow 与 evaluation；
 - `GET /code/workspaces` → `GET /code/runs?workspaceId=<id>` → `GET /code/runs/<id>`：选中 mission 关联的 code run，以及没有 mission 归属但正在执行的 run；详情接口补 diff、测试输出、checkpoint 和行内评论；
-- 浏览器 session 由 `serve.py` 注入 `window.AGENT_OFFICE_SESSION`；星环的 fetch 现在会发送 `X-Agent-Office-Session`，否则 bridge 会按匿名请求 401，页面只能退回 demo。
+- 浏览器 session 由 `serve.py` 注入 `window.AGENT_OFFICE_SESSION`；星环的 fetch 会发送 `X-Agent-Office-Session`，否则 bridge 会按匿名请求 401，页面只能退回 demo。
 
 自动模式：
 
@@ -64,56 +69,49 @@
 
 ## 交互
 
-- 点击 Agent / 任务 / Gate：右侧 `SYNAPSE DETAIL` 显示任务、进度、连接数；
+- 默认自动聚焦一个 running/review/blocked Agent，填充右侧 `SYNAPSE DETAIL`，但**不在画布上显示标签**；
+- 点击 Agent / 任务 / Gate：右侧显示任务、进度、连接数；悬停才展开画布标签；
 - 点击 **CODE ORBIT 工程舱** 或左栏 `FLIGHT OPS` 行：显示分支、diff 文件/增删、测试状态、checkpoint、行内评论和关联任务；
 - 点击 **APPROVAL RING**：显示审批类型、关联任务、选项和金额；
 - 点击 **CARGO BELT** 交付物碎片：显示文件名、类型、大小和归档任务；
-- 悬停交付蜘蛛：显示「从哪个 Agent → 到哪个 Agent、体型倍数、速度倍数」；
+- 悬停交付蜘蛛：显示“从哪个 Agent → 到哪个 Agent、体型倍数、速度倍数”；
 - 点击交付蜘蛛：选中它正在投递的任务；
-- 拖拽：旋转星环视角（yaw/pitch）；
-- 滚轮：缩放 0.86–1.22；
+- 拖拽：旋转星环视角（yaw/pitch）；滚轮：缩放 0.86–1.22；
 - `Space` 暂停/继续；`F` 全屏；`R` 重置视角；`D` 切换演示/实时；
 - 左上 mission 列表点击切换 mission（实时会重新拉取该 mission 详情）；
-- 全屏按钮 / 返回办公室按钮。
+- 移动端：隐藏左右 HUD，保留移动 KPI 和底部图例；只显示当前选中 Agent 的标签，避免六个标签互相遮挡。
 
 ## 文件
 
 | 文件 | 作用 |
 |---|---|
 | `starring.html` | 大屏页面与 HUD 骨架 |
-| `starring.css` | 大屏响应式布局、卡片、KPI、移动端 |
-| `src/starring-model.js` | demo / live 数据归一化、任务/Agent/link、code run / approval / artifact / cargo 模型 |
+| `starring.css` | 观测站式 editorial HUD、KPI、响应式与移动端 |
+| `src/starring-model.js` | demo / live 数据归一化、任务/Agent/link、code run / approval / artifact / cargo 模型；冷却后的身份色板 |
 | `src/starring.js` | Canvas 星环、章鱼/蜘蛛、蛛丝、神经脉冲、Code/Approval/Cargo 轨道、交互、自检 |
-| `docs/screenshots/star-ring.png` | 演示数据截图 |
+| `docs/screenshots/star-ring.png` | 1.38 演示数据截图（1440×900） |
 
 ## 视觉与性能
 
 - Canvas 2D + DPR 上限 2；背景星云/星场在 resize 时离屏渲染，动画只画前景；
-- Agent 按深度排序，前后景分层；触手/蜘蛛腿有独立相位，不整屏同步摆动；
-- **章鱼生物仿真**：8 条触手使用 Verlet 点链 + 距离约束 + 各向阻尼，叠加肌肉波目标轨迹；逐段收细、吸盘环、冰蓝高光和发光末端。不同 Agent/触手有独立相位，不会整屏同步；
-- **蜘蛛生物仿真**：8 条腿由交替四足 CPG（central pattern generator）驱动 stance/swing 周期，脚点沿丝面种植，两段 IK 求膝/踝关节；交付蜘蛛的体型、腿长、步频和路线速度都随任务完成度增长；
-- **蛛丝快递**：交付路线根据任务依赖计算，蜘蛛携带文件方块、丝线流光、到达爆裂粒子和悬停详情；最多 8 条路线，避免纯噪声；
-- **控制面入轨**：code run 是带状态色的 `</>` 工程舱；评论是环绕它的琥珀卫星，checkpoint 是冰蓝菱形标记；审批是外环六边形门禁，交付物是旋转货舱碎片；三类对象都能被 hover / 点击 / 选中，和任务、Agent、蜘蛛共用一套 depth 与 bloom；
-- **光效**：核心外晕、吸积盘、3 层扩散光波、旋转光弧、环上扫光、体积光束、雷达扫描、节点柔光；离屏双层 bloom 把高亮元素扩散成电影感光晕；所有光效使用 `lighter` 混合但保持低 alpha；
-- **空间感**：三条不同倾角的 gyro 大圆、纵向光轴、缓慢移动的星云/极光、前景 bokeh 和轨道运动拖尾，让星环看起来有体积而不是平面图表；
-- **材质**：Agent 球体有玻璃高光、边缘光和内部神经纹理；章鱼触手改为逐段收细并带吸盘环；蜘蛛女王放大并保留 8 腿步态、拖丝和琥珀识别环；
-- **数据流**：链接渐变 + 流动虚线、2–3 包脉冲 + 彗尾、到达节点时的扩散闪光、蛛丝/蛛网/内轨道的持续流，以及 `DATA FLOW N PKT` / `N PKT FLOW` 读数；
-- **舒适度**：扫描线透明度从 0.32 降到 0.14，暗角从 0.72 降到 0.55，背景星场和光束降低对比；所有运动为慢速正弦/缓动，不使用频闪；
-- `prefers-reduced-motion`：只渲染一帧，不启动循环；
-- `?e2e=1`：固定演示数据、渲染一帧、把 title 设为 `PASS`，供无头浏览器套件使用；避免持续 rAF 卡住 `--dump-dom`；
-- `?still=1`：实时/演示加载完成后只画一帧，供截图和嵌入；
-- `?demo=1` / `?live=1`：显式数据源；`?mission=<id>` 深链 mission；`?bridge=http://127.0.0.1:<port>` 仅允许 loopback 测试。
+- **密度**：蛛网 12 辐 × 4 环（1.37 为 16 × 6）；外环事件 8 → 4；内轨光点 28 → 18；已交付任务与已交付 Code run 退为刻度点；
+- **章鱼**：8 条触手使用 Verlet 点链 + 距离约束（段长与目标点距一致，避免折角），再用 Catmull-Rom 采样成平滑的渐变带；逐段收细、无吸盘噪点；机身统一混向钢蓝，状态色只保留在进度弧；
+- **蜘蛛**：8 条腿由交替四足 CPG 驱动 stance/swing，两段 IK 求膝/踝；女王从 2.0 缩到 1.5，交付蜘蛛体型上限从 2.45 降到 1.72，任务色只保留在文件包；
+- **控制面**：code run 是 `</>` 工程舱；评论是琥珀卫星；checkpoint 是冰蓝菱形；审批是琥珀六边形；交付物是旋转货舱碎片；三类对象都能 hover / 点击 / 选中；
+- **光效**：核心外晕、吸积盘、扩散光波、环上扫光、体积光束；离屏双层 Bloom 的 alpha 为 0.14 / 0.055，背景粒子与扫描线进一步降低；
+- **排版**：核心百分比在 Bloom 之后单独绘制；HUD 文字全部在 HTML 层，不经过 Canvas 滤镜；
+- **舒适度**：所有运动为慢速正弦/缓动，不使用频闪；`prefers-reduced-motion` 只渲染一帧；
+- `?e2e=1`：固定演示数据、渲染一帧、把 title 设为 `PASS`；`?still=1`：加载完成后只画一帧；`?demo=1` / `?live=1` 显式数据源；`?mission=<id>` 深链 mission；`?bridge=http://127.0.0.1:<port>` 仅允许 loopback 测试。
 
 ## 验收
 
 ```bash
-python3 -m unittest tests.test_starring -v
+python3 -m unittest discover -s tests
 python3 scripts/browser_suite.py --pages starring.html --chrome /Applications/Chromium.app/Contents/MacOS/Chromium
 ./scripts/check.sh
 ```
 
-- `tests/test_starring.py`：9 项文件/本地资源/入口/模型/自检钩子/爬行与数据流/章鱼与蜘蛛仿真/Code+Approval+Cargo 图层检查；
+- `tests/test_starring.py`：10 项文件/本地资源/入口/模型/自检钩子/爬行与数据流/章鱼与蜘蛛仿真/Code+Approval+Cargo 图层/观测站视觉 token；
 - `starring.html?e2e=1`：模型、Agent、任务、link、code run、approval、cargo、三类详情、HUD、canvas 像素、source label、crawler、data-flow lanes、web streams、orbit motes、bloom、atmosphere 全部 PASS（34 项）；
-- 实时链路：用带 `X-Agent-Office-Session` 的 bridge 请求验证 LIVE ORBIT；code run 拉取失败只隐藏 Code 层，不会让整个 mission 退回 demo；
-- 全量：`ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 轮通过**；每轮 **244** 个 Python 测试、**38/38** 个逻辑自检页；
+- 全量：`python3 -m unittest discover -s tests` → **245 tests**, `OK (skipped=1)`；`ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 轮通过**，每轮 **245** 个 Python 测试、**38/38** 个逻辑自检页；
 - 已知边界：只做本机大屏，没有 WebGL 3D、历史回放、录制/导出视频；实时 bridge 只允许 5173/5174 origin；离屏/嵌入时以 demo 或 still 为主。

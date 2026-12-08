@@ -56,7 +56,7 @@ class StarRingTest(unittest.TestCase):
         html = (ROOT / "starring.html").read_text("utf-8")
         self.assertIn('id="kpiLinksSub"', html)
         css = (ROOT / "starring.css").read_text("utf-8")
-        self.assertIn("opacity: 0.14", css)
+        self.assertIn("opacity: 0.045", css)
 
     def test_delivery_couriers_are_wired(self):
         js = (ROOT / "src" / "starring.js").read_text("utf-8")
@@ -91,6 +91,30 @@ class StarRingTest(unittest.TestCase):
         for needle in (".star-ops-strip", ".star-code-row", ".star-selected-comment"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, css)
+
+    def test_calm_observatory_visual_system_is_wired(self):
+        js = (ROOT / "src" / "starring.js").read_text("utf-8")
+        for needle in ("const WEB = { spokes: 12, rings: 4 }", "function calmColor",
+                       "const showLabel = hovered || (selected && (S.agentLabel || S.W < 680))",
+                       "S.agentLabel = false", "S.agentLabel = true",
+                       "task.status === \"done\" && !focus", "run.status === \"done\" && !focus",
+                       "function catmullRom", "function smoothArmPoints",
+                       "S.agentList.slice()", "drawCoreReadout()", "armGrad",
+                       "calmColor(route.color, 0.58)", "crawler.accent || crawler.color"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, js)
+        self.assertLess(js.index("drawBloom();"), js.index("drawCoreReadout();"))
+        html = (ROOT / "starring.html").read_text("utf-8")
+        self.assertIn('id="starGateMini"', html)
+        css = (ROOT / "starring.css").read_text("utf-8")
+        for needle in (".star-gate-mini", "opacity: 0.045", "--teal: #6fcbbd", "--pink: #b99aa6"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, css)
+        model = (ROOT / "src" / "starring-model.js").read_text("utf-8")
+        for needle in ('const PALETTE = ["#6fcbbd"', "function softColor",
+                       'color: "#6fcbbd"', 'color: "#e6b86c"'):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, model)
 
     def test_no_obvious_console_error_fixture(self):
         # Keep the browser self-test hook wired; the page flips its title to

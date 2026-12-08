@@ -2,13 +2,15 @@
   "use strict";
 
   const AO = (window.AgentOffice = window.AgentOffice || {});
-  const PALETTE = ["#55d6c2", "#f2b544", "#ff7fa8", "#b58cff", "#7bd88f", "#ff8f5e", "#8fd3ff"];
+  // Cooled identity palette for the HUD dots. The canvas pulls these further
+  // toward steel; keeping the source muted avoids a rainbow in either place.
+  const PALETTE = ["#6fcbbd", "#e6b86c", "#b99aa6", "#8aa9c9", "#7fd0bd", "#c9a07a", "#8fd3ff"];
   const TASK_COLORS = {
-    done: "#55d6c2",
-    running: "#7bd88f",
-    working: "#7bd88f",
-    review: "#f2b544",
-    blocked: "#ff6b6b",
+    done: "#6fcbbd",
+    running: "#7fd0bd",
+    working: "#7fd0bd",
+    review: "#e6b86c",
+    blocked: "#e07a7a",
     queued: "#61758a",
     backlog: "#61758a",
     standby: "#8ba0b5"
@@ -31,11 +33,11 @@
     queued: "QUEUED"
   };
   const CODE_COLORS = {
-    running: "#7bd88f",
-    review: "#f2b544",
-    done: "#55d6c2",
-    blocked: "#ff6b6b",
-    queued: "#61758a"
+    running: "#7fd0bd",
+    review: "#e6b86c",
+    done: "#8fb4c8",
+    blocked: "#e07a7a",
+    queued: "#6f8795"
   };
 
   function hash(str) {
@@ -50,6 +52,18 @@
 
   function clamp(n, lo, hi) {
     return Math.max(lo, Math.min(hi, Number(n) || 0));
+  }
+
+  function softColor(hex, amount) {
+    const raw = String(hex || "").replace("#", "");
+    const full = raw.length === 3 ? raw.split("").map(function (c) { return c + c; }).join("") : raw;
+    const n = parseInt(full, 16);
+    if (Number.isNaN(n)) return "#8fb4c8";
+    const mix = amount == null ? 0.4 : amount;
+    const r = Math.round(((n >> 16) & 255) * (1 - mix) + 143 * mix);
+    const g = Math.round(((n >> 8) & 255) * (1 - mix) + 180 * mix);
+    const b = Math.round((n & 255) * (1 - mix) + 200 * mix);
+    return "#" + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
   }
 
   function statusKey(raw) {
@@ -131,11 +145,11 @@
 
   function missionStatus(status) {
     const s = statusKey(status);
-    if (s === "done") return { key: "done", label: "ARCHIVED", color: "#55d6c2" };
-    if (s === "blocked" || s === "error") return { key: "blocked", label: "BLOCKED", color: "#ff6b6b" };
-    if (s === "review") return { key: "review", label: "GATE", color: "#f2b544" };
-    if (s === "running") return { key: "running", label: "LIVE", color: "#7bd88f" };
-    return { key: "active", label: "ACTIVE", color: "#55d6c2" };
+    if (s === "done") return { key: "done", label: "ARCHIVED", color: "#6fcbbd" };
+    if (s === "blocked" || s === "error") return { key: "blocked", label: "BLOCKED", color: "#e07a7a" };
+    if (s === "review") return { key: "review", label: "GATE", color: "#e6b86c" };
+    if (s === "running") return { key: "running", label: "LIVE", color: "#7fd0bd" };
+    return { key: "active", label: "ACTIVE", color: "#6fcbbd" };
   }
 
   function pickMission(missions) {
@@ -197,7 +211,7 @@
       name: member.name || member.titleZh || ("Agent " + (index + 1)),
       role: member.role || "engineer",
       roleLabel: member.roleLabelZh || member.titleZh || roleLabel(member.role),
-      color: member.color || fallbackColor || roleColor(member.role),
+      color: softColor(member.color || fallbackColor || roleColor(member.role), 0.48),
       color2: PALETTE[(index + 1) % PALETTE.length],
       status: status,
       statusLabel: TASK_LABELS[status === "done" ? "done" : status] || "STANDBY",
@@ -318,7 +332,7 @@
       description: row.description || "",
       status: status,
       statusLabel: pending ? "WAITING" : approved ? "APPROVED" : "REJECTED",
-      color: pending ? "#f2b544" : approved ? "#55d6c2" : "#ff6b6b",
+      color: pending ? "#e6b86c" : approved ? "#7fd0bd" : "#e07a7a",
       taskId: row.taskId || "",
       taskTitle: task ? task.title : ((row.task || {}).title || ""),
       amount: Number(row.amount) || 0,
@@ -355,8 +369,8 @@
       taskId: task ? task.id : "",
       taskTitle: task ? task.title : "",
       createdAt: row.createdAt || "",
-      color: row.kind === "image" ? "#ff7fa8" :
-        row.kind === "code" ? "#7bd88f" : "#b58cff",
+      color: row.kind === "image" ? "#8fb4c8" :
+        row.kind === "code" ? "#89c9c1" : "#b7a98a",
       kindLabel: String(row.kind || "file").toUpperCase(),
       kindType: "artifact"
     };
@@ -586,10 +600,10 @@
       cargo: cargo,
       events: demoFeed,
       gates: [
-        { key: "discuss", label: "DISCUSS", status: "done", progress: 100, color: "#55d6c2" },
-        { key: "approve", label: "APPROVE", status: "review", progress: 74, color: "#f2b544" },
-        { key: "execute", label: "EXECUTE", status: "running", progress: 58, color: "#7bd88f" },
-        { key: "ship", label: "DELIVER", status: "queued", progress: 18, color: "#b58cff" }
+        { key: "discuss", label: "DISCUSS", status: "done", progress: 100, color: "#6fcbbd" },
+        { key: "approve", label: "APPROVE", status: "review", progress: 74, color: "#e6b86c" },
+        { key: "execute", label: "EXECUTE", status: "running", progress: 58, color: "#7fd0bd" },
+        { key: "ship", label: "DELIVER", status: "queued", progress: 18, color: "#8aa9c9" }
       ],
       stats: {
         agents: agents.length,
@@ -737,10 +751,10 @@
       return completion >= 100 ? "done" : "queued";
     };
     const gates = [
-      { key: "discuss", label: "DISCUSS", status: gateStatus("discuss"), progress: gateStatus("discuss") === "done" ? 100 : 40, color: "#55d6c2" },
-      { key: "approve", label: "APPROVE", status: gateStatus("approve"), progress: (pendingApprovals || stats.approvals) ? 56 : 100, color: "#f2b544" },
-      { key: "execute", label: "EXECUTE", status: gateStatus("execute"), progress: completion, color: "#7bd88f" },
-      { key: "ship", label: "DELIVER", status: gateStatus("ship"), progress: completion >= 100 ? 100 : Math.round(completion * 0.6), color: "#b58cff" }
+      { key: "discuss", label: "DISCUSS", status: gateStatus("discuss"), progress: gateStatus("discuss") === "done" ? 100 : 40, color: "#6fcbbd" },
+      { key: "approve", label: "APPROVE", status: gateStatus("approve"), progress: (pendingApprovals || stats.approvals) ? 56 : 100, color: "#e6b86c" },
+      { key: "execute", label: "EXECUTE", status: gateStatus("execute"), progress: completion, color: "#7fd0bd" },
+      { key: "ship", label: "DELIVER", status: gateStatus("ship"), progress: completion >= 100 ? 100 : Math.round(completion * 0.6), color: "#8aa9c9" }
     ];
     const missionRows = missions.slice(0, 6).map(function (m) {
       const ms = missionStatus(m.status);

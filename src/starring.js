@@ -15,13 +15,16 @@
   const $ = function (id) { return document.getElementById(id); };
 
   const COLORS = {
-    teal: "#55d6c2", amber: "#f2b544", pink: "#ff7fa8", purple: "#b58cff",
-    green: "#7bd88f", red: "#ff6b6b", ice: "#e8f6ff", muted: "#7695a8"
+    teal: "#6fcbbd", amber: "#e6b86c", pink: "#b99aa6", purple: "#8aa9c9",
+    green: "#7fd0bd", red: "#e07a7a", ice: "#e8f6ff", muted: "#7695a8", steel: "#8fb4c8"
   };
   const STATE_COLORS = {
     done: COLORS.teal, running: COLORS.green, review: COLORS.amber,
     blocked: COLORS.red, queued: "#61758a", standby: "#8ba0b5"
   };
+  // One web geometry drives both the silk and its traffic, so the flow never
+  // drifts off the strands when the density is tuned.
+  const WEB = { spokes: 12, rings: 4 };
   const CSS_VARS = getComputedStyle(document.documentElement);
   const FONT_MONO = CSS_VARS.getPropertyValue("--mono").trim() || "monospace";
   const FONT_UI = CSS_VARS.getPropertyValue("--ui").trim() || "sans-serif";
@@ -29,7 +32,7 @@
   const S = {
     W: 0, H: 0, dpr: 1, cx: 0, cy: 0, R: 1, tilt: 0.46,
     model: null, mode: "demo", wantMode: FORCE_LIVE ? "live" : "auto",
-    selectedAgent: "", selectedTask: "", selectedMission: "",
+    selectedAgent: "", selectedTask: "", selectedMission: "", agentLabel: false,
     selectedCode: "", selectedApproval: "", selectedArtifact: "",
     hover: null, paused: false, reduced: REDUCED, e2e: E2E,
     startedAt: performance.now(), lastFrame: 0, rot: 0, autoRot: 0.00034,
@@ -58,6 +61,19 @@
     const n = parseInt(full, 16);
     if (Number.isNaN(n)) return "rgba(85,214,194," + alpha + ")";
     return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + alpha + ")";
+  }
+  // Identity colors stay in the HUD dots; the body of every octopus is pulled
+  // toward instrument steel so six agents read as one crew, not six hues.
+  function calmColor(hex, amount) {
+    const h = String(hex || "#55d6c2").replace("#", "");
+    const full = h.length === 3 ? h.split("").map(function (c) { return c + c; }).join("") : h;
+    const n = parseInt(full, 16);
+    if (Number.isNaN(n)) return COLORS.steel;
+    const mix = amount == null ? 0.62 : amount;
+    const r = Math.round(((n >> 16) & 255) * (1 - mix) + 143 * mix);
+    const g = Math.round(((n >> 8) & 255) * (1 - mix) + 180 * mix);
+    const b = Math.round((n & 255) * (1 - mix) + 200 * mix);
+    return "#" + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
   }
   function esc(value) {
     return String(value == null ? "" : value)
@@ -200,6 +216,9 @@
       S.selectedAgent = (model.agents.find(function (a) {
         return ["running", "review", "blocked"].indexOf(a.status) >= 0;
       }) || model.agents[0] || {}).id || "";
+      // Auto-focus fills SYNAPSE DETAIL, but does not stamp a label across the
+      // ring. The label appears once the viewer actually picks an agent.
+      S.agentLabel = false;
     }
     if (previousTask && !model.tasks.some(function (t) { return t.id === previousTask; })) S.selectedTask = "";
     if (S.selectedCode && !(model.codeRuns || []).some(function (r) { return r.id === S.selectedCode; })) S.selectedCode = "";
@@ -275,17 +294,19 @@
     const opsNote = $("starOpsNote");
     if (opsNote) {
       const cargo = m.cargo || {};
-      opsNote.innerHTML = "CODE <b>" + codeRuns.length + "</b> · CHECKPOINT <b>" +
+      opsNote.innerHTML = "CODE <b>" + codeRuns.length + "</b> · SHIPPED <b>" +
+        codeRuns.filter(function (r) { return r.status === "done"; }).length + "</b> · CHECKPOINT <b>" +
         codeRuns.filter(function (r) { return r.checkpoint; }).length + "</b> · CARGO <b>" +
         (cargo.files || (m.artifacts || []).length) + "</b> · VERIFY <b>" +
-        (cargo.passed || 0) + "</b>/<b>" + (cargo.failed || 0) + "</b> · UP-LINK";
+        (cargo.passed || 0) + "</b>/<b>" + (cargo.failed || 0) + "</b>";
     }
     const codeList = $("starCodeList");
     if (codeList) {
-      if (!codeRuns.length) {
-        codeList.innerHTML = '<div class="star-code-empty">NO CODE RUNS // 工程舱待命</div>';
+      const liveCode = codeRuns.filter(function (run) { return run.status !== "done"; });
+      if (!liveCode.length) {
+        codeList.innerHTML = '<div class="star-code-empty">NO ACTIVE DOCK // 工程舱待命</div>';
       } else {
-        codeList.innerHTML = codeRuns.map(function (run) {
+        codeList.innerHTML = liveCode.map(function (run) {
           return '<button type="button" class="star-code-row' +
             (run.id === S.selectedCode ? " active" : "") + '" data-star-code="' + esc(run.id) +
             '" style="--c:' + esc(run.color) + '"><i></i><span class="star-code-copy"><b>' +
@@ -310,17 +331,13 @@
       }).join("");
     }
 
-    const gates = $("starGateList");
-    if (gates) {
-      gates.innerHTML = (m.gates || []).map(function (g, i) {
+    const gateMini = $("starGateMini");
+    if (gateMini) {
+      gateMini.innerHTML = (m.gates || []).map(function (g) {
         const status = g.status || "queued";
-        return '<div class="star-gate-row ' + esc(status) + '">' +
-          '<span class="star-gate-icon">' + (status === "done" ? "✓" : String(i + 1)) + '</span>' +
-          '<span class="star-gate-copy"><b>' + esc(g.label) + '</b><span>' +
-          esc(g.key === "approve" && approvals.length ? approvals.length + " WAITING" :
-            short(mission.title, 28)) + '</span></span>' +
-          '<span class="star-gate-state">' + esc(String(status).toUpperCase()) + '</span>' +
-          '</div>';
+        return '<span class="star-gate-mini-item ' + esc(status) + '" title="' +
+          esc(g.label + " · " + String(status).toUpperCase()) + '"><i></i>' +
+          esc(String(g.label || "").slice(0, 4)) + '</span>';
       }).join("");
     }
 
@@ -356,7 +373,7 @@
       if (!(m.events || []).length) {
         feed.innerHTML = '<div class="star-feed-row"><span class="star-feed-time">--:--</span><span class="star-feed-copy"><b>NO SIGNAL YET</b><span>轨道已同步，等待第一条作业信号</span></span></div>';
       } else {
-        feed.innerHTML = (m.events || []).slice(0, 8).map(function (e) {
+        feed.innerHTML = (m.events || []).slice(0, 6).map(function (e) {
           return '<div class="star-feed-row"><span class="star-feed-time">' + esc(fmtClock(e.at)) + '</span>' +
             '<span class="star-feed-copy"><b>' + esc(short(e.title, 44)) + '</b><span><em>' + esc(e.actorName || "CORE") + '</em> · ' + esc(short(e.detail || "", 36)) + '</span></span></div>';
         }).join("");
@@ -472,6 +489,7 @@
 
   function selectAgent(id) {
     S.selectedAgent = id;
+    S.agentLabel = true;
     S.selectedTask = "";
     clearEntitySelection();
     renderSelected();
@@ -483,7 +501,7 @@
     S.selectedTask = id;
     clearEntitySelection();
     const task = S.model && S.model.tasks.find(function (t) { return t.id === id; });
-    if (task && task.agentId) S.selectedAgent = task.agentId;
+    if (task && task.agentId) { S.selectedAgent = task.agentId; S.agentLabel = true; }
     renderSelected();
   }
 
@@ -493,7 +511,7 @@
     S.selectedApproval = "";
     S.selectedArtifact = "";
     S.selectedTask = run && run.taskId ? run.taskId : "";
-    if (run && run.agentId) S.selectedAgent = run.agentId;
+    if (run && run.agentId) { S.selectedAgent = run.agentId; S.agentLabel = true; }
     renderSelected();
     document.querySelectorAll("[data-star-code]").forEach(function (row) {
       row.classList.toggle("active", row.getAttribute("data-star-code") === S.selectedCode);
@@ -637,7 +655,9 @@
       const angle = -Math.PI / 2 + (i / Math.max(1, gates.length)) * TAU;
       S.gatePos[g.key] = add(angle, S.R * 0.255, { id: g.key, type: "gate", data: g, angle: angle, radius: S.R * 0.255 });
     });
-    const events = (m.events || []).slice(0, 10);
+    // Only the four freshest signals get a dot on the outer ring. The rest
+    // stay in the right-hand signal feed, where they can be read calmly.
+    const events = (m.events || []).slice(0, 4);
     S.outerPos = {};
     S.outerList = events.map(function (e, i) {
       const angle = -Math.PI / 2 + 0.12 + (i / Math.max(1, events.length)) * TAU;
@@ -675,7 +695,7 @@
       return pos;
     });
     S.artifactPos = {};
-    const artifactRows = (m.artifacts || []).slice(0, 6);
+    const artifactRows = (m.artifacts || []).slice(0, 4);
     S.artifactList = artifactRows.map(function (artifact, i) {
       const angle = -Math.PI / 2 + 0.28 + (i / Math.max(1, artifactRows.length)) * TAU;
       const pos = add(angle, S.R * 0.955, {
@@ -745,7 +765,7 @@
       }
     });
     S.streamList = [];
-    const spokes = 16;
+    const spokes = WEB.spokes;
     for (let i = 0; i < spokes; i += 1) {
       const color = i % 4 === 0 ? COLORS.amber : i % 3 === 0 ? COLORS.purple : COLORS.teal;
       S.streamList.push({
@@ -760,17 +780,17 @@
         });
       }
     }
-    for (let ring = 0; ring < 6; ring += 1) {
-      const count = wide ? 3 : 2;
+    for (let ring = 0; ring < WEB.rings; ring += 1) {
+      const count = wide ? 2 : 1;
       for (let j = 0; j < count; j += 1) {
         S.streamList.push({
           kind: "ring", ring: ring, phase: rand(ring * 13 + j * 7 + 5),
           speed: (ring % 2 ? -1 : 1) * (0.045 + rand(ring * 5 + j) * 0.05),
-          color: ring === 5 ? COLORS.amber : ring % 2 ? COLORS.purple : COLORS.teal
+          color: ring === WEB.rings - 1 ? COLORS.amber : ring % 2 ? COLORS.purple : COLORS.teal
         });
       }
     }
-    S.orbitFlow = Array.from({ length: wide ? 28 : 16 }, function (_, i) {
+    S.orbitFlow = Array.from({ length: wide ? 18 : 12 }, function (_, i) {
       return {
         angle: rand(i + 31) * TAU,
         radius: 0.30 + (i % 3) * 0.055 + rand(i + 41) * 0.02,
@@ -780,10 +800,10 @@
       };
     });
     S.crawlers = [
-      { kind: "ring", angle: -Math.PI / 2 + 0.7, radius: 0.84, speed: 0.044, phase: 0.4, size: 2.0, color: COLORS.teal, queen: true },
-      { kind: "ring", angle: -Math.PI / 2 + 3.5, radius: 0.84, speed: -0.038, phase: 2.2, size: 1.08, color: COLORS.purple },
-      { kind: "spoke", angle: -Math.PI / 2 + 0.25, radius: 0.64, speed: 0.018, phase: 1.6, size: 0.98, color: COLORS.amber },
-      { kind: "spoke", angle: -Math.PI / 2 + 4.0, radius: 0.56, speed: -0.014, phase: 4.3, size: 0.80, color: COLORS.teal }
+      { kind: "ring", angle: -Math.PI / 2 + 0.7, radius: 0.84, speed: 0.044, phase: 0.4, size: 1.5, color: COLORS.teal, queen: true },
+      { kind: "ring", angle: -Math.PI / 2 + 3.5, radius: 0.84, speed: -0.038, phase: 2.2, size: 0.96, color: COLORS.purple },
+      { kind: "spoke", angle: -Math.PI / 2 + 0.25, radius: 0.64, speed: 0.018, phase: 1.6, size: 0.9, color: COLORS.amber },
+      { kind: "spoke", angle: -Math.PI / 2 + 4.0, radius: 0.56, speed: -0.014, phase: 4.3, size: 0.76, color: COLORS.teal }
     ];
     S.flowCount = S.pulseList.length + S.streamList.length + S.orbitFlow.length;
   }
@@ -859,19 +879,22 @@
     S.deliverySpiders = routes.map(function (route, i) {
       const seed = hash(route.id + "|" + i);
       const old = previous[route.id] || {};
-      const growth = Math.min(2.45, 0.95 + completion * 1.5 + Math.min(0.3, delivered * 0.025));
+      // Couriers carry the task color only on the packet. The spider itself is
+      // instrument steel and stays smaller than the octopus it serves.
+      const growth = Math.min(1.72, 0.8 + completion * 0.9 + Math.min(0.16, delivered * 0.02));
       return {
         id: route.id,
         route: route,
         fromId: route.fromId,
         toId: route.toId,
         label: route.label,
-        color: route.color,
+        color: calmColor(route.color, 0.58),
+        accent: route.color,
         phase: old.phase != null ? old.phase : (seed % 997) / 997,
         lastU: old.lastU,
         size: growth,
-        legScale: 1 + completion * 1.0,
-        gait: 1 + completion * 1.9,
+        legScale: 1 + completion * 0.55,
+        gait: 1 + completion * 1.5,
         speed: 0.07 + completion * 0.18 + (seed % 7) * 0.004,
         curveSign: seed % 2 ? 1 : -1,
         packet: true
@@ -936,7 +959,7 @@
     S.deliverySpiders.forEach(function (spider) {
       const curve = deliveryCurve(spider);
       if (!curve) return;
-      const strength = 0.14 + (S.deliveryStats.progress || 0) / 100 * 0.26;
+      const strength = 0.08 + (S.deliveryStats.progress || 0) / 100 * 0.16;
       ctx.setLineDash([1.5, 4.6]);
       ctx.lineDashOffset = -t * (10 + spider.speed * 45);
       ctx.strokeStyle = rgba(spider.color, strength);
@@ -1038,7 +1061,7 @@
         ctx.stroke();
         ctx.restore();
       }
-      if (focused || (S.deliverySpiders.length <= 3 && i === 0)) {
+      if (focused) {
         ctx.save();
         ctx.font = "600 5.8px " + FONT_MONO;
         ctx.textAlign = "center";
@@ -1097,11 +1120,13 @@
     g.addColorStop(1, "#010509");
     b.fillStyle = g;
     b.fillRect(0, 0, W, H);
+    // A cold, narrow palette: teal instrument light on the left, steel haze
+    // on the right, amber only where the observatory warms its instruments.
     const nebula = [
-      [W * 0.16, H * 0.2, W * 0.36, "rgba(85,214,194,0.085)"],
-      [W * 0.83, H * 0.24, W * 0.32, "rgba(181,140,255,0.075)"],
-      [W * 0.5, H * 0.82, W * 0.5, "rgba(242,181,68,0.035)"],
-      [W * 0.28, H * 0.78, W * 0.25, "rgba(255,127,168,0.04)"]
+      [W * 0.16, H * 0.2, W * 0.36, "rgba(85,214,194,0.068)"],
+      [W * 0.83, H * 0.24, W * 0.32, "rgba(143,180,200,0.05)"],
+      [W * 0.5, H * 0.82, W * 0.5, "rgba(230,184,108,0.028)"],
+      [W * 0.28, H * 0.78, W * 0.25, "rgba(85,214,194,0.03)"]
     ];
     nebula.forEach(function (n) {
       const rg = b.createRadialGradient(n[0], n[1], 0, n[0], n[1], n[2]);
@@ -1116,7 +1141,7 @@
       const y = rand(i + 55) * H;
       const size = rand(i + 101) > 0.94 ? 1.7 : 0.55;
       const alpha = 0.16 + rand(i + 7) * 0.5;
-      b.fillStyle = i % 17 === 0 ? "rgba(85,214,194," + alpha + ")" : i % 23 === 0 ? "rgba(181,140,255," + alpha + ")" : "rgba(220,245,255," + alpha + ")";
+      b.fillStyle = i % 17 === 0 ? "rgba(85,214,194," + alpha + ")" : i % 23 === 0 ? "rgba(143,180,200," + alpha + ")" : "rgba(220,245,255," + alpha + ")";
       b.fillRect(x, y, size, size);
     }
     // faint orbital engineering grid
@@ -1143,7 +1168,7 @@
   }
 
   function buildGlints() {
-    S.glints = Array.from({ length: 42 }, function (_, i) {
+    S.glints = Array.from({ length: 28 }, function (_, i) {
       return {
         x: rand(i + 900) * S.W,
         y: rand(i + 940) * S.H,
@@ -1156,7 +1181,7 @@
   }
 
   function buildMist() {
-    S.bokeh = Array.from({ length: 14 }, function (_, i) {
+    S.bokeh = Array.from({ length: 8 }, function (_, i) {
       return {
         x: rand(i + 1400) * S.W,
         y: rand(i + 1440) * S.H,
@@ -1214,8 +1239,8 @@
 
   function drawAurora(t) {
     const bands = [
-      { y: 0.30, amp: 0.075, color: COLORS.teal, alpha: 0.024, phase: 0.0 },
-      { y: 0.70, amp: 0.055, color: COLORS.purple, alpha: 0.020, phase: 2.1 }
+      { y: 0.30, amp: 0.075, color: COLORS.teal, alpha: 0.014, phase: 0.0 },
+      { y: 0.70, amp: 0.055, color: COLORS.steel, alpha: 0.011, phase: 2.1 }
     ];
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
@@ -1241,10 +1266,10 @@
 
   function drawNebula(t) {
     const clouds = [
-      { x: 0.18, y: 0.22, r: 0.42, color: COLORS.purple, phase: 0.4 },
+      { x: 0.18, y: 0.22, r: 0.42, color: COLORS.steel, phase: 0.4 },
       { x: 0.82, y: 0.20, r: 0.34, color: COLORS.teal, phase: 2.2 },
       { x: 0.50, y: 0.86, r: 0.48, color: COLORS.amber, phase: 4.1 },
-      { x: 0.24, y: 0.76, r: 0.30, color: COLORS.pink, phase: 5.2 }
+      { x: 0.24, y: 0.76, r: 0.30, color: COLORS.teal, phase: 5.2 }
     ];
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
@@ -1253,8 +1278,8 @@
       const y = S.H * cloud.y + Math.cos(t * 0.010 + cloud.phase) * S.H * 0.025;
       const r = Math.max(S.W, S.H) * cloud.r;
       const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, rgba(cloud.color, i === 2 ? 0.020 : 0.028));
-      g.addColorStop(0.48, rgba(cloud.color, 0.010));
+      g.addColorStop(0, rgba(cloud.color, i === 2 ? 0.013 : 0.017));
+      g.addColorStop(0.48, rgba(cloud.color, 0.006));
       g.addColorStop(1, rgba(cloud.color, 0));
       ctx.fillStyle = g;
       ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
@@ -1309,7 +1334,7 @@
     if (!b || !blur || !wide) return;
     b.clearRect(0, 0, S.bloom.width, S.bloom.height);
     b.globalCompositeOperation = "source-over";
-    b.filter = "brightness(1.3) contrast(1.18) saturate(1.12)";
+    b.filter = "brightness(1.08) contrast(1.08) saturate(1.02)";
     b.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, S.bloom.width, S.bloom.height);
     b.filter = "none";
     blur.clearRect(0, 0, S.bloomBlur.width, S.bloomBlur.height);
@@ -1323,9 +1348,9 @@
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = "lighter";
-    ctx.globalAlpha = 0.26;
+    ctx.globalAlpha = 0.14;
     ctx.drawImage(S.bloomBlur, 0, 0, canvas.width, canvas.height);
-    ctx.globalAlpha = 0.11;
+    ctx.globalAlpha = 0.055;
     ctx.drawImage(S.bloomWide, 0, 0, canvas.width, canvas.height);
     ctx.restore();
   }
@@ -1554,10 +1579,7 @@
       [S.R * 0.255, "GATE VECTOR"],
       [S.R * 0.41, "TASK LATTICE"],
       [S.R * 0.62, "OCTOPUS CREW"],
-      [S.R * 0.735, "CODE ORBIT"],
-      [S.R * 0.84, "SIGNAL WEB"],
-      [S.R * 0.905, "APPROVAL RING"],
-      [S.R * 0.955, "CARGO BELT"]
+      [S.R * 0.84, "SIGNAL WEB"]
     ];
     labels.forEach(function (row) {
       const p = project(-Math.PI / 2 - 0.1, row[0]);
@@ -1610,9 +1632,10 @@
   }
 
   function drawWeb(t) {
-    const spokes = 16;
+    const spokes = WEB.spokes;
     const inner = S.R * 0.255;
     const outer = S.R * 0.84;
+    const ringDiv = WEB.rings + 1;
     ctx.save();
     for (let i = 0; i < spokes; i += 1) {
       const a = -Math.PI / 2 + i / spokes * TAU + S.rot * 0.24;
@@ -1621,12 +1644,13 @@
       ctx.beginPath();
       ctx.moveTo(p1.x, p1.y);
       ctx.quadraticCurveTo(S.cx + (p2.x - S.cx) * 0.55, S.cy + (p2.y - S.cy) * 0.55, p2.x, p2.y);
-      ctx.strokeStyle = rgba(i % 4 === 0 ? COLORS.teal : "#a7c3cc", i % 4 === 0 ? 0.11 : 0.055);
-      ctx.lineWidth = i % 4 === 0 ? 0.9 : 0.5;
+      ctx.strokeStyle = rgba(i % 4 === 0 ? COLORS.teal : "#a7c3cc", i % 4 === 0 ? 0.065 : 0.03);
+      ctx.lineWidth = i % 4 === 0 ? 0.8 : 0.45;
       ctx.stroke();
     }
-    for (let ring = 0; ring < 6; ring += 1) {
-      const radius = inner + (outer - inner) * (ring + 1) / 7;
+    for (let ring = 0; ring < WEB.rings; ring += 1) {
+      const radius = inner + (outer - inner) * (ring + 1) / ringDiv;
+      const last = ring === WEB.rings - 1;
       for (let i = 0; i < spokes; i += 1) {
         const a1 = -Math.PI / 2 + i / spokes * TAU + S.rot * 0.24;
         const a2 = -Math.PI / 2 + ((i + 1) % spokes) / spokes * TAU + S.rot * 0.24;
@@ -1636,26 +1660,16 @@
         ctx.beginPath();
         ctx.moveTo(p1.x, p1.y);
         ctx.quadraticCurveTo(p3.x, p3.y, p2.x, p2.y);
-        ctx.strokeStyle = rgba(ring === 5 ? COLORS.amber : COLORS.teal, ring === 5 ? 0.075 : 0.045);
-        ctx.lineWidth = 0.55;
+        ctx.strokeStyle = rgba(last ? COLORS.amber : COLORS.teal, last ? 0.042 : 0.024);
+        ctx.lineWidth = 0.5;
         ctx.stroke();
       }
     }
-    // web joints
-    for (let ring = 0; ring < 6; ring += 1) {
-      const radius = inner + (outer - inner) * (ring + 1) / 7;
-      for (let i = 0; i < spokes; i += 1) {
-        if ((i + ring) % 3) continue;
-        const p = project(-Math.PI / 2 + i / spokes * TAU + S.rot * 0.24, radius);
-        ctx.fillStyle = rgba(COLORS.teal, 0.16);
-        ctx.beginPath(); ctx.arc(p.x, p.y, 0.9, 0, TAU); ctx.fill();
-      }
-    }
-    // Agent silk: each hybrid keeps two strands tied to the outer web.
+    // Agent silk: each hybrid keeps one faint strand tied to the outer web.
     S.agentList.forEach(function (p, i) {
       const offset = i % 2 ? 0.22 : -0.18;
       const anchor = project(p.angle + offset, S.R * 0.84);
-      webStrand(p, anchor, 8 + (i % 3) * 7, COLORS.teal, 0.09, 0.5);
+      webStrand(p, anchor, 8 + (i % 3) * 7, COLORS.teal, 0.05, 0.45);
     });
     // selected agent / task silk emphasis
     const selected = S.selectedAgent && S.agentPos[S.selectedAgent];
@@ -1680,23 +1694,23 @@
     (S.streamList || []).forEach(function (stream) {
       let p, back, color = stream.color || COLORS.teal;
       if (stream.kind === "spoke") {
-        const a = -Math.PI / 2 + stream.index / 16 * TAU + webRot;
+        const a = -Math.PI / 2 + stream.index / WEB.spokes * TAU + webRot;
         const u = ((t * stream.speed + stream.phase) % 1 + 1) % 1;
         const radius = inner + (outer - inner) * u;
         p = project(a, radius);
         back = project(a, radius - stream.dir * (outer - inner) * 0.045);
       } else {
         const a = -Math.PI / 2 + stream.phase * TAU + webRot + t * stream.speed;
-        const radius = inner + (outer - inner) * (stream.ring + 1) / 7;
+        const radius = inner + (outer - inner) * (stream.ring + 1) / (WEB.rings + 1);
         p = project(a, radius);
         back = project(a - Math.sign(stream.speed) * 0.06, radius);
       }
-      ctx.strokeStyle = rgba(color, 0.13);
+      ctx.strokeStyle = rgba(color, 0.1);
       ctx.lineWidth = 0.8 * fs;
       ctx.beginPath(); ctx.moveTo(back.x, back.y); ctx.lineTo(p.x, p.y); ctx.stroke();
-      ctx.fillStyle = rgba(color, 0.58);
+      ctx.fillStyle = rgba(color, 0.46);
       ctx.beginPath(); ctx.arc(p.x, p.y, 0.85 * fs, 0, TAU); ctx.fill();
-      ctx.fillStyle = rgba(color, 0.10);
+      ctx.fillStyle = rgba(color, 0.07);
       ctx.beginPath(); ctx.arc(p.x, p.y, 3.6 * fs, 0, TAU); ctx.fill();
     });
     ctx.restore();
@@ -1710,12 +1724,12 @@
       const a = f.angle + t * f.speed;
       const p = project(a, S.R * f.radius);
       const tail = project(a - Math.sign(f.speed) * 0.035, S.R * f.radius);
-      ctx.strokeStyle = rgba(f.color, 0.16);
+      ctx.strokeStyle = rgba(f.color, 0.12);
       ctx.lineWidth = 0.7 * fs;
       ctx.beginPath(); ctx.moveTo(tail.x, tail.y); ctx.lineTo(p.x, p.y); ctx.stroke();
-      ctx.fillStyle = rgba(f.color, 0.55);
+      ctx.fillStyle = rgba(f.color, 0.44);
       ctx.beginPath(); ctx.arc(p.x, p.y, f.size * fs, 0, TAU); ctx.fill();
-      ctx.fillStyle = rgba(f.color, 0.08);
+      ctx.fillStyle = rgba(f.color, 0.06);
       ctx.beginPath(); ctx.arc(p.x, p.y, f.size * 4 * fs, 0, TAU); ctx.fill();
     });
     ctx.restore();
@@ -1823,15 +1837,24 @@
     ctx.shadowColor = COLORS.teal; ctx.shadowBlur = 12; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(S.cx, S.cy, r + 9, -Math.PI / 2, -Math.PI / 2 + pct * TAU); ctx.stroke();
     ctx.shadowBlur = 0;
-    // label below core
+    ctx.restore();
+  }
+
+  // The readout is drawn after bloom so the number stays crisp while the core
+  // behind it keeps its soft halo. HUD text should never be filtered by glow.
+  function drawCoreReadout() {
+    if (!S.model || !ctx) return;
+    const r = 16 + S.R * 0.035;
+    const pct = clamp((S.model.stats && S.model.stats.completion) || 0, 0, 100) / 100;
+    ctx.save();
     ctx.textAlign = "center";
-    ctx.fillStyle = "#dfffff";
+    ctx.fillStyle = "#e8ffff";
     ctx.font = "600 " + Math.max(9, Math.min(15, S.R * 0.036)) + "px " + FONT_MONO;
     ctx.fillText(Math.round(pct * 100) + "%", S.cx, S.cy + r + 28);
-    ctx.fillStyle = "rgba(85,214,194,.62)";
+    ctx.fillStyle = "rgba(127,208,189,.82)";
     ctx.font = "500 6px " + FONT_MONO;
     ctx.fillText("MISSION CORE", S.cx, S.cy + r + 38);
-    ctx.fillStyle = "rgba(181,140,255,.52)";
+    ctx.fillStyle = "rgba(143,180,200,.68)";
     ctx.font = "500 5.4px " + FONT_MONO;
     ctx.fillText("DATA FLOW " + String(S.flowCount || 0) + " PKT", S.cx, S.cy + r + 47);
     ctx.restore();
@@ -1944,6 +1967,18 @@
     const r = 5.4 + task.priority * 0.55;
     const color = task.color || stateColor(task.status);
     const focus = S.selectedTask === task.id || (S.hover && S.hover.type === "task" && S.hover.id === task.id);
+    // Archived work is a calm tick on the orbit, not another competing glyph.
+    // Hover / selection still expands it into the full node.
+    if (task.status === "done" && !focus) {
+      ctx.save();
+      ctx.fillStyle = rgba(color, 0.3);
+      ctx.beginPath(); ctx.arc(p.x, p.y, 1.6, 0, TAU); ctx.fill();
+      ctx.strokeStyle = rgba(color, 0.12);
+      ctx.lineWidth = 0.5;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 4.4, 0, TAU); ctx.stroke();
+      ctx.restore();
+      return;
+    }
     ctx.save();
     ctx.translate(p.x, p.y);
     const alpha = 0.62 + p.depth * 0.3;
@@ -1973,8 +2008,8 @@
       ctx.beginPath(); ctx.arc(0, 0, r + 12, 0, TAU); ctx.stroke();
     }
     ctx.restore();
-    if (focus || S.W > 1240 || task.status === "running" || task.status === "review" || task.status === "blocked") {
-      drawNodeLabel(p, short(task.title, focus ? 24 : 12), task.statusLabel + " " + Math.round(task.progress) + "%", color, focus);
+    if (focus) {
+      drawNodeLabel(p, short(task.title, 24), task.statusLabel + " " + Math.round(task.progress) + "%", color, focus);
     }
   }
 
@@ -2048,8 +2083,8 @@
         const base = (i - 3.5) * 0.46;
         const points = [];
         for (let k = 0; k < 8; k += 1) {
-          const r = 0.55 + k * 0.58;
-          const ang = base + Math.sin(phase + k * 0.5) * 0.16 + k * 0.03;
+          const r = 0.46 + k * 0.46;
+          const ang = base + Math.sin(phase + k * 0.5) * 0.16 + k * 0.06;
           points.push({ x: Math.cos(ang) * r, y: Math.sin(ang) * r, px: Math.cos(ang) * r, py: Math.sin(ang) * r });
         }
         return { phase: phase, points: points };
@@ -2060,7 +2095,9 @@
 
   function updateOctoArms(agent, arms, t, status) {
     const active = status === "running" ? 1.25 : status === "blocked" ? 0.55 : 0.92;
-    const seg = 0.58;
+    // Segment length matches the target spacing, so Verlet does not stretch
+    // the chain into sharp kinks. The result is a soft, continuous curl.
+    const seg = 0.49;
     arms.forEach(function (arm, i) {
       const base = (i - 3.5) * 0.46 + Math.sin(t * 0.5 + i * 1.3) * 0.025;
       const anchor = arm.points[0];
@@ -2072,14 +2109,19 @@
         const vx = (point.x - point.px) * (0.86 - active * 0.02);
         const vy = (point.y - point.py) * (0.86 - active * 0.02);
         point.px = point.x; point.py = point.y;
-        const targetR = (0.55 + k * seg) * (1 + Math.sin(t * 1.1 + arm.phase + k * 0.4) * 0.035);
-        const targetAng = base + Math.sin(t * (0.65 + active * 0.22) + arm.phase + k * 0.34) * 0.2 + k * 0.018;
+        const targetR = (0.46 + k * 0.46) * (1 + Math.sin(t * 1.1 + arm.phase + k * 0.4) * 0.03);
+        // A cumulative curl (not per-segment noise) gives the arm an octopus
+        // spiral: gentle at the mantle, curling further toward the tip.
+        const targetAng = base +
+          Math.sin(t * (0.65 + active * 0.22) + arm.phase + k * 0.22) * 0.14 +
+          Math.sin(t * 0.45 + arm.phase + k * 0.25) * 0.06 +
+          k * 0.09;
         const tx = Math.cos(targetAng) * targetR;
         const ty = Math.sin(targetAng) * targetR;
         point.x += vx + (tx - point.x) * (0.018 + active * 0.006) +
-          Math.cos(targetAng + Math.PI / 2) * Math.sin(t * 2.4 + arm.phase + k * 0.55) * 0.006;
+          Math.cos(targetAng + Math.PI / 2) * Math.sin(t * 2.4 + arm.phase + k * 0.4) * 0.004;
         point.y += vy + (ty - point.y) * (0.018 + active * 0.006) +
-          Math.sin(targetAng + Math.PI / 2) * Math.sin(t * 2.1 + arm.phase + k * 0.6) * 0.006;
+          Math.sin(targetAng + Math.PI / 2) * Math.sin(t * 2.1 + arm.phase + k * 0.4) * 0.004;
       }
       for (let pass = 0; pass < 2; pass += 1) {
         for (let k = 1; k < arm.points.length; k += 1) {
@@ -2101,12 +2143,40 @@
       for (let k = 1; k < arm.points.length; k += 1) {
         const point = arm.points[k];
         const radius = Math.hypot(point.x, point.y) || 1;
-        if (radius > 5.2) {
-          point.x = point.x / radius * 5.2;
-          point.y = point.y / radius * 5.2;
+        if (radius > 4.0) {
+          point.x = point.x / radius * 4.0;
+          point.y = point.y / radius * 4.0;
         }
       }
     });
+  }
+
+  function catmullRom(p0, p1, p2, p3, u) {
+    const u2 = u * u;
+    const u3 = u2 * u;
+    return {
+      x: 0.5 * (2 * p1.x + (-p0.x + p2.x) * u +
+        (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * u2 +
+        (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * u3),
+      y: 0.5 * (2 * p1.y + (-p0.y + p2.y) * u +
+        (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * u2 +
+        (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * u3)
+    };
+  }
+
+  function smoothArmPoints(points, samples) {
+    const out = [];
+    for (let i = 0; i < points.length - 1; i += 1) {
+      const p0 = points[Math.max(0, i - 1)];
+      const p1 = points[i];
+      const p2 = points[i + 1];
+      const p3 = points[Math.min(points.length - 1, i + 2)];
+      for (let s = 0; s < samples; s += 1) {
+        out.push(catmullRom(p0, p1, p2, p3, s / samples));
+      }
+    }
+    out.push(points[points.length - 1]);
+    return out;
   }
 
   function drawOctoArms(p, bodyR, color, selected, t) {
@@ -2117,46 +2187,50 @@
     ctx.save();
     ctx.translate(p.x, p.y);
     ctx.rotate(Math.atan2(p.y - S.cy, p.x - S.cx));
-    arms.forEach(function (arm, i) {
-      const points = arm.points;
-      ctx.strokeStyle = rgba(COLORS.void, selected ? 0.6 : 0.42);
-      ctx.lineWidth = Math.max(2.4, 4.0 * scale);
-      ctx.beginPath();
-      ctx.moveTo(points[0].x * bodyR, points[0].y * bodyR);
-      for (let k = 1; k < points.length; k += 1) ctx.lineTo(points[k].x * bodyR, points[k].y * bodyR);
-      ctx.stroke();
-      for (let k = 1; k < points.length; k += 1) {
-        const a = points[k - 1], b = points[k];
-        const ax = a.x * bodyR, ay = a.y * bodyR;
-        const bx = b.x * bodyR, by = b.y * bodyR;
-        const width = Math.max(0.65, (3.5 - k * 0.3) * scale);
-        ctx.strokeStyle = rgba(color, (selected ? 0.94 : 0.76) - k * 0.065);
-        ctx.lineWidth = width;
-        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
-        ctx.strokeStyle = rgba(COLORS.ice, selected ? 0.42 : 0.2);
-        ctx.lineWidth = Math.max(0.3, width * 0.22);
-        ctx.beginPath(); ctx.moveTo(ax, ay - width * 0.18); ctx.lineTo(bx, by - width * 0.2); ctx.stroke();
-        if (k % 2 === 0) {
-          const dx = bx - ax, dy = by - ay;
-          const len = Math.hypot(dx, dy) || 1;
-          const sx = bx - (dy / len) * width * 0.9;
-          const sy = by + (dx / len) * width * 0.9;
-          ctx.fillStyle = rgba(COLORS.ice, 0.42);
-          ctx.beginPath(); ctx.arc(sx, sy, Math.max(0.45, width * 0.22), 0, TAU); ctx.fill();
-          ctx.strokeStyle = rgba(color, 0.5);
-          ctx.lineWidth = 0.35;
-          ctx.beginPath(); ctx.arc(sx, sy, Math.max(0.8, width * 0.45), 0, TAU); ctx.stroke();
-        }
+    // One radial gradient shared by all arms: dense at the mantle, fading
+    // toward the tips. Each arm is a smooth Catmull-Rom ribbon, not segments.
+    const armGrad = ctx.createRadialGradient(0, 0, bodyR * 0.35, 0, 0, bodyR * 4.2);
+    armGrad.addColorStop(0, rgba(color, selected ? 0.7 : 0.5));
+    armGrad.addColorStop(0.55, rgba(color, selected ? 0.48 : 0.31));
+    armGrad.addColorStop(1, rgba(color, 0.06));
+    arms.forEach(function (arm) {
+      const points = smoothArmPoints(arm.points, 3);
+      const left = [];
+      const right = [];
+      for (let k = 0; k < points.length; k += 1) {
+        const prev = points[Math.max(0, k - 1)];
+        const next = points[Math.min(points.length - 1, k + 1)];
+        const dx = next.x - prev.x;
+        const dy = next.y - prev.y;
+        const len = Math.hypot(dx, dy) || 1;
+        const nx = -dy / len;
+        const ny = dx / len;
+        const frac = k / Math.max(1, points.length - 1);
+        const half = Math.max(0.35, (3.7 - frac * 3.05) * scale);
+        const x = points[k].x * bodyR;
+        const y = points[k].y * bodyR;
+        left.push({ x: x + nx * half, y: y + ny * half });
+        right.push({ x: x - nx * half, y: y - ny * half });
       }
+      ctx.beginPath();
+      ctx.moveTo(left[0].x, left[0].y);
+      for (let k = 1; k < left.length; k += 1) ctx.lineTo(left[k].x, left[k].y);
+      for (let k = right.length - 1; k >= 0; k -= 1) ctx.lineTo(right[k].x, right[k].y);
+      ctx.closePath();
+      ctx.fillStyle = armGrad;
+      ctx.fill();
+      ctx.strokeStyle = rgba(COLORS.void, selected ? 0.42 : 0.3);
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
       const tip = points[points.length - 1];
       const tipX = tip.x * bodyR, tipY = tip.y * bodyR;
-      const glow = ctx.createRadialGradient(tipX, tipY, 0, tipX, tipY, Math.max(4, bodyR * 0.5));
-      glow.addColorStop(0, rgba(color, 0.38));
+      const glow = ctx.createRadialGradient(tipX, tipY, 0, tipX, tipY, Math.max(4, bodyR * 0.45));
+      glow.addColorStop(0, rgba(color, 0.2));
       glow.addColorStop(1, rgba(color, 0));
       ctx.fillStyle = glow;
-      ctx.beginPath(); ctx.arc(tipX, tipY, Math.max(4, bodyR * 0.5), 0, TAU); ctx.fill();
-      ctx.fillStyle = rgba(COLORS.ice, 0.68);
-      ctx.beginPath(); ctx.arc(tipX, tipY, Math.max(0.8, widthSafe(scale) * 0.8), 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(tipX, tipY, Math.max(4, bodyR * 0.45), 0, TAU); ctx.fill();
+      ctx.fillStyle = rgba(COLORS.ice, 0.4);
+      ctx.beginPath(); ctx.arc(tipX, tipY, Math.max(0.6, widthSafe(scale) * 0.5), 0, TAU); ctx.fill();
     });
     ctx.restore();
   }
@@ -2170,8 +2244,10 @@
     const selected = S.selectedAgent === a.id;
     const hovered = S.hover && S.hover.type === "agent" && S.hover.id === a.id;
     const scale = p.scale * (selected ? 1.12 : hovered ? 1.05 : 1);
-    const bodyR = 15.5 * scale + (S.W < 680 ? 2 : 3);
-    const color = a.color || COLORS.teal;
+    const bodyR = 12.5 * scale + (S.W < 680 ? 2 : 2);
+    // Crew identity is a subtle tint, not a rainbow. The bright color on the
+    // canvas is reserved for state (running / review / blocked).
+    const color = calmColor(a.color || COLORS.teal, 0.7);
     const status = a.status || "standby";
     const scolor = stateColor(status);
     const outward = Math.atan2(p.y - S.cy, p.x - S.cx);
@@ -2185,7 +2261,7 @@
     for (let i = 1; i <= trailLen; i += 1) {
       const q = project(p.angle + trailDir * i * 0.014, p.radius);
       const fade = (1 - i / (trailLen + 1));
-      ctx.fillStyle = rgba(color, fade * (status === "running" ? 0.16 : 0.08));
+      ctx.fillStyle = rgba(color, fade * (status === "running" ? 0.08 : 0.04));
       ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(0.5, (bodyR * 0.22) * fade), 0, TAU); ctx.fill();
     }
     ctx.globalCompositeOperation = "source-over";
@@ -2215,13 +2291,13 @@
     drawOctoArms(p, bodyR, color, selected, t);
     // aura
     const aura = ctx.createRadialGradient(p.x, p.y, bodyR * 0.5, p.x, p.y, bodyR * 3);
-    aura.addColorStop(0, rgba(color, selected ? 0.22 : 0.12));
+    aura.addColorStop(0, rgba(color, selected ? 0.14 : 0.06));
     aura.addColorStop(1, rgba(color, 0));
     ctx.fillStyle = aura;
     ctx.beginPath(); ctx.arc(p.x, p.y, bodyR * 3, 0, TAU); ctx.fill();
     // body orb
     const orb = ctx.createRadialGradient(p.x - bodyR * 0.35, p.y - bodyR * 0.42, bodyR * 0.1, p.x, p.y, bodyR);
-    orb.addColorStop(0, "#f3ffff");
+    orb.addColorStop(0, "#cfeff2");
     orb.addColorStop(0.15, color);
     orb.addColorStop(0.66, rgba(color, 0.72));
     orb.addColorStop(1, "rgba(2,12,17,0.95)");
@@ -2233,7 +2309,7 @@
     // read as a lens instead of a flat filled circle.
     const glass = ctx.createRadialGradient(p.x - bodyR * 0.48, p.y - bodyR * 0.52,
       0, p.x, p.y, bodyR * 1.05);
-    glass.addColorStop(0, "rgba(255,255,255,0.34)");
+    glass.addColorStop(0, "rgba(255,255,255,0.22)");
     glass.addColorStop(0.32, "rgba(220,255,250,0.08)");
     glass.addColorStop(1, "rgba(220,255,250,0)");
     ctx.fillStyle = glass;
@@ -2241,49 +2317,16 @@
     ctx.strokeStyle = rgba(COLORS.ice, selected ? 0.6 : 0.34);
     ctx.lineWidth = 0.8;
     ctx.beginPath(); ctx.arc(p.x, p.y, bodyR * 0.84, -2.35, -1.05); ctx.stroke();
-    ctx.fillStyle = "rgba(245,255,255,0.8)";
+    ctx.fillStyle = "rgba(235,252,255,0.62)";
     ctx.beginPath(); ctx.arc(p.x - bodyR * 0.22, p.y - bodyR * 0.28, Math.max(0.8, bodyR * 0.07), 0, TAU); ctx.fill();
-    // Chromatophores: slow pigment pulses under the glass shell.
-    for (let i = 0; i < 6; i += 1) {
-      const ca = (hash(a.id) % 17) * 0.11 + i * TAU / 6 + t * 0.035;
-      const cr = bodyR * (0.42 + (i % 3) * 0.13);
-      const cx = p.x + Math.cos(ca) * cr;
-      const cy = p.y + Math.sin(ca) * cr * 0.82;
-      const pulse = 0.5 + 0.5 * Math.sin(t * 1.55 + i * 1.7 + (hash(a.id) % 13));
-      ctx.fillStyle = rgba(i % 2 ? COLORS.ice : color, 0.05 + pulse * 0.12);
-      ctx.beginPath(); ctx.arc(cx, cy, Math.max(0.6, bodyR * (0.045 + pulse * 0.035)), 0, TAU); ctx.fill();
-      ctx.strokeStyle = rgba(color, 0.08 + pulse * 0.12);
-      ctx.lineWidth = 0.35;
-      ctx.beginPath(); ctx.arc(cx, cy, Math.max(1, bodyR * (0.1 + pulse * 0.04)), 0, TAU); ctx.stroke();
-    }
-    // inner neural web on the head
-    ctx.strokeStyle = rgba(COLORS.void, 0.55);
-    ctx.lineWidth = 0.55;
-    for (let i = 0; i < 5; i += 1) {
-      const a1 = t * 0.1 + i / 5 * TAU;
-      const a2 = t * 0.1 + (i + 2) / 5 * TAU;
-      ctx.beginPath();
-      ctx.moveTo(p.x + Math.cos(a1) * bodyR * 0.28, p.y + Math.sin(a1) * bodyR * 0.28);
-      ctx.lineTo(p.x + Math.cos(a1) * bodyR * 0.72, p.y + Math.sin(a1) * bodyR * 0.72);
-      ctx.stroke();
-      ctx.beginPath(); ctx.arc(p.x + Math.cos(a2) * bodyR * 0.54, p.y + Math.sin(a2) * bodyR * 0.54, 0.8, 0, TAU); ctx.fillStyle = rgba(COLORS.ice, 0.35); ctx.fill();
-    }
-    // eyes: two main + three spider dots
+    // eyes: two calm lens points, no extra speckle
     const eyeY = p.y - bodyR * 0.18;
-    ctx.fillStyle = "#f5ffff";
-    ctx.beginPath(); ctx.arc(p.x - bodyR * 0.3, eyeY, Math.max(1.2, bodyR * 0.12), 0, TAU); ctx.fill();
-    ctx.beginPath(); ctx.arc(p.x + bodyR * 0.3, eyeY, Math.max(1.2, bodyR * 0.12), 0, TAU); ctx.fill();
+    ctx.fillStyle = "#e8f7fa";
+    ctx.beginPath(); ctx.arc(p.x - bodyR * 0.3, eyeY, Math.max(1.1, bodyR * 0.1), 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(p.x + bodyR * 0.3, eyeY, Math.max(1.1, bodyR * 0.1), 0, TAU); ctx.fill();
     ctx.fillStyle = "#041015";
-    ctx.beginPath(); ctx.arc(p.x - bodyR * 0.27, eyeY + 0.3, Math.max(0.5, bodyR * 0.045), 0, TAU); ctx.fill();
-    ctx.beginPath(); ctx.arc(p.x + bodyR * 0.33, eyeY + 0.3, Math.max(0.5, bodyR * 0.045), 0, TAU); ctx.fill();
-    ctx.fillStyle = rgba(COLORS.void, 0.5);
-    for (let i = 0; i < 3; i += 1) { ctx.beginPath(); ctx.arc(p.x + (i - 1) * bodyR * 0.28, p.y + bodyR * 0.1, 0.8, 0, TAU); ctx.fill(); }
-    ctx.fillStyle = rgba(COLORS.ice, 0.72);
-    for (let i = 0; i < 4; i += 1) {
-      const ex = p.x + (i - 1.5) * bodyR * 0.16;
-      const ey = p.y - bodyR * 0.43;
-      ctx.beginPath(); ctx.arc(ex, ey, Math.max(0.45, bodyR * 0.035), 0, TAU); ctx.fill();
-    }
+    ctx.beginPath(); ctx.arc(p.x - bodyR * 0.27, eyeY + 0.3, Math.max(0.5, bodyR * 0.04), 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(p.x + bodyR * 0.33, eyeY + 0.3, Math.max(0.5, bodyR * 0.04), 0, TAU); ctx.fill();
     // progress arc
     ctx.strokeStyle = rgba(scolor, 0.9);
     ctx.lineWidth = 1.6;
@@ -2305,7 +2348,7 @@
       }
     }
     // labels
-    const showLabel = S.W > 680 || selected || hovered || status === "running" || status === "review" || status === "blocked";
+    const showLabel = hovered || (selected && (S.agentLabel || S.W < 680));
     if (showLabel) {
       const lx = p.x + Math.cos(outward) * (bodyR + 24);
       const ly = p.y + Math.sin(outward) * (bodyR + 24);
@@ -2353,12 +2396,12 @@
         e.kind === "code" ? COLORS.green :
         e.kind === "approval" ? COLORS.amber :
         e.kind === "task" ? COLORS.teal : COLORS.purple;
-      const pulse = 1 + Math.sin(t * 2 + hash(e.id) % 7) * 0.18;
-      ctx.fillStyle = rgba(color, 0.5);
-      ctx.beginPath(); ctx.arc(p.x, p.y, 2.2 * pulse * p.scale, 0, TAU); ctx.fill();
-      ctx.strokeStyle = rgba(color, 0.18);
-      ctx.lineWidth = 0.6;
-      ctx.beginPath(); ctx.arc(p.x, p.y, 5.5 * p.scale, 0, TAU); ctx.stroke();
+      const pulse = 1 + Math.sin(t * 2 + hash(e.id) % 7) * 0.14;
+      ctx.fillStyle = rgba(color, 0.34);
+      ctx.beginPath(); ctx.arc(p.x, p.y, 1.9 * pulse * p.scale, 0, TAU); ctx.fill();
+      ctx.strokeStyle = rgba(color, 0.1);
+      ctx.lineWidth = 0.55;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 4.8 * p.scale, 0, TAU); ctx.stroke();
       if (S.hover && S.hover.type === "event" && S.hover.id === e.id) {
         drawNodeLabel(p, short(e.title, 30), e.actorName || e.kind, color, true, 10);
       }
@@ -2368,9 +2411,9 @@
       const current = m.id === S.selectedMission;
       ctx.fillStyle = rgba(current ? COLORS.teal : "#7d9baa", current ? 0.85 : 0.35);
       ctx.beginPath(); ctx.arc(p.x, p.y, current ? 2.6 : 1.5, 0, TAU); ctx.fill();
-      if (current || S.W > 1100) {
-        ctx.fillStyle = rgba(current ? "#c9fff8" : "#6f909e", current ? 0.82 : 0.4);
-        ctx.font = "500 5.6px " + FONT_MONO;
+      if (current || (S.hover && S.hover.type === "mission" && S.hover.id === m.id)) {
+        ctx.fillStyle = rgba(current ? "#c9fff8" : "#6f909e", current ? 0.7 : 0.4);
+        ctx.font = "500 6px " + FONT_MONO;
         ctx.textAlign = "center";
         ctx.fillText(short(m.title, 16), p.x, p.y + 10);
       }
@@ -2463,6 +2506,18 @@
     const color = run.color || COLORS.teal;
     const focus = S.selectedCode === run.id ||
       (S.hover && S.hover.type === "code" && S.hover.id === run.id);
+    // Shipped runs keep a small diamond tick; only live work earns a full node.
+    if (run.status === "done" && !focus) {
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(Math.PI / 4);
+      ctx.strokeStyle = rgba(color, 0.22);
+      ctx.lineWidth = 0.7;
+      const tick = 2.8 * p.scale;
+      ctx.strokeRect(-tick, -tick, tick * 2, tick * 2);
+      ctx.restore();
+      return;
+    }
     const active = run.status === "running";
     const review = run.status === "review";
     const pulse = 1 + Math.sin(t * 2.2 + hash(run.id) % 9) * 0.08;
@@ -2511,8 +2566,8 @@
       }
     }
     ctx.restore();
-    if (focus || S.W > 1240 || active || review) {
-      drawNodeLabel(p, short(run.branch || run.title, focus ? 24 : 14),
+    if (focus) {
+      drawNodeLabel(p, short(run.branch || run.title, 24),
         run.statusLabel + " · " + run.diffFiles + "F +" + run.add + "/-" + run.del, color, focus, 13);
     }
     if (focus) {
@@ -2561,7 +2616,7 @@
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.fillText("!", 0, 0.5);
     ctx.restore();
-    if (focus || S.W > 1240) {
+    if (focus) {
       drawNodeLabel(p, short(approval.title, 20), "APPROVAL · " + approval.type.toUpperCase(),
         color, focus, 13);
     }
@@ -2631,17 +2686,17 @@
     const bodyR = 6.4 * s;
     const legScale = crawler.legScale || 1;
     const gait = crawler.gait || 1;
-    const aura = ctx.createRadialGradient(p.x, p.y, bodyR * 0.4, p.x, p.y, bodyR * (crawler.courier ? 6.2 : 4.2));
-    aura.addColorStop(0, rgba(crawler.color, crawler.courier ? 0.22 : 0.11));
+    const aura = ctx.createRadialGradient(p.x, p.y, bodyR * 0.4, p.x, p.y, bodyR * (crawler.courier ? 5.4 : 4.2));
+    aura.addColorStop(0, rgba(crawler.color, crawler.courier ? 0.12 : 0.09));
     aura.addColorStop(1, rgba(crawler.color, 0));
     ctx.fillStyle = aura;
-    ctx.beginPath(); ctx.arc(p.x, p.y, bodyR * (crawler.courier ? 6.2 : 4.2), 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(p.x, p.y, bodyR * (crawler.courier ? 5.4 : 4.2), 0, TAU); ctx.fill();
     ctx.save();
     ctx.translate(p.x, p.y);
     ctx.rotate(heading);
     // Dragline: a faint silk thread behind the crawler.
-    ctx.strokeStyle = rgba(crawler.color, crawler.courier ? 0.4 : 0.26);
-    ctx.lineWidth = crawler.courier ? 0.85 : 0.55;
+    ctx.strokeStyle = rgba(crawler.color, crawler.courier ? 0.26 : 0.22);
+    ctx.lineWidth = crawler.courier ? 0.7 : 0.55;
     ctx.beginPath();
     ctx.moveTo(0, 0);
     ctx.quadraticCurveTo(-bodyR * 3.4 * legScale, Math.sin(t * 1.2 * gait + crawler.phase) * bodyR * 0.5,
@@ -2682,12 +2737,12 @@
       ctx.beginPath();
       ctx.moveTo(hipX, hipY); ctx.lineTo(knee.kx, knee.ky); ctx.lineTo(knee.fx, knee.fy);
       ctx.stroke();
-      ctx.strokeStyle = rgba(crawler.color, crawler.courier ? 0.92 : 0.72);
-      ctx.lineWidth = Math.max(0.5, (crawler.courier ? 1.15 : 0.9) * s);
+      ctx.strokeStyle = rgba(crawler.color, crawler.courier ? 0.66 : 0.62);
+      ctx.lineWidth = Math.max(0.5, (crawler.courier ? 1.0 : 0.9) * s);
       ctx.beginPath();
       ctx.moveTo(hipX, hipY); ctx.lineTo(knee.kx, knee.ky); ctx.lineTo(knee.fx, knee.fy);
       ctx.stroke();
-      ctx.strokeStyle = rgba(COLORS.ice, crawler.courier ? 0.3 : 0.16);
+      ctx.strokeStyle = rgba(COLORS.ice, crawler.courier ? 0.18 : 0.14);
       ctx.lineWidth = 0.35;
       ctx.beginPath();
       ctx.moveTo(hipX, hipY); ctx.lineTo(knee.kx, knee.ky); ctx.lineTo(knee.fx, knee.fy);
@@ -2706,9 +2761,9 @@
     }
     // Body: abdomen + cephalothorax, with a soft rim light.
     ctx.shadowColor = crawler.color;
-    ctx.shadowBlur = crawler.courier ? 22 : 12;
+    ctx.shadowBlur = crawler.courier ? 12 : 10;
     ctx.fillStyle = "rgba(3,9,13,0.94)";
-    ctx.strokeStyle = rgba(crawler.color, 0.92);
+    ctx.strokeStyle = rgba(crawler.color, crawler.courier ? 0.76 : 0.88);
     ctx.lineWidth = Math.max(0.7, 0.95 * s);
     ctx.beginPath();
     ctx.ellipse(-bodyR * 0.48, 0, bodyR * 0.78, bodyR * 0.6, 0, 0, TAU);
@@ -2738,7 +2793,9 @@
     ctx.beginPath(); ctx.moveTo(bodyR * 0.9, bodyR * 0.1); ctx.lineTo(bodyR * 1.15, bodyR * 0.2); ctx.stroke();
     if (crawler.packet) {
       // The courier carries a glowing deliverable: a tiny document cube with
-      // two data lines and a status gem, held above the cephalothorax.
+      // two data lines and a status gem, held above the cephalothorax. Only
+      // this packet keeps the task's semantic color.
+      const packetColor = crawler.accent || crawler.color;
       const px = bodyR * 0.18;
       const py = -bodyR * 1.18;
       const pw = Math.max(4.2, bodyR * 0.58);
@@ -2746,10 +2803,10 @@
       ctx.save();
       ctx.translate(px, py);
       ctx.rotate(Math.sin(t * 2.2 + crawler.phase) * 0.08);
-      ctx.shadowColor = crawler.color;
-      ctx.shadowBlur = 18;
+      ctx.shadowColor = packetColor;
+      ctx.shadowBlur = 10;
       ctx.fillStyle = "rgba(232,255,255,0.94)";
-      ctx.strokeStyle = rgba(crawler.color, 0.98);
+      ctx.strokeStyle = rgba(packetColor, 0.9);
       ctx.lineWidth = 0.7;
       ctx.beginPath();
       ctx.moveTo(-pw * 0.5, -ph * 0.5);
@@ -2760,14 +2817,14 @@
       ctx.closePath();
       ctx.fill(); ctx.stroke();
       ctx.shadowBlur = 0;
-      ctx.strokeStyle = rgba(crawler.color, 0.55);
+      ctx.strokeStyle = rgba(packetColor, 0.5);
       ctx.lineWidth = 0.35;
       ctx.beginPath();
       ctx.moveTo(-pw * 0.3, -ph * 0.18); ctx.lineTo(pw * 0.28, -ph * 0.18);
       ctx.moveTo(-pw * 0.3, 0); ctx.lineTo(pw * 0.28, 0);
       ctx.moveTo(-pw * 0.3, ph * 0.18); ctx.lineTo(pw * 0.12, ph * 0.18);
       ctx.stroke();
-      ctx.fillStyle = rgba(crawler.color, 0.96);
+      ctx.fillStyle = rgba(packetColor, 0.9);
       ctx.beginPath(); ctx.arc(pw * 0.28, ph * 0.28, Math.max(0.8, pw * 0.12), 0, TAU); ctx.fill();
       ctx.restore();
     }
@@ -2828,7 +2885,7 @@
 
   function drawDust(t) {
     if (!S.dust.length) {
-      for (let i = 0; i < 70; i += 1) {
+      for (let i = 0; i < 40; i += 1) {
         S.dust.push({ x: rand(i + 200) * S.W, y: rand(i + 300) * S.H, v: 0.03 + rand(i + 400) * 0.15, s: 0.4 + rand(i + 500) * 1.1, a: 0.06 + rand(i + 600) * 0.25 });
       }
     }
@@ -2901,6 +2958,7 @@
       ctx.beginPath(); ctx.arc(p.x, p.y, 35, 0, TAU); ctx.stroke();
     }
     drawBloom();
+    drawCoreReadout();
     S.frame += 1;
   }
 
@@ -3242,7 +3300,8 @@
     check("code uplinks", (S.codeLinks || []).length >= 1, String((S.codeLinks || []).length));
     check("approval ring nodes", (S.approvalList || []).length >= 1, String((S.approvalList || []).length));
     check("cargo shards", (S.artifactList || []).length >= 1, String((S.artifactList || []).length));
-    check("code HUD rows", document.querySelectorAll("[data-star-code]").length === (S.model.codeRuns || []).length);
+    check("code HUD rows", document.querySelectorAll("[data-star-code]").length ===
+      (S.model.codeRuns || []).filter(function (r) { return r.status !== "done"; }).length);
     const firstCode = (S.model.codeRuns || [])[0];
     if (firstCode) {
       selectCode(firstCode.id);
@@ -3260,7 +3319,8 @@
     }
     check("multi-lane data flow", (S.pulseList || []).length >= (S.linkList || []).length * 2,
       (S.pulseList || []).length + " packets / " + (S.linkList || []).length + " links");
-    check("web flow streams", (S.streamList || []).length >= 20, String((S.streamList || []).length));
+    check("web flow streams", (S.streamList || []).length >= WEB.spokes + WEB.rings,
+      (S.streamList || []).length + " streams");
     check("orbit flow motes", (S.orbitFlow || []).length >= 12, String((S.orbitFlow || []).length));
     check("bloom pipeline", !S.canBlur || !!S.bloom, S.canBlur ? "canvas filter" : "fallback");
     check("atmosphere layers", (S.glints || []).length >= 20 && (S.mist || []).length >= 4,

@@ -1,6 +1,6 @@
 # Agent animation and task linkage
 
-> Updated: 2026-12-08 · Version 1.37.0
+> Updated: 2026-12-08 · Version 1.38.0
 
 The office is a state-driven animation system, not a video loop. Every character
 state comes from the simulation engine; task progress and agent state must stay

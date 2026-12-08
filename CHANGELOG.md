@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [1.38.0] - 2026-12-08
+
+### Changed
+- **Star Ring 2.0 / Deep-Space Observatory**: rebuilt the big screen around one protagonist, three semantic colors, a density budget and on-demand labels. The core is the only maximum-brightness object; agents, couriers, tasks, approvals and cargo recede into instrument steel until they carry state.
+- **GitHub cross-comparison first**: studied the top five public works in the category — builderz-labs/mission-control, yeahhe365/Prisma, wickedapp/openclaw-office, jefferysha0627/agent-office-3d and jaredrhod/ai-visualizer — and recorded what was borrowed, what was rejected and where it landed in `docs/STAR_RING.md`. `agentbox` was excluded because it is a desktop GUI/board, not a full-screen visual work.
+- **Calm crew rendering**: all eight-armed octopuses share a steel-blue body; identity colors stay in HUD dots and the detail panel. Arms are now Verlet chains with matching segment length, resampled through Catmull-Rom into smooth tapered ribbons instead of angular line segments.
+- **Density budget**: web reduced from 16×6 to 12×4, outer event dots from 8 to 4, orbit motes from 28 to 18; completed tasks and shipped code runs collapse into small ticks; the queen crawler and delivery spiders are smaller, and task color survives only on the courier's document packet.
+- **On-demand labels**: auto-focus still fills `SYNAPSE DETAIL` but no longer stamps a label across the ring; labels appear on hover/click, and mobile shows only the selected agent's label.
+- **Crisp readout after bloom**: the core percentage, `MISSION CORE` and `DATA FLOW` readout are drawn after the bloom pass, so the glow no longer blurs the number.
+- **Cooled palette**: HUD identity dots, task tones, gates, nebula, star field and CSS tokens moved from saturated teal/amber/pink/purple to a narrower steel/ice/amber/red system; scanlines stay at `0.045` and the star-ring test now tracks that value.
+
+### Verified
+- Python: `python3 -m unittest discover -s tests` → **245 tests**, `OK (skipped=1)`.
+- Browser: `starring.html?e2e=1` → **34 checks PASS**; `python3 scripts/browser_suite.py --pages starring.html` → PASS.
+- Screenshot: `docs/screenshots/star-ring.png` regenerated from the 1.38 demo view at 1440×900.
+- Demo data only; real missions, providers, uploads and code workspaces are not modified.
+
+### Still not 9.8
+- The Star Ring remains a read-only situational view: it cannot approve, commit a code run or edit a mission from the canvas.
+- It is still Canvas 2D, with no WebGL/VR, historical replay or video export; the live bridge is local-only.
+
 ## [1.37.0] - 2026-12-08
 
 ### Added

@@ -10,7 +10,7 @@
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.37.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.38.0-55d6c2.svg)
 
 > **看见 AI 团队，把事做完。**<br>
 > 谁在干 · 干到哪 · 交付了什么，一眼看清。
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.37.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.38.0</a>
 </p>
 
 一个零依赖、本地优先的「多 agent 可视化办公室 + 一人公司 + 任务工作台」：6 个自主协作的 agent 在像素办公室里认领任务、互相评审、开会、处理突发需求，最后把产品发上线；同时提供任务章程、外部 Agent 优先推荐、可编辑职务与头像、逐任务分配、时间与 token 消耗评估、可选价格表（含 DeepSeek 缓存命中/峰谷价）与真实成本核算、群聊与私聊、文档/图片上传与识别、老板审批门禁、结构化汇报、可追责的工作账本、交付验证与文件哈希证据、本机签名证据回执、沙箱测试执行、审计、Trace Lab、Evals、外部 Agent 配对、代码工作区（Git worktree / diff / PR）、任务委派、中英文切换、自行升级，以及左侧功能导航栏、双栏群聊/单聊聊天工作台、QQ/微信聊天窗口风格、白天/夜间主题和移动端布局。
@@ -87,7 +87,7 @@ python3 bridge.py          # 外部 Agent bridge，127.0.0.1:8787
 - **意外**：CEO 临时加需求、接口字段对不上、CDN 告警、支付事故……点「制造意外」可以随时再塞一个。
 - **完整叙事**：任务看板、白板目标、实时消息流、会议纪要、上线庆祝和彩蛋。
 - **电影感**：演示首屏有 Sprint 开场简报；真实任务开始/等待审批/完成有过场动画、Agent 协作数据网、跟随聚光和办公室环境动效。
-- **星环大屏**：`starring.html` 全屏作业视图。八爪章鱼 = Agent（Verlet 触手 + 吸盘 + 肌肉波）；蜘蛛 = 交付快递（CPG 步态 + IK 落脚 + 文件方块），随项目进度变大、腿变长、速度变快；蛛丝连协作，神经脉冲回传核心。1.37 新增 CODE ORBIT（code run / checkpoint / 行内评论）、APPROVAL RING（老板审批）、CARGO BELT（交付物）和 FLIGHT OPS HUD，全部由真实 mission + Code Workspace 数据驱动。真实 bridge 可用时显示 LIVE ORBIT，离线时明确切到 DEMO ORBIT。
+- **星环大屏**：`starring.html` 全屏作业视图。1.38 按「深空观测站」重做：一个核心主角、冰蓝/琥珀/红三色语义、12×4 稀疏蛛网、按需标签与 Bloom 后清晰读数；八爪章鱼 = Agent（Verlet + Catmull-Rom 平滑触手、统一钢蓝机身、状态进度弧），蜘蛛 = 交付快递（CPG 步态 + IK 落脚 + 文件方块），任务色只保留在文件包上。CODE ORBIT（code run / checkpoint / 行内评论）、APPROVAL RING（老板审批）、CARGO BELT（交付物）和 FLIGHT OPS HUD 全部由真实 mission + Code Workspace 数据驱动。真实 bridge 可用时显示 LIVE ORBIT，离线时明确切到 DEMO ORBIT。
 - **可验证交付**：真实任务显示文件哈希、语法/结构检查、通过/未验证/失败和真实 diff；失败交付会阻塞任务；可手动在 macOS seatbelt / Linux bubblewrap 沙箱里运行 Python/Node 测试，并生成可验证的本机签名证据回执。
 - **可追溯（演示模式）**：每个 agent 认领了什么、调用了哪个 skill/tool、改了哪个文件哪几行、提交/评审/返工/阻塞的完整时间线，都能点开看。
 - **交付包**：任务详情把多 Agent 的产物组装成可下载项目包（`DELIVERY.md` + `MANIFEST.json`），显示文件数、参与 Agent、运行入口、多版本选择和交付警告；没有文件的任务明确显示「未交付」，不再只给一堆散落附件。
@@ -942,7 +942,7 @@ open http://127.0.0.1:5173/dev-check.html
 
 `dev-ai-setup.html`、`dev-mission-live.html` 和 `dev-demo-mode.html` 会验证 3 步 AI 接入、首页 MISSION LIVE、演示关闭 / 真实 Agent 模式、真实任务看板和恢复演示。`dev-onboarding.html` 会验证首次使用指南、3 个主步骤、示例任务和本机 AI 起步。`dev-activity.html` 会验证任务进度到角色进度条、完成后庆祝自动回到日常活动，以及「新一轮」重置。
 
-当前 244 个 Python 测试（bridge 集成、更新器、任务工作台、上下文、交付验证、证据回执、沙箱执行器、成本与 MCP 签名、品牌安装面、文件格式修复与生成前端、真实模式本机 AI 兜底、ClawChat 迁移与本机代答、代码工作区 worktree/diff/commit/push、内置模型工具循环）；其中浏览器相关用例会使用本机 Chrome，1 个环境相关测试按条件跳过：
+当前 245 个 Python 测试（bridge 集成、更新器、任务工作台、上下文、交付验证、证据回执、沙箱执行器、成本与 MCP 签名、品牌安装面、文件格式修复与生成前端、真实模式本机 AI 兜底、ClawChat 迁移与本机代答、代码工作区 worktree/diff/commit/push、内置模型工具循环）；其中浏览器相关用例会使用本机 Chrome，1 个环境相关测试按条件跳过：
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -960,7 +960,7 @@ python3 scripts/browser_suite.py --smoke --jobs 2
 
 ## 全局功能测试（给其他 agent / CI）
 
-一条命令跑完仓库检查、244 个 Python 测试、前端 JS 语法和真实浏览器自检（含星环）：
+一条命令跑完仓库检查、245 个 Python 测试、前端 JS 语法和真实浏览器自检（含星环）：
 
 ```bash
 bash scripts/global-check.sh
@@ -984,7 +984,7 @@ bash scripts/global-check.sh --no-browser
 - 发布清单：[docs/OPEN_SOURCE_CHECKLIST.md](docs/OPEN_SOURCE_CHECKLIST.md)
 - Roadmap / 已知缺口：[docs/ROADMAP.md](docs/ROADMAP.md)
 
-仓库已经公开；当前版本 `1.37.0`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
+仓库已经公开；当前版本 `1.38.0`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
 
 ## 已知限制
 
