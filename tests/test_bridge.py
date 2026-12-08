@@ -1898,28 +1898,81 @@ class BridgeTest(unittest.TestCase):
             "workspaceId": workspace_id,
             "missionId": mission["id"],
             "taskId": task["id"],
-            "prompt": "write hello.txt",
-            "agentCmd": "printf 'agent working\\n'; printf 'hello\\n' > hello.txt",
+            "prompt": "write hello.txt " + ("x" * 11990),
+            "agentCmd": "printf 'agent working\\n'; sleep 1.2; printf 'hello\\n' > hello.txt",
             "permission": "review",
         })
         self.assertEqual(status, 201, data)
         run_id = data["run"]["id"]
         run = {}
+        started = time.time()
+        live_seen_at = None
         deadline = time.time() + 20
         while time.time() < deadline:
             status, data = self.request("/code/runs/" + run_id)
             self.assertEqual(status, 200, data)
             run = data["run"]
+            if live_seen_at is None and "agent working" in (run.get("logTail") or ""):
+                live_seen_at = time.time() - started
             if run["status"] in ("waiting_approval", "failed", "done"):
                 break
-            time.sleep(0.2)
+            time.sleep(0.05)
         self.assertEqual(run["status"], "waiting_approval", run)
+        self.assertIsNotNone(live_seen_at, "live log never exposed agent output")
+        self.assertLess(live_seen_at, 0.8,
+                        "live log only appeared after the agent exited; read1() must stream")
         self.assertIn("hello.txt", run.get("diff") or "")
         self.assertIn("agent working", run.get("agentOutput") or "")
         self.assertIn("agent working", run.get("logTail") or "")
         self.assertFalse((repo / "hello.txt").exists(),
                          "the source repository must stay untouched until push/merge")
         self.assertTrue(Path(run["worktree"]).is_dir())
+
+        status, data = self.request("/code/runs/" + run_id + "/continue", "POST", {
+            "feedback": "keep the existing file and add second.txt",
+            "agentCmd": ("printf 'second\\n' > second.txt; git add -A; "
+                         "git -c user.name=Agent -c user.email=agent@example.test "
+                         "commit -qm 'agent commit'"),
+        })
+        self.assertEqual(status, 201, data)
+        continued_id = data["run"]["id"]
+        self.assertEqual(data["parentId"], run_id)
+        self.assertTrue(data["checkpoint"])
+        self.assertIn("keep the existing file", data["run"].get("prompt") or "")
+        self.assertLessEqual(len(data["run"].get("prompt") or ""), 12000)
+        continued = {}
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            status, data = self.request("/code/runs/" + continued_id)
+            self.assertEqual(status, 200, data)
+            continued = data["run"]
+            if continued["status"] in ("waiting_approval", "failed", "done"):
+                break
+            time.sleep(0.2)
+        self.assertEqual(continued["status"], "waiting_approval", continued)
+        self.assertIn("second.txt", continued.get("diff") or "")
+        self.assertNotIn("hello.txt", continued.get("diff") or "")
+
+        # The child agent committed its own work, so its worktree is clean but
+        # HEAD is ahead of the checkpoint base. Continue must still work.
+        status, data = self.request("/code/runs/" + continued_id + "/continue", "POST", {
+            "feedback": "now add third.txt",
+            "agentCmd": "printf 'third\\n' > third.txt",
+        })
+        self.assertEqual(status, 201, data)
+        grandchild_id = data["run"]["id"]
+        grandchild = {}
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            status, data = self.request("/code/runs/" + grandchild_id)
+            self.assertEqual(status, 200, data)
+            grandchild = data["run"]
+            if grandchild["status"] in ("waiting_approval", "failed", "done"):
+                break
+            time.sleep(0.2)
+        self.assertEqual(grandchild["status"], "waiting_approval", grandchild)
+        self.assertIn("third.txt", grandchild.get("diff") or "")
+        self.assertNotIn("second.txt", grandchild.get("diff") or "")
 
         status, data = self.request("/code/runs/" + run_id + "/commit", "POST", {})
         self.assertEqual(status, 200, data)
@@ -2010,6 +2063,44 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(run["status"], "done", run)
         self.assertTrue(run["committedAt"], run)
         self.assertIn("auto.txt", run.get("diff") or "")
+
+        # A failed auto-policy run must keep the auto policy when continued;
+        # otherwise the child sits at review forever while the UI says auto.
+        status, data = self.request("/code/runs", "POST", {
+            "workspaceId": run["workspaceId"],
+            "prompt": "write failing.txt",
+            "agentCmd": "printf 'failing\\n' > failing.txt; exit 1",
+            "permission": "auto",
+        })
+        self.assertEqual(status, 201, data)
+        failed_id = data["run"]["id"]
+        failed = {}
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            status, data = self.request("/code/runs/" + failed_id)
+            self.assertEqual(status, 200, data)
+            failed = data["run"]
+            if failed["status"] in ("waiting_approval", "failed", "done"):
+                break
+            time.sleep(0.2)
+        self.assertEqual(failed["status"], "failed", failed)
+        status, data = self.request("/code/runs/" + failed_id + "/continue", "POST", {
+            "feedback": "drop the failure and write the fix",
+            "agentCmd": "printf 'fixed\\n' > fixed.txt",
+        })
+        self.assertEqual(status, 201, data)
+        fixed_id = data["run"]["id"]
+        fixed = {}
+        deadline = time.time() + 25
+        while time.time() < deadline:
+            status, data = self.request("/code/runs/" + fixed_id)
+            self.assertEqual(status, 200, data)
+            fixed = data["run"]
+            if fixed["status"] in ("failed", "done"):
+                break
+            time.sleep(0.2)
+        self.assertEqual(fixed["status"], "done", fixed)
+        self.assertTrue(fixed["committedAt"], fixed)
 
     def test_missing_agent_event_is_rejected(self):
         status, data = self.request("/events", "POST", {"agentId": "ext-missing", "kind": "skill"})

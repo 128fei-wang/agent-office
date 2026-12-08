@@ -46,6 +46,7 @@
 - **状态可观测**：面板显示队列/执行/待审核/失败/已提交，diff 文件统计、
   测试输出、Agent 终端输出、**运行中实时日志**、失败原因和 review reason。
 - **任务闭环**：从任务抽屉启动的 run 会写回任务：开始时任务进入进行中，提交/推送后自动生成结构化汇报并把任务置为待验收；最终仍由 Boss Inbox/任务抽屉验收。
+- **Checkpoint / Continue**：待审核或失败的 run 可生成隐藏 checkpoint（`refs/agent-office/checkpoints/<run>`），在审阅框里写反馈后从该状态继续；新 run 只显示 checkpoint 之后的增量 diff，不会把上一轮改动重复算进去。
 
 ## 同类工具扫描（2026-12-08）
 
@@ -55,7 +56,7 @@
 | [Claude Squad](https://github.com/smtg-ai/claude-squad) | tmux 会话、auto-accept、独立 git workspace、review/checkout/push | worktree/审核/推送已有；**缺** PTY/tmux 交互会话 |
 | [OpenHands Agent Canvas](https://github.com/OpenHands/OpenHands) | 本地/远程/云 backend、automations、多 Agent、任意 LLM | 本地模型/CLI 与 MCP 已有；**缺**远程/云 backend、可视化 automation builder |
 | [goose](https://github.com/block/goose) | MCP 工具、85+ provider、ACP、可扩展 runtime | providers/MCP/工具循环已有；**缺** ACP 接入与完整工具生态 |
-| [Cline](https://github.com/cline/cline) | 项目级编辑、实时命令输出、checkpoint/undo、diff review、定时 routines | diff/命令输出/测试已有；**缺** checkpoint/rewind 与可视化 routine |
+| [Cline](https://github.com/cline/cline) | 项目级编辑、实时命令输出、checkpoint/undo、diff review、定时 routines | diff/命令输出/测试/checkpoint continue 已有；**缺** 逐工具 rewind 与可视化 routine |
 | [T3 Code](https://github.com/pingdotgg/t3code) | 每 thread worktree、diff/PR、权限模式、桌面/Web/手机、workflow | worktree/diff/commit/push/PR、内置模型已有；**缺**远程/手机、workflow DSL、终端/浏览器 |
 
 取舍：不直接嵌这些运行时（它们需要 Node/Rust/Docker 或云端服务），而是把最能提升「真实交付」的原语做成本地零依赖版本；没有做的能力在 UI 里不放空按钮。
@@ -106,13 +107,16 @@ GET  /code/runs/<id>
 POST /code/runs/<id>/commit
 POST /code/runs/<id>/push          { remote? }
 POST /code/runs/<id>/pr            { title?, body?, base?, draft? }
+POST /code/runs/<id>/continue      { feedback?, prompt?, agentCmd?, ... }
 POST /code/runs/<id>/stop
 ```
 
 ## 测试
 
-- `tests/test_bridge.py` 覆盖：worktree 隔离、diff/Agent 输出采集、审核提交、自动提交、
-  推送到本地 bare remote；`tests/test_native_coder.py` 覆盖内置模型写文件与路径逃逸。
+- `tests/test_bridge.py` 覆盖：worktree 隔离、diff/Agent 输出采集、运行中实时日志、
+  checkpoint/继续、长 prompt 中保留审阅反馈、Agent 自行 commit 后继续、auto 策略继承、
+  审核提交、自动提交、推送到本地 bare remote；`tests/test_native_coder.py`
+  覆盖内置模型写文件与路径逃逸。
 - `dev-code.html` 用 mock API 验证面板的仓库列表、启动表单、run 详情、diff、
   测试输出、审核按钮、返回和关闭。
 - 全量检查仍使用 `scripts/deep-check.sh`；它会使用临时 state，不读写真实

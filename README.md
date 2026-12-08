@@ -10,7 +10,7 @@
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.34.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.35.0-55d6c2.svg)
 
 > **看见 AI 团队，把事做完。**<br>
 > 谁在干 · 干到哪 · 交付了什么，一眼看清。
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.34.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.35.0</a>
 </p>
 
 一个零依赖、本地优先的「多 agent 可视化办公室 + 一人公司 + 任务工作台」：6 个自主协作的 agent 在像素办公室里认领任务、互相评审、开会、处理突发需求，最后把产品发上线；同时提供任务章程、外部 Agent 优先推荐、可编辑职务与头像、逐任务分配、时间与 token 消耗评估、可选价格表（含 DeepSeek 缓存命中/峰谷价）与真实成本核算、群聊与私聊、文档/图片上传与识别、老板审批门禁、结构化汇报、可追责的工作账本、交付验证与文件哈希证据、本机签名证据回执、沙箱测试执行、审计、Trace Lab、Evals、外部 Agent 配对、代码工作区（Git worktree / diff / PR）、任务委派、中英文切换、自行升级，以及左侧功能导航栏、双栏群聊/单聊聊天工作台、QQ/微信聊天窗口风格、白天/夜间主题和移动端布局。
@@ -361,7 +361,7 @@ bridge 只绑定 `127.0.0.1`，不把 API key 放前端；外部 endpoint 目前
 - 面板显示文件/增删行、diff、运行中实时 Agent 输出、测试输出和失败/review 原因；
 - 人工审核后提交；可推送 feature branch；安装 `gh` 后可创建 PR。
 
-内置模型使用 `native_coder.py` 的 list/read/search/write/run_tests/finish 工具循环真实读写 worktree；从任务启动的 run 会在提交/推送后自动写回任务汇报并置为待验收。模型服务不可用时才需要自定义 CLI。提交策略支持 **审核后提交** 和 **门禁通过后自动提交**（自动提交也不会自动 push）。完整操作、API、安全边界和与 T3 Code 的差异见 [代码工作区](docs/CODE_WORKSPACE.md)。
+内置模型使用 `native_coder.py` 的 list/read/search/write/run_tests/finish 工具循环真实读写 worktree；从任务启动的 run 会在提交/推送后自动写回任务汇报并置为待验收。待审核/失败 run 可以在反馈框写意见，从隐藏 checkpoint 继续，新 run 只显示增量 diff。模型服务不可用时才需要自定义 CLI。提交策略支持 **审核后提交** 和 **门禁通过后自动提交**（自动提交也不会自动 push）。完整操作、API、安全边界和与 T3 Code 的差异见 [代码工作区](docs/CODE_WORKSPACE.md)。
 
 ## 从 ClawChat 迁入历史与 Agent 身份（可选）
 
@@ -591,7 +591,7 @@ MCP 和配对码、模型 API 一样，是外部 Agent 的连接方式之一；B
 | [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | 每 thread worktree、diff 审阅、commit/push/PR、权限模式、远程客户端 | Code Workspace 已补 worktree/diff/commit/push/PR 与 review/auto 策略；远程/手机、多仓库、终端和 workflow 仍未做，见 [差异表](docs/CODE_WORKSPACE.md) |
 | [BloopAI/vibe-kanban](https://github.com/BloopAI/vibe-kanban) | issue 看板、workspace branch/terminal/dev server、diff 评论、app preview、PR | 任务板/worktree/diff/PR 已有；终端、dev server、preview、inline 评论未做 |
 | [smtg-ai/claude-squad](https://github.com/smtg-ai/claude-squad) | tmux 多会话、auto-accept、独立 workspace、review/push | worktree/审核/推送已有；PTY/tmux 交互会话未做 |
-| [cline/cline](https://github.com/cline/cline) / [block/goose](https://github.com/block/goose) | checkpoint/undo、实时命令输出、MCP 工具生态、ACP | 命令输出/diff/MCP 已有；checkpoint/rewind 与 ACP 未做 |
+| [cline/cline](https://github.com/cline/cline) / [block/goose](https://github.com/block/goose) | checkpoint/undo、实时命令输出、MCP 工具生态、ACP | 命令输出/diff/MCP/checkpoint continue 已有；逐工具 rewind 与 ACP 未做 |
 | [Aider-AI/aider](https://github.com/Aider-AI/aider) | repo map、lint/test、git diff | 文件/行号/diff 证据和 verification 检查 |
 | [SWE-agent/SWE-agent](https://github.com/SWE-agent/SWE-agent) | Agent-Computer Interface、trajectory | 结构化行动轨迹与 tool/file 证据链 |
 
@@ -984,7 +984,7 @@ bash scripts/global-check.sh --no-browser
 - 发布清单：[docs/OPEN_SOURCE_CHECKLIST.md](docs/OPEN_SOURCE_CHECKLIST.md)
 - Roadmap / 已知缺口：[docs/ROADMAP.md](docs/ROADMAP.md)
 
-仓库已经公开；当前版本 `1.34.0`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
+仓库已经公开；当前版本 `1.35.0`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
 
 ## 已知限制
 
@@ -996,7 +996,7 @@ bash scripts/global-check.sh --no-browser
 - 外部 Agent 的任务委派是**拉取式 + 自报完成**：bridge 不会主动推送 webhook，完成证据由外部 Agent 自报，未经过本地评审；未验证的基础工作会保留为风险/遗漏。
 - ClawChat 迁移只复制历史、成员、身份和工作区路径；**不会启动** ClawChat 的本地 Agent 进程，也不复制访问令牌或附件本体（媒体保留原 URL）。「本地代答」消息明确署名本地助手，不是真实 Agent 的工作记录。
 - 代码工作区目前只做本地 Git 与 `gh` PR：没有远程/手机控制、多仓库项目、内嵌终端/浏览器、T3 workflow 脚本，也没有各 provider 的原生权限协议。它不自动 merge 用户当前分支。
-- 内置模型生成是受控的读/搜/写/跑测试工具循环，不是完整 IDE Agent：没有实时 PTY、应用预览、inline diff 评论、checkpoint/rewind、多仓库、远程/手机、源码托管账号集成或 T3 workflow 脚本。
+- 内置模型生成是受控的读/搜/写/跑测试工具循环，不是完整 IDE Agent：没有实时 PTY、应用预览、inline diff 评论、逐工具 rewind（checkpoint/continue 是审阅节点快照）、多仓库、远程/手机、源码托管账号集成或 T3 workflow 脚本。
 - Assignment 绑定当前场景和 `runId`；新运行不会自动套用旧运行的委派结果。
 - 一人公司的任务自动派发，但真实完成仍需要绑定角色并连接执行 Agent；模型 API Agent 只做单次调用，不参与任务房间。
 - SSE 是 localhost 实时流，没有鉴权；公司数据保存在 `~/.agent-office/bridge-state.json`。

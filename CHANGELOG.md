@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [1.35.0] - 2026-12-08
+
+### Added
+- **Checkpoint / continue for Code Workspace**: a waiting or failed run can be snapshotted into a hidden Git ref (`refs/agent-office/checkpoints/<run>`) without staging the real index or changing the approval hashes. The operator can add review feedback and start a new run from that checkpoint; the new run shows only the incremental diff and keeps the same mission/task, executor, test command and permission policy.
+- **Review feedback in the run drawer**: the Code Workspace detail now exposes a feedback box and **Continue with feedback** action. The backend stores the checkpoint commit/ref and links the parent run to its continuation.
+
+### Fixed
+- **Live output now appears while the agent is still running**: the runner reads with `read1()` instead of `read(4096)`, so a small first line is not held until 4 KB or process exit makes the “LIVE OUTPUT” panel look dead.
+- **Review feedback is no longer truncated away**: continuation reserves the feedback budget before trimming a long parent prompt, so a 12 KB task brief cannot silently drop the operator's requested change.
+- **Continued auto-policy runs still auto-commit**: `/code/runs/<id>/continue` passes the auto-commit callback through, matching the policy shown in the UI.
+- **Checkpoint/continue works after an agent commits its own work**: a clean worktree with `HEAD` ahead of the run base is treated as checkpointable instead of returning `no_changes`.
+
+### Verified
+- Python: `python3 -m unittest discover -s tests -v` → **243 tests**, `OK (skipped=1)`; the bridge test covers live-log timing, checkpoint creation, feedback preservation with a 12 KB parent prompt, continuation after an agent commit, and auto-policy inheritance.
+- Browser: `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **38/38** browser pages, including `dev-code.html` feedback/continue and the mobile chat layout check.
+- The checkpoint uses a throw-away Git index, so the original run's real index, porcelain and approval hashes stay unchanged.
+
+### Still not 9.8
+- Checkpoints are per review step, not per native tool turn; there is still no interactive PTY, inline line comments, app preview, remote/mobile, multi-repo or workflow DSL.
+
 ## [1.34.0] - 2026-12-08
 
 ### Added

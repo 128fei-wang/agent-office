@@ -76,7 +76,10 @@ def _shell(cmd, cwd, timeout, env=None, on_spawn=None, log_path=None):
     def reader():
         try:
             while True:
-                chunk = proc.stdout.read(4096)
+                # read1() returns as soon as any bytes are available; read(n)
+                # would block until n bytes or EOF and make the live log look
+                # dead for agents that print a little and then think.
+                chunk = proc.stdout.read1(4096)
                 if not chunk:
                     break
                 chunks.append(chunk)

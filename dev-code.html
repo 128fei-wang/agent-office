@@ -67,6 +67,8 @@
     check('test output rendered',/Ran 3 tests/.test($('#codeMain').textContent));
     check('agent output rendered',/patched login.css/.test($('#codeMain').textContent));
     check('approve action',!!$('[data-code-action="commit"]'));
+    check('feedback box',!!$('#codeFeedback'));
+    check('continue action',!!$('[data-code-action="continue"]'));
     const back=$('[data-code-back]');
     if(back){back.click();await wait(300);}
     check('back returns to workspace',/启动 Agent/.test($('#codeMain').textContent));

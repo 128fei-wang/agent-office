@@ -237,13 +237,17 @@ pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radi
     f.style.width='430px';f.style.height='900px';
     w.dispatchEvent(new w.Event('resize'));
     await wait(250);
-    const mobileRect=$('.chat-window')?$('.chat-window').getBoundingClientRect():null;
-    check('mobile full-screen chat',!!mobileRect&&mobileRect.width<=432&&mobileRect.height>=895,
-      mobileRect?Math.round(mobileRect.width)+'x'+Math.round(mobileRect.height):'missing');
+    const mobileWin=$('.chat-window.chat-hub');
+    const vw=w.innerWidth, vh=w.innerHeight;
+    check('mobile full-screen chat',!!mobileWin&&mobileWin.offsetWidth>=vw-1&&mobileWin.offsetHeight>=vh-1,
+      mobileWin?mobileWin.offsetWidth+'x'+mobileWin.offsetHeight+' viewport '+vw+'x'+vh:'missing');
     check('mobile thread hides rail',!!$('.chat-side')&&w.getComputedStyle($('.chat-side')).display==='none');
     const mobileComposer=$('.chat-composer-wrap');
-    check('mobile composer inside viewport',!!mobileComposer&&mobileComposer.getBoundingClientRect().bottom<=903,
-      mobileComposer?Math.round(mobileComposer.getBoundingClientRect().bottom):'missing');
+    const chatMain=$('.chat-main');
+    const composerFits=!!mobileComposer&&!!chatMain&&
+      mobileComposer.offsetTop+mobileComposer.offsetHeight<=chatMain.clientHeight+1;
+    check('mobile composer inside viewport',composerFits,
+      mobileComposer&&chatMain?(mobileComposer.offsetTop+mobileComposer.offsetHeight)+'/'+chatMain.clientHeight:'missing');
     shell.close();
     await wait(120);
     check('hub closes',!$('.chat-hub')&&$('#chatHubRoot').hidden);

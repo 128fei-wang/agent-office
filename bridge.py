@@ -6272,6 +6272,11 @@ class Handler(BaseHTTPRequestHandler):
                     result = CODE_WORKSPACES.pr_run(run_id, body)
                     self.send_json({"ok": True, **result})
                     return
+                if action == "continue":
+                    result = CODE_WORKSPACES.continue_run(
+                        run_id, body, auto_callback=_code_auto_merge)
+                    self.send_json({"ok": True, **result}, 201)
+                    return
                 if action == "stop":
                     if not run.get("runnerRunId"):
                         self.send_json({"error": "runner has not produced a run yet",

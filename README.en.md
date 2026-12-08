@@ -10,7 +10,7 @@
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.34.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.35.0-55d6c2.svg)
 
 > **Watch an AI team get work done.**<br>
 > Who's on it · How far · What shipped.
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.34.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.35.0</a>
 </p>
 
 A zero-dependency, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, a Git worktree code workspace (diff / commit / push / PR), task delegation, real-time chat, bilingual UI, self-update, a left function navigation rail, a two-pane group/DM chat workspace with QQ/WeChat styles, day/night themes and a mobile layout.
@@ -312,7 +312,7 @@ Open the feature drawer → **Code workspace**, or use `?code=1`; **Code run** i
 - shows file/add/delete counts, the diff, live agent output while running, test output, failure and review reasons;
 - commits after human review, pushes the feature branch, and opens a PR when `gh` is installed and authenticated.
 
-The built-in model uses `native_coder.py` with list/read/search/write/run_tests/finish tools to edit the worktree for real. Runs started from a task write a structured report back and move the task to review after commit/push. Commit policy supports **review before commit** and **auto-commit when gates pass** (auto-commit never auto-pushes). See [Code workspace](docs/CODE_WORKSPACE.md) for the workflow, API, safety boundaries and the remaining T3 Code gaps.
+The built-in model uses `native_coder.py` with list/read/search/write/run_tests/finish tools to edit the worktree for real. Runs started from a task write a structured report back and move the task to review after commit/push. A waiting/failed run can continue from a hidden checkpoint with review feedback; the new run shows only the incremental diff. Commit policy supports **review before commit** and **auto-commit when gates pass** (auto-commit never auto-pushes). See [Code workspace](docs/CODE_WORKSPACE.md) for the workflow, API, safety boundaries and the remaining T3 Code gaps.
 
 ## Import ClawChat history and agent identities (optional)
 
@@ -660,7 +660,7 @@ The full self-check suite covers 38 logical browser runs: 35 dev pages (`dev-pix
 - External task delegation is **pull-based and self-reported**: the bridge does not push a webhook, and external completion bypasses local review. Unverified checks remain as risk/missed audit gaps.
 - ClawChat migration copies history, members, identities and workspace paths only. It **does not start** ClawChat's local agent processes and does not copy access tokens or attachment bytes (media keeps its original URL). A local-assistant reply is explicitly labelled and is not a real agent's work record.
 - Code Workspace is local Git + optional `gh` PR only. It has no remote/mobile control, multi-repo projects, embedded terminal/browser or T3-style workflow scripts, and does not implement each provider's native permission protocol. It never auto-merges the user's current branch.
-- Built-in Code Workspace generation is a bounded read/search/write/run-tests tool loop, not a full IDE agent. It has no live PTY terminal, app preview, inline diff comments, checkpoint/rewind, multi-repo projects, remote/mobile clients, source-host account integrations or T3-style workflow scripts.
+- Built-in Code Workspace generation is a bounded read/search/write/run-tests tool loop, not a full IDE agent. It has no live PTY terminal, app preview, inline diff comments, per-tool rewind (checkpoint/continue is a review-step snapshot), multi-repo projects, remote/mobile clients, source-host account integrations or T3-style workflow scripts.
 - Assignments are scoped to the current scenario and `runId`; a new run does not automatically reuse old delegation results.
 - The one-person company auto-dispatches tasks, but real completion requires binding a worker agent. Model API agents are one-shot and excluded from task rooms.
 - SSE is a localhost stream by default; remote mode requires a bridge token and can use TLS, but there is no per-user identity model. Company data lives in `~/.agent-office/bridge-state.json`.

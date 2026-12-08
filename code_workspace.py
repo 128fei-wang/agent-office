@@ -24,6 +24,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -61,6 +62,39 @@ def _safe_remote(value):
     if not re.fullmatch(r"[A-Za-z0-9._-]+", remote):
         raise CodeWorkspaceError("remote name is invalid", "bad_remote", 400)
     return remote
+
+
+def _compose_prompt(prompt, feedback="", comments=None, limit=12000):
+    """Build a continuation prompt without truncating the reviewer's feedback.
+
+    ``start_run`` caps prompts at 12 KB. Appending feedback first and slicing
+    afterwards would silently drop it for long task briefs, so reserve the
+    tail budget up front and trim the old prompt instead.
+    """
+    base = _text(prompt, limit)
+    feedback = _text(feedback, 6000)
+    notes = []
+    for comment in (comments or [])[:40]:
+        if not isinstance(comment, dict):
+            continue
+        body = _text(comment.get("body"), 2000)
+        if not body:
+            continue
+        notes.append("- %s:%s (%s): %s" % (
+            _text(comment.get("file"), 300), comment.get("line") or 0,
+            "old" if comment.get("side") == "old" else "new", body))
+    tail = ""
+    if feedback:
+        tail += "\n\nReview feedback:\n" + feedback
+    if notes:
+        tail += "\n\nInline review comments:\n" + "\n".join(notes)
+    if not tail:
+        return base[:limit]
+    if len(tail) >= limit:
+        # Feedback is first in the tail, so truncation keeps the actionable
+        # review request and only drops older inline comments.
+        return tail[:limit]
+    return base[:limit - len(tail)] + tail
 
 
 class CodeWorkspaceStore:
@@ -486,6 +520,11 @@ class CodeWorkspaceStore:
             "autoError": run.get("autoError") or "",
             "log": run.get("log") or "",
             "agentLog": run.get("agentLog") or "",
+            "checkpointRef": run.get("checkpointRef") or "",
+            "checkpointCommit": run.get("checkpointCommit") or "",
+            "checkpointAt": run.get("checkpointAt") or "",
+            "continuedBy": run.get("continuedBy") or "",
+            "continuedAt": run.get("continuedAt") or "",
         }
 
     def find_by_runner_run(self, runner_run_id):
@@ -494,6 +533,120 @@ class CodeWorkspaceStore:
                 if run.get("runnerRunId") == runner_run_id:
                     return self._public_run(run)
         return None
+
+    def snapshot(self, run_id):
+        """Create a hidden checkpoint commit without moving the run's HEAD.
+
+        The commit contains the current worktree state and is referenced under
+        ``refs/agent-office/checkpoints/<run>``. It lets the operator continue
+        from a reviewed state without committing to the feature branch or
+        invalidating the run's approval hashes.
+        """
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError("run not found", "not_found", 404)
+            self._reconcile(run)
+            worktree = Path(run.get("worktree") or "")
+            if not worktree.is_dir():
+                raise CodeWorkspaceError("worktree is missing", "worktree_missing", 409)
+            status = self._git(worktree, "status", "--porcelain")
+            head = self._git(worktree, "rev-parse", "HEAD").stdout.strip()
+            base_head = str(run.get("baseCommit") or "").strip()
+            # An agent may commit its own work, leaving a clean worktree and a
+            # HEAD ahead of the run base. That still has a reviewable diff and
+            # must be checkpointable; only a clean worktree at the base is
+            # genuinely empty.
+            if not status.stdout.strip() and (not base_head or head == base_head):
+                raise CodeWorkspaceError("run has no changes to checkpoint",
+                                         "no_changes", 409)
+            # Snapshot through a throw-away index so the run's real index and
+            # porcelain/diff hashes remain exactly what the approval bound.
+            tmp_index = Path(tempfile.mktemp(prefix="ao-checkpoint-index-"))
+            env = os.environ.copy()
+            env["GIT_INDEX_FILE"] = str(tmp_index)
+            try:
+                def git_index(*args):
+                    return subprocess.run(
+                        ["git", "-C", str(worktree), *args], env=env,
+                        capture_output=True, text=True, timeout=30)
+                read = git_index("read-tree", "HEAD")
+                if read.returncode != 0:
+                    raise CodeWorkspaceError("git read-tree failed: " +
+                                             (read.stderr or "")[:300],
+                                             "checkpoint_failed", 500)
+                added = git_index("add", "-A")
+                if added.returncode != 0:
+                    raise CodeWorkspaceError("git add failed: " +
+                                             (added.stderr or "")[:300],
+                                             "checkpoint_failed", 500)
+                tree = git_index("write-tree")
+                if tree.returncode != 0:
+                    raise CodeWorkspaceError("git write-tree failed: " +
+                                             (tree.stderr or "")[:300],
+                                             "checkpoint_failed", 500)
+                commit = git_index(
+                    "-c", "user.name=Agent Office",
+                    "-c", "user.email=agent-office@localhost",
+                    "commit-tree", tree.stdout.strip(), "-p", "HEAD",
+                    "-m", "agent-office checkpoint " + run_id)
+                if commit.returncode != 0:
+                    raise CodeWorkspaceError("git commit-tree failed: " +
+                                             (commit.stderr or "")[:300],
+                                             "checkpoint_failed", 500)
+            finally:
+                try:
+                    tmp_index.unlink()
+                except OSError:
+                    pass
+            ref = "refs/agent-office/checkpoints/" + run_id
+            updated = self._git(worktree, "update-ref", ref, commit.stdout.strip())
+            if updated.returncode != 0:
+                raise CodeWorkspaceError("git update-ref failed: " +
+                                         (updated.stderr or "")[:300], "checkpoint_failed", 500)
+            run["checkpointRef"] = ref
+            run["checkpointCommit"] = commit.stdout.strip()
+            run["checkpointAt"] = _now()
+            run["updatedAt"] = _now()
+            self._save()
+            return self._public_run(run)
+
+    def continue_run(self, run_id, body=None, auto_callback=None):
+        """Fork a new run from a checkpoint of the selected run."""
+        body = body if isinstance(body, dict) else {}
+        with self.lock:
+            parent = self._find_run(run_id)
+            if not parent:
+                raise CodeWorkspaceError("run not found", "not_found", 404)
+            workspace = self._find_workspace(parent.get("workspaceId") or "")
+            if not workspace:
+                raise CodeWorkspaceError("workspace not found", "not_found", 404)
+            snapshot = self.snapshot(run_id)
+            prompt = _text(body.get("prompt"), 12000) or parent.get("prompt") or ""
+            feedback = _text(body.get("feedback"), 6000)
+            prompt = _compose_prompt(prompt, feedback,
+                                     parent.get("reviewComments") or [])
+            new_body = {
+                "prompt": prompt,
+                "base": snapshot.get("checkpointCommit") or snapshot.get("checkpointRef"),
+                "executor": parent.get("executor") or "cli",
+                "providerId": parent.get("providerId") or "",
+                "agentCmd": parent.get("agentCmd") or "",
+                "testCommand": parent.get("testCommand") or "",
+                "permission": parent.get("permission") or "review",
+                "missionId": parent.get("missionId") or "",
+                "taskId": parent.get("taskId") or "",
+            }
+            new_body.update({key: value for key, value in body.items()
+                             if key in ("executor", "providerId", "agentCmd",
+                                        "testCommand", "permission") and value})
+            created = self.start_run(workspace["id"], new_body,
+                                     auto_callback=auto_callback)
+            parent["continuedBy"] = created.get("id")
+            parent["continuedAt"] = _now()
+            self._save()
+            return {"run": created, "parentId": run_id,
+                    "checkpoint": snapshot.get("checkpointCommit") or ""}
 
     def mark_committed(self, run_id, merge_commit=""):
         with self.lock:

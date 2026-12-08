@@ -473,6 +473,9 @@
       if (run.status === "waiting_approval") actions.push(
         '<button type="button" class="code-primary" data-code-action="commit">' +
         esc(this.t("审核通过并提交", "Approve & commit")) + '</button>');
+      if (run.status === "waiting_approval" || run.status === "failed") actions.push(
+        '<button type="button" class="code-ghost" data-code-action="continue">' +
+        esc(this.t("带反馈继续", "Continue with feedback")) + '</button>');
       if (run.committedAt && !run.pushedAt) actions.push(
         '<button type="button" class="code-primary" data-code-action="push">' +
         esc(this.t("推送分支", "Push branch")) + '</button>');
@@ -497,6 +500,11 @@
         (run.reviewReason ? '<div class="code-alert review"><b>' + esc(this.t("需要人工复核", "Needs review")) +
           '</b> ' + esc(run.reviewReason) + '</div>' : "") +
         (run.autoError ? '<div class="code-alert review"><b>auto</b> ' + esc(run.autoError) + '</div>' : "") +
+        ((run.status === "waiting_approval" || run.status === "failed") ?
+          '<label class="code-feedback"><span>' + esc(this.t("审阅反馈", "Review feedback")) +
+          '</span><textarea id="codeFeedback" rows="2" placeholder="' +
+          esc(this.t("例如：保留现有 API，补一个边界测试，再继续。",
+            "e.g. keep the API, add an edge-case test and continue.")) + '"></textarea></label>' : "") +
         '<div class="code-actions">' + actions.join("") + '</div>' +
         '<div class="code-detail-grid"><section class="code-panel"><div class="code-panel-kicker">DIFF</div>' +
         diffHTML(run.diff) + '</section><section class="code-panel code-side-detail">' +
@@ -579,6 +587,10 @@
       this.busy = true;
       try {
         let body = {};
+        if (action === "continue") {
+          const feedback = this.root.querySelector("#codeFeedback");
+          body = { feedback: feedback ? feedback.value.trim() : "" };
+        }
         if (action === "push") {
           const workspace = this.selectedWorkspace();
           body = { remote: (workspace && workspace.remote) || "origin" };
@@ -586,9 +598,17 @@
         if (action === "pr") {
           body = { title: (this.detail && this.detail.prompt || "").slice(0, 120) };
         }
-        await this.api("/code/runs/" + encodeURIComponent(this.selectedRunId) + "/" + action, {
+        const result = await this.api("/code/runs/" + encodeURIComponent(this.selectedRunId) + "/" + action, {
           method: "POST", body: JSON.stringify(body)
         });
+        if (action === "continue" && result.run) {
+          this.selectedRunId = result.run.id;
+          this.detail = result.run;
+          await this.loadRuns();
+          await this.refreshRun();
+          this.toast(this.t("已从 checkpoint 继续", "Continued from checkpoint"));
+          return;
+        }
         await this.refreshRun();
         await this.loadRuns();
         if (this.context && this.renderer && this.renderer.missions &&

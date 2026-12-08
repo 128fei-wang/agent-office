@@ -157,6 +157,10 @@
 .code-alert { margin-top: 10px; border-radius: 8px; padding: 9px 11px; font-family: var(--mono); font-size: 9px; line-height: 1.5; }
 .code-alert.fail { background: rgba(120, 30, 34, 0.18); color: var(--code-red); }
 .code-alert.review { background: rgba(240, 200, 120, 0.08); color: var(--code-amber); }
+.code-feedback { display: flex; flex-direction: column; gap: 5px; margin: 12px 0 0; }
+.code-feedback span { color: var(--code-muted); font-family: var(--mono); font-size: 8px; text-transform: uppercase; }
+.code-feedback textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--code-line); border-radius: 8px; background: rgba(3, 8, 12, 0.55); color: var(--code-text); font: 11px/1.5 var(--mono); padding: 8px 10px; resize: vertical; outline: none; }
+.code-feedback textarea:focus { border-color: rgba(126, 215, 255, 0.5); }
 .code-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 13px 0 15px; }
 .code-detail-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(260px, 0.55fr); gap: 13px; }
 .code-diff, .code-output {

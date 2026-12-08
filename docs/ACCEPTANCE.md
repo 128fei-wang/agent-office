@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.34.0 · 更新：2026-12-08
+> 版本：1.35.0 · 更新：2026-12-08
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,14 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.35.0 验收证据（2026-12-08）
+
+- **范围**：待审核/失败 run 的隐藏 Git checkpoint、审阅反馈、从 checkpoint 继续、增量 diff、任务/执行器/测试命令继承；并修复 live log 缓冲、长 prompt 反馈被截断、auto 策略未继承、Agent 自行 commit 后无法 checkpoint 四个执行面问题。
+- **Python**：`python3 -m unittest discover -s tests -v` → **243 tests**, `OK (skipped=1)`；bridge 集成测试断言 live log 在进程结束前出现、checkpoint 创建、12 KB prompt 下反馈仍保留、continue 子 run、增量 diff、Agent 自行 commit 后继续、auto 策略子 run 自动提交。
+- **浏览器**：`dev-code.html` 校验反馈框与「带反馈继续」；`ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 轮通过**，每轮 **38/38** 个逻辑自检页（移动端聊天布局自检改为按实际视口和布局尺寸断言，避免动画首帧的缩放造成误报）。
+- **安全**：checkpoint 使用临时 Git index，不改真实 index、HEAD 或原 run 的 diff/approval hash；继续操作仍要经过 runner 门禁。
+- **边界**：checkpoint 是审阅节点，不是每个原生工具 turn 的自动快照；PTY/inline 评论/app preview/远程等仍未做。
 
 ## 1.34.0 验收证据（2026-12-08）
 
