@@ -8,17 +8,21 @@
 
 1. 打开左侧功能抽屉 → **代码工作区**，或访问 `?code=1`。
 2. 添加一个本机 Git 仓库的**绝对路径**。只接受真实 Git 仓库，不会改动当前工作区。
-3. 填任务描述和 Agent 命令。任务描述通过环境变量 `$AGENT_OFFICE_PROMPT`
-   传给命令，例如：
+3. 选择执行方式：
+   - **内置模型（无需安装 CLI）**：使用本机已配置的模型服务（默认 NVIDIA NIM），
+     由 `native_coder.py` 通过 list/read/search/write/run_tests/finish 工具循环
+     真实读写 worktree 文件；没有 API Key 时才需要改用自定义 CLI。
+   - **自定义 Agent CLI**：填命令，任务描述通过 `$AGENT_OFFICE_PROMPT` 注入，例如：
 
-   ```bash
-   claude -p "$AGENT_OFFICE_PROMPT"
-   # 或
-   codex exec "$AGENT_OFFICE_PROMPT"
-   ```
+     ```bash
+     claude -p "$AGENT_OFFICE_PROMPT"
+     # 或
+     codex exec "$AGENT_OFFICE_PROMPT"
+     ```
 
 4. 可选填测试命令（runner 只接受 unittest / pytest / Node test / npm test /
-   make test 等允许列表）和基线 ref（默认仓库当前分支）。
+   make test 等允许列表）和基线 ref（默认仓库当前分支）。内置模型模式会在
+   `run_tests` 工具中复用同一个测试命令。
 5. 选择提交策略：
    - **审核后提交**：Agent 和测试结束后停在待审核，人工看 diff 后点提交。
    - **门禁通过后自动提交**：四道门禁通过且无需人工复核时，bridge 自动提交
@@ -30,8 +34,9 @@
 
 - **独立 worktree**：每个 run 从固定 base commit 创建分支 `ao/cr-*`，源仓库
   当前 checkout 不变；失败或实验不会污染主工作区。
-- **证据归 bridge**：diff、测试输出、退出码和 receipt 由 `runner.py` 采集，
-  Agent 自报不作为通过依据。
+- **两种真实执行方式**：内置模型用本机 provider API 直接生成/修改文件；
+  自定义 CLI 运行 Claude Code/Codex 等已安装的 Agent。两者都由 `runner.py`
+  采集 diff、测试输出、退出码和 receipt，Agent 自报不作为通过依据。
 - **四道门禁**：退出码、非空 diff、测试真实通过、文件范围/测试钉扎；需要
   人工时停在 `waiting_approval`。
 - **提交流程**：审核通过后由 bridge 在 worktree 中 `git add -A` + `git commit`，
@@ -40,6 +45,19 @@
 - **PR**：`gh pr create --head <branch>`；只在用户点击时执行。
 - **状态可观测**：面板显示队列/执行/待审核/失败/已提交，diff 文件统计、
   测试输出、Agent 终端输出、失败原因和 review reason。
+
+## 同类工具扫描（2026-12-08）
+
+| 工具 | 值得借鉴的能力 | Agent Office 当前状态 |
+| --- | --- | --- |
+| [Vibe Kanban](https://github.com/BloopAI/vibe-kanban) | kanban issue、每 workspace branch/terminal/dev server、inline diff 评论、内置 app preview、PR/merge | 已有任务板、worktree、diff、PR；**缺**内嵌终端、dev server、app preview、inline 评论 |
+| [Claude Squad](https://github.com/smtg-ai/claude-squad) | tmux 会话、auto-accept、独立 git workspace、review/checkout/push | worktree/审核/推送已有；**缺** PTY/tmux 交互会话 |
+| [OpenHands Agent Canvas](https://github.com/OpenHands/OpenHands) | 本地/远程/云 backend、automations、多 Agent、任意 LLM | 本地模型/CLI 与 MCP 已有；**缺**远程/云 backend、可视化 automation builder |
+| [goose](https://github.com/block/goose) | MCP 工具、85+ provider、ACP、可扩展 runtime | providers/MCP/工具循环已有；**缺** ACP 接入与完整工具生态 |
+| [Cline](https://github.com/cline/cline) | 项目级编辑、实时命令输出、checkpoint/undo、diff review、定时 routines | diff/命令输出/测试已有；**缺** checkpoint/rewind 与可视化 routine |
+| [T3 Code](https://github.com/pingdotgg/t3code) | 每 thread worktree、diff/PR、权限模式、桌面/Web/手机、workflow | worktree/diff/commit/push/PR、内置模型已有；**缺**远程/手机、workflow DSL、终端/浏览器 |
+
+取舍：不直接嵌这些运行时（它们需要 Node/Rust/Docker 或云端服务），而是把最能提升「真实交付」的原语做成本地零依赖版本；没有做的能力在 UI 里不放空按钮。
 
 ## 与 T3 Code 的差异（已补齐 / 仍未补齐）
 
@@ -63,6 +81,7 @@
 - Agent 命令是用户显式配置的本地 shell 命令，拥有该用户权限；Code Workspace
   不是 OS 级恶意 Agent 沙箱。runner 的 git shim 会拦截配合型 Agent 的
   `push` / `reset --hard` / `update-ref` 并留痕。
+- 内置模型的写文件工具只接受 worktree 内相对路径，拒绝 `.git` 和路径逃逸；它只能执行用户配置的 allowlist 测试命令，不能任意 shell。
 - 测试命令受 runner allowlist 限制；0 个测试通过不算通过。
 - 推送和 PR 永远需要单独点击，不会在 Agent 结束时自动执行。
 - Code Workspace 元数据保存在 `~/.agent-office/code-workspaces.json`（0600）；
@@ -78,8 +97,10 @@
 GET  /code/workspaces
 POST /code/workspaces              { path, name? }
 GET  /code/runs?workspaceId=...
-POST /code/runs                    { workspaceId, prompt, agentCmd, testCommand?,
-                                     base?, permission: "review"|"auto" }
+POST /code/runs                    { workspaceId, prompt,
+                                     executor: "native"|"cli", providerId?,
+                                     agentCmd?, testCommand?, base?,
+                                     permission: "review"|"auto" }
 GET  /code/runs/<id>
 POST /code/runs/<id>/commit
 POST /code/runs/<id>/push          { remote? }
@@ -89,8 +110,8 @@ POST /code/runs/<id>/stop
 
 ## 测试
 
-- `tests/test_bridge.py` 覆盖：worktree 隔离、diff 采集、审核提交、自动提交、
-  推送到本地 bare remote。
+- `tests/test_bridge.py` 覆盖：worktree 隔离、diff/Agent 输出采集、审核提交、自动提交、
+  推送到本地 bare remote；`tests/test_native_coder.py` 覆盖内置模型写文件与路径逃逸。
 - `dev-code.html` 用 mock API 验证面板的仓库列表、启动表单、run 详情、diff、
   测试输出、审核按钮、返回和关闭。
 - 全量检查仍使用 `scripts/deep-check.sh`；它会使用临时 state，不读写真实

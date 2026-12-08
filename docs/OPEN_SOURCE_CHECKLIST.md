@@ -11,7 +11,7 @@
 - `.github/workflows/pages.yml` (optional static UI demo; the bridge is local-only)
 - issue templates + PR template
 - screenshots in `docs/screenshots/`
-- `clawchat_migrate.py`, `agent_office_connect.py`, `migrate-clawchat.sh` + `docs/CLAWCHAT_MIGRATION.md`; `code_workspace.py` + `docs/CODE_WORKSPACE.md`
+- `clawchat_migrate.py`, `agent_office_connect.py`, `migrate-clawchat.sh` + `docs/CLAWCHAT_MIGRATION.md`; `code_workspace.py`, `native_coder.py` + `docs/CODE_WORKSPACE.md`
 - `tests/test_bridge.py` (bridge integration tests)
 - `tests/test_updater.py` (self-update unit tests)
 - `tests/test_missions.py` (mission planning, reports, approvals and file extraction)
@@ -28,7 +28,7 @@
 4. Add topics:
    `agents`, `multi-agent`, `observability`, `llm`, `agentops`, `opentelemetry`, `simulation`, `pixel-art`, `local-first`, `one-person-company`, `group-chat`, `i18n`, `nvidia-nim`, `clawchat`.
 5. Upload `assets/brand/og-image.png` as the social preview (or `docs/screenshots/office.jpg` for a product screenshot).
-6. Tag releases and publish notes from `CHANGELOG.md` (currently `v1.31.0`).
+6. Tag releases and publish notes from `CHANGELOG.md` (currently `v1.32.0`).
 7. Enable Issues and Discussions (recommended).
 8. Enable GitHub Pages with **Source: GitHub Actions** if you want a live UI demo
    (the static office works; external-agent pairing needs a local bridge).

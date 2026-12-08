@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [1.32.0] - 2026-12-08
+
+### Added
+- **Built-in real code generation**: Code Workspace now has a native executor that does not require an installed coding-agent CLI. `native_coder.py` calls the configured OpenAI-compatible model (NVIDIA NIM by default) in a bounded tool loop with `list_files`, `read_file`, `search`, `write_file`, `run_tests` and `finish`; it edits only the isolated worktree, then the existing runner collects the real diff, agent output and test evidence. The UI lets users choose **Built-in model** or **Custom agent CLI** per run.
+- **Native generation tests**: unit tests verify real file writes and path-escape rejection against a fake provider; a bridge integration test starts a native run, generates `native.txt`, captures agent output and stops at human review. A real NVIDIA NIM run was also exercised locally to create `hello.py` in a throw-away worktree.
+- **Productivity gap review**: compared Vibe Kanban, Claude Squad, OpenHands Agent Canvas, goose, Cline and T3 Code; documented adopted capabilities and remaining gaps in `docs/CODE_WORKSPACE.md` (live terminal, app preview, inline diff comments, checkpoints, remote/mobile, multi-repo, workflow DSL, source-host integrations).
+
+### Fixed
+- **Code Workspace required a CLI before it could generate anything**: the previous version could orchestrate an Agent command but could not edit code on a machine with only a model key. The native executor closes that dead end while keeping the same evidence and approval gates.
+- **Agent output was missing from run evidence**: `runner.py` now stores bounded agent stdout as `run_evidence(agent_output)`, and the Code Workspace detail shows it beside the diff and test output.
+
+### Verified
+- Python: `python3 -m unittest discover -s tests -v` → **243 tests**, `OK (skipped=1)`; new native-coder and bridge integration tests pass.
+- Browser: `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; every round ran **243** Python tests and **38/38** logical browser pages, including `dev-code.html` and feature-drawer entry.
+- `scripts/check.sh` and the shell/Python syntax checks include `native_coder.py`, `runner.py`, `agentdb.py`, `code_workspace.py` and the new test.
+- Real provider smoke: configured NVIDIA NIM generated `hello.py` with an `add(a, b)` function in a temporary worktree; no API key was written to the repository or logs.
+
+### Still not 9.8
+- Built-in generation is a bounded tool loop, not a full IDE agent: no live PTY terminal, app preview browser, inline diff comments, checkpoint/rewind, multi-repo projects, remote/mobile clients, source-host account integrations or T3-style workflow scripts. 9.8 remains the target, not a claim.
+
 ## [1.31.0] - 2026-12-08
 
 ### Added

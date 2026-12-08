@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -225,8 +226,17 @@ class CodeWorkspaceStore:
             repo = Path(workspace["path"])
             if not repo.is_dir():
                 raise CodeWorkspaceError("workspace repository is missing", "bad_path", 409)
+            executor = "native" if str(body.get("executor") or "") == "native" else "cli"
+            provider_id = _text(body.get("providerId") or "nvidia", 40)
             agent_cmd = _text(body.get("agentCmd"), 4000)
-            if not agent_cmd:
+            if executor == "native":
+                native = Path(__file__).resolve().parent / "native_coder.py"
+                if not native.is_file():
+                    raise CodeWorkspaceError("native coder is not installed", "native_missing", 503)
+                agent_cmd = "%s %s --provider %s" % (
+                    shlex.quote(sys.executable), shlex.quote(str(native)),
+                    shlex.quote(provider_id))
+            elif not agent_cmd:
                 raise CodeWorkspaceError("agent command is required", "agent_missing", 400)
             prompt = _text(body.get("prompt"), 12000)
             test_command = _text(body.get("testCommand"), 600)
@@ -276,6 +286,8 @@ class CodeWorkspaceStore:
                 "prompt": prompt,
                 "agentCmd": agent_cmd,
                 "testCommand": test_command,
+                "executor": executor,
+                "providerId": provider_id if executor == "native" else "",
                 "permission": permission,
                 "timeout": timeout,
                 "pid": 0,
@@ -300,6 +312,8 @@ class CodeWorkspaceStore:
             env["BRIDGE_STATE_DIR"] = str(self.state_dir)
             env["AGENT_OFFICE_PROMPT"] = prompt
             env["AGENT_OFFICE_WORKSPACE"] = str(repo)
+            if test_command:
+                env["AGENT_OFFICE_TEST_COMMAND"] = test_command
             try:
                 with open(log_path, "wb") as log:
                     proc = subprocess.Popen(
@@ -436,6 +450,8 @@ class CodeWorkspaceStore:
             "prompt": run.get("prompt") or "",
             "agentCmd": run.get("agentCmd") or "",
             "testCommand": run.get("testCommand") or "",
+            "executor": run.get("executor") or "cli",
+            "providerId": run.get("providerId") or "",
             "permission": run.get("permission") or "review",
             "createdAt": run.get("createdAt") or "",
             "startedAt": run.get("startedAt") or "",

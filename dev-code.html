@@ -51,7 +51,12 @@
     await wait(700);
     check('panel opens from feature drawer',!$('#codeRoot').hidden&&!!$('.code-window'));
     check('workspace listed',/Demo Repo/.test($('#codeWorkspaceList').textContent));
-    check('start form',!!$('#codeRunForm')&&!!$('#codeRunForm').elements.agentCmd);
+    check('start form',!!$('#codeRunForm')&&!!$('#codeRunForm').elements.executor&&!!$('#codeRunForm').elements.providerId);
+    const executor=$('#codeRunForm').elements.executor;
+    if(executor){executor.value='cli';executor.dispatchEvent(new w.Event('change',{bubbles:true}));await wait(200);}
+    check('custom CLI reveals command',!!$('#codeRunForm')&&!!$('#codeRunForm').elements.agentCmd);
+    const executor2=$('#codeRunForm').elements.executor;
+    if(executor2){executor2.value='native';executor2.dispatchEvent(new w.Event('change',{bubbles:true}));await wait(200);}
     check('run listed',/修复登录页移动端横向溢出/.test($('#codeMain').textContent));
     const row=$('[data-code-run="cr-test"]');
     check('run row clickable',!!row);

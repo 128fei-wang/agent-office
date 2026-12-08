@@ -67,8 +67,10 @@
       this.adding = false;
       this.lastFocus = null;
       this.pollTimer = null;
+      this.providers = [];
       this.form = {
-        prompt: "", agentCmd: "", testCommand: "", base: "", permission: "review"
+        prompt: "", agentCmd: "", testCommand: "", base: "", permission: "review",
+        executor: "native", providerId: "nvidia"
       };
       this.bind();
     }
@@ -146,6 +148,7 @@
         const field = event.target && event.target.getAttribute("data-code-field");
         if (field && Object.prototype.hasOwnProperty.call(self.form, field)) {
           self.form[field] = event.target.value;
+          if (field === "executor") self.renderMain();
         }
       });
       this.root.addEventListener("submit", function (event) {
@@ -196,6 +199,15 @@
       }, this) || null;
     }
 
+    nativeProviders() {
+      const ids = ["nvidia", "deepseek", "openai", "kimi", "qwen",
+        "doubao", "ollama", "workbuddy"];
+      return this.providers.filter(function (item) {
+        return (item.configured || item.detected || item.localReady) &&
+          ids.indexOf(item.id) >= 0;
+      });
+    }
+
     renderShell() {
       this.root.innerHTML =
         '<div class="code-backdrop" data-code-close></div>' +
@@ -222,6 +234,14 @@
       try {
         const data = await this.api("/code/workspaces");
         this.workspaces = data.workspaces || [];
+        try {
+          const providers = await this.api("/providers");
+          this.providers = providers.providers || [];
+          const ready = this.nativeProviders();
+          if (ready.length && !ready.some((item) => item.id === this.form.providerId)) {
+            this.form.providerId = ready[0].id;
+          }
+        } catch (err) {}
         if (this.selectedWorkspaceId && !this.workspaces.some((row) =>
           row.id === this.selectedWorkspaceId)) {
           this.selectedWorkspaceId = "";
@@ -383,9 +403,24 @@
         esc(this.t("例如：修复登录页在移动端的横向溢出，并补一个回归测试。",
           "e.g. Fix the mobile horizontal overflow on the login page and add a regression test.")) + '">' +
         esc(this.form.prompt) + '</textarea></label>' +
-        '<label><span>' + esc(this.t("Agent 命令", "Agent command")) + '</span>' +
-        '<input name="agentCmd" type="text" data-code-field="agentCmd" placeholder="claude -p &quot;$AGENT_OFFICE_PROMPT&quot;" value="' +
-        esc(this.form.agentCmd) + '" required /></label>' +
+        '<label><span>' + esc(this.t("执行方式", "Executor")) + '</span>' +
+        '<select name="executor" data-code-field="executor">' +
+        '<option value="native"' + (this.form.executor !== "cli" ? " selected" : "") + '>' +
+        esc(this.t("内置模型（无需安装 CLI）", "Built-in model (no CLI install)")) + '</option>' +
+        '<option value="cli"' + (this.form.executor === "cli" ? " selected" : "") + '>' +
+        esc(this.t("自定义 Agent CLI", "Custom agent CLI")) + '</option></select></label>' +
+        (this.form.executor === "cli" ?
+          '<label><span>' + esc(this.t("Agent 命令", "Agent command")) + '</span>' +
+          '<input name="agentCmd" type="text" data-code-field="agentCmd" placeholder="claude -p &quot;$AGENT_OFFICE_PROMPT&quot;" value="' +
+          esc(this.form.agentCmd) + '" required /></label>' :
+          '<label><span>' + esc(this.t("模型服务", "Model provider")) + '</span>' +
+          '<select name="providerId" data-code-field="providerId">' +
+          (this.nativeProviders().length ? this.nativeProviders().map((item) => {
+            return '<option value="' + esc(item.id) + '"' +
+              (item.id === this.form.providerId || (!this.form.providerId && item.default) ? " selected" : "") +
+              '>' + esc(item.name || item.id) + '</option>';
+          }).join("") : '<option value="nvidia">NVIDIA NIM</option>') +
+          '</select></label>') +
         '<div class="code-form-row"><label><span>' + esc(this.t("测试命令（可选）", "Test command (optional)")) + '</span>' +
         '<input name="testCommand" type="text" data-code-field="testCommand" placeholder="python3 -m unittest" value="' +
         esc(this.form.testCommand) + '" /></label>' +
@@ -490,15 +525,19 @@
         const body = {
           workspaceId: this.selectedWorkspaceId,
           prompt: form.elements.prompt.value.trim(),
-          agentCmd: form.elements.agentCmd.value.trim(),
+          executor: form.elements.executor.value,
+          agentCmd: form.elements.agentCmd ? form.elements.agentCmd.value.trim() : "",
           testCommand: form.elements.testCommand.value.trim(),
           base: form.elements.base.value.trim(),
           permission: form.elements.permission.value
         };
+        const provider = form.elements.providerId;
+        if (provider) body.providerId = provider.value;
         const data = await this.api("/code/runs", {
           method: "POST", body: JSON.stringify(body)
         });
-        this.form = { prompt: "", agentCmd: "", testCommand: "", base: "", permission: "review" };
+        this.form = { prompt: "", agentCmd: "", testCommand: "", base: "",
+          permission: "review", executor: "native", providerId: "nvidia" };
         await this.loadRuns();
         this.openRun(data.run.id);
         this.toast(this.t("运行已启动", "Run started"));
