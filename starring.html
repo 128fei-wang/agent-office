@@ -6,8 +6,8 @@
 <title>Agent Office · 星环大屏</title>
 <meta name="description" content="Agent Office 星环大屏：章鱼 Agent、蜘蛛快递与神经网络组成的多 Agent 作业轨道。" />
 <meta name="theme-color" content="#02060b" />
-<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.41.0" type="image/svg+xml" />
-<link rel="stylesheet" href="starring.css?v=1.41.0" />
+<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.42.0" type="image/svg+xml" />
+<link rel="stylesheet" href="starring.css?v=1.42.0" />
 </head>
 <body>
 <div class="star-shell" id="starShell">
@@ -18,7 +18,7 @@
 
   <header class="star-topbar">
     <a class="star-brand" href="index.html" title="返回 Agent Office">
-      <img src="assets/brand/agent-office-mark.svg?v=1.41.0" alt="" width="38" height="38" />
+      <img src="assets/brand/agent-office-mark.svg?v=1.42.0" alt="" width="38" height="38" />
       <span class="star-brand-copy">
         <b>AGENT OFFICE</b>
         <em>STAR RING // 星环大屏</em>
@@ -77,6 +77,7 @@
       <div class="star-queue-label"><span>BOSS GATES</span><b id="opsGates">—</b></div>
       <div class="star-gate-queue" id="starGateQueue"></div>
       <div class="star-code-list" id="starCodeList"></div>
+      <button type="button" class="star-launch-btn" id="starLaunchBtn" disabled>＋ LAUNCH RUN</button>
       <p class="star-ops-note" id="starOpsNote">CODE ORBIT = 工程舱 · APPROVAL RING = 老板门禁 · CARGO = 交付证据 · OCTOPUS / SPIDER COURIERS / NEURAL</p>
     </section>
   </aside>
@@ -111,12 +112,63 @@
     <div class="star-sync"><span id="starSync">SYNC —</span><i></i></div>
   </footer>
 
+  <div class="star-launch" id="starLaunch" hidden>
+    <section class="star-launch-panel" role="dialog" aria-modal="true" aria-labelledby="starLaunchTitle">
+      <header class="star-launch-head">
+        <div>
+          <span class="star-launch-kicker">CODE ORBIT / NEW RUN</span>
+          <h2 id="starLaunchTitle">LAUNCH RUN</h2>
+          <p>在独立 worktree 中启动 Agent；不改动当前仓库，仍走 bridge 门禁。</p>
+        </div>
+        <button type="button" class="star-launch-close" id="starLaunchClose" aria-label="关闭">×</button>
+      </header>
+      <form class="star-launch-form" id="starLaunchForm">
+        <label class="star-launch-wide"><span>WORKSPACE</span>
+          <select id="starLaunchWorkspace" required></select>
+        </label>
+        <p class="star-launch-empty" id="starLaunchEmpty" hidden>NO WORKSPACE · 先在 Code Workspace 添加一个本地 Git 仓库。</p>
+        <label class="star-launch-wide"><span>PROMPT</span>
+          <textarea id="starLaunchPrompt" rows="4" placeholder="例如：修复移动端横向溢出，并补一个回归测试。"></textarea>
+        </label>
+        <div class="star-launch-row">
+          <label><span>EXECUTOR</span>
+            <select id="starLaunchExecutor">
+              <option value="native">NATIVE MODEL</option>
+              <option value="cli">AGENT CLI</option>
+            </select>
+          </label>
+          <label id="starLaunchProviderWrap"><span>PROVIDER</span>
+            <input id="starLaunchProvider" type="text" value="nvidia" autocomplete="off" />
+          </label>
+          <label id="starLaunchAgentWrap" hidden><span>AGENT COMMAND</span>
+            <input id="starLaunchAgent" type="text" placeholder='claude -p "$AGENT_OFFICE_PROMPT"' autocomplete="off" />
+          </label>
+        </div>
+        <div class="star-launch-row">
+          <label><span>TEST COMMAND（可选）</span>
+            <input id="starLaunchTest" type="text" placeholder="python3 -m unittest" autocomplete="off" />
+          </label>
+          <label><span>POLICY</span>
+            <select id="starLaunchPermission">
+              <option value="review">REVIEW BEFORE COMMIT</option>
+              <option value="auto">AUTO COMMIT</option>
+            </select>
+          </label>
+        </div>
+        <p class="star-launch-note" id="starLaunchNote">命令通过 $AGENT_OFFICE_PROMPT 读取任务描述；运行进入 CODE ORBIT 后可继续 / 停止 / 审批。</p>
+        <div class="star-launch-actions">
+          <button type="button" class="star-action-btn ghost" id="starLaunchCancel">CANCEL</button>
+          <button type="submit" class="star-action-btn" id="starLaunchSubmit">START RUN</button>
+        </div>
+      </form>
+    </section>
+  </div>
   <div class="star-tooltip" id="starTooltip" hidden></div>
   <div class="star-loader" id="starLoader"><i></i><span>LINKING ORBITAL GRID…</span></div>
   <div class="star-toast" id="starToast" role="status" aria-live="polite"></div>
 </div>
-<script src="src/data.js?v=1.41.0"></script>
-<script src="src/starring-model.js?v=1.41.0"></script>
-<script src="src/starring.js?v=1.41.0"></script>
+<script src="src/data.js?v=1.42.0"></script>
+<script src="src/starring-model.js?v=1.42.0"></script>
+<script src="src/starring.js?v=1.42.0"></script>
 </body>
 </html>

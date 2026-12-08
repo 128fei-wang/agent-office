@@ -51,7 +51,8 @@
     mist: [], glints: [], bloom: null, bloomCtx: null, bloomBlur: null,
     bloomBlurCtx: null, bloomWide: null, bloomWideCtx: null, canBlur: true,
     bg: null, bgCtx: null, raf: 0, hudAt: 0, tickerAt: 0, loadToken: 0,
-    toastTimer: 0, tooltipEl: null, statusLine: "", frame: 0, acting: false
+    toastTimer: 0, tooltipEl: null, statusLine: "", frame: 0, acting: false,
+    workspaceList: [], launchBusy: false
   };
 
   function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, Number(n) || 0)); }
@@ -181,6 +182,7 @@
 
   async function loadCodeRuns(missionId) {
     const workspaces = await json("/code/workspaces", 5000);
+    S.workspaceList = workspaces.workspaces || [];
     const rows = [];
     await Promise.all((workspaces.workspaces || []).slice(0, 6).map(async function (workspace) {
       try {
@@ -268,6 +270,11 @@
       btn.title = live ? "切换到演示轨道" : "接入实时任务轨道";
       btn.setAttribute("aria-label", live ? "切换到演示轨道" : "接入实时任务轨道");
       btn.textContent = live ? "◌" : "◉";
+    }
+    const launch = $("starLaunchBtn");
+    if (launch) {
+      launch.disabled = !live;
+      launch.title = live ? "启动一个新的 code run" : "LIVE ORBIT required";
     }
   }
 
@@ -3345,6 +3352,132 @@
     document.querySelectorAll("[data-star-action]").forEach(function (btn) { btn.disabled = false; });
   }
 
+  function renderLaunchWorkspaces() {
+    const select = $("starLaunchWorkspace");
+    const empty = $("starLaunchEmpty");
+    const submit = $("starLaunchSubmit");
+    if (!select) return;
+    const list = S.workspaceList || [];
+    select.innerHTML = list.length ? list.map(function (workspace) {
+      return '<option value="' + esc(workspace.id) + '">' +
+        esc(short(workspace.name || workspace.id, 26)) +
+        ' · ' + esc(short(workspace.base || "HEAD", 12)) + '</option>';
+    }).join("") : '<option value="">NO WORKSPACE</option>';
+    select.disabled = !list.length;
+    if (empty) empty.hidden = !!list.length;
+    if (submit) submit.disabled = !list.length;
+  }
+
+  function toggleLaunchExecutor() {
+    const executor = $("starLaunchExecutor");
+    const providerWrap = $("starLaunchProviderWrap");
+    const agentWrap = $("starLaunchAgentWrap");
+    const agent = $("starLaunchAgent");
+    const cli = executor && executor.value === "cli";
+    if (providerWrap) providerWrap.hidden = cli;
+    if (agentWrap) agentWrap.hidden = !cli;
+    if (agent) agent.required = cli;
+  }
+
+  async function openLaunch() {
+    if (S.mode !== "live") {
+      showToast("DEMO ORBIT // 只读演示，接入本机 bridge 后可启动 run");
+      return;
+    }
+    const overlay = $("starLaunch");
+    if (!overlay) return;
+    const prompt = $("starLaunchPrompt");
+    const provider = $("starLaunchProvider");
+    const agent = $("starLaunchAgent");
+    const test = $("starLaunchTest");
+    const executor = $("starLaunchExecutor");
+    const permission = $("starLaunchPermission");
+    if (prompt) prompt.value = "";
+    if (provider) provider.value = "nvidia";
+    if (agent) agent.value = "";
+    if (test) test.value = "";
+    if (executor) executor.value = "native";
+    if (permission) permission.value = "review";
+    toggleLaunchExecutor();
+    overlay.hidden = false;
+    await refreshLaunchWorkspaces();
+    if (prompt) setTimeout(function () { prompt.focus(); }, 30);
+  }
+
+  async function refreshLaunchWorkspaces() {
+    const select = $("starLaunchWorkspace");
+    if (select) {
+      select.innerHTML = '<option value="">LOADING…</option>';
+      select.disabled = true;
+    }
+    try {
+      const data = await json("/code/workspaces", 5000);
+      S.workspaceList = data.workspaces || [];
+    } catch (e) {
+      S.workspaceList = [];
+      showToast("LAUNCH // bridge 不可用");
+    }
+    renderLaunchWorkspaces();
+  }
+
+  function closeLaunch() {
+    const overlay = $("starLaunch");
+    if (overlay) overlay.hidden = true;
+    const submit = $("starLaunchSubmit");
+    if (submit) { submit.disabled = false; submit.textContent = "START RUN"; }
+  }
+
+  async function submitLaunch() {
+    if (S.launchBusy) return;
+    const workspace = $("starLaunchWorkspace");
+    const prompt = $("starLaunchPrompt");
+    const executor = $("starLaunchExecutor");
+    const provider = $("starLaunchProvider");
+    const agent = $("starLaunchAgent");
+    const test = $("starLaunchTest");
+    const permission = $("starLaunchPermission");
+    const submit = $("starLaunchSubmit");
+    const workspaceId = workspace ? workspace.value : "";
+    const text = prompt ? prompt.value.trim() : "";
+    const kind = executor ? executor.value : "native";
+    if (!workspaceId) { showToast("LAUNCH // 先选择一个 workspace"); return; }
+    if (text.length < 4) { showToast("LAUNCH // 请填写任务描述"); return; }
+    const agentCmd = agent ? agent.value.trim() : "";
+    if (kind === "cli" && !agentCmd) { showToast("LAUNCH // 请填写 Agent command"); return; }
+    const body = {
+      workspaceId: workspaceId,
+      prompt: text,
+      executor: kind,
+      testCommand: test ? test.value.trim() : "",
+      permission: permission ? permission.value : "review"
+    };
+    if (kind === "native") body.providerId = (provider && provider.value.trim()) || "nvidia";
+    else body.agentCmd = agentCmd;
+    if (S.selectedMission) body.missionId = S.selectedMission;
+    S.launchBusy = true;
+    if (submit) { submit.disabled = true; submit.textContent = "STARTING…"; }
+    try {
+      const data = await postJson("/code/runs", body, 30000);
+      const runId = data.run && data.run.id ? data.run.id : "";
+      closeLaunch();
+      showToast("RUN STARTED // " + short(runId || "queued", 22));
+      try {
+        const model = await loadLive(S.selectedMission);
+        applyModel(model, { keepSelection: true });
+        if (runId && (model.codeRuns || []).some(function (r) { return r.id === runId; })) {
+          selectCode(runId);
+        }
+      } catch (e) {
+        showToast("RUN STARTED · SYNC LAG");
+      }
+    } catch (e) {
+      showToast("LAUNCH FAILED // " + short(e.message || "bridge error", 48));
+    } finally {
+      S.launchBusy = false;
+      if (submit) { submit.disabled = false; submit.textContent = "START RUN"; }
+    }
+  }
+
   function bind() {
     window.addEventListener("resize", resize);
     if (canvas) {
@@ -3363,6 +3496,20 @@
     on("starPauseBtn", togglePause);
     on("starResetBtn", resetCamera);
     on("starFullBtn", fullscreen);
+    on("starLaunchBtn", openLaunch);
+    on("starLaunchClose", closeLaunch);
+    on("starLaunchCancel", closeLaunch);
+    const launchForm = $("starLaunchForm");
+    if (launchForm) launchForm.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      submitLaunch();
+    });
+    const launchExecutor = $("starLaunchExecutor");
+    if (launchExecutor) launchExecutor.addEventListener("change", toggleLaunchExecutor);
+    const launchOverlay = $("starLaunch");
+    if (launchOverlay) launchOverlay.addEventListener("click", function (ev) {
+      if (ev.target === launchOverlay) closeLaunch();
+    });
     const list = $("starMissionList");
     if (list) list.addEventListener("click", function (ev) {
       const row = ev.target.closest("[data-mission-id]");
@@ -3395,10 +3542,14 @@
       else if (ev.key === "f" || ev.key === "F") fullscreen();
       else if (ev.key === "r" || ev.key === "R") resetCamera();
       else if (ev.key === "d" || ev.key === "D") switchMode();
-      else if (ev.key === "Escape" && !document.fullscreenElement) {
-        S.selectedTask = "";
-        clearEntitySelection();
-        renderSelected();
+      else if (ev.key === "Escape") {
+        const launch = $("starLaunch");
+        if (launch && !launch.hidden) { closeLaunch(); return; }
+        if (!document.fullscreenElement) {
+          S.selectedTask = "";
+          clearEntitySelection();
+          renderSelected();
+        }
       }
     });
     document.addEventListener("visibilitychange", function () {
@@ -3557,6 +3708,9 @@
       (S.glints || []).length + " glints / " + (S.mist || []).length + " mist");
     check("gate queue rendered", document.querySelectorAll("[data-star-approval]").length ===
       Math.min(3, (S.model.approvals || []).filter(function (a) { return a.status === "review"; }).length));
+    const launchBtn = document.querySelector("#starLaunchBtn");
+    check("launch run wired", !!launchBtn && launchBtn.disabled &&
+      !!document.querySelector("#starLaunchForm") && !!document.querySelector("#starLaunchPrompt"));
     check("crew cards rendered", document.querySelectorAll("[data-star-agent]").length === S.model.agents.length);
     check("mission selector rendered", document.querySelectorAll("[data-mission-id]").length >= 1);
     check("canvas has size", canvas.width > 0 && canvas.height > 0, canvas.width + "x" + canvas.height);

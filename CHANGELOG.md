@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+## [1.42.0] - 2026-12-08
+
+### Added
+- **LAUNCH RUN console**: the Star Ring can now start a code run without leaving the big screen. A `＋ LAUNCH RUN` button opens a focused console with workspace, prompt, executor (built-in model or Agent CLI), provider or agent command, optional test command and commit policy. The run is linked to the current mission and starts in an isolated worktree.
+- **Start feedback**: on success the console closes, the LIVE model refreshes and the new run is selected automatically; on failure the bridge error is shown and the form stays open for correction.
+- **Read-only demo**: the launch button is disabled in DEMO ORBIT, including during initial page load, so a demo screen never opens a writable form.
+
+### Safety
+- Launch uses `POST /code/runs` with the browser session header; the bridge still creates a separate worktree and enforces the same workspace/path/test-command rules.
+- The star ring does not add workspaces or confirm filesystem paths; those stay in Code Workspace. The console only selects an existing workspace.
+- `Escape`, `CANCEL` and clicking the overlay close the console without starting anything.
+
+### Verified
+- Python: `python3 -m unittest discover -s tests` → **249 tests**, `OK (skipped=1)`.
+- Browser: `starring.html?e2e=1` → **41 checks PASS**, including the launch console wiring and demo disabled state.
+- Live probe with temporary state: a temporary Git repo + isolated bridge; the UI opened `LAUNCH RUN`, selected the workspace, used Agent CLI and created a real run that reached `starting → waiting_approval` and was selected in the Star Ring. Real `~/.agent-office` state was not touched.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **249** Python tests and **38/38** logical browser pages.
+
+### Still not 9.8
+- The ring cannot add a workspace, resolve approvals in bulk, edit missions or replace the Code Workspace diff/review surface.
+- PR creation still depends on a locally installed and authenticated `gh`.
+
 ## [1.41.0] - 2026-12-08
 
 ### Added

@@ -1,6 +1,6 @@
 # Delivery verification and evidence receipts
 
-> Version 1.41.0 · Updated 2026-12-08
+> Version 1.42.0 · Updated 2026-12-08
 
 Agent Office now separates a **model claim** from **delivery evidence**. A task
 can still be produced by a model, but the UI shows whether its files passed a
@@ -29,7 +29,7 @@ set, PNG dimensions, manifest icon resolution, index metadata, root-favicon
 parity, SVG locality, ICNS/ICO containers and iconset sizes. `dev-brand.html`
 loads the real assets in Chromium and checks their intrinsic dimensions.
 
-Current result: **248 Python tests pass** (1 environment-dependent test
+Current result: **249 Python tests pass** (1 environment-dependent test
 skipped), and the full browser suite passes **38/38** pages (including
 `dev-brand.html` and `starring.html`; smoke subset 14/14).
 

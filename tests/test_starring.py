@@ -170,6 +170,28 @@ class StarRingTest(unittest.TestCase):
         css = (ROOT / "starring.css").read_text("utf-8")
         self.assertIn(".star-action-link", css)
 
+    def test_launch_run_console_is_wired(self):
+        js = (ROOT / "src" / "starring.js").read_text("utf-8")
+        for needle in ("async function openLaunch", "async function submitLaunch",
+                       "function renderLaunchWorkspaces", "function toggleLaunchExecutor",
+                       "renderLaunchWorkspaces()", '"/code/runs"', "starLaunchWorkspace",
+                       "starLaunchPrompt", "starLaunchExecutor", "starLaunchProvider",
+                       "starLaunchAgent", "starLaunchPermission", "launchBusy"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, js)
+        html = (ROOT / "starring.html").read_text("utf-8")
+        for needle in ('id="starLaunchBtn"', 'id="starLaunchForm"', 'id="starLaunchWorkspace"',
+                       'id="starLaunchPrompt"', 'id="starLaunchExecutor"',
+                       'id="starLaunchProvider"', 'id="starLaunchAgent"',
+                       'id="starLaunchPermission"', "LAUNCH RUN", "START RUN"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, html)
+        css = (ROOT / "starring.css").read_text("utf-8")
+        for needle in (".star-launch", ".star-launch-panel", ".star-launch-row",
+                       ".star-launch-btn", ".star-launch-form textarea"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, css)
+
     def test_no_obvious_console_error_fixture(self):
         # Keep the browser self-test hook wired; the page flips its title to
         # PASS only after the canvas/model/self-check assertions run.
