@@ -42,8 +42,14 @@
       }
       return realFetch(url,opts);
     };
-    code.open();await wait(700);
-    check('panel opens',!$('#codeRoot').hidden&&!!$('.code-window'));
+    const shell=app.renderer.features;
+    check('feature entry present',!!shell&&!!$('#featureDrawer [data-feature-action="code"]'));
+    if(shell&&shell.drawer)shell.drawer.open();
+    await wait(250);
+    const entry=$('#featureDrawer [data-feature-action="code"]');
+    if(entry)entry.click();
+    await wait(700);
+    check('panel opens from feature drawer',!$('#codeRoot').hidden&&!!$('.code-window'));
     check('workspace listed',/Demo Repo/.test($('#codeWorkspaceList').textContent));
     check('start form',!!$('#codeRunForm')&&!!$('#codeRunForm').elements.agentCmd);
     check('run listed',/修复登录页移动端横向溢出/.test($('#codeMain').textContent));
