@@ -10,7 +10,7 @@
 
 ### Verified
 - Python: `python3 -m unittest discover -s tests -v` → **243 tests**, `OK (skipped=1)`; the bridge test asserts `logTail` contains the agent output.
-- Browser: `dev-code.html` verifies the live-output block; the full deep-check is recorded below after the final run.
+- Browser: `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; **243** tests and **38/38** logical pages per round; `dev-code.html` verifies the live-output block.
 - No provider keys or real `~/.agent-office` state are used by the tests.
 
 ### Still not 9.8

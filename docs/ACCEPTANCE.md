@@ -64,7 +64,7 @@
 
 - **范围**：runner 将 Agent 输出实时 tee 到 per-run 日志；`GET /code/runs/<id>` 返回 `logTail`；Code Workspace 在运行中轮询并展示真实 Agent 输出。
 - **Python**：`python3 -m unittest discover -s tests -v` → **243 tests**, `OK (skipped=1)`；bridge 集成测试断言 `logTail` 含 Agent 输出，且完整 Agent 输出仍进入 evidence。
-- **浏览器**：`dev-code.html` 校验 LIVE OUTPUT 区块；完整 `deep-check.sh` 待最终 3 轮结果。
+- **浏览器**：`ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 轮通过**；每轮 **243** 个 Python 测试、**38/38** 个逻辑自检页；`dev-code.html` 校验 LIVE OUTPUT 区块。
 - **安全**：日志只保留尾部，UI 和接口都限长；日志在 `~/.agent-office/code/logs`，不进入仓库。
 - **边界**：这是轮询日志，不是带 stdin/resize/命令审批的 PTY 终端；应用预览、inline diff 评论、checkpoint/rewind、远程/手机、多仓库、workflow DSL 仍未做。
 
