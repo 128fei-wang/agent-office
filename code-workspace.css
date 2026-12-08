@@ -124,6 +124,7 @@
 .code-workspace-head, .code-detail-head { display: flex; align-items: flex-start; gap: 14px; justify-content: space-between; }
 .code-workspace-head h3, .code-detail-head h3 { margin: 7px 0 0; font-size: 20px; font-weight: 550; letter-spacing: -0.5px; }
 .code-path { margin: 7px 0 0; color: var(--code-dim); font-family: var(--mono); font-size: 9px; word-break: break-all; }
+.code-context { display: inline-flex; margin-top: 8px; border: 1px solid rgba(126, 215, 255, 0.25); border-radius: 999px; padding: 4px 8px; color: var(--code-accent); background: rgba(126, 215, 255, 0.07); font-family: var(--mono); font-size: 8px; }
 .code-repo-meta { display: flex; gap: 12px; flex-wrap: wrap; color: var(--code-dim); font-family: var(--mono); font-size: 9px; }
 .code-repo-meta b { color: var(--code-muted); font-weight: 500; }
 .code-grid { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 13px; margin-top: 17px; }

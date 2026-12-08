@@ -289,6 +289,8 @@ class CodeWorkspaceStore:
                 "executor": executor,
                 "providerId": provider_id if executor == "native" else "",
                 "permission": permission,
+                "missionId": _text(body.get("missionId"), 80),
+                "taskId": _text(body.get("taskId"), 80),
                 "timeout": timeout,
                 "pid": 0,
                 "log": str(log_path),
@@ -453,6 +455,8 @@ class CodeWorkspaceStore:
             "executor": run.get("executor") or "cli",
             "providerId": run.get("providerId") or "",
             "permission": run.get("permission") or "review",
+            "missionId": run.get("missionId") or "",
+            "taskId": run.get("taskId") or "",
             "createdAt": run.get("createdAt") or "",
             "startedAt": run.get("startedAt") or "",
             "endedAt": run.get("endedAt") or "",
@@ -469,6 +473,13 @@ class CodeWorkspaceStore:
             "autoError": run.get("autoError") or "",
             "log": run.get("log") or "",
         }
+
+    def find_by_runner_run(self, runner_run_id):
+        with self.lock:
+            for run in self.data["runs"]:
+                if run.get("runnerRunId") == runner_run_id:
+                    return self._public_run(run)
+        return None
 
     def mark_committed(self, run_id, merge_commit=""):
         with self.lock:

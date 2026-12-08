@@ -1,6 +1,6 @@
 # Delivery verification and evidence receipts
 
-> Version 1.32.0 · Updated 2026-12-08
+> Version 1.33.0 · Updated 2026-12-08
 
 Agent Office now separates a **model claim** from **delivery evidence**. A task
 can still be produced by a model, but the UI shows whether its files passed a

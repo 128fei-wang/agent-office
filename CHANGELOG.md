@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.33.0] - 2026-12-08
+
+### Added
+- **Mission ↔ Code Workspace loop**: task drawers now expose **Code run**; the run carries `missionId/taskId`, moves the task to in-progress, and after commit/push writes a structured report back to the task and moves it to review. The operator still accepts the task in Mission Control, so code execution and the existing approval gate share one source of truth. Code Workspace runs also show the task context and refresh the mission after actions.
+
+### Verified
+- Python: `python3 -m unittest discover -s tests -v` → **243 tests**, `OK (skipped=1)`; the bridge integration test now asserts the code run writes a review report back to its task.
+- Browser: `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; **243** tests and **38/38** logical pages per round.
+- `scripts/check.sh` and smoke suite pass; no provider keys or real `~/.agent-office` state are used.
+
+### Still not 9.8
+- The mission loop is now connected. Live terminal, app preview, inline diff comments, checkpoint/rewind, remote/mobile, multi-repo and workflow DSL remain open; 9.8 is still the target.
+
 ## [1.32.0] - 2026-12-08
 
 ### Added

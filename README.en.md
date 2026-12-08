@@ -10,7 +10,7 @@
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.32.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.33.0-55d6c2.svg)
 
 > **Watch an AI team get work done.**<br>
 > Who's on it · How far · What shipped.
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.32.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.33.0</a>
 </p>
 
 A zero-dependency, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, a Git worktree code workspace (diff / commit / push / PR), task delegation, real-time chat, bilingual UI, self-update, a left function navigation rail, a two-pane group/DM chat workspace with QQ/WeChat styles, day/night themes and a mobile layout.
@@ -305,14 +305,14 @@ The bridge binds `127.0.0.1` only. No API key ever lives in the frontend; the en
 
 ## Code workspace (the core T3 Code capability)
 
-Open the feature drawer → **Code workspace**, or use `?code=1`. Register a local Git repository, enter a prompt, then choose **built-in model** (default NVIDIA NIM, no CLI install) or **custom agent CLI** (the prompt arrives as `$AGENT_OFFICE_PROMPT`). Every run:
+Open the feature drawer → **Code workspace**, or use `?code=1`; **Code run** in a task drawer pre-fills the task. Register a local Git repository, enter a prompt, then choose **built-in model** (default NVIDIA NIM, no CLI install) or **custom agent CLI** (the prompt arrives as `$AGENT_OFFICE_PROMPT`). Every run:
 
 - creates an isolated `ao/cr-*` worktree and branch from a fixed base commit without touching the current checkout;
 - has `runner.py` collect the diff, test output, exit code and receipt; four gates must pass before review;
 - shows file/add/delete counts, the diff, agent output, test output, failure and review reasons;
 - commits after human review, pushes the feature branch, and opens a PR when `gh` is installed and authenticated.
 
-The built-in model uses `native_coder.py` with list/read/search/write/run_tests/finish tools to edit the worktree for real. Commit policy supports **review before commit** and **auto-commit when gates pass** (auto-commit never auto-pushes). See [Code workspace](docs/CODE_WORKSPACE.md) for the workflow, API, safety boundaries and the remaining T3 Code gaps.
+The built-in model uses `native_coder.py` with list/read/search/write/run_tests/finish tools to edit the worktree for real. Runs started from a task write a structured report back and move the task to review after commit/push. Commit policy supports **review before commit** and **auto-commit when gates pass** (auto-commit never auto-pushes). See [Code workspace](docs/CODE_WORKSPACE.md) for the workflow, API, safety boundaries and the remaining T3 Code gaps.
 
 ## Import ClawChat history and agent identities (optional)
 

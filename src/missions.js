@@ -437,6 +437,15 @@
         }
         const rerunTask = event.target.closest("[data-task-rerun]");
         if (rerunTask) { self.rerunTask(rerunTask.getAttribute("data-task-rerun")); return; }
+        const codeTask = event.target.closest("[data-code-task]");
+        if (codeTask) {
+          const task = (self.mission && (self.mission.tasks || []).find(function (row) {
+            return row.id === codeTask.getAttribute("data-code-task");
+          }));
+          const code = self.renderer && self.renderer.features && self.renderer.features.code;
+          if (task && code) code.openTask(self.mission, task);
+          return;
+        }
         if (event.target.closest("[data-ai-discuss]")) { self.discuss(); return; }
         const autorun = event.target.closest("[data-mission-autorun]");
         if (autorun) {
@@ -2034,6 +2043,9 @@
               (member.id === task.assigneeId ? " selected" : "") + '>' +
               esc(member.titleZh || member.name || member.id) + '</option>';
           }).join("") + '</select>' : '') +
+        (task.status !== "done" ?
+          '<button type="button" data-code-task="' + esc(task.id) + '">' +
+          esc(this.t("missionCodeRun")) + '</button>' : '') +
         '<button type="button" data-copy-protocol="' + esc(task.id) + '">' +
         esc(this.t("missionCopyProtocol")) + '</button>' +
         (task.status === "done" ? '<button type="button" data-task-rerun="' + esc(task.id) + '"' +

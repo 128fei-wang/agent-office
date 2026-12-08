@@ -1885,8 +1885,19 @@ class BridgeTest(unittest.TestCase):
                                     {"path": str(repo), "name": "Code Test"})
         self.assertEqual(status, 201, data)
         workspace_id = data["workspace"]["id"]
+        status, mission_data = self.request("/missions", "POST", {
+            "title": "Code Workspace mission",
+            "description": "Generate hello.txt in a worktree and report back.",
+            "acceptance": "Diff and report are attached to the task.",
+            "autoDiscuss": False,
+        })
+        self.assertEqual(status, 201, mission_data)
+        mission = mission_data["mission"]
+        task = mission["tasks"][0]
         status, data = self.request("/code/runs", "POST", {
             "workspaceId": workspace_id,
+            "missionId": mission["id"],
+            "taskId": task["id"],
             "prompt": "write hello.txt",
             "agentCmd": "printf 'agent working\\n'; printf 'hello\\n' > hello.txt",
             "permission": "review",
@@ -1916,6 +1927,11 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(status, 200, data)
         self.assertEqual(data["run"]["status"], "done")
         self.assertTrue(data["run"]["committedAt"])
+        status, data = self.request("/missions/" + mission["id"])
+        self.assertEqual(status, 200, data)
+        linked = next(t for t in data["mission"]["tasks"] if t["id"] == task["id"])
+        self.assertEqual(linked["status"], "review")
+        self.assertIn("代码工作区", linked["report"]["summary"])
 
         status, data = self.request("/code/runs/" + run_id + "/push", "POST",
                                     {"remote": "origin"})

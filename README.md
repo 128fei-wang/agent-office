@@ -10,7 +10,7 @@
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.32.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.33.0-55d6c2.svg)
 
 > **看见 AI 团队，把事做完。**<br>
 > 谁在干 · 干到哪 · 交付了什么，一眼看清。
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.32.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.33.0</a>
 </p>
 
 一个零依赖、本地优先的「多 agent 可视化办公室 + 一人公司 + 任务工作台」：6 个自主协作的 agent 在像素办公室里认领任务、互相评审、开会、处理突发需求，最后把产品发上线；同时提供任务章程、外部 Agent 优先推荐、可编辑职务与头像、逐任务分配、时间与 token 消耗评估、可选价格表（含 DeepSeek 缓存命中/峰谷价）与真实成本核算、群聊与私聊、文档/图片上传与识别、老板审批门禁、结构化汇报、可追责的工作账本、交付验证与文件哈希证据、本机签名证据回执、沙箱测试执行、审计、Trace Lab、Evals、外部 Agent 配对、代码工作区（Git worktree / diff / PR）、任务委派、中英文切换、自行升级，以及左侧功能导航栏、双栏群聊/单聊聊天工作台、QQ/微信聊天窗口风格、白天/夜间主题和移动端布局。
@@ -354,14 +354,14 @@ bridge 只绑定 `127.0.0.1`，不把 API key 放前端；外部 endpoint 目前
 
 ## 代码工作区（对标 T3 Code 的核心能力）
 
-打开左侧功能抽屉 → **代码工作区**，或访问 `?code=1`。登记一个本地 Git 仓库，填任务描述；执行方式可选 **内置模型**（默认 NVIDIA NIM，无需安装 CLI）或 **自定义 Agent CLI**（提示词通过 `$AGENT_OFFICE_PROMPT` 注入）。每次运行都会：
+打开左侧功能抽屉 → **代码工作区**，或访问 `?code=1`；任务抽屉里的 **代码执行** 会自动带入任务。登记一个本地 Git 仓库，填任务描述；执行方式可选 **内置模型**（默认 NVIDIA NIM，无需安装 CLI）或 **自定义 Agent CLI**（提示词通过 `$AGENT_OFFICE_PROMPT` 注入）。每次运行都会：
 
 - 从固定 base commit 创建独立 `ao/cr-*` worktree 和分支，不改动当前 checkout；
 - 由 `runner.py` 采集 diff、测试输出、退出码和 receipt，四道门禁通过后才进入待审核；
 - 面板显示文件/增删行、diff、Agent 输出、测试输出和失败/review 原因；
 - 人工审核后提交；可推送 feature branch；安装 `gh` 后可创建 PR。
 
-内置模型使用 `native_coder.py` 的 list/read/search/write/run_tests/finish 工具循环真实读写 worktree；模型服务不可用时才需要自定义 CLI。提交策略支持 **审核后提交** 和 **门禁通过后自动提交**（自动提交也不会自动 push）。完整操作、API、安全边界和与 T3 Code 的差异见 [代码工作区](docs/CODE_WORKSPACE.md)。
+内置模型使用 `native_coder.py` 的 list/read/search/write/run_tests/finish 工具循环真实读写 worktree；从任务启动的 run 会在提交/推送后自动写回任务汇报并置为待验收。模型服务不可用时才需要自定义 CLI。提交策略支持 **审核后提交** 和 **门禁通过后自动提交**（自动提交也不会自动 push）。完整操作、API、安全边界和与 T3 Code 的差异见 [代码工作区](docs/CODE_WORKSPACE.md)。
 
 ## 从 ClawChat 迁入历史与 Agent 身份（可选）
 
@@ -984,7 +984,7 @@ bash scripts/global-check.sh --no-browser
 - 发布清单：[docs/OPEN_SOURCE_CHECKLIST.md](docs/OPEN_SOURCE_CHECKLIST.md)
 - Roadmap / 已知缺口：[docs/ROADMAP.md](docs/ROADMAP.md)
 
-仓库已经公开；当前版本 `1.32.0`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
+仓库已经公开；当前版本 `1.33.0`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
 
 ## 已知限制
 

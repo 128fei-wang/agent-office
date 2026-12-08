@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.32.0 · 更新：2026-12-08
+> 版本：1.33.0 · 更新：2026-12-08
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,14 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.33.0 验收证据（2026-12-08）
+
+- **范围**：任务抽屉 → Code Workspace 的启动、任务上下文带入、run 开始置为进行中、提交/推送后结构化汇报回写并置为待验收。
+- **Python**：`python3 -m unittest discover -s tests -v` → **243 tests**, `OK (skipped=1)`；bridge 集成测试断言代码 run 回写任务 review 报告。
+- **浏览器**：`ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 轮通过**；每轮 **243** 个 Python 测试、**38/38** 个逻辑自检页；`dev-code.html` 校验 feature drawer 入口、任务上下文和 prompt 预填。
+- **隔离**：测试使用临时 state；任务回写只作用于测试 mission，不读写真实 `~/.agent-office`。
+- **边界**：任务回写是 review，不会绕过 Mission Control 的验收；内置模型仍是受控工具循环，不等于完整 IDE Agent。
 
 ## 1.32.0 验收证据（2026-12-08）
 

@@ -4604,6 +4604,66 @@ def merge_run(run_id):
             conn.close()
 
 
+def _code_run_report(run, merge_commit="", pushed=False):
+    """Write a Code Workspace result back to the linked mission task.
+
+    The report is deliberately ``review``: the operator still accepts the
+    task in Mission Control after looking at the diff. This keeps the code
+    control plane and the mission approval gate on the same source of truth.
+    """
+    if not MISSION_STORE or not run:
+        return
+    task_id = str(run.get("taskId") or "")
+    if not task_id:
+        return
+    mission, task = MISSION_STORE.find_task(task_id)
+    if not task or (run.get("missionId") and mission.get("id") != run.get("missionId")):
+        return
+    if task.get("status") == "done":
+        return
+    branch = str(run.get("branch") or "")
+    evidence = ["code-run:" + str(run.get("id") or "")]
+    if branch:
+        evidence.append("branch:" + branch)
+    if merge_commit:
+        evidence.append("commit:" + str(merge_commit)[:40])
+    if pushed:
+        evidence.append("pushed:" + str(run.get("pushedBranch") or branch))
+    report = {
+        "summary": "代码工作区已提交：" + str(run.get("prompt") or run.get("id") or "")[:240],
+        "done": [
+            "在隔离 worktree " + branch + " 中完成代码修改",
+            "runner 已采集 diff、Agent 输出、测试输出和证据",
+        ] + (["已推送 feature branch"] if pushed else []),
+        "next": [
+            "在任务抽屉查看 diff 并验收任务",
+            "需要时推送分支或创建 PR",
+        ],
+        "risks": ["尚未自动合并到目标分支"],
+        "solution": "通过 Code Workspace 的独立 worktree 执行；提交和推送均由人工触发，"
+                    "可用 run " + str(run.get("id") or "") + " 追溯。",
+        "evidence": evidence,
+        "deliverable": "Code run " + str(run.get("id") or "") +
+                       ("\nCommit: " + str(merge_commit) if merge_commit else ""),
+        "needsBoss": [],
+    }
+    try:
+        MISSION_STORE.submit_task_report(task_id, {
+            "report": report, "status": "review",
+        })
+    except Exception as exc:
+        print("code run report failed: " + str(exc)[:300], file=sys.stderr)
+
+
+def _code_auto_merge(runner_run_id):
+    status, payload = merge_run(runner_run_id)
+    if status == 200 and CODE_WORKSPACES:
+        run = CODE_WORKSPACES.find_by_runner_run(runner_run_id)
+        if run:
+            _code_run_report(run, payload.get("mergeCommit") or "")
+    return status, payload
+
+
 def kill_run(run_id):
     """Kill an in-flight run (browser-side write): SIGKILL the recorded agent
     process group, then mark the run failed(killed) and log a kill event."""
@@ -6148,13 +6208,30 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "Code Workspace is not available",
                                 "code": "no_code_workspace"}, 503)
                 return
+            task_id = str(body.get("taskId") or "").strip()
+            if task_id:
+                mission, task = MISSION_STORE.find_task(task_id) if MISSION_STORE else (None, None)
+                if not task:
+                    self.send_json({"error": "task not found", "code": "task_not_found"}, 404)
+                    return
+                if body.get("missionId") and str(body.get("missionId")) != str(mission.get("id")):
+                    self.send_json({"error": "task does not belong to this mission",
+                                    "code": "task_mismatch"}, 409)
+                    return
+                body["missionId"] = mission.get("id")
             try:
                 run = CODE_WORKSPACES.start_run(
-                    body.get("workspaceId"), body,
-                    auto_callback=lambda runner_run_id: merge_run(runner_run_id))
+                    body.get("workspaceId"), body, auto_callback=_code_auto_merge)
             except code_workspace_module.CodeWorkspaceError as exc:
                 self.send_json({"error": str(exc), "code": exc.code}, exc.status)
                 return
+            if task_id:
+                try:
+                    MISSION_STORE.update_task(task_id, {
+                        "status": "in_progress", "progress": 15,
+                    })
+                except missions.MissionError:
+                    pass
             self.send_json({"run": run}, 201)
             return
         if path.startswith("/code/runs/"):
@@ -6180,11 +6257,15 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     stored = CODE_WORKSPACES.mark_committed(
                         run_id, payload.get("mergeCommit") or "")
+                    _code_run_report(stored, payload.get("mergeCommit") or "")
                     self.send_json({"ok": True, "run": stored,
                                     "mergeCommit": payload.get("mergeCommit") or ""})
                     return
                 if action == "push":
                     result = CODE_WORKSPACES.push_run(run_id, body)
+                    _code_run_report(result.get("run") or run,
+                                     (result.get("run") or {}).get("mergeCommit") or "",
+                                     pushed=True)
                     self.send_json({"ok": True, **result})
                     return
                 if action == "pr":

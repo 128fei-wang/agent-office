@@ -72,6 +72,12 @@
     const add=$('[data-code-add-workspace]');
     if(add){add.click();await wait(200);}
     check('add repository form',!!$('#codeWorkspaceForm'));
+    code.openTask({id:'msn-test',title:'Demo Mission'}, {id:'task-test',title:'Fix login',
+      brief:'Fix the login overflow',acceptance:'No horizontal scroll'});
+    await wait(600);
+    check('task context object',!!code.context&&code.context.missionTitle==='Demo Mission',JSON.stringify(code.context));
+    check('task context shown',/Demo Mission/.test($('#codeMain').textContent),$('#codeMain').textContent.slice(0,240));
+    check('task prompt prefilled',/Fix the login overflow/.test($('#codeRunForm').elements.prompt.value));
     code.close();await wait(150);
     check('panel closes',!!$('#codeRoot')&&$('#codeRoot').hidden);
     done();

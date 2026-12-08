@@ -65,6 +65,7 @@
       this.busy = false;
       this.error = "";
       this.adding = false;
+      this.context = null;
       this.lastFocus = null;
       this.pollTimer = null;
       this.providers = [];
@@ -169,8 +170,9 @@
       });
     }
 
-    open() {
+    open(context) {
       if (!this.root) return;
+      this.context = context && context.taskId ? context : null;
       this.lastFocus = document.activeElement;
       this.root.hidden = false;
       this.root.setAttribute("aria-hidden", "false");
@@ -178,6 +180,18 @@
       this.error = "";
       this.renderShell();
       this.load();
+    }
+
+    openTask(mission, task) {
+      if (!mission || !task) return;
+      const lines = [task.brief || task.title || "", task.acceptance ? "验收：" + task.acceptance : ""];
+      this.form.prompt = lines.filter(Boolean).join("\n\n");
+      this.form.base = "";
+      this.selectedRunId = "";
+      this.detail = null;
+      this.adding = false;
+      this.open({ missionId: mission.id, taskId: task.id,
+        title: task.title || "", missionTitle: mission.title || "" });
     }
 
     close() {
@@ -388,7 +402,9 @@
       const workspace = this.selectedWorkspace();
       if (!workspace) return "";
       return '<div class="code-workspace-head"><div><span class="code-panel-kicker">REPOSITORY</span>' +
-        '<h3>' + esc(workspace.name) + '</h3><p class="code-path">' + esc(workspace.path) + '</p></div>' +
+        '<h3>' + esc(workspace.name) + '</h3><p class="code-path">' + esc(workspace.path) + '</p>' +
+        (this.context ? '<span class="code-context">' + esc(this.t("任务", "Task")) + ' · ' +
+          esc(this.context.missionTitle ? this.context.missionTitle + " · " + (this.context.title || this.context.taskId) : (this.context.title || this.context.taskId)) + '</span>' : "") + '</div>' +
         '<div class="code-repo-meta"><span>' + esc(this.t("默认分支", "Base")) + ' <b>' +
         esc(workspace.base) + '</b></span><span>remote <b>' + esc(workspace.remote) + '</b></span></div></div>' +
         '<div class="code-grid"><section class="code-panel">' +
@@ -529,7 +545,9 @@
           agentCmd: form.elements.agentCmd ? form.elements.agentCmd.value.trim() : "",
           testCommand: form.elements.testCommand.value.trim(),
           base: form.elements.base.value.trim(),
-          permission: form.elements.permission.value
+          permission: form.elements.permission.value,
+          missionId: this.context ? this.context.missionId : "",
+          taskId: this.context ? this.context.taskId : ""
         };
         const provider = form.elements.providerId;
         if (provider) body.providerId = provider.value;
@@ -569,6 +587,10 @@
         });
         await this.refreshRun();
         await this.loadRuns();
+        if (this.context && this.renderer && this.renderer.missions &&
+            this.renderer.missions.refreshOverview) {
+          try { await this.renderer.missions.refreshOverview(); } catch (err) {}
+        }
         this.toast(this.t("操作完成", "Done"));
       } catch (err) {
         this.toast(err.message || String(err));
