@@ -75,7 +75,7 @@
 2. bridge 离线 / mission 没有任务 → **DEMO ORBIT**（明确标注，不伪装成真实）；
 3. 顶栏按钮可在演示 / 实时之间切换；实时会保留当前视角；每 12 秒重新拉取 mission + code ops。
 
-实时数据只读，不会修改 missions、providers、上传目录或 code workspace。演示数据完全在 `src/starring-model.js` 内生成，不含真实用户数据。
+读取本身是只读的：星环不会修改 missions、providers、上传目录或 code workspace。只有 LIVE ORBIT 下显式点击审批/提交动作时，才会通过 bridge 写入 approvals 或合并一个已冻结的 code run，授权与校验和 Mission Control 相同。演示数据完全在 `src/starring-model.js` 内生成，不含真实用户数据。
 
 ## 交互
 
