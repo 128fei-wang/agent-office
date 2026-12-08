@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+## [1.39.0] - 2026-12-08
+
+### Added
+- **Star Ring control actions**: in LIVE ORBIT, select a pending approval in the Approval Ring to approve or reject it with an optional note and decision option; select a `waiting_approval` code run to run **APPROVE & COMMIT**. Both actions use the same bridge authorization as Mission Control, show an in-flight toast, and reload the mission + code layers after success.
+- **Demo stays read-only**: DEMO ORBIT shows the same affordances as disabled buttons with an explicit note, so the screen never pretends a demo approval changed real state.
+- **Deep-linkable nodes**: `?select=<id>` selects an approval, code run, task or agent after load; useful for linking from Mission Control or a specific review.
+
+### Safety
+- Approval actions call `POST /approvals/<id>/resolve` with the browser session header; decision options keep their real ids.
+- Code commit calls `POST /code/runs/<id>/commit`; the bridge re-checks the frozen worktree, base/head and diff hash inside `MERGE_LOCK` before merging. A drift returns an error and the UI shows it instead of optimistically marking the run done.
+- Actions never mutate local demo data or the real `~/.agent-office` state in tests.
+
+### Verified
+- Python: `python3 -m unittest discover -s tests` → **246 tests**, `OK (skipped=1)`.
+- Browser: `starring.html?e2e=1` → **36 checks PASS**, including the approval and commit action affordances and their read-only state in demo.
+- Live action probe: an isolated bridge with temporary state, a real pending spend approval and Chromium DevTools clicked `APPROVE`; the approval moved from `pending` to `approved`. Real user state was not touched.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **246** Python tests and **38/38** logical browser pages.
+
+### Still not 9.8
+- The ring can resolve approvals and commit waiting code runs, but cannot start, continue or stop runs, edit missions, or resolve approvals in bulk.
+- It is still a local Canvas 2D view: no WebGL/VR, historical replay or video export.
+
 ## [1.38.0] - 2026-12-08
 
 ### Changed

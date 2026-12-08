@@ -116,6 +116,27 @@ class StarRingTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, model)
 
+    def test_control_actions_are_wired(self):
+        js = (ROOT / "src" / "starring.js").read_text("utf-8")
+        for needle in ("function postJson", "async function performStarAction",
+                       "const INITIAL_SELECT = params.get(\"select\")",
+                       "function applyInitialSelection",
+                       'data-star-action="approve"', 'data-star-action="reject"',
+                       'data-star-action="commit"', 'id="starActionNote"',
+                       'id="starApprovalOption"', "/approvals/", "/resolve",
+                       "/code/runs/", "/commit", "S.acting",
+                       "DEMO ORBIT · 只读演示", "LIVE ORBIT required",
+                       "loadLive(S.selectedMission)", "keepSelection: true"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, js)
+        model = (ROOT / "src" / "starring-model.js").read_text("utf-8")
+        self.assertIn("optionItems", model)
+        css = (ROOT / "starring.css").read_text("utf-8")
+        for needle in (".star-actions", ".star-action-btn", ".star-action-input",
+                       ".star-action-select", ".star-action-note", ".star-action-btn.danger"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, css)
+
     def test_no_obvious_console_error_fixture(self):
         # Keep the browser self-test hook wired; the page flips its title to
         # PASS only after the canvas/model/self-check assertions run.

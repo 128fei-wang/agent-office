@@ -1,6 +1,6 @@
 # 星环大屏 · STAR RING
 
-> 入口：`starring.html` · 版本：1.38.0 · 本地优先，无外部图片 / 字体 / CDN
+> 入口：`starring.html` · 版本：1.39.0 · 本地优先，无外部图片 / 字体 / CDN
 >
 > 视觉方向：**Deep-Space Observatory / 深空观测站**。不是把更多数据堆上大屏，而是让一个主角、三种语义色和一层可读的仪表结构同时成立。
 
@@ -36,7 +36,17 @@
 
 结论：同类产品大多在 **office / trace / graph / dashboard** 中选一个方向。Agent Office 的差异化仍然是把任务空间、协作空间、神经空间、工程/审批/交付控制面叠成一个可旋转的星环，并且从真实 mission 数据驱动；但 1.38 明确了“观测站”的视觉纪律，不再用装饰量代替信息层级。
 
-## 空间语言
+## 从态势屏到控制面（1.39）
+
+![星环审批操作](screenshots/star-ring-actions.png)
+
+1.39 起，星环在 **LIVE ORBIT** 下可以直接处理两类控制动作；DEMO ORBIT 保持只读，按钮禁用并明确标注“只读演示”。
+
+- **审批环**：选中 pending 审批后，`SYNAPSE DETAIL` 出现备注输入、decision 选项（如果有）和 `APPROVE` / `REJECT`。动作调用 `POST /approvals/<id>/resolve`，把 `decision`、`optionId`、`note` 交给与 Mission Control 相同的 `resolve_approval`，然后重新拉取 mission 与 code ops。审批通过/驳回会继续触发原有的 `resume_mission_after_approval`。
+- **Code Orbit**：选中 `waiting_approval` 的 code run 后，出现 `APPROVE & COMMIT`；动作调用 `POST /code/runs/<id>/commit`。bridge 在 `MERGE_LOCK` 内重新校验 worktree 冻结状态、base/head 和 diff hash，任何漂移都会拒绝合并；成功后 run 进入 `done`，并回写关联任务。
+- **反馈**：动作中按钮禁用并显示 toast；成功后重新拉取数据并保留当前视角；失败显示 bridge 返回的原因（如 `worktree_modified`、`not_stopped`），不在前端假装成功。
+- **深链**：`?select=<id>` 可以在加载后直接选中一个 approval / code run / task / agent，便于从 Mission Control 或其他视图链接到具体节点。
+- **边界**：星环仍不启动或继续 code run，也不能审批批量、编辑 mission 或替代 Mission Control；它只是把最高频的两个门禁动作放到了大屏上。
 
 | 层 | 视觉 | 表达 |
 |---|---|---|
@@ -72,7 +82,8 @@
 - 默认自动聚焦一个 running/review/blocked Agent，填充右侧 `SYNAPSE DETAIL`，但**不在画布上显示标签**；
 - 点击 Agent / 任务 / Gate：右侧显示任务、进度、连接数；悬停才展开画布标签；
 - 点击 **CODE ORBIT 工程舱** 或左栏 `FLIGHT OPS` 行：显示分支、diff 文件/增删、测试状态、checkpoint、行内评论和关联任务；
-- 点击 **APPROVAL RING**：显示审批类型、关联任务、选项和金额；
+- 点击 **APPROVAL RING**：显示审批类型、关联任务、选项和金额；LIVE 下可直接 `APPROVE` / `REJECT`（可填备注、可选择 decision option），DEMO 下按钮禁用；
+- 点击 **CODE ORBIT** 的 `waiting_approval` 工程舱：LIVE 下出现 `APPROVE & COMMIT`，由 bridge 重新校验 worktree/diff 后合并；DEMO 下只读；
 - 点击 **CARGO BELT** 交付物碎片：显示文件名、类型、大小和归档任务；
 - 悬停交付蜘蛛：显示“从哪个 Agent → 到哪个 Agent、体型倍数、速度倍数”；
 - 点击交付蜘蛛：选中它正在投递的任务；
@@ -89,7 +100,8 @@
 | `starring.css` | 观测站式 editorial HUD、KPI、响应式与移动端 |
 | `src/starring-model.js` | demo / live 数据归一化、任务/Agent/link、code run / approval / artifact / cargo 模型；冷却后的身份色板 |
 | `src/starring.js` | Canvas 星环、章鱼/蜘蛛、蛛丝、神经脉冲、Code/Approval/Cargo 轨道、交互、自检 |
-| `docs/screenshots/star-ring.png` | 1.38 演示数据截图（1440×900） |
+| `docs/screenshots/star-ring.png` | 1.38 演示数据总览截图（1440×900） |
+| `docs/screenshots/star-ring-actions.png` | 1.39 审批动作面板截图（演示模式下明确只读） |
 
 ## 视觉与性能
 
@@ -101,7 +113,7 @@
 - **光效**：核心外晕、吸积盘、扩散光波、环上扫光、体积光束；离屏双层 Bloom 的 alpha 为 0.14 / 0.055，背景粒子与扫描线进一步降低；
 - **排版**：核心百分比在 Bloom 之后单独绘制；HUD 文字全部在 HTML 层，不经过 Canvas 滤镜；
 - **舒适度**：所有运动为慢速正弦/缓动，不使用频闪；`prefers-reduced-motion` 只渲染一帧；
-- `?e2e=1`：固定演示数据、渲染一帧、把 title 设为 `PASS`；`?still=1`：加载完成后只画一帧；`?demo=1` / `?live=1` 显式数据源；`?mission=<id>` 深链 mission；`?bridge=http://127.0.0.1:<port>` 仅允许 loopback 测试。
+- `?e2e=1`：固定演示数据、渲染一帧、把 title 设为 `PASS`；`?still=1`：加载完成后只画一帧；`?demo=1` / `?live=1` 显式数据源；`?mission=<id>` 深链 mission；`?select=<id>` 深链 approval / code run / task / agent；`?bridge=http://127.0.0.1:<port>` 仅允许 loopback 测试。
 
 ## 验收
 
@@ -111,7 +123,8 @@ python3 scripts/browser_suite.py --pages starring.html --chrome /Applications/Ch
 ./scripts/check.sh
 ```
 
-- `tests/test_starring.py`：10 项文件/本地资源/入口/模型/自检钩子/爬行与数据流/章鱼与蜘蛛仿真/Code+Approval+Cargo 图层/观测站视觉 token；
-- `starring.html?e2e=1`：模型、Agent、任务、link、code run、approval、cargo、三类详情、HUD、canvas 像素、source label、crawler、data-flow lanes、web streams、orbit motes、bloom、atmosphere 全部 PASS（34 项）；
-- 全量：`python3 -m unittest discover -s tests` → **245 tests**, `OK (skipped=1)`；`ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 轮通过**，每轮 **245** 个 Python 测试、**38/38** 个逻辑自检页；
-- 已知边界：只做本机大屏，没有 WebGL 3D、历史回放、录制/导出视频；实时 bridge 只允许 5173/5174 origin；离屏/嵌入时以 demo 或 still 为主。
+- `tests/test_starring.py`：11 项文件/本地资源/入口/模型/自检钩子/爬行与数据流/章鱼与蜘蛛仿真/Code+Approval+Cargo 图层/观测站视觉 token/控制动作接线；
+- `starring.html?e2e=1`：模型、Agent、任务、link、code run、approval、cargo、三类详情、HUD、canvas 像素、source label、crawler、data-flow lanes、web streams、orbit motes、bloom、atmosphere、审批/提交动作按钮全部 PASS（36 项）；
+- **LIVE 动作实测**：用临时 state 启动独立 bridge + 5174 页面，创建一条 spend 审批，通过 Chrome DevTools 真实点击 `APPROVE`；审批状态从 `pending` 变为 `approved`。整个过程不读写真实 `~/.agent-office`；
+- 全量：`python3 -m unittest discover -s tests` → **246 tests**, `OK (skipped=1)`；`ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 轮通过**，每轮 **246** 个 Python 测试、**38/38** 个逻辑自检页；
+- 已知边界：只做本机大屏，没有 WebGL 3D、历史回放、录制/导出视频；实时 bridge 只允许 5173/5174 origin；离屏/嵌入时以 demo 或 still 为主。控制面只覆盖审批 resolve 和 waiting code run commit，不覆盖启动/继续/停止/批量审批。

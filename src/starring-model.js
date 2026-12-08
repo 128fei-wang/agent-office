@@ -340,6 +340,12 @@
       options: (row.options || []).map(function (option) {
         return option.label || option.id || String(option);
       }).slice(0, 4),
+      optionItems: (row.options || []).map(function (option) {
+        return {
+          id: String(option.id || option.label || option),
+          label: String(option.label || option.id || option)
+        };
+      }).slice(0, 4),
       optionCount: (row.options || []).length,
       createdAt: row.createdAt || "",
       kind: "approval"

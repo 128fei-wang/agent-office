@@ -9,6 +9,7 @@
   const FORCE_DEMO = params.get("demo") === "1" || E2E;
   const FORCE_LIVE = params.get("live") === "1";
   const INITIAL_MISSION = params.get("mission") || "";
+  const INITIAL_SELECT = params.get("select") || "";
   const REDUCED = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   const canvas = document.getElementById("starCanvas");
   const ctx = canvas && canvas.getContext("2d");
@@ -50,7 +51,7 @@
     mist: [], glints: [], bloom: null, bloomCtx: null, bloomBlur: null,
     bloomBlurCtx: null, bloomWide: null, bloomWideCtx: null, canBlur: true,
     bg: null, bgCtx: null, raf: 0, hudAt: 0, tickerAt: 0, loadToken: 0,
-    toastTimer: 0, tooltipEl: null, statusLine: "", frame: 0
+    toastTimer: 0, tooltipEl: null, statusLine: "", frame: 0, acting: false
   };
 
   function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, Number(n) || 0)); }
@@ -152,6 +153,27 @@
       });
       if (!res.ok) throw new Error("HTTP " + res.status);
       return await res.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function postJson(path, body, timeoutMs) {
+    const controller = new AbortController();
+    const timer = setTimeout(function () { controller.abort(); }, timeoutMs || 12000);
+    const headers = { "Content-Type": "application/json" };
+    if (window.AGENT_OFFICE_SESSION) {
+      headers["X-Agent-Office-Session"] = window.AGENT_OFFICE_SESSION;
+    }
+    try {
+      const res = await fetch(bridgeBase() + path, {
+        method: "POST", cache: "no-store", signal: controller.signal,
+        headers: headers, body: JSON.stringify(body || {})
+      });
+      let data = {};
+      try { data = await res.json(); } catch (e) {}
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      return data;
     } finally {
       clearTimeout(timer);
     }
@@ -385,6 +407,39 @@
     updateSource();
   }
 
+  function codeActions(run) {
+    if (run.status !== "review") return "";
+    const live = S.mode === "live";
+    return '<div class="star-actions">' +
+      '<button type="button" class="star-action-btn" data-star-action="commit" data-star-action-id="' +
+      esc(run.id) + '"' + (live ? "" : ' disabled title="LIVE ORBIT required"') +
+      '>APPROVE &amp; COMMIT</button>' +
+      (live ? "" : '<div class="star-action-note">DEMO ORBIT · 只读演示；LIVE 后可直接合并</div>') +
+      '</div>';
+  }
+
+  function approvalActions(approval) {
+    if (approval.status !== "review") return "";
+    const live = S.mode === "live";
+    const options = approval.type === "decision" && (approval.optionItems || []).length ?
+      '<select class="star-action-select" id="starApprovalOption" aria-label="审批选项"' +
+      (live ? "" : " disabled") + '>' +
+      approval.optionItems.map(function (option) {
+        return '<option value="' + esc(option.id) + '">' + esc(short(option.label, 42)) + '</option>';
+      }).join("") + '</select>' : "";
+    return '<div class="star-actions">' + options +
+      '<input class="star-action-input" id="starActionNote" type="text" maxlength="160" ' +
+      'placeholder="备注（可选）"' + (live ? "" : " disabled") + ' />' +
+      '<button type="button" class="star-action-btn" data-star-action="approve" data-star-action-id="' +
+      esc(approval.id) + '"' + (live ? "" : ' disabled title="LIVE ORBIT required"') +
+      '>APPROVE</button>' +
+      '<button type="button" class="star-action-btn danger" data-star-action="reject" data-star-action-id="' +
+      esc(approval.id) + '"' + (live ? "" : ' disabled title="LIVE ORBIT required"') +
+      '>REJECT</button>' +
+      (live ? "" : '<div class="star-action-note">DEMO ORBIT · 只读演示；LIVE 后可直接审批</div>') +
+      '</div>';
+  }
+
   function renderSelected() {
     const el = $("starSelected");
     if (!el) return;
@@ -411,7 +466,7 @@
         }).join("") +
         (codeRun.failReason || codeRun.reviewReason ? '<div class="star-selected-task"><i style="background:' +
           COLORS.amber + '"></i>' + esc(short(codeRun.failReason || codeRun.reviewReason, 80)) + '</div>' : "") +
-        '</div>';
+        '</div>' + codeActions(codeRun);
       return;
     }
     const approval = (m.approvals || []).find(function (a) { return a.id === S.selectedApproval; });
@@ -429,7 +484,7 @@
             esc(short(option, 58)) + '</div>';
         }).join("") +
         '<div class="star-selected-comment"><span>' + esc(short(approval.description || "等待老板审批", 120)) +
-        '</span></div></div>';
+        '</span></div></div>' + approvalActions(approval);
       return;
     }
     const artifact = (m.artifacts || []).find(function (a) { return a.id === S.selectedArtifact; });
@@ -540,6 +595,25 @@
       row.classList.remove("active");
     });
     renderSelected();
+  }
+
+  function applyInitialSelection() {
+    if (!INITIAL_SELECT || !S.model) return false;
+    const m = S.model;
+    const id = INITIAL_SELECT;
+    if ((m.approvals || []).some(function (a) { return a.id === id; })) {
+      selectApproval(id); return true;
+    }
+    if ((m.codeRuns || []).some(function (r) { return r.id === id; })) {
+      selectCode(id); return true;
+    }
+    if ((m.tasks || []).some(function (t) { return t.id === id; })) {
+      selectTask(id); return true;
+    }
+    if ((m.agents || []).some(function (a) { return a.id === id; })) {
+      selectAgent(id); return true;
+    }
+    return false;
   }
 
   async function switchMode() {
@@ -3153,6 +3227,53 @@
     S.drag = null;
   }
 
+  async function performStarAction(action, id) {
+    if (!id || S.acting) return;
+    if (S.mode !== "live") {
+      showToast("DEMO ORBIT // 只读演示，接入本机 bridge 后可操作");
+      return;
+    }
+    S.acting = true;
+    document.querySelectorAll("[data-star-action]").forEach(function (btn) { btn.disabled = true; });
+    let message = "";
+    try {
+      if (action === "approve" || action === "reject") {
+        const decision = action === "approve" ? "approved" : "rejected";
+        const note = $("starActionNote");
+        const option = $("starApprovalOption");
+        showToast(decision === "approved" ? "APPROVING // 正在提交审批…" : "REJECTING // 正在驳回…");
+        await postJson("/approvals/" + encodeURIComponent(id) + "/resolve", {
+          decision: decision,
+          optionId: option ? option.value : "",
+          note: note ? note.value : ""
+        });
+        message = decision === "approved" ? "APPROVED // 审批已通过" : "REJECTED // 已驳回";
+      } else if (action === "commit") {
+        showToast("MERGING // 正在校验并提交 code run…");
+        await postJson("/code/runs/" + encodeURIComponent(id) + "/commit", {}, 30000);
+        message = "MERGED // code run 已合并";
+      } else {
+        S.acting = false;
+        document.querySelectorAll("[data-star-action]").forEach(function (btn) { btn.disabled = false; });
+        return;
+      }
+    } catch (e) {
+      showToast("ACTION FAILED // " + short(e.message || "bridge error", 48));
+      S.acting = false;
+      document.querySelectorAll("[data-star-action]").forEach(function (btn) { btn.disabled = false; });
+      return;
+    }
+    S.acting = false;
+    showToast(message);
+    try {
+      const model = await loadLive(S.selectedMission);
+      applyModel(model, { keepSelection: true });
+    } catch (e) {
+      showToast(message + " · SYNC LAG");
+    }
+    document.querySelectorAll("[data-star-action]").forEach(function (btn) { btn.disabled = false; });
+  }
+
   function bind() {
     window.addEventListener("resize", resize);
     if (canvas) {
@@ -3185,6 +3306,12 @@
     if (codeList) codeList.addEventListener("click", function (ev) {
       const row = ev.target.closest("[data-star-code]");
       if (row) selectCode(row.getAttribute("data-star-code"));
+    });
+    const selectedCard = $("starSelected");
+    if (selectedCard) selectedCard.addEventListener("click", function (ev) {
+      const btn = ev.target.closest("[data-star-action]");
+      if (!btn || btn.disabled) return;
+      performStarAction(btn.getAttribute("data-star-action"), btn.getAttribute("data-star-action-id"));
     });
     document.addEventListener("keydown", function (ev) {
       if (ev.target && /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName)) return;
@@ -3229,6 +3356,7 @@
       // E2E and reduced-motion render one deterministic frame. The browser
       // suite uses ?e2e=1 so continuous rAF cannot stall --dump-dom.
       applyModel(AO.StarRingModel.demo());
+      applyInitialSelection();
       buildScene();
       draw(4.6);
       setLoader(true);
@@ -3253,6 +3381,7 @@
       applyModel(AO.StarRingModel.demo());
       showToast("BRIDGE OFFLINE // DEMO ORBIT");
     }
+    applyInitialSelection();
     if (STILL) {
       draw(4.6);
       setLoader(true);
@@ -3306,11 +3435,21 @@
     if (firstCode) {
       selectCode(firstCode.id);
       check("code detail opens", /CODE|CHECKPOINT|COMMENTS/.test(document.querySelector("#starSelected").textContent));
+      const reviewCode = (S.model.codeRuns || []).find(function (r) { return r.status === "review"; });
+      if (reviewCode) {
+        selectCode(reviewCode.id);
+        const commitBtn = document.querySelector('[data-star-action="commit"]');
+        check("code commit action wired", !!commitBtn && commitBtn.disabled);
+      }
     }
     const firstApproval = (S.model.approvals || []).find(function (a) { return a.status === "review"; });
     if (firstApproval) {
       selectApproval(firstApproval.id);
       check("approval detail opens", /APPROVAL|OPTIONS/.test(document.querySelector("#starSelected").textContent));
+      const yes = document.querySelector('[data-star-action="approve"]');
+      const no = document.querySelector('[data-star-action="reject"]');
+      const note = document.querySelector("#starActionNote");
+      check("approval actions wired", !!yes && !!no && !!note && yes.disabled && no.disabled);
     }
     const firstArtifact = (S.model.artifacts || [])[0];
     if (firstArtifact) {
