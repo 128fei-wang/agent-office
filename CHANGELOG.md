@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.48.0] - 2026-12-09
+
+### Added
+- **Real interactive terminal**: the Workbench Terminal tab is now a live POSIX PTY running an interactive shell in the selected run's worktree, rendered with vendored xterm.js. Typing goes to the shell (stdin), output streams back incrementally with colors and cursor control, and resizing the pane sends the new terminal size.
+- **Split view**: a split toggle shows Chat and the current view side by side on wide screens (`Chat + Terminal`, `Chat + Changes`, `Chat + Tests`). It persists locally, falls back to a single pane below 1000 px, and keeps the chat composer active.
+- **Terminal lifecycle**: one reusable shell per run, explicit stop, session cleanup on bridge exit, and an honest fallback to the agent log when the host has no PTY. `terminal.py` is stdlib-only; xterm.js 5.5.0 and addon-fit 0.11.0 are vendored (MIT, integrity-checked).
+- **Security boundary**: terminal endpoints are browser-session-only and only for a known code run; the shell starts in that run's worktree with a minimal environment, never an arbitrary caller-supplied path or command.
+
+### Verified
+- `dev-workbench.html` → **39 checks**, including PTY mount, start size, live output, input payload, split layout, split pane switching, chat-exits-split and mobile split hiding.
+- Live end-to-end: a temporary bridge + real PTY ran `printf 'AO_LIVE_TERM\n'` and `pwd` inside the run worktree (`cr-…`), with xterm mounted and split mode on.
+- Python: `python3 -m unittest discover -s tests` → **271 tests**, `OK (skipped=1)`.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **271** Python tests and **40/40** logical browser pages.
+
+### Still not Orca-complete
+- One shell per run and no terminal tabs; split is Chat + one view, not arbitrary draggable panes.
+- Terminal sessions live in the bridge process and do not survive a bridge restart; there is no remote/mobile runtime.
+- Chat still polls the run; continue forks a child run rather than steering in place.
+
 ## [1.47.0] - 2026-12-09
 
 ### Added

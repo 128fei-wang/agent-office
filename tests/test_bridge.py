@@ -4,6 +4,7 @@
 Run with:
     python3 -m unittest discover -s tests -v
 """
+import base64
 import hashlib
 import hmac
 import io
@@ -2038,6 +2039,69 @@ class BridgeTest(unittest.TestCase):
              "refs/heads/" + data["run"]["branch"]],
             capture_output=True, text=True)
         self.assertEqual(refs.returncode, 0, refs.stderr)
+
+    @unittest.skipUnless(sys.platform != "win32", "POSIX PTY only")
+    def test_code_run_interactive_terminal(self):
+        repo = Path(self.tmp.name) / ("code-term-" + uuid.uuid4().hex[:8])
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Code Test"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "code@example.test"], check=True)
+        (repo / "README.md").write_text("base\n", "utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"], check=True)
+        status, data = self.request("/code/workspaces", "POST",
+                                    {"path": str(repo), "name": "Terminal Test"})
+        self.assertEqual(status, 201, data)
+        status, data = self.request("/code/runs", "POST", {
+            "workspaceId": data["workspace"]["id"],
+            "prompt": "terminal roundtrip",
+            "agentCmd": "sleep 30",
+            "permission": "review",
+        })
+        self.assertEqual(status, 201, data)
+        run_id = data["run"]["id"]
+        try:
+            status, _ = self.anon_request("/code/runs/" + run_id + "/terminal")
+            self.assertIn(status, (401, 403))
+            status, data = self.request(
+                "/code/runs/" + run_id + "/terminal", "POST",
+                {"op": "start", "cols": 100, "rows": 30})
+            self.assertEqual(status, 200, data)
+            terminal_info = data["terminal"]
+            self.assertTrue(Path(terminal_info["cwd"]).is_dir())
+            self.assertIn(terminal_info["shell"], ("zsh", "bash", "sh", "fish"))
+            status, data = self.request(
+                "/code/runs/" + run_id + "/terminal", "POST",
+                {"op": "input", "data": "printf 'AO_BRIDGE_TERM\\n'\n"})
+            self.assertEqual(status, 200, data)
+            output = ""
+            cursor = 0
+            deadline = time.time() + 8
+            while time.time() < deadline and "AO_BRIDGE_TERM" not in output:
+                status, data = self.request(
+                    "/code/runs/" + run_id + "/terminal?cursor=%d&wait=2" % cursor)
+                self.assertEqual(status, 200, data)
+                payload = data["terminal"]
+                cursor = payload["cursor"]
+                output += base64.b64decode(
+                    payload["data"]).decode("utf-8", "replace")
+            self.assertIn("AO_BRIDGE_TERM", output)
+            status, data = self.request(
+                "/code/runs/" + run_id + "/terminal", "POST",
+                {"op": "resize", "cols": 120, "rows": 40})
+            self.assertEqual(status, 200, data)
+            self.assertEqual((data["cols"], data["rows"]), (120, 40))
+            status, data = self.request(
+                "/code/runs/" + run_id + "/terminal", "POST", {"op": "stop"})
+            self.assertEqual(status, 200, data)
+            status, data = self.request(
+                "/code/runs/" + run_id + "/terminal?cursor=%d&wait=1" % cursor)
+            self.assertIn(status, (200, 409), data)
+            if status == 200:
+                self.assertFalse(data["terminal"]["alive"])
+        finally:
+            self.request("/code/runs/" + run_id + "/stop", "POST", {})
 
     def test_code_workspace_native_model_generation(self):
         repo = Path(self.tmp.name) / ("code-native-" + uuid.uuid4().hex[:8])

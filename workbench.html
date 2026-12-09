@@ -6,14 +6,15 @@
 <title>Agent Office · Workbench</title>
 <meta name="description" content="Agent Office Workbench：会话、终端、改动和测试在同一个工作区里。" />
 <meta name="theme-color" content="#090b0d" />
-<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.47.0" type="image/svg+xml" />
-<link rel="stylesheet" href="workbench.css?v=1.47.0" />
+<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.48.0" type="image/svg+xml" />
+<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.48.0" />
+<link rel="stylesheet" href="workbench.css?v=1.48.0" />
 </head>
 <body>
 <div class="wb-shell" id="wbShell">
   <aside class="wb-side" id="wbSide">
     <a class="wb-brand" href="index.html" title="返回 Agent Office">
-      <img src="assets/brand/agent-office-mark.svg?v=1.47.0" alt="" width="28" height="28" />
+      <img src="assets/brand/agent-office-mark.svg?v=1.48.0" alt="" width="28" height="28" />
       <span><b>AGENT OFFICE</b><em>WORKBENCH</em></span>
     </a>
     <button type="button" class="wb-new" id="wbNewBtn"><i>＋</i><span>新会话</span><kbd>N</kbd></button>
@@ -47,6 +48,7 @@
       <button type="button" data-wb-tab="changes"><b>±</b> Changes <i id="wbChangeCount"></i></button>
       <button type="button" data-wb-tab="tests"><b>✓</b> Tests</button>
       <span class="wb-tab-spacer"></span>
+      <button type="button" class="wb-tab-split" id="wbSplitBtn" title="分屏：Chat + 当前视图" aria-pressed="false">▥</button>
       <button type="button" class="wb-tab-add" id="wbTabNewBtn" title="新会话">＋</button>
     </nav>
 
@@ -57,36 +59,39 @@
       <button type="button" class="wb-primary" id="wbEmptyNewBtn">＋ 新建会话</button>
     </section>
 
-    <section class="wb-view wb-chat" id="wbChat" hidden>
-      <div class="wb-thread" id="wbThread"></div>
-      <div class="wb-composer-wrap">
-        <div class="wb-composer" id="wbComposer">
-          <textarea id="wbDraft" rows="2" placeholder="继续这个任务…  Enter 发送，Shift+Enter 换行"></textarea>
-          <div class="wb-composer-bar">
-            <span class="wb-composer-hint" id="wbComposerHint">等待这个 run 结束后可继续</span>
-            <button type="button" class="wb-send" id="wbSendBtn" disabled aria-label="发送">↑</button>
+    <div class="wb-views" id="wbViews">
+      <section class="wb-view wb-chat" id="wbChat" hidden>
+        <div class="wb-thread" id="wbThread"></div>
+        <div class="wb-composer-wrap">
+          <div class="wb-composer" id="wbComposer">
+            <textarea id="wbDraft" rows="2" placeholder="继续这个任务…  Enter 发送，Shift+Enter 换行"></textarea>
+            <div class="wb-composer-bar">
+              <span class="wb-composer-hint" id="wbComposerHint">等待这个 run 结束后可继续</span>
+              <button type="button" class="wb-send" id="wbSendBtn" disabled aria-label="发送">↑</button>
+            </div>
           </div>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <section class="wb-view wb-terminal" id="wbTerminal" hidden>
-      <div class="wb-terminal-head">
-        <span id="wbTerminalLabel">AGENT LOG</span>
-        <span id="wbTerminalStatus"></span>
-      </div>
-      <pre id="wbTerminalBody"></pre>
-    </section>
+      <section class="wb-view wb-terminal" id="wbTerminal" hidden>
+        <div class="wb-terminal-head">
+          <span id="wbTerminalLabel">TERMINAL</span>
+          <span id="wbTerminalStatus"></span>
+        </div>
+        <div class="wb-pty" id="wbPty" hidden><div id="wbXterm"></div></div>
+        <pre id="wbTerminalBody"></pre>
+      </section>
 
-    <section class="wb-view wb-changes" id="wbChanges" hidden>
-      <div class="wb-view-head"><span>CHANGES</span><i id="wbChangesLabel">—</i></div>
-      <pre id="wbChangesBody"></pre>
-    </section>
+      <section class="wb-view wb-changes" id="wbChanges" hidden>
+        <div class="wb-view-head"><span>CHANGES</span><i id="wbChangesLabel">—</i></div>
+        <pre id="wbChangesBody"></pre>
+      </section>
 
-    <section class="wb-view wb-tests" id="wbTests" hidden>
-      <div class="wb-view-head"><span>TESTS</span><i id="wbTestsLabel">—</i></div>
-      <pre id="wbTestsBody"></pre>
-    </section>
+      <section class="wb-view wb-tests" id="wbTests" hidden>
+        <div class="wb-view-head"><span>TESTS</span><i id="wbTestsLabel">—</i></div>
+        <pre id="wbTestsBody"></pre>
+      </section>
+    </div>
 
     <footer class="wb-foot">
       <span id="wbFootStatus">BRIDGE —</span>
@@ -124,6 +129,8 @@
 </div>
 
 <div class="wb-toast" id="wbToast" role="status" aria-live="polite"></div>
-<script src="src/workbench.js?v=1.47.0"></script>
+<script src="vendor/xterm/xterm.js?v=1.48.0"></script>
+<script src="vendor/xterm/addon-fit.js?v=1.48.0"></script>
+<script src="src/workbench.js?v=1.48.0"></script>
 </body>
 </html>

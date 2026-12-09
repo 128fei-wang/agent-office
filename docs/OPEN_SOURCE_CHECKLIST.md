@@ -28,7 +28,7 @@
 4. Add topics:
    `agents`, `multi-agent`, `observability`, `llm`, `agentops`, `opentelemetry`, `simulation`, `pixel-art`, `local-first`, `one-person-company`, `group-chat`, `i18n`, `nvidia-nim`, `clawchat`.
 5. Upload `assets/brand/og-image.png` as the social preview (or `docs/screenshots/office.jpg` for a product screenshot).
-6. Tag releases and publish notes from `CHANGELOG.md` (currently `v1.47.0`).
+6. Tag releases and publish notes from `CHANGELOG.md` (currently `v1.48.0`).
 7. Enable Issues and Discussions (recommended).
 8. Enable GitHub Pages with **Source: GitHub Actions** if you want a live UI demo
    (the static office works; external-agent pairing needs a local bridge).
@@ -59,7 +59,7 @@ Do not commit bridge state or provider keys. The default files live in
 
 ## Suggested release blurb
 
-> Agent Office is a zero-dependency, local-first multi-agent office and one-person-company workspace: watch a team work, inspect every skill/tool/file/line, replay traces, run evals, chat in isolated task rooms, pair external agents, review coding runs in isolated Git worktrees, and upgrade later releases from the app.
+> Agent Office is a no-build, local-first multi-agent office and one-person-company workspace (the Workbench terminal vendors MIT xterm.js; no npm runtime): watch a team work, inspect every skill/tool/file/line, replay traces, run evals, chat in isolated task rooms, pair external agents, review coding runs in isolated Git worktrees, and upgrade later releases from the app.
 
 ## What not to claim yet
 

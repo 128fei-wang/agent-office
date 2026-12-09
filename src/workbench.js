@@ -4,6 +4,14 @@
   const params = new URLSearchParams(location.search);
   const SELFTEST = params.get("selftest") === "1";
   const RECENTS_KEY = "agent-office.workbench-recents.v1";
+  const SPLIT_KEY = "agent-office.workbench-split.v1";
+  const SPLIT_MIN_WIDTH = 1000;
+  const PTY_WAIT = Math.max(0, Math.min(20,
+    Number(params.get("ptywait") || 8) || 0));
+
+  function storedSplit() {
+    try { return localStorage.getItem(SPLIT_KEY) === "1"; } catch (err) { return false; }
+  }
   const STATUS_LABEL = {
     starting: "启动中",
     queued: "排队中",
@@ -33,6 +41,12 @@
     selectedId: params.get("run") || "",
     detail: null,
     view: "chat",
+    split: storedSplit(),
+    pty: {
+      term: null, fit: null, observer: null, starting: false,
+      runId: "", cursor: 0, started: false, alive: false,
+      looping: false, exitCode: null, failedRun: "", output: "", note: ""
+    },
     loading: false,
     detailTimer: null,
     listTimer: null,
@@ -156,6 +170,38 @@
     if (path.indexOf("/code/runs?workspaceId=") === 0) {
       return { runs: state.selftestRuns.length ? state.selftestRuns : [fixtureRun()] };
     }
+    if (path.indexOf("/code/runs/") === 0 && path.indexOf("/terminal") >= 0) {
+      if (method === "POST") {
+        const body = JSON.parse((options && options.body) || "{}");
+        if (body.op === "start") {
+          window.__wbTerminalStart = body;
+          return { ok: true, terminal: {
+            id: "term-demo", runId: path.split("/")[3], cwd: "/tmp/checkout-flow",
+            shell: "zsh", cols: body.cols || 100, rows: body.rows || 30, alive: true
+          } };
+        }
+        if (body.op === "input") {
+          window.__wbTerminalInput = (window.__wbTerminalInput || "") + (body.data || "");
+          return { ok: true };
+        }
+        if (body.op === "resize") {
+          window.__wbTerminalResize = body;
+          return { ok: true, cols: body.cols, rows: body.rows };
+        }
+        if (body.op === "stop") {
+          window.__wbTerminalStopped = true;
+          return { ok: true, alive: false };
+        }
+      }
+      window.__wbTerminalReads = (window.__wbTerminalReads || 0) + 1;
+      const first = window.__wbTerminalReads === 1;
+      const text = first ? "\u001b[32m29 passed\u001b[0m (1.4s)\r\n$ " : "";
+      if (first) window.__wbTerminalCursor = text.length;
+      return { terminal: {
+        cursor: window.__wbTerminalCursor || 0, data: first ? btoa(text) : "",
+        reset: false, alive: true, exitCode: null, cols: 100, rows: 30, shell: "zsh"
+      } };
+    }
     if (path.indexOf("/code/runs/") === 0 && method === "GET") {
       const id = path.split("/")[3];
       return { run: state.selftestRuns.find(function (r) { return r.id === id; }) || fixtureRun({ id: id }) };
@@ -275,29 +321,336 @@
     }).join("");
   }
 
+  function viewEl(key) {
+    return $("wb" + key.charAt(0).toUpperCase() + key.slice(1));
+  }
+
+  function splitActive() {
+    return !!state.split && !!state.detail && window.innerWidth > SPLIT_MIN_WIDTH;
+  }
+
+  function rightView() {
+    return state.view === "chat" ? "terminal" : state.view;
+  }
+
+  function terminalVisible() {
+    const el = $("wbTerminal");
+    return !!el && !el.hidden;
+  }
+
+  function persistSplit() {
+    try {
+      localStorage.setItem(SPLIT_KEY, state.split ? "1" : "0");
+    } catch (err) {}
+  }
+
+  function updateTabs() {
+    const active = splitActive() ? rightView() : state.view;
+    document.querySelectorAll("[data-wb-tab]").forEach(function (button) {
+      button.classList.toggle("active", button.getAttribute("data-wb-tab") === active);
+    });
+    const split = $("wbSplitBtn");
+    if (split) {
+      split.setAttribute("aria-pressed", splitActive() ? "true" : "false");
+      split.title = splitActive() ? "取消分屏" : "分屏：Chat + 当前视图";
+    }
+  }
+
+  function layoutViews() {
+    const views = $("wbViews");
+    const empty = $("wbEmpty");
+    if (!views) return;
+    const run = state.detail;
+    ["chat", "terminal", "changes", "tests"].forEach(function (key) {
+      const el = viewEl(key);
+      if (el) el.hidden = true;
+    });
+    views.hidden = !run;
+    views.classList.toggle("split", splitActive());
+    if (!run) {
+      if (empty) empty.hidden = false;
+      updateTabs();
+      return;
+    }
+    if (empty) empty.hidden = true;
+    if (splitActive()) {
+      const chat = viewEl("chat");
+      const right = viewEl(rightView());
+      if (chat) chat.hidden = false;
+      if (right) right.hidden = false;
+    } else {
+      const active = viewEl(state.view);
+      if (active) active.hidden = false;
+    }
+    updateTabs();
+    if (terminalVisible()) mountPty();
+  }
+
   function setView(view) {
     state.view = view;
-    document.querySelectorAll("[data-wb-tab]").forEach(function (button) {
-      button.classList.toggle("active", button.getAttribute("data-wb-tab") === view);
+    layoutViews();
+    if (view === "terminal" || splitActive()) {
+      window.requestAnimationFrame(fitPty);
+    }
+    if (view === "terminal" && $("wbTerminalBody")) {
+      $("wbTerminalBody").scrollTop = $("wbTerminalBody").scrollHeight;
+    }
+  }
+
+  function toggleSplit() {
+    if (window.innerWidth <= SPLIT_MIN_WIDTH) {
+      toast("窗口太窄；分屏需要 1000px 以上");
+      return;
+    }
+    if (!state.detail) {
+      toast("先新建或选择一个会话");
+      return;
+    }
+    state.split = !state.split;
+    if (state.split && state.view === "chat") state.view = "terminal";
+    persistSplit();
+    layoutViews();
+    if (state.split) {
+      window.requestAnimationFrame(function () {
+        fitPty();
+        mountPty();
+      });
+    }
+  }
+
+  function ptySupported() {
+    return !!(window.Terminal && window.FitAddon && window.FitAddon.FitAddon);
+  }
+
+  function ptyActive(run) {
+    return !!(run && state.pty.started && state.pty.runId === run.id);
+  }
+
+  function b64bytes(value) {
+    const raw = window.atob(String(value || ""));
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+    return bytes;
+  }
+
+  function ensureTerm() {
+    if (state.pty.term || !ptySupported()) return state.pty.term;
+    const term = new window.Terminal({
+      cursorBlink: true,
+      fontFamily: uiMonospace(),
+      fontSize: 12,
+      lineHeight: 1.35,
+      scrollback: 5000,
+      theme: {
+        background: "#070a0b",
+        foreground: "#c3ccce",
+        cursor: "#b9e6d8",
+        cursorAccent: "#070a0b",
+        selectionBackground: "rgba(185, 230, 216, 0.18)",
+        black: "#151a1c", red: "#e08d8d", green: "#8fd9c4",
+        yellow: "#e5b86b", blue: "#9fc9e8", magenta: "#c7a8e0",
+        cyan: "#8fd6d0", white: "#d6d9db",
+        brightBlack: "#657073", brightRed: "#f0a8a8", brightGreen: "#a8ead6",
+        brightYellow: "#f0cd8a", brightBlue: "#b7dbf2", brightMagenta: "#d9c0ef",
+        brightCyan: "#a8e6e0", brightWhite: "#f2f4f4"
+      }
     });
-    ["chat", "terminal", "changes", "tests"].forEach(function (key) {
-      const el = $("wb" + key.charAt(0).toUpperCase() + key.slice(1));
-      if (el) el.hidden = key !== view;
+    const fit = new window.FitAddon.FitAddon();
+    term.loadAddon(fit);
+    term.open($("wbXterm"));
+    term.onData(sendPtyInput);
+    term.onResize(function (size) {
+      if (!state.pty.started || !state.pty.runId) return;
+      api("/code/runs/" + encodeURIComponent(state.pty.runId) + "/terminal", {
+        method: "POST",
+        body: JSON.stringify({ op: "resize", cols: size.cols, rows: size.rows })
+      }, 8000).catch(function () {});
     });
-    if (view === "terminal") {
-      const body = $("wbTerminalBody");
-      if (body) body.scrollTop = body.scrollHeight;
+    state.pty.term = term;
+    state.pty.fit = fit;
+    if (window.ResizeObserver) {
+      state.pty.observer = new window.ResizeObserver(function () { fitPty(); });
+      state.pty.observer.observe($("wbPty"));
+    }
+    return term;
+  }
+
+  function uiMonospace() {
+    return '"SF Mono", Menlo, Consolas, "Liberation Mono", monospace';
+  }
+
+  function fitPty() {
+    if (!state.pty.fit || !terminalVisible()) return;
+    try { state.pty.fit.fit(); } catch (err) {}
+  }
+
+  function setPtyStatus() {
+    const el = $("wbTerminalStatus");
+    if (!el) return;
+    if (!state.pty.started) { el.textContent = "connecting…"; return; }
+    const code = state.pty.exitCode;
+    el.textContent = "pty · " + (state.pty.alive ? "live" :
+      "exited" + (code != null ? " " + code : ""));
+  }
+
+  function showPtyFallback(text) {
+    state.pty.note = text || "log only";
+    $("wbPty").hidden = true;
+    $("wbTerminalBody").hidden = false;
+    if (state.detail) {
+      $("wbTerminalLabel").textContent = agentName(state.detail).toUpperCase() + " · LOG";
+    }
+    $("wbTerminalStatus").textContent = state.pty.note;
+  }
+
+  function detachPty() {
+    state.pty.runId = "";
+    state.pty.cursor = 0;
+    state.pty.started = false;
+    state.pty.alive = false;
+    state.pty.exitCode = null;
+    state.pty.failedRun = "";
+    state.pty.output = "";
+    state.pty.note = "";
+    if (state.pty.term) {
+      try { state.pty.term.reset(); } catch (err) {}
+    }
+    const pty = $("wbPty");
+    const body = $("wbTerminalBody");
+    if (pty) pty.hidden = true;
+    if (body) body.hidden = false;
+    if (state.detail) {
+      $("wbTerminalLabel").textContent = agentName(state.detail).toUpperCase() + " · LOG";
+      $("wbTerminalStatus").textContent = "";
+    }
+  }
+
+  function sendPtyInput(data) {
+    if (!state.pty.started || !state.pty.alive || !state.pty.runId || !data) return;
+    api("/code/runs/" + encodeURIComponent(state.pty.runId) + "/terminal", {
+      method: "POST",
+      body: JSON.stringify({ op: "input", data: data })
+    }, 8000).catch(function (err) {
+      if (err && (err.code === "terminal_exited" || err.code === "terminal_not_started")) {
+        state.pty.alive = false;
+        setPtyStatus();
+      }
+    });
+  }
+
+  function readPtyLoop(runId) {
+    if (state.pty.looping || !state.pty.term) return;
+    state.pty.looping = true;
+    const term = state.pty.term;
+    (async function loop() {
+      try {
+        while (state.pty.runId === runId && state.pty.started &&
+               state.pty.alive && terminalVisible()) {
+          let data;
+          try {
+            data = await api("/code/runs/" + encodeURIComponent(runId) +
+              "/terminal?cursor=" + state.pty.cursor + "&wait=" + PTY_WAIT, null, 20000);
+          } catch (err) {
+            if (state.pty.runId !== runId) break;
+            if (err && (err.code === "terminal_not_started" ||
+                        err.code === "terminal_exited")) {
+              state.pty.alive = false;
+              break;
+            }
+            await new Promise(function (resolve) { setTimeout(resolve, 450); });
+            continue;
+          }
+          if (state.pty.runId !== runId) break;
+          const payload = data.terminal || {};
+          if (payload.reset) {
+            try { term.reset(); } catch (err) {}
+          }
+          if (payload.data) {
+            const bytes = b64bytes(payload.data);
+            term.write(bytes);
+            try {
+              state.pty.output = (state.pty.output +
+                new TextDecoder("utf-8").decode(bytes)).slice(-4000);
+            } catch (err) {}
+          }
+          state.pty.cursor = payload.cursor || 0;
+          state.pty.alive = !!payload.alive;
+          state.pty.exitCode = payload.exitCode;
+          if (state.detail && state.pty.runId === state.detail.id) setPtyStatus();
+          if (!payload.alive) break;
+          if (!payload.data) {
+            await new Promise(function (resolve) { setTimeout(resolve, 140); });
+          }
+        }
+      } finally {
+        state.pty.looping = false;
+      }
+      if (state.pty.runId === runId && state.pty.started) setPtyStatus();
+    })();
+  }
+
+  async function mountPty() {
+    const run = state.detail;
+    if (!run || !terminalVisible()) return;
+    if (!ptySupported()) {
+      state.pty.failedRun = run.id;
+      showPtyFallback("本机浏览器不支持 xterm · 显示日志");
+      return;
+    }
+    if (state.pty.failedRun === run.id) return;
+    if (state.pty.runId === run.id && state.pty.started) {
+      fitPty();
+      if (!state.pty.looping) readPtyLoop(run.id);
+      return;
+    }
+    if (state.pty.starting) return;
+    $("wbPty").hidden = false;
+    $("wbTerminalBody").hidden = true;
+    const term = ensureTerm();
+    if (!term) {
+      showPtyFallback("xterm unavailable · log only");
+      return;
+    }
+    state.pty.starting = true;
+    state.pty.runId = run.id;
+    state.pty.cursor = 0;
+    state.pty.started = false;
+    state.pty.alive = false;
+    state.pty.exitCode = null;
+    state.pty.output = "";
+    try {
+      fitPty();
+      const data = await api("/code/runs/" + encodeURIComponent(run.id) + "/terminal", {
+        method: "POST",
+        body: JSON.stringify({ op: "start", cols: term.cols || 100, rows: term.rows || 30 })
+      }, 15000);
+      if (state.pty.runId !== run.id) return;
+      state.pty.started = true;
+      state.pty.alive = true;
+      state.pty.note = "";
+      try { term.reset(); } catch (err) {}
+      $("wbPty").hidden = false;
+      $("wbTerminalBody").hidden = true;
+      $("wbTerminalLabel").textContent = agentName(run).toUpperCase() + " · PTY";
+      setPtyStatus();
+      fitPty();
+      readPtyLoop(run.id);
+    } catch (err) {
+      state.pty.failedRun = run.id;
+      state.pty.runId = "";
+      state.pty.started = false;
+      showPtyFallback(err && err.code === "terminal_unsupported" ?
+        "本机不支持交互终端 · 显示日志" : "终端启动失败 · " + (err.message || err));
+    } finally {
+      state.pty.starting = false;
     }
   }
 
   function renderHeader() {
     const run = state.detail;
-    const empty = $("wbEmpty");
-    const chat = $("wbChat");
     if (!run) {
-      if (empty) empty.hidden = false;
-      if (chat) chat.hidden = true;
-      ["wbTerminal", "wbChanges", "wbTests"].forEach(function (id) { const el = $(id); if (el) el.hidden = true; });
+      detachPty();
+      layoutViews();
       $("wbKicker").textContent = "NO SESSION";
       $("wbTitle").textContent = "工作台";
       $("wbMeta").textContent = "选择一个会话，或新建一个。";
@@ -306,7 +659,7 @@
       $("wbFootPath").textContent = "";
       return;
     }
-    if (empty) empty.hidden = true;
+    if (state.pty.runId && state.pty.runId !== run.id) detachPty();
     const ws = workspaceFor(run);
     $("wbKicker").textContent = (workspaceName(run) + " / " + (run.branch || "worktree")).toUpperCase();
     $("wbTitle").textContent = runTitle(run);
@@ -318,7 +671,7 @@
     ].filter(Boolean).join(" · ");
     $("wbStopBtn").hidden = !(run.status === "running" || run.status === "starting" || run.status === "queued");
     $("wbCommitBtn").hidden = !(run.status === "waiting_approval" && run.diff);
-    setView(state.view === "chat" && !run ? "chat" : state.view);
+    layoutViews();
   }
 
   function chatHTML(run) {
@@ -381,9 +734,17 @@
   function renderViews() {
     const run = state.detail;
     if (!run) return;
+    const pty = ptyActive(run);
     $("wbTerminalBody").textContent = cleanLog(run.agentOutput || run.logTail || "") || "No output yet.";
-    $("wbTerminalLabel").textContent = agentName(run).toUpperCase() + " · LOG";
-    $("wbTerminalStatus").textContent = statusLabel(run) + (run.exitCode != null ? " · exit " + run.exitCode : "");
+    $("wbTerminalBody").hidden = pty;
+    $("wbPty").hidden = !pty;
+    $("wbTerminalLabel").textContent = agentName(run).toUpperCase() + (pty ? " · PTY" : " · LOG");
+    if (pty) {
+      setPtyStatus();
+    } else {
+      $("wbTerminalStatus").textContent = state.pty.note ||
+        (statusLabel(run) + (run.exitCode != null ? " · exit " + run.exitCode : ""));
+    }
     const files = (String(run.diff || "").match(/^diff --git /gm) || []).length;
     $("wbChangeCount").textContent = files ? String(files) : "";
     $("wbChangesLabel").textContent = files ? files + " file" + (files === 1 ? "" : "s") : "no changes";
@@ -400,7 +761,7 @@
     if (state.detail) {
       renderChat();
       renderViews();
-      if (state.view === "chat") setView("chat");
+      layoutViews();
     }
   }
 
@@ -506,6 +867,7 @@
   }
 
   async function selectRun(id) {
+    if (state.selectedId !== id) detachPty();
     state.selectedId = id;
     try { history.replaceState(null, "", "?run=" + encodeURIComponent(id)); } catch (err) {}
     renderSessions();
@@ -695,10 +1057,16 @@
         return;
       }
       if (event.target.closest("#wbMenuBtn")) { shell.classList.toggle("side-open"); return; }
+      if (event.target.closest("#wbSplitBtn")) { toggleSplit(); return; }
       const tab = event.target.closest("[data-wb-tab]");
       if (tab) {
         if (!state.detail) { toast("先新建或选择一个会话"); return; }
-        setView(tab.getAttribute("data-wb-tab"));
+        const view = tab.getAttribute("data-wb-tab");
+        if (view === "chat" && splitActive()) {
+          state.split = false;
+          persistSplit();
+        }
+        setView(view);
         return;
       }
       if (event.target.closest("[data-wb-close]")) { closeNew(); return; }
@@ -742,12 +1110,21 @@
     }
     const select = $("wbNewAgent");
     if (select) select.addEventListener("change", function () {});
+    let resizeTimer = null;
+    window.addEventListener("resize", function () {
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(function () {
+        layoutViews();
+        fitPty();
+      }, 120);
+    });
   }
 
   async function boot() {
     bind();
     if (SELFTEST) {
       state.selftestRuns = [fixtureRun()];
+      state.split = false;
     }
     await loadAll(state.selectedId || "");
     if (state.runs.length && state.selectedId) await loadDetail();
@@ -760,6 +1137,9 @@
     reload: function () { return loadAll(); },
     select: selectRun,
     setView: setView,
+    toggleSplit: toggleSplit,
+    layout: layoutViews,
+    typeTerminal: sendPtyInput,
     openNew: openNew
   };
 

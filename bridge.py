@@ -90,6 +90,10 @@ try:
     import code_workspace as code_workspace_module
 except Exception:  # Code Workspace is optional on older installations
     code_workspace_module = None
+try:
+    import terminal as terminal_module
+except Exception:  # interactive PTY is optional on older installations / Windows
+    terminal_module = None
 
 STATE_DIR = Path(os.environ.get("BRIDGE_STATE_DIR") or (Path.home() / ".agent-office")).expanduser()
 STATE_FILE = Path(os.environ.get("BRIDGE_STATE") or (STATE_DIR / "bridge-state.json")).expanduser()
@@ -215,6 +219,14 @@ if code_workspace_module:
         CODE_WORKSPACES = code_workspace_module.CodeWorkspaceStore(STATE_DIR)
     except Exception as exc:
         print("Code Workspace disabled: " + str(exc)[:300], file=sys.stderr)
+TERMINALS = terminal_module.TerminalManager() if terminal_module else None
+
+
+class _TerminalDisabled(Exception):
+    pass
+
+
+TERMINAL_ERROR = terminal_module.TerminalError if terminal_module else _TerminalDisabled
 
 MISSION_DISCUSS_LOCK = threading.Lock()
 MISSION_AUTORUN_LOCK = threading.Lock()
@@ -5703,6 +5715,28 @@ class Handler(BaseHTTPRequestHandler):
                 if len(parts) == 4 and parts[2] == "runs":
                     self.send_json({"run": CODE_WORKSPACES.get_run(parts[3])})
                     return
+                if (len(parts) == 5 and parts[2] == "runs" and
+                        parts[4] == "terminal"):
+                    if not TERMINALS or not TERMINALS.available():
+                        self.send_json({"error": "interactive terminal is not "
+                                        "available on this host",
+                                        "code": "terminal_unsupported"}, 501)
+                        return
+                    try:
+                        cursor = int((qs.get("cursor") or ["0"])[0] or 0)
+                    except ValueError:
+                        cursor = 0
+                    try:
+                        wait = float((qs.get("wait") or ["10"])[0] or 10)
+                    except ValueError:
+                        wait = 10.0
+                    try:
+                        self.send_json({"terminal": TERMINALS.read(
+                            parts[3], cursor, max(0.0, min(20.0, wait)))})
+                    except TERMINAL_ERROR as exc:
+                        self.send_json({"error": str(exc), "code": exc.code},
+                                       exc.status)
+                    return
             except code_workspace_module.CodeWorkspaceError as exc:
                 self.send_json({"error": str(exc), "code": exc.code}, exc.status)
                 return
@@ -6317,6 +6351,38 @@ class Handler(BaseHTTPRequestHandler):
                     status, payload = kill_run(run["runnerRunId"])
                     self.send_json(payload, status)
                     return
+                if action == "terminal":
+                    if not TERMINALS or not TERMINALS.available():
+                        self.send_json({"error": "interactive terminal is not "
+                                        "available on this host",
+                                        "code": "terminal_unsupported"}, 501)
+                        return
+                    op = str(body.get("op") or "start").strip()
+                    if op == "start":
+                        session = TERMINALS.start(
+                            run_id, run.get("worktree") or "",
+                            body.get("cols"), body.get("rows"))
+                        self.send_json({"ok": True, "terminal": session.describe()})
+                        return
+                    if op == "input":
+                        TERMINALS.write(run_id, body.get("data"))
+                        self.send_json({"ok": True})
+                        return
+                    if op == "resize":
+                        size = TERMINALS.resize(run_id, body.get("cols"),
+                                                body.get("rows"))
+                        self.send_json({"ok": True, **size})
+                        return
+                    if op == "stop":
+                        TERMINALS.stop(run_id)
+                        self.send_json({"ok": True, "alive": False})
+                        return
+                    self.send_json({"error": "unknown terminal op",
+                                    "code": "bad_op"}, 400)
+                    return
+            except TERMINAL_ERROR as exc:
+                self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+                return
             except code_workspace_module.CodeWorkspaceError as exc:
                 self.send_json({"error": str(exc), "code": exc.code}, exc.status)
                 return
@@ -7269,6 +7335,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if TERMINALS:
+            TERMINALS.stop_all()
         server.server_close()
 
 

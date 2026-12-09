@@ -194,6 +194,8 @@ a { color: inherit; text-decoration: none; }
 .wb-tabs button i { margin-left: 5px; color: var(--wb-muted-2); font: 400 8.5px/1 var(--wb-mono); font-style: normal; }
 .wb-tab-spacer { flex: 1; }
 .wb-tab-add { width: 30px; padding: 0 !important; font-size: 16px !important; }
+.wb-tab-split { width: 30px; padding: 0 !important; font-size: 14px !important; }
+.wb-tab-split[aria-pressed="true"] { color: var(--wb-accent); }
 
 /* empty */
 .wb-empty {
@@ -208,8 +210,16 @@ a { color: inherit; text-decoration: none; }
 .wb-empty img { opacity: 0.75; }
 .wb-empty h2 { margin: 18px 0 8px; font-size: 22px; font-weight: 550; letter-spacing: -0.4px; }
 .wb-empty p { max-width: 520px; margin: 0 0 18px; color: var(--wb-muted); font-size: 12px; line-height: 1.7; }
-.wb-view { flex: 1; min-height: 0; }
+.wb-views { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.wb-views.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.04fr) minmax(0, 1fr);
+  gap: 1px;
+  background: var(--wb-line);
+}
+.wb-view { flex: 1; min-width: 0; min-height: 0; }
 .wb-view[hidden], .wb-empty[hidden] { display: none !important; }
+.wb-views.split .wb-chat { border-right: 1px solid var(--wb-line); }
 
 /* chat */
 .wb-chat { display: flex; flex-direction: column; min-height: 0; }
@@ -297,6 +307,19 @@ a { color: inherit; text-decoration: none; }
 .wb-terminal, .wb-changes, .wb-tests { display: flex; flex-direction: column; min-height: 0; padding: 14px 22px 0; }
 .wb-terminal-head, .wb-view-head { display: flex; justify-content: space-between; padding: 0 2px 8px; color: var(--wb-muted-2); font: 600 8px/1 var(--wb-mono); letter-spacing: 1.2px; }
 .wb-terminal-head span:last-child { color: var(--wb-muted); letter-spacing: 0; }
+.wb-pty {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--wb-line);
+  border-radius: 9px 9px 0 0;
+  background: #070a0b;
+}
+.wb-pty[hidden] { display: none !important; }
+.wb-pty > #wbXterm { height: 100%; padding: 7px 9px 2px; }
+.wb-pty .xterm { height: 100%; }
+.wb-pty .xterm-viewport { background: transparent !important; }
+.wb-terminal pre[hidden] { display: none !important; }
 .wb-terminal pre, .wb-changes pre, .wb-tests pre {
   flex: 1;
   margin: 0;
@@ -387,6 +410,9 @@ a { color: inherit; text-decoration: none; }
 }
 .wb-toast.show { opacity: 1; transform: translate(-50%, 0); }
 
+@media (max-width: 1000px) {
+  .wb-tab-split { display: none; }
+}
 @media (max-width: 860px) {
   .wb-shell { grid-template-columns: 220px minmax(0, 1fr); }
   .wb-head { padding: 13px 16px 11px; }

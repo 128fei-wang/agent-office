@@ -63,6 +63,7 @@ Orca（约 16.6 万 stars）仍是聊天交互的主要参考：一个安静会�
 - Quick Start「改代码」：执行者选择、原生选文件夹、最近项目、无 API Key 也能启动。
 - 真实端到端探针：临时 Git 仓库 + Claude Code，run 从 running → waiting_approval，diff 含 `hello.txt`，内容 `OK`。
 - **1.47 Workbench**：worktree/session 左栏，Chat/Terminal/Changes/Tests 四页签绑定同一个 code run，新会话、continue/stop/commit；Quick Start 改代码进入 Workbench。
+- **1.48 真终端与分屏**：Terminal 页签升级为 run worktree 内的交互式 PTY（xterm.js、输入/缩放/停止、bridge 退出清理），宽屏支持 Chat + 当前视图分屏；仍不做多终端标签和跨 bridge 持久化。
 
 ## 下一版优先级
 

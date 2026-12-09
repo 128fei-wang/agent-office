@@ -66,6 +66,8 @@ This is an early open-source prototype, not a production observability or agent-
 - [x] Quick Start as the default entry: one goal, automatic team/run, a separate code path with a repository, plain-language AI readiness and demo escape hatch (1.45).
 - [x] Local Claude Code / Codex detection as first-class code executors, macOS native folder picker, recent projects and CLI payload through the existing review gate (1.46).
 - [x] Orca-style Workbench: worktree/session list, Chat/Terminal/Changes/Tests tabs bound to one code run, new session, continue/stop/commit (1.47).
+- [x] Real interactive PTY terminal in the run worktree (xterm.js, input/resize/stop) and Chat + current-view split on wide screens (1.48).
+- [ ] Terminal tabs (multiple shells per run) and arbitrary draggable split panes; PTY persistence across bridge restarts.
 - [ ] Windows native sandbox backend and automatic project-test execution.
 - [ ] Fetch and update provider prices automatically; user-supplied prices/cost are done (1.27.0).
 - [ ] Durable queue/scheduler, checkpoints and idempotent resume.

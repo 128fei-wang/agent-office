@@ -31,12 +31,25 @@
     check('continued run selected',(w.AgentOfficeWorkbench.state.detail||{}).status==='running');
     check('running composer disabled',!!$('#wbDraft')&&$('#wbDraft').disabled);
 
-    $('[data-wb-tab="terminal"]').click();await wait(60);
-    check('terminal view visible',!$('#wbTerminal').hidden&&/29 passed/.test($('#wbTerminalBody').textContent||''));
-    $('[data-wb-tab="changes"]').click();await wait(60);
-    check('changes view diff',!$('#wbChanges').hidden&&/validators.ts/.test($('#wbChangesBody').textContent||''));
+    $('[data-wb-tab="terminal"]').click();await wait(450);
+    check('terminal view visible',!$('#wbTerminal').hidden);
+    check('pty mounted',!$('#wbPty').hidden&&!!$('#wbPty .xterm'));
+    check('pty started',!!(w.AgentOfficeWorkbench.state.pty||{}).started);
+    check('pty start size',(w.__wbTerminalStart||{}).cols>0&&(w.__wbTerminalStart||{}).rows>0);
+    check('pty output',/29 passed/.test((w.AgentOfficeWorkbench.state.pty||{}).output||''));
+    w.AgentOfficeWorkbench.typeTerminal('ls\n');await wait(80);
+    check('pty input payload',w.__wbTerminalInput==='ls\n');
+    $('#wbSplitBtn').click();await wait(250);
+    check('split layout', $('#wbViews').classList.contains('split')&&!$('#wbChat').hidden&&!$('#wbTerminal').hidden,
+      ($('#wbViews').className||''));
+    check('split aria pressed',$('#wbSplitBtn').getAttribute('aria-pressed')==='true');
+    $('[data-wb-tab="changes"]').click();await wait(150);
+    check('split changes pane',!$('#wbChat').hidden&&!$('#wbChanges').hidden&&$('#wbTerminal').hidden);
+    check('changes view diff',/validators.ts/.test($('#wbChangesBody').textContent||''));
     check('changes file count',($('#wbChangeCount').textContent||'')==='1');
-    $('[data-wb-tab="tests"]').click();await wait(60);
+    $('[data-wb-tab="chat"]').click();await wait(150);
+    check('chat tab exits split',!$('#wbViews').classList.contains('split')&&!$('#wbChat').hidden&&$('#wbChanges').hidden);
+    $('[data-wb-tab="tests"]').click();await wait(80);
     check('tests view output',!$('#wbTests').hidden&&/29 passed/.test($('#wbTestsBody').textContent||''));
 
     $('#wbNewBtn').click();await wait(180);
@@ -58,6 +71,7 @@
     check('mobile main fits',!!$('#wbShell')&&$('#wbShell').getBoundingClientRect().width<=431,
       Math.round($('#wbShell').getBoundingClientRect().width)+'px');
     check('mobile sidebar hidden',w.getComputedStyle($('.wb-side')).display==='none');
+    check('mobile split hidden',w.getComputedStyle($('#wbSplitBtn')).display==='none');
     $('#wbMenuBtn').click();await wait(60);
     check('mobile sidebar opens',w.getComputedStyle($('.wb-side')).display!=='none');
     finish();

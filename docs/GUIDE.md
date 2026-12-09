@@ -1,6 +1,6 @@
 # 使用指南
 
-> 适用版本：1.47.0 · 本地入口 `http://127.0.0.1:5173`
+> 适用版本：1.48.0 · 本地入口 `http://127.0.0.1:5173`
 
 这份指南按第一次使用的顺序写：启动完整版 → 在 Quick Start 里说一句目标 → 需要真 AI 时接入模型 → 看执行与审批 → 完成后开启下一轮。外部 Agent 是可选进阶，不是开始任务的前提。
 
@@ -121,6 +121,15 @@ NVIDIA NIM 的默认接口是 `https://integrate.api.nvidia.com/v1`，默认模�
 ## 3.7 代码工作区（本地编码 Agent）
 
 打开左侧功能抽屉 → **代码工作区**，或 `?code=1`；也可以从任务抽屉点 **代码执行**，自动带入任务描述。添加本地 Git 仓库的绝对路径，填任务描述，然后选择 **内置模型**（默认 NVIDIA NIM，无需安装 CLI，由 `native_coder.py` 真实读写文件）或 **自定义 Agent CLI**（命令从 `$AGENT_OFFICE_PROMPT` 读取描述）。每次运行使用独立 `ao/cr-*` worktree；面板显示 diff、测试输出和门禁结果，审核后提交，随后可推送分支，安装 `gh` 后可开 PR。提交策略有「审核后提交」和「门禁通过后自动提交」，自动提交不会自动 push。完整说明与 T3 Code 差异见 [代码工作区](CODE_WORKSPACE.md)。
+
+### 3.7.1 Workbench：聊天、终端、改动在同一个会话里
+
+顶栏 **工作台** 或 `workbench.html` 打开 Orca 式工作区：左侧是 worktree/session，主区 `Chat / Terminal / Changes / Tests` 都属于同一个 code run。
+
+- **Terminal 是真实交互式终端**：在 run 的独立 worktree 里启动本机 shell，可直接输入命令、看颜色和光标、随窗口缩放；不是只读日志。
+- **分屏**：宽屏点页签右侧的 `▥`，左边固定 Chat，右边跟当前视图（Terminal / Changes / Tests），适合一边让 Agent 继续、一边盯终端或 diff；窄屏自动单栏。
+- 新会话可以选本机文件夹、Claude Code / Codex 或模型；继续、停止、提交仍在同一页完成。
+- 终端只在浏览器会话和本地 bridge 下开放，初始目录固定为该 run 的 worktree；bridge 退出时终端会话结束。完整边界见 [Workbench](WORKBENCH.md)。
 
 ## 4. 创建任务
 

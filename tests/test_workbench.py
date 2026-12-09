@@ -12,7 +12,8 @@ class WorkbenchTest(unittest.TestCase):
         for needle in ("wbSessions", "data-wb-tab=\"chat\"", "data-wb-tab=\"terminal\"",
                        "data-wb-tab=\"changes\"", "data-wb-tab=\"tests\"",
                        "wbNewPrompt", "wbNewPath", "wbPickBtn", "wbSendBtn",
-                       "workbench.css", "src/workbench.js"):
+                       "wbSplitBtn", "wbPty", "wbXterm", "vendor/xterm/xterm.js",
+                       "vendor/xterm/addon-fit.js", "workbench.css", "src/workbench.js"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, html)
         serve = (ROOT / "serve.py").read_text("utf-8")
@@ -29,6 +30,12 @@ class WorkbenchTest(unittest.TestCase):
             '"/continue"',
             '"/stop"',
             '"/commit"',
+            '"/terminal"',
+            'op: "start"',
+            'op: "input"',
+            'op: "resize"',
+            "toggleSplit",
+            "SPLIT_KEY",
             "executor: agent ? \"cli\" : \"native\"",
             "agentCmd = agent.command",
             "permission: \"review\"",
@@ -38,11 +45,14 @@ class WorkbenchTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, js)
         self.assertTrue((ROOT / "dev-workbench.html").exists())
+        for asset in ("xterm.js", "xterm.css", "addon-fit.js", "LICENSE"):
+            self.assertTrue((ROOT / "vendor" / "xterm" / asset).exists(), asset)
 
     def test_workbench_has_orca_style_views(self):
         css = (ROOT / "workbench.css").read_text("utf-8")
         for needle in (".wb-side", ".wb-tabs", ".wb-thread", ".wb-terminal",
                        ".wb-changes", ".wb-tests", ".wb-composer",
+                       ".wb-views.split", ".wb-pty",
                        "@media (max-width: 680px)"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, css)
@@ -51,6 +61,7 @@ class WorkbenchTest(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "pages.yml").read_text("utf-8")
         self.assertIn("workbench.html", workflow)
         self.assertIn("workbench.css", workflow)
+        self.assertIn("vendor", workflow)
 
 
 if __name__ == "__main__":
