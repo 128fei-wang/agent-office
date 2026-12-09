@@ -13,7 +13,7 @@ class WorkbenchTest(unittest.TestCase):
                        "data-wb-view=\"terminal\"", "data-wb-mobile=\"chat\"",
                        "wbNewPrompt", "wbNewPath", "wbPickBtn", "wbSendBtn",
                        "wbSplitBtn", "wbPty", "wbXterm", "wbTermTabList", "wbTermNewBtn",
-                       "wbSplitHandle", "wbThemeBtn", "vendor/xterm/xterm.js",
+                       "wbSplitHandle", "wbThemeBtn", "wbConvView", "vendor/xterm/xterm.js",
                        "vendor/xterm/addon-fit.js", "workbench.css", "src/workbench.js"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, html)
@@ -34,6 +34,12 @@ class WorkbenchTest(unittest.TestCase):
             '"/terminal"',
             '"/files"',
             '"/file?"',
+            '"/conversations"',
+            '"/messages?since="',
+            "loadConversation",
+            "sendConversationMessage",
+            "activeType",
+            "data-wb-conv",
             'op: "start"',
             'op: "input"',
             'op: "resize"',
@@ -60,9 +66,14 @@ class WorkbenchTest(unittest.TestCase):
         for needle in (".wb-app", ".wb-tabbar", ".wb-side", ".wb-projects",
                        ".wb-thread", ".wb-composer", ".wb-files", ".wb-file-tree",
                        ".wb-split-handle", ".wb-term-tab", ".wb-pty",
+                       ".wb-conv-row", ".wb-conv-info", ".wb-conv-msg",
                        "@media (max-width: 720px)"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, css)
+
+    def test_group_shortcut_routes_to_workbench(self):
+        shell = (ROOT / "src" / "shell.js").read_text("utf-8")
+        self.assertIn('window.location.href = "workbench.html"', shell)
 
     def test_pages_workflow_ships_workbench(self):
         workflow = (ROOT / ".github" / "workflows" / "pages.yml").read_text("utf-8")

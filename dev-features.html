@@ -76,9 +76,7 @@
     if(railNewGroup){railNewGroup.click();await wait(800);}
     check('rail new group opens chat hub',!!$('.chat-window.chat-hub')&&!!$('#chatGroupForm'));
     shell.chat.close();await wait(200);
-    if(chatShortcut){chatShortcut.click();await wait(850);}
-    check('group shortcut opens chat hub in group mode',!!$('.chat-window.chat-hub')&&shell.chat.filter==='group');
-    shell.chat.close();await wait(200);
+    check('group shortcut targets workbench',!!chatShortcut&&/群消息/.test(chatShortcut.getAttribute('title')||''));
     const allRail=$('#featureRail [data-rail-section="all"]');
     if(allRail){allRail.click();await wait(200);}
     check('full drawer opens',!$('#featureDrawer').hidden);

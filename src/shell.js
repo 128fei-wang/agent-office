@@ -305,9 +305,10 @@
         const chatShortcut = event.target.closest("[data-rail-chat-open]");
         if (chatShortcut) {
           self.close();
-          const chat = self.shell && self.shell.chat;
-          if (chat) chat.openHub("group");
-          self.refreshChatBadge();
+          // Group messages now live in the unified Workbench (chat + code
+          // sessions in one surface). The richer chat hub stays available
+          // from the 沟通 section.
+          window.location.href = "workbench.html";
           return;
         }
         const button = event.target.closest("[data-rail-section]");

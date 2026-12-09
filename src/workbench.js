@@ -36,6 +36,8 @@
       const rows = JSON.parse(localStorage.getItem(OPEN_KEY) || "[]");
       return Array.isArray(rows) ? rows.filter(function (id) {
         return typeof id === "string" && id;
+      }).map(function (id) {
+        return /^(run|conv):/.test(id) ? id : "run:" + id;
       }).slice(0, MAX_OPEN_TABS) : [];
     } catch (err) { return []; }
   }
@@ -49,6 +51,14 @@
   const state = {
     workspaces: [],
     runs: [],
+    conversations: [],
+    conversation: null,
+    activeType: "run",
+    activeConvId: "",
+    convMessages: [],
+    convLastSeq: 0,
+    convSending: false,
+    convTimer: null,
     runDetails: {},
     detailLoaded: {},
     agents: [],
@@ -84,6 +94,8 @@
     chainLoading: {},
     selftestRuns: [],
     selftestTerminals: [],
+    selftestConversations: [],
+    selftestConvMessages: [],
     demo: false,
     demoChecked: false
   };
@@ -149,6 +161,7 @@
     return Object.assign({
       id: "cr-demo-parent",
       workspaceId: "ws-demo",
+      missionId: "msn-demo",
       status: "done",
       prompt: "把确认用户需求的方案整理出来。",
       branch: "ao/cr-demo-parent",
@@ -196,6 +209,7 @@
     return Object.assign({
       id: "cr-demo-01",
       workspaceId: "ws-demo",
+      missionId: "msn-demo",
       parentRunId: "cr-demo-parent",
       feedback: "请补一份完整方案，并列出主要风险和落地顺序。",
       status: "waiting_approval",
@@ -220,6 +234,54 @@
       testOutput: "✓ checkout rejects PO boxes\n✓ checkout accepts street addresses\n\n29 passed (1.4s)",
       changedFiles: ["src/checkout/validators.ts"]
     }, overrides || {});
+  }
+
+  function fixtureConversation() {
+    const now = new Date().toISOString();
+    return {
+      id: "conv-demo",
+      kind: "group",
+      title: "checkout-flow 交付群",
+      missionId: "msn-demo",
+      members: [
+        { id: "boss", name: "老板", role: "boss", roleLabelZh: "老板", color: "#2563eb" },
+        { id: "claude", name: "Claude Code", role: "engineer", roleLabelZh: "工程师",
+          logoUrl: "assets/logos/claude.svg", color: "#d97757" },
+        { id: "codex", name: "Codex", role: "engineer", roleLabelZh: "工程师",
+          logoUrl: "assets/logos/codex.svg", color: "#10a37f" }
+      ],
+      messageCount: 4,
+      lastSeq: 4,
+      readSeq: 0,
+      unreadCount: 2,
+      pinned: true,
+      muted: false,
+      localReply: true,
+      createdAt: now,
+      updatedAt: now,
+      lastMessage: { text: "29 个测试通过，diff 已就绪，等待审核。", createdAt: now }
+    };
+  }
+
+  function fixtureConvMessages() {
+    const base = Date.now() - 120000;
+    const at = function (offset) { return new Date(base + offset).toISOString(); };
+    return [
+      { id: "cmsg-1", seq: 1, senderId: "system", senderType: "system",
+        senderName: "System", type: "system", text: "任务已创建：修复结账页 PO box 校验，并补回归测试。",
+        createdAt: at(0), attachments: [] },
+      { id: "cmsg-2", seq: 2, senderId: "boss", senderType: "boss",
+        senderName: "老板", type: "text", text: "修复结账页 PO box 校验，补一个回归测试。",
+        createdAt: at(20000), attachments: [] },
+      { id: "cmsg-3", seq: 3, senderId: "claude", senderType: "agent",
+        senderName: "Claude Code", type: "text",
+        text: "已完成 `validators.ts` 的修改，并补了 express + PO box 的回归用例。",
+        createdAt: at(60000), attachments: [] },
+      { id: "cmsg-4", seq: 4, senderId: "claude", senderType: "agent",
+        senderName: "Claude Code", type: "report",
+        text: "**汇报**\n\n- 已完成：PO box 校验\n- 测试：29 passed\n- 风险：无\n- diff 已就绪，等待审核。",
+        createdAt: at(90000), attachments: [] }
+    ];
   }
 
   const FIXTURE_AGENTS = [
@@ -254,6 +316,64 @@
 
   async function selftestApi(path, options) {
     const method = (options && options.method) || "GET";
+    if (path === "/conversations" && method === "GET") {
+      return { conversations: state.selftestConversations || [] };
+    }
+    if (path.indexOf("/conversations/") === 0) {
+      const pathname = path.split("?")[0];
+      const parts = pathname.split("/");
+      const id = parts[2] || "";
+      const conv = (state.selftestConversations || []).find(function (row) {
+        return row.id === id;
+      });
+      if (!conv) throw new Error("selftest: conversation not found");
+      if (pathname.endsWith("/messages") && method === "GET") {
+        const query = new URLSearchParams(path.split("?")[1] || "");
+        const since = Number(query.get("since") || 0) || 0;
+        const rows = (state.selftestConvMessages || []).filter(function (msg) {
+          return Number(msg.seq || 0) > since;
+        });
+        const lastSeq = Math.max(since, ...(state.selftestConvMessages || [])
+          .map(function (msg) { return Number(msg.seq || 0); }), 0);
+        return { messages: rows, lastSeq: lastSeq };
+      }
+      if (pathname.endsWith("/messages") && method === "POST") {
+        const body = JSON.parse((options && options.body) || "{}");
+        window.__wbConversationPayload = { id: id, body: body };
+        const seq = Math.max(0, ...(state.selftestConvMessages || [])
+          .map(function (msg) { return Number(msg.seq || 0); })) + 1;
+        const message = {
+          id: "cmsg-boss-" + seq, seq: seq, senderId: "boss", senderType: "boss",
+          senderName: "老板", type: "text", text: body.text || "",
+          createdAt: new Date().toISOString(), attachments: []
+        };
+        state.selftestConvMessages.push(message);
+        conv.lastSeq = seq;
+        conv.messageCount = (conv.messageCount || 0) + 1;
+        conv.lastMessage = { text: message.text, createdAt: message.createdAt };
+        window.setTimeout(function () {
+          const replySeq = seq + 1;
+          const reply = {
+            id: "cmsg-agent-" + replySeq, seq: replySeq, senderId: "claude",
+            senderType: "agent", senderName: "Claude Code", type: "text",
+            text: "收到，我继续处理。", createdAt: new Date().toISOString(),
+            attachments: []
+          };
+          (state.selftestConvMessages || []).push(reply);
+          conv.lastSeq = replySeq;
+          conv.messageCount = (conv.messageCount || 0) + 1;
+          conv.lastMessage = { text: reply.text, createdAt: reply.createdAt };
+        }, 350);
+        return { ok: true, message: message, replyPending: true };
+      }
+      if (method === "PATCH") {
+        const body = JSON.parse((options && options.body) || "{}");
+        if (body.readSeq != null) conv.readSeq = Number(body.readSeq) || 0;
+        conv.unreadCount = 0;
+        return { ok: true, conversation: conv };
+      }
+      if (method === "GET") return { conversation: conv };
+    }
     if (path === "/code/workspaces" && method === "GET") {
       return { workspaces: [
         { id: "ws-demo", name: "checkout-flow", path: "/tmp/checkout-flow", base: "" },
@@ -503,9 +623,33 @@
     return state.runDetails[id] || state.runs.find(function (run) { return run.id === id; }) || null;
   }
 
-  function addOpenTab(id) {
-    if (!id || state.openTabs.indexOf(id) >= 0) return;
-    state.openTabs.unshift(id);
+  function conversationById(id) {
+    return state.conversations.find(function (conv) { return conv.id === id; }) || null;
+  }
+
+  function conversationTitle(conv) {
+    const title = String((conv && conv.title) || "群聊").replace(/^#+\s*/, "").trim();
+    return title.length > 58 ? title.slice(0, 57) + "…" : (title || "群聊");
+  }
+
+  function tabKey(kind, id) {
+    return kind + ":" + id;
+  }
+
+  function parseTabKey(key) {
+    const index = String(key || "").indexOf(":");
+    if (index < 0) return { kind: "run", id: String(key || "") };
+    return { kind: key.slice(0, index), id: key.slice(index + 1) };
+  }
+
+  function activeTabKey() {
+    return state.activeType === "conv" ?
+      tabKey("conv", state.activeConvId) : tabKey("run", state.selectedId);
+  }
+
+  function addOpenTab(key) {
+    if (!key || /:$/.test(key) || state.openTabs.indexOf(key) >= 0) return;
+    state.openTabs.unshift(key);
     state.openTabs = state.openTabs.slice(0, MAX_OPEN_TABS);
     persistOpenTabs();
   }
@@ -513,36 +657,59 @@
   function renderTabs() {
     const box = $("wbTabs");
     if (!box) return;
-    const key = state.openTabs.map(function (id) {
-      const run = runById(id);
-      return id + ":" + (run ? run.status + ":" + runTitle(run) : "");
-    }).join("|") + "|" + state.selectedId;
+    const active = activeTabKey();
+    const key = state.openTabs.map(function (tab) {
+      const parsed = parseTabKey(tab);
+      if (parsed.kind === "conv") {
+        const conv = conversationById(parsed.id);
+        return tab + ":" + (conv ? conversationTitle(conv) : "");
+      }
+      const run = runById(parsed.id);
+      return tab + ":" + (run ? run.status + ":" + runTitle(run) : "");
+    }).join("|") + "|" + active;
     if (key === state.tabsKey) return;
     state.tabsKey = key;
-    box.innerHTML = state.openTabs.map(function (id) {
-      const run = runById(id);
+    box.innerHTML = state.openTabs.map(function (tab) {
+      const parsed = parseTabKey(tab);
+      const isActive = tab === active;
+      if (parsed.kind === "conv") {
+        const conv = conversationById(parsed.id);
+        if (!conv) return "";
+        return '<div class="wb-tab conv' + (isActive ? " active" : "") +
+          '" role="tab" tabindex="0" aria-selected="' + (isActive ? "true" : "false") +
+          '" data-wb-open-tab="' + esc(tab) + '">' +
+          '<i class="wb-tab-ico"></i><span class="wb-tab-title">' +
+          esc(conversationTitle(conv)) + '</span>' +
+          '<button type="button" class="wb-tab-x" data-wb-tab-close="' + esc(tab) +
+          '" aria-label="关闭会话">×</button></div>';
+      }
+      const run = runById(parsed.id);
       if (!run) return "";
-      const active = id === state.selectedId;
-      return '<div class="wb-tab ' + statusClass(run) + (active ? " active" : "") +
-        '" role="tab" tabindex="0" aria-selected="' + (active ? "true" : "false") +
-        '" data-wb-open-run="' + esc(id) + '">' +
-        '<i class="wb-tab-ico"></i><span class="wb-tab-title">' + esc(runTitle(run)) + '</span>' +
-        '<button type="button" class="wb-tab-x" data-wb-tab-close="' + esc(id) +
+      return '<div class="wb-tab ' + statusClass(run) + (isActive ? " active" : "") +
+        '" role="tab" tabindex="0" aria-selected="' + (isActive ? "true" : "false") +
+        '" data-wb-open-tab="' + esc(tab) + '">' +
+        '<i class="wb-tab-ico"></i><span class="wb-tab-title">' + esc(runTitle(run)) +
+        '</span><button type="button" class="wb-tab-x" data-wb-tab-close="' + esc(tab) +
         '" aria-label="关闭会话">×</button></div>';
     }).join("");
   }
 
-  function closeTab(id) {
-    state.openTabs = state.openTabs.filter(function (row) { return row !== id; });
+  function closeTab(key) {
+    state.openTabs = state.openTabs.filter(function (row) { return row !== key; });
     persistOpenTabs();
-    if (state.selectedId === id) {
-      const next = state.openTabs[0] || (state.runs[0] && state.runs[0].id) || "";
+    if (activeTabKey() === key) {
+      const next = state.openTabs[0] || "";
       if (next) {
-        openRun(next);
+        const parsed = parseTabKey(next);
+        if (parsed.kind === "conv") openConversation(parsed.id);
+        else openRun(parsed.id);
         return;
       }
+      state.activeType = "run";
       state.selectedId = "";
+      state.activeConvId = "";
       state.detail = null;
+      state.conversation = null;
       detachPty();
       resetFiles("");
       try { history.replaceState(null, "", location.pathname); } catch (err) {}
@@ -552,14 +719,33 @@
 
   async function openRun(id) {
     if (!id) return;
-    const changed = state.selectedId !== id;
+    const changed = state.activeType !== "run" || state.selectedId !== id;
     if (changed) detachPty();
+    state.activeType = "run";
     state.selectedId = id;
-    addOpenTab(id);
+    addOpenTab(tabKey("run", id));
     try { history.replaceState(null, "", "?run=" + encodeURIComponent(id)); } catch (err) {}
     renderTabs();
-    renderProjects();
+    renderSidebar();
     if (changed || !state.detail) await loadDetail();
+    renderAll();
+  }
+
+  async function openConversation(id) {
+    if (!id) return;
+    const changed = state.activeType !== "conv" || state.activeConvId !== id;
+    state.activeType = "conv";
+    state.activeConvId = id;
+    state.selectedId = "";
+    detachPty();
+    addOpenTab(tabKey("conv", id));
+    try { history.replaceState(null, "", "?conv=" + encodeURIComponent(id)); } catch (err) {}
+    renderTabs();
+    renderSidebar();
+    if (changed || !state.conversation || state.conversation.id !== id) {
+      await loadConversation(id);
+    }
+    renderAll();
   }
 
   /* -------------------------------------------------------------- sidebar */
@@ -573,27 +759,49 @@
     });
   }
 
-  function renderProjects() {
+  function filteredConversations() {
+    const needle = state.search.trim().toLowerCase();
+    const rows = state.conversations.slice();
+    const filtered = !needle ? rows : rows.filter(function (conv) {
+      const last = conv.lastMessage && conv.lastMessage.text ? conv.lastMessage.text : "";
+      return [conv.title, last, conv.kind].join(" ").toLowerCase().indexOf(needle) >= 0;
+    });
+    return filtered.sort(function (a, b) {
+      if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+      return Date.parse(b.updatedAt || b.createdAt || "") -
+        Date.parse(a.updatedAt || a.createdAt || "");
+    });
+  }
+
+  function renderSidebar() {
     const box = $("wbProjects");
     if (!box) return;
+    const runs = filteredRuns();
+    const convs = filteredConversations();
     const key = JSON.stringify({
-      search: state.search, selected: state.selectedId, collapsed: state.collapsed,
+      search: state.search, selected: state.selectedId,
+      activeType: state.activeType, activeConv: state.activeConvId,
+      collapsed: state.collapsed, minute: Math.floor(Date.now() / 60000),
       workspaces: state.workspaces.map(function (ws) { return [ws.id, ws.name]; }),
-      minute: Math.floor(Date.now() / 60000),
-      runs: filteredRuns().map(function (run) {
+      runs: runs.map(function (run) {
         return [run.id, run.status, run.createdAt, runTitle(run)];
+      }),
+      convs: convs.map(function (conv) {
+        return [conv.id, conv.title, conv.updatedAt, conv.lastSeq, conv.unreadCount,
+          conv.readSeq, conv.pinned];
       })
     });
     if (key === state.projectsKey) return;
     state.projectsKey = key;
-    if (!state.workspaces.length) {
-      box.innerHTML = '<div class="wb-project-empty">还没有项目。点「新会话」选一个文件夹。</div>';
+    if (!state.workspaces.length && !state.conversations.length) {
+      box.innerHTML = '<div class="wb-project-empty">还没有项目和群聊。点「＋」新建会话。</div>';
       return;
     }
-    const runs = filteredRuns();
-    const html = state.workspaces.map(function (ws) {
+    const projectHtml = state.workspaces.length ? state.workspaces.map(function (ws) {
       const rows = runs.filter(function (run) { return run.workspaceId === ws.id; })
-        .sort(function (a, b) { return Date.parse(b.createdAt || "") - Date.parse(a.createdAt || ""); });
+        .sort(function (a, b) {
+          return Date.parse(b.createdAt || "") - Date.parse(a.createdAt || "");
+        });
       if (!rows.length && state.search.trim()) return "";
       const collapsed = !!state.collapsed[ws.id];
       return '<div class="wb-project' + (collapsed ? " collapsed" : "") + '">' +
@@ -605,17 +813,42 @@
         '<div class="wb-project-runs">' +
         (rows.length ? rows.map(function (run) {
           return '<button type="button" class="wb-session' +
-            (run.id === state.selectedId ? " active" : "") +
+            (state.activeType === "run" && run.id === state.selectedId ? " active" : "") +
             '" data-wb-run="' + esc(run.id) + '">' +
             '<span class="wb-session-top"><i class="wb-session-dot ' + statusClass(run) + '"></i>' +
             '<b>' + esc(runTitle(run)) + '</b></span>' +
-            '<em>' + esc(statusLabel(run)) + (ago(run.createdAt) ? " · " + esc(ago(run.createdAt)) : "") +
+            '<em>' + esc(statusLabel(run)) +
+            (ago(run.createdAt) ? " · " + esc(ago(run.createdAt)) : "") +
             '</em></button>';
         }).join("") : '<div class="wb-project-empty">还没有会话</div>') +
         '</div></div>';
-    }).join("");
-    box.innerHTML = html || '<div class="wb-project-empty">没有匹配的会话。</div>';
+    }).join("") : "";
+
+    const convHtml = '<div class="wb-conv-section"><b>群聊</b><i>' +
+      state.conversations.length + '</i></div>' + (convs.length ? convs.map(function (conv) {
+        const unread = Number(conv.unreadCount || 0);
+        const last = conv.lastMessage && conv.lastMessage.text ?
+          String(conv.lastMessage.text).replace(/\s+/g, " ").slice(0, 48) : "";
+        return '<button type="button" class="wb-conv-row' +
+          (state.activeType === "conv" && conv.id === state.activeConvId ? " active" : "") +
+          '" data-wb-conv="' + esc(conv.id) + '">' +
+          '<span class="wb-conv-top"><i class="wb-conv-kind">' +
+          (conv.kind === "direct" ? "@" : "#") + '</i><b>' +
+          esc(conversationTitle(conv)) + '</b>' +
+          (unread > 0 ? '<span class="wb-conv-unread">' + Math.min(99, unread) +
+            '</span>' : "") + '</span>' +
+          '<em>' + (conv.kind === "direct" ? "私聊" : "群聊") + ' · ' +
+          (conv.members ? conv.members.length : 0) + ' 人' +
+          (last ? " · " + esc(last) : "") +
+          (conv.updatedAt || conv.createdAt ? " · " + esc(ago(conv.updatedAt || conv.createdAt)) : "") +
+          '</em></button>';
+      }).join("") : '<div class="wb-project-empty">' +
+        (state.search.trim() ? "没有匹配的群聊。" : "还没有群聊。") + '</div>');
+
+    box.innerHTML = projectHtml + convHtml;
   }
+
+  const renderProjects = renderSidebar;
 
   /* ---------------------------------------------------------------- markdown */
 
@@ -780,6 +1013,7 @@
   }
 
   function renderChat() {
+    if (state.activeType === "conv") { renderConversationChat(); return; }
     const thread = $("wbThread");
     if (!thread) return;
     const detail = state.detail;
@@ -890,7 +1124,8 @@
   }
 
   function splitAvailable() {
-    return window.innerWidth > 1020 && !!state.detail;
+    if (window.innerWidth <= 1020) return false;
+    return state.activeType === "conv" ? !!state.conversation : !!state.detail;
   }
 
   function applySplitRatio() {
@@ -910,18 +1145,38 @@
   function layout() {
     const work = $("wbWork");
     if (!work) return;
-    work.hidden = !state.detail;
-    $("wbEmpty").hidden = !!state.detail;
-    const split = splitAvailable() && state.split;
+    const convMode = state.activeType === "conv" && !!state.conversation;
+    const hasWork = convMode || !!state.detail;
+    work.hidden = !hasWork;
+    $("wbEmpty").hidden = hasWork;
+    document.body.classList.toggle("conv-mode", convMode);
+    const split = convMode ? window.innerWidth > 1020 : (splitAvailable() && state.split);
     work.classList.toggle("single", !split);
-    work.classList.toggle("show-chat", state.mobileView === "chat");
+    work.classList.toggle("show-chat", convMode || state.mobileView === "chat");
     applySplitRatio();
-    $("wbFilesPanel").hidden = !state.filesOpen;
-    $("wbFilesPanel").classList.toggle("files-open", state.filesOpen);
-    shell.classList.toggle("no-files", !state.filesOpen);
-    $("wbFilesBtn").setAttribute("aria-pressed", state.filesOpen ? "true" : "false");
+    const paneHead = $("wbViewPane").querySelector(".wb-pane-head");
+    if (paneHead) paneHead.hidden = convMode;
+    $("wbPaneTabs").hidden = convMode;
+    $("wbPaneZoomBtn").hidden = convMode;
+    $("wbSplitBtn").hidden = convMode;
+    $("wbFilesBtn").hidden = convMode;
+    $("wbConvView").hidden = !convMode;
+    if (convMode) {
+      $("wbTermView").hidden = true;
+      $("wbChanges").hidden = true;
+      $("wbTests").hidden = true;
+    } else {
+      $("wbTermView").hidden = state.view !== "terminal";
+      $("wbChanges").hidden = state.view !== "changes";
+      $("wbTests").hidden = state.view !== "tests";
+    }
+    const showFiles = state.filesOpen && !convMode;
+    $("wbFilesPanel").hidden = !showFiles;
+    $("wbFilesPanel").classList.toggle("files-open", showFiles);
+    shell.classList.toggle("no-files", !showFiles);
+    $("wbFilesBtn").setAttribute("aria-pressed", showFiles ? "true" : "false");
     renderMobileViews();
-    if (terminalVisible()) mountPty();
+    if (!convMode && terminalVisible()) mountPty();
   }
 
   /* ------------------------------------------------------------------ pty */
@@ -1427,7 +1682,7 @@
   /* ------------------------------------------------------------------ data */
 
   function demoTabs() {
-    return ["cr-demo-01", "cr-demo-parent"];
+    return ["run:cr-demo-01", "conv:conv-demo", "run:cr-demo-parent"];
   }
 
   function demoWasDismissed() {
@@ -1466,9 +1721,13 @@
     state.demo = true;
     state.selftestRuns = [fixtureRun(), fixtureParent()];
     state.selftestTerminals = [];
+    state.selftestConversations = [fixtureConversation()];
+    state.selftestConvMessages = fixtureConvMessages();
     resetTransient();
     state.openTabs = demoTabs();
+    state.activeType = "run";
     state.selectedId = "cr-demo-01";
+    state.activeConvId = "";
     state.split = true;
     updateDemoBanner();
     await loadAll("cr-demo-01");
@@ -1479,6 +1738,8 @@
     state.demo = false;
     state.selftestRuns = [];
     state.selftestTerminals = [];
+    state.selftestConversations = [];
+    state.selftestConvMessages = [];
     resetTransient();
     updateDemoBanner();
     if (reload) await loadAll();
@@ -1528,8 +1789,13 @@
         }).catch(function () { return []; });
       }));
       state.runs = lists.reduce(function (all, rows) { return all.concat(rows); }, []);
+      const convData = await api("/conversations").catch(function () {
+        return { conversations: [] };
+      });
+      state.conversations = convData.conversations || [];
       if (!SELFTEST && !state.demo && !state.demoChecked &&
-          !state.workspaces.length && !state.runs.length && !demoWasDismissed()) {
+          !state.workspaces.length && !state.runs.length &&
+          !state.conversations.length && !demoWasDismissed()) {
         await enterDemo();
         return;
       }
@@ -1537,31 +1803,52 @@
       state.runs.forEach(function (run) {
         if (!state.runDetails[run.id]) state.runDetails[run.id] = run;
       });
-      const ids = state.runs.map(function (run) { return run.id; });
-      state.openTabs = state.openTabs.filter(function (id) { return ids.indexOf(id) >= 0; });
+      const runIds = state.runs.map(function (run) { return run.id; });
+      const convIds = state.conversations.map(function (conv) { return conv.id; });
+      state.openTabs = state.openTabs.filter(function (tab) {
+        const parsed = parseTabKey(tab);
+        return parsed.kind === "conv" ? convIds.indexOf(parsed.id) >= 0 :
+          runIds.indexOf(parsed.id) >= 0;
+      });
       if (select) {
+        state.activeType = "run";
         state.selectedId = select;
-        addOpenTab(select);
-      } else if (state.selectedId && ids.indexOf(state.selectedId) < 0) {
+        addOpenTab(tabKey("run", select));
+      }
+      if (state.activeType === "conv") {
+        if (!state.activeConvId || convIds.indexOf(state.activeConvId) < 0) {
+          state.activeType = "run";
+          state.activeConvId = "";
+        }
+      } else if (!state.selectedId || runIds.indexOf(state.selectedId) < 0) {
         state.selectedId = "";
       }
-      if (!state.selectedId && state.openTabs.length) state.selectedId = state.openTabs[0];
-      if (!state.selectedId && ids.length) {
-        state.selectedId = ids[0];
-        addOpenTab(ids[0]);
+      if (activeTabKey().endsWith(":")) {
+        const first = state.openTabs[0] ? parseTabKey(state.openTabs[0]) : null;
+        if (first && first.kind === "conv") {
+          state.activeType = "conv"; state.activeConvId = first.id;
+        } else if (first) {
+          state.activeType = "run"; state.selectedId = first.id;
+        } else if (convIds.length) {
+          state.activeType = "conv"; state.activeConvId = convIds[0];
+        } else if (runIds.length) {
+          state.activeType = "run"; state.selectedId = runIds[0];
+        }
       }
-      if (state.selectedId && state.openTabs.indexOf(state.selectedId) < 0 &&
-          ids.indexOf(state.selectedId) >= 0) {
-        addOpenTab(state.selectedId);
+      if (state.activeType === "conv" && state.activeConvId) {
+        addOpenTab(tabKey("conv", state.activeConvId));
+      } else if (state.selectedId) {
+        addOpenTab(tabKey("run", state.selectedId));
       }
       persistOpenTabs();
-      await loadDetail();
-      if (!state.detail && state.selectedId) renderAll();
-      else renderAll();
+      if (state.activeType === "conv") await loadConversation(state.activeConvId, true);
+      else await loadDetail();
+      renderAll();
     } catch (err) {
       state.online = false;
       state.workspaces = [];
       state.runs = [];
+      state.conversations = [];
       if (!SELFTEST && !state.demo && !state.demoChecked && !demoWasDismissed()) {
         await enterDemo();
         return;
@@ -1605,34 +1892,269 @@
     renderAll();
   }
 
+  /* ---------------------------------------------------------- conversations */
+
+  function conversationMember(msg) {
+    const conv = state.conversation;
+    if (!conv || !Array.isArray(conv.members)) return null;
+    return conv.members.find(function (m) { return m.id === msg.senderId; }) || null;
+  }
+
+  function avatarHTML(member, name) {
+    const label = String(name || "A").trim().slice(0, 1).toUpperCase();
+    const logo = member && member.logoUrl ? String(member.logoUrl) : "";
+    if (/^(assets\/|https?:\/\/)/.test(logo)) {
+      return '<span class="wb-conv-avatar"><img src="' + esc(logo) +
+        '" alt="" loading="lazy" /></span>';
+    }
+    return '<span class="wb-conv-avatar">' + esc(label) + '</span>';
+  }
+
+  function conversationMessageHTML(msg) {
+    const text = String(msg.text || "");
+    const createdAt = clock(msg.createdAt || "");
+    if (msg.senderType === "system") {
+      return '<div class="wb-conv-msg system"><div class="wb-conv-system">' +
+        esc(text.slice(0, 6000)) + '</div></div>';
+    }
+    const member = conversationMember(msg);
+    const name = msg.senderName || (member && member.name) || "Agent";
+    const role = (member && (member.roleLabelZh || member.role)) || "";
+    const attachments = Array.isArray(msg.attachments) && msg.attachments.length ?
+      '<div class="wb-conv-attach">' + msg.attachments.map(function (file) {
+        return '<span>' + esc(file.name || file.id || "file") + '</span>';
+      }).join("") + '</div>' : "";
+    if (msg.senderType === "boss") {
+      return '<div class="wb-conv-msg boss"><div class="wb-conv-body">' +
+        '<div class="wb-md">' + renderMarkdown(text.slice(0, 12000)) + '</div>' +
+        attachments + '<div class="wb-conv-head" style="justify-content:flex-end;margin-top:4px">' +
+        '<em>' + esc(createdAt) + '</em></div></div></div>';
+    }
+    return '<div class="wb-conv-msg">' + avatarHTML(member, name) +
+      '<div class="wb-conv-body"><div class="wb-conv-head"><b>' + esc(name) + '</b>' +
+      (role ? '<em>' + esc(role) + '</em>' : "") + '<em>' + esc(createdAt) + '</em></div>' +
+      '<div class="wb-md">' + renderMarkdown(text.slice(0, 12000)) + '</div>' +
+      attachments + '</div></div>';
+  }
+
+  function renderConversationChat() {
+    const thread = $("wbThread");
+    if (!thread) return;
+    const conv = state.conversation;
+    if (!conv) { thread.innerHTML = ""; return; }
+    const rows = state.convMessages.slice(-80);
+    const key = conv.id + ":" + state.convLastSeq + ":" + rows.length + ":" + state.convSending;
+    if (key !== state.lastChatKey) {
+      const stick = !state.lastChatKey ||
+        thread.scrollHeight - thread.scrollTop - thread.clientHeight < 160;
+      state.lastChatKey = key;
+      thread.innerHTML = '<div class="wb-thread-inner">' +
+        (rows.length ? rows.map(conversationMessageHTML).join("") :
+          '<div class="wb-empty-thread">群聊还没有消息，发第一条吧。</div>') + '</div>';
+      if (stick) thread.scrollTop = thread.scrollHeight;
+    }
+    const draft = $("wbDraft");
+    const send = $("wbSendBtn");
+    if (draft) {
+      draft.disabled = state.convSending;
+      const short = conversationTitle(conv);
+      draft.placeholder = "Message " + (short.length > 30 ? short.slice(0, 29) + "…" : short);
+    }
+    if (send) send.disabled = state.convSending;
+    $("wbComposerModelName").textContent = conv.kind === "direct" ? "私聊" : "群聊";
+    $("wbComposerModel").title = (conv.members ? conv.members.length : 0) + " 人 · " +
+      (conv.missionId || "群聊");
+    updateSendVisibility();
+  }
+
+  function renderConversationInfo() {
+    const conv = state.conversation;
+    if (!conv) { $("wbConvInfo").innerHTML = ""; return; }
+    const members = Array.isArray(conv.members) ? conv.members : [];
+    const relatedRun = state.runs.find(function (run) {
+      return conv.missionId && run.missionId === conv.missionId;
+    });
+    $("wbConvMetaTop").textContent = members.length + " 人";
+    $("wbConvInfo").innerHTML =
+      '<div class="wb-conv-summary"><b>' + esc(conversationTitle(conv)) + '</b><br>' +
+      (conv.kind === "direct" ? "私聊" : "群聊") + ' · ' +
+      (conv.messageCount || state.convMessages.length) + ' 条消息<br>' +
+      esc(conv.missionId || "") + '</div>' +
+      members.map(function (member) {
+        const role = member.roleLabelZh || member.role || "";
+        return '<div class="wb-conv-member">' + avatarHTML(member, member.name) +
+          '<div class="wb-conv-member-copy"><b>' + esc(member.name || member.id) +
+          '</b><em>' + esc(role) + '</em></div></div>';
+      }).join("") +
+      '<div class="wb-conv-actions">' +
+      (relatedRun ? '<button type="button" data-wb-conv-run="' + esc(relatedRun.id) +
+        '">打开代码会话</button>' : "") +
+      '<button type="button" data-wb-conv-new>新建代码会话</button></div>';
+  }
+
+  async function loadConversation(id, incremental) {
+    if (!id) return;
+    const changed = !state.conversation || state.conversation.id !== id;
+    if (changed) {
+      state.conversation = conversationById(id);
+      state.convMessages = [];
+      state.convLastSeq = 0;
+      state.lastChatKey = "";
+    } else {
+      const fresh = conversationById(id);
+      if (fresh) state.conversation = Object.assign({}, state.conversation, fresh);
+    }
+    if (!state.conversation) return;
+    const since = incremental && state.convLastSeq ? state.convLastSeq : 0;
+    try {
+      const data = await api("/conversations/" + encodeURIComponent(id) +
+        "/messages?since=" + since, null, 15000);
+      if (state.activeType !== "conv" || state.activeConvId !== id) return;
+      const rows = data.messages || [];
+      const seen = {};
+      state.convMessages.forEach(function (msg) { seen[msg.id] = true; });
+      rows.forEach(function (msg) {
+        if (msg && msg.id && !seen[msg.id]) {
+          seen[msg.id] = true;
+          state.convMessages.push(msg);
+        }
+      });
+      state.convMessages.sort(function (a, b) {
+        return Number(a.seq || 0) - Number(b.seq || 0);
+      });
+      state.convLastSeq = Math.max(state.convLastSeq,
+        Number(data.lastSeq || 0),
+        state.convMessages.reduce(function (max, msg) {
+          return Math.max(max, Number(msg.seq || 0));
+        }, 0));
+      const row = conversationById(id);
+      const previousRead = row ? Number(row.readSeq || 0) : 0;
+      if (row) {
+        row.readSeq = state.convLastSeq;
+        row.unreadCount = 0;
+        row.lastSeq = Math.max(Number(row.lastSeq || 0), state.convLastSeq);
+      }
+      state.conversation.readSeq = state.convLastSeq;
+      state.conversation.unreadCount = 0;
+      if (state.convLastSeq && state.convLastSeq > previousRead) {
+        markConversationRead(id, state.convLastSeq);
+      }
+      renderTabs();
+      renderSidebar();
+      renderConversationChat();
+      renderConversationInfo();
+      layout();
+    } catch (err) {
+      if (state.activeType === "conv" && state.activeConvId === id) {
+        $("wbThread").innerHTML = '<div class="wb-empty-thread">群聊加载失败：' +
+          esc(err.message || err) + '</div>';
+      }
+    }
+  }
+
+  function markConversationRead(id, seq) {
+    api("/conversations/" + encodeURIComponent(id), {
+      method: "PATCH", body: JSON.stringify({ readSeq: seq })
+    }, 8000).catch(function () {});
+  }
+
+  async function sendConversationMessage() {
+    const draft = $("wbDraft");
+    const text = String((draft && draft.value) || "").trim();
+    const conv = state.conversation;
+    if (!text || !conv || state.convSending) return;
+    state.convSending = true;
+    renderConversationChat();
+    try {
+      const data = await api("/conversations/" + encodeURIComponent(conv.id) + "/messages", {
+        method: "POST",
+        body: JSON.stringify({ senderId: "boss", senderType: "boss",
+                               type: "text", text: text })
+      }, 20000);
+      if (data.message) {
+        if (!state.convMessages.some(function (msg) { return msg.id === data.message.id; })) {
+          state.convMessages.push(data.message);
+        }
+        state.convLastSeq = Math.max(state.convLastSeq, Number(data.message.seq || 0));
+      }
+      if (draft) draft.value = "";
+      state.convSending = false;
+      renderConversationChat();
+      renderTabs();
+      renderSidebar();
+      if (draft) window.setTimeout(function () { draft.focus(); }, 30);
+    } catch (err) {
+      state.convSending = false;
+      renderConversationChat();
+      toast("发送失败 · " + (err.message || err));
+    }
+  }
+
   function startPolling() {
     stopPolling();
     state.detailTimer = window.setInterval(function () {
-      if (state.selectedId) loadDetail();
+      if (state.activeType === "run" && state.selectedId) loadDetail();
     }, 1600);
+    state.convTimer = window.setInterval(function () {
+      if (state.activeType === "conv" && state.activeConvId) {
+        loadConversation(state.activeConvId, true);
+      }
+    }, 2000);
     state.listTimer = window.setInterval(function () { loadAll(); }, 10000);
   }
   function stopPolling() {
     if (state.detailTimer) window.clearInterval(state.detailTimer);
+    if (state.convTimer) window.clearInterval(state.convTimer);
     if (state.listTimer) window.clearInterval(state.listTimer);
     state.detailTimer = null;
+    state.convTimer = null;
     state.listTimer = null;
   }
 
   function renderAll() {
-    renderProjects();
+    renderSidebar();
     renderTabs();
     renderHeaderState();
-    renderChat();
-    renderViews();
-    loadRunFiles();
+    if (state.activeType === "conv") {
+      renderConversationChat();
+      renderConversationInfo();
+    } else {
+      renderChat();
+      renderViews();
+      loadRunFiles();
+    }
     layout();
   }
 
   function renderHeaderState() {
-    const run = state.detail;
     const pill = $("wbRunStatus");
-    if (!run) { pill.hidden = true; return; }
+    const related = $("wbRelatedBtn");
+    if (state.activeType === "conv") {
+      const conv = state.conversation;
+      if (!conv) { pill.hidden = true; related.hidden = true; return; }
+      pill.hidden = false;
+      pill.className = "wb-run-status";
+      pill.querySelector("b").textContent = (conv.kind === "direct" ? "私聊" : "群聊") +
+        " · " + ((conv.members || []).length) + " 人";
+      $("wbStopBtn").hidden = true;
+      $("wbCommitBtn").hidden = true;
+      const linkedRun = state.runs.find(function (run) {
+        return conv.missionId && run.missionId === conv.missionId;
+      });
+      related.hidden = !linkedRun;
+      related.title = "打开这个任务的代码会话";
+      $("wbMeta").textContent = conv.missionId || "群聊";
+      $("wbFootPath").textContent = "";
+      $("wbFootStatus").textContent = state.demo ? "DEMO · 预览数据" :
+        ("BRIDGE " + (state.online ? "ONLINE" : "OFFLINE"));
+      $("wbBridgeStatus").className = "wb-bridge " +
+        (state.demo ? "" : (state.online ? "online" : "offline"));
+      $("wbBridgeStatus").innerHTML = "<i></i> " +
+        (state.demo ? "DEMO" : (state.online ? "BRIDGE ONLINE" : "BRIDGE OFFLINE"));
+      return;
+    }
+    const run = state.detail;
+    if (!run) { pill.hidden = true; related.hidden = true; return; }
     pill.hidden = false;
     pill.className = "wb-run-status " + statusClass(run);
     pill.querySelector("b").textContent = statusLabel(run) +
@@ -1640,6 +2162,11 @@
     $("wbStopBtn").hidden = !(run.status === "running" || run.status === "starting" ||
       run.status === "queued");
     $("wbCommitBtn").hidden = !(run.status === "waiting_approval" && run.diff);
+    const linkedConv = state.conversations.find(function (conv) {
+      return run.missionId && conv.missionId === run.missionId;
+    });
+    related.hidden = !linkedConv;
+    related.title = "打开这个任务的任务群聊";
     const ws = workspaceFor(run);
     $("wbMeta").textContent = (ws ? ws.name + " · " : "") + (run.branch || "");
     $("wbFootPath").textContent = run.worktree || "";
@@ -1666,6 +2193,7 @@
   /* --------------------------------------------------------------- actions */
 
   async function sendFeedback() {
+    if (state.activeType === "conv") { await sendConversationMessage(); return; }
     const draft = $("wbDraft");
     const text = String((draft && draft.value) || "").trim();
     if (!text || !state.detail || state.busy) return;
@@ -1682,7 +2210,7 @@
       state.busy = false;
       if (child.id) {
         state.runDetails[child.id] = child;
-        addOpenTab(child.id);
+        addOpenTab(tabKey("run", child.id));
       }
       await loadAll(child.id || "");
       startPolling();
@@ -1817,7 +2345,7 @@
       const run = result.run || {};
       if (run.id) {
         state.runDetails[run.id] = run;
-        addOpenTab(run.id);
+        addOpenTab(tabKey("run", run.id));
       }
       await loadAll(run.id || "");
       startPolling();
@@ -1896,10 +2424,40 @@
         closeTab(closeTabBtn.getAttribute("data-wb-tab-close"));
         return;
       }
-      const openTab = event.target.closest("[data-wb-open-run]");
-      if (openTab) { openRun(openTab.getAttribute("data-wb-open-run")); return; }
+      const openTab = event.target.closest("[data-wb-open-tab]");
+      if (openTab) {
+        const parsed = parseTabKey(openTab.getAttribute("data-wb-open-tab"));
+        if (parsed.kind === "conv") openConversation(parsed.id);
+        else openRun(parsed.id);
+        return;
+      }
+      const openRunTab = event.target.closest("[data-wb-open-run]");
+      if (openRunTab) { openRun(openRunTab.getAttribute("data-wb-open-run")); return; }
+      const convRow = event.target.closest("[data-wb-conv]");
+      if (convRow) {
+        openConversation(convRow.getAttribute("data-wb-conv"));
+        shell.classList.remove("side-open");
+        return;
+      }
       const run = event.target.closest("[data-wb-run]");
       if (run) { openRun(run.getAttribute("data-wb-run")); shell.classList.remove("side-open"); return; }
+      const convRun = event.target.closest("[data-wb-conv-run]");
+      if (convRun) { openRun(convRun.getAttribute("data-wb-conv-run")); return; }
+      if (event.target.closest("[data-wb-conv-new]")) { openNew(); return; }
+      if (event.target.closest("#wbRelatedBtn")) {
+        if (state.activeType === "conv" && state.conversation) {
+          const linked = state.runs.find(function (row) {
+            return state.conversation.missionId && row.missionId === state.conversation.missionId;
+          });
+          if (linked) openRun(linked.id);
+        } else if (state.detail) {
+          const linked = state.conversations.find(function (conv) {
+            return state.detail.missionId && conv.missionId === state.detail.missionId;
+          });
+          if (linked) openConversation(linked.id);
+        }
+        return;
+      }
       const project = event.target.closest("[data-wb-project]");
       if (project) {
         const id = project.getAttribute("data-wb-project");
@@ -2103,14 +2661,21 @@
     bind();
     if (params.get("demo") === "1") {
       await enterDemo();
-      setView("terminal");
+      if (params.get("conv")) await openConversation(params.get("conv"));
+      else setView("terminal");
       startPolling();
       return;
     }
     if (SELFTEST) {
       state.selftestRuns = [fixtureRun(), fixtureParent()];
+      state.selftestConversations = [fixtureConversation()];
+      state.selftestConvMessages = fixtureConvMessages();
       state.split = true;
-      state.openTabs = ["cr-demo-01", "cr-demo-parent"];
+      state.openTabs = demoTabs();
+    }
+    if (params.get("conv")) {
+      state.activeType = "conv";
+      state.activeConvId = params.get("conv");
     }
     setView("terminal");
     await loadAll(state.selectedId || "");

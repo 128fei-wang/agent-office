@@ -17,8 +17,8 @@
     if(!api){finish();return;}
     check('three-column shell',!!$('.wb-side')&&!!$('#wbWork')&&!!$('#wbFilesPanel')&&!$('#wbFilesPanel').hidden);
     check('brand in titlebar',!!$('.wb-bar-brand')&&/AGENT OFFICE/.test($('.wb-bar-brand').textContent||''));
-    check('two session tabs',$$('[data-wb-open-run]').length===2);
-    check('active tab',!!$('[data-wb-open-run][aria-selected="true"]'));
+    check('three session tabs',$$('[data-wb-open-tab]').length===3);
+    check('active tab',!!$('[data-wb-open-tab][aria-selected="true"]'));
     check('projects rendered',$$('[data-wb-project]').length===2);
     check('sidebar sessions',$$('[data-wb-run]').length===2);
     check('two user turns',$$('.wb-msg.user').length===2);
@@ -30,8 +30,22 @@
     check('composer enabled',!!$('#wbDraft')&&!$('#wbDraft').disabled);
     check('orca composer placeholder',/^Ask Claude Code to do anything/.test($('#wbDraft').placeholder||''));
     check('orca composer model row',/Claude Code/.test(($('#wbComposerModelName')||{}).textContent||'')&&/for agents/.test(($('.wb-composer-shortcuts')||{}).textContent||'')&&/~\.\.\./.test(($('#wbComposerModel')||{}).textContent||''));
+    check('group chat section',!!$('.wb-conv-section')&&$$('[data-wb-conv]').length>=1);
+    $('[data-wb-conv="conv-demo"]').click();await wait(450);
+    check('conversation opens',api.state.activeType==='conv'&&/PO box|29 passed/.test($('#wbThread').textContent||''));
+    check('conversation composer',/^Message checkout-flow/.test($('#wbDraft').placeholder||''));
+    check('conversation members',/Claude Code/.test($('#wbConvInfo').textContent||''));
+    check('related run button',!$('#wbRelatedBtn').hidden);
+    $('#wbDraft').value='收到，继续补测试';
+    $('#wbSendBtn').click();await wait(1000);
+    check('group message payload',(w.__wbConversationPayload||{}).id==='conv-demo'&&(w.__wbConversationPayload||{}).body.text==='收到，继续补测试');
+    check('group message shown',/收到，继续补测试/.test($('#wbThread').textContent||''));
+    await wait(2300);
+    check('group agent reply',/收到，我继续处理/.test($('#wbThread').textContent||''));
+    $('#wbRelatedBtn').click();await wait(350);
+    check('related run opens',api.state.activeType==='run'&&(api.state.detail||{}).id==='cr-demo-01');
     await wait(500);
-    check('pty started',!!(api.state.pty||{}).started, (api.state.pty||{}).note||'');
+    check('pty started' ,!!(api.state.pty||{}).started, (api.state.pty||{}).note||'');
     check('pty output',/29 passed/.test((api.state.pty||{}).output||''));
 
     $('#wbDraft').value='继续修一下边界情况';
@@ -97,11 +111,11 @@
     $('#wbFilesBtn').click();await wait(80);
     check('files panel opens',!$('#wbFilesPanel').hidden);
 
-    $$('[data-wb-open-run]').find(el=>el.getAttribute('data-wb-open-run')==='cr-demo-parent').click();await wait(250);
+    $$('[data-wb-open-tab]').find(el=>el.getAttribute('data-wb-open-tab')==='run:cr-demo-parent').click();await wait(250);
     check('switch tab',(api.state.detail||{}).id==='cr-demo-parent');
-    const activeClose=$('[data-wb-open-run][aria-selected="true"] [data-wb-tab-close]');
+    const activeClose=$('[data-wb-open-tab][aria-selected="true"] [data-wb-tab-close]');
     activeClose.click();await wait(250);
-    check('close tab',$$('[data-wb-open-run]').length===2&&!$$('[data-wb-open-run]').some(el=>el.getAttribute('data-wb-open-run')==='cr-demo-parent')&&(api.state.detail||{}).id==='cr-demo-child');
+    check('close tab',$$('[data-wb-open-tab]').length===3&&!$$('[data-wb-open-tab]').some(el=>el.getAttribute('data-wb-open-tab')==='run:cr-demo-parent')&&(api.state.detail||{}).id==='cr-demo-child','count='+$$('[data-wb-open-tab]').length+' id='+((api.state.detail||{}).id||'')+' tabs='+$$('[data-wb-open-tab]').map(x=>x.getAttribute('data-wb-open-tab')).join(','));
 
     $('#wbTabNewBtn').click();await wait(200);
     check('new session modal',!$('#wbModal').hidden);
@@ -117,7 +131,7 @@
     check('new session uses local agent',payload.executor==='cli'&&/claude|codex/.test(payload.agentCmd||''));
     check('new session prompt',/回归测试/.test(payload.prompt||''));
     check('new session selected',(api.state.selectedId||'')==='cr-demo-new');
-    check('new session tab added',$$('[data-wb-open-run]').some(el=>el.getAttribute('data-wb-open-run')==='cr-demo-new'));
+    check('new session tab added',$$('[data-wb-open-tab]').some(el=>el.getAttribute('data-wb-open-tab')==='run:cr-demo-new'));
 
     f.style.width='430px';f.style.height='900px';await wait(450);
     check('mobile main fits',!!$('.wb-app')&&$('.wb-app').getBoundingClientRect().width<=431,
@@ -140,7 +154,7 @@
     const d2=f.contentDocument,w2=f.contentWindow,$2=s=>d2.querySelector(s),$$2=s=>Array.from(d2.querySelectorAll(s));
     const api2=w2.AgentOfficeWorkbench;
     check('demo banner visible',!!$2('#wbDemoBanner')&&!$2('#wbDemoBanner').hidden&&/演示会话/.test($2('#wbDemoBanner').textContent||''));
-    check('demo tabs and chat',$$2('[data-wb-open-run]').length===2&&/确认用户需求|完整方案/.test($2('#wbThread').textContent||''));
+    check('demo tabs and chat',$$2('[data-wb-open-tab]').length===3&&/确认用户需求|完整方案/.test($2('#wbThread').textContent||''));
     check('demo markdown',!!$2('#wbThread h2'));
     await wait(500);
     check('demo terminal',!!(api2.state.pty||{}).started||/29 passed/.test((api2.state.pty||{}).output||''));
@@ -150,7 +164,7 @@
     check('demo exits to empty',!$2('#wbDemoBanner')||$2('#wbDemoBanner').hidden);
     check('empty state visible',!$2('#wbEmpty').hidden);
     $2('#wbEmptyDemoBtn').click();await wait(600);
-    check('demo can reopen',!$2('#wbDemoBanner').hidden&&$$2('[data-wb-open-run]').length>0);
+    check('demo can reopen',!$2('#wbDemoBanner').hidden&&$$2('[data-wb-open-tab]').length>0);
     finish();
   }
 })();

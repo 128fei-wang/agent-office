@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.53.0] - 2026-12-09
+
+### Unified
+- **Group chat and Workbench are one tool**: the sidebar now lists real group/DM conversations alongside project code sessions. Clicking either opens a typed session tab; tabs persist and can mix runs and chats.
+- **Conversation surface**: boss/agent/system messages render in the Orca-style chat pane with Markdown, sender avatars, roles, timestamps, attachments and a members panel on the right. Sending a message uses the existing `/conversations/<id>/messages` bridge endpoint; agent replies arrive by polling and read state is patched back.
+- **Linked work**: when a run and a conversation share a `missionId`, the top bar exposes a `#` button to jump between the task group chat and the code session; the info panel also offers opening/creating a code session.
+- **Real first open**: with 34 real conversations and no code runs, Workbench opens the first group chat instead of a blank/demo page; demo is only used when there are no conversations, no workspaces and no runs.
+- **Primary entry**: the left rail 群消息 shortcut now opens Workbench; the 沟通 section keeps the richer chat hub for attachments, approvals and group management.
+
+### Verified
+- `dev-workbench.html` → **83 checks**, adding group-chat section, conversation open, members, related run, send payload, rendered message, agent reply and jump-to-run.
+- Real read-only check: 34 conversations loaded, first chat rendered with messages and members.
+- Python: `python3 -m unittest discover -s tests` → **273 tests**, `OK (skipped=1)`.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **273** Python tests and **40/40** logical browser pages.
+
+### Still not Orca-complete
+- Attachments, approvals, pin/mute and advanced group controls remain in the dedicated chat hub; this pane covers reading and sending text.
+- Native window chrome, code editor and arbitrary pane trees remain out of scope.
+
 ## [1.52.0] - 2026-12-09
 
 ### Refined

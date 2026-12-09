@@ -6,9 +6,9 @@
 <title>Agent Office · Workbench</title>
 <meta name="description" content="Agent Office Workbench：像 Orca 一样，在同一个工作区里聊天、开终端、看改动和文件。" />
 <meta name="theme-color" content="#fafafa" />
-<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.52.0" type="image/svg+xml" />
-<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.52.0" />
-<link rel="stylesheet" href="workbench.css?v=1.52.0" />
+<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.53.0" type="image/svg+xml" />
+<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.53.0" />
+<link rel="stylesheet" href="workbench.css?v=1.53.0" />
 </head>
 <body>
 <div class="wb-app" id="wbApp">
@@ -24,6 +24,7 @@
     <span class="wb-run-status" id="wbRunStatus" hidden><i></i><b>—</b></span>
     <button type="button" class="wb-icon" id="wbStopBtn" title="停止" hidden>■</button>
     <button type="button" class="wb-icon" id="wbCommitBtn" title="提交" hidden>↑</button>
+    <button type="button" class="wb-icon" id="wbRelatedBtn" title="相关群聊" hidden>#</button>
     <button type="button" class="wb-icon" id="wbSplitBtn" title="分屏" aria-pressed="true">▥</button>
     <button type="button" class="wb-icon" id="wbFilesBtn" title="文件" aria-pressed="true">▤</button>
     <button type="button" class="wb-icon" id="wbThemeBtn" title="切换主题">◐</button>
@@ -89,7 +90,7 @@
 
         <section class="wb-pane wb-view-pane" id="wbViewPane">
           <header class="wb-pane-head">
-            <div class="wb-pane-tabs" role="tablist" aria-label="右侧视图">
+            <div class="wb-pane-tabs" id="wbPaneTabs" role="tablist" aria-label="右侧视图">
               <button type="button" data-wb-view="terminal" class="active">Terminal</button>
               <button type="button" data-wb-view="changes">Changes <i id="wbChangeCount"></i></button>
               <button type="button" data-wb-view="tests">Tests</button>
@@ -118,6 +119,11 @@
           <div class="wb-view-body wb-view-tests" id="wbTests" hidden>
             <div class="wb-view-head"><span>TESTS</span><i id="wbTestsLabel">—</i></div>
             <pre id="wbTestsBody"></pre>
+          </div>
+
+          <div class="wb-view-body wb-view-conv" id="wbConvView" hidden>
+            <div class="wb-view-head"><span>GROUP CHAT</span><i id="wbConvMetaTop">—</i></div>
+            <div class="wb-conv-info" id="wbConvInfo"></div>
           </div>
         </section>
       </div>
@@ -188,8 +194,8 @@
 </div>
 
 <div class="wb-toast" id="wbToast" role="status" aria-live="polite"></div>
-<script src="vendor/xterm/xterm.js?v=1.52.0"></script>
-<script src="vendor/xterm/addon-fit.js?v=1.52.0"></script>
-<script src="src/workbench.js?v=1.52.0"></script>
+<script src="vendor/xterm/xterm.js?v=1.53.0"></script>
+<script src="vendor/xterm/addon-fit.js?v=1.53.0"></script>
+<script src="src/workbench.js?v=1.53.0"></script>
 </body>
 </html>

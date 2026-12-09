@@ -10,7 +10,7 @@
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.52.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.53.0-55d6c2.svg)
 
 > **Watch an AI team get work done.**<br>
 > Who's on it · How far · What shipped.
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.52.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.53.0</a>
 </p>
 
 A no-build, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, a Git worktree code workspace (diff / commit / push / PR), task delegation, real-time chat, bilingual UI, self-update, a left function navigation rail, a two-pane group/DM chat workspace with QQ/WeChat styles, day/night themes and a mobile layout.
@@ -54,7 +54,7 @@ cd agent-office
 
 The first launch opens **Quick Start** first: type one goal and the team picks roles, splits the work and runs it, or switch to **Change code**, pick a project folder with the macOS native picker and let the detected local Claude Code or Codex edit it in an isolated worktree. No API key is required for that local-agent path. If no model and no local agent exist, the primary button leads straight to AI setup; **Watch the demo** is always one click away. The topbar **＋ Start** button reopens it later, and the older three-step guide remains available under **Guide**.
 
-The **Workbench** (`workbench.html`) is rebuilt to match Orca’s working layout: a light three-column IDE with projects and sessions on the left, session tabs over a Chat + view split in the center, and the run’s worktree file tree on the right. Chat is a full multi-turn transcript with Markdown, `Worked for` rows and Recap blocks; Terminal is a real PTY with up to four shell tabs; the divider is draggable, and a dark theme is one click away. With no real sessions it opens a clearly labelled demo session, and the composer mirrors Orca’s two-row card (`›` + `Ask Claude Code to do anything`, with the agent name in amber, a green `~`, `...` and the shortcut line). Quick Start’s **Change code** opens the matching Workbench run.
+The **Workbench** (`workbench.html`) is rebuilt to match Orca’s working layout: a light three-column IDE with projects and sessions on the left, session tabs over a Chat + view split in the center, and the run’s worktree file tree on the right. Chat is a full multi-turn transcript with Markdown, `Worked for` rows and Recap blocks; Terminal is a real PTY with up to four shell tabs; the divider is draggable, and a dark theme is one click away. With no real sessions it opens a clearly labelled demo session, and the composer mirrors Orca’s two-row card (`›` + `Ask Claude Code to do anything`, with the agent name in amber, a green `~`, `...` and the shortcut line). The sidebar also lists real group/DM chats; chats and code runs share typed session tabs, and a task’s group chat and run can jump to each other from the top bar. Quick Start’s **Change code** opens the matching Workbench run.
 
 Local agents are a first-class path: the bridge only probes Claude Code / Codex versions (`GET /system/local-agents`), never runs caller input during detection. Claude Code runs restricted with `acceptEdits`; Codex uses a workspace-write sandbox. Both still go through the isolated worktree, diff, tests and review gate; if no local agent exists, Quick Start falls back to the configured model provider.
 
@@ -87,7 +87,7 @@ python3 bridge.py          # external agent bridge on 127.0.0.1:8787
 
 ![Quick Start · one goal to begin](docs/screenshots/quick-start.png)
 
-![Workbench · Orca-style projects, chat, terminal and files](docs/screenshots/workbench.png)
+![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png)
 
 | Office | Trace Lab |
 | --- | --- |
@@ -648,7 +648,7 @@ The page runs both scenarios and reports completion, task states, meeting/review
 - `dev-activity.html` — task progress on characters/team cards, one-shot celebration returning to ambient office activity, and the New sprint reset.
 - `dev-guide.html` — topbar demo toggle, in-app usage guide and quick actions.
 
-Run the full 272-test Python suite (one environment-dependent test can skip) and repository checks with:
+Run the full 273-test Python suite (one environment-dependent test can skip) and repository checks with:
 
 ```bash
 python3 -m unittest discover -s tests -v
