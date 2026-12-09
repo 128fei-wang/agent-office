@@ -2136,3 +2136,71 @@ html[data-theme="day"] .quickstart-trigger { border-color: rgba(31, 141, 120, 0.
   html[data-theme="day"] .quickstart-actions { background: linear-gradient(180deg, transparent, #fffdf8 35%); }
   .quickstart-start { flex: 1; }
 }
+
+/* Quick Start: project picker and local agent selector */
+.quickstart-path-row { display: flex; align-items: stretch; gap: 8px; }
+.quickstart-path-row input { flex: 1; min-width: 0; }
+.quickstart-pick {
+  flex: none;
+  height: 46px;
+  padding: 0 15px;
+  border: 1px solid rgba(185, 230, 216, 0.24);
+  border-radius: 11px;
+  background: rgba(185, 230, 216, 0.055);
+  color: #b9e6d8;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.quickstart-pick:hover { background: rgba(185, 230, 216, 0.1); }
+.quickstart-pick:disabled { opacity: 0.55; cursor: default; }
+.quickstart-recents { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.quickstart-recents[hidden] { display: none !important; }
+.quickstart-recent {
+  height: 25px;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 999px;
+  background: transparent;
+  color: #7f8b8d;
+  font: inherit;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.quickstart-recent:hover { border-color: rgba(185, 230, 216, 0.24); color: #cfe7e0; }
+.quickstart-agent-field { margin-top: 12px; }
+.quickstart-agent-field select {
+  width: 100%;
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 11px;
+  background: #121618;
+  color: #eef2f0;
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+.quickstart-agent-field select:focus {
+  border-color: rgba(185, 230, 216, 0.38);
+  box-shadow: 0 0 0 3px rgba(185, 230, 216, 0.045);
+}
+html[data-theme="day"] .quickstart-pick {
+  border-color: rgba(31, 141, 120, 0.28);
+  background: rgba(31, 141, 120, 0.06);
+  color: #1f8d78;
+}
+html[data-theme="day"] .quickstart-agent-field select {
+  border-color: rgba(50, 42, 28, 0.14);
+  background: #fbf8f2;
+  color: #263033;
+}
+html[data-theme="day"] .quickstart-recent { border-color: rgba(50, 42, 28, 0.12); color: #6e797e; }
+@media (max-width: 620px) {
+  .quickstart-path-row { flex-wrap: wrap; }
+  .quickstart-pick { width: 100%; height: 42px; }
+}

@@ -64,6 +64,7 @@ This is an early open-source prototype, not a production observability or agent-
 - [x] Star Ring control actions: add a local repository, launch a new run from the big screen, approve/reject pending approvals, bulk approve/reject non-decision gates, approve & commit waiting code runs, continue from a checkpoint with feedback, stop active runs, push the committed branch, open a PR, and a clickable BOSS GATES queue, live-only with demo read-only (1.39–1.44).
 - [x] Orca-inspired chat surface: plain assistant prose, compact user pills, inline work rows, quiet composer with a `/` quick menu, responsive full-screen mobile layout (1.44).
 - [x] Quick Start as the default entry: one goal, automatic team/run, a separate code path with a repository, plain-language AI readiness and demo escape hatch (1.45).
+- [x] Local Claude Code / Codex detection as first-class code executors, macOS native folder picker, recent projects and CLI payload through the existing review gate (1.46).
 - [ ] Windows native sandbox backend and automatic project-test execution.
 - [ ] Fetch and update provider prices automatically; user-supplied prices/cost are done (1.27.0).
 - [ ] Durable queue/scheduler, checkpoints and idempotent resume.

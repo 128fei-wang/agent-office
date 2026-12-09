@@ -32,6 +32,11 @@ from pathlib import Path
 
 import agentdb
 
+try:
+    import local_agents
+except Exception:  # local agent detection is optional
+    local_agents = None
+
 
 class CodeWorkspaceError(RuntimeError):
     def __init__(self, message, code="bad_request", status=400):
@@ -348,6 +353,10 @@ class CodeWorkspaceStore:
             self.data["runs"].append(run)
             self._save()
             env = os.environ.copy()
+            if local_agents:
+                # Finder/app launches often have a minimal PATH; make npm-
+                # installed agents (Codex) able to find Node in their runtime.
+                env["PATH"] = local_agents.path_env()
             env["BRIDGE_STATE_DIR"] = str(self.state_dir)
             env["AGENT_OFFICE_PROMPT"] = prompt
             env["AGENT_OFFICE_WORKSPACE"] = str(repo)

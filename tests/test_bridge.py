@@ -333,6 +333,21 @@ class BridgeTest(unittest.TestCase):
         self.assertIn("execution", data)
         self.assertIn("evidence", data)
 
+    def test_local_system_tools_are_browser_only(self):
+        status, _ = self.anon_request("/system/local-agents")
+        self.assertIn(status, (401, 403))
+        status, data = self.request("/system/local-agents")
+        self.assertEqual(status, 200)
+        self.assertIsInstance(data.get("agents"), list)
+        for agent in data["agents"]:
+            self.assertIn("name", agent)
+            self.assertIn("available", agent)
+            if agent["available"]:
+                self.assertIn("$AGENT_OFFICE_PROMPT", agent["command"])
+        # A non-browser write must be rejected before the native dialog runs.
+        status, _ = self.anon_request("/system/pick-folder", "POST", {})
+        self.assertIn(status, (401, 403))
+
     def test_execution_capabilities_endpoint(self):
         status, data = self.request("/execution/capabilities")
         self.assertEqual(status, 200)

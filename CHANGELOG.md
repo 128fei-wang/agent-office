@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [1.46.0] - 2026-12-09
+
+### Added
+- **Local agents are first-class executors**: the bridge detects installed Claude Code and Codex with a version probe (`GET /system/local-agents`), and Quick Start's **改代码** tab lets the user pick one instead of requiring an API key. Claude Code runs with `--restricted --permission-mode acceptEdits`; Codex runs with `exec --sandbox workspace-write`; both still go through the isolated worktree, diff, tests and `review` commit gate.
+- **Native project picker**: `POST /system/pick-folder` opens the macOS folder chooser from the local bridge (browser-session only; cancellation is normal). Recent projects are remembered locally.
+- **Competitive baseline**: added `docs/PRODUCT_STRATEGY.md` with a dated comparison of OpenHands, Cline, cc-haha, openbot, ekko-studio, omnigent, Kun and Maka, the chosen wedge, and the next priorities.
+
+### Verified
+- Live end-to-end: a temporary Git repo + the local Claude Code agent produced a new `hello.txt` (`OK`); the run reached `waiting_approval` with the diff present and no automatic commit.
+- Python: `python3 -m unittest discover -s tests` → **260 tests**, `OK (skipped=1)`.
+- Browser: **39/39** logical pages; `dev-start.html` now **44 checks** including executor choice, native picker, CLI payload and native-provider fallback. Star Ring **43/43** and chat **75/75** remain green.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **260** Python tests and **39/39** logical browser pages.
+
+### Still not 9.8
+- The native folder picker is macOS-only; Windows/Linux still paste a path.
+- Codex needs Node; Gemini/Goose/Cursor are not detected yet.
+- Code runs still lack checkpoint/resume and per-file undo.
+
 ## [1.45.0] - 2026-12-09
 
 ### Added

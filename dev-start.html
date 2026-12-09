@@ -70,6 +70,7 @@
       const u=String(url);
       if(u.indexOf('/missions/overview')>=0)return json({ai:{available:false,provider:''}});
       if(u.indexOf('/providers')>=0&&u.indexOf('/providers/')<0)return json({providers:[]});
+      if(u.indexOf('/system/local-agents')>=0)return json({agents:[]});
       return realFetch(url,opts);
     };
     await qs.refresh();await wait(80);
@@ -86,6 +87,7 @@
       const u=String(url),method=(opts&&opts.method)||'GET';
       if(u.indexOf('/missions/overview')>=0)return json({ai:{available:true,provider:'nvidia'}});
       if(u.indexOf('/providers')>=0&&u.indexOf('/providers/')<0)return json({providers:[{id:'nvidia',name:'NVIDIA NIM',configured:true,default:true}]});
+      if(u.indexOf('/system/local-agents')>=0)return json({agents:[]});
       if(/\/missions$/.test(u)&&method==='POST'){
         w.__qsMission=JSON.parse((opts&&opts.body)||'{}');
         return json({ok:true,mission:{id:'msn-quick-test',conversationId:'conv-quick-test'}},201);
@@ -112,11 +114,17 @@
     $('[data-qs-mode="code"]').click();await wait(60);
     check('code mode folder visible',!!$('#quickstartCode')&&!$('#quickstartCode').hidden);
     if($('#quickstartGoal'))$('#quickstartGoal').value='修复移动端横向溢出并补测试';
-    if($('#quickstartPath'))$('#quickstartPath').value='/tmp/agent-office-self-check-repo';
     w.fetch=function(url,opts){
       const u=String(url),method=(opts&&opts.method)||'GET';
       if(u.indexOf('/missions/overview')>=0)return json({ai:{available:true,provider:'nvidia'}});
       if(u.indexOf('/providers')>=0&&u.indexOf('/providers/')<0)return json({providers:[{id:'nvidia',name:'NVIDIA NIM',configured:true,default:true}]});
+      if(u.indexOf('/system/local-agents')>=0)return json({agents:[
+        {id:'claude',name:'Claude Code',version:'test',available:true,command:'claude -p "$AGENT_OFFICE_PROMPT"'},
+        {id:'codex',name:'Codex CLI',version:'test',available:true,command:'codex exec "$AGENT_OFFICE_PROMPT"'}
+      ]});
+      if(u.indexOf('/system/pick-folder')>=0&&method==='POST'){
+        return json({ok:true,cancelled:false,path:'/tmp/agent-office-self-check-repo'});
+      }
       if(u.indexOf('/code/workspaces')>=0&&method==='POST'){
         w.__qsWorkspace=JSON.parse((opts&&opts.body)||'{}');
         return json({workspace:{id:'ws-quick-test',name:'repo'}},201);
@@ -134,13 +142,47 @@
       code.openRun=function(id){runOpened=id;};
     }
     await qs.refresh();await wait(80);
+    check('local agent selector visible',!!$('#quickstartAgentWrap')&&!$('#quickstartAgentWrap').hidden);
+    check('local agents listed',$$('#quickstartAgent option').length===2);
+    check('local agent status ready',/Claude Code 已就绪/.test(($('#quickstartStatus')||{}).textContent||''));
+    if($('[data-qs-pick]')){$('[data-qs-pick]').click();await wait(180);}
+    check('native folder picker fills path',($('#quickstartPath')||{}).value==='/tmp/agent-office-self-check-repo',
+      ($('#quickstartPath')||{}).value);
+    const agentSelect=$('#quickstartAgent');
+    if(agentSelect){agentSelect.value='codex';agentSelect.dispatchEvent(new w.Event('change',{bubbles:true}));await wait(60);}
+    check('agent switch updates status',/Codex CLI 已就绪/.test(($('#quickstartStatus')||{}).textContent||''));
     if($('[data-qs-start]')){$('[data-qs-start]').click();await wait(900);}
     check('code start closes overlay',!!root&&root.hidden);
     check('workspace path posted',(w.__qsWorkspace||{}).path==='/tmp/agent-office-self-check-repo');
     const rp=w.__qsRun||{};
-    check('run uses native provider',rp.executor==='native'&&rp.providerId==='nvidia');
+    check('run uses local CLI agent',rp.executor==='cli'&&/codex exec/.test(rp.agentCmd||''));
+    check('cli run has no provider fallback',!rp.providerId);
     check('run waits for review',rp.permission==='review');
     check('code panel opened',codeOpened===true||runOpened==='run-quick-test');
+
+    // Fallback path for machines with a model but no local CLI agent.
+    qs.open();await wait(80);
+    w.fetch=function(url,opts){
+      const u=String(url),method=(opts&&opts.method)||'GET';
+      if(u.indexOf('/missions/overview')>=0)return json({ai:{available:true,provider:'nvidia'}});
+      if(u.indexOf('/providers')>=0&&u.indexOf('/providers/')<0)return json({providers:[{id:'nvidia',name:'NVIDIA NIM',configured:true,default:true}]});
+      if(u.indexOf('/system/local-agents')>=0)return json({agents:[]});
+      if(u.indexOf('/code/workspaces')>=0&&method==='POST'){
+        w.__qsWorkspace=JSON.parse((opts&&opts.body)||'{}');
+        return json({workspace:{id:'ws-quick-native',name:'repo'}},201);
+      }
+      if(/\/code\/runs$/.test(u)&&method==='POST'){
+        w.__qsRun=JSON.parse((opts&&opts.body)||'{}');
+        return json({run:{id:'run-quick-native',status:'queued'}},201);
+      }
+      return realFetch(url,opts);
+    };
+    await qs.refresh();await wait(80);
+    check('native fallback hides agent selector',!!$('#quickstartAgentWrap')&&$('#quickstartAgentWrap').hidden);
+    if($('#quickstartPath'))$('#quickstartPath').value='/tmp/agent-office-self-check-repo';
+    if($('[data-qs-start]')){$('[data-qs-start]').click();await wait(900);}
+    const np=w.__qsRun||{};
+    check('native fallback uses provider',np.executor==='native'&&np.providerId==='nvidia');
     finish();
   }
 })();

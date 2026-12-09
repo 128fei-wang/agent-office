@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Unit tests for local agent detection and the native folder picker."""
+from types import SimpleNamespace
+import unittest
+
+import local_agents
+
+
+class LocalAgentsTest(unittest.TestCase):
+    def tearDown(self):
+        local_agents._CACHE.update({"at": 0.0, "agents": []})
+
+    def test_detect_returns_runnable_agents_with_commands(self):
+        original_search = local_agents._search_path
+        original_version = local_agents._version
+        try:
+            local_agents._search_path = lambda binary: "/tmp/bin/" + binary
+            local_agents._version = lambda path: (
+                path.endswith("claude"),
+                "1.2.3" if path.endswith("claude") else "",
+                "" if path.endswith("claude") else "需要 Node.js",
+            )
+            agents = local_agents.detect(force=True)
+        finally:
+            local_agents._search_path = original_search
+            local_agents._version = original_version
+        self.assertEqual([a["id"] for a in agents], ["claude", "codex"])
+        claude = agents[0]
+        self.assertTrue(claude["available"])
+        self.assertIn("$AGENT_OFFICE_PROMPT", claude["command"])
+        self.assertIn("--restricted", claude["command"])
+        self.assertIn("acceptEdits", claude["command"])
+        self.assertFalse(agents[1]["available"])
+        self.assertEqual(agents[1]["command"], "")
+        self.assertIn("Node", agents[1]["reason"])
+
+    def test_detect_skips_missing_binaries(self):
+        original = local_agents._search_path
+        try:
+            local_agents._search_path = lambda binary: ""
+            self.assertEqual(local_agents.detect(force=True), [])
+        finally:
+            local_agents._search_path = original
+
+    def test_pick_folder_unsupported_off_macos(self):
+        original = local_agents.sys.platform
+        try:
+            local_agents.sys.platform = "linux"
+            result = local_agents.pick_folder()
+        finally:
+            local_agents.sys.platform = original
+        self.assertFalse(result["supported"])
+        self.assertNotIn("path", result)
+
+    def test_pick_folder_success_and_cancel(self):
+        original_platform = local_agents.sys.platform
+        original_run = local_agents.subprocess.run
+        try:
+            local_agents.sys.platform = "darwin"
+            local_agents.subprocess.run = lambda *a, **k: SimpleNamespace(
+                returncode=0, stdout="/tmp/demo/\n", stderr="")
+            self.assertEqual(local_agents.pick_folder()["path"], "/tmp/demo/")
+            local_agents.subprocess.run = lambda *a, **k: SimpleNamespace(
+                returncode=1, stdout="", stderr="execution error: User canceled. (-128)")
+            self.assertTrue(local_agents.pick_folder()["cancelled"])
+        finally:
+            local_agents.sys.platform = original_platform
+            local_agents.subprocess.run = original_run
+
+
+if __name__ == "__main__":
+    unittest.main()

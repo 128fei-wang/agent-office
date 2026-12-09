@@ -1,6 +1,6 @@
 # 星环大屏 · STAR RING
 
-> 入口：`starring.html` · 版本：1.45.0 · 本地优先，无外部图片 / 字体 / CDN
+> 入口：`starring.html` · 版本：1.46.0 · 本地优先，无外部图片 / 字体 / CDN
 >
 > 视觉方向：**Deep-Space Observatory / 深空观测站**。不是把更多数据堆上大屏，而是让一个主角、三种语义色和一层可读的仪表结构同时成立。
 
@@ -203,5 +203,5 @@ python3 scripts/browser_suite.py --pages starring.html --chrome /Applications/Ch
 - `tests/test_starring.py`：16 项文件/本地资源/入口/模型/自检钩子/爬行与数据流/章鱼与蜘蛛仿真/Code+Approval+Cargo 图层/观测站视觉 token/控制动作接线/门禁队列与 Code 控制接线/push+PR 接线/LAUNCH RUN 接线/批量审批接线/ADD REPOSITORY 接线；
 - `starring.html?e2e=1`：模型、Agent、任务、link、code run、approval、cargo、三类详情、HUD、canvas 像素、source label、crawler、data-flow lanes、web streams、orbit motes、bloom、atmosphere、BOSS GATES 队列、批量审批栏、审批/提交/继续/停止/push 动作按钮、LAUNCH RUN 控制台与 ADD REPOSITORY 控件全部 PASS（43 项）；
 - **LIVE 动作实测**：用临时 state 启动独立 bridge + 5174 页面，创建 spend 审批并点击 `APPROVE`；创建 2 条 spend + 1 条 decision 审批，在星环全选 2 条 spend 批量批准，二者变为 `approved`，decision 保持 `pending`，toast `BULK DONE // 2/2`；创建临时 Git 仓库与 `waiting_approval` run，点击 `CONTINUE` 后子 run 进入 `waiting_approval` 且 prompt 带反馈；启动 `sleep` run 点击 `STOP`，run 被真实终止；走 `APPROVE & COMMIT` → `PUSH BRANCH`，bare remote 上真实出现分支；点击 `OPEN PR` 时本机无 `gh`，UI 展示 `gh_missing`；打开 `＋ LAUNCH RUN`，在 `＋ ADD REPOSITORY` 中粘贴临时 Git 路径，workspace 出现在下拉框并自动选中，选择 Agent CLI 和 prompt 后真实创建新 run。整个过程不读写真实 `~/.agent-office`；
-- 全量：`python3 -m unittest discover -s tests` → **255 tests**, `OK (skipped=1)`；`ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 轮通过**，每轮 **255** 个 Python 测试、**39/39** 个逻辑自检页；
+- 全量：`python3 -m unittest discover -s tests` → **260 tests**, `OK (skipped=1)`；`ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 轮通过**，每轮 **260** 个 Python 测试、**39/39** 个逻辑自检页；
 - 已知边界：只做本机大屏，没有 WebGL 3D、历史回放、录制/导出视频；实时 bridge 只允许 5173/5174 origin；离屏/嵌入时以 demo 或 still 为主。控制面覆盖 workspace 添加、start、审批 resolve、批量审批（非 decision）、commit、continue、stop、push、PR，不覆盖 mission 编辑；decision 审批必须单条处理；PR 依赖本机 `gh` 登录。

@@ -79,6 +79,10 @@ try:
 except Exception:  # Phase 1 run database is optional for old installations
     agentdb = None
 try:
+    import local_agents
+except Exception:  # local agent detection is optional for older installs
+    local_agents = None
+try:
     import runner as runner_module
 except Exception:  # runner's diff collection is optional too
     runner_module = None
@@ -5670,6 +5674,14 @@ class Handler(BaseHTTPRequestHandler):
                 },
             })
             return
+        if path == "/system/local-agents":
+            if not self.browser:
+                self.send_json({"error": "browser session required",
+                                "code": "unauthorized"}, 401)
+                return
+            agents = local_agents.detect() if local_agents else []
+            self.send_json({"agents": agents})
+            return
         if path == "/code/workspaces" or path == "/code/runs" or path.startswith("/code/runs/"):
             if not CODE_WORKSPACES:
                 self.send_json({"error": "Code Workspace is not available",
@@ -6189,6 +6201,22 @@ class Handler(BaseHTTPRequestHandler):
                        (path.startswith("/agents/") and path.endswith("/heartbeat")) or
                        (path.startswith("/pair/") and path.endswith("/claim")))
         if not agent_write and not self._require_browser_write():
+            return
+        if path == "/system/pick-folder":
+            if not local_agents:
+                self.send_json({"error": "local agent tools are not installed",
+                                "code": "system_tools_missing"}, 503)
+                return
+            result = local_agents.pick_folder()
+            if result.get("supported") is False:
+                self.send_json({"error": result.get("reason") or "unsupported",
+                                "code": "unsupported"}, 501)
+                return
+            if result.get("error"):
+                self.send_json({"error": result["error"], "code": "picker_failed"}, 500)
+                return
+            self.send_json({"ok": True, "cancelled": bool(result.get("cancelled")),
+                            "path": result.get("path") or ""})
             return
         if path == "/code/workspaces":
             if not CODE_WORKSPACES:

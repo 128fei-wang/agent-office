@@ -24,7 +24,10 @@ class QuickStartTest(unittest.TestCase):
             "providerId: status.provider",
             '"/code/workspaces"',
             '"/code/runs"',
-            'executor: "native"',
+            '"/system/local-agents"',
+            '"/system/pick-folder"',
+            'executor: agent ? "cli" : "native"',
+            "agentCmd = agent.command",
             'permission: "review"',
             "AO.aiSetup.open",
             "AO.QuickStart",
@@ -49,7 +52,8 @@ class QuickStartTest(unittest.TestCase):
     def test_quick_start_style_is_local_and_responsive(self):
         css = (ROOT / "features.css").read_text("utf-8")
         for needle in (".quickstart-root", ".quickstart-card", ".quickstart-start",
-                       ".quickstart-status", "@media (max-width: 620px)"):
+                       ".quickstart-status", ".quickstart-pick", ".quickstart-agent-field",
+                       "@media (max-width: 620px)"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, css)
 
