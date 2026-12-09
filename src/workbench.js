@@ -772,6 +772,13 @@
     }).join("") + "</div>";
   }
 
+  function updateSendVisibility() {
+    const draft = $("wbDraft");
+    const send = $("wbSendBtn");
+    if (!draft || !send) return;
+    send.hidden = draft.disabled || !String(draft.value || "").trim();
+  }
+
   function renderChat() {
     const thread = $("wbThread");
     if (!thread) return;
@@ -800,7 +807,10 @@
       draft.disabled = !canContinue || state.busy;
       const who = agentName(detail).replace(/^Model · /, "");
       draft.placeholder = canContinue ?
-        "Ask " + who + " to do anything…" : "运行中，结束后可继续…";
+        "Ask " + who + " to do anything" : "运行中，结束后可继续…";
+      $("wbComposerModelName").textContent = who;
+      $("wbComposerModel").title = agentName(detail) + " · " + statusLabel(detail);
+      updateSendVisibility();
     }
     if (hint) hint.textContent = canContinue ?
       (detail.checkpointCommit ? "从当前检查点继续，会新建一个 run" : "发送反馈，继续这个会话") :
@@ -1666,7 +1676,7 @@
       const data = await api("/code/runs/" + encodeURIComponent(runId) + "/continue", {
         method: "POST", body: JSON.stringify({ feedback: text })
       }, 30000);
-      if (draft) draft.value = "";
+      if (draft) { draft.value = ""; updateSendVisibility(); }
       const child = data.run || {};
       toast("已从检查点继续 · " + (child.id || "新 run"));
       state.busy = false;
@@ -2048,7 +2058,8 @@
     if (draft) {
       draft.addEventListener("input", function () {
         draft.style.height = "auto";
-        draft.style.height = Math.min(140, Math.max(34, draft.scrollHeight)) + "px";
+        draft.style.height = Math.min(140, Math.max(28, draft.scrollHeight)) + "px";
+        updateSendVisibility();
       });
     }
     const search = $("wbSearch");

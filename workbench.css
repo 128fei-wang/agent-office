@@ -154,12 +154,18 @@ a { color: inherit; text-decoration: none; }
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 .wb-tab-ico {
-  width: 7px;
-  height: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
   flex: none;
-  border-radius: 50%;
+  border-radius: 4px;
   background: var(--wb-faint);
+  color: #fff;
+  font: 700 9px/1 var(--wb-mono);
 }
+.wb-tab-ico::after { content: "›"; }
 .wb-tab.running .wb-tab-ico { background: var(--wb-blue); }
 .wb-tab.review .wb-tab-ico { background: var(--wb-amber); }
 .wb-tab.done .wb-tab-ico { background: var(--wb-green); }
@@ -563,15 +569,47 @@ body.wb-resizing { cursor: col-resize; user-select: none; }
 }
 .wb-composer {
   display: flex;
-  align-items: flex-end;
-  gap: 7px;
+  flex-direction: column;
+  gap: 1px;
   max-width: 900px;
   margin: 0 auto;
-  padding: 5px 6px 5px 10px;
+  padding: 7px 9px 6px;
   border: 1px solid transparent;
   border-radius: 12px;
   background: var(--wb-sub);
   box-shadow: none;
+}
+.wb-composer-row { display: flex; align-items: flex-end; gap: 7px; min-width: 0; }
+.wb-composer-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 2px 1px 22px;
+  min-width: 0;
+}
+.wb-composer-model {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+  color: var(--wb-amber);
+  font: 500 12px/1.35 var(--wb-mono);
+  white-space: nowrap;
+}
+.wb-composer-model b {
+  overflow: hidden;
+  color: var(--wb-amber);
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+.wb-tilde { color: var(--wb-green); font-style: normal; }
+.wb-more { color: var(--wb-faint); font-weight: 500; letter-spacing: 1px; }
+.wb-composer-shortcuts {
+  overflow: hidden;
+  color: var(--wb-faint);
+  font: 400 10.5px/1.45 var(--wb-mono);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .wb-composer:focus-within {
   background: var(--wb-hover);
@@ -586,9 +624,9 @@ body.wb-resizing { cursor: col-resize; user-select: none; }
 }
 .wb-composer textarea {
   flex: 1;
-  min-height: 36px;
+  min-height: 28px;
   max-height: 160px;
-  padding: 8px 0 4px;
+  padding: 5px 0 2px;
   border: 0;
   background: transparent;
   color: var(--wb-text);
@@ -604,8 +642,8 @@ body.wb-resizing { cursor: col-resize; user-select: none; }
   letter-spacing: 0.1px;
 }
 .wb-send {
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   flex: none;
   border: 0;
   border-radius: 50%;

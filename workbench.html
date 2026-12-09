@@ -6,9 +6,9 @@
 <title>Agent Office · Workbench</title>
 <meta name="description" content="Agent Office Workbench：像 Orca 一样，在同一个工作区里聊天、开终端、看改动和文件。" />
 <meta name="theme-color" content="#fafafa" />
-<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.51.0" type="image/svg+xml" />
-<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.51.0" />
-<link rel="stylesheet" href="workbench.css?v=1.51.0" />
+<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.52.0" type="image/svg+xml" />
+<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.52.0" />
+<link rel="stylesheet" href="workbench.css?v=1.52.0" />
 </head>
 <body>
 <div class="wb-app" id="wbApp">
@@ -65,13 +65,19 @@
           <div class="wb-thread" id="wbThread" aria-live="polite"></div>
           <div class="wb-composer-wrap">
             <div class="wb-composer">
-              <span class="wb-composer-chevron" aria-hidden="true">›</span>
-              <textarea id="wbDraft" rows="1" placeholder="Ask Claude Code to do anything…"></textarea>
-              <button type="button" class="wb-send" id="wbSendBtn" disabled aria-label="发送">↑</button>
-            </div>
-            <div class="wb-composer-foot">
-              <span id="wbComposerHint">等待这个 run 结束</span>
-              <span id="wbModelLabel"></span>
+              <div class="wb-composer-row">
+                <span class="wb-composer-chevron" aria-hidden="true">›</span>
+                <textarea id="wbDraft" rows="1" placeholder="Ask Claude Code to do anything"></textarea>
+                <button type="button" class="wb-send" id="wbSendBtn" disabled aria-label="发送" hidden>↑</button>
+              </div>
+              <div class="wb-composer-meta">
+                <div class="wb-composer-model" id="wbComposerModel">
+                  <b id="wbComposerModelName">Claude Code</b><i class="wb-tilde">~</i><span class="wb-more">...</span>
+                </div>
+                <div class="wb-composer-shortcuts">⏎ for agents · ? for shortcuts</div>
+                <span id="wbComposerHint" hidden></span>
+                <span id="wbModelLabel" hidden></span>
+              </div>
             </div>
           </div>
         </section>
@@ -182,8 +188,8 @@
 </div>
 
 <div class="wb-toast" id="wbToast" role="status" aria-live="polite"></div>
-<script src="vendor/xterm/xterm.js?v=1.51.0"></script>
-<script src="vendor/xterm/addon-fit.js?v=1.51.0"></script>
-<script src="src/workbench.js?v=1.51.0"></script>
+<script src="vendor/xterm/xterm.js?v=1.52.0"></script>
+<script src="vendor/xterm/addon-fit.js?v=1.52.0"></script>
+<script src="src/workbench.js?v=1.52.0"></script>
 </body>
 </html>

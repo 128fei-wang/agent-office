@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [1.52.0] - 2026-12-09
+
+### Refined
+- **Composer matches Orca's two-row form**: the gray card now has the input row (`›` + `Ask Claude Code to do anything`) and a meta block below with the agent/model name in amber, a green `~`, `...`, and the `⏎ for agents · ? for shortcuts` line in monospace. The placeholder no longer has a trailing ellipsis, and the send arrow appears only when there is text.
+- **Session tabs use colored rounded icons** (blue running / amber review / green done / red failed) instead of plain dots, closer to Orca's tab strip.
+
+### Verified
+- `dev-workbench.html` → **74 checks**, adding the composer model/shortcut row.
+- Python: `python3 -m unittest discover -s tests` → **272 tests**, `OK (skipped=1)`.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **272** Python tests and **40/40** logical browser pages.
+
+### Still not Orca-complete
+- Native macOS window chrome, a full code editor and arbitrary pane trees remain out of scope.
+- PTY sessions do not survive a bridge restart; Chat polls instead of streaming.
+
 ## [1.51.0] - 2026-12-09
 
 ### Fixed

@@ -29,6 +29,7 @@
     check('recap block',/Recap:/.test(($('#wbThread .wb-recap')||{}).textContent||''));
     check('composer enabled',!!$('#wbDraft')&&!$('#wbDraft').disabled);
     check('orca composer placeholder',/^Ask Claude Code to do anything/.test($('#wbDraft').placeholder||''));
+    check('orca composer model row',/Claude Code/.test(($('#wbComposerModelName')||{}).textContent||'')&&/for agents/.test(($('.wb-composer-shortcuts')||{}).textContent||'')&&/~\.\.\./.test(($('#wbComposerModel')||{}).textContent||''));
     await wait(500);
     check('pty started',!!(api.state.pty||{}).started, (api.state.pty||{}).note||'');
     check('pty output',/29 passed/.test((api.state.pty||{}).output||''));

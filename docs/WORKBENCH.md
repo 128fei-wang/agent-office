@@ -1,6 +1,6 @@
-# Workbench：Orca 式 Agent 工作区（1.51）
+# Workbench：Orca 式 Agent 工作区（1.52）
 
-1.44 只把聊天窗口做成了 Orca 的视觉风格；1.47 补上“会话 = worktree run”的工作模式；1.48 把 Terminal 变成真实 PTY；1.49 加了多终端和可拖拽分屏。1.50 按 Orca 的实际界面**重建工作台**：浅色三栏、项目/会话侧栏、会话页签、Chat + 右侧视图、worktree 文件树，而不是在旧深色页面上继续改。1.51 修正首次打开空白的落差：没有真实会话时自动展示带标识的演示会话，并把输入框改成 Orca 的灰底圆角 composer。
+1.44 只把聊天窗口做成了 Orca 的视觉风格；1.47 补上“会话 = worktree run”的工作模式；1.48 把 Terminal 变成真实 PTY；1.49 加了多终端和可拖拽分屏。1.50 按 Orca 的实际界面**重建工作台**：浅色三栏、项目/会话侧栏、会话页签、Chat + 右侧视图、worktree 文件树，而不是在旧深色页面上继续改。1.51 修正首次打开空白的落差：没有真实会话时自动展示带标识的演示会话。1.52 把输入框精修成 Orca 的两行结构：输入行 + 琥珀色模型名/绿色 `~`/`...`/快捷键行，并让发送箭头只在有文字时出现。
 
 ## 参考 Orca 的界面模型
 
@@ -66,7 +66,7 @@ Orca（[stablyai/orca](https://github.com/stablyai/orca)，MIT）是一个 **Age
 
 ## 验收
 
-- `dev-workbench.html`：73 项检查，覆盖三栏布局、页签、Markdown 对话、Recap、终端多页签、Changes/Tests、文件树/预览、分屏拖动/重置、主题、新建会话、移动端、演示模式与 Orca 输入框。
+- `dev-workbench.html`：74 项检查，覆盖三栏布局、页签、Markdown 对话、Recap、终端多页签、Changes/Tests、文件树/预览、分屏拖动/重置、主题、新建会话、移动端、演示模式与 Orca 两行输入框。
 - 真实端到端：临时 bridge + 真实 worktree，加载 run、终端执行命令、展开目录、预览文件、拖分隔条、切深色主题；15/15。
 
 ## 验证命令
