@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+## [1.50.0] - 2026-12-09
+
+### Rebuilt
+- **Workbench matches Orca's working layout**: a light, three-column IDE surface — project/session sidebar on the left, session tabs over a Chat + right-pane split in the center, and a worktree file explorer on the right. Dark theme is one click away. This replaces the previous dark tabbed page rather than restyling it.
+- **Chat is a real transcript**: the conversation follows the `continue` chain, renders safe Markdown (headings, bold, lists, code, quotes), keeps Orca's user chevrons, `Worked for … · HH:MM` rows and Recap blocks, and keeps the composer at the bottom.
+- **Session tabs**: open runs appear as Orca-style tabs with status dots and close buttons; tabs persist locally, and the sidebar groups sessions by project with search and collapse.
+- **File explorer**: the selected run's worktree is listed with folders, files, sizes and Git status; folders expand lazily, files open in a preview pane, and refreshes stay inside the run's sandbox.
+
+### Added
+- `GET /code/runs/<id>/files?path=…` and `GET /code/runs/<id>/file?path=…` with browser-session auth and worktree path containment.
+- `parentRunId` and `feedback` on continued runs, so the transcript can render every turn.
+
+### Verified
+- Live end-to-end with a temporary bridge and real worktree: prompt, PTY echo, file tree expansion, file preview, split divider and theme toggle — **15/15 checks**.
+- `dev-workbench.html` → **63 checks** covering the three-column layout, tabs, Markdown transcript, Recap, PTY tabs, Changes/Tests, file tree/preview, split drag/reset, theme, new session and mobile.
+- Python: `python3 -m unittest discover -s tests` → **272 tests**, `OK (skipped=1)`.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **272** Python tests and **40/40** logical browser pages.
+
+### Still not Orca-complete
+- Native macOS window chrome and a full code editor are not cloned; the file panel previews text instead of editing.
+- Four shells per run and a single Chat + view split; there is no arbitrary pane tree or per-pane tab strip.
+- PTY sessions do not survive a bridge restart, and Chat still polls the run instead of streaming tokens.
+
 ## [1.49.0] - 2026-12-09
 
 ### Added

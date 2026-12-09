@@ -68,7 +68,8 @@ This is an early open-source prototype, not a production observability or agent-
 - [x] Orca-style Workbench: worktree/session list, Chat/Terminal/Changes/Tests tabs bound to one code run, new session, continue/stop/commit (1.47).
 - [x] Real interactive PTY terminal in the run worktree (xterm.js, input/resize/stop) and Chat + current-view split on wide screens (1.48).
 - [x] Up to four terminal tabs per run, tab switching with buffer replay, single-terminal close, and a draggable/keyboard split divider with a persisted ratio (1.49).
-- [ ] Arbitrary pane tree / per-pane tabs and PTY persistence across bridge restarts.
+- [x] Rebuilt Workbench to Orca’s light three-column layout: project/session sidebar, session tabs, Chat transcript with Markdown/Worked-for/Recap, Chat+view split and a worktree file tree with preview (1.50).
+- [ ] Arbitrary pane tree / per-pane tabs, a real code editor and PTY persistence across bridge restarts.
 - [ ] Windows native sandbox backend and automatic project-test execution.
 - [ ] Fetch and update provider prices automatically; user-supplied prices/cost are done (1.27.0).
 - [ ] Durable queue/scheduler, checkpoints and idempotent resume.

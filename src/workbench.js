@@ -4,57 +4,66 @@
   const params = new URLSearchParams(location.search);
   const SELFTEST = params.get("selftest") === "1";
   const RECENTS_KEY = "agent-office.workbench-recents.v1";
+  const OPEN_KEY = "agent-office.workbench-open-tabs.v1";
   const SPLIT_KEY = "agent-office.workbench-split.v1";
-  const SPLIT_RATIO_KEY = "agent-office.workbench-split-ratio.v1";
-  const SPLIT_MIN_WIDTH = 1000;
-  const PTY_WAIT = Math.max(0, Math.min(20,
-    Number(params.get("ptywait") || 8) || 0));
+  const RATIO_KEY = "agent-office.workbench-split-ratio.v1";
+  const THEME_KEY = "agent-office.workbench-theme.v1";
+  const PTY_WAIT = Math.max(0, Math.min(20, Number(params.get("ptywait") || 8) || 0));
+  const MAX_OPEN_TABS = 8;
+  const MAX_TERMINALS = 4;
 
-  function storedSplit() {
-    try { return localStorage.getItem(SPLIT_KEY) === "1"; } catch (err) { return false; }
+  const STATUS_LABEL = {
+    starting: "启动中", queued: "排队中", running: "执行中",
+    waiting_approval: "等待审核", committed: "已提交", done: "已完成",
+    failed: "失败", stopped: "已停止"
+  };
+  const STATUS_CLASS = {
+    starting: "running", queued: "running", running: "running",
+    waiting_approval: "review", committed: "done", done: "done",
+    failed: "failed", stopped: "failed"
+  };
+  const CAN_CONTINUE = ["waiting_approval", "done", "committed", "failed", "stopped"];
+
+  function stored(name, fallback) {
+    try {
+      const value = localStorage.getItem(name);
+      return value == null ? fallback : value;
+    } catch (err) { return fallback; }
+  }
+
+  function storedOpenTabs() {
+    try {
+      const rows = JSON.parse(localStorage.getItem(OPEN_KEY) || "[]");
+      return Array.isArray(rows) ? rows.filter(function (id) {
+        return typeof id === "string" && id;
+      }).slice(0, MAX_OPEN_TABS) : [];
+    } catch (err) { return []; }
   }
 
   function clampRatio(value) {
     const ratio = Number(value);
-    if (!isFinite(ratio)) return 0.52;
+    if (!isFinite(ratio)) return 0.5;
     return Math.max(0.28, Math.min(0.72, ratio));
   }
-
-  function storedSplitRatio() {
-    try { return clampRatio(localStorage.getItem(SPLIT_RATIO_KEY) || 0.52); }
-    catch (err) { return 0.52; }
-  }
-  const STATUS_LABEL = {
-    starting: "启动中",
-    queued: "排队中",
-    running: "执行中",
-    waiting_approval: "等待审核",
-    committed: "已提交",
-    done: "已完成",
-    failed: "失败",
-    stopped: "已停止"
-  };
-  const STATUS_CLASS = {
-    starting: "running",
-    queued: "running",
-    running: "running",
-    waiting_approval: "review",
-    committed: "done",
-    done: "done",
-    failed: "failed",
-    stopped: "failed"
-  };
 
   const state = {
     workspaces: [],
     runs: [],
+    runDetails: {},
+    detailLoaded: {},
     agents: [],
     provider: { available: false, id: "", name: "" },
     selectedId: params.get("run") || "",
     detail: null,
-    view: "chat",
-    split: storedSplit(),
-    splitRatio: storedSplitRatio(),
+    openTabs: storedOpenTabs(),
+    view: "terminal",
+    mobileView: "chat",
+    split: stored(SPLIT_KEY, "1") !== "0",
+    splitRatio: clampRatio(stored(RATIO_KEY, "0.5")),
+    filesOpen: window.innerWidth > 1020,
+    files: { runId: "", cache: {}, expanded: {}, filter: "", preview: null },
+    search: "",
+    collapsed: {},
     pty: {
       term: null, fit: null, observer: null, starting: false, inited: false,
       runId: "", tabs: [], activeId: "", nextLabel: 1,
@@ -67,6 +76,12 @@
     busy: false,
     picked: false,
     online: false,
+    lastChatKey: "",
+    projectsKey: "",
+    tabsKey: "",
+    viewsKey: "",
+    lastRunStatus: "",
+    chainLoading: {},
     selftestRuns: [],
     selftestTerminals: []
   };
@@ -80,17 +95,13 @@
 
   function esc(value) {
     return String(value == null ? "" : value)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
   function bridge() {
-    let stored = "";
-    try { stored = localStorage.getItem("agent-office.bridge-url") || ""; } catch (err) {}
-    return String(stored || "http://127.0.0.1:8787").replace(/\/+$/, "");
+    return String(stored("agent-office.bridge-url", "") ||
+      "http://127.0.0.1:8787").replace(/\/+$/, "");
   }
 
   function headers(extra) {
@@ -128,137 +139,168 @@
     }
   }
 
+  /* ------------------------------------------------------------- fixtures */
+
+  function fixtureParent(overrides) {
+    const now = new Date(Date.now() - 60000).toISOString();
+    const ended = new Date(Date.now() - 30000).toISOString();
+    return Object.assign({
+      id: "cr-demo-parent",
+      workspaceId: "ws-demo",
+      status: "done",
+      prompt: "把确认用户需求的方案整理出来。",
+      branch: "ao/cr-demo-parent",
+      worktree: "/tmp/checkout-flow",
+      executor: "cli",
+      agentCmd: "claude -p \"$AGENT_OFFICE_PROMPT\" --restricted",
+      createdAt: now,
+      startedAt: now,
+      endedAt: ended,
+      exitCode: 0,
+      parentRunId: "",
+      feedback: "",
+      claim: { summary: "已确认目标、范围和验收标准，下一步拆成开发任务清单。" },
+      agentOutput: "需求已确认：先做一个最小闭环，再补 Web 界面和模拟交易。目标、范围和验收标准已经整理成可执行的步骤。",
+      logTail: "需求已确认：先做一个最小闭环，再补 Web 界面和模拟交易。",
+      diff: "",
+      testOutput: "",
+      changedFiles: []
+    }, overrides || {});
+  }
+
   function fixtureRun(overrides) {
     const now = new Date().toISOString();
+    const output = [
+      "## 八、主要风险",
+      "",
+      "**最大风险不是模型不够复杂，而是数据不可信和回测过拟合。**历史成分股、退市股、财报披露时点和复权处理必须优先解决。",
+      "",
+      "第二风险是开源项目成熟度。CNEquity 仍是 0.x，AKQuant 也需要自己做适配测试，因此不能把所有核心逻辑都绑定在单一新项目上。",
+      "",
+      "第三风险是许可和合规。QuantMind 使用 AGPL，TSP 的部分引擎组件是非商业许可，OSKhQuant 是 CC BY-NC。可以借鉴架构，但商业产品不要直接复制这些代码。",
+      "",
+      "## 九、推荐落地顺序",
+      "",
+      "先不要做完整平台。下一步先做一个最小闭环：",
+      "",
+      "- 本地数据快照",
+      "- 一套 Alpha158 + LightGBM 策略",
+      "- Qlib 回测",
+      "- AKQuant 复跑",
+      "- 生成一份策略体检报告",
+      "",
+      "这条链路跑通后，再补 Web 界面和模拟交易。这样能最快验证“数据是否可信、回测是否可信、策略是否真的有研究价值”。"
+    ].join("\n");
     return Object.assign({
       id: "cr-demo-01",
       workspaceId: "ws-demo",
+      parentRunId: "cr-demo-parent",
+      feedback: "请补一份完整方案，并列出主要风险和落地顺序。",
       status: "waiting_approval",
-      prompt: "Reject PO boxes for express shipping",
+      prompt: "请补一份完整方案，并列出主要风险和落地顺序。",
       branch: "ao/cr-demo-01",
       worktree: "/tmp/checkout-flow/.agent-office/worktrees/cr-demo-01",
-      agentCmd: "claude -p \"$AGENT_OFFICE_PROMPT\" --restricted",
       executor: "cli",
+      agentCmd: "claude -p \"$AGENT_OFFICE_PROMPT\" --restricted",
       createdAt: now,
-      startedAt: now,
+      startedAt: new Date(Date.now() - 30000).toISOString(),
       endedAt: now,
-      checkpointCommit: "f4c2b1a",
-      diff: "diff --git a/src/checkout/validators.ts b/src/checkout/validators.ts\n" +
-        "index 83f2a11..b06c311 100644\n" +
-        "--- a/src/checkout/validators.ts\n" +
-        "+++ b/src/checkout/validators.ts\n" +
-        "@@ -61,6 +61,9 @@ export function validateAddress(input: Address) {\n" +
-        "   }\n" +
-        "+  if (input.shipping === \"express\" && PO_BOX.test(input.street)) {\n" +
-        "+    throw new Error(\"Express shipping can't go to a PO box\");\n" +
-        "+  }\n" +
-        " }\n",
-      logTail: "Read(src/checkout/shipping.ts)\nRead 48 lines\n\n" +
-        "Update(src/checkout/validators.ts)\n+ .refine((a) => a.shipping !== \"express\" || !PO_BOX.test(a.street))\n\n" +
-        "Bash(pnpm test)\n29 passed (1.4s)\n\n" +
-        "Express shipping now rejects PO boxes, and 29 address tests pass.",
-      testOutput: "✓ checkout rejects PO boxes\n✓ checkout accepts street addresses\n\n29 passed (1.4s)",
       exitCode: 0,
-      failReason: "",
-      reviewReason: "",
-      mergeCommit: "",
+      checkpointCommit: "f4c2b1a",
+      claim: { summary: "目标是把现有 Qlib、Alpha158 与 LightGBM 基础发展为“个人研究台 + 策略体检器”。现已完成完整产品与技术方案，但仍为提案，尚未实现、安装、部署或验证。" },
+      agentOutput: output,
+      diff: "diff --git a/src/checkout/validators.ts b/src/checkout/validators.ts\n" +
+        "index 83f2a11..b06c311 100644\n--- a/src/checkout/validators.ts\n" +
+        "+++ b/src/checkout/validators.ts\n@@ -61,6 +61,9 @@ export function validateAddress(input: Address) {\n" +
+        "   }\n+  if (input.shipping === \"express\" && PO_BOX.test(input.street)) {\n" +
+        "+    throw new Error(\"Express shipping can't go to a PO box\");\n+  }\n }\n",
+      logTail: output,
+      testOutput: "✓ checkout rejects PO boxes\n✓ checkout accepts street addresses\n\n29 passed (1.4s)",
       changedFiles: ["src/checkout/validators.ts"]
     }, overrides || {});
   }
 
-  const FIXTURE = {
-    workspaces: [{ id: "ws-demo", name: "checkout-flow", path: "/tmp/checkout-flow", base: "" }],
-    agents: [
-      { id: "claude", name: "Claude Code", version: "2.1.326", available: true, command: "claude -p \"$AGENT_OFFICE_PROMPT\"" },
-      { id: "codex", name: "Codex CLI", version: "0.167.1", available: true, command: "codex exec --sandbox workspace-write \"$AGENT_OFFICE_PROMPT\"" }
+  const FIXTURE_AGENTS = [
+    { id: "claude", name: "Claude Code", version: "2.1.326", available: true, command: "claude -p \"$AGENT_OFFICE_PROMPT\"" },
+    { id: "codex", name: "Codex CLI", version: "0.167.1", available: true, command: "codex exec --sandbox workspace-write \"$AGENT_OFFICE_PROMPT\"" }
+  ];
+
+  const FIXTURE_FILES = {
+    "": [
+      { name: "src", path: "src", type: "dir", size: 0, hidden: false, gitStatus: "" },
+      { name: "README.md", path: "README.md", type: "file", size: 1240, hidden: false, gitStatus: "M" },
+      { name: "package.json", path: "package.json", type: "file", size: 620, hidden: false, gitStatus: "" },
+      { name: ".gitignore", path: ".gitignore", type: "file", size: 80, hidden: true, gitStatus: "" }
     ],
-    provider: { available: true, provider: "nvidia", name: "NVIDIA NIM" }
+    "src": [
+      { name: "checkout", path: "src/checkout", type: "dir", size: 0, hidden: false, gitStatus: "" },
+      { name: "app.ts", path: "src/app.ts", type: "file", size: 2100, hidden: false, gitStatus: "" }
+    ],
+    "src/checkout": [
+      { name: "validators.ts", path: "src/checkout/validators.ts", type: "file", size: 3400, hidden: false, gitStatus: "M" },
+      { name: "shipping.ts", path: "src/checkout/shipping.ts", type: "file", size: 1900, hidden: false, gitStatus: "" }
+    ]
+  };
+  const FIXTURE_CONTENT = {
+    "README.md": "# checkout-flow\n\nA small checkout flow used by the Agent Office workbench fixture.\n\n## Development\n\n```bash\npnpm install\npnpm test\n```\n",
+    "package.json": "{\n  \"name\": \"checkout-flow\",\n  \"private\": true,\n  \"scripts\": {\n    \"test\": \"vitest run\"\n  }\n}\n",
+    ".gitignore": "node_modules\ndist\n.env\n",
+    "src/app.ts": "import { validateAddress } from \"./checkout/validators\";\n\nexport function checkout(input: Address) {\n  validateAddress(input);\n  return { ok: true };\n}\n",
+    "src/checkout/validators.ts": "import { PO_BOX } from \"./shipping\";\n\nexport function validateAddress(input: Address) {\n  if (!input.street) throw new Error(\"street is required\");\n  if (input.shipping === \"express\" && PO_BOX.test(input.street)) {\n    throw new Error(\"Express shipping can't go to a PO box\");\n  }\n}\n",
+    "src/checkout/shipping.ts": "export const PO_BOX = /^\\s*P\\.?\\s*O\\.?\\s*Box/i;\n"
   };
 
   async function selftestApi(path, options) {
     const method = (options && options.method) || "GET";
-    if (path === "/code/workspaces" && method === "GET") return { workspaces: FIXTURE.workspaces };
+    if (path === "/code/workspaces" && method === "GET") {
+      return { workspaces: [
+        { id: "ws-demo", name: "checkout-flow", path: "/tmp/checkout-flow", base: "" },
+        { id: "ws-ops", name: "ops-console", path: "/tmp/ops-console", base: "" }
+      ] };
+    }
     if (path === "/code/workspaces" && method === "POST") {
       const body = JSON.parse((options && options.body) || "{}");
       return { workspace: { id: "ws-new", name: body.name || "repo", path: body.path } };
     }
     if (path.indexOf("/code/runs?workspaceId=") === 0) {
-      return { runs: state.selftestRuns.length ? state.selftestRuns : [fixtureRun()] };
+      const workspaceId = decodeURIComponent(path.split("=")[1] || "");
+      const rows = state.selftestRuns.length ? state.selftestRuns : [fixtureRun(), fixtureParent()];
+      return { runs: rows.filter(function (run) {
+        return !workspaceId || run.workspaceId === workspaceId;
+      }) };
     }
     if (path.indexOf("/code/runs/") === 0 && path.indexOf("/terminal") >= 0) {
-      if (!state.selftestTerminals) state.selftestTerminals = [];
-      const terms = state.selftestTerminals;
-      const describe = function (term) {
-        return { id: term.id, runId: term.runId, cwd: "/tmp/checkout-flow",
-                 shell: "zsh", cols: term.cols, rows: term.rows,
-                 alive: term.alive, createdAt: term.createdAt };
-      };
-      if (method === "POST") {
-        const body = JSON.parse((options && options.body) || "{}");
-        if (body.op === "list") {
-          return { ok: true, terminals: terms.map(describe) };
-        }
-        if (body.op === "start") {
-          window.__wbTerminalStart = body;
-          const index = terms.length + 1;
-          const term = {
-            id: "term-demo-" + index, runId: path.split("/")[3],
-            cols: body.cols || 100, rows: body.rows || 30, alive: true,
-            createdAt: new Date().toISOString(),
-            text: index === 1 ?
-              "\u001b[32m29 passed\u001b[0m (1.4s)\r\n$ " :
-              "SECOND_SHELL_READY\r\n$ "
-          };
-          terms.push(term);
-          return { ok: true, terminal: describe(term),
-                   terminals: terms.map(describe) };
-        }
-        if (body.op === "input") {
-          window.__wbTerminalInput = (window.__wbTerminalInput || "") + (body.data || "");
-          window.__wbTerminalLastInput = { id: body.terminalId, data: body.data || "" };
-          return { ok: true };
-        }
-        if (body.op === "resize") {
-          window.__wbTerminalResize = body;
-          return { ok: true, cols: body.cols, rows: body.rows };
-        }
-        if (body.op === "stop") {
-          window.__wbTerminalStopped = body.terminalId;
-          const index = terms.findIndex(function (term) {
-            return term.id === body.terminalId;
-          });
-          if (index >= 0) terms.splice(index, 1);
-          return { ok: true, alive: false, terminals: terms.map(describe) };
-        }
-      }
-      const query = new URLSearchParams((path.split("?")[1] || ""));
-      const terminalId = query.get("terminalId") || "";
-      const cursor = Math.max(0, Number(query.get("cursor") || 0) || 0);
-      const term = terms.find(function (row) { return row.id === terminalId; }) ||
-        terms[terms.length - 1];
-      if (!term) throw new Error("selftest: terminal not found");
-      const text = term.text || "";
-      const chunk = cursor < text.length ? text.slice(cursor) : "";
-      return { terminal: {
-        id: term.id, cursor: cursor + chunk.length, data: chunk ? btoa(chunk) : "",
-        reset: cursor === 0 && text.length > 0, alive: term.alive, exitCode: null,
-        cols: term.cols, rows: term.rows, shell: "zsh"
-      } };
+      return selftestTerminal(path, method, options);
+    }
+    if (path.indexOf("/code/runs/") === 0 && path.indexOf("/files") >= 0) {
+      const query = new URLSearchParams(path.split("?")[1] || "");
+      const rel = query.get("path") || "";
+      return { tree: { worktree: "/tmp/checkout-flow", path: rel,
+        entries: FIXTURE_FILES[rel] || [], truncated: false } };
+    }
+    if (path.indexOf("/code/runs/") === 0 && path.indexOf("/file?") >= 0) {
+      const query = new URLSearchParams(path.split("?")[1] || "");
+      const rel = query.get("path") || "";
+      const content = FIXTURE_CONTENT[rel] || "";
+      return { file: { path: rel, name: rel.split("/").pop(), size: content.length,
+        binary: false, truncated: false, content: content } };
     }
     if (path.indexOf("/code/runs/") === 0 && method === "GET") {
       const id = path.split("/")[3];
-      return { run: state.selftestRuns.find(function (r) { return r.id === id; }) || fixtureRun({ id: id }) };
+      return { run: state.selftestRuns.find(function (run) { return run.id === id; }) ||
+        fixtureRun({ id: id }) };
     }
-    if (path === "/system/local-agents") return { agents: FIXTURE.agents };
-    if (path === "/system/pick-folder") {
-      return { ok: true, cancelled: false, path: "/tmp/checkout-flow" };
-    }
+    if (path === "/system/local-agents") return { agents: FIXTURE_AGENTS };
+    if (path === "/system/pick-folder") return { ok: true, cancelled: false, path: "/tmp/checkout-flow" };
     if (path === "/missions/overview") return { ai: { available: true, provider: "nvidia" } };
-    if (path === "/providers") return { providers: [{ id: "nvidia", name: "NVIDIA NIM", configured: true, default: true }] };
+    if (path === "/providers") {
+      return { providers: [{ id: "nvidia", name: "NVIDIA NIM", configured: true, default: true }] };
+    }
     if (path === "/code/runs" && method === "POST") {
       const body = JSON.parse((options && options.body) || "{}");
       window.__wbStartPayload = body;
-      const run = fixtureRun({ id: "cr-demo-new", status: "running", prompt: body.prompt, agentCmd: body.agentCmd || "" });
+      const run = fixtureRun({ id: "cr-demo-new", status: "running", prompt: body.prompt,
+        feedback: "", parentRunId: "", agentCmd: body.agentCmd || "", agentOutput: "", logTail: "" });
       state.selftestRuns = [run].concat(state.selftestRuns);
       return { run: run };
     }
@@ -266,11 +308,11 @@
       const id = path.split("/")[3];
       const body = JSON.parse((options && options.body) || "{}");
       window.__wbContinuePayload = { id: id, body: body };
-      const parent = state.selftestRuns.find(function (r) { return r.id === id; }) || fixtureRun();
+      const parent = state.selftestRuns.find(function (run) { return run.id === id; }) || fixtureRun();
       const child = fixtureRun({
-        id: "cr-demo-child", status: "running",
-        prompt: parent.prompt + "\n\n反馈：" + (body.feedback || ""),
-        createdAt: new Date().toISOString()
+        id: "cr-demo-child", status: "running", parentRunId: id,
+        feedback: body.feedback || "", prompt: body.feedback || "",
+        agentOutput: "", logTail: "", claim: {}, createdAt: new Date().toISOString()
       });
       state.selftestRuns = [child].concat(state.selftestRuns);
       return { run: child, parentId: id };
@@ -279,339 +321,647 @@
       return { ok: true };
     }
     if (path.indexOf("/code/runs/") === 0 && path.endsWith("/commit") && method === "POST") {
-      return { ok: true };
+      return { ok: true, mergeCommit: "abc12345" };
     }
     throw new Error("selftest: unknown endpoint " + path);
   }
 
-  function workspaceFor(run) {
-    return state.workspaces.find(function (ws) { return ws.id === (run && run.workspaceId); }) || null;
+  function selftestTerminal(path, method, options) {
+    if (!state.selftestTerminals) state.selftestTerminals = [];
+    const terms = state.selftestTerminals;
+    const describe = function (term) {
+      return { id: term.id, runId: term.runId, cwd: "/tmp/checkout-flow",
+        shell: "zsh", cols: term.cols, rows: term.rows,
+        alive: term.alive, exitCode: term.exitCode, createdAt: term.createdAt };
+    };
+    if (method === "POST") {
+      const body = JSON.parse((options && options.body) || "{}");
+      if (body.op === "list") return { ok: true, terminals: terms.map(describe) };
+      if (body.op === "start") {
+        window.__wbTerminalStart = body;
+        const index = terms.length + 1;
+        const term = {
+          id: "term-demo-" + index, runId: path.split("/")[3],
+          cols: body.cols || 100, rows: body.rows || 30, alive: true,
+          exitCode: null, createdAt: new Date().toISOString(),
+          text: index === 1 ?
+            "\u001b[32m29 passed\u001b[0m (1.4s)\r\n$ " : "SECOND_SHELL_READY\r\n$ "
+        };
+        terms.push(term);
+        return { ok: true, terminal: describe(term), terminals: terms.map(describe) };
+      }
+      if (body.op === "input") {
+        window.__wbTerminalInput = (window.__wbTerminalInput || "") + (body.data || "");
+        window.__wbTerminalLastInput = { id: body.terminalId, data: body.data || "" };
+        return { ok: true };
+      }
+      if (body.op === "resize") {
+        window.__wbTerminalResize = body;
+        return { ok: true, cols: body.cols, rows: body.rows };
+      }
+      if (body.op === "stop") {
+        window.__wbTerminalStopped = body.terminalId;
+        const index = terms.findIndex(function (term) { return term.id === body.terminalId; });
+        if (index >= 0) terms.splice(index, 1);
+        return { ok: true, alive: false, terminals: terms.map(describe) };
+      }
+    }
+    const query = new URLSearchParams(path.split("?")[1] || "");
+    const terminalId = query.get("terminalId") || "";
+    const cursor = Math.max(0, Number(query.get("cursor") || 0) || 0);
+    const term = terms.find(function (row) { return row.id === terminalId; }) ||
+      terms[terms.length - 1];
+    if (!term) throw new Error("selftest: terminal not found");
+    const text = term.text || "";
+    const chunk = cursor < text.length ? text.slice(cursor) : "";
+    return { terminal: {
+      id: term.id, cursor: cursor + chunk.length, data: chunk ? btoa(chunk) : "",
+      reset: cursor === 0 && text.length > 0, alive: term.alive, exitCode: term.exitCode,
+      cols: term.cols, rows: term.rows, shell: "zsh"
+    } };
   }
 
+  /* --------------------------------------------------------------- basics */
+
+  const ICON_FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+  const ICON_FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg>';
+
+  function workspaceFor(run) {
+    if (!run) return null;
+    return state.workspaces.find(function (ws) { return ws.id === run.workspaceId; }) || null;
+  }
   function workspaceName(run) {
     const ws = workspaceFor(run);
     return (ws && ws.name) || "workspace";
   }
-
   function runTitle(run) {
-    const text = String((run && run.prompt) || "").replace(/\s+/g, " ").trim();
-    return text ? text.slice(0, 70) : "未命名会话";
+    const text = String((run && (run.prompt || run.feedback)) || "未命名会话")
+      .replace(/\/feedback:[\s\S]*$/i, "").trim();
+    const line = text.split("\n").find(function (row) { return row.trim(); }) || "未命名会话";
+    return line.length > 58 ? line.slice(0, 57) + "…" : line;
   }
-
-  function statusLabel(run) {
-    return STATUS_LABEL[(run && run.status) || ""] || (run && run.status) || "未知";
-  }
-
-  function statusClass(run) {
-    return STATUS_CLASS[(run && run.status) || ""] || "";
-  }
-
+  function statusLabel(run) { return STATUS_LABEL[(run && run.status) || ""] || "未知"; }
+  function statusClass(run) { return STATUS_CLASS[(run && run.status) || ""] || "failed"; }
   function duration(run) {
     if (!run) return "";
-    const started = Date.parse(run.startedAt || run.createdAt || "");
-    const ended = Date.parse(run.endedAt || "");
-    if (!started || !ended) return "";
-    const sec = Math.max(0, Math.round((ended - started) / 1000));
-    return sec < 60 ? sec + "s" : Math.floor(sec / 60) + "m " + (sec % 60) + "s";
+    const start = Date.parse(run.startedAt || run.createdAt || "");
+    const end = Date.parse(run.endedAt || "");
+    if (!isFinite(start)) return "";
+    const seconds = Math.max(0, Math.round(((isFinite(end) ? end : Date.now()) - start) / 1000));
+    if (seconds < 60) return seconds + "s";
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return minutes + "m " + (seconds % 60) + "s";
+    return Math.floor(minutes / 60) + "h " + (minutes % 60) + "m";
   }
-
-  function cleanLog(text) {
-    return String(text || "")
-      .replace(/\u001b\[[0-9;]*m/g, "")
-      .split("\n")
-      .filter(function (line) {
-        const trimmed = line.trim();
-        if (!trimmed) return false;
-        if (/^\[claude-code:/.test(trimmed)) return false;
-        if (/^>\s*$/.test(trimmed)) return false;
-        return true;
-      })
-      .join("\n")
-      .trim();
+  function clock(value) {
+    const time = Date.parse(value || "");
+    if (!isFinite(time)) return "";
+    const date = new Date(time);
+    return String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0");
   }
-
   function ago(value) {
-    const then = Date.parse(value || "");
-    if (!then) return "";
-    const sec = Math.max(0, Math.round((Date.now() - then) / 1000));
-    if (sec < 60) return sec + "s";
-    if (sec < 3600) return Math.floor(sec / 60) + "m";
-    if (sec < 86400) return Math.floor(sec / 3600) + "h";
-    return Math.floor(sec / 86400) + "d";
+    const time = Date.parse(value || "");
+    if (!isFinite(time)) return "";
+    const seconds = Math.max(0, Math.round((Date.now() - time) / 1000));
+    if (seconds < 60) return seconds + "秒前";
+    if (seconds < 3600) return Math.floor(seconds / 60) + "分钟前";
+    if (seconds < 86400) return Math.floor(seconds / 3600) + "小时前";
+    return Math.floor(seconds / 86400) + "天前";
+  }
+  function cleanLog(text) {
+    return String(text || "").replace(/\x1b\[[0-9;]*m/g, "").replace(/\r/g, "");
+  }
+  function agentName(run) {
+    if (!run) return "Agent";
+    if (run.executor === "native") return "Model · " + (state.provider.name || "provider");
+    if (/codex/i.test(run.agentCmd || "")) return "Codex";
+    if (/claude/i.test(run.agentCmd || "")) return "Claude Code";
+    return "Local agent";
   }
 
-  function renderSessions() {
-    const box = $("wbSessions");
-    if (!box) return;
-    const runs = state.runs.slice().sort(function (a, b) {
-      return Date.parse(b.createdAt || "") - Date.parse(a.createdAt || "");
-    });
-    $("wbCount").textContent = String(runs.length);
-    if (!runs.length) {
-      box.innerHTML = '<div class="wb-session"><em>还没有会话。点「新会话」开始。</em></div>';
-      return;
+  function readRecents() {
+    try {
+      const rows = JSON.parse(localStorage.getItem(RECENTS_KEY) || "[]");
+      return Array.isArray(rows) ? rows.filter(function (x) { return typeof x === "string" && x; }).slice(0, 5) : [];
+    } catch (err) { return []; }
+  }
+  function remember(path) {
+    const rows = readRecents().filter(function (x) { return x !== path; });
+    rows.unshift(path);
+    try { localStorage.setItem(RECENTS_KEY, JSON.stringify(rows.slice(0, 5))); } catch (err) {}
+    renderRecents();
+  }
+
+  /* ---------------------------------------------------------------- theme */
+
+  function applyTheme(theme) {
+    const value = theme === "dark" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", value);
+    try { localStorage.setItem(THEME_KEY, value); } catch (err) {}
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", value === "dark" ? "#1a1a1a" : "#fafafa");
+    if (state.pty.term) {
+      try { state.pty.term.options.theme = xtermTheme(); } catch (err) {}
     }
-    box.innerHTML = runs.map(function (run) {
-      return '<button type="button" class="wb-session' +
-        (run.id === state.selectedId ? " active" : "") + '" data-wb-run="' + esc(run.id) + '">' +
-        '<span class="wb-session-top"><i class="wb-session-dot ' + statusClass(run) + '"></i>' +
-        '<b>' + esc(runTitle(run)) + '</b></span>' +
-        '<em>' + esc(workspaceName(run)) + ' · ' + esc(statusLabel(run)) +
-        (ago(run.createdAt) ? ' · ' + esc(ago(run.createdAt)) : "") + '</em>' +
-        '<span class="wb-session-tags"><span>' + esc(run.branch || "worktree") + '</span>' +
-        '<span>' + esc((run.executor === "native" ? "model" : "agent")) + '</span></span>' +
-        '</button>';
+  }
+  function currentTheme() {
+    return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+  }
+  function xtermTheme() {
+    if (currentTheme() === "dark") {
+      return {
+        background: "#111111", foreground: "#e5e7eb", cursor: "#60a5fa",
+        cursorAccent: "#111111", selectionBackground: "rgba(96,165,250,0.25)",
+        black: "#3f3f46", red: "#f87171", green: "#4ade80", yellow: "#fbbf24",
+        blue: "#60a5fa", magenta: "#c084fc", cyan: "#22d3ee", white: "#e5e7eb",
+        brightBlack: "#71717a", brightRed: "#fca5a5", brightGreen: "#86efac",
+        brightYellow: "#fde68a", brightBlue: "#93c5fd", brightMagenta: "#d8b4fe",
+        brightCyan: "#67e8f9", brightWhite: "#fafafa"
+      };
+    }
+    return {
+      background: "#ffffff", foreground: "#24292f", cursor: "#2563eb",
+      cursorAccent: "#ffffff", selectionBackground: "rgba(37,99,235,0.16)",
+      black: "#24292f", red: "#cf222e", green: "#116329", yellow: "#9a6700",
+      blue: "#0969da", magenta: "#8250df", cyan: "#1b7c83", white: "#6e7781",
+      brightBlack: "#57606a", brightRed: "#a40e26", brightGreen: "#1a7f37",
+      brightYellow: "#633c01", brightBlue: "#218bff", brightMagenta: "#a475f9",
+      brightCyan: "#3192aa", brightWhite: "#8c959f"
+    };
+  }
+
+  /* ----------------------------------------------------------------- tabs */
+
+  function persistOpenTabs() {
+    try { localStorage.setItem(OPEN_KEY, JSON.stringify(state.openTabs.slice(0, MAX_OPEN_TABS))); }
+    catch (err) {}
+  }
+
+  function runById(id) {
+    return state.runDetails[id] || state.runs.find(function (run) { return run.id === id; }) || null;
+  }
+
+  function addOpenTab(id) {
+    if (!id || state.openTabs.indexOf(id) >= 0) return;
+    state.openTabs.unshift(id);
+    state.openTabs = state.openTabs.slice(0, MAX_OPEN_TABS);
+    persistOpenTabs();
+  }
+
+  function renderTabs() {
+    const box = $("wbTabs");
+    if (!box) return;
+    const key = state.openTabs.map(function (id) {
+      const run = runById(id);
+      return id + ":" + (run ? run.status + ":" + runTitle(run) : "");
+    }).join("|") + "|" + state.selectedId;
+    if (key === state.tabsKey) return;
+    state.tabsKey = key;
+    box.innerHTML = state.openTabs.map(function (id) {
+      const run = runById(id);
+      if (!run) return "";
+      const active = id === state.selectedId;
+      return '<div class="wb-tab ' + statusClass(run) + (active ? " active" : "") +
+        '" role="tab" tabindex="0" aria-selected="' + (active ? "true" : "false") +
+        '" data-wb-open-run="' + esc(id) + '">' +
+        '<i class="wb-tab-ico"></i><span class="wb-tab-title">' + esc(runTitle(run)) + '</span>' +
+        '<button type="button" class="wb-tab-x" data-wb-tab-close="' + esc(id) +
+        '" aria-label="关闭会话">×</button></div>';
     }).join("");
   }
 
-  function viewEl(key) {
-    return $("wb" + key.charAt(0).toUpperCase() + key.slice(1));
-  }
-
-  function splitActive() {
-    return !!state.split && !!state.detail && window.innerWidth > SPLIT_MIN_WIDTH;
-  }
-
-  function rightView() {
-    return state.view === "chat" ? "terminal" : state.view;
-  }
-
-  function terminalVisible() {
-    const el = $("wbTerminal");
-    return !!el && !el.hidden;
-  }
-
-  function persistSplit() {
-    try {
-      localStorage.setItem(SPLIT_KEY, state.split ? "1" : "0");
-    } catch (err) {}
-  }
-
-  function persistSplitRatio() {
-    try {
-      localStorage.setItem(SPLIT_RATIO_KEY, String(state.splitRatio));
-    } catch (err) {}
-  }
-
-  function applySplitRatio() {
-    const views = $("wbViews");
-    if (!views) return;
-    views.style.gridTemplateColumns = splitActive() ?
-      (state.splitRatio * 100).toFixed(2) + "% 6px minmax(0, 1fr)" : "";
-    const handle = $("wbSplitHandle");
-    if (handle) {
-      handle.hidden = !splitActive();
-      handle.setAttribute("aria-valuenow", String(Math.round(state.splitRatio * 100)));
+  function closeTab(id) {
+    state.openTabs = state.openTabs.filter(function (row) { return row !== id; });
+    persistOpenTabs();
+    if (state.selectedId === id) {
+      const next = state.openTabs[0] || (state.runs[0] && state.runs[0].id) || "";
+      if (next) {
+        openRun(next);
+        return;
+      }
+      state.selectedId = "";
+      state.detail = null;
+      detachPty();
+      resetFiles("");
+      try { history.replaceState(null, "", location.pathname); } catch (err) {}
     }
+    renderAll();
   }
 
-  function updateTabs() {
-    const active = splitActive() ? rightView() : state.view;
-    document.querySelectorAll("[data-wb-tab]").forEach(function (button) {
-      button.classList.toggle("active", button.getAttribute("data-wb-tab") === active);
-    });
-    const split = $("wbSplitBtn");
-    if (split) {
-      split.setAttribute("aria-pressed", splitActive() ? "true" : "false");
-      split.title = splitActive() ? "取消分屏" : "分屏：Chat + 当前视图";
-    }
+  async function openRun(id) {
+    if (!id) return;
+    const changed = state.selectedId !== id;
+    if (changed) detachPty();
+    state.selectedId = id;
+    addOpenTab(id);
+    try { history.replaceState(null, "", "?run=" + encodeURIComponent(id)); } catch (err) {}
+    renderTabs();
+    renderProjects();
+    if (changed || !state.detail) await loadDetail();
   }
 
-  function layoutViews() {
-    const views = $("wbViews");
-    const empty = $("wbEmpty");
-    if (!views) return;
-    const run = state.detail;
-    ["chat", "terminal", "changes", "tests"].forEach(function (key) {
-      const el = viewEl(key);
-      if (el) el.hidden = true;
+  /* -------------------------------------------------------------- sidebar */
+
+  function filteredRuns() {
+    const needle = state.search.trim().toLowerCase();
+    if (!needle) return state.runs;
+    return state.runs.filter(function (run) {
+      return [run.prompt, run.feedback, workspaceName(run), run.branch]
+        .join(" ").toLowerCase().indexOf(needle) >= 0;
     });
-    views.hidden = !run;
-    views.classList.toggle("split", splitActive());
-    applySplitRatio();
-    if (!run) {
-      if (empty) empty.hidden = false;
-      updateTabs();
+  }
+
+  function renderProjects() {
+    const box = $("wbProjects");
+    if (!box) return;
+    const key = JSON.stringify({
+      search: state.search, selected: state.selectedId, collapsed: state.collapsed,
+      workspaces: state.workspaces.map(function (ws) { return [ws.id, ws.name]; }),
+      minute: Math.floor(Date.now() / 60000),
+      runs: filteredRuns().map(function (run) {
+        return [run.id, run.status, run.createdAt, runTitle(run)];
+      })
+    });
+    if (key === state.projectsKey) return;
+    state.projectsKey = key;
+    if (!state.workspaces.length) {
+      box.innerHTML = '<div class="wb-project-empty">还没有项目。点「新会话」选一个文件夹。</div>';
       return;
     }
-    if (empty) empty.hidden = true;
-    if (splitActive()) {
-      const chat = viewEl("chat");
-      const right = viewEl(rightView());
-      if (chat) chat.hidden = false;
-      if (right) right.hidden = false;
-    } else {
-      const active = viewEl(state.view);
-      if (active) active.hidden = false;
+    const runs = filteredRuns();
+    const html = state.workspaces.map(function (ws) {
+      const rows = runs.filter(function (run) { return run.workspaceId === ws.id; })
+        .sort(function (a, b) { return Date.parse(b.createdAt || "") - Date.parse(a.createdAt || ""); });
+      if (!rows.length && state.search.trim()) return "";
+      const collapsed = !!state.collapsed[ws.id];
+      return '<div class="wb-project' + (collapsed ? " collapsed" : "") + '">' +
+        '<button type="button" class="wb-project-head" data-wb-project="' + esc(ws.id) + '">' +
+        '<span class="wb-chev">' + (collapsed ? "▸" : "▾") + '</span>' +
+        '<span class="wb-tree-icon">' + ICON_FOLDER + '</span>' +
+        '<span class="wb-proj-name">' + esc(ws.name || "project") + '</span>' +
+        '<span class="wb-proj-count">' + rows.length + '</span></button>' +
+        '<div class="wb-project-runs">' +
+        (rows.length ? rows.map(function (run) {
+          return '<button type="button" class="wb-session' +
+            (run.id === state.selectedId ? " active" : "") +
+            '" data-wb-run="' + esc(run.id) + '">' +
+            '<span class="wb-session-top"><i class="wb-session-dot ' + statusClass(run) + '"></i>' +
+            '<b>' + esc(runTitle(run)) + '</b></span>' +
+            '<em>' + esc(statusLabel(run)) + (ago(run.createdAt) ? " · " + esc(ago(run.createdAt)) : "") +
+            '</em></button>';
+        }).join("") : '<div class="wb-project-empty">还没有会话</div>') +
+        '</div></div>';
+    }).join("");
+    box.innerHTML = html || '<div class="wb-project-empty">没有匹配的会话。</div>';
+  }
+
+  /* ---------------------------------------------------------------- markdown */
+
+  function inlineMd(text) {
+    let value = esc(text);
+    value = value.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    value = value.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    value = value.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+    value = value.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+      '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    return value;
+  }
+
+  function renderMarkdown(raw) {
+    const lines = String(raw || "").replace(/\r/g, "").split("\n");
+    const out = [];
+    let paragraph = [];
+    let list = null;
+    let fence = false;
+    let code = [];
+    function flushParagraph() {
+      if (!paragraph.length) return;
+      out.push("<p>" + paragraph.map(inlineMd).join("<br>") + "</p>");
+      paragraph = [];
     }
-    updateTabs();
-    if (terminalVisible()) mountPty();
+    function flushList() {
+      if (!list) return;
+      out.push("<" + list.type + ">" + list.items.map(function (item) {
+        return "<li>" + inlineMd(item) + "</li>";
+      }).join("") + "</" + list.type + ">");
+      list = null;
+    }
+    lines.forEach(function (line) {
+      if (fence) {
+        if (/^```/.test(line)) {
+          out.push("<pre><code>" + code.map(esc).join("\n") + "</code></pre>");
+          code = [];
+          fence = false;
+        } else {
+          code.push(line);
+        }
+        return;
+      }
+      if (/^```/.test(line)) {
+        flushParagraph(); flushList();
+        fence = true;
+        return;
+      }
+      if (!line.trim()) { flushParagraph(); flushList(); return; }
+      const heading = line.match(/^(#{1,6})\s+(.*)$/);
+      if (heading) {
+        flushParagraph(); flushList();
+        const level = Math.min(4, heading[1].length);
+        out.push("<h" + level + ">" + inlineMd(heading[2]) + "</h" + level + ">");
+        return;
+      }
+      if (/^([-*_])\1{2,}$/.test(line.trim())) {
+        flushParagraph(); flushList(); out.push("<hr>"); return;
+      }
+      const quote = line.match(/^>\s?(.*)$/);
+      if (quote) {
+        flushParagraph(); flushList();
+        out.push("<blockquote>" + inlineMd(quote[1]) + "</blockquote>");
+        return;
+      }
+      const ul = line.match(/^\s*[-*+]\s+(.*)$/);
+      const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+      if (ul || ol) {
+        flushParagraph();
+        const type = ul ? "ul" : "ol";
+        if (!list || list.type !== type) { flushList(); list = { type: type, items: [] }; }
+        list.items.push((ul || ol)[1]);
+        return;
+      }
+      flushList();
+      paragraph.push(line);
+    });
+    if (fence && code.length) out.push("<pre><code>" + code.map(esc).join("\n") + "</code></pre>");
+    flushParagraph(); flushList();
+    return out.join("");
+  }
+
+  /* ------------------------------------------------------------------ chat */
+
+  function chainFor(detail) {
+    if (!detail) return [];
+    const ids = [];
+    const seen = {};
+    let current = detail;
+    while (current && current.id && !seen[current.id] && ids.length < 20) {
+      seen[current.id] = true;
+      ids.unshift(current.id);
+      current = current.parentRunId ? runById(current.parentRunId) : null;
+    }
+    return ids.map(runById).filter(Boolean);
+  }
+
+  function ensureChain(detail) {
+    const ids = chainFor(detail).map(function (run) { return run.id; });
+    ids.forEach(function (id) {
+      if (state.detailLoaded[id] || state.chainLoading[id]) return;
+      state.chainLoading[id] = true;
+      api("/code/runs/" + encodeURIComponent(id), null, 12000).then(function (data) {
+        if (data && data.run) {
+          state.runDetails[id] = data.run;
+          state.detailLoaded[id] = true;
+        }
+      }).catch(function () {}).finally(function () {
+        state.chainLoading[id] = false;
+        if (state.detail && state.detail.id === detail.id) renderChat();
+      });
+    });
+  }
+
+  function worklineHTML(run) {
+    const cls = statusClass(run);
+    const parts = [];
+    if (["running", "starting", "queued", "failed", "stopped"].indexOf(run.status) >= 0) {
+      parts.push(statusLabel(run));
+    }
+    if (duration(run)) parts.push("Worked for " + duration(run));
+    if (clock(run.endedAt || run.createdAt)) parts.push(clock(run.endedAt || run.createdAt));
+    if (run.diff) parts.push("diff ready");
+    return '<div class="wb-workline ' + cls + '"><i></i><span>' + esc(parts.join(" · ")) + "</span></div>";
+  }
+
+  function assistantHTML(run) {
+    const full = cleanLog(run.agentOutput || run.logTail || "");
+    const raw = full.length > 12000 ? full.slice(-12000) : full;
+    const summary = (run.claim && run.claim.summary) || "";
+    const body = raw || summary;
+    const running = ["starting", "queued", "running"].indexOf(run.status) >= 0;
+    const recap = summary && raw && summary !== raw ? summary : "";
+    let html = '<div class="wb-msg assistant"><div class="wb-assistant">';
+    if (body) html += '<div class="wb-md">' + renderMarkdown(body) + "</div>";
+    if (running) html += '<div class="wb-typing">Agent 正在工作</div>';
+    else if (!body) html += '<div class="wb-empty-thread">这个 run 还没有输出。</div>';
+    if (run.failReason) html += '<div class="wb-typing">失败原因：' + esc(run.failReason) + "</div>";
+    html += worklineHTML(run);
+    if (recap) html += '<div class="wb-recap"><b>Recap:</b> ' + esc(recap) + "</div>";
+    html += "</div></div>";
+    return html;
+  }
+
+  function chatHTML(detail) {
+    const chain = chainFor(detail);
+    if (!chain.length) return '<div class="wb-empty-thread">选择一个会话开始。</div>';
+    return '<div class="wb-thread-inner">' + chain.map(function (run) {
+      const isFirst = !run.parentRunId;
+      const userText = isFirst ? (run.prompt || "") : (run.feedback || run.prompt || "");
+      return '<div class="wb-msg user"><div class="wb-user-chevron">›</div>' +
+        '<div class="wb-user-text">' + esc(userText) + "</div></div>" +
+        assistantHTML(run);
+    }).join("") + "</div>";
+  }
+
+  function renderChat() {
+    const thread = $("wbThread");
+    if (!thread) return;
+    const detail = state.detail;
+    if (!detail) { thread.innerHTML = ""; return; }
+    ensureChain(detail);
+    const chain = chainFor(detail);
+    const key = chain.map(function (run) {
+      return run.id + ":" + run.status + ":" + (run.endedAt || "") + ":" +
+        String(run.agentOutput || run.logTail || "").length + ":" +
+        String((run.claim && run.claim.summary) || "").length;
+    }).join("|") + "|" + detail.status + "|" + detail.id;
+    if (key !== state.lastChatKey) {
+      const stick = !state.lastChatKey ||
+        thread.scrollHeight - thread.scrollTop - thread.clientHeight < 160;
+      state.lastChatKey = key;
+      thread.innerHTML = chatHTML(detail);
+      if (stick) thread.scrollTop = thread.scrollHeight;
+    }
+    const canContinue = CAN_CONTINUE.indexOf(detail.status) >= 0;
+    const draft = $("wbDraft");
+    const send = $("wbSendBtn");
+    const hint = $("wbComposerHint");
+    if (send) send.disabled = !canContinue || state.busy;
+    if (draft) draft.disabled = !canContinue || state.busy;
+    if (hint) hint.textContent = canContinue ?
+      (detail.checkpointCommit ? "从当前检查点继续，会新建一个 run" : "发送反馈，继续这个会话") :
+      "运行中；结束后可继续";
+    $("wbModelLabel").textContent = agentName(detail) + " · " + workspaceName(detail);
+  }
+
+  /* ---------------------------------------------------------------- views */
+
+  function diffHTML(diff) {
+    if (!diff) return "没有改动。";
+    return String(diff).split("\n").map(function (line) {
+      let cls = "";
+      if (line.indexOf("+++") === 0 || line.indexOf("---") === 0 || line.indexOf("diff --git") === 0) cls = "meta";
+      else if (line.charAt(0) === "+") cls = "add";
+      else if (line.charAt(0) === "-") cls = "del";
+      else if (line.indexOf("@@") === 0) cls = "meta";
+      return cls ? '<span class="' + cls + '">' + esc(line) + "</span>" : esc(line);
+    }).join("\n");
+  }
+
+  function renderViews() {
+    const run = state.detail;
+    if (!run) return;
+    const tabKey = activeTab() ? activeTab().id + ":" + activeTab().alive : "";
+    const key = [run.id, run.status, run.exitCode, run.diff || "",
+      run.testOutput || "", String(run.agentOutput || run.logTail || "").length,
+      state.view, state.split, tabKey].join("|");
+    if (key === state.viewsKey) {
+      $("wbPaneZoomBtn").textContent = state.split ? "⤢" : "⤡";
+      return;
+    }
+    state.viewsKey = key;
+    const pty = ptyActive(run);
+    $("wbTerminalBody").textContent = cleanLog(run.agentOutput || run.logTail || "") || "No output yet.";
+    $("wbTerminalBody").hidden = pty;
+    $("wbPty").hidden = !pty;
+    const tab = activeTab();
+    $("wbTerminalLabel").textContent = agentName(run).toUpperCase() +
+      (pty ? " · " + (tab ? tab.label.toUpperCase() : "PTY") : " · LOG");
+    if (pty) setPtyStatus();
+    else {
+      $("wbTerminalStatus").textContent = state.pty.note ||
+        (statusLabel(run) + (run.exitCode != null ? " · exit " + run.exitCode : ""));
+    }
+    const files = (String(run.diff || "").match(/^diff --git /gm) || []).length;
+    $("wbChangeCount").textContent = files ? String(files) : "";
+    $("wbChangesLabel").textContent = files ? files + " file" + (files === 1 ? "" : "s") : "no changes";
+    $("wbChangesBody").innerHTML = diffHTML(run.diff);
+    $("wbTestsLabel").textContent = run.testOutput ? (run.exitCode === 0 ? "passed" : "output") : "not run";
+    $("wbTestsBody").textContent = run.testOutput || "没有配置测试命令，或测试尚未运行。";
+    $("wbPaneZoomBtn").textContent = state.split ? "⤢" : "⤡";
+    $("wbPaneZoomBtn").title = state.split ? "只看右侧" : "恢复分屏";
+  }
+
+  function renderMobileViews() {
+    const active = window.innerWidth <= 1020 && state.mobileView === "chat" ? "chat" : state.view;
+    document.querySelectorAll("[data-wb-mobile]").forEach(function (button) {
+      button.classList.toggle("active", button.getAttribute("data-wb-mobile") === active);
+    });
+    document.querySelectorAll("[data-wb-view]").forEach(function (button) {
+      button.classList.toggle("active", button.getAttribute("data-wb-view") === state.view);
+    });
   }
 
   function setView(view) {
-    state.view = view;
-    layoutViews();
-    if (view === "terminal" || splitActive()) {
-      window.requestAnimationFrame(fitPty);
-    }
-    if (view === "terminal" && $("wbTerminalBody")) {
-      $("wbTerminalBody").scrollTop = $("wbTerminalBody").scrollHeight;
-    }
-  }
-
-  function toggleSplit() {
-    if (window.innerWidth <= SPLIT_MIN_WIDTH) {
-      toast("窗口太窄；分屏需要 1000px 以上");
-      return;
-    }
-    if (!state.detail) {
-      toast("先新建或选择一个会话");
-      return;
-    }
-    state.split = !state.split;
-    if (state.split && state.view === "chat") state.view = "terminal";
-    persistSplit();
-    layoutViews();
-    if (state.split) {
-      window.requestAnimationFrame(function () {
-        fitPty();
-        mountPty();
-      });
+    state.view = ["terminal", "changes", "tests"].indexOf(view) >= 0 ? view : "terminal";
+    if (window.innerWidth <= 1020) state.mobileView = state.view;
+    $("wbTermView").hidden = state.view !== "terminal";
+    $("wbChanges").hidden = state.view !== "changes";
+    $("wbTests").hidden = state.view !== "tests";
+    renderMobileViews();
+    layout();
+    if (state.view === "terminal") {
+      window.requestAnimationFrame(function () { fitPty(); mountPty(); });
     }
   }
 
-  function setupSplitHandle() {
+  function splitAvailable() {
+    return window.innerWidth > 1020 && !!state.detail;
+  }
+
+  function applySplitRatio() {
+    const work = $("wbWork");
+    if (!work) return;
+    work.style.gridTemplateColumns = splitAvailable() && state.split ?
+      (state.splitRatio * 100).toFixed(2) + "% 6px minmax(0, 1fr)" : "";
     const handle = $("wbSplitHandle");
-    const views = $("wbViews");
-    if (!handle || !views) return;
-    let dragging = false;
-    function ratioFromEvent(event) {
-      const rect = views.getBoundingClientRect();
-      if (!rect.width) return state.splitRatio;
-      return clampRatio((event.clientX - rect.left) / rect.width);
+    if (handle) {
+      handle.hidden = !(splitAvailable() && state.split);
+      handle.setAttribute("aria-valuenow", String(Math.round(state.splitRatio * 100)));
     }
-    handle.addEventListener("pointerdown", function (event) {
-      if (!splitActive()) return;
-      event.preventDefault();
-      dragging = true;
-      try { handle.setPointerCapture(event.pointerId); } catch (err) {}
-      document.body.classList.add("wb-resizing");
-    });
-    handle.addEventListener("pointermove", function (event) {
-      if (!dragging) return;
-      event.preventDefault();
-      state.splitRatio = ratioFromEvent(event);
-      applySplitRatio();
-    });
-    function finish(event) {
-      if (!dragging) return;
-      dragging = false;
-      document.body.classList.remove("wb-resizing");
-      try { handle.releasePointerCapture(event.pointerId); } catch (err) {}
-      persistSplitRatio();
-      fitPty();
-    }
-    handle.addEventListener("pointerup", finish);
-    handle.addEventListener("pointercancel", finish);
-    handle.addEventListener("dblclick", function () {
-      if (!splitActive()) return;
-      state.splitRatio = 0.52;
-      applySplitRatio();
-      persistSplitRatio();
-      fitPty();
-    });
-    handle.addEventListener("keydown", function (event) {
-      if (!splitActive()) return;
-      let delta = 0;
-      if (event.key === "ArrowLeft") delta = -0.02;
-      else if (event.key === "ArrowRight") delta = 0.02;
-      else return;
-      event.preventDefault();
-      state.splitRatio = clampRatio(state.splitRatio + delta);
-      applySplitRatio();
-      persistSplitRatio();
-      fitPty();
-    });
+    $("wbSplitBtn").setAttribute("aria-pressed",
+      splitAvailable() && state.split ? "true" : "false");
   }
+
+  function layout() {
+    const work = $("wbWork");
+    if (!work) return;
+    work.hidden = !state.detail;
+    $("wbEmpty").hidden = !!state.detail;
+    const split = splitAvailable() && state.split;
+    work.classList.toggle("single", !split);
+    work.classList.toggle("show-chat", state.mobileView === "chat");
+    applySplitRatio();
+    $("wbFilesPanel").hidden = !state.filesOpen;
+    $("wbFilesPanel").classList.toggle("files-open", state.filesOpen);
+    shell.classList.toggle("no-files", !state.filesOpen);
+    $("wbFilesBtn").setAttribute("aria-pressed", state.filesOpen ? "true" : "false");
+    renderMobileViews();
+    if (terminalVisible()) mountPty();
+  }
+
+  /* ------------------------------------------------------------------ pty */
 
   function ptySupported() {
     return !!(window.Terminal && window.FitAddon && window.FitAddon.FitAddon);
   }
-
-  function ptyActive(run) {
-    return !!(run && state.pty.started && state.pty.runId === run.id);
+  function activeTab() {
+    return state.pty.tabs.find(function (tab) { return tab.id === state.pty.activeId; }) || null;
   }
-
+  function ptyActive(run) {
+    return !!(run && state.pty.started && state.pty.runId === run.id && activeTab());
+  }
   function b64bytes(value) {
     const raw = window.atob(String(value || ""));
     const bytes = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
     return bytes;
   }
-
-  function activeTab() {
-    return state.pty.tabs.find(function (tab) {
-      return tab.id === state.pty.activeId;
-    }) || null;
-  }
-
   function makeTab(desc, label) {
     return {
       id: String((desc && desc.id) || ""),
       label: "Shell " + label,
       alive: !desc || desc.alive !== false,
       exitCode: desc && desc.exitCode != null ? desc.exitCode : null,
-      cursor: 0,
-      output: "",
-      attached: false
+      cursor: 0, output: "", attached: false
     };
   }
-
   function renderTermTabs() {
     const list = $("wbTermTabList");
     if (!list) return;
     list.innerHTML = state.pty.tabs.map(function (tab) {
       const active = tab.id === state.pty.activeId;
-      return '<div class="wb-term-tab' +
-        (active ? " active" : "") + (tab.alive ? "" : " exited") +
-        '" data-wb-term="' + esc(tab.id) + '" role="tab" tabindex="0" aria-selected="' +
-        (active ? "true" : "false") + '">' +
-        '<i></i><span>' + esc(tab.label) + '</span>' +
-        '<button type="button" class="wb-term-x" data-wb-term-close="' +
-        esc(tab.id) + '" aria-label="关闭终端">×</button></div>';
+      return '<div class="wb-term-tab' + (active ? " active" : "") +
+        (tab.alive ? "" : " exited") + '" role="tab" tabindex="0" aria-selected="' +
+        (active ? "true" : "false") + '" data-wb-term="' + esc(tab.id) + '">' +
+        '<i></i><span>' + esc(tab.label) + '</span><button type="button" class="wb-term-x" ' +
+        'data-wb-term-close="' + esc(tab.id) + '" aria-label="关闭终端">×</button></div>';
     }).join("");
     const add = $("wbTermNewBtn");
-    if (add) add.disabled = state.pty.tabs.length >= 4 || state.pty.starting;
+    if (add) add.disabled = state.pty.tabs.length >= MAX_TERMINALS || state.pty.starting;
   }
-
   function updateTermHeader() {
     if (!state.detail) return;
     const tab = activeTab();
     $("wbTerminalLabel").textContent = agentName(state.detail).toUpperCase() +
       (tab ? " · " + tab.label.toUpperCase() : " · LOG");
   }
-
   function ensureTerm() {
     if (state.pty.term || !ptySupported()) return state.pty.term;
     const term = new window.Terminal({
       cursorBlink: true,
-      fontFamily: uiMonospace(),
+      fontFamily: '"SF Mono", "Cascadia Code", Menlo, Consolas, monospace',
       fontSize: 12,
       lineHeight: 1.35,
       scrollback: 5000,
-      theme: {
-        background: "#070a0b",
-        foreground: "#c3ccce",
-        cursor: "#b9e6d8",
-        cursorAccent: "#070a0b",
-        selectionBackground: "rgba(185, 230, 216, 0.18)",
-        black: "#151a1c", red: "#e08d8d", green: "#8fd9c4",
-        yellow: "#e5b86b", blue: "#9fc9e8", magenta: "#c7a8e0",
-        cyan: "#8fd6d0", white: "#d6d9db",
-        brightBlack: "#657073", brightRed: "#f0a8a8", brightGreen: "#a8ead6",
-        brightYellow: "#f0cd8a", brightBlue: "#b7dbf2", brightMagenta: "#d9c0ef",
-        brightCyan: "#a8e6e0", brightWhite: "#f2f4f4"
-      }
+      theme: xtermTheme()
     });
     const fit = new window.FitAddon.FitAddon();
     term.loadAddon(fit);
@@ -633,16 +983,16 @@
     }
     return term;
   }
-
-  function uiMonospace() {
-    return '"SF Mono", Menlo, Consolas, "Liberation Mono", monospace';
-  }
-
   function fitPty() {
     if (!state.pty.fit || !terminalVisible()) return;
     try { state.pty.fit.fit(); } catch (err) {}
   }
-
+  function terminalVisible() {
+    const view = $("wbTermView");
+    const pane = $("wbViewPane");
+    return !!view && !view.hidden && !!pane && pane.offsetParent !== null &&
+      !$("wbWork").hidden;
+  }
   function setPtyStatus() {
     const el = $("wbTerminalStatus");
     if (!el) return;
@@ -651,7 +1001,6 @@
     el.textContent = "pty · " + (tab.alive ? "live" :
       "exited" + (tab.exitCode != null ? " " + tab.exitCode : ""));
   }
-
   function showPtyFallback(text) {
     state.pty.note = text || "log only";
     $("wbPty").hidden = true;
@@ -661,7 +1010,6 @@
     }
     $("wbTerminalStatus").textContent = state.pty.note;
   }
-
   function detachPty() {
     state.pty.generation += 1;
     state.pty.runId = "";
@@ -676,30 +1024,23 @@
     state.pty.failedRun = "";
     state.pty.output = "";
     state.pty.note = "";
-    if (state.pty.term) {
-      try { state.pty.term.reset(); } catch (err) {}
-    }
+    if (state.pty.term) { try { state.pty.term.reset(); } catch (err) {} }
     renderTermTabs();
-    const pty = $("wbPty");
-    const body = $("wbTerminalBody");
-    if (pty) pty.hidden = true;
-    if (body) body.hidden = false;
+    $("wbPty").hidden = true;
+    $("wbTerminalBody").hidden = false;
     if (state.detail) {
       $("wbTerminalLabel").textContent = agentName(state.detail).toUpperCase() + " · LOG";
       $("wbTerminalStatus").textContent = "";
     }
   }
-
   function sendPtyInput(data) {
     if (!state.pty.started || !state.pty.alive || !state.pty.runId ||
         !state.pty.activeId || !data) return;
     api("/code/runs/" + encodeURIComponent(state.pty.runId) + "/terminal", {
       method: "POST",
-      body: JSON.stringify({ op: "input", data: data,
-                             terminalId: state.pty.activeId })
+      body: JSON.stringify({ op: "input", data: data, terminalId: state.pty.activeId })
     }, 8000).catch(function (err) {
-      if (err && (err.code === "terminal_exited" ||
-                  err.code === "terminal_not_started" ||
+      if (err && (err.code === "terminal_exited" || err.code === "terminal_not_started" ||
                   err.code === "terminal_not_found")) {
         const tab = activeTab();
         if (tab) tab.alive = false;
@@ -709,7 +1050,6 @@
       }
     });
   }
-
   function readPtyLoop(runId, terminalId, generation) {
     if (!state.pty.term || state.pty.loopGen === generation) return;
     state.pty.loopGen = generation;
@@ -717,10 +1057,9 @@
     (async function loop() {
       let first = true;
       try {
-        while (state.pty.runId === runId &&
-               state.pty.activeId === terminalId &&
-               state.pty.generation === generation &&
-               terminalVisible() && (first || state.pty.alive)) {
+        while (state.pty.runId === runId && state.pty.activeId === terminalId &&
+               state.pty.generation === generation && terminalVisible() &&
+               (first || state.pty.alive)) {
           first = false;
           let data;
           try {
@@ -729,8 +1068,7 @@
               "&cursor=" + state.pty.cursor + "&wait=" + PTY_WAIT, null, 20000);
           } catch (err) {
             if (state.pty.generation !== generation) break;
-            if (err && (err.code === "terminal_not_started" ||
-                        err.code === "terminal_exited" ||
+            if (err && (err.code === "terminal_not_started" || err.code === "terminal_exited" ||
                         err.code === "terminal_not_found")) {
               const tab = activeTab();
               if (tab) tab.alive = false;
@@ -742,9 +1080,7 @@
           }
           if (state.pty.generation !== generation) break;
           const payload = data.terminal || {};
-          if (payload.reset) {
-            try { term.reset(); } catch (err) {}
-          }
+          if (payload.reset) { try { term.reset(); } catch (err) {} }
           if (payload.data) {
             const bytes = b64bytes(payload.data);
             term.write(bytes);
@@ -765,13 +1101,8 @@
           state.pty.alive = !!payload.alive;
           state.pty.exitCode = payload.exitCode;
           if (state.detail && state.pty.runId === state.detail.id) setPtyStatus();
-          if (!payload.alive) {
-            renderTermTabs();
-            break;
-          }
-          if (!payload.data) {
-            await new Promise(function (resolve) { setTimeout(resolve, 140); });
-          }
+          if (!payload.alive) { renderTermTabs(); break; }
+          if (!payload.data) await new Promise(function (resolve) { setTimeout(resolve, 140); });
         }
       } finally {
         if (state.pty.loopGen === generation) state.pty.loopGen = 0;
@@ -779,7 +1110,6 @@
       if (state.pty.generation === generation) setPtyStatus();
     })();
   }
-
   function attachTerminal(tab) {
     if (!tab || !state.pty.term) return;
     state.pty.generation += 1;
@@ -797,20 +1127,17 @@
     $("wbPty").hidden = false;
     $("wbTerminalBody").hidden = true;
     try { state.pty.term.reset(); } catch (err) {}
+    try { state.pty.term.options.theme = xtermTheme(); } catch (err) {}
     updateTermHeader();
     renderTermTabs();
     setPtyStatus();
     fitPty();
     readPtyLoop(state.pty.runId, tab.id, generation);
   }
-
   async function addTerminal() {
     const run = state.detail;
     if (!run || state.pty.starting || !state.pty.term) return;
-    if (state.pty.tabs.length >= 4) {
-      toast("每个会话最多 4 个终端");
-      return;
-    }
+    if (state.pty.tabs.length >= MAX_TERMINALS) { toast("每个会话最多 4 个终端"); return; }
     state.pty.starting = true;
     renderTermTabs();
     try {
@@ -836,13 +1163,11 @@
       renderTermTabs();
     }
   }
-
   async function switchTerminal(terminalId) {
     if (terminalId === state.pty.activeId) return;
     const tab = state.pty.tabs.find(function (row) { return row.id === terminalId; });
     if (tab) attachTerminal(tab);
   }
-
   async function closeTerminal(terminalId) {
     const run = state.detail;
     if (!run) return;
@@ -852,33 +1177,22 @@
         body: JSON.stringify({ op: "stop", terminalId: terminalId })
       }, 10000);
     } catch (err) {}
-    state.pty.tabs = state.pty.tabs.filter(function (tab) {
-      return tab.id !== terminalId;
-    });
-    if (state.pty.activeId !== terminalId) {
-      renderTermTabs();
-      return;
-    }
+    state.pty.tabs = state.pty.tabs.filter(function (tab) { return tab.id !== terminalId; });
+    if (state.pty.activeId !== terminalId) { renderTermTabs(); return; }
     state.pty.generation += 1;
     const next = state.pty.tabs.find(function (tab) { return tab.alive; }) ||
       state.pty.tabs[0] || null;
-    if (next) {
-      attachTerminal(next);
-      return;
-    }
+    if (next) { attachTerminal(next); return; }
     state.pty.activeId = "";
     state.pty.started = false;
     state.pty.alive = false;
     state.pty.cursor = 0;
     state.pty.output = "";
-    if (state.pty.term) {
-      try { state.pty.term.reset(); } catch (err) {}
-    }
+    if (state.pty.term) { try { state.pty.term.reset(); } catch (err) {} }
     renderTermTabs();
     updateTermHeader();
     showPtyFallback("没有终端 · 点 ＋ 新建");
   }
-
   async function mountPty() {
     const run = state.detail;
     if (!run || !terminalVisible()) return;
@@ -892,10 +1206,7 @@
     $("wbPty").hidden = false;
     $("wbTerminalBody").hidden = true;
     const term = ensureTerm();
-    if (!term) {
-      showPtyFallback("xterm unavailable · log only");
-      return;
-    }
+    if (!term) { showPtyFallback("xterm unavailable · log only"); return; }
     if (state.pty.runId !== run.id) {
       state.pty.starting = true;
       state.pty.generation += 1;
@@ -913,11 +1224,9 @@
       try { term.reset(); } catch (err) {}
       renderTermTabs();
       try {
-        const data = await api("/code/runs/" + encodeURIComponent(run.id) +
-          "/terminal", {
-            method: "POST",
-            body: JSON.stringify({ op: "list" })
-          }, 15000);
+        const data = await api("/code/runs/" + encodeURIComponent(run.id) + "/terminal", {
+          method: "POST", body: JSON.stringify({ op: "list" })
+        }, 15000);
         if (state.pty.runId !== run.id) return;
         state.pty.tabs = (data.terminals || []).map(function (row, index) {
           return makeTab(row, index + 1);
@@ -929,9 +1238,8 @@
           await addTerminal();
           return;
         }
-        attachTerminal(state.pty.tabs.find(function (tab) {
-          return tab.alive;
-        }) || state.pty.tabs[0]);
+        attachTerminal(state.pty.tabs.find(function (tab) { return tab.alive; }) ||
+          state.pty.tabs[0]);
       } catch (err) {
         state.pty.failedRun = run.id;
         showPtyFallback(err && err.code === "terminal_unsupported" ?
@@ -945,14 +1253,8 @@
     }
     if (!state.pty.inited) return;
     const tab = activeTab();
-    if (!tab) {
-      if (state.pty.tabs.length) attachTerminal(state.pty.tabs[0]);
-      return;
-    }
-    if (!tab.attached) {
-      attachTerminal(tab);
-      return;
-    }
+    if (!tab) { if (state.pty.tabs.length) attachTerminal(state.pty.tabs[0]); return; }
+    if (!tab.attached) { attachTerminal(tab); return; }
     fitPty();
     if (tab.alive && state.pty.loopGen !== state.pty.generation) {
       readPtyLoop(run.id, tab.id, state.pty.generation);
@@ -961,157 +1263,158 @@
     }
   }
 
-  function renderHeader() {
+  /* ---------------------------------------------------------------- files */
+
+  function resetFiles(runId) {
+    state.files = {
+      runId: runId || "", cache: {}, expanded: {}, filter: "", preview: null
+    };
+    const filter = $("wbFileFilter");
+    if (filter) filter.value = "";
+    renderFiles();
+    if (runId) loadDir("");
+  }
+
+  async function loadDir(path) {
+    const runId = state.files.runId;
+    if (!runId) return;
+    const existing = state.files.cache[path];
+    if (existing && (existing.loading || existing.entries)) return;
+    state.files.cache[path] = { loading: true, entries: [] };
+    renderFiles();
+    try {
+      const data = await api("/code/runs/" + encodeURIComponent(runId) +
+        "/files?path=" + encodeURIComponent(path), null, 15000);
+      if (state.files.runId !== runId) return;
+      const tree = data.tree || {};
+      state.files.cache[path] = {
+        entries: tree.entries || [], truncated: !!tree.truncated, loading: false
+      };
+    } catch (err) {
+      if (state.files.runId !== runId) return;
+      state.files.cache[path] = { error: err.message || String(err), entries: [] };
+    }
+    renderFiles();
+  }
+
+  function fileRow(row, depth) {
+    const isDir = row.type === "dir";
+    const open = !!state.files.expanded[row.path];
+    const status = row.gitStatus ?
+      '<span class="wb-tree-status ' + (row.gitStatus === "A" ? "added" :
+        (row.gitStatus === "D" ? "deleted" : "")) + '">' + esc(row.gitStatus) + "</span>" : "";
+    return '<button type="button" class="wb-tree-row ' + (isDir ? "dir" : "file") + '" ' +
+      (isDir ? 'data-wb-dir="' + esc(row.path) + '"' : 'data-wb-file="' + esc(row.path) + '"') +
+      ' style="padding-left:' + (6 + depth * 13) + 'px" title="' + esc(row.path) + '">' +
+      '<span class="wb-tree-chev">' + (isDir ? (open ? "▾" : "▸") : "") + '</span>' +
+      '<span class="wb-tree-icon">' + (isDir ? ICON_FOLDER : ICON_FILE) + '</span>' +
+      '<span class="wb-tree-name">' + esc(row.name) + '</span>' +
+      status + (isDir ? "" : '<span class="wb-tree-size">' + esc(formatSize(row.size)) + "</span>") +
+      "</button>";
+  }
+
+  function formatSize(size) {
+    const value = Number(size || 0);
+    if (value < 1024) return value + " B";
+    if (value < 1024 * 1024) return (value / 1024).toFixed(1) + " K";
+    return (value / 1024 / 1024).toFixed(1) + " M";
+  }
+
+  function treeHTML(path, depth) {
+    const cache = state.files.cache[path];
+    if (!cache) return "";
+    if (cache.loading) {
+      return '<div class="wb-tree-empty" style="padding-left:' + (10 + depth * 13) + 'px">加载中…</div>';
+    }
+    if (cache.error) {
+      return '<div class="wb-tree-empty" style="padding-left:' + (10 + depth * 13) + 'px">' +
+        esc(cache.error) + "</div>";
+    }
+    const needle = state.files.filter.trim().toLowerCase();
+    const rows = (cache.entries || []).filter(function (row) {
+      if (!needle) return true;
+      return row.type === "dir" || row.name.toLowerCase().indexOf(needle) >= 0;
+    });
+    if (!rows.length) {
+      return '<div class="wb-tree-empty" style="padding-left:' + (10 + depth * 13) + 'px">' +
+        (needle ? "没有匹配的文件" : "空目录") + "</div>";
+    }
+    const html = rows.map(function (row) {
+      let rowHtml = fileRow(row, depth);
+      if (row.type === "dir" && state.files.expanded[row.path]) {
+        rowHtml += treeHTML(row.path, depth + 1);
+      }
+      return rowHtml;
+    }).join("");
+    return html + (cache.truncated ?
+      '<div class="wb-tree-empty" style="padding-left:' + (10 + depth * 13) +
+      'px">仅显示前 400 项</div>' : "");
+  }
+
+  function renderFiles() {
     const run = state.detail;
+    const panel = $("wbFilesPanel");
+    if (!panel) return;
     if (!run) {
-      detachPty();
-      layoutViews();
-      $("wbKicker").textContent = "NO SESSION";
-      $("wbTitle").textContent = "工作台";
-      $("wbMeta").textContent = "选择一个会话，或新建一个。";
-      $("wbActions").querySelectorAll("#wbStopBtn,#wbCommitBtn").forEach(function (b) { b.hidden = true; });
-      $("wbFootStatus").textContent = "BRIDGE " + (state.online ? "ONLINE" : "OFFLINE");
-      $("wbFootPath").textContent = "";
+      $("wbFilePath").textContent = "~";
+      $("wbFileTree").innerHTML = '<div class="wb-tree-empty">选择一个会话后显示 worktree 文件。</div>';
+      $("wbFilePreview").hidden = true;
+      $("wbFileTree").hidden = false;
       return;
     }
-    if (state.pty.runId && state.pty.runId !== run.id) detachPty();
-    const ws = workspaceFor(run);
-    $("wbKicker").textContent = (workspaceName(run) + " / " + (run.branch || "worktree")).toUpperCase();
-    $("wbTitle").textContent = runTitle(run);
-    $("wbMeta").textContent = [
-      statusLabel(run),
-      duration(run) ? "Worked for " + duration(run) : "",
-      run.executor === "native" ? "model" : "local agent",
-      ws && ws.path ? ws.path : ""
-    ].filter(Boolean).join(" · ");
-    $("wbStopBtn").hidden = !(run.status === "running" || run.status === "starting" || run.status === "queued");
-    $("wbCommitBtn").hidden = !(run.status === "waiting_approval" && run.diff);
-    layoutViews();
-  }
-
-  function chatHTML(run) {
-    const output = cleanLog(run.agentOutput || run.logTail || "");
-    const summary = (run.claim && run.claim.summary) || "";
-    const bodyText = summary || output || (run.status === "running" ? "Agent 正在工作…" : "还没有输出。");
-    const workClass = statusClass(run);
-    const work = '<div class="wb-work-row ' + workClass + '"><i></i><b>' +
-      esc(statusLabel(run)) + '</b><span>' +
-      (duration(run) ? 'Worked for ' + esc(duration(run)) : '') +
-      (run.diff ? ' · diff ready' : '') + '</span></div>';
-    const assistantBody = bodyText.length > 4500 ? bodyText.slice(-4500) : bodyText;
-    return '<div class="wb-thread-inner">' +
-      '<div class="wb-msg user"><div class="wb-msg-body">' + esc(run.prompt || "") + '</div></div>' +
-      '<div class="wb-msg assistant"><div class="wb-msg-body">' + work +
-      '<div class="wb-msg-head"><b>' + esc(agentName(run)) + '</b><time>' +
-      esc(ago(run.createdAt)) + '</time></div>' +
-      '<div>' + esc(assistantBody) + '</div>' +
-      (run.status === "running" ? '<div class="wb-typing">Agent 正在执行，切换到 Terminal 看实时日志。</div>' : '') +
-      '</div></div></div>';
-  }
-
-  function agentName(run) {
-    if (!run) return "Agent";
-    if (run.executor === "native") return "Model · " + (state.provider.name || state.provider.id || "provider");
-    if (/codex/i.test(run.agentCmd || "")) return "Codex";
-    if (/claude/i.test(run.agentCmd || "")) return "Claude Code";
-    return "Local agent";
-  }
-
-  function renderChat() {
-    const thread = $("wbThread");
-    if (!thread) return;
-    if (!state.detail) { thread.innerHTML = ""; return; }
-    thread.innerHTML = chatHTML(state.detail);
-    thread.scrollTop = thread.scrollHeight;
-    const canContinue = ["waiting_approval", "done", "committed", "failed", "stopped"].indexOf(state.detail.status) >= 0;
-    const draft = $("wbDraft");
-    const send = $("wbSendBtn");
-    const hint = $("wbComposerHint");
-    if (send) send.disabled = !canContinue || state.busy;
-    if (draft) draft.disabled = !canContinue || state.busy;
-    if (hint) hint.textContent = canContinue ?
-      (state.detail.checkpointCommit ? "从当前检查点继续，会新建一个 run" : "发送反馈，继续这个会话") :
-      "运行中；结束后可继续";
-  }
-
-  function diffHTML(diff) {
-    if (!diff) return "没有改动。";
-    return String(diff).split("\n").map(function (line) {
-      let cls = "";
-      if (line.indexOf("+++") === 0 || line.indexOf("---") === 0 || line.indexOf("diff --git") === 0) cls = "meta";
-      else if (line.charAt(0) === "+") cls = "add";
-      else if (line.charAt(0) === "-") cls = "del";
-      else if (line.indexOf("@@") === 0) cls = "meta";
-      return cls ? '<span class="' + cls + '">' + esc(line) + "</span>" : esc(line);
-    }).join("\n");
-  }
-
-  function renderViews() {
-    const run = state.detail;
-    if (!run) return;
-    const pty = ptyActive(run);
-    $("wbTerminalBody").textContent = cleanLog(run.agentOutput || run.logTail || "") || "No output yet.";
-    $("wbTerminalBody").hidden = pty;
-    $("wbPty").hidden = !pty;
-    const tab = activeTab();
-    $("wbTerminalLabel").textContent = agentName(run).toUpperCase() +
-      (pty ? " · " + (tab ? tab.label.toUpperCase() : "PTY") : " · LOG");
-    if (pty) {
-      setPtyStatus();
-    } else {
-      $("wbTerminalStatus").textContent = state.pty.note ||
-        (statusLabel(run) + (run.exitCode != null ? " · exit " + run.exitCode : ""));
+    $("wbFilePath").textContent = (run.worktree || "").replace(/^\/Users\/[^/]+/, "~");
+    const preview = state.files.preview;
+    if (preview) {
+      $("wbFileTree").hidden = true;
+      $("wbFileFilter").parentElement.hidden = true;
+      $("wbFilePreview").hidden = false;
+      $("wbFilePreviewName").textContent = preview.name || "file";
+      $("wbFilePreviewMeta").textContent = preview.loading ? "读取中…" :
+        (preview.binary ? "二进制文件" :
+          formatSize(preview.size) + (preview.truncated ? " · 已截断" : ""));
+      $("wbFileContent").textContent = preview.loading ? "读取中…" :
+        (preview.binary ? "这个文件不是文本，无法预览。" : (preview.content || ""));
+      return;
     }
-    const files = (String(run.diff || "").match(/^diff --git /gm) || []).length;
-    $("wbChangeCount").textContent = files ? String(files) : "";
-    $("wbChangesLabel").textContent = files ? files + " file" + (files === 1 ? "" : "s") : "no changes";
-    $("wbChangesBody").innerHTML = diffHTML(run.diff);
-    $("wbTestsLabel").textContent = run.testOutput ? (run.exitCode === 0 ? "passed" : "output") : "not run";
-    $("wbTestsBody").textContent = run.testOutput || "没有配置测试命令，或测试尚未运行。";
-    $("wbFootPath").textContent = run.worktree || "";
-    $("wbFootStatus").textContent = "BRIDGE " + (state.online ? "ONLINE" : "OFFLINE") + " · " + statusLabel(run);
+    $("wbFilePreview").hidden = true;
+    $("wbFileTree").hidden = false;
+    $("wbFileFilter").parentElement.hidden = false;
+    $("wbFileTree").innerHTML = treeHTML("", 0);
   }
 
-  function renderAll() {
-    renderSessions();
-    renderHeader();
-    if (state.detail) {
-      renderChat();
-      renderViews();
-      layoutViews();
-    }
-  }
-
-  function toast(text) {
-    const el = $("wbToast");
-    if (!el) return;
-    el.textContent = text;
-    el.classList.add("show");
-    window.clearTimeout(toast.timer);
-    toast.timer = window.setTimeout(function () { el.classList.remove("show"); }, 2600);
-  }
-
-  async function loadDetail() {
-    if (!state.selectedId) { state.detail = null; renderAll(); return; }
+  async function openFile(path) {
+    const runId = state.files.runId;
+    state.files.preview = { path: path, name: String(path).split("/").pop(),
+      loading: true, content: "", size: 0, binary: false, truncated: false };
+    renderFiles();
     try {
-      const data = await api("/code/runs/" + encodeURIComponent(state.selectedId));
-      state.detail = data.run || null;
-      state.online = true;
+      const data = await api("/code/runs/" + encodeURIComponent(runId) +
+        "/file?path=" + encodeURIComponent(path), null, 15000);
+      if (!state.detail || state.files.runId !== runId) return;
+      state.files.preview = Object.assign({ loading: false }, data.file || {});
     } catch (err) {
-      state.detail = null;
-      state.online = false;
+      state.files.preview = { path: path, name: String(path).split("/").pop(),
+        loading: false, content: "无法读取文件：" + (err.message || err),
+        size: 0, binary: false, truncated: false };
     }
-    renderAll();
+    renderFiles();
   }
+
+  function loadRunFiles() {
+    const run = state.detail;
+    if (!run) { resetFiles(""); return; }
+    if (state.files.runId === run.id) return;
+    resetFiles(run.id);
+  }
+
+  /* ------------------------------------------------------------------ data */
 
   async function loadLocalAgents() {
     if (state.agents.length) return state.agents;
     try {
       const data = await api("/system/local-agents", null, 9000);
       state.agents = (data.agents || []).filter(function (a) { return a.available && a.command; });
-    } catch (err) {
-      state.agents = [];
-    }
+    } catch (err) { state.agents = []; }
     return state.agents;
   }
 
@@ -1144,38 +1447,86 @@
       state.online = true;
       const lists = await Promise.all(state.workspaces.slice(0, 12).map(function (ws) {
         return api("/code/runs?workspaceId=" + encodeURIComponent(ws.id)).then(function (res) {
-          return (res.runs || []).map(function (run) { return Object.assign({}, run, { workspaceId: ws.id }); });
+          return (res.runs || []).map(function (run) {
+            return Object.assign({}, run, { workspaceId: ws.id });
+          });
         }).catch(function () { return []; });
       }));
       state.runs = lists.reduce(function (all, rows) { return all.concat(rows); }, []);
-      if (state.runs.length && !state.runs.some(function (r) { return r.id === state.selectedId; })) {
-        state.selectedId = state.runs[0].id;
+      state.runs.forEach(function (run) {
+        if (!state.runDetails[run.id]) state.runDetails[run.id] = run;
+      });
+      const ids = state.runs.map(function (run) { return run.id; });
+      state.openTabs = state.openTabs.filter(function (id) { return ids.indexOf(id) >= 0; });
+      if (select) {
+        state.selectedId = select;
+        addOpenTab(select);
+      } else if (state.selectedId && ids.indexOf(state.selectedId) < 0) {
+        state.selectedId = "";
       }
-      if (select) state.selectedId = select;
-      renderSessions();
+      if (!state.selectedId && state.openTabs.length) state.selectedId = state.openTabs[0];
+      if (!state.selectedId && ids.length) {
+        state.selectedId = ids[0];
+        addOpenTab(ids[0]);
+      }
+      if (state.selectedId && state.openTabs.indexOf(state.selectedId) < 0 &&
+          ids.indexOf(state.selectedId) >= 0) {
+        addOpenTab(state.selectedId);
+      }
+      persistOpenTabs();
       await loadDetail();
       if (!state.detail && state.selectedId) renderAll();
+      else renderAll();
     } catch (err) {
       state.online = false;
       state.workspaces = [];
       state.runs = [];
-      renderSessions();
       renderAll();
     } finally {
       state.loading = false;
-      renderSessions();
     }
+  }
+
+  async function loadDetail() {
+    if (!state.selectedId) {
+      state.detail = null;
+      renderAll();
+      return;
+    }
+    try {
+      const data = await api("/code/runs/" + encodeURIComponent(state.selectedId));
+      state.detail = data.run || null;
+      if (state.detail) {
+        state.runDetails[state.detail.id] = state.detail;
+        state.detailLoaded[state.detail.id] = true;
+        const prevStatus = state.lastRunStatus;
+        state.lastRunStatus = state.detail.status;
+        if (prevStatus && prevStatus !== state.detail.status &&
+            ["waiting_approval", "done", "committed", "failed", "stopped"]
+              .indexOf(state.detail.status) >= 0 &&
+            state.files.runId === state.detail.id) {
+          state.files.cache = {};
+          state.files.expanded = {};
+          state.files.preview = null;
+          renderFiles();
+          loadDir("");
+        }
+      }
+      state.online = true;
+    } catch (err) {
+      state.detail = null;
+      state.online = false;
+    }
+    renderAll();
   }
 
   function startPolling() {
     stopPolling();
     state.detailTimer = window.setInterval(function () {
-      if (!state.selectedId) return;
-      loadDetail();
+      if (state.selectedId) loadDetail();
     }, 1600);
     state.listTimer = window.setInterval(function () { loadAll(); }, 10000);
   }
-
   function stopPolling() {
     if (state.detailTimer) window.clearInterval(state.detailTimer);
     if (state.listTimer) window.clearInterval(state.listTimer);
@@ -1183,14 +1534,45 @@
     state.listTimer = null;
   }
 
-  async function selectRun(id) {
-    if (state.selectedId !== id) detachPty();
-    state.selectedId = id;
-    try { history.replaceState(null, "", "?run=" + encodeURIComponent(id)); } catch (err) {}
-    renderSessions();
-    await loadDetail();
-    setView(state.view || "chat");
+  function renderAll() {
+    renderProjects();
+    renderTabs();
+    renderHeaderState();
+    renderChat();
+    renderViews();
+    loadRunFiles();
+    layout();
   }
+
+  function renderHeaderState() {
+    const run = state.detail;
+    const pill = $("wbRunStatus");
+    if (!run) { pill.hidden = true; return; }
+    pill.hidden = false;
+    pill.className = "wb-run-status " + statusClass(run);
+    pill.querySelector("b").textContent = statusLabel(run) +
+      (duration(run) ? " · " + duration(run) : "");
+    $("wbStopBtn").hidden = !(run.status === "running" || run.status === "starting" ||
+      run.status === "queued");
+    $("wbCommitBtn").hidden = !(run.status === "waiting_approval" && run.diff);
+    const ws = workspaceFor(run);
+    $("wbMeta").textContent = (ws ? ws.name + " · " : "") + (run.branch || "");
+    $("wbFootPath").textContent = run.worktree || "";
+    $("wbFootStatus").textContent = "BRIDGE " + (state.online ? "ONLINE" : "OFFLINE");
+    $("wbBridgeStatus").className = "wb-bridge " + (state.online ? "online" : "offline");
+    $("wbBridgeStatus").innerHTML = "<i></i> " + (state.online ? "BRIDGE ONLINE" : "BRIDGE OFFLINE");
+  }
+
+  function toast(text) {
+    const el = $("wbToast");
+    if (!el) return;
+    el.textContent = text;
+    el.classList.add("show");
+    window.clearTimeout(toast.timer);
+    toast.timer = window.setTimeout(function () { el.classList.remove("show"); }, 2600);
+  }
+
+  /* --------------------------------------------------------------- actions */
 
   async function sendFeedback() {
     const draft = $("wbDraft");
@@ -1201,13 +1583,16 @@
     renderChat();
     try {
       const data = await api("/code/runs/" + encodeURIComponent(runId) + "/continue", {
-        method: "POST",
-        body: JSON.stringify({ feedback: text })
+        method: "POST", body: JSON.stringify({ feedback: text })
       }, 30000);
       if (draft) draft.value = "";
       const child = data.run || {};
       toast("已从检查点继续 · " + (child.id || "新 run"));
       state.busy = false;
+      if (child.id) {
+        state.runDetails[child.id] = child;
+        addOpenTab(child.id);
+      }
       await loadAll(child.id || "");
       startPolling();
     } catch (err) {
@@ -1220,7 +1605,8 @@
   async function stopRun() {
     if (!state.detail) return;
     try {
-      await api("/code/runs/" + encodeURIComponent(state.detail.id) + "/stop", { method: "POST" }, 20000);
+      await api("/code/runs/" + encodeURIComponent(state.detail.id) + "/stop",
+        { method: "POST" }, 20000);
       toast("已停止");
       loadAll();
     } catch (err) { toast("停止失败 · " + (err.message || err)); }
@@ -1229,25 +1615,14 @@
   async function commitRun() {
     if (!state.detail) return;
     try {
-      const data = await api("/code/runs/" + encodeURIComponent(state.detail.id) + "/commit", { method: "POST" }, 40000);
+      const data = await api("/code/runs/" + encodeURIComponent(state.detail.id) + "/commit",
+        { method: "POST" }, 40000);
       toast("已提交 · " + ((data.mergeCommit || "").slice(0, 8) || "done"));
       loadAll();
     } catch (err) { toast("提交失败 · " + (err.message || err)); }
   }
 
-  function readRecents() {
-    try {
-      const rows = JSON.parse(localStorage.getItem(RECENTS_KEY) || "[]");
-      return Array.isArray(rows) ? rows.filter(function (x) { return typeof x === "string" && x; }).slice(0, 5) : [];
-    } catch (err) { return []; }
-  }
-
-  function remember(path) {
-    const rows = readRecents().filter(function (x) { return x !== path; });
-    rows.unshift(path);
-    try { localStorage.setItem(RECENTS_KEY, JSON.stringify(rows.slice(0, 5))); } catch (err) {}
-    renderRecents();
-  }
+  /* ----------------------------------------------------------------- modal */
 
   function renderRecents() {
     const box = $("wbRecents");
@@ -1264,40 +1639,33 @@
   async function openNew() {
     if (state.busy) return;
     const modal = $("wbModal");
-    const prompt = $("wbNewPrompt");
-    const path = $("wbNewPath");
-    const error = $("wbModalError");
-    if (error) error.hidden = true;
-    if (prompt) prompt.value = "";
-    if (path) path.value = "";
+    $("wbNewPrompt").value = "";
+    $("wbNewPath").value = "";
+    $("wbModalError").hidden = true;
     modal.hidden = false;
     renderRecents();
     await Promise.all([loadLocalAgents(), loadProvider()]);
     const select = $("wbNewAgent");
-    const agents = state.agents;
-    if (select) {
-      const options = agents.map(function (a) {
-        return '<option value="' + esc(a.id) + '">' + esc(a.name) + (a.version ? " · " + esc(a.version) : "") + "</option>";
-      });
-      if (state.provider.available) {
-        options.push('<option value="__model__">模型 · ' + esc(state.provider.name || state.provider.id) + "</option>");
-      }
-      select.innerHTML = options.join("") || '<option value="">没有可用执行者</option>';
-      $("wbAgentWrap").hidden = !options.length;
+    const options = state.agents.map(function (a) {
+      return '<option value="' + esc(a.id) + '">' + esc(a.name) +
+        (a.version ? " · " + esc(a.version) : "") + "</option>";
+    });
+    if (state.provider.available) {
+      options.push('<option value="__model__">模型 · ' +
+        esc(state.provider.name || state.provider.id) + "</option>");
     }
-    window.setTimeout(function () { if (prompt) prompt.focus(); }, 50);
+    select.innerHTML = options.join("") || '<option value="">没有可用执行者</option>';
+    $("wbAgentWrap").hidden = !options.length;
+    window.setTimeout(function () { $("wbNewPrompt").focus(); }, 50);
   }
-
-  function closeNew() {
-    const modal = $("wbModal");
-    if (modal) modal.hidden = true;
-  }
+  function closeNew() { $("wbModal").hidden = true; }
 
   async function pickFolder() {
     if (state.picked) return;
     state.picked = true;
     const button = $("wbPickBtn");
-    if (button) { button.disabled = true; button.textContent = "选择中…"; }
+    button.disabled = true;
+    button.textContent = "选择中…";
     try {
       const result = await api("/system/pick-folder", { method: "POST", body: "{}" }, 185000);
       if (result && result.path) {
@@ -1308,22 +1676,21 @@
       showModalError("无法打开系统选择器，请手动粘贴文件夹路径。");
     } finally {
       state.picked = false;
-      if (button) { button.disabled = false; button.textContent = "选择…"; }
+      button.disabled = false;
+      button.textContent = "选择…";
     }
   }
-
   function showModalError(text) {
     const el = $("wbModalError");
-    if (!el) return;
     el.hidden = !text;
     el.textContent = text || "";
   }
 
   async function startSession() {
     if (state.busy) return;
-    const prompt = String(($("wbNewPrompt") || {}).value || "").trim();
-    const path = String(($("wbNewPath") || {}).value || "").trim();
-    const agentId = ($("wbNewAgent") || {}).value || "";
+    const prompt = String($("wbNewPrompt").value || "").trim();
+    const path = String($("wbNewPath").value || "").trim();
+    const agentId = $("wbNewAgent").value || "";
     if (prompt.length < 4) { showModalError("先写清楚要让 Agent 做什么。"); return; }
     if (!path) { showModalError("请选择项目文件夹。"); return; }
     const agent = state.agents.find(function (a) { return a.id === agentId; }) || null;
@@ -1331,7 +1698,8 @@
     if (!agent && !useModel) { showModalError("没有可用执行者。先接入本机 Agent 或模型。"); return; }
     state.busy = true;
     const start = $("wbStartBtn");
-    if (start) { start.disabled = true; start.textContent = "启动中…"; }
+    start.disabled = true;
+    start.textContent = "启动中…";
     showModalError("");
     try {
       let workspace = state.workspaces.find(function (ws) { return ws.path === path; });
@@ -1354,67 +1722,217 @@
       const result = await api("/code/runs", { method: "POST", body: JSON.stringify(body) }, 30000);
       remember(path);
       closeNew();
-      await loadAll((result.run || {}).id || "");
+      const run = result.run || {};
+      if (run.id) {
+        state.runDetails[run.id] = run;
+        addOpenTab(run.id);
+      }
+      await loadAll(run.id || "");
       startPolling();
-      toast("会话已开始 · " + ((result.run || {}).id || "queued"));
+      toast("会话已开始 · " + (run.id || "queued"));
     } catch (err) {
       showModalError(err.message || String(err));
     } finally {
       state.busy = false;
-      if (start) { start.disabled = false; start.textContent = "开始"; }
+      start.disabled = false;
+      start.textContent = "开始";
     }
   }
+
+  /* ------------------------------------------------------------- split drag */
+
+  function setupSplitHandle() {
+    const handle = $("wbSplitHandle");
+    const work = $("wbWork");
+    if (!handle || !work) return;
+    let dragging = false;
+    function ratioFrom(event) {
+      const rect = work.getBoundingClientRect();
+      if (!rect.width) return state.splitRatio;
+      return clampRatio((event.clientX - rect.left) / rect.width);
+    }
+    handle.addEventListener("pointerdown", function (event) {
+      if (handle.hidden) return;
+      event.preventDefault();
+      dragging = true;
+      try { handle.setPointerCapture(event.pointerId); } catch (err) {}
+      document.body.classList.add("wb-resizing");
+    });
+    handle.addEventListener("pointermove", function (event) {
+      if (!dragging) return;
+      event.preventDefault();
+      state.splitRatio = ratioFrom(event);
+      applySplitRatio();
+    });
+    function finish(event) {
+      if (!dragging) return;
+      dragging = false;
+      document.body.classList.remove("wb-resizing");
+      try { handle.releasePointerCapture(event.pointerId); } catch (err) {}
+      try { localStorage.setItem(RATIO_KEY, String(state.splitRatio)); } catch (err) {}
+      fitPty();
+    }
+    handle.addEventListener("pointerup", finish);
+    handle.addEventListener("pointercancel", finish);
+    handle.addEventListener("dblclick", function () {
+      state.splitRatio = 0.5;
+      applySplitRatio();
+      try { localStorage.setItem(RATIO_KEY, "0.5"); } catch (err) {}
+      fitPty();
+    });
+    handle.addEventListener("keydown", function (event) {
+      let delta = 0;
+      if (event.key === "ArrowLeft") delta = -0.02;
+      else if (event.key === "ArrowRight") delta = 0.02;
+      else return;
+      event.preventDefault();
+      state.splitRatio = clampRatio(state.splitRatio + delta);
+      applySplitRatio();
+      try { localStorage.setItem(RATIO_KEY, String(state.splitRatio)); } catch (err) {}
+      fitPty();
+    });
+  }
+
+  /* ------------------------------------------------------------------ bind */
 
   function bind() {
     setupSplitHandle();
     document.addEventListener("click", function (event) {
-      const run = event.target.closest("[data-wb-run]");
-      if (run) {
-        selectRun(run.getAttribute("data-wb-run"));
-        shell.classList.remove("side-open");
+      const closeTabBtn = event.target.closest("[data-wb-tab-close]");
+      if (closeTabBtn) {
+        event.preventDefault(); event.stopPropagation();
+        closeTab(closeTabBtn.getAttribute("data-wb-tab-close"));
         return;
       }
-      if (event.target.closest("#wbMenuBtn")) { shell.classList.toggle("side-open"); return; }
-      if (event.target.closest("#wbSplitBtn")) { toggleSplit(); return; }
+      const openTab = event.target.closest("[data-wb-open-run]");
+      if (openTab) { openRun(openTab.getAttribute("data-wb-open-run")); return; }
+      const run = event.target.closest("[data-wb-run]");
+      if (run) { openRun(run.getAttribute("data-wb-run")); shell.classList.remove("side-open"); return; }
+      const project = event.target.closest("[data-wb-project]");
+      if (project) {
+        const id = project.getAttribute("data-wb-project");
+        state.collapsed[id] = !state.collapsed[id];
+        renderProjects();
+        return;
+      }
+      if (event.target.closest("#wbMenuBtn")) { $("wbSide").classList.toggle("side-open"); return; }
+      if (event.target.closest("#wbNewBtn") || event.target.closest("#wbNewBtn2") ||
+          event.target.closest("#wbTabNewBtn") || event.target.closest("#wbEmptyNewBtn")) {
+        openNew(); return;
+      }
+      if (event.target.closest("#wbSplitBtn")) {
+        if (window.innerWidth <= 1020) { toast("窗口太窄；先切到单个视图"); return; }
+        if (!state.detail) { toast("先打开一个会话"); return; }
+        state.split = !state.split;
+        try { localStorage.setItem(SPLIT_KEY, state.split ? "1" : "0"); } catch (err) {}
+        layout();
+        window.requestAnimationFrame(function () { fitPty(); mountPty(); });
+        return;
+      }
+      if (event.target.closest("#wbPaneZoomBtn")) {
+        if (!state.detail) return;
+        state.split = !state.split;
+        try { localStorage.setItem(SPLIT_KEY, state.split ? "1" : "0"); } catch (err) {}
+        layout();
+        window.requestAnimationFrame(function () { fitPty(); mountPty(); });
+        return;
+      }
+      if (event.target.closest("#wbFilesBtn")) {
+        state.filesOpen = !state.filesOpen;
+        layout();
+        return;
+      }
+      if (event.target.closest("#wbFilesClose")) {
+        state.filesOpen = false;
+        layout();
+        return;
+      }
+      if (event.target.closest("#wbThemeBtn")) {
+        applyTheme(currentTheme() === "dark" ? "light" : "dark");
+        return;
+      }
+      const viewTab = event.target.closest("[data-wb-view]");
+      if (viewTab) {
+        if (!state.detail) { toast("先打开一个会话"); return; }
+        setView(viewTab.getAttribute("data-wb-view"));
+        return;
+      }
+      const mobileTab = event.target.closest("[data-wb-mobile]");
+      if (mobileTab) {
+        if (!state.detail) { toast("先打开一个会话"); return; }
+        const key = mobileTab.getAttribute("data-wb-mobile");
+        if (key === "chat") {
+          state.mobileView = "chat";
+          layout();
+        } else {
+          setView(key);
+        }
+        return;
+      }
       const termClose = event.target.closest("[data-wb-term-close]");
       if (termClose) {
-        event.preventDefault();
-        event.stopPropagation();
+        event.preventDefault(); event.stopPropagation();
         closeTerminal(termClose.getAttribute("data-wb-term-close"));
         return;
       }
       const termTab = event.target.closest("[data-wb-term]");
-      if (termTab) {
-        switchTerminal(termTab.getAttribute("data-wb-term"));
-        return;
-      }
+      if (termTab) { switchTerminal(termTab.getAttribute("data-wb-term")); return; }
       if (event.target.closest("#wbTermNewBtn")) { addTerminal(); return; }
-      const tab = event.target.closest("[data-wb-tab]");
-      if (tab) {
-        if (!state.detail) { toast("先新建或选择一个会话"); return; }
-        const view = tab.getAttribute("data-wb-tab");
-        if (view === "chat" && splitActive()) {
-          state.split = false;
-          persistSplit();
-        }
-        setView(view);
+      if (event.target.closest("#wbFileRefresh")) {
+        state.files.cache = {};
+        state.files.preview = null;
+        state.files.expanded = {};
+        renderFiles();
+        loadDir("");
         return;
       }
+      if (event.target.closest("#wbFileBack")) {
+        state.files.preview = null;
+        renderFiles();
+        return;
+      }
+      const dir = event.target.closest("[data-wb-dir]");
+      if (dir) {
+        const path = dir.getAttribute("data-wb-dir");
+        if (state.files.expanded[path]) delete state.files.expanded[path];
+        else {
+          state.files.expanded[path] = true;
+          loadDir(path);
+        }
+        renderFiles();
+        return;
+      }
+      const file = event.target.closest("[data-wb-file]");
+      if (file) { openFile(file.getAttribute("data-wb-file")); return; }
       if (event.target.closest("[data-wb-close]")) { closeNew(); return; }
       const recent = event.target.closest("[data-wb-recent]");
       if (recent) { $("wbNewPath").value = recent.getAttribute("data-wb-recent") || ""; return; }
-      if (event.target.closest("#wbNewBtn") || event.target.closest("#wbTabNewBtn") ||
-          event.target.closest("#wbEmptyNewBtn")) { openNew(); return; }
       if (event.target.closest("#wbPickBtn")) { pickFolder(); return; }
       if (event.target.closest("#wbStartBtn")) { startSession(); return; }
       if (event.target.closest("#wbSendBtn")) { sendFeedback(); return; }
       if (event.target.closest("#wbStopBtn")) { stopRun(); return; }
       if (event.target.closest("#wbCommitBtn")) { commitRun(); return; }
-      if (event.target.closest("#wbRefreshBtn")) { loadAll(); return; }
       if (event.target.closest("#wbOpenOfficeBtn")) { location.href = "index.html"; return; }
     });
+
     document.addEventListener("keydown", function (event) {
-      if (event.key === "Escape" && !$("wbModal").hidden) { closeNew(); return; }
+      if (event.key === "Escape") {
+        if (!$("wbModal").hidden) { closeNew(); return; }
+        if (state.files.preview) { state.files.preview = null; renderFiles(); return; }
+        if ($("wbSide").classList.contains("side-open")) {
+          $("wbSide").classList.remove("side-open");
+        }
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && (event.key === "k" || event.key === "K")) {
+        event.preventDefault();
+        $("wbSearch").focus();
+        return;
+      }
+      if (event.key === "n" && !event.metaKey && !event.ctrlKey &&
+          !/INPUT|TEXTAREA|SELECT/.test((event.target.tagName || ""))) {
+        event.preventDefault(); openNew(); return;
+      }
       const termTab = event.target && event.target.closest ?
         event.target.closest("[data-wb-term]") : null;
       if (termTab && (event.key === "Enter" || event.key === " ") &&
@@ -1423,63 +1941,86 @@
         switchTerminal(termTab.getAttribute("data-wb-term"));
         return;
       }
-      if (event.key === "n" && !event.metaKey && !event.ctrlKey && !/INPUT|TEXTAREA|SELECT/.test((event.target.tagName || ""))) {
-        event.preventDefault();
-        openNew();
-        return;
-      }
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing &&
           event.target && event.target.id === "wbNewPrompt") {
-        event.preventDefault();
-        startSession();
-        return;
+        event.preventDefault(); startSession(); return;
       }
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing &&
           event.target && event.target.id === "wbDraft") {
-        event.preventDefault();
-        sendFeedback();
+        event.preventDefault(); sendFeedback();
       }
     });
+
     const draft = $("wbDraft");
     if (draft) {
       draft.addEventListener("input", function () {
         draft.style.height = "auto";
-        draft.style.height = Math.min(150, Math.max(58, draft.scrollHeight)) + "px";
+        draft.style.height = Math.min(140, Math.max(34, draft.scrollHeight)) + "px";
       });
     }
-    const select = $("wbNewAgent");
-    if (select) select.addEventListener("change", function () {});
+    const search = $("wbSearch");
+    if (search) {
+      search.addEventListener("input", function () {
+        state.search = search.value || "";
+        renderProjects();
+      });
+    }
+    const filter = $("wbFileFilter");
+    if (filter) {
+      filter.addEventListener("input", function () {
+        state.files.filter = filter.value || "";
+        renderFiles();
+      });
+    }
     let resizeTimer = null;
+    let lastWidth = window.innerWidth;
     window.addEventListener("resize", function () {
       window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(function () {
-        layoutViews();
+        if (lastWidth > 1020 && window.innerWidth <= 1020) state.filesOpen = false;
+        lastWidth = window.innerWidth;
+        layout();
         fitPty();
       }, 120);
     });
+    window.addEventListener("keydown", function (event) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        if (window.innerWidth <= 720) $("wbSide").classList.toggle("side-open");
+        else { state.filesOpen = !state.filesOpen; layout(); }
+      }
+    });
   }
 
+  /* ------------------------------------------------------------------ boot */
+
   async function boot() {
+    applyTheme(stored(THEME_KEY, "light"));
     bind();
     if (SELFTEST) {
-      state.selftestRuns = [fixtureRun()];
-      state.split = false;
+      state.selftestRuns = [fixtureRun(), fixtureParent()];
+      state.split = true;
+      state.openTabs = ["cr-demo-01", "cr-demo-parent"];
     }
+    setView("terminal");
     await loadAll(state.selectedId || "");
     if (state.runs.length && state.selectedId) await loadDetail();
     startPolling();
-    setView("chat");
+    layout();
   }
 
   window.AgentOfficeWorkbench = {
     state: state,
     reload: function () { return loadAll(); },
-    select: selectRun,
+    select: openRun,
     setView: setView,
-    toggleSplit: toggleSplit,
-    layout: layoutViews,
+    toggleSplit: function () { state.split = !state.split; layout(); },
+    layout: layout,
     typeTerminal: sendPtyInput,
-    openNew: openNew
+    openFile: openFile,
+    renderMarkdown: renderMarkdown,
+    openNew: openNew,
+    closeTab: closeTab
   };
 
   boot();

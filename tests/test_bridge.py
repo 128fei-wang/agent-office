@@ -1973,6 +1973,8 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(status, 201, data)
         continued_id = data["run"]["id"]
         self.assertEqual(data["parentId"], run_id)
+        self.assertEqual(data["run"].get("parentRunId"), run_id)
+        self.assertIn("keep the existing file", data["run"].get("feedback") or "")
         self.assertTrue(data["checkpoint"])
         self.assertIn("keep the existing file", data["run"].get("prompt") or "")
         self.assertIn("Keep the greeting and cover the empty-name case.",
@@ -2064,6 +2066,19 @@ class BridgeTest(unittest.TestCase):
         try:
             status, _ = self.anon_request("/code/runs/" + run_id + "/terminal")
             self.assertIn(status, (401, 403))
+            status, _ = self.anon_request("/code/runs/" + run_id + "/files")
+            self.assertIn(status, (401, 403))
+            status, data = self.request("/code/runs/" + run_id + "/files")
+            self.assertEqual(status, 200, data)
+            names = [row["name"] for row in data["tree"]["entries"]]
+            self.assertIn("README.md", names)
+            status, data = self.request(
+                "/code/runs/" + run_id + "/file?path=README.md")
+            self.assertEqual(status, 200, data)
+            self.assertEqual(data["file"]["content"], "base\n")
+            status, data = self.request(
+                "/code/runs/" + run_id + "/file?path=../../etc/passwd")
+            self.assertIn(status, (400, 403), data)
             status, data = self.request(
                 "/code/runs/" + run_id + "/terminal", "POST",
                 {"op": "start", "cols": 100, "rows": 30})

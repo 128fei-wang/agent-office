@@ -1,6 +1,6 @@
 # 使用指南
 
-> 适用版本：1.49.0 · 本地入口 `http://127.0.0.1:5173`
+> 适用版本：1.50.0 · 本地入口 `http://127.0.0.1:5173`
 
 这份指南按第一次使用的顺序写：启动完整版 → 在 Quick Start 里说一句目标 → 需要真 AI 时接入模型 → 看执行与审批 → 完成后开启下一轮。外部 Agent 是可选进阶，不是开始任务的前提。
 
@@ -122,14 +122,19 @@ NVIDIA NIM 的默认接口是 `https://integrate.api.nvidia.com/v1`，默认模�
 
 打开左侧功能抽屉 → **代码工作区**，或 `?code=1`；也可以从任务抽屉点 **代码执行**，自动带入任务描述。添加本地 Git 仓库的绝对路径，填任务描述，然后选择 **内置模型**（默认 NVIDIA NIM，无需安装 CLI，由 `native_coder.py` 真实读写文件）或 **自定义 Agent CLI**（命令从 `$AGENT_OFFICE_PROMPT` 读取描述）。每次运行使用独立 `ao/cr-*` worktree；面板显示 diff、测试输出和门禁结果，审核后提交，随后可推送分支，安装 `gh` 后可开 PR。提交策略有「审核后提交」和「门禁通过后自动提交」，自动提交不会自动 push。完整说明与 T3 Code 差异见 [代码工作区](CODE_WORKSPACE.md)。
 
-### 3.7.1 Workbench：聊天、终端、改动在同一个会话里
+### 3.7.1 Workbench：按 Orca 重建的三栏工作区
 
-顶栏 **工作台** 或 `workbench.html` 打开 Orca 式工作区：左侧是 worktree/session，主区 `Chat / Terminal / Changes / Tests` 都属于同一个 code run。
+顶栏 **工作台** 或 `workbench.html` 打开 Orca 式工作区：
 
-- **Terminal 是真实交互式终端**：在 run 的独立 worktree 里启动本机 shell，可直接输入命令、看颜色和光标、随窗口缩放；不是只读日志。同一个会话最多开 4 个终端页签，切换保留各自 shell，`×` 只关闭当前终端。
-- **分屏**：宽屏点页签右侧的 `▥`，左边固定 Chat，右边跟当前视图（Terminal / Changes / Tests）；中间分隔条可拖动或用方向键调整宽度，比例会记住；窄屏自动单栏。
-- 新会话可以选本机文件夹、Claude Code / Codex 或模型；继续、停止、提交仍在同一页完成。
-- 终端只在浏览器会话和本地 bridge 下开放，初始目录固定为该 run 的 worktree；bridge 退出时终端会话结束。完整边界见 [Workbench](WORKBENCH.md)。
+- **左侧**：项目、会话和搜索；会话按 workspace 分组，可折叠。
+- **顶部**：打开的会话页签（状态点/关闭/刷新后恢复）、新会话、停止、提交、分屏、文件、主题。
+- **中间**：左边 Chat，右边 Terminal / Changes / Tests 分屏；分隔条可拖动或用方向键调，双击恢复 50%。
+- **右侧**：当前 run 的 worktree 文件树；目录展开、Git 状态、点击文件预览，可刷新/过滤/收起。
+- **Chat**：沿 `continue` 链显示多轮对话，Markdown 标题/列表/粗体/代码、`Worked for` 工作行和 Recap；底部 composer 继续任务。
+- **Terminal**：真实 shell，最多 4 个页签，切换保留会话，`×` 只关闭当前终端。
+- **主题**：默认浅色，右上角 ◐ 切深色；选择保存在本机。窄屏自动单栏，侧栏和文件树变抽屉。
+
+新会话可以选本机文件夹、Claude Code / Codex 或模型；继续、停止、提交仍在同一页完成。终端和文件接口只在浏览器会话和本地 bridge 下开放，初始目录固定为该 run 的 worktree；bridge 退出时终端会话结束。完整边界见 [Workbench](WORKBENCH.md)。
 
 ## 4. 创建任务
 

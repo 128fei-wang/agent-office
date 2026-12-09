@@ -332,6 +332,8 @@ class CodeWorkspaceStore:
                 "permission": permission,
                 "missionId": _text(body.get("missionId"), 80),
                 "taskId": _text(body.get("taskId"), 80),
+                "parentRunId": _text(body.get("parentRunId"), 80),
+                "feedback": _text(body.get("feedback"), 6000),
                 "timeout": timeout,
                 "pid": 0,
                 "log": str(log_path),
@@ -513,6 +515,8 @@ class CodeWorkspaceStore:
             "permission": run.get("permission") or "review",
             "missionId": run.get("missionId") or "",
             "taskId": run.get("taskId") or "",
+            "parentRunId": run.get("parentRunId") or "",
+            "feedback": run.get("feedback") or "",
             "createdAt": run.get("createdAt") or "",
             "startedAt": run.get("startedAt") or "",
             "endedAt": run.get("endedAt") or "",
@@ -649,6 +653,8 @@ class CodeWorkspaceStore:
                                      parent.get("reviewComments") or [])
             new_body = {
                 "prompt": prompt,
+                "parentRunId": run_id,
+                "feedback": feedback,
                 "base": snapshot.get("checkpointCommit") or snapshot.get("checkpointRef"),
                 "executor": parent.get("executor") or "cli",
                 "providerId": parent.get("providerId") or "",

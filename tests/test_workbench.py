@@ -9,11 +9,11 @@ ROOT = Path(__file__).resolve().parent.parent
 class WorkbenchTest(unittest.TestCase):
     def test_page_and_server_are_wired(self):
         html = (ROOT / "workbench.html").read_text("utf-8")
-        for needle in ("wbSessions", "data-wb-tab=\"chat\"", "data-wb-tab=\"terminal\"",
-                       "data-wb-tab=\"changes\"", "data-wb-tab=\"tests\"",
+        for needle in ("wbProjects", "wbTabs", "wbFilesPanel", "wbFileTree",
+                       "data-wb-view=\"terminal\"", "data-wb-mobile=\"chat\"",
                        "wbNewPrompt", "wbNewPath", "wbPickBtn", "wbSendBtn",
                        "wbSplitBtn", "wbPty", "wbXterm", "wbTermTabList", "wbTermNewBtn",
-                       "wbSplitHandle", "vendor/xterm/xterm.js",
+                       "wbSplitHandle", "wbThemeBtn", "vendor/xterm/xterm.js",
                        "vendor/xterm/addon-fit.js", "workbench.css", "src/workbench.js"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, html)
@@ -32,11 +32,14 @@ class WorkbenchTest(unittest.TestCase):
             '"/stop"',
             '"/commit"',
             '"/terminal"',
+            '"/files"',
+            '"/file?"',
             'op: "start"',
             'op: "input"',
             'op: "resize"',
-            "toggleSplit",
-            "SPLIT_KEY",
+            "renderMarkdown",
+            "openFile",
+            "detailLoaded",
             "terminalId",
             "op: \"list\"",
             "wbSplitHandle",
@@ -54,10 +57,10 @@ class WorkbenchTest(unittest.TestCase):
 
     def test_workbench_has_orca_style_views(self):
         css = (ROOT / "workbench.css").read_text("utf-8")
-        for needle in (".wb-side", ".wb-tabs", ".wb-thread", ".wb-terminal",
-                       ".wb-changes", ".wb-tests", ".wb-composer",
-                       ".wb-views.split", ".wb-split-handle", ".wb-term-tab", ".wb-pty",
-                       "@media (max-width: 680px)"):
+        for needle in (".wb-app", ".wb-tabbar", ".wb-side", ".wb-projects",
+                       ".wb-thread", ".wb-composer", ".wb-files", ".wb-file-tree",
+                       ".wb-split-handle", ".wb-term-tab", ".wb-pty",
+                       "@media (max-width: 720px)"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, css)
 

@@ -1,64 +1,73 @@
-# Workbench：Orca 式 Agent 工作区（1.49）
+# Workbench：Orca 式 Agent 工作区（1.50）
 
-1.44 只把聊天窗口做成了 Orca 的视觉风格；1.47 补的是 Orca 真正的**工作模式**：会话不是一条消息流，而是一个绑定项目/worktree 的工作区，Chat、Terminal、Changes、Tests 都是同一个 Agent run 的视图。1.48 把 Terminal 从“日志”升级成**真实交互式 PTY**，并加上 Chat + 当前视图的分屏；1.49 补上**终端多页签**和**可拖拽分隔条**。
+1.44 只把聊天窗口做成了 Orca 的视觉风格；1.47 补上“会话 = worktree run”的工作模式；1.48 把 Terminal 变成真实 PTY；1.49 加了多终端和可拖拽分屏。1.50 则按 Orca 的实际界面**重建工作台**：浅色三栏、项目/会话侧栏、会话页签、Chat + 右侧视图、worktree 文件树，而不是在旧深色页面上继续改。
 
-## 参考 Orca 的核心模型
+## 参考 Orca 的界面模型
 
-Orca（[stablyai/orca](https://github.com/stablyai/orca)，MIT，约 16.7 万 stars）不是普通聊天工具，而是 **Agent IDE**：
+Orca（[stablyai/orca](https://github.com/stablyai/orca)，MIT）是一个 **Agent IDE**：
 
-- 左侧是 workspaces / sessions，每个会话绑定一个 worktree。
-- 中间可以是 **Chat UI**，也可以是原始终端；同一个 Agent 会话在两种视图间切换。
-- 顶部是工作区页签；右侧/下方是 diff、测试、浏览器、审阅。
-- 一个目标可以启动 agent，agent 再启动 worker agents，结果回到同一会话。
-- 审阅 diff、按行评论、把评论发回 Agent，再提交/推送/PR。
+- 左侧是项目、会话、搜索。
+- 顶部是打开的会话页签。
+- 中间是 Agent Chat 与终端的分屏；Chat 是完整的多轮对话，不是一条日志。
+- 右侧是当前 worktree 的文件树。
+- 聊天、终端、diff、文件都围绕同一个会话。
 
-这解释了为什么只换聊天皮肤不够：**聊天、终端、改动和审批必须围绕同一个 run**。
+1.50 按这个布局和操作习惯重建了 Agent Office Workbench。
 
-## Agent Office Workbench
+## 界面
 
 入口：`workbench.html`。Quick Start 的「改代码」完成后直接进入对应 run；办公室顶栏也有「工作台」。
 
-### 布局
+### 三栏布局
 
-- **左栏**：workspaces 下挂 sessions，显示 run 标题、状态、分支、Agent/模型、最近活跃时间。
-- **顶部**：当前会话标题、workspace/branch、状态、Worked for、执行者、worktree 路径；停止/提交/回办公室。
-- **页签**：`Chat` / `Terminal` / `Changes` / `Tests`，全部来自同一个 `code run`。
-- **分屏**：宽屏点 `▥`，左侧固定 Chat，右侧跟当前页签（Terminal / Changes / Tests）；中间 6px 分隔条可拖动或用方向键调整（28%–72%），比例保存在本机；窄于 1000px 自动回到单栏。
-- **Chat**：用户目标右侧 pill、Agent 正文、工作行（等待审核 / diff ready / Worked for），底部 composer。
-- **Terminal**：真实交互式 PTY，同一个 run 最多 4 个页签。每个页签是独立 shell（zsh/bash/sh），xterm.js 渲染 ANSI、光标和颜色；`＋` 新建、切换保留各自会话、`×` 只停止当前进程树，切回页签会回放缓冲区。没有 PTY 的主机会明确回退到 agent log。
-- **Changes**：diff，新增/删除/文件头着色。
-- **Tests**：测试输出。
+- **左栏**：品牌、 新会话、搜索、项目；项目下按 workspace 分组显示会话（状态、时间），可折叠。
+- **顶栏**：会话页签（状态点、标题、关闭、持久化）、新会话、运行状态、停止/提交、分屏、文件、主题。
+- **中间**：
+  - **Chat**：用户消息使用 Orca 的 `›` 行内样式；Assistant 正文渲染安全 Markdown（标题、粗体、列表、代码、引用），每轮带 `Worked for … · HH:MM`，有摘要时显示 Recap；底部是 composer。
+  - **右侧视图**：默认 Terminal，可切 Changes / Tests；Chat 与右侧视图之间有 6px 可拖拽分隔条（方向键可调，双击恢复 50%）。
+- **右栏**：当前 run 的 worktree 文件树；目录懒加载、显示 Git 状态、文件点击预览、可刷新/过滤/收起。
+- **主题**：默认浅色（与 Orca 截图一致），右上角 ◐ 切深色，选择保存在本机。
+- **移动端**：单栏 + Chat/Terminal/Changes/Tests 切换，侧栏和文件树变成抽屉。
 
-### 终端实现
+### Chat 是完整对话
 
-- 后端 `terminal.py` 只用标准库：`pty.fork()` 启动 shell，读线程把输出写入有界缓冲区，`GET /code/runs/<id>/terminal?terminalId=…&cursor=N&wait=8` 增量读取，`POST /code/runs/<id>/terminal` 用 `{op: list|start|input|resize|stop, terminalId}` 控制。
-- 每个 run 最多 4 个 shell、全局最多 12 个；bridge 退出时统一清理。缓冲区上限 400 KB，单次读取 64 KB，输入 64 KB，尺寸限制 20–400 × 4–200。
-- 安全边界：只接受浏览器会话（serve.py 注入的随机 token）且只针对已存在的 code run；shell 的初始目录必须是该 run 的 worktree；环境变量是最小集合，不继承 bridge 的任意密钥。
-- 前端 xterm.js 5.5.0 + fit addon 0.11.0 以 MIT 许可内置在 `vendor/xterm/`，tarball 的 SHA-512 与 npm 元数据一致；没有 npm 运行时依赖。
+- `continue` 创建的子 run 带 `parentRunId` 和 `feedback`；Workbench 沿父链把每轮用户消息、Agent 输出、工作行和 Recap 串起来。
+- 不再是“只显示最后一段 logTail”，也不再只是一个 run 的一张卡片。
+- Markdown 渲染先转义再解析，不允许原始 HTML；链接只接受 http(s)。
 
-### 真实动作
+### 会话页签
 
-- **新会话**：选项目文件夹（macOS 原生选择器或最近项目）、选本机 Claude Code / Codex 或模型、写目标；bridge 创建 workspace + 独立 worktree + run。
-- **继续**：在 Chat 里发反馈，调用 `/code/runs/<id>/continue`，从检查点新建子 run，并切换到子会话。
+- 打开的 run 进入顶栏页签，最多 8 个；状态点区分 running / review / done / failed。
+- 页签关闭后切到下一个；列表保存在 `localStorage`，刷新后恢复。
+- 从侧栏点击会话会打开/切换到对应页签。
+
+### 文件树
+
+- `GET /code/runs/<id>/files?path=…`：目录优先，返回名称、类型、大小、隐藏标记和 `git status`。
+- `GET /code/runs/<id>/file?path=…`：返回文本内容；二进制、超大文件明确提示或截断。
+- 只接受浏览器会话；路径 `resolve()` 后必须仍在 run 的 worktree 内，越界直接 403；`.git` 不显示。
+
+## 真实动作
+
+- **新会话**：选项目文件夹（macOS 原生选择器 / 最近项目）、本机 Claude Code / Codex 或模型、写目标；bridge 创建 workspace + 独立 worktree + run。
+- **继续**：在 Chat 里发反馈，调用 `/code/runs/<id>/continue`，从检查点新建子 run，并切换到子会话；对话链保留上一轮。
 - **停止**：`/code/runs/<id>/stop`。
 - **提交**：`waiting_approval` 时 `/code/runs/<id>/commit`，仍走原有 bridge 复核。
-- 所有路径仍然是本地 bridge、浏览器会话、隔离 worktree；没有新增远程服务。
+- **终端**：每个 run 最多 4 个 PTY 页签，新增/切换/关闭/回放；真实 shell 在该 run 的 worktree 内。
 
 ## 与 Orca 的差距（明确不做假）
 
-- **每个 run 最多 4 个终端**；分屏只有两个 pane（Chat + 一个视图），没有任意 pane 树或每个 pane 独立的页签。
-- **没有内置浏览器/预览**：Changes/Tests 之外还没有 Design Mode 或页面预览。
+- **没有克隆 macOS 原生窗口 chrome 和完整代码编辑器**：文件树只做文本预览，不能编辑。
+- **每个 run 最多 4 个终端**；分屏只有两个 pane（Chat + 一个视图），没有任意 pane 树或每个 pane 独立页签。
 - **PTY 不跨 bridge 重启**：会话随 bridge 进程结束；没有远程/手机 runtime。
-- **没有移动端审批**：仍是本机浏览器。
 - **Chat 不是 token 级流式**：轮询 run 状态与日志；continue 会新建子 run，不是原地 steer。
 
 这些是下一阶段的优先级，不在本版伪装成已实现。
 
 ## 验收
 
-- `dev-workbench.html`：51 项检查，覆盖侧栏会话、四个页签、聊天、continue payload、PTY 挂载/尺寸/输出/输入、多终端新增/切换/关闭、输入路由、分屏布局、分隔条键盘/指针拖动、Chat 退出分屏、diff 文件数、tests、新会话 modal、原生选文件夹、Agent 选择、CLI payload、移动端侧栏和分屏隐藏。
-- 真实端到端：临时 bridge + 两个真 PTY，两个 shell 分别执行 `printf`，切回第一个回放输出，关闭第二个，开启分屏并用方向键调整比例；10/10 通过。
-- 真实 bridge：`/workspaces` 为空时正确显示空态；有 run 时加载详情、日志、diff、测试。
+- `dev-workbench.html`：63 项检查，覆盖三栏布局、页签、Markdown 对话、Recap、终端多页签、Changes/Tests、文件树/预览、分屏拖动/重置、主题、新建会话和移动端。
+- 真实端到端：临时 bridge + 真实 worktree，加载 run、终端执行命令、展开目录、预览文件、拖分隔条、切深色主题；15/15。
 
 ## 验证命令
 

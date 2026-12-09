@@ -64,7 +64,8 @@ Orca（约 16.6 万 stars）仍是聊天交互的主要参考：一个安静会�
 - 真实端到端探针：临时 Git 仓库 + Claude Code，run 从 running → waiting_approval，diff 含 `hello.txt`，内容 `OK`。
 - **1.47 Workbench**：worktree/session 左栏，Chat/Terminal/Changes/Tests 四页签绑定同一个 code run，新会话、continue/stop/commit；Quick Start 改代码进入 Workbench。
 - **1.48 真终端与分屏**：Terminal 页签升级为 run worktree 内的交互式 PTY（xterm.js、输入/缩放/停止、bridge 退出清理），宽屏支持 Chat + 当前视图分屏。
-- **1.49 多终端与拖拽分屏**：每个 run 最多 4 个终端页签（新增/切换/关闭/回放），分屏分隔条可拖动或用方向键调整并记住比例；仍未做任意 pane 树和跨 bridge 的 PTY 持久化。
+- **1.49 多终端与拖拽分屏**：每个 run 最多 4 个终端页签（新增/切换/关闭/回放），分屏分隔条可拖动或用方向键调整并记住比例。
+- **1.50 按 Orca 重建工作台**：浅色三栏（项目/会话侧栏、会话页签、Chat+视图分屏、worktree 文件树），Chat 串起 continue 的多轮对话并渲染 Markdown/Recap，文件树支持懒加载、Git 状态和预览；仍没有原生窗口 chrome、代码编辑器和任意 pane 树。
 
 ## 下一版优先级
 

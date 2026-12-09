@@ -8,79 +8,100 @@
   function wait(ms){return new Promise(r=>setTimeout(r,ms));}
   function finish(){out.textContent=lines.join('\n')+'\n\n'+(failed?'FAILED: '+failed:'ALL CHECKS PASS');document.title=failed?'FAIL':'PASS';document.body.setAttribute('data-result',failed?'fail':'pass');}
   const f=document.getElementById('f');
-  f.addEventListener('load',()=>setTimeout(()=>run().catch(err=>{lines.push('FAIL  exception '+((err&&err.stack)||err));failed++;finish();}),900));
-  f.src='workbench.html?selftest=1';
+  f.addEventListener('load',()=>setTimeout(()=>run().catch(err=>{lines.push('FAIL  exception '+((err&&err.stack)||err));failed++;finish();}),1000));
+  f.src='workbench.html?selftest=1&ptywait=0';
   async function run(){
     const d=f.contentDocument,w=f.contentWindow,$=s=>d.querySelector(s),$$=s=>Array.from(d.querySelectorAll(s));
-    check('workbench mounted',!!w.AgentOfficeWorkbench&&!!$('#wbShell'));
-    if(!w.AgentOfficeWorkbench){finish();return;}
-    check('sidebar session',$$('[data-wb-run]').length===1);
-    check('session selected',!!$('[data-wb-run].active'));
-    check('run title',/Reject PO boxes/.test($('#wbTitle').textContent||''));
-    check('status meta',/等待审核/.test($('#wbMeta').textContent||''));
-    check('four tabs',$$('[data-wb-tab]').length===4);
-    check('chat user prompt',/Reject PO boxes/.test($('#wbThread').textContent||''));
-    check('chat assistant work row',!!$('#wbThread .wb-work-row')&&/diff ready/.test($('#wbThread').textContent||''));
-    check('chat output',/29 passed/.test($('#wbThread').textContent||''));
-    check('continue composer enabled',!!$('#wbDraft')&&!$('#wbDraft').disabled);
+    const api=w.AgentOfficeWorkbench;
+    check('workbench mounted',!!api&&!!$('.wb-app'));
+    if(!api){finish();return;}
+    check('three-column shell',!!$('.wb-side')&&!!$('#wbWork')&&!!$('#wbFilesPanel')&&!$('#wbFilesPanel').hidden);
+    check('brand in titlebar',!!$('.wb-bar-brand')&&/AGENT OFFICE/.test($('.wb-bar-brand').textContent||''));
+    check('two session tabs',$$('[data-wb-open-run]').length===2);
+    check('active tab',!!$('[data-wb-open-run][aria-selected="true"]'));
+    check('projects rendered',$$('[data-wb-project]').length===2);
+    check('sidebar sessions',$$('[data-wb-run]').length===2);
+    check('two user turns',$$('.wb-msg.user').length===2);
+    check('markdown heading',/八、主要风险/.test(($('#wbThread h2')||{}).textContent||''));
+    check('markdown bold',!!$('#wbThread strong'));
+    check('markdown list',$$('#wbThread li').length>=5);
+    check('work line',/Worked for/.test(($('#wbThread .wb-workline')||{}).textContent||''));
+    check('recap block',/Recap:/.test(($('#wbThread .wb-recap')||{}).textContent||''));
+    check('composer enabled',!!$('#wbDraft')&&!$('#wbDraft').disabled);
+    await wait(500);
+    check('pty started',!!(api.state.pty||{}).started, (api.state.pty||{}).note||'');
+    check('pty output',/29 passed/.test((api.state.pty||{}).output||''));
 
     $('#wbDraft').value='继续修一下边界情况';
     $('#wbSendBtn').click();
-    await wait(220);
+    await wait(300);
     check('continue payload',(w.__wbContinuePayload||{}).body&&w.__wbContinuePayload.body.feedback==='继续修一下边界情况');
-    check('continued run selected',(w.AgentOfficeWorkbench.state.detail||{}).status==='running');
+    check('continued run selected',(api.state.detail||{}).status==='running');
     check('running composer disabled',!!$('#wbDraft')&&$('#wbDraft').disabled);
-
-    $('[data-wb-tab="terminal"]').click();await wait(450);
-    check('terminal view visible',!$('#wbTerminal').hidden);
-    check('pty mounted',!$('#wbPty').hidden&&!!$('#wbPty .xterm'));
-    check('pty started',!!(w.AgentOfficeWorkbench.state.pty||{}).started);
-    check('pty start size',(w.__wbTerminalStart||{}).cols>0&&(w.__wbTerminalStart||{}).rows>0);
-    check('pty output',/29 passed/.test((w.AgentOfficeWorkbench.state.pty||{}).output||''));
-    check('first terminal tab',$$('[data-wb-term]').length===1&&/Shell 1/.test($('[data-wb-term]').textContent||''));
+    await wait(500);
+    check('first terminal tab',$$('[data-wb-term]').length===1);
     w.AgentOfficeWorkbench.typeTerminal('ls\n');await wait(80);
     check('pty input payload',w.__wbTerminalInput==='ls\n');
     check('pty input terminal id',(w.__wbTerminalLastInput||{}).id===$('[data-wb-term]').getAttribute('data-wb-term'));
     $('#wbTermNewBtn').click();await wait(500);
     check('second terminal tab',$$('[data-wb-term]').length===2);
-    check('second terminal output',/SECOND_SHELL_READY/.test((w.AgentOfficeWorkbench.state.pty||{}).output||''));
+    check('second terminal output',/SECOND_SHELL_READY/.test((api.state.pty||{}).output||''));
     w.AgentOfficeWorkbench.typeTerminal('echo second\n');await wait(80);
-    check('second terminal input',(w.__wbTerminalLastInput||{}).id!==$('[data-wb-term]').getAttribute('data-wb-term')&&
-      (w.__wbTerminalLastInput||{}).id===w.AgentOfficeWorkbench.state.pty.activeId);
+    check('second terminal input',(w.__wbTerminalLastInput||{}).id===api.state.pty.activeId);
     const firstTab=$$('[data-wb-term]')[0];
     firstTab.click();await wait(450);
-    check('switch back to first shell',/29 passed/.test((w.AgentOfficeWorkbench.state.pty||{}).output||''));
+    check('switch back to first shell',/29 passed/.test((api.state.pty||{}).output||''));
     $$('[data-wb-term-close]')[1].click();await wait(300);
-    check('close second terminal',$$('[data-wb-term]').length===1&&w.AgentOfficeWorkbench.state.pty.activeId===firstTab.getAttribute('data-wb-term'));
-    $('#wbSplitBtn').click();await wait(250);
-    check('split layout', $('#wbViews').classList.contains('split')&&!$('#wbChat').hidden&&!$('#wbTerminal').hidden,
-      ($('#wbViews').className||''));
-    check('split aria pressed',$('#wbSplitBtn').getAttribute('aria-pressed')==='true');
+    check('close second terminal',$$('[data-wb-term]').length===1&&api.state.pty.activeId===firstTab.getAttribute('data-wb-term'));
+
+    $('[data-wb-view="changes"]').click();await wait(100);
+    check('changes view diff',!$('#wbChanges').hidden&&/validators.ts/.test($('#wbChangesBody').textContent||''));
+    check('changes file count',($('#wbChangeCount').textContent||'')==='1');
+    $('[data-wb-view="tests"]').click();await wait(100);
+    check('tests view output',!$('#wbTests').hidden&&/29 passed/.test($('#wbTestsBody').textContent||''));
+    $('[data-wb-view="terminal"]').click();await wait(200);
+
+    check('file tree root',!!$('[data-wb-file="README.md"]')&&!!$('[data-wb-dir="src"]'));
+    $('[data-wb-dir="src"]').click();await wait(250);
+    check('file tree expands source',!!$('[data-wb-dir="src/checkout"]'));
+    $('[data-wb-dir="src/checkout"]').click();await wait(250);
+    check('nested file visible',!!$('[data-wb-file="src/checkout/validators.ts"]'));
+    $('[data-wb-file="README.md"]').click();await wait(250);
+    check('file preview opens',!$('#wbFilePreview').hidden&&/checkout-flow/.test($('#wbFileContent').textContent||''));
+    $('#wbFileBack').click();await wait(80);
+    check('file preview closes',!$('#wbFileTree').hidden);
+
     check('split handle visible',!$('#wbSplitHandle').hidden);
-    const beforeSplit=$('#wbViews').style.gridTemplateColumns;
+    const beforeSplit=$('#wbWork').style.gridTemplateColumns;
     $('#wbSplitHandle').dispatchEvent(new w.KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));
     await wait(80);
-    check('split ratio keyboard',$('#wbViews').style.gridTemplateColumns!==beforeSplit,
-      $('#wbViews').style.gridTemplateColumns);
-    const rect=$('#wbViews').getBoundingClientRect(),h=$('#wbSplitHandle');
-    h.dispatchEvent(new w.PointerEvent('pointerdown',{bubbles:true,pointerId:1,clientX:rect.left+rect.width*0.52}));
+    check('split keyboard ratio',$('#wbWork').style.gridTemplateColumns!==beforeSplit,$('#wbWork').style.gridTemplateColumns);
+    const rect=$('#wbWork').getBoundingClientRect(),h=$('#wbSplitHandle');
+    h.dispatchEvent(new w.PointerEvent('pointerdown',{bubbles:true,pointerId:1,clientX:rect.left+rect.width*0.5}));
     h.dispatchEvent(new w.PointerEvent('pointermove',{bubbles:true,pointerId:1,clientX:rect.left+rect.width*0.38}));
     h.dispatchEvent(new w.PointerEvent('pointerup',{bubbles:true,pointerId:1,clientX:rect.left+rect.width*0.38}));
     await wait(80);
-    check('split ratio drag',$('#wbViews').style.gridTemplateColumns!==beforeSplit&&
-      /^38%/.test($('#wbViews').style.gridTemplateColumns),$('#wbViews').style.gridTemplateColumns);
+    check('split pointer ratio',/^38%/.test($('#wbWork').style.gridTemplateColumns),$('#wbWork').style.gridTemplateColumns);
     h.dispatchEvent(new w.MouseEvent('dblclick',{bubbles:true}));await wait(80);
-    check('split ratio reset',/^52%/.test($('#wbViews').style.gridTemplateColumns),$('#wbViews').style.gridTemplateColumns);
-    $('[data-wb-tab="changes"]').click();await wait(150);
-    check('split changes pane',!$('#wbChat').hidden&&!$('#wbChanges').hidden&&$('#wbTerminal').hidden);
-    check('changes view diff',/validators.ts/.test($('#wbChangesBody').textContent||''));
-    check('changes file count',($('#wbChangeCount').textContent||'')==='1');
-    $('[data-wb-tab="chat"]').click();await wait(150);
-    check('chat tab exits split',!$('#wbViews').classList.contains('split')&&!$('#wbChat').hidden&&$('#wbChanges').hidden);
-    $('[data-wb-tab="tests"]').click();await wait(80);
-    check('tests view output',!$('#wbTests').hidden&&/29 passed/.test($('#wbTestsBody').textContent||''));
+    check('split reset',/^50%/.test($('#wbWork').style.gridTemplateColumns),$('#wbWork').style.gridTemplateColumns);
 
-    $('#wbNewBtn').click();await wait(180);
+    $('#wbThemeBtn').click();await wait(80);
+    check('dark theme',d.documentElement.getAttribute('data-theme')==='dark');
+    $('#wbThemeBtn').click();await wait(80);
+    check('light theme',d.documentElement.getAttribute('data-theme')==='light');
+
+    $('#wbFilesBtn').click();await wait(80);
+    check('files panel closes',$('#wbFilesPanel').hidden&&d.getElementById('wbShell').classList.contains('no-files'));
+    $('#wbFilesBtn').click();await wait(80);
+    check('files panel opens',!$('#wbFilesPanel').hidden);
+
+    $$('[data-wb-open-run]').find(el=>el.getAttribute('data-wb-open-run')==='cr-demo-parent').click();await wait(250);
+    check('switch tab',(api.state.detail||{}).id==='cr-demo-parent');
+    const activeClose=$('[data-wb-open-run][aria-selected="true"] [data-wb-tab-close]');
+    activeClose.click();await wait(250);
+    check('close tab',$$('[data-wb-open-run]').length===2&&!$$('[data-wb-open-run]').some(el=>el.getAttribute('data-wb-open-run')==='cr-demo-parent')&&(api.state.detail||{}).id==='cr-demo-child');
+
+    $('#wbTabNewBtn').click();await wait(200);
     check('new session modal',!$('#wbModal').hidden);
     check('agent options',$$('#wbNewAgent option').length===3);
     check('model option',$$('#wbNewAgent option').some(o=>o.value==='__model__'));
@@ -88,20 +109,27 @@
     $('#wbPickBtn').click();await wait(160);
     check('native picker fills path',$('#wbNewPath').value==='/tmp/checkout-flow');
     check('recent project chip',$$('[data-wb-recent]').length>=1);
-    $('#wbStartBtn').click();await wait(240);
+    $('#wbStartBtn').click();await wait(300);
     check('new session closes modal',$('#wbModal').hidden);
     const payload=w.__wbStartPayload||{};
     check('new session uses local agent',payload.executor==='cli'&&/claude|codex/.test(payload.agentCmd||''));
     check('new session prompt',/回归测试/.test(payload.prompt||''));
-    check('new session selected',(w.AgentOfficeWorkbench.state.selectedId||'')==='cr-demo-new');
+    check('new session selected',(api.state.selectedId||'')==='cr-demo-new');
+    check('new session tab added',$$('[data-wb-open-run]').some(el=>el.getAttribute('data-wb-open-run')==='cr-demo-new'));
 
-    f.style.width='430px';f.style.height='900px';await wait(360);
-    check('mobile main fits',!!$('#wbShell')&&$('#wbShell').getBoundingClientRect().width<=431,
-      Math.round($('#wbShell').getBoundingClientRect().width)+'px');
+    f.style.width='430px';f.style.height='900px';await wait(450);
+    check('mobile main fits',!!$('.wb-app')&&$('.wb-app').getBoundingClientRect().width<=431,
+      Math.round($('.wb-app').getBoundingClientRect().width)+'px');
+    check('mobile menu visible',w.getComputedStyle($('#wbMenuBtn')).display!=='none');
     check('mobile sidebar hidden',w.getComputedStyle($('.wb-side')).display==='none');
-    check('mobile split hidden',w.getComputedStyle($('#wbSplitBtn')).display==='none');
-    check('mobile split handle hidden',$('#wbSplitHandle').hidden);
-    $('#wbMenuBtn').click();await wait(60);
+    check('mobile views visible',w.getComputedStyle($('#wbMobileViews')).display!=='none');
+    $('[data-wb-mobile="chat"]').click();await wait(150);
+    check('mobile chat shown',w.getComputedStyle($('#wbChat')).display!=='none'&&w.getComputedStyle($('#wbViewPane')).display==='none');
+    $('[data-wb-mobile="terminal"]').click();await wait(250);
+    check('mobile terminal shown',w.getComputedStyle($('#wbViewPane')).display!=='none'&&w.getComputedStyle($('#wbChat')).display==='none');
+    if(w.getComputedStyle($('#wbFilesPanel')).display==='none'){$('#wbFilesBtn').click();await wait(120);}
+    check('mobile files overlay',w.getComputedStyle($('#wbFilesPanel')).display!=='none');
+    $('#wbMenuBtn').click();await wait(80);
     check('mobile sidebar opens',w.getComputedStyle($('.wb-side')).display!=='none');
     finish();
   }

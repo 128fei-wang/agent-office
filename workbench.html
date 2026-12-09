@@ -1,111 +1,148 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Agent Office · Workbench</title>
-<meta name="description" content="Agent Office Workbench：会话、终端、改动和测试在同一个工作区里。" />
-<meta name="theme-color" content="#090b0d" />
-<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.49.0" type="image/svg+xml" />
-<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.49.0" />
-<link rel="stylesheet" href="workbench.css?v=1.49.0" />
+<meta name="description" content="Agent Office Workbench：像 Orca 一样，在同一个工作区里聊天、开终端、看改动和文件。" />
+<meta name="theme-color" content="#fafafa" />
+<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.50.0" type="image/svg+xml" />
+<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.50.0" />
+<link rel="stylesheet" href="workbench.css?v=1.50.0" />
 </head>
 <body>
-<div class="wb-shell" id="wbShell">
-  <aside class="wb-side" id="wbSide">
-    <a class="wb-brand" href="index.html" title="返回 Agent Office">
-      <img src="assets/brand/agent-office-mark.svg?v=1.49.0" alt="" width="28" height="28" />
+<div class="wb-app" id="wbApp">
+  <header class="wb-tabbar" id="wbTabbar">
+    <div class="wb-bar-brand">
+      <img src="assets/brand/agent-office-mark.svg" alt="" width="24" height="24" />
       <span><b>AGENT OFFICE</b><em>WORKBENCH</em></span>
-    </a>
-    <button type="button" class="wb-new" id="wbNewBtn"><i>＋</i><span>新会话</span><kbd>N</kbd></button>
-    <div class="wb-side-label"><span>WORKSPACES</span><i id="wbCount">0</i></div>
-    <div class="wb-sessions" id="wbSessions"></div>
-    <div class="wb-side-foot">
-      <a href="index.html">办公室</a>
-      <a href="starring.html" target="_blank" rel="noopener">星环</a>
-      <button type="button" id="wbRefreshBtn">刷新</button>
     </div>
-  </aside>
+    <button type="button" class="wb-icon wb-menu" id="wbMenuBtn" aria-label="会话列表">☰</button>
+    <div class="wb-tabs" id="wbTabs" role="tablist" aria-label="打开的会话"></div>
+    <button type="button" class="wb-icon wb-tab-add" id="wbTabNewBtn" title="新会话">＋</button>
+    <span class="wb-tabbar-fill"></span>
+    <span class="wb-run-status" id="wbRunStatus" hidden><i></i><b>—</b></span>
+    <button type="button" class="wb-icon" id="wbStopBtn" title="停止" hidden>■</button>
+    <button type="button" class="wb-icon" id="wbCommitBtn" title="提交" hidden>↑</button>
+    <button type="button" class="wb-icon" id="wbSplitBtn" title="分屏" aria-pressed="true">▥</button>
+    <button type="button" class="wb-icon" id="wbFilesBtn" title="文件" aria-pressed="true">▤</button>
+    <button type="button" class="wb-icon" id="wbThemeBtn" title="切换主题">◐</button>
+  </header>
 
-  <main class="wb-main">
-    <header class="wb-head">
-      <button type="button" class="wb-mobile-menu" id="wbMenuBtn" aria-label="会话列表">☰</button>
-      <div class="wb-head-copy">
-        <span class="wb-head-kicker" id="wbKicker">NO SESSION</span>
-        <h1 id="wbTitle">工作台</h1>
-        <p id="wbMeta">选择一个会话，或新建一个。</p>
+  <div class="wb-shell" id="wbShell">
+    <aside class="wb-side" id="wbSide">
+      <label class="wb-search">
+        <span aria-hidden="true">⌕</span>
+        <input id="wbSearch" type="search" autocomplete="off" placeholder="搜索项目或会话" />
+      </label>
+      <div class="wb-side-label"><span>项目</span><button type="button" id="wbNewBtn2" title="新会话">＋</button></div>
+      <div class="wb-projects" id="wbProjects"></div>
+      <div class="wb-side-foot">
+        <span class="wb-bridge" id="wbBridgeStatus"><i></i> BRIDGE</span>
+        <a href="index.html" id="wbOpenOfficeBtn">办公室</a>
+        <a href="starring.html" target="_blank" rel="noopener">星环</a>
       </div>
-      <div class="wb-head-actions" id="wbActions">
-        <button type="button" class="wb-action ghost" id="wbStopBtn" hidden>停止</button>
-        <button type="button" class="wb-action ghost" id="wbCommitBtn" hidden>提交</button>
-        <button type="button" class="wb-action ghost" id="wbOpenOfficeBtn" title="在办公室查看">办公室</button>
-      </div>
-    </header>
+    </aside>
 
-    <nav class="wb-tabs" id="wbTabs" aria-label="工作区视图">
-      <button type="button" data-wb-tab="chat" class="active"><b>◇</b> Chat</button>
-      <button type="button" data-wb-tab="terminal"><b>▸</b> Terminal</button>
-      <button type="button" data-wb-tab="changes"><b>±</b> Changes <i id="wbChangeCount"></i></button>
-      <button type="button" data-wb-tab="tests"><b>✓</b> Tests</button>
-      <span class="wb-tab-spacer"></span>
-      <button type="button" class="wb-tab-split" id="wbSplitBtn" title="分屏：Chat + 当前视图" aria-pressed="false">▥</button>
-      <button type="button" class="wb-tab-add" id="wbTabNewBtn" title="新会话">＋</button>
-    </nav>
+    <main class="wb-main">
+      <section class="wb-empty" id="wbEmpty">
+        <img src="assets/brand/agent-office-mark.svg" alt="" width="48" height="48" />
+        <h2>打开一个项目，开始工作</h2>
+        <p>会话绑定一个 worktree。左边聊天，右边终端，文件树在右侧；继续、停止、提交都在同一页。</p>
+        <button type="button" class="wb-primary" id="wbEmptyNewBtn">＋ 新建会话</button>
+      </section>
 
-    <section class="wb-empty" id="wbEmpty">
-      <img src="assets/brand/agent-office-mark.svg" alt="" width="54" height="54" />
-      <h2>一个会话，就是一个工作区</h2>
-      <p>选一个项目文件夹，让本机 Claude Code 或 Codex 在独立 worktree 里工作。聊天、终端、改动、测试都跟着这个会话走。</p>
-      <button type="button" class="wb-primary" id="wbEmptyNewBtn">＋ 新建会话</button>
-    </section>
-
-    <div class="wb-views" id="wbViews">
-      <section class="wb-view wb-chat" id="wbChat" hidden>
-        <div class="wb-thread" id="wbThread"></div>
-        <div class="wb-composer-wrap">
-          <div class="wb-composer" id="wbComposer">
-            <textarea id="wbDraft" rows="2" placeholder="继续这个任务…  Enter 发送，Shift+Enter 换行"></textarea>
-            <div class="wb-composer-bar">
-              <span class="wb-composer-hint" id="wbComposerHint">等待这个 run 结束后可继续</span>
+      <div class="wb-work" id="wbWork" hidden>
+        <section class="wb-pane wb-chat-pane" id="wbChat">
+          <div class="wb-thread" id="wbThread" aria-live="polite"></div>
+          <div class="wb-composer-wrap">
+            <div class="wb-composer">
+              <span class="wb-composer-chevron" aria-hidden="true">›</span>
+              <textarea id="wbDraft" rows="1" placeholder="给 Agent 发消息…  Enter 发送，Shift+Enter 换行"></textarea>
               <button type="button" class="wb-send" id="wbSendBtn" disabled aria-label="发送">↑</button>
             </div>
+            <div class="wb-composer-foot">
+              <span id="wbComposerHint">等待这个 run 结束</span>
+              <span id="wbModelLabel"></span>
+            </div>
           </div>
+        </section>
+
+        <div class="wb-split-handle" id="wbSplitHandle" role="separator"
+             aria-orientation="vertical" aria-label="调整聊天和终端的宽度"
+             aria-valuemin="28" aria-valuemax="72" aria-valuenow="50"
+             title="拖动调整宽度，双击恢复 50%" tabindex="0" hidden></div>
+
+        <section class="wb-pane wb-view-pane" id="wbViewPane">
+          <header class="wb-pane-head">
+            <div class="wb-pane-tabs" role="tablist" aria-label="右侧视图">
+              <button type="button" data-wb-view="terminal" class="active">Terminal</button>
+              <button type="button" data-wb-view="changes">Changes <i id="wbChangeCount"></i></button>
+              <button type="button" data-wb-view="tests">Tests</button>
+            </div>
+            <button type="button" class="wb-icon wb-pane-zoom" id="wbPaneZoomBtn" title="只看右侧">⤢</button>
+          </header>
+
+          <div class="wb-view-body wb-view-terminal" id="wbTermView">
+            <div class="wb-term-tabs">
+              <div class="wb-term-tablist" id="wbTermTabList" role="tablist" aria-label="终端"></div>
+              <button type="button" class="wb-term-new" id="wbTermNewBtn" title="新终端">＋</button>
+            </div>
+            <div class="wb-term-head">
+              <span id="wbTerminalLabel">TERMINAL</span>
+              <span id="wbTerminalStatus"></span>
+            </div>
+            <div class="wb-pty" id="wbPty" hidden><div id="wbXterm"></div></div>
+            <pre id="wbTerminalBody"></pre>
+          </div>
+
+          <div class="wb-view-body wb-view-changes" id="wbChanges" hidden>
+            <div class="wb-view-head"><span>CHANGES</span><i id="wbChangesLabel">—</i></div>
+            <pre id="wbChangesBody"></pre>
+          </div>
+
+          <div class="wb-view-body wb-view-tests" id="wbTests" hidden>
+            <div class="wb-view-head"><span>TESTS</span><i id="wbTestsLabel">—</i></div>
+            <pre id="wbTestsBody"></pre>
+          </div>
+        </section>
+      </div>
+
+      <nav class="wb-mobile-views" id="wbMobileViews" aria-label="视图">
+        <button type="button" data-wb-mobile="chat" class="active">Chat</button>
+        <button type="button" data-wb-mobile="terminal">Terminal</button>
+        <button type="button" data-wb-mobile="changes">Changes</button>
+        <button type="button" data-wb-mobile="tests">Tests</button>
+      </nav>
+
+      <footer class="wb-statusbar">
+        <span id="wbFootStatus">BRIDGE —</span>
+        <span id="wbMeta"></span>
+        <span id="wbFootPath"></span>
+      </footer>
+    </main>
+
+    <aside class="wb-files" id="wbFilesPanel">
+      <header class="wb-files-head">
+        <span>FILES</span>
+        <div>
+          <button type="button" class="wb-icon" id="wbFileRefresh" title="刷新">↻</button>
+          <button type="button" class="wb-icon" id="wbFilesClose" title="收起文件树">×</button>
         </div>
-      </section>
-
-      <section class="wb-view wb-terminal" id="wbTerminal" hidden>
-        <div class="wb-term-tabs">
-          <div class="wb-term-tablist" id="wbTermTabList" role="tablist" aria-label="终端"></div>
-          <button type="button" class="wb-term-new" id="wbTermNewBtn" title="新终端">＋</button>
+      </header>
+      <div class="wb-files-path" id="wbFilePath">~</div>
+      <label class="wb-file-filter"><input id="wbFileFilter" placeholder="过滤文件" autocomplete="off" /></label>
+      <div class="wb-file-tree" id="wbFileTree"></div>
+      <div class="wb-file-preview" id="wbFilePreview" hidden>
+        <div class="wb-file-preview-head">
+          <button type="button" class="wb-icon" id="wbFileBack" title="返回文件树">←</button>
+          <b id="wbFilePreviewName">—</b>
+          <span id="wbFilePreviewMeta"></span>
         </div>
-        <div class="wb-terminal-head">
-          <span id="wbTerminalLabel">TERMINAL</span>
-          <span id="wbTerminalStatus"></span>
-        </div>
-        <div class="wb-pty" id="wbPty" hidden><div id="wbXterm"></div></div>
-        <pre id="wbTerminalBody"></pre>
-      </section>
-
-      <section class="wb-view wb-changes" id="wbChanges" hidden>
-        <div class="wb-view-head"><span>CHANGES</span><i id="wbChangesLabel">—</i></div>
-        <pre id="wbChangesBody"></pre>
-      </section>
-
-      <section class="wb-view wb-tests" id="wbTests" hidden>
-        <div class="wb-view-head"><span>TESTS</span><i id="wbTestsLabel">—</i></div>
-        <pre id="wbTestsBody"></pre>
-      </section>
-      <div class="wb-split-handle" id="wbSplitHandle" role="separator"
-           aria-orientation="vertical" aria-label="调整分屏宽度"
-           aria-valuemin="28" aria-valuemax="72" aria-valuenow="52"
-           title="拖动调整分屏宽度，双击恢复 50%" tabindex="0" hidden></div>
-    </div>
-
-    <footer class="wb-foot">
-      <span id="wbFootStatus">BRIDGE —</span>
-      <span id="wbFootPath"></span>
-    </footer>
-  </main>
+        <pre id="wbFileContent"></pre>
+      </div>
+    </aside>
+  </div>
 </div>
 
 <div class="wb-modal" id="wbModal" hidden>
@@ -114,7 +151,7 @@
     <button type="button" class="wb-modal-close" data-wb-close aria-label="关闭">×</button>
     <span class="wb-modal-kicker">NEW SESSION</span>
     <h2 id="wbModalTitle">新建会话</h2>
-    <p class="wb-modal-sub">选一个项目文件夹，本机 Agent 会在独立 worktree 里工作；聊天、终端和 diff 会跟着这个会话。</p>
+    <p class="wb-modal-sub">选一个项目文件夹，本机 Agent 会在独立 worktree 里工作；聊天、终端和文件会跟着这个会话。</p>
     <label class="wb-field"><span>任务</span>
       <textarea id="wbNewPrompt" rows="3" placeholder="例如：修复移动端横向溢出，并补一个回归测试"></textarea>
     </label>
@@ -137,8 +174,8 @@
 </div>
 
 <div class="wb-toast" id="wbToast" role="status" aria-live="polite"></div>
-<script src="vendor/xterm/xterm.js?v=1.49.0"></script>
-<script src="vendor/xterm/addon-fit.js?v=1.49.0"></script>
-<script src="src/workbench.js?v=1.49.0"></script>
+<script src="vendor/xterm/xterm.js?v=1.50.0"></script>
+<script src="vendor/xterm/addon-fit.js?v=1.50.0"></script>
+<script src="src/workbench.js?v=1.50.0"></script>
 </body>
 </html>

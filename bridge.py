@@ -4714,6 +4714,118 @@ def kill_run(run_id):
         conn.close()
 
 
+FILE_LIST_LIMIT = 400
+FILE_PREVIEW_LIMIT = 240_000
+
+
+def run_worktree(run):
+    worktree = Path(str(run.get("worktree") or "")).expanduser()
+    try:
+        worktree = worktree.resolve()
+    except OSError:
+        worktree = Path(str(run.get("worktree") or ""))
+    if not worktree.is_dir():
+        raise code_workspace_module.CodeWorkspaceError(
+            "worktree is missing", "worktree_missing", 409)
+    return worktree
+
+
+def run_file_path(worktree, rel):
+    rel = unquote(str(rel or "")).strip().lstrip("/")
+    if rel in ("", "."):
+        return worktree, ""
+    target = (worktree / rel).resolve()
+    if target != worktree and worktree not in target.parents:
+        raise code_workspace_module.CodeWorkspaceError(
+            "path is outside the worktree", "path_outside_worktree", 403)
+    return target, rel.replace(os.sep, "/")
+
+
+def worktree_git_status(worktree):
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(worktree), "status", "--porcelain", "-z"],
+            capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if result.returncode != 0:
+        return {}
+    mapping = {}
+    for entry in (result.stdout or "").split("\0"):
+        if len(entry) < 4:
+            continue
+        code, name = entry[:2].strip(), entry[3:]
+        if name:
+            mapping[name] = code[:1] or "?"
+    return mapping
+
+
+def list_run_files(run, rel="", limit=FILE_LIST_LIMIT):
+    worktree = run_worktree(run)
+    target, relpath = run_file_path(worktree, rel)
+    if not target.is_dir():
+        raise code_workspace_module.CodeWorkspaceError(
+            "not a directory", "not_a_directory", 400)
+    status = worktree_git_status(worktree)
+    entries = []
+    try:
+        with os.scandir(target) as rows:
+            for row in rows:
+                if row.name == ".git":
+                    continue
+                try:
+                    is_dir = row.is_dir(follow_symlinks=False)
+                    size = 0 if is_dir else row.stat(follow_symlinks=False).st_size
+                except OSError:
+                    continue
+                child = (relpath + "/" + row.name).lstrip("/") if relpath else row.name
+                entries.append({
+                    "name": row.name,
+                    "path": child,
+                    "type": "dir" if is_dir else "file",
+                    "size": size,
+                    "hidden": row.name.startswith("."),
+                    "gitStatus": status.get(child, ""),
+                })
+    except OSError as exc:
+        raise code_workspace_module.CodeWorkspaceError(
+            "could not list files: " + str(exc)[:160], "file_list_failed", 500)
+    entries.sort(key=lambda item: (0 if item["type"] == "dir" else 1,
+                                   item["name"].lower()))
+    return {
+        "worktree": str(worktree),
+        "path": relpath,
+        "entries": entries[:limit],
+        "truncated": len(entries) > limit,
+    }
+
+
+def read_run_file(run, rel):
+    worktree = run_worktree(run)
+    target, relpath = run_file_path(worktree, rel)
+    if not relpath:
+        raise code_workspace_module.CodeWorkspaceError(
+            "file path is required", "bad_path", 400)
+    if not target.is_file():
+        raise code_workspace_module.CodeWorkspaceError(
+            "file not found", "file_not_found", 404)
+    try:
+        size = target.stat().st_size
+        raw = target.read_bytes()[:FILE_PREVIEW_LIMIT]
+    except OSError as exc:
+        raise code_workspace_module.CodeWorkspaceError(
+            "could not read file: " + str(exc)[:160], "file_read_failed", 500)
+    binary = b"\0" in raw[:8192]
+    return {
+        "path": relpath,
+        "name": target.name,
+        "size": size,
+        "binary": binary,
+        "truncated": size > FILE_PREVIEW_LIMIT,
+        "content": "" if binary else raw.decode("utf-8", "replace"),
+    }
+
+
 def recover_orphaned_runs():
     """On startup, fail queued/running runs whose heartbeat predates this bridge
     (RUNNER_DESIGN §9 A3). The runner heartbeats only while it runs, so a stale
@@ -5738,6 +5850,15 @@ class Handler(BaseHTTPRequestHandler):
                     except TERMINAL_ERROR as exc:
                         self.send_json({"error": str(exc), "code": exc.code},
                                        exc.status)
+                    return
+                if (len(parts) == 5 and parts[2] == "runs" and
+                        parts[4] in ("files", "file")):
+                    run = CODE_WORKSPACES.get_run(parts[3])
+                    rel = (qs.get("path") or [""])[0]
+                    if parts[4] == "files":
+                        self.send_json({"tree": list_run_files(run, rel)})
+                    else:
+                        self.send_json({"file": read_run_file(run, rel)})
                     return
             except code_workspace_module.CodeWorkspaceError as exc:
                 self.send_json({"error": str(exc), "code": exc.code}, exc.status)
