@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Agent Office · Workbench</title>
+<meta name="description" content="Agent Office Workbench：会话、终端、改动和测试在同一个工作区里。" />
+<meta name="theme-color" content="#090b0d" />
+<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.47.0" type="image/svg+xml" />
+<link rel="stylesheet" href="workbench.css?v=1.47.0" />
+</head>
+<body>
+<div class="wb-shell" id="wbShell">
+  <aside class="wb-side" id="wbSide">
+    <a class="wb-brand" href="index.html" title="返回 Agent Office">
+      <img src="assets/brand/agent-office-mark.svg?v=1.47.0" alt="" width="28" height="28" />
+      <span><b>AGENT OFFICE</b><em>WORKBENCH</em></span>
+    </a>
+    <button type="button" class="wb-new" id="wbNewBtn"><i>＋</i><span>新会话</span><kbd>N</kbd></button>
+    <div class="wb-side-label"><span>WORKSPACES</span><i id="wbCount">0</i></div>
+    <div class="wb-sessions" id="wbSessions"></div>
+    <div class="wb-side-foot">
+      <a href="index.html">办公室</a>
+      <a href="starring.html" target="_blank" rel="noopener">星环</a>
+      <button type="button" id="wbRefreshBtn">刷新</button>
+    </div>
+  </aside>
+
+  <main class="wb-main">
+    <header class="wb-head">
+      <button type="button" class="wb-mobile-menu" id="wbMenuBtn" aria-label="会话列表">☰</button>
+      <div class="wb-head-copy">
+        <span class="wb-head-kicker" id="wbKicker">NO SESSION</span>
+        <h1 id="wbTitle">工作台</h1>
+        <p id="wbMeta">选择一个会话，或新建一个。</p>
+      </div>
+      <div class="wb-head-actions" id="wbActions">
+        <button type="button" class="wb-action ghost" id="wbStopBtn" hidden>停止</button>
+        <button type="button" class="wb-action ghost" id="wbCommitBtn" hidden>提交</button>
+        <button type="button" class="wb-action ghost" id="wbOpenOfficeBtn" title="在办公室查看">办公室</button>
+      </div>
+    </header>
+
+    <nav class="wb-tabs" id="wbTabs" aria-label="工作区视图">
+      <button type="button" data-wb-tab="chat" class="active"><b>◇</b> Chat</button>
+      <button type="button" data-wb-tab="terminal"><b>▸</b> Terminal</button>
+      <button type="button" data-wb-tab="changes"><b>±</b> Changes <i id="wbChangeCount"></i></button>
+      <button type="button" data-wb-tab="tests"><b>✓</b> Tests</button>
+      <span class="wb-tab-spacer"></span>
+      <button type="button" class="wb-tab-add" id="wbTabNewBtn" title="新会话">＋</button>
+    </nav>
+
+    <section class="wb-empty" id="wbEmpty">
+      <img src="assets/brand/agent-office-mark.svg" alt="" width="54" height="54" />
+      <h2>一个会话，就是一个工作区</h2>
+      <p>选一个项目文件夹，让本机 Claude Code 或 Codex 在独立 worktree 里工作。聊天、终端、改动、测试都跟着这个会话走。</p>
+      <button type="button" class="wb-primary" id="wbEmptyNewBtn">＋ 新建会话</button>
+    </section>
+
+    <section class="wb-view wb-chat" id="wbChat" hidden>
+      <div class="wb-thread" id="wbThread"></div>
+      <div class="wb-composer-wrap">
+        <div class="wb-composer" id="wbComposer">
+          <textarea id="wbDraft" rows="2" placeholder="继续这个任务…  Enter 发送，Shift+Enter 换行"></textarea>
+          <div class="wb-composer-bar">
+            <span class="wb-composer-hint" id="wbComposerHint">等待这个 run 结束后可继续</span>
+            <button type="button" class="wb-send" id="wbSendBtn" disabled aria-label="发送">↑</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wb-view wb-terminal" id="wbTerminal" hidden>
+      <div class="wb-terminal-head">
+        <span id="wbTerminalLabel">AGENT LOG</span>
+        <span id="wbTerminalStatus"></span>
+      </div>
+      <pre id="wbTerminalBody"></pre>
+    </section>
+
+    <section class="wb-view wb-changes" id="wbChanges" hidden>
+      <div class="wb-view-head"><span>CHANGES</span><i id="wbChangesLabel">—</i></div>
+      <pre id="wbChangesBody"></pre>
+    </section>
+
+    <section class="wb-view wb-tests" id="wbTests" hidden>
+      <div class="wb-view-head"><span>TESTS</span><i id="wbTestsLabel">—</i></div>
+      <pre id="wbTestsBody"></pre>
+    </section>
+
+    <footer class="wb-foot">
+      <span id="wbFootStatus">BRIDGE —</span>
+      <span id="wbFootPath"></span>
+    </footer>
+  </main>
+</div>
+
+<div class="wb-modal" id="wbModal" hidden>
+  <div class="wb-modal-backdrop" data-wb-close></div>
+  <section class="wb-modal-card" role="dialog" aria-modal="true" aria-labelledby="wbModalTitle">
+    <button type="button" class="wb-modal-close" data-wb-close aria-label="关闭">×</button>
+    <span class="wb-modal-kicker">NEW SESSION</span>
+    <h2 id="wbModalTitle">新建会话</h2>
+    <p class="wb-modal-sub">选一个项目文件夹，本机 Agent 会在独立 worktree 里工作；聊天、终端和 diff 会跟着这个会话。</p>
+    <label class="wb-field"><span>任务</span>
+      <textarea id="wbNewPrompt" rows="3" placeholder="例如：修复移动端横向溢出，并补一个回归测试"></textarea>
+    </label>
+    <label class="wb-field"><span>项目文件夹</span>
+      <div class="wb-path-row">
+        <input id="wbNewPath" type="text" autocomplete="off" spellcheck="false" placeholder="/Users/you/project" />
+        <button type="button" class="wb-pick" id="wbPickBtn">选择…</button>
+      </div>
+    </label>
+    <div class="wb-recents" id="wbRecents" hidden></div>
+    <label class="wb-field" id="wbAgentWrap"><span>执行者</span>
+      <select id="wbNewAgent"></select>
+    </label>
+    <p class="wb-modal-error" id="wbModalError" hidden></p>
+    <div class="wb-modal-actions">
+      <button type="button" class="wb-action ghost" data-wb-close>取消</button>
+      <button type="button" class="wb-primary" id="wbStartBtn">开始</button>
+    </div>
+  </section>
+</div>
+
+<div class="wb-toast" id="wbToast" role="status" aria-live="polite"></div>
+<script src="src/workbench.js?v=1.47.0"></script>
+</body>
+</html>

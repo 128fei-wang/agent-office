@@ -55,13 +55,14 @@ Orca（约 16.6 万 stars）仍是聊天交互的主要参考：一个安静会�
 - 证据：每个交付物有来源、diff、测试和审批记录；演示与真实明确分开。
 - 界面：Quick Start 是默认入口；办公室和星环是观察/控制视图，不是首屏。
 
-## 1.46 已落地
+## 1.46–1.47 已落地
 
 - `local_agents.py`：检测本机 Claude Code / Codex；只跑 `--version`，不执行用户输入。
 - Claude Code 使用 `--restricted --permission-mode acceptEdits --permission-prompts none`；Codex 使用 `exec --sandbox workspace-write`。
 - `GET /system/local-agents`（浏览器会话）；`POST /system/pick-folder`（浏览器写、macOS 原生选择）。
 - Quick Start「改代码」：执行者选择、原生选文件夹、最近项目、无 API Key 也能启动。
 - 真实端到端探针：临时 Git 仓库 + Claude Code，run 从 running → waiting_approval，diff 含 `hello.txt`，内容 `OK`。
+- **1.47 Workbench**：worktree/session 左栏，Chat/Terminal/Changes/Tests 四页签绑定同一个 code run，新会话、continue/stop/commit；Quick Start 改代码进入 Workbench。
 
 ## 下一版优先级
 

@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [1.47.0] - 2026-12-09
+
+### Added
+- **Orca-style Workbench**: a new `workbench.html` session surface where one code run is the workspace. The left rail lists worktrees/sessions; the main area has **Chat / Terminal / Changes / Tests** tabs bound to the same run, plus status, stop, commit and a continue composer.
+- **Chat and terminal are two views of one agent session**: Chat shows the user goal, agent prose, a work row (`Worked for …`, diff ready) and feedback composer; Terminal shows the raw agent log. Changes renders a colored diff and Tests shows the test output.
+- **New session inside the workbench**: native macOS folder picker or recent project, local Claude Code / Codex or model, prompt, isolated worktree and review gate. Quick Start's **改代码** now lands in the matching Workbench run.
+- **Continue / stop / commit**: continue creates a child run from the checkpoint and switches to it; stop and commit use the existing bridge endpoints.
+
+### Verified
+- `dev-workbench.html` → **29 checks**: sessions, four tabs, chat, continue payload, terminal, diff file count, tests, new-session modal, native picker, agent choice, CLI payload and mobile sidebar.
+- Python: `python3 -m unittest discover -s tests` → **264 tests**, `OK (skipped=1)`.
+- Browser: **40/40** logical pages; Star Ring **43/43**; chat **75/75**.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **264** Python tests and **40/40** logical browser pages.
+
+### Still not 9.8
+- Terminal is the runner log, not an interactive PTY; there are no split panes, embedded browser preview, mobile approvals or remote runtime.
+- Chat polls the run and continue forks a child run; it is not token-level streaming or in-place steering.
+
 ## [1.46.0] - 2026-12-09
 
 ### Added

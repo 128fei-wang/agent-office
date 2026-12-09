@@ -65,6 +65,7 @@ This is an early open-source prototype, not a production observability or agent-
 - [x] Orca-inspired chat surface: plain assistant prose, compact user pills, inline work rows, quiet composer with a `/` quick menu, responsive full-screen mobile layout (1.44).
 - [x] Quick Start as the default entry: one goal, automatic team/run, a separate code path with a repository, plain-language AI readiness and demo escape hatch (1.45).
 - [x] Local Claude Code / Codex detection as first-class code executors, macOS native folder picker, recent projects and CLI payload through the existing review gate (1.46).
+- [x] Orca-style Workbench: worktree/session list, Chat/Terminal/Changes/Tests tabs bound to one code run, new session, continue/stop/commit (1.47).
 - [ ] Windows native sandbox backend and automatic project-test execution.
 - [ ] Fetch and update provider prices automatically; user-supplied prices/cost are done (1.27.0).
 - [ ] Durable queue/scheduler, checkpoints and idempotent resume.

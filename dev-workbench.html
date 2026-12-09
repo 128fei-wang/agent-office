@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8" /><title>Workbench self-check</title>
+<style>body{background:#0b1118;color:#cfe0ee;font:12px/1.6 ui-monospace,Menlo,monospace;padding:14px}iframe{position:fixed;left:-3800px;top:0;width:1280px;height:900px;border:0}pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radius:8px;padding:12px}</style></head>
+<body><h1>WORKBENCH SELF-CHECK</h1><pre id="out">running…</pre><iframe id="f"></iframe><script>
+(function(){
+  const out=document.getElementById('out'),lines=[];let failed=0;
+  function check(n,ok,extra){lines.push((ok?'PASS':'FAIL')+'  '+n+(extra?'  '+extra:''));if(!ok)failed++;}
+  function wait(ms){return new Promise(r=>setTimeout(r,ms));}
+  function finish(){out.textContent=lines.join('\n')+'\n\n'+(failed?'FAILED: '+failed:'ALL CHECKS PASS');document.title=failed?'FAIL':'PASS';document.body.setAttribute('data-result',failed?'fail':'pass');}
+  const f=document.getElementById('f');
+  f.addEventListener('load',()=>setTimeout(()=>run().catch(err=>{lines.push('FAIL  exception '+((err&&err.stack)||err));failed++;finish();}),900));
+  f.src='workbench.html?selftest=1';
+  async function run(){
+    const d=f.contentDocument,w=f.contentWindow,$=s=>d.querySelector(s),$$=s=>Array.from(d.querySelectorAll(s));
+    check('workbench mounted',!!w.AgentOfficeWorkbench&&!!$('#wbShell'));
+    if(!w.AgentOfficeWorkbench){finish();return;}
+    check('sidebar session',$$('[data-wb-run]').length===1);
+    check('session selected',!!$('[data-wb-run].active'));
+    check('run title',/Reject PO boxes/.test($('#wbTitle').textContent||''));
+    check('status meta',/等待审核/.test($('#wbMeta').textContent||''));
+    check('four tabs',$$('[data-wb-tab]').length===4);
+    check('chat user prompt',/Reject PO boxes/.test($('#wbThread').textContent||''));
+    check('chat assistant work row',!!$('#wbThread .wb-work-row')&&/diff ready/.test($('#wbThread').textContent||''));
+    check('chat output',/29 passed/.test($('#wbThread').textContent||''));
+    check('continue composer enabled',!!$('#wbDraft')&&!$('#wbDraft').disabled);
+
+    $('#wbDraft').value='继续修一下边界情况';
+    $('#wbSendBtn').click();
+    await wait(220);
+    check('continue payload',(w.__wbContinuePayload||{}).body&&w.__wbContinuePayload.body.feedback==='继续修一下边界情况');
+    check('continued run selected',(w.AgentOfficeWorkbench.state.detail||{}).status==='running');
+    check('running composer disabled',!!$('#wbDraft')&&$('#wbDraft').disabled);
+
+    $('[data-wb-tab="terminal"]').click();await wait(60);
+    check('terminal view visible',!$('#wbTerminal').hidden&&/29 passed/.test($('#wbTerminalBody').textContent||''));
+    $('[data-wb-tab="changes"]').click();await wait(60);
+    check('changes view diff',!$('#wbChanges').hidden&&/validators.ts/.test($('#wbChangesBody').textContent||''));
+    check('changes file count',($('#wbChangeCount').textContent||'')==='1');
+    $('[data-wb-tab="tests"]').click();await wait(60);
+    check('tests view output',!$('#wbTests').hidden&&/29 passed/.test($('#wbTestsBody').textContent||''));
+
+    $('#wbNewBtn').click();await wait(180);
+    check('new session modal',!$('#wbModal').hidden);
+    check('agent options',$$('#wbNewAgent option').length===3);
+    check('model option',$$('#wbNewAgent option').some(o=>o.value==='__model__'));
+    $('#wbNewPrompt').value='给结账页补一个回归测试';
+    $('#wbPickBtn').click();await wait(160);
+    check('native picker fills path',$('#wbNewPath').value==='/tmp/checkout-flow');
+    check('recent project chip',$$('[data-wb-recent]').length>=1);
+    $('#wbStartBtn').click();await wait(240);
+    check('new session closes modal',$('#wbModal').hidden);
+    const payload=w.__wbStartPayload||{};
+    check('new session uses local agent',payload.executor==='cli'&&/claude|codex/.test(payload.agentCmd||''));
+    check('new session prompt',/回归测试/.test(payload.prompt||''));
+    check('new session selected',(w.AgentOfficeWorkbench.state.selectedId||'')==='cr-demo-new');
+
+    f.style.width='430px';f.style.height='900px';await wait(360);
+    check('mobile main fits',!!$('#wbShell')&&$('#wbShell').getBoundingClientRect().width<=431,
+      Math.round($('#wbShell').getBoundingClientRect().width)+'px');
+    check('mobile sidebar hidden',w.getComputedStyle($('.wb-side')).display==='none');
+    $('#wbMenuBtn').click();await wait(60);
+    check('mobile sidebar opens',w.getComputedStyle($('.wb-side')).display!=='none');
+    finish();
+  }
+})();
+</script></body></html>

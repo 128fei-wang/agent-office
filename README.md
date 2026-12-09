@@ -4,13 +4,13 @@
 
 # Agent Office
 
-[English](README.en.md) · [架构](docs/ARCHITECTURE.md) · [品牌标识](docs/BRAND.md) · [星环大屏](docs/STAR_RING.md) · [外部 Agent 配对](docs/PAIRING.md) · [ClawChat 迁移](docs/CLAWCHAT_MIGRATION.md) · [代码工作区](docs/CODE_WORKSPACE.md) · [模型 API](docs/PROVIDERS.md) · [AI 三步接入](docs/AI_SETUP.md) · [任务委派](docs/TASK_DELEGATION.md) · [一人公司](docs/COMPANY_OS.md) · [任务工作台](docs/MISSIONS.md) · [默认工作流](docs/WORKFLOW.md) · [交付包](docs/DELIVERY.md) · [聊天工作台](docs/CHAT_UI.md) · [产品对照与主线](docs/PRODUCT_STRATEGY.md) · [团队记忆](docs/MEMORY.md) · [Token 与模型调用](docs/USAGE.md) · [交付验证](docs/VERIFICATION.md) · [MCP 部署](docs/MCP.md) · [2026 趋势](docs/TRENDS.md) · [动画状态机](docs/ANIMATION.md) · [使用指南](docs/GUIDE.md) · [布局说明](docs/LAYOUT.md) · [自行升级](docs/UPGRADING.md) · [事件协议](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
+[English](README.en.md) · [架构](docs/ARCHITECTURE.md) · [品牌标识](docs/BRAND.md) · [星环大屏](docs/STAR_RING.md) · [外部 Agent 配对](docs/PAIRING.md) · [ClawChat 迁移](docs/CLAWCHAT_MIGRATION.md) · [代码工作区](docs/CODE_WORKSPACE.md) · [模型 API](docs/PROVIDERS.md) · [AI 三步接入](docs/AI_SETUP.md) · [任务委派](docs/TASK_DELEGATION.md) · [一人公司](docs/COMPANY_OS.md) · [任务工作台](docs/MISSIONS.md) · [默认工作流](docs/WORKFLOW.md) · [交付包](docs/DELIVERY.md) · [聊天工作台](docs/CHAT_UI.md) · [Workbench](docs/WORKBENCH.md) · [产品对照与主线](docs/PRODUCT_STRATEGY.md) · [团队记忆](docs/MEMORY.md) · [Token 与模型调用](docs/USAGE.md) · [交付验证](docs/VERIFICATION.md) · [MCP 部署](docs/MCP.md) · [2026 趋势](docs/TRENDS.md) · [动画状态机](docs/ANIMATION.md) · [使用指南](docs/GUIDE.md) · [布局说明](docs/LAYOUT.md) · [自行升级](docs/UPGRADING.md) · [事件协议](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.46.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.47.0-55d6c2.svg)
 
 > **看见 AI 团队，把事做完。**<br>
 > 谁在干 · 干到哪 · 交付了什么，一眼看清。
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.46.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.47.0</a>
 </p>
 
 一个零依赖、本地优先的「多 agent 可视化办公室 + 一人公司 + 任务工作台」：6 个自主协作的 agent 在像素办公室里认领任务、互相评审、开会、处理突发需求，最后把产品发上线；同时提供任务章程、外部 Agent 优先推荐、可编辑职务与头像、逐任务分配、时间与 token 消耗评估、可选价格表（含 DeepSeek 缓存命中/峰谷价）与真实成本核算、群聊与私聊、文档/图片上传与识别、老板审批门禁、结构化汇报、可追责的工作账本、交付验证与文件哈希证据、本机签名证据回执、沙箱测试执行、审计、Trace Lab、Evals、外部 Agent 配对、代码工作区（Git worktree / diff / PR）、任务委派、中英文切换、自行升级，以及左侧功能导航栏、双栏群聊/单聊聊天工作台、QQ/微信聊天窗口风格、白天/夜间主题和移动端布局。
@@ -82,6 +82,7 @@ python3 bridge.py          # 外部 Agent bridge，127.0.0.1:8787
 ## 你会看到什么
 
 - **默认入口是一句话**：首次打开先看到 Quick Start——「今天想让 AI 完成什么？」。输入目标后团队自动选人、拆任务并执行；要改代码就切到「改代码」，用 macOS 原生选择器选项目文件夹，自动检测并调用本机 Claude Code / Codex。没接模型也能先改代码；不想配置就点「先看演示」。右上角「＋ 开始」随时可以回到这个入口。
+- **Workbench 工作台**：`workbench.html` 把聊天、终端、改动和测试放进同一个 Agent 会话：左侧是 worktree/session，主区 `Chat / Terminal / Changes / Tests` 四页签绑定同一个 code run；新会话选文件夹和本机 Agent，继续/停止/提交都在这里。Quick Start 改代码会直接进入对应 Workbench。
 - **本机 Agent 优先**：`GET /system/local-agents` 只探测 Claude Code / Codex 的版本，不运行用户输入；Claude Code 用 `--restricted`，Codex 用 workspace-write 沙箱，仍然进入独立 worktree、diff、测试、审核后提交。没有本机 Agent 时自动回退到模型 provider。
 - **6 个初始 agent**：产品经理、研究员、设计师、两个工程师、测试。每人有自己的工位、精力、士气、记忆和说话方式；办公室另有 2 个热桌，可通过 UI 增聘到 8 人。
 - **自治行为**：认领任务 → 走到工位 → 工作 → 提交评审 → 被退回 / 通过 → 接下一个。
@@ -101,6 +102,8 @@ python3 bridge.py          # 外部 Agent bridge，127.0.0.1:8787
 ### 截图
 
 ![Quick Start · 一句话开始](docs/screenshots/quick-start.png)
+
+![Workbench · Chat / Terminal / Changes / Tests](docs/screenshots/workbench.png)
 
 | Office | Trace Lab |
 | --- | --- |
@@ -719,11 +722,12 @@ agent-office/
 │   ├── chat-hub.js     双栏聊天工作台、未读/固定/静音、草稿、附件、@提及
 │   ├── onboarding.js   首次使用指南、示例任务、本机 AI 起步
 │   ├── quickstart.js   默认入口：一句话目标 / 改代码 / 本机 Agent
-├── local_agents.py     本机 Claude Code / Codex 检测与 macOS 文件夹选择
+│   ├── workbench.js    工作台：会话、Chat/Terminal/Changes/Tests、continue/stop/commit
 │   ├── code-workspace.js 代码工作区：worktree、diff、提交、推送、PR
 │   ├── shell.js        左侧导航栏、设置和聊天窗口风格
 │   ├── render.js       DOM 渲染、办公室搭建、面板更新
 │   └── main.js         启动、循环、控件、快捷键
+├── local_agents.py     本机 Claude Code / Codex 检测与 macOS 文件夹选择
 ├── dev-check.html      跑完两个场景并输出断言结果
 ├── dev-trace.html      输出逐 tick 的状态变化，排查卡死
 ├── dev-consistency.html 检查角色状态和任务状态是否一致
@@ -742,7 +746,10 @@ agent-office/
 ├── dev-update.html     自检工具入口、自动升级、确认、进度、重启和完成态
 ├── dev-update-manual.html 自检本地升级包选择、上传、进度和完成态
 ├── dev-missions.html   自检任务、群聊、私聊、附件、审批、无空岗和汇报
+├── workbench.html      Orca 式工作台：会话 / Chat / Terminal / Changes / Tests
+├── workbench.css       Workbench 视觉系统
 ├── dev-start.html      自检默认入口、模式切换、接入引导和移动端布局
+├── dev-workbench.html  自检工作台、四页签、继续/停止/提交和移动端
 ├── dev-chat.html       自检聊天工作台、未读、搜索、引用、附件和响应式布局
 ├── dev-memory.html     团队记忆 CRUD、搜索和 command palette 深链自检
 ├── dev-usage.html      模型调用面板、统计、详情和 API 自检
@@ -790,6 +797,7 @@ agent-office/
 ├── docs/TRENDS.md      2026 Agent 平台趋势、差距与本项目路线
 ├── docs/ANIMATION.md   任务联动、完成态一次性动画和空转看门狗
 ├── docs/PRODUCT_STRATEGY.md 同产品对照、取舍与下一版优先级
+├── docs/WORKBENCH.md   Orca 式工作台模型、差距与验收
 ├── docs/CHAT_UI.md     聊天工作台设计、Orca 对照与验收清单
 ├── docs/MEMORY.md      团队记忆与全局搜索设计/API/验收
 ├── docs/USAGE.md       Token 预估、上下文洞察与模型调用台账
@@ -950,7 +958,7 @@ open http://127.0.0.1:5173/dev-check.html
 
 `dev-ai-setup.html`、`dev-mission-live.html` 和 `dev-demo-mode.html` 会验证 3 步 AI 接入、首页 MISSION LIVE、演示关闭 / 真实 Agent 模式、真实任务看板和恢复演示。`dev-onboarding.html` 会验证首次使用指南、3 个主步骤、示例任务和本机 AI 起步。`dev-activity.html` 会验证任务进度到角色进度条、完成后庆祝自动回到日常活动，以及「新一轮」重置。
 
-当前 260 个 Python 测试（bridge 集成、更新器、任务工作台、上下文、交付验证、证据回执、沙箱执行器、成本与 MCP 签名、品牌安装面、文件格式修复与生成前端、真实模式本机 AI 兜底、ClawChat 迁移与本机代答、代码工作区 worktree/diff/commit/push、内置模型工具循环）；其中浏览器相关用例会使用本机 Chrome，1 个环境相关测试按条件跳过：
+当前 264 个 Python 测试（bridge 集成、更新器、任务工作台、上下文、交付验证、证据回执、沙箱执行器、成本与 MCP 签名、品牌安装面、文件格式修复与生成前端、真实模式本机 AI 兜底、ClawChat 迁移与本机代答、代码工作区 worktree/diff/commit/push、内置模型工具循环）；其中浏览器相关用例会使用本机 Chrome，1 个环境相关测试按条件跳过：
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -964,11 +972,11 @@ python3 scripts/browser_suite.py --jobs 4
 python3 scripts/browser_suite.py --smoke --jobs 2
 ```
 
-共享本机 bridge 的页面（任务、聊天、公司、记忆、外部 Agent、AI 设置等）会串行执行，其余页面并行；这样不会因为一个页面删除 Agent/任务导致另一个页面计数失败。当前 39 个逻辑自检页全部通过：36 个 dev 页面（`dev-pixi` 展开为 3 条渲染路径）+ 星环大屏；`--smoke` 为 14 个逻辑页面。
+共享本机 bridge 的页面（任务、聊天、公司、记忆、外部 Agent、AI 设置等）会串行执行，其余页面并行；这样不会因为一个页面删除 Agent/任务导致另一个页面计数失败。当前 40 个逻辑自检页全部通过：37 个 dev 页面（`dev-pixi` 展开为 3 条渲染路径）+ 星环大屏；`--smoke` 为 14 个逻辑页面。
 
 ## 全局功能测试（给其他 agent / CI）
 
-一条命令跑完仓库检查、260 个 Python 测试、前端 JS 语法和真实浏览器自检（含星环）：
+一条命令跑完仓库检查、264 个 Python 测试、前端 JS 语法和真实浏览器自检（含星环）：
 
 ```bash
 bash scripts/global-check.sh
@@ -992,7 +1000,7 @@ bash scripts/global-check.sh --no-browser
 - 发布清单：[docs/OPEN_SOURCE_CHECKLIST.md](docs/OPEN_SOURCE_CHECKLIST.md)
 - Roadmap / 已知缺口：[docs/ROADMAP.md](docs/ROADMAP.md)
 
-仓库已经公开；当前版本 `1.46.0`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
+仓库已经公开；当前版本 `1.47.0`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
 
 ## 已知限制
 

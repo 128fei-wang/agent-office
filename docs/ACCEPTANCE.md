@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.46.0 · 更新：2026-12-09
+> 版本：1.47.0 · 更新：2026-12-09
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -12,7 +12,7 @@
 | 功能/工具 | 8.9 | 9.8 | 任务、讨论、审批、模型调用、记忆、群聊、MCP、外部 Agent、升级、跨平台测试执行、证据回执、价格表与 MCP HMAC 签名已打通；公钥身份签名仍缺 |
 | UI/布局/动画 | 9.1 | 9.8 | 真实模式与演示共用角色语言、路径、会议/审批/交付状态；1.28 顶栏与启动屏使用同一产品标识，日间/夜间与移动布局已验收 |
 | 数据可信 | 8.8 | 9.8 | Token 和成本来自真实 provider 响应与用户价格表，交付文件有哈希/语法证据，汇报有本机 HMAC 回执与哈希链；价格表由用户维护，外部公钥身份和独立复核未完成 |
-| 工程/安全 | 8.1 | 9.8 | 260 个 Python 测试（1 个按环境跳过）、39 个浏览器自检页（14 项 smoke 含品牌页）、Linux CI 沙箱测试与 Windows 兼容 job 仍由 CI 覆盖；bridge 仍是大型单文件，未做多租户，TLS 为可选 |
+| 工程/安全 | 8.1 | 9.8 | 264 个 Python 测试（1 个按环境跳过）、40 个浏览器自检页（14 项 smoke 含品牌页）、Linux CI 沙箱测试与 Windows 兼容 job 仍由 CI 覆盖；bridge 仍是大型单文件，未做多租户，TLS 为可选 |
 | 品牌/安装面 | 9.2 | 9.8 | 像素标识、字标、favicon、Apple touch、PWA（any/maskable + 网络直通 SW）、OG/Twitter、macOS ICNS、Windows ICO 全部本地打包；GitHub 社交预览仍需手动上传 |
 | 生产执行 | 7.7 | 9.8 | macOS seatbelt 已实测；Linux bubblewrap 已在 GitHub CI 实跑 19 项（含 Node --test）；支持 Python unittest/pytest、Node 和允许列表自定义命令；Windows 原生沙箱仍无、公钥身份仍未做 |
 | **综合（Agent 控制台）** | **8.8** | **9.8** | 产品形态、可视化、品牌识别和任务闭环已到可演示/可试用水平 |
@@ -59,6 +59,17 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.47.0 验收证据（2026-12-09）
+
+- **Workbench（Orca 式工作模式）**：新增 `workbench.html`，左侧 workspace/session，主区 `Chat` / `Terminal` / `Changes` / `Tests` 四页签绑定同一个 code run；Chat 有用户 pill、Agent 正文、状态工作行和继续 composer；Terminal 展示原始 agent log；Changes 着色 diff；Tests 展示测试输出。
+- **新会话**：项目文件夹（macOS 原生选择器 + 最近项目）、本机 Claude Code / Codex 或模型、prompt → 创建独立 worktree run；Quick Start「改代码」完成后直接进入对应 Workbench 会话。
+- **真实动作**：继续 `POST /code/runs/<id>/continue`（从检查点创建子 run 并切换）、停止 `/stop`、提交 `/commit`；仍走原有 bridge 复核和 `review` 门禁。
+- **回归**：`dev-workbench.html` 29 项检查，覆盖会话列表、四页签、聊天、continue payload、terminal、diff 文件数、tests、新会话 modal、原生选文件夹、Agent 选择、CLI payload 和移动端侧栏。
+- **Python**：**264 tests**, `OK (skipped=1)`。
+- **浏览器**：**40/40** 逻辑页面；星环 **43/43**；聊天 **75/75**。
+- **全量**：`ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 轮通过**；每轮 **264** 个 Python 测试、**40/40** 个逻辑自检页。
+- **边界**：Terminal 是 runner log，不是可输入的 PTY；没有 split panes、内置浏览器预览、移动端审批或远程 runtime；Chat 仍轮询 run，不是 token 级流式。
 
 ## 1.46.0 验收证据（2026-12-09）
 

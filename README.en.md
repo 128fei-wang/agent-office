@@ -4,13 +4,13 @@
 
 # Agent Office
 
-[中文](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Brand](docs/BRAND.md) · [Star Ring](docs/STAR_RING.md) · [External agent pairing](docs/PAIRING.md) · [ClawChat migration](docs/CLAWCHAT_MIGRATION.md) · [Code workspace](docs/CODE_WORKSPACE.md) · [Model APIs](docs/PROVIDERS.md) · [AI setup](docs/AI_SETUP.md) · [Task delegation](docs/TASK_DELEGATION.md) · [One-person company](docs/COMPANY_OS.md) · [Mission Control](docs/MISSIONS.md) · [Default workflow](docs/WORKFLOW.md) · [Delivery package](docs/DELIVERY.md) · [Chat workspace](docs/CHAT_UI.md) · [Product strategy](docs/PRODUCT_STRATEGY.md) · [MCP deployment](docs/MCP.md) · [2026 trends](docs/TRENDS.md) · [Delivery verification](docs/VERIFICATION.md) · [Animation states](docs/ANIMATION.md) · [Usage guide](docs/GUIDE.md) · [Layout notes](docs/LAYOUT.md) · [Self-update](docs/UPGRADING.md) · [Event protocol](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
+[中文](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Brand](docs/BRAND.md) · [Star Ring](docs/STAR_RING.md) · [External agent pairing](docs/PAIRING.md) · [ClawChat migration](docs/CLAWCHAT_MIGRATION.md) · [Code workspace](docs/CODE_WORKSPACE.md) · [Model APIs](docs/PROVIDERS.md) · [AI setup](docs/AI_SETUP.md) · [Task delegation](docs/TASK_DELEGATION.md) · [One-person company](docs/COMPANY_OS.md) · [Mission Control](docs/MISSIONS.md) · [Default workflow](docs/WORKFLOW.md) · [Delivery package](docs/DELIVERY.md) · [Chat workspace](docs/CHAT_UI.md) · [Workbench](docs/WORKBENCH.md) · [Product strategy](docs/PRODUCT_STRATEGY.md) · [MCP deployment](docs/MCP.md) · [2026 trends](docs/TRENDS.md) · [Delivery verification](docs/VERIFICATION.md) · [Animation states](docs/ANIMATION.md) · [Usage guide](docs/GUIDE.md) · [Layout notes](docs/LAYOUT.md) · [Self-update](docs/UPGRADING.md) · [Event protocol](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.46.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.47.0-55d6c2.svg)
 
 > **Watch an AI team get work done.**<br>
 > Who's on it · How far · What shipped.
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.46.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.47.0</a>
 </p>
 
 A zero-dependency, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, a Git worktree code workspace (diff / commit / push / PR), task delegation, real-time chat, bilingual UI, self-update, a left function navigation rail, a two-pane group/DM chat workspace with QQ/WeChat styles, day/night themes and a mobile layout.
@@ -54,6 +54,8 @@ cd agent-office
 
 The first launch opens **Quick Start** first: type one goal and the team picks roles, splits the work and runs it, or switch to **Change code**, pick a project folder with the macOS native picker and let the detected local Claude Code or Codex edit it in an isolated worktree. No API key is required for that local-agent path. If no model and no local agent exist, the primary button leads straight to AI setup; **Watch the demo** is always one click away. The topbar **＋ Start** button reopens it later, and the older three-step guide remains available under **Guide**.
 
+The **Workbench** (`workbench.html`) is the Orca-style working mode: a worktree/session rail on the left and one code run shown as **Chat / Terminal / Changes / Tests** tabs, with new session, continue, stop and commit. Quick Start’s **Change code** opens the matching Workbench run.
+
 Local agents are a first-class path: the bridge only probes Claude Code / Codex versions (`GET /system/local-agents`), never runs caller input during detection. Claude Code runs restricted with `acceptEdits`; Codex uses a workspace-write sandbox. Both still go through the isolated worktree, diff, tests and review gate; if no local agent exists, Quick Start falls back to the configured model provider.
 
 **NVIDIA NIM** is built in as the default first-use preset (`https://integrate.api.nvidia.com/v1`, model `minimaxai/minimax-m3.1-flash`). Add your own key and it becomes the default first choice; the key is stored only in the local `~/.agent-office/providers.json`, never in the browser, logs or repo. Without a key, use the sample task and demo.
@@ -84,6 +86,8 @@ python3 bridge.py          # external agent bridge on 127.0.0.1:8787
 ### Screenshots
 
 ![Quick Start · one goal to begin](docs/screenshots/quick-start.png)
+
+![Workbench · Chat / Terminal / Changes / Tests](docs/screenshots/workbench.png)
 
 | Office | Trace Lab |
 | --- | --- |
@@ -559,6 +563,8 @@ Pathfinding is a lightweight “line of sight + corridor hubs” scheme: a strai
 agent-office/
 ├── index.html            page shell
 ├── styles.css            all visual styling
+├── workbench.html        Orca-style Workbench: sessions, Chat/Terminal/Changes/Tests
+├── workbench.css         Workbench visual system
 ├── src/
 │   ├── data.js           agents, desks, scenarios, tasks, dialogue, events
 │   ├── sprites.js        code-generated pixel SVG characters
@@ -571,9 +577,13 @@ agent-office/
 │   ├── company.js        one-person template, roles, tasks, chat, SSE, isolation
 │   ├── update.js         tools panel, auto/manual update, progress, restart, rollback
 │   ├── missions.js       mission workspace, groups/DMs, files, approvals, AI discussion/run
+│   ├── quickstart.js     one-goal entry: task or code, local agent choice
+│   ├── workbench.js      Workbench: sessions, four tabs, continue/stop/commit
+│   ├── code-workspace.js code workspace: worktree, diff, commit, push, PR
 │   ├── render.js         DOM rendering, office construction, panels
 │   └── main.js           boot, loop, controls, shortcuts
 ├── bridge.py             localhost external-agent bridge
+├── local_agents.py       local Claude Code / Codex detection and macOS folder picker
 ├── updater.py            check, download, backup, update, verify, roll back
 ├── update.sh             terminal update entry point
 ├── providers.example.json model API config template (no secrets)
@@ -584,7 +594,6 @@ agent-office/
 ├── docs/TASK_DELEGATION.md external task protocol and status machine
 ├── docs/COMPANY_OS.md    one-person template, chat and isolation
 ├── docs/MISSIONS.md      mission workspace, approvals, files and agent protocol
-├── local_agents.py       local Claude Code / Codex detection and macOS folder picker
 ├── docs/PRODUCT_STRATEGY.md  competitor comparison, wedge and next priorities
 ├── docs/CHAT_UI.md       chat workspace design, Orca comparison and acceptance checklist
 ├── docs/TRENDS.md        2026 agent-platform trends, gaps and roadmap
@@ -627,6 +636,7 @@ The page runs both scenarios and reports completion, task states, meeting/review
 - `dev-update.html` — tools entry, automatic update, manual section, file selection, backup, confirmation, progress, restart detection and completion state.
 - `dev-update-manual.html` — local archive selection, upload headers, progress and completion state.
 - `dev-missions.html` — task creation, free team selection, recommendation cards, per-task executors, brand logos, estimated/actual usage, the Eval tab, auto plan/no-idle coverage, document/image attachments, groups, DMs, approval resolution, report solution validation, token budget editor and cleanup.
+- `dev-workbench.html` — the Orca-style session rail, four run views, continue/stop/commit and mobile sidebar.
 - `dev-start.html` — the default one-screen entry, mode switch, example prompts, AI-setup handoff, mission/code payloads and 430 px mobile layout.
 - `dev-chat.html` — the two-pane chat workspace, Markdown/code, copy/quote, search, attachments, pin, rename, unread and mobile layout. `dev-code.html` — Code Workspace repo list, start form, run detail, diff, test output, review action and close. `dev-features.html` — left navigation rail, Create/Communication grouping, add friend/external-agent entry points, chat entry points, settings center, AI settings and MCP deployment.
 - `dev-ai-setup.html` — 3-step AI setup, environment credentials, test-before-save and auto-run state.
@@ -636,14 +646,14 @@ The page runs both scenarios and reports completion, task states, meeting/review
 - `dev-activity.html` — task progress on characters/team cards, one-shot celebration returning to ambient office activity, and the New sprint reset.
 - `dev-guide.html` — topbar demo toggle, in-app usage guide and quick actions.
 
-Run the full 260-test Python suite (one environment-dependent test can skip) and repository checks with:
+Run the full 264-test Python suite (one environment-dependent test can skip) and repository checks with:
 
 ```bash
 python3 -m unittest discover -s tests -v
 bash scripts/check.sh
 ```
 
-The full self-check suite covers 39 logical browser runs: 36 dev pages (`dev-pixi` expands into three render paths) plus Star Ring. CI runs Python/JS syntax checks and required-file checks; the full browser pass is available locally or on a browser-capable job.
+The full self-check suite covers 40 logical browser runs: 37 dev pages (`dev-pixi` expands into three render paths) plus Star Ring. CI runs Python/JS syntax checks and required-file checks; the full browser pass is available locally or on a browser-capable job.
 
 ## Open source
 

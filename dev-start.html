@@ -8,7 +8,7 @@
   function wait(ms){return new Promise(r=>setTimeout(r,ms));}
   function finish(){out.textContent=lines.join('\n')+'\n\n'+(failed?'FAILED: '+failed:'ALL CHECKS PASS');document.title=failed?'FAIL':'PASS';document.body.setAttribute('data-result',failed?'fail':'pass');}
   const f=document.getElementById('f');
-  f.src='index.html?intro=0&ticks=0&noStream=1&simple=1&lang=zh';
+  f.src='index.html?intro=0&ticks=0&noStream=1&simple=1&workbench=0&lang=zh';
   f.addEventListener('load',()=>setTimeout(()=>run().catch(err=>{lines.push('FAIL  exception '+((err&&err.stack)||err));failed++;finish();}),2400));
   async function run(){
     const d=f.contentDocument,w=f.contentWindow,app=w.AgentOfficeApp,$=s=>d.querySelector(s),$$=s=>Array.from(d.querySelectorAll(s));

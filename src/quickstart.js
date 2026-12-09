@@ -477,6 +477,10 @@
     rememberRecent(path);
     hide({ seen: true, restore: false });
     toast(tr("代码任务已开始 · 在独立 worktree 里执行", "Code task started · running in an isolated worktree"));
+    if (params.get("workbench") !== "0" && run.id) {
+      window.location.href = "workbench.html?run=" + encodeURIComponent(run.id);
+      return run;
+    }
     const app = window.AgentOfficeApp;
     const features = app && app.renderer && app.renderer.features;
     const code = features && features.code;
