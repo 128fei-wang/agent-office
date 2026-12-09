@@ -37,7 +37,8 @@ from pathlib import Path
 MAX_BUFFER = 400_000
 MAX_READ = 65_536
 MAX_INPUT = 65_536
-MAX_SESSIONS = 8
+MAX_SESSIONS = 12
+MAX_PER_RUN = 4
 DEFAULT_WAIT = 10.0
 SHELLS = ("/bin/zsh", "/bin/bash", "/bin/sh", "/usr/bin/zsh", "/usr/bin/bash")
 
@@ -204,6 +205,7 @@ class PtySession:
             "cols": self.cols,
             "rows": self.rows,
             "alive": self.alive,
+            "exitCode": self._exit_code,
             "createdAt": self.created_at,
         }
 
@@ -321,9 +323,20 @@ class PtySession:
                          daemon=True).start()
         return True
 
+    def force_kill(self):
+        for pid in self._tree_pids():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+
 
 class TerminalManager:
-    """One live PTY per code run, bounded and disposable."""
+    """Up to four live PTYs per code run, bounded and disposable.
+
+    Sessions are keyed by terminal id; a run without an explicit id resolves to
+    its newest live shell so older clients keep working.
+    """
 
     def __init__(self):
         self._sessions = {}
@@ -332,58 +345,93 @@ class TerminalManager:
     def available(self):
         return available()
 
-    def _prune_locked(self):
-        for session_id in list(self._sessions):
-            if not self._sessions[session_id].alive:
-                self._sessions.pop(session_id, None)
-        if len(self._sessions) < MAX_SESSIONS:
-            return
-        oldest = sorted(self._sessions.values(), key=lambda s: s.last_active)[:1]
-        for session in oldest:
-            session.stop()
-            self._sessions.pop(session.id, None)
+    def _for_run_locked(self, run_id):
+        run_id = str(run_id or "")
+        return sorted(
+            (session for session in self._sessions.values()
+             if session.run_id == run_id),
+            key=lambda session: session.created_at)
 
-    def start(self, run_id, cwd, cols=100, rows=30):
+    def _resolve_locked(self, run_id, terminal_id=""):
+        run_id = str(run_id or "").strip()
+        if not run_id:
+            raise TerminalError("run id is required", "bad_run", 400)
+        terminal_id = str(terminal_id or "").strip()
+        if terminal_id:
+            session = self._sessions.get(terminal_id)
+            if not session or session.run_id != run_id:
+                raise TerminalError("terminal not found", "terminal_not_found", 404)
+            return session
+        alive = [s for s in self._for_run_locked(run_id) if s.alive]
+        if not alive:
+            raise TerminalError("terminal is not started", "terminal_not_started", 409)
+        return alive[-1]
+
+    def _drop_locked(self, session):
+        self._sessions.pop(session.id, None)
+        session.stop()
+
+    def _prune_locked(self, run_id):
+        sessions = self._for_run_locked(run_id)
+        while len(sessions) >= MAX_PER_RUN:
+            self._drop_locked(sessions.pop(0))
+        if len(self._sessions) >= MAX_SESSIONS:
+            oldest = sorted(self._sessions.values(), key=lambda s: s.last_active)
+            while len(self._sessions) >= MAX_SESSIONS and oldest:
+                self._drop_locked(oldest.pop(0))
+
+    def start(self, run_id, cwd, cols=100, rows=30, terminal_id=""):
         run_id = str(run_id or "").strip()
         if not run_id:
             raise TerminalError("run id is required", "bad_run", 400)
         with self._lock:
-            existing = self._sessions.get(run_id)
-            if existing and existing.alive:
-                existing.resize(cols, rows)
-                return existing
-            self._sessions.pop(run_id, None)
-            self._prune_locked()
+            terminal_id = str(terminal_id or "").strip()
+            if terminal_id:
+                session = self._sessions.get(terminal_id)
+                if session and session.run_id == run_id and session.alive:
+                    session.resize(cols, rows)
+                    return session
+                if session:
+                    self._sessions.pop(terminal_id, None)
+            self._prune_locked(run_id)
             session_id = "term-" + os.urandom(6).hex()
             session = PtySession(session_id, run_id, cwd, default_shell(), cols, rows)
-            self._sessions[run_id] = session
+            self._sessions[session_id] = session
             return session
 
-    def get(self, run_id):
+    def list(self, run_id):
         with self._lock:
-            session = self._sessions.get(str(run_id or ""))
-            if not session:
-                raise TerminalError("terminal is not started", "terminal_not_started", 409)
-            return session
+            return [session.describe() for session in self._for_run_locked(run_id)]
 
-    def read(self, run_id, cursor=0, wait=DEFAULT_WAIT):
-        return self.get(run_id).read(cursor, wait)
-
-    def write(self, run_id, data):
-        return self.get(run_id).write(data)
-
-    def resize(self, run_id, cols, rows):
-        return self.get(run_id).resize(cols, rows)
-
-    def stop(self, run_id):
-        try:
-            session = self.get(run_id)
-        except TerminalError:
-            return False
-        stopped = session.stop()
+    def get(self, run_id, terminal_id=""):
         with self._lock:
-            self._sessions.pop(str(run_id), None)
-        return stopped
+            return self._resolve_locked(run_id, terminal_id)
+
+    def read(self, run_id, cursor=0, wait=DEFAULT_WAIT, terminal_id=""):
+        return self.get(run_id, terminal_id).read(cursor, wait)
+
+    def write(self, run_id, data, terminal_id=""):
+        return self.get(run_id, terminal_id).write(data)
+
+    def resize(self, run_id, cols, rows, terminal_id=""):
+        return self.get(run_id, terminal_id).resize(cols, rows)
+
+    def stop(self, run_id, terminal_id=""):
+        with self._lock:
+            terminal_id = str(terminal_id or "").strip()
+            if terminal_id:
+                session = self._sessions.get(terminal_id)
+                if not session or session.run_id != str(run_id or ""):
+                    return False
+                self._sessions.pop(terminal_id, None)
+                stopped = session.stop()
+                return stopped
+            sessions = self._for_run_locked(run_id)
+            for session in sessions:
+                self._sessions.pop(session.id, None)
+        for session in sessions:
+            session.stop()
+        return bool(sessions)
 
     def stop_all(self):
         with self._lock:
@@ -391,6 +439,13 @@ class TerminalManager:
             self._sessions.clear()
         for session in sessions:
             session.stop()
+        deadline = time.time() + 1.2
+        while time.time() < deadline and any(
+                session._reader and session._reader.is_alive()
+                for session in sessions):
+            time.sleep(0.05)
+        for session in sessions:
+            session.force_kill()
 
 
 if __name__ == "__main__":  # pragma: no cover - manual probe

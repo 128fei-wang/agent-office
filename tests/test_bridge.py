@@ -2089,9 +2089,39 @@ class BridgeTest(unittest.TestCase):
             self.assertIn("AO_BRIDGE_TERM", output)
             status, data = self.request(
                 "/code/runs/" + run_id + "/terminal", "POST",
-                {"op": "resize", "cols": 120, "rows": 40})
+                {"op": "resize", "cols": 120, "rows": 40,
+                 "terminalId": terminal_info["id"]})
             self.assertEqual(status, 200, data)
             self.assertEqual((data["cols"], data["rows"]), (120, 40))
+            status, second = self.request(
+                "/code/runs/" + run_id + "/terminal", "POST",
+                {"op": "start", "cols": 90, "rows": 24})
+            self.assertEqual(status, 200, second)
+            second_id = second["terminal"]["id"]
+            self.assertNotEqual(second_id, terminal_info["id"])
+            self.assertEqual(len(second["terminals"]), 2)
+            status, data = self.request(
+                "/code/runs/" + run_id + "/terminal", "POST",
+                {"op": "input", "terminalId": second_id,
+                 "data": "printf 'AO_SECOND_TERM\\n'\n"})
+            self.assertEqual(status, 200, data)
+            output2 = ""
+            cursor2 = 0
+            deadline = time.time() + 8
+            while time.time() < deadline and "AO_SECOND_TERM" not in output2:
+                status, data = self.request(
+                    "/code/runs/" + run_id + "/terminal?terminalId=%s&cursor=%d&wait=2"
+                    % (second_id, cursor2))
+                self.assertEqual(status, 200, data)
+                cursor2 = data["terminal"]["cursor"]
+                output2 += base64.b64decode(
+                    data["terminal"]["data"]).decode("utf-8", "replace")
+            self.assertIn("AO_SECOND_TERM", output2)
+            status, data = self.request(
+                "/code/runs/" + run_id + "/terminal", "POST",
+                {"op": "stop", "terminalId": terminal_info["id"]})
+            self.assertEqual(status, 200, data)
+            self.assertEqual([row["id"] for row in data["terminals"]], [second_id])
             status, data = self.request(
                 "/code/runs/" + run_id + "/terminal", "POST", {"op": "stop"})
             self.assertEqual(status, 200, data)

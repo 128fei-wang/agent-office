@@ -1,6 +1,6 @@
 # 使用指南
 
-> 适用版本：1.48.0 · 本地入口 `http://127.0.0.1:5173`
+> 适用版本：1.49.0 · 本地入口 `http://127.0.0.1:5173`
 
 这份指南按第一次使用的顺序写：启动完整版 → 在 Quick Start 里说一句目标 → 需要真 AI 时接入模型 → 看执行与审批 → 完成后开启下一轮。外部 Agent 是可选进阶，不是开始任务的前提。
 
@@ -126,8 +126,8 @@ NVIDIA NIM 的默认接口是 `https://integrate.api.nvidia.com/v1`，默认模�
 
 顶栏 **工作台** 或 `workbench.html` 打开 Orca 式工作区：左侧是 worktree/session，主区 `Chat / Terminal / Changes / Tests` 都属于同一个 code run。
 
-- **Terminal 是真实交互式终端**：在 run 的独立 worktree 里启动本机 shell，可直接输入命令、看颜色和光标、随窗口缩放；不是只读日志。
-- **分屏**：宽屏点页签右侧的 `▥`，左边固定 Chat，右边跟当前视图（Terminal / Changes / Tests），适合一边让 Agent 继续、一边盯终端或 diff；窄屏自动单栏。
+- **Terminal 是真实交互式终端**：在 run 的独立 worktree 里启动本机 shell，可直接输入命令、看颜色和光标、随窗口缩放；不是只读日志。同一个会话最多开 4 个终端页签，切换保留各自 shell，`×` 只关闭当前终端。
+- **分屏**：宽屏点页签右侧的 `▥`，左边固定 Chat，右边跟当前视图（Terminal / Changes / Tests）；中间分隔条可拖动或用方向键调整宽度，比例会记住；窄屏自动单栏。
 - 新会话可以选本机文件夹、Claude Code / Codex 或模型；继续、停止、提交仍在同一页完成。
 - 终端只在浏览器会话和本地 bridge 下开放，初始目录固定为该 run 的 worktree；bridge 退出时终端会话结束。完整边界见 [Workbench](WORKBENCH.md)。
 

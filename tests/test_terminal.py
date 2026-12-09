@@ -55,12 +55,18 @@ class TerminalManagerTest(unittest.TestCase):
         self.assertFalse(session.alive)
         self.assertIsNotNone(session._exit_code)
 
-    def test_reuses_live_session_per_run(self):
+    def test_multiple_shells_per_run_and_explicit_reuse(self):
         first = self.manager.start("run-two", self.tmp.name, 90, 24)
         second = self.manager.start("run-two", self.tmp.name, 110, 30)
-        self.assertEqual(first.id, second.id)
-        self.assertEqual(second.cols, 110)
-        self.assertEqual(second.rows, 30)
+        self.assertNotEqual(first.id, second.id)
+        self.assertEqual(len(self.manager.list("run-two")), 2)
+        again = self.manager.start("run-two", self.tmp.name, 120, 40,
+                                   terminal_id=first.id)
+        self.assertEqual(again.id, first.id)
+        self.assertEqual((again.cols, again.rows), (120, 40))
+        self.assertTrue(self.manager.stop("run-two", second.id))
+        self.assertEqual([s["id"] for s in self.manager.list("run-two")], [first.id])
+        self.assertFalse(self.manager.stop("run-two", second.id))
 
     def test_rejects_missing_worktree(self):
         with self.assertRaises(terminal.TerminalError) as ctx:
@@ -106,6 +112,15 @@ class TerminalManagerTest(unittest.TestCase):
         time.sleep(1.2)
         after = beat.stat().st_size
         self.assertEqual(before, after, "background job survived terminal stop")
+
+    def test_per_run_terminal_cap_prunes_oldest(self):
+        ids = []
+        for _ in range(5):
+            ids.append(self.manager.start("run-cap", self.tmp.name).id)
+        rows = self.manager.list("run-cap")
+        self.assertEqual(len(rows), 4)
+        self.assertNotIn(ids[0], [row["id"] for row in rows])
+        self.assertTrue(rows[-1]["exitCode"] is None or rows[-1]["exitCode"] == 0)
 
     def test_cursor_is_incremental_and_bounded(self):
         self.manager.start("run-four", self.tmp.name, 80, 24)

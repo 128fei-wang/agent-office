@@ -7,7 +7,9 @@ cd "$(dirname "$0")/.."
 
 ROUNDS=${ROUNDS:-3}
 JOBS=${JOBS:-2}
-BRIDGE_PORT=${BRIDGE_PORT:-8787}
+# 8788 keeps the full check off the installed bridge's 8787, so the user's app
+# can keep running. serve.py injects this URL into the test pages.
+BRIDGE_PORT=${BRIDGE_PORT:-8788}
 APP_PORT=${APP_PORT:-5174}
 CHROME=${CHROME_BIN:-}
 if [ -z "$CHROME" ]; then
@@ -66,8 +68,9 @@ start_services() {
   BRIDGE_STATE_DIR="$STATE" python3 bridge.py --port "$BRIDGE_PORT" \
     >"$LOGS/bridge-$1.log" 2>&1 &
   BRIDGE_PID=$!
-  BRIDGE_STATE_DIR="$STATE" AGENT_OFFICE_DEV=1 python3 serve.py "$APP_PORT" \
-    >"$LOGS/serve-$1.log" 2>&1 &
+  BRIDGE_STATE_DIR="$STATE" AGENT_OFFICE_DEV=1 \
+    AGENT_OFFICE_BRIDGE_URL="http://127.0.0.1:$BRIDGE_PORT" \
+    python3 serve.py "$APP_PORT" >"$LOGS/serve-$1.log" 2>&1 &
   APP_PID=$!
   python3 - "$BRIDGE_PORT" "$APP_PORT" <<'PY'
 import sys, time, urllib.request

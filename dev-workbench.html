@@ -37,12 +37,40 @@
     check('pty started',!!(w.AgentOfficeWorkbench.state.pty||{}).started);
     check('pty start size',(w.__wbTerminalStart||{}).cols>0&&(w.__wbTerminalStart||{}).rows>0);
     check('pty output',/29 passed/.test((w.AgentOfficeWorkbench.state.pty||{}).output||''));
+    check('first terminal tab',$$('[data-wb-term]').length===1&&/Shell 1/.test($('[data-wb-term]').textContent||''));
     w.AgentOfficeWorkbench.typeTerminal('ls\n');await wait(80);
     check('pty input payload',w.__wbTerminalInput==='ls\n');
+    check('pty input terminal id',(w.__wbTerminalLastInput||{}).id===$('[data-wb-term]').getAttribute('data-wb-term'));
+    $('#wbTermNewBtn').click();await wait(500);
+    check('second terminal tab',$$('[data-wb-term]').length===2);
+    check('second terminal output',/SECOND_SHELL_READY/.test((w.AgentOfficeWorkbench.state.pty||{}).output||''));
+    w.AgentOfficeWorkbench.typeTerminal('echo second\n');await wait(80);
+    check('second terminal input',(w.__wbTerminalLastInput||{}).id!==$('[data-wb-term]').getAttribute('data-wb-term')&&
+      (w.__wbTerminalLastInput||{}).id===w.AgentOfficeWorkbench.state.pty.activeId);
+    const firstTab=$$('[data-wb-term]')[0];
+    firstTab.click();await wait(450);
+    check('switch back to first shell',/29 passed/.test((w.AgentOfficeWorkbench.state.pty||{}).output||''));
+    $$('[data-wb-term-close]')[1].click();await wait(300);
+    check('close second terminal',$$('[data-wb-term]').length===1&&w.AgentOfficeWorkbench.state.pty.activeId===firstTab.getAttribute('data-wb-term'));
     $('#wbSplitBtn').click();await wait(250);
     check('split layout', $('#wbViews').classList.contains('split')&&!$('#wbChat').hidden&&!$('#wbTerminal').hidden,
       ($('#wbViews').className||''));
     check('split aria pressed',$('#wbSplitBtn').getAttribute('aria-pressed')==='true');
+    check('split handle visible',!$('#wbSplitHandle').hidden);
+    const beforeSplit=$('#wbViews').style.gridTemplateColumns;
+    $('#wbSplitHandle').dispatchEvent(new w.KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));
+    await wait(80);
+    check('split ratio keyboard',$('#wbViews').style.gridTemplateColumns!==beforeSplit,
+      $('#wbViews').style.gridTemplateColumns);
+    const rect=$('#wbViews').getBoundingClientRect(),h=$('#wbSplitHandle');
+    h.dispatchEvent(new w.PointerEvent('pointerdown',{bubbles:true,pointerId:1,clientX:rect.left+rect.width*0.52}));
+    h.dispatchEvent(new w.PointerEvent('pointermove',{bubbles:true,pointerId:1,clientX:rect.left+rect.width*0.38}));
+    h.dispatchEvent(new w.PointerEvent('pointerup',{bubbles:true,pointerId:1,clientX:rect.left+rect.width*0.38}));
+    await wait(80);
+    check('split ratio drag',$('#wbViews').style.gridTemplateColumns!==beforeSplit&&
+      /^38%/.test($('#wbViews').style.gridTemplateColumns),$('#wbViews').style.gridTemplateColumns);
+    h.dispatchEvent(new w.MouseEvent('dblclick',{bubbles:true}));await wait(80);
+    check('split ratio reset',/^52%/.test($('#wbViews').style.gridTemplateColumns),$('#wbViews').style.gridTemplateColumns);
     $('[data-wb-tab="changes"]').click();await wait(150);
     check('split changes pane',!$('#wbChat').hidden&&!$('#wbChanges').hidden&&$('#wbTerminal').hidden);
     check('changes view diff',/validators.ts/.test($('#wbChangesBody').textContent||''));
@@ -72,6 +100,7 @@
       Math.round($('#wbShell').getBoundingClientRect().width)+'px');
     check('mobile sidebar hidden',w.getComputedStyle($('.wb-side')).display==='none');
     check('mobile split hidden',w.getComputedStyle($('#wbSplitBtn')).display==='none');
+    check('mobile split handle hidden',$('#wbSplitHandle').hidden);
     $('#wbMenuBtn').click();await wait(60);
     check('mobile sidebar opens',w.getComputedStyle($('.wb-side')).display!=='none');
     finish();

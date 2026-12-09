@@ -34,6 +34,9 @@ ALLOWED_DIRS = {"src", "assets", "vendor"}
 # Development self-check pages are normally hidden from the public server.
 # The deep-check runner opts in explicitly; production keeps them 404.
 DEV_MODE = os.environ.get("AGENT_OFFICE_DEV") == "1"
+# Optional override used by deep-check: point every page at a temporary bridge
+# on a non-default port without touching the user's installed 8787 bridge.
+BRIDGE_URL = (os.environ.get("AGENT_OFFICE_BRIDGE_URL") or "").strip().rstrip("/")
 
 STATE_DIR = Path(os.environ.get("BRIDGE_STATE_DIR") or (Path.home() / ".agent-office")).expanduser()
 SESSION_FILE = STATE_DIR / "browser-session.token"
@@ -93,6 +96,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_error(404)
             return
         inject = ""
+        if BRIDGE_URL:
+            inject += ("<script>try{localStorage.setItem("
+                       "'agent-office.bridge-url', %s);}catch(e){}</script>\n"
+                       % json.dumps(BRIDGE_URL))
         if token:
             inject += ("<script>window.AGENT_OFFICE_SESSION = %s;</script>\n"
                        % json.dumps(token))

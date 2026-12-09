@@ -5730,9 +5730,11 @@ class Handler(BaseHTTPRequestHandler):
                         wait = float((qs.get("wait") or ["10"])[0] or 10)
                     except ValueError:
                         wait = 10.0
+                    terminal_id = (qs.get("terminalId") or qs.get("id") or [""])[0]
                     try:
                         self.send_json({"terminal": TERMINALS.read(
-                            parts[3], cursor, max(0.0, min(20.0, wait)))})
+                            parts[3], cursor, max(0.0, min(20.0, wait)),
+                            terminal_id)})
                     except TERMINAL_ERROR as exc:
                         self.send_json({"error": str(exc), "code": exc.code},
                                        exc.status)
@@ -6358,24 +6360,31 @@ class Handler(BaseHTTPRequestHandler):
                                         "code": "terminal_unsupported"}, 501)
                         return
                     op = str(body.get("op") or "start").strip()
+                    terminal_id = str(body.get("terminalId") or "").strip()
                     if op == "start":
                         session = TERMINALS.start(
                             run_id, run.get("worktree") or "",
-                            body.get("cols"), body.get("rows"))
-                        self.send_json({"ok": True, "terminal": session.describe()})
+                            body.get("cols"), body.get("rows"), terminal_id)
+                        self.send_json({"ok": True, "terminal": session.describe(),
+                                        "terminals": TERMINALS.list(run_id)})
+                        return
+                    if op == "list":
+                        self.send_json({"ok": True,
+                                        "terminals": TERMINALS.list(run_id)})
                         return
                     if op == "input":
-                        TERMINALS.write(run_id, body.get("data"))
+                        TERMINALS.write(run_id, body.get("data"), terminal_id)
                         self.send_json({"ok": True})
                         return
                     if op == "resize":
                         size = TERMINALS.resize(run_id, body.get("cols"),
-                                                body.get("rows"))
+                                                body.get("rows"), terminal_id)
                         self.send_json({"ok": True, **size})
                         return
                     if op == "stop":
-                        TERMINALS.stop(run_id)
-                        self.send_json({"ok": True, "alive": False})
+                        TERMINALS.stop(run_id, terminal_id)
+                        self.send_json({"ok": True, "alive": False,
+                                        "terminals": TERMINALS.list(run_id)})
                         return
                     self.send_json({"error": "unknown terminal op",
                                     "code": "bad_op"}, 400)

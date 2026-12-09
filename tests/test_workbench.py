@@ -12,7 +12,8 @@ class WorkbenchTest(unittest.TestCase):
         for needle in ("wbSessions", "data-wb-tab=\"chat\"", "data-wb-tab=\"terminal\"",
                        "data-wb-tab=\"changes\"", "data-wb-tab=\"tests\"",
                        "wbNewPrompt", "wbNewPath", "wbPickBtn", "wbSendBtn",
-                       "wbSplitBtn", "wbPty", "wbXterm", "vendor/xterm/xterm.js",
+                       "wbSplitBtn", "wbPty", "wbXterm", "wbTermTabList", "wbTermNewBtn",
+                       "wbSplitHandle", "vendor/xterm/xterm.js",
                        "vendor/xterm/addon-fit.js", "workbench.css", "src/workbench.js"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, html)
@@ -36,6 +37,9 @@ class WorkbenchTest(unittest.TestCase):
             'op: "resize"',
             "toggleSplit",
             "SPLIT_KEY",
+            "terminalId",
+            "op: \"list\"",
+            "wbSplitHandle",
             "executor: agent ? \"cli\" : \"native\"",
             "agentCmd = agent.command",
             "permission: \"review\"",
@@ -52,7 +56,7 @@ class WorkbenchTest(unittest.TestCase):
         css = (ROOT / "workbench.css").read_text("utf-8")
         for needle in (".wb-side", ".wb-tabs", ".wb-thread", ".wb-terminal",
                        ".wb-changes", ".wb-tests", ".wb-composer",
-                       ".wb-views.split", ".wb-pty",
+                       ".wb-views.split", ".wb-split-handle", ".wb-term-tab", ".wb-pty",
                        "@media (max-width: 680px)"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, css)

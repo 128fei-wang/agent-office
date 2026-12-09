@@ -2,6 +2,31 @@
 
 ## [Unreleased]
 
+## [1.49.0] - 2026-12-09
+
+### Added
+- **Terminal tabs**: each Workbench run now supports up to four independent shells. `＋` starts another PTY, tabs switch without losing the other shell, the close button stops just that process tree, and switching back replays the session buffer.
+- **Draggable split**: the Chat + current-view split now has a 6 px separator. Drag it with the pointer or use the arrow keys; the 28–72% ratio persists locally, resizes xterm live, and hides itself below 1000 px.
+- **Multi-PTY control plane**: `TerminalManager` keys sessions by terminal id and exposes list/start/input/resize/stop with `terminalId`; a request without an id resolves to the run's newest live shell. Per-run and global caps stay bounded.
+- **Isolated full check**: deep-check now runs its bridge on 8788 and `serve.py` injects that URL into test pages, so the three-round suite no longer requires stopping the installed app's 8787 bridge.
+
+### Fixed
+- Terminal tabs now use valid, keyboard-operable markup (a `tab` with a real close button); `Enter`/`Space` switches tabs and the close button no longer triggers a switch.
+- `terminalId` list includes `exitCode`, so reloaded tabs show how a shell exited.
+- The per-run cap prunes the oldest shell instead of leaving stale sessions; `stop_all()` now waits briefly and force-kills any surviving process tree on bridge exit.
+- The split divider supports double-click to restore the 50% ratio, and the ratio is clamped and persisted on both pointer and keyboard changes.
+
+### Verified
+- Live end-to-end with a temporary bridge and two real PTYs: create both, run `printf` in each, switch back to replay the first, close the second, enable split and change the ratio — **10/10 checks**.
+- `dev-workbench.html` → **51 checks**, adding terminal tabs, add/switch/close, input routing per tab, split handle visibility, keyboard ratio and pointer drag.
+- Python: `python3 -m unittest discover -s tests` → **272 tests**, `OK (skipped=1)`.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **272** Python tests and **40/40** logical browser pages.
+
+### Still not Orca-complete
+- Four shells per run is the cap; there is no pane tree or per-pane tab strip, so the layout is still Chat + one view.
+- Terminal sessions live in the bridge process and do not survive a restart; no remote/mobile runtime.
+- Chat still polls the run; continue forks a child run rather than steering in place.
+
 ## [1.48.0] - 2026-12-09
 
 ### Added
