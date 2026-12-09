@@ -6,9 +6,9 @@
 <title>Agent Office · Workbench</title>
 <meta name="description" content="Agent Office Workbench：像 Orca 一样，在同一个工作区里聊天、开终端、看改动和文件。" />
 <meta name="theme-color" content="#fafafa" />
-<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.54.0" type="image/svg+xml" />
-<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.54.0" />
-<link rel="stylesheet" href="workbench.css?v=1.54.0" />
+<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.55.0" type="image/svg+xml" />
+<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.55.0" />
+<link rel="stylesheet" href="workbench.css?v=1.55.0" />
 </head>
 <body>
 <div class="wb-app" id="wbApp">
@@ -26,6 +26,7 @@
     <button type="button" class="wb-icon" id="wbCommitBtn" title="提交" hidden>↑</button>
     <button type="button" class="wb-icon" id="wbRelatedBtn" title="相关群聊" hidden>#</button>
     <button type="button" class="wb-icon" id="wbConvSearchBtn" title="搜索群聊消息" hidden>⌕</button>
+    <button type="button" class="wb-icon" id="wbGroupBtn" title="群设置" hidden>⋯</button>
     <button type="button" class="wb-icon" id="wbSplitBtn" title="分屏" aria-pressed="true">▥</button>
     <button type="button" class="wb-icon" id="wbFilesBtn" title="文件" aria-pressed="true">▤</button>
     <button type="button" class="wb-icon" id="wbThemeBtn" title="切换主题">◐</button>
@@ -35,7 +36,7 @@
     <aside class="wb-side" id="wbSide">
       <label class="wb-search">
         <span aria-hidden="true">⌕</span>
-        <input id="wbSearch" type="search" autocomplete="off" placeholder="搜索项目或会话" />
+        <input id="wbSearch" type="search" autocomplete="off" placeholder="搜索项目、会话或消息" />
       </label>
       <div class="wb-side-label"><span>项目</span><button type="button" id="wbNewBtn2" title="新会话">＋</button></div>
       <div class="wb-projects" id="wbProjects"></div>
@@ -64,6 +65,7 @@
 
       <div class="wb-work" id="wbWork" hidden>
         <section class="wb-pane wb-chat-pane" id="wbChat">
+          <div class="wb-drop-zone" id="wbDropZone" hidden><span>松开上传到群聊</span></div>
           <div class="wb-conv-searchbar" id="wbConvSearchBar" hidden>
             <span aria-hidden="true">⌕</span>
             <input id="wbConvSearch" type="search" autocomplete="off" placeholder="搜索本群消息" />
@@ -82,8 +84,11 @@
                 <div class="wb-conv-toolrow">
                   <button type="button" class="wb-conv-tool" id="wbConvAttachBtn"
                           title="添加附件（最多 6 个，单个 25 MB）">＋ 附件</button>
+                  <button type="button" class="wb-conv-tool" id="wbConvEmojiBtn"
+                          title="插入表情" aria-expanded="false">☺</button>
                   <span class="wb-conv-toolnote" id="wbConvToolNote">最多 6 个文件 · 单个 25 MB</span>
                   <input type="file" id="wbConvFileInput" multiple hidden />
+                  <div class="wb-emoji-menu" id="wbEmojiMenu" hidden></div>
                 </div>
               </div>
               <div class="wb-composer-row">
@@ -213,9 +218,59 @@
   </section>
 </div>
 
+<div class="wb-drawer" id="wbGroupDrawer" hidden>
+  <div class="wb-drawer-backdrop" data-wb-group-close></div>
+  <aside class="wb-drawer-card" role="dialog" aria-modal="true" aria-labelledby="wbGroupDrawerTitle">
+    <header class="wb-drawer-head">
+      <span id="wbGroupDrawerTitle">GROUP SETTINGS</span>
+      <button type="button" class="wb-icon" data-wb-group-close aria-label="关闭">×</button>
+    </header>
+    <div class="wb-drawer-body">
+      <label class="wb-field"><span>群名称</span>
+        <input id="wbGroupTitle" type="text" maxlength="120" autocomplete="off" placeholder="群名称" />
+      </label>
+      <div class="wb-group-flags" id="wbGroupFlags">
+        <button type="button" id="wbGroupPinBtn">置顶</button>
+        <button type="button" id="wbGroupMuteBtn">静音</button>
+      </div>
+      <div class="wb-group-members-head"><b>成员</b><i id="wbGroupMemberCount">—</i></div>
+      <div class="wb-group-members" id="wbGroupMembers"></div>
+      <p class="wb-group-note" id="wbGroupMemberNote" hidden></p>
+      <p class="wb-group-note" id="wbGroupStatus"></p>
+      <div class="wb-group-actions">
+        <button type="button" class="wb-primary" id="wbGroupSaveBtn">保存</button>
+        <button type="button" id="wbGroupSearchBtn">搜索消息</button>
+        <button type="button" id="wbGroupNewBtn">新建群聊</button>
+        <button type="button" class="danger" id="wbGroupDeleteBtn" hidden>删除群聊</button>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<div class="wb-modal" id="wbGroupModal" hidden>
+  <div class="wb-modal-backdrop" data-wb-group-modal-close></div>
+  <section class="wb-modal-card" role="dialog" aria-modal="true" aria-labelledby="wbGroupModalTitle">
+    <button type="button" class="wb-modal-close" data-wb-group-modal-close aria-label="关闭">×</button>
+    <span class="wb-modal-kicker">NEW GROUP</span>
+    <h2 id="wbGroupModalTitle">新建群聊</h2>
+    <p class="wb-modal-sub">选择一个名称和参与 Agent。群聊在工作台里与代码会话并列，可置顶、静音、搜索。</p>
+    <label class="wb-field"><span>群名称</span>
+      <input id="wbNewGroupTitle" type="text" maxlength="120" autocomplete="off" placeholder="例如：结账页交付群" />
+    </label>
+    <div class="wb-field"><span>参与 Agent</span>
+      <div class="wb-group-members" id="wbNewGroupMembers"></div>
+    </div>
+    <p class="wb-modal-error" id="wbNewGroupError" hidden></p>
+    <div class="wb-modal-actions">
+      <button type="button" class="wb-action ghost" data-wb-group-modal-close>取消</button>
+      <button type="button" class="wb-primary" id="wbCreateGroupBtn">创建群聊</button>
+    </div>
+  </section>
+</div>
+
 <div class="wb-toast" id="wbToast" role="status" aria-live="polite"></div>
-<script src="vendor/xterm/xterm.js?v=1.54.0"></script>
-<script src="vendor/xterm/addon-fit.js?v=1.54.0"></script>
-<script src="src/workbench.js?v=1.54.0"></script>
+<script src="vendor/xterm/xterm.js?v=1.55.0"></script>
+<script src="vendor/xterm/addon-fit.js?v=1.55.0"></script>
+<script src="src/workbench.js?v=1.55.0"></script>
 </body>
 </html>

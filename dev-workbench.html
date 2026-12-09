@@ -157,6 +157,58 @@
     check('new session selected',(api.state.selectedId||'')==='cr-demo-new');
     check('new session tab added',$$('[data-wb-open-tab]').some(el=>el.getAttribute('data-wb-open-tab')==='run:cr-demo-new'));
 
+    $('[data-wb-conv="conv-team"]').click();await wait(350);
+    check('team chat opens',api.state.activeType==='conv'&&(api.state.conversation||{}).id==='conv-team');
+    check('group settings button',!$('#wbGroupBtn').hidden);
+    $('#wbGroupBtn').click();await wait(250);
+    check('group drawer opens',!$('#wbGroupDrawer').hidden&&$('#wbGroupTitle').value==='交付小队');
+    check('editable group members',$$('#wbGroupMembers input[type="checkbox"]').length>=2);
+    $('#wbGroupTitle').value='交付小队 v2';
+    const memberBoxes=$$('#wbGroupMembers input[type="checkbox"]');
+    const unchecked=memberBoxes.find(box=>!box.checked);if(unchecked)unchecked.checked=true;
+    $('#wbGroupSaveBtn').click();await wait(350);
+    check('group settings payload',(w.__wbConversationPatch||{}).body&&w.__wbConversationPatch.body.title==='交付小队 v2'&&(w.__wbConversationPatch.body.memberIds||[]).length===2);
+    check('group members saved',(api.state.conversation||{}).members.length===2);
+    $('[data-wb-group-close]').click();await wait(100);
+    check('group drawer closes',$('#wbGroupDrawer').hidden);
+
+    $('#wbSearch').value='PO box';$('#wbSearch').dispatchEvent(new w.Event('input',{bubbles:true}));
+    await wait(600);
+    check('global message search',$$('[data-wb-search-msg]').length>=1&&!!$('.wb-search-result mark'));
+    $('[data-wb-search-msg]').click();await wait(400);
+    check('search result opens message',api.state.activeType==='conv'&&(api.state.convFocusId||'')!=='');
+    $('#wbSearch').value='';$('#wbSearch').dispatchEvent(new w.Event('input',{bubbles:true}));await wait(120);
+    $('[data-wb-conv="conv-demo"]').click();await wait(300);
+
+    $('#wbConvEmojiBtn').click();await wait(80);
+    check('emoji menu opens',!$('#wbEmojiMenu').hidden&&$$('[data-wb-emoji]').length>=8);
+    $('[data-wb-emoji]').click();await wait(80);
+    check('emoji inserted',($('#wbDraft').value||'').length>0&&$('#wbEmojiMenu').hidden);
+    $('#wbDraft').value='';$('#wbDraft').dispatchEvent(new w.Event('input',{bubbles:true}));
+
+    const dropData=new w.DataTransfer();
+    dropData.items.add(new w.File(['dropped'],'drop.txt',{type:'text/plain'}));
+    $('#wbChat').dispatchEvent(new w.DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dropData}));
+    await wait(300);
+    check('drop upload chip',/drop\.txt/.test($('#wbConvFiles').textContent||''));
+    $('[data-wb-file-remove]').click();await wait(120);
+    check('drop chip removed',api.state.convFiles.length===0);
+
+    $('[data-wb-group-new]').click();await wait(300);
+    check('new group modal',!$('#wbGroupModal').hidden&&$$('#wbNewGroupMembers input[type="checkbox"]').length>=2);
+    $('#wbNewGroupTitle').value='评审小队';
+    $$('#wbNewGroupMembers input[type="checkbox"]')[0].checked=true;
+    $('#wbCreateGroupBtn').click();await wait(500);
+    check('group create payload',(w.__wbConversationCreate||{}).body&&w.__wbConversationCreate.body.title==='评审小队'&&(w.__wbConversationCreate.body.memberIds||[]).length===1);
+    check('created group opens',api.state.activeType==='conv'&&(api.state.conversation||{}).title==='评审小队');
+    $('#wbGroupBtn').click();await wait(200);
+    $('#wbGroupDeleteBtn').click();await wait(120);
+    $('#wbGroupDeleteBtn').click();await wait(500);
+    check('group deleted',(w.__wbConversationDelete||'')===(w.__wbConversationCreate||{}).conversation.id&&!api.state.conversations.some(row=>row.id===w.__wbConversationDelete));
+
+    $$('[data-wb-open-tab]').find(el=>el.getAttribute('data-wb-open-tab')==='run:cr-demo-new').click();await wait(300);
+    check('back to run for mobile',api.state.activeType==='run'&&(api.state.detail||{}).id==='cr-demo-new');
+
     f.style.width='430px';f.style.height='900px';await wait(450);
     check('mobile main fits',!!$('.wb-app')&&$('.wb-app').getBoundingClientRect().width<=431,
       Math.round($('.wb-app').getBoundingClientRect().width)+'px');

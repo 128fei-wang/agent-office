@@ -6110,6 +6110,26 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self.send_json({"mission": mission})
                 return
+            if path == "/conversations/search":
+                query = (qs.get("q") or [""])[0].strip()
+                try:
+                    limit = int((qs.get("limit") or ["30"])[0])
+                except ValueError:
+                    limit = 30
+                limit = max(1, min(50, limit))
+                results = []
+                with MISSION_STORE.lock:
+                    matches = MISSION_STORE.search_messages(query, limit * 2)
+                for row in matches:
+                    conversation = MISSION_STORE.find_conversation(
+                        str((row.get("conversation") or {}).get("id") or ""))
+                    if not conversation or not self._can_read_conversation(conversation):
+                        continue
+                    results.append(row)
+                    if len(results) >= limit:
+                        break
+                self.send_json({"query": query, "results": results})
+                return
             if path.startswith("/conversations/") and path.endswith("/messages"):
                 parts = path.split("/")
                 if len(parts) == 4:
@@ -6950,7 +6970,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 with MISSION_STORE.lock:
                     conversation = MISSION_STORE.update_conversation(
-                        path.split("/")[2], body)
+                        path.split("/")[2], body, mission_agent_directory())
             except missions.MissionError as exc:
                 self.send_json({"error": str(exc), "code": exc.code}, exc.status)
                 return

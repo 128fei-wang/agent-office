@@ -569,6 +569,18 @@ class BridgeTest(unittest.TestCase):
         status, bad = self.request(
             "/conversations/%s" % conversation["id"], "PATCH", {"readSeq": "nope"})
         self.assertEqual(status, 400, bad)
+        status, found = self.request(
+            "/conversations/search?q=" + urllib.parse.quote("hello"))
+        self.assertEqual(status, 200, found)
+        self.assertTrue(any(row["conversation"]["id"] == conversation["id"]
+                            for row in found["results"]))
+        third = next((a["id"] for a in directory["agents"] if a["id"] not in members), "")
+        self.assertTrue(third)
+        status, grown = self.request(
+            "/conversations/%s" % conversation["id"], "PATCH",
+            {"memberIds": members + [third]})
+        self.assertEqual(status, 200, grown)
+        self.assertIn(third, [m["id"] for m in grown["conversation"]["members"]])
         self.request("/conversations/%s" % conversation["id"], "DELETE")
 
     def test_mission_group_chat_replies_during_active_autorun(self):

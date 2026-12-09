@@ -2355,6 +2355,32 @@ class MissionStore:
                 if m.get("conversationId") == conversation_id and int(m.get("seq") or 0) > since]
         return [self.public_message(m) for m in rows]
 
+    def search_messages(self, query, limit=40):
+        needle = _text(query, 200).lower()
+        if not needle:
+            return []
+        try:
+            limit = max(1, min(100, int(limit)))
+        except (TypeError, ValueError):
+            limit = 40
+        results = []
+        for message in reversed(self.data["messages"]):
+            text = str(message.get("text") or "")
+            haystack = (text + " " + str(message.get("senderName") or "")).lower()
+            if needle not in haystack:
+                continue
+            conversation = self.find_conversation(message.get("conversationId") or "")
+            if not conversation:
+                continue
+            results.append({
+                "message": self.public_message(message),
+                "conversation": {key: conversation.get(key) for key in (
+                    "id", "title", "kind", "missionId")},
+            })
+            if len(results) >= limit:
+                break
+        return results
+
     # ---------------------------------------------------------- conversations
 
     def create_conversation(self, body, directory):
@@ -2862,7 +2888,7 @@ class MissionStore:
         self._save()
         return self.public_mission(mission, summary=True)
 
-    def update_conversation(self, conversation_id, body):
+    def update_conversation(self, conversation_id, body, directory=None):
         conversation = self.find_conversation(conversation_id)
         if not conversation:
             raise MissionError("conversation not found", "not_found", 404)
@@ -2877,6 +2903,25 @@ class MissionStore:
                 conversation["title"] = "# " + title
             else:
                 conversation["title"] = title
+        if "memberIds" in body:
+            if conversation.get("missionId"):
+                raise MissionError("mission group members follow the mission",
+                                   "mission_members", 409)
+            if directory is None:
+                raise MissionError("member updates need the agent directory",
+                                   "no_directory", 400)
+            member_ids = _list(body.get("memberIds"))
+            by_id = {agent["id"]: agent for agent in directory}
+            existing = {member.get("id"): member
+                        for member in conversation.get("members") or []}
+            members = [by_id.get(item) or existing.get(item) for item in member_ids]
+            members = [member for member in members if member]
+            if not members:
+                raise MissionError("choose at least one agent", "no_members", 400)
+            if conversation.get("kind") == "direct" and len(members) != 1:
+                raise MissionError("direct chat needs exactly one agent", "bad_members", 400)
+            conversation["members"] = members
+            conversation["updatedAt"] = now_iso()
         if "pinned" in body:
             conversation["pinned"] = bool(body.get("pinned"))
         if "muted" in body:

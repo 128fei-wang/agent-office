@@ -16,6 +16,9 @@ class WorkbenchTest(unittest.TestCase):
                        "wbSplitHandle", "wbThemeBtn", "wbConvView", "vendor/xterm/xterm.js",
                        "wbConvSearchBar", "wbConvSearch", "wbConvTools", "wbConvQuote",
                        "wbConvFiles", "wbConvAttachBtn", "wbConvFileInput",
+                       "wbGroupBtn", "wbGroupDrawer", "wbGroupTitle", "wbGroupMembers",
+                       "wbGroupModal", "wbNewGroupTitle", "wbCreateGroupBtn",
+                       "wbEmojiMenu", "wbDropZone",
                        "vendor/xterm/addon-fit.js", "workbench.css", "src/workbench.js"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, html)
@@ -40,17 +43,27 @@ class WorkbenchTest(unittest.TestCase):
             '"/messages?since="',
             '"/approvals"',
             '/resolve',
+            '"/missions/agents"',
+            '"/conversations/search',
             "loadConversation",
             "sendConversationMessage",
             "loadConversationApprovals",
             "resolveConversationApproval",
             "handleConversationFiles",
             "applyConversationSearch",
+            "queueGlobalSearch",
             "renderConvTools",
+            "openGroupDrawer",
+            "saveGroupSettings",
+            "createNewGroup",
+            "deleteCurrentGroup",
+            "memberIds",
             "attachmentIds",
             "X-Filename",
             'searchParams.set("session"',
             "data-wb-msg-quote",
+            "data-wb-search-msg",
+            "data-wb-emoji",
             "data-wb-conv-pin",
             "data-wb-conv-mute",
             "data-wb-approve",
@@ -85,6 +98,8 @@ class WorkbenchTest(unittest.TestCase):
                        ".wb-conv-row", ".wb-conv-info", ".wb-conv-msg",
                        ".wb-conv-searchbar", ".wb-conv-file", ".wb-conv-quote-msg",
                        ".wb-conv-approval", ".wb-conv-attach-file",
+                       ".wb-search-result", ".wb-drawer", ".wb-group-members",
+                       ".wb-emoji-menu", ".wb-drop-zone",
                        "@media (max-width: 720px)"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, css)

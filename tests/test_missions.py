@@ -456,6 +456,26 @@ class MissionTest(unittest.TestCase):
             self.store.post_message(group["id"], {
                 "senderId": "ext-not-a-member", "senderType": "agent", "text": "nope",
             })
+        self.store.post_message(group["id"], {
+            "senderId": "boss", "senderType": "boss", "type": "text",
+            "text": "searchable deploy needle",
+        })
+        found = self.store.search_messages("needle")
+        self.assertTrue(found)
+        self.assertEqual(found[0]["conversation"]["id"], group["id"])
+        self.assertIn("needle", found[0]["message"]["text"])
+        with self.assertRaises(missions.MissionError):
+            self.store.update_conversation(group["id"], {"memberIds": ["ext-test"]})
+        updated_members = self.store.update_conversation(
+            group["id"], {"memberIds": [agent["id"], "ext-test"]}, self.directory)
+        self.assertEqual({m["id"] for m in updated_members["members"]},
+                         {agent["id"], "ext-test"})
+        with self.assertRaises(missions.MissionError):
+            self.store.update_conversation(group["id"], {"memberIds": []}, self.directory)
+        with self.assertRaises(missions.MissionError):
+            self.store.update_conversation(direct["id"],
+                                           {"memberIds": ["ext-test", "msn-qa"]},
+                                           self.directory)
         self.assertTrue(self.store.delete_conversation(group["id"]))
         self.assertTrue(self.store.delete_conversation(direct["id"]))
 

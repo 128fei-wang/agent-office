@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.55.0] - 2026-12-09
+
+### Group management, inside the Workbench
+- **Group settings drawer**: the conv top bar now has a `⋯` control that opens a drawer with rename, pin/mute, the member list, search, new group and delete. It works on mobile too, where the right info pane is hidden.
+- **Create group**: the sidebar 群聊 header `＋` and the drawer’s 新建群聊 button open a modal with a name and agent checkboxes. Creation calls `POST /conversations` and opens the new typed tab immediately.
+- **Member management**: ad-hoc group members can be added or removed with checkboxes; saving sends `memberIds` through `PATCH /conversations/<id>`. Mission groups stay read-only because their members follow task assignment; imported/unresolved members are preserved server-side when a group is saved.
+- **Cross-conversation search**: typing in the sidebar search now also queries `GET /conversations/search?q=`, returning snippets from all readable conversations with highlighted matches. Clicking a result opens that conversation and scrolls to the message, including messages older than the normal last-80 window.
+- **Upload without the picker**: drag files onto the chat or paste files/images into the composer; both use the existing 6-file / 25 MB attachment flow. A compact emoji picker inserts emoji at the cursor.
+- **Delete**: ad-hoc groups can be deleted with a two-step confirm; mission groups refuse deletion (they are deleted with the mission).
+
+### Verified
+- `dev-workbench.html` → **116 checks**, adding group settings drawer, editable members + save payload, group creation, group deletion, cross-conversation search + jump, emoji insertion, drag-and-drop upload and the mobile-safe run return.
+- Python: `python3 -m unittest discover -s tests` → **273 tests**, `OK (skipped=1)`; added search and member PATCH assertions.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **273** Python tests and **40/40** logical browser pages.
+
+### Still not Orca-complete
+- Message edit/delete and reactions are not added: rewriting or removing a message changes the agents’ shared context, so it needs revision/tombstone semantics rather than a destructive button.
+- Native window chrome, a full code editor and arbitrary pane trees remain out of scope.
+
 ## [1.54.0] - 2026-12-09
 
 ### Group chat, fully in the Workbench
