@@ -66,6 +66,20 @@
     check('sent attachment rendered',/patch\.diff/.test($('#wbThread').textContent||''));
     await wait(2300);
     check('group agent reply',/收到，我继续处理/.test($('#wbThread').textContent||''));
+    const ownMessage=api.state.convMessages.filter(m=>m.senderType==='boss'&&m.type==='text').slice(-1)[0];
+    check('own message found',!!ownMessage);
+    $('[data-wb-msg-edit="'+ownMessage.id+'"]').click();await wait(150);
+    check('edit box opens',!!$('#wbEditDraft')&&$('#wbEditDraft').value.indexOf('收到，继续补测试')>=0);
+    $('#wbEditDraft').value='收到，继续补测试（已修订）';
+    $('[data-wb-edit-save]').click();await wait(300);
+    check('message edited',(w.__wbMessageEdit||{}).text==='收到，继续补测试（已修订）'&&/已修订/.test($('#wbThread').textContent||'')&&/已编辑/.test($('#wbThread').textContent||''));
+    $('[data-wb-msg-react="cmsg-3"]').click();await wait(100);
+    check('reaction menu opens',!$('#wbReactionMenu').hidden);
+    $('[data-wb-reaction-emoji]').click();await wait(250);
+    check('reaction added',/👍/.test($('#wbThread').textContent||'')&&Object.keys(((api.state.convMessages.find(m=>m.id==='cmsg-3')||{}).reactions)||{}).indexOf('👍')>=0);
+    $('[data-wb-msg-delete="'+ownMessage.id+'"]').click();await wait(120);
+    $('[data-wb-msg-delete="'+ownMessage.id+'"]').click();await wait(300);
+    check('message tombstoned',(w.__wbMessageDelete===ownMessage.id)&&/消息已删除/.test($('#wbThread').textContent||''));
     $('#wbRelatedBtn').click();await wait(350);
     check('related run opens',api.state.activeType==='run'&&(api.state.detail||{}).id==='cr-demo-01');
     await wait(500);
@@ -205,6 +219,22 @@
     $('#wbGroupDeleteBtn').click();await wait(120);
     $('#wbGroupDeleteBtn').click();await wait(500);
     check('group deleted',(w.__wbConversationDelete||'')===(w.__wbConversationCreate||{}).conversation.id&&!api.state.conversations.some(row=>row.id===w.__wbConversationDelete));
+
+    $('[data-wb-group-new]').click();await wait(250);
+    $('[data-wb-new-kind="direct"]').click();await wait(120);
+    check('direct mode',/新建私聊/.test($('#wbGroupModalTitle').textContent||''));
+    const directBoxes=$$('#wbNewGroupMembers input[type="checkbox"]');
+    directBoxes[1].checked=true;directBoxes[1].dispatchEvent(new w.Event('change',{bubbles:true}));
+    if(directBoxes[2]){directBoxes[2].checked=true;directBoxes[2].dispatchEvent(new w.Event('change',{bubbles:true}));}
+    check('direct single select',$$('#wbNewGroupMembers input[type="checkbox"]:checked').length===1);
+    $('#wbCreateGroupBtn').click();await wait(450);
+    check('direct created',(w.__wbConversationCreate||{}).body&&w.__wbConversationCreate.body.kind==='direct'&&(w.__wbConversationCreate.body.memberIds||[]).length===1&&(api.state.conversation||{}).kind==='direct');
+    $('#wbGroupBtn').click();await wait(200);
+    check('direct drawer open',!$('#wbGroupDrawer').hidden&&!$('#wbGroupDeleteBtn').hidden);
+    const directDeleteBtn=$('#wbGroupDeleteBtn');directDeleteBtn.click();await wait(120);
+    check('direct delete armed',!!api.state.groupDeleteArmed);
+    directDeleteBtn.click();await wait(400);
+    check('direct deleted',(w.__wbConversationDelete||'')===(w.__wbConversationCreate||{}).conversation.id);
 
     $$('[data-wb-open-tab]').find(el=>el.getAttribute('data-wb-open-tab')==='run:cr-demo-new').click();await wait(300);
     check('back to run for mobile',api.state.activeType==='run'&&(api.state.detail||{}).id==='cr-demo-new');

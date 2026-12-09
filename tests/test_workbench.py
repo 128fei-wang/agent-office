@@ -18,7 +18,7 @@ class WorkbenchTest(unittest.TestCase):
                        "wbConvFiles", "wbConvAttachBtn", "wbConvFileInput",
                        "wbGroupBtn", "wbGroupDrawer", "wbGroupTitle", "wbGroupMembers",
                        "wbGroupModal", "wbNewGroupTitle", "wbCreateGroupBtn",
-                       "wbEmojiMenu", "wbDropZone",
+                       "wbEmojiMenu", "wbDropZone", "wbReactionMenu", "wbNewGroupKind",
                        "vendor/xterm/addon-fit.js", "workbench.css", "src/workbench.js"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, html)
@@ -61,6 +61,15 @@ class WorkbenchTest(unittest.TestCase):
             "attachmentIds",
             "X-Filename",
             'searchParams.set("session"',
+            "saveMessageEdit",
+            "deleteConversationMessage",
+            "toggleMessageReaction",
+            "renderNewGroupKind",
+            "data-wb-msg-edit",
+            "data-wb-msg-delete",
+            "data-wb-msg-react",
+            "/react",
+            "data-wb-new-kind",
             "data-wb-msg-quote",
             "data-wb-search-msg",
             "data-wb-emoji",
@@ -99,7 +108,8 @@ class WorkbenchTest(unittest.TestCase):
                        ".wb-conv-searchbar", ".wb-conv-file", ".wb-conv-quote-msg",
                        ".wb-conv-approval", ".wb-conv-attach-file",
                        ".wb-search-result", ".wb-drawer", ".wb-group-members",
-                       ".wb-emoji-menu", ".wb-drop-zone",
+                       ".wb-emoji-menu", ".wb-drop-zone", ".wb-reaction",
+                       ".wb-edit-box", ".wb-conv-tombstone", ".wb-group-kind",
                        "@media (max-width: 720px)"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, css)

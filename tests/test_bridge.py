@@ -581,6 +581,32 @@ class BridgeTest(unittest.TestCase):
             {"memberIds": members + [third]})
         self.assertEqual(status, 200, grown)
         self.assertIn(third, [m["id"] for m in grown["conversation"]["members"]])
+        status, editable = self.request(
+            "/conversations/%s/messages" % conversation["id"], "POST",
+            {"senderId": "boss", "senderType": "boss", "type": "text",
+             "text": "original wording"})
+        self.assertEqual(status, 201, editable)
+        message_id = editable["message"]["id"]
+        status, edited = self.request(
+            "/conversations/%s/messages/%s" % (conversation["id"], message_id),
+            "PATCH", {"text": "revised wording"})
+        self.assertEqual(status, 200, edited)
+        self.assertEqual(edited["message"]["text"], "revised wording")
+        status, reacted = self.request(
+            "/conversations/%s/messages/%s/react" % (conversation["id"], message_id),
+            "POST", {"emoji": "👍"})
+        self.assertEqual(status, 200, reacted)
+        self.assertIn("👍", reacted["message"]["reactions"])
+        status, forbidden = self.request(
+            "/conversations/%s/messages/%s" % (conversation["id"], reply["message"]["id"]),
+            "PATCH", {"text": "rewrite agent reply"})
+        self.assertEqual(status, 403, forbidden)
+        status, removed = self.request(
+            "/conversations/%s/messages/%s" % (conversation["id"], message_id),
+            "DELETE")
+        self.assertEqual(status, 200, removed)
+        self.assertTrue(removed["message"]["deleted"])
+        self.assertEqual(removed["message"]["text"], "")
         self.request("/conversations/%s" % conversation["id"], "DELETE")
 
     def test_mission_group_chat_replies_during_active_autorun(self):

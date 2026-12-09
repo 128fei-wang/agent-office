@@ -434,7 +434,7 @@ class MissionTest(unittest.TestCase):
         self.assertEqual(message["text"], "hello")
         self.assertEqual(self.store.get_conversation(group["id"])["unreadCount"], 0)
         agent = next(m for m in group["members"])
-        self.store.post_message(group["id"], {
+        agent_message = self.store.post_message(group["id"], {
             "senderId": agent["id"], "senderType": "agent", "type": "text", "text": "reply",
         })
         unread = self.store.get_conversation(group["id"])
@@ -476,6 +476,29 @@ class MissionTest(unittest.TestCase):
             self.store.update_conversation(direct["id"],
                                            {"memberIds": ["ext-test", "msn-qa"]},
                                            self.directory)
+        editable = self.store.post_message(group["id"], {
+            "senderId": "boss", "senderType": "boss", "type": "text",
+            "text": "original wording",
+        })
+        edited = self.store.edit_message(editable["id"], {"text": "revised wording"})
+        self.assertEqual(edited["text"], "revised wording")
+        self.assertTrue(edited["editedAt"])
+        self.assertNotIn("edits", edited)
+        self.assertTrue(self.store.search_messages("revised"))
+        with self.assertRaises(missions.MissionError):
+            self.store.edit_message(agent_message["id"], {"text": "rewritten"})
+        reacted = self.store.react_message(editable["id"], {"emoji": "👍"})
+        self.assertEqual([row["id"] for row in reacted["reactions"]["👍"]], ["boss"])
+        reacted = self.store.react_message(editable["id"], {"emoji": "👍"})
+        self.assertNotIn("👍", reacted["reactions"])
+        deleted = self.store.delete_message(editable["id"])
+        self.assertTrue(deleted["deleted"])
+        self.assertEqual(deleted["text"], "")
+        self.assertEqual(self.store.search_messages("revised"), [])
+        self.assertEqual(self.store.get_conversation(group["id"])["lastMessage"]["text"],
+                         "消息已删除")
+        with self.assertRaises(missions.MissionError):
+            self.store.edit_message(editable["id"], {"text": "late edit"})
         self.assertTrue(self.store.delete_conversation(group["id"]))
         self.assertTrue(self.store.delete_conversation(direct["id"]))
 

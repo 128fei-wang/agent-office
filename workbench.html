@@ -6,9 +6,9 @@
 <title>Agent Office · Workbench</title>
 <meta name="description" content="Agent Office Workbench：像 Orca 一样，在同一个工作区里聊天、开终端、看改动和文件。" />
 <meta name="theme-color" content="#fafafa" />
-<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.55.0" type="image/svg+xml" />
-<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.55.0" />
-<link rel="stylesheet" href="workbench.css?v=1.55.0" />
+<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.56.0" type="image/svg+xml" />
+<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.56.0" />
+<link rel="stylesheet" href="workbench.css?v=1.56.0" />
 </head>
 <body>
 <div class="wb-app" id="wbApp">
@@ -251,10 +251,14 @@
   <div class="wb-modal-backdrop" data-wb-group-modal-close></div>
   <section class="wb-modal-card" role="dialog" aria-modal="true" aria-labelledby="wbGroupModalTitle">
     <button type="button" class="wb-modal-close" data-wb-group-modal-close aria-label="关闭">×</button>
-    <span class="wb-modal-kicker">NEW GROUP</span>
+    <span class="wb-modal-kicker" id="wbGroupModalKicker">NEW GROUP</span>
     <h2 id="wbGroupModalTitle">新建群聊</h2>
-    <p class="wb-modal-sub">选择一个名称和参与 Agent。群聊在工作台里与代码会话并列，可置顶、静音、搜索。</p>
-    <label class="wb-field"><span>群名称</span>
+    <p class="wb-modal-sub" id="wbGroupModalSub">选择一个名称和参与 Agent。群聊在工作台里与代码会话并列，可置顶、静音、搜索。</p>
+    <div class="wb-group-kind" id="wbNewGroupKind">
+      <button type="button" data-wb-new-kind="group" class="active">群聊</button>
+      <button type="button" data-wb-new-kind="direct">私聊</button>
+    </div>
+    <label class="wb-field"><span id="wbNewGroupTitleLabel">群名称</span>
       <input id="wbNewGroupTitle" type="text" maxlength="120" autocomplete="off" placeholder="例如：结账页交付群" />
     </label>
     <div class="wb-field"><span>参与 Agent</span>
@@ -268,9 +272,10 @@
   </section>
 </div>
 
+<div class="wb-reaction-menu" id="wbReactionMenu" hidden></div>
 <div class="wb-toast" id="wbToast" role="status" aria-live="polite"></div>
-<script src="vendor/xterm/xterm.js?v=1.55.0"></script>
-<script src="vendor/xterm/addon-fit.js?v=1.55.0"></script>
-<script src="src/workbench.js?v=1.55.0"></script>
+<script src="vendor/xterm/xterm.js?v=1.56.0"></script>
+<script src="vendor/xterm/addon-fit.js?v=1.56.0"></script>
+<script src="src/workbench.js?v=1.56.0"></script>
 </body>
 </html>

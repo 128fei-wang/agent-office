@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.56.0] - 2026-12-09
+
+### Message revisions and reactions
+- **Edit own messages**: boss text messages expose a pencil action. Editing keeps up to 20 internal revisions, sets `editedAt`, updates the text in place and shows 已编辑. Agents’ and system messages are immutable, so reports and approvals cannot be rewritten after the fact.
+- **Delete as tombstone**: boss text messages can be deleted with a two-step confirm. The message becomes a 消息已删除 tombstone; text, meta, attachments and reactions are no longer returned by the API. Search skips deleted messages. Deleting is not a physical rewrite of agent history.
+- **Reactions**: messages render emoji reaction chips with counts and a mine state. The `☺` action opens a reaction picker; clicking a chip toggles the boss reaction. Messages without reactions keep a clean layout.
+- **Direct chats**: the new-conversation modal now has 群聊 / 私聊 modes. Direct mode enforces exactly one agent and lets the title stay empty, using the agent name.
+- **API**: `PATCH/DELETE /conversations/<id>/messages/<messageId>` and `POST /conversations/<id>/messages/<messageId>/react`. All are browser-session writes; only boss text messages can be edited or deleted.
+
+### Verified
+- `dev-workbench.html` → **128 checks**, adding edit box/save + 已编辑 marker, tombstone, reaction picker/chip, direct-mode single select and direct-chat create/delete.
+- Python: `python3 -m unittest discover -s tests` → **273 tests**, `OK (skipped=1)`; added message revision, tombstone search skip and reaction assertions.
+- Browser: **40/40** logical pages (deep-check rounds).
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **273** Python tests and **40/40** logical browser pages.
+
+### Still not Orca-complete
+- Group avatar/announcement, member role permissions and message branching are not implemented; edit history is stored for audit but not shown as a revision UI.
+- Reactions are boss-only; agents cannot react via MCP yet.
+
 ## [1.55.0] - 2026-12-09
 
 ### Group management, inside the Workbench

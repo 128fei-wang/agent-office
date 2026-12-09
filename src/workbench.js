@@ -13,6 +13,7 @@
   const MAX_TERMINALS = 4;
   const MAX_CONV_FILES = 6;
   const MAX_FILE_BYTES = 25 * 1024 * 1024;
+  const REACTION_EMOJIS = ["👍", "🎉", "✅", "👀", "❤️", "🔥", "🙏", "😄"];
   const EMOJIS = ["👍", "🙏", "🎉", "✅", "🔥", "💡", "🚀", "👀",
     "😀", "😅", "😂", "🙂", "😮", "😢", "😡", "🤔",
     "❤️", "💯", "⚠️", "📌", "📎", "🧪", "🛠️", "📦",
@@ -84,6 +85,11 @@
     groupDeleteArmed: 0,
     emojiOpen: false,
     dragDepth: 0,
+    convEditingId: "",
+    convDeleteArmed: "",
+    convDeleteTimer: null,
+    reactionTarget: "",
+    newGroupKind: "group",
     convTimer: null,
     runDetails: {},
     detailLoaded: {},
@@ -445,7 +451,7 @@
       const results = [];
       if (needle) {
         (state.selftestConvMessages || []).slice().reverse().forEach(function (message) {
-          if (results.length >= limit) return;
+          if (results.length >= limit || message.deleted) return;
           const haystack = (String(message.text || "") + " " +
             String(message.senderName || "")).toLowerCase();
           if (haystack.indexOf(needle) < 0) return;
@@ -489,7 +495,7 @@
       const pathname = path.split("?")[0];
       const parts = pathname.split("/");
       const id = parts[2] || "";
-      if (method === "DELETE") {
+      if (method === "DELETE" && parts[3] !== "messages") {
         state.selftestConversations = (state.selftestConversations || [])
           .filter(function (row) { return row.id !== id; });
         state.selftestConvMessages = (state.selftestConvMessages || [])
@@ -501,6 +507,47 @@
         return row.id === id;
       });
       if (!conv) throw new Error("selftest: conversation not found");
+      if (parts[3] === "messages" && parts[4]) {
+        const message = (state.selftestConvMessages || []).find(function (msg) {
+          return msg.id === parts[4];
+        });
+        if (!message) throw new Error("selftest: message not found");
+        if (parts[5] === "react" && method === "POST") {
+          const body = JSON.parse((options && options.body) || "{}");
+          const emoji = body.emoji || "";
+          const reactions = message.reactions || {};
+          const rows = Array.isArray(reactions[emoji]) ? reactions[emoji].slice() : [];
+          const mine = rows.some(function (row) { return row.id === "boss"; });
+          if (mine) {
+            rows.splice(0, rows.length,
+              ...rows.filter(function (row) { return row.id !== "boss"; }));
+          } else {
+            rows.push({ id: "boss", name: "老板" });
+          }
+          if (rows.length) reactions[emoji] = rows;
+          else delete reactions[emoji];
+          message.reactions = reactions;
+          window.__wbMessageReact = { id: message.id, emoji: emoji };
+          return { ok: true, message: message };
+        }
+        if (method === "PATCH") {
+          const body = JSON.parse((options && options.body) || "{}");
+          message.text = body.text || "";
+          message.editedAt = new Date().toISOString();
+          window.__wbMessageEdit = { id: message.id, text: message.text };
+          return { ok: true, message: message };
+        }
+        if (method === "DELETE") {
+          message.deleted = true;
+          message.deletedAt = new Date().toISOString();
+          message.text = "";
+          message.meta = {};
+          message.attachments = [];
+          message.reactions = {};
+          window.__wbMessageDelete = message.id;
+          return { ok: true, message: message };
+        }
+      }
       if (pathname.endsWith("/messages") && method === "GET") {
         const query = new URLSearchParams(path.split("?")[1] || "");
         const since = Number(query.get("since") || 0) || 0;
@@ -920,6 +967,146 @@
         }
       }
     }, 260);
+  }
+
+  function replaceConversationMessage(message) {
+    if (!message || !message.id) return;
+    const index = state.convMessages.findIndex(function (row) {
+      return row.id === message.id;
+    });
+    if (index >= 0) state.convMessages[index] = message;
+  }
+
+  function updateConversationPreview(message) {
+    if (!message) return;
+    const row = conversationById(message.conversationId ||
+      (state.conversation && state.conversation.id));
+    if (!row) return;
+    if (row.lastMessage && row.lastMessage.id === message.id) {
+      row.lastMessage.text = message.deleted ? "消息已删除" : String(message.text || "");
+      row.lastMessage.senderType = message.senderType;
+      row.lastMessage.attachmentCount = message.deleted ? 0 :
+        (message.attachments || []).length;
+    }
+    state.projectsKey = "";
+    renderSidebar();
+  }
+
+  function startMessageEdit(id) {
+    const message = messageById(id);
+    if (!message || message.senderType !== "boss" || message.deleted ||
+        message.type !== "text") return;
+    state.convEditingId = id;
+    state.lastChatKey = "";
+    renderConversationChat();
+  }
+
+  function cancelMessageEdit() {
+    state.convEditingId = "";
+    state.lastChatKey = "";
+    renderConversationChat();
+  }
+
+  async function saveMessageEdit(id) {
+    const message = messageById(id);
+    const editor = $("wbEditDraft");
+    if (!message || !editor) return;
+    const text = String(editor.value || "").trim();
+    if (!text) { toast("消息不能为空"); return; }
+    const convId = message.conversationId || (state.conversation && state.conversation.id);
+    try {
+      const data = await api("/conversations/" + encodeURIComponent(convId) +
+        "/messages/" + encodeURIComponent(id), {
+        method: "PATCH", body: JSON.stringify({ text: text })
+      }, 12000);
+      if (data.message) {
+        replaceConversationMessage(data.message);
+        updateConversationPreview(data.message);
+      }
+      state.convEditingId = "";
+      state.lastChatKey = "";
+      renderConversationChat();
+      renderConversationInfo();
+      toast("消息已更新");
+    } catch (err) {
+      toast("更新失败 · " + (err.message || err));
+    }
+  }
+
+  async function deleteConversationMessage(id) {
+    const message = messageById(id);
+    if (!message || message.senderType !== "boss" || message.type !== "text") return;
+    if (state.convDeleteArmed !== id) {
+      state.convDeleteArmed = id;
+      if (state.convDeleteTimer) window.clearTimeout(state.convDeleteTimer);
+      state.convDeleteTimer = window.setTimeout(function () {
+        state.convDeleteArmed = "";
+        state.convDeleteTimer = null;
+      }, 4000);
+      toast("再次点击 × 确认删除");
+      return;
+    }
+    state.convDeleteArmed = "";
+    if (state.convDeleteTimer) {
+      window.clearTimeout(state.convDeleteTimer);
+      state.convDeleteTimer = null;
+    }
+    const convId = message.conversationId || (state.conversation && state.conversation.id);
+    try {
+      const data = await api("/conversations/" + encodeURIComponent(convId) +
+        "/messages/" + encodeURIComponent(id), { method: "DELETE" }, 12000);
+      if (data.message) {
+        replaceConversationMessage(data.message);
+        updateConversationPreview(data.message);
+      }
+      state.convEditingId = "";
+      state.lastChatKey = "";
+      renderConversationChat();
+      renderConversationInfo();
+      toast("消息已删除");
+    } catch (err) {
+      toast("删除失败 · " + (err.message || err));
+    }
+  }
+
+  function closeReactionMenu() {
+    state.reactionTarget = "";
+    const menu = $("wbReactionMenu");
+    if (menu) menu.hidden = true;
+  }
+
+  function openReactionMenu(messageId, anchor) {
+    const menu = $("wbReactionMenu");
+    if (!menu || !anchor) return;
+    state.reactionTarget = messageId;
+    menu.innerHTML = REACTION_EMOJIS.map(function (emoji) {
+      return '<button type="button" data-wb-reaction-emoji="' + esc(emoji) +
+        '">' + emoji + '</button>';
+    }).join("");
+    menu.hidden = false;
+    const rect = anchor.getBoundingClientRect();
+    const width = 250;
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.left - 20));
+    const top = rect.bottom + 38 > window.innerHeight ? rect.top - 40 : rect.bottom + 4;
+    menu.style.left = left + "px";
+    menu.style.top = Math.max(8, top) + "px";
+  }
+
+  async function toggleMessageReaction(messageId, emoji) {
+    const message = messageById(messageId);
+    if (!message) return;
+    const convId = message.conversationId || (state.conversation && state.conversation.id);
+    try {
+      const data = await api("/conversations/" + encodeURIComponent(convId) +
+        "/messages/" + encodeURIComponent(messageId) + "/react", {
+        method: "POST", body: JSON.stringify({ emoji: emoji })
+      }, 12000);
+      if (data.message) replaceConversationMessage(data.message);
+      state.lastChatKey = "";
+      renderConversationChat();
+    } catch (err) {
+      toast("回应失败 · " + (err.message || err));
+    }
   }
 
   function copyConversationText(text) {
@@ -2089,6 +2276,10 @@
     state.groupDeleteArmed = 0;
     state.emojiOpen = false;
     state.dragDepth = 0;
+    state.convEditingId = "";
+    state.convDeleteArmed = "";
+    state.reactionTarget = "";
+    state.newGroupKind = "group";
     detachPty();
     resetFiles("");
   }
@@ -2218,6 +2409,7 @@
       note.textContent = "";
     }
     $("wbGroupDeleteBtn").hidden = !!conv.missionId;
+    $("wbGroupDeleteBtn").disabled = false;
     $("wbGroupDeleteBtn").textContent = "删除群聊";
     $("wbGroupStatus").textContent = "";
     state.groupDeleteArmed = 0;
@@ -2334,13 +2526,39 @@
     }
   }
 
+  function renderNewGroupKind() {
+    const kind = state.newGroupKind === "direct" ? "direct" : "group";
+    const buttons = $("wbNewGroupKind").querySelectorAll("[data-wb-new-kind]");
+    Array.prototype.forEach.call(buttons, function (button) {
+      button.classList.toggle("active",
+        button.getAttribute("data-wb-new-kind") === kind);
+    });
+    $("wbGroupModalKicker").textContent = kind === "direct" ? "NEW DIRECT" : "NEW GROUP";
+    $("wbGroupModalTitle").textContent = kind === "direct" ? "新建私聊" : "新建群聊";
+    $("wbGroupModalSub").textContent = kind === "direct" ?
+      "选择一位 Agent 开始一对一对话；留空名称时使用 Agent 名称。" :
+      "选择一个名称和参与 Agent。群聊在工作台里与代码会话并列，可置顶、静音、搜索。";
+    $("wbNewGroupTitleLabel").textContent = kind === "direct" ? "会话名称（可留空）" : "群名称";
+    $("wbNewGroupTitle").placeholder = kind === "direct" ?
+      "留空则使用 Agent 名称" : "例如：结账页交付群";
+    $("wbCreateGroupBtn").textContent = kind === "direct" ? "创建私聊" : "创建群聊";
+    const boxes = Array.prototype.slice.call(
+      $("wbNewGroupMembers").querySelectorAll('input[type="checkbox"]'));
+    if (kind === "direct") {
+      const checked = boxes.filter(function (box) { return box.checked; });
+      checked.slice(1).forEach(function (box) { box.checked = false; });
+    }
+  }
+
   async function openNewGroup() {
     closeGroupDrawer();
     await loadOfficeAgents();
+    state.newGroupKind = "group";
     $("wbNewGroupTitle").value = "";
     $("wbNewGroupError").hidden = true;
     $("wbNewGroupMembers").innerHTML = groupMemberRowsHTML(
       state.officeAgents || [], [], true);
+    renderNewGroupKind();
     $("wbGroupModal").hidden = false;
     window.setTimeout(function () {
       try { $("wbNewGroupTitle").focus(); } catch (err) {}
@@ -2353,11 +2571,12 @@
 
   async function createNewGroup() {
     const title = $("wbNewGroupTitle").value.trim();
+    const kind = state.newGroupKind === "direct" ? "direct" : "group";
     const error = $("wbNewGroupError");
     const memberIds = Array.prototype.slice.call(
       $("wbNewGroupMembers").querySelectorAll('input[type="checkbox"]:checked')
     ).map(function (input) { return input.value; });
-    if (!title) {
+    if (kind === "group" && !title) {
       error.hidden = false;
       error.textContent = "请填写群名称。";
       return;
@@ -2367,20 +2586,27 @@
       error.textContent = "请至少选择一个 Agent。";
       return;
     }
+    if (kind === "direct" && memberIds.length !== 1) {
+      error.hidden = false;
+      error.textContent = "私聊只能选择一位 Agent。";
+      return;
+    }
     const button = $("wbCreateGroupBtn");
     button.disabled = true;
     error.hidden = true;
     try {
+      const payload = { kind: kind, memberIds: memberIds };
+      if (title) payload.title = title;
       const data = await api("/conversations", {
         method: "POST",
-        body: JSON.stringify({ kind: "group", title: title, memberIds: memberIds })
+        body: JSON.stringify(payload)
       }, 15000);
       if (data.conversation) {
         state.conversations.unshift(data.conversation);
         state.projectsKey = "";
         closeNewGroup();
         await openConversation(data.conversation.id);
-        toast("群聊已创建");
+        toast(kind === "direct" ? "私聊已创建" : "群聊已创建");
       }
     } catch (err) {
       error.hidden = false;
@@ -2607,13 +2833,36 @@
   }
 
   function conversationActionsHTML(msg) {
+    if (msg.deleted) return "";
     const copyable = !!(msg.text || (msg.meta && msg.meta.quote));
-    if (!copyable) return "";
+    const editable = msg.senderType === "boss" && msg.type === "text";
     return '<span class="wb-conv-msg-actions">' +
-      '<button type="button" class="wb-conv-mini" data-wb-msg-copy="' + esc(msg.id) +
-      '" title="复制">⧉</button>' +
-      '<button type="button" class="wb-conv-mini" data-wb-msg-quote="' + esc(msg.id) +
-      '" title="引用">↩</button></span>';
+      (copyable ? '<button type="button" class="wb-conv-mini" data-wb-msg-copy="' +
+        esc(msg.id) + '" title="复制">⧉</button>' : "") +
+      (msg.text ? '<button type="button" class="wb-conv-mini" data-wb-msg-quote="' +
+        esc(msg.id) + '" title="引用">↩</button>' : "") +
+      '<button type="button" class="wb-conv-mini" data-wb-msg-react="' +
+      esc(msg.id) + '" title="添加回应">☺</button>' +
+      (editable ? '<button type="button" class="wb-conv-mini" data-wb-msg-edit="' +
+        esc(msg.id) + '" title="编辑">✎</button>' : "") +
+      (editable ? '<button type="button" class="wb-conv-mini danger" data-wb-msg-delete="' +
+        esc(msg.id) + '" title="删除">×</button>' : "") + '</span>';
+  }
+
+  function conversationReactionsHTML(msg) {
+    const reactions = msg && msg.reactions ? msg.reactions : {};
+    const keys = Object.keys(reactions);
+    if (!keys.length) return "";
+    return '<div class="wb-conv-reactions">' + keys.map(function (emoji) {
+      const rows = Array.isArray(reactions[emoji]) ? reactions[emoji] : [];
+      if (!rows.length) return "";
+      const mine = rows.some(function (row) { return row.id === "boss"; });
+      return '<button type="button" class="wb-reaction' + (mine ? " mine" : "") +
+        '" data-wb-react-toggle="' + esc(emoji) + '" data-msg-id="' + esc(msg.id) +
+        '" title="' + esc(rows.map(function (row) {
+          return row.name || row.id || "";
+        }).join("、")) + '">' + emoji + ' <b>' + rows.length + '</b></button>';
+    }).join("") + '</div>';
   }
 
   function approvalMessageHTML(msg) {
@@ -2649,6 +2898,21 @@
   function conversationMessageHTML(msg) {
     const text = String(msg.text || "");
     const createdAt = clock(msg.createdAt || "");
+    if (msg.deleted) {
+      return '<div class="wb-conv-msg deleted" data-msg-id="' + esc(msg.id) +
+        '"><div class="wb-conv-tombstone">消息已删除 · ' + esc(createdAt) +
+        '</div></div>';
+    }
+    if (state.convEditingId === msg.id) {
+      return '<div class="wb-conv-msg boss" data-msg-id="' + esc(msg.id) +
+        '"><div class="wb-conv-body"><div class="wb-edit-box">' +
+        '<textarea id="wbEditDraft" data-wb-edit-id="' + esc(msg.id) +
+        '" rows="3">' + esc(text) + '</textarea>' +
+        '<div class="wb-edit-actions">' +
+        '<button type="button" data-wb-edit-cancel="1">取消</button>' +
+        '<button type="button" data-wb-edit-save="' + esc(msg.id) + '">保存</button>' +
+        '</div></div></div></div>';
+    }
     if (msg.type === "approval") return approvalMessageHTML(msg);
     if (msg.senderType === "system") {
       return '<div class="wb-conv-msg system" data-msg-id="' + esc(msg.id) +
@@ -2666,16 +2930,20 @@
         '"><div class="wb-conv-body">' +
         conversationQuoteHTML(quote) +
         '<div class="wb-md">' + renderMarkdown(text.slice(0, 12000)) + '</div>' +
-        attachments + '<div class="wb-conv-head" style="justify-content:flex-end;margin-top:4px">' +
-        '<em>' + esc(createdAt) + '</em>' + actions + '</div></div></div>';
+        attachments + conversationReactionsHTML(msg) +
+        '<div class="wb-conv-head" style="justify-content:flex-end;margin-top:4px">' +
+        '<em>' + esc(createdAt) + '</em>' +
+        (msg.editedAt ? '<em class="wb-conv-edited">已编辑</em>' : "") +
+        actions + '</div></div></div>';
     }
     return '<div class="wb-conv-msg" data-msg-id="' + esc(msg.id) + '">' +
       avatarHTML(member, name) +
       '<div class="wb-conv-body"><div class="wb-conv-head"><b>' + esc(name) + '</b>' +
       (role ? '<em>' + esc(role) + '</em>' : "") + '<em>' + esc(createdAt) + '</em>' +
+      (msg.editedAt ? '<em class="wb-conv-edited">已编辑</em>' : "") +
       actions + '</div>' + conversationQuoteHTML(quote) +
       '<div class="wb-md">' + renderMarkdown(text.slice(0, 12000)) + '</div>' +
-      attachments + '</div></div>';
+      attachments + conversationReactionsHTML(msg) + '</div></div>';
   }
 
   function renderConversationChat() {
@@ -2699,7 +2967,7 @@
     }).join("|");
     const key = conv.id + ":" + state.convLastSeq + ":" + rows.length + ":" +
       state.convSending + ":" + state.convUploading + ":" + approvalKey + ":" +
-      state.convApprovalBusy + ":" + state.convFocusId;
+      state.convApprovalBusy + ":" + state.convFocusId + ":" + state.convEditingId;
     if (key !== state.lastChatKey) {
       const stick = !state.lastChatKey ||
         thread.scrollHeight - thread.scrollTop - thread.clientHeight < 160;
@@ -2708,6 +2976,15 @@
         (rows.length ? rows.map(conversationMessageHTML).join("") :
           '<div class="wb-empty-thread">群聊还没有消息，发第一条吧。</div>') + '</div>';
       if (stick && !state.convFocusId) thread.scrollTop = thread.scrollHeight;
+    }
+    if (state.convEditingId) {
+      const editor = $("wbEditDraft");
+      if (editor) {
+        try {
+          editor.focus({ preventScroll: true });
+          editor.setSelectionRange(editor.value.length, editor.value.length);
+        } catch (err) {}
+      }
     }
     if (state.convFocusId && state.convFocusKey !== state.convFocusId) {
       const target = Array.prototype.find.call(
@@ -2882,6 +3159,11 @@
       state.convApprovalBusy = "";
       state.convFocusId = "";
       state.convFocusKey = "";
+      state.convEditingId = "";
+      state.convDeleteArmed = "";
+      state.reactionTarget = "";
+      const reactionMenu = $("wbReactionMenu");
+      if (reactionMenu) reactionMenu.hidden = true;
       if (!$("wbGroupDrawer").hidden) closeGroupDrawer();
       if (state.emojiOpen) toggleEmojiMenu(false);
       const searchInput = $("wbConvSearch");
@@ -2987,6 +3269,7 @@
       state.convUploading = 0;
       state.convFocusId = "";
       state.convFocusKey = "";
+      state.convEditingId = "";
       state.convSending = false;
       state.lastChatKey = "";
       renderConversationChat();
@@ -3598,6 +3881,13 @@
         renderHeaderState();
         return;
       }
+      const kindBtn = event.target.closest("[data-wb-new-kind]");
+      if (kindBtn) {
+        state.newGroupKind = kindBtn.getAttribute("data-wb-new-kind") === "direct" ?
+          "direct" : "group";
+        renderNewGroupKind();
+        return;
+      }
       if (event.target.closest("[data-wb-group-modal-close]")) { closeNewGroup(); return; }
       if (event.target.closest("#wbCreateGroupBtn")) { createNewGroup(); return; }
       if (event.target.closest("#wbConvEmojiBtn")) {
@@ -3617,6 +3907,48 @@
       if (quoteBtn) {
         setConversationQuote(messageById(quoteBtn.getAttribute("data-wb-msg-quote")));
         return;
+      }
+      const editBtn = event.target.closest("[data-wb-msg-edit]");
+      if (editBtn) {
+        startMessageEdit(editBtn.getAttribute("data-wb-msg-edit"));
+        return;
+      }
+      const deleteBtn = event.target.closest("[data-wb-msg-delete]");
+      if (deleteBtn) {
+        deleteConversationMessage(deleteBtn.getAttribute("data-wb-msg-delete"));
+        return;
+      }
+      const reactBtn = event.target.closest("[data-wb-msg-react]");
+      if (reactBtn) {
+        openReactionMenu(reactBtn.getAttribute("data-wb-msg-react"), reactBtn);
+        return;
+      }
+      const reactionToggle = event.target.closest("[data-wb-react-toggle]");
+      if (reactionToggle) {
+        closeReactionMenu();
+        toggleMessageReaction(reactionToggle.getAttribute("data-msg-id"),
+          reactionToggle.getAttribute("data-wb-react-toggle"));
+        return;
+      }
+      const reactionEmoji = event.target.closest("[data-wb-reaction-emoji]");
+      if (reactionEmoji) {
+        const target = state.reactionTarget;
+        closeReactionMenu();
+        if (target) toggleMessageReaction(target, reactionEmoji.getAttribute("data-wb-reaction-emoji"));
+        return;
+      }
+      const editSave = event.target.closest("[data-wb-edit-save]");
+      if (editSave) {
+        saveMessageEdit(editSave.getAttribute("data-wb-edit-save"));
+        return;
+      }
+      if (event.target.closest("[data-wb-edit-cancel]")) {
+        cancelMessageEdit();
+        return;
+      }
+      if (state.reactionTarget && !event.target.closest("#wbReactionMenu") &&
+          !event.target.closest("[data-wb-msg-react]")) {
+        closeReactionMenu();
       }
       const copyBtn = event.target.closest("[data-wb-msg-copy]");
       if (copyBtn) {
@@ -3811,6 +4143,8 @@
         if (!$("wbGroupModal").hidden) { closeNewGroup(); return; }
         if (!$("wbGroupDrawer").hidden) { closeGroupDrawer(); return; }
         if (state.emojiOpen) { toggleEmojiMenu(false); return; }
+        if (state.reactionTarget) { closeReactionMenu(); return; }
+        if (state.convEditingId) { cancelMessageEdit(); return; }
         if (state.convSearchOpen) {
           openConversationSearch(false);
           renderHeaderState();
@@ -3860,6 +4194,11 @@
           event.target && event.target.id === "wbDraft") {
         event.preventDefault(); sendFeedback();
       }
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing &&
+          event.target && event.target.id === "wbEditDraft") {
+        event.preventDefault();
+        saveMessageEdit(event.target.getAttribute("data-wb-edit-id") || "");
+      }
     });
 
     const draft = $("wbDraft");
@@ -3899,6 +4238,18 @@
       convFileInput.addEventListener("change", function () {
         handleConversationFiles(convFileInput.files);
         convFileInput.value = "";
+      });
+    }
+    const newGroupMembers = $("wbNewGroupMembers");
+    if (newGroupMembers) {
+      newGroupMembers.addEventListener("change", function (event) {
+        if (state.newGroupKind !== "direct" || !event.target ||
+            event.target.type !== "checkbox" || !event.target.checked) return;
+        Array.prototype.forEach.call(
+          newGroupMembers.querySelectorAll('input[type="checkbox"]'),
+          function (box) {
+            if (box !== event.target) box.checked = false;
+          });
       });
     }
     const search = $("wbSearch");

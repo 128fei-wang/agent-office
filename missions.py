@@ -530,6 +530,10 @@ class MissionStore:
                     return mission, task
         return None, None
 
+    def find_message(self, message_id):
+        return next((m for m in self.data["messages"]
+                     if m.get("id") == message_id), None)
+
     def find_artifact(self, artifact_id):
         return next((a for a in self.data["artifacts"] if a.get("id") == artifact_id), None)
 
@@ -556,12 +560,20 @@ class MissionStore:
         if not message:
             return None
         out = dict(message)
-        out["attachments"] = [
+        deleted = bool(message.get("deleted"))
+        out["deleted"] = deleted
+        out["editedAt"] = message.get("editedAt") or ""
+        out["reactions"] = {} if deleted else dict(message.get("reactions") or {})
+        out["attachments"] = [] if deleted else [
             self.public_artifact(self.find_artifact(aid))
             for aid in message.get("attachmentIds") or []
         ]
         out["attachments"] = [a for a in out["attachments"] if a]
         out.pop("attachmentIds", None)
+        out.pop("edits", None)
+        if deleted:
+            out["text"] = ""
+            out["meta"] = {}
         return out
 
     def _backfill_model_calls(self):
@@ -1255,12 +1267,13 @@ class MissionStore:
             1 for m in messages
             if int(m.get("seq") or 0) > read_seq
             and m.get("senderType") in ("agent", "assistant"))
+        deleted_last = bool(last and last.get("deleted"))
         out["lastMessage"] = ({
             "id": last.get("id"), "seq": int(last.get("seq") or 0),
-            "text": (last.get("text") or "")[:120],
+            "text": "消息已删除" if deleted_last else (last.get("text") or "")[:120],
             "senderId": last.get("senderId"), "senderName": last.get("senderName"),
             "senderType": last.get("senderType"), "type": last.get("type"),
-            "attachmentCount": len(last.get("attachmentIds") or []),
+            "attachmentCount": 0 if deleted_last else len(last.get("attachmentIds") or []),
             "createdAt": last.get("createdAt"),
         } if last else None)
         out["messageCount"] = len(messages)
@@ -2347,6 +2360,82 @@ class MissionStore:
         self._save()
         return message
 
+    def edit_message(self, message_id, body, conversation_id=""):
+        message = self.find_message(message_id)
+        if not message or (conversation_id and
+                           message.get("conversationId") != conversation_id):
+            raise MissionError("message not found", "not_found", 404)
+        if message.get("senderType") != "boss":
+            raise MissionError("only the boss can edit this message", "forbidden", 403)
+        if message.get("deleted"):
+            raise MissionError("message is deleted", "deleted", 409)
+        if str(message.get("type") or "") != "text":
+            raise MissionError("only text messages can be edited", "bad_type", 400)
+        text = _text(body.get("text"), 8000)
+        if not text:
+            raise MissionError("message is empty", "empty_message", 400)
+        if text == message.get("text"):
+            return self.public_message(message)
+        edits = list(message.get("edits") or [])
+        edits.append({"text": str(message.get("text") or ""), "at": now_iso()})
+        message["edits"] = edits[-20:]
+        message["text"] = text
+        message["editedAt"] = now_iso()
+        conversation = self.find_conversation(message.get("conversationId") or "")
+        if conversation:
+            conversation["updatedAt"] = now_iso()
+        self._save()
+        return self.public_message(message)
+
+    def delete_message(self, message_id, conversation_id=""):
+        message = self.find_message(message_id)
+        if not message or (conversation_id and
+                           message.get("conversationId") != conversation_id):
+            raise MissionError("message not found", "not_found", 404)
+        if message.get("senderType") != "boss":
+            raise MissionError("only the boss can delete this message", "forbidden", 403)
+        if message.get("deleted"):
+            return self.public_message(message)
+        if str(message.get("type") or "") != "text":
+            raise MissionError("only text messages can be deleted", "bad_type", 400)
+        message["deleted"] = True
+        message["deletedAt"] = now_iso()
+        message.pop("reactions", None)
+        conversation = self.find_conversation(message.get("conversationId") or "")
+        if conversation:
+            conversation["updatedAt"] = now_iso()
+        self._save()
+        return self.public_message(message)
+
+    def react_message(self, message_id, body, conversation_id=""):
+        message = self.find_message(message_id)
+        if not message or (conversation_id and
+                           message.get("conversationId") != conversation_id):
+            raise MissionError("message not found", "not_found", 404)
+        if message.get("deleted"):
+            raise MissionError("message is deleted", "deleted", 409)
+        emoji = _text(body.get("emoji"), 16)
+        if not emoji or any(ord(char) < 32 for char in emoji):
+            raise MissionError("reaction emoji is required", "bad_emoji", 400)
+        reactions = message.setdefault("reactions", {})
+        rows = list(reactions.get(emoji) or [])
+        mine = any(row.get("id") == "boss" for row in rows)
+        if mine:
+            rows = [row for row in rows if row.get("id") != "boss"]
+        else:
+            rows.append({"id": "boss", "name": "老板", "at": now_iso()})
+        if rows:
+            reactions[emoji] = rows
+        else:
+            reactions.pop(emoji, None)
+        if not reactions:
+            message.pop("reactions", None)
+        conversation = self.find_conversation(message.get("conversationId") or "")
+        if conversation:
+            conversation["updatedAt"] = now_iso()
+        self._save()
+        return self.public_message(message)
+
     def list_messages(self, conversation_id, since=0):
         conversation = self.find_conversation(conversation_id)
         if not conversation:
@@ -2365,6 +2454,8 @@ class MissionStore:
             limit = 40
         results = []
         for message in reversed(self.data["messages"]):
+            if message.get("deleted"):
+                continue
             text = str(message.get("text") or "")
             haystack = (text + " " + str(message.get("senderName") or "")).lower()
             if needle not in haystack:

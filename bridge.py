@@ -5567,6 +5567,12 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self.send_json({"ok": True, "message": message}, 201)
                 return
+            if (path.startswith("/conversations/") and path.endswith("/react")
+                    and path.count("/") == 5):
+                with MISSION_STORE.lock:
+                    message = MISSION_STORE.react_message(path.split("/")[4], body, path.split("/")[2])
+                self.send_json({"ok": True, "message": message})
+                return
             if path.startswith("/conversations/") and path.endswith("/messages"):
                 conversation_id = path.split("/")[2]
                 with MISSION_STORE.lock:
@@ -6316,7 +6322,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/":
                 self.send_json({
                     "service": "agent-office-bridge",
-                    "endpoints": ["/health", "/update/check", "/update/status", "/update/apply", "/update/rollback", "/update/manual/token", "/update/manual", "/execution/capabilities", "/missions", "/missions/overview", "/missions/agents", "/missions/<id>", "/missions/<id>/discuss", "/missions/<id>/autorun", "/missions/<id>/autorun/stop", "/missions/<id>/budget", "/missions/<id>/tasks/<taskId>/run", "/missions/<id>/tasks/<taskId>/verify", "/missions/<id>/tasks/<taskId>/run-tests", "/missions/<id>/evidence", "/missions/<id>/evidence/bundle", "/missions/<id>/evidence/verify", "/mission-tasks", "/mission-tasks/<id>", "/conversations", "/conversations/<id>/messages", "/approvals", "/approvals/<id>/resolve", "/files", "/files/<id>", "/files/<id>/raw", "/files/<id>/vision", "/missions/stream", "/mcp", "/company", "/rooms", "/messages", "/stream", "/agents", "/providers", "/assignments", "/assignments/<id>", "/events?since=N", "/pair/code", "/pairs", "/pair/<code>/claim", "/providers/<id>/configure", "/providers/<id>/connect", "/providers/<id>/test", "/providers/<id>/run", "/agents/<id>/signing-key", "/runs/<id>/merge", "/runs/<id>/kill", "/code/workspaces", "/code/runs", "/code/runs/<id>", "/code/runs/<id>/commit", "/code/runs/<id>/push", "/code/runs/<id>/pr", "/code/runs/<id>/stop", "/demo/start", "/demo/stop"],
+                    "endpoints": ["/health", "/update/check", "/update/status", "/update/apply", "/update/rollback", "/update/manual/token", "/update/manual", "/execution/capabilities", "/missions", "/missions/overview", "/missions/agents", "/missions/<id>", "/missions/<id>/discuss", "/missions/<id>/autorun", "/missions/<id>/autorun/stop", "/missions/<id>/budget", "/missions/<id>/tasks/<taskId>/run", "/missions/<id>/tasks/<taskId>/verify", "/missions/<id>/tasks/<taskId>/run-tests", "/missions/<id>/evidence", "/missions/<id>/evidence/bundle", "/missions/<id>/evidence/verify", "/mission-tasks", "/mission-tasks/<id>", "/conversations", "/conversations/search", "/conversations/<id>/messages", "/conversations/<id>/messages/<messageId>", "/conversations/<id>/messages/<messageId>/react", "/approvals", "/approvals/<id>/resolve", "/files", "/files/<id>", "/files/<id>/raw", "/files/<id>/vision", "/missions/stream", "/mcp", "/company", "/rooms", "/messages", "/stream", "/agents", "/providers", "/assignments", "/assignments/<id>", "/events?since=N", "/pair/code", "/pairs", "/pair/<code>/claim", "/providers/<id>/configure", "/providers/<id>/connect", "/providers/<id>/test", "/providers/<id>/run", "/agents/<id>/signing-key", "/runs/<id>/merge", "/runs/<id>/kill", "/code/workspaces", "/code/runs", "/code/runs/<id>", "/code/runs/<id>/commit", "/code/runs/<id>/push", "/code/runs/<id>/pr", "/code/runs/<id>/stop", "/demo/start", "/demo/stop"],
                 })
                 return
         self.send_json({"error": "not found"}, 404)
@@ -6963,6 +6969,19 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.send_json({"memory": memory})
             return
+        if (path.startswith("/conversations/") and path.count("/") == 4
+                and path.split("/")[3] == "messages"):
+            if not MISSION_STORE:
+                self.send_json({"error": "mission store is not available"}, 503)
+                return
+            try:
+                with MISSION_STORE.lock:
+                    message = MISSION_STORE.edit_message(path.split("/")[4], body, path.split("/")[2])
+            except missions.MissionError as exc:
+                self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+                return
+            self.send_json({"ok": True, "message": message})
+            return
         if path.startswith("/conversations/") and path.count("/") == 2:
             if not MISSION_STORE:
                 self.send_json({"error": "mission store is not available"}, 503)
@@ -7024,6 +7043,19 @@ class Handler(BaseHTTPRequestHandler):
                 return
             ok = MISSION_STORE.delete_memory(path.split("/")[2])
             self.send_json({"ok": bool(ok)}, 200 if ok else 404)
+            return
+        if (path.startswith("/conversations/") and path.count("/") == 4
+                and path.split("/")[3] == "messages"):
+            if not MISSION_STORE:
+                self.send_json({"error": "mission store is not available"}, 503)
+                return
+            try:
+                with MISSION_STORE.lock:
+                    message = MISSION_STORE.delete_message(path.split("/")[4], path.split("/")[2])
+            except missions.MissionError as exc:
+                self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+                return
+            self.send_json({"ok": True, "message": message})
             return
         if path.startswith("/conversations/") and path.count("/") == 2:
             if not MISSION_STORE:
