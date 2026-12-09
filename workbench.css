@@ -412,6 +412,12 @@ a { color: inherit; text-decoration: none; }
   font: 600 9px/16px var(--wb-sans);
   text-align: center;
 }
+.wb-conv-unread.muted { background: var(--wb-border-strong); color: var(--wb-muted); }
+.wb-conv-flag {
+  flex: none;
+  color: var(--wb-faint);
+  font: 500 9px/1 var(--wb-mono);
+}
 .wb-conv-row em {
   display: block;
   margin-top: 2px;
@@ -526,6 +532,40 @@ a { color: inherit; text-decoration: none; }
 body.wb-resizing { cursor: col-resize; user-select: none; }
 
 /* --------------------------------------------------------------- chat */
+.wb-conv-searchbar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 8px 30px 0;
+  padding: 5px 9px;
+  border: 1px solid var(--wb-border);
+  border-radius: 8px;
+  background: var(--wb-sub);
+  color: var(--wb-faint);
+  font: 400 10px/1.4 var(--wb-mono);
+}
+.wb-conv-searchbar[hidden] { display: none !important; }
+.wb-conv-searchbar input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--wb-text);
+  font: 400 11.5px/1.4 var(--wb-sans);
+}
+.wb-conv-searchbar input::placeholder { color: var(--wb-faint); }
+.wb-conv-searchbar b { color: var(--wb-amber); font-weight: 600; }
+.wb-conv-searchbar button {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--wb-faint);
+  font-size: 12px;
+}
+.wb-conv-searchbar button:hover { background: var(--wb-hover); color: var(--wb-text); }
 .wb-thread { flex: 1; min-height: 0; overflow-y: auto; padding: 26px 30px 8px; }
 .wb-thread-inner { max-width: 900px; margin: 0 auto; }
 .wb-msg { margin-bottom: 26px; }
@@ -645,6 +685,87 @@ body.wb-resizing { cursor: col-resize; user-select: none; }
   background: var(--wb-sub);
   box-shadow: none;
 }
+.wb-conv-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 1px 2px 6px 22px;
+}
+.wb-conv-tools[hidden] { display: none !important; }
+.wb-conv-quote {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 8px;
+  border-left: 2px solid var(--wb-amber);
+  border-radius: 4px;
+  background: var(--wb-bg);
+  color: var(--wb-muted);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+.wb-conv-quote[hidden] { display: none !important; }
+.wb-conv-quote span { min-width: 0; flex: 1; overflow: hidden; }
+.wb-conv-quote b { display: block; color: var(--wb-text-2); font-size: 10px; font-weight: 600; }
+.wb-conv-quote em {
+  display: block;
+  overflow: hidden;
+  font-style: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-conv-quote button {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--wb-faint);
+  font-size: 12px;
+}
+.wb-conv-quote button:hover { background: var(--wb-hover); color: var(--wb-text); }
+.wb-conv-files { display: flex; flex-wrap: wrap; gap: 5px; }
+.wb-conv-files[hidden] { display: none !important; }
+.wb-conv-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  padding: 3px 6px;
+  border: 1px solid var(--wb-border);
+  border-radius: 5px;
+  background: var(--wb-bg);
+  color: var(--wb-text-2);
+  font-size: 10px;
+}
+.wb-conv-file.uploading { opacity: 0.55; }
+.wb-conv-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-conv-file em { flex: none; color: var(--wb-faint); font: 400 9px/1 var(--wb-mono); font-style: normal; }
+.wb-conv-file button {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--wb-faint);
+  font-size: 10px;
+}
+.wb-conv-file button:hover { background: var(--wb-hover); color: var(--wb-text); }
+.wb-conv-toolrow { display: flex; align-items: center; gap: 8px; }
+.wb-conv-tool {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--wb-border);
+  border-radius: 5px;
+  background: var(--wb-bg);
+  color: var(--wb-text-2);
+  font-size: 10px;
+}
+.wb-conv-tool:hover { background: var(--wb-hover); }
+.wb-conv-tool:disabled { opacity: 0.5; cursor: default; }
+.wb-conv-toolnote { color: var(--wb-faint); font: 400 9.5px/1.3 var(--wb-mono); }
 .wb-composer-row { display: flex; align-items: flex-end; gap: 7px; min-width: 0; }
 .wb-composer-meta {
   display: flex;
@@ -881,7 +1002,8 @@ body.wb-resizing { cursor: col-resize; user-select: none; }
 .wb-conv-member-copy { min-width: 0; flex: 1; }
 .wb-conv-member-copy b { display: block; overflow: hidden; font-size: 11px; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
 .wb-conv-member-copy em { display: block; overflow: hidden; color: var(--wb-faint); font: 400 9px/1.3 var(--wb-mono); font-style: normal; text-overflow: ellipsis; white-space: nowrap; }
-.wb-conv-actions { display: flex; gap: 6px; margin-top: 12px; }
+.wb-conv-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.wb-conv-pending { color: var(--wb-amber); font-weight: 550; }
 .wb-conv-actions button {
   height: 27px;
   padding: 0 9px;
@@ -923,8 +1045,116 @@ body.wb-resizing { cursor: col-resize; user-select: none; }
   white-space: pre-wrap;
 }
 body.conv-mode .wb-mobile-views { display: none; }
-.wb-conv-attach { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
-.wb-conv-attach span { padding: 2px 7px; border: 1px solid var(--wb-border); border-radius: 5px; background: var(--wb-bg); color: var(--wb-muted); font-size: 9.5px; }
+.wb-conv-attach { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.wb-conv-attach-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 3px 8px;
+  border: 1px solid var(--wb-border);
+  border-radius: 5px;
+  background: var(--wb-bg);
+  color: var(--wb-text-2);
+  font-size: 10px;
+  text-decoration: none;
+}
+.wb-conv-attach-file:hover { border-color: var(--wb-border-strong); }
+.wb-conv-attach-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-conv-attach-file em { flex: none; color: var(--wb-faint); font: 400 9px/1 var(--wb-mono); font-style: normal; }
+.wb-conv-attach-img {
+  display: block;
+  width: 180px;
+  max-width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--wb-border);
+  border-radius: 7px;
+  background: var(--wb-bg);
+}
+.wb-conv-attach-img img { display: block; width: 100%; height: auto; max-height: 160px; object-fit: cover; }
+.wb-conv-quote-msg {
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  border-left: 2px solid var(--wb-border-strong);
+  border-radius: 3px;
+  background: var(--wb-bg);
+  color: var(--wb-muted);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+.wb-conv-quote-msg b { display: block; color: var(--wb-text-2); font-size: 10px; font-weight: 600; }
+.wb-conv-quote-msg span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-conv-msg-actions { display: flex; align-items: center; gap: 1px; margin-left: auto; opacity: 0; }
+.wb-conv-msg:hover .wb-conv-msg-actions, .wb-conv-msg-actions:focus-within { opacity: 1; }
+.wb-conv-mini {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--wb-faint);
+  font-size: 10px;
+  line-height: 1;
+}
+.wb-conv-mini:hover { background: var(--wb-hover); color: var(--wb-text); }
+.wb-conv-msg.boss .wb-conv-mini { color: var(--wb-faint); }
+.wb-conv-msg.approval { justify-content: center; }
+.wb-conv-approval {
+  width: min(560px, 94%);
+  padding: 10px 12px;
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  border-radius: 9px;
+  background: rgba(217, 119, 6, 0.06);
+}
+.wb-conv-approval-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.wb-conv-approval-head span {
+  color: var(--wb-amber);
+  font: 700 8.5px/1 var(--wb-mono);
+  letter-spacing: 1.2px;
+}
+.wb-conv-approval-head b { color: var(--wb-muted); font-size: 10.5px; font-weight: 500; }
+.wb-conv-approval-head em {
+  margin-left: auto;
+  color: var(--wb-faint);
+  font: 400 9px/1.3 var(--wb-mono);
+  font-style: normal;
+}
+.wb-conv-approval .wb-md p { margin: 3px 0; font-size: 11.5px; line-height: 1.6; }
+.wb-conv-approval-head b.approved { color: var(--wb-green); }
+.wb-conv-approval-head b.rejected { color: var(--wb-red); }
+.wb-conv-approval-options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.wb-conv-approval-options button {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--wb-border-strong);
+  border-radius: 6px;
+  background: var(--wb-bg);
+  color: var(--wb-text-2);
+  font-size: 10.5px;
+}
+.wb-conv-approval-options button:hover { border-color: var(--wb-green); color: var(--wb-green); }
+.wb-conv-approval-actions { display: flex; gap: 6px; margin-top: 9px; }
+.wb-conv-approval-actions button {
+  height: 26px;
+  padding: 0 11px;
+  border: 1px solid var(--wb-green);
+  border-radius: 6px;
+  background: var(--wb-green);
+  color: #fff;
+  font-size: 10.5px;
+}
+.wb-conv-approval-actions button.ghost {
+  border-color: var(--wb-border-strong);
+  background: var(--wb-bg);
+  color: var(--wb-text-2);
+}
+.wb-conv-approval-actions button:disabled { opacity: 0.55; cursor: default; }
+.wb-conv-msg.wb-conv-search-hit {
+  border-radius: 8px;
+  background: rgba(217, 119, 6, 0.09);
+  box-shadow: 0 0 0 4px rgba(217, 119, 6, 0.09);
+}
+.wb-conv-msg.wb-conv-search-dim { opacity: 0.35; }
 .wb-view-changes pre .add { color: var(--wb-green); }
 .wb-view-changes pre .del { color: var(--wb-red); }
 .wb-view-changes pre .meta { color: var(--wb-blue); }
@@ -1192,7 +1422,10 @@ body.conv-mode .wb-mobile-views { display: none; }
   .wb-bar-brand { width: auto; padding-left: 0; }
   .wb-bar-brand span { display: none; }
   .wb-thread { padding: 18px 14px 6px; }
+  .wb-conv-searchbar { margin: 6px 10px 0; }
   .wb-composer-wrap { padding: 6px 10px calc(10px + env(safe-area-inset-bottom)); }
+  .wb-conv-tools { padding-left: 2px; }
+  .wb-conv-toolnote { display: none; }
   .wb-statusbar { display: none; }
   .wb-run-status { display: none !important; }
   .wb-tab { max-width: 150px; }

@@ -14,6 +14,8 @@ class WorkbenchTest(unittest.TestCase):
                        "wbNewPrompt", "wbNewPath", "wbPickBtn", "wbSendBtn",
                        "wbSplitBtn", "wbPty", "wbXterm", "wbTermTabList", "wbTermNewBtn",
                        "wbSplitHandle", "wbThemeBtn", "wbConvView", "vendor/xterm/xterm.js",
+                       "wbConvSearchBar", "wbConvSearch", "wbConvTools", "wbConvQuote",
+                       "wbConvFiles", "wbConvAttachBtn", "wbConvFileInput",
                        "vendor/xterm/addon-fit.js", "workbench.css", "src/workbench.js"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, html)
@@ -36,8 +38,22 @@ class WorkbenchTest(unittest.TestCase):
             '"/file?"',
             '"/conversations"',
             '"/messages?since="',
+            '"/approvals"',
+            '/resolve',
             "loadConversation",
             "sendConversationMessage",
+            "loadConversationApprovals",
+            "resolveConversationApproval",
+            "handleConversationFiles",
+            "applyConversationSearch",
+            "renderConvTools",
+            "attachmentIds",
+            "X-Filename",
+            'searchParams.set("session"',
+            "data-wb-msg-quote",
+            "data-wb-conv-pin",
+            "data-wb-conv-mute",
+            "data-wb-approve",
             "activeType",
             "data-wb-conv",
             'op: "start"',
@@ -67,6 +83,8 @@ class WorkbenchTest(unittest.TestCase):
                        ".wb-thread", ".wb-composer", ".wb-files", ".wb-file-tree",
                        ".wb-split-handle", ".wb-term-tab", ".wb-pty",
                        ".wb-conv-row", ".wb-conv-info", ".wb-conv-msg",
+                       ".wb-conv-searchbar", ".wb-conv-file", ".wb-conv-quote-msg",
+                       ".wb-conv-approval", ".wb-conv-attach-file",
                        "@media (max-width: 720px)"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, css)

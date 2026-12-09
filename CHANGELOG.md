@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.54.0] - 2026-12-09
+
+### Group chat, fully in the Workbench
+- **Attachments**: the conversation composer has an attach control (up to 6 files, 25 MB each). Files upload to `/files` with the conversation/mission headers, show as removable chips, send through `attachmentIds`, and render as image previews or download links in the transcript.
+- **Quote reply**: hovering a message exposes copy/quote actions. Quote shows a preview above the composer, sends `meta.quote`, and renders the quoted sender/text inside the message.
+- **Approvals**: `approval` messages render as approval cards. Pending gates can be approved or rejected inline through `/approvals/<id>/resolve`; decision gates show their option buttons and send `optionId`, and the card immediately shows 已批准/已驳回 while the members panel shows the pending count.
+- **Pin / mute**: the conversation info panel toggles `pinned` / `muted` via `PATCH /conversations/<id>`. Pinned chats sort first, and pin/mute marks plus muted unread badges show in the sidebar.
+- **Message search**: the top-bar search control filters the rendered transcript, highlights hits, dims the rest, reports the hit count and jumps to the first match; Esc closes it.
+- **Composer behavior**: send enables with files even without text, disables while uploading, and clears quote/attachments after a successful send. Group chat is no longer read/send-text-only.
+
+### Verified
+- `dev-workbench.html` → **98 checks**, adding quote render/preview/send payload, attachment upload chip/payload/render, approval card/resolve, pin/mute PATCH, message search and quote/attachment cleanup.
+- Python: `python3 -m unittest discover -s tests` → **273 tests**, `OK (skipped=1)`.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **273** Python tests and **40/40** logical browser pages.
+
+### Still not Orca-complete
+- Group creation/member management, message edit/delete, emoji/reactions and cross-conversation search remain in the 沟通 chat hub.
+- Native window chrome, code editor and arbitrary pane trees remain out of scope.
+
 ## [1.53.0] - 2026-12-09
 
 ### Unified

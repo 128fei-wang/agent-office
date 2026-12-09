@@ -6,9 +6,9 @@
 <title>Agent Office · Workbench</title>
 <meta name="description" content="Agent Office Workbench：像 Orca 一样，在同一个工作区里聊天、开终端、看改动和文件。" />
 <meta name="theme-color" content="#fafafa" />
-<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.53.0" type="image/svg+xml" />
-<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.53.0" />
-<link rel="stylesheet" href="workbench.css?v=1.53.0" />
+<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.54.0" type="image/svg+xml" />
+<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.54.0" />
+<link rel="stylesheet" href="workbench.css?v=1.54.0" />
 </head>
 <body>
 <div class="wb-app" id="wbApp">
@@ -25,6 +25,7 @@
     <button type="button" class="wb-icon" id="wbStopBtn" title="停止" hidden>■</button>
     <button type="button" class="wb-icon" id="wbCommitBtn" title="提交" hidden>↑</button>
     <button type="button" class="wb-icon" id="wbRelatedBtn" title="相关群聊" hidden>#</button>
+    <button type="button" class="wb-icon" id="wbConvSearchBtn" title="搜索群聊消息" hidden>⌕</button>
     <button type="button" class="wb-icon" id="wbSplitBtn" title="分屏" aria-pressed="true">▥</button>
     <button type="button" class="wb-icon" id="wbFilesBtn" title="文件" aria-pressed="true">▤</button>
     <button type="button" class="wb-icon" id="wbThemeBtn" title="切换主题">◐</button>
@@ -63,9 +64,28 @@
 
       <div class="wb-work" id="wbWork" hidden>
         <section class="wb-pane wb-chat-pane" id="wbChat">
+          <div class="wb-conv-searchbar" id="wbConvSearchBar" hidden>
+            <span aria-hidden="true">⌕</span>
+            <input id="wbConvSearch" type="search" autocomplete="off" placeholder="搜索本群消息" />
+            <b id="wbConvSearchCount"></b>
+            <button type="button" id="wbConvSearchClose" aria-label="关闭搜索">×</button>
+          </div>
           <div class="wb-thread" id="wbThread" aria-live="polite"></div>
           <div class="wb-composer-wrap">
             <div class="wb-composer">
+              <div class="wb-conv-tools" id="wbConvTools" hidden>
+                <div class="wb-conv-quote" id="wbConvQuote" hidden>
+                  <span><b id="wbConvQuoteName"></b><em id="wbConvQuoteText"></em></span>
+                  <button type="button" id="wbConvQuoteClose" aria-label="取消引用">×</button>
+                </div>
+                <div class="wb-conv-files" id="wbConvFiles" hidden></div>
+                <div class="wb-conv-toolrow">
+                  <button type="button" class="wb-conv-tool" id="wbConvAttachBtn"
+                          title="添加附件（最多 6 个，单个 25 MB）">＋ 附件</button>
+                  <span class="wb-conv-toolnote" id="wbConvToolNote">最多 6 个文件 · 单个 25 MB</span>
+                  <input type="file" id="wbConvFileInput" multiple hidden />
+                </div>
+              </div>
               <div class="wb-composer-row">
                 <span class="wb-composer-chevron" aria-hidden="true">›</span>
                 <textarea id="wbDraft" rows="1" placeholder="Ask Claude Code to do anything"></textarea>
@@ -194,8 +214,8 @@
 </div>
 
 <div class="wb-toast" id="wbToast" role="status" aria-live="polite"></div>
-<script src="vendor/xterm/xterm.js?v=1.53.0"></script>
-<script src="vendor/xterm/addon-fit.js?v=1.53.0"></script>
-<script src="src/workbench.js?v=1.53.0"></script>
+<script src="vendor/xterm/xterm.js?v=1.54.0"></script>
+<script src="vendor/xterm/addon-fit.js?v=1.54.0"></script>
+<script src="src/workbench.js?v=1.54.0"></script>
 </body>
 </html>
