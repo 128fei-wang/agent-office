@@ -9,6 +9,7 @@ import hmac
 import io
 import json
 import os
+import secrets
 import zipfile
 import socket
 import subprocess
@@ -198,6 +199,13 @@ class BridgeTest(unittest.TestCase):
         providers_path.write_text(json.dumps(providers), "utf-8")
         cls.providers_path = providers_path
         cls.providers_original = providers_path.read_text("utf-8")
+        # Pre-seed the browser-session token so the test does not depend on
+        # file-visibility timing while the bridge starts. A missed read makes
+        # every browser write fail closed with 403 and hides the real failure.
+        cls.session = secrets.token_hex(32)
+        token_file = Path(cls.tmp.name) / "browser-session.token"
+        token_file.write_text(cls.session + "\n", encoding="utf-8")
+        token_file.chmod(0o600)
         env = {
             key: value for key, value in os.environ.items()
             if not key.startswith((
@@ -225,11 +233,7 @@ class BridgeTest(unittest.TestCase):
             stderr=subprocess.DEVNULL,
         )
         deadline = time.time() + 45
-        cls.session = ""
         while time.time() < deadline:
-            token_file = Path(cls.tmp.name) / "browser-session.token"
-            if token_file.exists():
-                cls.session = token_file.read_text("utf-8").strip()
             try:
                 status, _ = cls.request("/health")
                 if status == 200:

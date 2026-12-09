@@ -6,8 +6,8 @@
 <title>Agent Office · 星环大屏</title>
 <meta name="description" content="Agent Office 星环大屏：章鱼 Agent、蜘蛛快递与神经网络组成的多 Agent 作业轨道。" />
 <meta name="theme-color" content="#02060b" />
-<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.43.0" type="image/svg+xml" />
-<link rel="stylesheet" href="starring.css?v=1.43.0" />
+<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.44.0" type="image/svg+xml" />
+<link rel="stylesheet" href="starring.css?v=1.44.0" />
 </head>
 <body>
 <div class="star-shell" id="starShell">
@@ -18,7 +18,7 @@
 
   <header class="star-topbar">
     <a class="star-brand" href="index.html" title="返回 Agent Office">
-      <img src="assets/brand/agent-office-mark.svg?v=1.43.0" alt="" width="38" height="38" />
+      <img src="assets/brand/agent-office-mark.svg?v=1.44.0" alt="" width="38" height="38" />
       <span class="star-brand-copy">
         <b>AGENT OFFICE</b>
         <em>STAR RING // 星环大屏</em>
@@ -127,7 +127,19 @@
         <label class="star-launch-wide"><span>WORKSPACE</span>
           <select id="starLaunchWorkspace" required></select>
         </label>
-        <p class="star-launch-empty" id="starLaunchEmpty" hidden>NO WORKSPACE · 先在 Code Workspace 添加一个本地 Git 仓库。</p>
+        <p class="star-launch-empty" id="starLaunchEmpty" hidden>NO WORKSPACE · 在下方添加一个本地 Git 仓库。</p>
+        <details class="star-launch-add" id="starLaunchAdd">
+          <summary>＋ ADD REPOSITORY</summary>
+          <div class="star-launch-add-row">
+            <label><span>REPOSITORY PATH</span>
+              <input id="starLaunchPath" type="text" placeholder="/Users/you/project" autocomplete="off" />
+            </label>
+            <label><span>NAME（可选）</span>
+              <input id="starLaunchName" type="text" placeholder="My project" autocomplete="off" />
+            </label>
+            <button type="button" class="star-action-btn" id="starLaunchAddBtn">ADD</button>
+          </div>
+        </details>
         <label class="star-launch-wide"><span>PROMPT</span>
           <textarea id="starLaunchPrompt" rows="4" placeholder="例如：修复移动端横向溢出，并补一个回归测试。"></textarea>
         </label>
@@ -168,8 +180,8 @@
   <div class="star-loader" id="starLoader"><i></i><span>LINKING ORBITAL GRID…</span></div>
   <div class="star-toast" id="starToast" role="status" aria-live="polite"></div>
 </div>
-<script src="src/data.js?v=1.43.0"></script>
-<script src="src/starring-model.js?v=1.43.0"></script>
-<script src="src/starring.js?v=1.43.0"></script>
+<script src="src/data.js?v=1.44.0"></script>
+<script src="src/starring-model.js?v=1.44.0"></script>
+<script src="src/starring.js?v=1.44.0"></script>
 </body>
 </html>

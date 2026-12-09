@@ -213,6 +213,23 @@ class StarRingTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, model)
 
+    def test_add_workspace_is_wired(self):
+        js = (ROOT / "src" / "starring.js").read_text("utf-8")
+        for needle in ("async function addLaunchWorkspace", '"/code/workspaces"',
+                       "starLaunchPath", "starLaunchName", "starLaunchAddBtn",
+                       "WORKSPACE ADDED", "ADD FAILED"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, js)
+        html = (ROOT / "starring.html").read_text("utf-8")
+        for needle in ('id="starLaunchAdd"', 'id="starLaunchPath"',
+                       'id="starLaunchName"', 'id="starLaunchAddBtn"', "ADD REPOSITORY"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, html)
+        css = (ROOT / "starring.css").read_text("utf-8")
+        for needle in (".star-launch-add", ".star-launch-add-row"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, css)
+
     def test_no_obvious_console_error_fixture(self):
         # Keep the browser self-test hook wired; the page flips its title to
         # PASS only after the canvas/model/self-check assertions run.

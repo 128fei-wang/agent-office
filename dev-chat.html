@@ -14,9 +14,12 @@ pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radi
   function done(){if(watchdog)clearTimeout(watchdog);finish();}
   function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;');}
   const f=document.getElementById('f');
-  f.src='index.html?intro=0&ticks=0&noStream=1&chatStream=1&lang=zh';
+  let runStarted=false;
   f.addEventListener('load',()=>setTimeout(()=>run().catch(err=>{lines.push('FAIL  exception '+((err&&err.stack)||err));failed++;done();}),3200));
+  f.src='index.html?intro=0&ticks=0&noStream=1&chatStream=1&lang=zh';
   async function run(){
+    if(runStarted)return;
+    runStarted=true;
     watchdog=setTimeout(function(){lines.push('FAIL  watchdog timeout 60s');failed++;done();},60000);
     const d=f.contentDocument,w=f.contentWindow,app=w.AgentOfficeApp;
     const $=(s)=>d.querySelector(s),$$=(s)=>Array.from(d.querySelectorAll(s));
@@ -76,6 +79,22 @@ pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radi
       check('chat header',!!$('.chat-head')&&/自检|聊天自检/.test($('.chat-head').textContent));
       check('channel header label',!!$('.chat-head-eyebrow')&&!!$('.chat-head-live'));
       check('quick prompts',$$('[data-chat-quick]').length===3);
+      const slash=$('[data-chat-slash]');
+      check('slash menu control',!!slash);
+      if(slash){slash.click();await wait(90);check('quick prompt menu opens',!!$('#chatQuickRow')&&!$('#chatQuickRow').hidden);}
+      if(slash){slash.click();await wait(60);}
+      const slashDraft=$('#chatDraft');
+      if(slashDraft){
+        slashDraft.value='/';
+        slashDraft.dispatchEvent(new w.Event('input',{bubbles:true}));
+        await wait(60);
+        check('typing slash opens quick menu',!!$('#chatQuickRow')&&!$('#chatQuickRow').hidden);
+        const slashQuick=$('[data-chat-quick="progress"]');
+        if(slashQuick){slashQuick.click();await wait(80);}
+        check('slash shortcut inserts prompt',/同步一下当前进度/.test(slashDraft.value)&&!/^\s*\//.test(slashDraft.value));
+        slashDraft.value='';
+        slashDraft.dispatchEvent(new w.Event('input',{bubbles:true}));
+      }
       const sendDisplay=$('#chatSendBtn')?w.getComputedStyle($('#chatSendBtn')).display:'';
       check('send button horizontal',/flex/.test(sendDisplay),sendDisplay);
       const winRect=$('.chat-window.chat-hub').getBoundingClientRect();
@@ -198,6 +217,12 @@ pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radi
       const sent=await shell.sendText('聊天窗口自检消息');
       await wait(600);
       check('message send',sent&&/聊天窗口自检消息/.test($('#chatMessages').textContent));
+      const mineBubble=$('.chat-msg.mine .chat-bubble');
+      const minePane=$('#chatMessages');
+      const mineRect=mineBubble?mineBubble.getBoundingClientRect():null;
+      const paneRect=minePane?minePane.getBoundingClientRect():null;
+      check('own message right aligned',!!mineRect&&!!paneRect&&mineRect.right>paneRect.right-70,
+        mineRect&&paneRect?Math.round(mineRect.right)+'/'+Math.round(paneRect.right):'missing');
       check('composer clears after send',!$('#chatDraft')||$('#chatDraft').value==='');
       check('send disabled after send',$('#chatSendBtn')&&$('#chatSendBtn').disabled);
 

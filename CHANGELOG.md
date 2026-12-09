@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+## [1.44.0] - 2026-12-09
+
+### Added
+- **ADD REPOSITORY in LAUNCH RUN**: the Star Ring's launch console now expands an `＋ ADD REPOSITORY` row with a local Git path and optional name. `ADD` calls the existing `POST /code/workspaces`, lets the bridge validate the repository, refreshes the workspace list and selects the new workspace for an immediate run.
+- **Orca-inspired chat surface**: after studying [stablyai/orca](https://github.com/stablyai/orca)'s native chat (MIT, ~166k stars), the chat main column was rebuilt as one calm conversation: a larger 1200×820 near-black window, plain left-aligned agent prose instead of bubbles/avatars, compact right-aligned dark user pills, inline report/approval/proposal work rows with a status dot, and an Orca-style composer with attachment, `/` quick menu, emoji, @ mention and a circular send button.
+- **Quiet composer**: quick actions (progress / decision / files / local reply) now live behind the `/` control instead of a permanent row; typing `/` in an empty composer opens the same menu and Esc closes it. The placeholder reads “发消息给团队… @ 提及，/ 快捷指令”. The sidebar new-group buttons were reduced to quiet outline actions.
+- **Role deduplication**: agent message headers no longer print the same text twice when the role label equals the name (e.g. “总协调 总协调”).
+
+### Fixed
+- **Own messages align right**: the Orca override now resets the inherited `row-reverse` flex direction, so the user pill sits at the right edge; `dev-chat.html` asserts the bubble's right edge against the message pane.
+- **Pages demo CSS**: the Pages staging step now includes `chat-v2.css`, `memory.css` and `usage.css`, so the public demo no longer loads the chat shell without its skin.
+
+### Verified
+- Python: `python3 -m unittest discover -s tests` → **251 tests**, `OK (skipped=1)`.
+- Browser: `starring.html?e2e=1` → **43 checks PASS**, including the ADD REPOSITORY controls; `dev-chat.html` → **75 checks PASS**, including the `/` menu, composer bounds, mobile 430×900, Markdown, quote, attachments, drafts, unread and SSE.
+- Live probes with temporary state: a temporary Git repository was added through the Star Ring UI, appeared selected in the workspace list, and a run started; the isolated chat fixture rendered the new Orca surface. Real `~/.agent-office` state was not touched.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **251** Python tests and **38/38** logical browser pages.
+
+### Still not 9.8
+- The chat still has no token-level streaming, message branching/editing or voice; it keeps the local bridge and existing approval/report semantics.
+- The Star Ring still cannot edit missions; PR creation still depends on a local authenticated `gh`.
+
 ## [1.43.0] - 2026-12-08
 
 ### Added

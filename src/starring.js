@@ -3480,12 +3480,18 @@
     const test = $("starLaunchTest");
     const executor = $("starLaunchExecutor");
     const permission = $("starLaunchPermission");
+    const pathEl = $("starLaunchPath");
+    const nameEl = $("starLaunchName");
+    const add = $("starLaunchAdd");
     if (prompt) prompt.value = "";
     if (provider) provider.value = "nvidia";
     if (agent) agent.value = "";
     if (test) test.value = "";
     if (executor) executor.value = "native";
     if (permission) permission.value = "review";
+    if (pathEl) pathEl.value = "";
+    if (nameEl) nameEl.value = "";
+    if (add) add.open = false;
     toggleLaunchExecutor();
     overlay.hidden = false;
     await refreshLaunchWorkspaces();
@@ -3506,6 +3512,35 @@
       showToast("LAUNCH // bridge 不可用");
     }
     renderLaunchWorkspaces();
+  }
+
+  async function addLaunchWorkspace() {
+    const pathEl = $("starLaunchPath");
+    const nameEl = $("starLaunchName");
+    const button = $("starLaunchAddBtn");
+    const path = pathEl ? pathEl.value.trim() : "";
+    const name = nameEl ? nameEl.value.trim() : "";
+    if (!path) {
+      showToast("ADD REPOSITORY // 请填写本地 Git 仓库路径");
+      return;
+    }
+    if (button) { button.disabled = true; button.textContent = "ADDING…"; }
+    try {
+      const data = await postJson("/code/workspaces", { path: path, name: name }, 20000);
+      const workspace = data.workspace || {};
+      await refreshLaunchWorkspaces();
+      const select = $("starLaunchWorkspace");
+      if (workspace.id && select) select.value = workspace.id;
+      if (pathEl) pathEl.value = "";
+      if (nameEl) nameEl.value = "";
+      const details = $("starLaunchAdd");
+      if (details) details.open = false;
+      showToast("WORKSPACE ADDED // " + short(workspace.name || path, 26));
+    } catch (e) {
+      showToast("ADD FAILED // " + short(e.message || "bridge error", 52));
+    } finally {
+      if (button) { button.disabled = false; button.textContent = "ADD"; }
+    }
   }
 
   function closeLaunch() {
@@ -3587,6 +3622,7 @@
     on("starLaunchBtn", openLaunch);
     on("starLaunchClose", closeLaunch);
     on("starLaunchCancel", closeLaunch);
+    on("starLaunchAddBtn", addLaunchWorkspace);
     const launchForm = $("starLaunchForm");
     if (launchForm) launchForm.addEventListener("submit", function (ev) {
       ev.preventDefault();
@@ -3842,7 +3878,8 @@
       String(bulkPicks));
     const launchBtn = document.querySelector("#starLaunchBtn");
     check("launch run wired", !!launchBtn && launchBtn.disabled &&
-      !!document.querySelector("#starLaunchForm") && !!document.querySelector("#starLaunchPrompt"));
+      !!document.querySelector("#starLaunchForm") && !!document.querySelector("#starLaunchPrompt") &&
+      !!document.querySelector("#starLaunchAddBtn") && !!document.querySelector("#starLaunchPath"));
     check("crew cards rendered", document.querySelectorAll("[data-star-agent]").length === S.model.agents.length);
     check("mission selector rendered", document.querySelectorAll("[data-mission-id]").length >= 1);
     check("canvas has size", canvas.width > 0 && canvas.height > 0, canvas.width + "x" + canvas.height);

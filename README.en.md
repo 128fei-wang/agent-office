@@ -10,7 +10,7 @@
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.43.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.44.0-55d6c2.svg)
 
 > **Watch an AI team get work done.**<br>
 > Who's on it · How far · What shipped.
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.43.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.44.0</a>
 </p>
 
 A zero-dependency, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, a Git worktree code workspace (diff / commit / push / PR), task delegation, real-time chat, bilingual UI, self-update, a left function navigation rail, a two-pane group/DM chat workspace with QQ/WeChat styles, day/night themes and a mobile layout.
@@ -93,7 +93,7 @@ python3 bridge.py          # external agent bridge on 127.0.0.1:8787
 | **Agent recommendation & per-task executors** | **Usage evaluation** |
 | ![Agent recommendation](docs/screenshots/missions-team.jpg) | ![Usage evaluation](docs/screenshots/missions-eval.jpg) |
 | **Function navigation rail** | **Group / DM chat workspace** |
-| ![Function rail](docs/screenshots/feature-drawer.jpg) | ![Signal Studio chat](docs/screenshots/chat-popup.jpg) |
+| ![Function rail](docs/screenshots/feature-drawer.jpg) | ![Orca-style chat](docs/screenshots/chat-orca.png) |
 | **Real brand logos** | **Live mission in the office** |
 | ![Brand logos](docs/screenshots/agent-logos.jpg) | ![Mission live](docs/screenshots/mission-live.jpg) |
 | **AI setup in 3 steps** | **Test & enable** |
@@ -441,7 +441,7 @@ The function bar title folds or expands it; the **☰** button opens the full fu
 
 **Universal search** in `Cmd/Ctrl+K` queries the local `/search` endpoint across missions, tasks, conversations, messages, files, memories and agents, with grouped keyboard-selectable results and deep links into the exact task drawer, conversation message or file.
 
-Group and direct chats are now a **1020×700 Signal Studio workspace**, not a tiny floating box: a 300px conversation rail with search, all/group/direct filters, pinned/recent/earlier sections, unread badges, pin, mute, rename and delete, plus a message pane with date separators, sender grouping, role labels, safe Markdown/code, copy, quote reply, mission links, attachments, details/files, drafts, quick progress/decision/file actions, `@` mentions, drag/drop and paste uploads, `Cmd/Ctrl+F` search, ink/warm-paper themes and a full-screen mobile sheet.
+Group and direct chats are now a **1200×820 Orca-style workspace**, not a tiny floating box. Agent messages are plain prose with a small name/time line; the user's own messages are right-aligned dark pills; reports and approvals render as inline work rows with status dots. The quiet composer keeps attachments, `/` quick commands, emoji, `@` mentions and a circular send button. The 300px conversation rail keeps search, all/group/direct filters, pinned/recent/earlier sections, unread badges, pin, mute, rename and delete. Messages still support date separators, safe Markdown/code, copy, quote reply, mission links, attachments, details/files, drafts, progress/decision/file actions, drag/drop and paste uploads, `Cmd/Ctrl+F` search, ink/warm-paper themes and a full-screen mobile sheet.
 
 The top-of-rail Group messages shortcut and Communication’s built-group list both open the new workspace in one click instead of showing an empty create form. Group/DM rows, the New group/DM header actions and the Chat workspace button in Mission Control all route to the same workspace, so the old NEW GROUP modal no longer appears from these entry points. See [docs/CHAT_UI.md](docs/CHAT_UI.md) for the chat design and [docs/MEMORY.md](docs/MEMORY.md) for company memory and universal search.
 
@@ -580,7 +580,7 @@ agent-office/
 ├── docs/TASK_DELEGATION.md external task protocol and status machine
 ├── docs/COMPANY_OS.md    one-person template, chat and isolation
 ├── docs/MISSIONS.md      mission workspace, approvals, files and agent protocol
-├── docs/CHAT_UI.md       chat workspace design, reference products and Gemini checklist
+├── docs/CHAT_UI.md       chat workspace design, Orca comparison and acceptance checklist
 ├── docs/TRENDS.md        2026 agent-platform trends, gaps and roadmap
 ├── docs/ANIMATION.md     task linkage, one-shot completion and idle animation
 ├── docs/GUIDE.md         usage guide: demo off, agents, AI, missions and next round
@@ -629,7 +629,7 @@ The page runs both scenarios and reports completion, task states, meeting/review
 - `dev-activity.html` — task progress on characters/team cards, one-shot celebration returning to ambient office activity, and the New sprint reset.
 - `dev-guide.html` — topbar demo toggle, in-app usage guide and quick actions.
 
-Run the full 250-test Python suite (one environment-dependent test can skip) and repository checks with:
+Run the full 251-test Python suite (one environment-dependent test can skip) and repository checks with:
 
 ```bash
 python3 -m unittest discover -s tests -v

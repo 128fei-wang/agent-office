@@ -15,6 +15,7 @@
     close: '<path d="m6 6 12 12M18 6 6 18"></path>',
     plus: '<path d="M12 5v14M5 12h14"></path>',
     send: '<path d="m4 4 17 8-17 8 4-8-4-8Z"></path><path d="M8 12h13"></path>',
+    slash: '<path d="m15 4-6 16"></path>',
     clip: '<path d="m20 11-7.6 7.6a4 4 0 0 1-5.7-5.7l8.2-8.2a2.7 2.7 0 0 1 3.8 3.8l-8.2 8.2a1.3 1.3 0 0 1-1.9-1.9l7.6-7.6"></path>',
     smile: '<circle cx="12" cy="12" r="8"></circle><path d="M8.5 14.2a4 4 0 0 0 7 0"></path><path d="M9.2 9.5h.01M14.8 9.5h.01"></path>',
     at: '<circle cx="12" cy="12" r="4"></circle><path d="M16 12a4 4 0 1 0 4 4"></path><path d="M20 8v8"></path>',
@@ -908,7 +909,7 @@
         esc(String(this.replyTo.text || "").slice(0, 180)) + "</span></div>" +
         '<button type="button" class="chat-icon-btn small" data-chat-quote-close aria-label="' +
         esc(this.t("chatCancelReply", "取消引用")) + '">' + icon("close", 14) + "</button></div>" : "";
-      const quick = '<div class="chat-quick-row" aria-label="' +
+      const quick = '<div class="chat-quick-row" id="chatQuickRow" hidden aria-label="' +
         esc(this.t("chatQuickLabel", "快捷")) + '"><span class="chat-quick-label">' +
         esc(this.t("chatQuickLabel", "快捷")) + "</span>" +
         '<button type="button" data-chat-quick="progress">' + icon("sparkle", 13) +
@@ -927,12 +928,14 @@
         (pending ? '<div class="chat-pending-files" id="chatPendingFiles">' + pending + "</div>" : "") +
         '<form class="chat-composer" id="chatSendForm">' +
         '<textarea id="chatDraft" rows="1" maxlength="8000" placeholder="' +
-        esc(this.t("chatSendPlaceholder", "给 Agent 发消息…")) + '" aria-label="' +
-        esc(this.t("chatSendPlaceholder", "给 Agent 发消息…")) + '">' + esc(draft) + "</textarea>" +
+        esc(this.t("chatSendPlaceholder", "发消息给团队… @ 提及 Agent，/ 快捷指令")) + '" aria-label="' +
+        esc(this.t("chatSendPlaceholder", "发消息给团队… @ 提及 Agent，/ 快捷指令")) + '">' + esc(draft) + "</textarea>" +
         '<div class="chat-composer-bar"><div class="chat-composer-tools">' +
         '<button type="button" class="chat-tool-btn" data-chat-attach title="' +
         esc(this.t("chatAttach", "添加附件")) + '" aria-label="' + esc(this.t("chatAttach", "添加附件")) + '">' +
-        icon("clip", 17) + '</button><button type="button" class="chat-tool-btn" data-chat-emoji-toggle title="' +
+        icon("clip", 17) + '</button><button type="button" class="chat-tool-btn" data-chat-slash title="' +
+        esc(this.t("chatQuickLabel", "快捷")) + '" aria-label="' + esc(this.t("chatQuickLabel", "快捷")) + '">' +
+        icon("slash", 17) + '</button><button type="button" class="chat-tool-btn" data-chat-emoji-toggle title="' +
         esc(this.t("chatEmoji", "插入表情")) + '" aria-label="' + esc(this.t("chatEmoji", "插入表情")) + '">' +
         icon("smile", 17) + '</button><button type="button" class="chat-tool-btn" data-chat-mention title="' +
         esc(this.t("chatMention", "提及成员")) + '" aria-label="' + esc(this.t("chatMention", "提及成员")) + '">' +
@@ -1055,7 +1058,8 @@
         (grouped ? '<span class="chat-avatar-spacer"></span>' : CUI.avatar(member, { size: 30 })) +
         '<div class="chat-msg-body">' +
         (grouped ? "" : '<div class="chat-msg-head"><b>' + esc(memberName(member)) + "</b>" +
-          (mine ? "" : '<em class="chat-msg-role">' + esc(roleName(member)) + "</em>") +
+          (mine ? "" : (roleName(member) && roleName(member) !== memberName(member) ?
+            '<em class="chat-msg-role">' + esc(roleName(member)) + "</em>" : "")) +
           (replyMeta ? '<span class="chat-ai-chip">AI' + (provider ? " · " + esc(provider.slice(0, 12)) : "") +
             "</span>" : "") + (mine ? "" : '<time>' + esc(time) + "</time>") + "</div>") +
         '<div class="chat-bubble">' + CUI.quoteHTML(quote) +
@@ -1611,6 +1615,11 @@
         this.autoGrow(target);
         this.updateComposerState();
         this.detectMention(target);
+        const quickRow = this.root && this.root.querySelector("#chatQuickRow");
+        if (quickRow) {
+          if (/^\s*\/\s*$/.test(target.value)) quickRow.hidden = false;
+          else if (!target.value) quickRow.hidden = true;
+        }
       }
     }
 
@@ -1846,7 +1855,8 @@
       const text = kind === "decision" ?
         this.t("chatQuickDecisionText", "这里需要你拍板：") :
         this.t("chatQuickProgressText", "同步一下当前进度、风险和下一步。");
-      const current = String(input.value || "");
+      let current = String(input.value || "");
+      if (/^\s*\/\s*$/.test(current)) current = "";
       input.value = current && !/\s$/.test(current) ? current + "\n" + text : current + text;
       input.dispatchEvent(new Event("input", { bubbles: true }));
       try { input.setSelectionRange(input.value.length, input.value.length); } catch (err) {}
@@ -1937,8 +1947,15 @@
         if (search) search.focus();
         return;
       }
+      if (target.closest("[data-chat-slash]")) {
+        const row = this.root.querySelector("#chatQuickRow");
+        if (row) row.hidden = !row.hidden;
+        return;
+      }
       const quick = target.closest("[data-chat-quick]");
       if (quick) {
+        const row = this.root.querySelector("#chatQuickRow");
+        if (row) row.hidden = true;
         this.useQuickPrompt(quick.getAttribute("data-chat-quick"));
         return;
       }
@@ -2110,6 +2127,15 @@
             event.preventDefault();
             event.stopPropagation();
             this.hideMention();
+            return;
+          }
+        }
+        if (event.key === "Escape") {
+          const quickRow = this.root && this.root.querySelector("#chatQuickRow");
+          if (quickRow && !quickRow.hidden) {
+            event.preventDefault();
+            event.stopPropagation();
+            quickRow.hidden = true;
             return;
           }
         }
