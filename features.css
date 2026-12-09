@@ -1830,3 +1830,309 @@ html[data-theme="day"] .rail-chat-moved { border-color: #cfe5dd; background: #f2
   text-transform: uppercase;
 }
 .command-group:first-child { margin-top: 2px; }
+
+/* ==========================================================================
+   Quick Start — the default way in
+   One question, one button: the product's first screen is a goal, not a
+   control panel. The office, Star Ring and advanced tools stay behind it.
+   ========================================================================== */
+.quickstart-root {
+  position: fixed;
+  inset: 0;
+  z-index: 240;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background:
+    radial-gradient(620px 420px at 50% 0%, rgba(110, 190, 170, 0.1), transparent 70%),
+    rgba(3, 6, 8, 0.86);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+.quickstart-root[hidden] { display: none !important; }
+.quickstart-root, .quickstart-root *,
+.quickstart-root *::before, .quickstart-root *::after { box-sizing: border-box; }
+body.quickstart-open { overflow: hidden; }
+.quickstart-backdrop { position: absolute; inset: 0; }
+.quickstart-card {
+  position: relative;
+  z-index: 1;
+  width: min(660px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding: 30px 32px 24px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 22px;
+  background: #0b0e10;
+  box-shadow: 0 40px 120px rgba(0, 0, 0, 0.66);
+  color: #e8eceb;
+}
+.quickstart-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #7f8a8e;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.quickstart-close:hover { background: rgba(255, 255, 255, 0.06); color: #e8eceb; }
+.quickstart-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #9fb3ae;
+  font-family: var(--mono);
+  font-size: 8px;
+  letter-spacing: 1.6px;
+}
+.quickstart-brand img { border-radius: 7px; }
+.quickstart-brand em {
+  padding: 2px 5px;
+  border: 1px solid rgba(185, 230, 216, 0.24);
+  border-radius: 999px;
+  color: #b9e6d8;
+  font-style: normal;
+  font-size: 7px;
+  letter-spacing: 1px;
+}
+.quickstart-card h2 {
+  margin: 18px 0 8px;
+  color: #f2f5f4;
+  font-family: var(--sans);
+  font-size: clamp(24px, 4vw, 32px);
+  font-weight: 560;
+  letter-spacing: -0.7px;
+  line-height: 1.16;
+}
+.quickstart-sub {
+  margin: 0 0 20px;
+  color: #8d999b;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.quickstart-tabs {
+  display: inline-flex;
+  gap: 3px;
+  margin-bottom: 16px;
+  padding: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+}
+.quickstart-tabs button {
+  height: 30px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #8d999b;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.quickstart-tabs button.active {
+  background: #1b2224;
+  color: #eef2f0;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+}
+.quickstart-field { display: block; }
+.quickstart-field > span {
+  display: block;
+  margin: 0 0 7px;
+  color: #7f8b8d;
+  font-family: var(--mono);
+  font-size: 7.5px;
+  letter-spacing: 1.1px;
+  text-transform: uppercase;
+}
+.quickstart-field textarea,
+.quickstart-field input {
+  width: 100%;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 13px;
+  background: #121618;
+  color: #eef2f0;
+  font: 400 15px/1.6 var(--sans);
+  outline: none;
+}
+.quickstart-field textarea {
+  min-height: 116px;
+  padding: 14px 16px;
+  resize: vertical;
+}
+.quickstart-field input { height: 46px; padding: 0 14px; font-size: 13px; }
+.quickstart-field textarea::placeholder,
+.quickstart-field input::placeholder { color: #566164; }
+.quickstart-field textarea:focus,
+.quickstart-field input:focus {
+  border-color: rgba(185, 230, 216, 0.38);
+  box-shadow: 0 0 0 3px rgba(185, 230, 216, 0.045);
+}
+.quickstart-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 9px 0 0;
+}
+.quickstart-example {
+  height: 27px;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 999px;
+  background: transparent;
+  color: #7f8b8d;
+  font: inherit;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.quickstart-example:hover { border-color: rgba(185, 230, 216, 0.24); color: #cfe7e0; }
+.quickstart-code { margin-top: 14px; }
+.quickstart-hint { margin: 7px 0 0; color: #687376; font-size: 10px; line-height: 1.5; }
+.quickstart-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  margin: 16px 0 10px;
+  color: #8d999b;
+  font-size: 11px;
+}
+.quickstart-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: #6b7679;
+}
+.quickstart-status[data-state="checking"] .quickstart-dot { animation: quickstartPulse 1.2s ease-in-out infinite; }
+.quickstart-status[data-state="ready"] .quickstart-dot { background: #8fd9c4; box-shadow: 0 0 10px rgba(143, 217, 196, 0.5); }
+.quickstart-status[data-state="setup"] .quickstart-dot,
+.quickstart-status[data-state="offline"] .quickstart-dot { background: #e5b86b; }
+.quickstart-status[data-state="ready"] span { color: #b9d8d0; }
+.quickstart-status-action {
+  height: 24px;
+  margin-left: 2px;
+  padding: 0 8px;
+  border: 1px solid rgba(185, 230, 216, 0.2);
+  border-radius: 7px;
+  background: transparent;
+  color: #b9e6d8;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+.quickstart-status-action:hover { background: rgba(185, 230, 216, 0.07); }
+.quickstart-error {
+  margin: 0 0 10px;
+  padding: 9px 11px;
+  border: 1px solid rgba(229, 184, 107, 0.24);
+  border-radius: 9px;
+  background: rgba(229, 184, 107, 0.06);
+  color: #e5c58c;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.quickstart-error[hidden] { display: none !important; }
+.quickstart-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 6px;
+}
+.quickstart-demo {
+  height: 42px;
+  padding: 0 15px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 11px;
+  background: transparent;
+  color: #a2adae;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.quickstart-demo:hover { border-color: rgba(255, 255, 255, 0.18); color: #eef2f0; }
+.quickstart-start {
+  min-width: 132px;
+  height: 42px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 11px;
+  background: #b9e6d8;
+  color: #0a1713;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.quickstart-start:hover { background: #c9f0e4; }
+.quickstart-start:disabled,
+.quickstart-demo:disabled { opacity: 0.55; cursor: default; }
+.quickstart-foot {
+  margin: 12px 0 0;
+  color: #596467;
+  font-size: 9.5px;
+  text-align: right;
+}
+.quickstart-trigger {
+  border-color: rgba(185, 230, 216, 0.28) !important;
+  color: #cfe7e0 !important;
+}
+.quickstart-trigger:hover { background: rgba(185, 230, 216, 0.08) !important; }
+@keyframes quickstartPulse {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 1; }
+}
+html[data-theme="day"] .quickstart-root {
+  background:
+    radial-gradient(620px 420px at 50% 0%, rgba(31, 141, 120, 0.08), transparent 70%),
+    rgba(246, 241, 232, 0.9);
+}
+html[data-theme="day"] .quickstart-card {
+  border-color: rgba(50, 42, 28, 0.14);
+  background: #fffdf8;
+  box-shadow: 0 30px 90px rgba(80, 60, 35, 0.2);
+  color: #263033;
+}
+html[data-theme="day"] .quickstart-card h2 { color: #1f2b2d; }
+html[data-theme="day"] .quickstart-sub,
+html[data-theme="day"] .quickstart-status,
+html[data-theme="day"] .quickstart-field > span { color: #6e797e; }
+html[data-theme="day"] .quickstart-tabs { border-color: rgba(50, 42, 28, 0.1); background: rgba(50, 42, 28, 0.03); }
+html[data-theme="day"] .quickstart-tabs button.active { background: #efe9df; color: #263033; box-shadow: none; }
+html[data-theme="day"] .quickstart-field textarea,
+html[data-theme="day"] .quickstart-field input { border-color: rgba(50, 42, 28, 0.14); background: #fbf8f2; color: #263033; }
+html[data-theme="day"] .quickstart-example { border-color: rgba(50, 42, 28, 0.12); color: #6e797e; }
+html[data-theme="day"] .quickstart-start { background: #1f8d78; color: #fff; }
+html[data-theme="day"] .quickstart-start:hover { background: #26a38c; }
+html[data-theme="day"] .quickstart-demo { border-color: rgba(50, 42, 28, 0.14); color: #526166; }
+html[data-theme="day"] .quickstart-foot { color: #8d9699; }
+html[data-theme="day"] .quickstart-trigger { border-color: rgba(31, 141, 120, 0.3) !important; color: #1f8d78 !important; }
+@media (max-width: 620px) {
+  .quickstart-root { padding: 0; align-items: stretch; }
+  .quickstart-card {
+    width: 100%;
+    max-height: none;
+    min-height: 100dvh;
+    padding: calc(24px + env(safe-area-inset-top)) 18px calc(18px + env(safe-area-inset-bottom));
+    border: 0;
+    border-radius: 0;
+  }
+  .quickstart-card h2 { margin-top: 22px; font-size: 27px; }
+  .quickstart-field textarea { min-height: 132px; font-size: 16px; }
+  .quickstart-actions { position: sticky; bottom: 0; padding: 10px 0 0; background: linear-gradient(180deg, transparent, #0b0e10 35%); }
+  html[data-theme="day"] .quickstart-actions { background: linear-gradient(180deg, transparent, #fffdf8 35%); }
+  .quickstart-start { flex: 1; }
+}

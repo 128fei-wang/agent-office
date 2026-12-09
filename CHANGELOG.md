@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [1.45.0] - 2026-12-09
+
+### Added
+- **Quick Start as the default entry**: the first screen asks one plain-language question — “今天想让 AI 完成什么？” — instead of dropping a new user into the office control panel. A goal creates a mission with automatic team selection, task splitting, `autoRun` execution and the normal approval/report/evidence flow; the topbar **＋ Start** button reopens it at any time.
+- **One-screen code path**: switching to **改代码** adds only a repository path. The same goal becomes a native code run in an isolated worktree with `review` permission, then opens the run detail.
+- **Actionable readiness**: the button reflects whether a model is ready. Missing model, missing bridge, invalid repository, expired session and network errors all produce short, plain-language guidance while keeping the typed goal.
+- **Demo escape hatch**: **先看演示** enters the existing simulation immediately for people who do not want to configure a model first.
+
+### Changed
+- The old first-run guide no longer stacks behind Quick Start; opening Quick Start marks the guide as seen. Deep-linked views, tests and returning users do not get the overlay.
+- Quick Start is a local component with no new dependency or remote asset; its mobile layout is full-screen at 430 px with no horizontal overflow.
+
+### Verified
+- Python: `python3 -m unittest discover -s tests` → **255 tests**, `OK (skipped=1)`.
+- Browser: **39/39** logical pages pass, including the new `dev-start.html` (**36 checks**) covering first open, mode switch, example prompts, remembered close, 430 px overflow, AI-setup handoff, mission payload (`autoRun` / `providerId`) and code payload (`native` / `review`). Star Ring **43/43** and chat **75/75** remain green.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **255** Python tests and **39/39** logical browser pages.
+
+### Still not 9.8
+- Quick Start cannot produce a real result with neither a model nor the demo; it routes the user to AI setup instead of hiding the requirement.
+- The code path still asks for a pasted absolute repository path; a native folder picker and local CLI auto-detection are not implemented yet.
+
 ## [1.44.0] - 2026-12-09
 
 ### Added

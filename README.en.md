@@ -10,7 +10,7 @@
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.44.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.45.0-55d6c2.svg)
 
 > **Watch an AI team get work done.**<br>
 > Who's on it · How far · What shipped.
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.44.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.45.0</a>
 </p>
 
 A zero-dependency, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, a Git worktree code workspace (diff / commit / push / PR), task delegation, real-time chat, bilingual UI, self-update, a left function navigation rail, a two-pane group/DM chat workspace with QQ/WeChat styles, day/night themes and a mobile layout.
@@ -35,7 +35,7 @@ No Node and no build step at runtime. The brand mark is a bundled local SVG/PNG;
 
 > **Status:** early-stage open-source prototype. It is not a production observability platform or a hardened VM. Delivery verification checks file presence, placeholders and syntax/structure without executing generated apps; project tests are explicit opt-in actions inside a macOS seatbelt / Linux bubblewrap process sandbox. Evidence receipts are bridge-local HMAC evidence, not external-agent identity signatures. See the [Roadmap](docs/ROADMAP.md) for the boundaries.
 >
-> **First time?** You do not need to study the settings first. Run `./start.sh`, open the full app, and the three-step guide appears automatically. The fastest path is **Send a sample task** to see the full loop, or configure a model under **Tools → AI model service** and click **Start with local AI**. External agents are optional and advanced, not a prerequisite for creating a mission. See the [Usage guide](docs/GUIDE.md).
+> **First time?** You do not need to study the settings first. Run `./start.sh`, open the full app, and **Quick Start** asks one question: what should the team get done? A goal runs automatically; if no model is connected the primary button leads to setup, and **Watch the demo** is one click away. External agents are optional and advanced, not a prerequisite for creating a mission. See the [Usage guide](docs/GUIDE.md).
 
 ## Quick start
 
@@ -52,7 +52,7 @@ cd agent-office
 # bridge: http://127.0.0.1:8787
 ```
 
-The first launch opens a **three-step guide**: start the local service → send a sample task → connect a model when you need real AI. You can skip it and keep using the demo; there is no need to turn the demo off first.
+The first launch opens **Quick Start** first: type one goal and the team picks roles, splits the work and runs it, or switch to **Change code** and paste a Git repository path. If no model is connected, the primary button leads straight to AI setup; **Watch the demo** is always one click away. The topbar **＋ Start** button reopens it later, and the older three-step guide remains available under **Guide**.
 
 **NVIDIA NIM** is built in as the default first-use preset (`https://integrate.api.nvidia.com/v1`, model `minimaxai/minimax-m3.1-flash`). Add your own key and it becomes the default first choice; the key is stored only in the local `~/.agent-office/providers.json`, never in the browser, logs or repo. Without a key, use the sample task and demo.
 
@@ -80,6 +80,8 @@ python3 bridge.py          # external agent bridge on 127.0.0.1:8787
 - **Four spaces** — founder suite, glass meeting room, open desks, lounge.
 
 ### Screenshots
+
+![Quick Start · one goal to begin](docs/screenshots/quick-start.png)
 
 | Office | Trace Lab |
 | --- | --- |
@@ -621,6 +623,7 @@ The page runs both scenarios and reports completion, task states, meeting/review
 - `dev-update.html` — tools entry, automatic update, manual section, file selection, backup, confirmation, progress, restart detection and completion state.
 - `dev-update-manual.html` — local archive selection, upload headers, progress and completion state.
 - `dev-missions.html` — task creation, free team selection, recommendation cards, per-task executors, brand logos, estimated/actual usage, the Eval tab, auto plan/no-idle coverage, document/image attachments, groups, DMs, approval resolution, report solution validation, token budget editor and cleanup.
+- `dev-start.html` — the default one-screen entry, mode switch, example prompts, AI-setup handoff, mission/code payloads and 430 px mobile layout.
 - `dev-chat.html` — the two-pane chat workspace, Markdown/code, copy/quote, search, attachments, pin, rename, unread and mobile layout. `dev-code.html` — Code Workspace repo list, start form, run detail, diff, test output, review action and close. `dev-features.html` — left navigation rail, Create/Communication grouping, add friend/external-agent entry points, chat entry points, settings center, AI settings and MCP deployment.
 - `dev-ai-setup.html` — 3-step AI setup, environment credentials, test-before-save and auto-run state.
 - `dev-onboarding.html` — first-run guide, three primary steps, sample task and local-AI start path.
@@ -629,14 +632,14 @@ The page runs both scenarios and reports completion, task states, meeting/review
 - `dev-activity.html` — task progress on characters/team cards, one-shot celebration returning to ambient office activity, and the New sprint reset.
 - `dev-guide.html` — topbar demo toggle, in-app usage guide and quick actions.
 
-Run the full 251-test Python suite (one environment-dependent test can skip) and repository checks with:
+Run the full 255-test Python suite (one environment-dependent test can skip) and repository checks with:
 
 ```bash
 python3 -m unittest discover -s tests -v
 bash scripts/check.sh
 ```
 
-The full self-check suite covers 38 logical browser runs: 35 dev pages (`dev-pixi` expands into three render paths) plus Star Ring. CI runs Python/JS syntax checks and required-file checks; the full browser pass is available locally or on a browser-capable job.
+The full self-check suite covers 39 logical browser runs: 36 dev pages (`dev-pixi` expands into three render paths) plus Star Ring. CI runs Python/JS syntax checks and required-file checks; the full browser pass is available locally or on a browser-capable job.
 
 ## Open source
 

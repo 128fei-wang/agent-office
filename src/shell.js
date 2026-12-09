@@ -31,6 +31,7 @@
   applyDensity(readDensity());
 
   const MODAL_SELECTOR = [
+    ".quickstart-root:not([hidden])",
     ".feature-modal-root:not([hidden])",
     ".guide-modal-root:not([hidden])",
     ".external-modal:not([hidden])",

@@ -10,7 +10,7 @@
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.44.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.45.0-55d6c2.svg)
 
 > **看见 AI 团队，把事做完。**<br>
 > 谁在干 · 干到哪 · 交付了什么，一眼看清。
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.44.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.45.0</a>
 </p>
 
 一个零依赖、本地优先的「多 agent 可视化办公室 + 一人公司 + 任务工作台」：6 个自主协作的 agent 在像素办公室里认领任务、互相评审、开会、处理突发需求，最后把产品发上线；同时提供任务章程、外部 Agent 优先推荐、可编辑职务与头像、逐任务分配、时间与 token 消耗评估、可选价格表（含 DeepSeek 缓存命中/峰谷价）与真实成本核算、群聊与私聊、文档/图片上传与识别、老板审批门禁、结构化汇报、可追责的工作账本、交付验证与文件哈希证据、本机签名证据回执、沙箱测试执行、审计、Trace Lab、Evals、外部 Agent 配对、代码工作区（Git worktree / diff / PR）、任务委派、中英文切换、自行升级，以及左侧功能导航栏、双栏群聊/单聊聊天工作台、QQ/微信聊天窗口风格、白天/夜间主题和移动端布局。
@@ -35,7 +35,7 @@
 
 > **Status:** early-stage open-source prototype. 不是生产级可观测平台，也不是硬化虚拟机。交付验证只做文件存在性、占位内容与语法/结构检查，不运行生成的应用代码；项目测试需要手动触发，在 macOS seatbelt / Linux bubblewrap 进程级沙箱内执行。证据回执是本机 HMAC，不等同外部 Agent 身份签名。边界见 [Roadmap](docs/ROADMAP.md)。
 >
-> **第一次使用？** 不需要先研究设置。运行 `./start.sh` 打开完整版，首次进入会自动显示 3 步指南；最快路径是点 **「发示例任务」** 看完整闭环，或在「工具 → AI 模型服务」配置一个模型后点 **「用本机 AI 开始」**。外部 Agent 是可选进阶，不是开始任务的前提。完整说明见 [使用指南](docs/GUIDE.md)。
+> **第一次使用？** 不需要先研究设置。运行 `./start.sh` 打开完整版，首次进入先看到 **Quick Start**：说一句目标就能让团队自动执行，没接模型会直接引导接入；想先体验就点 **「先看演示」**。外部 Agent 是可选进阶，不是开始任务的前提。完整说明见 [使用指南](docs/GUIDE.md)。
 
 ## 快速开始
 
@@ -52,7 +52,7 @@ cd agent-office
 # 同时启动 external agent bridge：http://127.0.0.1:8787
 ```
 
-首次打开会自动出现 **3 步指南**：启动本地服务 → 发一条示例任务 → 需要真 AI 时接入模型。也可以直接跳过指南使用演示；不需要先手动关闭演示。
+首次打开会自动出现 **Quick Start**：输入目标 → 团队自动执行；要改代码切到「改代码」；没接模型时主按钮引导接入，也可以直接看演示。右上角 **「＋ 开始」** 随时可以回到这里。
 
 模型方面内置 **NVIDIA NIM** 预设（`https://integrate.api.nvidia.com/v1`，默认模型 `minimaxai/minimax-m3.1-flash`）。填入你自己的 Key 后，它是首次使用的默认首选；Key 只保存在本机 `~/.agent-office/providers.json`，不会进入浏览器、日志或仓库。没有 Key 也可以先用示例任务和演示。
 
@@ -81,6 +81,7 @@ python3 bridge.py          # 外部 Agent bridge，127.0.0.1:8787
 
 ## 你会看到什么
 
+- **默认入口是一句话**：首次打开先看到 Quick Start——「今天想让 AI 完成什么？」。输入目标后团队自动选人、拆任务并执行；要改代码就切到「改代码」并填仓库路径。没接模型时主按钮直接引导接入，不想配置就点「先看演示」。右上角「＋ 开始」随时可以回到这个入口。
 - **6 个初始 agent**：产品经理、研究员、设计师、两个工程师、测试。每人有自己的工位、精力、士气、记忆和说话方式；办公室另有 2 个热桌，可通过 UI 增聘到 8 人。
 - **自治行为**：认领任务 → 走到工位 → 工作 → 提交评审 → 被退回 / 通过 → 接下一个。
 - **协作**：评审、串门聊天、临时会议、阻塞清除会、发布前风险会。
@@ -97,6 +98,8 @@ python3 bridge.py          # 外部 Agent bridge，127.0.0.1:8787
 - **四个空间**：老板办公室、玻璃会议室、开放工位区、休息区。
 
 ### 截图
+
+![Quick Start · 一句话开始](docs/screenshots/quick-start.png)
 
 | Office | Trace Lab |
 | --- | --- |
@@ -714,6 +717,7 @@ agent-office/
 │   ├── usage.js        模型调用台账、Token 与延迟查询
 │   ├── chat-hub.js     双栏聊天工作台、未读/固定/静音、草稿、附件、@提及
 │   ├── onboarding.js   首次使用指南、示例任务、本机 AI 起步
+│   ├── quickstart.js   默认入口：一句话目标 / 改代码 / 接入引导
 │   ├── code-workspace.js 代码工作区：worktree、diff、提交、推送、PR
 │   ├── shell.js        左侧导航栏、设置和聊天窗口风格
 │   ├── render.js       DOM 渲染、办公室搭建、面板更新
@@ -736,6 +740,7 @@ agent-office/
 ├── dev-update.html     自检工具入口、自动升级、确认、进度、重启和完成态
 ├── dev-update-manual.html 自检本地升级包选择、上传、进度和完成态
 ├── dev-missions.html   自检任务、群聊、私聊、附件、审批、无空岗和汇报
+├── dev-start.html      自检默认入口、模式切换、接入引导和移动端布局
 ├── dev-chat.html       自检聊天工作台、未读、搜索、引用、附件和响应式布局
 ├── dev-memory.html     团队记忆 CRUD、搜索和 command palette 深链自检
 ├── dev-usage.html      模型调用面板、统计、详情和 API 自检
@@ -942,7 +947,7 @@ open http://127.0.0.1:5173/dev-check.html
 
 `dev-ai-setup.html`、`dev-mission-live.html` 和 `dev-demo-mode.html` 会验证 3 步 AI 接入、首页 MISSION LIVE、演示关闭 / 真实 Agent 模式、真实任务看板和恢复演示。`dev-onboarding.html` 会验证首次使用指南、3 个主步骤、示例任务和本机 AI 起步。`dev-activity.html` 会验证任务进度到角色进度条、完成后庆祝自动回到日常活动，以及「新一轮」重置。
 
-当前 251 个 Python 测试（bridge 集成、更新器、任务工作台、上下文、交付验证、证据回执、沙箱执行器、成本与 MCP 签名、品牌安装面、文件格式修复与生成前端、真实模式本机 AI 兜底、ClawChat 迁移与本机代答、代码工作区 worktree/diff/commit/push、内置模型工具循环）；其中浏览器相关用例会使用本机 Chrome，1 个环境相关测试按条件跳过：
+当前 255 个 Python 测试（bridge 集成、更新器、任务工作台、上下文、交付验证、证据回执、沙箱执行器、成本与 MCP 签名、品牌安装面、文件格式修复与生成前端、真实模式本机 AI 兜底、ClawChat 迁移与本机代答、代码工作区 worktree/diff/commit/push、内置模型工具循环）；其中浏览器相关用例会使用本机 Chrome，1 个环境相关测试按条件跳过：
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -956,11 +961,11 @@ python3 scripts/browser_suite.py --jobs 4
 python3 scripts/browser_suite.py --smoke --jobs 2
 ```
 
-共享本机 bridge 的页面（任务、聊天、公司、记忆、外部 Agent、AI 设置等）会串行执行，其余页面并行；这样不会因为一个页面删除 Agent/任务导致另一个页面计数失败。当前 38 个逻辑自检页全部通过：35 个 dev 页面（`dev-pixi` 展开为 3 条渲染路径）+ 星环大屏；`--smoke` 为 14 个逻辑页面。
+共享本机 bridge 的页面（任务、聊天、公司、记忆、外部 Agent、AI 设置等）会串行执行，其余页面并行；这样不会因为一个页面删除 Agent/任务导致另一个页面计数失败。当前 39 个逻辑自检页全部通过：36 个 dev 页面（`dev-pixi` 展开为 3 条渲染路径）+ 星环大屏；`--smoke` 为 14 个逻辑页面。
 
 ## 全局功能测试（给其他 agent / CI）
 
-一条命令跑完仓库检查、251 个 Python 测试、前端 JS 语法和真实浏览器自检（含星环）：
+一条命令跑完仓库检查、255 个 Python 测试、前端 JS 语法和真实浏览器自检（含星环）：
 
 ```bash
 bash scripts/global-check.sh
@@ -984,7 +989,7 @@ bash scripts/global-check.sh --no-browser
 - 发布清单：[docs/OPEN_SOURCE_CHECKLIST.md](docs/OPEN_SOURCE_CHECKLIST.md)
 - Roadmap / 已知缺口：[docs/ROADMAP.md](docs/ROADMAP.md)
 
-仓库已经公开；当前版本 `1.44.0`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
+仓库已经公开；当前版本 `1.45.0`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
 
 ## 已知限制
 

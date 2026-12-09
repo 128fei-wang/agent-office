@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8" /><title>Quick Start self-check</title>
+<style>body{background:#0b1118;color:#cfe0ee;font:12px/1.6 ui-monospace,Menlo,monospace;padding:14px}iframe{position:fixed;left:-3800px;top:0;width:1280px;height:900px;border:0}pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radius:8px;padding:12px}</style></head>
+<body><h1>QUICK START SELF-CHECK</h1><pre id="out">running…</pre><iframe id="f"></iframe><script>
+(function(){
+  const out=document.getElementById('out'),lines=[];let failed=0;
+  function check(n,ok,extra){lines.push((ok?'PASS':'FAIL')+'  '+n+(extra?'  '+extra:''));if(!ok)failed++;}
+  function wait(ms){return new Promise(r=>setTimeout(r,ms));}
+  function finish(){out.textContent=lines.join('\n')+'\n\n'+(failed?'FAILED: '+failed:'ALL CHECKS PASS');document.title=failed?'FAIL':'PASS';document.body.setAttribute('data-result',failed?'fail':'pass');}
+  const f=document.getElementById('f');
+  f.src='index.html?intro=0&ticks=0&noStream=1&simple=1&lang=zh';
+  f.addEventListener('load',()=>setTimeout(()=>run().catch(err=>{lines.push('FAIL  exception '+((err&&err.stack)||err));failed++;finish();}),2400));
+  async function run(){
+    const d=f.contentDocument,w=f.contentWindow,app=w.AgentOfficeApp,$=s=>d.querySelector(s),$$=s=>Array.from(d.querySelectorAll(s));
+    check('app exposed',!!app);
+    const qs=w.AgentOffice&&w.AgentOffice.QuickStart;
+    check('quick start exposed',!!qs);
+    if(!app||!qs){finish();return;}
+    const root=$('#quickstartRoot');
+    check('start overlay exists',!!root);
+    check('start opens on first run',!!root&&!root.hidden);
+    check('plain-language title',/今天想让 AI 完成什么/.test($('#quickstartTitle').textContent||''));
+    check('goal textarea',!!$('#quickstartGoal'));
+    check('two modes',$$('[data-qs-mode]').length===2);
+    check('example prompts',$$('[data-qs-example]').length===3);
+    check('status line',!!$('#quickstartStatus')&&!!$('#quickstartStatus').getAttribute('data-state'));
+    check('demo escape hatch',!!$('[data-qs-demo]'));
+    check('start button',!!$('[data-qs-start]'));
+    check('topbar start trigger',!!$('#quickStartBtn'));
+
+    const codeTab=$('[data-qs-mode="code"]');
+    if(codeTab){codeTab.click();await wait(80);}
+    check('code mode reveals folder',!!$('#quickstartCode')&&!$('#quickstartCode').hidden);
+    const missionTab=$('[data-qs-mode="mission"]');
+    if(missionTab){missionTab.click();await wait(80);}
+    check('mission mode hides folder',!!$('#quickstartCode')&&$('#quickstartCode').hidden);
+
+    const example=$('[data-qs-example]');
+    if(example){example.click();await wait(60);}
+    check('example fills goal',!!$('#quickstartGoal')&&($('#quickstartGoal').value||'').length>4,
+      $('#quickstartGoal')&&$('#quickstartGoal').value);
+
+    const close=$('.quickstart-close');
+    if(close){close.click();await wait(80);}
+    check('close hides overlay',!!root&&root.hidden);
+    let seen='';try{seen=w.localStorage.getItem('agent-office.quickstart-seen.v1')||'';}catch(e){}
+    check('close remembered',seen==='1');
+    if($('#quickStartBtn')){$('#quickStartBtn').click();await wait(80);}
+    check('topbar trigger reopens',!!root&&!root.hidden);
+
+    f.style.width='430px';f.style.height='900px';
+    await wait(150);
+    if(qs)qs.open();
+    await wait(120);
+    const card=$('.quickstart-card');
+    const rect=card?card.getBoundingClientRect():null;
+    check('mobile card fits',!!rect&&rect.width<=431,rect?Math.round(rect.width)+'px':'missing');
+    check('mobile card no horizontal overflow',!!card&&card.scrollWidth<=card.clientWidth+1,
+      card?card.scrollWidth+'/'+card.clientWidth:'missing');
+    const sub=$('.quickstart-sub');
+    check('mobile copy stays inside card',!!sub&&!!rect&&sub.getBoundingClientRect().right<=rect.right+1);
+    check('mobile start visible',!!$('[data-qs-start]')&&$('[data-qs-start]').getBoundingClientRect().bottom<=901);
+    f.style.width='1280px';f.style.height='900px';
+    await wait(120);
+
+    // Not connected → the primary button must lead to AI setup, not fail.
+    const realFetch=w.fetch.bind(w);
+    function json(data,status){return Promise.resolve(new w.Response(JSON.stringify(data),{status:status||200,headers:{'Content-Type':'application/json'}}));}
+    w.fetch=function(url,opts){
+      const u=String(url);
+      if(u.indexOf('/missions/overview')>=0)return json({ai:{available:false,provider:''}});
+      if(u.indexOf('/providers')>=0&&u.indexOf('/providers/')<0)return json({providers:[]});
+      return realFetch(url,opts);
+    };
+    await qs.refresh();await wait(80);
+    const goal=$('#quickstartGoal');if(goal)goal.value='调研三个竞品并给出一页结论';
+    const start=$('[data-qs-start]');
+    if(start){start.click();await wait(250);}
+    check('missing model opens setup',!!$('#aiSetupRoot')&&!$('#aiSetupRoot').hidden);
+    if(w.AgentOffice.aiSetup)w.AgentOffice.aiSetup.close();
+    await wait(80);
+    check('start overlay survives setup',!!root&&!root.hidden);
+
+    // Stub a ready model and capture the exact mission payload.
+    w.fetch=function(url,opts){
+      const u=String(url),method=(opts&&opts.method)||'GET';
+      if(u.indexOf('/missions/overview')>=0)return json({ai:{available:true,provider:'nvidia'}});
+      if(u.indexOf('/providers')>=0&&u.indexOf('/providers/')<0)return json({providers:[{id:'nvidia',name:'NVIDIA NIM',configured:true,default:true}]});
+      if(/\/missions$/.test(u)&&method==='POST'){
+        w.__qsMission=JSON.parse((opts&&opts.body)||'{}');
+        return json({ok:true,mission:{id:'msn-quick-test',conversationId:'conv-quick-test'}},201);
+      }
+      return realFetch(url,opts);
+    };
+    const mv=app.renderer.missions;
+    const realOpen=mv.open,realSelect=mv.selectMission;
+    mv.open=async function(){};mv.selectMission=async function(){};
+    await qs.refresh();await wait(80);
+    check('ready status shown',!!$('#quickstartStatus')&&$('#quickstartStatus').getAttribute('data-state')==='ready');
+    check('ready label starts',/开始/.test(($('[data-qs-start]')||{}).textContent||''));
+    if($('#quickstartGoal'))$('#quickstartGoal').value='调研三个竞品并给出一页结论';
+    if($('[data-qs-start]')){$('[data-qs-start]').click();await wait(250);}
+    check('mission start closes overlay',!!root&&root.hidden);
+    const mp=w.__qsMission||{};
+    check('mission payload autorun',mp.autoRun===true);
+    check('mission payload provider',mp.providerId==='nvidia');
+    check('mission payload goal',/调研三个竞品/.test(mp.description||''));
+    mv.open=realOpen;mv.selectMission=realSelect;
+
+    // Code mode uses the same one-screen flow and opens a reviewed run.
+    qs.open();await wait(100);
+    $('[data-qs-mode="code"]').click();await wait(60);
+    check('code mode folder visible',!!$('#quickstartCode')&&!$('#quickstartCode').hidden);
+    if($('#quickstartGoal'))$('#quickstartGoal').value='修复移动端横向溢出并补测试';
+    if($('#quickstartPath'))$('#quickstartPath').value='/tmp/agent-office-self-check-repo';
+    w.fetch=function(url,opts){
+      const u=String(url),method=(opts&&opts.method)||'GET';
+      if(u.indexOf('/missions/overview')>=0)return json({ai:{available:true,provider:'nvidia'}});
+      if(u.indexOf('/providers')>=0&&u.indexOf('/providers/')<0)return json({providers:[{id:'nvidia',name:'NVIDIA NIM',configured:true,default:true}]});
+      if(u.indexOf('/code/workspaces')>=0&&method==='POST'){
+        w.__qsWorkspace=JSON.parse((opts&&opts.body)||'{}');
+        return json({workspace:{id:'ws-quick-test',name:'repo'}},201);
+      }
+      if(/\/code\/runs$/.test(u)&&method==='POST'){
+        w.__qsRun=JSON.parse((opts&&opts.body)||'{}');
+        return json({run:{id:'run-quick-test',status:'queued'}},201);
+      }
+      return realFetch(url,opts);
+    };
+    const code=app.renderer.features&&app.renderer.features.code;
+    let codeOpened=false,runOpened='';
+    if(code){
+      code.open=function(){codeOpened=true;};
+      code.openRun=function(id){runOpened=id;};
+    }
+    await qs.refresh();await wait(80);
+    if($('[data-qs-start]')){$('[data-qs-start]').click();await wait(900);}
+    check('code start closes overlay',!!root&&root.hidden);
+    check('workspace path posted',(w.__qsWorkspace||{}).path==='/tmp/agent-office-self-check-repo');
+    const rp=w.__qsRun||{};
+    check('run uses native provider',rp.executor==='native'&&rp.providerId==='nvidia');
+    check('run waits for review',rp.permission==='review');
+    check('code panel opened',codeOpened===true||runOpened==='run-quick-test');
+    finish();
+  }
+})();
+</script></body></html>
