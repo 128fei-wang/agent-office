@@ -6,9 +6,9 @@
 <title>Agent Office · Workbench</title>
 <meta name="description" content="Agent Office Workbench：像 Orca 一样，在同一个工作区里聊天、开终端、看改动和文件。" />
 <meta name="theme-color" content="#fafafa" />
-<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.50.0" type="image/svg+xml" />
-<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.50.0" />
-<link rel="stylesheet" href="workbench.css?v=1.50.0" />
+<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.51.0" type="image/svg+xml" />
+<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.51.0" />
+<link rel="stylesheet" href="workbench.css?v=1.51.0" />
 </head>
 <body>
 <div class="wb-app" id="wbApp">
@@ -45,11 +45,19 @@
     </aside>
 
     <main class="wb-main">
+      <div class="wb-demo" id="wbDemoBanner" hidden>
+        <span><b>演示会话</b> · 数据仅用于预览界面</span>
+        <button type="button" id="wbDemoNewBtn">新建真实会话</button>
+        <button type="button" id="wbDemoExitBtn">退出演示</button>
+      </div>
       <section class="wb-empty" id="wbEmpty">
         <img src="assets/brand/agent-office-mark.svg" alt="" width="48" height="48" />
         <h2>打开一个项目，开始工作</h2>
         <p>会话绑定一个 worktree。左边聊天，右边终端，文件树在右侧；继续、停止、提交都在同一页。</p>
-        <button type="button" class="wb-primary" id="wbEmptyNewBtn">＋ 新建会话</button>
+        <div class="wb-empty-actions">
+          <button type="button" class="wb-primary" id="wbEmptyNewBtn">＋ 新建会话</button>
+          <button type="button" class="wb-action ghost" id="wbEmptyDemoBtn">先看演示</button>
+        </div>
       </section>
 
       <div class="wb-work" id="wbWork" hidden>
@@ -58,7 +66,7 @@
           <div class="wb-composer-wrap">
             <div class="wb-composer">
               <span class="wb-composer-chevron" aria-hidden="true">›</span>
-              <textarea id="wbDraft" rows="1" placeholder="给 Agent 发消息…  Enter 发送，Shift+Enter 换行"></textarea>
+              <textarea id="wbDraft" rows="1" placeholder="Ask Claude Code to do anything…"></textarea>
               <button type="button" class="wb-send" id="wbSendBtn" disabled aria-label="发送">↑</button>
             </div>
             <div class="wb-composer-foot">
@@ -174,8 +182,8 @@
 </div>
 
 <div class="wb-toast" id="wbToast" role="status" aria-live="polite"></div>
-<script src="vendor/xterm/xterm.js?v=1.50.0"></script>
-<script src="vendor/xterm/addon-fit.js?v=1.50.0"></script>
-<script src="src/workbench.js?v=1.50.0"></script>
+<script src="vendor/xterm/xterm.js?v=1.51.0"></script>
+<script src="vendor/xterm/addon-fit.js?v=1.51.0"></script>
+<script src="src/workbench.js?v=1.51.0"></script>
 </body>
 </html>

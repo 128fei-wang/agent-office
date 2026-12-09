@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [1.51.0] - 2026-12-09
+
+### Fixed
+- **First open is no longer a blank Workbench**: when there are no code workspaces/runs (or the bridge is unreachable), Workbench now opens a clearly labelled **demo session** using the self-test fixtures, so the Orca-style sidebar, session tabs, Chat transcript, Terminal and file tree are visible immediately.
+- The demo banner offers **新建真实会话** and **退出演示**; creating a session leaves demo mode and uses the real bridge. The empty state also has a **先看演示** button. Demo data is never written to the real `~/.agent-office` store.
+- **Orca-style composer**: the input is now a filled gray rounded bar with a left `›` and a monospace `Ask Claude Code to do anything…` placeholder (agent-aware; running runs show a waiting hint). The extra hint/model line below the input was removed.
+
+### Verified
+- `dev-workbench.html` → **73 checks**, adding demo-banner visibility, demo transcript/Markdown, demo terminal/files, exit-to-empty, reopen-demo and the Orca-style composer placeholder.
+- Python: `python3 -m unittest discover -s tests` → **272 tests**, `OK (skipped=1)`.
+- `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**; each round **272** Python tests and **40/40** logical browser pages.
+
+### Still not Orca-complete
+- Native macOS window chrome, a full code editor and arbitrary pane trees remain out of scope.
+- PTY sessions do not survive a bridge restart; Chat polls instead of streaming.
+
 ## [1.50.0] - 2026-12-09
 
 ### Rebuilt

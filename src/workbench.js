@@ -83,7 +83,9 @@
     lastRunStatus: "",
     chainLoading: {},
     selftestRuns: [],
-    selftestTerminals: []
+    selftestTerminals: [],
+    demo: false,
+    demoChecked: false
   };
 
   const $ = function (id) { return document.getElementById(id); };
@@ -111,7 +113,7 @@
   }
 
   async function api(path, options, timeout) {
-    if (SELFTEST) return selftestApi(path, options);
+    if (SELFTEST || state.demo) return selftestApi(path, options);
     const controller = new AbortController();
     const timer = window.setTimeout(function () { controller.abort(); }, timeout || 15000);
     try {
@@ -794,7 +796,12 @@
     const send = $("wbSendBtn");
     const hint = $("wbComposerHint");
     if (send) send.disabled = !canContinue || state.busy;
-    if (draft) draft.disabled = !canContinue || state.busy;
+    if (draft) {
+      draft.disabled = !canContinue || state.busy;
+      const who = agentName(detail).replace(/^Model · /, "");
+      draft.placeholder = canContinue ?
+        "Ask " + who + " to do anything…" : "运行中，结束后可继续…";
+    }
     if (hint) hint.textContent = canContinue ?
       (detail.checkpointCommit ? "从当前检查点继续，会新建一个 run" : "发送反馈，继续这个会话") :
       "运行中；结束后可继续";
@@ -1409,6 +1416,64 @@
 
   /* ------------------------------------------------------------------ data */
 
+  function demoTabs() {
+    return ["cr-demo-01", "cr-demo-parent"];
+  }
+
+  function demoWasDismissed() {
+    try { return sessionStorage.getItem("agent-office.workbench-demo-dismissed") === "1"; }
+    catch (err) { return false; }
+  }
+
+  function dismissDemo() {
+    try { sessionStorage.setItem("agent-office.workbench-demo-dismissed", "1"); } catch (err) {}
+  }
+
+  function updateDemoBanner() {
+    const banner = $("wbDemoBanner");
+    if (banner) banner.hidden = !state.demo;
+  }
+
+  function resetTransient() {
+    state.detail = null;
+    state.runDetails = {};
+    state.detailLoaded = {};
+    state.lastChatKey = "";
+    state.projectsKey = "";
+    state.tabsKey = "";
+    state.viewsKey = "";
+    state.lastRunStatus = "";
+    state.openTabs = [];
+    state.selectedId = "";
+    state.chainLoading = {};
+    detachPty();
+    resetFiles("");
+  }
+
+  async function enterDemo() {
+    if (state.demo) return;
+    state.demoChecked = true;
+    state.demo = true;
+    state.selftestRuns = [fixtureRun(), fixtureParent()];
+    state.selftestTerminals = [];
+    resetTransient();
+    state.openTabs = demoTabs();
+    state.selectedId = "cr-demo-01";
+    state.split = true;
+    updateDemoBanner();
+    await loadAll("cr-demo-01");
+  }
+
+  async function leaveDemo(reload) {
+    if (!state.demo) return;
+    state.demo = false;
+    state.selftestRuns = [];
+    state.selftestTerminals = [];
+    resetTransient();
+    updateDemoBanner();
+    if (reload) await loadAll();
+  }
+
   async function loadLocalAgents() {
     if (state.agents.length) return state.agents;
     try {
@@ -1453,6 +1518,12 @@
         }).catch(function () { return []; });
       }));
       state.runs = lists.reduce(function (all, rows) { return all.concat(rows); }, []);
+      if (!SELFTEST && !state.demo && !state.demoChecked &&
+          !state.workspaces.length && !state.runs.length && !demoWasDismissed()) {
+        await enterDemo();
+        return;
+      }
+      state.demoChecked = true;
       state.runs.forEach(function (run) {
         if (!state.runDetails[run.id]) state.runDetails[run.id] = run;
       });
@@ -1481,6 +1552,10 @@
       state.online = false;
       state.workspaces = [];
       state.runs = [];
+      if (!SELFTEST && !state.demo && !state.demoChecked && !demoWasDismissed()) {
+        await enterDemo();
+        return;
+      }
       renderAll();
     } finally {
       state.loading = false;
@@ -1558,9 +1633,15 @@
     const ws = workspaceFor(run);
     $("wbMeta").textContent = (ws ? ws.name + " · " : "") + (run.branch || "");
     $("wbFootPath").textContent = run.worktree || "";
-    $("wbFootStatus").textContent = "BRIDGE " + (state.online ? "ONLINE" : "OFFLINE");
-    $("wbBridgeStatus").className = "wb-bridge " + (state.online ? "online" : "offline");
-    $("wbBridgeStatus").innerHTML = "<i></i> " + (state.online ? "BRIDGE ONLINE" : "BRIDGE OFFLINE");
+    if (state.demo) {
+      $("wbFootStatus").textContent = "DEMO · 预览数据";
+      $("wbBridgeStatus").className = "wb-bridge";
+      $("wbBridgeStatus").innerHTML = "<i></i> DEMO";
+    } else {
+      $("wbFootStatus").textContent = "BRIDGE " + (state.online ? "ONLINE" : "OFFLINE");
+      $("wbBridgeStatus").className = "wb-bridge " + (state.online ? "online" : "offline");
+      $("wbBridgeStatus").innerHTML = "<i></i> " + (state.online ? "BRIDGE ONLINE" : "BRIDGE OFFLINE");
+    }
   }
 
   function toast(text) {
@@ -1638,6 +1719,7 @@
 
   async function openNew() {
     if (state.busy) return;
+    if (state.demo) await leaveDemo(false);
     const modal = $("wbModal");
     $("wbNewPrompt").value = "";
     $("wbNewPath").value = "";
@@ -1816,6 +1898,17 @@
         return;
       }
       if (event.target.closest("#wbMenuBtn")) { $("wbSide").classList.toggle("side-open"); return; }
+      if (event.target.closest("#wbDemoNewBtn")) {
+        event.preventDefault();
+        leaveDemo(false).then(function () { openNew(); });
+        return;
+      }
+      if (event.target.closest("#wbDemoExitBtn")) {
+        dismissDemo();
+        leaveDemo(true);
+        return;
+      }
+      if (event.target.closest("#wbEmptyDemoBtn")) { enterDemo(); return; }
       if (event.target.closest("#wbNewBtn") || event.target.closest("#wbNewBtn2") ||
           event.target.closest("#wbTabNewBtn") || event.target.closest("#wbEmptyNewBtn")) {
         openNew(); return;
@@ -1997,6 +2090,12 @@
   async function boot() {
     applyTheme(stored(THEME_KEY, "light"));
     bind();
+    if (params.get("demo") === "1") {
+      await enterDemo();
+      setView("terminal");
+      startPolling();
+      return;
+    }
     if (SELFTEST) {
       state.selftestRuns = [fixtureRun(), fixtureParent()];
       state.split = true;

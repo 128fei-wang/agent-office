@@ -10,7 +10,7 @@
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.50.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.51.0-55d6c2.svg)
 
 > **看见 AI 团队，把事做完。**<br>
 > 谁在干 · 干到哪 · 交付了什么，一眼看清。
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.50.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.51.0</a>
 </p>
 
 一个零构建、本地优先的「多 agent 可视化办公室 + 一人公司 + 任务工作台」（前端 xterm.js 已内置，无 npm 运行时）：6 个自主协作的 agent 在像素办公室里认领任务、互相评审、开会、处理突发需求，最后把产品发上线；同时提供任务章程、外部 Agent 优先推荐、可编辑职务与头像、逐任务分配、时间与 token 消耗评估、可选价格表（含 DeepSeek 缓存命中/峰谷价）与真实成本核算、群聊与私聊、文档/图片上传与识别、老板审批门禁、结构化汇报、可追责的工作账本、交付验证与文件哈希证据、本机签名证据回执、沙箱测试执行、审计、Trace Lab、Evals、外部 Agent 配对、代码工作区（Git worktree / diff / PR）、任务委派、中英文切换、自行升级，以及左侧功能导航栏、双栏群聊/单聊聊天工作台、QQ/微信聊天窗口风格、白天/夜间主题和移动端布局。
@@ -82,7 +82,7 @@ python3 bridge.py          # 外部 Agent bridge，127.0.0.1:8787
 ## 你会看到什么
 
 - **默认入口是一句话**：首次打开先看到 Quick Start——「今天想让 AI 完成什么？」。输入目标后团队自动选人、拆任务并执行；要改代码就切到「改代码」，用 macOS 原生选择器选项目文件夹，自动检测并调用本机 Claude Code / Codex。没接模型也能先改代码；不想配置就点「先看演示」。右上角「＋ 开始」随时可以回到这个入口。
-- **Workbench 工作台（按 Orca 重建）**：`workbench.html` 现在是浅色三栏工作区：左侧项目/会话 + 搜索，中间会话页签 + Chat/右侧视图分屏，右侧是 run 的 worktree 文件树（目录懒加载、Git 状态、文件预览）。Chat 沿 `continue` 链显示完整多轮对话，支持 Markdown、`Worked for` 和 Recap；Terminal 是真实 PTY，最多 4 个页签；分隔条可拖动或方向键调整，也支持深色主题和移动端单栏。Quick Start 改代码会直接进入对应 Workbench。
+- **Workbench 工作台（按 Orca 重建）**：`workbench.html` 现在是浅色三栏工作区：左侧项目/会话 + 搜索，中间会话页签 + Chat/右侧视图分屏，右侧是 run 的 worktree 文件树（目录懒加载、Git 状态、文件预览）。Chat 沿 `continue` 链显示完整多轮对话，支持 Markdown、`Worked for` 和 Recap；Terminal 是真实 PTY，最多 4 个页签；分隔条可拖动或方向键调整，也支持深色主题和移动端单栏。没有真实会话时会自动打开带标识的演示会话；输入框是 Orca 的灰底圆角 composer（`›` + `Ask Claude Code to do anything…`）。Quick Start 改代码会直接进入对应 Workbench。
 - **本机 Agent 优先**：`GET /system/local-agents` 只探测 Claude Code / Codex 的版本，不运行用户输入；Claude Code 用 `--restricted`，Codex 用 workspace-write 沙箱，仍然进入独立 worktree、diff、测试、审核后提交。没有本机 Agent 时自动回退到模型 provider。
 - **6 个初始 agent**：产品经理、研究员、设计师、两个工程师、测试。每人有自己的工位、精力、士气、记忆和说话方式；办公室另有 2 个热桌，可通过 UI 增聘到 8 人。
 - **自治行为**：认领任务 → 走到工位 → 工作 → 提交评审 → 被退回 / 通过 → 接下一个。
@@ -1002,7 +1002,7 @@ bash scripts/global-check.sh --no-browser
 - 发布清单：[docs/OPEN_SOURCE_CHECKLIST.md](docs/OPEN_SOURCE_CHECKLIST.md)
 - Roadmap / 已知缺口：[docs/ROADMAP.md](docs/ROADMAP.md)
 
-仓库已经公开；当前版本 `1.50.0`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
+仓库已经公开；当前版本 `1.51.0`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
 
 ## 已知限制
 

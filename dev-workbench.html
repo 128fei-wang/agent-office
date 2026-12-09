@@ -8,7 +8,7 @@
   function wait(ms){return new Promise(r=>setTimeout(r,ms));}
   function finish(){out.textContent=lines.join('\n')+'\n\n'+(failed?'FAILED: '+failed:'ALL CHECKS PASS');document.title=failed?'FAIL':'PASS';document.body.setAttribute('data-result',failed?'fail':'pass');}
   const f=document.getElementById('f');
-  f.addEventListener('load',()=>setTimeout(()=>run().catch(err=>{lines.push('FAIL  exception '+((err&&err.stack)||err));failed++;finish();}),1000));
+  f.addEventListener('load',()=>setTimeout(()=>run().catch(err=>{lines.push('FAIL  exception '+((err&&err.stack)||err));failed++;finish();}),1000),{once:true});
   f.src='workbench.html?selftest=1&ptywait=0';
   async function run(){
     const d=f.contentDocument,w=f.contentWindow,$=s=>d.querySelector(s),$$=s=>Array.from(d.querySelectorAll(s));
@@ -28,6 +28,7 @@
     check('work line',/Worked for/.test(($('#wbThread .wb-workline')||{}).textContent||''));
     check('recap block',/Recap:/.test(($('#wbThread .wb-recap')||{}).textContent||''));
     check('composer enabled',!!$('#wbDraft')&&!$('#wbDraft').disabled);
+    check('orca composer placeholder',/^Ask Claude Code to do anything/.test($('#wbDraft').placeholder||''));
     await wait(500);
     check('pty started',!!(api.state.pty||{}).started, (api.state.pty||{}).note||'');
     check('pty output',/29 passed/.test((api.state.pty||{}).output||''));
@@ -131,6 +132,24 @@
     check('mobile files overlay',w.getComputedStyle($('#wbFilesPanel')).display!=='none');
     $('#wbMenuBtn').click();await wait(80);
     check('mobile sidebar opens',w.getComputedStyle($('.wb-side')).display!=='none');
+
+    f.style.width='1280px';f.style.height='900px';
+    await new Promise(resolve=>{f.addEventListener('load',resolve,{once:true});f.src='workbench.html?demo=1&ptywait=0';});
+    await wait(700);
+    const d2=f.contentDocument,w2=f.contentWindow,$2=s=>d2.querySelector(s),$$2=s=>Array.from(d2.querySelectorAll(s));
+    const api2=w2.AgentOfficeWorkbench;
+    check('demo banner visible',!!$2('#wbDemoBanner')&&!$2('#wbDemoBanner').hidden&&/演示会话/.test($2('#wbDemoBanner').textContent||''));
+    check('demo tabs and chat',$$2('[data-wb-open-run]').length===2&&/确认用户需求|完整方案/.test($2('#wbThread').textContent||''));
+    check('demo markdown',!!$2('#wbThread h2'));
+    await wait(500);
+    check('demo terminal',!!(api2.state.pty||{}).started||/29 passed/.test((api2.state.pty||{}).output||''));
+    check('demo files',!!$2('[data-wb-file="README.md"]'));
+    check('demo bridge label',/DEMO/.test($2('#wbBridgeStatus').textContent||''));
+    $2('#wbDemoExitBtn').click();await wait(500);
+    check('demo exits to empty',!$2('#wbDemoBanner')||$2('#wbDemoBanner').hidden);
+    check('empty state visible',!$2('#wbEmpty').hidden);
+    $2('#wbEmptyDemoBtn').click();await wait(600);
+    check('demo can reopen',!$2('#wbDemoBanner').hidden&&$$2('[data-wb-open-run]').length>0);
     finish();
   }
 })();
