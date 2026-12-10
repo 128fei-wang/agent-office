@@ -12,7 +12,7 @@
 | 功能/工具 | 9.3 | 9.8 | 任务、讨论、审批、模型调用、记忆、群聊、MCP、外部 Agent、升级、跨平台测试执行、证据回执、价格表、MCP HMAC 签名、Workbench 三栏工作区/多终端/文件树/群聊附件/引用/审批/置顶/消息搜索/群设置/建群/增删成员/跨群搜索/消息修订与墓碑删除/emoji 回应，以及单一工作台入口（不再有独立 ChatHub）已打通；公钥身份签名仍缺 |
 | UI/布局/动画 | 9.5 | 9.8 | Workbench 按 Orca 三栏工作区重建：项目/会话侧栏、会话页签、Chat+终端分屏、文件树、浅色/深色主题与移动端单栏均已验收 |
 | 数据可信 | 8.8 | 9.8 | Token 和成本来自真实 provider 响应与用户价格表，交付文件有哈希/语法证据，汇报有本机 HMAC 回执与哈希链；价格表由用户维护，外部公钥身份和独立复核未完成 |
-| 工程/安全 | 8.2 | 9.8 | 304 个 Python 测试（1 个按环境跳过）、41 个浏览器自检页（14 项 smoke 含品牌页）、PTY/文件接口仅浏览器会话且文件路径限制在 run worktree、Linux CI 沙箱与 Windows 兼容 job 由 CI 覆盖；bridge 仍是大型单文件，未做多租户，TLS 为可选 |
+| 工程/安全 | 8.2 | 9.8 | 304 个 Python 测试（1 个按环境跳过）、42 个浏览器自检页（14 项 smoke 含品牌页）、PTY/文件接口仅浏览器会话且文件路径限制在 run worktree、Linux CI 沙箱与 Windows 兼容 job 由 CI 覆盖；bridge 仍是大型单文件，未做多租户，TLS 为可选 |
 | 品牌/安装面 | 9.2 | 9.8 | 像素标识、字标、favicon、Apple touch、PWA（any/maskable + 网络直通 SW）、OG/Twitter、macOS ICNS、Windows ICO 全部本地打包；GitHub 社交预览仍需手动上传 |
 | 生产执行 | 7.7 | 9.8 | macOS seatbelt 已实测；Linux bubblewrap 已在 GitHub CI 实跑 19 项（含 Node --test）；支持 Python unittest/pytest、Node 和允许列表自定义命令；Windows 原生沙箱仍无、公钥身份仍未做 |
 | **综合（Agent 控制台）** | **9.1** | **9.8** | 产品形态、可视化、品牌识别和任务闭环已到可演示/可试用水平 |
