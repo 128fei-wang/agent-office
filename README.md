@@ -991,7 +991,7 @@ bash scripts/global-check.sh --no-browser
 bash scripts/basic-functional-check.sh
 ```
 
-它会在临时 state 中启动隔离 bridge，覆盖工作台、真实群聊、我的团队、群组设置和团队确认页，不碰 `~/.agent-office`。逐项手动验收步骤见 [基本功能测试验证流程](docs/FUNCTIONAL_TEST.md)。
+它会在临时 state 中启动隔离 bridge，覆盖工作台、真实群聊、我的团队、群组设置和团队确认页，不碰 `~/.agent-office`。逐项手动验收步骤见 [基本功能测试验证流程](docs/FUNCTIONAL_TEST.md)；发布前的 S1–S9 门禁见 [交付门禁](docs/DELIVERY_GATES.md)。
 
 真实交付验证的接口与限制见 [交付验证](docs/VERIFICATION.md)。
 
