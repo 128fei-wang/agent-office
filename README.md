@@ -983,6 +983,16 @@ bash scripts/global-check.sh --no-browser
 
 通过时最后一行是 `RESULT: PASS`。详细说明见 [全局功能测试](docs/GLOBAL_CHECK.md)。
 
+## 基本功能测试
+
+想快速确认“普通用户能不能用”，先跑基本冒烟：
+
+```bash
+bash scripts/basic-functional-check.sh
+```
+
+它会在临时 state 中启动隔离 bridge，覆盖工作台、真实群聊、我的团队、群组设置和团队确认页，不碰 `~/.agent-office`。逐项手动验收步骤见 [基本功能测试验证流程](docs/FUNCTIONAL_TEST.md)。
+
 真实交付验证的接口与限制见 [交付验证](docs/VERIFICATION.md)。
 
 ## 开源与贡献
