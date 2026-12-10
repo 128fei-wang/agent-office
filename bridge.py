@@ -98,6 +98,7 @@ except Exception:  # interactive PTY is optional on older installations / Window
 STATE_DIR = Path(os.environ.get("BRIDGE_STATE_DIR") or (Path.home() / ".agent-office")).expanduser()
 STATE_FILE = Path(os.environ.get("BRIDGE_STATE") or (STATE_DIR / "bridge-state.json")).expanduser()
 LOCK = threading.RLock()
+_STATE_SAVE_VERSION = 0
 DEMO_STOP = threading.Event()
 DELIVERY_LOCK = threading.Lock()
 
@@ -1099,9 +1100,13 @@ def save_state() -> None:
     except OSError:
         pass
     # Snapshot under the state lock so a concurrent mutation cannot change the
-    # document while json.dump is walking it. The write itself happens outside
-    # the lock for callers that did not already hold it.
+    # document while json.dump is walking it. The slow write happens outside
+    # the lock; a generation check prevents an older snapshot from replacing a
+    # newer one that finished first.
+    global _STATE_SAVE_VERSION
     with LOCK:
+        _STATE_SAVE_VERSION += 1
+        version = _STATE_SAVE_VERSION
         payload = json.dumps(STATE, ensure_ascii=False, indent=2)
     fd, tmp_name = tempfile.mkstemp(
         dir=str(STATE_FILE.parent), prefix=".bridge-state-", suffix=".json"
@@ -1112,7 +1117,11 @@ def save_state() -> None:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_name, STATE_FILE)
+        with LOCK:
+            if version != _STATE_SAVE_VERSION:
+                os.unlink(tmp_name)
+                return
+            os.replace(tmp_name, STATE_FILE)
         os.chmod(STATE_FILE, 0o600)
     except Exception:
         try:

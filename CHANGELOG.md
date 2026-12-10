@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.59.3] - 2026-12-10
+
+### Stale snapshots cannot win
+- **Generation-checked saves**: bridge state, missions and code-workspace JSON now tag each save. If an older snapshot is still writing when a newer save starts, the older temp file is discarded instead of replacing the newer document. This closes the lost-update window introduced by writing outside the lock.
+- **Verified**: 279 Python tests; 143 Workbench checks; 73 real-bridge E2E checks; 41/41 browser pages; 3/3 clean-worktree rounds.
+
 ## [1.59.2] - 2026-12-10
 
 ### Concurrency hardening

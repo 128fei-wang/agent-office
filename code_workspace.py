@@ -112,6 +112,7 @@ class CodeWorkspaceStore:
         self.runner_path = Path(runner_path) if runner_path else (
             Path(__file__).resolve().parent / "runner.py")
         self.lock = threading.RLock()
+        self._save_version = 0
         self.data = self._load()
 
     # ---------------------------------------------------------------- storage
@@ -134,6 +135,8 @@ class CodeWorkspaceStore:
     def _save(self):
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         with self.lock:
+            self._save_version += 1
+            version = self._save_version
             payload = json.dumps(self.data, ensure_ascii=False, indent=2)
         fd, tmp_name = tempfile.mkstemp(
             dir=str(self.state_dir), prefix=".code-workspaces-", suffix=".json")
@@ -143,7 +146,11 @@ class CodeWorkspaceStore:
                 handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(tmp_name, self.file)
+            with self.lock:
+                if version != self._save_version:
+                    os.unlink(tmp_name)
+                    return
+                os.replace(tmp_name, self.file)
             try:
                 os.chmod(self.file, 0o600)
             except OSError:

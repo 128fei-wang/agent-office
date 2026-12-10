@@ -416,6 +416,7 @@ class MissionStore:
         self.evidence = evidence
         self.evidence_error = str(evidence_error or "")[:300]
         self.lock = threading.RLock()
+        self._save_version = 0
         self.load_error = ""
         self._secure_upload_dir()
         self.data = self._load()
@@ -512,6 +513,8 @@ class MissionStore:
         # concurrent saves must never share one .tmp path: one replace would
         # delete the file the other is about to replace.
         with self.lock:
+            self._save_version += 1
+            version = self._save_version
             payload = json.dumps(self.data, ensure_ascii=False, indent=2)
         fd, tmp_name = tempfile.mkstemp(
             dir=str(self.path.parent), prefix=".missions-", suffix=".json")
@@ -521,7 +524,11 @@ class MissionStore:
                 handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(tmp_name, self.path)
+            with self.lock:
+                if version != self._save_version:
+                    os.unlink(tmp_name)
+                    return
+                os.replace(tmp_name, self.path)
             try:
                 os.chmod(self.path, 0o600)
             except OSError:
