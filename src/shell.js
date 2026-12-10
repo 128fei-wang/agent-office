@@ -2,9 +2,6 @@
   "use strict";
 
   const AO = window.AgentOffice;
-  const CHAT_STYLE_KEY = "agent-office.chat.style.v1";
-  const CHAT_STYLE_EVENT = "agent-office:chat-style";
-
   function esc(value) {
     return String(value == null ? "" : value)
       .replace(/&/g, "&amp;").replace(/</g, "&lt;")
@@ -44,7 +41,6 @@
     ".memory-root:not([hidden])",
     ".usage-root:not([hidden])",
     ".code-root:not([hidden])",
-    ".chat-window",
     "#detailDrawer.open"
   ].join(", ");
 
@@ -92,17 +88,32 @@
       String(date.getMinutes()).padStart(2, "0");
   }
 
-  function readChatStyle() {
-    try { return localStorage.getItem(CHAT_STYLE_KEY) || "agent"; }
-    catch (err) { return "agent"; }
-  }
+  class WorkbenchLinks {
+    url(params) {
+      const query = [];
+      const options = params || {};
+      if (options.conv) query.push("conv=" + encodeURIComponent(options.conv));
+      if (options.msg) query.push("msg=" + encodeURIComponent(options.msg));
+      if (options.new) query.push("new=" + encodeURIComponent(options.new));
+      if (options.dm) query.push("dm=" + encodeURIComponent(options.dm));
+      return "workbench.html" + (query.length ? "?" + query.join("&") : "");
+    }
 
-  function writeChatStyle(style) {
-    try { localStorage.setItem(CHAT_STYLE_KEY, style); } catch (err) {}
-    document.dispatchEvent(new CustomEvent(CHAT_STYLE_EVENT, { detail: style }));
-  }
+    go(params) {
+      const url = this.url(params);
+      window.location.href = url;
+      return url;
+    }
 
-  const ChatHub = AO.ChatHub;
+    openHub() { return this.go({}); }
+    openGroupPicker() { return this.go({ new: "group" }); }
+    openDirectPicker() { return this.go({ new: "direct" }); }
+    openConversation(id) { return this.go({ conv: id }); }
+    openMessage(conversationId, messageId) {
+      return this.go({ conv: conversationId, msg: messageId });
+    }
+    directWith(agentId) { return this.go({ dm: agentId }); }
+  }
 
   class FeatureDrawer {
     constructor(renderer, deps, shell) {
@@ -148,7 +159,7 @@
 
     async run(action) {
       const deps = this.deps;
-      const chat = this.shell && this.shell.chat;
+      const workbench = this.shell && this.shell.workbench;
       const realMode = AO.DemoMode && !AO.DemoMode.enabled;
       if (realMode && ["company", "meeting", "incident", "reset"].indexOf(action) >= 0) {
         this.close();
@@ -234,13 +245,14 @@
         if (this.shell && this.shell.code) this.shell.code.open();
         return;
       }
+      if (action === "workbench") {
+        this.close();
+        if (workbench) workbench.openHub();
+        return;
+      }
       if (action === "group") {
         this.close();
-        if (!chat) return;
-        try {
-          await chat.openHub("group");
-          chat.renderGroupForm();
-        } catch (err) {}
+        if (workbench) workbench.openGroupPicker();
         return;
       }
       if (action === "mission") {
@@ -254,12 +266,12 @@
       }
       if (action === "group-chat") {
         this.close();
-        if (chat) chat.openGroupPicker();
+        if (workbench) workbench.openGroupPicker();
         return;
       }
       if (action === "direct-chat") {
         this.close();
-        if (chat) chat.openDirectPicker();
+        if (workbench) workbench.openDirectPicker();
       }
     }
   }
@@ -305,10 +317,8 @@
         const chatShortcut = event.target.closest("[data-rail-chat-open]");
         if (chatShortcut) {
           self.close();
-          // Group messages now live in the unified Workbench (chat + code
-          // sessions in one surface). The richer chat hub stays available
-          // from the 沟通 section.
-          window.location.href = "workbench.html";
+          // One function: real group/DM chat and code sessions share Workbench.
+          if (self.shell && self.shell.workbench) self.shell.workbench.openHub();
           return;
         }
         const button = event.target.closest("[data-rail-section]");
@@ -329,25 +339,6 @@
           if (self.shell && self.shell.drawer) self.shell.drawer.open();
           return;
         }
-        const railChat = event.target.closest("[data-rail-chat-conv]");
-        if (railChat) {
-          const id = railChat.getAttribute("data-rail-chat-conv");
-          self.close();
-          const chat = self.shell && self.shell.chat;
-          if (chat) {
-            chat.openHub("all").then(function () { return chat.openConversation(id); });
-          }
-          return;
-        }
-        const style = event.target.closest("[data-chat-style]");
-        if (style) {
-          writeChatStyle(style.getAttribute("data-chat-style"));
-          self.syncStyle();
-          if (self.renderer && self.renderer.toast) {
-            self.renderer.toast("聊天窗口风格 · " + style.getAttribute("data-chat-style").toUpperCase());
-          }
-          return;
-        }
         const action = event.target.closest("[data-feature-action]");
         if (action) {
           self.close();
@@ -362,7 +353,6 @@
       document.addEventListener("keydown", function (event) {
         if (event.key === "Escape") self.close();
       });
-      document.addEventListener(CHAT_STYLE_EVENT, function () { self.syncStyle(); });
       window.addEventListener("resize", function () {
         if (!self.flyout || self.flyout.hidden) return;
         const button = self.root.querySelector('[data-rail-section="' + self.active + '"]');
@@ -392,32 +382,6 @@
       this.flyout.hidden = false;
       this.flyout.innerHTML = this.render(section);
       this.position(anchor);
-      this.syncStyle();
-      if (section === "chat") this.loadChatList();
-    }
-
-    async loadChatList() {
-      const box = this.flyout && this.flyout.querySelector("#railChatList");
-      if (!box) return;
-      const base = this.bridgeBase();
-      try {
-        const res = await fetch(base + "/conversations?kind=group", { cache: "no-store" });
-        const data = await res.json();
-        const rows = (data.conversations || []).filter((c) => c.kind === "group").slice(0, 6);
-        if (!rows.length) {
-          box.innerHTML = '<div class="rail-chat-empty">' + esc(AO.t("featureNoGroups")) + "</div>";
-          return;
-        }
-        box.innerHTML = rows.map(function (c) {
-          const title = String(c.title || "").replace(/^#\s*/, "") || AO.t("chatGroupTitle");
-          const preview = (c.lastMessage && c.lastMessage.text) || AO.t("chatNoMessagesPreview");
-          return '<button type="button" class="rail-chat-row" data-rail-chat-conv="' + esc(c.id) + '">' +
-            '<b>#</b><span><strong>' + esc(title) + '</strong><em>' + esc(preview) + '</em></span>' +
-            (c.unreadCount ? '<i>' + (c.unreadCount > 99 ? "99+" : c.unreadCount) + "</i>" : "") + "</button>";
-        }).join("");
-      } catch (err) {
-        box.innerHTML = '<div class="rail-chat-empty">' + esc(AO.t("chatError")) + "</div>";
-      }
     }
 
     position(anchor) {
@@ -451,7 +415,6 @@
           '<p class="rail-real-note">' + esc(t("featureChatMoved")) + "</p>";
       } else if (section === "settings") {
         title = t("featureSettingsGroup");
-        const style = readChatStyle();
         body = this.actionRow("tools", "⚙", t("featureTools"), "升级 / AI / MCP") +
           this.actionRow("usage", "◫", t("usageTitle"), t("usageRailHint", "Token / 延迟 / 上下文")) +
           this.actionRow("memory", "◇", t("memoryTitle"), t("memoryRailHint", "跨任务记忆与偏好")) +
@@ -459,12 +422,7 @@
           this.actionRow("demo", "◌", t("settingsDemo"), t("settingsDemoHint")) +
           this.actionRow("guide", "?", t("guideButton"), "关闭演示 / 接入 AI / 任务流程") +
           this.actionRow("theme", "☾", t("settingsTheme"), document.documentElement.dataset.theme === "day" ? t("themeDay") : t("themeNight")) +
-          this.actionRow("lang", "文", t("settingsLanguage"), AO.lang === "en" ? "English" : "中文") +
-          '<div class="rail-style"><span>' + esc(t("settingsChatStyle")) + '</span><div class="feature-style-buttons">' +
-          ["agent", "qq", "wechat"].map(function (id) {
-            const label = id === "agent" ? "Agent" : id === "qq" ? "QQ" : "微信";
-            return '<button type="button" data-chat-style="' + id + '" class="' + (style === id ? "active" : "") + '">' + label + '</button>';
-          }).join("") + '</div></div>';
+          this.actionRow("lang", "文", t("settingsLanguage"), AO.lang === "en" ? "English" : "中文");
       } else if (section === "work") {
         title = t("featureWork");
         const realMode = AO.DemoMode && !AO.DemoMode.enabled;
@@ -479,13 +437,10 @@
             this.actionRow("reset", "↺", t("featureReset"), t("featureResetHint"));
         }
       } else {
-        title = t("featureComms");
-        body = this.actionRow("group", "＋", t("featureNewGroup"), "选择成员 / 新建群组") +
-          this.actionRow("direct-chat", "@", t("featureDirectChat"), "和任一 Agent 私聊") +
-          '<p class="rail-real-note rail-chat-moved">' + esc(t("featureGroupMessagesMoved")) + "</p>" +
-          '<div class="rail-chat-section"><span>' + esc(t("featureExistingGroups")) +
-          '</span><div class="rail-chat-list" id="railChatList"><div class="rail-chat-empty">' +
-          esc(t("chatLoading")) + "</div></div></div>";
+        title = t("featureWorkbench");
+        body = this.actionRow("workbench", "#", t("featureOpenWorkbench"), t("featureWorkbenchHint")) +
+          this.actionRow("group", "＋", t("featureNewGroup"), "选择成员 / 新建群聊") +
+          this.actionRow("direct-chat", "@", t("featureDirectChat"), "和任一 Agent 私聊");
       }
       return '<header class="rail-flyout-head"><div><span>WORKSPACE</span><h3>' + esc(title) +
         '</h3></div><button type="button" data-rail-close>×</button></header>' +
@@ -493,13 +448,6 @@
         '<footer><button type="button" data-rail-open-all>☰ ' + esc(t("featureMenu")) + '</button></footer>';
     }
 
-    syncStyle() {
-      if (!this.flyout || this.flyout.hidden) return;
-      const active = readChatStyle();
-      this.flyout.querySelectorAll("[data-chat-style]").forEach(function (button) {
-        button.classList.toggle("active", button.getAttribute("data-chat-style") === active);
-      });
-    }
   }
 
   class SettingsCenter {
@@ -513,7 +461,6 @@
     open(section) {
       if (!this.root) return;
       const theme = document.documentElement.dataset.theme || "night";
-      const style = readChatStyle();
       const demo = AO.DemoMode ? AO.DemoMode.enabled : true;
       const ext = this.renderer && this.renderer.external;
       const agents = (ext && ext.agents) || [];
@@ -530,11 +477,6 @@
         '<div class="settings-row"><label>' + esc(AO.t("settingsLanguage")) + '</label><div class="settings-seg">' +
         '<button type="button" data-settings-lang="zh" class="' + (AO.lang !== "en" ? "active" : "") + '">中文</button>' +
         '<button type="button" data-settings-lang="en" class="' + (AO.lang === "en" ? "active" : "") + '">English</button></div></div>' +
-        '<div class="settings-row"><label>' + esc(AO.t("settingsChatStyle")) + '</label>' +
-        '<select data-settings-style><option value="agent"' + (style === "agent" ? " selected" : "") + '>' + esc(AO.t("settingsChatAgent")) + '</option>' +
-        '<option value="qq"' + (style === "qq" ? " selected" : "") + '>' + esc(AO.t("settingsChatQQ")) + '</option>' +
-        '<option value="wechat"' + (style === "wechat" ? " selected" : "") + '>' + esc(AO.t("settingsChatWechat")) + '</option></select></div>' +
-        '<p class="settings-note">' + esc(AO.t("settingsChatNote")) + '</p>' +
         '<div class="settings-row"><label>' + esc(AO.t("settingsDensity")) + '</label>' +
         '<div class="settings-seg">' +
         '<button type="button" data-settings-density="comfortable" class="' +
@@ -619,11 +561,6 @@
         }
       });
       this.root.addEventListener("change", function (event) {
-        if (event.target.matches("[data-settings-style]")) {
-          writeChatStyle(event.target.value);
-          if (self.renderer && self.renderer.toast) self.renderer.toast(AO.t("settingsSaved"));
-          return;
-        }
         if (event.target.matches("[data-settings-demo]")) {
           if (AO.DemoMode) {
             const enabled = event.target.checked;
@@ -1130,7 +1067,7 @@
     searchActions(data) {
       const renderer = this.renderer;
       const view = renderer.missions;
-      const chat = renderer.features && renderer.features.chat;
+      const workbench = renderer.features && renderer.features.workbench;
       const memory = renderer.features && renderer.features.memory;
       const zh = AO.lang !== "en";
       const out = [];
@@ -1157,17 +1094,13 @@
       (data.conversations || []).forEach(function (item) {
         add(zh ? "会话" : "Conversations", "# " + (item.title || ""), item.kind === "group" ? (zh ? "群组" : "Group") : (zh ? "私聊" : "DM"),
           function () {
-            if (!chat) return;
-            Promise.resolve(chat.openHub("all")).then(function () { return chat.openConversation(item.id); }).catch(function () {});
+            if (workbench) workbench.openConversation(item.id);
           });
       });
       (data.messages || []).forEach(function (item) {
         add(zh ? "消息" : "Messages", "“" + String(item.text || "").slice(0, 70) + "”",
           (item.conversationTitle || "") + " · " + (item.senderName || ""), function () {
-            if (!chat) return;
-            Promise.resolve(chat.openHub("all")).then(function () {
-              return chat.openConversationAt ? chat.openConversationAt(item.conversationId, item.id) : chat.openConversation(item.conversationId);
-            }).catch(function () {});
+            if (workbench) workbench.openMessage(item.conversationId, item.id);
           });
       });
       (data.files || []).forEach(function (item) {
@@ -1274,7 +1207,7 @@
 
   class FeatureShell {
     constructor(renderer, deps) {
-      this.chat = new ChatHub(renderer);
+      this.workbench = new WorkbenchLinks();
       this.settings = new SettingsCenter(renderer);
       this.guide = new GuideCenter(renderer);
       this.memory = AO.MemoryPanel ? new AO.MemoryPanel(renderer) : null;
@@ -1288,7 +1221,6 @@
 
   AO.CommandPalette = CommandPalette;
   AO.FeatureShell = FeatureShell;
-  AO.readChatStyle = readChatStyle;
   AO.syncAppInert = syncAppInert;
   AO.applyDensity = applyDensity;
 })();

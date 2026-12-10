@@ -990,22 +990,14 @@
     }
 
     async openChatWorkspace(conversationId, mode) {
-      const chat = this.renderer && this.renderer.features && this.renderer.features.chat;
-      if (!chat) return false;
+      const workbench = this.renderer && this.renderer.features &&
+        this.renderer.features.workbench;
+      if (!workbench) return false;
       this.close();
-      try {
-        if (conversationId) {
-          await chat.openHub("all");
-          await chat.openConversation(conversationId);
-        } else if (mode === "direct") {
-          await chat.openHub("direct");
-        } else if (mode === "group") {
-          await chat.openHub("group");
-          if (chat.renderGroupForm) chat.renderGroupForm();
-        } else {
-          await chat.openHub("all");
-        }
-      } catch (err) {}
+      if (conversationId) workbench.openConversation(conversationId);
+      else if (mode === "direct") workbench.openDirectPicker();
+      else if (mode === "group") workbench.openGroupPicker();
+      else workbench.openHub();
       return true;
     }
 

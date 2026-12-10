@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [1.57.0] - 2026-12-10
+
+### One function: group messages + Workbench
+- **Single entry**: the left rail now has one 工作台 entry with the group-chat unread badge. The separate 沟通 rail section and its flyout are gone.
+- **All routes lead to Workbench**: the feature drawer, Mission Control group/DM buttons, conversation rows, command-palette conversation/message results and `?chat=group|direct` URLs now open Workbench instead of a second chat hub.
+- **Deep links**: `workbench.html?new=group|direct` opens the new-chat modal in the right mode; `?dm=<agentId>` finds or creates a direct chat; `?conv=<id>&msg=<messageId>` opens the conversation and scrolls to that message.
+- **Removed the duplicate surface**: ChatHub is no longer mounted, `src/chat-hub.js` and `chat-v2.css` are retired, and the QQ/WeChat chat-style setting is removed. Group/DM reading, sending, files, approvals, search and management all live in Workbench.
+- **Naming**: the rail label, mission header button and drawer actions use 工作台; group creation is 新建群聊 and direct chat is 私聊.
+
+### Verified
+- `dev-workbench.html` → **132 checks**, adding `?new=direct`, `?conv&msg` focus and mixed chat/code deep-link checks.
+- `dev-chat.html` → rewritten as a single-workbench check: no chat-hub root/object, one rail entry, and group chats + code sessions render in the same Workbench page.
+- `dev-features.html` / `dev-missions.html` → assert Workbench URLs instead of the removed hub.
+- Python: **273 tests**, `OK (skipped=1)`; index/shell tests assert the chat hub is not mounted.
+- Browser: **40/40** logical pages; `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**.
+
+### Still not Orca-complete
+- Message branching/revision comparison, group avatar/announcement and member roles remain open.
+- The old chat-hub code path is removed; any external script that imported `AO.ChatHub` directly must move to Workbench.
+
 ## [1.56.0] - 2026-12-09
 
 ### Message revisions and reactions

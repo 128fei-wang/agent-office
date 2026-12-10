@@ -14,7 +14,7 @@
     check('app exposed',!!app);
     if(!app){finish();return;}
     const shell=app.renderer.features;
-    check('feature shell constructed',!!shell&&!!shell.drawer&&!!shell.chat&&!!shell.settings&&!!shell.rail);
+    check('feature shell constructed',!!shell&&!!shell.drawer&&!!shell.workbench&&!!shell.settings&&!!shell.rail);
     check('command palette constructed',!!shell.command);
     d.dispatchEvent(new w.KeyboardEvent('keydown',{key:'k',metaKey:true,bubbles:true}));
     await wait(200);
@@ -57,85 +57,31 @@
     const settingsRail=$('#featureRail [data-rail-section="settings"]');
     if(settingsRail){settingsRail.click();await wait(150);}
     check('settings rail flyout',/工具/.test($('#railFlyout').textContent)&&/设置/.test($('#railFlyout').textContent)&&/主题/.test($('#railFlyout').textContent));
-    check('chat style in rail',!!$('#railFlyout [data-chat-style="qq"]'));
-    const topQq=$('#railFlyout [data-chat-style="qq"]');
-    if(topQq){topQq.click();await wait(120);check('rail chat style saves',w.localStorage.getItem('agent-office.chat.style.v1')==='qq');}
     const createRail=$('#featureRail [data-rail-section="create"]');
     if(createRail){createRail.click();await wait(150);}
     check('create rail task only',/创建任务/.test($('#railFlyout').textContent)&&!/新建群组|创建群组/.test($('#railFlyout').textContent));
     const chatShortcut=$('#featureRail [data-rail-chat-open]');
-    check('group messages shortcut above work',!!chatShortcut&&!!workRail&&
+    check('one workbench entry above work',!!chatShortcut&&!!workRail&&
       chatShortcut.getBoundingClientRect().top<workRail.getBoundingClientRect().top);
-    const chatRail=$('#featureRail [data-rail-section="chat"]');
-    if(chatRail){chatRail.click();await wait(500);}
-    check('communication keeps new group and existing groups',
-      /新建群组/.test($('#railFlyout').textContent)&&/私聊/.test($('#railFlyout').textContent)&&
-      /已建群组/.test($('#railFlyout').textContent)&&/群消息入口已移至左侧顶部/.test($('#railFlyout').textContent)&&
-      !/群组消息/.test($('#railFlyout').textContent));
-    const railNewGroup=$('#railFlyout [data-feature-action="group"]');
-    if(railNewGroup){railNewGroup.click();await wait(800);}
-    check('rail new group opens chat hub',!!$('.chat-window.chat-hub')&&!!$('#chatGroupForm'));
-    shell.chat.close();await wait(200);
-    check('group shortcut targets workbench',!!chatShortcut&&/群消息/.test(chatShortcut.getAttribute('title')||''));
+    check('no separate chat section',!$('#featureRail [data-rail-section="chat"]'));
+    check('workbench shortcut label',/工作台/.test(chatShortcut.textContent||'')&&/群消息 · 工作台/.test(chatShortcut.getAttribute('title')||''));
+    check('workbench create group url',shell.workbench.url({new:'group'})==='workbench.html?new=group');
+    check('workbench direct url',shell.workbench.url({new:'direct'})==='workbench.html?new=direct');
+    check('workbench conversation url',shell.workbench.url({conv:'conv-1'})==='workbench.html?conv=conv-1');
+    check('workbench message url',shell.workbench.url({conv:'conv-1',msg:'m-1'})==='workbench.html?conv=conv-1&msg=m-1');
+    check('workbench dm url',shell.workbench.url({dm:'agent-1'})==='workbench.html?dm=agent-1');
     const allRail=$('#featureRail [data-rail-section="all"]');
     if(allRail){allRail.click();await wait(200);}
     check('full drawer opens',!$('#featureDrawer').hidden);
     check('three functional groups',$$('#featureDrawer .feature-group').length>=4);
     check('six grouped actions',$$('#featureDrawer [data-feature-action]').length>=6);
     check('people group',/人脉/.test($('#featureDrawer').textContent)&&/添加好友/.test($('#featureDrawer').textContent));
-    check('group creation moved to comms',/新建群组/.test($('#featureDrawer').textContent)&&/创建任务/.test($('#featureDrawer').textContent));
+    check('workbench actions in drawer',/工作台/.test($('#featureDrawer').textContent)&&/新建群聊/.test($('#featureDrawer').textContent)&&/创建任务/.test($('#featureDrawer').textContent));
     check('settings center',/设置中心/.test($('#featureDrawer').textContent)&&/工具/.test($('#featureDrawer').textContent));
     check('feature cleanup no capture',!$('[data-feature-action="capture"]'));
     const closeDrawer=$('[data-feature-close]');if(closeDrawer)closeDrawer.click();await wait(120);
 
-    // group chat popup + create
-    await shell.chat.openGroupPicker();await wait(500);
-    check('group chat hub',!!$('.chat-window.chat-hub')&&!!$('.chat-side')&&/群聊/.test($('.chat-side').textContent));
-    const newGroup=$('[data-chat-new-group]');
-    check('new group control',!!newGroup);
-    if(newGroup){
-      newGroup.click();await wait(250);
-      const form=$('#chatGroupForm');
-      check('new group form',!!form);
-      if(form){
-        form.elements.title.value='功能自检群 '+Date.now().toString().slice(-5);
-        const boxes=Array.from(form.querySelectorAll('input[name="memberIds"]'));
-        boxes.slice(0,2).forEach(b=>{b.checked=true;});
-        form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
-        await wait(1500);
-        check('group chat window opens',!!$('.chat-window'));
-        const groupConv=shell.chat.active;
-        check('group conversation selected',!!groupConv&&groupConv.kind==='group');
-        if(groupConv){
-          shell.chat.sendText('功能抽屉群聊自检');
-          await wait(1200);
-          check('group message sent',/功能抽屉群聊自检/.test($('.chat-window').textContent));
-          await fetch(shell.chat.bridge()+'/conversations/'+groupConv.id,{method:'DELETE'});
-        }
-        shell.chat.close();
-      }
-    }
-
-    // direct chat popup
-    await shell.chat.openDirectPicker();await wait(800);
-    check('direct chat hub',!!$('.chat-window.chat-hub')&&!!$('.chat-side')&&/私聊/.test($('.chat-side').textContent));
-    const agent=$('[data-chat-agent]');
-    check('direct agent control',!!agent);
-    if(agent){
-      agent.click();await wait(1400);
-      check('direct chat window opens',!!$('.chat-window'));
-      const direct=shell.chat.active;
-      check('direct conversation selected',!!direct&&direct.kind==='direct');
-      if(direct){
-        shell.chat.sendText('功能抽屉单聊自检');
-        await wait(1200);
-        check('direct message sent',/功能抽屉单聊自检/.test($('.chat-window').textContent));
-        await fetch(shell.chat.bridge()+'/conversations/'+direct.id,{method:'DELETE'});
-      }
-      shell.chat.close();
-    }
-
-    // settings + chat style
+    // settings
     shell.settings.open();await wait(200);
     check('settings modal opens',!!$('.feature-settings'));
     check('density controls',$$('[data-settings-density]').length===2);
@@ -145,16 +91,13 @@
     const comfyDensity=$('[data-settings-density="comfortable"]');
     if(comfyDensity){comfyDensity.click();await wait(120);}
     check('comfortable density applies',d.documentElement.dataset.density==='comfortable');
-    const style=$('[data-settings-style]');
-    check('chat style control',!!style);
-    if(style){style.value='wechat';style.dispatchEvent(new w.Event('change',{bubbles:true}));await wait(120);check('chat style persisted',w.localStorage.getItem('agent-office.chat.style.v1')==='wechat');}
     shell.settings.close();
 
     const settingsRail2=$('#featureRail [data-rail-section="settings"]');
     if(settingsRail2){settingsRail2.click();await wait(120);}
     const quickTools=$('#railFlyout [data-feature-action="tools"]');
     check('tools action in rail',!!quickTools);
-    if(quickTools){quickTools.click();await wait(1000);check('AI settings in tools',!!$('.update-ai')&&/AI 模型服务/.test($('.update-ai').textContent));check('MCP deployment in tools',!!$('.update-mcp')&&/MCP/.test($('.update-mcp').textContent));const mcpTest=$('[data-mcp-action="test"]');if(mcpTest){await wait(1200);mcpTest.click();await wait(1600);check('MCP connection test',/MCP 连接成功/.test($('.update-mcp').textContent),$('.update-mcp')?$('.update-mcp').textContent.slice(-300):'no mcp');}const closeTools=$('[data-update-close]');if(closeTools)closeTools.click();}
+    if(quickTools){quickTools.click();await wait(1000);check('AI settings in tools',!!$('.update-ai')&&/AI 模型服务/.test($('.update-ai').textContent));check('MCP deployment in tools',!!$('.update-mcp')&&/MCP/.test($('.update-mcp').textContent));const mcpTest=$('[data-mcp-action="test"]');if(mcpTest){await wait(1200);mcpTest.click();await wait(3200);check('MCP connection test',/MCP 连接成功/.test($('.update-mcp').textContent),$('.update-mcp')?$('.update-mcp').textContent.slice(-300):'no mcp');}const closeTools=$('[data-update-close]');if(closeTools)closeTools.click();}
     check('capture feature removed',!$('[data-feature-action="capture"]')&&!$('.feature-capture'));
 
     finish();

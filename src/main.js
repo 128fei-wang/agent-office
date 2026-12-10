@@ -498,7 +498,7 @@
     const modalOpen = document.querySelector(
       ".feature-modal-root:not([hidden]), .guide-modal-root:not([hidden]), " +
       ".external-modal:not([hidden]), .mission-lab:not([hidden]), " +
-      ".update-modal:not([hidden]), .ai-setup-root:not([hidden]), .chat-window, " +
+      ".update-modal:not([hidden]), .ai-setup-root:not([hidden]), " +
       ".company-lab:not([hidden]), .trace-lab:not([hidden]), .command-root:not([hidden]), #detailDrawer.open"
     );
     if (modalOpen) return;
@@ -650,8 +650,8 @@
   if (params.get("command") === "1" && featureShell) {
     window.setTimeout(function () { featureShell.command.open(); }, 200);
   }
-  if (params.get("chat") === "group" && featureShell) featureShell.chat.openGroupPicker();
-  if (params.get("chat") === "direct" && featureShell) featureShell.chat.openDirectPicker();
+  if (params.get("chat") === "group" && featureShell) featureShell.workbench.openGroupPicker();
+  if (params.get("chat") === "direct" && featureShell) featureShell.workbench.openDirectPicker();
   if ((params.get("trace") === "1" || params.get("trace") === "evals") && renderer.traceLab) {
     renderer.traceLab.open();
     if (params.get("trace") === "evals") renderer.traceLab.setTab("evals");
@@ -691,7 +691,7 @@
       const busy = !!document.querySelector(
         ".mission-lab:not([hidden]), .ai-setup-root:not([hidden]), " +
         ".external-modal:not([hidden]), .company-lab:not([hidden]), " +
-        ".update-modal:not([hidden]), .trace-lab:not([hidden]), .chat-window, " +
+        ".update-modal:not([hidden]), .trace-lab:not([hidden]), " +
         "#detailDrawer.open, .feature-modal-root:not([hidden])");
       const boss = document.getElementById("bossTaskInput");
       if (typing || busy || (boss && String(boss.value || "").trim())) return;

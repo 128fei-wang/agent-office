@@ -2616,6 +2616,33 @@
     }
   }
 
+  async function openDirectWithAgent(agentId) {
+    if (!agentId) return;
+    const existing = state.conversations.find(function (conv) {
+      return conv.kind === "direct" && (conv.members || []).some(function (member) {
+        return member.id === agentId;
+      });
+    });
+    if (existing) {
+      await openConversation(existing.id);
+      return;
+    }
+    try {
+      const data = await api("/conversations", {
+        method: "POST",
+        body: JSON.stringify({ kind: "direct", memberIds: [agentId] })
+      }, 15000);
+      if (data.conversation) {
+        state.conversations.unshift(data.conversation);
+        state.projectsKey = "";
+        await openConversation(data.conversation.id);
+        toast("私聊已创建");
+      }
+    } catch (err) {
+      toast("打开私聊失败 · " + (err.message || err));
+    }
+  }
+
   function renderEmojiMenu() {
     const menu = $("wbEmojiMenu");
     if (!menu) return;
@@ -4289,6 +4316,26 @@
 
   /* ------------------------------------------------------------------ boot */
 
+  async function applyDeepLinks() {
+    const create = params.get("new");
+    if (create === "group" || create === "direct") {
+      await openNewGroup();
+      if (create === "direct") {
+        state.newGroupKind = "direct";
+        renderNewGroupKind();
+      }
+    }
+    const dm = params.get("dm");
+    if (dm) await openDirectWithAgent(dm);
+    const messageId = params.get("msg");
+    if (messageId && state.activeType === "conv" && state.activeConvId) {
+      state.convFocusId = messageId;
+      state.convFocusKey = "";
+      state.lastChatKey = "";
+      renderConversationChat();
+    }
+  }
+
   async function boot() {
     applyTheme(stored(THEME_KEY, "light"));
     bind();
@@ -4296,6 +4343,7 @@
       await enterDemo();
       if (params.get("conv")) await openConversation(params.get("conv"));
       else setView("terminal");
+      await applyDeepLinks();
       startPolling();
       return;
     }
@@ -4317,6 +4365,7 @@
     setView("terminal");
     await loadAll(state.selectedId || "");
     if (state.runs.length && state.selectedId) await loadDetail();
+    await applyDeepLinks();
     startPolling();
     layout();
   }

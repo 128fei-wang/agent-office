@@ -116,7 +116,15 @@ class WorkbenchTest(unittest.TestCase):
 
     def test_group_shortcut_routes_to_workbench(self):
         shell = (ROOT / "src" / "shell.js").read_text("utf-8")
-        self.assertIn('window.location.href = "workbench.html"', shell)
+        self.assertIn("class WorkbenchLinks", shell)
+        self.assertIn("workbench.html", shell)
+        self.assertIn("openGroupPicker", shell)
+        index = (ROOT / "index.html").read_text("utf-8")
+        self.assertIn("data-rail-chat-open", index)
+        self.assertIn("featureWorkbenchShortcut", index)
+        self.assertNotIn('data-rail-section="chat"', index)
+        self.assertNotIn("chatHubRoot", index)
+        self.assertNotIn("chat-hub.js", index)
 
     def test_pages_workflow_ships_workbench(self):
         workflow = (ROOT / ".github" / "workflows" / "pages.yml").read_text("utf-8")

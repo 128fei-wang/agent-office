@@ -43,10 +43,10 @@ else
 fi
 
 required=(
-  index.html styles.css trace.css hiring.css external.css theme.css company.css update.css missions.css features.css chat-v2.css memory.css usage.css code-workspace.css ai-setup.css logos.css mission-live.css demo-mode.css favicon.svg favicon.ico site.webmanifest sw.js starring.html starring.css workbench.html workbench.css src/starring.js src/starring-model.js vendor/xterm/xterm.js vendor/xterm/xterm.css vendor/xterm/addon-fit.js
+  index.html styles.css trace.css hiring.css external.css theme.css company.css update.css missions.css features.css memory.css usage.css code-workspace.css ai-setup.css logos.css mission-live.css demo-mode.css favicon.svg favicon.ico site.webmanifest sw.js starring.html starring.css workbench.html workbench.css src/starring.js src/starring-model.js vendor/xterm/xterm.js vendor/xterm/xterm.css vendor/xterm/addon-fit.js
   start.sh update.sh serve.py runner.py agentdb.py native_coder.py scripts/sync-local.sh scripts/browser_suite.py scripts/global-check.sh scripts/deep-check.sh bridge.py local_agents.py updater.py missions.py workflow.py verification.py execution.py evidence.py pricing.py ocr_vision.swift clawchat_migrate.py agent_office_connect.py migrate-clawchat.sh README.md README.en.md LICENSE CONTRIBUTING.md
   CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md VERSION
-  src/data.js src/i18n.js src/sprites.js src/logos.js src/chat-ui.js src/chat-hub.js src/memory.js src/usage.js src/code-workspace.js src/demo-mode.js src/onboarding.js src/engine.js src/fx.js src/trace.js
+  src/data.js src/i18n.js src/sprites.js src/logos.js src/chat-ui.js src/memory.js src/usage.js src/code-workspace.js src/demo-mode.js src/onboarding.js src/engine.js src/fx.js src/trace.js
   src/hiring.js src/external.js src/company.js src/update.js src/ai-setup.js src/mission-live.js src/missions.js src/shell.js src/render.js src/main.js
   missions.py tests/test_missions.py tests/test_context.py tests/test_isolation.py tests/test_runner.py
   dev-check.html dev-paths.html dev-consistency.html dev-actions.html dev-chat.html

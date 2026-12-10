@@ -4,13 +4,13 @@
 
 # Agent Office
 
-[中文](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Brand](docs/BRAND.md) · [Star Ring](docs/STAR_RING.md) · [External agent pairing](docs/PAIRING.md) · [ClawChat migration](docs/CLAWCHAT_MIGRATION.md) · [Code workspace](docs/CODE_WORKSPACE.md) · [Model APIs](docs/PROVIDERS.md) · [AI setup](docs/AI_SETUP.md) · [Task delegation](docs/TASK_DELEGATION.md) · [One-person company](docs/COMPANY_OS.md) · [Mission Control](docs/MISSIONS.md) · [Default workflow](docs/WORKFLOW.md) · [Delivery package](docs/DELIVERY.md) · [Chat workspace](docs/CHAT_UI.md) · [Workbench](docs/WORKBENCH.md) · [Product strategy](docs/PRODUCT_STRATEGY.md) · [MCP deployment](docs/MCP.md) · [2026 trends](docs/TRENDS.md) · [Delivery verification](docs/VERIFICATION.md) · [Animation states](docs/ANIMATION.md) · [Usage guide](docs/GUIDE.md) · [Layout notes](docs/LAYOUT.md) · [Self-update](docs/UPGRADING.md) · [Event protocol](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
+[中文](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Brand](docs/BRAND.md) · [Star Ring](docs/STAR_RING.md) · [External agent pairing](docs/PAIRING.md) · [ClawChat migration](docs/CLAWCHAT_MIGRATION.md) · [Code workspace](docs/CODE_WORKSPACE.md) · [Model APIs](docs/PROVIDERS.md) · [AI setup](docs/AI_SETUP.md) · [Task delegation](docs/TASK_DELEGATION.md) · [One-person company](docs/COMPANY_OS.md) · [Mission Control](docs/MISSIONS.md) · [Default workflow](docs/WORKFLOW.md) · [Delivery package](docs/DELIVERY.md) · [Chat history](docs/CHAT_UI.md) · [Workbench](docs/WORKBENCH.md) · [Product strategy](docs/PRODUCT_STRATEGY.md) · [MCP deployment](docs/MCP.md) · [2026 trends](docs/TRENDS.md) · [Delivery verification](docs/VERIFICATION.md) · [Animation states](docs/ANIMATION.md) · [Usage guide](docs/GUIDE.md) · [Layout notes](docs/LAYOUT.md) · [Self-update](docs/UPGRADING.md) · [Event protocol](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.56.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.57.0-55d6c2.svg)
 
 > **Watch an AI team get work done.**<br>
 > Who's on it · How far · What shipped.
@@ -22,10 +22,10 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.56.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.57.0</a>
 </p>
 
-A no-build, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, a Git worktree code workspace (diff / commit / push / PR), task delegation, real-time chat, bilingual UI, self-update, a left function navigation rail, a two-pane group/DM chat workspace with QQ/WeChat styles, day/night themes and a mobile layout.
+A no-build, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, a Git worktree code workspace (diff / commit / push / PR), task delegation, real-time chat, bilingual UI, self-update, a left function navigation rail, one Workbench for group/DM chat and code sessions, day/night themes and a mobile layout.
 
 No Node and no build step at runtime; xterm.js is vendored for the Workbench terminal. The brand mark is a bundled local SVG/PNG; every character sprite and every piece of furniture is drawn in code.
 
@@ -54,7 +54,7 @@ cd agent-office
 
 The first launch opens **Quick Start** first: type one goal and the team picks roles, splits the work and runs it, or switch to **Change code**, pick a project folder with the macOS native picker and let the detected local Claude Code or Codex edit it in an isolated worktree. No API key is required for that local-agent path. If no model and no local agent exist, the primary button leads straight to AI setup; **Watch the demo** is always one click away. The topbar **＋ Start** button reopens it later, and the older three-step guide remains available under **Guide**.
 
-The **Workbench** (`workbench.html`) is rebuilt to match Orca’s working layout: a light three-column IDE with projects and sessions on the left, session tabs over a Chat + view split in the center, and the run’s worktree file tree on the right. Chat is a full multi-turn transcript with Markdown, `Worked for` rows and Recap blocks; Terminal is a real PTY with up to four shell tabs; the divider is draggable, and a dark theme is one click away. With no real sessions it opens a clearly labelled demo session, and the composer mirrors Orca’s two-row card (`›` + `Ask Claude Code to do anything`, with the agent name in amber, a green `~`, `...` and the shortcut line). The sidebar also lists real group/DM chats; chats and code runs share typed session tabs, and a task’s group chat and run can jump to each other from the top bar. Group chats support file attachments, quote replies, inline approve/reject for approval gates, pin/mute, message search, a `⋯` settings drawer (rename, add/remove members, create/delete groups), cross-conversation search that jumps to the original message, drag/paste upload and an emoji picker; direct chats can be created from the same modal, boss text messages can be edited (已编辑 marker) or tombstone-deleted, and messages support emoji reactions. The chat hub remains for mission quick actions and conversation files/details. Quick Start’s **Change code** opens the matching Workbench run.
+The **Workbench** (`workbench.html`) is rebuilt to match Orca’s working layout: a light three-column IDE with projects and sessions on the left, session tabs over a Chat + view split in the center, and the run’s worktree file tree on the right. Chat is a full multi-turn transcript with Markdown, `Worked for` rows and Recap blocks; Terminal is a real PTY with up to four shell tabs; the divider is draggable, and a dark theme is one click away. With no real sessions it opens a clearly labelled demo session, and the composer mirrors Orca’s two-row card (`›` + `Ask Claude Code to do anything`, with the agent name in amber, a green `~`, `...` and the shortcut line). The sidebar also lists real group/DM chats; chats and code runs share typed session tabs, and a task’s group chat and run can jump to each other from the top bar. Group chats support file attachments, quote replies, inline approve/reject for approval gates, pin/mute, message search, a `⋯` settings drawer (rename, add/remove members, create/delete groups), cross-conversation search that jumps to the original message, drag/paste upload and an emoji picker; direct chats can be created from the same modal, boss text messages can be edited (已编辑 marker) or tombstone-deleted, and messages support emoji reactions. One 工作台 entry opens all of it; the separate chat hub and QQ/WeChat chat styles are gone. Quick Start’s **Change code** opens the matching Workbench run.
 
 Local agents are a first-class path: the bridge only probes Claude Code / Codex versions (`GET /system/local-agents`), never runs caller input during detection. Claude Code runs restricted with `acceptEdits`; Codex uses a workspace-write sandbox. Both still go through the isolated worktree, diff, tests and review gate; if no local agent exists, Quick Start falls back to the configured model provider.
 
@@ -87,7 +87,7 @@ python3 bridge.py          # external agent bridge on 127.0.0.1:8787
 
 ![Quick Start · one goal to begin](docs/screenshots/quick-start.png)
 
-![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png?v=1.56.0)
+![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png?v=1.57.0)
 
 | Office | Trace Lab |
 | --- | --- |
@@ -430,18 +430,13 @@ See [docs/MISSIONS.md](docs/MISSIONS.md) for rules, API and the external-worker 
 
 The left function rail is organised into six entries:
 
-- **Group messages** — pinned above Work, opens the group-channel workspace and carries the unread badge.
+- **Workbench** — pinned above Work, opens the unified group/DM chat + code-session workspace and carries the group unread badge.
 - **Work** — task center, one-person company, meetings, incidents, reset.
 - **People** — add a local friend/agent, add an external agent.
-- **Create** — task manager / create a task only; group creation has moved to Communication.
+- **Create** — task manager / create a task only; new groups and DMs live in Workbench.
 - **Settings center** — tools, settings, theme, language.
-- **Communication** — new group, DMs and built groups; the group-message entry now lives at the top of the rail.
 
-The function bar title folds or expands it; the **☰** button opens the full function drawer. The top bar includes a **chat window style** switch:
-
-- **Agent** — the default Agent Office look.
-- **QQ** — blue accent and QQ-style bubbles.
-- **WeChat** — green accent and WeChat-style bubbles.
+The function bar title folds or expands it; the **☰** button opens the full function drawer. The settings center retains theme, language and density.
 
 **Deliverable quality gate**: a task is never marked done from a one-line “done” placeholder. The bridge retries for a focused, substantive deliverable, accepts `files`/`file:path` output as downloadable artifacts, exposes task-level files and a ZIP manifest, and leaves the task unfinished with an actionable error when no usable output exists. Old placeholder deliverables show a warning and a Regenerate action instead of silently counting as complete.
 
@@ -451,7 +446,7 @@ The function bar title folds or expands it; the **☰** button opens the full fu
 
 Group and direct chats are now a **1200×820 Orca-style workspace**, not a tiny floating box. Agent messages are plain prose with a small name/time line; the user's own messages are right-aligned dark pills; reports and approvals render as inline work rows with status dots. The quiet composer keeps attachments, `/` quick commands, emoji, `@` mentions and a circular send button. The 300px conversation rail keeps search, all/group/direct filters, pinned/recent/earlier sections, unread badges, pin, mute, rename and delete. Messages still support date separators, safe Markdown/code, copy, quote reply, mission links, attachments, details/files, drafts, progress/decision/file actions, drag/drop and paste uploads, `Cmd/Ctrl+F` search, ink/warm-paper themes and a full-screen mobile sheet.
 
-The top-of-rail Group messages shortcut and Communication’s built-group list both open the new workspace in one click instead of showing an empty create form. Group/DM rows, the New group/DM header actions and the Chat workspace button in Mission Control all route to the same workspace, so the old NEW GROUP modal no longer appears from these entry points. See [docs/CHAT_UI.md](docs/CHAT_UI.md) for the chat design and [docs/MEMORY.md](docs/MEMORY.md) for company memory and universal search.
+The top-of-rail Workbench shortcut is the only chat entry. The feature drawer, task center, command palette and `?chat=` URLs all open the same workspace; the separate Communication rail section, ChatHub and QQ/WeChat chat styles are removed. See [docs/WORKBENCH.md](docs/WORKBENCH.md) for the unified design and [docs/MEMORY.md](docs/MEMORY.md) for company memory and universal search.
 
 ## AI setup in 3 steps + full auto-run
 
@@ -640,7 +635,7 @@ The page runs both scenarios and reports completion, task states, meeting/review
 - `dev-missions.html` — task creation, free team selection, recommendation cards, per-task executors, brand logos, estimated/actual usage, the Eval tab, auto plan/no-idle coverage, document/image attachments, groups, DMs, approval resolution, report solution validation, token budget editor and cleanup.
 - `dev-workbench.html` — the Orca-style session rail, four run views, continue/stop/commit and mobile sidebar.
 - `dev-start.html` — the default one-screen entry, mode switch, example prompts, AI-setup handoff, mission/code payloads and 430 px mobile layout.
-- `dev-chat.html` — the two-pane chat workspace, Markdown/code, copy/quote, search, attachments, pin, rename, unread and mobile layout. `dev-code.html` — Code Workspace repo list, start form, run detail, diff, test output, review action and close. `dev-features.html` — left navigation rail, Create/Communication grouping, add friend/external-agent entry points, chat entry points, settings center, AI settings and MCP deployment.
+- `dev-chat.html` — the single Workbench check: no separate chat hub, one rail entry, and group chats + code sessions on one page. `dev-code.html` — Code Workspace repo list, start form, run detail, diff, test output, review action and close. `dev-features.html` — left navigation rail, Workbench actions, add friend/external-agent entry points, settings center, AI settings and MCP deployment.
 - `dev-ai-setup.html` — 3-step AI setup, environment credentials, test-before-save and auto-run state.
 - `dev-onboarding.html` — first-run guide, three primary steps, sample task and local-AI start path.
 - `dev-mission-live.html` — homepage MISSION LIVE HUD, external agent hot desk, team activity and task bubble.

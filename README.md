@@ -4,13 +4,13 @@
 
 # Agent Office
 
-[English](README.en.md) · [架构](docs/ARCHITECTURE.md) · [品牌标识](docs/BRAND.md) · [星环大屏](docs/STAR_RING.md) · [外部 Agent 配对](docs/PAIRING.md) · [ClawChat 迁移](docs/CLAWCHAT_MIGRATION.md) · [代码工作区](docs/CODE_WORKSPACE.md) · [模型 API](docs/PROVIDERS.md) · [AI 三步接入](docs/AI_SETUP.md) · [任务委派](docs/TASK_DELEGATION.md) · [一人公司](docs/COMPANY_OS.md) · [任务工作台](docs/MISSIONS.md) · [默认工作流](docs/WORKFLOW.md) · [交付包](docs/DELIVERY.md) · [聊天工作台](docs/CHAT_UI.md) · [Workbench](docs/WORKBENCH.md) · [产品对照与主线](docs/PRODUCT_STRATEGY.md) · [团队记忆](docs/MEMORY.md) · [Token 与模型调用](docs/USAGE.md) · [交付验证](docs/VERIFICATION.md) · [MCP 部署](docs/MCP.md) · [2026 趋势](docs/TRENDS.md) · [动画状态机](docs/ANIMATION.md) · [使用指南](docs/GUIDE.md) · [布局说明](docs/LAYOUT.md) · [自行升级](docs/UPGRADING.md) · [事件协议](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
+[English](README.en.md) · [架构](docs/ARCHITECTURE.md) · [品牌标识](docs/BRAND.md) · [星环大屏](docs/STAR_RING.md) · [外部 Agent 配对](docs/PAIRING.md) · [ClawChat 迁移](docs/CLAWCHAT_MIGRATION.md) · [代码工作区](docs/CODE_WORKSPACE.md) · [模型 API](docs/PROVIDERS.md) · [AI 三步接入](docs/AI_SETUP.md) · [任务委派](docs/TASK_DELEGATION.md) · [一人公司](docs/COMPANY_OS.md) · [任务工作台](docs/MISSIONS.md) · [默认工作流](docs/WORKFLOW.md) · [交付包](docs/DELIVERY.md) · [聊天历史](docs/CHAT_UI.md) · [Workbench](docs/WORKBENCH.md) · [产品对照与主线](docs/PRODUCT_STRATEGY.md) · [团队记忆](docs/MEMORY.md) · [Token 与模型调用](docs/USAGE.md) · [交付验证](docs/VERIFICATION.md) · [MCP 部署](docs/MCP.md) · [2026 趋势](docs/TRENDS.md) · [动画状态机](docs/ANIMATION.md) · [使用指南](docs/GUIDE.md) · [布局说明](docs/LAYOUT.md) · [自行升级](docs/UPGRADING.md) · [事件协议](docs/EVENT_PROTOCOL.md) · [Roadmap](docs/ROADMAP.md)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.56.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.57.0-55d6c2.svg)
 
 > **看见 AI 团队，把事做完。**<br>
 > 谁在干 · 干到哪 · 交付了什么，一眼看清。
@@ -22,10 +22,10 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.56.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.57.0</a>
 </p>
 
-一个零构建、本地优先的「多 agent 可视化办公室 + 一人公司 + 任务工作台」（前端 xterm.js 已内置，无 npm 运行时）：6 个自主协作的 agent 在像素办公室里认领任务、互相评审、开会、处理突发需求，最后把产品发上线；同时提供任务章程、外部 Agent 优先推荐、可编辑职务与头像、逐任务分配、时间与 token 消耗评估、可选价格表（含 DeepSeek 缓存命中/峰谷价）与真实成本核算、群聊与私聊、文档/图片上传与识别、老板审批门禁、结构化汇报、可追责的工作账本、交付验证与文件哈希证据、本机签名证据回执、沙箱测试执行、审计、Trace Lab、Evals、外部 Agent 配对、代码工作区（Git worktree / diff / PR）、任务委派、中英文切换、自行升级，以及左侧功能导航栏、双栏群聊/单聊聊天工作台、QQ/微信聊天窗口风格、白天/夜间主题和移动端布局。
+一个零构建、本地优先的「多 agent 可视化办公室 + 一人公司 + 任务工作台」（前端 xterm.js 已内置，无 npm 运行时）：6 个自主协作的 agent 在像素办公室里认领任务、互相评审、开会、处理突发需求，最后把产品发上线；同时提供任务章程、外部 Agent 优先推荐、可编辑职务与头像、逐任务分配、时间与 token 消耗评估、可选价格表（含 DeepSeek 缓存命中/峰谷价）与真实成本核算、群聊与私聊、文档/图片上传与识别、老板审批门禁、结构化汇报、可追责的工作账本、交付验证与文件哈希证据、本机签名证据回执、沙箱测试执行、审计、Trace Lab、Evals、外部 Agent 配对、代码工作区（Git worktree / diff / PR）、任务委派、中英文切换、自行升级，以及左侧功能导航栏、统一群聊/私聊与代码会话的 Workbench、白天/夜间主题和移动端布局。
 
 运行时没有 Node、没有构建步骤、没有外部美术资源。品牌标识是仓库内置的本地 SVG/PNG；所有角色精灵和办公室都由代码画出来。
 
@@ -103,7 +103,7 @@ python3 bridge.py          # 外部 Agent bridge，127.0.0.1:8787
 
 ![Quick Start · 一句话开始](docs/screenshots/quick-start.png)
 
-![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png?v=1.56.0)
+![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png?v=1.57.0)
 
 | Office | Trace Lab |
 | --- | --- |
@@ -440,26 +440,21 @@ bash migrate-clawchat.sh
 
 完整规则、API 和外部 Agent 协议见 [docs/MISSIONS.md](docs/MISSIONS.md)。
 
-## 左侧导航栏与聊天工作台
+## 左侧导航栏与统一工作台
 
 左侧新增独立 **功能导航栏**，图标从上到下为：
 
-- **群消息**：位于「工作」上方，直接打开统一 Workbench（群聊 + 代码会话），带未读角标。
+- **工作台**：位于「工作」上方，打开统一的群聊/私聊 + 代码会话工作台，带群聊未读角标。
 - **工作**：任务中心、一人公司、拉会、制造意外、重置模拟。
 - **人脉**：添加好友（本地 Agent）、添加外部 Agent。
-- **创建**：任务管理 / 创建任务（群组入口已移至「沟通」）。
+- **创建**：任务管理 / 创建任务（新建群聊/私聊在工作台）。
 - **设置**：工具（含 AI / MCP 部署）、设置、主题、语言。
-- **沟通**：新建群组、私聊、已有群组（群消息入口已固定在左侧顶部）。
 
-顶部栏只保留场景选择、暂停/速度等运行控制，不再重复任务、公司、工具、主题、语言等入口。点击左侧图标会打开旁边的浮动操作面板；底部 **☰** 打开完整功能抽屉。**`Cmd/Ctrl+K`** 现在同时搜索任务、任务项、会话、消息、文件、团队记忆和 Agent，并可直接跳转到目标。设置面板里还有 **聊天窗口风格** 切换：
+独立的「沟通」聊天入口已移除；群消息、群聊/私聊和代码会话只有一个「工作台」功能。
 
-- **Agent**：Agent Office 默认外观。
-- **QQ**：蓝色强调色和 QQ 式气泡。
-- **微信**：绿色强调色和微信式气泡。
+顶部栏只保留场景选择、暂停/速度等运行控制，不再重复任务、公司、工具、主题、语言等入口。点击左侧图标会打开旁边的浮动操作面板；底部 **☰** 打开完整功能抽屉。**`Cmd/Ctrl+K`** 现在同时搜索任务、任务项、会话、消息、文件、团队记忆和 Agent，并可直接跳转到目标。设置面板保留主题、语言和界面密度。
 
-群聊 / 单聊不再是只能发一句话的小气泡。1.44 按 **Orca 的 Chat UI** 重做主区：**1200×820** 的近黑会话工作台，Agent 消息改为无气泡正文 + 小号名字/时间，用户消息是右对齐深色 pill，report/approval 变成带状态点的内联工作行；输入区是 Orca 式大 composer，附件、`/` 快捷菜单、表情、@ 和圆形发送按钮，快捷动作收进 `/` 菜单。窗口左侧保留 300px 会话栏（搜索、全部/群聊/私聊、固定/今天/更早分段、未读角标、固定、静音、重命名、删除），右侧是消息区（日期分隔、发送者分组、角色标签、Markdown/代码、复制、引用、任务入口、附件、详情和文件）。支持草稿、同步进度/请求拍板/上传文件快捷动作、`@` 成员建议、拖放/粘贴上传、`Cmd/Ctrl+F` 消息搜索和移动端全屏。墨色夜间与暖纸白天两套主题、在线团队头像条和重新设计的输入 dock 一起使用；消息走本地 bridge，AI 回复显示输入态和 provider 标记。
-
-左侧顶部「群消息」进入统一 Workbench；群聊的附件、引用、审批、置顶/静音、消息搜索、建群、成员管理、删除群、拖放/粘贴上传和表情都已在这里。「沟通」里的已有群组仍打开高级双栏聊天工作台，保留新建私聊、任务快捷动作、会话文件/详情面板等更重的操作。Mission Control 里的群组/私聊行、「建群」「私聊」按钮和「聊天工作台」按钮也统一进入同一个工作台；旧的 NEW GROUP 弹窗和旧群聊面板不再从这些入口出现。设计参考和验收清单见 [docs/CHAT_UI.md](docs/CHAT_UI.md)、[docs/MEMORY.md](docs/MEMORY.md)。
+群聊 / 单聊不再是独立的聊天窗口。1.57 起，群消息、附件、引用、审批、置顶/静音、消息搜索、建群/成员管理、消息编辑/墓碑删除、emoji 回应和代码会话都在同一个 Workbench；左侧只有一个「工作台」入口，功能抽屉、任务中心和命令面板也全部跳到这里。旧的 ChatHub、QQ/微信聊天风格设置和 `?chat=` 入口已移除；历史设计见 [docs/CHAT_UI.md](docs/CHAT_UI.md)。
 
 ## 交付物质量门禁
 
@@ -719,12 +714,11 @@ agent-office/
 │   ├── chat-ui.js      安全 Markdown、时间/附件/头像渲染
 │   ├── memory.js       团队记忆面板与 CRUD
 │   ├── usage.js        模型调用台账、Token 与延迟查询
-│   ├── chat-hub.js     双栏聊天工作台、未读/固定/静音、草稿、附件、@提及
 │   ├── onboarding.js   首次使用指南、示例任务、本机 AI 起步
 │   ├── quickstart.js   默认入口：一句话目标 / 改代码 / 本机 Agent
 │   ├── workbench.js    工作台：会话、Chat/Terminal/Changes/Tests、continue/stop/commit
 │   ├── code-workspace.js 代码工作区：worktree、diff、提交、推送、PR
-│   ├── shell.js        左侧导航栏、设置和聊天窗口风格
+│   ├── shell.js        左侧导航栏、设置和 Workbench 入口
 │   ├── render.js       DOM 渲染、办公室搭建、面板更新
 │   └── main.js         启动、循环、控件、快捷键
 ├── local_agents.py     本机 Claude Code / Codex 检测与 macOS 文件夹选择
@@ -771,8 +765,7 @@ agent-office/
 ├── update.css          工具与升级面板样式
 ├── missions.css        任务工作台 / 群聊 / 私聊 / 审批样式
 ├── demo-mode.css       演示关闭 / REAL OPS 首页 / 真实任务看板样式
-├── features.css        功能栏 / 设置 / 聊天窗口风格样式
-├── chat-v2.css         Orca 式聊天工作台视觉系统（保留 Signal Studio 历史层）
+├── features.css        功能栏 / 设置 / 工作台入口样式
 ├── memory.css          团队记忆面板样式
 ├── code-workspace.css  代码工作区面板、diff 和移动端样式
 ├── usage.css           模型调用 / Token / 上下文面板样式
@@ -800,7 +793,7 @@ agent-office/
 ├── docs/ANIMATION.md   任务联动、完成态一次性动画和空转看门狗
 ├── docs/PRODUCT_STRATEGY.md 同产品对照、取舍与下一版优先级
 ├── docs/WORKBENCH.md   Orca 式工作台模型、差距与验收
-├── docs/CHAT_UI.md     聊天工作台设计、Orca 对照与验收清单
+├── docs/CHAT_UI.md     已退役 ChatHub 的历史设计与验收记录
 ├── docs/MEMORY.md      团队记忆与全局搜索设计/API/验收
 ├── docs/USAGE.md       Token 预估、上下文洞察与模型调用台账
 ├── docs/CLAWCHAT_MIGRATION.md ClawChat 迁移、接管、在线判定与回滚
@@ -956,7 +949,7 @@ open http://127.0.0.1:5173/dev-check.html
 
 `dev-missions.html` 会验证任务创建、自由选人、推荐卡片、逐任务执行 Agent、品牌 Logo、预计/实际消耗、Eval 面板、自动组队/拆解、无空岗、文档/图片附件、任务群、群聊、私聊、审批、汇报必须带解决方案、技术问题不能升级给老板和清理。
 
-`dev-chat.html` 会验证双栏聊天工作台、Markdown/代码、复制/引用、搜索、附件、固定、重命名、未读和移动端布局；`dev-code.html` 会验证代码工作区的仓库列表、启动表单、run 详情、diff、测试输出、审核按钮和关闭。`dev-features.html` 会验证左侧导航栏、创建/沟通分组、添加好友/外部 Agent 入口、聊天入口、设置中心、AI 设置和 MCP 部署。
+`dev-chat.html` 会验证独立聊天窗口已移除、左侧只有一个工作台入口，并确认群聊与代码会话在同一个 Workbench；`dev-code.html` 会验证代码工作区的仓库列表、启动表单、run 详情、diff、测试输出、审核按钮和关闭。`dev-features.html` 会验证左侧导航栏、工作台行动作、添加好友/外部 Agent 入口、设置中心、AI 设置和 MCP 部署。
 
 `dev-ai-setup.html`、`dev-mission-live.html` 和 `dev-demo-mode.html` 会验证 3 步 AI 接入、首页 MISSION LIVE、演示关闭 / 真实 Agent 模式、真实任务看板和恢复演示。`dev-onboarding.html` 会验证首次使用指南、3 个主步骤、示例任务和本机 AI 起步。`dev-activity.html` 会验证任务进度到角色进度条、完成后庆祝自动回到日常活动，以及「新一轮」重置。
 
@@ -1002,7 +995,7 @@ bash scripts/global-check.sh --no-browser
 - 发布清单：[docs/OPEN_SOURCE_CHECKLIST.md](docs/OPEN_SOURCE_CHECKLIST.md)
 - Roadmap / 已知缺口：[docs/ROADMAP.md](docs/ROADMAP.md)
 
-仓库已经公开；当前版本 `1.56.0`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
+仓库已经公开；当前版本 `1.57.0`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
 
 ## 已知限制
 
