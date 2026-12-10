@@ -1820,3 +1820,45 @@ body.conv-mode .wb-mobile-views { display: none; }
   font-size: 9.5px;
 }
 .wb-team-templates button:hover { border-color: var(--wb-border-strong); background: var(--wb-sub); color: var(--wb-text); }
+
+/* --------------------------------------------------------------- prefs */
+.wb-prefs-card { width: min(560px, 100%); }
+.wb-prefs-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 9px 0; border-bottom: 1px solid var(--wb-border); }
+.wb-prefs-row > label { color: var(--wb-muted); font-size: 11.5px; }
+.wb-prefs-seg { display: flex; gap: 3px; padding: 2px; border: 1px solid var(--wb-border); border-radius: 8px; background: var(--wb-sub); }
+.wb-prefs-seg button { height: 26px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--wb-muted); font-size: 10.5px; }
+.wb-prefs-seg button.active { background: var(--wb-bg); color: var(--wb-text); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.wb-prefs-row select { height: 32px; padding: 0 9px; border: 1px solid var(--wb-border); border-radius: 7px; background: var(--wb-bg); color: var(--wb-text); font-size: 11px; }
+.wb-prefs-keys { display: flex; flex-direction: column; gap: 7px; margin: 14px 0 4px; }
+.wb-prefs-keys > b { margin-bottom: 2px; color: var(--wb-muted); font-size: 10px; letter-spacing: .4px; }
+.wb-prefs-keys > span { display: flex; align-items: center; gap: 10px; color: var(--wb-muted); font-size: 10.5px; }
+.wb-prefs-keys kbd { min-width: 72px; padding: 2px 6px; border: 1px solid var(--wb-border); border-bottom-width: 2px; border-radius: 5px; background: var(--wb-sub); color: var(--wb-text); font: 500 9.5px/1.4 var(--wb-mono); text-align: center; }
+.wb-prefs-keys em { font-style: normal; }
+
+:root[data-wb-font="s"] .wb-assistant,
+:root[data-wb-font="s"] .wb-user-text,
+:root[data-wb-font="s"] .wb-conv-msg .wb-md,
+:root[data-wb-font="s"] .wb-conv-msg .wb-plain,
+:root[data-wb-font="s"] #wbDraft { font-size: 12.5px; }
+:root[data-wb-font="s"] .wb-md h1 { font-size: 17px; }
+:root[data-wb-font="s"] .wb-md h2 { font-size: 15px; }
+:root[data-wb-font="s"] .wb-md h3 { font-size: 14px; }
+:root[data-wb-font="l"] .wb-assistant,
+:root[data-wb-font="l"] .wb-user-text,
+:root[data-wb-font="l"] .wb-conv-msg .wb-md,
+:root[data-wb-font="l"] .wb-conv-msg .wb-plain,
+:root[data-wb-font="l"] #wbDraft { font-size: 16px; }
+:root[data-wb-font="l"] .wb-md h1 { font-size: 22px; }
+:root[data-wb-font="l"] .wb-md h2 { font-size: 19px; }
+:root[data-wb-font="l"] .wb-md h3 { font-size: 17px; }
+
+:root[data-wb-density="compact"] .wb-thread { padding-top: 16px; }
+:root[data-wb-density="compact"] .wb-msg { margin-bottom: 16px; }
+:root[data-wb-density="compact"] .wb-conv-msg { margin: 8px 0; }
+:root[data-wb-density="compact"] .wb-conv-msg .wb-md p { margin: 5px 0; }
+:root[data-wb-density="compact"] .wb-conv-msg .wb-md h1,
+:root[data-wb-density="compact"] .wb-conv-msg .wb-md h2,
+:root[data-wb-density="compact"] .wb-conv-msg .wb-md h3 { margin: 12px 0 5px; }
+.wb-empty-steps { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; margin: -6px 0 16px; }
+.wb-empty-steps span { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border: 1px solid var(--wb-border); border-radius: 999px; color: var(--wb-muted); font-size: 10.5px; }
+.wb-empty-steps b { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 50%; background: var(--wb-sub); color: var(--wb-text); font-size: 9px; }

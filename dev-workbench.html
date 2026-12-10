@@ -144,6 +144,19 @@
     check('dark theme',d.documentElement.getAttribute('data-theme')==='dark');
     $('#wbThemeBtn').click();await wait(80);
     check('light theme',d.documentElement.getAttribute('data-theme')==='light');
+    $('#wbPrefsBtn').click();await wait(80);
+    check('prefs modal opens',!$('#wbPrefsModal').hidden);
+    $('[data-wb-font-choice="l"]').click();await wait(80);
+    check('font pref applies',d.documentElement.getAttribute('data-wb-font')==='l'&&parseFloat(w.getComputedStyle($('.wb-assistant')).fontSize)>=15);
+    $('[data-wb-density-choice="compact"]').click();await wait(80);
+    check('density pref applies',d.documentElement.getAttribute('data-wb-density')==='compact');
+    const defView=$('#wbPrefsDefaultView');defView.value='changes';defView.dispatchEvent(new w.Event('change',{bubbles:true}));await wait(80);
+    check('default view applies',api.state.view==='changes'&&!$('#wbChanges').hidden);
+    defView.value='terminal';defView.dispatchEvent(new w.Event('change',{bubbles:true}));await wait(80);
+    $('#wbPrefsResetSplit').click();await wait(80);
+    check('prefs reset split',/^50%/.test($('#wbWork').style.gridTemplateColumns),$('#wbWork').style.gridTemplateColumns);
+    $('#wbPrefsModal').dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await wait(80);
+    check('prefs modal closes',$('#wbPrefsModal').hidden);
 
     $('#wbFilesBtn').click();await wait(80);
     check('files panel closes',$('#wbFilesPanel').hidden&&d.getElementById('wbShell').classList.contains('no-files'));

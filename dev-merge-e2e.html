@@ -288,6 +288,14 @@
         check('team template creates agents',!!templateAgents&&templateAgents.length>=3,'agents='+(templateAgents&&templateAgents.length)+' err='+((d.querySelector('#wbTeamError')||{}).textContent||'')+' all='+((await api('/agents')).agents||[]).filter(a=>a.managed).map(a=>a.name).join(','));
         if(templateAgents)templateAgents.forEach(a=>templateIds.push(a.id));
         check('team template listed in studio',!!(await until(()=>templateIds.every(id=>d.querySelector('[data-wb-team-agent="'+id+'"]')),5000,150)));
+        const teamGroupBtn=d.querySelector('#wbTeamNewGroupBtn');
+        check('team group CTA present',!!teamGroupBtn);
+        if(teamGroupBtn){
+          teamGroupBtn.click();await wait(450);
+          check('team CTA opens group modal',!d.querySelector('#wbGroupModal').hidden&&!!d.querySelector('#wbNewGroupMembers input[type="checkbox"]'));
+          if(templateIds[0])check('team CTA lists template agent',!!d.querySelector('#wbNewGroupMembers input[value="'+templateIds[0]+'"]'));
+          d.querySelector('[data-wb-group-modal-close]').click();await wait(150);
+        }
       }
 
       const exported=w.AgentOfficeWorkbench.buildTeamExport();

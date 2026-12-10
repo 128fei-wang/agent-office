@@ -23,6 +23,8 @@ class WorkbenchTest(unittest.TestCase):
                        "wbEmojiMenu", "wbDropZone", "wbReactionMenu", "wbNewGroupKind",
                        "wbTeamBtn", "wbTeamModal", "wbTeamList", "wbTeamTemplates", "wbTeamPersona",
                        "wbEmptyTeamBtn", "wbTeamExportBtn", "wbTeamImportBtn", "wbTeamImportFile",
+                       "wbPrefsBtn", "wbPrefsModal", "wbPrefsDefaultView", "wbPrefsResetSplit",
+                       "wbTeamNewGroupBtn", "wb-empty-steps",
                        "wbTeamProvider", "wbTeamSaveBtn",
                        "vendor/xterm/addon-fit.js", "workbench.css", "src/workbench.js"):
             with self.subTest(needle=needle):
@@ -81,6 +83,9 @@ class WorkbenchTest(unittest.TestCase):
             "buildTeamExport",
             "importTeamPayload",
             "downloadTeamExport",
+            "applyPrefs",
+            "openPrefs",
+            "DEFAULT_VIEW_KEY",
             "TEAM_TEMPLATES",
             "saveTeamAgent",
             "deleteTeamAgent",
@@ -127,6 +132,7 @@ class WorkbenchTest(unittest.TestCase):
                        ".wb-emoji-menu", ".wb-drop-zone", ".wb-reaction",
                        ".wb-edit-box", ".wb-conv-tombstone", ".wb-group-kind",
                        ".wb-team-entry", ".wb-team-layout", ".wb-team-item", ".wb-team-templates",
+                       ".wb-prefs-card", ".wb-prefs-seg", ".wb-empty-steps",
                        "overflow-wrap: anywhere",
                        "grid-template-columns: minmax(0, 1fr) !important",
                        "@media (max-width: 720px)"):

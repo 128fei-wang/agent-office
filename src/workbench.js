@@ -8,6 +8,9 @@
   const SPLIT_KEY = "agent-office.workbench-split.v1";
   const RATIO_KEY = "agent-office.workbench-split-ratio.v1";
   const THEME_KEY = "agent-office.workbench-theme.v1";
+  const FONT_KEY = "agent-office.workbench-font.v1";
+  const DENSITY_KEY = "agent-office.workbench-density.v1";
+  const DEFAULT_VIEW_KEY = "agent-office.workbench-default-view.v1";
   const PTY_WAIT = Math.max(0, Math.min(20, Number(params.get("ptywait") || 8) || 0));
   const MAX_OPEN_TABS = 8;
   const MAX_TERMINALS = 4;
@@ -880,6 +883,68 @@
       try { state.pty.term.options.theme = xtermTheme(); } catch (err) {}
     }
   }
+  /* -------------------------------------------------------- preferences */
+
+  function applyPrefs() {
+    const font = stored(FONT_KEY, "m");
+    document.documentElement.setAttribute("data-wb-font",
+      ["s", "m", "l"].indexOf(font) >= 0 ? font : "m");
+    const density = stored(DENSITY_KEY, "comfortable");
+    document.documentElement.setAttribute("data-wb-density",
+      density === "compact" ? "compact" : "comfortable");
+  }
+
+  function renderPrefs() {
+    const font = document.documentElement.getAttribute("data-wb-font") || "m";
+    const density = document.documentElement.getAttribute("data-wb-density") || "comfortable";
+    Array.prototype.forEach.call(
+      document.querySelectorAll("[data-wb-font-choice]"), function (button) {
+        button.classList.toggle("active",
+          button.getAttribute("data-wb-font-choice") === font);
+      });
+    Array.prototype.forEach.call(
+      document.querySelectorAll("[data-wb-density-choice]"), function (button) {
+        button.classList.toggle("active",
+          button.getAttribute("data-wb-density-choice") === density);
+      });
+    const view = $("wbPrefsDefaultView");
+    if (view) view.value = stored(DEFAULT_VIEW_KEY, "terminal");
+  }
+
+  function openPrefs() {
+    renderPrefs();
+    const modal = $("wbPrefsModal");
+    if (modal) modal.hidden = false;
+  }
+
+  function closePrefs() {
+    const modal = $("wbPrefsModal");
+    if (modal) modal.hidden = true;
+  }
+
+  function setPref(key, value) {
+    try { localStorage.setItem(key, value); } catch (err) {}
+    applyPrefs();
+    renderPrefs();
+  }
+
+  function applyDefaultView(view) {
+    const value = ["terminal", "changes", "tests"].indexOf(view) >= 0 ? view : "terminal";
+    try { localStorage.setItem(DEFAULT_VIEW_KEY, value); } catch (err) {}
+    setView(value);
+  }
+
+  function resetWorkbenchSplit() {
+    state.split = true;
+    state.splitRatio = 0.5;
+    try {
+      localStorage.setItem(SPLIT_KEY, "1");
+      localStorage.setItem(RATIO_KEY, "0.5");
+    } catch (err) {}
+    layout();
+    toast("分栏已恢复 50 / 50");
+  }
+
   function currentTheme() {
     return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
   }
@@ -4508,6 +4573,11 @@
       if (event.target.closest("#wbTeamBtn")) { openTeamStudio(); return; }
       if (event.target.closest("[data-wb-team-close]")) { closeTeamStudio(); return; }
       if (event.target.closest("#wbTeamNewBtn")) { newTeamAgent(); return; }
+      if (event.target.closest("#wbTeamNewGroupBtn")) {
+        closeTeamStudio();
+        openNewGroup();
+        return;
+      }
       const teamTemplate = event.target.closest("[data-wb-team-template]");
       if (teamTemplate) {
         applyTeamTemplate(teamTemplate.getAttribute("data-wb-team-template"));
@@ -4740,6 +4810,19 @@
         layout();
         return;
       }
+      if (event.target.closest("#wbPrefsBtn")) { openPrefs(); return; }
+      if (event.target.closest("[data-wb-prefs-close]")) { closePrefs(); return; }
+      const fontChoice = event.target.closest("[data-wb-font-choice]");
+      if (fontChoice) {
+        setPref(FONT_KEY, fontChoice.getAttribute("data-wb-font-choice"));
+        return;
+      }
+      const densityChoice = event.target.closest("[data-wb-density-choice]");
+      if (densityChoice) {
+        setPref(DENSITY_KEY, densityChoice.getAttribute("data-wb-density-choice"));
+        return;
+      }
+      if (event.target.closest("#wbPrefsResetSplit")) { resetWorkbenchSplit(); return; }
       if (event.target.closest("#wbThemeBtn")) {
         applyTheme(currentTheme() === "dark" ? "light" : "dark");
         return;
@@ -4810,6 +4893,7 @@
 
     document.addEventListener("keydown", function (event) {
       if (event.key === "Escape") {
+        if (!$("wbPrefsModal").hidden) { closePrefs(); return; }
         if (!$("wbTeamModal").hidden) { closeTeamStudio(); return; }
         if (!$("wbModal").hidden) { closeNew(); return; }
         if (!$("wbGroupModal").hidden) { closeNewGroup(); return; }
@@ -4831,6 +4915,12 @@
         if ($("wbSide").classList.contains("side-open")) {
           $("wbSide").classList.remove("side-open");
         }
+        return;
+      }
+      if (event.key === "?" && !event.metaKey && !event.ctrlKey &&
+          !/INPUT|TEXTAREA|SELECT/.test((event.target.tagName || ""))) {
+        event.preventDefault();
+        openPrefs();
         return;
       }
       if ((event.metaKey || event.ctrlKey) && (event.key === "k" || event.key === "K")) {
@@ -4910,6 +5000,12 @@
       convFileInput.addEventListener("change", function () {
         handleConversationFiles(convFileInput.files);
         convFileInput.value = "";
+      });
+    }
+    const prefsView = $("wbPrefsDefaultView");
+    if (prefsView) {
+      prefsView.addEventListener("change", function () {
+        applyDefaultView(prefsView.value);
       });
     }
     const teamImportFile = $("wbTeamImportFile");
@@ -4997,11 +5093,12 @@
 
   async function boot() {
     applyTheme(stored(THEME_KEY, "light"));
+    applyPrefs();
     bind();
     if (params.get("demo") === "1") {
       await enterDemo();
       if (params.get("conv")) await openConversation(params.get("conv"));
-      else setView("terminal");
+      else setView(stored(DEFAULT_VIEW_KEY, "terminal"));
       await applyDeepLinks();
       startPolling();
       return;
@@ -5021,7 +5118,7 @@
       state.activeType = "conv";
       state.activeConvId = params.get("conv");
     }
-    setView("terminal");
+    setView(stored(DEFAULT_VIEW_KEY, "terminal"));
     await loadAll(state.selectedId || "");
     if (state.runs.length && state.selectedId) await loadDetail();
     await applyDeepLinks();

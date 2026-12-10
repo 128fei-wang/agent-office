@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [1.59.0] - 2026-12-10
+
+### Workbench preferences and first-run path
+- **Preferences modal**: font size (small / standard / large), density (comfortable / compact), default right view (Terminal / Changes / Tests), split reset and a keyboard-shortcut list. Preferences are local to the browser and apply immediately.
+- **First-run path**: the empty state now shows the three-step path (create agents from a template → create a group → send the first message), and My Team has a “use these agents to create a group” action.
+- **Shortcuts**: `?` opens the preferences/shortcut sheet; Escape closes it first.
+
+### Verified
+- Python **275 tests**; `dev-workbench.html` **143 checks**; real-bridge E2E **73 checks**; **41/41** browser pages; clean-worktree 3/3 rounds.
+- Not claimed: a measured five-minute first-run usability test; P1-3 stays open.
+
 ## [1.58.1] - 2026-12-10
 
 ### CI and stop hardening
