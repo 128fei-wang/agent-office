@@ -48,9 +48,9 @@
     const peopleRail=$('#featureRail [data-rail-section="people"]');
     if(peopleRail){peopleRail.click();await wait(200);}
     check('rail flyout opens',!$('#railFlyout').hidden&&!!$('.rail-action'));
-    check('people actions',/添加好友/.test($('#railFlyout').textContent)&&/添加外部 Agent/.test($('#railFlyout').textContent));
+    check('people actions',/创建 Agent/.test($('#railFlyout').textContent)&&/添加外部 Agent/.test($('#railFlyout').textContent));
     const hireAction=$('#railFlyout [data-feature-action="hire"]');
-    if(hireAction){hireAction.click();await wait(300);check('add friend opens modal',!$('#hireModal').hidden);const closeHire=$('[data-hire-close]');if(closeHire)closeHire.click();await wait(100);}
+    if(hireAction){check('create agent routes to workbench',shell.workbench.url({team:'team'})==='workbench.html?studio=team');}
     peopleRail.click();await wait(100);
     const externalAction=$('#railFlyout [data-feature-action="external"]');
     if(externalAction){externalAction.click();await wait(400);check('add external opens modal',!$('#externalModal').hidden);const closeExt=$('[data-ext-close]');if(closeExt)closeExt.click();await wait(100);}
@@ -75,7 +75,7 @@
     check('full drawer opens',!$('#featureDrawer').hidden);
     check('three functional groups',$$('#featureDrawer .feature-group').length>=4);
     check('six grouped actions',$$('#featureDrawer [data-feature-action]').length>=6);
-    check('people group',/人脉/.test($('#featureDrawer').textContent)&&/添加好友/.test($('#featureDrawer').textContent));
+    check('people group',/人脉/.test($('#featureDrawer').textContent)&&/创建 Agent/.test($('#featureDrawer').textContent));
     check('workbench actions in drawer',/工作台/.test($('#featureDrawer').textContent)&&/新建群聊/.test($('#featureDrawer').textContent)&&/创建任务/.test($('#featureDrawer').textContent));
     check('settings center',/设置中心/.test($('#featureDrawer').textContent)&&/工具/.test($('#featureDrawer').textContent));
     check('feature cleanup no capture',!$('[data-feature-action="capture"]'));
@@ -84,6 +84,8 @@
     // settings
     shell.settings.open();await wait(200);
     check('settings modal opens',!!$('.feature-settings'));
+    check('settings team entry',!!$('[data-settings-team]')&&/我的团队/.test($('.feature-settings').textContent));
+    check('settings workbench entry',!!$('[data-settings-workbench]')&&!!$('[data-settings-ai]'));
     check('density controls',$$('[data-settings-density]').length===2);
     const compactDensity=$('[data-settings-density="compact"]');
     if(compactDensity){compactDensity.click();await wait(120);}

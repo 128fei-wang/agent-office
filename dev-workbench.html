@@ -179,11 +179,19 @@
     check('group drawer opens',!$('#wbGroupDrawer').hidden&&$('#wbGroupTitle').value==='交付小队');
     check('editable group members',$$('#wbGroupMembers input[type="checkbox"]').length>=2);
     $('#wbGroupTitle').value='交付小队 v2';
+    $('#wbGroupAnnouncement').value='发布前必须贴出测试结果和回滚方案。';
+    $('#wbGroupAvatarText').value='交';
+    $('#wbGroupAvatarColor').value='#55d6c2';
+    $('#wbGroupReplyMode').value='mentions';
+    $('#wbGroupMemory').checked=false;
     const memberBoxes=$$('#wbGroupMembers input[type="checkbox"]');
     const unchecked=memberBoxes.find(box=>!box.checked);if(unchecked)unchecked.checked=true;
     $('#wbGroupSaveBtn').click();await wait(350);
     check('group settings payload',(w.__wbConversationPatch||{}).body&&w.__wbConversationPatch.body.title==='交付小队 v2'&&(w.__wbConversationPatch.body.memberIds||[]).length===2);
+    check('group identity payload',(w.__wbConversationPatch||{}).body&&w.__wbConversationPatch.body.avatarText==='交'&&w.__wbConversationPatch.body.avatarColor==='#55d6c2'&&w.__wbConversationPatch.body.replyMode==='mentions'&&w.__wbConversationPatch.body.memory===false&&/测试结果/.test(w.__wbConversationPatch.body.announcement||''));
     check('group members saved',(api.state.conversation||{}).members.length===2);
+    check('group announcement shown',/发布前必须贴出测试结果/.test(($('#wbConvInfo')||{}).textContent||''));
+    check('group avatar in sidebar',!!$('.wb-conv-kind.custom')&&/交/.test(($('.wb-conv-kind.custom')||{}).textContent||''));
     $('[data-wb-group-close]').click();await wait(100);
     check('group drawer closes',$('#wbGroupDrawer').hidden);
 

@@ -125,7 +125,7 @@
         '<div class="hire-backdrop" data-hire-close></div>' +
         '<div class="hire-shell">' +
           '<header class="hire-head"><div><span>NEW HIRE · ONBOARDING</span>' +
-          "<h2>添加 Agent</h2><p>新同事会占用一个热桌，并自动拿到 onboarding 任务。</p></div>" +
+          "<h2>添加演示同事</h2><p>这是办公室演示角色，会占用一个热桌并拿到 onboarding 任务；它不会进入真实群聊。真实 Agent 请从「创建 Agent」进入工作台。</p></div>" +
           '<button type="button" class="hire-close" data-hire-close aria-label="关闭">×</button></header>' +
           '<div class="hire-body">' +
             '<aside class="hire-preview"><div id="hireAvatar"></div>' +

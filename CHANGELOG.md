@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [1.58.0] - 2026-12-10
+
+### My Team is real now
+- **Agent Studio in Workbench**: create, edit and delete custom agents with name, role, avatar, initials/colour, skills, persona, default provider and auto-reply. Saves go to the bridge state, survive reload and restart, and show up immediately in group creation and the mission agent directory.
+- **Persona reaches the model**: group replies now put the agent's persona, skills and default provider into the model system prompt instead of borrowing only a name. Deleting an agent that is still in a group or bound to a company role returns a clear 409.
+- **Group identity and behaviour**: group settings now store an announcement, avatar initials/colour, reply mode (auto / mentions only / off) and a memory switch. Reply mode and memory are enforced by the bridge, and the sidebar shows the group avatar.
+- **Templates and portability**: dev, content and research templates create a starter team in one click. Team JSON export contains agents and non-mission groups without secrets; import reuses agents by name and restores group settings.
+- **Honest entry points**: the office “Create Agent” action now opens Workbench; the old demo hire is labelled as a demo and no longer implies a real agent. Settings links to My Team, Workbench and model setup.
+
+### Verified
+- Python: **275 tests**, `OK (skipped=1)` — includes new agent CRUD/persona/provider and group customisation/reply-mode integration tests.
+- `dev-workbench.html` → **137 checks**; real-bridge `dev-merge-e2e.html` → **70 checks**, including custom agent, template and export/import paths.
+- Browser: **41/41** logical pages in a clean worktree; `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**, each with 275 Python tests.
+- Orca gaps that remain: message branching/revision comparison, group member roles, arbitrary pane trees, and PTY persistence across bridge restarts. P1-3 first-run timing is not yet measured.
+
 ## [1.57.1] - 2026-12-10
 
 ### Fixed from the real-data audit

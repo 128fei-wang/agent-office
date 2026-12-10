@@ -18,7 +18,12 @@ class WorkbenchTest(unittest.TestCase):
                        "wbConvFiles", "wbConvAttachBtn", "wbConvFileInput",
                        "wbGroupBtn", "wbGroupDrawer", "wbGroupTitle", "wbGroupMembers",
                        "wbGroupModal", "wbNewGroupTitle", "wbCreateGroupBtn",
+                       "wbGroupAnnouncement", "wbGroupReplyMode", "wbGroupMemory",
+                       "wbGroupAvatarText", "wbGroupAvatarColor",
                        "wbEmojiMenu", "wbDropZone", "wbReactionMenu", "wbNewGroupKind",
+                       "wbTeamBtn", "wbTeamModal", "wbTeamList", "wbTeamTemplates", "wbTeamPersona",
+                       "wbEmptyTeamBtn", "wbTeamExportBtn", "wbTeamImportBtn", "wbTeamImportFile",
+                       "wbTeamProvider", "wbTeamSaveBtn",
                        "vendor/xterm/addon-fit.js", "workbench.css", "src/workbench.js"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, html)
@@ -71,6 +76,16 @@ class WorkbenchTest(unittest.TestCase):
             "/react",
             "data-wb-new-kind",
             "data-wb-msg-quote",
+            "openTeamStudio",
+            "applyTeamTemplate",
+            "buildTeamExport",
+            "importTeamPayload",
+            "downloadTeamExport",
+            "TEAM_TEMPLATES",
+            "saveTeamAgent",
+            "deleteTeamAgent",
+            'managed: true',
+            "persona",
             "data-wb-search-msg",
             "data-wb-emoji",
             "data-wb-conv-pin",
@@ -111,6 +126,7 @@ class WorkbenchTest(unittest.TestCase):
                        ".wb-search-result", ".wb-drawer", ".wb-group-members",
                        ".wb-emoji-menu", ".wb-drop-zone", ".wb-reaction",
                        ".wb-edit-box", ".wb-conv-tombstone", ".wb-group-kind",
+                       ".wb-team-entry", ".wb-team-layout", ".wb-team-item", ".wb-team-templates",
                        "overflow-wrap: anywhere",
                        "grid-template-columns: minmax(0, 1fr) !important",
                        "@media (max-width: 720px)"):
@@ -122,6 +138,8 @@ class WorkbenchTest(unittest.TestCase):
         self.assertIn("class WorkbenchLinks", shell)
         self.assertIn("workbench.html", shell)
         self.assertIn("openGroupPicker", shell)
+        self.assertIn("openTeamStudio", shell)
+        self.assertIn("studio=team", shell)
         index = (ROOT / "index.html").read_text("utf-8")
         self.assertIn("data-rail-chat-open", index)
         self.assertIn("featureWorkbenchShortcut", index)

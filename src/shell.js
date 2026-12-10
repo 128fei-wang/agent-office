@@ -96,6 +96,7 @@
       if (options.msg) query.push("msg=" + encodeURIComponent(options.msg));
       if (options.new) query.push("new=" + encodeURIComponent(options.new));
       if (options.dm) query.push("dm=" + encodeURIComponent(options.dm));
+      if (options.team) query.push("studio=" + encodeURIComponent(options.team));
       return "workbench.html" + (query.length ? "?" + query.join("&") : "");
     }
 
@@ -106,6 +107,7 @@
     }
 
     openHub() { return this.go({}); }
+    openTeamStudio() { return this.go({ team: "team" }); }
     openGroupPicker() { return this.go({ new: "group" }); }
     openDirectPicker() { return this.go({ new: "direct" }); }
     openConversation(id) { return this.go({ conv: id }); }
@@ -203,10 +205,15 @@
         click("langBtn");
         return;
       }
-      if (action === "hire" || action === "external") {
+      if (action === "hire") {
         this.close();
-        const id = action === "hire" ? "hireBtn" : "externalBtn";
-        const btn = document.getElementById(id);
+        if (workbench) workbench.openTeamStudio();
+        else window.location.href = "workbench.html?studio=team";
+        return;
+      }
+      if (action === "external") {
+        this.close();
+        const btn = document.getElementById("externalBtn");
         if (btn) btn.click();
         return;
       }
@@ -407,7 +414,7 @@
       let body = "";
       if (section === "people") {
         title = t("featurePeople");
-        body = this.actionRow("hire", "＋", t("featureAddFriend"), "本地 Agent · 热桌 · onboarding") +
+        body = this.actionRow("hire", "＋", t("featureAddFriend"), "真实 Agent · 人设 · 技能 · 默认模型") +
           this.actionRow("external", "⇢", t("featureAddExternal"), "连接码 / 模型 API / MCP");
       } else if (section === "create") {
         title = t("featureCreate");
@@ -486,6 +493,13 @@
         (document.documentElement.dataset.density === "compact" ? "active" : "") + '">' +
         esc(AO.t("settingsDensityCompact")) + '</button></div></div>' +
         '<p class="settings-note">' + esc(AO.t("settingsDensityHint")) + '</p>' +
+        '<div class="settings-section settings-people">' +
+        '<div class="settings-section-head"><span>MY TEAM</span><h3>团队与模型</h3></div>' +
+        '<div class="settings-demo-actions">' +
+        '<button type="button" data-settings-team>我的团队</button>' +
+        '<button type="button" data-settings-workbench>打开工作台</button>' +
+        '<button type="button" data-settings-ai>模型接入</button>' +
+        '</div><p class="settings-note">创建真实 Agent、设置人设和默认模型；群聊与代码会话都在工作台里。</p></div>' +
         '<div class="settings-section settings-demo" id="settingsDemo">' +
         '<div class="settings-section-head"><span>WORKSPACE MODE</span><h3>' +
         esc(AO.t("settingsDemo")) + '</h3></div>' +
@@ -548,6 +562,24 @@
               window.setTimeout(function () { self.open("demo"); }, 120);
             });
           }
+          return;
+        }
+        if (event.target.closest("[data-settings-team]")) {
+          self.close();
+          if (self.shell && self.shell.workbench) self.shell.workbench.openTeamStudio();
+          else window.location.href = "workbench.html?studio=team";
+          return;
+        }
+        if (event.target.closest("[data-settings-workbench]")) {
+          self.close();
+          if (self.shell && self.shell.workbench) self.shell.workbench.openHub();
+          else window.location.href = "workbench.html";
+          return;
+        }
+        if (event.target.closest("[data-settings-ai]")) {
+          self.close();
+          const external = document.getElementById("externalBtn");
+          if (external) external.click();
           return;
         }
         if (event.target.closest("[data-settings-demo-missions]")) {

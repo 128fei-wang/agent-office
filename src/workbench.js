@@ -18,6 +18,50 @@
     "😀", "😅", "😂", "🙂", "😮", "😢", "😡", "🤔",
     "❤️", "💯", "⚠️", "📌", "📎", "🧪", "🛠️", "📦",
     "☕", "🌙", "☀️", "🙌", "👏", "🤝", "✨", "🫡"];
+  const TEAM_TEMPLATES = [
+    {
+      id: "dev", name: "开发小组", hint: "产品 + 工程 + QA",
+      agents: [
+        { name: "产品负责人", role: "product", avatarText: "产", avatarColor: "#55d6c2",
+          skills: ["需求澄清", "验收标准", "优先级"],
+          persona: "你是产品负责人。先把目标、范围和验收标准说清楚；技术方案交给工程和 QA 讨论。每次输出包含：要解决的问题、验收条件、下一步。" },
+        { name: "工程师", role: "engineer", avatarText: "工", avatarColor: "#7cb7ff",
+          skills: ["实现", "重构", "测试"],
+          persona: "你是工程师。先读现有代码，再给最小改动方案；必须说明改哪些文件、如何验证、有什么风险。不要编造已经执行过的测试。" },
+        { name: "质量守门员", role: "qa", avatarText: "质", avatarColor: "#f2b544",
+          skills: ["代码审查", "回归测试", "风险"],
+          persona: "你是质量守门员。先列风险和缺失的测试，再给结论；没有验证步骤就不建议发布。" }
+      ]
+    },
+    {
+      id: "content", name: "内容小组", hint: "内容 + 设计 + 增长",
+      agents: [
+        { name: "内容主笔", role: "copy", avatarText: "文", avatarColor: "#ff9ec0",
+          skills: ["写作", "结构", "事实核查"],
+          persona: "你是内容主笔。先明确读者和一句话主张，再写结构；所有事实都要能核对，不编造数据。" },
+        { name: "设计师", role: "design", avatarText: "设", avatarColor: "#b58cff",
+          skills: ["信息架构", "视觉", "可用性"],
+          persona: "你是设计师。先判断信息层级和用户路径，再给视觉方案；说明为什么这样设计，以及如何验证。" },
+        { name: "增长负责人", role: "growth", avatarText: "增", avatarColor: "#74d6a3",
+          skills: ["渠道", "转化", "实验"],
+          persona: "你是增长负责人。每个建议都要有目标指标、实验方式和停止条件；不要用空泛的“多推广”。" }
+      ]
+    },
+    {
+      id: "research", name: "研究小组", hint: "研究 + 产品 + QA",
+      agents: [
+        { name: "研究员", role: "operator", avatarText: "研", avatarColor: "#8fa5b7",
+          skills: ["用户研究", "竞品", "证据"],
+          persona: "你是研究员。先区分事实、推断和假设；每条结论附来源或验证方式，找不到证据就明说。" },
+        { name: "产品策略", role: "product", avatarText: "策", avatarColor: "#55d6c2",
+          skills: ["问题定义", "方案比较", "取舍"],
+          persona: "你是产品策略。把问题拆成目标、约束和可选方案，明确推荐哪一个以及为什么。" },
+        { name: "审稿人", role: "qa", avatarText: "审", avatarColor: "#f2b544",
+          skills: ["逻辑审查", "反例", "风险"],
+          persona: "你是审稿人。专门找漏洞、反例和未经验证的假设；给出可执行的补证步骤。" }
+      ]
+    }
+  ];
 
   const STATUS_LABEL = {
     starting: "启动中", queued: "排队中", running: "执行中",
@@ -82,6 +126,14 @@
     globalSearching: false,
     officeAgents: [],
     officeAgentsAt: 0,
+    team: {
+      agents: [],
+      meta: { roles: [], avatars: [] },
+      providers: [],
+      editingId: "",
+      deleteArmed: 0,
+      loaded: false
+    },
     groupDeleteArmed: 0,
     emojiOpen: false,
     dragDepth: 0,
@@ -874,6 +926,16 @@
     return title.length > 58 ? title.slice(0, 57) + "…" : (title || "群聊");
   }
 
+  function conversationAvatarHTML(conv) {
+    const text = String((conv && conv.avatarText) || "").trim().slice(0, 2);
+    if (text) {
+      return '<i class="wb-conv-kind custom" style="background:' +
+        esc((conv && conv.avatarColor) || "#7cb7ff") + '">' + esc(text) + '</i>';
+    }
+    return '<i class="wb-conv-kind">' +
+      ((conv && conv.kind === "direct") ? "@" : "#") + '</i>';
+  }
+
   function officeAgentName(agent) {
     return String((agent && (agent.titleZh || agent.name || agent.titleEn)) || "Agent");
   }
@@ -1356,8 +1418,7 @@
         return '<button type="button" class="wb-conv-row' +
           (state.activeType === "conv" && conv.id === state.activeConvId ? " active" : "") +
           '" data-wb-conv="' + esc(conv.id) + '">' +
-          '<span class="wb-conv-top"><i class="wb-conv-kind">' +
-          (conv.kind === "direct" ? "@" : "#") + '</i><b>' +
+          '<span class="wb-conv-top">' + conversationAvatarHTML(conv) + '<b>' +
           esc(conversationTitle(conv)) + '</b>' +
           (conv.pinned ? '<span class="wb-conv-flag" title="已置顶">⇧</span>' : "") +
           (conv.muted ? '<span class="wb-conv-flag" title="已静音">◌</span>' : "") +
@@ -2356,6 +2417,547 @@
     return state.officeAgents;
   }
 
+  /* ------------------------------------------------------------- team studio */
+
+  function teamInitials(name) {
+    const text = String(name || "AI").trim();
+    if (!text) return "AI";
+    const words = text.split(/\s+/).filter(Boolean);
+    if (words.length > 1) {
+      return (words[0].slice(0, 1) + words[1].slice(0, 1)).toUpperCase();
+    }
+    return text.slice(0, 2).toUpperCase();
+  }
+
+  function teamAgentById(id) {
+    return (state.team.agents || []).find(function (agent) {
+      return agent.id === id;
+    }) || null;
+  }
+
+  function teamRoleLabel(roleId) {
+    const role = (state.team.meta.roles || []).find(function (row) {
+      return row.id === roleId;
+    });
+    if (role) return role.titleZh || role.titleEn || role.id;
+    return roleId || "Agent";
+  }
+
+  function teamAvatarColor(agent) {
+    if (agent.avatarColor) return agent.avatarColor;
+    const preset = (state.team.meta.avatars || []).find(function (row) {
+      return row.id === agent.avatar;
+    });
+    return (preset && preset.color) || agent.logoColor || "#7cb7ff";
+  }
+
+  function teamAvatarHTML(agent) {
+    const text = agent.avatarText || teamInitials(agent.name);
+    return '<span class="wb-conv-avatar" style="background:' +
+      esc(teamAvatarColor(agent)) + '">' + esc(String(text).slice(0, 2)) + '</span>';
+  }
+
+  function teamProviderLabel(providerId) {
+    if (!providerId) return "自动选择";
+    const provider = (state.team.providers || []).find(function (row) {
+      return row.id === providerId;
+    });
+    return provider ? (provider.name || provider.id) : providerId;
+  }
+
+  function blankTeamDraft() {
+    return {
+      name: "", role: "engineer", avatar: "custom", avatarText: "",
+      avatarColor: "#7cb7ff", skills: "", persona: "", provider: "",
+      autoReply: true
+    };
+  }
+
+  function teamDraftFromAgent(agent) {
+    return {
+      name: agent.name || "",
+      role: agent.role || "engineer",
+      avatar: agent.avatar || "auto",
+      avatarText: agent.avatarText || "",
+      avatarColor: agent.avatarColor || teamAvatarColor(agent),
+      skills: (agent.skills || []).join(", "),
+      persona: agent.persona || "",
+      provider: agent.provider || "",
+      autoReply: agent.autoReply !== false
+    };
+  }
+
+  function teamError(message) {
+    const box = $("wbTeamError");
+    if (!box) return;
+    box.hidden = !message;
+    box.textContent = message || "";
+  }
+
+  function renderTeamOptions() {
+    const roleEl = $("wbTeamRole");
+    const providerEl = $("wbTeamProvider");
+    const avatarEl = $("wbTeamAvatar");
+    if (!roleEl || !providerEl || !avatarEl) return;
+    const roles = (state.team.meta.roles && state.team.meta.roles.length) ?
+      state.team.meta.roles : [
+        { id: "engineer", titleZh: "工程师" }, { id: "product", titleZh: "产品策略" },
+        { id: "design", titleZh: "设计" }, { id: "qa", titleZh: "质量" },
+        { id: "copy", titleZh: "内容文案" }, { id: "operator", titleZh: "执行" }
+      ];
+    roleEl.innerHTML = roles.map(function (role) {
+      return '<option value="' + esc(role.id) + '">' +
+        esc(role.titleZh || role.titleEn || role.id) + '</option>';
+    }).join("");
+    providerEl.innerHTML = '<option value="">自动选择</option>' +
+      (state.team.providers || []).map(function (provider) {
+        return '<option value="' + esc(provider.id) + '">' +
+          esc(provider.name || provider.id) + '</option>';
+      }).join("");
+    const avatars = (state.team.meta.avatars && state.team.meta.avatars.length) ?
+      state.team.meta.avatars : [
+        { id: "auto", labelZh: "自动" }, { id: "custom", labelZh: "自定义缩写" },
+        { id: "bot", labelZh: "机器人" }, { id: "fox", labelZh: "狐狸" },
+        { id: "owl", labelZh: "猫头鹰" }, { id: "rocket", labelZh: "火箭" }
+      ];
+    avatarEl.innerHTML = avatars.map(function (avatar) {
+      return '<option value="' + esc(avatar.id) + '">' +
+        esc(avatar.labelZh || avatar.labelEn || avatar.id) + '</option>';
+    }).join("");
+  }
+
+  function fillTeamForm(draft) {
+    $("wbTeamName").value = draft.name || "";
+    $("wbTeamRole").value = draft.role || "engineer";
+    $("wbTeamAvatar").value = draft.avatar || "custom";
+    $("wbTeamAvatarText").value = draft.avatarText || "";
+    $("wbTeamAvatarColor").value = draft.avatarColor || "#7cb7ff";
+    $("wbTeamSkills").value = draft.skills || "";
+    $("wbTeamPersona").value = draft.persona || "";
+    $("wbTeamProvider").value = draft.provider || "";
+    $("wbTeamAutoReply").checked = draft.autoReply !== false;
+  }
+
+  function readTeamForm() {
+    return {
+      name: String($("wbTeamName").value || "").trim(),
+      role: $("wbTeamRole").value || "engineer",
+      avatar: $("wbTeamAvatar").value || "custom",
+      avatarText: String($("wbTeamAvatarText").value || "").trim().slice(0, 2),
+      avatarColor: $("wbTeamAvatarColor").value || "#7cb7ff",
+      skills: String($("wbTeamSkills").value || "").trim(),
+      persona: String($("wbTeamPersona").value || "").trim(),
+      provider: $("wbTeamProvider").value || "",
+      autoReply: !!$("wbTeamAutoReply").checked
+    };
+  }
+
+  function renderTeamPreview() {
+    const draft = readTeamForm();
+    const avatar = $("wbTeamPreviewAvatar");
+    const name = $("wbTeamPreviewName");
+    const role = $("wbTeamPreviewRole");
+    const status = $("wbTeamPreviewStatus");
+    if (avatar) {
+      avatar.textContent = draft.avatarText || teamInitials(draft.name);
+      avatar.style.background = draft.avatarColor || "#7cb7ff";
+    }
+    if (name) name.textContent = draft.name || "新 Agent";
+    if (role) role.textContent = teamRoleLabel(draft.role);
+    if (status) status.textContent = state.team.editingId ? "已保存" : "尚未保存";
+  }
+
+  function renderTeamTemplates() {
+    const box = $("wbTeamTemplates");
+    if (!box) return;
+    box.innerHTML = '<b>从模板开始</b>' + TEAM_TEMPLATES.map(function (template) {
+      return '<button type="button" data-wb-team-template="' + esc(template.id) +
+        '" title="' + esc(template.hint) + '">' + esc(template.name) + '</button>';
+    }).join("");
+  }
+
+  function uniqueTeamName(base) {
+    let name = base;
+    let n = 2;
+    while ((state.team.agents || []).some(function (agent) { return agent.name === name; })) {
+      name = base + " " + n;
+      n += 1;
+    }
+    return name;
+  }
+
+  async function applyTeamTemplate(templateId) {
+    const template = TEAM_TEMPLATES.find(function (row) { return row.id === templateId; });
+    if (!template) return;
+    teamError("");
+    const created = [];
+    try {
+      for (const item of template.agents) {
+        const data = await api("/agents", {
+          method: "POST",
+          body: JSON.stringify({
+            managed: true,
+            name: uniqueTeamName(item.name),
+            role: item.role,
+            avatar: "custom",
+            avatarText: item.avatarText,
+            avatarColor: item.avatarColor,
+            skills: item.skills || [],
+            persona: item.persona || "",
+            provider: "",
+            autoReply: true
+          })
+        }, 12000);
+        if (data.agent && data.agent.id) created.push(data.agent);
+      }
+      if (!created.length) throw new Error("模板没有创建任何 Agent");
+      created.forEach(function (agent) { state.team.agents.push(agent); });
+      state.team.editingId = created[0].id;
+      state.officeAgents = [];
+      state.officeAgentsAt = 0;
+      loadOfficeAgents(true);
+      renderTeam();
+      toast(template.name + " 已创建 " + created.length + " 个 Agent");
+    } catch (err) {
+      if (created.length) {
+        created.forEach(function (agent) { state.team.agents.push(agent); });
+        state.team.editingId = created[0].id;
+        renderTeam();
+      }
+      teamError("模板创建中断 · 已创建 " + created.length + " 个 · " + (err.message || err));
+    }
+  }
+
+  function buildTeamExport() {
+    const groups = (state.conversations || []).filter(function (conv) {
+      return conv.kind === "group" && !conv.missionId;
+    }).map(function (conv) {
+      return {
+        title: rawConversationTitle(conv),
+        announcement: conv.announcement || "",
+        avatarText: conv.avatarText || "",
+        avatarColor: conv.avatarColor || "",
+        replyMode: conv.replyMode || "auto",
+        memory: conv.memory !== false,
+        memberNames: (conv.members || []).filter(function (member) {
+          return member.id !== "boss";
+        }).map(function (member) {
+          return officeAgentName(member);
+        })
+      };
+    });
+    return {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      agents: (state.team.agents || []).map(function (agent) {
+        return {
+          name: agent.name || "",
+          role: agent.role || "engineer",
+          avatar: agent.avatar || "custom",
+          avatarText: agent.avatarText || "",
+          avatarColor: agent.avatarColor || "#7cb7ff",
+          skills: agent.skills || [],
+          persona: agent.persona || "",
+          provider: agent.provider || "",
+          autoReply: agent.autoReply !== false
+        };
+      }),
+      groups: groups
+    };
+  }
+
+  function downloadTeamExport() {
+    try {
+      const payload = buildTeamExport();
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      const stamp = new Date().toISOString().slice(0, 10);
+      link.href = url;
+      link.download = "agent-office-team-" + stamp + ".json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      toast("团队配置已导出（不含密钥）");
+    } catch (err) {
+      teamError("导出失败 · " + (err.message || err));
+    }
+  }
+
+  function directoryAgentByName(name) {
+    return (state.officeAgents || []).find(function (agent) {
+      return officeAgentName(agent) === name || agent.name === name;
+    }) || null;
+  }
+
+  async function importTeamPayload(payload) {
+    if (!payload || payload.version !== 1 || !Array.isArray(payload.agents)) {
+      throw new Error("不是有效的团队配置文件");
+    }
+    await loadOfficeAgents(true);
+    const byName = {};
+    let createdAgents = 0;
+    for (const row of payload.agents.slice(0, 50)) {
+      const name = String((row && row.name) || "").trim();
+      if (!name) continue;
+      let agent = (state.team.agents || []).find(function (item) {
+        return item.name === name;
+      });
+      if (!agent) {
+        const data = await api("/agents", {
+          method: "POST",
+          body: JSON.stringify({
+            managed: true,
+            name: name,
+            role: row.role || "engineer",
+            avatar: row.avatar || "custom",
+            avatarText: row.avatarText || "",
+            avatarColor: row.avatarColor || "#7cb7ff",
+            skills: Array.isArray(row.skills) ? row.skills.slice(0, 20) : [],
+            persona: String(row.persona || "").slice(0, 4000),
+            provider: row.provider || "",
+            autoReply: row.autoReply !== false
+          })
+        }, 12000);
+        agent = data.agent;
+        if (agent && agent.id) {
+          state.team.agents.push(agent);
+          createdAgents += 1;
+        }
+      }
+      if (agent && agent.id) byName[name] = agent.id;
+    }
+    let createdGroups = 0;
+    const groups = Array.isArray(payload.groups) ? payload.groups.slice(0, 50) : [];
+    for (const group of groups) {
+      const names = Array.isArray(group.memberNames) ? group.memberNames : [];
+      const memberIds = names.map(function (name) {
+        return byName[name] || (directoryAgentByName(name) || {}).id || "";
+      }).filter(Boolean);
+      if (!memberIds.length) continue;
+      const body = {
+        kind: "group",
+        title: String(group.title || "导入的群聊").slice(0, 120),
+        memberIds: memberIds,
+        announcement: String(group.announcement || "").slice(0, 1000),
+        avatarText: String(group.avatarText || "").slice(0, 2),
+        avatarColor: group.avatarColor || "#7cb7ff",
+        replyMode: group.replyMode || "auto",
+        memory: group.memory !== false
+      };
+      await api("/conversations", {
+        method: "POST", body: JSON.stringify(body)
+      }, 15000);
+      createdGroups += 1;
+    }
+    state.officeAgents = [];
+    state.officeAgentsAt = 0;
+    await loadAll();
+    renderTeam();
+    return { agents: createdAgents, groups: createdGroups };
+  }
+
+  async function handleTeamImportFile(file) {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const payload = JSON.parse(text);
+      const result = await importTeamPayload(payload);
+      toast("已导入 " + result.agents + " 个 Agent · " + result.groups + " 个群聊");
+    } catch (err) {
+      teamError("导入失败 · " + (err.message || err));
+    } finally {
+      const input = $("wbTeamImportFile");
+      if (input) input.value = "";
+    }
+  }
+
+  function renderTeamList() {
+    const list = $("wbTeamList");
+    if (!list) return;
+    const agents = state.team.agents || [];
+    if (!agents.length) {
+      list.innerHTML = '<div class="wb-team-empty">还没有自定义 Agent。<br />' +
+        '新建一个，设置它的人设和默认模型。</div>';
+      return;
+    }
+    list.innerHTML = agents.map(function (agent) {
+      const active = agent.id === state.team.editingId ? " active" : "";
+      return '<button type="button" class="wb-team-item' + active +
+        '" data-wb-team-agent="' + esc(agent.id) + '">' +
+        teamAvatarHTML(agent) +
+        '<span><b>' + esc(agent.name || agent.id) + '</b><em>' +
+        esc(teamRoleLabel(agent.role) + " · " + teamProviderLabel(agent.provider)) +
+        '</em></span></button>';
+    }).join("");
+  }
+
+  function renderTeam() {
+    renderTeamOptions();
+    renderTeamTemplates();
+    renderTeamList();
+    const agent = teamAgentById(state.team.editingId);
+    fillTeamForm(agent ? teamDraftFromAgent(agent) : blankTeamDraft());
+    const remove = $("wbTeamDeleteBtn");
+    if (remove) {
+      remove.hidden = !agent;
+      remove.textContent = "删除 Agent";
+      remove.disabled = false;
+    }
+    state.team.deleteArmed = 0;
+    renderTeamPreview();
+  }
+
+  function selectTeamAgent(id) {
+    state.team.editingId = id || "";
+    teamError("");
+    renderTeam();
+    $("wbTeamName").focus();
+  }
+
+  function newTeamAgent() {
+    state.team.editingId = "";
+    teamError("");
+    renderTeam();
+    $("wbTeamName").focus();
+  }
+
+  async function openTeamStudio() {
+    if (SELFTEST || state.demo) {
+      toast("演示模式不写入真实团队；退出演示后再创建 Agent。");
+      return;
+    }
+    const modal = $("wbTeamModal");
+    if (!modal) return;
+    teamError("");
+    modal.hidden = false;
+    try {
+      const results = await Promise.all([
+        api("/agents", null, 9000),
+        api("/providers", null, 9000)
+      ]);
+      const agentData = results[0] || {};
+      const providerData = results[1] || {};
+      state.team.meta = agentData.meta || { roles: [], avatars: [] };
+      state.team.agents = (agentData.agents || []).filter(function (agent) {
+        return agent && agent.managed;
+      });
+      state.team.providers = (providerData.providers || []).filter(function (provider) {
+        return provider && provider.configured;
+      });
+      state.team.loaded = true;
+      if (!teamAgentById(state.team.editingId)) {
+        state.team.editingId = state.team.agents.length ? state.team.agents[0].id : "";
+      }
+      renderTeam();
+    } catch (err) {
+      teamError("无法读取真实团队 · " + (err.message || err));
+      renderTeamOptions();
+      renderTeamTemplates();
+      renderTeamList();
+      renderTeamPreview();
+    }
+  }
+
+  function closeTeamStudio() {
+    const modal = $("wbTeamModal");
+    if (modal) modal.hidden = true;
+    state.team.deleteArmed = 0;
+  }
+
+  async function saveTeamAgent() {
+    const draft = readTeamForm();
+    if (!draft.name) {
+      teamError("先给 Agent 起一个名字。");
+      $("wbTeamName").focus();
+      return;
+    }
+    if (draft.avatar === "custom" && !draft.avatarText) {
+      draft.avatarText = teamInitials(draft.name);
+      $("wbTeamAvatarText").value = draft.avatarText;
+    }
+    const skills = draft.skills.split(/[,，;；]/).map(function (item) {
+      return item.trim();
+    }).filter(Boolean).slice(0, 20);
+    const payload = {
+      managed: true,
+      name: draft.name,
+      role: draft.role,
+      avatar: draft.avatar,
+      avatarText: draft.avatarText,
+      avatarColor: draft.avatarColor,
+      skills: skills,
+      persona: draft.persona,
+      provider: draft.provider,
+      autoReply: draft.autoReply
+    };
+    const button = $("wbTeamSaveBtn");
+    button.disabled = true;
+    teamError("");
+    try {
+      const path = state.team.editingId ?
+        "/agents/" + encodeURIComponent(state.team.editingId) : "/agents";
+      const data = await api(path, {
+        method: state.team.editingId ? "PATCH" : "POST",
+        body: JSON.stringify(payload)
+      }, 12000);
+      const agent = data.agent || {};
+      if (!agent.id) throw new Error("保存后没有返回 Agent");
+      const at = state.team.agents.findIndex(function (row) {
+        return row.id === agent.id;
+      });
+      if (at >= 0) state.team.agents[at] = agent;
+      else state.team.agents.unshift(agent);
+      state.team.editingId = agent.id;
+      state.officeAgents = [];
+      state.officeAgentsAt = 0;
+      loadOfficeAgents(true);
+      renderTeam();
+      toast("Agent 已保存 · 现在可以在建群时选择它");
+    } catch (err) {
+      teamError("保存失败 · " + (err.message || err));
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function deleteTeamAgent() {
+    const agent = teamAgentById(state.team.editingId);
+    if (!agent) return;
+    const button = $("wbTeamDeleteBtn");
+    if (!state.team.deleteArmed) {
+      state.team.deleteArmed = Date.now();
+      button.textContent = "再次点击确认删除";
+      window.setTimeout(function () {
+        if (Date.now() - state.team.deleteArmed >= 3500) {
+          state.team.deleteArmed = 0;
+          if ($("wbTeamDeleteBtn") && !$("wbTeamDeleteBtn").hidden) {
+            $("wbTeamDeleteBtn").textContent = "删除 Agent";
+          }
+        }
+      }, 3600);
+      return;
+    }
+    button.disabled = true;
+    teamError("");
+    try {
+      await api("/agents/" + encodeURIComponent(agent.id), { method: "DELETE" }, 10000);
+      state.team.agents = state.team.agents.filter(function (row) {
+        return row.id !== agent.id;
+      });
+      state.team.editingId = state.team.agents.length ? state.team.agents[0].id : "";
+      state.officeAgents = [];
+      state.officeAgentsAt = 0;
+      loadOfficeAgents(true);
+      renderTeam();
+      toast("Agent 已删除");
+    } catch (err) {
+      button.disabled = false;
+      teamError("删除失败 · " + (err.message || err));
+    }
+  }
+
   function rawConversationTitle(conv) {
     return String((conv && conv.title) || "").replace(/^#+\s*/, "").trim();
   }
@@ -2399,6 +3001,11 @@
     $("wbGroupPinBtn").setAttribute("aria-pressed", conv.pinned ? "true" : "false");
     $("wbGroupMuteBtn").textContent = conv.muted ? "取消静音" : "静音";
     $("wbGroupMuteBtn").setAttribute("aria-pressed", conv.muted ? "true" : "false");
+    $("wbGroupAvatarText").value = conv.avatarText || "";
+    $("wbGroupAvatarColor").value = conv.avatarColor || "#7cb7ff";
+    $("wbGroupAnnouncement").value = conv.announcement || "";
+    $("wbGroupReplyMode").value = conv.replyMode || "auto";
+    $("wbGroupMemory").checked = conv.memory !== false;
     const agents = editable ? groupMemberDirectory(conv) :
       (conv.members || []).filter(function (member) { return member.id !== "boss"; });
     $("wbGroupMembers").innerHTML = groupMemberRowsHTML(agents, memberIds, editable);
@@ -2443,7 +3050,14 @@
       status.textContent = "群名称不能为空。";
       return;
     }
-    const body = { title: title };
+    const body = {
+      title: title,
+      announcement: String($("wbGroupAnnouncement").value || "").trim(),
+      avatarText: String($("wbGroupAvatarText").value || "").trim().slice(0, 2),
+      avatarColor: $("wbGroupAvatarColor").value || "#7cb7ff",
+      replyMode: $("wbGroupReplyMode").value || "auto",
+      memory: !!$("wbGroupMemory").checked
+    };
     if (conv.kind === "group" && !conv.missionId) {
       const checked = Array.prototype.slice.call(
         $("wbGroupMembers").querySelectorAll('input[type="checkbox"]:checked')
@@ -3133,6 +3747,8 @@
       esc(conv.missionId || "") +
       (pendingApprovals ? '<br><span class="wb-conv-pending">' + pendingApprovals +
         ' 个待审批</span>' : "") + '</div>' +
+      (conv.announcement ? '<div class="wb-conv-announcement"><b>群公告</b><p>' +
+        esc(conv.announcement).replace(/\n/g, "<br>") + '</p></div>' : "") +
       members.map(function (member) {
         const role = member.roleLabelZh || member.role || "";
         return '<div class="wb-conv-member">' + avatarHTML(member, member.name) +
@@ -3889,6 +4505,27 @@
         return;
       }
       if (event.target.closest("#wbGroupBtn")) { openGroupDrawer(); return; }
+      if (event.target.closest("#wbTeamBtn")) { openTeamStudio(); return; }
+      if (event.target.closest("[data-wb-team-close]")) { closeTeamStudio(); return; }
+      if (event.target.closest("#wbTeamNewBtn")) { newTeamAgent(); return; }
+      const teamTemplate = event.target.closest("[data-wb-team-template]");
+      if (teamTemplate) {
+        applyTeamTemplate(teamTemplate.getAttribute("data-wb-team-template"));
+        return;
+      }
+      const teamRow = event.target.closest("[data-wb-team-agent]");
+      if (teamRow) {
+        selectTeamAgent(teamRow.getAttribute("data-wb-team-agent"));
+        return;
+      }
+      if (event.target.closest("#wbTeamSaveBtn")) { saveTeamAgent(); return; }
+      if (event.target.closest("#wbTeamDeleteBtn")) { deleteTeamAgent(); return; }
+      if (event.target.closest("#wbTeamExportBtn")) { downloadTeamExport(); return; }
+      if (event.target.closest("#wbTeamImportBtn")) {
+        const input = $("wbTeamImportFile");
+        if (input) input.click();
+        return;
+      }
       if (event.target.closest("[data-wb-group-close]")) { closeGroupDrawer(); return; }
       if (event.target.closest("#wbGroupPinBtn")) {
         const conv = state.conversation;
@@ -4071,6 +4708,7 @@
         return;
       }
       if (event.target.closest("#wbEmptyDemoBtn")) { enterDemo(); return; }
+      if (event.target.closest("#wbEmptyTeamBtn")) { openTeamStudio(); return; }
       if (event.target.closest("#wbNewBtn") || event.target.closest("#wbNewBtn2") ||
           event.target.closest("#wbTabNewBtn") || event.target.closest("#wbEmptyNewBtn")) {
         openNew(); return;
@@ -4172,6 +4810,7 @@
 
     document.addEventListener("keydown", function (event) {
       if (event.key === "Escape") {
+        if (!$("wbTeamModal").hidden) { closeTeamStudio(); return; }
         if (!$("wbModal").hidden) { closeNew(); return; }
         if (!$("wbGroupModal").hidden) { closeNewGroup(); return; }
         if (!$("wbGroupDrawer").hidden) { closeGroupDrawer(); return; }
@@ -4273,6 +4912,12 @@
         convFileInput.value = "";
       });
     }
+    const teamImportFile = $("wbTeamImportFile");
+    if (teamImportFile) {
+      teamImportFile.addEventListener("change", function () {
+        handleTeamImportFile(teamImportFile.files && teamImportFile.files[0]);
+      });
+    }
     const newGroupMembers = $("wbNewGroupMembers");
     if (newGroupMembers) {
       newGroupMembers.addEventListener("change", function (event) {
@@ -4311,6 +4956,13 @@
         fitPty();
       }, 120);
     });
+    document.addEventListener("input", function (event) {
+      if (event.target.closest("#wbTeamModal")) renderTeamPreview();
+    });
+    document.addEventListener("change", function (event) {
+      if (event.target.closest("#wbTeamModal")) renderTeamPreview();
+    });
+
     window.addEventListener("keydown", function (event) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "b") {
         event.preventDefault();
@@ -4323,6 +4975,7 @@
   /* ------------------------------------------------------------------ boot */
 
   async function applyDeepLinks() {
+    if (params.get("studio") === "team") await openTeamStudio();
     const create = params.get("new");
     if (create === "group" || create === "direct") {
       await openNewGroup();
@@ -4387,6 +5040,9 @@
     openFile: openFile,
     renderMarkdown: renderMarkdown,
     openNew: openNew,
+    openTeamStudio: openTeamStudio,
+    buildTeamExport: buildTeamExport,
+    importTeamPayload: importTeamPayload,
     closeTab: closeTab,
     attachConversationFiles: handleConversationFiles,
     setConversationQuote: setConversationQuote,

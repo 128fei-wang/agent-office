@@ -6,9 +6,9 @@
 <title>Agent Office · Workbench</title>
 <meta name="description" content="Agent Office Workbench：像 Orca 一样，在同一个工作区里聊天、开终端、看改动和文件。" />
 <meta name="theme-color" content="#fafafa" />
-<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.57.1" type="image/svg+xml" />
-<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.57.1" />
-<link rel="stylesheet" href="workbench.css?v=1.57.1" />
+<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.58.0" type="image/svg+xml" />
+<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.58.0" />
+<link rel="stylesheet" href="workbench.css?v=1.58.0" />
 </head>
 <body>
 <div class="wb-app" id="wbApp">
@@ -38,6 +38,9 @@
         <span aria-hidden="true">⌕</span>
         <input id="wbSearch" type="search" autocomplete="off" placeholder="搜索项目、会话或消息" />
       </label>
+      <button type="button" class="wb-team-entry" id="wbTeamBtn">
+        <span>👥 我的团队</span><em>自定义 Agent</em>
+      </button>
       <div class="wb-side-label"><span>项目</span><button type="button" id="wbNewBtn2" title="新会话">＋</button></div>
       <div class="wb-projects" id="wbProjects"></div>
       <div class="wb-side-foot">
@@ -59,6 +62,7 @@
         <p>会话绑定一个 worktree。左边聊天，右边终端，文件树在右侧；继续、停止、提交都在同一页。</p>
         <div class="wb-empty-actions">
           <button type="button" class="wb-primary" id="wbEmptyNewBtn">＋ 新建会话</button>
+          <button type="button" class="wb-action ghost" id="wbEmptyTeamBtn">自定义团队</button>
           <button type="button" class="wb-action ghost" id="wbEmptyDemoBtn">先看演示</button>
         </div>
       </section>
@@ -233,6 +237,29 @@
         <button type="button" id="wbGroupPinBtn">置顶</button>
         <button type="button" id="wbGroupMuteBtn">静音</button>
       </div>
+      <div class="wb-team-grid">
+        <label class="wb-field"><span>群头像缩写 / 颜色</span>
+          <div class="wb-team-avatar-row">
+            <input id="wbGroupAvatarText" type="text" maxlength="2" autocomplete="off" placeholder="群" />
+            <input id="wbGroupAvatarColor" type="color" value="#7cb7ff" aria-label="群头像颜色" />
+          </div>
+        </label>
+        <label class="wb-field"><span>回复模式</span>
+          <select id="wbGroupReplyMode">
+            <option value="auto">自动回复</option>
+            <option value="mentions">仅 @ 时回复</option>
+            <option value="off">不自动回复</option>
+          </select>
+        </label>
+      </div>
+      <label class="wb-field"><span>群公告</span>
+        <textarea id="wbGroupAnnouncement" rows="3" maxlength="1000"
+          placeholder="例如：发布前必须在群里贴出测试结果和回滚方案。"></textarea>
+      </label>
+      <label class="wb-team-check">
+        <input id="wbGroupMemory" type="checkbox" checked />
+        <span><b>允许使用团队记忆</b><em>关闭后，Agent 回复不会读取团队长期记忆。</em></span>
+      </label>
       <div class="wb-group-members-head"><b>成员</b><i id="wbGroupMemberCount">—</i></div>
       <div class="wb-group-members" id="wbGroupMembers"></div>
       <p class="wb-group-note" id="wbGroupMemberNote" hidden></p>
@@ -272,10 +299,77 @@
   </section>
 </div>
 
+<div class="wb-modal" id="wbTeamModal" hidden>
+  <div class="wb-modal-backdrop" data-wb-team-close></div>
+  <section class="wb-modal-card wb-team-card" role="dialog" aria-modal="true" aria-labelledby="wbTeamModalTitle">
+    <button type="button" class="wb-modal-close" data-wb-team-close aria-label="关闭">×</button>
+    <span class="wb-modal-kicker">MY TEAM</span>
+    <h2 id="wbTeamModalTitle">我的团队</h2>
+    <p class="wb-modal-sub">创建真正可用的 Agent：设置人设、技能和默认模型，保存后会出现在建群、私聊和任务里。</p>
+    <div class="wb-team-layout">
+      <aside class="wb-team-side">
+        <button type="button" class="wb-team-new" id="wbTeamNewBtn">＋ 新建 Agent</button>
+        <div class="wb-team-templates" id="wbTeamTemplates"></div>
+        <div class="wb-team-list" id="wbTeamList"></div>
+      </aside>
+      <div class="wb-team-editor" id="wbTeamEditor">
+        <div class="wb-team-preview">
+          <span class="wb-conv-avatar" id="wbTeamPreviewAvatar">新</span>
+          <div><b id="wbTeamPreviewName">新 Agent</b><em id="wbTeamPreviewRole">工程师</em></div>
+          <i id="wbTeamPreviewStatus">尚未保存</i>
+        </div>
+        <label class="wb-field"><span>名字</span>
+          <input id="wbTeamName" type="text" maxlength="40" autocomplete="off" placeholder="例如：守门员" />
+        </label>
+        <div class="wb-team-grid">
+          <label class="wb-field"><span>职务</span>
+            <select id="wbTeamRole"></select>
+          </label>
+          <label class="wb-field"><span>默认模型</span>
+            <select id="wbTeamProvider"></select>
+          </label>
+        </div>
+        <div class="wb-team-grid">
+          <label class="wb-field"><span>头像</span>
+            <select id="wbTeamAvatar"></select>
+          </label>
+          <label class="wb-field"><span>头像缩写 / 颜色</span>
+            <div class="wb-team-avatar-row">
+              <input id="wbTeamAvatarText" type="text" maxlength="2" autocomplete="off" placeholder="AI" />
+              <input id="wbTeamAvatarColor" type="color" value="#7cb7ff" aria-label="头像颜色" />
+            </div>
+          </label>
+        </div>
+        <label class="wb-field"><span>技能（用逗号分隔）</span>
+          <input id="wbTeamSkills" type="text" autocomplete="off" placeholder="代码审查, 测试, 发布检查" />
+        </label>
+        <label class="wb-field"><span>人设与工作要求</span>
+          <textarea id="wbTeamPersona" rows="5" maxlength="4000"
+            placeholder="例如：你是发布守门员。先列风险，再给结论；每次回复必须包含验证步骤，不通过就不建议发布。"></textarea>
+        </label>
+        <label class="wb-team-check">
+          <input id="wbTeamAutoReply" type="checkbox" checked />
+          <span><b>在群聊里自动回复</b><em>关闭后，它仍可被 @ 或私聊，但不会主动接话。</em></span>
+        </label>
+        <p class="wb-modal-error" id="wbTeamError" hidden></p>
+        <div class="wb-team-actions">
+          <button type="button" class="wb-action ghost" id="wbTeamDeleteBtn" hidden>删除 Agent</button>
+          <button type="button" class="wb-action ghost" id="wbTeamExportBtn">导出团队</button>
+          <button type="button" class="wb-action ghost" id="wbTeamImportBtn">导入团队</button>
+          <input type="file" id="wbTeamImportFile" accept="application/json,.json" hidden />
+          <span></span>
+          <button type="button" class="wb-action ghost" data-wb-team-close>取消</button>
+          <button type="button" class="wb-primary" id="wbTeamSaveBtn">保存 Agent</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
 <div class="wb-reaction-menu" id="wbReactionMenu" hidden></div>
 <div class="wb-toast" id="wbToast" role="status" aria-live="polite"></div>
-<script src="vendor/xterm/xterm.js?v=1.57.1"></script>
-<script src="vendor/xterm/addon-fit.js?v=1.57.1"></script>
-<script src="src/workbench.js?v=1.57.1"></script>
+<script src="vendor/xterm/xterm.js?v=1.58.0"></script>
+<script src="vendor/xterm/addon-fit.js?v=1.58.0"></script>
+<script src="src/workbench.js?v=1.58.0"></script>
 </body>
 </html>

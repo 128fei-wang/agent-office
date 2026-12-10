@@ -20,13 +20,13 @@
       check('initial lang zh',d.documentElement.lang==='zh-CN',d.documentElement.lang);
       check('zh play label',d.getElementById('playBtn').textContent==='暂停',d.getElementById('playBtn').textContent);
       check('zh company label',d.getElementById('companyBtn').textContent==='一人公司',d.getElementById('companyBtn').textContent);
-      check('zh hire label',/添加 Agent/.test(d.getElementById('hireBtn').textContent));
+      check('zh hire label',/演示同事/.test(d.getElementById('hireBtn').textContent));
       d.getElementById('langBtn').click();
       await wait(300);
       check('english lang attr',d.documentElement.lang==='en',d.documentElement.lang);
       check('english play label',/Pause|Resume/.test(d.getElementById('playBtn').textContent),d.getElementById('playBtn').textContent);
       check('english company label',d.getElementById('companyBtn').textContent==='COMPANY',d.getElementById('companyBtn').textContent);
-      check('english hire label',/Add agent/.test(d.getElementById('hireBtn').textContent),d.getElementById('hireBtn').textContent);
+      check('english hire label',/Demo hire/.test(d.getElementById('hireBtn').textContent),d.getElementById('hireBtn').textContent);
       check('language persisted',w.localStorage.getItem('agent-office.lang.v1')==='en');
       check('theme label translated',d.getElementById('themeLabel').textContent==='Day',d.getElementById('themeLabel').textContent);
       d.getElementById('companyBtn').click();

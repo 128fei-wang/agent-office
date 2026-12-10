@@ -55,6 +55,8 @@
     try{localStorage.setItem('agent-office.guide-seen.v1','1');}catch(err){}
     const groupIds=[];
     let directId='';
+    let customId='';
+    const templateIds=[];
     let groupA=null,groupB=null,searchMessage=null;
     try{
       const dir=await api('/missions/agents');
@@ -169,6 +171,16 @@
         check('group settings for real group',!!titleInput&&!d.querySelector('#wbGroupDrawer').hidden);
         if(titleInput){
           titleInput.value='搜索验收群（已改名）';
+          const announcement=d.querySelector('#wbGroupAnnouncement');
+          if(announcement)announcement.value='验收公告 '+token;
+          const avatarText=d.querySelector('#wbGroupAvatarText');
+          if(avatarText)avatarText.value='验';
+          const avatarColor=d.querySelector('#wbGroupAvatarColor');
+          if(avatarColor)avatarColor.value='#55d6c2';
+          const replyMode=d.querySelector('#wbGroupReplyMode');
+          if(replyMode)replyMode.value='mentions';
+          const memory=d.querySelector('#wbGroupMemory');
+          if(memory)memory.checked=false;
           const boxes=Array.from(d.querySelectorAll('#wbGroupMembers input[type="checkbox"]'));
           const unchecked=boxes.find(box=>!box.checked);
           if(unchecked)unchecked.checked=true;
@@ -179,6 +191,11 @@
           },7000,250);
           check('group rename persisted',!!updated,updated&&updated.title);
           check('member update persisted',!!updated&&(updated.members||[]).length>=2,'members='+(updated&&(updated.members||[]).length));
+          check('group announcement persisted',!!updated&&updated.announcement==='验收公告 '+token);
+          check('group identity persisted',!!updated&&updated.avatarText==='验'&&updated.avatarColor==='#55d6c2');
+          check('group reply mode persisted',!!updated&&updated.replyMode==='mentions');
+          check('group memory persisted',!!updated&&updated.memory===false);
+          check('group announcement shown',!!(await until(()=>/验收公告/.test((d.querySelector('#wbConvInfo')||{}).textContent||''),5000,150)));
           d.querySelector('[data-wb-group-close]').click();await wait(150);
           check('group drawer closes',d.querySelector('#wbGroupDrawer').hidden);
         }
@@ -188,6 +205,7 @@
       d=w.document;
       check('deep link focuses message',w.AgentOfficeWorkbench.state.convFocusId===searchMessage.id);
       check('deep link shows message',/跨群搜索关键词/.test(d.querySelector('#wbThread').textContent||''));
+      check('group announcement survives reload',/验收公告/.test((d.querySelector('#wbConvInfo')||{}).textContent||''));
 
       w=await navigate('workbench.html?new=direct',1400);
       d=w.document;
@@ -227,12 +245,105 @@
         mobileDoc.querySelector('[data-wb-group-close]').click();await wait(150);
       }
       f.style.width='1280px';f.style.height='900px';
+
+      w=await navigate('workbench.html?studio=team',1800);
+      d=w.document;
+      check('team studio opens',!!d.querySelector('#wbTeamModal')&&!d.querySelector('#wbTeamModal').hidden);
+      const newAgentBtn=d.querySelector('#wbTeamNewBtn');
+      check('team studio new button',!!newAgentBtn);
+      if(newAgentBtn){
+        newAgentBtn.click();await wait(200);
+        const nameInput=d.querySelector('#wbTeamName');
+        const personaInput=d.querySelector('#wbTeamPersona');
+        const saveAgentBtn=d.querySelector('#wbTeamSaveBtn');
+        check('team studio form fields',!!nameInput&&!!personaInput&&!!saveAgentBtn);
+        if(nameInput&&personaInput&&saveAgentBtn){
+          nameInput.value='验收 Agent '+token;
+          nameInput.dispatchEvent(new w.Event('input',{bubbles:true}));
+          personaInput.value='PERSONA-E2E-'+token+' 先列风险再给结论。';
+          personaInput.dispatchEvent(new w.Event('input',{bubbles:true}));
+          saveAgentBtn.click();
+          const saved=await until(async()=>{
+            const data=await api('/agents');
+            return (data.agents||[]).find(a=>a.managed&&a.name==='验收 Agent '+token);
+          },8000,250);
+          check('custom agent saved to bridge',!!saved&&!!saved.id);
+          check('custom agent persona persisted',!!saved&&/PERSONA-E2E-/.test(saved.persona||''));
+          customId=(saved&&saved.id)||'';
+          check('custom agent listed in studio',!!(await until(()=>d.querySelector('[data-wb-team-agent="'+customId+'"]'),5000,150)));
+        }
+      }
+
+      w=await navigate('workbench.html?studio=team',1700);
+      d=w.document;
+      const templateBtn=d.querySelector('[data-wb-team-template="dev"]');
+      check('team template button shown',!!templateBtn);
+      if(templateBtn){
+        templateBtn.click();
+        const templateAgents=await until(async()=>{
+          const data=await api('/agents');
+          const rows=(data.agents||[]).filter(a=>a.managed&&/^(产品负责人|工程师|质量守门员)/.test(a.name||''));
+          return rows.length>=3?rows:null;
+        },10000,250);
+        check('team template creates agents',!!templateAgents&&templateAgents.length>=3,'agents='+(templateAgents&&templateAgents.length)+' err='+((d.querySelector('#wbTeamError')||{}).textContent||'')+' all='+((await api('/agents')).agents||[]).filter(a=>a.managed).map(a=>a.name).join(','));
+        if(templateAgents)templateAgents.forEach(a=>templateIds.push(a.id));
+        check('team template listed in studio',!!(await until(()=>templateIds.every(id=>d.querySelector('[data-wb-team-agent="'+id+'"]')),5000,150)));
+      }
+
+      const exported=w.AgentOfficeWorkbench.buildTeamExport();
+      check('team export includes agents',exported.version===1&&exported.agents.length>=3,'agents='+exported.agents.length);
+      check('team export excludes secrets',!/apiKey|evidenceSecret|providers\.json/.test(JSON.stringify(exported)));
+      const imported=await w.AgentOfficeWorkbench.importTeamPayload({
+        version:1,
+        exportedAt:new Date().toISOString(),
+        agents:[{name:'导入测试 Agent '+token,role:'qa',avatar:'custom',avatarText:'导',
+          avatarColor:'#55d6c2',skills:['导入'],persona:'IMPORT-MARKER-'+token,provider:'',autoReply:true}],
+        groups:[{title:'导入测试群 '+token,announcement:'导入公告 '+token,avatarText:'导',
+          avatarColor:'#55d6c2',replyMode:'mentions',memory:false,memberNames:['导入测试 Agent '+token]}]
+      });
+      check('team import creates agent',imported.agents===1,'agents='+imported.agents);
+      check('team import creates group',imported.groups===1,'groups='+imported.groups);
+      const importedAgent=await until(async()=>{
+        const rows=((await api('/agents')).agents||[]).filter(a=>a.managed&&a.name==='导入测试 Agent '+token);
+        return rows[0]||null;
+      },8000,250);
+      check('imported agent persists',!!importedAgent&&/IMPORT-MARKER-/.test(importedAgent.persona||''));
+      if(importedAgent)templateIds.push(importedAgent.id);
+      const importedGroup=await until(async()=>{
+        const rows=((await api('/conversations')).conversations||[]).filter(c=>c.title==='导入测试群 '+token);
+        return rows[0]||null;
+      },8000,250);
+      check('imported group persists',!!importedGroup&&importedGroup.announcement==='导入公告 '+token&&importedGroup.replyMode==='mentions'&&importedGroup.memory===false);
+      if(importedGroup)groupIds.push(importedGroup.id);
+
+      if(customId){
+        w=await navigate('workbench.html?studio=team',1700);
+        d=w.document;
+        check('custom agent survives reload',!!(await until(()=>d.querySelector('[data-wb-team-agent="'+customId+'"]'),6000,150)));
+        const conv=(await api('/conversations',{method:'POST',body:JSON.stringify({
+          kind:'group',title:'自定义 Agent 验收 '+token,memberIds:[customId]})})).conversation;
+        groupIds.push(conv.id);
+        w=await navigate('workbench.html?conv='+encodeURIComponent(conv.id),1700);
+        d=w.document;
+        check('custom agent joins real group',/验收 Agent/.test((d.querySelector('#wbConvInfo')||{}).textContent||''));
+        const customGroupBtn=d.querySelector('#wbGroupBtn');
+        if(customGroupBtn){customGroupBtn.click();await wait(400);}
+        check('custom agent group drawer member',!!(await until(()=>Array.from(d.querySelectorAll('#wbGroupMembers .wb-group-member'))
+          .some(row=>/验收 Agent/.test(row.textContent||'')),5000,150)));
+        if(!d.querySelector('#wbGroupDrawer').hidden)d.querySelector('[data-wb-group-close]').click();
+      }
     }catch(err){
       check('e2e exception',false,(err&&err.message)||String(err));
     }finally{
       const cleanup=[groupA&&groupA.id,groupB&&groupB.id,directId].filter(Boolean);
       for(const id of cleanup){
         try{await api('/conversations/'+encodeURIComponent(id),{method:'DELETE'});}catch(err){}
+      }
+      for(const id of templateIds){
+        try{await api('/agents/'+encodeURIComponent(id),{method:'DELETE'});}catch(err){}
+      }
+      if(customId){
+        try{await api('/agents/'+encodeURIComponent(customId),{method:'DELETE'});}catch(err){}
       }
     }
     finish();

@@ -268,6 +268,11 @@ def normalize_agent(row, source="role"):
         "avatar": str(row.get("avatar") or "auto"),
         "avatarText": str(row.get("avatarText") or ""),
         "avatarColor": str(row.get("avatarColor") or ""),
+        "persona": str(row.get("persona") or ""),
+        "provider": str(row.get("provider") or ""),
+        "autoReply": row.get("autoReply") is not False,
+        "managed": bool(row.get("managed")),
+        "note": str(row.get("note") or ""),
         **role_label(role),
         **logo,
     }
@@ -1257,6 +1262,11 @@ class MissionStore:
         out["pinned"] = bool(conversation.get("pinned"))
         out["muted"] = bool(conversation.get("muted"))
         out["imported"] = conversation.get("imported") or None
+        out["announcement"] = str(conversation.get("announcement") or "")
+        out["avatarText"] = str(conversation.get("avatarText") or "")
+        out["avatarColor"] = str(conversation.get("avatarColor") or "")
+        out["replyMode"] = str(conversation.get("replyMode") or "auto")
+        out["memory"] = conversation.get("memory") is not False
         local_reply = conversation.get("localReply")
         if local_reply is None:
             local_reply = not bool(conversation.get("imported"))
@@ -2489,6 +2499,13 @@ class MissionStore:
         if not title:
             title = ("私聊 · " + (members[0].get("titleZh") or members[0].get("name"))
                      if kind == "direct" else "新群聊")
+        reply_mode = str(body.get("replyMode") or "auto").strip().lower()
+        if reply_mode not in ("auto", "mentions", "off"):
+            raise MissionError("replyMode must be auto, mentions or off",
+                               "bad_reply_mode", 400)
+        avatar_color = str(body.get("avatarColor") or "").strip()
+        if avatar_color and not re.fullmatch(r"#[0-9a-fA-F]{3,8}", avatar_color):
+            raise MissionError("avatarColor must be a hex color", "bad_avatar_color", 400)
         conversation = {
             "id": _mid("conv"),
             "kind": kind,
@@ -2497,6 +2514,11 @@ class MissionStore:
             "members": members,
             "pinned": False,
             "muted": False,
+            "announcement": _text(body.get("announcement"), 1000),
+            "avatarText": _text(body.get("avatarText"), 2),
+            "avatarColor": avatar_color,
+            "replyMode": reply_mode,
+            "memory": body.get("memory") is not False,
             "readSeq": 0,
             "createdAt": now_iso(),
             "updatedAt": now_iso(),
@@ -3017,6 +3039,24 @@ class MissionStore:
             conversation["pinned"] = bool(body.get("pinned"))
         if "muted" in body:
             conversation["muted"] = bool(body.get("muted"))
+        if "announcement" in body:
+            conversation["announcement"] = _text(body.get("announcement"), 1000)
+        if "avatarText" in body:
+            conversation["avatarText"] = _text(body.get("avatarText"), 2)
+        if "avatarColor" in body:
+            color = str(body.get("avatarColor") or "").strip()
+            if color and not re.fullmatch(r"#[0-9a-fA-F]{3,8}", color):
+                raise MissionError("avatarColor must be a hex color",
+                                   "bad_avatar_color", 400)
+            conversation["avatarColor"] = color
+        if "replyMode" in body:
+            mode = str(body.get("replyMode") or "auto").strip().lower()
+            if mode not in ("auto", "mentions", "off"):
+                raise MissionError("replyMode must be auto, mentions or off",
+                                   "bad_reply_mode", 400)
+            conversation["replyMode"] = mode
+        if "memory" in body:
+            conversation["memory"] = bool(body.get("memory"))
         if "readSeq" in body:
             try:
                 seq = max(0, int(body.get("readSeq") or 0))

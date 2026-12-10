@@ -502,6 +502,130 @@ class BridgeTest(unittest.TestCase):
         status, _ = self.request("/missions/%s" % mission["id"], "DELETE")
         self.assertEqual(status, 200)
 
+    def test_custom_agent_crud_persona_and_provider(self):
+        MockProviderHandler.seen.clear()
+        persona = "PERSONA-MARKER-9271 只做代码审查，先列风险再给结论。"
+        status, created = self.request("/agents", "POST", {
+            "managed": True,
+            "name": "守门员",
+            "role": "qa",
+            "avatar": "custom",
+            "avatarText": "守",
+            "avatarColor": "#55d6c2",
+            "persona": persona,
+            "skills": ["review", "testing"],
+            "provider": "deepseek",
+            "autoReply": True,
+        })
+        self.assertEqual(status, 200, created)
+        agent = created["agent"]
+        agent_id = agent["id"]
+        self.assertTrue(agent_id.startswith("custom-"), agent_id)
+        self.assertTrue(agent["managed"])
+        self.assertEqual(agent["persona"], persona)
+        self.assertEqual(agent["provider"], "deepseek")
+
+        status, patched = self.request("/agents/%s" % agent_id, "PATCH", {
+            "persona": persona + " 回答必须给出验证步骤。",
+            "skills": ["review", "testing", "release"],
+        })
+        self.assertEqual(status, 200, patched)
+        self.assertIn("验证步骤", patched["agent"]["persona"])
+
+        status, directory = self.request("/missions/agents")
+        self.assertEqual(status, 200)
+        row = next((a for a in directory["agents"] if a["id"] == agent_id), None)
+        self.assertIsNotNone(row)
+        self.assertTrue(row["managed"])
+        self.assertEqual(row["provider"], "deepseek")
+        self.assertIn("PERSONA-MARKER-9271", row["persona"])
+
+        status, direct = self.request("/conversations", "POST", {
+            "kind": "direct", "memberIds": [agent_id],
+        })
+        self.assertEqual(status, 201, direct)
+        conversation_id = direct["conversation"]["id"]
+        status, _ = self.request(
+            "/conversations/%s/messages" % conversation_id, "POST",
+            {"senderId": "boss", "senderType": "boss", "type": "text",
+             "text": "审查一下这次改动。"},
+        )
+        self.assertEqual(status, 201)
+        reply = None
+        deadline = time.time() + 45
+        while time.time() < deadline:
+            _, listing = self.request(
+                "/conversations/%s/messages?since=0" % conversation_id)
+            reply = next((m for m in listing["messages"]
+                          if m.get("senderType") == "agent"
+                          and (m.get("meta") or {}).get("chatReply")), None)
+            if reply:
+                break
+            time.sleep(0.15)
+        self.assertIsNotNone(reply, "custom agent reply")
+        self.assertTrue(any("PERSONA-MARKER-9271" in json.dumps(
+            item["payload"], ensure_ascii=False) for item in MockProviderHandler.seen))
+
+        status, blocked = self.request("/agents/%s" % agent_id, "DELETE")
+        self.assertEqual(status, 409, blocked)
+        self.assertEqual(blocked.get("code"), "agent_in_use")
+        status, _ = self.request("/conversations/%s" % conversation_id, "DELETE")
+        self.assertEqual(status, 200)
+        status, removed = self.request("/agents/%s" % agent_id, "DELETE")
+        self.assertEqual(status, 200, removed)
+        status, listing = self.request("/agents")
+        self.assertFalse(any(a["id"] == agent_id for a in listing["agents"]))
+
+    def test_group_customization_persists_and_reply_mode(self):
+        _, directory = self.request("/missions/agents")
+        member_id = directory["agents"][0]["id"]
+        status, created = self.request("/conversations", "POST", {
+            "kind": "group",
+            "title": "自定义群",
+            "memberIds": [member_id],
+            "announcement": "发布前必须贴出测试结果。",
+            "avatarText": "验",
+            "avatarColor": "#55d6c2",
+            "replyMode": "off",
+            "memory": False,
+        })
+        self.assertEqual(status, 201, created)
+        conv = created["conversation"]
+        conversation_id = conv["id"]
+        self.assertEqual(conv["announcement"], "发布前必须贴出测试结果。")
+        self.assertEqual(conv["avatarText"], "验")
+        self.assertEqual(conv["avatarColor"], "#55d6c2")
+        self.assertEqual(conv["replyMode"], "off")
+        self.assertFalse(conv["memory"])
+
+        status, patched = self.request(
+            "/conversations/%s" % conversation_id, "PATCH", {
+                "announcement": "新的群公告",
+                "replyMode": "mentions",
+                "memory": True,
+            })
+        self.assertEqual(status, 200, patched)
+        updated = patched["conversation"]
+        self.assertEqual(updated["announcement"], "新的群公告")
+        self.assertEqual(updated["replyMode"], "mentions")
+        self.assertTrue(updated["memory"])
+
+        status, _ = self.request(
+            "/conversations/%s/messages" % conversation_id, "POST",
+            {"senderId": "boss", "senderType": "boss", "type": "text",
+             "text": "这条不 @ 任何 Agent，不应该自动回复。"},
+        )
+        self.assertEqual(status, 201)
+        time.sleep(1.5)
+        _, listing = self.request(
+            "/conversations/%s/messages?since=0" % conversation_id)
+        self.assertFalse(any(
+            m.get("senderType") == "agent" and (m.get("meta") or {}).get("chatReply")
+            for m in listing["messages"]))
+
+        status, _ = self.request("/conversations/%s" % conversation_id, "DELETE")
+        self.assertEqual(status, 200)
+
     def test_memory_api_and_search(self):
         status, created = self.request("/memories", "POST", {
             "title": "Rollback drill",
