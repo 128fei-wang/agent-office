@@ -10,7 +10,7 @@
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.59.1-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.59.2-55d6c2.svg)
 
 > **看见 AI 团队，把事做完。**<br>
 > 谁在干 · 干到哪 · 交付了什么，一眼看清。
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.59.1</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.59.2</a>
 </p>
 
 一个零构建、本地优先的「多 agent 可视化办公室 + 一人公司 + 任务工作台」（前端 xterm.js 已内置，无 npm 运行时）：6 个自主协作的 agent 在像素办公室里认领任务、互相评审、开会、处理突发需求，最后把产品发上线；同时提供任务章程、外部 Agent 优先推荐、可编辑职务与头像、逐任务分配、时间与 token 消耗评估、可选价格表（含 DeepSeek 缓存命中/峰谷价）与真实成本核算、群聊与私聊、文档/图片上传与识别、老板审批门禁、结构化汇报、可追责的工作账本、交付验证与文件哈希证据、本机签名证据回执、沙箱测试执行、审计、Trace Lab、Evals、外部 Agent 配对、代码工作区（Git worktree / diff / PR）、任务委派、中英文切换、自行升级，以及左侧功能导航栏、统一群聊/私聊与代码会话的 Workbench、白天/夜间主题和移动端布局。
@@ -104,7 +104,7 @@ python3 bridge.py          # 外部 Agent bridge，127.0.0.1:8787
 
 ![Quick Start · 一句话开始](docs/screenshots/quick-start.png)
 
-![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png?v=1.59.1)
+![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png?v=1.59.2)
 
 | Office | Trace Lab |
 | --- | --- |
@@ -954,7 +954,7 @@ open http://127.0.0.1:5173/dev-check.html
 
 `dev-ai-setup.html`、`dev-mission-live.html` 和 `dev-demo-mode.html` 会验证 3 步 AI 接入、首页 MISSION LIVE、演示关闭 / 真实 Agent 模式、真实任务看板和恢复演示。`dev-onboarding.html` 会验证首次使用指南、3 个主步骤、示例任务和本机 AI 起步。`dev-activity.html` 会验证任务进度到角色进度条、完成后庆祝自动回到日常活动，以及「新一轮」重置。
 
-当前 276 个 Python 测试（bridge 集成、更新器、任务工作台、上下文、交付验证、证据回执、沙箱执行器、成本与 MCP 签名、品牌安装面、文件格式修复与生成前端、真实模式本机 AI 兜底、ClawChat 迁移与本机代答、代码工作区 worktree/diff/commit/push、内置模型工具循环、Orca 三栏工作台、群聊/私聊与附件/引用/审批/置顶/消息搜索/群管理/跨群搜索/消息编辑与墓碑删除/emoji 回应、单一工作台入口与真实 bridge 端到端、自定义 Agent/模板/导入导出、群公告/回复模式、多终端 PTY 与 worktree 文件树）；其中浏览器相关用例会使用本机 Chrome，1 个环境相关测试按条件跳过：
+当前 279 个 Python 测试（bridge 集成、更新器、任务工作台、上下文、交付验证、证据回执、沙箱执行器、成本与 MCP 签名、品牌安装面、文件格式修复与生成前端、真实模式本机 AI 兜底、ClawChat 迁移与本机代答、代码工作区 worktree/diff/commit/push、内置模型工具循环、Orca 三栏工作台、群聊/私聊与附件/引用/审批/置顶/消息搜索/群管理/跨群搜索/消息编辑与墓碑删除/emoji 回应、单一工作台入口与真实 bridge 端到端、自定义 Agent/模板/导入导出、群公告/回复模式、多终端 PTY 与 worktree 文件树）；其中浏览器相关用例会使用本机 Chrome，1 个环境相关测试按条件跳过：
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -972,7 +972,7 @@ python3 scripts/browser_suite.py --smoke --jobs 2
 
 ## 全局功能测试（给其他 agent / CI）
 
-一条命令跑完仓库检查、276 个 Python 测试、前端 JS 语法和真实浏览器自检（含星环）：
+一条命令跑完仓库检查、279 个 Python 测试、前端 JS 语法和真实浏览器自检（含星环）：
 
 ```bash
 bash scripts/global-check.sh
@@ -996,7 +996,7 @@ bash scripts/global-check.sh --no-browser
 - 发布清单：[docs/OPEN_SOURCE_CHECKLIST.md](docs/OPEN_SOURCE_CHECKLIST.md)
 - Roadmap / 已知缺口：[docs/ROADMAP.md](docs/ROADMAP.md)
 
-仓库已经公开；当前版本 `1.59.1`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
+仓库已经公开；当前版本 `1.59.2`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
 
 ## 已知限制
 

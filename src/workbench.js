@@ -135,6 +135,8 @@
       providers: [],
       editingId: "",
       deleteArmed: 0,
+      templateBusy: false,
+      importBusy: false,
       loaded: false
     },
     groupDeleteArmed: 0,
@@ -168,6 +170,10 @@
       exitCode: null, failedRun: "", output: "", note: ""
     },
     loading: false,
+    loadAllSeq: 0,
+    loadDetailSeq: 0,
+    loadConversationSeq: 0,
+    convApprovalsSeq: 0,
     detailTimer: null,
     listTimer: null,
     busy: false,
@@ -2637,7 +2643,9 @@
     if (!box) return;
     box.innerHTML = '<b>从模板开始</b>' + TEAM_TEMPLATES.map(function (template) {
       return '<button type="button" data-wb-team-template="' + esc(template.id) +
-        '" title="' + esc(template.hint) + '">' + esc(template.name) + '</button>';
+        '" title="' + esc(template.hint) + '"' +
+        (state.team.templateBusy ? " disabled" : "") + '>' +
+        esc(template.name) + '</button>';
     }).join("");
   }
 
@@ -2653,7 +2661,9 @@
 
   async function applyTeamTemplate(templateId) {
     const template = TEAM_TEMPLATES.find(function (row) { return row.id === templateId; });
-    if (!template) return;
+    if (!template || state.team.templateBusy) return;
+    state.team.templateBusy = true;
+    renderTeamTemplates();
     teamError("");
     const created = [];
     try {
@@ -2690,6 +2700,9 @@
         renderTeam();
       }
       teamError("模板创建中断 · 已创建 " + created.length + " 个 · " + (err.message || err));
+    } finally {
+      state.team.templateBusy = false;
+      renderTeamTemplates();
     }
   }
 
@@ -2760,6 +2773,16 @@
     if (!payload || payload.version !== 1 || !Array.isArray(payload.agents)) {
       throw new Error("不是有效的团队配置文件");
     }
+    if (state.team.importBusy) throw new Error("团队导入正在进行");
+    state.team.importBusy = true;
+    try {
+      return await importTeamPayloadInner(payload);
+    } finally {
+      state.team.importBusy = false;
+    }
+  }
+
+  async function importTeamPayloadInner(payload) {
     await loadOfficeAgents(true);
     const byName = {};
     let createdAgents = 0;
@@ -3384,10 +3407,12 @@
   }
 
   async function loadAll(select) {
+    const seq = ++state.loadAllSeq;
     state.loading = true;
     state.online = false;
     try {
       const data = await api("/code/workspaces");
+      if (seq !== state.loadAllSeq) return;
       state.workspaces = data.workspaces || [];
       state.online = true;
       const lists = await Promise.all(state.workspaces.slice(0, 12).map(function (ws) {
@@ -3397,10 +3422,12 @@
           });
         }).catch(function () { return []; });
       }));
+      if (seq !== state.loadAllSeq) return;
       state.runs = lists.reduce(function (all, rows) { return all.concat(rows); }, []);
       const convData = await api("/conversations").catch(function () {
         return { conversations: [] };
       });
+      if (seq !== state.loadAllSeq) return;
       state.conversations = convData.conversations || [];
       if (!SELFTEST && !state.demo && !state.demoChecked &&
           !state.workspaces.length && !state.runs.length &&
@@ -3454,6 +3481,7 @@
       else await loadDetail();
       renderAll();
     } catch (err) {
+      if (seq !== state.loadAllSeq) return;
       state.online = false;
       state.workspaces = [];
       state.runs = [];
@@ -3464,7 +3492,7 @@
       }
       renderAll();
     } finally {
-      state.loading = false;
+      if (seq === state.loadAllSeq) state.loading = false;
     }
   }
 
@@ -3474,8 +3502,11 @@
       renderAll();
       return;
     }
+    const seq = ++state.loadDetailSeq;
+    const runId = state.selectedId;
     try {
-      const data = await api("/code/runs/" + encodeURIComponent(state.selectedId));
+      const data = await api("/code/runs/" + encodeURIComponent(runId));
+      if (seq !== state.loadDetailSeq || state.selectedId !== runId) return;
       state.detail = data.run || null;
       if (state.detail) {
         state.runDetails[state.detail.id] = state.detail;
@@ -3495,9 +3526,11 @@
       }
       state.online = true;
     } catch (err) {
+      if (seq !== state.loadDetailSeq || state.selectedId !== runId) return;
       state.detail = null;
       state.online = false;
     }
+    if (seq !== state.loadDetailSeq || state.selectedId !== runId) return;
     renderAll();
   }
 
@@ -3839,8 +3872,12 @@
       return;
     }
     if (!force && Date.now() - state.convApprovalsAt < 10000) return;
+    const seq = ++state.convApprovalsSeq;
+    const convId = conv.id;
     try {
       const data = await api("/approvals", null, 8000);
+      if (seq !== state.convApprovalsSeq ||
+          !state.conversation || state.conversation.id !== convId) return;
       const map = {};
       (data.approvals || []).forEach(function (approval) {
         if (!approval || !approval.id) return;
@@ -3856,6 +3893,7 @@
 
   async function loadConversation(id, incremental) {
     if (!id) return;
+    const seq = ++state.loadConversationSeq;
     const changed = !state.conversation || state.conversation.id !== id;
     if (changed) {
       state.conversation = conversationById(id);
@@ -3893,7 +3931,8 @@
     try {
       const data = await api("/conversations/" + encodeURIComponent(id) +
         "/messages?since=" + since, null, 15000);
-      if (state.activeType !== "conv" || state.activeConvId !== id) return;
+      if (seq !== state.loadConversationSeq ||
+          state.activeType !== "conv" || state.activeConvId !== id) return;
       const rows = data.messages || [];
       const seen = {};
       state.convMessages.forEach(function (msg) { seen[msg.id] = true; });
@@ -3924,14 +3963,16 @@
         markConversationRead(id, state.convLastSeq);
       }
       await loadConversationApprovals(changed || !state.convApprovalsAt);
-      if (state.activeType !== "conv" || state.activeConvId !== id) return;
+      if (seq !== state.loadConversationSeq ||
+          state.activeType !== "conv" || state.activeConvId !== id) return;
       renderTabs();
       renderSidebar();
       renderConversationChat();
       renderConversationInfo();
       layout();
     } catch (err) {
-      if (state.activeType === "conv" && state.activeConvId === id) {
+      if (seq === state.loadConversationSeq &&
+          state.activeType === "conv" && state.activeConvId === id) {
         $("wbThread").innerHTML = '<div class="wb-empty-thread">群聊加载失败：' +
           esc(err.message || err) + '</div>';
       }

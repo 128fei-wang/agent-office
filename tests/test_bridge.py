@@ -576,6 +576,34 @@ class BridgeTest(unittest.TestCase):
         status, listing = self.request("/agents")
         self.assertFalse(any(a["id"] == agent_id for a in listing["agents"]))
 
+    def test_concurrent_idempotent_mission_creates_one(self):
+        key = "idem-" + uuid.uuid4().hex
+        title = "Idempotent mission " + key
+        results = []
+        barrier = threading.Barrier(6)
+
+        def worker():
+            barrier.wait()
+            status, _ = self.request("/missions", "POST", {
+                "title": title,
+                "description": "Create exactly one mission under concurrent retries.",
+                "acceptance": "Only one mission with this title exists.",
+                "autoDiscuss": False,
+            }, headers={"Idempotency-Key": key})
+            results.append(status)
+
+        threads = [threading.Thread(target=worker) for _ in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertTrue(all(status in (201, 409) for status in results), results)
+        self.assertIn(201, results)
+        _, listing = self.request("/missions")
+        matches = [m for m in listing["missions"] if m.get("title") == title]
+        self.assertEqual(len(matches), 1)
+        self.request("/missions/%s" % matches[0]["id"], "DELETE")
+
     def test_group_customization_persists_and_reply_mode(self):
         _, directory = self.request("/missions/agents")
         member_id = directory["agents"][0]["id"]

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.59.2] - 2026-12-10
+
+### Concurrency hardening
+- **Idempotency is atomic**: `POST /missions` and `POST /messages` reserve the `Idempotency-Key` before doing any write. Concurrent retries now return 409 instead of creating duplicate missions/messages; a later retry receives the cached response.
+- **Monotonic read receipts**: out-of-order `readSeq` PATCHes can no longer move a conversation back to unread.
+- **Atomic JSON saves**: missions and code-workspace stores use a unique temp file and fsync instead of a shared `.tmp`; a concurrent save can no longer remove the file another thread is replacing.
+- **State locks**: `save_state()` snapshots under the state lock, `ensure_provider_agent()` is serialized, and `find_agent()` reads under the lock.
+- **Stale frontend responses**: `loadAll`, `loadDetail`, `loadConversation` and approval loads carry sequence tokens, so an older response cannot overwrite newer state. Template creation and team import have busy guards.
+- **Verified**: 279 Python tests; 143 Workbench checks; 73 real-bridge E2E checks; 41/41 browser pages; 3/3 clean-worktree rounds.
+
 ## [1.59.1] - 2026-12-10
 
 ### PTY stop safety

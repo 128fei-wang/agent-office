@@ -133,13 +133,27 @@ class CodeWorkspaceStore:
 
     def _save(self):
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        tmp = self.file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), "utf-8")
+        with self.lock:
+            payload = json.dumps(self.data, ensure_ascii=False, indent=2)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(self.state_dir), prefix=".code-workspaces-", suffix=".json")
         try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        os.replace(tmp, self.file)
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, self.file)
+            try:
+                os.chmod(self.file, 0o600)
+            except OSError:
+                pass
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def _find_workspace(self, workspace_id):
         for row in self.data["workspaces"]:

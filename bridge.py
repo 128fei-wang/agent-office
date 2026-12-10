@@ -107,6 +107,7 @@ MERGE_LOCK = threading.Lock()
 # Idempotency-Key → created resource id, for POST /missions and /messages
 # (security review #9). Bounded to avoid unbounded growth from a hostile key spray.
 IDEMPOTENCY_CACHE = {}
+IDEMPOTENCY_INFLIGHT = set()
 IDEMPOTENCY_LOCK = threading.Lock()
 
 
@@ -119,11 +120,40 @@ def idempotency_get(key):
         return IDEMPOTENCY_CACHE.get(key)
 
 
+def idempotency_claim(key):
+    """Reserve an Idempotency-Key before doing the write.
+
+    Returns ``(cached, claimed)``. A second concurrent request with the same
+    key must not create a duplicate mission/message while the first is still
+    in flight: it gets ``claimed=False`` instead of racing the create.
+    """
+    key = (key or "").strip()
+    if not key:
+        return None, True
+    with IDEMPOTENCY_LOCK:
+        cached = IDEMPOTENCY_CACHE.get(key)
+        if cached:
+            return cached, False
+        if key in IDEMPOTENCY_INFLIGHT:
+            return None, False
+        IDEMPOTENCY_INFLIGHT.add(key)
+        return None, True
+
+
+def idempotency_abort(key):
+    key = (key or "").strip()
+    if not key:
+        return
+    with IDEMPOTENCY_LOCK:
+        IDEMPOTENCY_INFLIGHT.discard(key)
+
+
 def idempotency_store(key, status, body):
     key = (key or "").strip()
     if not key:
         return
     with IDEMPOTENCY_LOCK:
+        IDEMPOTENCY_INFLIGHT.discard(key)
         IDEMPOTENCY_CACHE[key] = {"status": status, "body": body}
         # Bounded: a hostile key spray must not grow this forever.
         if len(IDEMPOTENCY_CACHE) > 512:
@@ -939,34 +969,35 @@ def ensure_provider_agent(provider_id: str, create: bool = True):
             % (settings["name"], settings["env"][0] if settings["env"] else "an API key")
         )
     agent_id = provider_agent_id(provider_id)
-    existing = find_agent(agent_id)
-    if existing:
-        existing["runtime"] = provider_id
-        existing["provider"] = provider_id
-        existing["model"] = settings["model"]
-        existing["endpoint"] = settings["baseUrl"]
-        existing["managed"] = True
-        return existing, False
-    if not create:
-        return None, False
-    agent = {
-        "id": agent_id,
-        "name": settings["name"] + " · API",
-        "runtime": provider_id,
-        "provider": provider_id,
-        "protocol": settings["protocol"],
-        "model": settings["model"],
-        "endpoint": settings["baseUrl"],
-        "skills": settings["skills"],
-        "note": settings["note"],
-        "color": settings["color"],
-        "createdAt": now_iso(),
-        "lastSeen": None,
-        "lastSeenTs": 0,
-        "managed": True,
-    }
-    STATE["agents"].append(agent)
-    return agent, True
+    with LOCK:
+        existing = find_agent(agent_id)
+        if existing:
+            existing["runtime"] = provider_id
+            existing["provider"] = provider_id
+            existing["model"] = settings["model"]
+            existing["endpoint"] = settings["baseUrl"]
+            existing["managed"] = True
+            return existing, False
+        if not create:
+            return None, False
+        agent = {
+            "id": agent_id,
+            "name": settings["name"] + " · API",
+            "runtime": provider_id,
+            "provider": provider_id,
+            "protocol": settings["protocol"],
+            "model": settings["model"],
+            "endpoint": settings["baseUrl"],
+            "skills": settings["skills"],
+            "note": settings["note"],
+            "color": settings["color"],
+            "createdAt": now_iso(),
+            "lastSeen": None,
+            "lastSeenTs": 0,
+            "managed": True,
+        }
+        STATE["agents"].append(agent)
+        return agent, True
 
 
 def connect_provider(provider_id: str):
@@ -1067,13 +1098,18 @@ def save_state() -> None:
         os.chmod(STATE_FILE.parent, 0o700)
     except OSError:
         pass
+    # Snapshot under the state lock so a concurrent mutation cannot change the
+    # document while json.dump is walking it. The write itself happens outside
+    # the lock for callers that did not already hold it.
+    with LOCK:
+        payload = json.dumps(STATE, ensure_ascii=False, indent=2)
     fd, tmp_name = tempfile.mkstemp(
         dir=str(STATE_FILE.parent), prefix=".bridge-state-", suffix=".json"
     )
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(STATE, handle, ensure_ascii=False, indent=2)
+            handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp_name, STATE_FILE)
@@ -3870,10 +3906,11 @@ def create_agent_from_payload(body: dict, agent_id=None) -> dict:
 
 
 def find_agent(agent_id: str):
-    for a in STATE["agents"]:
-        if a.get("id") == agent_id:
-            return a
-    return None
+    with LOCK:
+        for a in STATE["agents"]:
+            if a.get("id") == agent_id:
+                return a
+        return None
 
 
 ASSIGNMENT_ACTIVE = ("assigned", "in_progress")
@@ -5430,24 +5467,34 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/missions":
                 idem_key = (self.headers.get("Idempotency-Key") or "").strip()
-                cached = idempotency_get(idem_key)
+                cached, claimed = idempotency_claim(idem_key)
                 if cached:
                     self.send_json(cached["body"], cached["status"])
                     return
-                directory = mission_agent_directory()
-                if body.get("realOnly") and not any(
-                        a.get("source") == "external" for a in directory):
-                    ensure_real_mode_provider_agents()
+                if not claimed:
+                    self.send_json({
+                        "error": "a request with this Idempotency-Key is already in progress",
+                        "code": "idempotency_in_progress",
+                    }, 409)
+                    return
+                try:
                     directory = mission_agent_directory()
-                with MISSION_STORE.lock:
-                    mission = MISSION_STORE.create_mission(body, directory)
-                    provider_id = str(body.get("providerId") or "")
-                    auto_state = mission.get("autoRun") or {}
-                    if auto_state.get("enabled") and auto_state.get("status") != "scheduled":
-                        start_mission_autorun(mission["id"], provider_id)
-                    elif mission.get("autoDiscuss") and auto_state.get("status") != "scheduled":
-                        start_mission_discussion(mission["id"], provider_id)
-                    mission = MISSION_STORE.get_mission(mission["id"])
+                    if body.get("realOnly") and not any(
+                            a.get("source") == "external" for a in directory):
+                        ensure_real_mode_provider_agents()
+                        directory = mission_agent_directory()
+                    with MISSION_STORE.lock:
+                        mission = MISSION_STORE.create_mission(body, directory)
+                        provider_id = str(body.get("providerId") or "")
+                        auto_state = mission.get("autoRun") or {}
+                        if auto_state.get("enabled") and auto_state.get("status") != "scheduled":
+                            start_mission_autorun(mission["id"], provider_id)
+                        elif mission.get("autoDiscuss") and auto_state.get("status") != "scheduled":
+                            start_mission_discussion(mission["id"], provider_id)
+                        mission = MISSION_STORE.get_mission(mission["id"])
+                except Exception:
+                    idempotency_abort(idem_key)
+                    raise
                 payload = {"ok": True, "mission": mission, "agents": directory}
                 idempotency_store(idem_key, 201, payload)
                 self.send_json(payload, 201)
@@ -6629,15 +6676,25 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/messages":
                 idem_key = (self.headers.get("Idempotency-Key") or "").strip()
-                cached = idempotency_get(idem_key)
+                cached, claimed = idempotency_claim(idem_key)
                 if cached:
                     self.send_json(cached["body"], cached["status"])
+                    return
+                if not claimed:
+                    self.send_json({
+                        "error": "a request with this Idempotency-Key is already in progress",
+                        "code": "idempotency_in_progress",
+                    }, 409)
                     return
                 try:
                     message = company_post_message(body)
                 except ValueError as exc:
+                    idempotency_abort(idem_key)
                     self.send_json({"error": str(exc)}, 400)
                     return
+                except Exception:
+                    idempotency_abort(idem_key)
+                    raise
                 payload = {"ok": True, "message": message}
                 idempotency_store(idem_key, 200, payload)
                 self.send_json(payload)

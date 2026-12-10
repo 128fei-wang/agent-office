@@ -4,6 +4,7 @@ import json
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -501,6 +502,39 @@ class MissionTest(unittest.TestCase):
             self.store.edit_message(editable["id"], {"text": "late edit"})
         self.assertTrue(self.store.delete_conversation(group["id"]))
         self.assertTrue(self.store.delete_conversation(direct["id"]))
+
+    def test_out_of_order_read_receipts_do_not_move_backwards(self):
+        group = self.store.create_conversation({
+            "kind": "group", "title": "Receipts", "memberIds": ["msn-product"],
+        }, self.directory)
+        last = None
+        for index in range(3):
+            last = self.store.post_message(group["id"], {
+                "senderId": "boss", "senderType": "boss", "type": "text",
+                "text": "message %d" % index,
+            })
+        self.store.update_conversation(group["id"], {"readSeq": last["seq"]})
+        stale = self.store.update_conversation(group["id"], {"readSeq": 1})
+        self.assertEqual(stale["readSeq"], last["seq"])
+        self.assertEqual(stale["unreadCount"], 0)
+
+    def test_concurrent_saves_use_independent_temp_files(self):
+        errors = []
+        barrier = threading.Barrier(10)
+        def worker():
+            barrier.wait()
+            for _ in range(25):
+                try:
+                    self.store._save()
+                except Exception as exc:  # pragma: no cover - failure path
+                    errors.append(exc)
+        threads = [threading.Thread(target=worker) for _ in range(10)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertFalse(errors, errors[:3])
+        self.assertIsInstance(json.loads(self.store.path.read_text("utf-8")), dict)
 
     def test_extract_text_markdown_and_docx(self):
         md = self.tmp / "brief.md"

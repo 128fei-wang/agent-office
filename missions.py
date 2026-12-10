@@ -23,6 +23,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import zipfile
@@ -507,13 +508,30 @@ class MissionStore:
             os.chmod(self.path.parent, 0o700)
         except OSError:
             pass
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), "utf-8")
+        # Snapshot under the store lock, then write a unique temp file. Two
+        # concurrent saves must never share one .tmp path: one replace would
+        # delete the file the other is about to replace.
+        with self.lock:
+            payload = json.dumps(self.data, ensure_ascii=False, indent=2)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(self.path.parent), prefix=".missions-", suffix=".json")
         try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        tmp.replace(self.path)
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, self.path)
+            try:
+                os.chmod(self.path, 0o600)
+            except OSError:
+                pass
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def _next_message(self):
         value = int(self.data["next"].get("message") or 1)
@@ -3065,7 +3083,11 @@ class MissionStore:
             last_seq = max(
                 [int(m.get("seq") or 0) for m in self.data["messages"]
                  if m.get("conversationId") == conversation_id] or [0])
-            conversation["readSeq"] = min(seq, last_seq)
+            # Read receipts can arrive out of order (poll + manual mark-read).
+            # Never move the cursor backwards; that would resurrect unread
+            # counts that the user already cleared.
+            conversation["readSeq"] = max(
+                int(conversation.get("readSeq") or 0), min(seq, last_seq))
         self._save()
         return self.public_conversation(conversation)
 
