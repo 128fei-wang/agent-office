@@ -23,16 +23,16 @@ def main() -> int:
     for line in failures[:20]:
         print("::error title=%s::%s" % (escape(line)[:120], escape(line)))
     trace = []
-    capture = False
+    capture = 0
     for line in text.splitlines():
         if line.startswith(("FAIL: ", "ERROR: ")):
-            capture = True
+            capture = 1
             trace.append(line)
             continue
-        if capture and line.startswith(("=" * 20, "----")):
-            capture = False
-            continue
-        if capture and len(trace) < 40:
+        if capture:
+            if line.startswith("Ran ") or len(trace) >= 60:
+                capture = 0
+                continue
             trace.append(line)
     if trace:
         print("::error title=test-tracebacks::%s" % escape("\n".join(trace))[:6000])
