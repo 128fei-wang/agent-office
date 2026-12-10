@@ -10,7 +10,7 @@
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.59.3-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.60.0-55d6c2.svg)
 
 > **Watch an AI team get work done.**<br>
 > Who's on it · How far · What shipped.
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.59.3</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.60.0</a>
 </p>
 
 A no-build, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, a Git worktree code workspace (diff / commit / push / PR), task delegation, real-time chat, bilingual UI, self-update, a left function navigation rail, one Workbench for group/DM chat and code sessions, day/night themes and a mobile layout.
@@ -71,6 +71,7 @@ python3 bridge.py          # external agent bridge on 127.0.0.1:8787
 
 ## What you get
 
+- **Person ↔ assistant confirmation gate (1.60)** — `team.html` shows people/assistant bindings, pending handoffs and confirmation-code entry. Display names must identify the assistant; pending or expired handoffs block task completion, including automatic runs; codes are one-time and expire, and handoffs expire after 24 hours by default. Every people/handoff read requires a browser session or agent identity.
 - **My Team (1.58)** — create real agents from the Workbench: name, role, avatar, persona, skills, default model and auto-reply. They persist in the bridge, appear immediately in group creation and mission directories, and their persona is used when they reply. Groups support an announcement, avatar, reply mode (auto / mentions only / off) and a memory switch. Three starter templates create a dev, content or research team in one click; the whole team can be exported to JSON without secrets and imported back. The office demo hire is now explicitly labelled as a demo.
 - **Six initial agents** — PM, researcher, designer, two engineers, QA. Each has a desk, energy, morale, memory, and a distinct voice. Two hot desks allow hiring up to eight.
 - **Autonomous behavior** — claim task → walk to desk → work → submit for review → rework or approve → pick up the next task.
@@ -88,7 +89,7 @@ python3 bridge.py          # external agent bridge on 127.0.0.1:8787
 
 ![Quick Start · one goal to begin](docs/screenshots/quick-start.png)
 
-![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png?v=1.59.3)
+![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png?v=1.60.0)
 
 | Office | Trace Lab |
 | --- | --- |
@@ -644,7 +645,7 @@ The page runs both scenarios and reports completion, task states, meeting/review
 - `dev-activity.html` — task progress on characters/team cards, one-shot celebration returning to ambient office activity, and the New sprint reset.
 - `dev-guide.html` — topbar demo toggle, in-app usage guide and quick actions.
 
-Run the full 279-test Python suite (one environment-dependent test can skip) and repository checks with:
+Run the full 304-test Python suite (one environment-dependent test can skip) and repository checks with:
 
 ```bash
 python3 -m unittest discover -s tests -v

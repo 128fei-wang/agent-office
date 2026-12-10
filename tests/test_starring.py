@@ -40,9 +40,8 @@ class StarRingTest(unittest.TestCase):
 
     def test_serve_allowlist_includes_page(self):
         serve = (ROOT / "serve.py").read_text("utf-8")
-        self.assertIn('"starring.html"', serve)
-        self.assertIn('"workbench.html"', serve)
-        self.assertIn('"starring.html", "workbench.html")', serve)
+        for page in ("index.html", "starring.html", "workbench.html", "team.html"):
+            self.assertIn('"%s"' % page, serve)
 
     def test_crawlers_and_data_flow_effects_are_wired(self):
         js = (ROOT / "src" / "starring.js").read_text("utf-8")

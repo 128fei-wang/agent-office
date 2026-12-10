@@ -24,6 +24,7 @@ ALLOWED_FILES = {
     "index.html",
     "starring.html",
     "workbench.html",
+    "team.html",
     "site.webmanifest",
     "sw.js",
     "favicon.ico",
@@ -135,7 +136,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         rel = unquote(urlparse(self.path).path).lstrip("/")
-        if rel in ("", "index.html", "starring.html", "workbench.html"):
+        if rel in ("", "index.html", "starring.html", "workbench.html", "team.html"):
             self._serve_html("index.html" if rel == "" else rel)
             return
         # Dev self-check pages talk to the bridge directly, so they need the

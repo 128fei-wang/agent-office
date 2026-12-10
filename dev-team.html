@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Team confirmations self-check</title>
+<style>body{background:#0b1118;color:#cfe0ee;font:12px/1.6 ui-monospace,Menlo,monospace;padding:14px}iframe{position:fixed;left:-3800px;top:0;width:1200px;height:900px;border:0}pre{white-space:pre-wrap;background:#121c26;border:1px solid #233545;border-radius:8px;padding:12px}</style></head>
+<body><h1>TEAM CONFIRMATIONS SELF-CHECK</h1><pre id="out">running…</pre><iframe id="f"></iframe>
+<script>
+(function(){
+  const out=document.getElementById('out'),lines=[];let failed=0;
+  const token='TEAM-'+Date.now().toString(36);
+  const f=document.getElementById('f');
+  function check(n,ok,extra){lines.push((ok?'PASS':'FAIL')+'  '+n+(extra?'  '+extra:''));if(!ok)failed++;}
+  function wait(ms){return new Promise(r=>setTimeout(r,ms));}
+  function finish(){out.textContent=lines.join('\n')+'\n\n'+(failed?'FAILED: '+failed:'ALL CHECKS PASS');document.title=failed?'FAIL':'PASS';document.body.setAttribute('data-result',failed?'fail':'pass');}
+  async function until(fn,timeout=8000,interval=150){
+    const end=Date.now()+timeout;
+    while(Date.now()<end){try{const v=await fn();if(v)return v;}catch(e){}await wait(interval);}
+    return null;
+  }
+  function base(){try{return localStorage.getItem('agent-office.bridge-url')||'http://127.0.0.1:8787';}catch(e){return 'http://127.0.0.1:8787';}}
+  async function api(path,opt){
+    const headers={'Content-Type':'application/json'};
+    if(window.AGENT_OFFICE_SESSION)headers['X-Agent-Office-Session']=window.AGENT_OFFICE_SESSION;
+    const r=await fetch(base()+path,Object.assign({},opt||{},{cache:'no-store',headers}));
+    let data={};try{data=await r.json();}catch(e){}
+    if(!r.ok)throw new Error((data&&(data.error||data.detail))||('HTTP '+r.status));
+    return data;
+  }
+  async function load(url){
+    await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(new Error('frame load timeout')),15000);
+      f.addEventListener('load',()=>{clearTimeout(timer);resolve();},{once:true});
+      f.src=url;
+    });
+    await wait(1200);
+    return f.contentWindow;
+  }
+  async function run(){
+    if(!window.AGENT_OFFICE_SESSION){
+      lines.push('SKIP  team page needs serve.py DEV_MODE + an isolated bridge');
+      finish();return;
+    }
+    try{
+      try{localStorage.setItem('agent-office.guide-seen.v1','1');}catch(e){}
+      const dir=await api('/missions/agents');
+      const agentId=((dir.agents||[])[0]||{}).id;
+      check('team fixture agent',!!agentId);
+      const person=(await api('/people',{method:'POST',body:JSON.stringify({
+        name:'验收同事 '+token,title:'E2E'})})).person;
+      check('person created',!!person&&!!person.id);
+      const binding=(await api('/bindings',{method:'POST',body:JSON.stringify({
+        personId:person.id,agentId,authority:'L2'})})).binding;
+      check('binding created',!!binding&&!!binding.id);
+      const taskId='task-team-'+token;
+      const handoff=(await api('/handoffs',{method:'POST',body:JSON.stringify({
+        bindingId:binding.id,taskId,kind:'decide',question:'E2E 待确认 '+token})})).handoff;
+      check('handoff created',!!handoff&&!!handoff.id);
+
+      let w=await load('team.html?e2e='+token);
+      let d=w.document;
+      check('team page loaded',!!d.querySelector('#bindings')&&!!d.querySelector('#handoffs'));
+      check('team health connected',/bridge v/.test((d.querySelector('#health')||{}).textContent||''),(d.querySelector('#health')||{}).textContent);
+      const row=await until(()=>Array.from(d.querySelectorAll('#bindings tr')).find(tr=>new RegExp('验收同事 '+token).test(tr.textContent||'')),6000,150);
+      check('binding listed',!!row);
+      check('binding pending count',!!row&&/\b1\b/.test(row.textContent||''),row&&row.textContent);
+      const card=await until(()=>Array.from(d.querySelectorAll('#handoffs .card')).find(el=>new RegExp('E2E 待确认 '+token).test(el.textContent||'')),6000,150);
+      check('handoff card shown',!!card);
+      check('handoff pending label',!!card&&/pending/.test(card.textContent||''));
+
+      const issued=await api('/handoffs/'+encodeURIComponent(handoff.id)+'/code',{method:'POST',body:'{}'});
+      check('confirmation code issued',!!issued.code);
+      if(card){
+        card.querySelector('.code').value=issued.code;
+        card.querySelector('.quote').value='本人已确认 '+token;
+        card.querySelector('[data-act="confirm"]').click();
+        const ok=await until(()=>/已记录/.test((card.querySelector('.msg')||{}).textContent||''),8000,200);
+        check('team page confirms with session',!!ok,(card.querySelector('.msg')||{}).textContent);
+      }
+      const evidence=await until(async()=>{
+        const data=await api('/tasks/'+encodeURIComponent(taskId)+'/confirmations');
+        return (data.confirmed||[]).length?data:null;
+      },6000,250);
+      check('confirmation recorded',!!evidence&&evidence.confirmed[0].quote==='本人已确认 '+token);
+    }catch(err){
+      check('team e2e exception',false,(err&&err.message)||String(err));
+    }
+    finish();
+  }
+  f.addEventListener('load',()=>{setTimeout(()=>run().catch(err=>{lines.push('FAIL  exception '+((err&&err.stack)||err));failed++;finish();}),700);},{once:true});
+  f.src='about:blank';
+})();
+</script></body></html>

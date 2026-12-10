@@ -22,7 +22,7 @@ class WorkbenchTest(unittest.TestCase):
                        "wbGroupAvatarText", "wbGroupAvatarColor",
                        "wbEmojiMenu", "wbDropZone", "wbReactionMenu", "wbNewGroupKind",
                        "wbTeamBtn", "wbTeamModal", "wbTeamList", "wbTeamTemplates", "wbTeamPersona",
-                       "wbEmptyTeamBtn", "wbTeamExportBtn", "wbTeamImportBtn", "wbTeamImportFile",
+                       "wbEmptyTeamBtn", "team.html", "wbTeamExportBtn", "wbTeamImportBtn", "wbTeamImportFile",
                        "wbPrefsBtn", "wbPrefsModal", "wbPrefsDefaultView", "wbPrefsResetSplit",
                        "wbTeamNewGroupBtn", "wb-empty-steps",
                        "wbTeamProvider", "wbTeamSaveBtn",

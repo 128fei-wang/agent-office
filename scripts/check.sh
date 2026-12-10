@@ -8,7 +8,7 @@ if command -v python3 >/dev/null 2>&1; then
   # Compile in memory instead of py_compile: py_compile writes .pyc next to the
   # sources (or under PYTHONPYCACHEPREFIX), which fails on read-only checkouts
   # and in restricted sandboxes whose cache prefix is not writable.
-  python3 - bridge.py terminal.py local_agents.py updater.py missions.py workflow.py delivery.py verification.py execution.py evidence.py pricing.py runner.py agentdb.py native_coder.py clawchat_migrate.py agent_office_connect.py code_workspace.py scripts/render-svg.py examples/ecommerce-ops/server.py <<'PY'
+  python3 - bridge.py terminal.py local_agents.py updater.py missions.py workflow.py delivery.py verification.py execution.py evidence.py pricing.py runner.py agentdb.py native_coder.py clawchat_migrate.py agent_office_connect.py code_workspace.py people_bindings.py scripts/render-svg.py examples/ecommerce-ops/server.py <<'PY'
 import sys
 
 failed = []
@@ -43,7 +43,7 @@ else
 fi
 
 required=(
-  index.html styles.css trace.css hiring.css external.css theme.css company.css update.css missions.css features.css memory.css usage.css code-workspace.css ai-setup.css logos.css mission-live.css demo-mode.css favicon.svg favicon.ico site.webmanifest sw.js starring.html starring.css workbench.html workbench.css src/starring.js src/starring-model.js vendor/xterm/xterm.js vendor/xterm/xterm.css vendor/xterm/addon-fit.js
+  index.html styles.css trace.css hiring.css external.css theme.css company.css update.css missions.css features.css memory.css usage.css code-workspace.css ai-setup.css logos.css mission-live.css demo-mode.css favicon.svg favicon.ico site.webmanifest sw.js starring.html starring.css workbench.html workbench.css team.html src/starring.js src/starring-model.js vendor/xterm/xterm.js vendor/xterm/xterm.css vendor/xterm/addon-fit.js
   start.sh update.sh serve.py runner.py agentdb.py native_coder.py scripts/sync-local.sh scripts/browser_suite.py scripts/global-check.sh scripts/deep-check.sh bridge.py local_agents.py updater.py missions.py workflow.py verification.py execution.py evidence.py pricing.py ocr_vision.swift clawchat_migrate.py agent_office_connect.py migrate-clawchat.sh README.md README.en.md LICENSE CONTRIBUTING.md
   CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md VERSION
   src/data.js src/i18n.js src/sprites.js src/logos.js src/chat-ui.js src/memory.js src/usage.js src/code-workspace.js src/demo-mode.js src/onboarding.js src/engine.js src/fx.js src/trace.js
@@ -52,8 +52,8 @@ required=(
   dev-check.html dev-paths.html dev-consistency.html dev-actions.html dev-chat.html
   dev-fx.html dev-audit.html dev-tracelab.html dev-hiring.html dev-external.html
   dev-delegation.html dev-theme.html dev-company.html dev-i18n.html dev-merge-e2e.html
-  dev-update.html dev-update-manual.html dev-missions.html dev-features.html dev-usage.html dev-memory.html dev-code.html dev-ai-setup.html dev-mission-live.html dev-demo-mode.html dev-activity.html dev-guide.html dev-onboarding.html dev-performance.html dev-brand.html
-  code_workspace.py terminal.py tests/test_local_agents.py tests/test_quickstart.py tests/test_workbench.py tests/test_terminal.py tests/test_bridge.py tests/test_bridge_paths.py tests/test_global_check.py tests/test_updater.py tests/test_verification.py tests/test_execution.py tests/test_evidence.py tests/test_pricing.py tests/test_agent_connect.py tests/test_clawchat_migrate.py tests/test_native_coder.py providers.example.json docs/CLAWCHAT_MIGRATION.md docs/CODE_WORKSPACE.md docs/PRODUCT_STRATEGY.md docs/WORKBENCH.md
+  dev-update.html dev-update-manual.html dev-missions.html dev-team.html dev-features.html dev-usage.html dev-memory.html dev-code.html dev-ai-setup.html dev-mission-live.html dev-demo-mode.html dev-activity.html dev-guide.html dev-onboarding.html dev-performance.html dev-brand.html
+  code_workspace.py terminal.py tests/test_local_agents.py tests/test_quickstart.py tests/test_workbench.py tests/test_terminal.py tests/test_bridge.py tests/test_bridge_paths.py tests/test_global_check.py tests/test_updater.py tests/test_verification.py tests/test_execution.py tests/test_evidence.py tests/test_pricing.py tests/test_agent_connect.py tests/test_clawchat_migrate.py tests/test_people_bindings.py tests/test_native_coder.py providers.example.json docs/CLAWCHAT_MIGRATION.md docs/CODE_WORKSPACE.md docs/PRODUCT_STRATEGY.md docs/WORKBENCH.md
   assets/logos/openai.svg assets/logos/claude.svg assets/logos/workbuddy.svg assets/logos/doubao-mark.svg
   assets/brand/agent-office-mark.svg assets/brand/agent-office-favicon.svg assets/brand/agent-office-logo.svg assets/brand/agent-office-social.svg
   assets/brand/agent-office-app-icon.svg assets/brand/agent-office-touch.svg assets/brand/agent-office-maskable.svg

@@ -78,6 +78,28 @@ try:
     import agentdb
 except Exception:  # Phase 1 run database is optional for old installations
     agentdb = None
+import people_bindings
+
+PB = None
+
+
+def _pb_error(exc):
+    """RuleViolation → (http_status, payload)。"""
+    code = getattr(exc, "code", "error")
+    forbidden = ("display_name_must_mark_assistant",
+                 "authority_l0_cannot_request_commitment",
+                 "confirm_code_required", "confirm_code_not_issued",
+                 "confirm_code_expired", "bad_confirm_code",
+                 "relayed_by_required")
+    missing = ("person_not_found", "binding_not_found", "handoff_not_found")
+    if code in forbidden:
+        status = 403
+    elif code in missing:
+        status = 404
+    else:
+        status = 409
+    return status, {"error": code, "detail": getattr(exc, "detail", "")}
+
 try:
     import local_agents
 except Exception:  # local agent detection is optional for older installs
@@ -97,6 +119,11 @@ except Exception:  # interactive PTY is optional on older installations / Window
 
 STATE_DIR = Path(os.environ.get("BRIDGE_STATE_DIR") or (Path.home() / ".agent-office")).expanduser()
 STATE_FILE = Path(os.environ.get("BRIDGE_STATE") or (STATE_DIR / "bridge-state.json")).expanduser()
+
+try:  # 人 ↔ 助手绑定层（独立 SQLite，失败不影响 bridge 启动）
+    PB = people_bindings.connect(STATE_DIR / "people.db")
+except Exception:  # pragma: no cover - 保持 bridge 可用
+    PB = None
 LOCK = threading.RLock()
 _STATE_SAVE_VERSION = 0
 DEMO_STOP = threading.Event()
@@ -1259,6 +1286,40 @@ def mission_agent_directory():
     return unique
 
 
+CONVERSATION_AGENT_FIELDS = (
+    "name", "titleZh", "titleEn", "role", "roleLabelZh", "roleLabelEn",
+    "skills", "color", "avatar", "avatarText", "avatarColor", "logoUrl",
+    "persona", "provider", "autoReply", "managed", "note",
+)
+
+
+def propagate_agent_to_conversations(agent_id: str) -> int:
+    """Refresh member snapshots after an Agent is edited.
+
+    Conversations store a copy of each member so history remains readable.
+    Without this, a new persona/provider/autoReply only affected new groups.
+    """
+    if not MISSION_STORE:
+        return 0
+    row = next((a for a in mission_agent_directory()
+                if a.get("id") == agent_id), None)
+    if not row:
+        return 0
+    changed = 0
+    with MISSION_STORE.lock:
+        for conversation in MISSION_STORE.data.get("conversations", []):
+            for member in conversation.get("members") or []:
+                if str(member.get("id") or "") != agent_id:
+                    continue
+                for key in CONVERSATION_AGENT_FIELDS:
+                    if key in row:
+                        member[key] = row[key]
+                changed += 1
+        if changed:
+            MISSION_STORE._save()
+    return changed
+
+
 def _provider_local_ready(settings):
     parsed = urlparse(settings.get("baseUrl") or "")
     host = (parsed.hostname or "").lower()
@@ -1967,6 +2028,13 @@ def _mission_done_count(mission):
     return sum(1 for task in mission.get("tasks", []) if task.get("status") == "done")
 
 
+def _handoff_block_reason(task_id):
+    if PB is None:
+        return ""
+    ok, reason = people_bindings.can_complete(PB, task_id)
+    return "" if ok else reason
+
+
 def _mission_pending_approvals(mission):
     return [
         item for item in MISSION_STORE.data.get("approvals", [])
@@ -2142,6 +2210,24 @@ def _run_mission_autorun(mission_id, preferred="", force_discuss=False):
                                 )
                                 return
                             for item in review:
+                                handoff_block = _handoff_block_reason(item["id"])
+                                if handoff_block:
+                                    MISSION_STORE.update_task(item["id"], {
+                                        "status": "blocked",
+                                        "blockedReason": "待本人确认：" + handoff_block,
+                                    })
+                                    MISSION_STORE.set_autorun(
+                                        mission_id, status="error",
+                                        error="有待本人确认的事项，任务未标记完成：" +
+                                              handoff_block[:400],
+                                        finishedAt=now_iso(),
+                                        tokensUsed=tokens_used, tokenBudget=budget,
+                                    )
+                                    _autorun_message(
+                                        mission_id,
+                                        "有待本人确认的事项，自动执行已暂停；任务没有被标记完成。",
+                                    )
+                                    return
                                 MISSION_STORE.update_task(item["id"], {"status": "done"})
                             continue
                         MISSION_STORE.set_autorun(
@@ -2241,6 +2327,24 @@ def _run_mission_autorun(mission_id, preferred="", force_discuss=False):
                             mission_id,
                             "「" + str(task.get("title") or task.get("id")) +
                             "」交付验证未通过，任务已阻塞；请查看证据并重新交付。",
+                        )
+                        return
+                    handoff_block = _handoff_block_reason(task["id"])
+                    if handoff_block:
+                        MISSION_STORE.update_task(task["id"], {
+                            "status": "blocked",
+                            "blockedReason": "待本人确认：" + handoff_block,
+                        })
+                        MISSION_STORE.set_autorun(
+                            mission_id, status="error",
+                            error="有待本人确认的事项，任务未标记完成：" +
+                                  handoff_block[:400],
+                            finishedAt=now_iso(),
+                            tokensUsed=tokens_used, tokenBudget=budget,
+                        )
+                        _autorun_message(
+                            mission_id,
+                            "有待本人确认的事项，自动执行已暂停；任务没有被标记完成。",
                         )
                         return
                     MISSION_STORE.update_task(task["id"], {"status": "done"})
@@ -2370,7 +2474,20 @@ def resume_mission_after_approval(approval):
                             finishedAt=now_iso(),
                         )
                     else:
-                        MISSION_STORE.update_task(task_id, {"status": "done"})
+                        handoff_block = _handoff_block_reason(task_id)
+                        if handoff_block:
+                            MISSION_STORE.update_task(task_id, {
+                                "status": "blocked",
+                                "blockedReason": "待本人确认：" + handoff_block,
+                            })
+                            MISSION_STORE.set_autorun(
+                                mission_id, status="error",
+                                error="有待本人确认的事项，任务未标记完成：" +
+                                      handoff_block[:400],
+                                finishedAt=now_iso(),
+                            )
+                        else:
+                            MISSION_STORE.update_task(task_id, {"status": "done"})
             provider = auto.get("provider") or ""
         else:
             gate_type = approval.get("type") or "decision"
@@ -6379,6 +6496,49 @@ class Handler(BaseHTTPRequestHandler):
                     "meta": missions.agent_meta() if missions else {"roles": [], "avatars": []},
                 })
                 return
+            people_read = (path in ("/people", "/bindings", "/handoffs") or
+                           (path.startswith("/tasks/") and
+                            (path.endswith("/who") or path.endswith("/confirmations"))))
+            if people_read and not self.browser:
+                self.agent = self._authenticate_agent()
+                if not self.agent:
+                    self.send_json({"error": "agent identity required; use /mcp "
+                                            "or the browser",
+                                    "code": "unauthorized"}, 401)
+                    return
+            if path == "/people":
+                if PB is None:
+                    self.send_json({"error": "people store unavailable"}, 503)
+                    return
+                self.send_json({"people": people_bindings.list_people(PB)})
+                return
+            if path == "/bindings":
+                if PB is None:
+                    self.send_json({"error": "people store unavailable"}, 503)
+                    return
+                self.send_json({"bindings": people_bindings.list_bindings(PB)})
+                return
+            if path == "/handoffs":
+                if PB is None:
+                    self.send_json({"error": "people store unavailable"}, 503)
+                    return
+                task_id = (qs.get("taskId") or [""])[0]
+                status = (qs.get("status") or [""])[0]
+                self.send_json({"handoffs": people_bindings.list_handoffs(
+                    PB, task_id or None, status or None)})
+                return
+            if path.startswith("/tasks/") and path.endswith("/who"):
+                if PB is None:
+                    self.send_json({"error": "people store unavailable"}, 503)
+                    return
+                self.send_json(people_bindings.who(PB, path.split("/")[2]))
+                return
+            if path.startswith("/tasks/") and path.endswith("/confirmations"):
+                if PB is None:
+                    self.send_json({"error": "people store unavailable"}, 503)
+                    return
+                self.send_json(people_bindings.task_evidence(PB, path.split("/")[2]))
+                return
             if path == "/pairs":
                 live = [p for p in STATE.get("pairs", []) if pair_status(p) == "pending"]
                 recent = [p for p in STATE.get("pairs", []) if pair_status(p) != "pending"]
@@ -6851,6 +7011,77 @@ class Handler(BaseHTTPRequestHandler):
                     "signing": agent_signing_public(agent),
                 })
                 return
+            if path == "/people":
+                if PB is None:
+                    self.send_json({"error": "people store unavailable"}, 503)
+                    return
+                try:
+                    person = people_bindings.create_person(
+                        PB, body.get("name"), body.get("title", ""), body.get("org", ""))
+                except people_bindings.RuleViolation as exc:
+                    status, payload = _pb_error(exc)
+                    self.send_json(payload, status)
+                    return
+                self.send_json({"ok": True, "person": person})
+                return
+            if path == "/bindings":
+                if PB is None:
+                    self.send_json({"error": "people store unavailable"}, 503)
+                    return
+                try:
+                    binding = people_bindings.create_binding(
+                        PB, body.get("personId"), body.get("agentId"),
+                        body.get("authority") or "L2", body.get("channels"),
+                        body.get("displayName"))
+                except people_bindings.RuleViolation as exc:
+                    status, payload = _pb_error(exc)
+                    self.send_json(payload, status)
+                    return
+                self.send_json({"ok": True, "binding": binding})
+                return
+            if path == "/handoffs":
+                if PB is None:
+                    self.send_json({"error": "people store unavailable"}, 503)
+                    return
+                try:
+                    handoff = people_bindings.create_handoff(
+                        PB, body.get("bindingId"), body.get("taskId"), body.get("kind"),
+                        body.get("question"), body.get("options"))
+                except people_bindings.RuleViolation as exc:
+                    status, payload = _pb_error(exc)
+                    self.send_json(payload, status)
+                    return
+                self.send_json({"ok": True, "handoff": handoff})
+                return
+            if path.startswith("/handoffs/") and path.endswith("/code"):
+                if PB is None:
+                    self.send_json({"error": "people store unavailable"}, 503)
+                    return
+                try:
+                    issued = people_bindings.issue_code(PB, path.split("/")[2])
+                except people_bindings.RuleViolation as exc:
+                    status, payload = _pb_error(exc)
+                    self.send_json(payload, status)
+                    return
+                self.send_json({"ok": True, **issued})
+                return
+            if path.startswith("/handoffs/") and path.endswith("/resolve"):
+                if PB is None:
+                    self.send_json({"error": "people store unavailable"}, 503)
+                    return
+                try:
+                    out = people_bindings.resolve_handoff(
+                        PB, path.split("/")[2], code=body.get("code", ""),
+                        result=body.get("result", "confirmed"),
+                        quote=body.get("quote", ""),
+                        relayed=bool(body.get("relayed")),
+                        relayed_by=body.get("relayedBy", ""))
+                except people_bindings.RuleViolation as exc:
+                    status, payload = _pb_error(exc)
+                    self.send_json(payload, status)
+                    return
+                self.send_json({"ok": True, **out})
+                return
             if path == "/agents":
                 managed = bool(body.get("managed"))
                 agent_id = str(body.get("id") or (
@@ -7049,6 +7280,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "mission store is not available"}, 503)
                 return
             task_id = path.split("/")[2]
+            if str(body.get("status")) in ("completed", "done") and PB is not None:
+                ok, reason = people_bindings.can_complete(PB, task_id)
+                if not ok:
+                    self.send_json({"error": "pending_handoff", "reason": reason,
+                                    "code": "pending_handoff"}, 409)
+                    return
             try:
                 with MISSION_STORE.lock:
                     task = MISSION_STORE.update_task(
@@ -7098,18 +7335,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.send_json({"ok": True, "conversation": conversation})
             return
-        with LOCK:
-            if path.startswith("/assignments/") and path.count("/") == 2:
-                assignment_id = path.split("/")[2]
-                try:
-                    assignment = update_assignment(assignment_id, body)
-                except ValueError as exc:
-                    self.send_json({"error": str(exc)}, 400)
-                    return
-                self.send_json({"ok": True, "assignment": public_assignment(assignment)})
-                return
-            if path.startswith("/agents/"):
-                agent_id = path.split("/")[2]
+        if path.startswith("/agents/") and path.count("/") == 2:
+            agent_id = path.split("/")[2]
+            with LOCK:
                 agent = find_agent(agent_id)
                 if not agent:
                     self.send_json({"error": "unknown agent"}, 404)
@@ -7121,7 +7349,19 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 agent.update(updates)
                 save_state()
-                self.send_json({"agent": public_agent(agent)})
+                payload = public_agent(agent)
+            propagate_agent_to_conversations(agent_id)
+            self.send_json({"agent": payload})
+            return
+        with LOCK:
+            if path.startswith("/assignments/") and path.count("/") == 2:
+                assignment_id = path.split("/")[2]
+                try:
+                    assignment = update_assignment(assignment_id, body)
+                except ValueError as exc:
+                    self.send_json({"error": str(exc)}, 400)
+                    return
+                self.send_json({"ok": True, "assignment": public_assignment(assignment)})
                 return
         self.send_json({"error": "not found"}, 404)
 
@@ -7333,6 +7573,8 @@ def _chat_reply_member(conversation, text):
     members = conversation.get("members") or []
     if not members:
         return None
+    # Direct chat and an explicit @mention are deliberate: they still reach an
+    # agent whose automatic group replies are disabled.
     if conversation.get("kind") == "direct":
         return members[0]
     lowered = str(text or "")
@@ -7340,11 +7582,15 @@ def _chat_reply_member(conversation, text):
         for name in (member.get("name"), member.get("titleZh"), member.get("titleEn")):
             if name and ("@" + str(name)) in lowered:
                 return member
-    custom = [m for m in members
-              if m.get("managed") and m.get("autoReply") is not False]
-    online = [m for m in members if str(m.get("source")) == "external" and m.get("online")]
-    external = [m for m in members if str(m.get("source")) == "external"]
-    return (custom or online or external or members)[0]
+    eligible = [m for m in members
+                if not (m.get("managed") and m.get("autoReply") is False)]
+    if not eligible:
+        return None
+    custom = [m for m in eligible if m.get("managed")]
+    online = [m for m in eligible
+              if str(m.get("source")) == "external" and m.get("online")]
+    external = [m for m in eligible if str(m.get("source")) == "external"]
+    return (custom or online or external or eligible)[0]
 
 
 def _chat_reply_worker(conversation_id, trigger_text):

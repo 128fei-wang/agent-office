@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Agent Office · 团队与待确认</title>
+<style>
+  :root { --bg:#0b1220; --panel:#121a2b; --line:#22304a; --txt:#e6edf7; --dim:#8fa3bf;
+          --ok:#3fb950; --warn:#d29922; --bad:#f85149; --accent:#58a6ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt);
+         font:14px/1.5 -apple-system,"PingFang SC",Helvetica,sans-serif; }
+  header { padding:16px 22px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:baseline; }
+  header h1 { font-size:17px; margin:0; font-weight:600; }
+  header .meta { color:var(--dim); font-size:12px; }
+  main { display:grid; grid-template-columns: 1fr 1fr; gap:18px; padding:18px 22px; }
+  @media (max-width:900px){ main{ grid-template-columns:1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  h2 { font-size:14px; margin:0 0 10px; color:var(--dim); text-transform:uppercase; letter-spacing:.06em; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:7px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--dim); font-weight:500; font-size:12px; }
+  .tag { display:inline-block; padding:1px 6px; border-radius:5px; font-size:11px; border:1px solid var(--line); }
+  .tag.L2 { color:var(--accent); } .tag.L3 { color:var(--ok); } .tag.L1,.tag.L0 { color:var(--warn); }
+  .pending { color:var(--warn); } .expired { color:var(--bad); }
+  .card { border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:10px; }
+  .card .q { font-weight:600; margin-bottom:4px; }
+  .card .who { color:var(--dim); font-size:12px; margin-bottom:8px; }
+  input[type=text] { width:100%; background:#0d1524; color:var(--txt); border:1px solid var(--line);
+                     border-radius:6px; padding:7px 9px; font:inherit; margin-bottom:8px; }
+  input.code { text-transform:uppercase; letter-spacing:.18em; font-family:ui-monospace,monospace; }
+  button { background:#1b2740; color:var(--txt); border:1px solid var(--line); border-radius:6px;
+           padding:6px 12px; font:inherit; cursor:pointer; }
+  button.primary { background:#1f6feb; border-color:#1f6feb; }
+  button:hover { filter:brightness(1.12); }
+  .msg { margin-top:8px; font-size:12px; color:var(--dim); }
+  .msg.err { color:var(--bad); } .msg.ok { color:var(--ok); }
+  .empty { color:var(--dim); font-size:13px; padding:8px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>团队与待确认</h1>
+  <span class="meta" id="health">连接中…</span>
+</header>
+<main>
+  <section>
+    <h2>人 ← 助手</h2>
+    <table><thead><tr><th>同事</th><th>助手</th><th>授权</th><th>待确认</th></tr></thead>
+      <tbody id="bindings"><tr><td colspan="4" class="empty">加载中…</td></tr></tbody></table>
+  </section>
+  <section>
+    <h2>待确认（要本人拍板）</h2>
+    <div id="handoffs"><div class="empty">加载中…</div></div>
+  </section>
+</main>
+<script>
+const API = (() => {
+  try { return (localStorage.getItem('agent-office.bridge-url') || '').replace(/\/+$/, ''); }
+  catch (e) { return ''; }
+})() || location.origin.replace(/:\d+$/, ':8787');
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function j(path, opt) {
+  const headers = {'content-type':'application/json'};
+  if (window.AGENT_OFFICE_SESSION) headers['X-Agent-Office-Session'] = window.AGENT_OFFICE_SESSION;
+  const r = await fetch(API + path, Object.assign({headers}, opt||{}));
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.error || body.detail || ('HTTP ' + r.status));
+  return body;
+}
+
+async function loadHealth() {
+  try {
+    const h = await j('/health');
+    $('#health').textContent = `bridge v${h.version} · agents ${h.agents} · missions ${h.missions}`;
+  } catch (e) { $('#health').textContent = 'bridge 未连接'; }
+}
+
+async function loadBindings() {
+  try {
+    const [{ bindings }, { handoffs }] = await Promise.all([j('/bindings'), j('/handoffs')]);
+    const counts = {};
+    (handoffs || []).filter(h => h.status === 'pending' || h.status === 'expired')
+      .forEach(h => { counts[h.binding_id] = (counts[h.binding_id] || 0) + 1; });
+    if (!bindings.length) { $('#bindings').innerHTML = '<tr><td colspan="4" class="empty">还没有绑定。POST /bindings 建一个。</td></tr>'; return; }
+    $('#bindings').innerHTML = bindings.map(b => `
+      <tr>
+        <td>${esc(b.person_name)}<div class="meta" style="color:var(--dim);font-size:11px">${esc(b.title||'')}</div></td>
+        <td>${esc(b.display_name)}<div style="color:var(--dim);font-size:11px">${esc(b.agent_id)}</div></td>
+        <td><span class="tag ${esc(b.authority)}">${esc(b.authority)}</span></td>
+        <td>${counts[b.id] || 0}</td>
+      </tr>`).join('');
+  } catch (e) {
+    const hint = /forbidden|browser-only/i.test(e.message)
+      ? '请从 Agent Office 页面打开此页；浏览器会话缺失。' : e.message;
+    $('#bindings').innerHTML = `<tr><td colspan="4" class="empty">${esc(hint)}</td></tr>`;
+  }
+}
+
+async function loadHandoffs() {
+  try {
+    const { handoffs } = await j('/handoffs');
+    const open = handoffs.filter(h => h.status === 'pending' || h.status === 'expired');
+    if (!open.length) { $('#handoffs').innerHTML = '<div class="empty">没有待确认项。</div>'; return; }
+    $('#handoffs').innerHTML = open.map(h => `
+      <div class="card" data-id="${esc(h.id)}">
+        <div class="q">${esc(h.question)}</div>
+        <div class="who">${esc(h.person_name)} · ${esc(h.display_name)} · ${esc(h.kind)} ·
+          <span class="${h.status === 'expired' ? 'expired' : 'pending'}">${esc(h.status)}</span>
+          · task ${esc(h.task_id)}</div>
+        <input type="text" class="code" placeholder="8 位确认码（向本人索取）">
+        <input type="text" class="quote" placeholder="本人原话（可选）">
+        <button class="primary" data-act="confirm">确认</button>
+        <button data-act="decline">驳回</button>
+        <div class="msg"></div>
+      </div>`).join('');
+  } catch (e) { $('#handoffs').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+document.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('button[data-act]');
+  if (!btn) return;
+  const card = btn.closest('.card');
+  const id = card.dataset.id;
+  const msg = card.querySelector('.msg');
+  msg.className = 'msg';
+  msg.textContent = '提交中…';
+  try {
+    const body = {
+      code: card.querySelector('.code').value.trim(),
+      quote: card.querySelector('.quote').value.trim(),
+      result: btn.dataset.act === 'confirm' ? 'confirmed' : 'declined'
+    };
+    const out = await j(`/handoffs/${id}/resolve`, {method:'POST', body: JSON.stringify(body)});
+    msg.className = 'msg ok';
+    msg.textContent = `已记录：${out.person} · ${out.method}`;
+    setTimeout(() => { loadHandoffs(); loadBindings(); }, 700);
+  } catch (e) {
+    msg.className = 'msg err';
+    msg.textContent = e.message;
+  }
+});
+
+loadHealth(); loadBindings(); loadHandoffs();
+setInterval(() => { loadHealth(); loadBindings(); loadHandoffs(); }, 5000);
+</script>
+</body>
+</html>

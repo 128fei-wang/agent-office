@@ -654,6 +654,94 @@ class BridgeTest(unittest.TestCase):
         status, _ = self.request("/conversations/%s" % conversation_id, "DELETE")
         self.assertEqual(status, 200)
 
+    def test_pending_handoff_blocks_done_task(self):
+        _, data = self.request("/missions", "POST", {
+            "title": "Handoff gate " + uuid.uuid4().hex[:8],
+            "description": "A pending person handoff must block task completion.",
+            "acceptance": "Task cannot be done until the handoff is resolved.",
+            "autoDiscuss": False,
+        })
+        mission = data["mission"]
+        task_id = mission["tasks"][0]["id"]
+        _, person = self.request("/people", "POST", {
+            "name": "Gate Tester " + uuid.uuid4().hex[:6], "title": "QA",
+        })
+        _, binding = self.request("/bindings", "POST", {
+            "personId": person["person"]["id"], "agentId": "ext-handoff-test",
+            "authority": "L2",
+        })
+        _, handoff = self.request("/handoffs", "POST", {
+            "bindingId": binding["binding"]["id"], "taskId": task_id,
+            "kind": "decide", "question": "Can we ship?",
+        })
+        status, blocked = self.request(
+            "/mission-tasks/%s" % task_id, "PATCH", {"status": "done"})
+        self.assertEqual(status, 409, blocked)
+        self.assertEqual(blocked.get("code"), "pending_handoff")
+        status, resolved = self.request(
+            "/handoffs/%s/resolve" % handoff["handoff"]["id"], "POST", {
+                "result": "confirmed", "relayed": True, "relayedBy": "测试",
+            })
+        self.assertEqual(status, 200, resolved)
+        status, done = self.request(
+            "/mission-tasks/%s" % task_id, "PATCH", {"status": "done"})
+        self.assertEqual(status, 200, done)
+        self.assertEqual(done["task"]["status"], "done")
+        self.request("/missions/%s" % mission["id"], "DELETE")
+
+    def test_anonymous_people_reads_are_rejected(self):
+        for path in ("/people", "/bindings", "/handoffs", "/tasks/task-x/who"):
+            status, _ = self.anon_request(path)
+            self.assertEqual(status, 401, path)
+
+    def test_agent_edit_propagates_to_conversation(self):
+        _, created = self.request("/agents", "POST", {
+            "managed": True, "name": "Huddle " + uuid.uuid4().hex[:6],
+            "role": "qa", "persona": "OLD-PERSONA", "autoReply": True,
+            "provider": "",
+        })
+        agent = created["agent"]
+        _, conv = self.request("/conversations", "POST", {
+            "kind": "direct", "memberIds": [agent["id"]],
+        })
+        conversation_id = conv["conversation"]["id"]
+        self.assertEqual(conv["conversation"]["members"][0]["persona"], "OLD-PERSONA")
+        status, patched = self.request("/agents/%s" % agent["id"], "PATCH", {
+            "persona": "NEW-PERSONA", "autoReply": False, "name": "Huddle v2",
+        })
+        self.assertEqual(status, 200, patched)
+        _, reloaded = self.request("/conversations/%s" % conversation_id)
+        member = reloaded["conversation"]["members"][0]
+        self.assertEqual(member["persona"], "NEW-PERSONA")
+        self.assertFalse(member["autoReply"])
+        self.assertEqual(member["name"], "Huddle v2")
+        self.request("/conversations/%s" % conversation_id, "DELETE")
+        self.request("/agents/%s" % agent["id"], "DELETE")
+
+    def test_auto_reply_false_is_not_selected_in_group(self):
+        _, created = self.request("/agents", "POST", {
+            "managed": True, "name": "Quiet " + uuid.uuid4().hex[:6],
+            "role": "qa", "persona": "quiet", "autoReply": False,
+            "provider": "",
+        })
+        agent = created["agent"]
+        _, conv = self.request("/conversations", "POST", {
+            "kind": "group", "title": "Quiet group", "memberIds": [agent["id"]],
+        })
+        conversation_id = conv["conversation"]["id"]
+        self.request("/conversations/%s/messages" % conversation_id, "POST", {
+            "senderId": "boss", "senderType": "boss", "type": "text",
+            "text": "这条不应该触发自动回复。",
+        })
+        time.sleep(1.5)
+        _, listing = self.request(
+            "/conversations/%s/messages?since=0" % conversation_id)
+        self.assertFalse(any(
+            m.get("senderType") == "agent" and (m.get("meta") or {}).get("chatReply")
+            for m in listing["messages"]))
+        self.request("/conversations/%s" % conversation_id, "DELETE")
+        self.request("/agents/%s" % agent["id"], "DELETE")
+
     def test_memory_api_and_search(self):
         status, created = self.request("/memories", "POST", {
             "title": "Rollback drill",

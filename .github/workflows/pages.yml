@@ -26,7 +26,7 @@ jobs:
       - name: Stage the static app
         run: |
           mkdir -p _site
-          cp -R index.html styles.css trace.css hiring.css external.css theme.css company.css update.css missions.css features.css memory.css usage.css code-workspace.css ai-setup.css logos.css mission-live.css demo-mode.css favicon.svg favicon.ico site.webmanifest sw.js starring.html starring.css workbench.html workbench.css assets src vendor _site/
+          cp -R index.html styles.css trace.css hiring.css external.css theme.css company.css update.css missions.css features.css memory.css usage.css code-workspace.css ai-setup.css logos.css mission-live.css demo-mode.css favicon.svg favicon.ico site.webmanifest sw.js starring.html starring.css workbench.html workbench.css team.html assets src vendor _site/
           mkdir -p _site/docs
           cp -R docs/media _site/docs/
       - uses: actions/upload-pages-artifact@v3

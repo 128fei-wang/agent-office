@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [1.60.0] - 2026-12-10
+
+### People ↔ assistant confirmation gate
+- **Team page**: `team.html` lists person→assistant bindings, pending/expired handoffs, and one-time confirmation-code entry. It reads the injected bridge URL and browser session, and computes pending counts from handoffs.
+- **Completion gate**: `PATCH /mission-tasks/<id>` blocks both `completed` and `done` while a handoff is pending/expired. The three automatic-run completion paths now block the task instead of writing `done`.
+- **TTL**: `resolve_handoff` rejects expired handoffs; `can_complete`, `who`, `list_handoffs` and `issue_code` expire them automatically. No manual sweep is required.
+- **Agent edits propagate**: persona, provider, autoReply and name changes update existing conversation member snapshots. Automatic group replies skip managed agents with `autoReply:false`; explicit @mentions and direct chats still work.
+- **Read boundary**: people, binding, handoff, who and confirmation reads require a browser session or agent identity.
+- **Hygiene**: people tests/page added to `scripts/check.sh`, CI syntax and Pages; duplicate `src/team.html` and the people backup are removed.
+- **Verified**: 304 Python tests; 143 Workbench checks; 73 real-bridge E2E checks; 42/42 browser pages; 3/3 clean-worktree rounds.
+
 ## [1.59.3] - 2026-12-10
 
 ### Stale snapshots cannot win
