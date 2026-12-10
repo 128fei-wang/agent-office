@@ -10,7 +10,7 @@
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.58.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.58.1-55d6c2.svg)
 
 > **Watch an AI team get work done.**<br>
 > Who's on it · How far · What shipped.
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.58.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.58.1</a>
 </p>
 
 A no-build, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, a Git worktree code workspace (diff / commit / push / PR), task delegation, real-time chat, bilingual UI, self-update, a left function navigation rail, one Workbench for group/DM chat and code sessions, day/night themes and a mobile layout.
@@ -88,7 +88,7 @@ python3 bridge.py          # external agent bridge on 127.0.0.1:8787
 
 ![Quick Start · one goal to begin](docs/screenshots/quick-start.png)
 
-![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png?v=1.58.0)
+![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png?v=1.58.1)
 
 | Office | Trace Lab |
 | --- | --- |

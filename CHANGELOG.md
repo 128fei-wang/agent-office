@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.58.1] - 2026-12-10
+
+### CI and stop hardening
+- **Never kill the bridge with the run**: `kill_run` rejects a recorded pgid that matches the bridge's own PID or process group, and catches stop/DB errors to return a JSON 500 instead of closing the connection.
+- **Regression**: fixes the v1.58.0 CI `RemoteDisconnected` in `test_code_run_interactive_terminal`. Clean-worktree full check remains **3/3 rounds**, each with **275** Python tests and **41/41** browser pages.
+
 ## [1.58.0] - 2026-12-10
 
 ### My Team is real now

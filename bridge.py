@@ -4712,19 +4712,25 @@ def kill_run(run_id):
     db_path = agentdb.default_db_path(STATE_DIR)
     if not db_path.exists():
         return 404, {"error": "no run database", "code": "no_db"}
-    conn = agentdb.connect(db_path)
+    conn = None
     try:
+        conn = agentdb.connect(db_path)
         run = agentdb.get_run(conn, run_id)
         if not run:
             return 404, {"error": "run not found", "code": "not_found"}
         if run["status"] not in ("queued", "running"):
             return 409, {"error": "run is not in flight (status=%s)" % run["status"],
                          "code": "not_running"}
-        pgid = run.get("session_pgid")
+        try:
+            pgid = int(run.get("session_pgid") or 0)
+        except (TypeError, ValueError):
+            pgid = 0
         signaled = False
-        if pgid:
+        # Never signal our own process group: a stale/reused pgid must not take
+        # the bridge down with the run it is trying to stop.
+        if pgid > 0 and pgid not in (os.getpid(), os.getpgrp()):
             try:
-                os.killpg(int(pgid), signal.SIGKILL)
+                os.killpg(pgid, signal.SIGKILL)
                 signaled = True
             except (ProcessLookupError, PermissionError, OSError):
                 signaled = False
@@ -4734,8 +4740,13 @@ def kill_run(run_id):
                            "pgid": pgid, "signaled": signaled})
         return 200, {"ok": True, "runId": run_id, "status": "failed",
                      "failReason": "killed", "signaled": signaled}
+    except Exception as exc:
+        print("kill run failed: " + str(exc)[:300], file=sys.stderr)
+        return 500, {"error": "could not stop run: " + str(exc)[:300],
+                     "code": "kill_failed"}
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 FILE_LIST_LIMIT = 400

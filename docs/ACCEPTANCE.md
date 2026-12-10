@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.58.0 · 更新：2026-12-10
+> 版本：1.58.1 · 更新：2026-12-10
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,11 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.58.1 验收证据（2026-12-10）
+
+- **CI 稳定性**：`kill_run` 现在拒绝向 bridge 自身进程组发送 SIGKILL；SQLite/停止过程中的异常会返回明确的 500 JSON，而不是直接断开连接。修复 v1.58.0 CI 中 `test_code_run_interactive_terminal` 的 `RemoteDisconnected`。
+- **回归**：干净 worktree `ROUNDS=3 JOBS=2` → **3/3 轮通过**，每轮 **275** 个 Python 测试、**41/41** 浏览器页面；`dev-workbench` 137 项、真实 bridge E2E 70 项。
 
 ## 1.58.0 验收证据（2026-12-10）
 
