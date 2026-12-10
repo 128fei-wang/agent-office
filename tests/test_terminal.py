@@ -68,6 +68,11 @@ class TerminalManagerTest(unittest.TestCase):
         self.assertEqual([s["id"] for s in self.manager.list("run-two")], [first.id])
         self.assertFalse(self.manager.stop("run-two", second.id))
 
+    def test_tree_pids_never_returns_pid_zero(self):
+        session = terminal.PtySession.__new__(terminal.PtySession)
+        session._pid = 0
+        self.assertEqual(session._tree_pids(), [])
+
     def test_rejects_missing_worktree(self):
         with self.assertRaises(terminal.TerminalError) as ctx:
             self.manager.start("run-three", str(Path(self.tmp.name) / "missing"))

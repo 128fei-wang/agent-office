@@ -274,6 +274,8 @@ class PtySession:
         behind and keeps the PTY slave open. macOS ``ps sess`` reports 0 for
         these processes, so walk the parent/child tree instead.
         """
+        if self._pid <= 0:
+            return []
         try:
             out = subprocess.run(
                 ["ps", "-axo", "pid=,ppid="], capture_output=True,
@@ -296,15 +298,17 @@ class PtySession:
                 seen.add(pid)
                 pids.append(pid)
                 stack.extend(children.get(pid, []))
-            return [pid for pid in pids if pid != os.getpid()]
+            return [pid for pid in pids if pid > 0 and pid != os.getpid()]
         except (OSError, subprocess.SubprocessError):
-            return [self._pid]
+            return [self._pid] if self._pid > 0 else []
 
     def stop(self):
         with self._lock:
             if not self._alive:
                 return False
         for pid in self._tree_pids():
+            if pid <= 0 or pid == os.getpid():
+                continue
             try:
                 os.kill(pid, signal.SIGTERM)
             except (ProcessLookupError, PermissionError, OSError):
@@ -315,6 +319,8 @@ class PtySession:
                     return
                 time.sleep(0.1)
             for pid in self._tree_pids():
+                if pid <= 0 or pid == os.getpid():
+                    continue
                 try:
                     os.kill(pid, signal.SIGKILL)
                 except (ProcessLookupError, PermissionError, OSError):
@@ -325,6 +331,8 @@ class PtySession:
 
     def force_kill(self):
         for pid in self._tree_pids():
+            if pid <= 0 or pid == os.getpid():
+                continue
             try:
                 os.kill(pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError, OSError):

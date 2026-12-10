@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.59.1] - 2026-12-10
+
+### PTY stop safety
+- **Never signal PID 0**: `_tree_pids()` now returns no PIDs when a session has an invalid PID, and every kill loop rejects PID 0 and the bridge's own PID. Previously an invalid session could enumerate most of the system and signal the bridge's process group while stopping a terminal.
+- **Regression test** `test_tree_pids_never_returns_pid_zero` reproduces the 500+ PID list and asserts the empty result. Fixes the v1.59.0 CI terminal-stop `RemoteDisconnected`.
+- **Verified**: 276 Python tests; 143 Workbench checks; 73 real-bridge E2E checks; 41/41 browser pages; 3/3 clean-worktree rounds.
+
 ## [1.59.0] - 2026-12-10
 
 ### Workbench preferences and first-run path
