@@ -96,6 +96,7 @@ class WorkbenchTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, js)
         self.assertTrue((ROOT / "dev-workbench.html").exists())
+        self.assertTrue((ROOT / "dev-merge-e2e.html").exists())
         for asset in ("xterm.js", "xterm.css", "addon-fit.js", "LICENSE"):
             self.assertTrue((ROOT / "vendor" / "xterm" / asset).exists(), asset)
 
@@ -110,6 +111,8 @@ class WorkbenchTest(unittest.TestCase):
                        ".wb-search-result", ".wb-drawer", ".wb-group-members",
                        ".wb-emoji-menu", ".wb-drop-zone", ".wb-reaction",
                        ".wb-edit-box", ".wb-conv-tombstone", ".wb-group-kind",
+                       "overflow-wrap: anywhere",
+                       "grid-template-columns: minmax(0, 1fr) !important",
                        "@media (max-width: 720px)"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, css)

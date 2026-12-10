@@ -51,7 +51,7 @@ required=(
   missions.py tests/test_missions.py tests/test_context.py tests/test_isolation.py tests/test_runner.py
   dev-check.html dev-paths.html dev-consistency.html dev-actions.html dev-chat.html
   dev-fx.html dev-audit.html dev-tracelab.html dev-hiring.html dev-external.html
-  dev-delegation.html dev-theme.html dev-company.html dev-i18n.html
+  dev-delegation.html dev-theme.html dev-company.html dev-i18n.html dev-merge-e2e.html
   dev-update.html dev-update-manual.html dev-missions.html dev-features.html dev-usage.html dev-memory.html dev-code.html dev-ai-setup.html dev-mission-live.html dev-demo-mode.html dev-activity.html dev-guide.html dev-onboarding.html dev-performance.html dev-brand.html
   code_workspace.py terminal.py tests/test_local_agents.py tests/test_quickstart.py tests/test_workbench.py tests/test_terminal.py tests/test_bridge.py tests/test_bridge_paths.py tests/test_global_check.py tests/test_updater.py tests/test_verification.py tests/test_execution.py tests/test_evidence.py tests/test_pricing.py tests/test_agent_connect.py tests/test_clawchat_migrate.py tests/test_native_coder.py providers.example.json docs/CLAWCHAT_MIGRATION.md docs/CODE_WORKSPACE.md docs/PRODUCT_STRATEGY.md docs/WORKBENCH.md
   assets/logos/openai.svg assets/logos/claude.svg assets/logos/workbuddy.svg assets/logos/doubao-mark.svg

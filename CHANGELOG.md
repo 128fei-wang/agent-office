@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [1.57.1] - 2026-12-10
+
+### Fixed from the real-data audit
+- **Long text/URLs no longer overflow**: conversation Markdown, user text, links and inline code now wrap anywhere, so long GitHub links and reports stay inside the chat pane on desktop and mobile.
+- **Narrow layouts no longer keep the desktop split grid**: the mobile grid collapse is enforced in CSS, so resizing a desktop Workbench below 1020px or opening it on a phone does not leave a clipped half-width chat pane.
+- **Clearing the global search returns to the latest message**: after jumping to an old search result, emptying the sidebar search clears the focus window instead of leaving the chat stranded.
+- **Rail unread badge verified against a real bridge**: the single 工作台 entry reads real unread counts with the browser session; the test now covers an actual unread group.
+
+### New real-bridge E2E
+- `dev-merge-e2e.html` drives the actual office → Workbench click path with an isolated bridge: create groups, send, edit, react, reload, tombstone-delete, cross-conversation search, group rename/member save, deep links (`?new`, `?dm`, `?conv&msg`), Mission Control → Workbench and mobile width. **46 checks**.
+- `dev-workbench.html` → **134 checks**, adding long-URL wrapping and single-column mobile grid assertions.
+- Browser suite → **41 logical pages**; the new page is classified as a serial bridge page.
+
+### Verified
+- Python: **273 tests**, `OK (skipped=1)`.
+- Full browser: **41/41** logical pages; `ROUNDS=3 JOBS=2 bash scripts/deep-check.sh` → **3/3 rounds passed**.
+- CI now annotates failing test names and tracebacks, after a flaky PTY test made the v1.57.0 build red.
+
+### Still not Orca-complete
+- Message branching/revision comparison, group avatar/announcement and member roles remain open.
+
 ## [1.57.0] - 2026-12-10
 
 ### One function: group messages + Workbench

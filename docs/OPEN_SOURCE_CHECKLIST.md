@@ -28,7 +28,7 @@
 4. Add topics:
    `agents`, `multi-agent`, `observability`, `llm`, `agentops`, `opentelemetry`, `simulation`, `pixel-art`, `local-first`, `one-person-company`, `group-chat`, `i18n`, `nvidia-nim`, `clawchat`.
 5. Upload `assets/brand/og-image.png` as the social preview (or `docs/screenshots/office.jpg` for a product screenshot).
-6. Tag releases and publish notes from `CHANGELOG.md` (currently `v1.57.0`).
+6. Tag releases and publish notes from `CHANGELOG.md` (currently `v1.57.1`).
 7. Enable Issues and Discussions (recommended).
 8. Enable GitHub Pages with **Source: GitHub Actions** if you want a live UI demo
    (the static office works; external-agent pairing needs a local bridge).

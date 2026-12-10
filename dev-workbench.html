@@ -34,6 +34,7 @@
     $('[data-wb-conv="conv-demo"]').click();await wait(450);
     check('conversation opens',api.state.activeType==='conv'&&/PO box|29 passed/.test($('#wbThread').textContent||''));
     check('conversation composer',/^Message checkout-flow/.test($('#wbDraft').placeholder||''));
+    check('thread wraps long urls',$('#wbThread').scrollWidth<=$('#wbThread').clientWidth+2,'scroll='+$('#wbThread').scrollWidth+' client='+$('#wbThread').clientWidth);
     check('conversation members',/Claude Code/.test($('#wbConvInfo').textContent||''));
     check('related run button',!$('#wbRelatedBtn').hidden);
     check('conversation quote rendered',/修复结账页 PO box 校验/.test(($('.wb-conv-quote-msg')||{}).textContent||''));
@@ -247,6 +248,7 @@
     check('mobile views visible',w.getComputedStyle($('#wbMobileViews')).display!=='none');
     $('[data-wb-mobile="chat"]').click();await wait(150);
     check('mobile chat shown',w.getComputedStyle($('#wbChat')).display!=='none'&&w.getComputedStyle($('#wbViewPane')).display==='none');
+    check('mobile grid is single column',!/6px/.test(w.getComputedStyle($('#wbWork')).gridTemplateColumns),w.getComputedStyle($('#wbWork')).gridTemplateColumns);
     $('[data-wb-mobile="terminal"]').click();await wait(250);
     check('mobile terminal shown',w.getComputedStyle($('#wbViewPane')).display!=='none'&&w.getComputedStyle($('#wbChat')).display==='none');
     if(w.getComputedStyle($('#wbFilesPanel')).display==='none'){$('#wbFilesBtn').click();await wait(120);}

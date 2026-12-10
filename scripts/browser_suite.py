@@ -46,7 +46,7 @@ SMOKE_PAGES = [
 BRIDGE_PAGES = {
     "dev-ai-setup.html", "dev-audit.html", "dev-chat.html", "dev-company.html",
     "dev-delegation.html", "dev-external.html", "dev-features.html",
-    "dev-memory.html", "dev-missions.html", "dev-usage.html",
+    "dev-merge-e2e.html", "dev-memory.html", "dev-missions.html", "dev-usage.html",
 }
 PASS_TITLES = {"PASS", "CLEAN", "DEBUG"}
 

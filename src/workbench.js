@@ -342,7 +342,7 @@
           text: "修复结账页 PO box 校验，补一个回归测试。" } } },
       { id: "cmsg-4", seq: 4, conversationId: "conv-demo", senderId: "claude", senderType: "agent",
         senderName: "Claude Code", type: "report",
-        text: "**汇报**\n\n- 已完成：PO box 校验\n- 测试：29 passed\n- 风险：无\n- diff 已就绪，等待审核。",
+        text: "**汇报**\n\n- 已完成：PO box 校验\n- 测试：29 passed\n- 风险：无\n- diff 已就绪，等待审核。\n\n参考：https://github.com/example/checkout-flow/releases/tag/v2026.12.10-build-abcdef1234567890",
         createdAt: at(90000), attachments: [
           { id: "art-demo-1", name: "validators.diff", mime: "text/plain",
             size: 2048, kind: "document", url: "/files/art-demo-1/raw" }
@@ -945,6 +945,12 @@
       state.globalResults = [];
       state.globalSearching = false;
       state.projectsKey = "";
+      if (state.convFocusId) {
+        state.convFocusId = "";
+        state.convFocusKey = "";
+        state.lastChatKey = "";
+        renderConversationChat();
+      }
       renderSidebar();
       return;
     }
