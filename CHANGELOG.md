@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.67.2] - 2026-12-14
+
+### Accept commits the winning run
+- Accepting a task now commits the winning worktree (`merge_run`) before marking it done; a failed commit rejects acceptance instead of reporting a false completion.
+- The committed runner run releases its expected-path reservation, so sequential tasks can use the same files.
+- Verified with two real sequential tasks in the same workspace and paths: A added multiply, B added divide; both reviewed, accepted and committed.
+
 ## [1.67.1] - 2026-12-14
 
 ### Real-task fixes

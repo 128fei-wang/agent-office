@@ -1,6 +1,6 @@
 # Apple-style navigation and layout (1.65)
 
-Status: planned, implemented in 1.67.1. This document records the reference study and the rules the rebuild follows. It is not a claim that the product is an Apple app; it is a macOS-native feel for a local, zero-build web app.
+Status: planned, implemented in 1.67.2. This document records the reference study and the rules the rebuild follows. It is not a claim that the product is an Apple app; it is a macOS-native feel for a local, zero-build web app.
 
 ## Reference study
 

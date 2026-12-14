@@ -6145,6 +6145,38 @@ class Handler(BaseHTTPRequestHandler):
                                     "dispatches": started}, 201)
                     return
                 if action == "accept":
+                    current = ORCHESTRATION._task(task_id)
+                    if not current:
+                        self.send_json({"error": "task not found", "code": "not_found"}, 404)
+                        return
+                    requested = str(body.get("dispatchId") or "")
+                    completed = [d for d in ORCHESTRATION._all_dispatches()
+                                 if d["taskId"] == task_id and d["status"] == "completed"]
+                    winner = next((d for d in completed if d["id"] == requested), None)
+                    if not winner:
+                        winner = completed[-1] if completed else None
+                    merge_commit = ""
+                    if winner and winner.get("codeRunId") and CODE_WORKSPACES:
+                        try:
+                            code_run = CODE_WORKSPACES.get_run(winner["codeRunId"])
+                            runner_id = str(code_run.get("runnerRunId") or "")
+                            status = str(code_run.get("status") or "")
+                            if runner_id and status == "waiting_approval":
+                                code, payload = merge_run(runner_id)
+                                if code != 200:
+                                    self.send_json({
+                                        "error": "could not commit the accepted run: " +
+                                                 str(payload.get("error") or "merge failed")[:300],
+                                        "code": payload.get("code") or "merge_failed",
+                                        "detail": payload,
+                                    }, code if code in (400, 403, 404, 409) else 500)
+                                    return
+                                merge_commit = str(payload.get("mergeCommit") or "")
+                        except Exception as exc:
+                            self.send_json({
+                                "error": "could not settle the accepted run: " + str(exc)[:300],
+                                "code": "merge_failed"}, 500)
+                            return
                     task = ORCHESTRATION.accept_task(
                         task_id, str(body.get("dispatchId") or ""), body)
                     for row in task.get("dispatches") or []:
@@ -6159,7 +6191,7 @@ class Handler(BaseHTTPRequestHandler):
                                 kill_run(run["runnerRunId"])
                         except Exception:
                             pass
-                    self.send_json({"task": task})
+                    self.send_json({"task": task, "mergeCommit": merge_commit})
                     return
                 if action == "gates":
                     gate = ORCHESTRATION.create_gate(task_id, body)

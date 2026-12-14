@@ -306,6 +306,10 @@ class OrchestrationStore:
             out.sort(key=lambda row: (row.get("order", 0), row["createdAt"]))
             return [self.public_task(t) for t in out]
 
+    def _all_dispatches(self):
+        with self.lock:
+            return list(self.data["dispatches"])
+
     def active_dispatches(self, run_id):
         with self.lock:
             return [d for d in self.data["dispatches"]

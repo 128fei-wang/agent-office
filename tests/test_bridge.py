@@ -795,6 +795,12 @@ class BridgeTest(unittest.TestCase):
                 self.request("/orchestration/tasks/%s/accept" % task["id"], "POST", {})
         _, final = self.request("/orchestration/runs/%s" % run_id)
         self.assertEqual(final["run"]["status"], "done")
+        for dispatch in final.get("dispatches") or []:
+            if not dispatch.get("codeRunId"):
+                continue
+            _, code_run = self.request("/code/runs/%s" % dispatch["codeRunId"])
+            self.assertEqual(code_run["run"]["status"], "done",
+                             code_run)
         self.request("/orchestration/runs/%s" % run_id, "DELETE")
 
     def test_concurrent_idempotent_mission_creates_one(self):

@@ -37,4 +37,4 @@ Orca feels flexible because it gives an open workspace with tools. The old Agent
 
 - Direction chosen (this document).
 - Lane F in OPEN_WORK.md.
-- Built in 1.67.1: `work.html` uses real orchestration data, auto-plans new runs and hands off to Workbench.
+- Built in 1.67.2: `work.html` uses real orchestration data, auto-plans new runs and hands off to Workbench.
