@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.62.0] - 2026-12-14
+
+### Worker callbacks, race and gates
+- **Explicit worker reports**: each dispatch gets a one-time token injected as `AGENT_OFFICE_ORCH_TOKEN`; workers can POST `done` (succeeded/failed) or `ask` (opens a decision gate). If they do not report, the runner/code-run settlement remains the fallback.
+- **Race**: a run can store a second agent command; a task can start two dispatches in separate worktrees, inspect each diff, and accept one result; losers are superseded and stopped.
+- **Gate UI**: worker questions render on the task card; accepting is blocked until the gate is resolved.
+- **Stop/diff**: active dispatches can be stopped; completed diffs are expandable in the panel.
+- **Verified**: 314 Python tests; 149 Workbench checks; 73 real-bridge E2E; 42/42 browser pages; 3/3 clean-worktree rounds.
+- **Remaining**: nested workers, remote/mobile, per-dispatch tool policy, tool-call ledger.
+
 ## [1.61.0] - 2026-12-14
 
 ### Multi-agent orchestration P0

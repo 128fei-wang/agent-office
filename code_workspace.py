@@ -385,6 +385,12 @@ class CodeWorkspaceStore:
             env["AGENT_OFFICE_WORKSPACE"] = str(repo)
             if test_command:
                 env["AGENT_OFFICE_TEST_COMMAND"] = test_command
+            extra_env = body.get("env")
+            if isinstance(extra_env, dict):
+                for key, value in extra_env.items():
+                    key = str(key)
+                    if re.match(r"^AGENT_OFFICE_[A-Z0-9_]+$", key):
+                        env[key] = str(value)[:4000]
             try:
                 with open(log_path, "wb") as log:
                     proc = subprocess.Popen(

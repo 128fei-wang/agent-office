@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.61.0 · 更新：2026-12-14
+> 版本：1.62.0 · 更新：2026-12-14
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -12,7 +12,7 @@
 | 功能/工具 | 9.3 | 9.8 | 任务、讨论、审批、模型调用、记忆、群聊、MCP、外部 Agent、升级、跨平台测试执行、证据回执、价格表、MCP HMAC 签名、Workbench 三栏工作区/多终端/文件树/群聊附件/引用/审批/置顶/消息搜索/群设置/建群/增删成员/跨群搜索/消息修订与墓碑删除/emoji 回应，以及单一工作台入口（不再有独立 ChatHub）已打通；公钥身份签名仍缺 |
 | UI/布局/动画 | 9.5 | 9.8 | Workbench 按 Orca 三栏工作区重建：项目/会话侧栏、会话页签、Chat+终端分屏、文件树、浅色/深色主题与移动端单栏均已验收 |
 | 数据可信 | 8.8 | 9.8 | Token 和成本来自真实 provider 响应与用户价格表，交付文件有哈希/语法证据，汇报有本机 HMAC 回执与哈希链；价格表由用户维护，外部公钥身份和独立复核未完成 |
-| 工程/安全 | 8.2 | 9.8 | 313 个 Python 测试（1 个按环境跳过）、42 个浏览器自检页（14 项 smoke 含品牌页）、PTY/文件接口仅浏览器会话且文件路径限制在 run worktree、Linux CI 沙箱与 Windows 兼容 job 由 CI 覆盖；bridge 仍是大型单文件，未做多租户，TLS 为可选 |
+| 工程/安全 | 8.2 | 9.8 | 314 个 Python 测试（1 个按环境跳过）、42 个浏览器自检页（14 项 smoke 含品牌页）、PTY/文件接口仅浏览器会话且文件路径限制在 run worktree、Linux CI 沙箱与 Windows 兼容 job 由 CI 覆盖；bridge 仍是大型单文件，未做多租户，TLS 为可选 |
 | 品牌/安装面 | 9.2 | 9.8 | 像素标识、字标、favicon、Apple touch、PWA（any/maskable + 网络直通 SW）、OG/Twitter、macOS ICNS、Windows ICO 全部本地打包；GitHub 社交预览仍需手动上传 |
 | 生产执行 | 7.7 | 9.8 | macOS seatbelt 已实测；Linux bubblewrap 已在 GitHub CI 实跑 19 项（含 Node --test）；支持 Python unittest/pytest、Node 和允许列表自定义命令；Windows 原生沙箱仍无、公钥身份仍未做 |
 | **综合（Agent 控制台）** | **9.1** | **9.8** | 产品形态、可视化、品牌识别和任务闭环已到可演示/可试用水平 |
@@ -59,6 +59,15 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.62.0 验收证据（2026-12-14）
+
+- **Worker 回调**：dispatch 创建时生成一次性 token，通过环境变量注入 worker；`POST /orchestration/dispatches/<id>/done` 记录 succeeded/failed，`/ask` 打开 gate 并阻塞验收；worker 不上报时仍由 runner/code run 结算。
+- **Race 与择优**：运行可配置第二个 Agent 命令；任务「对比 2 个」并行启动两个 worktree；每个 completed dispatch 可「选此结果」，其余被让位并停止。
+- **Gate UI**：worker ask 的问题和选项显示在任务卡；选择后写入 gate，任务才可验收。
+- **Diff/停止**：dispatch 可展开 diff，可停止运行中的 worker。
+- **测试**：Python **314** 项；`dev-workbench` 149 项；真实 bridge E2E 73 项；浏览器 42/42 页；干净 worktree 3/3 轮。
+- **仍未做**：嵌套 worker、远程/手机、per-dispatch 工具白名单、工具调用账本。
 
 ## 1.61.0 验收证据（2026-12-14）
 

@@ -152,6 +152,7 @@ class OrchestrationStore:
                 "objective": objective,
                 "workspaceId": workspace_id,
                 "agentCmd": _text(body.get("agentCmd"), 4000),
+                "raceCmd": _text(body.get("raceCmd"), 4000),
                 "agentName": _text(body.get("agentName"), 80) or "worker",
                 "executor": "native" if body.get("executor") == "native" else "cli",
                 "providerId": _text(body.get("providerId"), 80) or "nvidia",
@@ -188,6 +189,8 @@ class OrchestrationStore:
                 run["agentName"] = _text(body.get("agentName"), 80) or "worker"
             if "agentCmd" in body:
                 run["agentCmd"] = _text(body.get("agentCmd"), 4000)
+            if "raceCmd" in body:
+                run["raceCmd"] = _text(body.get("raceCmd"), 4000)
             run["updatedAt"] = _now()
             self._save()
             return self.public_run(run)
@@ -334,6 +337,9 @@ class OrchestrationStore:
                 "startedAt": _now(),
                 "endedAt": "",
                 "race": bool(body.get("race")),
+                "token": secrets.token_hex(24),
+                "workerOutcome": "",
+                "workerSummary": "",
             }
             self.data["dispatches"].append(dispatch)
             task["dispatchIds"].append(dispatch["id"])
@@ -386,6 +392,8 @@ class OrchestrationStore:
                 return None
             if dispatch["status"] in DISPATCH_TERMINAL:
                 return self.public_dispatch(dispatch)
+            if dispatch.get("workerOutcome") == "failed" and status == "completed":
+                status = "failed"
             dispatch["status"] = status
             dispatch["endedAt"] = _now()
             dispatch["codeRunId"] = str(code_run.get("id") or dispatch.get("codeRunId") or "")
@@ -427,6 +435,8 @@ class OrchestrationStore:
             task = self._task(task_id)
             if not task:
                 raise OrchestrationError("task not found", "not_found", 404)
+            if task.get("gateOpen"):
+                raise OrchestrationError("task has an open gate", "gate_open", 409)
             candidates = [d for d in self.data["dispatches"]
                           if d["taskId"] == task_id and d["status"] == "completed"]
             if not candidates:
@@ -473,6 +483,47 @@ class OrchestrationStore:
             "executor": old.get("executor"), "providerId": old.get("providerId"),
             "testCommand": old.get("testCommand"), "base": old.get("base"),
         })
+
+    def report_worker(self, dispatch_id, outcome, summary=""):
+        with self.lock:
+            dispatch = self._dispatch(dispatch_id)
+            if not dispatch:
+                raise OrchestrationError("dispatch not found", "not_found", 404)
+            if dispatch["status"] in DISPATCH_TERMINAL:
+                raise OrchestrationError("dispatch is already settled",
+                                         "dispatch_settled", 409)
+            if outcome not in ("succeeded", "failed"):
+                raise OrchestrationError("outcome must be succeeded or failed",
+                                         "bad_outcome")
+            dispatch["workerOutcome"] = outcome
+            dispatch["workerSummary"] = _text(summary, 4000)
+            self._message(dispatch["runId"], dispatch["taskId"], dispatch_id,
+                          "worker_done", "Worker reported " + outcome,
+                          dispatch["workerSummary"] or outcome)
+            if outcome == "failed":
+                dispatch["status"] = "failed"
+                dispatch["error"] = dispatch["workerSummary"] or "worker failed"
+                task = self._task(dispatch["taskId"])
+                if task:
+                    task["status"] = "failed"
+            self._save()
+            return self.public_dispatch(dispatch)
+
+    def worker_ask(self, dispatch_id, question, options=None):
+        with self.lock:
+            dispatch = self._dispatch(dispatch_id)
+            if not dispatch:
+                raise OrchestrationError("dispatch not found", "not_found", 404)
+            task = self._task(dispatch["taskId"])
+            if not task:
+                raise OrchestrationError("task not found", "not_found", 404)
+            gate = self.create_gate(task["id"], {
+                "question": question, "options": options or [],
+            })
+            self._message(dispatch["runId"], task["id"], dispatch_id,
+                          "question", "Worker question", question)
+            self._save()
+            return gate
 
     # --------------------------------------------------------------- gates
     def create_gate(self, task_id, body):
@@ -563,6 +614,7 @@ class OrchestrationStore:
         if not dispatch:
             return None
         out = dict(dispatch)
+        out.pop("token", None)
         if not include_diff:
             out["diff"] = ""
             out["tests"] = ""

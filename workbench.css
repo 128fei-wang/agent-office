@@ -1900,3 +1900,10 @@ body.conv-mode .wb-mobile-views { display: none; }
   .wb-orch-side { padding: 0 0 10px; border-right: 0; border-bottom: 1px solid var(--wb-border); }
   .wb-orch-main { max-height: none; }
 }
+.wb-orch-diffbox { margin-top: 5px; }
+.wb-orch-diffbox summary { cursor: pointer; color: var(--wb-blue); font-size: 9.5px; }
+.wb-orch-diffbox pre { max-height: 180px; margin: 5px 0 0; padding: 6px; overflow: auto; border: 1px solid var(--wb-border); border-radius: 5px; background: var(--wb-bg); color: var(--wb-muted); font: 9px/1.45 var(--wb-mono); white-space: pre-wrap; }
+.wb-orch-gate { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 6px; padding: 6px 8px; border: 1px solid rgba(217,119,6,.3); border-radius: 6px; background: rgba(217,119,6,.06); color: var(--wb-muted); font-size: 10px; }
+.wb-orch-gate b { color: var(--wb-text); }
+.wb-orch-gate span { flex: 1; min-width: 120px; }
+.wb-orch-gate button { height: 23px; padding: 0 7px; border: 1px solid var(--wb-border); border-radius: 5px; background: var(--wb-bg); color: var(--wb-text); font-size: 9px; }

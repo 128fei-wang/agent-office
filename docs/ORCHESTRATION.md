@@ -1,4 +1,4 @@
-# 多 Agent 编排（1.61 P0）
+# 多 Agent 编排（1.62）
 
 入口：Workbench 左侧「🧭 编排」。
 
@@ -57,15 +57,16 @@ POST /orchestration/dispatches/<id>/stop | /retry
 POST /orchestration/runs/<id>/messages
 ```
 
-## P0 的诚实边界
+## Worker 回调 / Race / Gate（1.62）
 
-已做：Run/Task/Dispatch/Inbox、依赖 DAG、2–4 并发、独立 worktree、验收后解锁、失败重试、race API、gate API、Workbench 面板。
+- worker 环境里有 `AGENT_OFFICE_ORCH_DISPATCH`、`AGENT_OFFICE_ORCH_TOKEN`、`AGENT_OFFICE_BRIDGE_URL`；可以 POST `/done` 或 `/ask`。不上报时仍由 runner 结算。
+- 运行可以配置第二个 Agent 命令；任务「对比 2 个」会启动两个 worktree，完成后逐个看 diff，「选此结果」选择一个，其余停止/让位。
+- worker ask 会打开 gate，任务卡显示问题和选项；未解决前不能验收。
+- dispatch 可展开 diff、可停止。
 
-还没做（P1/P2）：
+## 还没做
 
-- Worker 显式 `worker_done` / `ask` 回调；P0 以 runner 进程结束和 code run 状态结算。
-- Race 的 Workbench 并排 diff 选择和“选一个合并”交互；API 已有，UI 还没有。
-- 嵌套 worker、远程/SSH、手机、Slack/Linear/GitHub bot。
+- 嵌套 worker、远程/SSH/手机、Slack/Linear/GitHub bot。
 - per-dispatch 工具白名单和工具调用账本。
 
 这些没有伪装成已完成。

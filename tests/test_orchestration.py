@@ -66,6 +66,28 @@ class OrchestrationStoreTest(unittest.TestCase):
             self.store.add_task(run["id"], {"title": "A", "deps": ["otask-missing"]})
         self.assertEqual(raised.exception.code, "bad_dependency")
 
+    def test_worker_report_and_ask(self):
+        run = self.make_run()
+        task = self.store.add_task(run["id"], {"title": "A"})
+        dispatch = self.store.create_dispatch(task["id"])
+        reported = self.store.report_worker(dispatch["id"], "succeeded", "done it")
+        self.assertEqual(reported["workerOutcome"], "succeeded")
+        settled = self.store.settle_dispatch(dispatch["id"], "completed", {
+            "id": "cr-1", "diff": "x", "claim": {"summary": "done"},
+        })
+        self.assertEqual(settled["status"], "completed")
+        self.assertEqual(self.store._task(task["id"])["status"], "review")
+
+        asked = self.store.create_dispatch(task["id"], {"race": True})
+        gate = self.store.worker_ask(asked["id"], "ship?", ["yes", "no"])
+        self.assertTrue(self.store._task(task["id"])["gateOpen"])
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.accept_task(task["id"])
+        self.assertEqual(raised.exception.code, "gate_open")
+        self.store.resolve_gate(gate["id"], "yes")
+        accepted = self.store.accept_task(task["id"])
+        self.assertEqual(accepted["status"], "done")
+
     def test_gate_blocks_ready_and_resolves(self):
         run = self.make_run()
         task = self.store.add_task(run["id"], {"title": "A"})

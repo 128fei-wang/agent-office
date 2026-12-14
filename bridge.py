@@ -281,6 +281,7 @@ if code_workspace_module:
         CODE_WORKSPACES = code_workspace_module.CodeWorkspaceStore(STATE_DIR)
     except Exception as exc:
         print("Code Workspace disabled: " + str(exc)[:300], file=sys.stderr)
+BRIDGE_BASE_URL = os.environ.get("AGENT_OFFICE_BRIDGE_URL") or "http://127.0.0.1:8787"
 ORCHESTRATION = None
 if orchestration_module:
     try:
@@ -2056,13 +2057,22 @@ def _orchestration_prompt(run, task, dispatch):
         "规格：\n" + (task.get("spec") or "") + "\n\n"
         "边界：只修改当前 worktree；不要 push、merge、reset --hard 或改主分支。"
         "完成后说明改了哪些文件、如何验证、还有什么风险。"
-        "如果任务无法完成，直接说明缺什么条件，不要伪造完成。"
+        "如果任务无法完成，直接说明缺什么条件，不要伪造完成。\n\n"
+        "worker 回调（可选，环境变量已注入）：\n"
+        "  完成：curl -s -X POST \"$AGENT_OFFICE_BRIDGE_URL/orchestration/dispatches/"
+        "$AGENT_OFFICE_ORCH_DISPATCH/done\" "
+        "-H \"Content-Type: application/json\" "
+        "-H \"X-Orchestration-Token: $AGENT_OFFICE_ORCH_TOKEN\" "
+        "-d '{\"outcome\":\"succeeded\",\"summary\":\"...\"}'\n"
+        "  提问：同路径 /ask，body {\"question\":\"...\"}。"
+        "不上报也可以，进程结束会按 runner 结果结算。\n"
     )
 
 
-def _start_orchestration_worker(dispatch):
+def _start_orchestration_worker(dispatch, base_url=""):
     if not ORCHESTRATION or not CODE_WORKSPACES:
         raise ValueError("orchestration or code workspace is not available")
+    private = ORCHESTRATION._dispatch(dispatch["id"]) or dispatch
     run = ORCHESTRATION._run(dispatch["runId"])
     task = ORCHESTRATION._task(dispatch["taskId"])
     if not run or not task:
@@ -2077,6 +2087,13 @@ def _start_orchestration_worker(dispatch):
         "permission": "review",
         "testCommand": dispatch.get("testCommand") or run.get("testCommand") or "",
         "base": dispatch.get("base") or run.get("base") or "",
+        "env": {
+            "AGENT_OFFICE_BRIDGE_URL": base_url or BRIDGE_BASE_URL,
+            "AGENT_OFFICE_ORCH_DISPATCH": dispatch["id"],
+            "AGENT_OFFICE_ORCH_TASK": dispatch["taskId"],
+            "AGENT_OFFICE_ORCH_RUN": dispatch["runId"],
+            "AGENT_OFFICE_ORCH_TOKEN": str(private.get("token") or ""),
+        },
     }
     code_run = CODE_WORKSPACES.start_run(run["workspaceId"], body)
     ORCHESTRATION.attach_code_run(dispatch["id"], code_run)
@@ -5689,6 +5706,51 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_json({"error": "not found"}, 404)
 
+    def handle_orchestration_worker(self, path, body):
+        if not ORCHESTRATION:
+            self.send_json({"error": "orchestration is not available",
+                            "code": "no_orchestration"}, 503)
+            return
+        parts = [part for part in path.split("/") if part]
+        if len(parts) != 4 or parts[1] != "dispatches":
+            self.send_json({"error": "not found"}, 404)
+            return
+        dispatch_id, action = parts[2], parts[3]
+        dispatch = ORCHESTRATION._dispatch(dispatch_id)
+        if not dispatch:
+            self.send_json({"error": "dispatch not found"}, 404)
+            return
+        supplied = (self.headers.get("X-Orchestration-Token") or "").strip()
+        if not supplied or not hmac.compare_digest(
+                supplied, str(dispatch.get("token") or "")):
+            self.send_json({"error": "invalid worker token",
+                            "code": "unauthorized"}, 403)
+            return
+        try:
+            if action == "done":
+                outcome = str(body.get("outcome") or "succeeded").strip().lower()
+                result = ORCHESTRATION.report_worker(
+                    dispatch_id, outcome, body.get("summary") or "")
+                if outcome == "failed" and dispatch.get("codeRunId") and CODE_WORKSPACES:
+                    try:
+                        run = CODE_WORKSPACES.get_run(dispatch["codeRunId"])
+                        if run.get("runnerRunId"):
+                            kill_run(run["runnerRunId"])
+                    except Exception:
+                        pass
+                self.send_json({"ok": True, "dispatch": result})
+                return
+            if action == "ask":
+                gate = ORCHESTRATION.worker_ask(
+                    dispatch_id, body.get("question") or "", body.get("options"))
+                self.send_json({"ok": True, "gate": gate,
+                                "status": "pending_decision"}, 202)
+                return
+        except orchestration_module.OrchestrationError as exc:
+            self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+            return
+        self.send_json({"error": "not found"}, 404)
+
     def handle_orchestration_post(self, path, body):
         if not ORCHESTRATION:
             self.send_json({"error": "orchestration is not available",
@@ -5722,7 +5784,7 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "dispatch":
                     dispatch = ORCHESTRATION.create_dispatch(task_id, body)
                     try:
-                        code_run = _start_orchestration_worker(dispatch)
+                        code_run = _start_orchestration_worker(dispatch, self.base_url())
                     except Exception as exc:
                         ORCHESTRATION.fail_dispatch(dispatch["id"], str(exc)[:500])
                         self.send_json({"error": str(exc)[:500],
@@ -5744,7 +5806,7 @@ class Handler(BaseHTTPRequestHandler):
                         payload["race"] = True
                         dispatch = ORCHESTRATION.create_dispatch(task_id, payload)
                         try:
-                            _start_orchestration_worker(dispatch)
+                            _start_orchestration_worker(dispatch, self.base_url())
                         except Exception as exc:
                             ORCHESTRATION.fail_dispatch(dispatch["id"], str(exc)[:500])
                         started.append(dispatch)
@@ -5798,7 +5860,7 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "retry":
                     new_dispatch = ORCHESTRATION.retry_dispatch(dispatch_id)
                     try:
-                        _start_orchestration_worker(new_dispatch)
+                        _start_orchestration_worker(new_dispatch, self.base_url())
                     except Exception as exc:
                         ORCHESTRATION.fail_dispatch(new_dispatch["id"], str(exc)[:500])
                         self.send_json({"error": str(exc)[:500],
@@ -6857,6 +6919,10 @@ class Handler(BaseHTTPRequestHandler):
             body = self.read_json()
         except Exception as exc:
             self.send_json({"error": str(exc)}, 400)
+            return
+        if (path.startswith("/orchestration/dispatches/") and
+                (path.endswith("/done") or path.endswith("/ask"))):
+            self.handle_orchestration_worker(path, body)
             return
         if path.startswith("/orchestration"):
             self.handle_orchestration_post(path, body)
@@ -8125,6 +8191,7 @@ def acquire_single_instance_lock():
 
 
 def main():
+    global BRIDGE_BASE_URL
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8787)
@@ -8149,6 +8216,8 @@ def main():
         print("Recovered %d orphaned run(s) from a previous bridge/runner exit." % orphaned)
     if STATE.get("demo"):
         start_demo()
+    scheme = "https" if BRIDGE_TLS_CERT else "http"
+    BRIDGE_BASE_URL = scheme + "://127.0.0.1:" + str(args.port)
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     scheme = "http"
     if BRIDGE_TLS_CERT:

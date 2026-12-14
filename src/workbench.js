@@ -2592,22 +2592,43 @@
           const dep = orchTaskById(id);
           return dep ? dep.title : id;
         }).join("、");
+        const gate = (snap.gates || []).find(function (item) {
+          return item.taskId === task.id && item.status === "open";
+        });
         return '<div class="wb-orch-task"><div class="wb-orch-task-top">' +
           '<b>' + esc(task.title) + '</b><em>' + esc(orchStatusLabel(task.status)) + '</em></div>' +
           (deps ? '<div class="wb-orch-dispatch">依赖：' + esc(deps) + '</div>' : "") +
+          (gate ? '<div class="wb-orch-gate"><b>需要你决定</b><span>' + esc(gate.question) +
+            '</span>' + (gate.options || []).map(function (option) {
+              return '<button type="button" data-wb-orch-gate="' + esc(gate.id) +
+                '" data-wb-orch-gate-value="' + esc(option) + '">' + esc(option) + '</button>';
+            }).join("") + '</div>' : "") +
           (task.dispatches || []).map(function (dispatch) {
+            const active = ["queued", "starting", "running"].indexOf(dispatch.status) >= 0;
+            const completed = dispatch.status === "completed";
             return '<div class="wb-orch-dispatch"><b>' + esc(dispatch.agentName || "worker") +
               '</b> · ' + esc(orchStatusLabel(dispatch.status)) +
               (dispatch.branch ? ' · ' + esc(dispatch.branch) : "") +
               (dispatch.diff ? ' · diff ' + esc(String(dispatch.diff).split("\n").length) + ' 行' : "") +
               (dispatch.codeRunId ? ' <button type="button" data-wb-orch-open-run="' +
-                esc(dispatch.codeRunId) + '">打开会话</button>' : "") + '</div>';
+                esc(dispatch.codeRunId) + '">打开会话</button>' : "") +
+              (completed && task.status === "review" ?
+                ' <button type="button" class="primary" data-wb-orch-pick="' +
+                esc(task.id) + '" data-wb-orch-pick-dispatch="' + esc(dispatch.id) +
+                '">选此结果</button>' : "") +
+              (active ? ' <button type="button" data-wb-orch-stop="' +
+                esc(dispatch.id) + '">停止</button>' : "") +
+              (dispatch.diff ? '<details class="wb-orch-diffbox"><summary>diff</summary><pre>' +
+                esc(String(dispatch.diff).slice(0, 6000)) + '</pre></details>' : "") +
+              '</div>';
           }).join("") +
           '<div class="wb-orch-task-actions">' +
           (["pending", "ready", "failed"].indexOf(task.status) >= 0 ?
             '<button type="button" data-wb-orch-dispatch="' + esc(task.id) + '">派发</button>' : "") +
+          (["pending", "ready"].indexOf(task.status) >= 0 && run.raceCmd ?
+            '<button type="button" data-wb-orch-race="' + esc(task.id) + '">对比 2 个</button>' : "") +
           (task.status === "review" ?
-            '<button type="button" class="primary" data-wb-orch-accept="' + esc(task.id) + '">验收完成</button>' : "") +
+            '<button type="button" class="primary" data-wb-orch-accept="' + esc(task.id) + '">验收最新</button>' : "") +
           '</div></div>';
       }).join("") +
       '<div class="wb-orch-add"><input id="wbOrchTaskTitle" placeholder="新任务标题" autocomplete="off" />' +
@@ -2754,7 +2775,8 @@
           agentCmd: agentCmd,
           agentName: local ? (local.name || local.id) : "custom",
           concurrency: Number($("wbOrchConcurrency").value || 2),
-          testCommand: $("wbOrchTest").value || ""
+          testCommand: $("wbOrchTest").value || "",
+          raceCmd: $("wbOrchRaceCmd").value || ""
         })
       }, 20000);
       state.orch.selectedId = data.run.id;
@@ -2802,12 +2824,60 @@
     }
   }
 
-  async function acceptOrchTask(taskId) {
+  async function raceOrchTask(taskId) {
+    const snap = state.orch.snapshot || {};
+    const run = snap.run || {};
+    if (!run.raceCmd) {
+      toast("先在运行配置里填写「对比 Agent 命令」。");
+      return;
+    }
+    try {
+      await api("/orchestration/tasks/" + encodeURIComponent(taskId) + "/race", {
+        method: "POST",
+        body: JSON.stringify({
+          workers: [
+            { agentName: run.agentName || "worker", agentCmd: run.agentCmd || "" },
+            { agentName: "对比 worker", agentCmd: run.raceCmd }
+          ]
+        })
+      }, 120000);
+      toast("两个 worker 已并行启动");
+      await loadOrchSnapshot();
+    } catch (err) {
+      toast("Race 启动失败 · " + (err.message || err));
+    }
+  }
+
+  async function resolveOrchGate(gateId, resolution) {
+    try {
+      await api("/orchestration/gates/" + encodeURIComponent(gateId) + "/resolve", {
+        method: "POST", body: JSON.stringify({ resolution: resolution })
+      }, 12000);
+      toast("已记录决定");
+      await loadOrchSnapshot();
+    } catch (err) {
+      toast("提交决定失败 · " + (err.message || err));
+    }
+  }
+
+  async function stopOrchDispatch(dispatchId) {
+    try {
+      await api("/orchestration/dispatches/" + encodeURIComponent(dispatchId) + "/stop", {
+        method: "POST", body: "{}"
+      }, 30000);
+      toast("Worker 已停止");
+      await loadOrchSnapshot();
+    } catch (err) {
+      toast("停止失败 · " + (err.message || err));
+    }
+  }
+
+  async function acceptOrchTask(taskId, dispatchId) {
     const task = orchTaskById(taskId);
     const completed = ((task && task.dispatches) || []).filter(function (dispatch) {
       return dispatch.status === "completed";
     });
-    const dispatchId = completed.length ? completed[completed.length - 1].id : "";
+    dispatchId = dispatchId || (completed.length ? completed[completed.length - 1].id : "");
     try {
       await api("/orchestration/tasks/" + encodeURIComponent(taskId) + "/accept", {
         method: "POST", body: JSON.stringify({ dispatchId: dispatchId })
@@ -4965,6 +5035,28 @@
       const orchAccept = event.target.closest("[data-wb-orch-accept]");
       if (orchAccept) {
         acceptOrchTask(orchAccept.getAttribute("data-wb-orch-accept"));
+        return;
+      }
+      const orchPick = event.target.closest("[data-wb-orch-pick]");
+      if (orchPick) {
+        acceptOrchTask(orchPick.getAttribute("data-wb-orch-pick"),
+          orchPick.getAttribute("data-wb-orch-pick-dispatch"));
+        return;
+      }
+      const orchGate = event.target.closest("[data-wb-orch-gate]");
+      if (orchGate) {
+        resolveOrchGate(orchGate.getAttribute("data-wb-orch-gate"),
+          orchGate.getAttribute("data-wb-orch-gate-value") || "yes");
+        return;
+      }
+      const orchStop = event.target.closest("[data-wb-orch-stop]");
+      if (orchStop) {
+        stopOrchDispatch(orchStop.getAttribute("data-wb-orch-stop"));
+        return;
+      }
+      const orchRace = event.target.closest("[data-wb-orch-race]");
+      if (orchRace) {
+        raceOrchTask(orchRace.getAttribute("data-wb-orch-race"));
         return;
       }
       const orchRun = event.target.closest("[data-wb-orch-run]");
