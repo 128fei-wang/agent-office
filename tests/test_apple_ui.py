@@ -26,7 +26,7 @@ class AppleUITest(unittest.TestCase):
     def test_css_defines_source_list_and_materials(self):
         css = (ROOT / "apple-ui.css").read_text("utf-8")
         for needle in (
-            "body.ao-apple .feature-rail", "rail-office.active",
+            "body.ao-apple .feature-rail", ":is(.rail-office, .rail-board)",
             "body.ao-apple .ao-more:not([open]) .ao-more-menu",
             "--ao-sidebar", "--ao-blue", "--wb-side",
             "backdrop-filter: saturate(180%) blur(24px)",

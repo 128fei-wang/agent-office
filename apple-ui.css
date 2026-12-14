@@ -323,7 +323,7 @@ body.ao-apple .rail-label {
 body.ao-apple .rail-groups .rail-label:first-child { margin-top: 0; }
 body.ao-apple .feature-rail [data-rail-section],
 body.ao-apple .feature-rail .rail-chat-shortcut,
-body.ao-apple .feature-rail .rail-office,
+body.ao-apple .feature-rail :is(.rail-office, .rail-board),
 body.ao-apple .feature-rail .rail-starring {
   width: 100%;
   min-height: 34px;
@@ -340,7 +340,7 @@ body.ao-apple .feature-rail .rail-starring {
 }
 body.ao-apple .feature-rail [data-rail-section] b,
 body.ao-apple .feature-rail .rail-chat-shortcut b,
-body.ao-apple .feature-rail .rail-office b,
+body.ao-apple .feature-rail :is(.rail-office, .rail-board) b,
 body.ao-apple .feature-rail .rail-starring b {
   width: 18px;
   flex: none;
@@ -350,7 +350,7 @@ body.ao-apple .feature-rail .rail-starring b {
 }
 body.ao-apple .feature-rail [data-rail-section] span,
 body.ao-apple .feature-rail .rail-chat-shortcut span,
-body.ao-apple .feature-rail .rail-office span,
+body.ao-apple .feature-rail :is(.rail-office, .rail-board) span,
 body.ao-apple .feature-rail .rail-starring span {
   color: var(--text);
   font-size: 12.5px;
@@ -359,11 +359,11 @@ body.ao-apple .feature-rail .rail-starring span {
 }
 body.ao-apple .feature-rail [data-rail-section]:hover,
 body.ao-apple .feature-rail .rail-chat-shortcut:hover,
-body.ao-apple .feature-rail .rail-office:hover,
+body.ao-apple .feature-rail :is(.rail-office, .rail-board):hover,
 body.ao-apple .feature-rail .rail-starring:hover { background: var(--ao-hover); }
 body.ao-apple .feature-rail [data-rail-section].active,
 body.ao-apple .feature-rail .rail-chat-shortcut.active,
-body.ao-apple .feature-rail .rail-office.active {
+body.ao-apple .feature-rail :is(.rail-office, .rail-board).active {
   background: var(--ao-blue);
   border: 0;
 }
@@ -371,9 +371,9 @@ body.ao-apple .feature-rail [data-rail-section].active b,
 body.ao-apple .feature-rail [data-rail-section].active span,
 body.ao-apple .feature-rail .rail-chat-shortcut.active b,
 body.ao-apple .feature-rail .rail-chat-shortcut.active span,
-body.ao-apple .feature-rail .rail-office.active b,
-body.ao-apple .feature-rail .rail-office.active span { color: #fff; }
-body.ao-apple .feature-rail .rail-office { text-decoration: none; }
+body.ao-apple .feature-rail :is(.rail-office, .rail-board).active b,
+body.ao-apple .feature-rail :is(.rail-office, .rail-board).active span { color: #fff; }
+body.ao-apple .feature-rail :is(.rail-office, .rail-board) { text-decoration: none; }
 body.ao-apple .feature-rail .rail-starring { margin: 0; }
 body.ao-apple .feature-rail .rail-starring b { color: var(--purple); }
 body.ao-apple .feature-rail .rail-starring span { color: var(--text); }
@@ -512,11 +512,11 @@ body.ao-apple .feature-drawer {
   body.ao-apple .rail-foot span,
   body.ao-apple .feature-rail [data-rail-section] span,
   body.ao-apple .feature-rail .rail-chat-shortcut span,
-  body.ao-apple .feature-rail .rail-office span,
+  body.ao-apple .feature-rail :is(.rail-office, .rail-board) span,
   body.ao-apple .feature-rail .rail-starring span { display: none; }
   body.ao-apple .feature-rail [data-rail-section],
   body.ao-apple .feature-rail .rail-chat-shortcut,
-  body.ao-apple .feature-rail .rail-office,
+  body.ao-apple .feature-rail :is(.rail-office, .rail-board),
   body.ao-apple .feature-rail .rail-starring { justify-content: center; padding: 0; }
   body.ao-apple .rail-all { justify-content: center; padding: 0; }
   body.ao-apple .rail-badge { position: absolute; top: 4px; right: 7px; }
@@ -1019,12 +1019,12 @@ body.ao-apple .ao-more-menu #resetBtn:hover { background: var(--ao-selected) !im
 @media (max-width: 720px) {
   body.ao-apple .feature-rail [data-rail-section] span,
   body.ao-apple .feature-rail .rail-chat-shortcut span,
-  body.ao-apple .feature-rail .rail-office span,
+  body.ao-apple .feature-rail :is(.rail-office, .rail-board) span,
   body.ao-apple .feature-rail .rail-starring span,
   body.ao-apple .rail-all span { display: none; }
   body.ao-apple .feature-rail [data-rail-section],
   body.ao-apple .feature-rail .rail-chat-shortcut,
-  body.ao-apple .feature-rail .rail-office,
+  body.ao-apple .feature-rail :is(.rail-office, .rail-board),
   body.ao-apple .feature-rail .rail-starring { min-width: 42px; width: 42px; padding: 0; }
   body.ao-apple .rail-all { width: 42px; min-width: 42px; padding: 0; justify-content: center; }
   body.ao-apple .feature-rail { gap: 4px; }
