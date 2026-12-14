@@ -67,7 +67,7 @@ POST /orchestration/runs/<id>/messages
 ## 嵌套 worker 与文件范围（1.63）
 
 - worker 可 POST `/spawn` 派生 helper；最多 2 层；停止父 dispatch 会级联停止子 dispatch。
-- run/dispatch 的 `allowedPaths` 会传给 runner 的 expected-paths 门禁；越界 diff 直接失败，不进入 review。
+- run/dispatch 的 `allowedPaths` 会传给 runner 的 expected-paths 门禁，支持 `tests/**`、`src/**`、`*.py` 等 glob；越界 diff 直接失败，不进入 review。失败时会释放该 run 的路径占用，重试不会误报冲突。
 - 任务卡显示嵌套层级和允许范围。
 
 ## 工具契约（1.64）

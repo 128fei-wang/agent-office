@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.67.1] - 2026-12-14
+
+### Real-task fixes
+- Support glob patterns in `allowedPaths` (`tests/**`, `src/**`, `*.py`) instead of literal prefix matching only.
+- Release a run's path reservation when an out-of-scope diff fails the dispatch, so a retry no longer reports `expected_paths_conflict`.
+- Verified with a real local task: Codex added `multiply(a,b)` plus a unit test in a demo repo; the runner matched both files, 2 tests passed, the task was accepted and the run finished.
+
 ## [1.67.0] - 2026-12-14
 
 ### Task board and goal-to-DAG

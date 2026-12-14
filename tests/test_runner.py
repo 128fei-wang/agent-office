@@ -42,5 +42,36 @@ class ParseTestOutputTest(unittest.TestCase):
             runner.parse_test_output("exit 0, no cases ran\n", 0), (False, 0, 0))
 
 
+
+
+class ExpectedPathsTest(unittest.TestCase):
+    def test_literal_and_directory_roots(self):
+        self.assertEqual(runner.in_expected_paths(["app.py"], ["app.py"]),
+                         (True, []))
+        self.assertEqual(runner.in_expected_paths(["tests/test_app.py"], ["tests"]),
+                         (True, []))
+        ok, outside = runner.in_expected_paths(["README.md"], ["app.py"])
+        self.assertFalse(ok)
+        self.assertEqual(outside, ["README.md"])
+
+    def test_glob_and_double_star(self):
+        self.assertEqual(
+            runner.in_expected_paths(["tests/test_app.py"], ["tests/**"]),
+            (True, []))
+        self.assertEqual(
+            runner.in_expected_paths(["src/a/b.py"], ["src/**"]),
+            (True, []))
+        self.assertEqual(
+            runner.in_expected_paths(["src/a/b.py"], ["*.py"]),
+            (True, []))
+        ok, outside = runner.in_expected_paths(
+            ["tests/test_app.py", "README.md"], ["tests/**"])
+        self.assertFalse(ok)
+        self.assertEqual(outside, ["README.md"])
+
+    def test_empty_policy_allows_everything(self):
+        self.assertEqual(runner.in_expected_paths(["anything"], []), (True, []))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2188,6 +2188,37 @@ def _start_orchestration_worker(dispatch, base_url=""):
     return code_run
 
 
+def _fail_code_run_on_disk(code_run, reason):
+    """Mark a finished-but-unreviewed runner run failed so its path reservation
+    is released before the dispatch is retried."""
+    if not agentdb:
+        return
+    runner_run_id = str((code_run or {}).get("runnerRunId") or "")
+    if not runner_run_id:
+        return
+    conn = None
+    try:
+        db_path = agentdb.default_db_path(STATE_DIR)
+        if not db_path.exists():
+            return
+        conn = agentdb.connect(db_path)
+        row = agentdb.get_run(conn, runner_run_id)
+        if not row or row.get("status") not in ("queued", "running", "waiting_approval"):
+            return
+        agentdb.set_run_status(conn, runner_run_id, "failed",
+                               fail_reason=reason or "orchestration_failed")
+        agentdb.add_event(conn, "orchestration", "bridge", "run", runner_run_id,
+                          {"status": "failed", "fail_reason": reason or "orchestration_failed"})
+    except Exception as exc:
+        print("orchestration code-run settle failed: " + str(exc)[:300], file=sys.stderr)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def _orchestration_settle(dispatch):
     if not ORCHESTRATION or not CODE_WORKSPACES:
         return
@@ -2203,6 +2234,7 @@ def _orchestration_settle(dispatch):
     if status in ("done", "waiting_approval", "committed"):
         if (dispatch.get("expectedPaths") and
                 review_reason == "out_of_scope_diff"):
+            _fail_code_run_on_disk(code_run, "out_of_scope_diff")
             ORCHESTRATION.settle_dispatch(dispatch["id"], "failed", code_run)
         else:
             ORCHESTRATION.settle_dispatch(dispatch["id"], "completed", code_run)

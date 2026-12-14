@@ -24,6 +24,7 @@ Exit code: 0 = run recorded (the run's own status is in the DB); 2 = usage error
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import secrets
@@ -274,12 +275,24 @@ def changed_paths(porcelain: str):
     return paths
 
 
+def _expected_path_matches(path, pattern):
+    pattern = str(pattern or "").strip()
+    if not pattern:
+        return False
+    pattern = pattern.replace("\\", "/").lstrip("./")
+    if pattern.endswith("/**"):
+        root = pattern[:-3].rstrip("/")
+        return path == root or path.startswith(root + "/")
+    if any(ch in pattern for ch in "*?["):
+        return fnmatch.fnmatchcase(path, pattern)
+    return path == pattern or path.startswith(pattern.rstrip("/") + "/")
+
+
 def in_expected_paths(paths, expected):
     if not expected:
         return True, []
     out_of_scope = [p for p in paths
-                    if not any(p == e or p.startswith(e.rstrip("/") + "/")
-                               for e in expected)]
+                    if not any(_expected_path_matches(p, e) for e in expected)]
     return not out_of_scope, out_of_scope
 
 
