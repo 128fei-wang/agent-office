@@ -24,6 +24,7 @@ class WorkbenchTest(unittest.TestCase):
                        "wbTeamBtn", "wbTeamModal", "wbTeamList", "wbTeamTemplates", "wbTeamPersona",
                        "wbEmptyTeamBtn", "team.html", "wbTeamExportBtn", "wbTeamImportBtn", "wbTeamImportFile",
                        "wbPrefsBtn", "wbPrefsModal", "wbPrefsDefaultView", "wbPrefsResetSplit",
+                       "wbOrchBtn", "wbOrchModal", "wbOrchObjective", "wbOrchCreateBtn",
                        "wbTeamNewGroupBtn", "wb-empty-steps",
                        "wbTeamProvider", "wbTeamSaveBtn",
                        "vendor/xterm/addon-fit.js", "workbench.css", "src/workbench.js"):
@@ -87,6 +88,8 @@ class WorkbenchTest(unittest.TestCase):
             "importTeamPayload",
             "downloadTeamExport",
             "applyPrefs",
+            "openOrchestration",
+            "dispatchOrchTask",
             "openPrefs",
             "DEFAULT_VIEW_KEY",
             "TEAM_TEMPLATES",
@@ -135,7 +138,7 @@ class WorkbenchTest(unittest.TestCase):
                        ".wb-emoji-menu", ".wb-drop-zone", ".wb-reaction",
                        ".wb-edit-box", ".wb-conv-tombstone", ".wb-group-kind",
                        ".wb-team-entry", ".wb-team-layout", ".wb-team-item", ".wb-team-templates",
-                       ".wb-prefs-card", ".wb-prefs-seg", ".wb-empty-steps",
+                       ".wb-prefs-card", ".wb-prefs-seg", ".wb-orch-layout", ".wb-orch-task", ".wb-empty-steps",
                        "overflow-wrap: anywhere",
                        "grid-template-columns: minmax(0, 1fr) !important",
                        "@media (max-width: 720px)"):

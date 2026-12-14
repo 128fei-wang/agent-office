@@ -157,6 +157,14 @@
     check('prefs reset split',/^50%/.test($('#wbWork').style.gridTemplateColumns),$('#wbWork').style.gridTemplateColumns);
     $('#wbPrefsModal').dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await wait(80);
     check('prefs modal closes',$('#wbPrefsModal').hidden);
+    $('#wbOrchBtn').click();await wait(250);
+    check('orchestration modal opens',!$('#wbOrchModal').hidden);
+    check('orchestration run rendered',/结账页移动端修复/.test($('#wbOrchMain').textContent||'')&&/修复移动端溢出/.test($('#wbOrchMain').textContent||''));
+    check('orchestration task count',$$('.wb-orch-task').length===2);
+    check('orchestration review action',$$('[data-wb-orch-accept]').length===1);
+    check('orchestration inbox',/Dispatch completed/.test($('#wbOrchMain').textContent||''));
+    $('#wbOrchModal').dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await wait(80);
+    check('orchestration modal closes',$('#wbOrchModal').hidden);
 
     $('#wbFilesBtn').click();await wait(80);
     check('files panel closes',$('#wbFilesPanel').hidden&&d.getElementById('wbShell').classList.contains('no-files'));

@@ -6,9 +6,9 @@
 <title>Agent Office · Workbench</title>
 <meta name="description" content="Agent Office Workbench：像 Orca 一样，在同一个工作区里聊天、开终端、看改动和文件。" />
 <meta name="theme-color" content="#fafafa" />
-<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.60.0" type="image/svg+xml" />
-<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.60.0" />
-<link rel="stylesheet" href="workbench.css?v=1.60.0" />
+<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.61.0" type="image/svg+xml" />
+<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.61.0" />
+<link rel="stylesheet" href="workbench.css?v=1.61.0" />
 </head>
 <body>
 <div class="wb-app" id="wbApp">
@@ -41,6 +41,9 @@
       </label>
       <button type="button" class="wb-team-entry" id="wbTeamBtn">
         <span>👥 我的团队</span><em>自定义 Agent</em>
+      </button>
+      <button type="button" class="wb-team-entry" id="wbOrchBtn">
+        <span>🧭 编排</span><em>多 Agent 并行</em>
       </button>
       <div class="wb-side-label"><span>项目</span><button type="button" id="wbNewBtn2" title="新会话">＋</button></div>
       <div class="wb-projects" id="wbProjects"></div>
@@ -354,6 +357,51 @@
   </section>
 </div>
 
+<div class="wb-modal" id="wbOrchModal" hidden>
+  <div class="wb-modal-backdrop" data-wb-orch-close></div>
+  <section class="wb-modal-card wb-orch-card" role="dialog" aria-modal="true" aria-labelledby="wbOrchTitle">
+    <button type="button" class="wb-modal-close" data-wb-orch-close aria-label="关闭">×</button>
+    <span class="wb-modal-kicker">ORCHESTRATION</span>
+    <h2 id="wbOrchTitle">多 Agent 编排</h2>
+    <p class="wb-modal-sub">一个目标拆成任务；每个 worker 在独立 worktree 里执行，完成/失败进入收件箱，由你验收后继续。</p>
+    <div class="wb-orch-layout">
+      <aside class="wb-orch-side">
+        <label class="wb-field"><span>运行</span>
+          <select id="wbOrchRunSelect"></select>
+        </label>
+        <button type="button" class="wb-team-new" id="wbOrchNewBtn">＋ 新建运行</button>
+        <div class="wb-orch-new" id="wbOrchNewForm" hidden>
+          <label class="wb-field"><span>目标</span>
+            <textarea id="wbOrchObjective" rows="3" placeholder="例如：把结账页移动端溢出修好，并补回归测试"></textarea>
+          </label>
+          <label class="wb-field"><span>项目</span>
+            <select id="wbOrchWorkspace"></select>
+          </label>
+          <label class="wb-field"><span>执行 Agent</span>
+            <select id="wbOrchAgent"></select>
+          </label>
+          <label class="wb-field"><span>Agent 命令（可选覆盖）</span>
+            <input id="wbOrchAgentCmd" type="text" autocomplete="off" placeholder="claude -p &quot;$AGENT_OFFICE_PROMPT&quot; --restricted" />
+          </label>
+          <div class="wb-team-grid">
+            <label class="wb-field"><span>并发</span>
+              <select id="wbOrchConcurrency"><option>1</option><option selected>2</option><option>3</option><option>4</option></select>
+            </label>
+            <label class="wb-field"><span>测试命令</span>
+              <input id="wbOrchTest" type="text" autocomplete="off" placeholder="可留空" />
+            </label>
+          </div>
+          <p class="wb-modal-error" id="wbOrchError" hidden></p>
+          <button type="button" class="wb-primary" id="wbOrchCreateBtn">创建运行</button>
+        </div>
+      </aside>
+      <section class="wb-orch-main" id="wbOrchMain">
+        <div class="wb-orch-empty">还没有编排运行。先新建一个目标。</div>
+      </section>
+    </div>
+  </section>
+</div>
+
 <div class="wb-modal" id="wbTeamModal" hidden>
   <div class="wb-modal-backdrop" data-wb-team-close></div>
   <section class="wb-modal-card wb-team-card" role="dialog" aria-modal="true" aria-labelledby="wbTeamModalTitle">
@@ -424,8 +472,8 @@
 
 <div class="wb-reaction-menu" id="wbReactionMenu" hidden></div>
 <div class="wb-toast" id="wbToast" role="status" aria-live="polite"></div>
-<script src="vendor/xterm/xterm.js?v=1.60.0"></script>
-<script src="vendor/xterm/addon-fit.js?v=1.60.0"></script>
-<script src="src/workbench.js?v=1.60.0"></script>
+<script src="vendor/xterm/xterm.js?v=1.61.0"></script>
+<script src="vendor/xterm/addon-fit.js?v=1.61.0"></script>
+<script src="src/workbench.js?v=1.61.0"></script>
 </body>
 </html>

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.61.0] - 2026-12-14
+
+### Multi-agent orchestration P0
+- **Run / Task / Dispatch / Inbox**: a local orchestration store with strict task states, dependencies, dispatches, messages and gates. Each dispatch runs in its own Code Workspace worktree; the scheduler starts only dependency-ready tasks.
+- **Parallel workers**: default 2, configurable 1–4; a successful worker moves the task to review and waits for a human accept before unlocking downstream tasks. Failed workers can be retried; accepting a race stops the losing runs.
+- **Workbench panel**: create runs, add tasks with dependencies, start/pause scheduling, inspect dispatch branch/diff size, open the code session, accept tasks and read the inbox.
+- **Storage**: `orchestration.json` with atomic generation-checked saves; API is browser-session-only.
+- **Verified**: 313 Python tests; 149 Workbench checks; 73 real-bridge E2E checks; 42/42 browser pages; 3/3 clean-worktree rounds.
+- **Not yet**: explicit worker_done/ask callbacks, side-by-side race diff UI, nested workers, remote/mobile, per-dispatch tool policy.
+
 ## [1.60.0] - 2026-12-10
 
 ### People ↔ assistant confirmation gate

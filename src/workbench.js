@@ -139,6 +139,13 @@
       importBusy: false,
       loaded: false
     },
+    orch: {
+      runs: [],
+      selectedId: "",
+      snapshot: null,
+      timer: null,
+      loading: false
+    },
     groupDeleteArmed: 0,
     emojiOpen: false,
     dragDepth: 0,
@@ -331,6 +338,44 @@
       testOutput: "✓ checkout rejects PO boxes\n✓ checkout accepts street addresses\n\n29 passed (1.4s)",
       changedFiles: ["src/checkout/validators.ts"]
     }, overrides || {});
+  }
+
+  function fixtureOrchSnapshot() {
+    const now = new Date().toISOString();
+    const run = {
+      id: "run-demo", objective: "结账页移动端修复与回归", workspaceId: "ws-demo",
+      agentName: "Claude Code", concurrency: 2, auto: true, status: "running",
+      taskCount: 2, doneCount: 0, reviewCount: 1, activeCount: 1,
+      createdAt: now, updatedAt: now
+    };
+    const tasks = [
+      {
+        id: "otask-demo-1", runId: run.id, title: "修复移动端溢出",
+        spec: "修复结账页横向溢出，补回归测试", deps: [], status: "review",
+        dispatchIds: ["disp-demo-1"], winnerDispatchId: "", gateOpen: false,
+        dispatchCount: 1,
+        dispatches: [{
+          id: "disp-demo-1", taskId: "otask-demo-1", agentName: "Claude Code",
+          status: "completed", branch: "ao/cr-demo-worker", codeRunId: "cr-demo-01",
+          diff: "diff --git a/checkout.css b/checkout.css\n+ok\n", summary: "已修复并验证"
+        }]
+      },
+      {
+        id: "otask-demo-2", runId: run.id, title: "补测试与验收",
+        spec: "覆盖 390px 宽度", deps: ["otask-demo-1"], status: "pending",
+        dispatchIds: [], winnerDispatchId: "", gateOpen: false,
+        dispatchCount: 0, dispatches: []
+      }
+    ];
+    return {
+      run: run, tasks: tasks,
+      dispatches: tasks.flatMap(function (task) { return task.dispatches; }),
+      messages: [
+        { id: "omsg-1", runId: run.id, type: "note", subject: "Worker started", body: "Claude Code · ao/cr-demo-worker" },
+        { id: "omsg-2", runId: run.id, type: "completion", subject: "Dispatch completed", body: "已修复并验证" }
+      ],
+      gates: []
+    };
   }
 
   function fixtureConversation() {
@@ -2488,6 +2533,302 @@
     return state.officeAgents;
   }
 
+  /* ---------------------------------------------------------- orchestration */
+
+  function orchStatusLabel(status) {
+    return {
+      pending: "待开始", ready: "可派发", dispatched: "执行中", racing: "对比中",
+      review: "待验收", done: "已完成", failed: "失败", blocked: "阻塞",
+      queued: "排队", starting: "启动中", running: "执行中",
+      completed: "已完成", stopped: "已停止", superseded: "已让位"
+    }[status] || status || "—";
+  }
+
+  function orchTaskById(id) {
+    return ((state.orch.snapshot || {}).tasks || []).find(function (task) {
+      return task.id === id;
+    }) || null;
+  }
+
+  function renderOrchRuns() {
+    const select = $("wbOrchRunSelect");
+    if (!select) return;
+    const runs = state.orch.runs || [];
+    select.innerHTML = runs.length ? runs.map(function (run) {
+      return '<option value="' + esc(run.id) + '">' +
+        esc(run.objective.slice(0, 48)) + " · " + esc(orchStatusLabel(run.status)) +
+        '</option>';
+    }).join("") : '<option value="">还没有运行</option>';
+    if (state.orch.selectedId) select.value = state.orch.selectedId;
+    const form = $("wbOrchNewForm");
+    if (form) form.hidden = runs.length > 0 && !!state.orch.selectedId;
+  }
+
+  function renderOrchMain() {
+    const box = $("wbOrchMain");
+    if (!box) return;
+    const snap = state.orch.snapshot;
+    if (!snap || !snap.run) {
+      box.innerHTML = '<div class="wb-orch-empty">还没有编排运行。先新建一个目标。</div>';
+      return;
+    }
+    const run = snap.run;
+    const tasks = snap.tasks || [];
+    const messages = (snap.messages || []).slice(-8).reverse();
+    box.innerHTML =
+      '<div class="wb-orch-head"><b>' + esc(run.objective.slice(0, 80)) + '</b>' +
+      '<span>' + esc(orchStatusLabel(run.status)) + ' · ' + esc(run.agentName || "worker") +
+      ' · 并发 ' + esc(run.concurrency) + '</span>' +
+      '<button type="button" data-wb-orch-run="' + esc(run.id) + '" data-auto="' +
+      (run.auto ? "0" : "1") + '" class="' + (run.auto ? "" : "primary") + '">' +
+      (run.auto ? "暂停调度" : "开始调度") + '</button></div>' +
+      '<div class="wb-orch-stat"><span>任务 <b>' + tasks.length + '</b></span>' +
+      '<span>待验收 <b>' + tasks.filter(function (t) { return t.status === "review"; }).length + '</b></span>' +
+      '<span>执行中 <b>' + (snap.dispatches || []).filter(function (d) {
+        return ["queued", "starting", "running"].indexOf(d.status) >= 0;
+      }).length + '</b></span></div>' +
+      tasks.map(function (task) {
+        const deps = (task.deps || []).map(function (id) {
+          const dep = orchTaskById(id);
+          return dep ? dep.title : id;
+        }).join("、");
+        return '<div class="wb-orch-task"><div class="wb-orch-task-top">' +
+          '<b>' + esc(task.title) + '</b><em>' + esc(orchStatusLabel(task.status)) + '</em></div>' +
+          (deps ? '<div class="wb-orch-dispatch">依赖：' + esc(deps) + '</div>' : "") +
+          (task.dispatches || []).map(function (dispatch) {
+            return '<div class="wb-orch-dispatch"><b>' + esc(dispatch.agentName || "worker") +
+              '</b> · ' + esc(orchStatusLabel(dispatch.status)) +
+              (dispatch.branch ? ' · ' + esc(dispatch.branch) : "") +
+              (dispatch.diff ? ' · diff ' + esc(String(dispatch.diff).split("\n").length) + ' 行' : "") +
+              (dispatch.codeRunId ? ' <button type="button" data-wb-orch-open-run="' +
+                esc(dispatch.codeRunId) + '">打开会话</button>' : "") + '</div>';
+          }).join("") +
+          '<div class="wb-orch-task-actions">' +
+          (["pending", "ready", "failed"].indexOf(task.status) >= 0 ?
+            '<button type="button" data-wb-orch-dispatch="' + esc(task.id) + '">派发</button>' : "") +
+          (task.status === "review" ?
+            '<button type="button" class="primary" data-wb-orch-accept="' + esc(task.id) + '">验收完成</button>' : "") +
+          '</div></div>';
+      }).join("") +
+      '<div class="wb-orch-add"><input id="wbOrchTaskTitle" placeholder="新任务标题" autocomplete="off" />' +
+      '<button type="button" id="wbOrchAddTask">＋ 加任务</button></div>' +
+      (tasks.length ? '<label class="wb-field" style="margin-top:6px"><span>新任务依赖（可多选）</span>' +
+        '<select id="wbOrchTaskDeps" multiple size="3">' + tasks.map(function (task) {
+          return '<option value="' + esc(task.id) + '">' + esc(task.title) + '</option>';
+        }).join("") + '</select></label>' : "") +
+      '<div class="wb-orch-inbox"><b>INBOX</b>' + (messages.length ? messages.map(function (msg) {
+        return '<div class="wb-orch-msg"><b>' + esc(msg.type || "note") + '</b><span>' +
+          esc(msg.subject || "") + (msg.body ? " · " + esc(msg.body.slice(0, 180)) : "") + '</span></div>';
+      }).join("") : '<div class="wb-orch-msg"><span>还没有消息。</span></div>') + '</div>';
+  }
+
+  function renderOrch() {
+    renderOrchRuns();
+    renderOrchMain();
+  }
+
+  async function loadOrchRuns() {
+    try {
+      const data = await api("/orchestration/runs", null, 9000);
+      state.orch.runs = data.runs || [];
+      if (!state.orch.selectedId && state.orch.runs.length) {
+        state.orch.selectedId = state.orch.runs[0].id;
+      }
+      if (state.orch.selectedId &&
+          !state.orch.runs.some(function (run) { return run.id === state.orch.selectedId; })) {
+        state.orch.selectedId = state.orch.runs.length ? state.orch.runs[0].id : "";
+      }
+      renderOrchRuns();
+      if (state.orch.selectedId) await loadOrchSnapshot();
+      else {
+        state.orch.snapshot = null;
+        renderOrchMain();
+      }
+    } catch (err) {
+      toast("编排加载失败 · " + (err.message || err));
+    }
+  }
+
+  async function loadOrchSnapshot() {
+    if (!state.orch.selectedId) {
+      state.orch.snapshot = null;
+      renderOrchMain();
+      return;
+    }
+    try {
+      const data = await api("/orchestration/runs/" +
+        encodeURIComponent(state.orch.selectedId) + "?diff=1", null, 12000);
+      state.orch.snapshot = data;
+      renderOrchMain();
+    } catch (err) {
+      state.orch.snapshot = null;
+      renderOrchMain();
+    }
+  }
+
+  async function openOrchestration() {
+    if (state.demo) {
+      toast("演示模式不启动真实编排。退出演示后再用。");
+      return;
+    }
+    const modal = $("wbOrchModal");
+    if (!modal) return;
+    modal.hidden = false;
+    if (SELFTEST) {
+      const snap = fixtureOrchSnapshot();
+      state.orch.runs = [snap.run];
+      state.orch.selectedId = snap.run.id;
+      state.orch.snapshot = snap;
+      renderOrch();
+      return;
+    }
+    await loadLocalAgents();
+    if (!state.workspaces.length) {
+      try { await loadAll(); } catch (err) {}
+    }
+    const ws = $("wbOrchWorkspace");
+    if (ws) {
+      ws.innerHTML = (state.workspaces || []).map(function (workspace) {
+        return '<option value="' + esc(workspace.id) + '">' + esc(workspace.name || workspace.path) + '</option>';
+      }).join("") || '<option value="">先新建一个代码会话</option>';
+    }
+    const agent = $("wbOrchAgent");
+    if (agent) {
+      agent.innerHTML = '<option value="__custom__">自定义命令</option>' +
+        (state.agents || []).map(function (item, index) {
+          return '<option value="' + index + '">' + esc(item.name || item.id) + '</option>';
+        }).join("");
+    }
+    state.orch.selectedId = "";
+    await loadOrchRuns();
+    if (state.orch.timer) window.clearInterval(state.orch.timer);
+    state.orch.timer = window.setInterval(function () {
+      if (!$("wbOrchModal").hidden) loadOrchSnapshot();
+    }, 2000);
+  }
+
+  function closeOrchestration() {
+    const modal = $("wbOrchModal");
+    if (modal) modal.hidden = true;
+    if (state.orch.timer) window.clearInterval(state.orch.timer);
+    state.orch.timer = null;
+  }
+
+  function showOrchNew(show) {
+    const form = $("wbOrchNewForm");
+    if (form) form.hidden = !show;
+    if (show) {
+      state.orch.selectedId = "";
+      state.orch.snapshot = null;
+      renderOrchMain();
+    }
+  }
+
+  async function createOrchRun() {
+    const objective = String($("wbOrchObjective").value || "").trim();
+    const workspaceId = $("wbOrchWorkspace").value;
+    const error = $("wbOrchError");
+    if (!objective || !workspaceId) {
+      error.hidden = false;
+      error.textContent = "目标和工作区不能为空。";
+      return;
+    }
+    const agentSelect = $("wbOrchAgent").value;
+    const local = agentSelect === "__custom__" ? null : (state.agents || [])[Number(agentSelect)];
+    const agentCmd = String($("wbOrchAgentCmd").value || "").trim() ||
+      (local && local.command) || "";
+    if (!agentCmd) {
+      error.hidden = false;
+      error.textContent = "填一个 Agent 命令，或先在本机安装 Claude Code / Codex。";
+      return;
+    }
+    error.hidden = true;
+    const button = $("wbOrchCreateBtn");
+    button.disabled = true;
+    try {
+      const data = await api("/orchestration/runs", {
+        method: "POST",
+        body: JSON.stringify({
+          objective: objective,
+          workspaceId: workspaceId,
+          agentCmd: agentCmd,
+          agentName: local ? (local.name || local.id) : "custom",
+          concurrency: Number($("wbOrchConcurrency").value || 2),
+          testCommand: $("wbOrchTest").value || ""
+        })
+      }, 20000);
+      state.orch.selectedId = data.run.id;
+      $("wbOrchObjective").value = "";
+      toast("编排运行已创建");
+      await loadOrchRuns();
+    } catch (err) {
+      error.hidden = false;
+      error.textContent = "创建失败 · " + (err.message || err);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function addOrchTask() {
+    if (!state.orch.selectedId) return;
+    const input = $("wbOrchTaskTitle");
+    const title = String((input && input.value) || "").trim();
+    if (!title) return;
+    const deps = Array.prototype.slice.call(
+      ($("wbOrchTaskDeps") || {}).selectedOptions || []
+    ).map(function (option) { return option.value; });
+    try {
+      await api("/orchestration/runs/" +
+        encodeURIComponent(state.orch.selectedId) + "/tasks", {
+        method: "POST",
+        body: JSON.stringify({ title: title, spec: title, deps: deps })
+      }, 12000);
+      if (input) input.value = "";
+      await loadOrchSnapshot();
+    } catch (err) {
+      toast("加任务失败 · " + (err.message || err));
+    }
+  }
+
+  async function dispatchOrchTask(taskId) {
+    try {
+      await api("/orchestration/tasks/" + encodeURIComponent(taskId) + "/dispatch", {
+        method: "POST", body: "{}"
+      }, 60000);
+      toast("Worker 已启动");
+      await loadOrchSnapshot();
+    } catch (err) {
+      toast("派发失败 · " + (err.message || err));
+    }
+  }
+
+  async function acceptOrchTask(taskId) {
+    const task = orchTaskById(taskId);
+    const completed = ((task && task.dispatches) || []).filter(function (dispatch) {
+      return dispatch.status === "completed";
+    });
+    const dispatchId = completed.length ? completed[completed.length - 1].id : "";
+    try {
+      await api("/orchestration/tasks/" + encodeURIComponent(taskId) + "/accept", {
+        method: "POST", body: JSON.stringify({ dispatchId: dispatchId })
+      }, 20000);
+      toast("任务已验收，后续依赖可继续");
+      await loadOrchSnapshot();
+    } catch (err) {
+      toast("验收失败 · " + (err.message || err));
+    }
+  }
+
+  async function toggleOrchRun(runId, auto) {
+    try {
+      await api("/orchestration/runs/" + encodeURIComponent(runId) +
+        (auto ? "/start" : "/pause"), { method: "POST", body: "{}" }, 12000);
+      await loadOrchRuns();
+    } catch (err) {
+      toast("调度失败 · " + (err.message || err));
+    }
+  }
+
   /* ------------------------------------------------------------- team studio */
 
   function teamInitials(name) {
@@ -4611,6 +4952,33 @@
         return;
       }
       if (event.target.closest("#wbGroupBtn")) { openGroupDrawer(); return; }
+      if (event.target.closest("#wbOrchBtn")) { openOrchestration(); return; }
+      if (event.target.closest("[data-wb-orch-close]")) { closeOrchestration(); return; }
+      if (event.target.closest("#wbOrchNewBtn")) { showOrchNew(true); return; }
+      if (event.target.closest("#wbOrchCreateBtn")) { createOrchRun(); return; }
+      if (event.target.closest("#wbOrchAddTask")) { addOrchTask(); return; }
+      const orchDispatch = event.target.closest("[data-wb-orch-dispatch]");
+      if (orchDispatch) {
+        dispatchOrchTask(orchDispatch.getAttribute("data-wb-orch-dispatch"));
+        return;
+      }
+      const orchAccept = event.target.closest("[data-wb-orch-accept]");
+      if (orchAccept) {
+        acceptOrchTask(orchAccept.getAttribute("data-wb-orch-accept"));
+        return;
+      }
+      const orchRun = event.target.closest("[data-wb-orch-run]");
+      if (orchRun) {
+        toggleOrchRun(orchRun.getAttribute("data-wb-orch-run"),
+          orchRun.getAttribute("data-auto") === "1");
+        return;
+      }
+      const orchOpenRun = event.target.closest("[data-wb-orch-open-run]");
+      if (orchOpenRun) {
+        closeOrchestration();
+        openRun(orchOpenRun.getAttribute("data-wb-orch-open-run"));
+        return;
+      }
       if (event.target.closest("#wbTeamBtn")) { openTeamStudio(); return; }
       if (event.target.closest("[data-wb-team-close]")) { closeTeamStudio(); return; }
       if (event.target.closest("#wbTeamNewBtn")) { newTeamAgent(); return; }
@@ -4934,6 +5302,7 @@
 
     document.addEventListener("keydown", function (event) {
       if (event.key === "Escape") {
+        if (!$("wbOrchModal").hidden) { closeOrchestration(); return; }
         if (!$("wbPrefsModal").hidden) { closePrefs(); return; }
         if (!$("wbTeamModal").hidden) { closeTeamStudio(); return; }
         if (!$("wbModal").hidden) { closeNew(); return; }
@@ -5041,6 +5410,14 @@
       convFileInput.addEventListener("change", function () {
         handleConversationFiles(convFileInput.files);
         convFileInput.value = "";
+      });
+    }
+    const orchSelect = $("wbOrchRunSelect");
+    if (orchSelect) {
+      orchSelect.addEventListener("change", function () {
+        state.orch.selectedId = orchSelect.value || "";
+        showOrchNew(false);
+        loadOrchSnapshot();
       });
     }
     const prefsView = $("wbPrefsDefaultView");

@@ -1,6 +1,6 @@
 # 多 Agent 调度与工具使用：Orca 对标、功能评估与开发计划
 
-> 调研日期：2026-12-14 · 结论先行：**按“多 Agent 调度与工具使用”这个轴评，Agent Office 目前不够看。**
+> 调研日期：2026-12-14 · 结论先行：**按“多 Agent 调度与工具使用”这个轴评，Agent Office 原先不够看。P0 编排 MVP（Run/Task/Dispatch/Inbox/并行 worker/验收解锁）已在 1.61 落地；race UI、worker_done/ask、嵌套和远程仍未做。**
 > 我们不是差在界面，而是差在执行模型：没有 Run/Task/Dispatch/Worker 的所有权、没有真正的 worker 生命周期、没有并行调度和 inbox。
 
 ## 1. 市场调研

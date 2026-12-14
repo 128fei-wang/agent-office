@@ -576,6 +576,76 @@ class BridgeTest(unittest.TestCase):
         status, listing = self.request("/agents")
         self.assertFalse(any(a["id"] == agent_id for a in listing["agents"]))
 
+    def test_orchestration_parallel_workers_and_dependencies(self):
+        repo = Path(self.tmp.name) / ("orch-repo-" + uuid.uuid4().hex[:8])
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Orch Test"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "orch@example.test"], check=True)
+        (repo / "README.md").write_text("base\n", "utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"], check=True)
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Orchestration Test",
+        })
+        self.assertEqual(status, 201, workspace)
+        status, run = self.request("/orchestration/runs", "POST", {
+            "objective": "parallel workers",
+            "workspaceId": workspace["workspace"]["id"],
+            "agentCmd": "printf worker >> result.txt",
+            "agentName": "shell worker",
+            "concurrency": 2,
+        })
+        self.assertEqual(status, 201, run)
+        run_id = run["run"]["id"]
+        status, task_a = self.request("/orchestration/runs/%s/tasks" % run_id,
+                                      "POST", {"title": "A", "spec": "write A"})
+        status_b, task_b = self.request("/orchestration/runs/%s/tasks" % run_id,
+                                        "POST", {"title": "B", "spec": "write B"})
+        status_c, task_c = self.request("/orchestration/runs/%s/tasks" % run_id,
+                                        "POST", {"title": "C", "spec": "write C",
+                                                 "deps": [task_a["task"]["id"]]})
+        self.assertEqual((status, status_b, status_c), (201, 201, 201))
+        status, _ = self.request("/orchestration/runs/%s/start" % run_id, "POST", {})
+        self.assertEqual(status, 200)
+
+        deadline = time.time() + 60
+        snapshot = None
+        while time.time() < deadline:
+            _, snapshot = self.request(
+                "/orchestration/runs/%s?diff=1" % run_id)
+            by_title = {t["title"]: t for t in snapshot["tasks"]}
+            if by_title["A"]["status"] == "review" and by_title["B"]["status"] == "review":
+                break
+            time.sleep(0.5)
+        by_title = {t["title"]: t for t in snapshot["tasks"]}
+        self.assertEqual(by_title["A"]["status"], "review")
+        self.assertEqual(by_title["B"]["status"], "review")
+        self.assertEqual(by_title["C"]["status"], "pending")
+        completed = [d for d in snapshot["dispatches"] if d["status"] == "completed"]
+        self.assertEqual(len(completed), 2)
+        self.assertTrue(all(d["diff"] for d in completed))
+
+        status, _ = self.request(
+            "/orchestration/tasks/%s/accept" % task_a["task"]["id"], "POST", {})
+        self.assertEqual(status, 200)
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            _, snapshot = self.request(
+                "/orchestration/runs/%s?diff=1" % run_id)
+            if any(t["title"] == "C" and t["status"] == "review"
+                   for t in snapshot["tasks"]):
+                break
+            time.sleep(0.5)
+        self.assertTrue(any(t["title"] == "C" and t["status"] == "review"
+                            for t in snapshot["tasks"]))
+        for task in snapshot["tasks"]:
+            if task["status"] == "review":
+                self.request("/orchestration/tasks/%s/accept" % task["id"], "POST", {})
+        _, final = self.request("/orchestration/runs/%s" % run_id)
+        self.assertEqual(final["run"]["status"], "done")
+        self.request("/orchestration/runs/%s" % run_id, "DELETE")
+
     def test_concurrent_idempotent_mission_creates_one(self):
         key = "idem-" + uuid.uuid4().hex
         title = "Idempotent mission " + key
