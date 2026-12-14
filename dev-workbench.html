@@ -159,6 +159,7 @@
     check('prefs modal closes',$('#wbPrefsModal').hidden);
     $('#wbOrchBtn').click();await wait(250);
     check('orchestration modal opens',!$('#wbOrchModal').hidden);
+    check('orchestration can register a project',!!$('#wbOrchAddWorkspace')&&/登记项目/.test($('#wbOrchAddWorkspace').textContent||''));
     check('orchestration run rendered',/结账页移动端修复/.test($('#wbOrchMain').textContent||'')&&/修复移动端溢出/.test($('#wbOrchMain').textContent||''));
     check('orchestration task count',$$('.wb-orch-task').length===2);
     check('orchestration review action',$$('[data-wb-orch-accept]').length===1);

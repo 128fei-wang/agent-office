@@ -24,7 +24,7 @@ class WorkbenchTest(unittest.TestCase):
                        "wbTeamBtn", "wbTeamModal", "wbTeamList", "wbTeamTemplates", "wbTeamPersona",
                        "wbEmptyTeamBtn", "team.html", "wbTeamExportBtn", "wbTeamImportBtn", "wbTeamImportFile",
                        "wbPrefsBtn", "wbPrefsModal", "wbPrefsDefaultView", "wbPrefsResetSplit",
-                       "wbOrchBtn", "wbOrchModal", "wbOrchObjective", "wbOrchCreateBtn", "wbOrchRaceCmd", "wbOrchPaths", "wbOrchTools",
+                       "wbOrchBtn", "wbOrchModal", "wbOrchObjective", "wbOrchCreateBtn", "wbOrchRaceCmd", "wbOrchPaths", "wbOrchTools", "wbOrchAddWorkspace",
                        "wbTeamNewGroupBtn", "wb-empty-steps",
                        "wbTeamProvider", "wbTeamSaveBtn",
                        "vendor/xterm/addon-fit.js", "workbench.css", "src/workbench.js"):
@@ -89,6 +89,8 @@ class WorkbenchTest(unittest.TestCase):
             "downloadTeamExport",
             "applyPrefs",
             "openOrchestration",
+            "registerOrchWorkspace",
+            "renderOrchWorkspaces",
             "dispatchOrchTask",
             "raceOrchTask",
             "resolveOrchGate",
@@ -140,7 +142,7 @@ class WorkbenchTest(unittest.TestCase):
                        ".wb-emoji-menu", ".wb-drop-zone", ".wb-reaction",
                        ".wb-edit-box", ".wb-conv-tombstone", ".wb-group-kind",
                        ".wb-team-entry", ".wb-team-layout", ".wb-team-item", ".wb-team-templates",
-                       ".wb-prefs-card", ".wb-prefs-seg", ".wb-orch-layout", ".wb-orch-task", ".wb-orch-gate", ".wb-orch-diffbox", ".wb-empty-steps",
+                       ".wb-prefs-card", ".wb-prefs-seg", ".wb-orch-layout", ".wb-orch-task", ".wb-orch-gate", ".wb-orch-diffbox", ".wb-orch-workspace", ".wb-empty-steps",
                        "overflow-wrap: anywhere",
                        "grid-template-columns: minmax(0, 1fr) !important",
                        "@media (max-width: 720px)"):

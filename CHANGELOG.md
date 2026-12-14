@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.64.1] - 2026-12-14
+
+### Make the empty orchestration form actionable
+- Split the previous combined error into "write an objective" and "no code project yet".
+- Add **＋ 登记项目** next to the project picker, so a user can select and register a local Git repository without first starting a code session.
+- Keep the rest of 1.64.0 unchanged.
+
 ## [1.64.0] - 2026-12-14
 
 ### Per-dispatch tool contract and ledger

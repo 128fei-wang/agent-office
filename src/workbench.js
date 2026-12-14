@@ -2695,6 +2695,54 @@
     }
   }
 
+  function renderOrchWorkspaces(selectedId) {
+    const ws = $("wbOrchWorkspace");
+    if (!ws) return;
+    const rows = state.workspaces || [];
+    ws.innerHTML = rows.map(function (workspace) {
+      return '<option value="' + esc(workspace.id) + '">' +
+        esc(workspace.name || workspace.path) + '</option>';
+    }).join("") || '<option value="">还没有代码项目</option>';
+    if (selectedId) ws.value = selectedId;
+  }
+
+  async function registerOrchWorkspace() {
+    const button = $("wbOrchAddWorkspace");
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    button.textContent = "选择中…";
+    const error = $("wbOrchError");
+    try {
+      const result = await api("/system/pick-folder", { method: "POST", body: "{}" }, 185000);
+      if (!result || !result.path) return;
+      const path = String(result.path).trim();
+      let workspace = (state.workspaces || []).find(function (row) {
+        return row.path === path;
+      });
+      if (!workspace) {
+        const created = await api("/code/workspaces", {
+          method: "POST",
+          body: JSON.stringify({
+            path: path,
+            name: path.replace(/\/+$/, "").split("/").pop() || "project"
+          })
+        }, 20000);
+        workspace = created.workspace || {};
+      }
+      const data = await api("/code/workspaces");
+      state.workspaces = data.workspaces || [];
+      renderOrchWorkspaces(workspace.id);
+      error.hidden = true;
+      toast("项目已登记，可以开始编排");
+    } catch (err) {
+      error.hidden = false;
+      error.textContent = "登记项目失败：" + (err.message || String(err));
+    } finally {
+      button.disabled = false;
+      button.textContent = "＋ 登记项目";
+    }
+  }
+
   async function openOrchestration() {
     if (state.demo) {
       toast("演示模式不启动真实编排。退出演示后再用。");
@@ -2715,12 +2763,7 @@
     if (!state.workspaces.length) {
       try { await loadAll(); } catch (err) {}
     }
-    const ws = $("wbOrchWorkspace");
-    if (ws) {
-      ws.innerHTML = (state.workspaces || []).map(function (workspace) {
-        return '<option value="' + esc(workspace.id) + '">' + esc(workspace.name || workspace.path) + '</option>';
-      }).join("") || '<option value="">先新建一个代码会话</option>';
-    }
+    renderOrchWorkspaces();
     const agent = $("wbOrchAgent");
     if (agent) {
       agent.innerHTML = '<option value="__custom__">自定义命令</option>' +
@@ -2757,9 +2800,14 @@
     const objective = String($("wbOrchObjective").value || "").trim();
     const workspaceId = $("wbOrchWorkspace").value;
     const error = $("wbOrchError");
-    if (!objective || !workspaceId) {
+    if (!objective) {
       error.hidden = false;
-      error.textContent = "目标和工作区不能为空。";
+      error.textContent = "先写目标：这次编排要完成什么？例如「修复移动端溢出并补回归测试」。";
+      return;
+    }
+    if (!workspaceId) {
+      error.hidden = false;
+      error.textContent = "还没有代码项目。点项目旁的「＋ 登记项目」，选择一个本机 Git 仓库。";
       return;
     }
     const agentSelect = $("wbOrchAgent").value;
@@ -5040,6 +5088,7 @@
       if (event.target.closest("[data-wb-orch-close]")) { closeOrchestration(); return; }
       if (event.target.closest("#wbOrchNewBtn")) { showOrchNew(true); return; }
       if (event.target.closest("#wbOrchCreateBtn")) { createOrchRun(); return; }
+      if (event.target.closest("#wbOrchAddWorkspace")) { registerOrchWorkspace(); return; }
       if (event.target.closest("#wbOrchAddTask")) { addOrchTask(); return; }
       const orchDispatch = event.target.closest("[data-wb-orch-dispatch]");
       if (orchDispatch) {

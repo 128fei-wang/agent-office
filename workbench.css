@@ -1869,6 +1869,9 @@ body.conv-mode .wb-mobile-views { display: none; }
 .wb-orch-side { min-width: 0; padding-right: 14px; border-right: 1px solid var(--wb-border); }
 .wb-orch-main { min-width: 0; max-height: 64vh; overflow-y: auto; }
 .wb-orch-new { margin-top: 10px; }
+.wb-orch-workspace { display: flex; gap: 6px; align-items: center; }
+.wb-orch-workspace select { flex: 1; min-width: 0; }
+.wb-orch-workspace .wb-pick { flex: none; white-space: nowrap; }
 .wb-orch-empty { padding: 30px 10px; color: var(--wb-faint); font-size: 12px; text-align: center; line-height: 1.7; }
 .wb-orch-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 10px; }
 .wb-orch-head b { font-size: 13px; }
