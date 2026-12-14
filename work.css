@@ -1177,3 +1177,39 @@ html[data-theme="day"] .work-code { background: #f6f6f8; color: #29292d; }
     animation-duration: .01ms !important;
   }
 }
+
+.work-plan-btn {
+  flex: none;
+  height: 29px;
+  padding: 0 9px;
+  border: 1px solid var(--ao-separator);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ao-blue);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.work-plan-btn:hover { background: var(--ao-selected); }
+.work-plan-btn:disabled { opacity: .55; cursor: default; }
+.work-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 8px;
+  color: var(--text);
+  font-size: 12px;
+}
+.work-check input { accent-color: var(--ao-blue); }
+
+.work-empty-actions { display: flex; align-items: center; gap: 8px; }
+.work-empty-plan {
+  height: 36px;
+  padding: 0 13px;
+  border: 1px solid var(--ao-separator);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ao-blue);
+  font-size: 12px;
+  font-weight: 600;
+}
+.work-empty-plan:hover { background: var(--ao-selected); }

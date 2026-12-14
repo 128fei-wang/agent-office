@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [1.67.0] - 2026-12-14
+
+### Task board and goal-to-DAG
+- Add `work.html`: a Vibe Kanban-style board (待办 / 进行中 / 待验收 / 已完成) with the selected task workspace on the right, real orchestration data, dispatches, diff, tools, tests and accept/retry/stop actions.
+- Add `POST /orchestration/runs/<id>/plan`: a configured model returns a task DAG that is validated for unique keys, known deps, cycles and size before any task is created.
+- New runs can auto-plan; an empty run offers **AI 拆任务**; the board and Workbench hand off to each other.
+- Add `docs/OPEN_WORK.md` and `docs/UI_DIRECTION.md`; ship the task board as the primary work surface direction.
+
+### Parallel lanes
+- Codex delivered the board page and the worktree editor; Claude delivered goal-to-DAG planning and review.
+
 ## [1.66.0] - 2026-12-14
 
 ### Worktree file editor (Codex lane)

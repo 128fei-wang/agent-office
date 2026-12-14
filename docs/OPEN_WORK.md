@@ -9,7 +9,7 @@ Keep Agent Office's differentiators: local-first, approval/evidence/handoff, zer
 | Lane | Owner | Status | Scope | Acceptance |
 |---|---|---|---|---|
 | A. Goal → DAG | Claude | next | A run can turn its objective into a validated task DAG, then the existing scheduler dispatches it | invalid deps rejected; no invented IDs; 3-task E2E; manual flow unchanged |
-| B. Worktree editor | Codex | **1.66.0** | Edit and save text files in the FILES inspector | path/symlink/.git/binary/size guards; dirty-state protection; tests |
+| B. Worktree editor | Codex | **1.67.0** | Edit and save text files in the FILES inspector | path/symlink/.git/binary/size guards; dirty-state protection; tests |
 | C. Runtime tool gate | Claude | queued | Enforce `allowedTools` at the executor boundary, not only worker self-report | blocked tool never executes; ledger records blocked |
 | D. Remote worker | unassigned | later | SSH host placement for workers | explicit host + token; read-only monitoring first |
 | E. Mobile approvals | unassigned | later | read-only inbox / approve on phone | no agent execution on phone |

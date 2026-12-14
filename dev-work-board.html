@@ -205,6 +205,8 @@
       check("new run sheet opens", !q("#workNewSheet").hidden);
       input("#workNewObjective", "给任务板补失败态回归");
       input("#workNewAgentCmd", "codex exec \"$AGENT_OFFICE_PROMPT\"");
+      check("new run can auto-plan", !!q("#workNewPlan") && q("#workNewPlan").checked);
+      q("#workNewPlan").checked = false;
       flags.failNext.createRun = true;
       const createButton = q("#workNewCreateBtn");
       submit();
@@ -227,6 +229,14 @@
         /给任务板补失败态回归/.test(q("#workObjective").textContent || ""));
       check("created run has empty state",
         !q("#workEmpty").hidden && q("#workEmptyAction").textContent === "加第一个任务");
+      check("empty run offers AI plan", !!q("#workEmptyPlan") && !q("#workEmptyPlan").hidden);
+      click("#workEmptyPlan");
+      await waitFor("plan creates tasks", function () {
+        return app.state.snapshot && app.state.snapshot.tasks.length === 2;
+      });
+      check("AI plan creates a dependent task",
+        app.state.snapshot.tasks.length === 2 &&
+        app.state.snapshot.tasks[1].deps.length === 1);
 
       flags.failNext.toggleRun = true;
       click("#workToggleRun");

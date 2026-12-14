@@ -56,7 +56,10 @@
           <div class="work-empty-mark" aria-hidden="true"><span></span><span></span><span></span></div>
           <h2 id="workEmptyTitle">从一个运行开始</h2>
           <p id="workEmptyText">运行把目标、工作区和执行 Agent 放在一起；任务会按依赖进入四个阶段。</p>
-          <button type="button" class="work-primary" id="workEmptyAction">新建运行</button>
+          <div class="work-empty-actions">
+            <button type="button" class="work-primary" id="workEmptyAction">新建运行</button>
+            <button type="button" class="work-empty-plan" id="workEmptyPlan" hidden>AI 拆任务</button>
+          </div>
         </section>
 
         <section class="work-board" id="workBoard" aria-label="任务列表" hidden>
@@ -71,6 +74,8 @@
                 <input id="workTaskInput" type="text" maxlength="300"
                        autocomplete="off" placeholder="＋ 新任务" aria-label="新任务标题" />
                 <button type="button" id="workTaskAddBtn" aria-label="添加任务">＋</button>
+                <button type="button" class="work-plan-btn" id="workPlanBtn"
+                        title="让协调者按目标生成任务 DAG">AI 拆任务</button>
                 <p class="work-inline-error" id="workTaskError" role="alert" hidden></p>
               </div>
             </section>
@@ -156,6 +161,10 @@
             </label>
           </div>
         </details>
+        <label class="work-check">
+          <input type="checkbox" id="workNewPlan" checked />
+          <span>创建后让 AI 拆任务</span>
+        </label>
         <p class="work-form-error" id="workNewError" role="alert" hidden></p>
         <div class="work-sheet-actions">
           <button type="button" class="work-btn" data-work-sheet-close>取消</button>

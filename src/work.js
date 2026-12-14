@@ -248,6 +248,8 @@
     button.disabled = action === "loading";
     button.setAttribute("aria-busy", action === "loading" ? "true" : "false");
     button.setAttribute("data-empty-action", action);
+    const plan = $("workEmptyPlan");
+    if (plan) plan.hidden = action !== "add";
     empty.hidden = false;
     board.hidden = true;
   }
@@ -435,6 +437,10 @@
     addButton.textContent = state.taskSaving ? "…" : "＋";
     const taskInput = $("workTaskInput");
     taskInput.disabled = state.taskSaving;
+    const planButton = $("workPlanBtn");
+    if (planButton) {
+      planButton.hidden = !!state.snapshot && (state.snapshot.tasks || []).length > 0;
+    }
     $("workTaskError").hidden = !state.taskError;
     $("workTaskError").textContent = state.taskError;
     if (state.firstTaskOpen && !taskInput.value) {
@@ -794,6 +800,26 @@
     });
   }
 
+  async function planTasks() {
+    if (!state.selectedRunId || state.busy) return;
+    const button = $("workPlanBtn");
+    if (button) { button.disabled = true; button.textContent = "拆解中…"; }
+    try {
+      const data = await api("/orchestration/runs/" +
+        encodeURIComponent(state.selectedRunId) + "/plan", {
+        method: "POST", body: "{}"
+      }, 90000);
+      await loadSnapshot();
+      await loadRuns({ quiet: true });
+      showToast("AI 拆出 " + ((data.tasks || []).length) + " 个任务", false);
+    } catch (err) {
+      state.taskError = "拆任务失败：" + errorText(err);
+      renderBoard();
+    } finally {
+      if (button) { button.disabled = false; button.textContent = "AI 拆任务"; }
+    }
+  }
+
   async function addTask() {
     if (state.taskSaving || state.busy || !state.selectedRunId) return;
     const input = $("workTaskInput");
@@ -968,7 +994,21 @@
       $("workNewRaceCmd").value = "";
       $("workNewTest").value = "";
       await loadRuns();
-      showToast("编排运行已创建", false);
+      const autoPlan = !$("workNewPlan") || $("workNewPlan").checked;
+      if (autoPlan) {
+        try {
+          const plan = await api("/orchestration/runs/" +
+            encodeURIComponent(data.run.id) + "/plan", {
+            method: "POST", body: "{}"
+          }, 90000);
+          await loadRuns();
+          showToast("运行已创建，AI 拆出 " + ((plan.tasks || []).length) + " 个任务", false);
+        } catch (planErr) {
+          showToast("运行已创建；自动拆任务失败：" + errorText(planErr), true);
+        }
+      } else {
+        showToast("编排运行已创建", false);
+      }
     } catch (err) {
       state.createError = errorText(err);
       error.textContent = state.createError;
@@ -998,8 +1038,10 @@
   function bind() {
     $("workNewRun").addEventListener("click", function () { openNewRun(); });
     $("workEmptyAction").addEventListener("click", onEmptyAction);
+    if ($("workEmptyPlan")) $("workEmptyPlan").addEventListener("click", planTasks);
     $("workToggleRun").addEventListener("click", toggleRun);
     $("workTaskAddBtn").addEventListener("click", addTask);
+    if ($("workPlanBtn")) $("workPlanBtn").addEventListener("click", planTasks);
     $("workTaskInput").addEventListener("keydown", function (event) {
       if (event.key === "Enter" && !event.isComposing) {
         event.preventDefault();
@@ -1386,6 +1428,31 @@
       run.status = run.auto ? "running" : "paused";
       run.updatedAt = new Date().toISOString();
       return { run: clone(selftestRun(run)) };
+    }
+    match = path.match(/^\/orchestration\/runs\/([^/?]+)\/plan$/);
+    if (match && method === "POST") {
+      const runId = decodeURIComponent(match[1]);
+      const run = selftestDb.runs.find(function (row) { return row.id === runId; });
+      if (!run) throw new Error("run not found");
+      const existing = selftestDb.tasks.filter(function (row) { return row.runId === runId; });
+      if (existing.length) throw new Error("run already has tasks");
+      if (selftestFail("plan")) throw new Error("模拟拆任务失败");
+      const first = {
+        id: "otask-plan-" + (++selftestSeq), runId: runId,
+        title: "澄清目标与验收", spec: "写清范围、非目标和验收标准。",
+        deps: [], status: "pending", dispatchIds: [], winnerDispatchId: "",
+        gateOpen: false, order: 0, createdAt: new Date().toISOString()
+      };
+      const second = {
+        id: "otask-plan-" + (++selftestSeq), runId: runId,
+        title: "实现并验证", spec: "按验收实现，补回归并报告风险。",
+        deps: [first.id], status: "pending", dispatchIds: [], winnerDispatchId: "",
+        gateOpen: false, order: 1, createdAt: new Date().toISOString()
+      };
+      selftestDb.tasks.push(first, second);
+      selftestFlags.failNext.plan = false;
+      return { ok: true, provider: "selftest",
+        tasks: [clone(selftestTask(first, false)), clone(selftestTask(second, false))] };
     }
     match = path.match(/^\/orchestration\/runs\/([^/?]+)\/tasks$/);
     if (match && method === "POST") {
