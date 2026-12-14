@@ -2066,6 +2066,8 @@ def _orchestration_prompt(run, task, dispatch):
         "-d '{\"outcome\":\"succeeded\",\"summary\":\"...\"}'\n"
         "  提问：同路径 /ask，body {\"question\":\"...\"}。\n"
         "  派生 helper：同路径 /spawn，body {\"title\":\"...\",\"spec\":\"...\"}；最多嵌套 2 层。\n"
+        "  工具记录：同路径 /tool，body {\"tool\":\"edit\",\"args\":{},\"result\":\"...\"}；"
+        "只允许 " + (", ".join(dispatch.get("allowedTools") or []) or "未限制") + "。\n"
         "不上报也可以，进程结束会按 runner 结果结算。\n"
     )
 
@@ -5748,6 +5750,12 @@ class Handler(BaseHTTPRequestHandler):
                         pass
                 self.send_json({"ok": True, "dispatch": result})
                 return
+            if action == "tool":
+                entry = ORCHESTRATION.record_tool(
+                    dispatch_id, body.get("tool") or "", body.get("args"),
+                    body.get("result") or "", body.get("ok", True))
+                self.send_json({"ok": True, "tool": entry})
+                return
             if action == "spawn":
                 task, child = ORCHESTRATION.spawn_child(dispatch_id, body)
                 try:
@@ -6951,7 +6959,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": str(exc)}, 400)
             return
         if (path.startswith("/orchestration/dispatches/") and
-                (path.endswith("/done") or path.endswith("/ask"))):
+                (path.endswith("/done") or path.endswith("/ask") or
+                 path.endswith("/spawn") or path.endswith("/tool"))):
             self.handle_orchestration_worker(path, body)
             return
         if path.startswith("/orchestration"):

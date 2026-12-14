@@ -159,6 +159,7 @@ class OrchestrationStore:
                 "testCommand": _text(body.get("testCommand"), 600),
                 "base": _text(body.get("base"), 120),
                 "allowedPaths": _list(body.get("allowedPaths")),
+                "allowedTools": _list(body.get("allowedTools")),
                 "timeout": max(30, min(3600, int(body.get("timeout") or 1200))),
                 "concurrency": concurrency,
                 "maxWorkers": concurrency,
@@ -195,6 +196,8 @@ class OrchestrationStore:
                 run["raceCmd"] = _text(body.get("raceCmd"), 4000)
             if "allowedPaths" in body:
                 run["allowedPaths"] = _list(body.get("allowedPaths"))
+            if "allowedTools" in body:
+                run["allowedTools"] = _list(body.get("allowedTools"))
             if "timeout" in body:
                 try:
                     run["timeout"] = max(30, min(3600, int(body.get("timeout"))))
@@ -341,6 +344,9 @@ class OrchestrationStore:
                 "depth": depth,
                 "expectedPaths": _list(body.get("expectedPaths")) or
                                  list(run.get("allowedPaths") or []),
+                "allowedTools": _list(body.get("allowedTools")) or
+                                list(run.get("allowedTools") or []),
+                "toolCalls": [],
                 "timeout": int(body.get("timeout") or run.get("timeout") or 1200),
                 "agentName": _text(body.get("agentName"), 80) or run["agentName"],
                 "agentCmd": _text(body.get("agentCmd"), 4000) or run["agentCmd"],
@@ -510,6 +516,33 @@ class OrchestrationStore:
             "executor": old.get("executor"), "providerId": old.get("providerId"),
             "testCommand": old.get("testCommand"), "base": old.get("base"),
         })
+
+    def record_tool(self, dispatch_id, tool, args=None, result="", ok=True):
+        tool = _text(tool, 80)
+        if not tool:
+            raise OrchestrationError("tool name is required", "tool_required")
+        with self.lock:
+            dispatch = self._dispatch(dispatch_id)
+            if not dispatch:
+                raise OrchestrationError("dispatch not found", "not_found", 404)
+            allowed = list(dispatch.get("allowedTools") or [])
+            entry = {
+                "id": _mid("tool"), "tool": tool, "args": args or {},
+                "result": _text(result, 2000), "ok": bool(ok),
+                "allowed": not allowed or tool in allowed,
+                "at": _now(),
+            }
+            dispatch.setdefault("toolCalls", []).append(entry)
+            if len(dispatch["toolCalls"]) > 100:
+                dispatch["toolCalls"] = dispatch["toolCalls"][-100:]
+            self._message(dispatch["runId"], dispatch["taskId"], dispatch_id,
+                          "tool", "Tool " + ("allowed" if entry["allowed"] else "BLOCKED"),
+                          tool)
+            self._save()
+            if not entry["allowed"]:
+                raise OrchestrationError("tool is not allowed: " + tool,
+                                         "tool_not_allowed", 403)
+            return entry
 
     def report_worker(self, dispatch_id, outcome, summary=""):
         with self.lock:
@@ -698,6 +731,9 @@ class OrchestrationStore:
             out["diff"] = ""
             out["tests"] = ""
         out["diff"] = str(out.get("diff") or "")[:240000]
+        calls = list(out.get("toolCalls") or [])
+        out["toolCount"] = len(calls)
+        out["toolCalls"] = calls[-30:]
         return out
 
     def snapshot(self, run_id, include_diff=False):

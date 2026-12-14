@@ -66,6 +66,26 @@ class OrchestrationStoreTest(unittest.TestCase):
             self.store.add_task(run["id"], {"title": "A", "deps": ["otask-missing"]})
         self.assertEqual(raised.exception.code, "bad_dependency")
 
+    def test_tool_policy_and_ledger(self):
+        run = self.store.create_run({
+            "objective": "tools", "workspaceId": "ws-1",
+            "agentCmd": "printf x", "allowedTools": ["edit", "test"],
+        })
+        task = self.store.add_task(run["id"], {"title": "A"})
+        dispatch = self.store.create_dispatch(task["id"])
+        entry = self.store.record_tool(dispatch["id"], "edit", {"path": "a"},
+                                       "ok", True)
+        self.assertTrue(entry["allowed"])
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.record_tool(dispatch["id"], "network", {}, "blocked", False)
+        self.assertEqual(raised.exception.code, "tool_not_allowed")
+        rows = self.store._dispatch(dispatch["id"])["toolCalls"]
+        self.assertEqual(len(rows), 2)
+        self.assertFalse(rows[-1]["allowed"])
+        public = self.store.public_dispatch(self.store._dispatch(dispatch["id"]))
+        self.assertEqual(public["toolCount"], 2)
+        self.assertNotIn("token", public)
+
     def test_nested_worker_depth_and_descendants(self):
         run = self.make_run()
         task = self.store.add_task(run["id"], {"title": "Parent"})

@@ -2611,6 +2611,7 @@
               (dispatch.branch ? ' · ' + esc(dispatch.branch) : "") +
               (dispatch.depth ? ' · 嵌套 L' + esc(dispatch.depth) : "") +
               ((dispatch.expectedPaths || []).length ? ' · 范围 ' + esc(dispatch.expectedPaths.join(", ")) : "") +
+              ((dispatch.toolCount || (dispatch.toolCalls || []).length) ? ' · 工具 ' + esc(dispatch.toolCount || dispatch.toolCalls.length) : "") +
               (dispatch.diff ? ' · diff ' + esc(String(dispatch.diff).split("\n").length) + ' 行' : "") +
               (dispatch.codeRunId ? ' <button type="button" data-wb-orch-open-run="' +
                 esc(dispatch.codeRunId) + '">打开会话</button>' : "") +
@@ -2620,6 +2621,11 @@
                 '">选此结果</button>' : "") +
               (active ? ' <button type="button" data-wb-orch-stop="' +
                 esc(dispatch.id) + '">停止</button>' : "") +
+              ((dispatch.toolCalls || []).length ? '<details class="wb-orch-diffbox"><summary>tools</summary><pre>' +
+                esc(dispatch.toolCalls.map(function (call) {
+                  return (call.allowed ? "✓ " : "✗ ") + call.tool + " · " +
+                    (call.result || "");
+                }).join("\n").slice(0, 4000)) + '</pre></details>' : "") +
               (dispatch.diff ? '<details class="wb-orch-diffbox"><summary>diff</summary><pre>' +
                 esc(String(dispatch.diff).slice(0, 6000)) + '</pre></details>' : "") +
               '</div>';
@@ -2780,6 +2786,9 @@
           testCommand: $("wbOrchTest").value || "",
           raceCmd: $("wbOrchRaceCmd").value || "",
           allowedPaths: String($("wbOrchPaths").value || "").split(/[,，]/).map(function (item) {
+            return item.trim();
+          }).filter(Boolean),
+          allowedTools: String($("wbOrchTools").value || "").split(/[,，]/).map(function (item) {
             return item.trim();
           }).filter(Boolean)
         })

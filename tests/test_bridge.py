@@ -609,6 +609,69 @@ class BridgeTest(unittest.TestCase):
         self.assertIn("out_of_scope_diff", snapshot["dispatches"][0].get("error", ""))
         self.request("/orchestration/runs/%s" % run_id, "DELETE")
 
+    def test_orchestration_worker_tool_and_spawn_callbacks(self):
+        repo = Path(self.tmp.name) / ("orch-tools-" + uuid.uuid4().hex[:8])
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Orch Test"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "orch@example.test"], check=True)
+        (repo / "README.md").write_text("base\n", "utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"], check=True)
+        _, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Tool Callback Test",
+        })
+        _, run = self.request("/orchestration/runs", "POST", {
+            "objective": "tool callbacks", "workspaceId": workspace["workspace"]["id"],
+            "agentCmd": "sleep 2", "agentName": "shell worker",
+            "concurrency": 1, "allowedTools": ["edit"],
+        })
+        run_id = run["run"]["id"]
+        _, task = self.request("/orchestration/runs/%s/tasks" % run_id, "POST",
+                               {"title": "A"})
+        _, started = self.request(
+            "/orchestration/tasks/%s/dispatch" % task["task"]["id"], "POST", {})
+        dispatch_id = started["dispatch"]["id"]
+
+        state_path = Path(self.tmp.name) / "orchestration.json"
+        deadline = time.time() + 10
+        token = ""
+        while time.time() < deadline:
+            try:
+                data = json.loads(state_path.read_text("utf-8"))
+                row = next(d for d in data["dispatches"] if d["id"] == dispatch_id)
+                token = row.get("token") or ""
+                if token:
+                    break
+            except (OSError, ValueError, StopIteration):
+                pass
+            time.sleep(0.1)
+        self.assertTrue(token)
+
+        status, allowed = self.request(
+            "/orchestration/dispatches/%s/tool" % dispatch_id, "POST",
+            {"tool": "edit", "args": {"path": "README.md"}, "result": "ok"},
+            headers={"X-Orchestration-Token": token})
+        self.assertEqual(status, 200, allowed)
+        status, blocked = self.request(
+            "/orchestration/dispatches/%s/tool" % dispatch_id, "POST",
+            {"tool": "shell", "args": {"cmd": "ls"}, "result": "no"},
+            headers={"X-Orchestration-Token": token})
+        self.assertEqual(status, 403, blocked)
+        status, spawned = self.request(
+            "/orchestration/dispatches/%s/spawn" % dispatch_id, "POST",
+            {"title": "Helper", "spec": "small helper"},
+            headers={"X-Orchestration-Token": token})
+        self.assertEqual(status, 201, spawned)
+
+        _, snapshot = self.request("/orchestration/runs/%s" % run_id)
+        dispatch = next(d for d in snapshot["dispatches"] if d["id"] == dispatch_id)
+        calls = dispatch["toolCalls"]
+        self.assertEqual([call["tool"] for call in calls], ["edit", "shell"])
+        self.assertEqual([call["allowed"] for call in calls], [True, False])
+        self.assertTrue(any(t["title"] == "Helper" for t in snapshot["tasks"]))
+        self.request("/orchestration/runs/%s" % run_id, "DELETE")
+
     def test_orchestration_parallel_workers_and_dependencies(self):
         repo = Path(self.tmp.name) / ("orch-repo-" + uuid.uuid4().hex[:8])
         repo.mkdir()

@@ -1,4 +1,4 @@
-# 多 Agent 编排（1.63）
+# 多 Agent 编排（1.64）
 
 入口：Workbench 左侧「🧭 编排」。
 
@@ -70,9 +70,14 @@ POST /orchestration/runs/<id>/messages
 - run/dispatch 的 `allowedPaths` 会传给 runner 的 expected-paths 门禁；越界 diff 直接失败，不进入 review。
 - 任务卡显示嵌套层级和允许范围。
 
+## 工具契约（1.64）
+
+- run/dispatch 可设置 `allowedTools`；worker 通过 `/tool` 上报；不在白名单返回 403 并记录 blocked。
+- 每个 dispatch 保留最近 100 条工具记录，Workbench 可展开。
+- 这是合作式契约 + 审计，不是 OS 级拦截；文件范围仍由 runner 硬门禁。
+
 ## 还没做
 
-- per-dispatch 工具调用账本（工具名/参数/结果）；当前只强制文件范围，不宣称完整工具白名单。
 - 远程/SSH/手机、Slack/Linear/GitHub bot。
 
 这些没有伪装成已完成。
