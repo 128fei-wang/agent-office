@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.68.0] - 2026-12-14
+
+### Merge accepted work into the project
+- Add `POST /code/runs/<id>/merge-to-base` and a **合入项目** button on completed tasks.
+- Fast-forwards the project branch when possible; otherwise tries a clean cherry-pick and aborts on conflict, leaving the project untouched.
+- Refuses dirty projects, detached HEAD, mismatched bases and uncommitted runs.
+
 ## [1.67.2] - 2026-12-14
 
 ### Accept commits the winning run

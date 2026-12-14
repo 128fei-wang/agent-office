@@ -544,6 +544,10 @@
       actions.push(actionButton("accept", task.id, "验收", "验收中…",
         "work-action-primary"));
     }
+    if (task.status === "done" && dispatch && dispatch.status === "completed" &&
+        dispatch.codeRunId) {
+      actions.push(actionButton("merge", dispatch.codeRunId, "合入项目", "合入中…", ""));
+    }
 
     const deps = (task.deps || []).map(function (depId) {
       const dep = taskById(depId);
@@ -783,6 +787,16 @@
       await loadSnapshot();
       await loadRuns({ quiet: true });
       return "任务已验收，后续依赖可继续";
+    });
+  }
+
+  async function mergeToBase(codeRunId) {
+    await runBusyAction("merge", codeRunId, async function () {
+      const data = await api("/code/runs/" + encodeURIComponent(codeRunId) +
+        "/merge-to-base", { method: "POST", body: "{}" }, 30000);
+      await loadSnapshot();
+      await loadRuns({ quiet: true });
+      return data.already ? "已合入项目" : "已合入项目分支";
     });
   }
 
@@ -1077,6 +1091,7 @@
         else if (kind === "stop") stopDispatch(id);
         else if (kind === "retry") retryDispatch(id);
         else if (kind === "accept") acceptTask(id);
+        else if (kind === "merge") mergeToBase(id);
         return;
       }
       if (event.target.closest("[data-work-sheet-close]")) closeNewRun(false);

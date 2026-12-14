@@ -5059,6 +5059,87 @@ def merge_run(run_id):
             conn.close()
 
 
+def merge_code_run_to_base(run_id):
+    """Fast-forward the accepted run commit into the project's current branch.
+
+    The worktree commit is already created by merge_run(); this only updates the
+    real repository when the branch is clean and fast-forwardable. Anything
+    else is rejected instead of touching the user's working tree.
+    """
+    if not CODE_WORKSPACES:
+        return 503, {"error": "Code Workspace is not available", "code": "no_code_workspace"}
+    if not agentdb:
+        return 503, {"error": "run database is not available", "code": "no_db"}
+    try:
+        run = CODE_WORKSPACES.get_run(run_id)
+    except code_workspace_module.CodeWorkspaceError as exc:
+        return exc.status, {"error": str(exc), "code": exc.code}
+    if run.get("baseMergedAt"):
+        return 200, {"ok": True, "already": True, "run": run}
+    if run.get("status") != "done":
+        return 409, {"error": "accept/commit the run before merging",
+                     "code": "run_not_committed"}
+    workspace = CODE_WORKSPACES.get_workspace(run.get("workspaceId") or "")
+    if not workspace:
+        return 404, {"error": "workspace not found", "code": "workspace_not_found"}
+    repo = Path(workspace.get("path") or "")
+    if not repo.is_dir():
+        return 409, {"error": "project directory is missing", "code": "bad_workspace"}
+    runner_id = str(run.get("runnerRunId") or "")
+    if not runner_id:
+        return 409, {"error": "run has no runner id", "code": "bad_run"}
+    try:
+        conn = agentdb.connect(agentdb.default_db_path(STATE_DIR))
+        try:
+            row = agentdb.get_run(conn, runner_id)
+        finally:
+            conn.close()
+    except Exception as exc:
+        return 500, {"error": "could not read run: " + str(exc)[:200], "code": "db_error"}
+    head = str((row or {}).get("head_commit") or "")
+    base = str(run.get("baseCommit") or "")
+    if not head or not base:
+        return 409, {"error": "run has no base/head commit", "code": "bad_run"}
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args],
+                              capture_output=True, text=True, timeout=30)
+
+    status = git("status", "--porcelain")
+    if status.returncode != 0:
+        return 500, {"error": "git status failed", "code": "git_failed",
+                     "detail": (status.stderr or "")[:300]}
+    if (status.stdout or "").strip():
+        return 409, {"error": "project has uncommitted changes; commit or stash them first",
+                     "code": "worktree_dirty"}
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    branch_name = (branch.stdout or "").strip()
+    if branch.returncode != 0 or not branch_name or branch_name == "HEAD":
+        return 409, {"error": "project is not on a branch", "code": "not_on_branch"}
+    ancestor = git("merge-base", "--is-ancestor", base, "HEAD")
+    if ancestor.returncode != 0:
+        return 409, {"error": "project branch has moved away from the run base",
+                     "code": "base_mismatch"}
+    merged = git("merge", "--ff-only", head)
+    rebased = False
+    if merged.returncode != 0:
+        picked = git("cherry-pick", head)
+        if picked.returncode != 0:
+            git("cherry-pick", "--abort")
+            return 409, {"error": "run cannot be merged cleanly into the project",
+                         "code": "merge_conflict",
+                         "detail": (picked.stderr or picked.stdout or "")[:300]}
+        rebased = True
+        final = git("rev-parse", "HEAD")
+        if final.returncode != 0 or not (final.stdout or "").strip():
+            return 500, {"error": "merge succeeded but HEAD could not be read",
+                         "code": "git_failed"}
+        head = final.stdout.strip()
+    stored = CODE_WORKSPACES.mark_merged(run_id, branch_name)
+    return 200, {"ok": True, "run": stored, "branch": branch_name,
+                 "mergeCommit": head, "rebased": rebased}
+
+
 def _code_run_report(run, merge_commit="", pushed=False):
     """Write a Code Workspace result back to the linked mission task.
 
@@ -7412,6 +7493,10 @@ class Handler(BaseHTTPRequestHandler):
             run_id, action = parts[3], parts[4]
             try:
                 run = CODE_WORKSPACES.get_run(run_id)
+                if action == "merge-to-base":
+                    status, payload = merge_code_run_to_base(run_id)
+                    self.send_json(payload, status)
+                    return
                 if action == "commit":
                     if not run.get("runnerRunId"):
                         self.send_json({"error": "runner has not produced a run yet",

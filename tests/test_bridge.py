@@ -2653,6 +2653,41 @@ class BridgeTest(unittest.TestCase):
         finally:
             self.request("/code/runs/" + run_id + "/stop", "POST", {})
 
+    def test_code_run_merge_to_base_fast_forwards_project(self):
+        repo = self.make_code_repo("code-merge", {"README.md": "base\n"})
+        status, data = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Merge Test",
+        })
+        self.assertEqual(status, 201, data)
+        status, data = self.request("/code/runs", "POST", {
+            "workspaceId": data["workspace"]["id"],
+            "prompt": "merge base test",
+            "agentCmd": "printf 'merged\\n' > merged.txt",
+            "permission": "review",
+        })
+        self.assertEqual(status, 201, data)
+        run_id = data["run"]["id"]
+        deadline = time.time() + 20
+        run = {}
+        while time.time() < deadline:
+            _, payload = self.request("/code/runs/" + run_id)
+            run = payload.get("run", {})
+            if run.get("status") in ("waiting_approval", "failed", "stopped"):
+                break
+            time.sleep(0.2)
+        self.assertEqual(run.get("status"), "waiting_approval", run)
+        status, committed = self.request("/code/runs/" + run_id + "/commit", "POST", {})
+        self.assertEqual(status, 200, committed)
+        status, merged = self.request(
+            "/code/runs/" + run_id + "/merge-to-base", "POST", {})
+        self.assertEqual(status, 200, merged)
+        self.assertTrue((repo / "merged.txt").is_file(), merged)
+        self.assertTrue(merged["run"].get("baseMergedAt"))
+        status, again = self.request(
+            "/code/runs/" + run_id + "/merge-to-base", "POST", {})
+        self.assertEqual(status, 200, again)
+        self.assertTrue(again.get("already"))
+
     def test_code_run_file_editor_write_safety_and_roundtrip(self):
         repo = self.make_code_repo("code-editor", {
             "README.md": "base\n",

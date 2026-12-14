@@ -555,6 +555,8 @@ class CodeWorkspaceStore:
             "endedAt": run.get("endedAt") or "",
             "committedAt": run.get("committedAt") or "",
             "mergeCommit": run.get("mergeCommit") or "",
+            "baseMergedAt": run.get("baseMergedAt") or "",
+            "baseMergeTarget": run.get("baseMergeTarget") or "",
             "pushedAt": run.get("pushedAt") or "",
             "pushedRemote": run.get("pushedRemote") or "",
             "pushedBranch": run.get("pushedBranch") or "",
@@ -763,6 +765,22 @@ class CodeWorkspaceStore:
             if len(kept) == len(comments):
                 raise CodeWorkspaceError("comment not found", "not_found", 404)
             run["reviewComments"] = kept
+            run["updatedAt"] = _now()
+            self._save()
+            return self._public_run(run)
+
+    def get_workspace(self, workspace_id):
+        with self.lock:
+            workspace = self._find_workspace(workspace_id)
+            return dict(workspace) if workspace else None
+
+    def mark_merged(self, run_id, branch=""):
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError("run not found", "not_found", 404)
+            run["baseMergedAt"] = _now()
+            run["baseMergeTarget"] = str(branch or "")
             run["updatedAt"] = _now()
             self._save()
             return self._public_run(run)
