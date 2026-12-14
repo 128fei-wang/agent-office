@@ -11,11 +11,11 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#07131d" />
-  <link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.64.1" type="image/svg+xml" />
-  <link rel="icon" href="assets/brand/favicon-32.png?v=1.64.1" sizes="32x32" type="image/png" />
-  <link rel="icon" href="assets/brand/favicon-16.png?v=1.64.1" sizes="16x16" type="image/png" />
-  <link rel="apple-touch-icon" href="assets/brand/apple-touch-icon.png?v=1.64.1" sizes="180x180" />
-  <link rel="icon" href="assets/brand/favicon.ico?v=1.64.1" sizes="any" />
+  <link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.65.0" type="image/svg+xml" />
+  <link rel="icon" href="assets/brand/favicon-32.png?v=1.65.0" sizes="32x32" type="image/png" />
+  <link rel="icon" href="assets/brand/favicon-16.png?v=1.65.0" sizes="16x16" type="image/png" />
+  <link rel="apple-touch-icon" href="assets/brand/apple-touch-icon.png?v=1.65.0" sizes="180x180" />
+  <link rel="icon" href="assets/brand/favicon.ico?v=1.65.0" sizes="any" />
   <link rel="manifest" href="site.webmanifest" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Agent Office" />
@@ -29,29 +29,30 @@
   <meta name="twitter:title" content="Agent Office · 看见 AI 团队，把事做完" />
   <meta name="twitter:description" content="本地优先的像素办公室：谁在干、干到哪、花了多少、交付了什么，一眼看清。" />
   <meta name="twitter:image" content="assets/brand/og-image.png" />
-  <link rel="stylesheet" href="styles.css?v=1.64.1" />
-  <link rel="stylesheet" href="trace.css?v=1.64.1" />
-  <link rel="stylesheet" href="hiring.css?v=1.64.1" />
-  <link rel="stylesheet" href="external.css?v=1.64.1" />
-  <link rel="stylesheet" href="theme.css?v=1.64.1" />
-  <link rel="stylesheet" href="company.css?v=1.64.1" />
-  <link rel="stylesheet" href="update.css?v=1.64.1" />
-  <link rel="stylesheet" href="missions.css?v=1.64.1" />
-  <link rel="stylesheet" href="features.css?v=1.64.1" />
-  <link rel="stylesheet" href="memory.css?v=1.64.1" />
-  <link rel="stylesheet" href="code-workspace.css?v=1.64.1" />
-  <link rel="stylesheet" href="usage.css?v=1.64.1" />
-  <link rel="stylesheet" href="ai-setup.css?v=1.64.1" />
-  <link rel="stylesheet" href="logos.css?v=1.64.1" />
-  <link rel="stylesheet" href="mission-live.css?v=1.64.1" />
-  <link rel="stylesheet" href="demo-mode.css?v=1.64.1" />
+  <link rel="stylesheet" href="styles.css?v=1.65.0" />
+  <link rel="stylesheet" href="trace.css?v=1.65.0" />
+  <link rel="stylesheet" href="hiring.css?v=1.65.0" />
+  <link rel="stylesheet" href="external.css?v=1.65.0" />
+  <link rel="stylesheet" href="theme.css?v=1.65.0" />
+  <link rel="stylesheet" href="company.css?v=1.65.0" />
+  <link rel="stylesheet" href="update.css?v=1.65.0" />
+  <link rel="stylesheet" href="missions.css?v=1.65.0" />
+  <link rel="stylesheet" href="features.css?v=1.65.0" />
+  <link rel="stylesheet" href="memory.css?v=1.65.0" />
+  <link rel="stylesheet" href="code-workspace.css?v=1.65.0" />
+  <link rel="stylesheet" href="usage.css?v=1.65.0" />
+  <link rel="stylesheet" href="ai-setup.css?v=1.65.0" />
+  <link rel="stylesheet" href="logos.css?v=1.65.0" />
+  <link rel="stylesheet" href="mission-live.css?v=1.65.0" />
+  <link rel="stylesheet" href="demo-mode.css?v=1.65.0" />
+  <link rel="stylesheet" href="apple-ui.css?v=1.65.0" />
 </head>
-<body>
+<body class="ao-apple">
   <div class="boot" id="boot">
     <div class="boot-grid"></div>
     <div class="boot-ring"></div>
     <div class="boot-core">
-      <img class="boot-logo" src="assets/brand/agent-office-mark.svg?v=1.64.1" alt="" width="64" height="64" aria-hidden="true" />
+      <img class="boot-logo" src="assets/brand/agent-office-mark.svg?v=1.65.0" alt="" width="64" height="64" aria-hidden="true" />
       <div class="boot-kicker" data-i18n="bootKicker">YOUR AI COMPANY // MISSION CONTROL</div>
       <h2 class="boot-title">AGENT OFFICE</h2>
       <p class="boot-sub" data-i18n="tagline">看见 AI 团队，把事做完。</p>
@@ -65,13 +66,14 @@
   <div class="quickstart-root" id="quickstartRoot" hidden aria-hidden="true"></div>
   <div id="app">
     <header class="topbar">
+      <button type="button" class="ao-sidebar-toggle" id="aoSidebarToggle" title="显示/隐藏边栏" aria-label="显示/隐藏边栏" aria-pressed="false">▤</button>
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
-          <img src="assets/brand/agent-office-mark.svg?v=1.64.1" alt="" width="36" height="36" />
+          <img src="assets/brand/agent-office-mark.svg?v=1.65.0" alt="" width="36" height="36" />
         </div>
         <div class="brand-copy">
           <h1>AGENT OFFICE</h1>
-          <small class="brand-version" id="appVersion" title="版本">v1.64.1</small>
+          <small class="brand-version" id="appVersion" title="版本">v1.65.0</small>
           <p class="brand-tagline" data-i18n="tagline">看见 AI 团队，把事做完。</p>
           <small class="brand-proof" data-i18n="taglineProof">谁在干 · 干到哪 · 交付了什么</small>
         </div>
@@ -94,30 +96,36 @@
           <option value="launch" data-i18n="scenarioLaunch">产品发布冲刺</option>
           <option value="incident" data-i18n="scenarioIncident">支付事故响应</option>
         </select>
-        <button id="playBtn" class="btn primary" type="button" data-i18n="pause">暂停</button>
+        <button id="playBtn" class="btn" type="button" data-i18n="pause">暂停</button>
         <div class="seg" id="speedSeg" role="group" aria-label="模拟速度">
           <button type="button" data-speed="1" class="active">1×</button>
           <button type="button" data-speed="2">2×</button>
           <button type="button" data-speed="4">4×</button>
         </div>
-        <button id="resetBtn" class="btn ghost" type="button" data-i18n="reset" title="重置模拟（会确认）">重置</button>
         <button id="approvalQuickBtn" class="btn approval-quick" type="button" hidden>审批 <b>0</b></button>
-        <button id="bridgeStatusChip" class="btn ghost bridge-chip" type="button" hidden></button>
-        <button id="demoQuickBtn" class="btn ghost demo-quick" type="button" aria-pressed="true" title="演示模式开关">关闭演示</button>
-        <button id="quickStartBtn" class="btn ghost quickstart-trigger" type="button" title="开始一个真实任务">＋ 开始</button>
-        <button id="realOpsBtn" class="btn ghost real-ops-trigger" type="button" hidden
+        <button id="bridgeStatusChip" class="btn bridge-chip" type="button" hidden></button>
+        <button id="realOpsBtn" class="btn real-ops-trigger" type="button" hidden
           aria-expanded="true" title="打开/关闭真实模式面板">真实模式面板</button>
-        <button id="realMissionBtn" class="btn ghost real-mission-trigger" type="button" hidden
+        <button id="realMissionBtn" class="btn real-mission-trigger" type="button" hidden
           data-i18n="realModeMissionCenter" title="打开任务中心">任务中心</button>
-        <a class="btn ghost star-screen-trigger" href="starring.html" target="_blank" rel="noopener" title="打开星环大屏（新窗口）" aria-label="打开星环大屏">✦</a>
-        <a class="btn ghost workbench-trigger" href="workbench.html" title="打开工作台">工作台</a>
-        <button id="guideBtn" class="btn ghost guide-trigger" type="button" data-i18n="guideButton" title="使用指南">指南</button>
+        <button id="quickStartBtn" class="btn quickstart-trigger" type="button" title="开始一个真实任务">＋ 开始</button>
+        <a class="btn star-screen-trigger" href="starring.html" target="_blank" rel="noopener" title="打开星环大屏（新窗口）" aria-label="打开星环大屏">✦</a>
+        <a class="btn workbench-trigger" href="workbench.html" title="打开工作台">工作台</a>
+        <details class="ao-more" id="aoMore">
+          <summary title="更多" aria-label="更多">⋯</summary>
+          <div class="ao-more-menu">
+            <button id="resetBtn" class="btn" type="button" data-i18n="reset" title="重置模拟（会确认）">重置模拟</button>
+            <button id="demoQuickBtn" class="btn demo-quick" type="button" aria-pressed="true" title="演示模式开关">关闭演示</button>
+            <button id="guideBtn" class="btn guide-trigger" type="button" data-i18n="guideButton" title="使用指南">使用指南</button>
+            <hr />
+            <button id="themeBtn" class="btn theme-toggle" type="button" title="切换到白天模式（D）" aria-label="切换白天/夜间模式" aria-pressed="false"><span class="theme-icon" id="themeIcon">☾</span><span class="theme-label" id="themeLabel" data-i18n="themeNight">夜间</span></button>
+            <button id="langBtn" class="btn lang-toggle" type="button" title="Switch language" aria-label="Switch language">EN</button>
+            <button id="updateBtn" class="btn update-trigger" type="button" title="工具 / 升级"><span data-i18n="update">工具与升级</span><i class="update-badge" id="updateBadge" hidden></i></button>
+          </div>
+        </details>
         <div class="legacy-topbar-actions" hidden>
           <button id="missionBtn" class="btn mission-trigger" type="button"><span data-i18n="missions">任务</span><b class="mission-btn-badge" id="missionBadge" hidden>0</b></button>
           <button id="companyBtn" class="btn company-trigger" type="button" data-i18n="companyShort">一人公司</button>
-          <button id="themeBtn" class="btn ghost theme-toggle" type="button" title="切换到白天模式（D）" aria-label="切换白天/夜间模式" aria-pressed="false"><span class="theme-icon" id="themeIcon">☾</span><span class="theme-label" id="themeLabel" data-i18n="themeNight">夜间</span></button>
-          <button id="langBtn" class="btn ghost lang-toggle" type="button" title="Switch language" aria-label="Switch language">EN</button>
-          <button id="updateBtn" class="btn ghost update-trigger" type="button" title="工具 / 升级"><span data-i18n="update">工具</span><i class="update-badge" id="updateBadge" hidden></i></button>
           <button id="meetingBtn" class="btn" type="button" data-i18n="meeting">拉个会</button>
           <button id="eventBtn" class="btn" type="button" data-i18n="incident">制造意外</button>
         </div>
@@ -126,8 +134,10 @@
 
     <main class="layout">
       <nav class="feature-rail" id="featureRail" aria-label="功能导航">
-        <button type="button" class="rail-brand" data-rail-section="all" title="全部功能" aria-label="全部功能">▦</button>
+        <div class="rail-head"><b>Agent Office</b><span>本地 AI 团队</span></div>
         <div class="rail-groups">
+          <p class="rail-label">浏览</p>
+          <a class="rail-office active" href="index.html" aria-current="page" title="办公室"><b>⌂</b><span>办公室</span></a>
           <button type="button" class="rail-chat-shortcut" data-rail-chat-open title="群消息 · 工作台" data-i18n-title="featureWorkbenchTitle" aria-label="工作台">
             <b>#</b><span data-i18n="featureWorkbenchShortcut">工作台</span>
             <i class="rail-badge" id="railChatBadge" hidden>0</i>
@@ -135,13 +145,14 @@
           <a class="rail-starring" href="starring.html" target="_blank" rel="noopener" title="星环大屏（新窗口）" aria-label="星环大屏">
             <b>✦</b><span>星环</span>
           </a>
-          <span class="rail-chat-rule" aria-hidden="true"></span>
+          <p class="rail-label">管理</p>
           <button type="button" data-rail-section="work" title="工作"><b>▤</b><span data-i18n="featureWork">工作</span><i class="rail-badge" id="railWorkBadge" hidden>0</i></button>
           <button type="button" data-rail-section="people" title="人脉"><b>＋</b><span data-i18n="featurePeople">人脉</span></button>
           <button type="button" data-rail-section="create" title="创建"><b>▦</b><span data-i18n="featureCreate">创建</span></button>
           <button type="button" data-rail-section="settings" title="设置中心"><b>⚙</b><span data-i18n="featureSettings">设置</span></button>
         </div>
-        <button type="button" class="rail-all" data-rail-section="all" title="全部功能" aria-label="全部功能">☰</button>
+        <button type="button" class="rail-all" data-rail-section="all" title="全部功能" aria-label="全部功能">☰ <span>全部功能</span></button>
+        <div class="rail-foot"><i></i><span>本地运行 · 数据不出机器</span></div>
       </nav>
       <aside class="panel team-panel">
         <div class="panel-head">
@@ -368,47 +379,48 @@
   <div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
   <aside class="detail-drawer" id="detailDrawer" aria-hidden="true" aria-modal="false" aria-label="详情面板" role="dialog"></aside>
 
-  <script src="src/data.js?v=1.64.1"></script>
-  <script src="src/i18n.js?v=1.64.1"></script>
-  <script src="src/sprites.js?v=1.64.1"></script>
-  <script src="src/logos.js?v=1.64.1"></script>
-  <script src="src/chat-ui.js?v=1.64.1"></script>
-  <script src="src/memory.js?v=1.64.1"></script>
-  <script src="src/usage.js?v=1.64.1"></script>
-  <script src="src/code-workspace.js?v=1.64.1"></script>
-  <script src="src/demo-mode.js?v=1.64.1"></script>
-  <script src="src/engine.js?v=1.64.1"></script>
-  <script src="src/fx.js?v=1.64.1"></script>
-  <script src="src/trace.js?v=1.64.1"></script>
-  <script src="src/hiring.js?v=1.64.1"></script>
-  <script src="src/external.js?v=1.64.1"></script>
-  <script src="src/company.js?v=1.64.1"></script>
-  <script src="src/update.js?v=1.64.1"></script>
-  <script src="src/ai-setup.js?v=1.64.1"></script>
-  <script src="src/mission-live.js?v=1.64.1"></script>
-  <script src="src/missions.js?v=1.64.1"></script>
-  <script src="src/onboarding.js?v=1.64.1"></script>
-  <script src="src/shell.js?v=1.64.1"></script>
-  <script src="src/motion.js?v=1.64.1"></script>
-  <script src="src/hud.js?v=1.64.1"></script>
-  <script src="src/cinema.js?v=1.64.1"></script>
-  <script src="src/render.js?v=1.64.1"></script>
-  <script src="vendor/pixi.min.js?v=1.64.1"></script>
-  <script src="src/pixi/furniture.js?v=1.64.1"></script>
-  <script src="src/pixi/assets.js?v=1.64.1"></script>
-  <script src="src/pixi/app.js?v=1.64.1"></script>
-  <script src="src/pixi/fallback.js?v=1.64.1"></script>
-  <script src="src/pixi/camera.js?v=1.64.1"></script>
-  <script src="src/pixi/lighting.js?v=1.64.1"></script>
-  <script src="src/pixi/fx.js?v=1.64.1"></script>
-  <script src="src/pixi/ambience.js?v=1.64.1"></script>
-  <script src="src/pixi/scene.js?v=1.64.1"></script>
-  <script src="src/pixi/renderer.js?v=1.64.1"></script>
-  <script src="src/main.js?v=1.64.1"></script>
-  <script src="src/quickstart.js?v=1.64.1"></script>
+  <script src="src/data.js?v=1.65.0"></script>
+  <script src="src/i18n.js?v=1.65.0"></script>
+  <script src="src/sprites.js?v=1.65.0"></script>
+  <script src="src/logos.js?v=1.65.0"></script>
+  <script src="src/chat-ui.js?v=1.65.0"></script>
+  <script src="src/memory.js?v=1.65.0"></script>
+  <script src="src/usage.js?v=1.65.0"></script>
+  <script src="src/code-workspace.js?v=1.65.0"></script>
+  <script src="src/demo-mode.js?v=1.65.0"></script>
+  <script src="src/engine.js?v=1.65.0"></script>
+  <script src="src/fx.js?v=1.65.0"></script>
+  <script src="src/trace.js?v=1.65.0"></script>
+  <script src="src/hiring.js?v=1.65.0"></script>
+  <script src="src/external.js?v=1.65.0"></script>
+  <script src="src/company.js?v=1.65.0"></script>
+  <script src="src/update.js?v=1.65.0"></script>
+  <script src="src/ai-setup.js?v=1.65.0"></script>
+  <script src="src/mission-live.js?v=1.65.0"></script>
+  <script src="src/missions.js?v=1.65.0"></script>
+  <script src="src/onboarding.js?v=1.65.0"></script>
+  <script src="src/shell.js?v=1.65.0"></script>
+  <script src="src/motion.js?v=1.65.0"></script>
+  <script src="src/hud.js?v=1.65.0"></script>
+  <script src="src/cinema.js?v=1.65.0"></script>
+  <script src="src/render.js?v=1.65.0"></script>
+  <script src="vendor/pixi.min.js?v=1.65.0"></script>
+  <script src="src/pixi/furniture.js?v=1.65.0"></script>
+  <script src="src/pixi/assets.js?v=1.65.0"></script>
+  <script src="src/pixi/app.js?v=1.65.0"></script>
+  <script src="src/pixi/fallback.js?v=1.65.0"></script>
+  <script src="src/pixi/camera.js?v=1.65.0"></script>
+  <script src="src/pixi/lighting.js?v=1.65.0"></script>
+  <script src="src/pixi/fx.js?v=1.65.0"></script>
+  <script src="src/pixi/ambience.js?v=1.65.0"></script>
+  <script src="src/pixi/scene.js?v=1.65.0"></script>
+  <script src="src/pixi/renderer.js?v=1.65.0"></script>
+  <script src="src/main.js?v=1.65.0"></script>
+  <script src="src/quickstart.js?v=1.65.0"></script>
+  <script src="src/apple-ui.js?v=1.65.0"></script>
   <script>
     /* 显示实际运行版本（serve.py 注入 window.AGENT_OFFICE_VERSION）；
-       静态托管无注入时保留 index.html 里烘焙的 v1.64.1。 */
+       静态托管无注入时保留 index.html 里烘焙的 v1.65.0。 */
     if (window.AGENT_OFFICE_VERSION) {
       var v = document.getElementById("appVersion");
       if (v) v.textContent = "v" + window.AGENT_OFFICE_VERSION;

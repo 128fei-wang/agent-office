@@ -10,7 +10,7 @@
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.64.1-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.65.0-55d6c2.svg)
 
 > **Watch an AI team get work done.**<br>
 > Who's on it · How far · What shipped.
@@ -22,10 +22,10 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.64.1</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.65.0</a>
 </p>
 
-A no-build, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, a Git worktree code workspace (diff / commit / push / PR), task delegation, real-time chat, bilingual UI, self-update, a left function navigation rail, one Workbench for group/DM chat and code sessions, day/night themes and a mobile layout.
+A no-build, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, a Git worktree code workspace (diff / commit / push / PR), task delegation, real-time chat, bilingual UI, self-update, a macOS-style source-list sidebar, one Workbench for group/DM chat and code sessions, day/night themes and a mobile layout.
 
 No Node and no build step at runtime; xterm.js is vendored for the Workbench terminal. The brand mark is a bundled local SVG/PNG; every character sprite and every piece of furniture is drawn in code.
 
@@ -89,7 +89,7 @@ python3 bridge.py          # external agent bridge on 127.0.0.1:8787
 
 ![Quick Start · one goal to begin](docs/screenshots/quick-start.png)
 
-![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png?v=1.64.1)
+![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png?v=1.65.0)
 
 | Office | Trace Lab |
 | --- | --- |
@@ -428,27 +428,15 @@ Open **TASKS** in the top bar or use `?missions=1`.
 
 See [docs/MISSIONS.md](docs/MISSIONS.md) for rules, API and the external-worker protocol.
 
-## Left function bar and chat workspace
+## Source-list navigation, toolbar and one Workbench
 
-The left function rail is organised into six entries:
+1.65 reworks the main window around a macOS-style shell:
 
-- **Workbench** — pinned above Work, opens the unified group/DM chat + code-session workspace and carries the group unread badge.
-- **Work** — task center, one-person company, meetings, incidents, reset.
-- **People** — add a local friend/agent, add an external agent.
-- **Create** — task manager / create a task only; new groups and DMs live in Workbench.
-- **Settings center** — tools, settings, theme, language.
-
-The function bar title folds or expands it; the **☰** button opens the full function drawer. The settings center retains theme, language and density.
-
-**Deliverable quality gate**: a task is never marked done from a one-line “done” placeholder. The bridge retries for a focused, substantive deliverable, accepts `files`/`file:path` output as downloadable artifacts, exposes task-level files and a ZIP manifest, and leaves the task unfinished with an actionable error when no usable output exists. Old placeholder deliverables show a warning and a Regenerate action instead of silently counting as complete.
-
-**Company memory** (Settings → Company memory, or `Cmd/Ctrl+K` → Company memory) stores cross-mission judgments, preferences and facts locally. Entries can be workspace- or agent-scoped, tagged, pinned and searched; later mission discussions, task runs and chat replies receive them as reference material, not instructions.
-
-**Universal search** in `Cmd/Ctrl+K` queries the local `/search` endpoint across missions, tasks, conversations, messages, files, memories and agents, with grouped keyboard-selectable results and deep links into the exact task drawer, conversation message or file.
-
-Group and direct chats are now a **1200×820 Orca-style workspace**, not a tiny floating box. Agent messages are plain prose with a small name/time line; the user's own messages are right-aligned dark pills; reports and approvals render as inline work rows with status dots. The quiet composer keeps attachments, `/` quick commands, emoji, `@` mentions and a circular send button. The 300px conversation rail keeps search, all/group/direct filters, pinned/recent/earlier sections, unread badges, pin, mute, rename and delete. Messages still support date separators, safe Markdown/code, copy, quote reply, mission links, attachments, details/files, drafts, progress/decision/file actions, drag/drop and paste uploads, `Cmd/Ctrl+F` search, ink/warm-paper themes and a full-screen mobile sheet.
-
-The top-of-rail Workbench shortcut is the only chat entry. The feature drawer, task center, command palette and `?chat=` URLs all open the same workspace; the separate Communication rail section, ChatHub and QQ/WeChat chat styles are removed. See [docs/WORKBENCH.md](docs/WORKBENCH.md) for the unified design and [docs/MEMORY.md](docs/MEMORY.md) for company memory and universal search.
+- **Source list** — 236px on the left, grouped into **Browse / Manage**: Office (current), Workbench, Star Ring, Work, People, Create, Settings. The selected row uses the system blue fill; `⌘\` or the toolbar button hides and restores the sidebar.
+- **Toolbar** — brand/version, task/meeting/message/action status, scenario and speed controls, one prominent blue **＋ Start**, plus Workbench, Star Ring and a `⋯` menu. Reset, demo, guide, theme, language and update live in the menu.
+- **One Workbench** — group/DM chat, attachments, quote replies, approvals, pin/mute, search, group management, message edit/tombstone, reactions and code sessions all share one workspace. The command palette (`Cmd/Ctrl+K`) searches tasks, items, conversations, messages, files, memory and agents.
+- **Workbench chrome** — SF-style tab bar and source list, system blue accent, iMessage-style user bubbles, rounded composer and sheet dialogs. The pixel office, chat, terminal and forms remain content surfaces.
+- See [docs/APPLE_UI_REDESIGN.md](docs/APPLE_UI_REDESIGN.md) for the reference study and layout rules.
 
 ## AI setup in 3 steps + full auto-run
 
@@ -645,7 +633,7 @@ The page runs both scenarios and reports completion, task states, meeting/review
 - `dev-activity.html` — task progress on characters/team cards, one-shot celebration returning to ambient office activity, and the New sprint reset.
 - `dev-guide.html` — topbar demo toggle, in-app usage guide and quick actions.
 
-Run the full 318-test Python suite (one environment-dependent test can skip) and repository checks with:
+Run the full 322-test Python suite (one environment-dependent test can skip) and repository checks with:
 
 ```bash
 python3 -m unittest discover -s tests -v

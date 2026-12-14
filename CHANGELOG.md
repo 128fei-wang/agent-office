@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.65.0] - 2026-12-14
+
+### Apple-style navigation and layout
+- Rework the main window around a 236px source list with **浏览 / 管理** groups, a selected Office row, and a hide/show sidebar control (⌘\).
+- Group the toolbar around brand, status, simulation controls and one prominent **＋ 开始** action; move secondary actions into a ⋯ menu.
+- Bring the Workbench chrome in line with macOS: SF-style tab bar and source list, system blue accent, iMessage-style user bubbles, rounded composer, and sheet-style dialogs.
+- Restyle the guide, settings, real-mode sheet and empty states as neutral grouped cards; keep the pixel office and terminal as content.
+- Keep the project picker and **＋ 登记项目** on one row.
+- Verified: 322 Python tests, 150 Workbench checks, 73 real-bridge E2E, 42/42 browser pages, 3/3 clean-worktree rounds.
+
+### Data reset
+- No product data change in this release. The local test workspace was reset separately with a timestamped backup; see the delivery note.
+
 ## [1.64.1] - 2026-12-14
 
 ### Make the empty orchestration form actionable

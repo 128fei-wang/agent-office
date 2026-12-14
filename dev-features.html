@@ -33,7 +33,7 @@
     check('command palette closes',!!$('#commandRoot')&&$('#commandRoot').hidden);
     check('feature rail in left panel',!!$('#featureRail')&&$$('#featureRail [data-rail-section]').length>=4);
     const railRect=$('#featureRail').getBoundingClientRect();
-    check('feature rail styled',railRect.width>=45&&parseFloat(w.getComputedStyle($('#featureRail')).borderTopLeftRadius)>0,
+    check('feature rail styled',railRect.width>=200&&parseFloat(w.getComputedStyle($('#featureRail')).borderTopLeftRadius)===0,
       'width='+railRect.width+' radius='+w.getComputedStyle($('#featureRail')).borderTopLeftRadius);
     const workLabel=$('#featureRail [data-rail-section="work"] span');
     check('rail labels horizontal',!!workLabel&&workLabel.getBoundingClientRect().height<16,
@@ -41,6 +41,13 @@
     const railFont=w.getComputedStyle($('#featureRail [data-rail-section] span')).fontSize;
     check('rail labels readable',parseFloat(railFont)>=9,railFont);
     check('topbar decluttered',!$('#missionBtn').offsetParent&&!$('#companyBtn').offsetParent&&!$('#updateBtn').offsetParent&&!$('#themeBtn').offsetParent);
+    check('office row is the selected source',!!$('#featureRail .rail-office.active'),!!$('#featureRail .rail-office'));
+    const sideToggle=$('#aoSidebarToggle');
+    check('sidebar toggle exists',!!sideToggle);
+    if(sideToggle){sideToggle.click();await wait(120);check('sidebar hides',d.body.classList.contains('ao-sidebar-hidden'));sideToggle.click();await wait(120);check('sidebar restores',!d.body.classList.contains('ao-sidebar-hidden'));}
+    const more=$('#aoMore');
+    check('more menu exists',!!more);
+    if(more){more.querySelector('summary').click();await wait(80);check('more menu opens',more.hasAttribute('open')&&!!$('#resetBtn').offsetParent);$('.brand').click();await wait(80);check('more menu closes',!more.hasAttribute('open'));}
     const workRail=$('#featureRail [data-rail-section="work"]');
     check('work rail',!!workRail);
     if(workRail){workRail.click();await wait(150);}
