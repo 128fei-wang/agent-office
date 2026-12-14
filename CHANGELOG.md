@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [1.66.0] - 2026-12-14
+
+### Worktree file editor (Codex lane)
+- FILES preview can now edit, save and cancel text files, with an unsaved badge, switch guard, Cmd/Ctrl+S and Escape.
+- New atomic write endpoint confined to the run worktree; traversal, symlinks, `.git`, binary files, >1 MB and anonymous writes are rejected.
+- Adds backend, UI, static and real-browser regression coverage.
+
+### Parallel working model
+- `docs/OPEN_WORK.md` defines the lane/branch/acceptance rules used by Claude and Codex workers.
+- `docs/UI_DIRECTION.md` sets the next UI direction: a Vibe Kanban-style board with the selected task workspace on the right; the pixel office becomes a secondary Live view.
+
 ## [1.65.1] - 2026-12-14
 
 ### Codex as a first-class parallel worker

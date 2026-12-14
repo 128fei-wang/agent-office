@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>RUNNING</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #f5f5f7; font: 13px/1.5 -apple-system, BlinkMacSystemFont, sans-serif; }
+    iframe { width: 100%; height: calc(100vh - 94px); border: 0; }
+    pre { box-sizing: border-box; height: 94px; margin: 0; padding: 9px 12px; overflow: auto; background: #1d1d1f; color: #f5f5f7; font: 11px/1.45 ui-monospace, SFMono-Regular, monospace; }
+  </style>
+</head>
+<body>
+  <iframe id="wb" src="workbench.html?selftest=1"></iframe>
+  <pre id="out">RUNNING workbench file editor browser regression</pre>
+  <script>
+  (function () {
+    "use strict";
+    const out = document.getElementById("out");
+    const frame = document.getElementById("wb");
+    const logs = [];
+
+    function log(line) {
+      logs.push(line);
+      out.textContent = logs.join("\n");
+    }
+
+    function fail(message) {
+      document.title = "FAIL";
+      log("FAIL " + message);
+      throw new Error(message);
+    }
+
+    function assert(value, message) {
+      if (!value) fail(message);
+    }
+
+    function sleep(ms) {
+      return new Promise(function (resolve) { window.setTimeout(resolve, ms); });
+    }
+
+    async function waitFor(check, label, timeout) {
+      const deadline = Date.now() + (timeout || 6000);
+      while (Date.now() < deadline) {
+        try {
+          if (check()) return;
+        } catch (err) {}
+        await sleep(40);
+      }
+      fail("timeout: " + label);
+    }
+
+    function doc() { return frame.contentWindow.document; }
+    function win() { return frame.contentWindow; }
+    function q(selector) { return doc().querySelector(selector); }
+
+    function click(selector) {
+      const target = q(selector);
+      assert(target && !target.hidden, "missing visible control " + selector);
+      target.dispatchEvent(new (win().MouseEvent)("click", { bubbles: true }));
+    }
+
+    function input(value) {
+      const editor = q("#wbFileEditor");
+      assert(editor && !editor.hidden, "editor is not visible");
+      editor.value = value;
+      editor.dispatchEvent(new (win().Event)("input", { bubbles: true }));
+    }
+
+    async function run() {
+      await waitFor(function () {
+        return frame.contentWindow && frame.contentWindow.AgentOfficeWorkbench &&
+          frame.contentWindow.AgentOfficeWorkbench.state;
+      }, "workbench boot");
+      const wb = frame.contentWindow.AgentOfficeWorkbench;
+      await wb.select("cr-demo-01");
+      wb.state.filesOpen = true;
+      wb.layout();
+      await waitFor(function () {
+        return wb.state.detail && wb.state.files.runId === "cr-demo-01";
+      }, "run detail");
+      await wb.openFile("README.md");
+      await waitFor(function () {
+        return wb.state.files.preview && !wb.state.files.preview.loading;
+      }, "file preview");
+
+      assert(!q("#wbFileEditBtn").hidden, "edit button is not visible for text");
+      assert(q("#wbFileEditor").hidden, "editor must start hidden");
+      log("PASS initial text preview");
+
+      click("#wbFileEditBtn");
+      assert(!q("#wbFileEditor").hidden, "editor did not open");
+      assert(q("#wbFileDirty").hidden, "clean editor showed unsaved state");
+      log("PASS edit mode");
+
+      input("saved from browser __WB_SAVE_SLOW__\n");
+      assert(!q("#wbFileDirty").hidden, "unsaved state is not visible");
+      click("#wbFileSaveBtn");
+      assert(q("#wbFileSaveBtn").textContent === "保存中…", "saving label is not immediate");
+      assert(q("#wbFileSaveBtn").disabled, "save button is not disabled while saving");
+      assert(q("#wbFileSaveBtn").getAttribute("aria-busy") === "true",
+        "aria-busy is not set while saving");
+      q("#wbFileSaveBtn").click();
+      assert(win().__wbFileWriteCount === 1, "duplicate save was submitted");
+      await waitFor(function () {
+        return !wb.state.files.editing && !wb.state.files.saving;
+      }, "slow save success");
+      assert(q("#wbFileContent").textContent.indexOf("saved from browser") >= 0,
+        "saved content was not refreshed in preview");
+      assert(q("#wbFileDirty").hidden, "unsaved state remained after save");
+      assert(!q("#wbFileEditBtn").hidden, "edit button did not return after save");
+      log("PASS processing, duplicate guard, and success state");
+
+      click("#wbFileEditBtn");
+      input("__WB_SAVE_FAIL__\n");
+      click("#wbFileSaveBtn");
+      await waitFor(function () {
+        return !q("#wbFileError").hidden;
+      }, "save failure");
+      assert(!q("#wbFileEditor").hidden, "editor closed after save failure");
+      assert(!q("#wbFileSaveBtn").disabled && q("#wbFileSaveBtn").textContent === "保存",
+        "save retry is not enabled after failure");
+      assert(q("#wbFileError").textContent.indexOf("保存失败") >= 0,
+        "inline save error is missing");
+      log("PASS failure and retry state");
+
+      input("retry succeeded\n");
+      click("#wbFileSaveBtn");
+      await waitFor(function () {
+        return !wb.state.files.editing && !wb.state.files.saving;
+      }, "retry success");
+      assert(q("#wbFileContent").textContent === "retry succeeded\n",
+        "retry content was not saved");
+      log("PASS retry success");
+
+      click("#wbFileEditBtn");
+      input("dirty draft\n");
+      win().confirm = function () { return false; };
+      const switched = await wb.openFile("package.json");
+      assert(switched === false, "dirty file switch was not blocked");
+      assert(wb.state.files.preview.path === "README.md",
+        "dirty file switch changed the preview");
+      click("#wbFileBack");
+      assert(!q("#wbFilePreview").hidden, "dirty preview was closed despite cancel");
+      assert(!q("#wbFileEditor").hidden, "dirty editor was discarded despite cancel");
+      win().confirm = function () { return true; };
+      win().document.dispatchEvent(new (win().KeyboardEvent)("keydown", {
+        key: "Escape", bubbles: true
+      }));
+      assert(q("#wbFileEditor").hidden, "Escape did not cancel edit");
+      assert(!q("#wbFilePreview").hidden, "Escape also closed the preview");
+      log("PASS dirty switch guard and Escape cancel");
+
+      click("#wbFileEditBtn");
+      input("saved with shortcut\n");
+      win().document.dispatchEvent(new (win().KeyboardEvent)("keydown", {
+        key: "s", metaKey: true, bubbles: true, cancelable: true
+      }));
+      await waitFor(function () {
+        return !wb.state.files.editing && !wb.state.files.saving;
+      }, "keyboard save");
+      assert(q("#wbFileContent").textContent === "saved with shortcut\n",
+        "Command-S did not save");
+      log("PASS Command-S save");
+
+      click("#wbFileEditBtn");
+      input("final screenshot dirty state\n");
+      assert(!q("#wbFileDirty").hidden, "final unsaved state is not visible");
+      document.title = "PASS";
+      log("ALL CHECKS PASS");
+    }
+
+    run().catch(function (err) {
+      if (document.title !== "FAIL") fail(err && err.message ? err.message : String(err));
+    });
+  })();
+  </script>
+</body>
+</html>
