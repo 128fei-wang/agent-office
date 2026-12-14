@@ -8,7 +8,7 @@
 - **Declared tool policy**: runs/dispatches can set `allowedTools`; token-authenticated workers report calls through `/tool`. A tool outside the list returns 403 and is recorded as blocked.
 - **Ledger**: each dispatch keeps the last 100 tool records (name, args, result, allowed/blocked); the Workbench shows the count and an expandable list.
 - **Honest boundary**: this is a cooperative worker contract plus audit, not an OS-level sandbox. File scope remains hard-enforced by the runner expected-paths gate.
-- **Verified**: 317 Python tests; 149 Workbench checks; 73 real-bridge E2E; 42/42 browser pages; 3/3 clean-worktree rounds.
+- **Verified**: 318 Python tests; 149 Workbench checks; 73 real-bridge E2E; 42/42 browser pages; 3/3 clean-worktree rounds.
 - **Remaining**: remote/SSH/mobile, Slack/Linear/GitHub bots.
 
 ## [1.63.0] - 2026-12-14
