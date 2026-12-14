@@ -39,7 +39,8 @@ python3 - <<'PY'
 import subprocess
 bad = subprocess.run(
     ["git", "grep", "-nEI", r"nvapi-|sk-[A-Za-z0-9]{16,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY",
-     "--", ".", ":!docs", ":!README.md", ":!CHANGELOG.md"],
+     "--", ".", ":!docs", ":!README.md", ":!CHANGELOG.md",
+     ":!scripts/release-gate.sh"],
     text=True, capture_output=True)
 if bad.stdout.strip():
     raise SystemExit("secret-like string in tracked source:\n" + bad.stdout[:2000])
