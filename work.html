@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="day">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agent Office · 任务板</title>
+  <meta name="description" content="Agent Office 任务板：用编排任务、独立工作区和可验收结果来推进 AI 团队工作。" />
+  <meta name="theme-color" content="#f2f2f7" />
+  <link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.67.0" type="image/svg+xml" />
+  <link rel="stylesheet" href="apple-ui.css?v=1.67.0" />
+  <link rel="stylesheet" href="work.css?v=1.67.0" />
+</head>
+<body class="ao-apple work-body">
+  <div class="work-app" id="workApp">
+    <header class="work-topbar">
+      <a class="work-brand" href="index.html" title="回到办公室">
+        <img src="assets/brand/agent-office-mark.svg" alt="" width="25" height="25" />
+        <span><b>AGENT OFFICE</b><em>TASK BOARD</em></span>
+      </a>
+
+      <div class="work-current">
+        <div class="work-current-line">
+          <h1 id="workObjective">任务板</h1>
+          <span class="work-status" id="workRunStatus" hidden>—</span>
+        </div>
+        <p id="workRunMeta">选择一个编排运行</p>
+      </div>
+
+      <div class="work-top-actions">
+        <button type="button" class="work-btn" id="workToggleRun" disabled
+                aria-busy="false">开始调度</button>
+        <a class="work-link" href="workbench.html" id="workOpenWorkbench"
+           title="打开 Workbench" aria-label="打开 Workbench"><b>⌘</b><span>Workbench</span></a>
+        <a class="work-link" href="index.html"
+           title="回到办公室" aria-label="回到办公室"><b>⌂</b><span>办公室</span></a>
+      </div>
+    </header>
+
+    <div class="work-shell">
+      <aside class="work-side" aria-label="项目与编排运行">
+        <div class="work-side-head">
+          <span>运行</span>
+          <button type="button" id="workNewRun" title="新建编排运行">＋ 新建运行</button>
+        </div>
+        <div class="work-projects" id="workProjects">
+          <div class="work-side-empty">正在读取运行…</div>
+        </div>
+        <footer class="work-side-foot">
+          <span><i></i> 本地 Bridge</span>
+          <a href="workbench.html">打开工作台</a>
+        </footer>
+      </aside>
+
+      <main class="work-board-area">
+        <section class="work-empty" id="workEmpty" hidden>
+          <div class="work-empty-mark" aria-hidden="true"><span></span><span></span><span></span></div>
+          <h2 id="workEmptyTitle">从一个运行开始</h2>
+          <p id="workEmptyText">运行把目标、工作区和执行 Agent 放在一起；任务会按依赖进入四个阶段。</p>
+          <button type="button" class="work-primary" id="workEmptyAction">新建运行</button>
+        </section>
+
+        <section class="work-board" id="workBoard" aria-label="任务列表" hidden>
+          <div class="work-board-loading" id="workBoardLoading" hidden>
+            <i></i><span>正在载入任务…</span>
+          </div>
+          <div class="work-columns" id="workColumns">
+            <section class="work-column" data-work-column="todo">
+              <header><span>待办</span><b id="workCountTodo">0</b></header>
+              <div class="work-col-body" id="workColTodo"></div>
+              <div class="work-quick-add" id="workQuickAdd">
+                <input id="workTaskInput" type="text" maxlength="300"
+                       autocomplete="off" placeholder="＋ 新任务" aria-label="新任务标题" />
+                <button type="button" id="workTaskAddBtn" aria-label="添加任务">＋</button>
+                <p class="work-inline-error" id="workTaskError" role="alert" hidden></p>
+              </div>
+            </section>
+            <section class="work-column" data-work-column="active">
+              <header><span>进行中</span><b id="workCountActive">0</b></header>
+              <div class="work-col-body" id="workColActive"></div>
+            </section>
+            <section class="work-column" data-work-column="review">
+              <header><span>待验收</span><b id="workCountReview">0</b></header>
+              <div class="work-col-body" id="workColReview"></div>
+            </section>
+            <section class="work-column" data-work-column="done">
+              <header><span>已完成</span><b id="workCountDone">0</b></header>
+              <div class="work-col-body" id="workColDone"></div>
+            </section>
+          </div>
+        </section>
+      </main>
+
+      <aside class="work-inspector" id="workInspector" aria-label="任务工作区">
+        <div class="work-inspector-empty" id="workInspectorEmpty">
+          <span>WORKSPACE</span>
+          <h2>选择一个任务</h2>
+          <p>任务规格、执行记录、diff、工具账本和验收操作会出现在这里。</p>
+        </div>
+        <div class="work-inspector-body" id="workInspectorBody" hidden></div>
+      </aside>
+    </div>
+  </div>
+
+  <div class="work-sheet" id="workNewSheet" hidden>
+    <div class="work-sheet-backdrop" data-work-sheet-close></div>
+    <section class="work-sheet-card" role="dialog" aria-modal="true"
+             aria-labelledby="workNewSheetTitle">
+      <button type="button" class="work-sheet-x" data-work-sheet-close
+              aria-label="关闭">×</button>
+      <span class="work-kicker">NEW RUN</span>
+      <h2 id="workNewSheetTitle">新建编排运行</h2>
+      <p class="work-sheet-sub">一个目标对应一个工作区。任务开工后，每个 dispatch 都会落到独立 worktree。</p>
+      <form id="workNewForm" novalidate>
+        <label class="work-field">
+          <span>目标</span>
+          <textarea id="workNewObjective" rows="3" maxlength="4000" required
+                    placeholder="例如：修掉任务板移动端溢出并补回归测试"></textarea>
+        </label>
+        <div class="work-field">
+          <span>代码工作区</span>
+          <div class="work-field-row">
+            <select id="workNewWorkspace" required></select>
+            <button type="button" class="work-field-action" id="workPickProject">选择…</button>
+          </div>
+        </div>
+        <label class="work-field">
+          <span>执行 Agent</span>
+          <select id="workNewAgent"></select>
+        </label>
+        <label class="work-field">
+          <span>Agent 命令</span>
+          <input id="workNewAgentCmd" type="text" autocomplete="off" spellcheck="false"
+                 required placeholder="claude -p &quot;$AGENT_OFFICE_PROMPT&quot;" />
+        </label>
+        <details class="work-advanced">
+          <summary>更多设置</summary>
+          <label class="work-field">
+            <span>对比 Agent 命令（可选）</span>
+            <input id="workNewRaceCmd" type="text" autocomplete="off" spellcheck="false"
+                   placeholder="用于「对比 2 个」的第二个命令" />
+          </label>
+          <div class="work-field-grid">
+            <label class="work-field">
+              <span>并发</span>
+              <select id="workNewConcurrency">
+                <option value="1">1</option>
+                <option value="2" selected>2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+              </select>
+            </label>
+            <label class="work-field">
+              <span>测试命令</span>
+              <input id="workNewTest" type="text" autocomplete="off"
+                     placeholder="可留空" />
+            </label>
+          </div>
+        </details>
+        <p class="work-form-error" id="workNewError" role="alert" hidden></p>
+        <div class="work-sheet-actions">
+          <button type="button" class="work-btn" data-work-sheet-close>取消</button>
+          <button type="submit" class="work-primary" id="workNewCreateBtn"
+                  aria-busy="false">创建运行</button>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <div class="work-toast" id="workToast" role="status" aria-live="polite" hidden></div>
+  <script src="src/work.js?v=1.67.0"></script>
+</body>
+</html>

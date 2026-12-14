@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>Work board self-check</title>
+  <style>
+    html, body { margin: 0; min-height: 100%; background: #0b1118; color: #cfe0ee; }
+    body { padding: 14px; font: 12px/1.6 ui-monospace, Menlo, monospace; }
+    h1 { margin: 0 0 10px; font-size: 15px; }
+    pre { margin: 0; padding: 12px; border: 1px solid #233545; border-radius: 8px; background: #121c26; white-space: pre-wrap; }
+    iframe { position: fixed; left: -3800px; top: 0; width: 1440px; height: 1000px; border: 0; }
+  </style>
+</head>
+<body>
+  <h1>WORK BOARD / TASK-FIRST SELF-CHECK</h1>
+  <pre id="out">running…</pre>
+  <iframe id="f" title="work board selftest"></iframe>
+  <script>
+  (function () {
+    "use strict";
+    const frame = document.getElementById("f");
+    const out = document.getElementById("out");
+    const lines = [];
+    let failed = 0;
+
+    function check(name, ok, extra) {
+      lines.push((ok ? "PASS" : "FAIL") + "  " + name + (extra ? "  " + extra : ""));
+      if (!ok) failed += 1;
+    }
+
+    function finish() {
+      out.textContent = lines.join("\n") + "\n\n" +
+        (failed ? "FAILED: " + failed : "ALL CHECKS PASS");
+      document.title = failed ? "FAIL" : "PASS";
+      document.body.setAttribute("data-result", failed ? "fail" : "pass");
+    }
+
+    function wait(ms) {
+      return new Promise(function (resolve) { window.setTimeout(resolve, ms); });
+    }
+
+    async function waitFor(label, test, timeout) {
+      const deadline = Date.now() + (timeout || 5000);
+      let last = null;
+      while (Date.now() < deadline) {
+        try {
+          if (test()) return;
+        } catch (err) {
+          last = err;
+        }
+        await wait(30);
+      }
+      throw new Error("timeout: " + label + (last ? " · " + last.message : ""));
+    }
+
+    function doc() { return frame.contentWindow.document; }
+    function win() { return frame.contentWindow; }
+    function q(selector) { return doc().querySelector(selector); }
+    function qa(selector) { return Array.from(doc().querySelectorAll(selector)); }
+
+    function click(selector) {
+      const el = q(selector);
+      if (!el) throw new Error("missing control: " + selector);
+      el.click();
+      return el;
+    }
+
+    function input(selector, value) {
+      const el = q(selector);
+      if (!el) throw new Error("missing input: " + selector);
+      el.value = value;
+      el.dispatchEvent(new (win().Event)("input", { bubbles: true }));
+      return el;
+    }
+
+    function submit() {
+      const form = q("#workNewForm");
+      form.dispatchEvent(new (win().Event)("submit", { bubbles: true, cancelable: true }));
+    }
+
+    async function run() {
+      await waitFor("work board boot", function () {
+        return win().AgentOfficeWork && win().AgentOfficeWork.state.snapshot &&
+          q("[data-work-task]");
+      }, 7000);
+      const app = win().AgentOfficeWork;
+      const flags = win().__workSelftest;
+
+      check("apple shell mounted", doc().body.classList.contains("ao-apple") &&
+        !!q(".work-topbar") && !!q(".work-side") && !!q(".work-inspector"));
+      check("sidebar 220px layout token", getComputedStyle(q(".work-shell")).gridTemplateColumns
+        .indexOf("220px") === 0);
+      check("four columns visible", qa("[data-work-column]").length === 4);
+      check("initial board has seven cards", qa("[data-work-task]").length === 7,
+        "cards=" + qa("[data-work-task]").length);
+      check("failed task is visible in active column",
+        !!q('[data-work-column="active"] [data-work-task="otask-failed"]'));
+      check("failed task has red state class",
+        q('[data-work-task="otask-failed"]').classList.contains("failed"));
+
+      click('[data-work-task="otask-review"]');
+      await wait(30);
+      check("task selection drives workspace",
+        /实现任务详情工作区/.test(q(".work-inspector-head h2").textContent || ""));
+      check("dispatch diff and tool sections exist",
+        qa(".work-details").length >= 2 && /工具账本/.test(q("#workInspectorBody").textContent));
+      check("open session uses workbench run query",
+        qa("#workInspectorBody a").some(function (link) {
+          return link.getAttribute("href") === "workbench.html?run=cr-review";
+        }));
+
+      click('[data-work-task="otask-retry"]');
+      await wait(30);
+      flags.failNext.dispatch = true;
+      click('[data-work-action="dispatch"]');
+      await wait(30);
+      const dispatchButton = q('[data-work-action="dispatch"]');
+      check("dispatch processing is immediate",
+        !!dispatchButton && dispatchButton.disabled &&
+        dispatchButton.getAttribute("aria-busy") === "true" &&
+        dispatchButton.textContent === "派发中…");
+      dispatchButton.click();
+      await waitFor("dispatch failure", function () {
+        return q(".work-action-error") &&
+          /模拟派发失败/.test(q(".work-action-error").textContent);
+      });
+      check("dispatch failure restores retry action",
+        !q('[data-work-action="dispatch"]').disabled &&
+        q('[data-work-action="dispatch"]').textContent === "派发");
+      click('[data-work-action="dispatch"]');
+      await waitFor("dispatch retry success", function () {
+        const task = app.state.snapshot.tasks.find(function (row) {
+          return row.id === "otask-retry";
+        });
+        return task && task.status === "dispatched";
+      });
+      check("dispatch retry changes board status",
+        !!q('[data-work-column="active"] [data-work-task="otask-retry"]'));
+
+      click('[data-work-task="otask-review"]');
+      await wait(30);
+      flags.failNext.accept = true;
+      click('[data-work-action="accept"]');
+      await wait(30);
+      const acceptButton = q('[data-work-action="accept"]');
+      check("accept processing is immediate",
+        !!acceptButton && acceptButton.disabled &&
+        acceptButton.getAttribute("aria-busy") === "true" &&
+        acceptButton.textContent === "验收中…");
+      acceptButton.click();
+      await waitFor("accept failure", function () {
+        return q(".work-action-error") &&
+          /模拟验收失败/.test(q(".work-action-error").textContent);
+      });
+      check("accept failure keeps task in review",
+        app.state.snapshot.tasks.find(function (row) {
+          return row.id === "otask-review";
+        }).status === "review");
+      click('[data-work-action="accept"]');
+      await waitFor("accept retry success", function () {
+        const task = app.state.snapshot.tasks.find(function (row) {
+          return row.id === "otask-review";
+        });
+        return task && task.status === "done";
+      });
+      check("accept success moves task to done",
+        !!q('[data-work-column="done"] [data-work-task="otask-review"]'));
+
+      click('[data-work-run="run-empty"]');
+      await waitFor("empty run", function () {
+        return !q("#workEmpty").hidden &&
+          q("#workEmptyAction").textContent === "加第一个任务";
+      });
+      check("empty run has one add-first-task action", q("#workBoard").hidden);
+      click("#workEmptyAction");
+      check("add-first-task opens quick composer", !q("#workBoard").hidden &&
+        !!q("#workTaskInput"));
+      flags.failNext.addTask = true;
+      input("#workTaskInput", "补一条移动端审批回归");
+      const addButton = click("#workTaskAddBtn");
+      check("task add processing is immediate",
+        addButton.disabled && addButton.getAttribute("aria-busy") === "true" &&
+        addButton.textContent === "…");
+      addButton.click();
+      await waitFor("task add failure", function () {
+        return !q("#workTaskError").hidden &&
+          /模拟添加任务失败/.test(q("#workTaskError").textContent);
+      });
+      check("task add failure remains retryable",
+        !q("#workTaskAddBtn").disabled && q("#workTaskInput").value.length > 0);
+      click("#workTaskAddBtn");
+      await waitFor("task add retry success", function () {
+        return app.state.snapshot.tasks.some(function (task) {
+          return task.title === "补一条移动端审批回归";
+        });
+      });
+      check("task add appends exactly one card",
+        qa('[data-work-task]').length === 1 &&
+        qa(".work-card").filter(function (card) {
+          return /补一条移动端审批回归/.test(card.textContent);
+        }).length === 1);
+
+      const beforeRuns = app.state.runs.length;
+      click("#workNewRun");
+      check("new run sheet opens", !q("#workNewSheet").hidden);
+      input("#workNewObjective", "给任务板补失败态回归");
+      input("#workNewAgentCmd", "codex exec \"$AGENT_OFFICE_PROMPT\"");
+      flags.failNext.createRun = true;
+      const createButton = q("#workNewCreateBtn");
+      submit();
+      check("create run processing is immediate",
+        createButton.disabled && createButton.getAttribute("aria-busy") === "true" &&
+        createButton.textContent === "创建中…");
+      createButton.click();
+      await waitFor("create run failure", function () {
+        return !q("#workNewError").hidden &&
+          /模拟创建运行失败/.test(q("#workNewError").textContent);
+      });
+      check("create run failure is retryable",
+        !q("#workNewCreateBtn").disabled &&
+        q("#workNewCreateBtn").textContent === "创建运行");
+      submit();
+      await waitFor("create run retry success", function () {
+        return q("#workNewSheet").hidden && app.state.runs.length === beforeRuns + 1;
+      });
+      check("created run becomes selected",
+        /给任务板补失败态回归/.test(q("#workObjective").textContent || ""));
+      check("created run has empty state",
+        !q("#workEmpty").hidden && q("#workEmptyAction").textContent === "加第一个任务");
+
+      flags.failNext.toggleRun = true;
+      click("#workToggleRun");
+      const toggle = q("#workToggleRun");
+      check("start processing is immediate",
+        toggle.disabled && toggle.getAttribute("aria-busy") === "true" &&
+        /启动中/.test(toggle.textContent));
+      await waitFor("start failure", function () {
+        return !q("#workToast").hidden &&
+          /模拟调度切换失败/.test(q("#workToast").textContent);
+      });
+      check("start failure restores control", !q("#workToggleRun").disabled);
+      click("#workToggleRun");
+      await waitFor("start retry success", function () {
+        return app.state.snapshot.run.auto === true;
+      });
+      check("start success updates run state",
+        /暂停调度/.test(q("#workToggleRun").textContent));
+
+      await app.selectRun("run-main");
+      await wait(120);
+      click('[data-work-task="otask-review"]');
+      await wait(30);
+      frame.style.width = "390px";
+      frame.style.height = "844px";
+      win().dispatchEvent(new (win().Event)("resize"));
+      await wait(160);
+      const columns = getComputedStyle(q(".work-columns"));
+      const board = q(".work-board");
+      const boardArea = q(".work-board-area").getBoundingClientRect();
+      const inspector = q(".work-inspector").getBoundingClientRect();
+      check("mobile rail is compact",
+        getComputedStyle(q(".work-shell")).gridTemplateColumns.indexOf("58px") === 0,
+        getComputedStyle(q(".work-shell")).gridTemplateColumns);
+      check("mobile board scrolls horizontally",
+        q(".work-columns").scrollWidth > board.clientWidth + 100,
+        "scroll=" + q(".work-columns").scrollWidth + " client=" + board.clientWidth);
+      check("mobile inspector stacks below board",
+        inspector.top >= boardArea.bottom - 1,
+        "board=" + boardArea.bottom + " inspector=" + inspector.top);
+      check("mobile columns keep fixed card width",
+        columns.gridTemplateColumns.split(" ").length === 4);
+
+      finish();
+    }
+
+    frame.addEventListener("load", function () {
+      window.setTimeout(function () {
+        run().catch(function (err) {
+          check("uncaught exception", false, (err && err.stack) || String(err));
+          finish();
+        });
+      }, 500);
+    }, { once: true });
+    frame.src = "work.html?selftest=1&run=run-main";
+  })();
+  </script>
+</body>
+</html>
