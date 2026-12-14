@@ -280,6 +280,11 @@ class OrchestrationStore:
             self._save()
             return self.public_task(task)
 
+    def tasks_for_run(self, run_id):
+        with self.lock:
+            return [self.public_task(t) for t in self.data["tasks"]
+                    if t["runId"] == run_id]
+
     def ready_tasks(self, run_id):
         with self.lock:
             tasks = [t for t in self.data["tasks"] if t["runId"] == run_id]

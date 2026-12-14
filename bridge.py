@@ -2073,6 +2073,82 @@ def _orchestration_prompt(run, task, dispatch):
     )
 
 
+ORCH_PLAN_MAX_TASKS = 8
+ORCH_PLAN_MAX_SPEC = 4000
+
+
+def _validate_orchestration_plan(text):
+    """Validate a coordinator's task DAG and return tasks in creation order."""
+    data = _parse_model_json(text)
+    if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
+        raise ValueError("model did not return a tasks array")
+    rows = data["tasks"]
+    if not 1 <= len(rows) <= ORCH_PLAN_MAX_TASKS:
+        raise ValueError("plan must contain 1-%d tasks" % ORCH_PLAN_MAX_TASKS)
+    by_key = {}
+    order = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise ValueError("task %d is not an object" % (index + 1))
+        key = str(row.get("key") or "").strip()
+        if not key or len(key) > 40 or not re.match(r"^[A-Za-z0-9_-]+$", key):
+            raise ValueError("task %d has an invalid key" % (index + 1))
+        if key in by_key:
+            raise ValueError("duplicate task key: " + key)
+        title = str(row.get("title") or "").strip()
+        if not title or len(title) > 120:
+            raise ValueError("task %s has an invalid title" % key)
+        spec = str(row.get("spec") or "").strip()
+        if len(spec) > ORCH_PLAN_MAX_SPEC:
+            raise ValueError("task %s spec is too long" % key)
+        deps = row.get("deps") or []
+        if not isinstance(deps, list) or len(deps) > ORCH_PLAN_MAX_TASKS:
+            raise ValueError("task %s has invalid deps" % key)
+        deps = [str(dep).strip() for dep in deps if str(dep).strip()]
+        if key in deps:
+            raise ValueError("task %s depends on itself" % key)
+        by_key[key] = {"key": key, "title": title, "spec": spec, "deps": deps}
+        order.append(key)
+
+    for key in order:
+        for dep in by_key[key]["deps"]:
+            if dep not in by_key:
+                raise ValueError("task %s depends on unknown task %s" % (key, dep))
+
+    # Kahn topological order; reject cycles instead of creating a partial DAG.
+    pending = {key: set(by_key[key]["deps"]) for key in order}
+    ready = [key for key in order if not pending[key]]
+    created = []
+    while ready:
+        key = ready.pop(0)
+        created.append(by_key[key])
+        pending.pop(key, None)
+        for other in order:
+            if other in pending and key in pending[other]:
+                pending[other].discard(key)
+                if not pending[other] and other not in ready:
+                    ready.append(other)
+    if pending:
+        raise ValueError("plan contains a dependency cycle")
+    return created
+
+
+def _orchestration_plan_prompt(run, tasks):
+    return (
+        "你是 Agent Office 的编排协调者。把目标拆成可独立执行、可验收的任务 DAG。\n"
+        "目标：" + str(run.get("objective") or "")[:3000] + "\n"
+        "已有任务：" + (str(len(tasks)) if tasks else "0") + "\n"
+        "允许修改范围：" + (", ".join(run.get("allowedPaths") or []) or "未限制") + "\n"
+        "允许工具：" + (", ".join(run.get("allowedTools") or []) or "未限制") + "\n\n"
+        "只输出 JSON，不要解释：\n"
+        '{"tasks":[{"key":"requirements","title":"...","spec":"...","deps":[]},'
+        '{"key":"build","title":"...","spec":"...","deps":["requirements"]}]}\n'
+        "规则：1-8 个任务；key 只用字母数字下划线；deps 只能引用其它任务的 key；"
+        "依赖必须是真正的先后关系，不要虚构；每个任务写清交付物和验收方式；"
+        "不要输出代码；不要假设尚未提供的信息。"
+    )
+
+
 def _start_orchestration_worker(dispatch, base_url=""):
     if not ORCHESTRATION or not CODE_WORKSPACES:
         raise ValueError("orchestration or code workspace is not available")
@@ -5933,6 +6009,69 @@ class Handler(BaseHTTPRequestHandler):
                 if len(parts) == 4 and parts[3] == "tasks":
                     task = ORCHESTRATION.add_task(run_id, body)
                     self.send_json({"task": task}, 201)
+                    return
+                if len(parts) == 4 and parts[3] == "plan":
+                    run = ORCHESTRATION._run(run_id)
+                    if not run:
+                        self.send_json({"error": "run not found", "code": "not_found"}, 404)
+                        return
+                    existing = ORCHESTRATION.tasks_for_run(run_id)
+                    if existing:
+                        self.send_json({
+                            "error": "run already has tasks; add tasks manually or start a new run",
+                            "code": "run_not_empty"}, 409)
+                        return
+                    candidates = mission_provider_candidates(body.get("providerId") or "")
+                    if not candidates:
+                        self.send_json({
+                            "error": "no configured model service; configure a provider first",
+                            "code": "no_provider"}, 409)
+                        return
+                    prompt = _orchestration_plan_prompt(run, existing)
+                    system = ("你是严谨的项目协调者。只输出 JSON；任务必须可独立执行和验收；"
+                              "不要把同一个文件的同时修改拆成并行任务。")
+                    plan = None
+                    provider_id = ""
+                    errors = []
+                    for pid in candidates:
+                        try:
+                            result = provider_chat(pid, prompt, system,
+                                                   max_tokens=2500,
+                                                   max_prompt=8000,
+                                                   max_system=3000)
+                            plan = _validate_orchestration_plan(result.get("text") or "")
+                            provider_id = pid
+                            break
+                        except Exception as exc:
+                            errors.append(pid + ": " + str(exc)[:160])
+                    if plan is None:
+                        self.send_json({
+                            "error": "could not build a valid plan: " + "; ".join(errors[:3]),
+                            "code": "plan_failed"}, 502)
+                        return
+                    key_to_id = {}
+                    created = []
+                    try:
+                        for row in plan:
+                            deps = [key_to_id[dep] for dep in row["deps"]]
+                            task = ORCHESTRATION.add_task(run_id, {
+                                "title": row["title"],
+                                "spec": row["spec"],
+                                "deps": deps,
+                            })
+                            key_to_id[row["key"]] = task["id"]
+                            created.append(task)
+                    except Exception as exc:
+                        self.send_json({
+                            "error": "plan creation failed: " + str(exc)[:300],
+                            "code": "plan_create_failed"}, 502)
+                        return
+                    ORCHESTRATION.add_message(run_id, {
+                        "type": "system", "subject": "Plan created",
+                        "body": "AI 拆出 %d 个任务 · %s" % (len(created), provider_id),
+                    })
+                    self.send_json({"ok": True, "tasks": created,
+                                    "provider": provider_id}, 201)
                     return
                 if len(parts) == 4 and parts[3] == "messages":
                     message = ORCHESTRATION.add_message(run_id, body)
