@@ -10,6 +10,8 @@ class WorkbenchTest(unittest.TestCase):
     def test_page_and_server_are_wired(self):
         html = (ROOT / "workbench.html").read_text("utf-8")
         for needle in ("wbProjects", "wbTabs", "wbFilesPanel", "wbFileTree",
+                       "wbFileEditBtn", "wbFileEditor", "wbFileSaveBtn",
+                       "wbFileCancelBtn", "wbFileDirty", "wbFileError",
                        "data-wb-view=\"terminal\"", "data-wb-mobile=\"chat\"",
                        "wbNewPrompt", "wbNewPath", "wbPickBtn", "wbSendBtn",
                        "wbSplitBtn", "wbPty", "wbXterm", "wbTermTabList", "wbTermNewBtn",
@@ -113,6 +115,9 @@ class WorkbenchTest(unittest.TestCase):
             'op: "resize"',
             "renderMarkdown",
             "openFile",
+            "saveFile",
+            "/file?path=",
+            "未保存",
             "detailLoaded",
             "terminalId",
             "op: \"list\"",
@@ -126,6 +131,7 @@ class WorkbenchTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, js)
         self.assertTrue((ROOT / "dev-workbench.html").exists())
+        self.assertTrue((ROOT / "dev-workbench-editor.html").exists())
         self.assertTrue((ROOT / "dev-merge-e2e.html").exists())
         for asset in ("xterm.js", "xterm.css", "addon-fit.js", "LICENSE"):
             self.assertTrue((ROOT / "vendor" / "xterm" / asset).exists(), asset)

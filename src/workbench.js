@@ -167,7 +167,11 @@
     split: stored(SPLIT_KEY, "1") !== "0",
     splitRatio: clampRatio(stored(RATIO_KEY, "0.5")),
     filesOpen: window.innerWidth > 1020,
-    files: { runId: "", cache: {}, expanded: {}, filter: "", preview: null },
+    files: {
+      runId: "", cache: {}, expanded: {}, filter: "", preview: null,
+      editing: false, saving: false, dirty: false, draft: "",
+      savedContent: "", editError: ""
+    },
     search: "",
     collapsed: {},
     pty: {
@@ -751,6 +755,25 @@
     if (path.indexOf("/code/runs/") === 0 && path.indexOf("/file?") >= 0) {
       const query = new URLSearchParams(path.split("?")[1] || "");
       const rel = query.get("path") || "";
+      if (method === "POST") {
+        const body = JSON.parse((options && options.body) || "{}");
+        const content = String(body.content || "");
+        window.__wbFileWriteCount = Number(window.__wbFileWriteCount || 0) + 1;
+        if (content.indexOf("__WB_SAVE_SLOW__") >= 0) {
+          await new Promise(function (resolve) { window.setTimeout(resolve, 320); });
+        }
+        if (content.indexOf("__WB_SAVE_FAIL__") >= 0) {
+          throw new Error("selftest: simulated save failure");
+        }
+        FIXTURE_CONTENT[rel] = content;
+        const row = (FIXTURE_FILES[""] || []).find(function (entry) {
+          return entry.path === rel;
+        });
+        if (row) row.size = content.length;
+        return { ok: true, file: { path: rel, name: rel.split("/").pop(),
+          size: content.length, binary: false, truncated: false,
+          content: content, gitStatus: "M" } };
+      }
       const content = FIXTURE_CONTENT[rel] || "";
       return { file: { path: rel, name: rel.split("/").pop(), size: content.length,
         binary: false, truncated: false, content: content } };
@@ -2266,7 +2289,9 @@
 
   function resetFiles(runId) {
     state.files = {
-      runId: runId || "", cache: {}, expanded: {}, filter: "", preview: null
+      runId: runId || "", cache: {}, expanded: {}, filter: "", preview: null,
+      editing: false, saving: false, dirty: false, draft: "",
+      savedContent: "", editError: ""
     };
     const filter = $("wbFileFilter");
     if (filter) filter.value = "";
@@ -2274,11 +2299,11 @@
     if (runId) loadDir("");
   }
 
-  async function loadDir(path) {
+  async function loadDir(path, force) {
     const runId = state.files.runId;
     if (!runId) return;
     const existing = state.files.cache[path];
-    if (existing && (existing.loading || existing.entries)) return;
+    if (!force && existing && (existing.loading || existing.entries)) return;
     state.files.cache[path] = { loading: true, entries: [] };
     renderFiles();
     try {
@@ -2350,6 +2375,93 @@
       'px">仅显示前 400 项</div>' : "");
   }
 
+  function filePreviewEditable(preview) {
+    return !!(preview && !preview.loading && !preview.readError &&
+      !preview.binary && !preview.truncated &&
+      typeof preview.content === "string");
+  }
+
+  function syncFileEditorState(preview) {
+    const editing = !!(preview && state.files.editing);
+    const saving = editing && !!state.files.saving;
+    const dirty = editing && !!state.files.dirty;
+    const editBtn = $("wbFileEditBtn");
+    const saveBtn = $("wbFileSaveBtn");
+    const cancelBtn = $("wbFileCancelBtn");
+    const editor = $("wbFileEditor");
+    const content = $("wbFileContent");
+    const dirtyLabel = $("wbFileDirty");
+    const errorBox = $("wbFileError");
+    if (!editBtn || !saveBtn || !cancelBtn || !editor || !content ||
+        !dirtyLabel || !errorBox) return;
+
+    editBtn.hidden = !filePreviewEditable(preview) || editing;
+    saveBtn.hidden = !editing;
+    cancelBtn.hidden = !editing;
+    saveBtn.textContent = saving ? "保存中…" : "保存";
+    saveBtn.disabled = saving;
+    saveBtn.setAttribute("aria-busy", saving ? "true" : "false");
+    cancelBtn.disabled = saving;
+    editor.hidden = !editing;
+    editor.readOnly = saving;
+    content.hidden = editing;
+    dirtyLabel.hidden = !dirty;
+    errorBox.hidden = !state.files.editError;
+    errorBox.textContent = state.files.editError || "";
+    if (editing && editor.value !== state.files.draft) {
+      editor.value = state.files.draft;
+    }
+  }
+
+  function clearFileEditorState() {
+    state.files.editing = false;
+    state.files.saving = false;
+    state.files.dirty = false;
+    state.files.draft = "";
+    state.files.savedContent = "";
+    state.files.editError = "";
+  }
+
+  function fileEditorCanLeave(action) {
+    if (state.files.saving) {
+      toast("文件正在保存，请稍候");
+      return false;
+    }
+    if (state.files.editing && state.files.dirty &&
+        !window.confirm("文件有未保存修改，确定" + action + "吗？")) {
+      const editor = $("wbFileEditor");
+      if (editor) editor.focus();
+      return false;
+    }
+    return true;
+  }
+
+  function beginFileEdit() {
+    const preview = state.files.preview;
+    if (!filePreviewEditable(preview) || state.files.saving) return;
+    state.files.editing = true;
+    state.files.dirty = false;
+    state.files.saving = false;
+    state.files.draft = preview.content;
+    state.files.savedContent = preview.content;
+    state.files.editError = "";
+    renderFiles();
+    window.requestAnimationFrame(function () {
+      const editor = $("wbFileEditor");
+      if (!editor || editor.hidden) return;
+      editor.focus();
+      editor.setSelectionRange(editor.value.length, editor.value.length);
+    });
+  }
+
+  function cancelFileEdit(force) {
+    if (!state.files.editing) return true;
+    if (!force && !fileEditorCanLeave("取消修改")) return false;
+    clearFileEditorState();
+    renderFiles();
+    return true;
+  }
+
   function renderFiles() {
     const run = state.detail;
     const panel = $("wbFilesPanel");
@@ -2369,10 +2481,13 @@
       $("wbFilePreview").hidden = false;
       $("wbFilePreviewName").textContent = preview.name || "file";
       $("wbFilePreviewMeta").textContent = preview.loading ? "读取中…" :
+        (state.files.saving ? "保存中…" :
         (preview.binary ? "二进制文件" :
-          formatSize(preview.size) + (preview.truncated ? " · 已截断" : ""));
+          (preview.readError ? "读取失败" :
+            formatSize(preview.size) + (preview.truncated ? " · 已截断" : ""))));
       $("wbFileContent").textContent = preview.loading ? "读取中…" :
         (preview.binary ? "这个文件不是文本，无法预览。" : (preview.content || ""));
+      syncFileEditorState(preview);
       return;
     }
     $("wbFilePreview").hidden = true;
@@ -2382,6 +2497,8 @@
   }
 
   async function openFile(path) {
+    if (!fileEditorCanLeave("切换到其他文件")) return false;
+    clearFileEditorState();
     const runId = state.files.runId;
     state.files.preview = { path: path, name: String(path).split("/").pop(),
       loading: true, content: "", size: 0, binary: false, truncated: false };
@@ -2394,9 +2511,47 @@
     } catch (err) {
       state.files.preview = { path: path, name: String(path).split("/").pop(),
         loading: false, content: "无法读取文件：" + (err.message || err),
-        size: 0, binary: false, truncated: false };
+        size: 0, binary: false, truncated: false, readError: true };
     }
     renderFiles();
+    return true;
+  }
+
+  async function saveFile() {
+    const preview = state.files.preview;
+    const runId = state.files.runId;
+    if (!preview || !runId || !state.files.editing || state.files.saving) return;
+    const path = preview.path;
+    const content = state.files.draft;
+    state.files.saving = true;
+    state.files.editError = "";
+    renderFiles();
+    try {
+      const data = await api("/code/runs/" + encodeURIComponent(runId) +
+        "/file?path=" + encodeURIComponent(path), {
+        method: "POST",
+        body: JSON.stringify({ content: content })
+      }, 15000);
+      if (state.files.runId !== runId || !state.files.preview ||
+          state.files.preview.path !== path) return;
+      state.files.preview = Object.assign({ loading: false }, data.file || {});
+      state.files.savedContent = content;
+      state.files.dirty = false;
+      state.files.saving = false;
+      state.files.editing = false;
+      state.files.draft = "";
+      state.files.editError = "";
+      renderFiles();
+      toast("已保存");
+      const slash = path.lastIndexOf("/");
+      loadDir(slash >= 0 ? path.slice(0, slash) : "", true);
+    } catch (err) {
+      if (state.files.runId !== runId || !state.files.preview ||
+          state.files.preview.path !== path) return;
+      state.files.saving = false;
+      state.files.editError = "保存失败：" + (err.message || String(err));
+      renderFiles();
+    }
   }
 
   function loadRunFiles() {
@@ -3992,7 +4147,7 @@
             state.files.runId === state.detail.id) {
           state.files.cache = {};
           state.files.expanded = {};
-          state.files.preview = null;
+          if (!state.files.editing) state.files.preview = null;
           renderFiles();
           loadDir("");
         }
@@ -5419,6 +5574,8 @@
       if (termTab) { switchTerminal(termTab.getAttribute("data-wb-term")); return; }
       if (event.target.closest("#wbTermNewBtn")) { addTerminal(); return; }
       if (event.target.closest("#wbFileRefresh")) {
+        if (!fileEditorCanLeave("刷新文件树")) return;
+        clearFileEditorState();
         state.files.cache = {};
         state.files.preview = null;
         state.files.expanded = {};
@@ -5426,7 +5583,12 @@
         loadDir("");
         return;
       }
+      if (event.target.closest("#wbFileEditBtn")) { beginFileEdit(); return; }
+      if (event.target.closest("#wbFileSaveBtn")) { saveFile(); return; }
+      if (event.target.closest("#wbFileCancelBtn")) { cancelFileEdit(); return; }
       if (event.target.closest("#wbFileBack")) {
+        if (!fileEditorCanLeave("返回文件树")) return;
+        clearFileEditorState();
         state.files.preview = null;
         renderFiles();
         return;
@@ -5456,6 +5618,12 @@
     });
 
     document.addEventListener("keydown", function (event) {
+      if ((event.metaKey || event.ctrlKey) && event.key &&
+          event.key.toLowerCase() === "s" && state.files.editing) {
+        event.preventDefault();
+        saveFile();
+        return;
+      }
       if (event.key === "Escape") {
         if (!$("wbOrchModal").hidden) { closeOrchestration(); return; }
         if (!$("wbPrefsModal").hidden) { closePrefs(); return; }
@@ -5476,6 +5644,7 @@
           renderConvTools();
           return;
         }
+        if (state.files.editing) { cancelFileEdit(); return; }
         if (state.files.preview) { state.files.preview = null; renderFiles(); return; }
         if ($("wbSide").classList.contains("side-open")) {
           $("wbSide").classList.remove("side-open");
@@ -5612,6 +5781,15 @@
       filter.addEventListener("input", function () {
         state.files.filter = filter.value || "";
         renderFiles();
+      });
+    }
+    const fileEditor = $("wbFileEditor");
+    if (fileEditor) {
+      fileEditor.addEventListener("input", function () {
+        if (!state.files.editing) return;
+        state.files.draft = fileEditor.value;
+        state.files.dirty = state.files.draft !== state.files.savedContent;
+        syncFileEditorState(state.files.preview);
       });
     }
     let resizeTimer = null;

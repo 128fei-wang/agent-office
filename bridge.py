@@ -24,6 +24,7 @@ import shutil
 import signal
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -5057,6 +5058,7 @@ def kill_run(run_id):
 
 FILE_LIST_LIMIT = 400
 FILE_PREVIEW_LIMIT = 240_000
+FILE_WRITE_LIMIT = 1024 * 1024
 
 
 def run_worktree(run):
@@ -5165,6 +5167,135 @@ def read_run_file(run, rel):
         "truncated": size > FILE_PREVIEW_LIMIT,
         "content": "" if binary else raw.decode("utf-8", "replace"),
     }
+
+
+def _write_run_file_path(worktree, rel):
+    raw = unquote(str(rel or ""))
+    if not raw or raw in (".", "..") or "\0" in raw:
+        raise code_workspace_module.CodeWorkspaceError(
+            "file path is required", "bad_path", 400)
+    normalized = raw.replace("\\", "/")
+    if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+        raise code_workspace_module.CodeWorkspaceError(
+            "path is outside the worktree", "path_outside_worktree", 403)
+    parts = normalized.split("/")
+    if any(part in ("", ".", "..") for part in parts) or ".git" in parts:
+        raise code_workspace_module.CodeWorkspaceError(
+            "path is outside the worktree", "path_outside_worktree", 403)
+
+    target = worktree.joinpath(*parts)
+    try:
+        resolved_parent = target.parent.resolve(strict=False)
+    except OSError:
+        raise code_workspace_module.CodeWorkspaceError(
+            "could not resolve file path", "bad_path", 400)
+    if resolved_parent != worktree and worktree not in resolved_parent.parents:
+        raise code_workspace_module.CodeWorkspaceError(
+            "path is outside the worktree", "path_outside_worktree", 403)
+
+    current = worktree
+    for part in parts[:-1]:
+        child = current / part
+        if child.is_symlink():
+            raise code_workspace_module.CodeWorkspaceError(
+                "symbolic links are not writable", "symlink_not_writable", 403)
+        if child.exists():
+            if not child.is_dir():
+                raise code_workspace_module.CodeWorkspaceError(
+                    "parent path is not a directory", "not_a_directory", 400)
+        else:
+            try:
+                child.mkdir()
+            except OSError as exc:
+                raise code_workspace_module.CodeWorkspaceError(
+                    "could not create parent directory: " + str(exc)[:160],
+                    "file_write_failed", 500)
+        current = child
+
+    if target.is_symlink():
+        raise code_workspace_module.CodeWorkspaceError(
+            "symbolic links are not writable", "symlink_not_writable", 403)
+    if target.exists() and not target.is_file():
+        raise code_workspace_module.CodeWorkspaceError(
+            "path is not a regular file", "not_a_file", 400)
+    return target, "/".join(parts)
+
+
+def write_run_file(run, rel, content):
+    if not isinstance(content, str):
+        raise code_workspace_module.CodeWorkspaceError(
+            "content must be a string", "bad_content", 400)
+    if "\0" in content:
+        raise code_workspace_module.CodeWorkspaceError(
+            "binary content is not supported", "binary_content", 400)
+    try:
+        encoded = content.encode("utf-8")
+    except UnicodeEncodeError:
+        raise code_workspace_module.CodeWorkspaceError(
+            "content is not valid UTF-8 text", "bad_content", 400)
+    if len(encoded) > FILE_WRITE_LIMIT:
+        raise code_workspace_module.CodeWorkspaceError(
+            "content exceeds 1 MB", "content_too_large", 413)
+
+    worktree = run_worktree(run)
+    target, relpath = _write_run_file_path(worktree, rel)
+    mode = None
+    if target.exists():
+        try:
+            file_stat = os.stat(str(target), follow_symlinks=False)
+            if not stat.S_ISREG(file_stat.st_mode):
+                raise code_workspace_module.CodeWorkspaceError(
+                    "path is not a regular file", "not_a_file", 400)
+            mode = stat.S_IMODE(file_stat.st_mode)
+            flags = os.O_RDONLY
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            fd = os.open(str(target), flags)
+            try:
+                with os.fdopen(fd, "rb") as handle:
+                    raw = handle.read(8192)
+            except Exception:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
+            if b"\0" in raw:
+                raise code_workspace_module.CodeWorkspaceError(
+                    "binary files are not editable", "binary_file", 400)
+        except code_workspace_module.CodeWorkspaceError:
+            raise
+        except OSError as exc:
+            raise code_workspace_module.CodeWorkspaceError(
+                "could not read file: " + str(exc)[:160], "file_read_failed", 500)
+
+    temp_name = None
+    try:
+        fd, temp_name = tempfile.mkstemp(
+            dir=str(target.parent), prefix=".agent-office-", suffix=".tmp")
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mode is not None:
+            os.chmod(temp_name, mode)
+        os.replace(temp_name, target)
+        temp_name = None
+    except code_workspace_module.CodeWorkspaceError:
+        raise
+    except OSError as exc:
+        raise code_workspace_module.CodeWorkspaceError(
+            "could not write file: " + str(exc)[:160], "file_write_failed", 500)
+    finally:
+        if temp_name:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+
+    result = read_run_file(run, relpath)
+    result["gitStatus"] = worktree_git_status(worktree).get(relpath, "")
+    return result
 
 
 def recover_orphaned_runs():
@@ -7120,6 +7251,14 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     status, payload = kill_run(run["runnerRunId"])
                     self.send_json(payload, status)
+                    return
+                if action == "file":
+                    query = parse_qs(parsed.query)
+                    rel = (query.get("path") or [""])[0]
+                    self.send_json({
+                        "ok": True,
+                        "file": write_run_file(run, rel, body.get("content")),
+                    })
                     return
                 if action == "terminal":
                     if not TERMINALS or not TERMINALS.available():
