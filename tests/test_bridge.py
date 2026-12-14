@@ -324,6 +324,43 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(status, 200)
         return data["pair"]
 
+    def make_code_repo(self, name, files):
+        repo = Path(self.tmp.name) / (name + "-" + uuid.uuid4().hex[:8])
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Code Test"],
+                       check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email",
+                        "code@example.test"], check=True)
+        for rel, content in files.items():
+            path = repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(content, bytes):
+                path.write_bytes(content)
+            else:
+                path.write_text(content, "utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"], check=True)
+        return repo
+
+    def start_code_run(self, repo, name):
+        status, data = self.request("/code/workspaces", "POST",
+                                    {"path": str(repo), "name": name})
+        self.assertEqual(status, 201, data)
+        status, data = self.request("/code/runs", "POST", {
+            "workspaceId": data["workspace"]["id"],
+            "prompt": "file editor integration test",
+            "agentCmd": "sleep 30",
+            "permission": "review",
+        })
+        self.assertEqual(status, 201, data)
+        run = data["run"]
+        deadline = time.time() + 5
+        while time.time() < deadline and not Path(run["worktree"]).is_dir():
+            time.sleep(0.05)
+        self.assertTrue(Path(run["worktree"]).is_dir())
+        return run
+
     def test_health(self):
         status, data = self.request("/health")
         self.assertEqual(status, 200)
@@ -2589,6 +2626,116 @@ class BridgeTest(unittest.TestCase):
             self.assertIn(status, (200, 409), data)
             if status == 200:
                 self.assertFalse(data["terminal"]["alive"])
+        finally:
+            self.request("/code/runs/" + run_id + "/stop", "POST", {})
+
+    def test_code_run_file_editor_write_safety_and_roundtrip(self):
+        repo = self.make_code_repo("code-editor", {
+            "README.md": "base\n",
+            "binary.bin": b"text\0binary\n",
+            "src/existing.txt": "nested\n",
+        })
+        outside = Path(self.tmp.name) / ("outside-" + uuid.uuid4().hex[:8] + ".txt")
+        outside.write_text("outside\n", "utf-8")
+        run = self.start_code_run(repo, "File Editor")
+        run_id = run["id"]
+        worktree = Path(run["worktree"])
+        route = "/code/runs/" + run_id + "/file?path="
+        original_mode = (worktree / "README.md").stat().st_mode & 0o777
+        try:
+            status, data = self.request(
+                route + urllib.parse.quote("README.md", safe=""), "POST",
+                {"content": "edited from workbench\n"})
+            self.assertEqual(status, 200, data)
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["file"]["content"], "edited from workbench\n")
+            self.assertEqual(data["file"]["gitStatus"], "M")
+            self.assertEqual((worktree / "README.md").stat().st_mode & 0o777,
+                             original_mode)
+
+            status, data = self.request(
+                route + urllib.parse.quote("README.md", safe=""))
+            self.assertEqual(status, 200, data)
+            self.assertEqual(data["file"]["content"], "edited from workbench\n")
+            self.assertEqual((worktree / "README.md").read_text("utf-8"),
+                             "edited from workbench\n")
+
+            status, data = self.request(
+                route + urllib.parse.quote("src/new/nested.txt", safe=""), "POST",
+                {"content": "created\n"})
+            self.assertEqual(status, 200, data)
+            self.assertEqual((worktree / "src/new/nested.txt").read_text("utf-8"),
+                             "created\n")
+
+            status, data = self.request(
+                route + urllib.parse.quote("../outside.txt", safe=""), "POST",
+                {"content": "must not escape\n"})
+            self.assertEqual(status, 403, data)
+            self.assertEqual(outside.read_text("utf-8"), "outside\n")
+
+            status, data = self.request(
+                route + urllib.parse.quote(str(outside), safe=""), "POST",
+                {"content": "must not use absolute paths\n"})
+            self.assertEqual(status, 403, data)
+            self.assertEqual(outside.read_text("utf-8"), "outside\n")
+
+            status, data = self.request(
+                route + urllib.parse.quote(".git", safe=""), "POST",
+                {"content": "gitdir: /tmp/escape\n"})
+            self.assertEqual(status, 403, data)
+            self.assertEqual(data["code"], "path_outside_worktree")
+
+            status, data = self.request(
+                route + urllib.parse.quote("src", safe=""), "POST",
+                {"content": "not a directory\n"})
+            self.assertEqual(status, 400, data)
+            self.assertEqual(data["code"], "not_a_file")
+
+            symlink = worktree / "outside-link.txt"
+            symlink.symlink_to(outside)
+            status, data = self.request(
+                route + urllib.parse.quote("outside-link.txt", safe=""), "POST",
+                {"content": "must not follow\n"})
+            self.assertEqual(status, 403, data)
+            self.assertEqual(outside.read_text("utf-8"), "outside\n")
+
+            outside_dir = Path(self.tmp.name) / (
+                "outside-dir-" + uuid.uuid4().hex[:8])
+            outside_dir.mkdir()
+            symlink_dir = worktree / "outside-dir-link"
+            symlink_dir.symlink_to(outside_dir, target_is_directory=True)
+            status, data = self.request(
+                route + urllib.parse.quote("outside-dir-link/new.txt", safe=""),
+                "POST", {"content": "must not follow parent\n"})
+            self.assertEqual(status, 403, data)
+            self.assertFalse((outside_dir / "new.txt").exists())
+
+            status, data = self.request(
+                route + urllib.parse.quote("binary.bin", safe=""), "POST",
+                {"content": "replace binary\n"})
+            self.assertEqual(status, 400, data)
+            self.assertEqual(data["code"], "binary_file")
+            self.assertEqual((worktree / "binary.bin").read_bytes(),
+                             b"text\0binary\n")
+
+            status, data = self.request(
+                route + urllib.parse.quote("README.md", safe=""), "POST",
+                {"content": "x" * (1024 * 1024 + 1)})
+            self.assertEqual(status, 413, data)
+            self.assertEqual(data["code"], "content_too_large")
+
+            status, data = self.request(
+                route + urllib.parse.quote("README.md", safe=""), "POST",
+                {"content": "nul\0content"})
+            self.assertEqual(status, 400, data)
+            self.assertEqual(data["code"], "binary_content")
+
+            status, data = self.anon_request(
+                route + urllib.parse.quote("README.md", safe=""), "POST",
+                {"content": "anonymous write\n"})
+            self.assertEqual(status, 403, data)
+            self.assertEqual((worktree / "README.md").read_text("utf-8"),
+                             "edited from workbench\n")
         finally:
             self.request("/code/runs/" + run_id + "/stop", "POST", {})
 

@@ -1346,6 +1346,7 @@ body.conv-mode .wb-mobile-views { display: none; }
 .wb-file-preview-head {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   flex: none;
   padding: 4px 10px 6px;
@@ -1354,6 +1355,50 @@ body.conv-mode .wb-mobile-views { display: none; }
 .wb-file-preview-head .wb-icon { width: 22px; height: 22px; font-size: 12px; }
 .wb-file-preview-head b { min-width: 0; flex: 1; overflow: hidden; font-size: 11.5px; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
 .wb-file-preview-head span { color: var(--wb-faint); font: 400 9px/1 var(--wb-mono); }
+.wb-file-preview-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.wb-file-action {
+  height: 23px;
+  padding: 0 8px;
+  border: 1px solid var(--wb-border);
+  border-radius: 6px;
+  background: var(--wb-bg);
+  color: var(--wb-text-2);
+  font-size: 10px;
+}
+.wb-file-action:hover { border-color: var(--wb-border-strong); color: var(--wb-text); }
+.wb-file-action.primary { border-color: var(--wb-blue); color: var(--wb-blue); }
+.wb-file-action:disabled { opacity: 0.5; cursor: default; }
+.wb-file-dirty {
+  padding: 3px 5px;
+  border-radius: 4px;
+  background: rgba(217, 119, 6, 0.1);
+  color: var(--wb-amber) !important;
+  font-weight: 600 !important;
+}
+.wb-file-error {
+  flex: none;
+  padding: 7px 11px;
+  border-bottom: 1px solid rgba(217, 62, 62, 0.2);
+  background: rgba(217, 62, 62, 0.06);
+  color: var(--wb-red);
+  font-size: 10.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.wb-file-editor {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  margin: 0;
+  padding: 10px 12px;
+  resize: none;
+  border: 0;
+  outline: none;
+  background: var(--wb-bg);
+  color: var(--wb-text);
+  font: 11px/1.55 var(--wb-mono);
+  tab-size: 2;
+}
 .wb-file-preview pre {
   flex: 1;
   min-height: 0;
@@ -1366,6 +1411,12 @@ body.conv-mode .wb-mobile-views { display: none; }
   white-space: pre;
   tab-size: 2;
 }
+.wb-file-preview-head .wb-file-preview-actions[hidden],
+.wb-file-preview-head .wb-file-action[hidden],
+.wb-file-dirty[hidden],
+.wb-file-error[hidden],
+.wb-file-editor[hidden],
+.wb-file-preview pre[hidden] { display: none !important; }
 
 /* --------------------------------------------------------- mobile views */
 .wb-mobile-views { display: none; flex: none; border-top: 1px solid var(--wb-border); background: var(--wb-sub); padding: 4px; gap: 3px; }

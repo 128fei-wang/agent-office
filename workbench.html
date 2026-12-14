@@ -201,7 +201,16 @@
           <button type="button" class="wb-icon" id="wbFileBack" title="返回文件树">←</button>
           <b id="wbFilePreviewName">—</b>
           <span id="wbFilePreviewMeta"></span>
+          <span class="wb-file-dirty" id="wbFileDirty" hidden>未保存</span>
+          <div class="wb-file-preview-actions">
+            <button type="button" class="wb-file-action" id="wbFileEditBtn" hidden>编辑</button>
+            <button type="button" class="wb-file-action primary" id="wbFileSaveBtn" hidden>保存</button>
+            <button type="button" class="wb-file-action" id="wbFileCancelBtn" hidden>取消</button>
+          </div>
         </div>
+        <div class="wb-file-error" id="wbFileError" role="alert" hidden></div>
+        <textarea class="wb-file-editor" id="wbFileEditor" spellcheck="false"
+          aria-label="编辑文件内容" hidden></textarea>
         <pre id="wbFileContent"></pre>
       </div>
     </aside>
