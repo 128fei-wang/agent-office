@@ -6,10 +6,10 @@
 <title>Agent Office · Workbench</title>
 <meta name="description" content="Agent Office Workbench：像 Orca 一样，在同一个工作区里聊天、开终端、看改动和文件。" />
 <meta name="theme-color" content="#fafafa" />
-<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.65.0" type="image/svg+xml" />
-<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.65.0" />
-<link rel="stylesheet" href="workbench.css?v=1.65.0" />
-<link rel="stylesheet" href="apple-ui.css?v=1.65.0" />
+<link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.65.1" type="image/svg+xml" />
+<link rel="stylesheet" href="vendor/xterm/xterm.css?v=1.65.1" />
+<link rel="stylesheet" href="workbench.css?v=1.65.1" />
+<link rel="stylesheet" href="apple-ui.css?v=1.65.1" />
 </head>
 <body class="wb-apple">
 <div class="wb-app" id="wbApp">
@@ -76,6 +76,7 @@
         <div class="wb-empty-actions">
           <button type="button" class="wb-primary" id="wbEmptyNewBtn">＋ 新建会话</button>
           <button type="button" class="wb-action ghost" id="wbEmptyTeamBtn">自定义团队</button>
+          <button type="button" class="wb-action ghost" id="wbEmptyOrchBtn" title="同一任务让 Claude 和 Codex 各跑一个 worktree">Claude + Codex 并行</button>
           <button type="button" class="wb-action ghost" id="wbEmptyDemoBtn">先看演示</button>
         </div>
       </section>
@@ -390,8 +391,12 @@
             <input id="wbOrchAgentCmd" type="text" autocomplete="off" placeholder="claude -p &quot;$AGENT_OFFICE_PROMPT&quot; --restricted" />
           </label>
           <label class="wb-field"><span>对比 Agent 命令（可选，用于 Race）</span>
-            <input id="wbOrchRaceCmd" type="text" autocomplete="off" placeholder="第二个 Agent 的命令" />
+            <span class="wb-race-row">
+              <input id="wbOrchRaceCmd" type="text" autocomplete="off" placeholder="第二个 Agent 的命令；也可以点右侧填入 Codex" />
+              <button type="button" class="wb-pick" id="wbOrchUseCodex">用 Codex</button>
+            </span>
           </label>
+          <p class="wb-orch-note">同一任务填两个命令后，点任务卡「对比 2 个」：Claude 和 Codex 各在独立 worktree 跑一遍，完成后选结果。不同任务则由调度器并行运行，最多 4 个。</p>
           <label class="wb-field"><span>允许修改的文件（可选，逗号分隔）</span>
             <input id="wbOrchPaths" type="text" autocomplete="off" placeholder="src/**, tests/**" />
           </label>
@@ -487,8 +492,8 @@
 
 <div class="wb-reaction-menu" id="wbReactionMenu" hidden></div>
 <div class="wb-toast" id="wbToast" role="status" aria-live="polite"></div>
-<script src="vendor/xterm/xterm.js?v=1.65.0"></script>
-<script src="vendor/xterm/addon-fit.js?v=1.65.0"></script>
-<script src="src/workbench.js?v=1.65.0"></script>
+<script src="vendor/xterm/xterm.js?v=1.65.1"></script>
+<script src="vendor/xterm/addon-fit.js?v=1.65.1"></script>
+<script src="src/workbench.js?v=1.65.1"></script>
 </body>
 </html>

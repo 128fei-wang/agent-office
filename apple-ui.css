@@ -1030,3 +1030,12 @@ body.ao-apple .ao-more-menu #resetBtn:hover { background: var(--ao-selected) !im
   body.ao-apple .feature-rail { gap: 4px; }
   body.ao-apple .real-stage-note { display: none; }
 }
+
+body.wb-apple .wb-field > .wb-race-row { display: flex; gap: 6px; align-items: center; }
+body.wb-apple .wb-race-row input { flex: 1; min-width: 0; }
+body.wb-apple .wb-orch-note {
+  margin: -2px 0 12px;
+  color: var(--wb-muted);
+  font-size: 11px;
+  line-height: 1.6;
+}

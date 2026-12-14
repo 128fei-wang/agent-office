@@ -31,6 +31,7 @@ class AppleUITest(unittest.TestCase):
             "--ao-sidebar", "--ao-blue", "--wb-side",
             "backdrop-filter: saturate(180%) blur(24px)",
             "body.wb-apple .wb-field > .wb-orch-workspace",
+            "body.wb-apple .wb-field > .wb-race-row",
             "@media (max-width: 1080px)", "@media (max-width: 980px)",
         ):
             with self.subTest(needle=needle):

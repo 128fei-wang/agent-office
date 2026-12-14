@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.65.1] - 2026-12-14
+
+### Codex as a first-class parallel worker
+- Add **Use Codex** to the orchestration form: detect the local Codex CLI and fill the race command in one click.
+- Add **Claude + Codex in parallel** to the Workbench empty state; it opens orchestration, the project picker and the Codex preset.
+- Document the rule: one task filled with two commands uses **Compare 2** and two worktrees; different tasks run in parallel up to four workers.
+- Verified end to end with the local Codex CLI: it produced a real diff and entered review.
+
 ## [1.65.0] - 2026-12-14
 
 ### Apple-style navigation and layout

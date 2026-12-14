@@ -2796,6 +2796,32 @@
     }
   }
 
+  async function fillOrchCodex() {
+    const button = $("wbOrchUseCodex");
+    const error = $("wbOrchError");
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    button.textContent = "检测中…";
+    try {
+      await loadLocalAgents();
+      const codex = (state.agents || []).find(function (agent) {
+        return agent.id === "codex" || /codex/i.test(agent.name || "");
+      });
+      if (!codex || !codex.command) {
+        throw new Error("没有检测到 Codex CLI；先安装 codex 再重试。");
+      }
+      $("wbOrchRaceCmd").value = codex.command;
+      error.hidden = true;
+      toast("已填入本机 Codex " + (codex.version || ""));
+    } catch (err) {
+      error.hidden = false;
+      error.textContent = err.message || String(err);
+    } finally {
+      button.disabled = false;
+      button.textContent = "用 Codex";
+    }
+  }
+
   async function createOrchRun() {
     const objective = String($("wbOrchObjective").value || "").trim();
     const workspaceId = $("wbOrchWorkspace").value;
@@ -5088,6 +5114,7 @@
       if (event.target.closest("[data-wb-orch-close]")) { closeOrchestration(); return; }
       if (event.target.closest("#wbOrchNewBtn")) { showOrchNew(true); return; }
       if (event.target.closest("#wbOrchCreateBtn")) { createOrchRun(); return; }
+      if (event.target.closest("#wbOrchUseCodex")) { fillOrchCodex(); return; }
       if (event.target.closest("#wbOrchAddWorkspace")) { registerOrchWorkspace(); return; }
       if (event.target.closest("#wbOrchAddTask")) { addOrchTask(); return; }
       const orchDispatch = event.target.closest("[data-wb-orch-dispatch]");
@@ -5339,6 +5366,13 @@
       if (event.target.closest("#wbDemoExitBtn")) {
         dismissDemo();
         leaveDemo(true);
+        return;
+      }
+      if (event.target.closest("#wbEmptyOrchBtn")) {
+        openOrchestration().then(function () {
+          showOrchNew(true);
+          fillOrchCodex();
+        });
         return;
       }
       if (event.target.closest("#wbEmptyDemoBtn")) { enterDemo(); return; }
