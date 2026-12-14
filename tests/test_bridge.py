@@ -78,6 +78,24 @@ class MockProviderHandler(BaseHTTPRequestHandler):
             "payload": payload,
         })
         prompt_text = json.dumps(payload, ensure_ascii=False)
+        if "ORCH_PLAN_TEST" in prompt_text:
+            plan = {"tasks": [
+                {"key": "requirements", "title": "Clarify the scope",
+                 "spec": "Write the acceptance and non-goals.", "deps": []},
+                {"key": "build", "title": "Build the change",
+                 "spec": "Implement against the acceptance.", "deps": ["requirements"]},
+                {"key": "qa", "title": "Verify the change",
+                 "spec": "Run checks and report risks.", "deps": ["build"]},
+            ]}
+            body = json.dumps({
+                "choices": [{"message": {"content": json.dumps(plan)}}],
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if "NATIVE_CODER_TEST" in prompt_text:
             messages = payload.get("messages") or []
             assistant_turns = sum(1 for row in messages if row.get("role") == "assistant")
@@ -2738,6 +2756,40 @@ class BridgeTest(unittest.TestCase):
                              "edited from workbench\n")
         finally:
             self.request("/code/runs/" + run_id + "/stop", "POST", {})
+
+    def test_orchestration_plan_creates_validated_dag(self):
+        repo = Path(self.tmp.name) / ("orch-plan-" + uuid.uuid4().hex[:8])
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Plan Test"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "plan@example.test"], check=True)
+        (repo / "README.md").write_text("base\n", "utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"], check=True)
+        _, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Plan Test",
+        })
+        _, run = self.request("/orchestration/runs", "POST", {
+            "objective": "ORCH_PLAN_TEST ship a small feature",
+            "workspaceId": workspace["workspace"]["id"],
+            "agentCmd": "printf x", "agentName": "planner test",
+            "concurrency": 1,
+        })
+        run_id = run["run"]["id"]
+        status, data = self.request(
+            "/orchestration/runs/%s/plan" % run_id, "POST", {})
+        self.assertEqual(status, 201, data)
+        titles = [row["title"] for row in data["tasks"]]
+        self.assertEqual(titles, ["Clarify the scope", "Build the change",
+                                  "Verify the change"])
+        _, snap = self.request("/orchestration/runs/%s" % run_id)
+        by_title = {row["title"]: row for row in snap["tasks"]}
+        self.assertEqual(by_title["Build the change"]["deps"],
+                         [by_title["Clarify the scope"]["id"]])
+        status, data = self.request(
+            "/orchestration/runs/%s/plan" % run_id, "POST", {})
+        self.assertEqual(status, 409, data)
+        self.request("/orchestration/runs/%s" % run_id, "DELETE")
 
     def test_code_workspace_native_model_generation(self):
         repo = Path(self.tmp.name) / ("code-native-" + uuid.uuid4().hex[:8])

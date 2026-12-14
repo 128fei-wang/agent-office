@@ -1961,3 +1961,28 @@ body.conv-mode .wb-mobile-views { display: none; }
 .wb-orch-gate b { color: var(--wb-text); }
 .wb-orch-gate span { flex: 1; min-width: 120px; }
 .wb-orch-gate button { height: 23px; padding: 0 7px; border: 1px solid var(--wb-border); border-radius: 5px; background: var(--wb-bg); color: var(--wb-text); font-size: 9px; }
+
+.wb-orch-plan {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 4px 0 9px;
+  padding: 9px 10px;
+  border: 1px solid var(--wb-border);
+  border-radius: 9px;
+  background: var(--wb-sub);
+}
+.wb-orch-plan button {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--wb-blue);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.wb-orch-plan button:hover { filter: brightness(1.08); }
+.wb-orch-plan button:disabled { opacity: 0.55; cursor: default; }
+.wb-orch-plan span { flex: 1; min-width: 140px; color: var(--wb-muted); font-size: 10px; line-height: 1.5; }

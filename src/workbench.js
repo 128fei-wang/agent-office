@@ -2794,6 +2794,9 @@
             '<button type="button" class="primary" data-wb-orch-accept="' + esc(task.id) + '">验收最新</button>' : "") +
           '</div></div>';
       }).join("") +
+      (tasks.length === 0 ?
+        '<div class="wb-orch-plan"><button type="button" id="wbOrchPlanBtn">AI 拆任务</button>' +
+        '<span>写目标，让协调者拆成有依赖的任务；拆完再点开始。</span></div>' : "") +
       '<div class="wb-orch-add"><input id="wbOrchTaskTitle" placeholder="新任务标题" autocomplete="off" />' +
       '<button type="button" id="wbOrchAddTask">＋ 加任务</button></div>' +
       (tasks.length ? '<label class="wb-field" style="margin-top:6px"><span>新任务依赖（可多选）</span>' +
@@ -3031,6 +3034,23 @@
       error.textContent = "创建失败 · " + (err.message || err);
     } finally {
       button.disabled = false;
+    }
+  }
+
+  async function planOrchTasks() {
+    if (!state.orch.selectedId) return;
+    const button = $("wbOrchPlanBtn");
+    if (button) { button.disabled = true; button.textContent = "拆解中…"; }
+    try {
+      const data = await api("/orchestration/runs/" +
+        encodeURIComponent(state.orch.selectedId) + "/plan", {
+        method: "POST", body: "{}"
+      }, 90000);
+      toast("已拆出 " + ((data.tasks || []).length) + " 个任务 · " + (data.provider || ""));
+      await loadOrchSnapshot();
+    } catch (err) {
+      toast("拆任务失败 · " + (err.message || err));
+      renderOrchMain();
     }
   }
 
@@ -5272,6 +5292,7 @@
       if (event.target.closest("#wbOrchUseCodex")) { fillOrchCodex(); return; }
       if (event.target.closest("#wbOrchAddWorkspace")) { registerOrchWorkspace(); return; }
       if (event.target.closest("#wbOrchAddTask")) { addOrchTask(); return; }
+      if (event.target.closest("#wbOrchPlanBtn")) { planOrchTasks(); return; }
       const orchDispatch = event.target.closest("[data-wb-orch-dispatch]");
       if (orchDispatch) {
         dispatchOrchTask(orchDispatch.getAttribute("data-wb-orch-dispatch"));
