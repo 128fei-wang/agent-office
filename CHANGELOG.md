@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.63.0] - 2026-12-14
+
+### Nested workers and file-scope policy
+- **Nested workers**: dispatches carry parent/depth; a worker can spawn a helper through the token-authenticated `/spawn` endpoint; depth is capped at 2. Stopping a parent dispatch cascades to its children, and the Workbench shows the nested level.
+- **File-scope policy**: runs/dispatches can declare `allowedPaths`; the runner's expected-paths gate is enforced, and an out-of-scope diff fails the dispatch instead of entering review.
+- **Verified**: 316 Python tests; 149 Workbench checks; 73 real-bridge E2E; 42/42 browser pages; 3/3 clean-worktree rounds.
+- **Remaining**: per-dispatch tool-call ledger, remote/SSH/mobile, Slack/Linear/GitHub bots.
+
 ## [1.62.0] - 2026-12-14
 
 ### Worker callbacks, race and gates

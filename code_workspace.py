@@ -334,6 +334,12 @@ class CodeWorkspaceStore:
             ]
             if test_command:
                 command.extend(["--test-command", test_command])
+            expected_paths = body.get("expectedPaths")
+            if isinstance(expected_paths, list) and expected_paths:
+                cleaned = [str(item)[:300] for item in expected_paths
+                           if str(item).strip()][:50]
+                if cleaned:
+                    command.extend(["--expected-paths", json.dumps(cleaned)])
             if body.get("noTests"):
                 command.append("--no-tests")
             run = {

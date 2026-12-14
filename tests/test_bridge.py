@@ -576,6 +576,39 @@ class BridgeTest(unittest.TestCase):
         status, listing = self.request("/agents")
         self.assertFalse(any(a["id"] == agent_id for a in listing["agents"]))
 
+    def test_orchestration_file_policy_blocks_out_of_scope(self):
+        repo = Path(self.tmp.name) / ("orch-policy-" + uuid.uuid4().hex[:8])
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Orch Test"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "orch@example.test"], check=True)
+        (repo / "README.md").write_text("base\n", "utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"], check=True)
+        _, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Policy Test",
+        })
+        _, run = self.request("/orchestration/runs", "POST", {
+            "objective": "policy", "workspaceId": workspace["workspace"]["id"],
+            "agentCmd": "printf x > outside.txt", "agentName": "bad worker",
+            "concurrency": 1, "allowedPaths": ["allowed.txt"],
+        })
+        run_id = run["run"]["id"]
+        self.request("/orchestration/runs/%s/tasks" % run_id, "POST",
+                     {"title": "A"})
+        self.request("/orchestration/runs/%s/start" % run_id, "POST", {})
+        deadline = time.time() + 60
+        snapshot = None
+        while time.time() < deadline:
+            _, snapshot = self.request(
+                "/orchestration/runs/%s?diff=1" % run_id)
+            if snapshot["tasks"][0]["status"] in ("failed", "review"):
+                break
+            time.sleep(0.5)
+        self.assertEqual(snapshot["tasks"][0]["status"], "failed")
+        self.assertIn("out_of_scope_diff", snapshot["dispatches"][0].get("error", ""))
+        self.request("/orchestration/runs/%s" % run_id, "DELETE")
+
     def test_orchestration_parallel_workers_and_dependencies(self):
         repo = Path(self.tmp.name) / ("orch-repo-" + uuid.uuid4().hex[:8])
         repo.mkdir()

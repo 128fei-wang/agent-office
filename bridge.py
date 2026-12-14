@@ -2064,7 +2064,8 @@ def _orchestration_prompt(run, task, dispatch):
         "-H \"Content-Type: application/json\" "
         "-H \"X-Orchestration-Token: $AGENT_OFFICE_ORCH_TOKEN\" "
         "-d '{\"outcome\":\"succeeded\",\"summary\":\"...\"}'\n"
-        "  提问：同路径 /ask，body {\"question\":\"...\"}。"
+        "  提问：同路径 /ask，body {\"question\":\"...\"}。\n"
+        "  派生 helper：同路径 /spawn，body {\"title\":\"...\",\"spec\":\"...\"}；最多嵌套 2 层。\n"
         "不上报也可以，进程结束会按 runner 结果结算。\n"
     )
 
@@ -2087,6 +2088,8 @@ def _start_orchestration_worker(dispatch, base_url=""):
         "permission": "review",
         "testCommand": dispatch.get("testCommand") or run.get("testCommand") or "",
         "base": dispatch.get("base") or run.get("base") or "",
+        "expectedPaths": dispatch.get("expectedPaths") or run.get("allowedPaths") or [],
+        "timeout": dispatch.get("timeout") or run.get("timeout") or 1200,
         "env": {
             "AGENT_OFFICE_BRIDGE_URL": base_url or BRIDGE_BASE_URL,
             "AGENT_OFFICE_ORCH_DISPATCH": dispatch["id"],
@@ -2117,8 +2120,13 @@ def _orchestration_settle(dispatch):
     except Exception:
         return
     status = str(code_run.get("status") or "")
+    review_reason = str(code_run.get("reviewReason") or "")
     if status in ("done", "waiting_approval", "committed"):
-        ORCHESTRATION.settle_dispatch(dispatch["id"], "completed", code_run)
+        if (dispatch.get("expectedPaths") and
+                review_reason == "out_of_scope_diff"):
+            ORCHESTRATION.settle_dispatch(dispatch["id"], "failed", code_run)
+        else:
+            ORCHESTRATION.settle_dispatch(dispatch["id"], "completed", code_run)
     elif status in ("failed", "stopped"):
         ORCHESTRATION.settle_dispatch(dispatch["id"], status, code_run)
 
@@ -5740,6 +5748,18 @@ class Handler(BaseHTTPRequestHandler):
                         pass
                 self.send_json({"ok": True, "dispatch": result})
                 return
+            if action == "spawn":
+                task, child = ORCHESTRATION.spawn_child(dispatch_id, body)
+                try:
+                    _start_orchestration_worker(child, self.base_url())
+                except Exception as exc:
+                    ORCHESTRATION.fail_dispatch(child["id"], str(exc)[:500])
+                    self.send_json({"error": str(exc)[:500],
+                                    "code": "worker_start_failed"}, 502)
+                    return
+                self.send_json({"ok": True, "task": ORCHESTRATION.public_task(task),
+                                "dispatch": child}, 201)
+                return
             if action == "ask":
                 gate = ORCHESTRATION.worker_ask(
                     dispatch_id, body.get("question") or "", body.get("options"))
@@ -5846,6 +5866,16 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"error": "dispatch not found"}, 404)
                     return
                 if action == "stop":
+                    for child in reversed(ORCHESTRATION.descendants(dispatch_id)):
+                        if child.get("codeRunId") and CODE_WORKSPACES:
+                            try:
+                                child_run = CODE_WORKSPACES.get_run(child["codeRunId"])
+                                if child_run.get("runnerRunId"):
+                                    kill_run(child_run["runnerRunId"])
+                            except Exception:
+                                pass
+                        ORCHESTRATION.settle_dispatch(
+                            child["id"], "stopped", {"id": child.get("codeRunId")})
                     if dispatch.get("codeRunId") and CODE_WORKSPACES:
                         try:
                             run = CODE_WORKSPACES.get_run(dispatch["codeRunId"])

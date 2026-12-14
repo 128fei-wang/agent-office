@@ -66,6 +66,24 @@ class OrchestrationStoreTest(unittest.TestCase):
             self.store.add_task(run["id"], {"title": "A", "deps": ["otask-missing"]})
         self.assertEqual(raised.exception.code, "bad_dependency")
 
+    def test_nested_worker_depth_and_descendants(self):
+        run = self.make_run()
+        task = self.store.add_task(run["id"], {"title": "Parent"})
+        parent = self.store.create_dispatch(task["id"])
+        child_task, child = self.store.spawn_child(parent["id"], {
+            "title": "Child", "spec": "child work",
+        })
+        self.assertEqual(child["depth"], 1)
+        self.assertEqual(child["parentDispatchId"], parent["id"])
+        grand_task, grand = self.store.spawn_child(child["id"], {"title": "Grand"})
+        self.assertEqual(grand["depth"], 2)
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.spawn_child(grand["id"], {"title": "Too deep"})
+        self.assertEqual(raised.exception.code, "depth_limit")
+        descendants = [d["id"] for d in self.store.descendants(parent["id"])]
+        self.assertIn(child["id"], descendants)
+        self.assertIn(grand["id"], descendants)
+
     def test_worker_report_and_ask(self):
         run = self.make_run()
         task = self.store.add_task(run["id"], {"title": "A"})

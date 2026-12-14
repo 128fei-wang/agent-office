@@ -158,6 +158,8 @@ class OrchestrationStore:
                 "providerId": _text(body.get("providerId"), 80) or "nvidia",
                 "testCommand": _text(body.get("testCommand"), 600),
                 "base": _text(body.get("base"), 120),
+                "allowedPaths": _list(body.get("allowedPaths")),
+                "timeout": max(30, min(3600, int(body.get("timeout") or 1200))),
                 "concurrency": concurrency,
                 "maxWorkers": concurrency,
                 "auto": False,
@@ -191,6 +193,13 @@ class OrchestrationStore:
                 run["agentCmd"] = _text(body.get("agentCmd"), 4000)
             if "raceCmd" in body:
                 run["raceCmd"] = _text(body.get("raceCmd"), 4000)
+            if "allowedPaths" in body:
+                run["allowedPaths"] = _list(body.get("allowedPaths"))
+            if "timeout" in body:
+                try:
+                    run["timeout"] = max(30, min(3600, int(body.get("timeout"))))
+                except (TypeError, ValueError):
+                    raise OrchestrationError("timeout must be 30-3600", "bad_timeout")
             run["updatedAt"] = _now()
             self._save()
             return self.public_run(run)
@@ -236,6 +245,8 @@ class OrchestrationStore:
                 "status": "pending",
                 "dispatchIds": [],
                 "winnerDispatchId": "",
+                "parentDispatchId": _text(body.get("parentDispatchId"), 80),
+                "depth": int(body.get("depth") or 0),
                 "gateOpen": False,
                 "order": len([t for t in self.data["tasks"] if t["runId"] == run_id]),
                 "createdAt": _now(),
@@ -313,10 +324,24 @@ class OrchestrationStore:
                                          "task_not_ready", 409)
             if task.get("gateOpen"):
                 raise OrchestrationError("task has an open gate", "gate_open", 409)
+            parent_id = _text(body.get("parentDispatchId"), 80)
+            parent = self._dispatch(parent_id) if parent_id else None
+            if parent_id and not parent:
+                raise OrchestrationError("parent dispatch not found",
+                                         "parent_not_found", 404)
+            depth = (int(parent.get("depth") or 0) + 1) if parent else 0
+            if depth > 2:
+                raise OrchestrationError("nested worker depth limit is 2",
+                                         "depth_limit", 409)
             dispatch = {
                 "id": _mid("disp"),
                 "runId": run["id"],
                 "taskId": task_id,
+                "parentDispatchId": parent_id,
+                "depth": depth,
+                "expectedPaths": _list(body.get("expectedPaths")) or
+                                 list(run.get("allowedPaths") or []),
+                "timeout": int(body.get("timeout") or run.get("timeout") or 1200),
                 "agentName": _text(body.get("agentName"), 80) or run["agentName"],
                 "agentCmd": _text(body.get("agentCmd"), 4000) or run["agentCmd"],
                 "executor": body.get("executor") or run["executor"],
@@ -404,6 +429,8 @@ class OrchestrationStore:
             dispatch["diffStat"] = str(code_run.get("diffStat") or "")[:4000]
             dispatch["tests"] = str(code_run.get("testOutput") or "")[:40000]
             dispatch["summary"] = str((code_run.get("claim") or {}).get("summary") or "")[:3000]
+            dispatch["error"] = str(code_run.get("failReason") or
+                                    code_run.get("reviewReason") or "")[:2000]
             dispatch["outcome"] = status
             task = self._task(dispatch["taskId"])
             run = self._run(dispatch["runId"])
@@ -524,6 +551,58 @@ class OrchestrationStore:
                           "question", "Worker question", question)
             self._save()
             return gate
+
+    def spawn_child(self, parent_dispatch_id, body):
+        with self.lock:
+            parent = self._dispatch(parent_dispatch_id)
+            if not parent:
+                raise OrchestrationError("parent dispatch not found",
+                                         "parent_not_found", 404)
+            if int(parent.get("depth") or 0) >= 2:
+                raise OrchestrationError("nested worker depth limit is 2",
+                                         "depth_limit", 409)
+            run = self._run(parent["runId"])
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            title = _text(body.get("title"), 300)
+            if not title:
+                raise OrchestrationError("child task title is required",
+                                         "title_required")
+            task = {
+                "id": _mid("otask"), "runId": run["id"], "title": title,
+                "spec": _text(body.get("spec"), 8000) or title, "deps": [],
+                "status": "pending", "dispatchIds": [], "winnerDispatchId": "",
+                "parentDispatchId": parent_dispatch_id,
+                "depth": int(parent.get("depth") or 0) + 1,
+                "gateOpen": False,
+                "order": len([t for t in self.data["tasks"]
+                              if t["runId"] == run["id"]]),
+                "createdAt": _now(), "updatedAt": _now(),
+            }
+            self.data["tasks"].append(task)
+            self._message(run["id"], task["id"], parent_dispatch_id,
+                          "system", "Nested task", title)
+            self._save()
+            dispatch = self.create_dispatch(task["id"], {
+                "parentDispatchId": parent_dispatch_id,
+                "agentName": body.get("agentName") or parent.get("agentName"),
+                "agentCmd": body.get("agentCmd") or parent.get("agentCmd"),
+                "executor": parent.get("executor"),
+                "providerId": parent.get("providerId"),
+                "expectedPaths": body.get("expectedPaths") or parent.get("expectedPaths"),
+                "timeout": body.get("timeout") or parent.get("timeout"),
+            })
+        return task, dispatch
+
+    def descendants(self, dispatch_id):
+        out, stack = [], [dispatch_id]
+        while stack:
+            current = stack.pop()
+            children = [d for d in self.data["dispatches"]
+                        if d.get("parentDispatchId") == current]
+            out.extend(children)
+            stack.extend([d["id"] for d in children])
+        return out
 
     # --------------------------------------------------------------- gates
     def create_gate(self, task_id, body):

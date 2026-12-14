@@ -1,4 +1,4 @@
-# 多 Agent 编排（1.62）
+# 多 Agent 编排（1.63）
 
 入口：Workbench 左侧「🧭 编排」。
 
@@ -64,9 +64,15 @@ POST /orchestration/runs/<id>/messages
 - worker ask 会打开 gate，任务卡显示问题和选项；未解决前不能验收。
 - dispatch 可展开 diff、可停止。
 
+## 嵌套 worker 与文件范围（1.63）
+
+- worker 可 POST `/spawn` 派生 helper；最多 2 层；停止父 dispatch 会级联停止子 dispatch。
+- run/dispatch 的 `allowedPaths` 会传给 runner 的 expected-paths 门禁；越界 diff 直接失败，不进入 review。
+- 任务卡显示嵌套层级和允许范围。
+
 ## 还没做
 
-- 嵌套 worker、远程/SSH/手机、Slack/Linear/GitHub bot。
-- per-dispatch 工具白名单和工具调用账本。
+- per-dispatch 工具调用账本（工具名/参数/结果）；当前只强制文件范围，不宣称完整工具白名单。
+- 远程/SSH/手机、Slack/Linear/GitHub bot。
 
 这些没有伪装成已完成。

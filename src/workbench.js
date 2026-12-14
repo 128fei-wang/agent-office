@@ -2609,6 +2609,8 @@
             return '<div class="wb-orch-dispatch"><b>' + esc(dispatch.agentName || "worker") +
               '</b> · ' + esc(orchStatusLabel(dispatch.status)) +
               (dispatch.branch ? ' · ' + esc(dispatch.branch) : "") +
+              (dispatch.depth ? ' · 嵌套 L' + esc(dispatch.depth) : "") +
+              ((dispatch.expectedPaths || []).length ? ' · 范围 ' + esc(dispatch.expectedPaths.join(", ")) : "") +
               (dispatch.diff ? ' · diff ' + esc(String(dispatch.diff).split("\n").length) + ' 行' : "") +
               (dispatch.codeRunId ? ' <button type="button" data-wb-orch-open-run="' +
                 esc(dispatch.codeRunId) + '">打开会话</button>' : "") +
@@ -2776,7 +2778,10 @@
           agentName: local ? (local.name || local.id) : "custom",
           concurrency: Number($("wbOrchConcurrency").value || 2),
           testCommand: $("wbOrchTest").value || "",
-          raceCmd: $("wbOrchRaceCmd").value || ""
+          raceCmd: $("wbOrchRaceCmd").value || "",
+          allowedPaths: String($("wbOrchPaths").value || "").split(/[,，]/).map(function (item) {
+            return item.trim();
+          }).filter(Boolean)
         })
       }, 20000);
       state.orch.selectedId = data.run.id;

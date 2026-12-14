@@ -24,7 +24,7 @@ class WorkbenchTest(unittest.TestCase):
                        "wbTeamBtn", "wbTeamModal", "wbTeamList", "wbTeamTemplates", "wbTeamPersona",
                        "wbEmptyTeamBtn", "team.html", "wbTeamExportBtn", "wbTeamImportBtn", "wbTeamImportFile",
                        "wbPrefsBtn", "wbPrefsModal", "wbPrefsDefaultView", "wbPrefsResetSplit",
-                       "wbOrchBtn", "wbOrchModal", "wbOrchObjective", "wbOrchCreateBtn", "wbOrchRaceCmd",
+                       "wbOrchBtn", "wbOrchModal", "wbOrchObjective", "wbOrchCreateBtn", "wbOrchRaceCmd", "wbOrchPaths",
                        "wbTeamNewGroupBtn", "wb-empty-steps",
                        "wbTeamProvider", "wbTeamSaveBtn",
                        "vendor/xterm/addon-fit.js", "workbench.css", "src/workbench.js"):
