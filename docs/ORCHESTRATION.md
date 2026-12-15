@@ -10,30 +10,83 @@
 
 1. 桥接进程启动协调者的一轮一次性进程（`coordinatorCmd`），把目标、项目目录、当前状态和 `scripts/orchctl.py` 用法写进 `AGENT_OFFICE_PROMPT`，并注入 `AO_ORCH_URL` / `AO_ORCH_RUN` / `AO_ORCH_TOKEN`。
 2. 协调者用 `orchctl.py task-add` 创建任务、用 `orchctl.py dispatch --task <id>` 派给 Worker；dispatch 后结束本轮，不等待 worker。
-3. 每个 Worker 仍在独立 worktree 中运行，经过 runner 的 diff / 测试 / 路径范围门禁。Worker 完成、失败、提问或用户发消息时，桥接自动再次唤醒协调者（运行中到达的事件会合并为下一轮）。
-4. 协调者用 `orchctl.py inbox` 看 diff、diffStat、测试输出与消息，再 `accept`（提交工作成果）、`retry`、`stop` 或添加后续任务；用 `say` 和 `finish` 对用户说话。所有任务完成后只有 `finish` 才会结束运行；运行结束后用户仍可在协调者线程里继续发消息，运行会重新打开。
+3. 每个 Worker 仍在独立 worktree 中运行，经过 runner 的 diff / 测试 / 路径范围门禁。Worker 完成、失败、提问、派生 helper、被停止或用户发消息时，事件写入该 Run 的持久化 FIFO 队列，由桥接按顺序再次唤醒协调者；同一 Run 同时只运行一轮协调者，轮次中到达的事件留待后续轮次处理。
+4. 协调者用 `orchctl.py inbox` 看 diff、diffStat、测试输出与消息，用 `state` 看不含 diff/tests 的状态快照，用 `worker-list` / `worker-show` 查看 worker 存活与输出；再 `accept`（提交工作成果）、`retry`、`stop`、`task-cancel` 或添加后续任务，用 `say` 和 `finish` 对用户说话。任务全部结束且没有运行中的 worker 后，只有 `finish` 才会结束运行；运行结束后用户仍可在协调者线程里继续发消息，运行会重新打开。
 5. 工作板右侧显示协调者线程（用户/协调者消息）与动态出现的任务卡；任务验收后可在任务详情点 **合入项目** 把已接受分支合入项目当前分支。
 
-协调者命令（由本机 Agent 检测自动提供，`/system/local-agents` 的 `coordinatorCommand`）：
+协调者 Agent 命令（由本机 Agent 检测自动提供，`/system/local-agents` 的 `coordinatorCommand`）：
 
 - Claude Code：`--restricted --tools "Bash" --allowedTools "Bash"`，只开放 Bash 来调用 `orchctl.py`，不能直接改代码。
 - Codex CLI：`--sandbox workspace-write -c sandbox_workspace_write.network_access=true`，允许访问本机回环桥接。
 
-HTTP 接口（需要 `X-Orchestration-Token`，token 只在创建时返回给桥接内部，公开 API 不暴露）：
+### `orchctl.py` 命令
+
+- 读取：`task-list`、`state`、`inbox`、`gate-list`、`worker-list`、`worker-show --dispatch <dispatchId>`。
+- 任务：`task-add`、`task-cancel --task <taskId> --reason "原因"`、`dispatch --task <taskId>`、`accept --task <taskId>`、`retry --task <taskId>`。
+- 决策门：`gate-create --task <taskId> --question "问题" [--options 选项1,选项2]`、`gate-list`、`gate-resolve --gate <gateId> --resolution "回答"`。
+- Worker 控制：`stop --dispatch <dispatchId>`、`worker-list`、`worker-show --dispatch <dispatchId>`。
+- 对话与结束：`say --text "给用户的话"`、`finish --summary "最终总结"`。
+- `task-add` 支持 `--spec` 或 `--spec-file <path|->`（`-` 从 stdin 读取，覆盖 `--spec`）。`--deps` 同时支持 JSON 数组（如 `'["otask-a","otask-b"]'`）和逗号分隔的任务 ID，并校验依赖存在于同一 Run。
+- `state` 返回 Run / Task / Dispatch / Message / Gate 快照，但不带 diff 和 tests；`inbox` 带 diff / tests，供验收前检查。
+
+全局参数 `--url`、`--run`、`--token`、`--request-id` 写在子命令之前。`--request-id` 是协调者写操作的幂等键：同一 Run 内重放相同 ID 会返回首次成功的状态码和响应体，不会重复创建任务、派发或修改状态；仅 2xx 响应会写入缓存，每个 Run 最多保留 200 条。HTTP 接口等价接受请求体 `requestId` 或请求头 `X-Orchestration-Request-Id`。
+
+### 协调者 HTTP 接口
+
+基础路径为 `POST /orchestration/coordinator/<runId>/<action>`，需要该 Run 的 `X-Orchestration-Token`；token 只注入给协调者，公开 API 不暴露：
 
 ```text
-POST /orchestration/coordinator/<runId>/task-add   {title, spec, deps?}
-POST /orchestration/coordinator/<runId>/task-list
-POST /orchestration/coordinator/<runId>/inbox
-POST /orchestration/coordinator/<runId>/dispatch   {taskId, agentName?, agentCmd?}
-POST /orchestration/coordinator/<runId>/accept     {taskId, dispatchId?}
-POST /orchestration/coordinator/<runId>/retry      {taskId}
-POST /orchestration/coordinator/<runId>/stop       {dispatchId}
-POST /orchestration/coordinator/<runId>/say        {text}
-POST /orchestration/coordinator/<runId>/finish     {summary}
+task-add     {title, spec, deps?}
+task-list    {}
+state        {}
+inbox        {}
+task-cancel  {taskId, reason?}
+dispatch     {taskId, agentName?, agentCmd?}
+accept       {taskId, dispatchId?}
+retry        {taskId}
+stop         {dispatchId}
+worker-list  {}
+worker-show  {dispatchId}
+gate-create  {taskId, question, options?}
+gate-list    {}
+gate-resolve {gateId, resolution}
+say          {text}
+finish       {summary}
 ```
 
-协调者的每轮日志在 `<state>/orchestration-coordinator/<runId>.log`。真实本机回归：Claude Code 协调者 + Codex Worker 在临时仓库 26 秒内完成“加 divide() 与单测”任务，Worker diffStat `2 files changed, +13 -0`、3 个 unittest 通过，协调者检查并验收，`merge-to-base` 后主分支测试通过。
+### 完成前检查与 `task-cancel`
+
+- `finish` 先检查未结束的任务：只要仍有 `pending`、`ready`、`dispatched`、`review`、`racing` 或 `blocked` 任务，接口返回 `409`（`code: "unfinished_tasks"`）并列出任务。
+- `finish` 随后检查运行中的 worker：只要仍有 `queued`、`starting` 或 `running` 的 dispatch，接口返回 `409`（`code: "active_workers"`）并列出 dispatch。
+- 没有任务（空任务列表）时允许 `finish`；已完成、失败或已取消的任务也不阻塞结束。
+- 不需要或已放弃的任务用 `task-cancel` 取消：任务变为 `failed`、标记 `cancelled: true` 并记录原因，之后不再阻塞 `finish`。已验收（`done`）任务不能取消（`409 task_done`）；有活动 worker 时必须先用 `stop` 停止（否则 `409 active_dispatch`）。
+
+### Worker `/ask` 与决策门
+
+- worker 可向 `/orchestration/dispatches/<dispatchId>/ask` 提问，桥接创建关联该 task / dispatch 的 open gate 并唤醒协调者。默认等待协调者答复 300 秒；请求体 `waitSeconds` 可调，服务端钳制在 `0` 到 `600` 秒。
+- 协调者通过 `gate-list` 查看问题，用 `gate-resolve --gate <gateId> --resolution "答案"` 回答。等待中的 `/ask` 在超时前看到 gate 已解决，会返回 HTTP 200、`status: "answered"` 和 `answer`，同一个 worker 进程据此继续执行。
+- 到等待上限仍未回答、`waitSeconds <= 0`，或未传 `waitSeconds` 且 `wait: false` 时，`/ask` 返回 `202` 与 `status: "pending_decision"`；此时 gate 仍为 open，任务仍被阻塞，worker 不能把提问当成已回答。
+- 协调者也可用 `gate-create` 主动创建需要用户决定的门。存在 open gate 时任务的 `gateOpen` 为 `true`，会阻止进入 ready、派发（`409 gate_open`）和验收（`409 gate_open`）。
+- `gate-resolve` 要求非空答案，记录 `resolution`、`resolvedAt`、`resolvedBy`；同一任务有多个 open gate 时，只有全部解决后 `gateOpen` 才清除。重复解决已关闭 gate 返回 `409 gate_closed`。任务板 `/orchestration/gates/<gateId>/resolve` 也可回答 gate，并会在协调者模式下安排一次 `gate_resolved` 唤醒。
+
+### 事件队列、重启恢复与文件
+
+- Run / Task / Dispatch / Message / Gate、协调者待处理事件和幂等请求缓存都持久化在 `<state>/orchestration.json`。写入使用锁、临时文件、`fsync` 和原子替换。
+- 协调者事件队列是持久化 FIFO（最多保留最近 100 条），`run.coordinatorQueue` 暴露当前长度；每个 Run 串行执行协调者轮次。Worker 完成 / 失败 / 停止 / 提问 / 派生、用户消息、用户验收或解决 gate、以及恢复事件都会入队。
+- 桥接重启时执行协调者恢复：清理遗留的 `working` / `waking` 状态，继续消费持久队列；如果重启打断了正在执行的协调者轮次且队列为空，会补入 `recovered` 事件并重新唤醒。`paused` / `done` 的 Run 不会自动恢复。
+- `<state>/orchestration-coordinator/<runId>.log` 保存最近一轮输出（每轮覆盖）。
+- `<state>/orchestration-coordinator/<runId>-thread.md` 追加每轮摘要（时间、唤醒原因、耗时、错误和输出尾部）；下一轮提示词会注入该文件最后 5000 个字符，形成跨轮线程记忆。
+- `<state>/orchestration-coordinator/<runId>-state.json` 每轮写当前任务、调度、决策门和消息状态。注入提示词的当前状态 JSON 超过 24,000 字符时会压缩并标记 `truncated: true`，但该落盘 state 文件不受 24,000 字符截断限制（消息列表仍保留最近 200 条，字段仍受各自长度上限约束）。
+
+### 尝试链、熔断与停止证明
+
+- 每次 `retry` 创建新的 dispatch：`attempt` 递增、`retryOf` 指向上一 dispatch，并继承同一重试链的 `startFailures`。
+- Worker 启动失败由 `fail_dispatch` 记录 `error`、`failedStage`（默认 `worker_start`）、`residualResources` 列表并递增 `startFailures`。同一重试链累计到 3 次启动失败时，dispatch 和 task 都标记 `circuitBroken: true`，任务失败；后续 `retry` 返回 `409 circuit_broken`。Worker 自己通过 `/done` 上报 `failed` 属于执行失败，不增加该计数。
+- `stop` 使用停止证明：先级联处理子 helper，再验证目标 code run / runner 是否已退出或成功收到停止信号。证明成立才把 dispatch 置为 `stopped` 并返回 `stopProof`；无法证明时返回 HTTP 502、`code: "stop_unknown"` 和 `stopProof`（`confirmed: false`，`reason` 如 `stop_unknown`、`kill_failed` 或 `code_run_missing`），不会把目标 dispatch 谎报为 `stopped`。
+- `worker-list` 列出本 Run 每个 dispatch 的 `status`、`attempt`、`retryOf`、`startFailures`、`circuitBroken`、`failedStage`、`branch`、`error` 和 `liveness`。
+- `worker-show` 返回公开 dispatch 详情（含 `failedStage`、`residualResources`、diff、tests、最近 30 条 `toolCalls` 与总 `toolCount`）、`liveness`、关联 `codeRun` 信息及最多 4000 字符的 `outputTail`。`liveness.state` 为 `live` / `exited` / `unverifiable`，并附带 `proof`（如 `pid_alive`、`pid_gone`、`runner_terminal`、`no_pid`）。
+
+真实本机回归：Claude Code 协调者 + Codex Worker 在临时仓库 26 秒内完成“加 divide() 与单测”任务，Worker diffStat `2 files changed, +13 -0`、3 个 unittest 通过，协调者检查并验收，`merge-to-base` 后主分支测试通过。
 
 ## 任务板模式（旧版，兼容保留）
 
@@ -67,15 +120,18 @@ POST /orchestration/coordinator/<runId>/finish     {summary}
 - 调度器不会自动验收；必须由人点「验收完成」。
 - worker 成功但未验收时，不会解锁下游任务。
 - 每次 dispatch 都有独立 worktree 和 code run；不是把多个 Agent 塞进同一个目录。
+- 协调者模式下，`task-cancel` 把未完成任务置为 `failed` 并标记 `cancelled: true`；它不算验收完成，但不再阻塞 `finish`。
 
 ## worker 边界
 
 - Worker 只拿到当前 worktree；preamble 明确禁止 push、merge、reset --hard。
 - 代码 run 仍然经过 runner 的退出码、diff、测试和 review 门禁。
 - 用户显式配置的 Agent 命令拥有本机用户权限；这不是恶意 Agent 沙箱。
-- 编排 API 只接受浏览器会话；外部 Agent 不能通过它改调度状态。
+- 任务板公共编排接口按浏览器会话鉴权；worker 与协调者接口分别校验各自 dispatch / run token，公开 Run / Dispatch 响应不返回 token。
 
 ## HTTP API（P0）
+
+任务板公共接口（协调者专用接口见上文）：
 
 ```text
 GET  /orchestration/runs
@@ -92,11 +148,11 @@ POST /orchestration/dispatches/<id>/stop | /retry
 POST /orchestration/runs/<id>/messages
 ```
 
-## Worker 回调 / Race / Gate（1.62）
+## Worker 回调 / Race / Gate
 
-- worker 环境里有 `AGENT_OFFICE_ORCH_DISPATCH`、`AGENT_OFFICE_ORCH_TOKEN`、`AGENT_OFFICE_BRIDGE_URL`；可以 POST `/done` 或 `/ask`。不上报时仍由 runner 结算。
+- worker 环境里有 `AGENT_OFFICE_ORCH_DISPATCH`、`AGENT_OFFICE_ORCH_TOKEN`、`AGENT_OFFICE_BRIDGE_URL`；可以 POST `/done`、`/ask`、`/tool` 或 `/spawn`。不上报时仍由 runner 结算。
+- `/ask` 的等待答复、超时和协调者 `gate-resolve` 续跑流程见上文「Worker `/ask` 与决策门」；未解决的 gate 会阻塞任务派发与验收。
 - 运行可以配置第二个 Agent 命令；任务「对比 2 个」会启动两个 worktree，完成后逐个看 diff，「选此结果」选择一个，其余停止/让位。
-- worker ask 会打开 gate，任务卡显示问题和选项；未解决前不能验收。
 - dispatch 可展开 diff、可停止。
 
 ## 嵌套 worker 与文件范围（1.63）
