@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for the local orchestration store."""
+import json
 import shutil
 import tempfile
 import threading
@@ -220,6 +221,395 @@ class OrchestrationStoreTest(unittest.TestCase):
         public = self.store.public_run(self.store._run(run["id"]))
         self.assertNotIn("coordinatorRequests", public)
         self.assertNotIn("coordinatorToken", public)
+
+    def test_message_queue_persistence_order_state_machine_and_idempotency(self):
+        run = self.store.create_run({
+            "objective": "queue persistence", "workspaceId": "ws-1",
+            "coordinatorCmd": "true", "agentCmd": "printf worker",
+        })
+        task = self.store.add_task(run["id"], {"title": "A"})
+        dispatch = self.store.create_dispatch(task["id"])
+        first = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "mode": "queue",
+            "text": "first coordinator message",
+            "createdBy": "user", "requestId": "queue-req-1",
+        })
+        second = self.store.enqueue_message(run["id"], {
+            "target": dispatch["id"], "mode": "queue",
+            "text": "second worker message",
+        })
+        third = self.store.enqueue_message(run["id"], {
+            "target": dispatch["id"], "mode": "immediate",
+            "text": "third worker message",
+        })
+        self.assertFalse(first["replayed"])
+        self.assertEqual([row["order"] for row in self.store.list_queue(run["id"])],
+                         [first["order"], second["order"], third["order"]])
+        self.assertEqual(third["deliveryBoundary"], "worker_turn_end")
+        self.assertIn("不支持无打断注入", third["deferredReason"])
+        replay = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "mode": "queue",
+            "text": "first coordinator message",
+            "createdBy": "user", "requestId": "queue-req-1",
+        })
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["id"], first["id"])
+        self.assertEqual(len(self.store.list_queue(run["id"])), 3)
+
+        edited = self.store.edit_queue_message(
+            run["id"], first["id"], {"text": "edited coordinator message"})
+        self.assertEqual(edited["text"], "edited coordinator message")
+        self.assertTrue(edited["editedAt"])
+        self.assertEqual(edited["status"], "queued")
+        self.assertEqual(edited["originalText"], "first coordinator message")
+        event_ids = [event.get("messageId")
+                     for event in self.store.pending_coordinator_events(run["id"])]
+        self.assertIn(first["id"], event_ids)
+
+        requested = self.store.request_queue_send_now(run["id"], third["id"])
+        self.assertEqual(requested["mode"], "immediate")
+        self.assertTrue(requested["sentNowAt"])
+        events = self.store.pending_coordinator_events(run["id"])
+        events = [event for event in events if event.get("messageId") == first["id"]]
+        self.assertTrue(events)
+        moved = self.store.request_queue_send_now(run["id"], first["id"])
+        self.assertEqual(moved["mode"], "immediate")
+        self.assertEqual(
+            self.store.pending_coordinator_events(run["id"])[0].get("messageId"),
+            first["id"])
+
+        cancelled = self.store.cancel_queue_message(
+            run["id"], second["id"], "no longer needed")
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertTrue(cancelled["cancelledAt"])
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.cancel_queue_message(run["id"], second["id"])
+        self.assertEqual((raised.exception.code, raised.exception.status),
+                         ("message_cancelled", 409))
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.edit_queue_message(run["id"], second["id"], {"text": "x"})
+        self.assertEqual((raised.exception.code, raised.exception.status),
+                         ("message_cancelled", 409))
+
+        delivered = self.store.complete_queue_delivery(
+            run["id"], third["id"], action="followup",
+            delivered_to_dispatch_id="disp-next", keep_open=True)
+        self.assertEqual(delivered["status"], "delivered")
+        self.assertTrue(delivered["deliveredAt"])
+        for action in (
+                lambda: self.store.edit_queue_message(
+                    run["id"], third["id"], {"text": "late edit"}),
+                lambda: self.store.cancel_queue_message(
+                    run["id"], third["id"]),
+                lambda: self.store.request_queue_send_now(
+                    run["id"], third["id"])):
+            with self.assertRaises(orchestration.OrchestrationError) as raised:
+                action()
+            self.assertEqual((raised.exception.code, raised.exception.status),
+                             ("message_already_delivered", 409))
+
+        for mode in ("", "later", None, 1):
+            with self.assertRaises(orchestration.OrchestrationError) as raised:
+                self.store.enqueue_message(run["id"], {
+                    "target": dispatch["id"], "mode": mode, "text": "bad mode",
+                })
+            self.assertEqual((raised.exception.code, raised.exception.status),
+                             ("bad_mode", 400))
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.enqueue_message(run["id"], {
+                "target": "", "mode": "queue", "text": "missing target",
+            })
+        self.assertEqual((raised.exception.code, raised.exception.status),
+                         ("bad_target", 400))
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.enqueue_message(run["id"], {
+                "target": "disp-missing", "mode": "queue", "text": "missing",
+            })
+        self.assertEqual((raised.exception.code, raised.exception.status),
+                         ("target_not_found", 404))
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.enqueue_message(run["id"], {
+                "target": dispatch["id"], "mode": "queue", "text": "  ",
+            })
+        self.assertEqual((raised.exception.code, raised.exception.status),
+                         ("text_required", 400))
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.list_queue(run["id"], status="unknown")
+        self.assertEqual((raised.exception.code, raised.exception.status),
+                         ("bad_status", 400))
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.edit_queue_message(
+                run["id"], first["id"], {"text": "x", "mode": "bogus"})
+        self.assertEqual((raised.exception.code, raised.exception.status),
+                         ("bad_mode", 400))
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.edit_queue_message(
+                run["id"], first["id"], {"text": "x", "status": "bogus"})
+        self.assertEqual((raised.exception.code, raised.exception.status),
+                         ("bad_status", 400))
+
+        reloaded = orchestration.OrchestrationStore(self.store.path)
+        rows = reloaded.list_queue(run["id"])
+        self.assertEqual([row["id"] for row in rows],
+                         [first["id"], second["id"], third["id"]])
+        self.assertEqual(rows[0]["text"], "edited coordinator message")
+        self.assertEqual(rows[1]["status"], "cancelled")
+        self.assertEqual(rows[2]["status"], "delivered")
+        snap = reloaded.snapshot(run["id"])
+        self.assertEqual(len(snap["queue"]), 3)
+        self.assertEqual(len(snap["run"]["messageQueue"]), 3)
+        self.assertEqual(snap["run"]["queuedMessageCount"], 1)
+
+        # Older runs without messageQueue still load as an empty queue.
+        raw = reloaded._run(run["id"])
+        raw.pop("messageQueue", None)
+        reloaded._save()
+        legacy = orchestration.OrchestrationStore(self.store.path)
+        self.assertEqual(legacy.snapshot(run["id"])["queue"], [])
+
+    def test_message_queue_restart_recovery_does_not_duplicate_delivery(self):
+        run = self.store.create_run({
+            "objective": "queue recovery", "workspaceId": "ws-1",
+            "coordinatorCmd": "true", "agentCmd": "printf worker",
+        })
+        task = self.store.add_task(run["id"], {"title": "Work", "spec": "do it"})
+        dispatch = self.store.create_dispatch(task["id"])
+        self.store.settle_dispatch(dispatch["id"], "completed", {
+            "id": "cr-old", "worktree": "/tmp/old-worktree",
+            "branch": "ao/old", "claim": {"summary": "old summary"},
+        })
+        coord_msg = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "mode": "queue",
+            "text": "survive restart",
+        })
+        worker_msg = self.store.enqueue_message(run["id"], {
+            "target": dispatch["id"], "mode": "queue",
+            "text": "continue after restart", "requestId": "recover-worker-1",
+        })
+        self.store.begin_queue_delivery(run["id"], coord_msg["id"])
+        self.assertEqual(
+            self.store.pop_coordinator_event(run["id"]).get("messageId"),
+            coord_msg["id"])
+        prepared = self.store.queue_worker_continuation(
+            dispatch["id"], worker_msg["id"], {
+                "base": "/tmp/checkpoint",
+                "contextSummary": "keep-open context",
+                "task": {
+                    "title": "Follow-up: Work",
+                    "spec": "original context\ncontinue after restart",
+                    "keepOpen": True,
+                },
+                "dispatch": {
+                    "agentName": "worker-1", "agentCmd": "printf worker",
+                    "base": "/tmp/checkpoint", "keepOpen": True,
+                },
+            })
+        continuation_dispatch = prepared["dispatch"]["id"]
+
+        recovered = orchestration.OrchestrationStore(self.store.path)
+        recovered.recover_message_queue(run["id"])
+        coord_after = recovered.get_queue_message(run["id"], coord_msg["id"])
+        worker_after = recovered.get_queue_message(run["id"], worker_msg["id"])
+        self.assertEqual(coord_after["status"], "queued")
+        self.assertEqual(worker_after["status"], "delivering")
+        self.assertEqual(worker_after["deliveryDispatchId"],
+                         continuation_dispatch)
+        self.assertEqual(len(recovered.tasks_for_run(run["id"])), 2)
+        self.assertEqual(
+            [event.get("messageId")
+             for event in recovered.pending_coordinator_events(run["id"])],
+            [coord_msg["id"]])
+        replay = recovered.enqueue_message(run["id"], {
+            "target": dispatch["id"], "mode": "queue",
+            "text": "continue after restart", "requestId": "recover-worker-1",
+        })
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["id"], worker_msg["id"])
+        self.assertEqual(len(recovered.tasks_for_run(run["id"])), 2)
+
+        recovered.attach_code_run(continuation_dispatch, {
+            "id": "cr-cont", "runnerRunId": "runner-cont",
+            "worktree": "/tmp/cont-worktree", "branch": "ao/cont",
+        })
+        restarted_again = orchestration.OrchestrationStore(recovered.path)
+        restarted_again.recover_message_queue(run["id"])
+        delivered = restarted_again.get_queue_message(
+            run["id"], worker_msg["id"])
+        self.assertEqual(delivered["status"], "delivered")
+        self.assertEqual(delivered["deliveredToDispatchId"],
+                         continuation_dispatch)
+        self.assertTrue(delivered["deliveredAt"])
+        self.assertEqual(len(restarted_again.tasks_for_run(run["id"])), 2)
+        before = json.dumps(restarted_again.data, sort_keys=True)
+        self.assertEqual(restarted_again.recover_message_queue(run["id"]), 0)
+        self.assertEqual(json.dumps(restarted_again.data, sort_keys=True), before)
+
+    def test_message_queue_recovery_fails_unstarted_failed_continuation(self):
+        run = self.store.create_run({
+            "objective": "failed continuation recovery", "workspaceId": "ws-1",
+            "agentCmd": "printf worker",
+        })
+        task = self.store.add_task(run["id"], {"title": "Work", "spec": "do it"})
+        dispatch = self.store.create_dispatch(task["id"])
+        self.store.settle_dispatch(dispatch["id"], "completed", {
+            "id": "cr-old", "worktree": "/tmp/old-worktree",
+            "claim": {"summary": "old summary"},
+        })
+        queued = self.store.enqueue_message(run["id"], {
+            "target": dispatch["id"], "mode": "queue",
+            "text": "continue after restart",
+        })
+        prepared = self.store.queue_worker_continuation(
+            dispatch["id"], queued["id"], {
+                "base": "/tmp/checkpoint",
+                "task": {"title": "Follow-up: Work", "spec": "continue"},
+                "dispatch": {"agentName": "worker-1"},
+            })
+        continuation_id = prepared["dispatch"]["id"]
+        self.store.fail_dispatch(
+            continuation_id, "worker command missing", stage="worker_start")
+
+        recovered = orchestration.OrchestrationStore(self.store.path)
+        self.assertGreaterEqual(recovered.recover_message_queue(run["id"]), 1)
+        row = recovered.get_queue_message(run["id"], queued["id"])
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("worker command missing", row["error"])
+        # A failed continuation must never be promoted to delivered.
+        self.assertEqual(row["deliveredAt"], "")
+
+    def test_coordinator_event_trim_keeps_queued_message_events(self):
+        run = self.store.create_run({
+            "objective": "event retention", "workspaceId": "ws-1",
+            "coordinatorCmd": "true",
+        })
+        message_ids = []
+        for index in range(20):
+            message = self.store.enqueue_message(run["id"], {
+                "target": "coordinator", "mode": "queue",
+                "text": "queued message %d" % index,
+            })
+            message_ids.append(message["id"])
+        for index in range(220):
+            self.store.enqueue_coordinator_event(
+                run["id"], "generic wake %d" % index)
+
+        events = self.store.pending_coordinator_events(run["id"])
+        retained = {
+            event.get("messageId") for event in events
+            if event.get("messageId")
+        }
+        self.assertLessEqual(len(events), 200)
+        self.assertTrue(set(message_ids).issubset(retained),
+                        (message_ids, events))
+
+    def test_finish_coordinator_run_guards_queue_and_acknowledges_delivery(self):
+        run = self.store.create_run({
+            "objective": "finish queue guard", "workspaceId": "ws-1",
+            "coordinatorCmd": "true",
+        })
+        message = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "mode": "queue",
+            "text": "still pending",
+        })
+        following = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "mode": "queue",
+            "text": "arrived during the turn",
+        })
+        self.store.begin_queue_delivery(run["id"], message["id"])
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.finish_coordinator_run(run["id"])
+        self.assertEqual((raised.exception.code, raised.exception.status),
+                         ("pending_queue_messages", 409))
+        self.assertEqual(
+            self.store.get_queue_message(run["id"], message["id"])["status"],
+            "delivered")
+        self.assertEqual(
+            self.store.get_queue_message(run["id"], following["id"])["status"],
+            "queued")
+        self.store.cancel_queue_message(run["id"], following["id"])
+        second = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "mode": "queue",
+            "text": "current turn delivery",
+        })
+        self.store.begin_queue_delivery(run["id"], second["id"])
+        finished = self.store.finish_coordinator_run(run["id"])
+        self.assertEqual(finished["status"], "done")
+        self.assertFalse(finished["auto"])
+        delivered = self.store.get_queue_message(run["id"], second["id"])
+        self.assertEqual(delivered["status"], "delivered")
+        self.assertEqual(delivered["deliveryAction"], "coordinator_turn")
+        self.assertTrue(delivered["deliveredAt"])
+
+    def test_keep_open_continuation_preserves_context_and_worktree_binding(self):
+        run = self.store.create_run({
+            "objective": "keep open", "workspaceId": "ws-1",
+            "agentCmd": "printf worker", "permissionMode": "auto",
+        })
+        task = self.store.add_task(run["id"], {
+            "title": "Build", "spec": "original spec plus constraints",
+        })
+        dispatch = self.store.create_dispatch(
+            task["id"], {"permissionMode": "auto-edits"})
+        self.store.settle_dispatch(dispatch["id"], "completed", {
+            "id": "cr-original", "worktree": "/tmp/original-worktree",
+            "branch": "ao/original", "claim": {"summary": "first attempt"},
+        })
+        first = self.store.enqueue_message(run["id"], {
+            "target": dispatch["id"], "mode": "queue", "text": "step two",
+        })
+        second = self.store.enqueue_message(run["id"], {
+            "target": dispatch["id"], "mode": "queue", "text": "step three",
+        })
+        prepared = self.store.queue_worker_continuation(
+            dispatch["id"], first["id"], {
+                "base": "/tmp/checkpoint-commit",
+                "contextSummary": "keep-open carries original worker context",
+                "task": {
+                    "title": "Follow-up: Build",
+                    "spec": ("original spec plus constraints\n\nstep two\n\n"
+                             "上一次 Worker 结果摘要：\nfirst attempt"),
+                    "keepOpen": True,
+                },
+                "dispatch": {
+                    "agentName": "tester", "agentCmd": "printf worker",
+                    "base": "/tmp/checkpoint-commit",
+                    "keepOpen": True,
+                },
+            })
+        follow_task = prepared["task"]
+        follow_dispatch = prepared["dispatch"]
+        message = prepared["message"]
+        self.assertEqual(follow_task["title"], "Follow-up: Build")
+        self.assertTrue(follow_task["keepOpen"])
+        self.assertEqual(follow_task["continuationOfDispatchId"], dispatch["id"])
+        self.assertEqual(follow_task["sourceMessageId"], first["id"])
+        self.assertIn("original spec plus constraints", follow_task["spec"])
+        self.assertIn("step two", follow_task["spec"])
+        self.assertIn("first attempt", follow_task["spec"])
+        self.assertTrue(follow_dispatch["keepOpen"])
+        self.assertEqual(follow_dispatch["continuedFromDispatchId"], dispatch["id"])
+        self.assertEqual(follow_dispatch["continuedFromCodeRunId"], "cr-original")
+        self.assertEqual(follow_dispatch["continuedFromWorktree"],
+                         "/tmp/original-worktree")
+        self.assertEqual(follow_dispatch["continuationBase"],
+                         "/tmp/checkpoint-commit")
+        self.assertEqual(follow_dispatch["deliveryMessageId"], first["id"])
+        self.assertEqual(follow_dispatch["permissionMode"], "auto-edits")
+        self.assertEqual(message["status"], "delivering")
+        self.assertTrue(message["keepOpen"])
+        self.assertEqual(message["deliveryDispatchId"], follow_dispatch["id"])
+        moved = self.store.retarget_worker_queue(
+            run["id"], dispatch["id"], follow_dispatch["id"],
+            exclude_id=first["id"])
+        self.assertEqual([row["id"] for row in moved], [second["id"]])
+        moved_row = self.store.get_queue_message(run["id"], second["id"])
+        self.assertEqual(moved_row["target"], follow_dispatch["id"])
+        self.assertEqual(moved_row["originalTarget"], dispatch["id"])
+        delivered = self.store.complete_queue_delivery(
+            run["id"], first["id"], action="followup",
+            delivered_to_dispatch_id=follow_dispatch["id"], keep_open=True)
+        self.assertEqual(delivered["status"], "delivered")
+        self.assertTrue(delivered["deliveredAt"])
 
     def test_cancel_task_refuses_done_and_active_dispatch(self):
         run = self.make_run()

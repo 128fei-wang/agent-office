@@ -34,6 +34,9 @@ PERMISSION_MODE_RANK = {mode: rank for rank, mode in enumerate(PERMISSION_MODES)
 DEFAULT_PERMISSION_MODE = "auto-edits"
 GATE_KINDS = ("question", "approval", "push")
 DEFAULT_GATE_KIND = "question"
+MESSAGE_MODES = ("queue", "immediate", "interrupt")
+MESSAGE_STATUSES = ("queued", "delivering", "delivered", "cancelled", "failed")
+MESSAGE_ACTIVE_STATUSES = ("queued", "delivering")
 
 
 class OrchestrationError(RuntimeError):
@@ -74,6 +77,28 @@ def _validate_permission_mode(value):
             "permissionMode must be one of: " + ", ".join(PERMISSION_MODES),
             "bad_permission_mode", 400)
     return value
+
+
+def _validate_message_mode(value):
+    mode = _text(value, 20).lower()
+    if not mode:
+        mode = "immediate"
+    if mode not in MESSAGE_MODES:
+        raise OrchestrationError(
+            "mode must be one of: " + ", ".join(MESSAGE_MODES),
+            "bad_mode", 400)
+    return mode
+
+
+def _validate_message_status(value):
+    status = _text(value, 20).lower()
+    if not status or status == "all":
+        return ""
+    if status not in MESSAGE_STATUSES:
+        raise OrchestrationError(
+            "status must be one of: " + ", ".join(MESSAGE_STATUSES),
+            "bad_status", 400)
+    return status
 
 
 def _effective_permission_mode(record):
@@ -213,6 +238,8 @@ class OrchestrationStore:
                 "coordinatorPending": "",
                 "coordinatorEvents": [],
                 "coordinatorRequests": {},
+                "messageQueue": [],
+                "messageQueueSeq": 0,
                 "agentCmd": worker_cmd,
                 "raceCmd": _text(body.get("raceCmd"), 4000),
                 "agentName": _text(body.get("agentName"), 80) or "worker",
@@ -404,31 +431,44 @@ class OrchestrationStore:
             run = self._run(source["runId"])
             if not run:
                 raise OrchestrationError("run not found", "not_found", 404)
-            title = _text(body.get("title"), 300) or ("Follow-up: " + source["title"])[:300]
-            spec = _text(body.get("spec"), 8000) or source.get("spec") or source["title"]
-            deps = _list(body.get("deps"))
-            if source.get("status") == "done":
-                deps = [source["id"]]
-            task = {
-                "id": _mid("otask"), "runId": run["id"], "title": title,
-                "spec": spec, "deps": deps, "status": "pending",
-                "result": "", "note": "",
-                "dispatchIds": [], "winnerDispatchId": "",
-                "parentDispatchId": _text(body.get("parentDispatchId"), 80),
-                "depth": int(body.get("depth") or 0),
-                "gateOpen": False,
-                "followupOfTaskId": source["id"],
-                "order": len([t for t in self.data["tasks"]
-                              if t["runId"] == run["id"]]),
-                "createdAt": _now(), "updatedAt": _now(),
-            }
-            if any(not any(t["id"] == dep for t in self.data["tasks"]) for dep in deps):
-                raise OrchestrationError("unknown dependency", "bad_dependency")
-            self.data["tasks"].append(task)
+            task = self._add_followup_task_locked(source, run, body)
             self._message(run["id"], task["id"], body.get("parentDispatchId") or "",
-                          "system", "Follow-up task", title)
+                          "system", "Follow-up task", task["title"])
             self._save()
             return self.public_task(task)
+
+    def _add_followup_task_locked(self, source, run, body):
+        body = body or {}
+        title = (_text(body.get("title"), 300) or
+                 ("Follow-up: " + source["title"])[:300])
+        spec = _text(body.get("spec"), 8000) or source.get("spec") or source["title"]
+        deps = _list(body.get("deps"))
+        if source.get("status") == "done":
+            deps = [source["id"]]
+        known = {t["id"] for t in self.data["tasks"] if t["runId"] == run["id"]}
+        if any(dep not in known for dep in deps):
+            raise OrchestrationError("unknown dependency", "bad_dependency")
+        now = _now()
+        task = {
+            "id": _mid("otask"), "runId": run["id"], "title": title,
+            "spec": spec, "deps": deps, "status": "pending",
+            "result": "", "note": "",
+            "dispatchIds": [], "winnerDispatchId": "",
+            "parentDispatchId": _text(body.get("parentDispatchId"), 80),
+            "depth": int(body.get("depth") or 0),
+            "gateOpen": False,
+            "followupOfTaskId": source["id"],
+            "keepOpen": bool(body.get("keepOpen")),
+            "continuationOfDispatchId": _text(
+                body.get("continuationOfDispatchId"), 80),
+            "contextSummary": _text(body.get("contextSummary"), 2000),
+            "sourceMessageId": _text(body.get("sourceMessageId"), 80),
+            "order": len([t for t in self.data["tasks"]
+                          if t["runId"] == run["id"]]),
+            "createdAt": now, "updatedAt": now,
+        }
+        self.data["tasks"].append(task)
+        return task
 
     def tasks_for_run(self, run_id):
         with self.lock:
@@ -480,74 +520,90 @@ class OrchestrationStore:
             run = self._run(task["runId"])
             if not run:
                 raise OrchestrationError("run not found", "not_found", 404)
-            race = bool(body.get("race"))
-            if task["status"] in ("done", "dispatched", "racing") and not race:
-                raise OrchestrationError("task is not ready for a dispatch",
-                                         "task_not_ready", 409)
-            if task.get("gateOpen"):
-                raise OrchestrationError("task has an open gate", "gate_open", 409)
-            parent_id = _text(body.get("parentDispatchId"), 80)
-            parent = self._dispatch(parent_id) if parent_id else None
-            if parent_id and not parent:
-                raise OrchestrationError("parent dispatch not found",
-                                         "parent_not_found", 404)
-            depth = (int(parent.get("depth") or 0) + 1) if parent else 0
-            if depth > 2:
-                raise OrchestrationError("nested worker depth limit is 2",
-                                         "depth_limit", 409)
-            permission_mode = _resolve_dispatch_permission_mode(run, parent, body)
-            dispatch = {
-                "id": _mid("disp"),
-                "runId": run["id"],
-                "taskId": task_id,
-                "parentDispatchId": parent_id,
-                "depth": depth,
-                "permissionMode": permission_mode,
-                "expectedPaths": _list(body.get("expectedPaths")) or
-                                 list(run.get("allowedPaths") or []),
-                "allowedTools": _list(body.get("allowedTools")) or
-                                list(run.get("allowedTools") or []),
-                "toolCalls": [],
-                "timeout": int(body.get("timeout") or run.get("timeout") or 1200),
-                "agentName": _text(body.get("agentName"), 80) or run["agentName"],
-                "agentCmd": _text(body.get("agentCmd"), 4000) or run["agentCmd"],
-                "executor": body.get("executor") or run["executor"],
-                "providerId": _text(body.get("providerId"), 80) or run["providerId"],
-                "testCommand": _text(body.get("testCommand"), 600) or run["testCommand"],
-                "base": _text(body.get("base"), 120) or run["base"],
-                "status": "queued",
-                "codeRunId": "",
-                "runnerRunId": "",
-                "worktree": "",
-                "branch": "",
-                "diff": "",
-                "diffStat": "",
-                "tests": "",
-                "summary": "",
-                "error": "",
-                "outcome": "",
-                "startedAt": _now(),
-                "endedAt": "",
-                "race": bool(body.get("race")),
-                "token": secrets.token_hex(24),
-                "workerOutcome": "",
-                "workerSummary": "",
-                "attempt": max(1, int(body.get("attempt") or 1)),
-                "retryOf": _text(body.get("retryOf"), 80),
-                "startFailures": max(0, int(body.get("startFailures") or 0)),
-                "failedStage": "",
-                "residualResources": list(body.get("residualResources") or []),
-                "circuitBroken": False,
-            }
-            self.data["dispatches"].append(dispatch)
-            task["dispatchIds"].append(dispatch["id"])
-            task["status"] = "racing" if race else "dispatched"
-            task["updatedAt"] = _now()
+            dispatch = self._add_dispatch_locked(run, task, body)
             self._message(
                 run["id"], task_id, dispatch["id"], "system",
                 "Dispatch queued", dispatch["agentName"] + " · " + task["title"])
             self._save()
             return self.public_dispatch(dispatch)
+
+    def _add_dispatch_locked(self, run, task, body):
+        body = body or {}
+        task_id = task["id"]
+        race = bool(body.get("race"))
+        if task["status"] in ("done", "dispatched", "racing") and not race:
+            raise OrchestrationError("task is not ready for a dispatch",
+                                     "task_not_ready", 409)
+        if task.get("gateOpen"):
+            raise OrchestrationError("task has an open gate", "gate_open", 409)
+        parent_id = _text(body.get("parentDispatchId"), 80)
+        parent = self._dispatch(parent_id) if parent_id else None
+        if parent_id and not parent:
+            raise OrchestrationError("parent dispatch not found",
+                                     "parent_not_found", 404)
+        depth = (int(parent.get("depth") or 0) + 1) if parent else 0
+        if depth > 2:
+            raise OrchestrationError("nested worker depth limit is 2",
+                                     "depth_limit", 409)
+        permission_mode = _resolve_dispatch_permission_mode(run, parent, body)
+        dispatch = {
+            "id": _mid("disp"),
+            "runId": run["id"],
+            "taskId": task_id,
+            "parentDispatchId": parent_id,
+            "depth": depth,
+            "permissionMode": permission_mode,
+            "expectedPaths": _list(body.get("expectedPaths")) or
+                             list(run.get("allowedPaths") or []),
+            "allowedTools": _list(body.get("allowedTools")) or
+                            list(run.get("allowedTools") or []),
+            "toolCalls": [],
+            "timeout": int(body.get("timeout") or run.get("timeout") or 1200),
+            "agentName": _text(body.get("agentName"), 80) or run["agentName"],
+            "agentCmd": _text(body.get("agentCmd"), 4000) or run["agentCmd"],
+            "executor": body.get("executor") or run["executor"],
+            "providerId": _text(body.get("providerId"), 80) or run["providerId"],
+            "testCommand": _text(body.get("testCommand"), 600) or run["testCommand"],
+            "base": _text(body.get("base"), 200) or run["base"],
+            "status": "queued",
+            "codeRunId": "",
+            "runnerRunId": "",
+            "worktree": "",
+            "branch": "",
+            "diff": "",
+            "diffStat": "",
+            "tests": "",
+            "summary": "",
+            "error": "",
+            "outcome": "",
+            "startedAt": _now(),
+            "endedAt": "",
+            "race": bool(body.get("race")),
+            "token": secrets.token_hex(24),
+            "workerOutcome": "",
+            "workerSummary": "",
+            "attempt": max(1, int(body.get("attempt") or 1)),
+            "retryOf": _text(body.get("retryOf"), 80),
+            "startFailures": max(0, int(body.get("startFailures") or 0)),
+            "failedStage": "",
+            "residualResources": list(body.get("residualResources") or []),
+            "circuitBroken": False,
+            "keepOpen": bool(body.get("keepOpen")),
+            "continuedFromDispatchId": _text(
+                body.get("continuedFromDispatchId"), 80),
+            "continuedFromCodeRunId": _text(
+                body.get("continuedFromCodeRunId"), 80),
+            "continuedFromWorktree": _text(
+                body.get("continuedFromWorktree"), 500),
+            "continuationBase": _text(body.get("continuationBase"), 200),
+            "deliveryMessageId": _text(body.get("deliveryMessageId"), 80),
+            "contextSummary": _text(body.get("contextSummary"), 2000),
+        }
+        self.data["dispatches"].append(dispatch)
+        task["dispatchIds"].append(dispatch["id"])
+        task["status"] = "racing" if race else "dispatched"
+        task["updatedAt"] = _now()
+        return dispatch
 
     def attach_code_run(self, dispatch_id, code_run):
         with self.lock:
@@ -1043,19 +1099,802 @@ class OrchestrationStore:
             rows = [m for m in rows if m["createdAt"] > since or m["id"] == since]
         return rows[-200:]
 
+    # --------------------------------------------------------- message queue
+    def _message_queue_rows(self, run):
+        rows = run.get("messageQueue")
+        if not isinstance(rows, list):
+            rows = []
+            run["messageQueue"] = rows
+        return rows
+
+    def _public_queue_message(self, row):
+        out = dict(row or {})
+        out["id"] = _text(out.get("id"), 80)
+        out["target"] = _text(out.get("target"), 80) or "coordinator"
+        out["targetType"] = (
+            "coordinator" if out["target"] == "coordinator" else
+            (_text(out.get("targetType"), 20) or "worker"))
+        out["targetLabel"] = _text(out.get("targetLabel"), 120) or (
+            "coordinator" if out["target"] == "coordinator" else out["target"])
+        out["text"] = _text(out.get("text"), MAX_TEXT)
+        mode = _text(out.get("mode"), 20)
+        out["mode"] = mode if mode in MESSAGE_MODES else "queue"
+        status = _text(out.get("status"), 20)
+        out["status"] = status if status in MESSAGE_STATUSES else "queued"
+        out["createdBy"] = _text(out.get("createdBy"), 80) or "user"
+        for key in (
+                "createdAt", "updatedAt", "editedAt", "deliveredAt",
+                "deliveryStartedAt", "cancelledAt", "failedAt", "sentNowAt",
+                "requestId", "deliveryAction", "deliveredToDispatchId",
+                "deliveryDispatchId", "deliveryTaskId", "deliveryBoundary",
+                "deferredReason", "blockedReason", "originalTarget",
+                "forwardedFromTarget", "forwardedAt", "recoveredAt",
+                "interruptProof", "deliveryNote", "previousMode"):
+            value = out.get(key)
+            out[key] = value if isinstance(value, (dict, list)) or key == "interruptProof" else _text(value, 300)
+        out["error"] = _text(out.get("error") or out.get("deliveryError"), 1000)
+        out["deliveryError"] = out["error"]
+        out["order"] = int(out.get("order") or 0)
+        out["keepOpen"] = bool(out.get("keepOpen"))
+        out.pop("token", None)
+        return out
+
+    def _find_queue_message(self, run, message_id):
+        return next((row for row in self._message_queue_rows(run)
+                     if row.get("id") == message_id), None)
+
+    def _queue_target(self, run, body):
+        dispatch_hint = _text(
+            body.get("dispatchId") or body.get("dispatch"), 80)
+        raw = body.get("target")
+        if raw is None or not str(raw).strip():
+            raw = dispatch_hint
+        if isinstance(raw, bool) or not isinstance(raw, (str, int)):
+            raise OrchestrationError("target is required",
+                                     "bad_target", 400)
+        target = str(raw).strip()
+        for prefix in ("dispatch:", "worker:"):
+            if target.startswith(prefix):
+                target = target[len(prefix):].strip()
+                break
+        if target in ("worker", "dispatch"):
+            target = dispatch_hint
+        if not target:
+            raise OrchestrationError(
+                "target must be coordinator or a dispatch id",
+                "bad_target", 400)
+        if target == "coordinator":
+            return target, "coordinator", None
+        dispatch = self._dispatch(target)
+        if not dispatch or dispatch.get("runId") != run["id"]:
+            raise OrchestrationError("target dispatch not found",
+                                     "target_not_found", 404)
+        return target, "worker", dispatch
+
+    @staticmethod
+    def _queue_mode(body):
+        if "mode" in body or "deliveryMode" in body:
+            raw = body.get("mode") if "mode" in body else body.get("deliveryMode")
+            if not isinstance(raw, str) or raw.strip().lower() not in MESSAGE_MODES:
+                raise OrchestrationError(
+                    "mode must be one of: " + ", ".join(MESSAGE_MODES),
+                    "bad_mode", 400)
+            return raw.strip().lower()
+        if body.get("interrupt"):
+            return "interrupt"
+        return "immediate"
+
+    @staticmethod
+    def _queue_state_error(message, action="modify"):
+        action_labels = {
+            "edit": "edited",
+            "cancel": "cancelled",
+            "send": "sent now",
+            "deliver": "delivered",
+            "modify": "modified",
+        }
+        label = action_labels.get(action, action + "d")
+        status = message.get("status")
+        if status == "delivered":
+            raise OrchestrationError(
+                "delivered message cannot be " + label,
+                "message_already_delivered", 409)
+        if status == "delivering":
+            raise OrchestrationError(
+                "message is being delivered and cannot be " + label,
+                "message_delivering", 409)
+        if status == "cancelled":
+            raise OrchestrationError(
+                "cancelled message cannot be " + label,
+                "message_cancelled", 409)
+        if status == "failed":
+            raise OrchestrationError(
+                "failed message cannot be " + label,
+                "message_failed", 409)
+
+    def enqueue_message(self, run_id, body):
+        body = body or {}
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            request_id = _text(
+                body.get("requestId") or body.get("idempotencyKey"), 160)
+            if request_id:
+                existing = next(
+                    (row for row in self._message_queue_rows(run)
+                     if row.get("requestId") == request_id), None)
+                if existing:
+                    out = self._public_queue_message(existing)
+                    out["replayed"] = True
+                    return out
+            mode = self._queue_mode(body)
+            text = _text(
+                body.get("text") if "text" in body else body.get("body"),
+                MAX_TEXT)
+            if not text:
+                raise OrchestrationError("text is required", "text_required")
+            target, target_type, dispatch = self._queue_target(run, body)
+            rows = self._message_queue_rows(run)
+            max_order = max([int(row.get("order") or 0) for row in rows] or [0])
+            seq = max(int(run.get("messageQueueSeq") or 0), max_order) + 1
+            run["messageQueueSeq"] = seq
+            now = _now()
+            active = bool(dispatch and
+                          dispatch.get("status") in DISPATCH_ACTIVE)
+            if target_type == "coordinator":
+                boundary = (
+                    "coordinator_turn_interrupt" if mode == "interrupt"
+                    else "coordinator_turn")
+                deferred = (
+                    "等待协调者当前轮结束后处理"
+                    if mode == "queue" and
+                    run.get("coordinatorStatus") in ("working", "waking")
+                    else "")
+            elif mode == "interrupt":
+                boundary = ("worker_stop_proof" if active else "worker_idle")
+                deferred = ""
+            elif active:
+                boundary = "worker_turn_end"
+                deferred = (
+                    "当前 runner 不支持无打断注入，将在当前轮次结束后的续作边界立即投递"
+                    if mode == "immediate" else "等待 Worker 当前轮次自然结束")
+            else:
+                boundary = "worker_idle"
+                deferred = ""
+            message = {
+                "id": _mid("qmsg"),
+                "runId": run_id,
+                "target": target,
+                "targetType": target_type,
+                "targetLabel": (
+                    "coordinator" if target_type == "coordinator" else
+                    _text((dispatch or {}).get("agentName"), 80) or target),
+                "text": text,
+                "mode": mode,
+                "status": "queued",
+                "order": seq,
+                "createdAt": now,
+                "updatedAt": now,
+                "editedAt": "",
+                "createdBy": _text(body.get("createdBy"), 80) or "user",
+                "requestId": request_id,
+                "deliveredAt": "",
+                "deliveryStartedAt": "",
+                "deliveryAction": "",
+                "deliveredToDispatchId": "",
+                "deliveryDispatchId": "",
+                "deliveryTaskId": "",
+                "deliveryBoundary": boundary,
+                "deferredReason": deferred,
+                "blockedReason": "",
+                "error": "",
+                "originalText": text if body.get("editedAt") else "",
+                "keepOpen": False,
+            }
+            rows.append(message)
+            if target_type == "coordinator":
+                reason = (
+                    "queued_message_interrupt" if mode == "interrupt" else
+                    ("queued_message_immediate" if mode == "immediate"
+                     else "queued_message"))
+                self._append_coordinator_event_locked(
+                    run, reason, message["id"],
+                    priority=(mode != "queue"))
+            self._save()
+            out = self._public_queue_message(message)
+            out["replayed"] = False
+            return out
+
+    def list_queue(self, run_id, target="", status=""):
+        wanted_status = _validate_message_status(status)
+        wanted_target = _text(target, 80)
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            rows = list(self._message_queue_rows(run))
+        if wanted_target:
+            rows = [row for row in rows if row.get("target") == wanted_target]
+        if wanted_status:
+            rows = [row for row in rows
+                    if row.get("status") == wanted_status]
+        rows.sort(key=lambda row: (
+            int(row.get("order") or 0),
+            row.get("createdAt") or "",
+            row.get("id") or ""))
+        return [self._public_queue_message(row) for row in rows]
+
+    def get_queue_message(self, run_id, message_id):
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            message = self._find_queue_message(run, message_id)
+            if not message:
+                raise OrchestrationError("queue message not found",
+                                         "message_not_found", 404)
+            return self._public_queue_message(message)
+
+    def edit_queue_message(self, run_id, message_id, body):
+        body = body or {}
+        if "mode" in body:
+            raw_mode = body.get("mode")
+            if (not isinstance(raw_mode, str) or
+                    raw_mode.strip().lower() not in MESSAGE_MODES):
+                raise OrchestrationError(
+                    "mode must be one of: " + ", ".join(MESSAGE_MODES),
+                    "bad_mode", 400)
+            raise OrchestrationError(
+                "queue edit only changes text; use send-now or cancel to change delivery",
+                "immutable_field", 409)
+        if "status" in body:
+            raw_status = body.get("status")
+            if (not isinstance(raw_status, str) or
+                    raw_status.strip().lower() not in MESSAGE_STATUSES):
+                raise OrchestrationError(
+                    "status must be one of: " + ", ".join(MESSAGE_STATUSES),
+                    "bad_status", 400)
+            if raw_status.strip().lower() != "queued":
+                raise OrchestrationError(
+                    "queue edit cannot change status",
+                    "immutable_field", 409)
+        text = _text(
+            body.get("text") if "text" in body else body.get("body"),
+            MAX_TEXT)
+        if not text:
+            raise OrchestrationError("text is required", "text_required")
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            message = self._find_queue_message(run, message_id)
+            if not message:
+                raise OrchestrationError("queue message not found",
+                                         "message_not_found", 404)
+            if message.get("status") != "queued":
+                self._queue_state_error(message, "edit")
+            if message.get("text") != text:
+                if not message.get("originalText"):
+                    message["originalText"] = message.get("text") or ""
+                message["text"] = text
+                message["editedAt"] = _now()
+                message["updatedAt"] = message["editedAt"]
+            self._save()
+            return self._public_queue_message(message)
+
+    def cancel_queue_message(self, run_id, message_id, reason=""):
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            message = self._find_queue_message(run, message_id)
+            if not message:
+                raise OrchestrationError("queue message not found",
+                                         "message_not_found", 404)
+            if message.get("status") != "queued":
+                self._queue_state_error(message, "cancel")
+            now = _now()
+            message["status"] = "cancelled"
+            message["cancelledAt"] = now
+            message["updatedAt"] = now
+            message["error"] = _text(reason, 500)
+            events = run.setdefault("coordinatorEvents", [])
+            before = len(events)
+            events[:] = [event for event in events
+                         if event.get("messageId") != message_id]
+            if len(events) != before:
+                run["coordinatorPending"] = events[0]["reason"] if events else ""
+            self._save()
+            return self._public_queue_message(message)
+
+    def request_queue_send_now(self, run_id, message_id):
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            message = self._find_queue_message(run, message_id)
+            if not message:
+                raise OrchestrationError("queue message not found",
+                                         "message_not_found", 404)
+            if message.get("status") != "queued":
+                self._queue_state_error(message, "send")
+            now = _now()
+            message["previousMode"] = message.get("mode") or "queue"
+            message["mode"] = "immediate"
+            message["sentNowAt"] = now
+            message["updatedAt"] = now
+            target = message.get("target") or "coordinator"
+            if target == "coordinator":
+                events = run.setdefault("coordinatorEvents", [])
+                events[:] = [event for event in events
+                             if event.get("messageId") != message_id]
+                self._append_coordinator_event_locked(
+                    run, "queued_message_send_now", message_id, priority=True)
+                message["deliveryBoundary"] = "coordinator_turn"
+                message["deferredReason"] = (
+                    "等待协调者当前轮结束后立即处理"
+                    if run.get("coordinatorStatus") in ("working", "waking")
+                    else "")
+            else:
+                dispatch = self._dispatch(target)
+                active = bool(dispatch and
+                              dispatch.get("status") in DISPATCH_ACTIVE)
+                message["deliveryBoundary"] = (
+                    "worker_turn_end" if active else "worker_idle")
+                message["deferredReason"] = (
+                    "当前 runner 不支持无打断注入，将在当前轮次结束后的续作边界立即投递"
+                    if active else "")
+            message["blockedReason"] = ""
+            self._save()
+            return self._public_queue_message(message)
+
+    def begin_queue_delivery(self, run_id, message_id):
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            message = self._find_queue_message(run, message_id)
+            if not message:
+                raise OrchestrationError("queue message not found",
+                                         "message_not_found", 404)
+            if message.get("status") != "queued":
+                self._queue_state_error(message, "deliver")
+            now = _now()
+            message["status"] = "delivering"
+            message["deliveryStartedAt"] = now
+            message["updatedAt"] = now
+            self._save()
+            return self._public_queue_message(message)
+
+    def annotate_queue_message(self, run_id, message_id, fields):
+        allowed = {
+            "keepOpen", "deliveryBoundary", "deferredReason", "blockedReason",
+            "deliveryAction", "deliveredToDispatchId", "deliveryDispatchId",
+            "deliveryTaskId", "restartAt", "sendNowRequestedAt",
+            "interruptProof",
+        }
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            message = self._find_queue_message(run, message_id)
+            if not message:
+                raise OrchestrationError("queue message not found",
+                                         "message_not_found", 404)
+            changed = False
+            for key, value in (fields or {}).items():
+                if key not in allowed:
+                    continue
+                if key in ("deferredReason", "blockedReason", "deliveryAction"):
+                    value = _text(value, 500)
+                elif key == "keepOpen":
+                    value = bool(value)
+                elif key == "interruptProof":
+                    value = dict(value) if isinstance(value, dict) else {}
+                else:
+                    value = _text(value, 300)
+                if message.get(key) != value:
+                    message[key] = value
+                    changed = True
+            if changed:
+                message["updatedAt"] = _now()
+                self._save()
+            return self._public_queue_message(message)
+
+    def complete_queue_delivery(self, run_id, message_id, action="",
+                                delivered_to_dispatch_id="",
+                                delivered_at="", keep_open=None,
+                                proof=None, note=""):
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            message = self._find_queue_message(run, message_id)
+            if not message:
+                raise OrchestrationError("queue message not found",
+                                         "message_not_found", 404)
+            if message.get("status") == "delivered":
+                return self._public_queue_message(message)
+            if message.get("status") == "cancelled":
+                raise OrchestrationError("cancelled message cannot be delivered",
+                                         "message_cancelled", 409)
+            now = delivered_at or _now()
+            message["status"] = "delivered"
+            message["deliveredAt"] = now
+            message["updatedAt"] = now
+            message["deliveryAction"] = _text(action, 80)
+            if delivered_to_dispatch_id:
+                message["deliveredToDispatchId"] = _text(
+                    delivered_to_dispatch_id, 80)
+            if keep_open is not None:
+                message["keepOpen"] = bool(keep_open)
+            note_text = _text(note, 500)
+            if note_text:
+                message["deliveryNote"] = note_text
+            if isinstance(proof, dict):
+                message["interruptProof"] = dict(proof)
+            message["error"] = ""
+            message["deliveryError"] = ""
+            message["deferredReason"] = ""
+            message["blockedReason"] = ""
+            self._save()
+            return self._public_queue_message(message)
+
+    def fail_queue_message(self, run_id, message_id, error):
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            message = self._find_queue_message(run, message_id)
+            if not message:
+                raise OrchestrationError("queue message not found",
+                                         "message_not_found", 404)
+            if message.get("status") == "delivered":
+                raise OrchestrationError("message is already delivered",
+                                         "message_already_delivered", 409)
+            if message.get("status") == "cancelled":
+                raise OrchestrationError("message is cancelled",
+                                         "message_cancelled", 409)
+            now = _now()
+            message["status"] = "failed"
+            message["failedAt"] = now
+            message["updatedAt"] = now
+            message["error"] = _text(error, 1000)
+            message["deliveryError"] = message["error"]
+            self._save()
+            return self._public_queue_message(message)
+
+    def finish_coordinator_run(self, run_id):
+        """Atomically guard pending queue messages and close a coordinator run."""
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            now = _now()
+            changed = False
+            for row in self._message_queue_rows(run):
+                if (row.get("target") != "coordinator" or
+                        row.get("status") != "delivering"):
+                    continue
+                row["status"] = "delivered"
+                row["deliveredAt"] = now
+                row["updatedAt"] = now
+                row["deliveryAction"] = "coordinator_turn"
+                row["error"] = ""
+                row["deliveryError"] = ""
+                row["deferredReason"] = ""
+                row["blockedReason"] = ""
+                changed = True
+            pending = [
+                row for row in self._message_queue_rows(run)
+                if row.get("target") == "coordinator" and
+                row.get("status") == "queued"
+            ]
+            if pending:
+                if changed:
+                    self._save()
+                ids = ", ".join(str(row.get("id") or "") for row in pending[:10])
+                raise OrchestrationError(
+                    "cannot finish with queued coordinator messages: " + ids,
+                    "pending_queue_messages", 409)
+            run["auto"] = False
+            run["status"] = "done"
+            run["coordinatorStatus"] = "idle"
+            run["coordinatorPending"] = ""
+            run["coordinatorEvents"] = []
+            run["updatedAt"] = now
+            self._save()
+            return self.public_run(run)
+
+    def defer_queue_message(self, run_id, message_id, reason="",
+                            blocked_reason=""):
+        with self.lock:
+            run = self._run(run_id)
+            message = self._find_queue_message(run, message_id) if run else None
+            if not run or not message or message.get("status") != "queued":
+                return None
+            next_reason = _text(reason, 500)
+            next_blocked = _text(blocked_reason, 300)
+            if (message.get("deferredReason") == next_reason and
+                    message.get("blockedReason") == next_blocked):
+                return self._public_queue_message(message)
+            message["deferredReason"] = next_reason
+            message["blockedReason"] = next_blocked
+            message["updatedAt"] = _now()
+            self._save()
+            return self._public_queue_message(message)
+
+    def pending_queue_messages(self, run_id, target="", priority=False):
+        rows = self.list_queue(run_id, target=target, status="queued")
+        if priority:
+            rows.sort(key=lambda row: (
+                0 if row.get("mode") == "immediate" else 1,
+                int(row.get("order") or 0),
+                row.get("createdAt") or "",
+                row.get("id") or ""))
+        return rows
+
+    def retarget_worker_queue(self, run_id, old_target, new_target,
+                              exclude_id=""):
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                return []
+            target_dispatch = self._dispatch(new_target)
+            if not target_dispatch or target_dispatch.get("runId") != run_id:
+                raise OrchestrationError("target dispatch not found",
+                                         "target_not_found", 404)
+            now = _now()
+            moved = []
+            for message in self._message_queue_rows(run):
+                if (message.get("status") != "queued" or
+                        message.get("target") != old_target or
+                        message.get("id") == exclude_id):
+                    continue
+                if not message.get("originalTarget"):
+                    message["originalTarget"] = old_target
+                message["forwardedFromTarget"] = old_target
+                message["target"] = new_target
+                message["targetType"] = "worker"
+                message["targetLabel"] = (
+                    _text(target_dispatch.get("agentName"), 80) or new_target)
+                message["forwardedAt"] = now
+                message["updatedAt"] = now
+                moved.append(self._public_queue_message(message))
+            if moved:
+                self._save()
+            return moved
+
+    def queue_worker_continuation(self, old_dispatch_id, message_id, body):
+        """Atomically create a keep-open follow-up task/dispatch for a queued
+        message and mark the message as delivering."""
+        body = body or {}
+        with self.lock:
+            old_dispatch = self._dispatch(old_dispatch_id)
+            if not old_dispatch:
+                raise OrchestrationError("dispatch not found",
+                                         "not_found", 404)
+            run = self._run(old_dispatch.get("runId") or "")
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            source_task = self._task(old_dispatch.get("taskId") or "")
+            if not source_task:
+                raise OrchestrationError("task not found", "not_found", 404)
+            message = self._find_queue_message(run, message_id)
+            if not message:
+                raise OrchestrationError("queue message not found",
+                                         "message_not_found", 404)
+            if message.get("status") != "queued":
+                self._queue_state_error(message, "deliver")
+            if message.get("target") != old_dispatch_id:
+                raise OrchestrationError(
+                    "queue message target changed before delivery",
+                    "target_changed", 409)
+            now = _now()
+            context_summary = _text(body.get("contextSummary"), 2000)
+            follow_body = dict(body.get("task") or {})
+            follow_body.setdefault("title",
+                                   ("Follow-up: " + source_task["title"])[:300])
+            follow_body.setdefault("spec", body.get("spec") or
+                                   source_task.get("spec") or source_task["title"])
+            follow_body["parentDispatchId"] = old_dispatch_id
+            follow_body["keepOpen"] = True
+            follow_body["continuationOfDispatchId"] = old_dispatch_id
+            follow_body["contextSummary"] = context_summary
+            follow_body["sourceMessageId"] = message_id
+            follow_task = self._add_followup_task_locked(
+                source_task, run, follow_body)
+            dispatch_body = dict(body.get("dispatch") or {})
+            for key in (
+                    "agentName", "agentCmd", "executor", "providerId",
+                    "permissionMode", "expectedPaths", "allowedTools",
+                    "timeout", "testCommand"):
+                if not dispatch_body.get(key) and old_dispatch.get(key) is not None:
+                    dispatch_body[key] = old_dispatch.get(key)
+            dispatch_body["base"] = (
+                body.get("base") or dispatch_body.get("base") or
+                old_dispatch.get("base") or "")
+            dispatch_body["keepOpen"] = True
+            dispatch_body["continuedFromDispatchId"] = old_dispatch_id
+            dispatch_body["continuedFromCodeRunId"] = (
+                old_dispatch.get("codeRunId") or "")
+            dispatch_body["continuedFromWorktree"] = (
+                old_dispatch.get("worktree") or "")
+            dispatch_body["continuationBase"] = (
+                dispatch_body["base"] or "")
+            dispatch_body["deliveryMessageId"] = message_id
+            dispatch_body["contextSummary"] = context_summary
+            dispatch = self._add_dispatch_locked(
+                run, follow_task, dispatch_body)
+            if run.get("mode") != "coordinator" and run.get("status") == "done":
+                run["status"] = "running"
+                run["updatedAt"] = now
+            message["status"] = "delivering"
+            message["deliveryStartedAt"] = now
+            message["updatedAt"] = now
+            message["deliveryDispatchId"] = dispatch["id"]
+            message["deliveryTaskId"] = follow_task["id"]
+            message["keepOpen"] = True
+            message["deliveryBoundary"] = "worker_turn_end"
+            message["deferredReason"] = ""
+            message["blockedReason"] = ""
+            self._message(
+                run["id"], follow_task["id"], dispatch["id"], "system",
+                "Keep-open continuation", message.get("text") or "")
+            self._save()
+            return {
+                "message": self._public_queue_message(message),
+                "task": self.public_task(follow_task),
+                "dispatch": self.public_dispatch(dispatch),
+            }
+
+    def recover_message_queue(self, run_id=""):
+        """Repair interrupted queue deliveries from the durable state file.
+
+        Coordinator messages interrupted before a turn completes are restored
+        to queued and re-armed in order. Worker messages whose continuation
+        was already started are acknowledged; those whose dispatch was not yet
+        started remain ``delivering`` so the bridge tick can resume that exact
+        dispatch without creating a duplicate.
+        """
+        changed_total = 0
+        with self.lock:
+            runs = ([self._run(run_id)] if run_id else list(self.data["runs"]))
+            for run in runs:
+                if not run:
+                    continue
+                rows = self._message_queue_rows(run)
+                changed = False
+                if not isinstance(run.get("messageQueueSeq"), int):
+                    run["messageQueueSeq"] = max(
+                        [int(row.get("order") or 0) for row in rows] or [0])
+                    changed = True
+                now = _now()
+                for message in rows:
+                    if not isinstance(message, dict):
+                        continue
+                    if message.get("status") == "delivering":
+                        if message.get("target") == "coordinator":
+                            message["status"] = "queued"
+                            message["recoveredAt"] = now
+                            message["deliveryStartedAt"] = ""
+                            message["updatedAt"] = now
+                            changed = True
+                        else:
+                            delivery_id = message.get("deliveryDispatchId") or ""
+                            delivery_dispatch = (
+                                self._dispatch(delivery_id) if delivery_id else None)
+                            if (delivery_dispatch and
+                                    delivery_dispatch.get("codeRunId")):
+                                message["status"] = "delivered"
+                                message["deliveredAt"] = (
+                                    delivery_dispatch.get("startedAt") or now)
+                                message["deliveryAction"] = "followup"
+                                message["deliveredToDispatchId"] = delivery_dispatch["id"]
+                                message["updatedAt"] = now
+                                changed = True
+                            elif (delivery_dispatch and
+                                  delivery_dispatch.get("status") in
+                                  DISPATCH_TERMINAL):
+                                error_text = _text(
+                                    delivery_dispatch.get("error") or
+                                    "continuation dispatch ended before a code run started",
+                                    1000)
+                                message["status"] = "failed"
+                                message["failedAt"] = now
+                                message["error"] = error_text
+                                message["deliveryError"] = error_text
+                                message["updatedAt"] = now
+                                changed = True
+                            elif not delivery_dispatch:
+                                message["status"] = "queued"
+                                message["recoveredAt"] = now
+                                message["deliveryStartedAt"] = ""
+                                message["updatedAt"] = now
+                                changed = True
+                events = run.setdefault("coordinatorEvents", [])
+                pending_coord = sorted(
+                    [row for row in rows
+                     if row.get("target") == "coordinator" and
+                     row.get("status") == "queued"],
+                    key=lambda row: (int(row.get("order") or 0),
+                                     row.get("createdAt") or ""))
+                for message in pending_coord:
+                    if any(event.get("messageId") == message.get("id")
+                           for event in events):
+                        continue
+                    event = {
+                        "id": _mid("cev"),
+                        "reason": "queued_message_recovered",
+                        "at": now,
+                        "messageId": message.get("id"),
+                    }
+                    insert_at = 0
+                    for index, existing in enumerate(events):
+                        other_id = existing.get("messageId")
+                        if not other_id:
+                            continue
+                        other = next(
+                            (row for row in rows if row.get("id") == other_id),
+                            None)
+                        if (other and int(other.get("order") or 0) >
+                                int(message.get("order") or 0)):
+                            insert_at = index
+                            break
+                    else:
+                        insert_at = len(events)
+                    events.insert(insert_at, event)
+                    changed = True
+                if events:
+                    pending_reason = events[0].get("reason") or "wake"
+                else:
+                    pending_reason = ""
+                if run.get("coordinatorPending") != pending_reason:
+                    run["coordinatorPending"] = pending_reason
+                    changed = True
+                if changed:
+                    self._save()
+                    changed_total += 1
+        return changed_total
+
     # -------------------------------------------------------------- public
+    def _append_coordinator_event_locked(self, run, reason, message_id="",
+                                         priority=False):
+        events = run.setdefault("coordinatorEvents", [])
+        event = {
+            "id": _mid("cev"),
+            "reason": _text(reason, 200) or "wake",
+            "at": _now(),
+        }
+        if message_id:
+            event["messageId"] = _text(message_id, 80)
+        if priority:
+            events.insert(0, event)
+        else:
+            events.append(event)
+        if len(events) > 200:
+            # Queued-message events must survive generic wake churn.
+            message_events = [row for row in events if row.get("messageId")]
+            generic = [row for row in events if not row.get("messageId")]
+            if len(message_events) >= 200:
+                kept = message_events[-200:]
+            else:
+                kept = message_events + generic[-(200 - len(message_events)):]
+            keep_ids = {row.get("id") for row in kept}
+            run["coordinatorEvents"] = [
+                row for row in events if row.get("id") in keep_ids][-200:]
+        run["coordinatorPending"] = (
+            run["coordinatorEvents"][0]["reason"]
+            if run["coordinatorEvents"] else "")
+        return event
+
     def enqueue_coordinator_event(self, run_id, reason):
         with self.lock:
             run = self._run(run_id)
             if not run:
                 raise OrchestrationError("run not found", "not_found", 404)
-            events = run.setdefault("coordinatorEvents", [])
-            event = {"id": _mid("cev"), "reason": _text(reason, 200) or "wake",
-                     "at": _now()}
-            events.append(event)
-            if len(events) > 100:
-                run["coordinatorEvents"] = events[-100:]
-            run["coordinatorPending"] = run["coordinatorEvents"][0]["reason"]
+            event = self._append_coordinator_event_locked(run, reason)
             self._save()
             return event
 
@@ -1120,10 +1959,20 @@ class OrchestrationStore:
         tasks = [t for t in self.data["tasks"] if t["runId"] == run["id"]]
         dispatches = [d for d in self.data["dispatches"] if d["runId"] == run["id"]]
         out = dict(run)
+        queue_rows = out.get("messageQueue")
+        if not isinstance(queue_rows, list):
+            queue_rows = []
+        out["messageQueue"] = [self._public_queue_message(row) for row in queue_rows]
         out["permissionMode"] = _effective_permission_mode(run)
         out.pop("coordinatorToken", None)
         out.pop("coordinatorRequests", None)
         out["coordinatorQueue"] = len(out.get("coordinatorEvents") or [])
+        out["pendingMessageCount"] = sum(
+            1 for row in queue_rows
+            if isinstance(row, dict) and row.get("status") in MESSAGE_ACTIVE_STATUSES)
+        out["queuedMessageCount"] = sum(
+            1 for row in queue_rows
+            if isinstance(row, dict) and row.get("status") == "queued")
         out["taskCount"] = len(tasks)
         out["doneCount"] = sum(1 for t in tasks if t["status"] == "done")
         out["reviewCount"] = sum(1 for t in tasks if t["status"] == "review")
@@ -1147,6 +1996,16 @@ class OrchestrationStore:
             return None
         out = dict(dispatch)
         out["permissionMode"] = _effective_permission_mode(dispatch)
+        out["keepOpen"] = bool(out.get("keepOpen"))
+        out["continuedFromDispatchId"] = _text(
+            out.get("continuedFromDispatchId"), 80)
+        out["continuedFromCodeRunId"] = _text(
+            out.get("continuedFromCodeRunId"), 80)
+        out["continuedFromWorktree"] = _text(
+            out.get("continuedFromWorktree"), 500)
+        out["continuationBase"] = _text(out.get("continuationBase"), 200)
+        out["contextSummary"] = _text(out.get("contextSummary"), 2000)
+        out["deliveryMessageId"] = _text(out.get("deliveryMessageId"), 80)
         out.pop("token", None)
         if not include_diff:
             out["diff"] = ""
@@ -1178,6 +2037,7 @@ class OrchestrationStore:
                 "dispatches": dispatches,
                 "messages": self.list_messages(run_id),
                 "gates": gates,
+                "queue": self.list_queue(run_id),
             }
 
     def list_runs(self):

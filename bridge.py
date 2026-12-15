@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime
+import fnmatch
 import hashlib
 import hmac
 import json
@@ -2076,6 +2077,13 @@ def _orchestration_prompt(run, task, dispatch):
             "且不得绕过 runner 对 push/merge/reset 的保护。\n"
         ),
     }
+    keep_open_note = ""
+    if dispatch.get("keepOpen"):
+        keep_open_note = (
+            "keep-open：这是前序 Worker 的续作，请沿用任务上下文并从上一轮 "
+            "worktree 的检查点继续；前序 dispatch："
+            + str(dispatch.get("continuedFromDispatchId") or "(unknown)") + "。\n"
+        )
     return (
         "你是 Agent Office 的 worker。\n"
         "Run: " + run["id"] + " · Task: " + task["id"] +
@@ -2085,6 +2093,7 @@ def _orchestration_prompt(run, task, dispatch):
         "规格：\n" + (task.get("spec") or "") + "\n\n"
         "权限模式：" + permission_mode + "\n"
         + mode_notes.get(permission_mode, mode_notes["auto-edits"]) +
+        keep_open_note +
         "  git push 不能由 worker 执行（runner 仍会拦截 push）；如确需 push，"
         "必须先 POST /orchestration/dispatches/<dispatchId>/approval 且 kind=\"push\" "
         "请求单独确认。push gate 被 resolve 也不会自动 push；真正 push 仍需用户确认后执行。\n\n"
@@ -2357,7 +2366,12 @@ def _start_orchestration_worker(dispatch, base_url=""):
         "testCommand": dispatch.get("testCommand") or run.get("testCommand") or "",
         "base": (dispatch.get("base") or run.get("base") or
                  _orchestration_dep_base(run, task)),
-        "expectedPaths": dispatch.get("expectedPaths") or run.get("allowedPaths") or [],
+        # Keep-open continuations intentionally touch files already changed by
+        # their parent run. The runner's in-flight path reservation would treat
+        # that parent (still awaiting review) as a concurrent conflict, so the
+        # bridge enforces the same expectedPaths scope after the continuation.
+        "expectedPaths": [] if dispatch.get("keepOpen") else (
+            dispatch.get("expectedPaths") or run.get("allowedPaths") or []),
         "timeout": dispatch.get("timeout") or run.get("timeout") or 1200,
         "env": {
             "AGENT_OFFICE_BRIDGE_URL": base_url or BRIDGE_BASE_URL,
@@ -2659,6 +2673,481 @@ def _send_to_worker(run_id, body, base_url):
                  "dispatch": ORCHESTRATION.public_dispatch(live)}
 
 
+def _worker_prior_summary(dispatch):
+    prior = (dispatch.get("summary") or dispatch.get("workerSummary") or
+             dispatch.get("error") or "")
+    if not prior:
+        events = _worker_events(dispatch)
+        prior = "\n".join(
+            str(event.get("text") or "") for event in events
+            if event.get("kind") == "text")
+    return str(prior or "")[-1800:]
+
+
+def _worker_continuation_base(dispatch):
+    """Return the keep-open base commit and source worktree.
+
+    The worker runner is one-shot, so a queued follow-up cannot inject text
+    into the exiting process. A checkpoint snapshots the exact old worktree
+    state; the continuation starts from that commit while carrying the
+    original task spec and result context.
+    """
+    base = str(dispatch.get("base") or "")
+    worktree = str(dispatch.get("worktree") or "")
+    checkpoint = ""
+    snapshot_error = ""
+    code_run_id = str(dispatch.get("codeRunId") or "")
+    if code_run_id and CODE_WORKSPACES:
+        try:
+            snapshot = CODE_WORKSPACES.snapshot(code_run_id)
+            checkpoint = str(
+                snapshot.get("checkpointCommit") or
+                snapshot.get("checkpointRef") or "")
+            worktree = str(snapshot.get("worktree") or worktree)
+        except Exception as exc:
+            snapshot_error = str(exc)[:300]
+            checkpoint = ""
+        try:
+            source_run = CODE_WORKSPACES.get_run(code_run_id)
+            base = str(source_run.get("baseCommit") or base)
+            worktree = str(source_run.get("worktree") or worktree)
+        except Exception:
+            pass
+    return (checkpoint or base), worktree, checkpoint, snapshot_error
+
+
+def _worker_continuation_spec(task, dispatch, message):
+    prior = _worker_prior_summary(dispatch)
+    base_spec = str(task.get("spec") or task.get("title") or "")[:5000]
+    queued = str(message.get("text") or "").strip()[:3000]
+    return (
+        base_spec +
+        "\n\n---\n队列补充指令（" + str(message.get("mode") or "queue") +
+        " · message " + str(message.get("id") or "") + "）：\n" + queued +
+        "\n\n上一次 Worker 结果摘要：\n" + (prior or "(无额外摘要)")[:1500] +
+        "\n\nkeep-open：沿用原任务上下文与 Worker 配置，并从上一轮 worktree "
+        "的检查点/基线继续；不要丢弃前序改动，不要重复已经完成的步骤。"
+    )[:8000]
+
+
+def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
+                               message_id=""):
+    """Create one keep-open follow-up for the next queued Worker message."""
+    run = ORCHESTRATION._run(run_id)
+    dispatch = ORCHESTRATION._dispatch(target_dispatch_id)
+    if not run or not dispatch or dispatch.get("runId") != run_id:
+        return {"error": "target dispatch not found", "code": "target_not_found",
+                "status": 404}
+    if dispatch.get("status") in orchestration_module.DISPATCH_ACTIVE:
+        return {"waiting": True}
+    if dispatch.get("status") == "superseded":
+        pending = ORCHESTRATION.pending_queue_messages(
+            run_id, target=target_dispatch_id)
+        message = next((row for row in pending
+                        if not message_id or row.get("id") == message_id), None)
+        return {"error": "superseded dispatch cannot receive queued messages",
+                "code": "dispatch_superseded", "status": 409,
+                "message": message}
+    pending = ORCHESTRATION.pending_queue_messages(
+        run_id, target=target_dispatch_id, priority=True)
+    message = None
+    if message_id:
+        message = next((row for row in pending
+                        if row.get("id") == message_id), None)
+    elif pending:
+        message = pending[0]
+    if not message:
+        return None
+    try:
+        limit = max(1, min(4, int(run.get("concurrency") or 2)))
+    except (TypeError, ValueError):
+        limit = 2
+    active = ORCHESTRATION.active_dispatches(run_id)
+    if len(active) >= limit:
+        deferred = ORCHESTRATION.defer_queue_message(
+            run_id, message["id"],
+            reason="达到并发上限，等待空闲 Worker 后自动按序续作",
+            blocked_reason="concurrency_limit")
+        return {"blocked": True, "message": deferred,
+                "code": "concurrency_limit", "status": 202}
+    task = ORCHESTRATION._task(dispatch.get("taskId") or "")
+    if not task:
+        return {"error": "task not found", "code": "not_found", "status": 404}
+    base, worktree, checkpoint, snapshot_error = _worker_continuation_base(dispatch)
+    prior = _worker_prior_summary(dispatch)
+    spec = _worker_continuation_spec(task, dispatch, message)
+    context_summary = (
+        "keep-open：延续 " + dispatch["id"] + "；原 worktree " +
+        (worktree or "(none)") + "；基线 " + (checkpoint or base or "(run base)")
+    )[:2000]
+    if snapshot_error:
+        context_summary += "；检查点暂不可用，回退到上一轮基线"
+    payload = {
+        "base": base,
+        "contextSummary": context_summary,
+        "task": {
+            "title": ("Follow-up: " + task.get("title", ""))[:300],
+            "spec": spec,
+            "parentDispatchId": dispatch["id"],
+            "keepOpen": True,
+            "continuationOfDispatchId": dispatch["id"],
+            "contextSummary": context_summary,
+            "sourceMessageId": message["id"],
+        },
+        "dispatch": {
+            "agentName": dispatch.get("agentName") or run.get("agentName") or "worker",
+            "agentCmd": dispatch.get("agentCmd") or run.get("agentCmd") or "",
+            "executor": dispatch.get("executor") or run.get("executor") or "cli",
+            "providerId": dispatch.get("providerId") or run.get("providerId") or "",
+            "permissionMode": orchestration_module._effective_permission_mode(dispatch),
+            "expectedPaths": dispatch.get("expectedPaths") or [],
+            "allowedTools": dispatch.get("allowedTools") or [],
+            "timeout": dispatch.get("timeout") or run.get("timeout") or 1200,
+            "testCommand": dispatch.get("testCommand") or run.get("testCommand") or "",
+            "base": base,
+            "keepOpen": True,
+            "continuedFromDispatchId": dispatch["id"],
+            "continuedFromCodeRunId": dispatch.get("codeRunId") or "",
+            "continuedFromWorktree": worktree,
+            "continuationBase": checkpoint or base,
+            "deliveryMessageId": message["id"],
+            "contextSummary": context_summary,
+        },
+    }
+    try:
+        prepared = ORCHESTRATION.queue_worker_continuation(
+            dispatch["id"], message["id"], payload)
+    except orchestration_module.OrchestrationError as exc:
+        return {"error": str(exc), "code": exc.code, "status": exc.status,
+                "message": ORCHESTRATION.get_queue_message(run_id, message["id"])}
+    new_dispatch = prepared.get("dispatch") or {}
+    target_url = base_url or BRIDGE_BASE_URL or "http://127.0.0.1:8787"
+    try:
+        _start_orchestration_worker(new_dispatch, target_url)
+    except Exception as exc:
+        error_text = str(exc)[:500]
+        ORCHESTRATION.fail_dispatch(
+            new_dispatch["id"], error_text, stage="worker_start")
+        failed = ORCHESTRATION.fail_queue_message(
+            run_id, message["id"], error_text)
+        return {"error": error_text, "code": "worker_start_failed",
+                "status": 502, "message": failed,
+                "dispatch": ORCHESTRATION.public_dispatch(
+                    ORCHESTRATION._dispatch(new_dispatch["id"]))}
+    live = ORCHESTRATION._dispatch(new_dispatch["id"]) or new_dispatch
+    delivered = ORCHESTRATION.complete_queue_delivery(
+        run_id, message["id"], action="followup",
+        delivered_to_dispatch_id=live["id"], keep_open=True)
+    moved = ORCHESTRATION.retarget_worker_queue(
+        run_id, dispatch["id"], live["id"], exclude_id=message["id"])
+    return {
+        "action": "followup",
+        "message": delivered,
+        "task": ORCHESTRATION.public_task(
+            ORCHESTRATION._task(prepared["task"]["id"])),
+        "dispatch": ORCHESTRATION.public_dispatch(live),
+        "movedMessages": moved,
+        "contextSummary": context_summary,
+        "priorSummary": prior[:400],
+    }
+
+
+def _resume_worker_queue_deliveries(run_id, base_url=""):
+    """Resume durable ``delivering`` continuations after a bridge restart."""
+    for message in ORCHESTRATION.list_queue(run_id, status="delivering"):
+        if message.get("targetType") == "coordinator":
+            continue
+        delivery_id = message.get("deliveryDispatchId") or ""
+        dispatch = ORCHESTRATION._dispatch(delivery_id) if delivery_id else None
+        if not dispatch:
+            try:
+                ORCHESTRATION.fail_queue_message(
+                    run_id, message["id"],
+                    "continuation dispatch missing after bridge restart")
+            except orchestration_module.OrchestrationError:
+                pass
+            continue
+        if not dispatch.get("codeRunId") and dispatch.get("status") in ("queued", "starting"):
+            try:
+                _start_orchestration_worker(
+                    dispatch, base_url or BRIDGE_BASE_URL or "http://127.0.0.1:8787")
+            except Exception as exc:
+                error_text = str(exc)[:500]
+                ORCHESTRATION.fail_dispatch(
+                    dispatch["id"], error_text, stage="worker_start")
+                try:
+                    ORCHESTRATION.fail_queue_message(
+                        run_id, message["id"], error_text)
+                except orchestration_module.OrchestrationError:
+                    pass
+                continue
+            dispatch = ORCHESTRATION._dispatch(dispatch["id"]) or dispatch
+        if dispatch.get("codeRunId"):
+            try:
+                ORCHESTRATION.complete_queue_delivery(
+                    run_id, message["id"], action="followup",
+                    delivered_to_dispatch_id=dispatch["id"], keep_open=True)
+            except orchestration_module.OrchestrationError:
+                continue
+            source_id = dispatch.get("continuedFromDispatchId") or ""
+            if source_id:
+                try:
+                    ORCHESTRATION.retarget_worker_queue(
+                        run_id, source_id, dispatch["id"],
+                        exclude_id=message["id"])
+                except orchestration_module.OrchestrationError:
+                    pass
+        elif dispatch.get("status") in orchestration_module.DISPATCH_TERMINAL:
+            try:
+                ORCHESTRATION.fail_queue_message(
+                    run_id, message["id"],
+                    dispatch.get("error") or
+                    "continuation dispatch ended before a code run started")
+            except orchestration_module.OrchestrationError:
+                pass
+
+
+def _send_orchestration_message(run_id, body, base_url="", created_by="user"):
+    """Unified queue/immediate/interrupt send used by browser and CLI."""
+    body = dict(body or {})
+    run = ORCHESTRATION._run(run_id)
+    if not run:
+        return 404, {"error": "run not found", "code": "not_found"}
+    if "mode" not in body and "deliveryMode" not in body:
+        body["mode"] = "interrupt" if body.get("interrupt") else "immediate"
+    if not body.get("createdBy"):
+        body["createdBy"] = created_by
+    try:
+        message = ORCHESTRATION.enqueue_message(run_id, body)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, {"error": str(exc), "code": exc.code}
+    if message.get("replayed"):
+        if (message.get("target") == "coordinator" and
+                message.get("status") == "queued"):
+            if run.get("status") == "done":
+                ORCHESTRATION.set_coordinator(
+                    run_id, auto=True, status="running")
+            _spawn_coordinator_thread(run_id)
+        status = 200
+        return status, {
+            "ok": True, "action": "replayed", "idempotent": True,
+            "message": message, "queueMessage": message,
+            "target": message.get("target"), "mode": message.get("mode"),
+            "status": message.get("status"),
+        }
+    target = message.get("target") or "coordinator"
+    mode = message.get("mode") or "immediate"
+    message_id = message["id"]
+    if target == "coordinator":
+        if run.get("status") == "done":
+            ORCHESTRATION.set_coordinator(run_id, auto=True, status="running")
+        proof = None
+        interrupted = False
+        if mode == "interrupt":
+            proof = _interrupt_coordinator_turn(run_id)
+            interrupted = bool((proof or {}).get("signaled"))
+            try:
+                message = ORCHESTRATION.annotate_queue_message(
+                    run_id, message_id, {"interruptProof": proof})
+            except orchestration_module.OrchestrationError:
+                pass
+        _spawn_coordinator_thread(run_id)
+        current = ORCHESTRATION.get_queue_message(run_id, message_id)
+        return 202, {
+            "ok": True,
+            "action": "interrupted" if interrupted else (
+                "immediate" if mode == "immediate" else
+                ("interrupt_queued" if mode == "interrupt" else "queued")),
+            "interrupted": interrupted,
+            "interruptProof": proof,
+            "message": current,
+            "queueMessage": current,
+            "target": target,
+            "mode": mode,
+            "status": current.get("status"),
+            "deliveryBoundary": "coordinator_turn",
+            "deferred": current.get("status") == "queued",
+        }
+    dispatch = ORCHESTRATION._dispatch(target)
+    if not dispatch or dispatch.get("runId") != run_id:
+        failed = ORCHESTRATION.fail_queue_message(
+            run_id, message_id, "target dispatch not found")
+        return 404, {"error": "target dispatch not found",
+                     "code": "target_not_found", "message": failed}
+    if mode == "interrupt" and dispatch.get("status") in orchestration_module.DISPATCH_ACTIVE:
+        code, payload = _send_to_worker(
+            run_id,
+            {"dispatchId": target, "text": message.get("text") or "",
+             "interrupt": True},
+            base_url)
+        if code >= 400:
+            failed = ORCHESTRATION.fail_queue_message(
+                run_id, message_id,
+                payload.get("error") or "interrupt delivery failed")
+            payload = dict(payload)
+            payload["message"] = failed
+            payload["queueMessage"] = failed
+            return code, payload
+        new_dispatch = payload.get("dispatch") or {}
+        if new_dispatch.get("id"):
+            ORCHESTRATION.retarget_worker_queue(
+                run_id, target, new_dispatch["id"], exclude_id=message_id)
+        delivered = ORCHESTRATION.complete_queue_delivery(
+            run_id, message_id, action=payload.get("action") or "steered",
+            delivered_to_dispatch_id=new_dispatch.get("id") or "",
+            keep_open=False, proof=payload.get("stopProof"))
+        payload = dict(payload)
+        payload.update({
+            "ok": True, "message": delivered, "queueMessage": delivered,
+            "target": target, "mode": mode, "status": "delivered",
+        })
+        return code, payload
+    if dispatch.get("status") in orchestration_module.DISPATCH_ACTIVE:
+        return 202, {
+            "ok": True, "action": "queued", "delivered": False,
+            "deferred": True, "message": message, "queueMessage": message,
+            "target": target, "mode": mode, "status": message.get("status"),
+            "deliveryBoundary": message.get("deliveryBoundary"),
+            "effectiveDelivery": "after_current_worker_turn",
+            "note": message.get("deferredReason") or
+                    "Worker 当前轮次结束后按序投递",
+        }
+    outcome = _deliver_worker_queue_once(
+        run_id, target, base_url=base_url, message_id=message_id)
+    if outcome is None:
+        current = ORCHESTRATION.get_queue_message(run_id, message_id)
+        return 202, {
+            "ok": True, "action": "queued", "message": current,
+            "queueMessage": current, "target": target, "mode": mode,
+            "status": current.get("status"),
+        }
+    if outcome.get("error"):
+        current = outcome.get("message") or ORCHESTRATION.get_queue_message(
+            run_id, message_id)
+        return int(outcome.get("status") or 502), {
+            "error": outcome.get("error") or "worker delivery failed",
+            "code": outcome.get("code") or "worker_start_failed",
+            "message": current, "queueMessage": current,
+        }
+    if outcome.get("blocked"):
+        current = outcome.get("message") or message
+        return 202, {
+            "ok": True, "action": "queued", "delivered": False,
+            "deferred": True, "blockedReason": "concurrency_limit",
+            "message": current, "queueMessage": current,
+            "target": target, "mode": mode, "status": current.get("status"),
+            "note": current.get("deferredReason") or "等待并发槽位",
+        }
+    delivered = outcome.get("message") or ORCHESTRATION.get_queue_message(
+        run_id, message_id)
+    return int(outcome.get("status") or 201), {
+        "ok": True, "action": outcome.get("action") or "followup",
+        "message": delivered, "queueMessage": delivered,
+        "task": outcome.get("task"), "dispatch": outcome.get("dispatch"),
+        "target": target, "mode": mode, "status": delivered.get("status"),
+        "keepOpen": True,
+        "deliveryBoundary": "worker_turn_end",
+    }
+
+
+def _queue_list_response(run_id, target="", status=""):
+    run = ORCHESTRATION._run(run_id)
+    if not run:
+        return 404, {"error": "run not found", "code": "not_found"}
+    try:
+        queue = ORCHESTRATION.list_queue(run_id, target=target, status=status)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, {"error": str(exc), "code": exc.code}
+    return 200, {"ok": True, "runId": run_id, "queue": queue,
+                 "count": len(queue)}
+
+
+def _queue_action_response(run_id, message_id, action, body, base_url=""):
+    run = ORCHESTRATION._run(run_id)
+    if not run:
+        return 404, {"error": "run not found", "code": "not_found"}
+    body = body or {}
+    try:
+        if action == "edit":
+            message = ORCHESTRATION.edit_queue_message(
+                run_id, message_id, body)
+            return 200, {"ok": True, "action": "edited",
+                         "message": message, "queueMessage": message}
+        if action == "cancel":
+            message = ORCHESTRATION.cancel_queue_message(
+                run_id, message_id, body.get("reason") or "")
+            return 200, {"ok": True, "action": "cancelled",
+                         "message": message, "queueMessage": message}
+        if action != "send-now":
+            return 400, {"error": "unsupported queue action",
+                         "code": "bad_action"}
+        message = ORCHESTRATION.request_queue_send_now(run_id, message_id)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, {"error": str(exc), "code": exc.code}
+    target = message.get("target") or "coordinator"
+    if target == "coordinator":
+        if run.get("status") == "done":
+            ORCHESTRATION.set_coordinator(run_id, auto=True, status="running")
+        _spawn_coordinator_thread(run_id)
+        current = ORCHESTRATION.get_queue_message(run_id, message_id)
+        return 202, {
+            "ok": True, "action": "send_now_queued",
+            "delivered": current.get("status") == "delivered",
+            "message": current, "queueMessage": current,
+            "target": target, "status": current.get("status"),
+            "deliveryBoundary": "coordinator_turn",
+            "deferred": current.get("status") == "queued",
+            "note": current.get("deferredReason") or "",
+        }
+    dispatch = ORCHESTRATION._dispatch(target)
+    if not dispatch or dispatch.get("runId") != run_id:
+        return 404, {"error": "target dispatch not found",
+                     "code": "target_not_found"}
+    if dispatch.get("status") in orchestration_module.DISPATCH_ACTIVE:
+        return 202, {
+            "ok": True, "action": "send_now_deferred", "delivered": False,
+            "deferred": True, "message": message, "queueMessage": message,
+            "target": target, "status": message.get("status"),
+            "deliveryBoundary": "worker_turn_end",
+            "effectiveDelivery": "after_current_worker_turn",
+            "note": message.get("deferredReason") or
+                    "当前 Worker 不能无打断注入，将在本轮结束后续作",
+        }
+    outcome = _deliver_worker_queue_once(
+        run_id, target, base_url=base_url, message_id=message_id)
+    if outcome is None:
+        current = ORCHESTRATION.get_queue_message(run_id, message_id)
+        return 202, {"ok": True, "action": "send_now_queued",
+                     "message": current, "queueMessage": current,
+                     "target": target, "status": current.get("status")}
+    if outcome.get("error"):
+        current = outcome.get("message") or ORCHESTRATION.get_queue_message(
+            run_id, message_id)
+        return int(outcome.get("status") or 502), {
+            "error": outcome.get("error") or "worker delivery failed",
+            "code": outcome.get("code") or "worker_start_failed",
+            "message": current, "queueMessage": current,
+        }
+    if outcome.get("blocked"):
+        current = outcome.get("message") or message
+        return 202, {
+            "ok": True, "action": "send_now_queued", "delivered": False,
+            "deferred": True, "blockedReason": "concurrency_limit",
+            "message": current, "queueMessage": current,
+            "target": target, "status": current.get("status"),
+            "note": current.get("deferredReason") or "",
+        }
+    delivered = outcome.get("message") or ORCHESTRATION.get_queue_message(
+        run_id, message_id)
+    return 201, {
+        "ok": True, "action": "followup", "delivered": True,
+        "message": delivered, "queueMessage": delivered,
+        "task": outcome.get("task"), "dispatch": outcome.get("dispatch"),
+        "target": target, "status": delivered.get("status"),
+        "keepOpen": True, "deliveryBoundary": "worker_turn_end",
+    }
+
+
 def _stop_code_run_proof(code_run_id):
     if not code_run_id or not CODE_WORKSPACES:
         return {"confirmed": True, "reason": "no_code_run", "signaled": False}
@@ -2747,6 +3236,47 @@ def _diff_stat_text(diff):
     return "%d files changed, +%d -%d" % (files, adds, deletes)
 
 
+def _expected_path_matches(path, pattern):
+    pattern = str(pattern or "").strip()
+    if not pattern:
+        return False
+    pattern = pattern.replace("\\", "/").lstrip("./")
+    if pattern.endswith("/**"):
+        root = pattern[:-3].rstrip("/")
+        return path == root or path.startswith(root + "/")
+    if any(ch in pattern for ch in "*?["):
+        return fnmatch.fnmatchcase(path, pattern)
+    return path == pattern or path.startswith(pattern.rstrip("/") + "/")
+
+
+def _diff_changed_paths(diff):
+    paths = []
+    for line in str(diff or "").splitlines():
+        if not line.startswith("diff --git "):
+            continue
+        rest = line[len("diff --git "):].strip()
+        match = re.match(r'^"a/(.*?)" "b/(.*?)"$', rest)
+        if not match:
+            match = re.match(r"^a/(.+?) b/(.+)$", rest)
+        if match:
+            path = match.group(2) or match.group(1)
+        else:
+            path = rest.split(" b/", 1)[-1] if " b/" in rest else rest
+        path = str(path or "").replace("\\", "/").lstrip("./")
+        if path and path != "dev/null" and path not in paths:
+            paths.append(path)
+    return paths
+
+
+def _out_of_scope_paths(diff, expected):
+    if not expected:
+        return []
+    return [
+        path for path in _diff_changed_paths(diff)
+        if not any(_expected_path_matches(path, item) for item in expected)
+    ]
+
+
 def _orchestration_settle(dispatch):
     if not ORCHESTRATION or not CODE_WORKSPACES:
         return
@@ -2765,10 +3295,18 @@ def _orchestration_settle(dispatch):
     was_active = dispatch.get("status") in ("queued", "starting", "running")
     settled = None
     if status in ("done", "waiting_approval", "committed"):
+        out_of_scope = _out_of_scope_paths(
+            code_run.get("diff") or "", dispatch.get("expectedPaths") or [])
         if (dispatch.get("expectedPaths") and
-                review_reason == "out_of_scope_diff"):
+                (review_reason == "out_of_scope_diff" or out_of_scope)):
             _fail_code_run_on_disk(code_run, "out_of_scope_diff")
-            settled = ORCHESTRATION.settle_dispatch(dispatch["id"], "failed", code_run)
+            failed_run = dict(code_run)
+            failed_run["failReason"] = "out_of_scope_diff"
+            if out_of_scope:
+                failed_run["reviewReason"] = (
+                    "out_of_scope_diff: " + ", ".join(out_of_scope[:5]))
+            settled = ORCHESTRATION.settle_dispatch(
+                dispatch["id"], "failed", failed_run)
         else:
             settled = ORCHESTRATION.settle_dispatch(dispatch["id"], "completed", code_run)
     elif status in ("failed", "stopped"):
@@ -2787,9 +3325,27 @@ def _orchestration_tick():
         run = ORCHESTRATION._run(run_summary["id"])
         if not run:
             continue
+        base_url = BRIDGE_BASE_URL or "http://127.0.0.1:8787"
         for dispatch in list(ORCHESTRATION.active_dispatches(run["id"])):
             if dispatch.get("codeRunId"):
                 _orchestration_settle(dispatch)
+        _resume_worker_queue_deliveries(run["id"], base_url)
+        terminal_dispatches = [
+            dispatch for dispatch in ORCHESTRATION._all_dispatches()
+            if dispatch.get("runId") == run["id"] and
+            dispatch.get("status") in orchestration_module.DISPATCH_TERMINAL and
+            dispatch.get("status") != "superseded"
+        ]
+        for dispatch in terminal_dispatches:
+            try:
+                pending = ORCHESTRATION.pending_queue_messages(
+                    run["id"], target=dispatch["id"])
+                if pending:
+                    _deliver_worker_queue_once(
+                        run["id"], dispatch["id"], base_url=base_url)
+            except Exception as exc:
+                print("queued worker delivery failed: " + str(exc)[:300],
+                      file=sys.stderr)
         if run.get("mode") == "coordinator":
             continue
         if run.get("status") != "running" or not run.get("auto"):
@@ -2829,6 +3385,9 @@ def _orchestration_loop():
 
 _COORDINATOR_ACTIVE = set()
 _COORDINATOR_LOCK = threading.Lock()
+_COORDINATOR_PROC_LOCK = threading.Lock()
+_COORDINATOR_PROCS = {}
+_COORDINATOR_INTERRUPTED = set()
 _COORDINATOR_TIMEOUT = max(30, min(300, int(os.environ.get("AO_COORDINATOR_TIMEOUT") or 120)))
 
 
@@ -2885,12 +3444,29 @@ def _coordinator_state_text(run_id, limit=24000):
         "type": m.get("type"), "subject": (m.get("subject") or "")[:120],
         "body": (m.get("body") or "")[:400], "taskId": m.get("taskId") or "",
     } for m in messages]
+    queue_rows = ORCHESTRATION.list_queue(run_id)[-50:]
+    compact_queue = [{
+        "id": row.get("id"), "target": row.get("target"),
+        "targetType": row.get("targetType"), "targetLabel": row.get("targetLabel"),
+        "mode": row.get("mode"), "status": row.get("status"),
+        "order": row.get("order"), "text": (row.get("text") or "")[:500],
+        "editedAt": row.get("editedAt") or "",
+        "deliveredAt": row.get("deliveredAt") or "",
+        "deliveryAction": row.get("deliveryAction") or "",
+        "deliveredToDispatchId": row.get("deliveredToDispatchId") or "",
+        "deliveryBoundary": row.get("deliveryBoundary") or "",
+        "deferredReason": row.get("deferredReason") or "",
+        "blockedReason": row.get("blockedReason") or "",
+        "error": row.get("error") or "",
+        "keepOpen": bool(row.get("keepOpen")),
+    } for row in queue_rows]
     state = {"tasks": tasks, "dispatches": dispatches, "gates": gates,
-             "messages": compact_messages}
+             "messages": compact_messages, "messageQueue": compact_queue}
     text = json.dumps(state, ensure_ascii=False)
     if len(text) > limit:
         state["truncated"] = True
         state["messages"] = compact_messages[-8:]
+        state["messageQueue"] = compact_queue[-20:]
         state["tasks"] = [{"id": t.get("id"), "title": (t.get("title") or "")[:120],
                            "status": t.get("status"), "deps": t.get("deps") or [],
                            "gateOpen": t.get("gateOpen")} for t in tasks]
@@ -2900,14 +3476,15 @@ def _coordinator_state_text(run_id, limit=24000):
         state_path.parent.mkdir(parents=True, exist_ok=True)
         state_path.write_text(json.dumps(
             {"tasks": tasks, "dispatches": dispatches, "gates": gates,
-             "messages": ORCHESTRATION.list_messages(run_id)},
+             "messages": ORCHESTRATION.list_messages(run_id),
+             "messageQueue": ORCHESTRATION.list_queue(run_id)},
             ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
         pass
     return text
 
 
-def _coordinator_prompt(run, reason, base_url):
+def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
     cli = _coordinator_cli_path()
     workspace = ""
     try:
@@ -2916,13 +3493,27 @@ def _coordinator_prompt(run, reason, base_url):
     except Exception:
         workspace = ""
     thread = _coordinator_thread_tail(run["id"])
+    delivered = [row for row in (delivered_messages or [])
+                 if isinstance(row, dict)]
+    delivered_block = ""
+    if delivered:
+        delivered_block = (
+            "【本轮送达的队列消息（只执行一次，不要重复派发）】\n" +
+            "\n".join(
+                "- " + str(row.get("id") or "") +
+                " · mode=" + str(row.get("mode") or "") +
+                " · createdBy=" + str(row.get("createdBy") or "") +
+                "：\n  " + str(row.get("text") or "").replace("\n", "\n  ")
+                for row in delivered) + "\n\n"
+        )
     return (
         "你是 Agent Office 的协调者（coordinator），不是 worker。不要自己改代码，"
         "你的工作是拆任务、派 worker、看结果、回答问题，再决定下一步。\n"
         "目标：" + str(run.get("objective") or "")[:3000] + "\n"
         "项目目录：" + workspace + "\n"
         "Run: " + run["id"] + "\n"
-        "唤醒原因：" + str(reason) + "\n\n"
+        "唤醒原因：" + str(reason) + "\n\n" +
+        delivered_block +
         "【速度与边界（必须遵守）】\n"
         "- 环境变量 AO_ORCH_URL / AO_ORCH_RUN / AO_ORCH_TOKEN 已注入你的进程环境，直接运行 `python3 <orchctl> ...`，不要 export，也不要把 token 写进命令。\n"
         "- 你只负责编排：禁止用 cat/sed/grep/find/head/tail 或 python 读仓库源码、大文件、~/.agent-office 来自己调查；源码由 Worker 阅读和修改。\n"
@@ -2946,7 +3537,13 @@ def _coordinator_prompt(run, reason, base_url):
         "  python3 " + cli + " worker-list\n"
         "  python3 " + cli + " worker-show --dispatch <dispatchId>\n"
         "  python3 " + cli + " worker-read --dispatch <dispatchId> [--cursor 0] [--limit 40]\n"
-        "  python3 " + cli + " send --dispatch <dispatchId> --text \"补充指令\" [--interrupt]\n"
+        "  python3 " + cli + " send --dispatch <dispatchId> --text \"补充指令\" [--mode queue|immediate|interrupt]\n"
+        "    （兼容旧参数 --interrupt；queue/immediate 对运行中 Worker 会等待当前轮次结束，"
+        "immediate 也不能无打断注入，结果会如实显示等待状态；interrupt 会先证明停止再重派。）\n"
+        "  python3 " + cli + " queue-list [--target coordinator|<dispatchId>] [--status queued|delivering|delivered|cancelled|failed]\n"
+        "  python3 " + cli + " queue-edit --message <messageId> --text \"修正后的内容\"\n"
+        "  python3 " + cli + " queue-cancel --message <messageId> [--reason \"原因\"]\n"
+        "  python3 " + cli + " queue-send-now --message <messageId>\n"
         "  python3 " + cli + " gate-create --task <taskId> --question \"问题\"\n"
         "  python3 " + cli + " gate-list\n"
         "  python3 " + cli + " gate-resolve --gate <gateId> --resolution \"回答\"\n"
@@ -2965,6 +3562,8 @@ def _coordinator_prompt(run, reason, base_url):
         "不要谎称合入，也不要把 mergeCommit（worker 分支提交）说成已合入项目。"
         "需要补充/纠偏时用 send --dispatch <id> --text \"…\"：已结束的 worker 会带着原任务上下文开一个 follow-up 任务；"
         "仍在运行的 worker 加 --interrupt 会先证明停止再带着你的指令重开。"
+        "排队消息可由用户或你编辑、撤回、立即发送；只对 queued 状态有效，已投递消息不可修改。"
+        "本轮送达的队列消息已经由系统从持久队列取出，直接据此行动，不要再次 send 同一条内容或重复建任务。"
         "worker-read 可按游标读 worker 输出并检查 observation.waitingOnHuman。\n"
         "5. 收到 worker 提问或审批（gate open）：先 gate-list 查看 kind、问题、选项、agentName、"
         "parentDispatchId 和 depth。kind=question 时，能从任务目标/规格判断就直接 "
@@ -2984,12 +3583,13 @@ def _coordinator_prompt(run, reason, base_url):
     )
 
 
-def _run_coordinator_turn(run_id, reason):
+def _run_coordinator_turn(run_id, reason, delivered_messages=None):
     run = ORCHESTRATION._run(run_id)
     if not run or run.get("mode") != "coordinator" or not run.get("coordinatorCmd"):
         return
     base_url = BRIDGE_BASE_URL or "http://127.0.0.1:8787"
-    prompt = _coordinator_prompt(run, reason, base_url)
+    prompt = _coordinator_prompt(
+        run, reason, base_url, delivered_messages=delivered_messages)
     workspace = None
     try:
         ws = CODE_WORKSPACES.get_workspace(run.get("workspaceId") or "") if CODE_WORKSPACES else None
@@ -3026,10 +3626,13 @@ def _run_coordinator_turn(run_id, reason):
         log_handle.flush()
     except Exception:
         log_handle = None
+    proc = None
     try:
         proc = subprocess.Popen(run["coordinatorCmd"], shell=True, cwd=cwd, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, bufsize=1, start_new_session=True)
+        with _COORDINATOR_PROC_LOCK:
+            _COORDINATOR_PROCS[run_id] = proc
 
         def _read_output():
             nonlocal raw_len
@@ -3063,10 +3666,25 @@ def _run_coordinator_turn(run_id, reason):
                 pass
             error = "coordinator timed out"
         reader.join(timeout=5)
-        if proc.returncode not in (0, None) and not error:
+        interrupted = False
+        if proc is not None:
+            key = (run_id, proc.pid)
+            with _COORDINATOR_PROC_LOCK:
+                interrupted = key in _COORDINATOR_INTERRUPTED
+                _COORDINATOR_INTERRUPTED.discard(key)
+                if _COORDINATOR_PROCS.get(run_id) is proc:
+                    _COORDINATOR_PROCS.pop(run_id, None)
+        if interrupted:
+            error = ""
+        if not interrupted and proc.returncode not in (0, None) and not error:
             error = "coordinator exited with code %s" % proc.returncode
     except Exception as exc:
         error = "coordinator failed to start: " + str(exc)[:300]
+    finally:
+        if proc is not None:
+            with _COORDINATOR_PROC_LOCK:
+                if _COORDINATOR_PROCS.get(run_id) is proc:
+                    _COORDINATOR_PROCS.pop(run_id, None)
     if log_handle is not None:
         try:
             if error:
@@ -3103,6 +3721,50 @@ def _run_coordinator_turn(run_id, reason):
                                   coordinatorTurns=turns)
 
 
+def _interrupt_coordinator_turn(run_id):
+    """Stop the active coordinator turn (if any) before its immediate event."""
+    with _COORDINATOR_PROC_LOCK:
+        proc = _COORDINATOR_PROCS.get(run_id)
+        if not proc or proc.poll() is not None:
+            return {"confirmed": True, "signaled": False,
+                    "reason": "no_active_turn"}
+        key = (run_id, proc.pid)
+        _COORDINATOR_INTERRUPTED.add(key)
+    signaled = False
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        signaled = True
+    except ProcessLookupError:
+        pass
+    except Exception as exc:
+        with _COORDINATOR_PROC_LOCK:
+            _COORDINATOR_INTERRUPTED.discard(key)
+        return {"confirmed": False, "signaled": False,
+                "reason": "interrupt_failed", "detail": str(exc)[:200]}
+    deadline = time.time() + 1.5
+    while proc.poll() is None and time.time() < deadline:
+        time.sleep(0.05)
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+            signaled = True
+        except Exception:
+            try:
+                proc.kill()
+                signaled = True
+            except Exception:
+                pass
+        deadline = time.time() + 2.0
+        while proc.poll() is None and time.time() < deadline:
+            time.sleep(0.05)
+    if proc.poll() is None:
+        return {"confirmed": False, "signaled": signaled,
+                "reason": "stop_unknown", "pid": proc.pid}
+    return {"confirmed": True, "signaled": signaled,
+            "reason": "signaled" if signaled else "already_exited",
+            "pid": proc.pid, "returnCode": proc.returncode}
+
+
 def _coordinator_claim_thread(run_id):
     with _COORDINATOR_LOCK:
         if run_id in _COORDINATOR_ACTIVE:
@@ -3112,6 +3774,11 @@ def _coordinator_claim_thread(run_id):
             return False
         if not run.get("auto") or run.get("status") in ("paused", "done"):
             return False
+        try:
+            ORCHESTRATION.recover_message_queue(run_id)
+        except Exception:
+            pass
+        run = ORCHESTRATION._run(run_id) or run
         if not (run.get("coordinatorEvents") or []):
             return False
         _COORDINATOR_ACTIVE.add(run_id)
@@ -3139,7 +3806,32 @@ def _coordinator_loop(run_id):
             event = ORCHESTRATION.pop_coordinator_event(run_id)
             if not event:
                 break
-            _run_coordinator_turn(run_id, event.get("reason") or "wake")
+            delivered_message = None
+            message_id = event.get("messageId") or ""
+            if message_id:
+                try:
+                    delivered_message = ORCHESTRATION.begin_queue_delivery(
+                        run_id, message_id)
+                except orchestration_module.OrchestrationError:
+                    # A stale event for an already cancelled/finished message
+                    # is skipped without consuming another coordinator turn.
+                    continue
+            _run_coordinator_turn(
+                run_id, event.get("reason") or "wake",
+                delivered_messages=([delivered_message]
+                                    if delivered_message else None))
+            if delivered_message:
+                current = ORCHESTRATION._run(run_id) or {}
+                error_text = str(current.get("coordinatorError") or "").strip()
+                try:
+                    if error_text:
+                        ORCHESTRATION.fail_queue_message(
+                            run_id, message_id, error_text)
+                    else:
+                        ORCHESTRATION.complete_queue_delivery(
+                            run_id, message_id, action="coordinator_turn")
+                except orchestration_module.OrchestrationError:
+                    pass
     except Exception as exc:
         print("coordinator loop failed: " + str(exc)[:300], file=sys.stderr)
         try:
@@ -3183,6 +3875,10 @@ def _recover_coordinators():
     coordinator runs from their durable event queue."""
     if not ORCHESTRATION:
         return
+    try:
+        ORCHESTRATION.recover_message_queue()
+    except Exception:
+        pass
     try:
         runs = ORCHESTRATION.list_runs()
     except Exception:
@@ -7189,7 +7885,37 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 return
             if action == "send":
-                code, payload = _send_to_worker(run_id, body, self.base_url())
+                if ("mode" not in body and "deliveryMode" not in body and
+                        "target" not in body and "to" not in body):
+                    code, payload = _send_to_worker(
+                        run_id, body, self.base_url())
+                else:
+                    code, payload = _send_orchestration_message(
+                        run_id, body, self.base_url(),
+                        created_by="coordinator")
+                reply(code, payload)
+                return
+            if action == "queue-list":
+                code, payload = _queue_list_response(
+                    run_id, target=str(body.get("target") or ""),
+                    status=str(body.get("status") or ""))
+                reply(code, payload)
+                return
+            if action in ("queue-edit", "queue-cancel", "queue-send-now"):
+                message_id = str(
+                    body.get("messageId") or body.get("id") or
+                    body.get("message") or "").strip()
+                if not message_id:
+                    self.send_json({"error": "messageId is required",
+                                    "code": "message_required"}, 400)
+                    return
+                normalized = {
+                    "queue-edit": "edit",
+                    "queue-cancel": "cancel",
+                    "queue-send-now": "send-now",
+                }[action]
+                code, payload = _queue_action_response(
+                    run_id, message_id, normalized, body, self.base_url())
                 reply(code, payload)
                 return
             if action == "state":
@@ -7439,12 +8165,9 @@ class Handler(BaseHTTPRequestHandler):
                 if summary:
                     ORCHESTRATION.add_message(run_id, {
                         "type": "coordinator", "subject": "协调者", "body": summary})
-                ORCHESTRATION.set_coordinator(run_id, auto=False, status="done",
-                                              coordinatorStatus="idle",
-                                              coordinatorPending="",
-                                              coordinatorEvents=[])
+                finished_run = ORCHESTRATION.finish_coordinator_run(run_id)
                 reply(200, {"ok": True,
-                            "run": ORCHESTRATION.public_run(ORCHESTRATION._run(run_id))})
+                            "run": finished_run})
                 return
         except orchestration_module.OrchestrationError as exc:
             self.send_json({"error": str(exc), "code": exc.code}, exc.status)
@@ -7556,7 +8279,35 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"ok": True, "tasks": created,
                                     "provider": provider_id}, 201)
                     return
+                if (len(parts) == 4 and parts[3] in ("send", "queue")):
+                    code, payload = _send_orchestration_message(
+                        run_id, body, self.base_url(), created_by="user")
+                    self.send_json(payload, code)
+                    return
+                if (len(parts) == 6 and parts[3] == "queue" and
+                        parts[5] in ("send-now", "edit", "cancel")):
+                    action = parts[5]
+                    if action == "send-now":
+                        code, payload = _queue_action_response(
+                            run_id, parts[4], "send-now", body,
+                            self.base_url())
+                    elif action == "edit":
+                        code, payload = _queue_action_response(
+                            run_id, parts[4], "edit", body,
+                            self.base_url())
+                    else:
+                        code, payload = _queue_action_response(
+                            run_id, parts[4], "cancel", body,
+                            self.base_url())
+                    self.send_json(payload, code)
+                    return
                 if len(parts) == 4 and parts[3] == "messages":
+                    if any(key in body for key in (
+                            "target", "to", "mode", "deliveryMode")):
+                        code, payload = _send_orchestration_message(
+                            run_id, body, self.base_url(), created_by="user")
+                        self.send_json(payload, code)
+                        return
                     message = ORCHESTRATION.add_message(run_id, body)
                     run = ORCHESTRATION._run(run_id)
                     if (run and run.get("mode") == "coordinator" and
@@ -8196,6 +8947,14 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"error": str(exc), "code": exc.code}, exc.status)
                 return
             if (len(parts) == 4 and parts[1] == "runs" and
+                    parts[3] == "queue"):
+                code, payload = _queue_list_response(
+                    parts[2],
+                    target=(qs.get("target") or [""])[0],
+                    status=(qs.get("status") or [""])[0])
+                self.send_json(payload, code)
+                return
+            if (len(parts) == 4 and parts[1] == "runs" and
                     parts[3] == "transcript"):
                 try:
                     run = ORCHESTRATION._run(parts[2])
@@ -8240,6 +8999,17 @@ class Handler(BaseHTTPRequestHandler):
                             "diff": public.get("diff") or "",
                             "tests": public.get("tests") or "",
                             "toolCalls": public.get("toolCalls") or [],
+                            "keepOpen": bool(public.get("keepOpen")),
+                            "continuedFromDispatchId":
+                                public.get("continuedFromDispatchId") or "",
+                            "continuedFromCodeRunId":
+                                public.get("continuedFromCodeRunId") or "",
+                            "continuedFromWorktree":
+                                public.get("continuedFromWorktree") or "",
+                            "continuationBase":
+                                public.get("continuationBase") or "",
+                            "deliveryMessageId":
+                                public.get("deliveryMessageId") or "",
                             "worktree": "",
                             "codeRunStatus": "",
                             "log": "",
@@ -8269,6 +9039,8 @@ class Handler(BaseHTTPRequestHandler):
                         "coordinatorEvents": coord_events,
                         "coordinatorText": (coord_parsed.get("text") or "")[-12000:],
                         "workers": workers,
+                        "queue": snap.get("queue") or [],
+                        "messageQueue": snap.get("queue") or [],
                     }
                     secrets_list = [run.get("coordinatorToken") or ""]
                     secrets_list.extend(
@@ -9500,6 +10272,19 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             self.send_json({"error": str(exc)}, 400)
             return
+        if path.startswith("/orchestration/runs/"):
+            if not ORCHESTRATION:
+                self.send_json({"error": "orchestration is not available",
+                                "code": "no_orchestration"}, 503)
+                return
+            parts = [part for part in path.split("/") if part]
+            if (parts[:1] == ["orchestration"] and len(parts) in (5, 6) and
+                    parts[1] == "runs" and parts[3] == "queue" and
+                    (len(parts) == 5 or parts[5] == "edit")):
+                code, payload = _queue_action_response(
+                    parts[2], parts[4], "edit", body, self.base_url())
+                self.send_json(payload, code)
+                return
         if path.startswith("/mission-tasks/") and path.count("/") == 2:
             if not MISSION_STORE:
                 self.send_json({"error": "mission store is not available"}, 503)
@@ -9597,6 +10382,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if path.startswith("/orchestration/runs/"):
+            if not ORCHESTRATION:
+                self.send_json({"error": "orchestration is not available",
+                                "code": "no_orchestration"}, 503)
+                return
+            parts = [part for part in path.split("/") if part]
+            if (len(parts) == 5 and parts[0] == "orchestration" and
+                    parts[1] == "runs" and parts[3] == "queue"):
+                code, payload = _queue_action_response(
+                    parts[2], parts[4], "cancel", {}, self.base_url())
+                self.send_json(payload, code)
+                return
         if path.startswith("/missions/") and path.count("/") == 2:
             if not MISSION_STORE:
                 self.send_json({"error": "mission store is not available"}, 503)

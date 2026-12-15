@@ -75,8 +75,15 @@ pre{white-space:pre-wrap}
   async function run() {
     await waitFor("workspace loaded", function () {
       return q("#sessRunPermission") && !q("#sessRunPermission").hidden &&
-        qa(".er-gate-card").length === 4;
+        qa(".er-gate-card").length === 4 &&
+        qa(".er-queue-item").length >= 5 &&
+        q("#sessMessageTarget") && q("#sessMessageMode");
     }, 12000);
+    frame.contentWindow.addEventListener("error", function (event) {
+      lines.push("PAGE ERROR  " + (event.message || "unknown"));
+      failed += 1;
+      render();
+    });
 
     const permission = q("#sessRunPermission");
     check("run permission shown from transcript", permission.getAttribute("data-permission-mode") === "auto" &&
@@ -242,6 +249,189 @@ pre{white-space:pre-wrap}
       childOps && childOps.querySelector('[data-push-confirmed-at="2026-12-15T01:02:00Z"]') &&
       /pushConfirmedAt/.test(childOps.textContent));
 
+    const targetSelect = q("#sessMessageTarget");
+    const targetOptions = Array.from(targetSelect.options).map(function (option) {
+      return option.value;
+    });
+    check("composer offers coordinator and worker targets",
+      targetOptions[0] === "coordinator" && targetOptions.indexOf("disp-q") >= 0 &&
+      targetOptions.indexOf("disp-child") >= 0,
+      JSON.stringify(targetOptions));
+    check("composer defaults to immediate delivery",
+      q('[data-er-delivery-mode="immediate"]').getAttribute("aria-pressed") === "true" &&
+      q('[data-er-delivery-mode="queue"]').getAttribute("aria-pressed") === "false");
+    check("delivered queue rows are read-only and keep-open is visible",
+      /已投递/.test(q('[data-er-queue-item="qmsg-delivered"]').textContent) &&
+      !q('[data-er-queue-item="qmsg-delivered"] [data-er-queue-cancel]') &&
+      qa(".er-keepopen-chip").some(function (el) { return /keep-open/.test(el.textContent); }));
+    check("queued worker message shows truthful deferred boundary",
+      /等待投递/.test(q('[data-er-queue-item="qmsg-worker"]').textContent) &&
+      /不支持无打断注入/.test(q('[data-er-queue-item="qmsg-worker"]').textContent));
+
+    click('[data-er-delivery-mode="queue"]');
+    check("delivery mode segmented control switches to queue",
+      q('[data-er-delivery-mode="queue"]').getAttribute("aria-pressed") === "true" &&
+      q('[data-er-delivery-mode="immediate"]').getAttribute("aria-pressed") === "false");
+    targetSelect.value = "disp-q";
+    targetSelect.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
+    await wait(30);
+    check("worker queue hint explains keep-open boundary",
+      /不打断当前 Worker/.test(q("#sessComposerHint").textContent),
+      q("#sessComposerHint").textContent);
+    const messageInput = q("#sessInput");
+    messageInput.value = "UI 新增排队消息";
+    messageInput.dispatchEvent(new frame.contentWindow.Event("input", { bubbles: true }));
+    await wait(30);
+    click("#sessSend");
+    check("composer shows immediate processing state",
+      q("#sessSend").disabled && q("#sessSend").getAttribute("aria-busy") === "true" &&
+      /发送中/.test(q("#sessSend").textContent));
+    await waitFor("composer failure", function () {
+      return q("#sessComposerError") && !q("#sessComposerError").hidden;
+    }, 4000);
+    check("composer failure shows server code and keeps draft",
+      /queue_write_busy/.test(q("#sessComposerError").textContent) &&
+      /暂时无法加入队列/.test(q("#sessComposerError").textContent) &&
+      q("#sessInput").value === "UI 新增排队消息" &&
+      !q('[data-er-queue-item="qmsg-composer"]'));
+    await waitFor("send retry ready", function () {
+      return !q("#sessSend").disabled && /^发送$/.test(q("#sessSend").textContent);
+    }, 4000);
+    click("#sessSend");
+    check("composer retry re-enters processing state immediately",
+      q("#sessSend").disabled && q("#sessSend").getAttribute("aria-busy") === "true");
+    await waitFor("composer message queued", function () {
+      return q('[data-er-queue-item="qmsg-composer"]') &&
+        /UI 新增排队消息/.test(q('[data-er-queue-item="qmsg-composer"]').textContent);
+    }, 5000);
+    snap = await state();
+    check("composer request carries target, mode and requestId",
+      snap.send_calls.length === 2 &&
+      snap.send_calls.every(function (call) {
+        return call.target === "disp-q" && call.mode === "queue" &&
+          /^web-/.test(call.requestId || "") && call.createdBy === "user";
+      }),
+      JSON.stringify(snap.send_calls));
+    check("composer success clears draft and reports real queue status",
+      q("#sessInput").value === "" && !q("#sessComposerNotice").hidden &&
+      /已加入队列/.test(q("#sessComposerNotice").textContent) &&
+      q('[data-er-queue-item="qmsg-composer"]').getAttribute("data-queue-status") === "queued");
+
+    click(q('[data-er-queue-item="qmsg-edit"] [data-er-queue-edit]'));
+    await waitFor("queue inline editor", function () {
+      const el = q('[data-er-queue-item="qmsg-edit"] [data-er-queue-edit-input]');
+      return el && doc().activeElement === el ? el : null;
+    }, 3000);
+    let editInput = q('[data-er-queue-item="qmsg-edit"] [data-er-queue-edit-input]');
+    check("queue edit opens with original text",
+      editInput.value === "原始队列内容：编辑我" &&
+      doc().activeElement === editInput);
+    editInput.value = "浏览器编辑后的内容";
+    editInput.dispatchEvent(new frame.contentWindow.Event("input", { bubbles: true }));
+    click(q('[data-er-queue-item="qmsg-edit"] [data-er-queue-save]'));
+    check("queue edit shows immediate busy state",
+      q('[data-er-queue-item="qmsg-edit"]').getAttribute("aria-busy") === "true" &&
+      q('[data-er-queue-item="qmsg-edit"] [data-er-queue-save]').disabled &&
+      /保存中/.test(q('[data-er-queue-item="qmsg-edit"]').textContent));
+    await waitFor("queue edit failure", function () {
+      return q('[data-er-queue-item="qmsg-edit"] [data-er-queue-error]');
+    }, 4000);
+    check("queue edit failure keeps draft and queued status",
+      /edit_conflict/.test(q('[data-er-queue-item="qmsg-edit"] [data-er-queue-error]').textContent) &&
+      q('[data-er-queue-item="qmsg-edit"] [data-er-queue-edit-input]').value === "浏览器编辑后的内容" &&
+      q('[data-er-queue-item="qmsg-edit"]').getAttribute("data-queue-status") === "queued");
+    click(q('[data-er-queue-item="qmsg-edit"] [data-er-queue-save]'));
+    await waitFor("queue edit success", function () {
+      const row = q('[data-er-queue-item="qmsg-edit"]');
+      return row && !row.querySelector("[data-er-queue-edit-input]") &&
+        /浏览器编辑后的内容/.test(row.textContent);
+    }, 5000);
+    check("edited queue row refreshes with editedAt",
+      /已编辑/.test(q('[data-er-queue-item="qmsg-edit"]').textContent) &&
+      q('[data-er-queue-item="qmsg-edit"]').getAttribute("data-queue-status") === "queued");
+
+    click(q('[data-er-queue-item="qmsg-cancel"] [data-er-queue-cancel]'));
+    check("queue cancel shows immediate busy state",
+      q('[data-er-queue-item="qmsg-cancel"]').getAttribute("aria-busy") === "true" &&
+      /撤回中/.test(q('[data-er-queue-item="qmsg-cancel"]').textContent));
+    await waitFor("queue cancel failure", function () {
+      return q('[data-er-queue-item="qmsg-cancel"] [data-er-queue-error]');
+    }, 4000);
+    check("queue cancel failure preserves queued row and allows retry",
+      /cancel_busy/.test(q('[data-er-queue-item="qmsg-cancel"] [data-er-queue-error]').textContent) &&
+      q('[data-er-queue-item="qmsg-cancel"]').getAttribute("data-queue-status") === "queued" &&
+      !q('[data-er-queue-item="qmsg-cancel"] [data-er-queue-cancel]').disabled);
+    click(q('[data-er-queue-item="qmsg-cancel"] [data-er-queue-cancel]'));
+    await waitFor("queue cancel success", function () {
+      return q('[data-er-queue-item="qmsg-cancel"]').getAttribute("data-queue-status") === "cancelled";
+    }, 5000);
+    check("cancelled queue row becomes read-only",
+      /已撤回/.test(q('[data-er-queue-item="qmsg-cancel"]').textContent) &&
+      !q('[data-er-queue-item="qmsg-cancel"] [data-er-queue-cancel]'));
+
+    click(q('[data-er-queue-item="qmsg-worker"] [data-er-queue-send-now]'));
+    check("send-now shows immediate processing state",
+      q('[data-er-queue-item="qmsg-worker"]').getAttribute("aria-busy") === "true" &&
+      /发送中/.test(q('[data-er-queue-item="qmsg-worker"]').textContent));
+    await waitFor("worker send-now truthful deferral", function () {
+      const row = q('[data-er-queue-item="qmsg-worker"]');
+      return row && row.getAttribute("aria-busy") !== "true" &&
+        row.getAttribute("data-queue-mode") === "immediate" &&
+        row.getAttribute("data-queue-status") === "queued" &&
+        /不支持无打断注入/.test(row.textContent);
+    }, 5000);
+    check("worker send-now does not pretend immediate delivery",
+      /已请求立即发送|等待/.test(q("#sessToast").textContent) &&
+      q('[data-er-queue-item="qmsg-worker"]').getAttribute("data-queue-status") === "queued");
+    click(q('[data-er-queue-item="qmsg-coord"] [data-er-queue-send-now]'));
+    await waitFor("coordinator send-now delivered", function () {
+      return q('[data-er-queue-item="qmsg-coord"]').getAttribute("data-queue-status") === "delivered";
+    }, 5000);
+    snap = await state();
+    check("send-now requests reached server for both targets",
+      snap.send_now_calls.some(function (call) { return call.id === "qmsg-worker"; }) &&
+      snap.send_now_calls.some(function (call) { return call.id === "qmsg-coord"; }));
+
+    await new Promise(function (resolve) {
+      frame.addEventListener("load", function () {
+        setTimeout(resolve, 120);
+      }, { once: true });
+      frame.contentWindow.location.reload();
+    });
+    await waitFor("queue restored after full page reload", function () {
+      const composer = q('[data-er-queue-item="qmsg-composer"]');
+      const edited = q('[data-er-queue-item="qmsg-edit"]');
+      const cancelled = q('[data-er-queue-item="qmsg-cancel"]');
+      const coord = q('[data-er-queue-item="qmsg-coord"]');
+      return qa(".er-queue-item").length >= 6 && composer && edited && cancelled && coord &&
+        /浏览器编辑后的内容/.test(edited.textContent) &&
+        cancelled.getAttribute("data-queue-status") === "cancelled" &&
+        coord.getAttribute("data-queue-status") === "delivered";
+    }, 10000);
+    check("queue and statuses recover solely from transcript after reload",
+      /UI 新增排队消息/.test(q('[data-er-queue-item="qmsg-composer"]').textContent) &&
+      q('[data-er-delivery-mode="immediate"]').getAttribute("aria-pressed") === "true" &&
+      q("#sessMessageTarget").value === "coordinator");
+
+    frame.style.width = "390px";
+    await wait(160);
+    const mobileWidth = doc().documentElement.clientWidth;
+    const overflowNodes = qa(
+      ".sess-app,.sess-main,.sess-composer,.er-composer-meta,.er-queue-stack," +
+      ".er-queue-panel,.er-queue-item,.er-queue-actions,.er-mode-group"
+    ).filter(function (el) {
+      const rect = el.getBoundingClientRect();
+      return rect.left < -1 || rect.right > mobileWidth + 1;
+    });
+    check("390px mobile queue and composer do not overflow horizontally",
+      mobileWidth <= 391 &&
+      doc().documentElement.scrollWidth <= mobileWidth + 1 &&
+      overflowNodes.length === 0,
+      "client=" + mobileWidth + " scroll=" + doc().documentElement.scrollWidth +
+      " overflow=" + overflowNodes.length);
+    frame.style.width = "1440px";
+    await wait(100);
+
     click("#sessNewRun");
     await waitFor("new run modal", function () { return !q("#sessNewModal").hidden; }, 3000);
     const options = Array.from(q("#sessNewPermissionMode").options).map(function (option) {
@@ -324,6 +514,7 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
         run = next((row for row in state["runs"] if row["id"] == run_id), None)
         if run_id == "run-created":
             return {"run": run, "tasks": [], "messages": [], "gates": [], "workers": [],
+                    "queue": [], "messageQueue": [],
                     "coordinatorLog": "", "coordinatorThread": "",
                     "coordinatorEvents": [], "coordinatorText": ""}
         return {
@@ -338,6 +529,8 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
             ],
             "gates": [dict(gate) for gate in state["gates"]],
             "workers": [dict(worker) for worker in state["workers"]],
+            "queue": [dict(row) for row in state["queue"]],
+            "messageQueue": [dict(row) for row in state["queue"]],
             "coordinatorLog": "", "coordinatorThread": "",
             "coordinatorEvents": [], "coordinatorText": "",
         }
@@ -355,6 +548,10 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
                              for gate in state["gates"] if gate["status"] == "resolved"},
                 "push_calls": list(state["push_calls"]),
                 "create_calls": list(state["create_calls"]),
+                "send_calls": list(state.get("send_calls") or []),
+                "edit_calls": list(state.get("edit_calls") or []),
+                "cancel_calls": list(state.get("cancel_calls") or []),
+                "send_now_calls": list(state.get("send_now_calls") or []),
             })
             return
         if path == "/code/workspaces":
@@ -412,6 +609,93 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
             state["runs"].insert(0, run)
             self._json({"run": run}, 201)
             return
+        if path == "/orchestration/runs/run-ui/messages":
+            state.setdefault("send_calls", []).append(body)
+            attempt = len(state["send_calls"])
+            time.sleep(0.12)
+            if attempt == 1:
+                self._json({
+                    "error": "暂时无法加入队列，请重试",
+                    "code": "queue_write_busy",
+                }, 409)
+                return
+            target = body.get("target") or "coordinator"
+            mode = body.get("mode") or "immediate"
+            order = max([row.get("order", 0) for row in state["queue"]] or [0]) + 1
+            item = {
+                "id": "qmsg-composer",
+                "runId": "run-ui",
+                "target": target,
+                "targetType": "coordinator" if target == "coordinator" else "worker",
+                "targetLabel": "coordinator" if target == "coordinator" else "Codex Q",
+                "text": body.get("text") or "",
+                "mode": mode,
+                "status": "queued",
+                "order": order,
+                "createdAt": "2026-12-15T01:04:00Z",
+                "updatedAt": "2026-12-15T01:04:00Z",
+                "editedAt": "",
+                "createdBy": "user",
+                "requestId": body.get("requestId") or "",
+                "deliveredAt": "",
+                "deliveryAction": "",
+                "deliveredToDispatchId": "",
+                "deliveryBoundary": (
+                    "coordinator_turn" if target == "coordinator"
+                    else "worker_turn_end"),
+                "deferredReason": (
+                    "等待协调者当前轮结束后处理" if target == "coordinator"
+                    else "等待 Worker 当前轮次自然结束"),
+                "blockedReason": "",
+                "error": "",
+                "keepOpen": False,
+            }
+            state["queue"].append(item)
+            self._json({
+                "ok": True, "action": "queued", "deferred": True,
+                "status": "queued", "message": item, "queueMessage": item,
+                "note": item["deferredReason"],
+            }, 202)
+            return
+        if (path.startswith("/orchestration/runs/run-ui/queue/") and
+                path.endswith("/send-now")):
+            message_id = path.split("/")[5]
+            state.setdefault("send_now_calls", []).append({"id": message_id})
+            time.sleep(0.1)
+            message = next(
+                (row for row in state["queue"] if row["id"] == message_id), None)
+            if not message:
+                self._json({"error": "queue message not found",
+                            "code": "message_not_found"}, 404)
+                return
+            if message.get("status") != "queued":
+                self._json({"error": "message is already delivered",
+                            "code": "message_already_delivered"}, 409)
+                return
+            message["mode"] = "immediate"
+            message["updatedAt"] = "2026-12-15T01:04:10Z"
+            if message.get("target") == "coordinator":
+                message.update({
+                    "status": "delivered",
+                    "deliveredAt": "2026-12-15T01:04:11Z",
+                    "deliveryAction": "coordinator_turn",
+                    "deferredReason": "",
+                })
+                self._json({
+                    "ok": True, "action": "send_now_queued",
+                    "delivered": True, "deferred": False,
+                    "status": "delivered", "message": dict(message),
+                }, 202)
+                return
+            message["deferredReason"] = (
+                "当前 runner 不支持无打断注入，将在当前轮次结束后的续作边界立即投递")
+            self._json({
+                "ok": True, "action": "send_now_deferred",
+                "delivered": False, "deferred": True,
+                "status": "queued", "message": dict(message),
+                "note": message["deferredReason"],
+            }, 202)
+            return
         if path.startswith("/orchestration/gates/") and path.endswith("/resolve"):
             gate_id = path.split("/")[3]
             count = state["resolve_attempts"].get(gate_id, 0) + 1
@@ -448,6 +732,82 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
                 "pushConfirmedAt": "2026-12-15T01:02:00Z",
             })
             self._json({"ok": True, "run": dict(run)})
+            return
+        self._json({"error": "not found"}, 404)
+
+    def do_PATCH(self):
+        path = urlparse(self.path).path
+        body = self._body()
+        state = self._state()
+        if (path.startswith("/orchestration/runs/run-ui/queue/") and
+                path.count("/") == 5):
+            message_id = path.split("/")[5]
+            state.setdefault("edit_calls", []).append({
+                "id": message_id, "body": body,
+            })
+            attempt = state.setdefault("edit_attempts", {}).get(message_id, 0) + 1
+            state["edit_attempts"][message_id] = attempt
+            time.sleep(0.12)
+            if attempt == 1:
+                self._json({
+                    "error": "队列版本冲突，请重试",
+                    "code": "edit_conflict",
+                }, 409)
+                return
+            message = next(
+                (row for row in state["queue"] if row["id"] == message_id), None)
+            if not message:
+                self._json({"error": "queue message not found",
+                            "code": "message_not_found"}, 404)
+                return
+            if message.get("status") != "queued":
+                self._json({"error": "message is already delivered",
+                            "code": "message_already_delivered"}, 409)
+                return
+            message["text"] = body.get("text") or message.get("text") or ""
+            message["editedAt"] = "2026-12-15T01:04:20Z"
+            message["updatedAt"] = message["editedAt"]
+            self._json({
+                "ok": True, "action": "edited",
+                "message": dict(message), "queueMessage": dict(message),
+            })
+            return
+        self._json({"error": "not found"}, 404)
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        state = self._state()
+        if (path.startswith("/orchestration/runs/run-ui/queue/") and
+                path.count("/") == 5):
+            message_id = path.split("/")[5]
+            state.setdefault("cancel_calls", []).append({"id": message_id})
+            attempt = state.setdefault(
+                "cancel_attempts", {}).get(message_id, 0) + 1
+            state["cancel_attempts"][message_id] = attempt
+            time.sleep(0.1)
+            message = next(
+                (row for row in state["queue"] if row["id"] == message_id), None)
+            if not message:
+                self._json({"error": "queue message not found",
+                            "code": "message_not_found"}, 404)
+                return
+            if message.get("status") != "queued":
+                self._json({"error": "message is already delivered",
+                            "code": "message_already_delivered"}, 409)
+                return
+            if message_id == "qmsg-cancel" and attempt == 1:
+                self._json({
+                    "error": "暂时无法撤回，请重试",
+                    "code": "cancel_busy",
+                }, 409)
+                return
+            message["status"] = "cancelled"
+            message["cancelledAt"] = "2026-12-15T01:04:30Z"
+            message["updatedAt"] = message["cancelledAt"]
+            self._json({
+                "ok": True, "action": "cancelled",
+                "message": dict(message), "queueMessage": dict(message),
+            })
             return
         self._json({"error": "not found"}, 404)
 
@@ -492,6 +852,9 @@ def browser_fixture_state():
             {"id": "disp-child", "taskId": "task-child", "agentName": "Child Worker",
              "permissionMode": "full", "parentDispatchId": "disp-parent", "depth": 1,
              "status": "running", "codeRunId": "cr-child", "branch": "ao/cr-child",
+             "keepOpen": True, "continuedFromDispatchId": "disp-parent",
+             "continuedFromWorktree": "/tmp/parent-worktree",
+             "continuationBase": "abc123checkpoint",
              "diffStat": "+8 -2", "diff": "diff --git a/child.txt b/child.txt\n+child",
              "observation": {"waitingOnHuman": True, "source": "gate",
                              "gateId": "gate-approval", "reason": "允许修改 worktree 文件？"},
@@ -514,6 +877,40 @@ def browser_fixture_state():
             "cr-push": {"id": "cr-push", "status": "running", "branch": "ao/cr-push"},
         },
         "resolve_attempts": {}, "push_attempts": {}, "push_calls": [], "create_calls": [],
+        "queue": [
+            {"id": "qmsg-delivered", "runId": "run-ui", "target": "disp-q",
+             "targetType": "worker", "targetLabel": "Codex Q", "mode": "interrupt",
+             "status": "delivered", "order": 0, "createdBy": "coordinator",
+             "text": "已打断并投递的指令", "createdAt": "2026-12-15T01:00:05Z",
+             "updatedAt": "2026-12-15T01:00:15Z", "deliveredAt": "2026-12-15T01:00:15Z",
+             "deliveryAction": "steered", "deliveredToDispatchId": "disp-new",
+             "keepOpen": True, "error": ""},
+            {"id": "qmsg-coord", "runId": "run-ui", "target": "coordinator",
+             "targetType": "coordinator", "targetLabel": "coordinator", "mode": "queue",
+             "status": "queued", "order": 1, "createdBy": "user",
+             "text": "协调者待办：准备发布说明", "createdAt": "2026-12-15T01:00:08Z",
+             "updatedAt": "2026-12-15T01:00:08Z", "deferredReason": "等待协调者当前轮结束后处理",
+             "keepOpen": False, "error": ""},
+            {"id": "qmsg-worker", "runId": "run-ui", "target": "disp-q",
+             "targetType": "worker", "targetLabel": "Codex Q", "mode": "immediate",
+             "status": "queued", "order": 2, "createdBy": "user",
+             "text": "Worker 待执行：补移动端回归", "createdAt": "2026-12-15T01:00:12Z",
+             "updatedAt": "2026-12-15T01:00:12Z",
+             "deferredReason": "当前 runner 不支持无打断注入，将在当前轮次结束后的续作边界立即投递",
+             "deliveryBoundary": "worker_turn_end", "keepOpen": False, "error": ""},
+            {"id": "qmsg-edit", "runId": "run-ui", "target": "disp-child",
+             "targetType": "worker", "targetLabel": "Child Worker", "mode": "queue",
+             "status": "queued", "order": 3, "createdBy": "coordinator",
+             "text": "原始队列内容：编辑我", "createdAt": "2026-12-15T01:00:16Z",
+             "updatedAt": "2026-12-15T01:00:16Z", "keepOpen": False, "error": ""},
+            {"id": "qmsg-cancel", "runId": "run-ui", "target": "disp-q",
+             "targetType": "worker", "targetLabel": "Codex Q", "mode": "queue",
+             "status": "queued", "order": 4, "createdBy": "user",
+             "text": "准备撤回的排队消息", "createdAt": "2026-12-15T01:00:20Z",
+             "updatedAt": "2026-12-15T01:00:20Z", "keepOpen": False, "error": ""},
+        ],
+        "send_calls": [], "edit_calls": [], "cancel_calls": [], "send_now_calls": [],
+        "edit_attempts": {}, "cancel_attempts": {},
     }
 
 
@@ -552,6 +949,8 @@ class SessionUiTest(unittest.TestCase):
             'id="sessTabs"', 'src="src/session.js"', 'href="session.css"',
             'class="sess-statusbar"', 'data-rtab="changes"', 'id="sessChangeCount"',
             'id="sessNewModal"', 'id="sessNewCreate"', 'id="sessNewObjective"',
+            'id="sessMessageTarget"', 'id="sessMessageMode"',
+            'id="sessComposerError"', 'id="sessComposerNotice"',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, html)
@@ -670,6 +1069,36 @@ class SessionUiTest(unittest.TestCase):
                                      push_button_start)
         self.assertIn("openPushConfirm", html[push_button_start:push_button_end])
         self.assertNotIn("confirmPushRequest", html[push_button_start:push_button_end])
+
+    def test_message_queue_composer_and_work_html_contract(self):
+        html = read_work_html()
+        for needle in (
+            'id="sessMessageTarget"', 'id="sessMessageMode"',
+            'data-er-delivery-mode="queue"', 'data-er-delivery-mode="immediate"',
+            'data-er-delivery-mode="interrupt"', 'aria-pressed="true"',
+            'er-composer-meta', 'er-queue-stack', 'er-queue-item',
+            'data-er-queue-edit', 'data-er-queue-cancel',
+            'data-er-queue-send-now', 'data-er-queue-edit-input',
+            'data-er-queue-save', 'data-er-queue-error',
+            'data-queue-status', 'data-queue-mode', 'data-queue-target',
+            'MESSAGE_STATUS_LABELS', '等待投递', '投递中', '已投递', '已撤回', '投递失败',
+            '/queue/', '/send-now', 'method: "PATCH"', 'method: "DELETE"',
+            'queueActionRequest', 'upsertQueueMessage', 'refreshTranscript',
+            'keep-open · 延续上下文', 'worker.continuedFromDispatchId',
+            'requestId: requestId', 'sessComposerError', 'sessComposerNotice',
+            '不支持无打断注入', 'queueRows(tr)',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, html)
+        start = html.index("async function queueActionRequest")
+        end = html.index("function findGateView", start)
+        action_body = html[start:end]
+        self.assertIn("ui.error = formatError(err)", action_body)
+        self.assertIn("enhanceAll()", action_body)
+        self.assertNotIn("S.transcript = null", action_body)
+        self.assertNotIn("localStorage.setItem(\"agent-office.message-queue\"", html)
+        self.assertRegex(html, r"@media \(max-width: 680px\)[\s\S]*?\.er-composer-meta")
+        self.assertIn(".er-queue-actions .er-queue-btn", html)
 
     def test_waiting_badges_and_legacy_transcript_fallback_contract(self):
         html = read_work_html()

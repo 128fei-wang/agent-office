@@ -109,9 +109,39 @@ def main():
     p.add_argument("--limit", type=int, default=40)
 
     p = sub.add_parser("send")
-    p.add_argument("--dispatch", "--to", dest="dispatch", required=True)
+    p.add_argument("--dispatch", "--to", dest="dispatch", default="",
+                   help="worker dispatch id, or use --target coordinator")
+    p.add_argument("--target", default="",
+                   help="coordinator or a dispatch id (defaults to --dispatch)")
     p.add_argument("--text", "--body", dest="text", required=True)
-    p.add_argument("--interrupt", action="store_true")
+    p.add_argument("--mode", choices=("queue", "immediate", "interrupt"),
+                   default="",
+                   help="delivery mode: queue waits for the next turn; "
+                        "immediate wakes coordinator or queues at the worker "
+                        "boundary; interrupt stops and redispatches")
+    p.add_argument("--interrupt", action="store_true",
+                   help="legacy alias for --mode interrupt")
+
+    p = sub.add_parser("queue-list",
+                       help="list persisted queue messages for the run")
+    p.add_argument("--target", default="",
+                   help="coordinator or dispatch id")
+    p.add_argument("--status", default="",
+                   choices=("", "queued", "delivering", "delivered",
+                            "cancelled", "failed"))
+
+    p = sub.add_parser("queue-edit", help="edit a queued message before delivery")
+    p.add_argument("--message", "--id", dest="message", required=True)
+    p.add_argument("--text", required=True)
+
+    p = sub.add_parser("queue-cancel",
+                       help="withdraw an undelivered queued message")
+    p.add_argument("--message", "--id", dest="message", required=True)
+    p.add_argument("--reason", default="")
+
+    p = sub.add_parser("queue-send-now",
+                       help="deliver a queued message at the next safe boundary")
+    p.add_argument("--message", "--id", dest="message", required=True)
 
     p = sub.add_parser("say")
     p.add_argument("--text", required=True)
@@ -200,9 +230,26 @@ def main():
                    "limit": args.limit}
         action = "worker-read"
     elif cmd == "send":
-        payload = {"dispatchId": args.dispatch, "text": args.text,
+        target = args.target or args.dispatch
+        if not target:
+            raise SystemExit("--dispatch or --target is required")
+        mode = args.mode or ("interrupt" if args.interrupt else "immediate")
+        payload = {"target": target, "dispatchId": args.dispatch,
+                   "text": args.text, "mode": mode,
                    "interrupt": bool(args.interrupt)}
         action = "send"
+    elif cmd == "queue-list":
+        payload = {"target": args.target, "status": args.status}
+        action = "queue-list"
+    elif cmd == "queue-edit":
+        payload = {"messageId": args.message, "text": args.text}
+        action = "queue-edit"
+    elif cmd == "queue-cancel":
+        payload = {"messageId": args.message, "reason": args.reason}
+        action = "queue-cancel"
+    elif cmd == "queue-send-now":
+        payload = {"messageId": args.message}
+        action = "queue-send-now"
     elif cmd == "say":
         payload, action = {"text": args.text}, "say"
     else:

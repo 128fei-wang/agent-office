@@ -189,11 +189,170 @@
       border: 1px solid rgba(31, 157, 85, .25);
       font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere;
     }
+    .er-composer-meta {
+      max-width: 880px; margin: 6px auto 0;
+      display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+      min-width: 0; color: var(--sess-muted); font-size: 10.5px;
+    }
+    .er-composer-target {
+      display: flex; align-items: center; gap: 5px;
+      min-width: 0; max-width: 280px;
+    }
+    .er-composer-target select {
+      min-width: 0; max-width: 230px; height: 26px; padding: 0 22px 0 8px;
+      border: 1px solid var(--sess-border); border-radius: 7px;
+      background: var(--sess-panel); color: var(--sess-text-2);
+      font-size: 10.5px; outline: 0;
+    }
+    .er-composer-target select:focus {
+      border-color: var(--sess-blue);
+      box-shadow: 0 0 0 3px rgba(10, 132, 255, .1);
+    }
+    .er-mode-group {
+      display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+      border: 1px solid var(--sess-border); border-radius: 8px;
+      background: var(--sess-code-bg); flex: none;
+    }
+    .er-mode-btn {
+      height: 22px; padding: 0 9px; border: 0; border-radius: 6px;
+      background: transparent; color: var(--sess-muted);
+      font-size: 10.5px; font-weight: 600; white-space: nowrap;
+    }
+    .er-mode-btn[aria-pressed="true"] {
+      background: var(--sess-panel); color: var(--sess-text);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
+    }
+    .er-mode-btn[data-er-delivery-mode="interrupt"][aria-pressed="true"] {
+      color: var(--sess-red);
+    }
+    .er-mode-btn:disabled,
+    .er-composer-target select:disabled { opacity: .5; cursor: default; }
+    .er-composer-hint {
+      min-width: 0; flex: 1 1 180px; line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+    .er-composer-feedback {
+      max-width: 880px; margin: 5px auto 0; padding: 6px 9px;
+      border-radius: 7px; font-size: 11px; line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+    .er-composer-error {
+      background: rgba(217, 54, 54, .09); color: var(--sess-red);
+      border: 1px solid rgba(217, 54, 54, .22);
+    }
+    .er-composer-notice {
+      background: var(--sess-blue-soft); color: var(--sess-text-2);
+      border: 1px solid rgba(10, 132, 255, .2);
+    }
+    .sess-send.is-interrupt { background: var(--sess-red); }
+    .sess-send[aria-busy="true"] { opacity: .72; cursor: wait; }
+    .er-queue-stack { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    .er-queue-panel {
+      border: 1px solid var(--sess-border); border-radius: 8px;
+      background: var(--sess-panel); overflow: hidden; min-width: 0;
+    }
+    .er-queue-panel-head {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      padding: 6px 10px; background: var(--sess-code-bg);
+      border-bottom: 1px solid var(--sess-border-soft);
+      color: var(--sess-text-2); font-size: 11px; font-weight: 600;
+    }
+    .er-queue-panel-head span { color: var(--sess-muted); font-weight: 500; }
+    .er-queue-group + .er-queue-group { border-top: 1px solid var(--sess-border-soft); }
+    .er-queue-group-head {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+      padding: 6px 10px; background: var(--sess-code-bg);
+      color: var(--sess-muted); font-size: 10.5px;
+    }
+    .er-queue-group-head b { color: var(--sess-text-2); font-weight: 600; }
+    .er-queue-item {
+      padding: 8px 10px; border-left: 3px solid var(--sess-amber);
+      display: flex; flex-direction: column; gap: 6px; min-width: 0;
+    }
+    .er-queue-item + .er-queue-item { border-top: 1px solid var(--sess-border-soft); }
+    .er-queue-item[data-queue-status="delivering"] { border-left-color: var(--sess-blue); }
+    .er-queue-item[data-queue-status="delivered"] { border-left-color: var(--sess-green); }
+    .er-queue-item[data-queue-status="failed"] { border-left-color: var(--sess-red); }
+    .er-queue-item[data-queue-status="cancelled"] {
+      border-left-color: var(--sess-muted); opacity: .76;
+    }
+    .er-queue-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+    .er-queue-seq { color: var(--sess-muted); font: 10px var(--sess-mono); }
+    .er-queue-mode,
+    .er-queue-status {
+      display: inline-flex; align-items: center; min-height: 20px; padding: 0 6px;
+      border-radius: 5px; border: 1px solid var(--sess-border);
+      background: var(--sess-bg); color: var(--sess-text-2);
+      font-size: 10px; font-weight: 650; white-space: nowrap;
+    }
+    .er-queue-mode.mode-immediate { color: var(--sess-blue); border-color: rgba(10, 132, 255, .28); }
+    .er-queue-mode.mode-interrupt { color: var(--sess-red); border-color: rgba(217, 54, 54, .28); }
+    .er-queue-status.is-queued { background: var(--sess-amber-bg); color: var(--sess-amber); }
+    .er-queue-status.is-delivering { background: var(--sess-blue-soft); color: var(--sess-blue); }
+    .er-queue-status.is-delivered { background: rgba(31, 157, 85, .1); color: var(--sess-green); }
+    .er-queue-status.is-failed { background: rgba(217, 54, 54, .09); color: var(--sess-red); }
+    .er-queue-status.is-cancelled { color: var(--sess-muted); }
+    .er-queue-text {
+      white-space: pre-wrap; overflow-wrap: anywhere;
+      color: var(--sess-text); font-size: 12.5px; line-height: 1.5;
+    }
+    .er-queue-meta {
+      display: flex; flex-wrap: wrap; gap: 4px 8px;
+      color: var(--sess-muted); font-size: 10px; overflow-wrap: anywhere;
+    }
+    .er-queue-note {
+      margin: 0; padding: 5px 7px; border-radius: 6px;
+      background: var(--sess-code-bg); color: var(--sess-text-2);
+      font-size: 10.5px; line-height: 1.45; overflow-wrap: anywhere;
+    }
+    .er-queue-note.is-error,
+    .er-queue-error {
+      background: rgba(217, 54, 54, .08); color: var(--sess-red);
+      border: 1px solid rgba(217, 54, 54, .2);
+    }
+    .er-queue-error {
+      padding: 5px 7px; border-radius: 6px;
+      font-size: 10.5px; line-height: 1.45; overflow-wrap: anywhere;
+    }
+    .er-queue-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .er-queue-btn {
+      min-height: 26px; padding: 0 9px; border-radius: 7px;
+      border: 1px solid var(--sess-border); background: var(--sess-bg);
+      color: var(--sess-text-2); font-size: 10.5px; font-weight: 600;
+    }
+    .er-queue-btn:hover:not(:disabled) { border-color: var(--sess-blue); color: var(--sess-blue); }
+    .er-queue-btn.primary { color: var(--sess-blue); border-color: rgba(10, 132, 255, .3); }
+    .er-queue-btn.danger { color: var(--sess-red); border-color: rgba(217, 54, 54, .26); }
+    .er-queue-btn:disabled { opacity: .52; cursor: default; }
+    .er-queue-busy { color: var(--sess-blue); font-size: 10.5px; font-weight: 600; }
+    .er-queue-edit { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .er-queue-edit textarea {
+      width: 100%; max-width: 100%; min-height: 58px; resize: vertical;
+      box-sizing: border-box; padding: 7px 8px;
+      border: 1px solid var(--sess-border); border-radius: 7px;
+      background: var(--sess-bg); color: var(--sess-text);
+      font-size: 12px; line-height: 1.45; outline: 0;
+    }
+    .er-queue-edit textarea:focus {
+      border-color: var(--sess-blue); box-shadow: 0 0 0 3px rgba(10, 132, 255, .1);
+    }
+    .er-keepopen-chip {
+      color: var(--sess-blue); background: var(--sess-blue-soft);
+      border-color: rgba(10, 132, 255, .24);
+    }
     @media (max-width: 680px) {
       .sess-perm-pill { max-width: 122px; padding: 2px 6px; }
       .er-push-target { grid-template-columns: 1fr; }
       .er-gate-head { align-items: flex-start; }
       .er-gate-state { margin-left: 0; }
+      .er-composer-meta { align-items: stretch; }
+      .er-composer-target { max-width: 100%; flex: 1 1 100%; }
+      .er-composer-target select { flex: 1; max-width: none; }
+      .er-mode-group { flex: 1 1 100%; }
+      .er-mode-btn { flex: 1; min-width: 0; padding: 0 4px; }
+      .er-composer-hint { flex-basis: 100%; }
+      .er-queue-head { align-items: flex-start; }
+      .er-queue-actions .er-queue-btn { flex: 1 1 auto; }
     }
   </style>
 </head>
@@ -269,6 +428,22 @@
             <textarea id="sessInput" rows="1" placeholder="给协调者发消息… 继续、改变方向或提问" aria-label="给协调者发消息"></textarea>
             <button type="submit" class="sess-send" id="sessSend" disabled>发送</button>
           </form>
+          <div class="er-composer-meta" id="sessComposerMeta">
+            <label class="er-composer-target" for="sessMessageTarget">
+              <span>发送给</span>
+              <select id="sessMessageTarget" aria-label="消息目标">
+                <option value="coordinator">协调者</option>
+              </select>
+            </label>
+            <div class="er-mode-group" id="sessMessageMode" role="group" aria-label="投递方式">
+              <button type="button" class="er-mode-btn" data-er-delivery-mode="queue" aria-pressed="false" title="当前轮结束后按序处理">排队</button>
+              <button type="button" class="er-mode-btn" data-er-delivery-mode="immediate" aria-pressed="true" title="尽快投递；无法无打断注入时会明确显示等待">立即</button>
+              <button type="button" class="er-mode-btn" data-er-delivery-mode="interrupt" aria-pressed="false" title="证明停止当前轮次后带指令重派">打断</button>
+            </div>
+            <span class="er-composer-hint" id="sessComposerHint">立即发送给协调者</span>
+          </div>
+          <p class="er-composer-feedback er-composer-error" id="sessComposerError" role="alert" hidden></p>
+          <p class="er-composer-feedback er-composer-notice" id="sessComposerNotice" role="status" hidden></p>
           <div class="sess-statusbar">
             <span class="sess-status-item"><i class="sess-dot" id="sessCoordDot"></i><b id="sessCoordAgent">协调者</b> · <span id="sessCoordStatus">待命</span></span>
             <span class="sess-status-item">Worker <b id="sessWorkerAgent">—</b></span>
@@ -408,12 +583,41 @@
     };
     const PUSH_GATE_NOTICE = "批准不会自动执行 git push，真正 push 仍需单独确认";
     const PUSH_TIMEOUT = 130000;
+    const DELIVERY_MODES = ["queue", "immediate", "interrupt"];
+    const DELIVERY_LABELS = {
+      queue: "排队",
+      immediate: "立即",
+      interrupt: "打断"
+    };
+    const MESSAGE_STATUS_LABELS = {
+      queued: "等待投递",
+      delivering: "投递中",
+      delivered: "已投递",
+      cancelled: "已撤回",
+      failed: "投递失败"
+    };
+    const WORKER_STATUS_LABELS = {
+      queued: "排队中", starting: "启动中", running: "运行中",
+      completed: "已完成", failed: "失败", stopped: "已停止",
+      superseded: "已取代"
+    };
     const S = {
       transcript: null,
       runs: [],
       codeRuns: {},
       codeRunFetches: {},
       gateUi: {},
+      queueUi: {},
+      queueUiFocus: "",
+      composer: {
+        runId: "",
+        target: "coordinator",
+        mode: "immediate",
+        sending: false,
+        pending: null,
+        notice: "",
+        error: ""
+      },
       waitOpen: {},
       dispatchPermissionMode: "",
       push: {
@@ -557,6 +761,262 @@
       return next;
     }
 
+    function queueUi(messageId) {
+      if (!S.queueUi[messageId]) {
+        S.queueUi[messageId] = {
+          editing: false, draft: "", busy: "", error: ""
+        };
+      }
+      return S.queueUi[messageId];
+    }
+
+    function normalizeDeliveryMode(value) {
+      return DELIVERY_MODES.indexOf(value) >= 0 ? value : "immediate";
+    }
+
+    function uniqueComposerWorkers(tr) {
+      const rows = [];
+      const seen = {};
+      ((tr && tr.workers) || []).forEach(function (worker) {
+        const id = text(worker && worker.id);
+        if (!id || seen[id]) return;
+        seen[id] = true;
+        rows.push(worker);
+      });
+      return rows;
+    }
+
+    function composerTargetInfo(runId, target) {
+      const tr = activeTranscript();
+      if (!target || target === "coordinator") {
+        return { value: "coordinator", label: "协调者", worker: null };
+      }
+      const worker = uniqueComposerWorkers(tr).find(function (row) {
+        return row.id === target;
+      });
+      if (!worker) {
+        if (runId && tr && tr.run && tr.run.id === runId) {
+          return { value: "coordinator", label: "协调者", worker: null };
+        }
+        return { value: target, label: target, worker: null };
+      }
+      return {
+        value: worker.id,
+        label: "Worker · " + (worker.agentName || worker.id),
+        worker: worker
+      };
+    }
+
+    function composerHint(target, mode) {
+      const info = composerTargetInfo(S.composer.runId, target);
+      if (!activeRun()) return "先选择一个会话";
+      if (!info.worker) {
+        if (mode === "queue") return "协调者当前轮结束后按序处理";
+        if (mode === "interrupt") return "停止协调者当前轮并立即处理新指令";
+        return "立即加入协调者事件队列并唤醒";
+      }
+      const active = ["queued", "starting", "running"].indexOf(info.worker.status) >= 0;
+      if (active) {
+        if (mode === "queue") return "不打断当前 Worker，本轮结束后 keep-open 续作";
+        if (mode === "interrupt") return "先证明停止当前 Worker，再携带指令重派";
+        return "当前 runner 不支持无打断注入，将在本轮结束后续作";
+      }
+      if (mode === "interrupt") return "Worker 已结束，无活动轮次可打断；将按 keep-open 续作发送";
+      return "Worker 已结束，将立即以 keep-open 续作发送";
+    }
+
+    function renderComposerFeedback() {
+      const errorEl = $("sessComposerError");
+      const noticeEl = $("sessComposerNotice");
+      if (errorEl) {
+        errorEl.textContent = text(S.composer.error);
+        errorEl.hidden = !S.composer.error;
+      }
+      if (noticeEl) {
+        noticeEl.textContent = text(S.composer.notice);
+        noticeEl.hidden = !S.composer.notice;
+      }
+    }
+
+    function enhanceComposer() {
+      const run = activeRun();
+      const runId = run && run.id || currentRunId();
+      const targetSelect = $("sessMessageTarget");
+      const modeGroup = $("sessMessageMode");
+      const hint = $("sessComposerHint");
+      const input = $("sessInput");
+      const send = $("sessSend");
+      if (S.composer.runId !== runId) {
+        S.composer.runId = runId || "";
+        S.composer.target = "coordinator";
+        S.composer.pending = null;
+        S.composer.notice = "";
+        S.composer.error = "";
+      }
+      const tr = activeTranscript();
+      const workers = uniqueComposerWorkers(tr);
+      if (targetSelect) {
+        const options = [{
+          value: "coordinator", label: "协调者"
+        }].concat(workers.map(function (worker) {
+          const status = WORKER_STATUS_LABELS[worker.status] || worker.status || "";
+          return {
+            value: worker.id,
+            label: "Worker · " + (worker.agentName || worker.id) +
+              (status ? " · " + status : "")
+          };
+        }));
+        const signature = JSON.stringify(options);
+        if (targetSelect.dataset.erOptions !== signature) {
+          targetSelect.innerHTML = options.map(function (option) {
+            return '<option value="' + esc(option.value) + '">' +
+              esc(option.label) + '</option>';
+          }).join("");
+          targetSelect.dataset.erOptions = signature;
+        }
+        const validTarget = options.some(function (option) {
+          return option.value === S.composer.target;
+        });
+        if (!validTarget) S.composer.target = "coordinator";
+        if (targetSelect.value !== S.composer.target) {
+          targetSelect.value = S.composer.target;
+        }
+        targetSelect.disabled = !run || S.composer.sending;
+      }
+      if (modeGroup) {
+        modeGroup.querySelectorAll("[data-er-delivery-mode]").forEach(function (button) {
+          const mode = normalizeDeliveryMode(
+            button.getAttribute("data-er-delivery-mode"));
+          const active = mode === S.composer.mode;
+          button.setAttribute("aria-pressed", active ? "true" : "false");
+          button.disabled = !run || S.composer.sending;
+        });
+      }
+      if (hint) {
+        const nextHint = composerHint(S.composer.target, S.composer.mode);
+        if (hint.textContent !== nextHint) hint.textContent = nextHint;
+      }
+      if (input) {
+        const info = composerTargetInfo(runId, S.composer.target);
+        const label = info.worker ? ("Worker · " + (info.worker.agentName || info.worker.id)) : "协调者";
+        const placeholder = info.worker
+          ? ("给 " + label + " 发消息… 排队、立即或打断")
+          : "给协调者发消息… 继续、改变方向或提问";
+        if (input.placeholder !== placeholder && !S.composer.sending) {
+          input.placeholder = placeholder;
+        }
+        input.setAttribute("aria-label", "给" + label + "发消息");
+      }
+      if (send) {
+        send.classList.toggle("is-interrupt", S.composer.mode === "interrupt");
+        if (S.composer.sending) {
+          send.disabled = true;
+          send.textContent = "发送中…";
+          send.setAttribute("aria-busy", "true");
+        } else {
+          send.removeAttribute("aria-busy");
+          if (send.textContent !== "发送") send.textContent = "发送";
+        }
+      }
+      renderComposerFeedback();
+    }
+
+    function clearComposerPending() {
+      S.composer.pending = null;
+    }
+
+    function composerRequestId(runId, target, mode, messageText) {
+      const key = [runId, target, mode, messageText].join("\u0000");
+      if (!S.composer.pending || S.composer.pending.key !== key) {
+        S.composer.pending = {
+          key: key,
+          id: "web-" + Date.now().toString(36) + "-" +
+            Math.random().toString(36).slice(2, 10)
+        };
+      }
+      return S.composer.pending.id;
+    }
+
+    function beginSendBusy() {
+      const input = $("sessInput");
+      const run = activeRun();
+      if (!run || !input || !text(input.value).trim() || S.composer.sending) {
+        return false;
+      }
+      S.composer.sending = true;
+      S.composer.notice = "";
+      S.composer.error = "";
+      const send = $("sessSend");
+      if (send) {
+        send.disabled = true;
+        send.textContent = "发送中…";
+        send.setAttribute("aria-busy", "true");
+      }
+      renderComposerFeedback();
+      window.clearTimeout(beginSendBusy.timer);
+      beginSendBusy.timer = window.setTimeout(function () {
+        if (S.composer.sending && !S.composer.pending) resetSendBusy();
+      }, 350);
+      return true;
+    }
+
+    function resetSendBusy() {
+      S.composer.sending = false;
+      const send = $("sessSend");
+      const input = $("sessInput");
+      if (send) {
+        send.removeAttribute("aria-busy");
+        send.textContent = "发送";
+        if (input) send.disabled = !text(input.value).trim() || !activeRun();
+      }
+      enhanceComposer();
+    }
+
+    function finishSendWhenSettled() {
+      const started = Date.now();
+      function poll() {
+        if (!S.composer.sending) return;
+        const input = $("sessInput");
+        const send = $("sessSend");
+        if (!input || !send || !text(input.value).trim() ||
+            !send.disabled || Date.now() - started > 8000) {
+          resetSendBusy();
+          return;
+        }
+        window.setTimeout(poll, 40);
+      }
+      window.setTimeout(poll, 0);
+    }
+
+    function sendSuccessNotice(data) {
+      if (!data) return "已提交";
+      if (data.idempotent || data.action === "replayed") {
+        return "已确认（幂等重放，未重复入队）";
+      }
+      const message = data.message || data.queueMessage || {};
+      const status = text(data.status || message.status);
+      const mode = text(data.mode || message.mode);
+      if (data.action === "interrupted" || data.interrupted) {
+        return "已打断当前轮次，新指令进入队列";
+      }
+      if (data.action === "send_now_deferred" || data.deferred) {
+        const reason = text(data.note || message.deferredReason);
+        return "已加入队列 · " + (reason || "等待当前轮结束");
+      }
+      if (status === "queued") {
+        const reason = text(data.note || message.deferredReason);
+        return (mode === "immediate" ? "立即投递已排队" : "已加入队列") +
+          (reason ? " · " + reason : "");
+      }
+      if (status === "delivered" || data.action === "followup" ||
+          data.action === "steered") {
+        return data.keepOpen || message.keepOpen
+          ? "已投递 · keep-open 续作已启动"
+          : "已投递";
+      }
+      return "已提交";
+    }
+
     if (nativeFetch) {
       window.fetch = function (input, init) {
         const path = parseFetchPath(input);
@@ -592,8 +1052,62 @@
           }
         }
 
+        let composerSend = null;
+        if (method === "POST" &&
+            /^\/orchestration\/runs\/[^/]+\/messages$/.test(path)) {
+          const payload = readJsonBody(nextInit);
+          if (payload &&
+              !Object.prototype.hasOwnProperty.call(payload, "target") &&
+              !Object.prototype.hasOwnProperty.call(payload, "mode")) {
+            const runId = path.split("/")[3] || currentRunId();
+            const targetInfo = composerTargetInfo(runId, S.composer.target);
+            const target = targetInfo.value;
+            const mode = normalizeDeliveryMode(S.composer.mode);
+            const messageText = text(
+              payload.text || payload.body || payload.message).trim();
+            const requestId = composerRequestId(
+              runId, target, mode, messageText);
+            const unified = Object.assign({}, payload, {
+              target: target,
+              mode: mode,
+              text: messageText,
+              createdBy: "user",
+              requestId: requestId
+            });
+            if (target !== "coordinator") unified.dispatchId = target;
+            nextInit = writeJsonBody(nextInit, unified);
+            composerSend = {
+              runId: runId, target: target, mode: mode,
+              text: messageText, requestId: requestId
+            };
+          }
+        }
+
         const pending = nativeFetch(input, nextInit);
         pending.then(function (res) {
+          if (composerSend) {
+            function handleComposerPayload(data) {
+              if (res && res.ok) {
+                S.composer.error = "";
+                S.composer.notice = sendSuccessNotice(data || {});
+                S.composer.pending = null;
+              } else {
+                S.composer.notice = "";
+                S.composer.error = formatError({
+                  payload: data || {},
+                  status: res && res.status || "",
+                  message: (data && (data.error || data.message)) || "发送失败"
+                });
+                S.composer.pending = null;
+              }
+              renderComposerFeedback();
+              scheduleEnhance();
+              finishSendWhenSettled();
+            }
+            res.clone().json().then(handleComposerPayload).catch(function () {
+              handleComposerPayload({});
+            });
+          }
           if (!res || !res.ok) return;
           if (method === "GET" && /^\/orchestration\/runs\/[^/]+\/transcript$/.test(path)) {
             res.clone().json().then(function (data) {
@@ -615,7 +1129,14 @@
               }
             }).catch(function () {});
           }
-        }).catch(function () {});
+        }).catch(function (err) {
+          if (composerSend) {
+            S.composer.notice = "";
+            S.composer.error = "网络错误：" + text((err && err.message) || err);
+            renderComposerFeedback();
+            finishSendWhenSettled();
+          }
+        });
         return pending;
       };
     }
@@ -657,6 +1178,7 @@
     function enhanceAll() {
       enhanceHeader();
       enhanceRuns();
+      enhanceComposer();
       enhanceStream();
       enhanceChanges();
     }
@@ -896,6 +1418,7 @@
           else if (!objective) inner.insertBefore(stack, inner.firstChild);
         }
       }
+      enhanceQueue(inner, tr, box);
       enhanceWorkers(tr);
     }
 
@@ -952,12 +1475,19 @@
           ? worker.permissionMode : runMode;
         const parentDispatchId = text(worker.parentDispatchId);
         const depth = Math.max(0, Number(worker.depth) || 0);
+        const keepOpen = !!worker.keepOpen;
+        const continuedFrom = text(worker.continuedFromDispatchId);
+        const continuationBase = text(worker.continuationBase);
         const wait = workerWaitInfo(tr, worker);
         const waitOpen = !!S.waitOpen[workerId];
-        const sig = JSON.stringify([mode, parentDispatchId, depth, wait, waitOpen]);
+        const sig = JSON.stringify([
+          mode, parentDispatchId, depth, wait, waitOpen,
+          keepOpen, continuedFrom, continuationBase,
+          text(worker.continuedFromWorktree)
+        ]);
         if (card.dataset.erWorkerSig === sig) return;
         card.dataset.erWorkerSig = sig;
-        card.querySelectorAll(".er-worker-lineage,.er-perm-chip,.er-wait-badge,.er-wait-reason")
+        card.querySelectorAll(".er-worker-lineage,.er-perm-chip,.er-keepopen-chip,.er-wait-badge,.er-wait-reason")
           .forEach(function (node) { node.remove(); });
         const head = card.querySelector(".sess-worker-head");
         if (head && (parentDispatchId || depth > 0)) {
@@ -987,6 +1517,15 @@
           chip.textContent = "权限 · " + permissionLabel(mode);
           chip.title = "权限模式：" + permissionLabel(mode) + "。" + PERMISSION_HINTS[mode];
           meta.insertBefore(chip, meta.firstChild);
+          if (keepOpen) {
+            const keepChip = document.createElement("span");
+            keepChip.className = "sess-chip er-keepopen-chip";
+            keepChip.textContent = "keep-open · 延续上下文";
+            keepChip.title = "沿用前序任务上下文与 worktree 检查点" +
+              (continuedFrom ? "；前序 dispatch " + continuedFrom : "") +
+              (continuationBase ? "；基线 " + continuationBase : "");
+            meta.insertBefore(keepChip, chip);
+          }
         }
         if (wait && waitOpen) {
           const reason = document.createElement("p");
@@ -996,6 +1535,359 @@
           if (body) body.insertAdjacentElement("beforebegin", reason);
         }
       });
+    }
+
+    function queueRows(tr) {
+      let rows = (tr && tr.queue) || (tr && tr.messageQueue) ||
+        (tr && tr.run && tr.run.messageQueue) || [];
+      if (!Array.isArray(rows)) rows = [];
+      return rows.filter(function (row) {
+        return row && typeof row === "object";
+      }).map(function (row) {
+        return Object.assign({}, row);
+      }).sort(function (a, b) {
+        return (Number(a.order) || 0) - (Number(b.order) || 0) ||
+          text(a.createdAt).localeCompare(text(b.createdAt)) ||
+          text(a.id).localeCompare(text(b.id));
+      });
+    }
+
+    function queueTargetLabel(tr, target, fallback) {
+      if (!target || target === "coordinator") return "协调者";
+      const worker = ((tr && tr.workers) || []).find(function (row) {
+        return row.id === target;
+      });
+      if (worker) return "Worker · " + (worker.agentName || worker.id);
+      if (fallback && fallback !== "coordinator") return "Worker · " + fallback;
+      return "Worker · " + target;
+    }
+
+    function queueGroups(tr, rows) {
+      const groups = [];
+      const byTarget = {};
+      function ensure(target, fallback) {
+        const key = target || "coordinator";
+        if (!byTarget[key]) {
+          byTarget[key] = {
+            target: key,
+            label: queueTargetLabel(tr, key, fallback),
+            rows: []
+          };
+          groups.push(byTarget[key]);
+        }
+        return byTarget[key];
+      }
+      if (rows.some(function (row) { return !row.target || row.target === "coordinator"; })) {
+        ensure("coordinator", "协调者");
+      }
+      rows.forEach(function (row) {
+        ensure(row.target || "coordinator", row.targetLabel).rows.push(row);
+      });
+      return groups;
+    }
+
+    function deliveryModeLabel(mode) {
+      return DELIVERY_LABELS[normalizeDeliveryMode(mode)];
+    }
+
+    function messageStatusLabel(status) {
+      return MESSAGE_STATUS_LABELS[status] || status || "未知";
+    }
+
+    function deliveryActionLabel(action) {
+      if (action === "followup") return "keep-open 续作已启动";
+      if (action === "steered") return "已停止旧 Worker 并重派";
+      if (action === "coordinator_turn") return "协调者本轮已读取";
+      return action || "";
+    }
+
+    function queueItemHTML(tr, message) {
+      const id = text(message.id);
+      const ui = queueUi(id);
+      const status = text(message.status) || "queued";
+      if (status !== "queued" && ui.editing) {
+        ui.editing = false;
+      }
+      const mode = normalizeDeliveryMode(message.mode);
+      const queued = status === "queued";
+      const editing = queued && !!ui.editing;
+      const busy = text(ui.busy);
+      const targetLabel = queueTargetLabel(
+        tr, message.target, message.targetLabel);
+      const creator = message.createdBy === "user" ? "用户" :
+        (message.createdBy === "coordinator" ? "协调者" :
+          text(message.createdBy || "用户"));
+      const parts = [];
+      parts.push('<div class="er-queue-item" data-er-queue-item="' + esc(id) +
+        '" data-queue-id="' + esc(id) + '" data-queue-target="' + esc(message.target || "coordinator") +
+        '" data-queue-mode="' + esc(mode) + '" data-queue-status="' + esc(status) +
+        '" data-queue-order="' + esc(message.order || 0) +
+        '" data-queue-target-label="' + esc(targetLabel) + '"' +
+        (busy ? ' aria-busy="true"' : "") + '>');
+      parts.push('<div class="er-queue-head">' +
+        '<span class="er-queue-seq">#' + esc(message.order || "—") + '</span>' +
+        '<span class="er-queue-mode mode-' + esc(mode) + '">' +
+        esc(deliveryModeLabel(mode)) + '</span>' +
+        '<span class="er-queue-status is-' + esc(status) + '" data-er-queue-status>' +
+        esc(messageStatusLabel(status)) + '</span>' +
+        (message.keepOpen
+          ? '<span class="sess-chip er-keepopen-chip">keep-open · 延续上下文</span>'
+          : "") +
+        '</div>');
+      if (editing) {
+        parts.push('<div class="er-queue-edit">' +
+          '<textarea data-er-queue-edit-input="' + esc(id) +
+          '" aria-label="编辑排队消息" rows="3"' +
+          (busy ? " disabled" : "") + '>' + esc(ui.draft) + '</textarea>' +
+          '<div class="er-queue-actions">' +
+          '<button type="button" class="er-queue-btn primary" data-er-queue-save="' +
+          esc(id) + '"' + (busy ? " disabled" : "") + '>' +
+          (busy === "edit" ? "保存中…" : "保存") + '</button>' +
+          '<button type="button" class="er-queue-btn" data-er-queue-edit-cancel="' +
+          esc(id) + '"' + (busy ? " disabled" : "") + '>取消</button>' +
+          '</div></div>');
+      } else {
+        parts.push('<div class="er-queue-text" data-er-queue-text>' +
+          esc(message.text || "") + '</div>');
+      }
+      const meta = [];
+      meta.push("来自 " + creator);
+      if (message.createdAt) meta.push(formatTime(message.createdAt));
+      if (message.editedAt) meta.push("已编辑 " + formatTime(message.editedAt));
+      if (message.forwardedFromTarget) {
+        meta.push("由 " + message.forwardedFromTarget + " 顺序转交");
+      }
+      if (meta.length) {
+        parts.push('<div class="er-queue-meta">' +
+          meta.map(function (item) { return '<span>' + esc(item) + '</span>'; }).join("") +
+          '</div>');
+      }
+      if (status === "queued" && message.deferredReason) {
+        parts.push('<p class="er-queue-note" data-er-queue-deferred>' +
+          esc(message.deferredReason) + '</p>');
+      }
+      if (message.blockedReason) {
+        parts.push('<p class="er-queue-note" data-er-queue-blocked>等待条件：' +
+          esc(message.blockedReason) + '</p>');
+      }
+      if (status === "delivered") {
+        const deliveredBits = [];
+        if (message.deliveredAt) deliveredBits.push("投递时间 " + formatTime(message.deliveredAt));
+        if (message.deliveryAction) deliveredBits.push(deliveryActionLabel(message.deliveryAction));
+        if (message.deliveredToDispatchId) deliveredBits.push("目标 " + message.deliveredToDispatchId);
+        if (deliveredBits.length) {
+          parts.push('<p class="er-queue-note" data-er-queue-delivered>' +
+            esc(deliveredBits.join(" · ")) + '</p>');
+        }
+      }
+      if (message.error) {
+        parts.push('<p class="er-queue-note is-error" role="alert">' +
+          esc(message.error) + '</p>');
+      }
+      if (ui.error) {
+        parts.push('<div class="er-queue-error" role="alert" data-er-queue-error>' +
+          esc(ui.error) + '</div>');
+      }
+      if (busy) {
+        parts.push('<div class="er-queue-busy" role="status">处理中…</div>');
+      }
+      if (queued && !editing) {
+        parts.push('<div class="er-queue-actions">' +
+          '<button type="button" class="er-queue-btn" data-er-queue-edit="' + esc(id) +
+          '"' + (busy ? " disabled" : "") + '>编辑</button>' +
+          '<button type="button" class="er-queue-btn danger" data-er-queue-cancel="' +
+          esc(id) + '"' + (busy ? " disabled" : "") + '>' +
+          (busy === "cancel" ? "撤回中…" : "撤回") + '</button>' +
+          '<button type="button" class="er-queue-btn primary" data-er-queue-send-now="' +
+          esc(id) + '"' + (busy ? " disabled" : "") + '>' +
+          (busy === "send-now" ? "发送中…" : "立即发送") + '</button>' +
+          '</div>');
+      }
+      parts.push('</div>');
+      return parts.join("");
+    }
+
+    function queueStackHTML(tr, rows, groups) {
+      const pending = rows.filter(function (row) {
+        return row.status === "queued" || row.status === "delivering";
+      }).length;
+      const delivered = rows.filter(function (row) {
+        return row.status === "delivered";
+      }).length;
+      const parts = [];
+      parts.push('<div class="er-queue-panel">' +
+        '<div class="er-queue-panel-head">消息队列' +
+        '<span>' + esc(rows.length) + ' 条 · 待处理 ' + esc(pending) +
+        ' · 已投递 ' + esc(delivered) + '</span></div>');
+      groups.forEach(function (group) {
+        const groupPending = group.rows.filter(function (row) {
+          return row.status === "queued" || row.status === "delivering";
+        }).length;
+        parts.push('<div class="er-queue-group" data-er-queue-group="' +
+          esc(group.target) + '">' +
+          '<div class="er-queue-group-head"><b>发送给 ' + esc(group.label) + '</b>' +
+          '<span>' + esc(group.rows.length) + ' 条 · 待处理 ' +
+          esc(groupPending) + '</span></div>' +
+          group.rows.map(function (row) {
+            return queueItemHTML(tr, row);
+          }).join("") +
+          '</div>');
+      });
+      parts.push('</div>');
+      return parts.join("");
+    }
+
+    function queueSignature(tr, groups) {
+      return JSON.stringify({
+        run: tr && tr.run && tr.run.id || "",
+        groups: groups.map(function (group) {
+          return {
+            target: group.target,
+            label: group.label,
+            rows: group.rows.map(function (row) {
+              const ui = queueUi(row.id);
+              return [
+                row.id, row.order, row.target, row.targetLabel, row.mode,
+                row.status, row.text, row.createdAt, row.updatedAt,
+                row.editedAt, row.deliveredAt, row.deliveredToDispatchId,
+                row.deliveryAction, row.deferredReason, row.blockedReason,
+                row.error, row.keepOpen, row.forwardedFromTarget,
+                ui.editing || false, ui.draft || "", ui.busy || "",
+                ui.error || ""
+              ];
+            })
+          };
+        })
+      });
+    }
+
+    function enhanceQueue(inner, tr, box) {
+      if (!inner) return;
+      let stack = inner.querySelector(".er-queue-stack");
+      const rows = queueRows(tr);
+      if (!rows.length) {
+        if (stack) stack.remove();
+        return;
+      }
+      const groups = queueGroups(tr, rows);
+      if (!stack) {
+        stack = document.createElement("div");
+        stack.className = "er-queue-stack";
+      }
+      const sig = queueSignature(tr, groups);
+      if (stack.dataset.erQueueSig !== sig || !stack.innerHTML) {
+        const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+        stack.dataset.erQueueSig = sig;
+        stack.innerHTML = queueStackHTML(tr, rows, groups);
+        if (nearBottom) box.scrollTop = box.scrollHeight;
+      }
+      const gateStack = inner.querySelector(".er-gate-stack");
+      const objective = inner.querySelector(".sess-user-entry");
+      if (gateStack) {
+        if (gateStack.nextSibling !== stack) inner.insertBefore(stack, gateStack.nextSibling);
+      } else if (objective) {
+        if (objective.nextSibling !== stack) inner.insertBefore(stack, objective.nextSibling);
+      } else if (!stack.parentNode) {
+        inner.insertBefore(stack, inner.firstChild);
+      }
+      if (S.queueUiFocus) {
+        const focusId = S.queueUiFocus;
+        S.queueUiFocus = "";
+        const input = inner.querySelector(
+          '[data-er-queue-edit-input="' + focusId.replace(/"/g, '\\"') + '"]');
+        if (input) {
+          input.focus({ preventScroll: false });
+          const end = input.value.length;
+          if (input.setSelectionRange) {
+            try { input.setSelectionRange(end, end); } catch (err) {}
+          }
+        }
+      }
+    }
+
+    function upsertQueueMessage(runId, message) {
+      if (!message || !message.id || !S.transcript || !S.transcript.run ||
+          S.transcript.run.id !== runId) return;
+      const tr = S.transcript;
+      let rows = Array.isArray(tr.queue) ? tr.queue :
+        (Array.isArray(tr.messageQueue) ? tr.messageQueue : []);
+      const index = rows.findIndex(function (row) { return row.id === message.id; });
+      if (index >= 0) rows[index] = Object.assign({}, rows[index], message);
+      else rows.push(message);
+      tr.queue = rows;
+      tr.messageQueue = rows;
+      if (tr.run) tr.run.messageQueue = rows;
+    }
+
+    async function queueActionRequest(runId, messageId, action) {
+      const ui = queueUi(messageId);
+      if (!runId || !messageId || ui.busy) return;
+      let request = null;
+      if (action === "edit") {
+        const bodyText = text(ui.draft).trim();
+        if (!bodyText) {
+          ui.error = "请输入消息内容后再保存。";
+          enhanceAll();
+          return;
+        }
+        ui.busy = "edit";
+        ui.error = "";
+        request = erApi(
+          "/orchestration/runs/" + encodeURIComponent(runId) +
+          "/queue/" + encodeURIComponent(messageId), {
+            method: "PATCH",
+            body: JSON.stringify({ text: bodyText })
+          }, 15000);
+      } else if (action === "cancel") {
+        ui.busy = "cancel";
+        ui.error = "";
+        request = erApi(
+          "/orchestration/runs/" + encodeURIComponent(runId) +
+          "/queue/" + encodeURIComponent(messageId), {
+            method: "DELETE"
+          }, 15000);
+      } else {
+        ui.busy = "send-now";
+        ui.error = "";
+        request = erApi(
+          "/orchestration/runs/" + encodeURIComponent(runId) +
+          "/queue/" + encodeURIComponent(messageId) + "/send-now", {
+            method: "POST", body: "{}"
+          }, 15000);
+      }
+      enhanceAll();
+      try {
+        const data = await request;
+        const message = data && data.message || {};
+        if (message.id) upsertQueueMessage(runId, message);
+        ui.busy = "";
+        ui.error = "";
+        if (action === "edit") {
+          ui.editing = false;
+          ui.draft = "";
+          toast("排队消息已更新");
+        } else if (action === "cancel") {
+          toast("已撤回排队消息");
+        } else {
+          if (data && data.delivered || message.status === "delivered") {
+            toast("消息已投递");
+          } else {
+            const note = text(data && data.note || message.deferredReason ||
+              "等待当前轮次结束");
+            toast("已请求立即发送 · " + note);
+          }
+        }
+        enhanceAll();
+        refreshTranscript();
+      } catch (err) {
+        ui.busy = "";
+        ui.error = formatError(err);
+        if (action === "edit") S.queueUiFocus = messageId;
+        enhanceAll();
+        toast((action === "edit" ? "编辑失败 · " :
+          (action === "cancel" ? "撤回失败 · " : "立即发送失败 · ")) +
+          ui.error, true);
+      }
     }
 
     function findGateView(gateId) {
@@ -1322,6 +2214,81 @@
       const target = event.target;
       if (!target || !target.closest) return;
 
+      const deliveryBtn = target.closest("[data-er-delivery-mode]");
+      if (deliveryBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (deliveryBtn.disabled) return;
+        const mode = normalizeDeliveryMode(
+          deliveryBtn.getAttribute("data-er-delivery-mode"));
+        if (S.composer.mode !== mode) {
+          S.composer.mode = mode;
+          S.composer.notice = "";
+          S.composer.error = "";
+          clearComposerPending();
+        }
+        enhanceComposer();
+        return;
+      }
+
+      const editQueueBtn = target.closest("[data-er-queue-edit]");
+      if (editQueueBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        const messageId = editQueueBtn.getAttribute("data-er-queue-edit");
+        const message = queueRows(activeTranscript()).find(function (row) {
+          return row.id === messageId;
+        });
+        if (!message || message.status !== "queued") return;
+        const ui = queueUi(messageId);
+        if (ui.busy) return;
+        ui.editing = true;
+        ui.draft = text(message.text);
+        ui.error = "";
+        S.queueUiFocus = messageId;
+        enhanceAll();
+        return;
+      }
+      const editCancelBtn = target.closest("[data-er-queue-edit-cancel]");
+      if (editCancelBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        const ui = queueUi(editCancelBtn.getAttribute("data-er-queue-edit-cancel"));
+        if (ui.busy) return;
+        ui.editing = false;
+        ui.draft = "";
+        ui.error = "";
+        enhanceAll();
+        return;
+      }
+      const saveQueueBtn = target.closest("[data-er-queue-save]");
+      if (saveQueueBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        queueActionRequest(
+          currentRunId() || (activeTranscript() && activeTranscript().run.id),
+          saveQueueBtn.getAttribute("data-er-queue-save"), "edit");
+        return;
+      }
+      const cancelQueueBtn = target.closest("[data-er-queue-cancel]");
+      if (cancelQueueBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        queueActionRequest(
+          currentRunId() || (activeTranscript() && activeTranscript().run.id),
+          cancelQueueBtn.getAttribute("data-er-queue-cancel"), "cancel");
+        return;
+      }
+      const sendNowBtn = target.closest("[data-er-queue-send-now]");
+      if (sendNowBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        queueActionRequest(
+          currentRunId() || (activeTranscript() && activeTranscript().run.id),
+          sendNowBtn.getAttribute("data-er-queue-send-now"), "send-now");
+        return;
+      }
+
       const pushBtn = target.closest("[data-er-push-run]");
       if (pushBtn) {
         event.preventDefault();
@@ -1403,9 +2370,58 @@
       }
     }, true);
 
+    const composerForm = $("sessForm");
+    if (composerForm) {
+      composerForm.addEventListener("submit", function (event) {
+        if (S.composer.sending) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          return;
+        }
+        beginSendBusy();
+      }, true);
+    }
+    const composerInput = $("sessInput");
+    if (composerInput) {
+      composerInput.addEventListener("keydown", function (event) {
+        if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+        if (S.composer.sending) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          return;
+        }
+        beginSendBusy();
+      }, true);
+    }
+    const messageTarget = $("sessMessageTarget");
+    if (messageTarget) {
+      messageTarget.addEventListener("change", function () {
+        S.composer.target = messageTarget.value || "coordinator";
+        S.composer.notice = "";
+        S.composer.error = "";
+        clearComposerPending();
+        enhanceComposer();
+      });
+    }
+
     document.addEventListener("input", function (event) {
       const target = event.target;
       if (!target || !target.closest) return;
+      if (target.id === "sessInput" && !S.composer.sending) {
+        clearComposerPending();
+        if (S.composer.notice || S.composer.error) {
+          S.composer.notice = "";
+          S.composer.error = "";
+          renderComposerFeedback();
+        }
+        return;
+      }
+      const queueInput = target.closest("[data-er-queue-edit-input]");
+      if (queueInput) {
+        queueUi(queueInput.getAttribute("data-er-queue-edit-input")).draft =
+          queueInput.value;
+        return;
+      }
       const input = target.closest("[data-er-gate-input]");
       if (!input) return;
       const card = input.closest("[data-er-gate-card]");
@@ -1414,6 +2430,28 @@
     }, true);
 
     document.addEventListener("keydown", function (event) {
+      if (event.target && event.target.matches &&
+          event.target.matches("[data-er-queue-edit-input]")) {
+        const messageId = event.target.getAttribute("data-er-queue-edit-input");
+        const ui = queueUi(messageId);
+        if (event.key === "Escape" && !ui.busy) {
+          event.preventDefault();
+          event.stopPropagation();
+          ui.editing = false;
+          ui.draft = "";
+          ui.error = "";
+          enhanceAll();
+          return;
+        }
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !ui.busy) {
+          event.preventDefault();
+          event.stopPropagation();
+          queueActionRequest(
+            currentRunId() || (activeTranscript() && activeTranscript().run.id),
+            messageId, "edit");
+          return;
+        }
+      }
       if (event.key === "Enter" && event.target && event.target.matches &&
           event.target.matches("[data-er-gate-input]")) {
         event.preventDefault();
@@ -1433,8 +2471,15 @@
       }
     }, true);
 
+    window.addEventListener("click", function (event) {
+      const target = event.target;
+      if (target && target.closest && target.closest("[data-rtab]")) {
+        enhanceAll();
+      }
+    }, false);
+
     const observer = new MutationObserver(function () {
-      scheduleEnhance();
+      enhanceAll();
     });
     ["sessStream", "sessRuns", "sessFiles"].forEach(function (id) {
       const node = $(id);

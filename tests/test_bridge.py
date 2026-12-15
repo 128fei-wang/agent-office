@@ -390,6 +390,30 @@ class BridgeTest(unittest.TestCase):
         self.assertIn("execution", data)
         self.assertIn("evidence", data)
 
+    def test_orchctl_send_and_queue_help_contract(self):
+        cli = ROOT / "scripts" / "orchctl.py"
+        root = subprocess.run(
+            [sys.executable, "-I", str(cli), "--help"],
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(root.returncode, 0, root.stderr)
+        for command in ("send", "queue-list", "queue-edit",
+                        "queue-cancel", "queue-send-now"):
+            self.assertIn(command, root.stdout)
+        send_help = subprocess.run(
+            [sys.executable, "-I", str(cli), "send", "--help"],
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(send_help.returncode, 0, send_help.stderr)
+        for needle in ("--mode {queue,immediate,interrupt}",
+                       "--interrupt", "--target", "legacy alias"):
+            self.assertIn(needle, send_help.stdout)
+        for command in ("queue-list", "queue-edit",
+                        "queue-cancel", "queue-send-now"):
+            help_result = subprocess.run(
+                [sys.executable, "-I", str(cli), command, "--help"],
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(help_result.returncode, 0, help_result.stderr)
+            self.assertIn("usage:", help_result.stdout)
+
     def test_local_system_tools_are_browser_only(self):
         status, _ = self.anon_request("/system/local-agents")
         self.assertIn(status, (401, 403))
@@ -1378,6 +1402,271 @@ else:
         self.assertTrue(any("permission dispatch validated" in
                             (m.get("body") or "")
                             for m in snap["messages"]))
+
+    def test_orchestration_message_queue_api_worker_delivery_and_keep_open(self):
+        repo = self.make_code_repo("orch-queue-api", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Queue API",
+        })
+        self.assertEqual(status, 201, workspace)
+        worker = Path(self.tmp.name) / (
+            "queue-worker-" + uuid.uuid4().hex[:8] + ".py")
+        worker.write_text(
+            "import os, pathlib, time\n"
+            "prompt = os.environ.get('AGENT_OFFICE_PROMPT', '')\n"
+            "markers = ('Q1-MARK', 'Q2-EDITED-MARK', 'Q3-NOW-MARK', "
+            "'IMMEDIATE-MARK')\n"
+            "continuation = any(marker in prompt for marker in markers)\n"
+            "if continuation:\n"
+            "    time.sleep(0.2)\n"
+            "    line = 'continued\\n'\n"
+            "else:\n"
+            "    time.sleep(5.0)\n"
+            "    line = 'first\\n'\n"
+            "target = pathlib.Path('out.txt')\n"
+            "previous = target.read_text() if target.exists() else ''\n"
+            "target.write_text(previous + line)\n",
+            "utf-8")
+        status, run = self.request("/orchestration/runs", "POST", {
+            "objective": "persisted message queue and keep-open continuation",
+            "workspaceId": workspace["workspace"]["id"],
+            "workerCmd": "%s %s" % (shlex.quote(sys.executable),
+                                    shlex.quote(str(worker))),
+            "agentName": "queue-shell",
+            "concurrency": 1,
+            "allowedPaths": ["out.txt"],
+        })
+        self.assertEqual(status, 201, run)
+        run_id = run["run"]["id"]
+        status, task = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST",
+            {"title": "Queue worker", "spec": "first run"})
+        self.assertEqual(status, 201, task)
+        status, started = self.request(
+            "/orchestration/tasks/%s/dispatch" % task["task"]["id"], "POST", {})
+        self.assertEqual(status, 201, started)
+        dispatch_id = started["dispatch"]["id"]
+        first_code_run_id = started["codeRun"]["id"]
+
+        def send(payload):
+            return self.request(
+                "/orchestration/runs/%s/send" % run_id, "POST", payload)
+
+        status, q1 = send({
+            "target": dispatch_id, "mode": "queue",
+            "text": "Q1-MARK queued after the turn",
+            "requestId": "queue-api-q1",
+        })
+        self.assertEqual(status, 202, q1)
+        self.assertEqual(q1["action"], "queued")
+        self.assertFalse(q1["delivered"])
+        self.assertTrue(q1["deferred"])
+        self.assertEqual(q1["deliveryBoundary"], "worker_turn_end")
+        q1_id = q1["message"]["id"]
+
+        status, replay = send({
+            "target": dispatch_id, "mode": "queue",
+            "text": "Q1-MARK queued after the turn",
+            "requestId": "queue-api-q1",
+        })
+        self.assertEqual(status, 200, replay)
+        self.assertTrue(replay["idempotent"])
+        self.assertEqual(replay["message"]["id"], q1_id)
+
+        status, q2 = send({
+            "target": dispatch_id, "mode": "queue",
+            "text": "Q2-original",
+        })
+        self.assertEqual(status, 202, q2)
+        q2_id = q2["message"]["id"]
+        status, edited = self.request(
+            "/orchestration/runs/%s/queue/%s" % (run_id, q2_id), "PATCH",
+            {"text": "Q2-EDITED-MARK changed before delivery"})
+        self.assertEqual(status, 200, edited)
+        self.assertEqual(edited["message"]["text"],
+                         "Q2-EDITED-MARK changed before delivery")
+        self.assertTrue(edited["message"]["editedAt"])
+        status, cancelled = self.request(
+            "/orchestration/runs/%s/queue/%s" % (run_id, q2_id), "DELETE")
+        self.assertEqual(status, 200, cancelled)
+        self.assertEqual(cancelled["message"]["status"], "cancelled")
+        status, conflict = self.request(
+            "/orchestration/runs/%s/queue/%s" % (run_id, q2_id), "DELETE")
+        self.assertEqual(status, 409, conflict)
+        self.assertEqual(conflict["code"], "message_cancelled")
+
+        status, q3 = send({
+            "target": dispatch_id, "mode": "queue",
+            "text": "Q3-NOW-MARK send-now request",
+        })
+        self.assertEqual(status, 202, q3)
+        q3_id = q3["message"]["id"]
+        status, send_now = self.request(
+            "/orchestration/runs/%s/queue/%s/send-now" % (run_id, q3_id),
+            "POST", {})
+        self.assertEqual(status, 202, send_now)
+        self.assertEqual(send_now["action"], "send_now_deferred")
+        self.assertFalse(send_now["delivered"])
+        self.assertEqual(send_now["message"]["mode"], "immediate")
+        self.assertEqual(send_now["deliveryBoundary"], "worker_turn_end")
+        self.assertIn("不支持无打断注入", send_now["note"])
+
+        status, immediate = send({
+            "target": dispatch_id, "mode": "immediate",
+            "text": "IMMEDIATE-MARK cannot inject without interrupt",
+        })
+        self.assertEqual(status, 202, immediate)
+        self.assertEqual(immediate["action"], "queued")
+        self.assertFalse(immediate["delivered"])
+        self.assertEqual(immediate["effectiveDelivery"],
+                         "after_current_worker_turn")
+        immediate_id = immediate["message"]["id"]
+
+        status, coord = send({
+            "target": "coordinator", "mode": "queue",
+            "text": "coordinator queue persists independently",
+        })
+        self.assertEqual(status, 202, coord)
+        coord_id = coord["message"]["id"]
+        status, coord_edit = self.request(
+            "/orchestration/runs/%s/queue/%s" % (run_id, coord_id), "PATCH",
+            {"text": "coordinator queue edited"})
+        self.assertEqual(status, 200, coord_edit)
+        status, coord_now = self.request(
+            "/orchestration/runs/%s/queue/%s/send-now" % (run_id, coord_id),
+            "POST", {})
+        self.assertEqual(status, 202, coord_now)
+        self.assertEqual(coord_now["action"], "send_now_queued")
+        self.assertEqual(coord_now["message"]["mode"], "immediate")
+        _, with_events = self.request(
+            "/orchestration/runs/%s" % run_id)
+        self.assertEqual(
+            with_events["run"]["coordinatorEvents"][0].get("messageId"),
+            coord_id)
+        status, coord_cancel = self.request(
+            "/orchestration/runs/%s/queue/%s" % (run_id, coord_id), "DELETE")
+        self.assertEqual(status, 200, coord_cancel)
+        self.assertEqual(coord_cancel["message"]["status"], "cancelled")
+
+        # Non-interrupt queue/immediate messages must not stop a running worker.
+        status, during = self.request("/orchestration/runs/%s" % run_id)
+        self.assertEqual(status, 200, during)
+        original_dispatch = next(
+            row for row in during["dispatches"] if row["id"] == dispatch_id)
+        self.assertIn(original_dispatch["status"],
+                      ("queued", "starting", "running"))
+        status, first_code = self.request(
+            "/code/runs/%s" % first_code_run_id)
+        self.assertEqual(status, 200, first_code)
+        self.assertIn(first_code["run"]["status"], ("starting", "running"))
+        self.assertNotIn("stopped", first_code["run"]["status"])
+        status, listed = self.request(
+            "/orchestration/runs/%s/queue" % run_id)
+        self.assertEqual(status, 200, listed)
+        by_id = {row["id"]: row for row in listed["queue"]}
+        self.assertEqual(by_id[q1_id]["status"], "queued")
+        self.assertEqual(by_id[immediate_id]["status"], "queued")
+        self.assertEqual(by_id[q2_id]["status"], "cancelled")
+        self.assertEqual(by_id[coord_id]["status"], "cancelled")
+
+        for payload, expected in (
+                ({"target": dispatch_id, "mode": "later",
+                  "text": "bad"}, "bad_mode"),
+                ({"target": "worker", "mode": "queue",
+                  "text": "bad target"}, "bad_target"),
+                ({"target": "disp-missing", "mode": "queue",
+                  "text": "missing target"}, "target_not_found")):
+            status, error = send(payload)
+            self.assertIn(status, (400, 404), error)
+            self.assertEqual(error.get("code"), expected, error)
+        status, error = self.request(
+            "/orchestration/runs/%s/queue?status=bogus" % run_id)
+        self.assertEqual((status, error.get("code")), (400, "bad_status"))
+        status, error = self.request(
+            "/orchestration/runs/%s/queue/qmsg-missing" % run_id, "PATCH",
+            {"text": "missing"})
+        self.assertEqual((status, error.get("code")),
+                         (404, "message_not_found"))
+
+        deadline = time.time() + 45
+        transcript = {}
+        final = {}
+        while time.time() < deadline:
+            status, snap = self.request(
+                "/orchestration/runs/%s?diff=1" % run_id)
+            self.assertEqual(status, 200, snap)
+            qmap = {row["id"]: row for row in snap.get("queue") or []}
+            if (all(qmap.get(mid, {}).get("status") == "delivered"
+                    for mid in (q1_id, q3_id, immediate_id)) and
+                    len(snap.get("dispatches") or []) >= 4 and
+                    len([row for row in snap.get("dispatches") or []
+                         if row.get("status") in ("completed", "failed", "stopped")])
+                    >= 4):
+                final = snap
+                break
+            time.sleep(0.25)
+        self.assertTrue(final, "queued worker messages were not delivered")
+        status, transcript = self.request(
+            "/orchestration/runs/%s/transcript" % run_id)
+        self.assertEqual(status, 200, transcript)
+        queue_rows = {row["id"]: row for row in transcript.get("queue") or []}
+        self.assertEqual(queue_rows[q1_id]["status"], "delivered")
+        self.assertEqual(queue_rows[q3_id]["status"], "delivered")
+        self.assertEqual(queue_rows[immediate_id]["status"], "delivered")
+        self.assertEqual(queue_rows[q2_id]["status"], "cancelled")
+        self.assertEqual(queue_rows[coord_id]["status"], "cancelled")
+        self.assertEqual([row["order"] for row in transcript["queue"]],
+                         sorted(row["order"] for row in transcript["queue"]))
+        self.assertEqual(transcript.get("messageQueue"),
+                         transcript.get("queue"))
+        self.assertGreaterEqual(len(final["tasks"]), 4)
+        follow_tasks = [task for task in final["tasks"]
+                        if task.get("followupOfTaskId")]
+        self.assertTrue(follow_tasks)
+        self.assertTrue(all(task.get("keepOpen") for task in follow_tasks))
+        self.assertTrue(any("上一次 Worker 结果摘要" in
+                            (task.get("spec") or "")
+                            for task in follow_tasks))
+        kept_dispatches = [row for row in final["dispatches"]
+                           if row.get("keepOpen")]
+        self.assertTrue(kept_dispatches)
+        self.assertTrue(all(row.get("continuedFromDispatchId")
+                            for row in kept_dispatches))
+        self.assertTrue(any(row.get("continuedFromWorktree")
+                            for row in kept_dispatches))
+        self.assertTrue(any("keepOpen" in worker
+                            for worker in transcript.get("workers") or []))
+        self.assertTrue(any(row.get("keepOpen")
+                            for row in transcript.get("workers") or []))
+
+        last_message = queue_rows[q1_id]
+        last_dispatch_id = last_message.get("deliveredToDispatchId")
+        last_dispatch = next(
+            row for row in final["dispatches"] if row["id"] == last_dispatch_id)
+        self.assertTrue(last_dispatch.get("keepOpen"))
+        self.assertEqual(last_dispatch.get("deliveryMessageId"), q1_id)
+        status, last_code = self.request(
+            "/code/runs/%s" % last_dispatch["codeRunId"])
+        self.assertEqual(status, 200, last_code)
+        worktree_file = Path(last_code["run"]["worktree"]) / "out.txt"
+        lines = worktree_file.read_text("utf-8").splitlines()
+        self.assertEqual(lines[0], "first")
+        self.assertGreaterEqual(
+            len(lines), 4,
+            (lines, last_dispatch, last_code["run"].get("baseCommit"),
+             last_code["run"].get("diff"), final.get("dispatches")))
+        self.assertTrue(all(line == "continued" for line in lines[1:]))
+
+        status, conflict = self.request(
+            "/orchestration/runs/%s/queue/%s" % (run_id, q1_id), "PATCH",
+            {"text": "late edit"})
+        self.assertEqual((status, conflict.get("code")),
+                         (409, "message_already_delivered"))
+        status, conflict = self.request(
+            "/orchestration/runs/%s/queue/%s" % (run_id, q1_id), "DELETE")
+        self.assertEqual((status, conflict.get("code")),
+                         (409, "message_already_delivered"))
+        self.request("/orchestration/runs/%s" % run_id, "DELETE")
 
     def test_orchestration_race_propagates_permission_modes(self):
         repo = self.make_code_repo("orch-race-perm", {"README.md": "base\n"})
@@ -3919,6 +4208,281 @@ else:
         status, data = self.request("/events", "POST", {"agentId": "ext-missing", "kind": "skill"})
         self.assertEqual(status, 400)
         self.assertIn("unknown agentId", data["error"])
+
+
+class MessageQueueRecoveryTest(unittest.TestCase):
+    def test_coordinator_queue_restart_immediate_and_interrupt(self):
+        tmp = Path(tempfile.mkdtemp(prefix="ao-queue-recover-"))
+        state = tmp / "state"
+        state.mkdir()
+        repo = tmp / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        (repo / "README.md").write_text("base\n", encoding="utf-8")
+        session = secrets.token_hex(32)
+        (state / "browser-session.token").write_text(session + "\n")
+        (state / "browser-session.token").chmod(0o600)
+        (state / "providers.json").write_text("{}")
+        port = free_port()
+        base = "http://127.0.0.1:%d" % port
+        cli = str(ROOT / "scripts" / "orchctl.py")
+        marker_a = tmp / "coord-a.pid"
+        marker_b = tmp / "coord-b.pid"
+        coordinator = tmp / "queue-coordinator.py"
+        coordinator.write_text(
+            "import os, pathlib, subprocess, sys, time\n"
+            "ROOT = pathlib.Path(%r)\n" % str(tmp) +
+            "CLI = %r\n" % cli +
+            "PROMPT = os.environ.get('AGENT_OFFICE_PROMPT', '')\n"
+            "def run(*args):\n"
+            "    p = subprocess.run([sys.executable, CLI, *args], "
+            "capture_output=True, text=True)\n"
+            "    if p.returncode != 0: raise SystemExit(p.stderr or p.stdout)\n"
+            "    return p.stdout\n"
+            "if 'INT-REPLACEMENT' in PROMPT:\n"
+            "    (ROOT / 'interrupt-seen.txt').write_text('replacement\\n')\n"
+            "    run('say', '--text', 'interrupt replacement ran')\n"
+            "    run('finish', '--summary', 'interrupt done')\n"
+            "elif 'IMMEDIATE-COORD' in PROMPT:\n"
+            "    (ROOT / 'immediate-seen.txt').write_text('immediate\\n')\n"
+            "    run('say', '--text', 'immediate coordinator message ran')\n"
+            "    run('finish', '--summary', 'immediate done')\n"
+            "elif 'Q-RECOVERED-EDITED' in PROMPT:\n"
+            "    (ROOT / 'recovered-seen.txt').write_text('recovered\\n')\n"
+            "    run('say', '--text', 'recovered queued message ran')\n"
+            "    run('finish', '--summary', 'recovered queue done')\n"
+            "elif 'INT-FIRST' in PROMPT:\n"
+            "    (ROOT / 'coord-b.pid').write_text(str(os.getpid()))\n"
+            "    time.sleep(60)\n"
+            "    raise SystemExit(1)\n"
+            "else:\n"
+            "    (ROOT / 'coord-a.pid').write_text(str(os.getpid()))\n"
+            "    time.sleep(60)\n"
+            "    raise SystemExit(1)\n",
+            "utf-8")
+        env = dict(os.environ)
+        env.update({
+            "BRIDGE_STATE_DIR": str(state),
+            "BRIDGE_STATE": str(state / "bridge-state.json"),
+            "BRIDGE_PROVIDERS": str(state / "providers.json"),
+            "AGENT_OFFICE_BRIDGE_URL": base,
+        })
+
+        def request(path, method="GET", body=None, timeout=15):
+            data = None if body is None else json.dumps(body).encode("utf-8")
+            req = urllib.request.Request(
+                base + path, data=data, method=method,
+                headers={"Content-Type": "application/json",
+                         "Origin": "http://127.0.0.1:5173",
+                         "X-Agent-Office-Session": session})
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as res:
+                    raw = res.read().decode("utf-8")
+                    return res.status, json.loads(raw) if raw.startswith(("{", "[")) else raw
+            except urllib.error.HTTPError as exc:
+                raw = exc.read().decode("utf-8")
+                return exc.code, json.loads(raw) if raw.startswith(("{", "[")) else raw
+
+        def start_bridge():
+            proc = subprocess.Popen(
+                [sys.executable, "-I", str(BRIDGE), "--port", str(port)],
+                cwd=str(tmp), env=env, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+            deadline = time.time() + 30
+            while time.time() < deadline:
+                try:
+                    status, _ = request("/health")
+                    if status == 200:
+                        return proc
+                except Exception:
+                    pass
+                time.sleep(0.1)
+            proc.kill()
+            raise AssertionError("bridge did not start")
+
+        def wait_for(label, callback, timeout=30):
+            deadline = time.time() + timeout
+            last = None
+            while time.time() < deadline:
+                last = callback()
+                if last:
+                    return last
+                time.sleep(0.15)
+            raise AssertionError("timeout waiting for " + label)
+
+        proc = None
+        proc2 = None
+        pids = []
+        try:
+            proc = start_bridge()
+            status, workspace = request("/code/workspaces", "POST", {
+                "path": str(repo), "name": "Queue Recovery Repo"})
+            self.assertEqual(status, 201, workspace)
+            ws_id = workspace["workspace"]["id"]
+            status, created = request("/orchestration/runs", "POST", {
+                "objective": "recover queued coordinator message",
+                "workspaceId": ws_id,
+                "coordinatorCmd": "%s %s" % (
+                    shlex.quote(sys.executable),
+                    shlex.quote(str(coordinator))),
+                "coordinatorAgent": "fake-queue-coord",
+                "workerCmd": "true",
+            })
+            self.assertEqual(status, 201, created)
+            run_a = created["run"]["id"]
+            wait_for("first coordinator turn",
+                     lambda: marker_a.exists() and marker_a.read_text().strip())
+            pids.append(int(marker_a.read_text().strip()))
+
+            status, queued = request(
+                "/orchestration/runs/%s/send" % run_a, "POST", {
+                    "target": "coordinator", "mode": "queue",
+                    "text": "Q-RECOVERED before edit",
+                    "requestId": "recover-coord-queue",
+                })
+            self.assertEqual(status, 202, queued)
+            self.assertEqual(queued["message"]["status"], "queued")
+            q_id = queued["message"]["id"]
+            status, edited = request(
+                "/orchestration/runs/%s/queue/%s" % (run_a, q_id), "PATCH",
+                {"text": "Q-RECOVERED-EDITED after restart"})
+            self.assertEqual(status, 200, edited)
+            status, cancelled = request(
+                "/orchestration/runs/%s/send" % run_a, "POST", {
+                    "target": "coordinator", "mode": "queue",
+                    "text": "cancel before restart",
+                })
+            self.assertEqual(status, 202, cancelled)
+            cancel_id = cancelled["message"]["id"]
+            status, _ = request(
+                "/orchestration/runs/%s/queue/%s" % (run_a, cancel_id),
+                "DELETE")
+            self.assertEqual(status, 200)
+
+            proc.kill()
+            proc.wait(timeout=5)
+            proc = None
+            try:
+                os.kill(pids[-1], 9)
+            except OSError:
+                pass
+            proc2 = start_bridge()
+            wait_for(
+                "recovered coordinator delivery",
+                lambda: (
+                    lambda tr: (
+                        tr.get("run", {}).get("status") == "done" and
+                        next((row.get("status") for row in tr.get("queue", [])
+                              if row.get("id") == q_id), "") == "delivered"
+                    )
+                )(request(
+                    "/orchestration/runs/%s/transcript" % run_a)[1])
+                if (tmp / "recovered-seen.txt").exists() else False,
+                timeout=30)
+            status, transcript = request(
+                "/orchestration/runs/%s/transcript" % run_a)
+            self.assertEqual(status, 200, transcript)
+            queue = {row["id"]: row for row in transcript["queue"]}
+            self.assertEqual(queue[q_id]["status"], "delivered")
+            self.assertEqual(queue[q_id]["text"],
+                             "Q-RECOVERED-EDITED after restart")
+            self.assertEqual(queue[q_id]["editedAt"],
+                             edited["message"]["editedAt"])
+            self.assertEqual(queue[cancel_id]["status"], "cancelled")
+            self.assertNotIn("STALE-IMMEDIATE", json.dumps(
+                transcript["queue"], ensure_ascii=False))
+            self.assertEqual(transcript["run"]["status"], "done")
+            self.assertEqual(transcript["run"]["coordinatorError"], "")
+
+            # Immediate delivery wakes a completed coordinator.
+            status, immediate = request(
+                "/orchestration/runs/%s/send" % run_a, "POST", {
+                    "target": "coordinator", "mode": "immediate",
+                    "text": "IMMEDIATE-COORD wake now",
+                })
+            self.assertEqual(status, 202, immediate)
+            wait_for(
+                "immediate coordinator turn",
+                lambda: (
+                    lambda tr: (
+                        tr.get("run", {}).get("status") == "done" and
+                        next((row.get("status") for row in tr.get("queue", [])
+                              if row.get("id") == immediate["message"]["id"]),
+                             "") == "delivered"
+                    )
+                )(request(
+                    "/orchestration/runs/%s/transcript" % run_a)[1])
+                if (tmp / "immediate-seen.txt").exists() else False,
+                timeout=30)
+            status, transcript = request(
+                "/orchestration/runs/%s/transcript" % run_a)
+            self.assertEqual(status, 200, transcript)
+            immediate_row = next(
+                row for row in transcript["queue"]
+                if row["id"] == immediate["message"]["id"])
+            self.assertEqual(immediate_row["mode"], "immediate")
+            self.assertEqual(immediate_row["status"], "delivered")
+
+            # Interrupt stops the active coordinator process, then delivers the
+            # replacement instruction on the next turn with proof.
+            status, created_b = request("/orchestration/runs", "POST", {
+                "objective": "INT-FIRST wait for interrupt",
+                "workspaceId": ws_id,
+                "coordinatorCmd": "%s %s" % (
+                    shlex.quote(sys.executable),
+                    shlex.quote(str(coordinator))),
+                "coordinatorAgent": "fake-queue-coord",
+                "workerCmd": "true",
+            })
+            self.assertEqual(status, 201, created_b)
+            run_b = created_b["run"]["id"]
+            wait_for("interrupt target coordinator",
+                     lambda: marker_b.exists() and marker_b.read_text().strip())
+            target_pid = int(marker_b.read_text().strip())
+            pids.append(target_pid)
+            status, interrupted = request(
+                "/orchestration/runs/%s/send" % run_b, "POST", {
+                    "target": "coordinator", "mode": "interrupt",
+                    "text": "INT-REPLACEMENT do this instead",
+                }, timeout=20)
+            self.assertEqual(status, 202, interrupted)
+            self.assertTrue(interrupted.get("interrupted"), interrupted)
+            proof = interrupted.get("interruptProof") or {}
+            self.assertTrue(proof.get("confirmed"), proof)
+            wait_for("replacement coordinator turn",
+                     lambda: (tmp / "interrupt-seen.txt").exists(), timeout=30)
+            deadline = time.time() + 20
+            final_b = None
+            while time.time() < deadline:
+                _, final_b = request(
+                    "/orchestration/runs/%s/transcript" % run_b)
+                if final_b["run"].get("status") == "done":
+                    break
+                time.sleep(0.15)
+            self.assertEqual(final_b["run"].get("status"), "done", final_b["run"])
+            self.assertEqual(final_b["run"].get("coordinatorError"), "")
+            row = next(row for row in final_b["queue"]
+                       if row["id"] == interrupted["message"]["id"])
+            self.assertEqual(row["status"], "delivered")
+            self.assertEqual(row["mode"], "interrupt")
+            self.assertTrue((row.get("interruptProof") or {}).get("confirmed"))
+            with self.assertRaises(OSError):
+                os.kill(target_pid, 0)
+        finally:
+            for timed in (proc, proc2):
+                if timed is not None:
+                    timed.kill()
+                    try:
+                        timed.wait(timeout=5)
+                    except Exception:
+                        pass
+            for pid in pids:
+                try:
+                    os.kill(pid, 9)
+                except OSError:
+                    pass
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 class CoordinatorRecoveryTest(unittest.TestCase):
