@@ -999,9 +999,9 @@ class CodeWorkspaceStore:
             permission = "auto" if str(body.get("permission") or "") == "auto" else "review"
             timeout = body.get("timeout")
             try:
-                timeout = max(30, min(3600, float(timeout or 1200)))
+                timeout = max(30, min(3600, float(timeout or 2400)))
             except (TypeError, ValueError):
-                timeout = 1200
+                timeout = 2400
             base_branch = _safe_branch_name(
                 body.get("baseBranch") or body.get("base_branch"))
             setup_command = _text(body.get("setupCommand"), 4000)

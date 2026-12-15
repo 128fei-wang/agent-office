@@ -3671,7 +3671,7 @@ def _start_orchestration_worker(dispatch, base_url=""):
         # bridge enforces the same expectedPaths scope after the continuation.
         "expectedPaths": [] if dispatch.get("keepOpen") else (
             dispatch.get("expectedPaths") or run.get("allowedPaths") or []),
-        "timeout": dispatch.get("timeout") or run.get("timeout") or 1200,
+        "timeout": dispatch.get("timeout") or run.get("timeout") or 2400,
         "parentRunId": parent_code_run_id or str(
             private.get("continuedFromCodeRunId") or ""),
         "env": {
@@ -4230,7 +4230,7 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
             "handoffTokenBudget": recorded.get("budgetTokens"),
             "expectedPaths": dispatch.get("expectedPaths") or [],
             "allowedTools": dispatch.get("allowedTools") or [],
-            "timeout": dispatch.get("timeout") or run.get("timeout") or 1200,
+            "timeout": dispatch.get("timeout") or run.get("timeout") or 2400,
             "testCommand": dispatch.get("testCommand") or run.get("testCommand") or "",
             "setupCommand": dispatch.get("setupCommand") or run.get("setupCommand") or "",
             "setupMode": dispatch.get("setupMode") or "run",

@@ -513,7 +513,7 @@ class OrchestrationStore:
                 "base": _text(body.get("base"), 120),
                 "allowedPaths": _list(body.get("allowedPaths")),
                 "allowedTools": _list(body.get("allowedTools")),
-                "timeout": max(30, min(3600, int(body.get("timeout") or 1200))),
+                "timeout": max(30, min(3600, int(body.get("timeout") or 2400))),
                 "concurrency": concurrency,
                 "maxWorkers": concurrency,
                 "auto": False,
@@ -1139,7 +1139,7 @@ class OrchestrationStore:
             "allowedTools": _list(body.get("allowedTools")) or
                             list(run.get("allowedTools") or []),
             "toolCalls": [],
-            "timeout": int(body.get("timeout") or run.get("timeout") or 1200),
+            "timeout": int(body.get("timeout") or run.get("timeout") or 2400),
             "agentName": _text(body.get("agentName"), 80) or run["agentName"],
             "agentCmd": agent_cmd,
             "executor": body.get("executor") or run["executor"],
