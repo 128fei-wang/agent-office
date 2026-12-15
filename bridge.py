@@ -2279,7 +2279,15 @@ def accept_orchestration_task(task_id, dispatch_id="", body=None):
             code_run = CODE_WORKSPACES.get_run(winner_code_run_id)
             runner_id = str(code_run.get("runnerRunId") or "")
             status = str(code_run.get("status") or "")
-            if runner_id and status == "waiting_approval":
+            folder_project = (
+                code_run.get("projectMode") == "folder" or
+                code_run.get("worktreeMode") == "folder")
+            if folder_project:
+                base_merge = {
+                    "ok": True, "skipped": True,
+                    "reason": "folder projects run in place; no Git merge",
+                }
+            elif runner_id and status == "waiting_approval":
                 code, payload = merge_run(runner_id)
                 if code != 200:
                     return (code if code in (400, 403, 404, 409) else 500), {
@@ -2299,7 +2307,12 @@ def accept_orchestration_task(task_id, dispatch_id="", body=None):
     if winner_code_run_id and CODE_WORKSPACES:
         try:
             code_run = CODE_WORKSPACES.get_run(winner_code_run_id)
-            if code_run.get("baseMergedAt"):
+            folder_project = (
+                code_run.get("projectMode") == "folder" or
+                code_run.get("worktreeMode") == "folder")
+            if folder_project:
+                merged_to_base = False
+            elif code_run.get("baseMergedAt"):
                 merged_to_base = True
                 merge_commit = str(code_run.get("mergeCommit") or merge_commit)
                 base_merge = {
@@ -2350,6 +2363,7 @@ ORCH_DISPATCH_PAYLOAD_KEYS = (
     "agentCmd", "agentName", "executor", "providerId", "provider",
     "model", "effort", "permissionMode", "base", "baseBranch",
     "setupCommand", "setupMode", "setupKey", "worktreeMode",
+    "readinessCommand", "readinessTimeout",
     "worktree", "worktreePath", "reuseWorktreePath", "branch",
     "reuseWorktree", "reuseFromDispatchId", "reuseFromCodeRunId",
     "parentDispatchId", "parentWorktree", "testCommand", "expectedPaths",
@@ -2369,6 +2383,174 @@ def _dispatch_payload_from_body(body):
             continue
         payload[key] = value
     return payload
+
+
+def _normalize_group_items(body):
+    body = body if isinstance(body, dict) else {}
+    raw = body.get("tasks", body.get("taskIds"))
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return None, ("tasks must contain 2-4 task ids or dispatch specs",
+                      "bad_group_size")
+    if len(raw) < 2 or len(raw) > 4:
+        return None, ("start-group accepts 2-4 workers",
+                      "bad_group_size")
+    items = []
+    seen = set()
+    for entry in raw:
+        if isinstance(entry, dict):
+            item = dict(entry)
+            task_id = str(
+                item.pop("taskId", item.pop("id", "")) or "").strip()
+        else:
+            task_id = str(entry or "").strip()
+            item = {}
+        if not task_id:
+            return None, ("every start-group item requires a taskId",
+                          "task_required")
+        if task_id in seen:
+            return None, ("duplicate task in start-group: " + task_id,
+                          "duplicate_task")
+        seen.add(task_id)
+        items.append((task_id, item))
+    return items, None
+
+
+def _start_group_response(run_id, body, base_url=""):
+    """Create and start/queue 2-4 dispatches without silently dropping any."""
+    run = ORCHESTRATION._run(run_id) if ORCHESTRATION else None
+    if not run:
+        return 404, {"error": "run not found", "code": "not_found"}
+    items, error = _normalize_group_items(body)
+    if error:
+        return 400, {"error": error[0], "code": error[1]}
+    try:
+        limit = max(1, min(4, int(run.get("concurrency") or 4)))
+    except (TypeError, ValueError):
+        limit = 4
+    shared = _dispatch_payload_from_body(body)
+    workspace = {}
+    if CODE_WORKSPACES:
+        try:
+            workspace = CODE_WORKSPACES.get_workspace(
+                run.get("workspaceId") or "") or {}
+        except Exception:
+            workspace = {}
+    project_mode = (
+        "folder" if workspace.get("projectMode") == "folder" else "git")
+    project_worktree = (
+        str(workspace.get("path") or "") if project_mode == "folder" else "")
+    tasks = ORCHESTRATION.tasks_for_run(run_id)
+    by_id = {task.get("id"): task for task in tasks}
+    results = []
+    accepted = started = queued = failed = 0
+    for task_id, specific in items:
+        task = by_id.get(task_id)
+        if not task:
+            failed += 1
+            results.append({
+                "taskId": task_id, "ok": False, "status": "rejected",
+                "code": "not_found",
+                "error": "task not found in this run",
+            })
+            continue
+        if task.get("gateOpen"):
+            failed += 1
+            results.append({
+                "taskId": task_id, "ok": False, "status": "rejected",
+                "code": "gate_open",
+                "error": "task has an open gate",
+            })
+            continue
+        if task.get("status") in ("done", "dispatched", "racing"):
+            failed += 1
+            results.append({
+                "taskId": task_id, "ok": False, "status": "rejected",
+                "code": "task_not_ready",
+                "error": "task is not ready for a dispatch",
+            })
+            continue
+        unmet = [
+            dep for dep in (task.get("deps") or [])
+            if (by_id.get(dep) or {}).get("status") != "done"
+        ]
+        if unmet:
+            failed += 1
+            results.append({
+                "taskId": task_id, "ok": False, "status": "rejected",
+                "code": "dependencies_not_ready",
+                "error": "dependencies are not accepted yet",
+                "unmetDependencies": unmet,
+            })
+            continue
+        payload = dict(shared)
+        for key in ORCH_DISPATCH_PAYLOAD_KEYS:
+            if key in specific:
+                value = specific.get(key)
+                if value is not None and value != "":
+                    payload[key] = value
+        if project_mode == "folder":
+            payload["projectMode"] = "folder"
+            payload["worktreeMode"] = "folder"
+            if project_worktree:
+                payload["projectWorktree"] = project_worktree
+        try:
+            dispatch = ORCHESTRATION.create_dispatch(
+                task_id, payload, slot_limit=limit, queue_for_slot=True)
+        except orchestration_module.OrchestrationError as exc:
+            failed += 1
+            results.append({
+                "taskId": task_id, "ok": False, "status": "rejected",
+                "code": exc.code, "error": str(exc)[:500],
+            })
+            continue
+        if dispatch.get("queuedForSlot"):
+            queued += 1
+            accepted += 1
+            results.append({
+                "taskId": task_id, "ok": True, "status": "queued",
+                "queued": True, "queuePosition": dispatch.get("queuePosition") or 0,
+                "reason": dispatch.get("queueReason") or "concurrency_limit",
+                "code": "concurrency_limit",
+                "dispatch": dispatch,
+            })
+            continue
+        try:
+            _start_orchestration_worker(dispatch, base_url)
+        except Exception as exc:
+            _, failure = _record_orchestration_start_failure(dispatch, exc)
+            failed += 1
+            live = ORCHESTRATION._dispatch(dispatch["id"]) or dispatch
+            results.append({
+                "taskId": task_id, "ok": False, "status": "failed",
+                "code": failure.get("code") or "worker_start_failed",
+                "failedStage": failure.get("failedStage") or "worker_start",
+                "error": failure.get("error") or str(exc)[:500],
+                "details": failure.get("details") or {},
+                "dispatch": ORCHESTRATION.public_dispatch(live),
+            })
+            continue
+        started += 1
+        accepted += 1
+        live = ORCHESTRATION._dispatch(dispatch["id"]) or dispatch
+        results.append({
+            "taskId": task_id, "ok": True,
+            "status": live.get("status") or "running",
+            "dispatch": ORCHESTRATION.public_dispatch(live),
+        })
+    payload = {
+        "ok": accepted > 0,
+        "runId": run_id,
+        "concurrency": limit,
+        "requestedCount": len(items),
+        "acceptedCount": accepted,
+        "startedCount": started,
+        "queuedCount": queued,
+        "failedCount": failed,
+        "results": results,
+    }
+    return (201 if accepted else 409), payload
 
 
 def _orchestration_start_failure_stage(exc):
@@ -2393,6 +2575,12 @@ def _orchestration_start_failure_stage(exc):
         "parent_worktree_missing": "worktree_child",
         "bad_model": "agent_options",
         "bad_effort": "agent_options",
+        "bad_readiness_timeout": "readiness",
+        "readiness_failed": "readiness",
+        "readiness_timeout": "readiness",
+        "folder_no_worktree": "worktree",
+        "folder_not_writable": "workspace",
+        "folder_unreadable": "workspace",
     }.get(code, "worker_start")
 
 
@@ -2458,9 +2646,22 @@ def _start_orchestration_worker(dispatch, base_url=""):
         raise ValueError("orchestration run or task not found")
     if run.get("executor") == "cli" and not dispatch.get("agentCmd"):
         raise ValueError("worker command is required for CLI workers")
+    workspace = {}
+    try:
+        workspace = CODE_WORKSPACES.get_workspace(run.get("workspaceId") or "") or {}
+    except Exception:
+        workspace = {}
+    project_mode = (
+        "folder" if workspace.get("projectMode") == "folder" else "git")
     worktree_mode = str(
         private.get("worktreeMode") or "").strip().lower()
-    if worktree_mode not in ("new-top-level", "new-child", "reuse"):
+    if project_mode == "folder":
+        worktree_mode = "folder"
+    elif worktree_mode == "folder":
+        raise code_workspace_module.CodeWorkspaceError(
+            "worktreeMode folder requires a folder project",
+            "bad_worktree_mode", 409, stage="worktree")
+    elif worktree_mode not in ("new-top-level", "new-child", "reuse"):
         if (private.get("reuseWorktree") or private.get("requestedWorktree") or
                 private.get("reuseBranch") or
                 private.get("reuseFromDispatchId") or
@@ -2483,9 +2684,17 @@ def _start_orchestration_worker(dispatch, base_url=""):
         private.get("setupMode") or task.get("setupMode") or
         run.get("setupMode") or "run")
     setup_key = str(private.get("setupKey") or private.get("id") or "")
+    readiness_command = (
+        private.get("readinessCommand") or task.get("readinessCommand") or
+        run.get("readinessCommand") or "")
+    readiness_timeout = (
+        private.get("readinessTimeout") or task.get("readinessTimeout") or
+        run.get("readinessTimeout") or orchestration_module.DEFAULT_READINESS_TIMEOUT)
     parent_worktree, parent_code_run_id = _orchestration_parent_worktree(private)
     placement = {}
-    if worktree_mode == "reuse":
+    if project_mode == "folder":
+        placement.update({"worktreeMode": "folder", "projectMode": "folder"})
+    elif worktree_mode == "reuse":
         requested_worktree = str(private.get("requestedWorktree") or "")
         reuse_from_code_run_id = str(private.get("reuseFromCodeRunId") or "")
         reuse_from_dispatch_id = str(private.get("reuseFromDispatchId") or "")
@@ -2535,7 +2744,7 @@ def _start_orchestration_worker(dispatch, base_url=""):
     if (not base and not private.get("keepOpen") and
             not private.get("continuedFromDispatchId") and
             not private.get("parentDispatchId") and
-            worktree_mode != "reuse"):
+            worktree_mode != "reuse" and project_mode != "folder"):
         dep_base = _orchestration_dep_base(run, task)
         if dep_base:
             base = dep_base
@@ -2548,10 +2757,13 @@ def _start_orchestration_worker(dispatch, base_url=""):
         "provider": provider_id,
         "model": model,
         "effort": effort,
+        "projectMode": project_mode,
         "baseBranch": base_branch,
         "setupCommand": setup_command,
         "setupMode": setup_mode,
         "setupKey": setup_key,
+        "readinessCommand": readiness_command,
+        "readinessTimeout": readiness_timeout,
         "permission": "review",
         "permissionMode": orchestration_module._effective_permission_mode(private),
         "testCommand": dispatch.get("testCommand") or run.get("testCommand") or "",
@@ -2577,6 +2789,16 @@ def _start_orchestration_worker(dispatch, base_url=""):
     try:
         code_run = CODE_WORKSPACES.start_run(run["workspaceId"], body)
     except Exception as exc:
+        if project_mode == "folder":
+            details = getattr(exc, "details", None)
+            if not isinstance(details, dict):
+                details = {}
+                try:
+                    exc.details = details
+                except Exception:
+                    pass
+            details.setdefault("projectMode", "folder")
+            details.setdefault("worktreeMode", "folder")
         _record_orchestration_start_failure(private, exc)
         raise
     ORCHESTRATION.attach_code_run(dispatch["id"], code_run)
@@ -2806,6 +3028,9 @@ def _send_to_worker(run_id, body, base_url):
             "setupCommand": dispatch.get("setupCommand") or "",
             "setupMode": dispatch.get("setupMode") or "run",
             "setupKey": dispatch.get("setupKey") or "",
+            "readinessCommand": dispatch.get("readinessCommand") or "",
+            "readinessTimeout": dispatch.get("readinessTimeout") or
+                                 orchestration_module.DEFAULT_READINESS_TIMEOUT,
         }
         try:
             new_dispatch = ORCHESTRATION.create_dispatch(task["id"], payload)
@@ -2831,10 +3056,10 @@ def _send_to_worker(run_id, body, base_url):
                      "code": "dispatch_superseded"}
     run = ORCHESTRATION._run(run_id) or {}
     try:
-        limit = max(1, min(4, int(run.get("concurrency") or 2)))
+        limit = max(1, min(4, int(run.get("concurrency") or 4)))
     except (TypeError, ValueError):
-        limit = 2
-    active_rows = ORCHESTRATION.active_dispatches(run_id)
+        limit = 4
+    active_rows = ORCHESTRATION.occupying_dispatches(run_id)
     if len(active_rows) >= limit:
         return 409, {"error": "active worker limit reached (%d)" % limit,
                      "code": "concurrency_limit",
@@ -2858,6 +3083,9 @@ def _send_to_worker(run_id, body, base_url):
             "providerId": dispatch.get("providerId") or "",
             "setupCommand": dispatch.get("setupCommand") or "",
             "setupMode": dispatch.get("setupMode") or "run",
+            "readinessCommand": dispatch.get("readinessCommand") or "",
+            "readinessTimeout": dispatch.get("readinessTimeout") or
+                                 orchestration_module.DEFAULT_READINESS_TIMEOUT,
         })
         payload = {
             "agentName": dispatch.get("agentName"),
@@ -2874,6 +3102,9 @@ def _send_to_worker(run_id, body, base_url):
             "setupCommand": dispatch.get("setupCommand") or "",
             "setupMode": dispatch.get("setupMode") or "run",
             "setupKey": dispatch.get("setupKey") or "",
+            "readinessCommand": dispatch.get("readinessCommand") or "",
+            "readinessTimeout": dispatch.get("readinessTimeout") or
+                                 orchestration_module.DEFAULT_READINESS_TIMEOUT,
         }
         new_dispatch = ORCHESTRATION.create_dispatch(follow["id"], payload)
         _start_orchestration_worker(new_dispatch, base_url)
@@ -2980,10 +3211,10 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
     if not message:
         return None
     try:
-        limit = max(1, min(4, int(run.get("concurrency") or 2)))
+        limit = max(1, min(4, int(run.get("concurrency") or 4)))
     except (TypeError, ValueError):
         limit = 2
-    active = ORCHESTRATION.active_dispatches(run_id)
+    active = ORCHESTRATION.occupying_dispatches(run_id)
     if len(active) >= limit:
         deferred = ORCHESTRATION.defer_queue_message(
             run_id, message["id"],
@@ -3019,6 +3250,11 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
             "providerId": dispatch.get("providerId") or run.get("providerId") or "",
             "setupCommand": dispatch.get("setupCommand") or run.get("setupCommand") or "",
             "setupMode": dispatch.get("setupMode") or "run",
+            "readinessCommand": dispatch.get("readinessCommand") or
+                                run.get("readinessCommand") or "",
+            "readinessTimeout": dispatch.get("readinessTimeout") or
+                                run.get("readinessTimeout") or
+                                orchestration_module.DEFAULT_READINESS_TIMEOUT,
         },
         "dispatch": {
             "agentName": dispatch.get("agentName") or run.get("agentName") or "worker",
@@ -3035,6 +3271,11 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
             "setupCommand": dispatch.get("setupCommand") or run.get("setupCommand") or "",
             "setupMode": dispatch.get("setupMode") or "run",
             "setupKey": dispatch.get("setupKey") or dispatch["id"],
+            "readinessCommand": dispatch.get("readinessCommand") or
+                                run.get("readinessCommand") or "",
+            "readinessTimeout": dispatch.get("readinessTimeout") or
+                                run.get("readinessTimeout") or
+                                orchestration_module.DEFAULT_READINESS_TIMEOUT,
             "base": base,
             "keepOpen": True,
             "continuedFromDispatchId": dispatch["id"],
@@ -3562,6 +3803,7 @@ def _orchestration_tick():
         for dispatch in list(ORCHESTRATION.active_dispatches(run["id"])):
             if dispatch.get("codeRunId"):
                 _orchestration_settle(dispatch)
+        _drain_queued_dispatches(run, base_url)
         _resume_worker_queue_deliveries(run["id"], base_url)
         terminal_dispatches = [
             dispatch for dispatch in ORCHESTRATION._all_dispatches()
@@ -3584,8 +3826,8 @@ def _orchestration_tick():
         if run.get("status") != "running" or not run.get("auto"):
             continue
         while True:
-            active = len(ORCHESTRATION.active_dispatches(run["id"]))
-            if active >= int(run.get("concurrency") or 2):
+            active = len(ORCHESTRATION.occupying_dispatches(run["id"]))
+            if active >= int(run.get("concurrency") or 4):
                 break
             ready = ORCHESTRATION.ready_tasks(run["id"])
             if not ready:
@@ -3613,6 +3855,26 @@ def _orchestration_tick():
                         "body": str(exc)[:1000],
                     })
                 break
+
+
+def _drain_queued_dispatches(run, base_url=""):
+    """Start persisted start-group dispatches in queue order as slots free."""
+    if not ORCHESTRATION or not run:
+        return
+    run_id = run.get("id") or ""
+    while True:
+        queued = ORCHESTRATION.queued_dispatches(run_id)
+        if not queued:
+            return
+        claimed = ORCHESTRATION.claim_queued_dispatch(queued[0]["id"])
+        if not claimed:
+            return
+        try:
+            _start_orchestration_worker(
+                claimed, base_url or BRIDGE_BASE_URL or "http://127.0.0.1:8787")
+        except Exception as exc:
+            _record_orchestration_start_failure(claimed, exc)
+            continue
 
 
 def _orchestration_loop():
@@ -3768,13 +4030,21 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "  python3 " + cli + " run-current\n"
         "  python3 " + cli + " state\n"
         "  python3 " + cli + " inbox\n"
-        "  python3 " + cli + " task-add --title \"标题\" --spec \"规格与验收\"\n"
+        "  python3 " + cli + " task-add --title \"标题\" --spec \"规格与验收\""
+        " [--model <name> --effort low|medium|high|xhigh|max]"
+        " [--base-branch <branch> --setup-command <cmd>]"
+        " [--readiness-command <cmd> --readiness-timeout <秒>]\n"
         "    （规格较长或含引号/换行时，先写到一个临时文件，再用 --spec-file /tmp/spec.txt）\n"
         "  python3 " + cli + " task-cancel --task <taskId> --reason \"原因\"\n"
         "  python3 " + cli + " dispatch --task <taskId> [--permission-mode supervised|auto-edits|auto|full]"
         " [--model <name> --effort low|medium|high|xhigh|max]"
         " [--base-branch <branch> --setup-command <cmd>]"
-        " [--worktree-mode new-top-level|new-child|reuse] [--reuse-from-dispatch <id>]\n"
+        " [--worktree-mode new-top-level|new-child|reuse] [--reuse-from-dispatch <id>]"
+        " [--readiness-command <cmd> --readiness-timeout <秒>]\n"
+        "  python3 " + cli + " start-group --tasks <taskId,taskId> [--specs JSON] [共享 dispatch 选项]\n"
+        "    （批量启动 2–4 个 worker；服务端并发默认上限 4，超限项按 queuePosition 排队）\n"
+        "  python3 " + cli + " agent-list [--agent <id>] [--refresh]\n"
+        "  python3 " + cli + " workspace-list\n"
         "  python3 " + cli + " accept --task <taskId>\n"
         "  python3 " + cli + " retry --task <taskId>\n"
         "  python3 " + cli + " stop --dispatch <dispatchId>\n"
@@ -3797,13 +4067,17 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "  " + str(run.get("agentCmd") or "")[:2000] + "\n\n"
         "规则：\n"
         "1. 你的最终回复文本用户看不到；要对用户说话必须调用 say 或 finish。\n"
-        "2. 每次只派必要的任务，默认最多 2 个 worker 同时跑；如果任务很少，一个就够。\n"
+        "2. 每次只派必要的任务；并发默认上限 4。单个 dispatch 超限会 409 拒绝，"
+        "需要同时启动 2–4 个时用 start-group，超限项会入队（queuedForSlot/queuePosition），不要静默丢任务；"
+        "readiness 失败会标记 readinessStatus/failedStage=readiness。\n"
         "3. 先 task-list 看现有任务。同一件事不要重复建任务；用 task-add 创建任务（依赖用 task-list 里的 task id），"
-        "然后立刻 dispatch，dispatch 完就结束本轮，不要 sleep 等待 worker。worker 完成/失败/提问后系统会再次唤醒你。\n"
+        "然后立刻 dispatch 或 start-group，派完就结束本轮，不要 sleep 等待 worker。"
+        "worker 完成/失败/提问后系统会再次唤醒你。\n"
         "4. 收到 worker 完成：先 inbox 看 diff/测试，再 accept 或 retry。accept 会提交 worker 分支并自动尝试合入项目当前分支，"
         "返回 baseMerge 与 mergedToBase：只有 mergedToBase=true 才能说“已合入项目”；"
         "若 mergedToBase=false，如实说明任务已验收但未合入及 baseMerge.code（例如 worktree_dirty/merge_conflict），"
         "不要谎称合入，也不要把 mergeCommit（worker 分支提交）说成已合入项目。"
+        "folder 项目原地运行，不创建 worktree、不接受 Git 分支或合并（baseMerge.skipped=true），禁止 push/PR。"
         "需要补充/纠偏时用 send --dispatch <id> --text \"…\"：已结束的 worker 会带着原任务上下文开一个 follow-up 任务；"
         "仍在运行的 worker 加 --interrupt 会先证明停止再带着你的指令重开。"
         "排队消息可由用户或你编辑、撤回、立即发送；只对 queued 状态有效，已投递消息不可修改。"
@@ -6863,6 +7137,14 @@ def merge_run(run_id):
         return 503, {"error": "run database is not available", "code": "no_db"}
     if not runner_module:
         return 503, {"error": "runner module is not available", "code": "no_runner"}
+    if CODE_WORKSPACES:
+        code_run = CODE_WORKSPACES.find_by_runner_run(run_id)
+        if code_run and (code_run.get("projectMode") == "folder" or
+                         code_run.get("worktreeMode") == "folder"):
+            return 409, {
+                "error": "folder projects run in place and do not support Git commits",
+                "code": "folder_not_git",
+            }
     db_path = agentdb.default_db_path(STATE_DIR)
     if not db_path.exists():
         return 404, {"error": "no run database", "code": "no_db"}
@@ -6943,6 +7225,12 @@ def merge_code_run_to_base(run_id):
         return exc.status, {"error": str(exc), "code": exc.code}
     if run.get("baseMergedAt"):
         return 200, {"ok": True, "already": True, "run": run}
+    if (run.get("projectMode") == "folder" or
+            run.get("worktreeMode") == "folder"):
+        return 409, {
+            "error": "folder projects run in place; there is no Git branch to merge",
+            "code": "folder_not_git",
+        }
     if run.get("status") != "done":
         return 409, {"error": "accept/commit the run before merging",
                      "code": "run_not_committed"}
@@ -8054,6 +8342,7 @@ class Handler(BaseHTTPRequestHandler):
                 for key in (
                         "model", "effort", "providerId", "provider",
                         "baseBranch", "setupCommand", "setupMode",
+                        "readinessCommand", "readinessTimeout",
                         "parentDispatchId"):
                     if key in body:
                         task_payload[key] = body.get(key)
@@ -8226,6 +8515,70 @@ class Handler(BaseHTTPRequestHandler):
                 task = ORCHESTRATION.cancel_task(task_id, body.get("reason") or "")
                 reply(200, {"task": task})
                 return
+            if action == "start-group":
+                code, payload = _start_group_response(
+                    run_id, body, self.base_url())
+                reply(code, payload)
+                return
+            if action == "agent-list":
+                if not local_agents:
+                    reply(503, {"error": "local agent tools are not installed",
+                                "code": "system_tools_missing"})
+                    return
+                requested_agent = str(
+                    body.get("agent") or body.get("agentId") or "").strip()
+                force = str(
+                    body.get("refresh") or body.get("force") or "").lower() in (
+                        "1", "true", "yes")
+                if requested_agent:
+                    probe = local_agents.probe_agent(
+                        requested_agent, force=force)
+                    if not probe.get("found"):
+                        reply(404, {
+                            "error": probe.get("reason") or
+                                     "local agent not found",
+                            "code": "local_agent_missing",
+                            "agent": probe,
+                        })
+                        return
+                    if not probe.get("available"):
+                        reply(503, {
+                            "error": probe.get("reason") or
+                                     "local agent is unavailable",
+                            "code": "local_agent_unavailable",
+                            "agent": probe,
+                        })
+                        return
+                    reply(200, {"ok": True, "agent": probe})
+                    return
+                summary = local_agents.summary(force=force)
+                reply(200, {"ok": True, **summary})
+                return
+            if action == "workspace-list":
+                if not CODE_WORKSPACES:
+                    reply(503, {"error": "Code Workspace is not available",
+                                "code": "no_code_workspace"})
+                    return
+                reply(200, {"workspaces": CODE_WORKSPACES.list_workspaces()})
+                return
+            if action == "workspace-add":
+                if not CODE_WORKSPACES:
+                    reply(503, {"error": "Code Workspace is not available",
+                                "code": "no_code_workspace"})
+                    return
+                try:
+                    workspace = CODE_WORKSPACES.add_workspace(
+                        body.get("path"), body.get("name"),
+                        project_mode=(body.get("projectMode") or
+                                      body.get("mode") or ""))
+                except code_workspace_module.CodeWorkspaceError as exc:
+                    reply(exc.status, {
+                        "error": str(exc), "code": exc.code,
+                        "failedStage": getattr(exc, "stage", ""),
+                    })
+                    return
+                reply(201, {"workspace": workspace})
+                return
             if action == "dispatch":
                 task_id = str(body.get("taskId") or "").strip()
                 if not task_id:
@@ -8237,19 +8590,22 @@ class Handler(BaseHTTPRequestHandler):
                                     "code": "not_found"}, 404)
                     return
                 try:
-                    limit = max(1, min(4, int(run.get("concurrency") or 2)))
+                    limit = max(1, min(4, int(run.get("concurrency") or 4)))
                 except (TypeError, ValueError):
-                    limit = 2
-                active_rows = ORCHESTRATION.active_dispatches(run_id)
-                if len(active_rows) >= limit:
-                    self.send_json({
-                        "error": "active worker limit reached (%d)" % limit,
-                        "code": "concurrency_limit",
-                        "activeDispatches": [d["id"] for d in active_rows],
-                    }, 409)
-                    return
+                    limit = 4
                 payload = _dispatch_payload_from_body(body)
-                dispatch = ORCHESTRATION.create_dispatch(task_id, payload)
+                try:
+                    dispatch = ORCHESTRATION.create_dispatch(
+                        task_id, payload, slot_limit=limit,
+                        queue_for_slot=False)
+                except orchestration_module.OrchestrationError as exc:
+                    error_payload = {"error": str(exc), "code": exc.code}
+                    if exc.code == "concurrency_limit":
+                        error_payload["activeDispatches"] = [
+                            d["id"] for d in
+                            ORCHESTRATION.occupying_dispatches(run_id)]
+                    reply(exc.status, error_payload)
+                    return
                 try:
                     _start_orchestration_worker(dispatch, self.base_url())
                 except Exception as exc:
@@ -8331,6 +8687,7 @@ class Handler(BaseHTTPRequestHandler):
                         "startFailures": d.get("startFailures") or 0,
                         "circuitBroken": bool(d.get("circuitBroken")),
                         "failedStage": d.get("failedStage") or "",
+                        "projectMode": public.get("projectMode") or "git",
                         "branch": d.get("branch") or "",
                         "worktree": d.get("worktree") or "",
                         "worktreeMode": public.get("worktreeMode") or "new-top-level",
@@ -8355,6 +8712,19 @@ class Handler(BaseHTTPRequestHandler):
                         "setupExitCode": public.get("setupExitCode"),
                         "setupError": public.get("setupError") or "",
                         "setupLog": public.get("setupLog") or "",
+                        "readinessCommand": public.get("readinessCommand") or "",
+                        "readinessTimeout": public.get("readinessTimeout"),
+                        "readinessStatus": public.get("readinessStatus") or
+                                           "not_configured",
+                        "readinessReady": bool(public.get("readinessReady")),
+                        "readinessProbed": bool(public.get("readinessProbed")),
+                        "readinessExitCode": public.get("readinessExitCode"),
+                        "readinessOutput": public.get("readinessOutput") or "",
+                        "readinessError": public.get("readinessError") or "",
+                        "readinessLog": public.get("readinessLog") or "",
+                        "queuedForSlot": bool(public.get("queuedForSlot")),
+                        "queueReason": public.get("queueReason") or "",
+                        "queuePosition": public.get("queuePosition") or 0,
                         "error": (d.get("error") or "")[:400],
                         "liveness": _dispatch_liveness(d),
                         "observation": _worker_observation(d),
@@ -8385,6 +8755,7 @@ class Handler(BaseHTTPRequestHandler):
                             "effortApplied": bool(code_run.get("effortApplied")),
                             "runtimeOptions": code_run.get("runtimeOptions") or {},
                             "modelNote": code_run.get("modelNote") or "",
+                            "projectMode": code_run.get("projectMode") or "git",
                             "baseBranch": code_run.get("baseBranch") or "",
                             "worktreeMode": code_run.get("worktreeMode") or "",
                             "worktreeReused": bool(code_run.get("worktreeReused")),
@@ -8400,6 +8771,16 @@ class Handler(BaseHTTPRequestHandler):
                             "setupOutput": code_run.get("setupOutput") or "",
                             "setupError": code_run.get("setupError") or "",
                             "setupLog": code_run.get("setupLog") or "",
+                            "readinessCommand": code_run.get("readinessCommand") or "",
+                            "readinessTimeout": code_run.get("readinessTimeout"),
+                            "readinessStatus": code_run.get("readinessStatus") or
+                                               "not_configured",
+                            "readinessReady": bool(code_run.get("readinessReady")),
+                            "readinessProbed": bool(code_run.get("readinessProbed")),
+                            "readinessExitCode": code_run.get("readinessExitCode"),
+                            "readinessOutput": code_run.get("readinessOutput") or "",
+                            "readinessError": code_run.get("readinessError") or "",
+                            "readinessLog": code_run.get("readinessLog") or "",
                             "diffStat": code_run.get("diffStat") or "",
                             "failReason": code_run.get("failReason") or "",
                             "reviewReason": code_run.get("reviewReason") or "",
@@ -8480,6 +8861,11 @@ class Handler(BaseHTTPRequestHandler):
             parts = [part for part in path.split("/") if part]
             if len(parts) >= 3 and parts[1] == "runs":
                 run_id = parts[2]
+                if len(parts) == 4 and parts[3] == "start-group":
+                    code, payload = _start_group_response(
+                        run_id, body, self.base_url())
+                    self.send_json(payload, code)
+                    return
                 if len(parts) == 4 and parts[3] in ("start", "pause"):
                     current = ORCHESTRATION._run(run_id)
                     if not current:
@@ -8608,7 +8994,30 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 4 and parts[1] == "tasks":
                 task_id, action = parts[2], parts[3]
                 if action == "dispatch":
-                    dispatch = ORCHESTRATION.create_dispatch(task_id, body)
+                    owner_task = ORCHESTRATION._task(task_id)
+                    owner_run = (ORCHESTRATION._run(owner_task.get("runId") or "")
+                                 if owner_task else None)
+                    if not owner_task or not owner_run:
+                        self.send_json({
+                            "error": "task not found", "code": "not_found",
+                        }, 404)
+                        return
+                    try:
+                        limit = max(1, min(4, int(
+                            owner_run.get("concurrency") or 4)))
+                        dispatch = ORCHESTRATION.create_dispatch(
+                            task_id, body, slot_limit=limit,
+                            queue_for_slot=False)
+                    except orchestration_module.OrchestrationError as exc:
+                        payload = {"error": str(exc), "code": exc.code}
+                        if exc.code == "concurrency_limit":
+                            payload["activeDispatches"] = [
+                                row["id"] for row in
+                                ORCHESTRATION.occupying_dispatches(
+                                    owner_run["id"])
+                            ]
+                        self.send_json(payload, exc.status)
+                        return
                     try:
                         code_run = _start_orchestration_worker(dispatch, self.base_url())
                     except Exception as exc:
@@ -9153,8 +9562,40 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "browser session required",
                                 "code": "unauthorized"}, 401)
                 return
-            agents = local_agents.detect() if local_agents else []
-            self.send_json({"agents": agents})
+            if not local_agents:
+                self.send_json({
+                    "error": "local agent tools are not installed",
+                    "code": "system_tools_missing",
+                }, 503)
+                return
+            force = str((qs.get("refresh") or [""])[0]).lower() in (
+                "1", "true", "yes")
+            requested_agent = str(
+                (qs.get("agent") or qs.get("id") or [""])[0]).strip()
+            if requested_agent:
+                probe = local_agents.probe_agent(
+                    requested_agent, force=force)
+                if not probe.get("found"):
+                    self.send_json({
+                        "ok": False,
+                        "error": probe.get("reason") or
+                                 "local agent not found",
+                        "code": "local_agent_missing",
+                        "agent": probe,
+                    }, 404)
+                    return
+                if not probe.get("available"):
+                    self.send_json({
+                        "ok": False,
+                        "error": probe.get("reason") or
+                                 "local agent is unavailable",
+                        "code": "local_agent_unavailable",
+                        "agent": probe,
+                    }, 503)
+                    return
+                self.send_json({"ok": True, "agent": probe})
+                return
+            self.send_json({"ok": True, **local_agents.summary(force=force)})
             return
         if path == "/code/workspaces" or path == "/code/runs" or path.startswith("/code/runs/"):
             if not CODE_WORKSPACES:
@@ -9935,9 +10376,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 workspace = CODE_WORKSPACES.add_workspace(
-                    body.get("path"), body.get("name"))
+                    body.get("path"), body.get("name"),
+                    project_mode=(body.get("projectMode") or
+                                  body.get("mode") or ""))
             except code_workspace_module.CodeWorkspaceError as exc:
-                self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+                payload = {"error": str(exc), "code": exc.code}
+                if getattr(exc, "stage", ""):
+                    payload["failedStage"] = exc.stage
+                self.send_json(payload, exc.status)
                 return
             self.send_json({"workspace": workspace}, 201)
             return
@@ -9994,6 +10440,14 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(payload, status)
                     return
                 if action == "commit":
+                    if (run.get("projectMode") == "folder" or
+                            run.get("worktreeMode") == "folder"):
+                        self.send_json({
+                            "error": "folder projects run in place and do not "
+                                     "support Git commits",
+                            "code": "folder_not_git",
+                        }, 409)
+                        return
                     if not run.get("runnerRunId"):
                         self.send_json({"error": "runner has not produced a run yet",
                                         "code": "run_pending"}, 409)

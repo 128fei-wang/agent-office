@@ -53,10 +53,104 @@ class CodeWorkspaceError(RuntimeError):
 PERMISSION_MODES = ("supervised", "auto-edits", "auto", "full")
 DEFAULT_PERMISSION_MODE = "auto-edits"
 SETUP_MODES = ("run", "inherit", "skip")
-WORKTREE_MODES = ("new-top-level", "new-child", "reuse")
+PROJECT_MODES = ("git", "folder")
+WORKTREE_MODES = ("new-top-level", "new-child", "reuse", "folder")
+READINESS_STATUSES = ("not_configured", "pending", "running", "ready",
+                      "failed", "timeout")
+DEFAULT_READINESS_TIMEOUT = 30.0
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
 EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
 CHILD_WORKTREE_DIR = ".agent-office/children"
+
+# Folder projects run in place (no Git worktree). runner.py still owns the
+# evidence and gates, so this bootstrap swaps only its diff collector for a
+# bounded file-tree snapshot when folder mode is active.
+_FOLDER_RUNNER_BOOTSTRAP = r'''
+import difflib
+import hashlib
+import importlib.util
+import os
+import sys
+from pathlib import Path
+
+runner_path = sys.argv[1]
+args = sys.argv[2:]
+sys.argv = [runner_path] + args
+SKIP_DIRS = {".git", ".agent-office", "node_modules", ".venv", "venv",
+             "__pycache__"}
+
+def _tree(root):
+    base = Path(root).resolve()
+    out = {}
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        for name in sorted(filenames):
+            if name == ".DS_Store":
+                continue
+            path = Path(dirpath) / name
+            try:
+                rel = path.relative_to(base).as_posix()
+                data = path.read_bytes()
+            except OSError:
+                continue
+            if len(data) <= 2000000:
+                out[rel] = ("data", data)
+            else:
+                out[rel] = ("hash", hashlib.sha256(data).hexdigest(), len(data))
+            if len(out) >= 20000:
+                return out
+    return out
+
+def _text(data):
+    try:
+        value = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return None if "\x00" in value else value
+
+baseline = _tree(args[args.index("--worktree") + 1])
+
+def _diff(root, _base_commit):
+    current = _tree(root)
+    chunks = []
+    porcelain = []
+    for rel in sorted(set(baseline) | set(current)):
+        old = baseline.get(rel)
+        new = current.get(rel)
+        if old == new:
+            continue
+        if old is None:
+            porcelain.append("?? " + rel)
+        elif new is None:
+            porcelain.append(" D " + rel)
+        else:
+            porcelain.append(" M " + rel)
+        old_is_text = old is None or old[0] == "data"
+        new_is_text = new is None or new[0] == "data"
+        if old_is_text and new_is_text:
+            old_text = "" if old is None else _text(old[1])
+            new_text = "" if new is None else _text(new[1])
+            if old_text is not None and new_text is not None:
+                chunks.extend(
+                    line + "\n" for line in difflib.unified_diff(
+                        old_text.splitlines(), new_text.splitlines(),
+                        fromfile=("a/" + rel) if old is not None else "/dev/null",
+                        tofile=("b/" + rel) if new is not None else "/dev/null",
+                        lineterm=""))
+                continue
+        chunks.append("Binary files a/%s and b/%s differ\n" % (rel, rel))
+    return "".join(chunks), "\n".join(porcelain), ""
+
+spec = importlib.util.spec_from_file_location("agent_office_runner", runner_path)
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+if hasattr(runner, "collect_diff"):
+    runner.collect_diff = _diff
+main = getattr(runner, "main", None)
+if callable(main):
+    result = main(args)
+    raise SystemExit(result if isinstance(result, int) else 0)
+'''
 
 
 def _validate_permission_mode(value):
@@ -133,6 +227,34 @@ def _validate_effort(value):
             "effort must be one of: " + ", ".join(EFFORT_LEVELS),
             "bad_effort", 400, stage="agent_options")
     return effort
+
+
+def _validate_project_mode(value, default="git"):
+    mode = _text(value, 20).lower()
+    if not mode:
+        return default
+    if mode not in PROJECT_MODES:
+        raise CodeWorkspaceError(
+            "projectMode must be one of: " + ", ".join(PROJECT_MODES),
+            "bad_project_mode", 400, stage="workspace")
+    return mode
+
+
+def _validate_readiness_timeout(value, default=DEFAULT_READINESS_TIMEOUT):
+    raw = str(value).strip() if value is not None else ""
+    if not raw:
+        return float(default)
+    try:
+        timeout = float(raw)
+    except (TypeError, ValueError):
+        raise CodeWorkspaceError(
+            "readinessTimeout must be a number between 0.1 and 600 seconds",
+            "bad_readiness_timeout", 400, stage="readiness")
+    if timeout < 0.1 or timeout > 600:
+        raise CodeWorkspaceError(
+            "readinessTimeout must be between 0.1 and 600 seconds",
+            "bad_readiness_timeout", 400, stage="readiness")
+    return round(timeout, 3)
 
 
 def _text_sha256(value):
@@ -269,6 +391,31 @@ class CodeWorkspaceStore:
         if not top:
             raise CodeWorkspaceError("could not resolve the repository root", "not_git", 400)
         return Path(top).resolve()
+
+    def _folder_root(self, path):
+        raw = Path(str(path or "")).expanduser()
+        if not raw.is_absolute():
+            raise CodeWorkspaceError(
+                "project folder path must be absolute", "bad_path", 400,
+                stage="workspace")
+        if not raw.exists():
+            raise CodeWorkspaceError(
+                "project folder does not exist", "bad_path", 404,
+                stage="workspace")
+        if not raw.is_dir():
+            raise CodeWorkspaceError(
+                "project folder path must be a directory", "bad_path", 400,
+                stage="workspace")
+        resolved = raw.resolve()
+        if not os.access(resolved, os.R_OK | os.X_OK):
+            raise CodeWorkspaceError(
+                "project folder is not readable", "folder_unreadable", 403,
+                stage="workspace")
+        if not os.access(resolved, os.W_OK):
+            raise CodeWorkspaceError(
+                "project folder is not writable", "folder_not_writable", 403,
+                stage="workspace")
+        return resolved
 
     def _resolve_base(self, repo, base):
         ref = _safe_ref(base) or "HEAD"
@@ -528,6 +675,9 @@ class CodeWorkspaceStore:
                 message = marker.get("error") or "worktree setup hook failed"
         details = {
             "codeRunId": _text(marker.get("runId"), 80),
+            "projectMode": _text(marker.get("projectMode"), 20) or "git",
+            "worktreeMode": _text(marker.get("worktreeMode"), 40) or
+                            "new-top-level",
             "worktree": _text(marker.get("worktree"), 500),
             "branch": _text(marker.get("branch"), 200),
             "baseBranch": _text(marker.get("baseBranch"), 200),
@@ -546,6 +696,48 @@ class CodeWorkspaceStore:
             message, "setup_failed", status, details=details,
             stage="worktree_setup")
 
+    def _readiness_failure(self, run, message="", status=502):
+        readiness_status = _text(run.get("readinessStatus"), 40) or "failed"
+        timed_out = readiness_status == "timeout"
+        output = _text(run.get("readinessOutput"), 20000)
+        exit_code = run.get("readinessExitCode")
+        if not message:
+            if timed_out:
+                message = (
+                    "readiness probe timed out after %ss" %
+                    (run.get("readinessTimeout") or DEFAULT_READINESS_TIMEOUT))
+            else:
+                tail = " ".join(output.strip().splitlines()[-3:])[-400:]
+                message = (
+                    "readiness probe failed (exit %s)" % exit_code
+                    if exit_code not in (None, 0) else
+                    (run.get("readinessError") or "readiness probe failed"))
+                if tail:
+                    message += ": " + tail
+        details = {
+            "codeRunId": _text(run.get("id"), 80),
+            "projectMode": _text(run.get("projectMode"), 20) or "git",
+            "worktree": _text(run.get("worktree"), 500),
+            "worktreeMode": _text(run.get("worktreeMode"), 40) or "new-top-level",
+            "branch": _text(run.get("branch"), 200),
+            "readinessCommand": _text(run.get("readinessCommand"), 4000),
+            "readinessTimeout": run.get("readinessTimeout") or
+                                DEFAULT_READINESS_TIMEOUT,
+            "readinessStatus": readiness_status,
+            "readinessReady": False,
+            "readinessProbed": True,
+            "readinessExitCode": exit_code,
+            "readinessOutput": output,
+            "readinessError": _text(message, 2000),
+            "readinessLog": _text(run.get("readinessLog"), 500),
+            "readinessStartedAt": _text(run.get("readinessStartedAt"), 80),
+            "readinessEndedAt": _text(run.get("readinessEndedAt"), 80),
+        }
+        return CodeWorkspaceError(
+            message,
+            "readiness_timeout" if timed_out else "readiness_failed",
+            status, details=details, stage="readiness")
+
     # ------------------------------------------------------------- workspaces
 
     def list_workspaces(self):
@@ -560,24 +752,36 @@ class CodeWorkspaceStore:
                      reverse=True)
             return out
 
-    def add_workspace(self, path, name=""):
-        repo = self._repo_toplevel(path)
+    def add_workspace(self, path, name="", project_mode="", mode="",
+                      projectMode=""):
+        project_mode = _validate_project_mode(
+            project_mode or projectMode or mode)
+        repo = (self._folder_root(path) if project_mode == "folder"
+                else self._repo_toplevel(path))
         with self.lock:
             for row in self.data["workspaces"]:
-                if Path(row.get("path") or "").resolve() == repo:
+                if (Path(row.get("path") or "").resolve() == repo and
+                        (row.get("projectMode") or "git") == project_mode):
                     return self._public_workspace(
                         row,
                         sum(1 for r in self.data["runs"] if r.get("workspaceId") == row["id"]),
                         max((r.get("createdAt") or "" for r in self.data["runs"]
                              if r.get("workspaceId") == row["id"]), default=""))
-            branch = self._git(repo, "symbolic-ref", "--short", "-q", "HEAD").stdout.strip()
-            remote = self._git(repo, "remote").stdout.splitlines()
+            branch = ""
+            remote = []
+            if project_mode == "git":
+                branch = self._git(
+                    repo, "symbolic-ref", "--short", "-q", "HEAD").stdout.strip()
+                remote = self._git(repo, "remote").stdout.splitlines()
             row = {
                 "id": "ws-" + uuid.uuid4().hex[:10],
-                "name": _text(name, 80) or repo.name or "Repository",
+                "projectMode": project_mode,
+                "name": _text(name, 80) or repo.name or (
+                    "Project" if project_mode == "folder" else "Repository"),
                 "path": str(repo),
-                "base": branch or "HEAD",
-                "remote": remote[0] if remote else "origin",
+                "base": (branch or "HEAD") if project_mode == "git" else "",
+                "remote": (remote[0] if remote else "origin")
+                          if project_mode == "git" else "",
                 "createdAt": _now(),
                 "updatedAt": _now(),
             }
@@ -586,12 +790,20 @@ class CodeWorkspaceStore:
             return self._public_workspace(row, 0, "")
 
     def _public_workspace(self, row, run_count=0, last_run_at=""):
+        project_mode = (
+            row.get("projectMode")
+            if row.get("projectMode") in PROJECT_MODES else "git")
         return {
             "id": row.get("id"),
             "name": row.get("name"),
             "path": row.get("path"),
-            "base": row.get("base") or "HEAD",
-            "remote": row.get("remote") or "origin",
+            "projectMode": project_mode,
+            "worktreeRequired": project_mode == "git",
+            "worktreeSupported": project_mode == "git",
+            "base": (row.get("base") if row.get("base") is not None else
+                     ("HEAD" if project_mode == "git" else "")),
+            "remote": (row.get("remote") if row.get("remote") is not None else
+                       ("origin" if project_mode == "git" else "")),
             "createdAt": row.get("createdAt"),
             "updatedAt": row.get("updatedAt"),
             "runCount": run_count,
@@ -626,9 +838,14 @@ class CodeWorkspaceStore:
             if "permissionMode" in body else DEFAULT_PERMISSION_MODE)
         model = _validate_model(body.get("model"))
         effort = _validate_effort(body.get("effort"))
+        readiness_command = _text(
+            body.get("readinessCommand") or body.get("readyCommand"), 4000)
+        readiness_timeout = _validate_readiness_timeout(
+            body.get("readinessTimeout", body.get("readyTimeout")))
         need_setup = False
         setup_run_key = ""
         setup_log_path = None
+        readiness_log_path = None
         setup_timeout = 300
         setup_key = ""
         setup_command = ""
@@ -639,14 +856,19 @@ class CodeWorkspaceStore:
         env = {}
         worktree = None
         repo = None
+        project_mode = "git"
         run = None
         with self.lock:
             workspace = self._find_workspace(workspace_id)
             if not workspace:
                 raise CodeWorkspaceError("workspace not found", "not_found", 404)
+            project_mode = (
+                workspace.get("projectMode")
+                if workspace.get("projectMode") in PROJECT_MODES else "git")
             repo = Path(workspace["path"])
             if not repo.is_dir():
-                raise CodeWorkspaceError("workspace repository is missing", "bad_path", 409)
+                raise CodeWorkspaceError(
+                    "workspace directory is missing", "bad_path", 409)
             executor = "native" if str(body.get("executor") or "") == "native" else "cli"
             provider_id = _text(
                 body.get("providerId") or body.get("provider") or "nvidia", 80)
@@ -699,6 +921,11 @@ class CodeWorkspaceStore:
                 raise CodeWorkspaceError(
                     "worktreeMode must be one of: " + ", ".join(WORKTREE_MODES),
                     "bad_worktree_mode", 400, stage="worktree")
+            if project_mode != "folder" and \
+                    requested_worktree_mode == "folder":
+                raise CodeWorkspaceError(
+                    "worktreeMode folder requires a folder project",
+                    "bad_worktree_mode", 409, stage="worktree")
             requested_worktree = _text(
                 body.get("worktree") or body.get("worktreePath") or
                 body.get("reuseWorktreePath"), 500)
@@ -717,6 +944,19 @@ class CodeWorkspaceStore:
                 raise CodeWorkspaceError(
                     "worktree reuse and child placement are mutually exclusive",
                     "bad_placement", 400, stage="worktree")
+            if project_mode == "folder":
+                folder_conflict = (
+                    (requested_worktree_mode and
+                     requested_worktree_mode != "folder") or
+                    bool(base_branch or requested_worktree or reuse_branch or
+                         reuse_from_code_run_id or parent_worktree_raw or
+                         parent_code_run_id or
+                         body.get("reuseWorktree") or body.get("base")))
+                if folder_conflict:
+                    raise CodeWorkspaceError(
+                        "folder projects run in place and cannot use Git "
+                        "worktrees, branches or base commits",
+                        "folder_no_worktree", 409, stage="worktree")
             run_key = "cr-" + uuid.uuid4().hex[:10]
             setup_key = _text(body.get("setupKey"), 160) or run_key
             setup_sha = _text_sha256(setup_command)
@@ -773,9 +1013,16 @@ class CodeWorkspaceStore:
             log_path = self.root / "logs" / (run_key + ".log")
             agent_log = self.root / "logs" / (run_key + "-agent.log")
             setup_log_path = self.root / "logs" / (run_key + "-setup.log")
+            readiness_log_path = (
+                self.root / "logs" / (run_key + "-readiness.log"))
             log_path.parent.mkdir(parents=True, exist_ok=True)
 
-            if reuse_requested:
+            if project_mode == "folder":
+                worktree_mode = "folder"
+                worktree = repo.resolve()
+                branch = ""
+                base_commit = ""
+            elif reuse_requested:
                 worktree_mode = "reuse"
                 if base_branch:
                     raise CodeWorkspaceError(
@@ -945,8 +1192,8 @@ class CodeWorkspaceStore:
                          "git worktree failed")[:400],
                         "worktree_failed", 409, stage="worktree_create")
             runner_task = "code-" + run_key
-            command = [
-                sys.executable, str(self.runner_path),
+            runner_args = [
+                str(self.runner_path),
                 "--task-id", runner_task,
                 "--mission-id", workspace["id"],
                 "--worktree", str(worktree),
@@ -956,18 +1203,25 @@ class CodeWorkspaceStore:
                 "--timeout", str(timeout),
             ]
             if test_command:
-                command.extend(["--test-command", test_command])
+                runner_args.extend(["--test-command", test_command])
             expected_paths = body.get("expectedPaths")
             if isinstance(expected_paths, list) and expected_paths:
                 cleaned = [str(item)[:300] for item in expected_paths
                            if str(item).strip()][:50]
                 if cleaned:
-                    command.extend(["--expected-paths", json.dumps(cleaned)])
+                    runner_args.extend(
+                        ["--expected-paths", json.dumps(cleaned)])
             if body.get("noTests"):
-                command.append("--no-tests")
+                runner_args.append("--no-tests")
+            if project_mode == "folder":
+                command = [sys.executable, "-c", _FOLDER_RUNNER_BOOTSTRAP] + \
+                    runner_args
+            else:
+                command = [sys.executable] + runner_args
             run = {
                 "id": run_key,
                 "workspaceId": workspace_id,
+                "projectMode": project_mode,
                 "branch": branch,
                 "worktree": str(worktree),
                 "baseCommit": base_commit,
@@ -1012,6 +1266,20 @@ class CodeWorkspaceStore:
                 "setupError": "",
                 "setupLog": str(setup_log_path) if setup_command else "",
                 "setupEvidence": marker if setup_reused else {},
+                "readinessCommand": readiness_command,
+                "readinessTimeout": readiness_timeout,
+                "readinessStatus": (
+                    "pending" if readiness_command else "not_configured"),
+                "readinessReady": False,
+                "readinessProbed": False,
+                "readinessExitCode": None,
+                "readinessOutput": "",
+                "readinessError": "",
+                "readinessLog": (
+                    str(readiness_log_path) if readiness_command else ""),
+                "readinessStartedAt": "",
+                "readinessEndedAt": "",
+                "failedStage": "",
                 "timeout": timeout,
                 "pid": 0,
                 "log": str(log_path),
@@ -1048,6 +1316,7 @@ class CodeWorkspaceStore:
             env["AGENT_OFFICE_WORKSPACE"] = str(repo)
             env["AGENT_OFFICE_WORKTREE"] = str(worktree)
             env["AGENT_OFFICE_RUN_ID"] = run_key
+            env["AGENT_OFFICE_PROJECT_MODE"] = project_mode
             env["AGENT_OFFICE_PERMISSION_MODE"] = permission_mode
             if test_command:
                 env["AGENT_OFFICE_TEST_COMMAND"] = test_command
@@ -1077,6 +1346,8 @@ class CodeWorkspaceStore:
                     "startedAt": now,
                     "endedAt": "",
                     "worktree": str(worktree),
+                    "projectMode": project_mode,
+                    "worktreeMode": worktree_mode,
                     "branch": branch,
                     "baseBranch": base_branch,
                     "log": str(setup_log_path),
@@ -1124,9 +1395,73 @@ class CodeWorkspaceStore:
                 if failed:
                     run["status"] = "failed"
                     run["failReason"] = "worktree_setup_failed"
+                    run["failedStage"] = "worktree_setup"
                     run["endedAt"] = _now()
                     self._save()
                     raise self._setup_failure(marker)
+                self._save()
+
+        if readiness_command:
+            with self.lock:
+                run = self._find_run(run_key)
+                if not run:
+                    raise CodeWorkspaceError(
+                        "run state disappeared before readiness probe",
+                        "run_missing", 500, stage="readiness")
+                started_at = _now()
+                run["readinessStatus"] = "running"
+                run["readinessReady"] = False
+                run["readinessProbed"] = False
+                run["readinessError"] = ""
+                run["readinessExitCode"] = None
+                run["readinessOutput"] = ""
+                run["readinessStartedAt"] = started_at
+                run["readinessEndedAt"] = ""
+                run["readinessLog"] = str(readiness_log_path)
+                self._save()
+            result = self._run_setup_command(
+                readiness_command, worktree, env, readiness_log_path,
+                readiness_timeout)
+            with self.lock:
+                run = self._find_run(run_key)
+                if not run:
+                    raise CodeWorkspaceError(
+                        "run state disappeared after readiness probe",
+                        "run_missing", 500, stage="readiness")
+                output_tail = _text(result.get("output"), 20000)
+                timed_out = bool(result.get("timedOut"))
+                failed = timed_out or result.get("exitCode") != 0
+                readiness_status = (
+                    "timeout" if timed_out else
+                    ("failed" if failed else "ready"))
+                error_text = ""
+                if timed_out:
+                    error_text = (
+                        "readiness probe timed out after %ss" %
+                        readiness_timeout)
+                elif failed:
+                    error_text = (
+                        "readiness probe exited with code %s" %
+                        (result.get("exitCode"),))
+                run.update({
+                    "readinessStatus": readiness_status,
+                    "readinessReady": readiness_status == "ready",
+                    "readinessProbed": True,
+                    "readinessExitCode": result.get("exitCode"),
+                    "readinessOutput": output_tail,
+                    "readinessError": error_text,
+                    "readinessLog": str(readiness_log_path),
+                    "readinessEndedAt": result.get("endedAt") or _now(),
+                })
+                if failed:
+                    run["status"] = "failed"
+                    run["failReason"] = (
+                        "readiness_timeout" if timed_out else
+                        "readiness_failed")
+                    run["failedStage"] = "readiness"
+                    run["endedAt"] = _now()
+                    self._save()
+                    raise self._readiness_failure(run)
                 self._save()
 
         with self.lock:
@@ -1146,9 +1481,10 @@ class CodeWorkspaceStore:
             except Exception as exc:
                 run["status"] = "failed"
                 run["failReason"] = "runner_start_failed"
+                run["failedStage"] = "worker_start"
                 run["autoError"] = str(exc)[:300]
                 self._save()
-                if not worktree_reused:
+                if not worktree_reused and project_mode != "folder":
                     try:
                         self._git(repo, "worktree", "remove", "--force",
                                   str(worktree))
@@ -1274,9 +1610,28 @@ class CodeWorkspaceStore:
             return {}
 
     def _public_run(self, run):
+        project_mode = (
+            run.get("projectMode")
+            if run.get("projectMode") in PROJECT_MODES else "git")
+        try:
+            readiness_timeout = _validate_readiness_timeout(
+                run.get("readinessTimeout", run.get("readyTimeout")))
+        except CodeWorkspaceError:
+            readiness_timeout = DEFAULT_READINESS_TIMEOUT
+        readiness_status = _text(run.get("readinessStatus"), 40).lower()
+        if readiness_status not in READINESS_STATUSES:
+            readiness_status = (
+                "pending" if (run.get("readinessCommand") or
+                              run.get("readyCommand")) else "not_configured")
+        readiness_ready = (
+            bool(run.get("readinessReady")) and readiness_status == "ready")
+        readiness_probed = (
+            bool(run.get("readinessProbed")) or
+            readiness_status in ("ready", "failed", "timeout"))
         return {
             "id": run.get("id"),
             "workspaceId": run.get("workspaceId"),
+            "projectMode": project_mode,
             "branch": run.get("branch"),
             "worktree": run.get("worktree"),
             "baseCommit": run.get("baseCommit"),
@@ -1301,7 +1656,10 @@ class CodeWorkspaceStore:
             "permission": run.get("permission") or "review",
             "permissionMode": _effective_permission_mode(run),
             "baseBranch": run.get("baseBranch") or "",
-            "worktreeMode": run.get("worktreeMode") or "new-top-level",
+            "worktreeMode": (
+                run.get("worktreeMode")
+                if run.get("worktreeMode") in WORKTREE_MODES else
+                ("folder" if project_mode == "folder" else "new-top-level")),
             "worktreeReused": bool(run.get("worktreeReused")),
             "parentWorktree": run.get("parentWorktree") or "",
             "parentDispatchId": run.get("parentDispatchId") or "",
@@ -1322,6 +1680,19 @@ class CodeWorkspaceStore:
             "setupLog": run.get("setupLog") or "",
             "setupStartedAt": run.get("setupStartedAt") or "",
             "setupEndedAt": run.get("setupEndedAt") or "",
+            "readinessCommand": (
+                run.get("readinessCommand") or run.get("readyCommand") or ""),
+            "readinessTimeout": readiness_timeout,
+            "readinessStatus": readiness_status,
+            "readinessReady": readiness_ready,
+            "readinessProbed": readiness_probed,
+            "readinessExitCode": run.get("readinessExitCode"),
+            "readinessOutput": run.get("readinessOutput") or "",
+            "readinessError": run.get("readinessError") or "",
+            "readinessLog": run.get("readinessLog") or "",
+            "readinessStartedAt": run.get("readinessStartedAt") or "",
+            "readinessEndedAt": run.get("readinessEndedAt") or "",
+            "failedStage": run.get("failedStage") or "",
             "pid": int(run.get("pid") or 0),
             "createdAt": run.get("createdAt") or "",
             "startedAt": run.get("startedAt") or "",
@@ -1381,6 +1752,11 @@ class CodeWorkspaceStore:
             if not run:
                 raise CodeWorkspaceError("run not found", "not_found", 404)
             self._reconcile(run)
+            if (run.get("projectMode") == "folder" or
+                    run.get("worktreeMode") == "folder"):
+                raise CodeWorkspaceError(
+                    "folder projects run in place and have no Git checkpoint",
+                    "folder_mode_unsupported", 409, stage="checkpoint")
             worktree = Path(run.get("worktree") or "")
             if not worktree.is_dir():
                 raise CodeWorkspaceError("worktree is missing", "worktree_missing", 409)
@@ -1642,6 +2018,11 @@ class CodeWorkspaceStore:
             run = self._find_run(run_id)
             if not run:
                 raise CodeWorkspaceError("run not found", "not_found", 404)
+            if (run.get("projectMode") == "folder" or
+                    run.get("worktreeMode") == "folder"):
+                raise CodeWorkspaceError(
+                    "folder projects are not Git repositories; push is unavailable",
+                    "folder_not_git", 409, stage="git_action")
             if body.get("confirm") is not True:
                 raise CodeWorkspaceError(
                     "push requires explicit confirmation (confirm=true)",
@@ -1680,6 +2061,11 @@ class CodeWorkspaceStore:
             run = self._find_run(run_id)
             if not run:
                 raise CodeWorkspaceError("run not found", "not_found", 404)
+            if (run.get("projectMode") == "folder" or
+                    run.get("worktreeMode") == "folder"):
+                raise CodeWorkspaceError(
+                    "folder projects have no Git remote or pull request target",
+                    "folder_not_git", 409, stage="git_action")
             self._reconcile(run)
             if not run.get("pushedAt"):
                 raise CodeWorkspaceError(

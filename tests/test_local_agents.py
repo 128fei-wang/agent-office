@@ -24,15 +24,95 @@ class LocalAgentsTest(unittest.TestCase):
         finally:
             local_agents._search_path = original_search
             local_agents._version = original_version
-        self.assertEqual([a["id"] for a in agents], ["claude", "codex"])
-        claude = agents[0]
+        self.assertEqual(
+            [a["id"] for a in agents],
+            [item["id"] for item in local_agents._CANDIDATES])
+        claude = next(a for a in agents if a["id"] == "claude")
+        codex = next(a for a in agents if a["id"] == "codex")
         self.assertTrue(claude["available"])
+        self.assertTrue(claude["found"])
+        self.assertTrue(claude["executable"])
+        self.assertTrue(claude["supportsModel"])
+        self.assertTrue(claude["supportsEffort"])
+        self.assertEqual(
+            claude["capabilities"]["effort"]["values"],
+            list(local_agents.CLAUDE_EFFORTS))
+        self.assertEqual(
+            claude["capabilities"]["permissionModes"],
+            list(local_agents.PERMISSION_MODES))
         self.assertIn("$AGENT_OFFICE_PROMPT", claude["command"])
         self.assertIn("--restricted", claude["command"])
         self.assertIn("acceptEdits", claude["command"])
-        self.assertFalse(agents[1]["available"])
-        self.assertEqual(agents[1]["command"], "")
-        self.assertIn("Node", agents[1]["reason"])
+        self.assertFalse(codex["available"])
+        self.assertTrue(codex["executable"])
+        self.assertEqual(codex["command"], "")
+        self.assertIn("Node", codex["reason"])
+
+    def test_more_agents_expose_commands_versions_and_capabilities(self):
+        original_search = local_agents._search_path
+        original_version = local_agents._version
+        try:
+            local_agents._search_path = lambda binary: (
+                "/tmp/bin/" + binary
+                if binary in ("gemini", "opencode", "aider", "goose",
+                              "cursor-agent") else "")
+            local_agents._version = lambda path: (True, "9.8.7", "")
+            agents = local_agents.detect(force=True)
+        finally:
+            local_agents._search_path = original_search
+            local_agents._version = original_version
+        ids = [agent["id"] for agent in agents]
+        self.assertEqual(
+            ids, ["gemini", "opencode", "aider", "goose", "cursor-agent"])
+        for agent in agents:
+            self.assertTrue(agent["available"])
+            self.assertEqual(agent["version"], "9.8.7")
+            self.assertTrue(agent["supportsModel"])
+            self.assertFalse(agent["supportsEffort"])
+            self.assertEqual(
+                agent["capabilities"]["model"]["mode"], "any")
+            self.assertEqual(
+                agent["capabilities"]["permissionModes"], ["auto-edits"])
+            self.assertIn("$AGENT_OFFICE_PROMPT", agent["command"])
+        by_id = {agent["id"]: agent for agent in agents}
+        self.assertIn("--sandbox", by_id["gemini"]["command"])
+        self.assertIn("run", by_id["opencode"]["command"])
+        self.assertIn("--message", by_id["aider"]["command"])
+        self.assertIn("run -t", by_id["goose"]["command"])
+        self.assertIn("-p", by_id["cursor-agent"]["command"])
+
+    def test_probe_reports_missing_unavailable_unknown_and_all_candidates(self):
+        original_search = local_agents._search_path
+        original_version = local_agents._version
+        try:
+            local_agents._search_path = lambda binary: (
+                "/tmp/bin/" + binary if binary == "claude" else "")
+            local_agents._version = lambda path: (
+                False, "", "broken runtime")
+            all_rows = local_agents.detect(force=True, include_missing=True)
+            missing = local_agents.probe_agent("codex", force=True)
+            unavailable = local_agents.probe_agent("claude", force=True)
+            unknown = local_agents.probe_agent("does-not-exist", force=True)
+            summary = local_agents.summary(force=True)
+        finally:
+            local_agents._search_path = original_search
+            local_agents._version = original_version
+        self.assertEqual(
+            [row["id"] for row in all_rows],
+            [item["id"] for item in local_agents._CANDIDATES])
+        self.assertFalse(missing["found"])
+        self.assertFalse(missing["available"])
+        self.assertIn("not installed", missing["reason"])
+        self.assertTrue(unavailable["found"])
+        self.assertTrue(unavailable["executable"])
+        self.assertFalse(unavailable["available"])
+        self.assertIn("broken runtime", unavailable["reason"])
+        self.assertFalse(unknown["found"])
+        self.assertIn("unknown local agent", unknown["reason"])
+        self.assertEqual(unknown["capabilities"]["permissionModes"], [])
+        self.assertEqual(summary["knownCount"], len(local_agents._CANDIDATES))
+        self.assertEqual(summary["availableCount"], 0)
+        self.assertTrue(summary["missing"])
 
     def test_claude_worker_command_exposes_bash_and_keeps_coordinator_restricted(self):
         original_search = local_agents._search_path
@@ -271,6 +351,27 @@ class LocalAgentsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             local_agents.apply_model_effort(
                 claude_cmd, effort="impossible")
+
+    def test_model_effort_on_new_declared_agent_templates(self):
+        gemini_cmd = local_agents._command(
+            local_agents._CANDIDATES[2]["command"], "/tmp/bin/gemini")
+        gemini = local_agents.apply_model_effort(
+            gemini_cmd, model="gemini-2.5-pro", effort="high")
+        self.assertTrue(gemini["supported"])
+        self.assertTrue(gemini["modelApplied"])
+        self.assertFalse(gemini["effortApplied"])
+        self.assertIn("--model gemini-2.5-pro", gemini["command"])
+        self.assertEqual(gemini["ignored"].get("effort"), "high")
+        self.assertEqual(
+            local_agents.permission_command(gemini["command"], "full"),
+            gemini["command"])
+
+        opencode_cmd = local_agents._command(
+            local_agents._CANDIDATES[3]["command"], "/tmp/bin/opencode")
+        opencode = local_agents.apply_model_effort(
+            opencode_cmd, model="openai/gpt-5")
+        self.assertTrue(opencode["modelApplied"])
+        self.assertIn("opencode run --model openai/gpt-5", opencode["command"])
 
     def test_detect_skips_missing_binaries(self):
         original = local_agents._search_path

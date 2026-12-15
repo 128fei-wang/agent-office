@@ -1192,6 +1192,162 @@ class OrchestrationStoreTest(unittest.TestCase):
                          "/tmp/parent-worktree")
         self.assertEqual(follow["parentWorktree"], "/tmp/parent-worktree")
 
+    def test_readiness_validation_persistence_failure_and_legacy_defaults(self):
+        run = self.store.create_run({
+            "objective": "readiness",
+            "workspaceId": "ws-1",
+            "agentCmd": "printf worker",
+            "readinessCommand": "test -f ready",
+            "readinessTimeout": 12.5,
+        })
+        self.assertEqual(run["readinessCommand"], "test -f ready")
+        self.assertEqual(run["readinessTimeout"], 12.5)
+        updated = self.store.update_run(run["id"], {
+            "readinessCommand": "true",
+            "readinessTimeout": 3,
+        })
+        self.assertEqual(updated["readinessCommand"], "true")
+        self.assertEqual(updated["readinessTimeout"], 3.0)
+        for payload in (
+                {"readinessTimeout": 0},
+                {"readinessTimeout": "not-a-number"},
+                {"readinessTimeout": 601}):
+            with self.assertRaises(orchestration.OrchestrationError) as raised:
+                self.store.update_run(run["id"], payload)
+            self.assertEqual(raised.exception.code, "bad_readiness_timeout")
+
+        task = self.store.add_task(run["id"], {
+            "title": "Probe",
+            "readinessCommand": "printf ready",
+            "readinessTimeout": 1.5,
+        })
+        dispatch = self.store.create_dispatch(task["id"])
+        self.assertEqual(dispatch["readinessCommand"], "printf ready")
+        self.assertEqual(dispatch["readinessTimeout"], 1.5)
+        self.assertEqual(dispatch["readinessStatus"], "pending")
+        self.assertFalse(dispatch["readinessReady"])
+        self.assertFalse(dispatch["readinessProbed"])
+
+        attached = self.store.attach_code_run(dispatch["id"], {
+            "id": "cr-ready", "runnerRunId": "run-ready",
+            "worktree": "/tmp/ready", "branch": "ao/ready",
+            "readinessCommand": "printf ready", "readinessTimeout": 1.5,
+            "readinessStatus": "ready", "readinessReady": True,
+            "readinessProbed": True, "readinessExitCode": 0,
+            "readinessOutput": "ready", "readinessLog": "/tmp/ready.log",
+        })
+        self.assertEqual(attached["status"], "running")
+        self.assertEqual(attached["readinessStatus"], "ready")
+        self.assertTrue(attached["readinessReady"])
+        self.assertTrue(attached["readinessProbed"])
+        self.assertEqual(attached["failedStage"], "")
+
+        second_task = self.store.add_task(run["id"], {
+            "title": "Probe failure",
+            "readinessCommand": "exit 7",
+            "readinessTimeout": 0.5,
+        })
+        failed_dispatch = self.store.create_dispatch(second_task["id"])
+        failed = self.store.fail_dispatch(
+            failed_dispatch["id"], "readiness probe failed", stage="readiness",
+            details={
+                "codeRunId": "cr-failed",
+                "readinessCommand": "exit 7",
+                "readinessTimeout": 0.5,
+                "readinessStatus": "failed",
+                "readinessReady": False,
+                "readinessProbed": True,
+                "readinessExitCode": 7,
+                "readinessError": "readiness probe failed (exit 7)",
+            })
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["failedStage"], "readiness")
+        self.assertEqual(failed["readinessStatus"], "failed")
+        self.assertFalse(failed["readinessReady"])
+        self.assertTrue(failed["readinessProbed"])
+        retry = self.store.retry_dispatch(failed["id"])
+        self.assertEqual(retry["readinessCommand"], "exit 7")
+        self.assertEqual(retry["readinessTimeout"], 0.5)
+        self.assertEqual(retry["readinessStatus"], "pending")
+
+        legacy_run = self.make_run()
+        legacy_task = self.store.add_task(
+            legacy_run["id"], {"title": "Legacy readiness"})
+        legacy = self.store.create_dispatch(legacy_task["id"])
+        for record in (
+                self.store._run(legacy_run["id"]),
+                self.store._task(legacy_task["id"]),
+                self.store._dispatch(legacy["id"])):
+            for key in (
+                    "readinessCommand", "readinessTimeout", "readinessStatus",
+                    "readinessReady", "readinessProbed", "readinessError",
+                    "readinessLog", "queuedForSlot", "queueReason",
+                    "queuePosition"):
+                record.pop(key, None)
+        public_run = self.store.public_run(self.store._run(legacy_run["id"]))
+        public_dispatch = self.store.public_dispatch(
+            self.store._dispatch(legacy["id"]))
+        self.assertEqual(public_run["readinessCommand"], "")
+        self.assertEqual(public_run["readinessTimeout"], 30.0)
+        self.assertEqual(public_dispatch["readinessStatus"], "not_configured")
+        self.assertFalse(public_dispatch["readinessReady"])
+        self.assertFalse(public_dispatch["readinessProbed"])
+        self.assertFalse(public_dispatch["queuedForSlot"])
+        self.assertEqual(public_dispatch["queuePosition"], 0)
+
+    def test_start_group_slot_queue_claim_order_and_default_concurrency(self):
+        run = self.store.create_run({
+            "objective": "group queue",
+            "workspaceId": "ws-1",
+            "agentCmd": "printf worker",
+        })
+        self.assertEqual(run["concurrency"], 4)
+        self.assertEqual(run["maxWorkers"], 4)
+        updated_run = self.store.update_run(run["id"], {"concurrency": 2})
+        self.assertEqual(updated_run["concurrency"], 2)
+        self.assertEqual(updated_run["maxWorkers"], 2)
+        tasks = [
+            self.store.add_task(run["id"], {"title": name})
+            for name in ("A", "B", "C", "D")
+        ]
+        first = self.store.create_dispatch(
+            tasks[0]["id"], slot_limit=2, queue_for_slot=True)
+        second = self.store.create_dispatch(
+            tasks[1]["id"], slot_limit=2, queue_for_slot=True)
+        third = self.store.create_dispatch(
+            tasks[2]["id"], slot_limit=2, queue_for_slot=True)
+        fourth = self.store.create_dispatch(
+            tasks[3]["id"], slot_limit=2, queue_for_slot=True)
+        self.assertFalse(first["queuedForSlot"])
+        self.assertFalse(second["queuedForSlot"])
+        self.assertTrue(third["queuedForSlot"])
+        self.assertEqual(third["queuePosition"], 1)
+        self.assertEqual(third["queueReason"], "concurrency_limit")
+        self.assertTrue(fourth["queuedForSlot"])
+        self.assertEqual(fourth["queuePosition"], 2)
+        self.assertEqual(
+            [row["id"] for row in self.store.occupying_dispatches(run["id"])],
+            [first["id"], second["id"]])
+        self.assertEqual(
+            [row["id"] for row in self.store.queued_dispatches(run["id"])],
+            [third["id"], fourth["id"]])
+        extra_task = self.store.add_task(run["id"], {"title": "E"})
+        with self.assertRaises(orchestration.OrchestrationError) as full:
+            self.store.create_dispatch(
+                extra_task["id"], slot_limit=2, queue_for_slot=False)
+        self.assertEqual(full.exception.code, "concurrency_limit")
+        self.assertIsNone(self.store.claim_queued_dispatch(third["id"]))
+
+        self.store.settle_dispatch(first["id"], "completed", {"id": "cr-a"})
+        claimed = self.store.claim_queued_dispatch(third["id"])
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed["status"], "starting")
+        self.assertTrue(claimed["queueStartedAt"])
+        self.assertEqual(
+            [row["id"] for row in self.store.occupying_dispatches(run["id"])],
+            [second["id"], third["id"]])
+        self.assertIsNone(self.store.claim_queued_dispatch(fourth["id"]))
+
 
 if __name__ == "__main__":
     unittest.main()

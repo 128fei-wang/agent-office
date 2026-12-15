@@ -32,6 +32,77 @@ def call(url, run_id, token, action, payload):
         raise SystemExit("error %s: %s" % (exc.code, body[:1000]))
 
 
+def _add_dispatch_options(p):
+    p.add_argument("--agent-name", default="")
+    p.add_argument("--agent-cmd", default="")
+    p.add_argument("--permission-mode", default="",
+                   choices=("supervised", "auto-edits", "auto", "full"))
+    p.add_argument("--model", default="")
+    p.add_argument("--effort", default="")
+    p.add_argument("--provider", "--provider-id", dest="provider_id", default="")
+    p.add_argument("--base", default="")
+    p.add_argument("--base-branch", default="")
+    p.add_argument("--setup-command", default="")
+    p.add_argument("--setup-mode", default="",
+                   choices=("", "run", "inherit", "skip"))
+    p.add_argument("--readiness-command", default="",
+                   help="readiness probe shell command")
+    p.add_argument("--readiness-timeout", type=float, default=None,
+                   help="readiness probe timeout in seconds (0.1-600)")
+    p.add_argument("--worktree-mode", default="",
+                   choices=("", "new-top-level", "new-child", "reuse", "folder"))
+    p.add_argument("--worktree", "--worktree-path", dest="worktree", default="")
+    p.add_argument("--branch", default="")
+    p.add_argument("--reuse-worktree", action="store_true")
+    p.add_argument("--reuse-from-dispatch", default="")
+    p.add_argument("--reuse-from-code-run", default="")
+    p.add_argument("--parent-dispatch", default="")
+    p.add_argument("--parent-worktree", default="")
+    p.add_argument("--test-command", default="")
+
+
+def _optional_dispatch_fields(args):
+    payload = {}
+    for arg, key in (
+            ("permission_mode", "permissionMode"),
+            ("model", "model"), ("effort", "effort"),
+            ("provider_id", "providerId"),
+            ("base", "base"), ("base_branch", "baseBranch"),
+            ("setup_command", "setupCommand"),
+            ("setup_mode", "setupMode"),
+            ("readiness_command", "readinessCommand"),
+            ("worktree_mode", "worktreeMode"),
+            ("worktree", "worktree"), ("branch", "branch"),
+            ("reuse_from_dispatch", "reuseFromDispatchId"),
+            ("reuse_from_code_run", "reuseFromCodeRunId"),
+            ("parent_dispatch", "parentDispatchId"),
+            ("parent_worktree", "parentWorktree"),
+            ("test_command", "testCommand")):
+        value = getattr(args, arg, "")
+        if value:
+            payload[key] = value
+    if getattr(args, "readiness_timeout", None) is not None:
+        payload["readinessTimeout"] = args.readiness_timeout
+    if getattr(args, "reuse_worktree", False):
+        payload["reuseWorktree"] = True
+    return payload
+
+
+def _parse_task_ids(raw):
+    value = str(raw or "").strip()
+    if not value:
+        return []
+    if value.startswith("["):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            raise SystemExit("--tasks must be a JSON array or comma-separated ids")
+        if not isinstance(parsed, list):
+            raise SystemExit("--tasks JSON must be an array")
+        return [str(item).strip() for item in parsed if str(item).strip()]
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
 def main():
     parser = argparse.ArgumentParser(description="Agent Office coordinator CLI")
     parser.add_argument("--url", default=DEFAULT_URL)
@@ -54,6 +125,8 @@ def main():
     p.add_argument("--setup-command", default="")
     p.add_argument("--setup-mode", default="",
                    choices=("", "run", "inherit", "skip"))
+    p.add_argument("--readiness-command", default="")
+    p.add_argument("--readiness-timeout", type=float, default=None)
 
     p = sub.add_parser("task-cancel")
     p.add_argument("--task", required=True)
@@ -90,28 +163,35 @@ def main():
 
     p = sub.add_parser("dispatch")
     p.add_argument("--task", required=True)
-    p.add_argument("--agent-name", default="")
-    p.add_argument("--agent-cmd", default="")
-    p.add_argument("--permission-mode", default="",
-                   choices=("supervised", "auto-edits", "auto", "full"))
-    p.add_argument("--model", default="")
-    p.add_argument("--effort", default="")
-    p.add_argument("--provider", "--provider-id", dest="provider_id", default="")
-    p.add_argument("--base", default="")
-    p.add_argument("--base-branch", default="")
-    p.add_argument("--setup-command", default="")
-    p.add_argument("--setup-mode", default="",
-                   choices=("", "run", "inherit", "skip"))
-    p.add_argument("--worktree-mode", default="",
-                   choices=("", "new-top-level", "new-child", "reuse"))
-    p.add_argument("--worktree", "--worktree-path", dest="worktree", default="")
-    p.add_argument("--branch", default="")
-    p.add_argument("--reuse-worktree", action="store_true")
-    p.add_argument("--reuse-from-dispatch", default="")
-    p.add_argument("--reuse-from-code-run", default="")
-    p.add_argument("--parent-dispatch", default="")
-    p.add_argument("--parent-worktree", default="")
-    p.add_argument("--test-command", default="")
+    _add_dispatch_options(p)
+
+    p = sub.add_parser(
+        "start-group",
+        help="start 2-4 workers as a batch; excess workers queue in order")
+    p.add_argument("--task", action="append", default=[],
+                   help="task id to start (repeat 2-4 times)")
+    p.add_argument("--tasks", default="",
+                   help="comma-separated or JSON array of 2-4 task ids")
+    p.add_argument("--specs", default="",
+                   help="JSON array of 2-4 worker specs; each requires taskId")
+    p.add_argument("--specs-file", default="",
+                   help="read --specs JSON from a file, or - for stdin")
+    _add_dispatch_options(p)
+
+    p = sub.add_parser("agent-list",
+                       help="probe installed local agents and capabilities")
+    p.add_argument("--agent", default="",
+                   help="query one local agent id")
+    p.add_argument("--refresh", action="store_true",
+                   help="ignore the short detection cache")
+
+    sub.add_parser("workspace-list",
+                   help="list code workspaces with project mode")
+    p = sub.add_parser("workspace-add",
+                       help="register a Git repository or folder project")
+    p.add_argument("--path", required=True)
+    p.add_argument("--name", default="")
+    p.add_argument("--project-mode", choices=("git", "folder"), default="git")
 
     p = sub.add_parser("accept")
     p.add_argument("--task", required=True)
@@ -203,9 +283,12 @@ def main():
                 ("provider_id", "providerId"),
                 ("base_branch", "baseBranch"),
                 ("setup_command", "setupCommand"),
-                ("setup_mode", "setupMode")):
+                ("setup_mode", "setupMode"),
+                ("readiness_command", "readinessCommand")):
             if getattr(args, arg):
                 payload[key] = getattr(args, arg)
+        if getattr(args, "readiness_timeout", None) is not None:
+            payload["readinessTimeout"] = args.readiness_timeout
         action = "task-add"
     elif cmd == "task-cancel":
         payload, action = {"taskId": args.task, "reason": args.reason}, "task-cancel"
@@ -244,25 +327,48 @@ def main():
     elif cmd == "dispatch":
         payload = {"taskId": args.task, "agentName": args.agent_name,
                    "agentCmd": args.agent_cmd}
-        for arg, key in (
-                ("permission_mode", "permissionMode"),
-                ("model", "model"), ("effort", "effort"),
-                ("provider_id", "providerId"),
-                ("base", "base"), ("base_branch", "baseBranch"),
-                ("setup_command", "setupCommand"),
-                ("setup_mode", "setupMode"),
-                ("worktree_mode", "worktreeMode"),
-                ("worktree", "worktree"), ("branch", "branch"),
-                ("reuse_from_dispatch", "reuseFromDispatchId"),
-                ("reuse_from_code_run", "reuseFromCodeRunId"),
-                ("parent_dispatch", "parentDispatchId"),
-                ("parent_worktree", "parentWorktree"),
-                ("test_command", "testCommand")):
-            if getattr(args, arg):
-                payload[key] = getattr(args, arg)
-        if args.reuse_worktree:
-            payload["reuseWorktree"] = True
+        payload.update(_optional_dispatch_fields(args))
         action = "dispatch"
+    elif cmd == "start-group":
+        raw_specs = args.specs
+        if args.specs_file:
+            try:
+                raw_specs = (
+                    sys.stdin.read() if args.specs_file == "-" else
+                    open(args.specs_file, "r", encoding="utf-8").read())
+            except OSError as exc:
+                raise SystemExit("could not read specs file: %s" % exc)
+        task_ids = list(args.task) + _parse_task_ids(args.tasks)
+        if raw_specs:
+            if task_ids:
+                raise SystemExit(
+                    "--specs cannot be combined with --task or --tasks")
+            try:
+                items = json.loads(raw_specs)
+            except ValueError as exc:
+                raise SystemExit("--specs must be valid JSON: %s" % exc)
+            if not isinstance(items, list) or not all(
+                    isinstance(item, dict) and
+                    str(item.get("taskId") or "").strip()
+                    for item in items):
+                raise SystemExit(
+                    "--specs must be a JSON array of objects with taskId")
+        else:
+            items = task_ids
+        if len(items) < 2 or len(items) > 4:
+            raise SystemExit("start-group requires 2-4 task ids/specs")
+        payload = _optional_dispatch_fields(args)
+        payload["tasks"] = items
+        action = "start-group"
+    elif cmd == "agent-list":
+        payload = {"agent": args.agent, "refresh": bool(args.refresh)}
+        action = "agent-list"
+    elif cmd == "workspace-list":
+        payload, action = {}, "workspace-list"
+    elif cmd == "workspace-add":
+        payload = {"path": args.path, "name": args.name,
+                   "projectMode": args.project_mode}
+        action = "workspace-add"
     elif cmd == "accept":
         payload = {"taskId": args.task, "dispatchId": args.dispatch}
         action = "accept"

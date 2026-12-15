@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -266,6 +267,163 @@ class CodeWorkspacePlacementTest(unittest.TestCase):
                 worktree=str(self.tmp / "does-not-exist"))
         self.assertEqual(missing.exception.code, "worktree_not_found")
 
+    def test_readiness_probe_success_failure_timeout_and_validation(self):
+        marker = self.tmp / "readiness-ready.marker"
+        success = self.start(
+            setupCommand="printf setup > " + shlex.quote(str(marker)),
+            setupKey="readiness-setup",
+            readinessCommand=(
+                "test -f %s && printf readiness-ok" % shlex.quote(str(marker))),
+            readinessTimeout=2,
+        )
+        self.assertEqual(success["readinessStatus"], "ready")
+        self.assertTrue(success["readinessReady"])
+        self.assertTrue(success["readinessProbed"])
+        self.assertEqual(success["readinessExitCode"], 0)
+        self.assertIn("readiness-ok", success["readinessOutput"])
+        self.assertTrue(Path(success["readinessLog"]).is_file())
+        self.assertEqual(success["setupStatus"], "succeeded")
+
+        with self.assertRaises(code_workspace.CodeWorkspaceError) as failed:
+            self.start(
+                readinessCommand="echo readiness-bad >&2; exit 7",
+                readinessTimeout=2,
+            )
+        error = failed.exception
+        self.assertEqual(error.code, "readiness_failed")
+        self.assertEqual(error.stage, "readiness")
+        self.assertEqual(error.status, 502)
+        self.assertFalse(error.details["readinessReady"])
+        self.assertTrue(error.details["readinessProbed"])
+        self.assertEqual(error.details["readinessStatus"], "failed")
+        self.assertEqual(error.details["readinessExitCode"], 7)
+        self.assertIn("readiness-bad", error.details["readinessOutput"])
+        failed_run = self.store.get_run(error.details["codeRunId"])
+        self.assertEqual(failed_run["status"], "failed")
+        self.assertEqual(failed_run["failReason"], "readiness_failed")
+        self.assertEqual(failed_run["failedStage"], "readiness")
+        self.assertFalse(failed_run["readinessReady"])
+        self.assertTrue(failed_run["readinessProbed"])
+
+        started = time.time()
+        with self.assertRaises(code_workspace.CodeWorkspaceError) as timed_out:
+            self.start(
+                readinessCommand="sleep 2; printf never",
+                readinessTimeout=0.2,
+            )
+        elapsed = time.time() - started
+        self.assertLess(elapsed, 1.5)
+        self.assertEqual(timed_out.exception.code, "readiness_timeout")
+        self.assertEqual(timed_out.exception.stage, "readiness")
+        self.assertEqual(
+            timed_out.exception.details["readinessStatus"], "timeout")
+        self.assertFalse(timed_out.exception.details["readinessReady"])
+        self.assertTrue(timed_out.exception.details["readinessProbed"])
+
+        with self.assertRaises(code_workspace.CodeWorkspaceError) as bad_timeout:
+            self.start(readinessCommand="true", readinessTimeout=0)
+        self.assertEqual(bad_timeout.exception.code, "bad_readiness_timeout")
+        self.assertEqual(bad_timeout.exception.stage, "readiness")
+
+    def test_folder_project_registration_placement_and_real_diff(self):
+        folder = self.tmp / "multi-repo-project"
+        folder.mkdir()
+        for name in ("api", "web"):
+            child = folder / name
+            child.mkdir()
+            self.git("init", "-q", cwd=child)
+            (child / "README.md").write_text(name + "\n", encoding="utf-8")
+        (folder / "notes.md").write_text("root notes\n", encoding="utf-8")
+
+        with self.assertRaises(code_workspace.CodeWorkspaceError) as not_git:
+            self.store.add_workspace(str(folder), "Folder")
+        self.assertEqual(not_git.exception.code, "not_git")
+        with self.assertRaises(code_workspace.CodeWorkspaceError) as bad_mode:
+            self.store.add_workspace(
+                str(folder), "Folder", project_mode="workspace")
+        self.assertEqual(bad_mode.exception.code, "bad_project_mode")
+        with self.assertRaises(code_workspace.CodeWorkspaceError) as missing:
+            self.store.add_workspace(
+                str(self.tmp / "missing-folder"), "Missing",
+                project_mode="folder")
+        self.assertEqual(missing.exception.code, "bad_path")
+        self.assertEqual(missing.exception.status, 404)
+
+        workspace = self.store.add_workspace(
+            str(folder), "Folder Project", project_mode="folder")
+        self.assertEqual(workspace["projectMode"], "folder")
+        self.assertFalse(workspace["worktreeRequired"])
+        self.assertFalse(workspace["worktreeSupported"])
+        self.assertEqual(workspace["base"], "")
+        self.assertEqual(workspace["remote"], "")
+        self.assertEqual(
+            self.store.add_workspace(
+                str(folder), "Folder Project", project_mode="folder")["id"],
+            workspace["id"])
+
+        for conflict_body in (
+                {"baseBranch": "main"},
+                {"worktreeMode": "reuse", "worktree": str(folder)},
+                {"parentCodeRunId": "cr-parent"}):
+            with self.assertRaises(
+                    code_workspace.CodeWorkspaceError) as conflict:
+                self.store.start_run(workspace["id"], {
+                    "prompt": "conflict",
+                    "agentCmd": "true",
+                    **conflict_body,
+                })
+            self.assertEqual(conflict.exception.code, "folder_no_worktree")
+            self.assertEqual(conflict.exception.stage, "worktree")
+        self.assertFalse((folder / ".git").exists())
+
+        fake = self.store.start_run(workspace["id"], {
+            "prompt": "folder placement",
+            "agentCmd": "true",
+        })
+        self.pids.append(int(fake.get("pid") or 0))
+        self.assertEqual(fake["projectMode"], "folder")
+        self.assertEqual(fake["worktreeMode"], "folder")
+        self.assertEqual(Path(fake["worktree"]).resolve(), folder.resolve())
+        self.assertEqual(fake["branch"], "")
+        self.assertEqual(fake["baseCommit"], "")
+        self.assertFalse((folder / ".git").exists())
+
+        real_state = self.tmp / "folder-real-state"
+        real_runner = Path(__file__).resolve().parent.parent / "runner.py"
+        real_store = code_workspace.CodeWorkspaceStore(
+            real_state, runner_path=real_runner)
+        real_workspace = real_store.add_workspace(
+            str(folder), "Folder Real", project_mode="folder")
+        real_run = real_store.start_run(real_workspace["id"], {
+            "prompt": "write a folder file",
+            "agentCmd": (
+                "printf 'api-change\\n' >> api/README.md; "
+                "printf 'folder-output\\n' > created.txt"),
+            "noTests": True,
+        })
+        deadline = time.time() + 20
+        current = real_run
+        while time.time() < deadline:
+            current = real_store.get_run(real_run["id"])
+            if current["status"] in ("waiting_approval", "failed",
+                                     "done", "stopped"):
+                break
+            time.sleep(0.1)
+        if current.get("pid"):
+            try:
+                os.waitpid(int(current["pid"]), 0)
+            except (ChildProcessError, OSError):
+                pass
+        self.assertEqual(current["status"], "waiting_approval", current)
+        self.assertEqual(current["projectMode"], "folder")
+        self.assertEqual(current["worktreeMode"], "folder")
+        self.assertIn("created.txt", current.get("diff") or "")
+        self.assertIn("folder-output", current.get("diff") or "")
+        self.assertIn("api/README.md", current.get("diff") or "")
+        self.assertIn("api-change", current.get("diff") or "")
+        self.assertTrue((folder / "created.txt").is_file())
+        self.assertFalse((folder / ".git").exists())
+
     def test_legacy_code_workspace_records_default_new_fields(self):
         legacy = {
             "version": 1,
@@ -293,6 +451,11 @@ class CodeWorkspacePlacementTest(unittest.TestCase):
         self.assertFalse(run["modelApplied"])
         self.assertEqual(run["setupStatus"], "not_configured")
         self.assertEqual(run["worktreeMode"], "new-top-level")
+        self.assertEqual(run["projectMode"], "git")
+        self.assertEqual(run["readinessStatus"], "not_configured")
+        self.assertFalse(run["readinessReady"])
+        self.assertFalse(run["readinessProbed"])
+        self.assertEqual(run["readinessTimeout"], 30.0)
         self.assertIsInstance(store.data.get("setupRuns"), dict)
 
 

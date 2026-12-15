@@ -413,6 +413,27 @@ class BridgeTest(unittest.TestCase):
             time.sleep(0.15)
         self.fail("dispatch did not settle: %r" % (last,))
 
+    def coordinator_token(self, run_id):
+        state_path = Path(self.tmp.name) / "orchestration.json"
+        deadline = time.time() + 5
+        token = ""
+        while time.time() < deadline and not token:
+            try:
+                data = json.loads(state_path.read_text("utf-8"))
+                row = next(r for r in data["runs"] if r["id"] == run_id)
+                token = row.get("coordinatorToken") or ""
+            except (OSError, ValueError, StopIteration):
+                time.sleep(0.05)
+        self.assertTrue(token, "coordinator token was not persisted")
+        return token
+
+    def coordinator_request(self, run_id, action, body=None):
+        token = self.coordinator_token(run_id)
+        return self.request(
+            "/orchestration/coordinator/%s/%s" % (run_id, action),
+            "POST", body or {},
+            headers={"X-Orchestration-Token": token})
+
     def test_health(self):
         status, data = self.request("/health")
         self.assertEqual(status, 200)
@@ -430,7 +451,8 @@ class BridgeTest(unittest.TestCase):
             capture_output=True, text=True, timeout=10)
         self.assertEqual(root.returncode, 0, root.stderr)
         for command in ("send", "queue-list", "queue-edit",
-                        "queue-cancel", "queue-send-now"):
+                        "queue-cancel", "queue-send-now", "start-group",
+                        "agent-list", "workspace-list", "workspace-add"):
             self.assertIn(command, root.stdout)
         send_help = subprocess.run(
             [sys.executable, "-I", str(cli), "send", "--help"],
@@ -454,14 +476,24 @@ class BridgeTest(unittest.TestCase):
                        "--base-branch", "--setup-command", "--setup-mode",
                        "--worktree-mode", "--worktree", "--branch",
                        "--reuse-worktree", "--reuse-from-dispatch",
-                       "--reuse-from-code-run", "--parent-dispatch"):
+                       "--reuse-from-code-run", "--parent-dispatch",
+                       "--readiness-command", "--readiness-timeout"):
             self.assertIn(needle, dispatch_help.stdout)
+        group_help = subprocess.run(
+            [sys.executable, "-I", str(cli), "start-group", "--help"],
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(group_help.returncode, 0, group_help.stderr)
+        for needle in ("--task", "--tasks", "--specs", "--specs-file",
+                       "--model", "--readiness-command",
+                       "--readiness-timeout"):
+            self.assertIn(needle, group_help.stdout)
         task_help = subprocess.run(
             [sys.executable, "-I", str(cli), "task-add", "--help"],
             capture_output=True, text=True, timeout=10)
         self.assertEqual(task_help.returncode, 0, task_help.stderr)
         for needle in ("--model", "--effort", "--base-branch",
-                       "--setup-command", "--setup-mode"):
+                       "--setup-command", "--setup-mode",
+                       "--readiness-command", "--readiness-timeout"):
             self.assertIn(needle, task_help.stdout)
 
     def test_local_system_tools_are_browser_only(self):
@@ -470,11 +502,23 @@ class BridgeTest(unittest.TestCase):
         status, data = self.request("/system/local-agents")
         self.assertEqual(status, 200)
         self.assertIsInstance(data.get("agents"), list)
+        self.assertIsInstance(data.get("missing"), list)
+        self.assertEqual(
+            data.get("knownCount"),
+            len(data.get("agents") or []) + len(data.get("missing") or []))
         for agent in data["agents"]:
             self.assertIn("name", agent)
             self.assertIn("available", agent)
+            self.assertIn("executable", agent)
+            self.assertIn("versionOk", agent)
+            self.assertIn("supportsModel", agent)
+            self.assertIn("capabilities", agent)
             if agent["available"]:
                 self.assertIn("$AGENT_OFFICE_PROMPT", agent["command"])
+        status, probe_error = self.request(
+            "/system/local-agents?agent=definitely-not-an-agent")
+        self.assertEqual(status, 404)
+        self.assertEqual(probe_error.get("code"), "local_agent_missing")
         # A non-browser write must be rejected before the native dialog runs.
         status, _ = self.anon_request("/system/pick-folder", "POST", {})
         self.assertIn(status, (401, 403))
@@ -4553,6 +4597,447 @@ else:
         # allowed to run once there (unlike retry/continuation).
         self.assertTrue(child_done["setupExecuted"])
         self.assertEqual(ok_counter.read_text("utf-8"), "xx")
+
+    def test_orchestration_readiness_probe_states_and_worker_views(self):
+        repo = self.make_code_repo("orch-readiness", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Readiness Routes",
+        })
+        self.assertEqual(status, 201, workspace)
+        status, created = self.request("/orchestration/runs", "POST", {
+            "objective": "readiness probe",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "true",
+            "coordinatorAgent": "noop",
+            "workerCmd": "printf worker > worker.txt",
+            "agentName": "shell",
+            "concurrency": 4,
+        })
+        self.assertEqual(status, 201, created)
+        run_id = created["run"]["id"]
+
+        _, failed_task = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST",
+            {"title": "Readiness failure"})
+        status, error = self.request(
+            "/orchestration/tasks/%s/dispatch" % failed_task["task"]["id"],
+            "POST", {
+                "readinessCommand": "echo probe-failed >&2; exit 7",
+                "readinessTimeout": 2,
+            })
+        self.assertEqual(status, 502, error)
+        self.assertEqual(error.get("code"), "readiness_failed")
+        self.assertEqual(error.get("failedStage"), "readiness")
+        details = error.get("details") or {}
+        self.assertEqual(details.get("readinessStatus"), "failed")
+        self.assertFalse(details.get("readinessReady"))
+        self.assertTrue(details.get("readinessProbed"))
+        self.assertEqual(details.get("readinessExitCode"), 7)
+        _, failed_state = self.request("/orchestration/runs/%s" % run_id)
+        failed_dispatch_id = next(
+            row["id"] for row in failed_state["dispatches"]
+            if row["taskId"] == failed_task["task"]["id"])
+        self.assertTrue(failed_dispatch_id)
+
+        _, slow_task = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST",
+            {"title": "Readiness timeout"})
+        status, timeout_error = self.request(
+            "/orchestration/tasks/%s/dispatch" % slow_task["task"]["id"],
+            "POST", {
+                "readinessCommand": "sleep 2",
+                "readinessTimeout": 0.2,
+            })
+        self.assertEqual(status, 502, timeout_error)
+        self.assertEqual(timeout_error.get("code"), "readiness_timeout")
+        self.assertEqual(timeout_error.get("failedStage"), "readiness")
+        self.assertEqual(
+            (timeout_error.get("details") or {}).get("readinessStatus"),
+            "timeout")
+
+        _, good_task = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST",
+            {"title": "Readiness success"})
+        status, started = self.request(
+            "/orchestration/tasks/%s/dispatch" % good_task["task"]["id"],
+            "POST", {"readinessCommand": "printf ready", "readinessTimeout": 2})
+        self.assertEqual(status, 201, started)
+        good_dispatch = started["dispatch"]
+        self.assertEqual(good_dispatch["readinessStatus"], "ready")
+        self.assertTrue(good_dispatch["readinessReady"])
+        self.assertTrue(good_dispatch["readinessProbed"])
+        self.assertEqual(good_dispatch["failedStage"], "")
+
+        _, snap = self.request("/orchestration/runs/%s?diff=1" % run_id)
+        by_task = {row["taskId"]: row for row in snap["dispatches"]}
+        failed_row = by_task[failed_task["task"]["id"]]
+        self.assertEqual(failed_row["status"], "failed")
+        self.assertEqual(failed_row["failedStage"], "readiness")
+        self.assertEqual(failed_row["readinessStatus"], "failed")
+        self.assertFalse(failed_row["readinessReady"])
+        self.assertTrue(failed_row["readinessProbed"])
+        timeout_row = by_task[slow_task["task"]["id"]]
+        self.assertEqual(timeout_row["status"], "failed")
+        self.assertEqual(timeout_row["failedStage"], "readiness")
+        self.assertEqual(timeout_row["readinessStatus"], "timeout")
+        self.assertFalse(timeout_row["readinessReady"])
+
+        status, listed = self.coordinator_request(
+            run_id, "worker-list", {})
+        self.assertEqual(status, 200, listed)
+        listed_by_id = {row["id"]: row for row in listed["dispatches"]}
+        failed_listed = listed_by_id[failed_dispatch_id]
+        self.assertEqual(failed_listed["failedStage"], "readiness")
+        self.assertEqual(failed_listed["readinessStatus"], "failed")
+        self.assertFalse(failed_listed["readinessReady"])
+        self.assertTrue(failed_listed["readinessProbed"])
+        ready_listed = listed_by_id[good_dispatch["id"]]
+        self.assertEqual(ready_listed["readinessStatus"], "ready")
+        self.assertTrue(ready_listed["readinessReady"])
+
+        status, shown = self.coordinator_request(
+            run_id, "worker-show", {"dispatchId": failed_dispatch_id})
+        self.assertEqual(status, 200, shown)
+        self.assertEqual(shown["dispatch"]["failedStage"], "readiness")
+        self.assertEqual(shown["dispatch"]["readinessStatus"], "failed")
+        self.assertFalse(shown["dispatch"]["readinessReady"])
+        self.assertTrue(shown["dispatch"]["readinessProbed"])
+
+        good_done, _ = self.wait_orchestration_dispatch(
+            run_id, good_dispatch["id"])
+        self.assertEqual(good_done["status"], "completed")
+        self.assertEqual(good_done["readinessStatus"], "ready")
+        self.assertTrue(good_done["readinessReady"])
+        self.request("/orchestration/runs/%s" % run_id, "DELETE")
+
+    def test_start_group_cli_queue_dependency_and_partial_failure(self):
+        repo = self.make_code_repo("orch-group", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Group Routes",
+        })
+        self.assertEqual(status, 201, workspace)
+        status, created = self.request("/orchestration/runs", "POST", {
+            "objective": "start group",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "true",
+            "coordinatorAgent": "noop",
+            "workerCmd": "sleep 1; printf group > group.txt",
+            "agentName": "group-shell",
+            "concurrency": 2,
+        })
+        self.assertEqual(status, 201, created)
+        run_id = created["run"]["id"]
+        tasks = []
+        for title in ("A", "B", "C", "D"):
+            _, task = self.request(
+                "/orchestration/runs/%s/tasks" % run_id, "POST",
+                {"title": title})
+            tasks.append(task["task"])
+        task_ids = [task["id"] for task in tasks]
+        token = self.coordinator_token(run_id)
+        cli = str(ROOT / "scripts" / "orchctl.py")
+        proc = subprocess.run(
+            [sys.executable, "-I", cli, "--url", self.base,
+             "--run", run_id, "--token", token,
+             "start-group", "--tasks", ",".join(task_ids)],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload.get("requestedCount"), 4)
+        self.assertEqual(payload.get("acceptedCount"), 4)
+        self.assertEqual(payload.get("startedCount"), 2)
+        self.assertEqual(payload.get("queuedCount"), 2)
+        self.assertEqual([row["taskId"] for row in payload["results"]],
+                         task_ids)
+        queued_results = [
+            row for row in payload["results"] if row["status"] == "queued"]
+        self.assertEqual([row["queuePosition"] for row in queued_results],
+                         [1, 2])
+        self.assertTrue(all(
+            row["code"] == "concurrency_limit" for row in queued_results))
+        self.assertTrue(all(
+            row["status"] in ("starting", "running")
+            for row in payload["results"][:2]))
+
+        deadline = time.time() + 40
+        snap = None
+        while time.time() < deadline:
+            _, snap = self.request(
+                "/orchestration/runs/%s?diff=1" % run_id)
+            rows = [row for row in snap.get("dispatches") or []
+                    if row["taskId"] in task_ids]
+            if len(rows) == 4 and all(
+                    row["status"] == "completed" for row in rows):
+                break
+            time.sleep(0.25)
+        rows = [row for row in (snap or {}).get("dispatches") or []
+                if row["taskId"] in task_ids]
+        self.assertEqual(len(rows), 4, snap)
+        self.assertTrue(all(row["status"] == "completed" for row in rows), rows)
+        self.assertTrue(any(row["queuedForSlot"] for row in rows))
+        self.assertEqual(
+            sorted(row["queuePosition"] for row in rows
+                   if row["queuedForSlot"]),
+            [1, 2])
+
+        _, dependent = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST",
+            {"title": "Dependent", "deps": [task_ids[0]]})
+        _, independent = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST",
+            {"title": "Independent"})
+        status, partial = self.request(
+            "/orchestration/runs/%s/start-group" % run_id, "POST", {
+                "tasks": [
+                    dependent["task"]["id"],
+                    independent["task"]["id"],
+                    "otask-missing",
+                ],
+                "agentCmd": "printf partial > partial.txt",
+            })
+        self.assertEqual(status, 201, partial)
+        self.assertEqual(partial.get("acceptedCount"), 1)
+        self.assertEqual(partial.get("failedCount"), 2)
+        self.assertEqual(partial["results"][0]["taskId"],
+                         dependent["task"]["id"])
+        self.assertEqual(partial["results"][0]["code"],
+                         "dependencies_not_ready")
+        self.assertEqual(partial["results"][1]["taskId"],
+                         independent["task"]["id"])
+        self.assertEqual(partial["results"][1]["status"], "running")
+        self.assertEqual(partial["results"][2]["code"], "not_found")
+        partial_dispatch = partial["results"][1]["dispatch"]
+        partial_done, _ = self.wait_orchestration_dispatch(
+            run_id, partial_dispatch["id"])
+        self.assertEqual(partial_done["status"], "completed")
+        self.request("/orchestration/runs/%s" % run_id, "DELETE")
+
+        _, default_run = self.request("/orchestration/runs", "POST", {
+            "objective": "default concurrency",
+            "workspaceId": workspace["workspace"]["id"],
+            "workerCmd": "true",
+        })
+        self.assertEqual(default_run["run"]["concurrency"], 4)
+        self.request(
+            "/orchestration/runs/%s" % default_run["run"]["id"], "DELETE")
+
+    def test_start_group_queued_start_failure_continues_without_duplicate(self):
+        repo = self.make_code_repo("orch-group-failure", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Group Failure Routes",
+        })
+        self.assertEqual(status, 201, workspace)
+        status, created = self.request("/orchestration/runs", "POST", {
+            "objective": "queued start failure",
+            "workspaceId": workspace["workspace"]["id"],
+            "workerCmd": "true",
+            "agentName": "group-shell",
+            "concurrency": 1,
+        })
+        self.assertEqual(status, 201, created)
+        run_id = created["run"]["id"]
+        tasks = []
+        for title in ("A", "B", "C"):
+            _, task = self.request(
+                "/orchestration/runs/%s/tasks" % run_id, "POST",
+                {"title": title})
+            tasks.append(task["task"])
+        task_ids = [task["id"] for task in tasks]
+        status, group = self.request(
+            "/orchestration/runs/%s/start-group" % run_id, "POST", {
+                "tasks": [
+                    {"taskId": task_ids[0],
+                     "agentCmd": "sleep 0.4; printf A > a.txt"},
+                    {"taskId": task_ids[1],
+                     "agentCmd": "printf B > b.txt",
+                     "readinessCommand": "exit 7",
+                     "readinessTimeout": 1},
+                    {"taskId": task_ids[2],
+                     "agentCmd": "printf C > c.txt"},
+                ],
+            })
+        self.assertEqual(status, 201, group)
+        self.assertEqual(group.get("startedCount"), 1)
+        self.assertEqual(group.get("queuedCount"), 2)
+        self.assertTrue(group["results"][1]["queued"])
+        self.assertTrue(group["results"][2]["queued"])
+
+        deadline = time.time() + 25
+        snapshot = {}
+        rows = []
+        while time.time() < deadline:
+            _, snapshot = self.request(
+                "/orchestration/runs/%s?diff=1" % run_id)
+            rows = [row for row in snapshot.get("dispatches") or []
+                    if row.get("taskId") in task_ids]
+            by_task = {row["taskId"]: row for row in rows}
+            if (len(rows) == 3 and
+                    by_task[task_ids[0]]["status"] == "completed" and
+                    by_task[task_ids[1]]["status"] == "failed" and
+                    by_task[task_ids[2]]["status"] == "completed"):
+                break
+            time.sleep(0.2)
+        rows = [row for row in snapshot.get("dispatches") or []
+                if row.get("taskId") in task_ids]
+        self.assertEqual(len(rows), 3, snapshot)
+        by_task = {row["taskId"]: row for row in rows}
+        self.assertEqual(by_task[task_ids[0]]["status"], "completed")
+        failed = by_task[task_ids[1]]
+        self.assertEqual(failed["status"], "failed", failed)
+        self.assertEqual(failed["failedStage"], "readiness")
+        self.assertEqual(failed["readinessStatus"], "failed")
+        self.assertEqual(failed.get("runnerRunId") or "", "")
+        self.assertTrue(failed.get("codeRunId"))
+        status, code_data = self.request(
+            "/code/runs/%s" % failed["codeRunId"])
+        self.assertEqual(status, 200, code_data)
+        failed_code_run = code_data["run"]
+        self.assertEqual(failed_code_run["status"], "failed")
+        self.assertEqual(failed_code_run["readinessStatus"], "failed")
+        self.assertEqual(failed_code_run["failedStage"], "readiness")
+        self.assertEqual(by_task[task_ids[2]]["status"], "completed")
+        self.assertTrue(by_task[task_ids[2]].get("codeRunId"))
+        self.request("/orchestration/runs/%s" % run_id, "DELETE")
+
+    def test_folder_project_workspace_run_and_orchestration(self):
+        folder = Path(self.tmp.name) / (
+            "folder-project-" + uuid.uuid4().hex[:8])
+        (folder / "api").mkdir(parents=True)
+        (folder / "web").mkdir()
+        for child in (folder / "api", folder / "web"):
+            subprocess.run(["git", "-C", str(child), "init", "-q"], check=True)
+        (folder / "README.md").write_text("multi repo root\n", encoding="utf-8")
+
+        status, rejected = self.request("/code/workspaces", "POST", {
+            "path": str(folder), "name": "Not Git",
+        })
+        self.assertEqual(status, 400, rejected)
+        self.assertEqual(rejected.get("code"), "not_git")
+        status, created_ws = self.request("/code/workspaces", "POST", {
+            "path": str(folder), "name": "Folder Project",
+            "projectMode": "folder",
+        })
+        self.assertEqual(status, 201, created_ws)
+        workspace = created_ws["workspace"]
+        self.assertEqual(workspace["projectMode"], "folder")
+        self.assertFalse(workspace["worktreeRequired"])
+        status, listing = self.request("/code/workspaces")
+        self.assertEqual(status, 200)
+        listed = next(row for row in listing["workspaces"]
+                      if row["id"] == workspace["id"])
+        self.assertEqual(listed["projectMode"], "folder")
+
+        status, started = self.request("/code/runs", "POST", {
+            "workspaceId": workspace["id"],
+            "prompt": "write in folder",
+            "agentCmd": "printf 'from-folder\\n' > note.txt",
+            "noTests": True,
+        })
+        self.assertEqual(status, 201, started)
+        direct_id = started["run"]["id"]
+        deadline = time.time() + 20
+        direct = started["run"]
+        while time.time() < deadline:
+            _, data = self.request("/code/runs/%s" % direct_id)
+            direct = data["run"]
+            if direct["status"] in ("waiting_approval", "failed",
+                                    "done", "stopped"):
+                break
+            time.sleep(0.1)
+        self.assertEqual(direct["status"], "waiting_approval", direct)
+        self.assertEqual(direct["projectMode"], "folder")
+        self.assertEqual(direct["worktreeMode"], "folder")
+        self.assertEqual(Path(direct["worktree"]).resolve(), folder.resolve())
+        self.assertEqual(direct["branch"], "")
+        self.assertIn("note.txt", direct.get("diff") or "")
+        self.assertIn("from-folder", direct.get("diff") or "")
+        self.assertFalse((folder / ".git").exists())
+        status, commit_error = self.request(
+            "/code/runs/%s/commit" % direct_id, "POST", {})
+        self.assertEqual(status, 409, commit_error)
+        self.assertEqual(commit_error.get("code"), "folder_not_git")
+        for action, body in (
+                ("merge-to-base", {}),
+                ("push", {}),
+                ("push", {"confirm": True}),
+                ("pr", {})):
+            status, git_error = self.request(
+                "/code/runs/%s/%s" % (direct_id, action), "POST", body)
+            self.assertEqual(status, 409, (action, body, git_error))
+            self.assertEqual(git_error.get("code"), "folder_not_git",
+                             (action, body, git_error))
+        self.assertTrue(direct.get("runnerRunId"))
+        status, legacy_merge_error = self.request(
+            "/runs/%s/merge" % direct["runnerRunId"], "POST", {})
+        self.assertEqual(status, 409, legacy_merge_error)
+        self.assertEqual(legacy_merge_error.get("code"), "folder_not_git")
+
+        status, created = self.request("/orchestration/runs", "POST", {
+            "objective": "folder group",
+            "workspaceId": workspace["id"],
+            "workerCmd": "true",
+            "agentName": "folder-shell",
+            "concurrency": 1,
+        })
+        self.assertEqual(status, 201, created)
+        run_id = created["run"]["id"]
+        _, task_one = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST",
+            {"title": "Folder A"})
+        _, task_two = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST",
+            {"title": "Folder B"})
+        status, group = self.request(
+            "/orchestration/runs/%s/start-group" % run_id, "POST", {
+                "tasks": [
+                    {"taskId": task_one["task"]["id"],
+                     "agentCmd": "printf one > one.txt"},
+                    {"taskId": task_two["task"]["id"],
+                     "agentCmd": "printf two > two.txt"},
+                ],
+            })
+        self.assertEqual(status, 201, group)
+        self.assertEqual(group.get("startedCount"), 1)
+        self.assertEqual(group.get("queuedCount"), 1)
+        queued_dispatch = group["results"][1]["dispatch"]
+        self.assertEqual(queued_dispatch["projectMode"], "folder")
+        self.assertEqual(queued_dispatch["worktreeMode"], "folder")
+        self.assertEqual(
+            Path(queued_dispatch["worktree"]).resolve(), folder.resolve())
+        self.assertEqual(queued_dispatch["branch"], "")
+        self.assertTrue(queued_dispatch["queuedForSlot"])
+        for result in group["results"]:
+            dispatch = result["dispatch"]
+            self.assertEqual(dispatch["projectMode"], "folder")
+            self.assertEqual(dispatch["worktreeMode"], "folder")
+            self.assertEqual(
+                Path(dispatch["worktree"]).resolve(), folder.resolve())
+            self.assertEqual(dispatch["branch"], "")
+        group_done = []
+        for result in group["results"]:
+            done, _ = self.wait_orchestration_dispatch(
+                run_id, result["dispatch"]["id"])
+            self.assertEqual(done["status"], "completed", done)
+            self.assertEqual(done["projectMode"], "folder")
+            self.assertEqual(done["worktreeMode"], "folder")
+            group_done.append(done)
+        self.assertTrue((folder / "one.txt").is_file())
+        self.assertTrue((folder / "two.txt").is_file())
+        status, accepted = self.request(
+            "/orchestration/tasks/%s/accept" % task_one["task"]["id"],
+            "POST", {})
+        self.assertEqual(status, 200, accepted)
+        self.assertEqual(accepted["task"]["status"], "done")
+        self.assertTrue((accepted.get("baseMerge") or {}).get("skipped"))
+        group_run = group["results"][0]["dispatch"]["codeRunId"]
+        status, push_error = self.request(
+            "/code/runs/%s/push" % group_run, "POST", {"confirm": True})
+        self.assertEqual(status, 409, push_error)
+        self.assertEqual(push_error.get("code"), "folder_not_git")
+        status, pr_error = self.request("/code/runs/%s/pr" % group_run, "POST", {})
+        self.assertEqual(status, 409, pr_error)
+        self.assertEqual(pr_error.get("code"), "folder_not_git")
+        self.request("/orchestration/runs/%s" % run_id, "DELETE")
 
 
 class MessageQueueRecoveryTest(unittest.TestCase):

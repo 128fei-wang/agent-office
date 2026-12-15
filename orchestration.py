@@ -40,7 +40,10 @@ MESSAGE_STATUSES = ("queued", "delivering", "delivered", "cancelled", "failed")
 MESSAGE_ACTIVE_STATUSES = ("queued", "delivering")
 EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
 SETUP_MODES = ("run", "inherit", "skip")
-WORKTREE_MODES = ("new-top-level", "new-child", "reuse")
+WORKTREE_MODES = ("new-top-level", "new-child", "reuse", "folder")
+READINESS_STATUSES = ("not_configured", "pending", "running", "ready",
+                      "failed", "timeout")
+DEFAULT_READINESS_TIMEOUT = 30.0
 
 
 class OrchestrationError(RuntimeError):
@@ -185,6 +188,39 @@ def _validate_worktree_mode(value):
     return mode
 
 
+def _validate_readiness_timeout(value, default=DEFAULT_READINESS_TIMEOUT):
+    raw = str(value).strip() if value is not None else ""
+    if not raw:
+        return float(default)
+    try:
+        timeout = float(raw)
+    except (TypeError, ValueError):
+        raise OrchestrationError(
+            "readinessTimeout must be a number between 0.1 and 600 seconds",
+            "bad_readiness_timeout", 400)
+    if timeout < 0.1 or timeout > 600:
+        raise OrchestrationError(
+            "readinessTimeout must be between 0.1 and 600 seconds",
+            "bad_readiness_timeout", 400)
+    return round(timeout, 3)
+
+
+def _dispatch_occupies_slot(dispatch):
+    """Whether a dispatch currently consumes one of the run's Worker slots.
+
+    A dispatch queued solely because a batch exceeded the concurrency limit is
+    persisted and visible, but it does not consume a slot until it is claimed.
+    Ordinary newly-created dispatches still count immediately so concurrent
+    start requests cannot oversubscribe the run.
+    """
+    if not isinstance(dispatch, dict):
+        return False
+    status = dispatch.get("status")
+    if status in ("starting", "running"):
+        return True
+    return status == "queued" and not bool(dispatch.get("queuedForSlot"))
+
+
 def _first_text(*values):
     for value in values:
         text = _text(value, 4000)
@@ -304,11 +340,11 @@ class OrchestrationStore:
             raise OrchestrationError("objective is required", "objective_required")
         if not workspace_id:
             raise OrchestrationError("workspaceId is required", "workspace_required")
-        concurrency = body.get("concurrency", 2)
+        concurrency = body.get("concurrency", 4)
         try:
             concurrency = max(1, min(4, int(concurrency)))
         except (TypeError, ValueError):
-            concurrency = 2
+            concurrency = 4
         coordinator_cmd = _text(body.get("coordinatorCmd"), 4000)
         worker_cmd = _text(body.get("workerCmd"), 4000) or _text(body.get("agentCmd"), 4000)
         permission_mode = (
@@ -322,6 +358,10 @@ class OrchestrationStore:
         setup_command = _text(body.get("setupCommand"), 4000)
         setup_mode = _validate_setup_mode(
             body.get("setupMode") or body.get("setup"), "run")
+        readiness_command = _text(
+            body.get("readinessCommand") or body.get("readyCommand"), 4000)
+        readiness_timeout = _validate_readiness_timeout(
+            body.get("readinessTimeout", body.get("readyTimeout")))
         with self.lock:
             run = {
                 "id": _mid("run"),
@@ -351,6 +391,8 @@ class OrchestrationStore:
                 "baseBranch": base_branch,
                 "setupCommand": setup_command,
                 "setupMode": setup_mode,
+                "readinessCommand": readiness_command,
+                "readinessTimeout": readiness_timeout,
                 "testCommand": _text(body.get("testCommand"), 600),
                 "base": _text(body.get("base"), 120),
                 "allowedPaths": _list(body.get("allowedPaths")),
@@ -386,6 +428,7 @@ class OrchestrationStore:
                     run["concurrency"] = max(1, min(4, int(body.get("concurrency"))))
                 except (TypeError, ValueError):
                     raise OrchestrationError("concurrency must be 1-4", "bad_concurrency")
+                run["maxWorkers"] = run["concurrency"]
             if "agentName" in body:
                 run["agentName"] = _text(body.get("agentName"), 80) or "worker"
             if "agentCmd" in body:
@@ -414,6 +457,15 @@ class OrchestrationStore:
                 run["setupMode"] = _validate_setup_mode(
                     body.get("setupMode") if "setupMode" in body
                     else body.get("setup"), "run")
+            if "readinessCommand" in body or "readyCommand" in body:
+                run["readinessCommand"] = _text(
+                    body.get("readinessCommand")
+                    if "readinessCommand" in body else body.get("readyCommand"),
+                    4000)
+            if "readinessTimeout" in body or "readyTimeout" in body:
+                run["readinessTimeout"] = _validate_readiness_timeout(
+                    body.get("readinessTimeout")
+                    if "readinessTimeout" in body else body.get("readyTimeout"))
             if "timeout" in body:
                 try:
                     run["timeout"] = max(30, min(3600, int(body.get("timeout"))))
@@ -455,6 +507,10 @@ class OrchestrationStore:
         setup_command = _text(body.get("setupCommand"), 4000)
         setup_mode = _validate_setup_mode(
             body.get("setupMode") or body.get("setup"), "")
+        readiness_command = _text(
+            body.get("readinessCommand") or body.get("readyCommand"), 4000)
+        readiness_timeout = _validate_readiness_timeout(
+            body.get("readinessTimeout", body.get("readyTimeout")))
         with self.lock:
             run = self._run(run_id)
             if not run:
@@ -483,6 +539,8 @@ class OrchestrationStore:
                 "baseBranch": base_branch,
                 "setupCommand": setup_command,
                 "setupMode": setup_mode,
+                "readinessCommand": readiness_command,
+                "readinessTimeout": readiness_timeout,
                 "gateOpen": False,
                 "order": len([t for t in self.data["tasks"] if t["runId"] == run_id]),
                 "createdAt": _now(),
@@ -610,6 +668,10 @@ class OrchestrationStore:
             "setupCommand": _text(body.get("setupCommand"), 4000),
             "setupMode": _validate_setup_mode(
                 body.get("setupMode") or body.get("setup"), ""),
+            "readinessCommand": _text(
+                body.get("readinessCommand") or body.get("readyCommand"), 4000),
+            "readinessTimeout": _validate_readiness_timeout(
+                body.get("readinessTimeout", body.get("readyTimeout"))),
             "order": len([t for t in self.data["tasks"]
                           if t["runId"] == run["id"]]),
             "createdAt": now, "updatedAt": now,
@@ -658,8 +720,9 @@ class OrchestrationStore:
             return bool(tasks) and all(t["status"] == "done" for t in tasks)
 
     # ------------------------------------------------------------ dispatches
-    def create_dispatch(self, task_id, body=None):
-        body = body or {}
+    def create_dispatch(self, task_id, body=None, slot_limit=None,
+                        queue_for_slot=False):
+        body = dict(body or {})
         with self.lock:
             task = self._task(task_id)
             if not task:
@@ -667,6 +730,26 @@ class OrchestrationStore:
             run = self._run(task["runId"])
             if not run:
                 raise OrchestrationError("run not found", "not_found", 404)
+            if slot_limit is not None:
+                limit = max(1, min(4, int(slot_limit)))
+                occupied = self._occupying_dispatches_locked(run["id"])
+                if len(occupied) >= limit:
+                    if not queue_for_slot:
+                        raise OrchestrationError(
+                            "active worker limit reached (%d)" % limit,
+                            "concurrency_limit", 409)
+                    queued = self._queued_for_slot_locked(run["id"])
+                    body["queuedForSlot"] = True
+                    body["queueReason"] = (
+                        _text(body.get("queueReason"), 80) or
+                        "concurrency_limit")
+                    body["queuePosition"] = max(
+                        [int(row.get("queuePosition") or 0) for row in queued] or
+                        [0]) + 1
+                else:
+                    body["queuedForSlot"] = False
+                    body["queueReason"] = ""
+                    body["queuePosition"] = 0
             dispatch = self._add_dispatch_locked(run, task, body)
             self._message(
                 run["id"], task_id, dispatch["id"], "system",
@@ -702,6 +785,10 @@ class OrchestrationStore:
         reuse_from_dispatch = (self._dispatch(reuse_from_id)
                                if reuse_from_id else None)
 
+        project_mode = _text(body.get("projectMode"), 20).lower()
+        if project_mode not in ("git", "folder"):
+            project_mode = "git"
+        project_worktree = _text(body.get("projectWorktree"), 500)
         requested_worktree = _text(
             body.get("worktree") or body.get("worktreePath") or
             body.get("reuseWorktreePath"), 500)
@@ -713,7 +800,9 @@ class OrchestrationStore:
             (reuse_flag and (continued_from_id or parent_id)))
         requested_mode = _validate_worktree_mode(
             body.get("worktreeMode") or body.get("placement"))
-        if requested_mode:
+        if project_mode == "folder":
+            worktree_mode = "folder"
+        elif requested_mode:
             worktree_mode = requested_mode
         elif reuse_selector or reuse_flag:
             worktree_mode = "reuse"
@@ -776,6 +865,16 @@ class OrchestrationStore:
             (upstream or {}).get("setupMode") or
             run.get("setupMode"))
         setup_mode = _validate_setup_mode(setup_mode_raw, "run")
+        readiness_command = _first_text(
+            body.get("readinessCommand") or body.get("readyCommand"),
+            (task or {}).get("readinessCommand") or
+            (task or {}).get("readyCommand"),
+            (upstream or {}).get("readinessCommand") or
+            (upstream or {}).get("readyCommand"),
+            run.get("readinessCommand") or run.get("readyCommand"))
+        readiness_timeout = pick(
+            "readinessTimeout", _validate_readiness_timeout,
+            DEFAULT_READINESS_TIMEOUT)
 
         dispatch_id = _mid("disp")
         setup_source = None
@@ -794,6 +893,7 @@ class OrchestrationStore:
             "id": dispatch_id,
             "runId": run["id"],
             "taskId": task_id,
+            "projectMode": project_mode,
             "parentDispatchId": parent_id,
             "parentWorktree": parent_worktree,
             "depth": depth,
@@ -831,6 +931,18 @@ class OrchestrationStore:
             "setupOutput": "",
             "setupError": "",
             "setupLog": "",
+            "readinessCommand": readiness_command,
+            "readinessTimeout": readiness_timeout,
+            "readinessStatus": (
+                "pending" if readiness_command else "not_configured"),
+            "readinessReady": False,
+            "readinessProbed": False,
+            "readinessExitCode": None,
+            "readinessOutput": "",
+            "readinessError": "",
+            "readinessLog": "",
+            "readinessStartedAt": "",
+            "readinessEndedAt": "",
             "worktreeMode": worktree_mode,
             "worktreeReused": False,
             "requestedWorktree": requested_worktree,
@@ -841,7 +953,7 @@ class OrchestrationStore:
             "status": "queued",
             "codeRunId": "",
             "runnerRunId": "",
-            "worktree": "",
+            "worktree": project_worktree if project_mode == "folder" else "",
             "branch": "",
             "diff": "",
             "diffStat": "",
@@ -862,6 +974,11 @@ class OrchestrationStore:
             "errorDetails": {},
             "residualResources": list(body.get("residualResources") or []),
             "circuitBroken": False,
+            "queuedForSlot": bool(body.get("queuedForSlot")),
+            "queueReason": _text(body.get("queueReason"), 80),
+            "queuePosition": max(0, int(body.get("queuePosition") or 0)),
+            "queuedAt": _now() if body.get("queuedForSlot") else "",
+            "queueStartedAt": "",
             "keepOpen": bool(body.get("keepOpen")),
             "continuedFromDispatchId": continued_from_id,
             "continuedFromCodeRunId": _text(
@@ -878,6 +995,45 @@ class OrchestrationStore:
         task["updatedAt"] = _now()
         return dispatch
 
+    def _occupying_dispatches_locked(self, run_id):
+        return [d for d in self.data["dispatches"]
+                if d.get("runId") == run_id and _dispatch_occupies_slot(d)]
+
+    def _queued_for_slot_locked(self, run_id):
+        rows = [d for d in self.data["dispatches"]
+                if d.get("runId") == run_id and
+                d.get("status") == "queued" and d.get("queuedForSlot")]
+        rows.sort(key=lambda d: (int(d.get("queuePosition") or 0),
+                                 d.get("createdAt") or d.get("startedAt") or ""))
+        return rows
+
+    def occupying_dispatches(self, run_id):
+        with self.lock:
+            return list(self._occupying_dispatches_locked(run_id))
+
+    def queued_dispatches(self, run_id):
+        with self.lock:
+            return [self.public_dispatch(row)
+                    for row in self._queued_for_slot_locked(run_id)]
+
+    def claim_queued_dispatch(self, dispatch_id):
+        """Atomically reserve a free concurrency slot for a deferred dispatch."""
+        with self.lock:
+            dispatch = self._dispatch(dispatch_id)
+            if not dispatch or dispatch.get("status") != "queued" or \
+                    not dispatch.get("queuedForSlot"):
+                return None
+            run = self._run(dispatch.get("runId") or "")
+            if not run:
+                return None
+            limit = max(1, min(4, int(run.get("concurrency") or 4)))
+            if len(self._occupying_dispatches_locked(run["id"])) >= limit:
+                return None
+            dispatch["status"] = "starting"
+            dispatch["queueStartedAt"] = _now()
+            self._save()
+            return self.public_dispatch(dispatch)
+
     def attach_code_run(self, dispatch_id, code_run):
         with self.lock:
             dispatch = self._dispatch(dispatch_id)
@@ -887,6 +1043,7 @@ class OrchestrationStore:
             dispatch["runnerRunId"] = str(code_run.get("runnerRunId") or "")
             dispatch["worktree"] = str(code_run.get("worktree") or "")
             dispatch["branch"] = str(code_run.get("branch") or "")
+            dispatch["failedStage"] = ""
             for key in (
                     "providerId", "provider", "model", "effort",
                     "modelApplied", "effortApplied", "runtimeOptions",
@@ -894,7 +1051,11 @@ class OrchestrationStore:
                     "setupKey", "setupStatus", "setupExecuted", "setupReused",
                     "setupReusedFromRunId", "setupExitCode", "setupOutput",
                     "setupError", "setupLog", "worktreeMode", "worktreeReused",
-                    "parentWorktree", "parentRunId", "parentDispatchId"):
+                    "parentWorktree", "parentRunId", "parentDispatchId",
+                    "projectMode", "readinessCommand", "readinessTimeout",
+                    "readinessStatus", "readinessReady", "readinessProbed",
+                    "readinessExitCode", "readinessOutput", "readinessError",
+                    "readinessLog", "readinessStartedAt", "readinessEndedAt"):
                 if key in code_run:
                     dispatch[key] = code_run.get(key)
             if code_run.get("model"):
@@ -937,7 +1098,12 @@ class OrchestrationStore:
                         "setupExecuted", "setupReused", "setupReusedFromRunId",
                         "setupExitCode", "setupOutput", "setupError",
                         "setupLog", "worktreeMode", "worktreeReused",
-                        "parentWorktree", "parentDispatchId"):
+                        "parentWorktree", "parentDispatchId", "projectMode",
+                        "readinessCommand", "readinessTimeout",
+                        "readinessStatus", "readinessReady", "readinessProbed",
+                        "readinessExitCode", "readinessOutput",
+                        "readinessError", "readinessLog",
+                        "readinessStartedAt", "readinessEndedAt"):
                     if key in details:
                         dispatch[key] = details.get(key)
             dispatch["endedAt"] = _now()
@@ -1089,6 +1255,13 @@ class OrchestrationStore:
             "setupCommand": old.get("setupCommand") or "",
             "setupMode": old.get("setupMode") or "run",
             "setupKey": old.get("setupKey") or "",
+            "readinessCommand": old.get("readinessCommand") or "",
+            "readinessTimeout": old.get("readinessTimeout") or
+                                 DEFAULT_READINESS_TIMEOUT,
+            "projectMode": old.get("projectMode") or "git",
+            "projectWorktree": (
+                old.get("worktree") if old.get("projectMode") == "folder"
+                else ""),
             "worktreeMode": old.get("worktreeMode") or "new-top-level",
             "parentDispatchId": old.get("parentDispatchId") or "",
             "parentWorktree": old.get("parentWorktree") or "",
@@ -2305,6 +2478,13 @@ class OrchestrationStore:
         out["setupMode"] = (
             out.get("setupMode")
             if out.get("setupMode") in SETUP_MODES else "run")
+        out["readinessCommand"] = _text(
+            out.get("readinessCommand") or out.get("readyCommand"), 4000)
+        try:
+            out["readinessTimeout"] = _validate_readiness_timeout(
+                out.get("readinessTimeout", out.get("readyTimeout")))
+        except OrchestrationError:
+            out["readinessTimeout"] = DEFAULT_READINESS_TIMEOUT
         out.pop("coordinatorToken", None)
         out.pop("coordinatorRequests", None)
         out["coordinatorQueue"] = len(out.get("coordinatorEvents") or [])
@@ -2348,6 +2528,8 @@ class OrchestrationStore:
         out["providerId"] = _text(out.get("providerId"), 80) or "nvidia"
         out["provider"] = _text(out.get("provider"), 80) or out["providerId"]
         out["baseBranch"] = _text(out.get("baseBranch"), 200)
+        out["projectMode"] = (
+            "folder" if out.get("projectMode") == "folder" else "git")
         out["worktreeMode"] = (
             out.get("worktreeMode")
             if out.get("worktreeMode") in WORKTREE_MODES
@@ -2373,6 +2555,38 @@ class OrchestrationStore:
         out["setupOutput"] = _text(out.get("setupOutput"), 20000)
         out["setupError"] = _text(out.get("setupError"), 2000)
         out["setupLog"] = _text(out.get("setupLog"), 500)
+        out["readinessCommand"] = _text(
+            out.get("readinessCommand") or out.get("readyCommand"), 4000)
+        try:
+            out["readinessTimeout"] = _validate_readiness_timeout(
+                out.get("readinessTimeout", out.get("readyTimeout")))
+        except OrchestrationError:
+            out["readinessTimeout"] = DEFAULT_READINESS_TIMEOUT
+        readiness_status = _text(out.get("readinessStatus"), 40).lower()
+        if readiness_status not in READINESS_STATUSES:
+            readiness_status = (
+                "pending" if out["readinessCommand"] else "not_configured")
+        out["readinessStatus"] = readiness_status
+        out["readinessReady"] = (
+            bool(out.get("readinessReady")) and readiness_status == "ready")
+        out["readinessProbed"] = (
+            bool(out.get("readinessProbed")) or
+            readiness_status in ("ready", "failed", "timeout"))
+        out["readinessExitCode"] = out.get("readinessExitCode")
+        out["readinessOutput"] = _text(out.get("readinessOutput"), 20000)
+        out["readinessError"] = _text(out.get("readinessError"), 2000)
+        out["readinessLog"] = _text(out.get("readinessLog"), 500)
+        out["readinessStartedAt"] = _text(out.get("readinessStartedAt"), 80)
+        out["readinessEndedAt"] = _text(out.get("readinessEndedAt"), 80)
+        out["failedStage"] = _text(out.get("failedStage"), 80)
+        out["queuedForSlot"] = bool(out.get("queuedForSlot"))
+        out["queueReason"] = _text(out.get("queueReason"), 80)
+        try:
+            out["queuePosition"] = max(0, int(out.get("queuePosition") or 0))
+        except (TypeError, ValueError):
+            out["queuePosition"] = 0
+        out["queuedAt"] = _text(out.get("queuedAt"), 80)
+        out["queueStartedAt"] = _text(out.get("queueStartedAt"), 80)
         out["errorDetails"] = (
             dict(out.get("errorDetails"))
             if isinstance(out.get("errorDetails"), dict) else {})

@@ -30,6 +30,9 @@ from pathlib import Path
 
 _CACHE_TTL = 20.0
 _CACHE: dict = {"at": 0.0, "agents": []}
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+CODEX_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
+EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
 
 # Known installation locations used by the popular installers. The bridge may
 # be launched from Finder or an app bundle with a minimal PATH, so a plain
@@ -50,6 +53,11 @@ _CANDIDATES = [
         "id": "claude",
         "name": "Claude Code",
         "bin": "claude",
+        "supportsModel": True,
+        "modelFlag": "--model",
+        "efforts": CLAUDE_EFFORTS,
+        "effortFlag": "--effort",
+        "permissionModes": ("supervised", "auto-edits", "auto", "full"),
         "command": '{path} -p "$AGENT_OFFICE_PROMPT" --restricted '
                    '--tools "Bash,Read,Edit,Write,Glob,Grep" '
                    '--allowedTools "Bash" '
@@ -66,6 +74,11 @@ _CANDIDATES = [
         "id": "codex",
         "name": "Codex CLI",
         "bin": "codex",
+        "supportsModel": True,
+        "modelFlag": "--model",
+        "efforts": CODEX_EFFORTS,
+        "effortFlag": '-c model_reasoning_effort',
+        "permissionModes": ("supervised", "auto-edits", "auto", "full"),
         "command": '{path} exec --sandbox workspace-write '
                    "-c sandbox_workspace_write.network_access=true "
                    '"$AGENT_OFFICE_PROMPT"',
@@ -75,14 +88,63 @@ _CANDIDATES = [
                               "-c sandbox_workspace_write.network_access=true "
                               '"$AGENT_OFFICE_PROMPT"',
     },
+    {
+        "id": "gemini",
+        "name": "Gemini CLI",
+        "bin": "gemini",
+        "supportsModel": True,
+        "modelFlag": "--model",
+        "efforts": (),
+        "permissionModes": ("auto-edits",),
+        "command": '{path} --prompt "$AGENT_OFFICE_PROMPT" '
+                   '--sandbox --approval-mode auto_edit',
+    },
+    {
+        "id": "opencode",
+        "name": "OpenCode",
+        "bin": "opencode",
+        "supportsModel": True,
+        "modelFlag": "--model",
+        "efforts": (),
+        "permissionModes": ("auto-edits",),
+        "command": '{path} run "$AGENT_OFFICE_PROMPT"',
+    },
+    {
+        "id": "aider",
+        "name": "Aider",
+        "bin": "aider",
+        "supportsModel": True,
+        "modelFlag": "--model",
+        "efforts": (),
+        "permissionModes": ("auto-edits",),
+        "command": '{path} --message "$AGENT_OFFICE_PROMPT" '
+                   '--yes-always --no-auto-commits',
+    },
+    {
+        "id": "goose",
+        "name": "Goose",
+        "bin": "goose",
+        "supportsModel": True,
+        "modelFlag": "--model",
+        "efforts": (),
+        "permissionModes": ("auto-edits",),
+        "command": '{path} run -t "$AGENT_OFFICE_PROMPT"',
+    },
+    {
+        "id": "cursor-agent",
+        "name": "Cursor Agent",
+        "bin": "cursor-agent",
+        "supportsModel": True,
+        "modelFlag": "--model",
+        "efforts": (),
+        "permissionModes": ("auto-edits",),
+        "command": '{path} -p "$AGENT_OFFICE_PROMPT" --force',
+    },
 ]
 
 PERMISSION_MODES = ("supervised", "auto-edits", "auto", "full")
 DEFAULT_PERMISSION_MODE = "auto-edits"
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
-CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-CODEX_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
-EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
 _CLAUDE_PERMISSION_MODES = {
     "supervised": "manual",
     "auto-edits": "acceptEdits",
@@ -133,6 +195,16 @@ def _builtin_worker_kind(command: str) -> str:
             for token in tokens)
         has_bypass = "--dangerously-bypass-approvals-and-sandbox" in tokens
         return "codex" if has_sandbox or has_bypass else ""
+    if executable == "gemini":
+        return "gemini" if ("-p" in tokens or "--prompt" in tokens) else ""
+    if executable == "opencode":
+        return "opencode" if len(tokens) > 1 and tokens[1] == "run" else ""
+    if executable == "aider":
+        return "aider" if ("-m" in tokens or "--message" in tokens) else ""
+    if executable == "goose":
+        return "goose" if len(tokens) > 1 and tokens[1] == "run" else ""
+    if executable in ("cursor-agent", "cursor"):
+        return "cursor-agent" if ("-p" in tokens or "--print" in tokens) else ""
     return ""
 
 
@@ -255,8 +327,8 @@ def apply_model_effort(command: str, model="", effort="", executor="cli") -> dic
         out["ignored"] = {key: value for key, value in (
             ("model", model), ("effort", effort)) if value}
         out["reason"] = (
-            "agent command does not declare built-in Claude/Codex model/effort "
-            "support; request ignored")
+            "agent command does not declare a built-in model/effort template; "
+            "request ignored")
         return out
 
     first_token = r"^(?:\"[^\"]*\"|'[^']*'|\S+)(\s+)"
@@ -292,6 +364,21 @@ def apply_model_effort(command: str, model="", effort="", executor="cli") -> dic
                 out["ignored"]["effort"] = effort
                 out["reason"] = (
                     "Codex effort supports: " + ", ".join(CODEX_EFFORTS))
+    else:
+        if model:
+            if kind in ("opencode", "goose"):
+                subcommand = "run"
+                anchor = (
+                    r"^(?:\"[^\"]*\"|'[^']*'|\S+)(\s+)" +
+                    re.escape(subcommand) + r"(\s+)")
+            else:
+                anchor = r"^(?:\"[^\"]*\"|'[^']*'|\S+)(\s+)"
+            raw = _set_worker_option(raw, "--model", model, anchor)
+            out["modelApplied"] = True
+        if effort:
+            out["ignored"]["effort"] = effort
+            out["reason"] = (
+                kind + " does not declare an effort flag; effort was ignored")
     out["command"] = raw
     return out
 
@@ -329,6 +416,8 @@ def permission_command(command: str, mode: str) -> str:
         raw = _replace_flag_value(
             raw, "--permission-mode", _CLAUDE_PERMISSION_MODES[effective])
         return _apply_restricted(raw, effective != "full")
+    if kind != "codex":
+        return raw
     if effective != "full":
         raw = _remove_flag(raw, "--dangerously-bypass-approvals-and-sandbox")
     return _ensure_flag_value(
@@ -392,6 +481,60 @@ def _command(template: str, path: str) -> str:
     return template.replace("{path}", shlex.quote(path))
 
 
+def _capabilities(item: dict) -> dict:
+    model_supported = bool(item.get("supportsModel", True))
+    efforts = list(item.get("efforts") or [])
+    return {
+        "model": {
+            "supported": model_supported,
+            "flag": item.get("modelFlag") or
+                    ("--model" if model_supported else ""),
+            "mode": "any" if model_supported else "none",
+            "values": [],
+        },
+        "effort": {
+            "supported": bool(efforts),
+            "flag": item.get("effortFlag") or
+                    ("--effort" if efforts else ""),
+            "values": efforts,
+        },
+        "permissionModes": list(item.get("permissionModes") or ()),
+    }
+
+
+def _entry(item: dict, path: str, runnable: bool, version: str,
+           reason: str) -> dict:
+    efforts = list(item.get("efforts") or [])
+    model_supported = bool(item.get("supportsModel", True))
+    return {
+        "id": item["id"],
+        "name": item["name"],
+        "bin": item["bin"],
+        "found": bool(path),
+        "path": path,
+        "executable": bool(path),
+        "version": version,
+        "versionOk": bool(runnable),
+        "available": bool(runnable),
+        "reason": reason,
+        "command": _command(item["command"], path) if runnable else "",
+        "coordinatorCommand": (
+            _command(item["coordinatorCommand"], path)
+            if runnable and item.get("coordinatorCommand") else ""),
+        "supportsModel": model_supported,
+        "supportsEffort": bool(efforts),
+        "supportedEfforts": efforts,
+        "capabilities": _capabilities(item),
+    }
+
+
+def _missing_entry(item: dict) -> dict:
+    return _entry(
+        item, "", False, "", (
+            "not installed: command '%s' was not found in PATH" %
+            item["bin"]))
+
+
 def _detect_uncached() -> list[dict]:
     agents = []
     for item in _CANDIDATES:
@@ -399,28 +542,79 @@ def _detect_uncached() -> list[dict]:
         if not path:
             continue
         runnable, version, reason = _version(path)
-        agents.append({
-            "id": item["id"],
-            "name": item["name"],
-            "path": path,
-            "version": version,
-            "available": runnable,
-            "reason": reason,
-            "command": _command(item["command"], path) if runnable else "",
-            "coordinatorCommand": (
-                _command(item["coordinatorCommand"], path)
-                if runnable and item.get("coordinatorCommand") else ""),
-        })
+        agents.append(_entry(item, path, runnable, version, reason))
     return agents
 
 
-def detect(force: bool = False) -> list[dict]:
+def detect(force: bool = False, include_missing: bool = False) -> list[dict]:
     now = time.time()
-    if not force and _CACHE["agents"] and now - _CACHE["at"] < _CACHE_TTL:
-        return list(_CACHE["agents"])
-    agents = _detect_uncached()
-    _CACHE.update({"at": now, "agents": agents})
-    return list(agents)
+    if not force and _CACHE["at"] and now - _CACHE["at"] < _CACHE_TTL:
+        found = list(_CACHE["agents"])
+    else:
+        found = _detect_uncached()
+        _CACHE.update({"at": now, "agents": list(found)})
+    if not include_missing:
+        return list(found)
+    by_id = {row.get("id"): row for row in found}
+    return [
+        by_id.get(item["id"]) or _missing_entry(item)
+        for item in _CANDIDATES
+    ]
+
+
+def summary(force: bool = False) -> dict:
+    """Return runnable agents plus known-but-missing probes."""
+    agents = detect(force=force)
+    by_id = {row.get("id"): row for row in agents}
+    missing = [
+        _missing_entry(item) for item in _CANDIDATES
+        if item["id"] not in by_id
+    ]
+    return {
+        "agents": agents,
+        "missing": missing,
+        "knownCount": len(_CANDIDATES),
+        "availableCount": sum(1 for row in agents if row.get("available")),
+    }
+
+
+def probe_agent(agent_id: str, force: bool = False) -> dict:
+    """Probe one known agent and return an explicit missing/unavailable result."""
+    wanted = str(agent_id or "").strip().lower()
+    aliases = {
+        "cursor": "cursor-agent",
+    }
+    wanted = aliases.get(wanted, wanted)
+    item = next(
+        (row for row in _CANDIDATES
+         if row["id"].lower() == wanted or row["bin"].lower() == wanted),
+        None)
+    if not item:
+        return {
+            "id": wanted,
+            "name": wanted,
+            "found": False,
+            "executable": False,
+            "available": False,
+            "version": "",
+            "path": "",
+            "command": "",
+            "coordinatorCommand": "",
+            "supportsModel": False,
+            "supportsEffort": False,
+            "supportedEfforts": [],
+            "capabilities": {
+                "model": {"supported": False, "flag": "", "mode": "none",
+                          "values": []},
+                "effort": {"supported": False, "flag": "", "values": []},
+                "permissionModes": [],
+            },
+            "reason": "unknown local agent: " + str(agent_id or "")[:80],
+        }
+    detected = next(
+        (row for row in detect(force=force) if row.get("id") == item["id"]),
+        None)
+    return dict(detected) if detected else _missing_entry(item)
 
 
 def pick_folder() -> dict:
@@ -455,6 +649,30 @@ def pick_folder() -> dict:
     return {"supported": True, "path": path}
 
 
-if __name__ == "__main__":
+def _cli(argv=None) -> int:
+    import argparse
     import json
-    print(json.dumps({"agents": detect(force=True)}, ensure_ascii=False, indent=2))
+    parser = argparse.ArgumentParser(
+        description="Probe installed local coding agents")
+    parser.add_argument("--agent", default="",
+                        help="probe one agent id; exits 2 if missing/unavailable")
+    parser.add_argument("--all", action="store_true",
+                        help="include known agents that are not installed")
+    parser.add_argument("--refresh", action="store_true",
+                        help="ignore the short detection cache")
+    args = parser.parse_args(argv)
+    if args.agent:
+        result = probe_agent(args.agent, force=True)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result.get("available") else 2
+    if args.all:
+        payload = {"agents": detect(
+            force=args.refresh, include_missing=True)}
+    else:
+        payload = summary(force=args.refresh)
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli())
