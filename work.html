@@ -367,6 +367,364 @@
       .er-queue-head { align-items: flex-start; }
       .er-queue-actions .er-queue-btn { flex: 1 1 auto; }
     }
+    .er-route-pill {
+      max-width: 270px;
+      color: var(--sess-text-2);
+      background: var(--sess-panel);
+    }
+    .er-route-pill.is-warning {
+      color: var(--sess-amber);
+      background: var(--sess-amber-bg);
+      border-color: rgba(180, 83, 9, .38);
+      font-weight: 700;
+    }
+    .er-route-section {
+      margin: 8px 0 12px;
+      padding: 10px 12px;
+      border: 1px solid var(--sess-border);
+      border-radius: 8px;
+      background: var(--sess-code-bg);
+    }
+    .er-route-section-head {
+      display: flex; align-items: baseline; justify-content: space-between;
+      gap: 8px; margin-bottom: 8px;
+      color: var(--sess-text-2); font-size: 11.5px; font-weight: 650;
+    }
+    .er-route-section-head em {
+      color: var(--sess-muted); font-style: normal; font-weight: 450;
+      font-size: 10.5px;
+    }
+    .er-route-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.45fr) minmax(0, .9fr);
+      gap: 8px;
+    }
+    .er-route-row + .er-route-row {
+      margin-top: 10px; padding-top: 10px;
+      border-top: 1px solid var(--sess-border-soft);
+    }
+    .er-route-row-label {
+      margin-bottom: 5px; color: var(--sess-muted);
+      font-size: 10.5px; font-weight: 600;
+    }
+    .er-route-grid .sess-field { margin-bottom: 0; }
+    .er-route-grid .sess-field > span { display: none; }
+    .er-provider-error {
+      margin: 8px 0 0; padding: 7px 9px; border-radius: 7px;
+      background: rgba(217, 54, 54, .08); color: var(--sess-red);
+      border: 1px solid rgba(217, 54, 54, .2);
+      font-size: 11px; line-height: 1.45; overflow-wrap: anywhere;
+    }
+    .er-composer-routing {
+      max-width: 880px; margin: 6px auto 0;
+      display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+      min-width: 0; color: var(--sess-muted); font-size: 10.5px;
+    }
+    .er-route-field {
+      display: flex; align-items: center; gap: 5px;
+      min-width: 0; flex: none;
+    }
+    .er-route-field > span { flex: none; }
+    .er-route-field select,
+    .er-route-field input {
+      min-width: 0; height: 26px; padding: 0 8px;
+      border: 1px solid var(--sess-border); border-radius: 7px;
+      background: var(--sess-panel); color: var(--sess-text-2);
+      font-size: 10.5px; outline: 0;
+    }
+    .er-route-field select { max-width: 190px; padding-right: 22px; }
+    .er-route-field input { width: 170px; }
+    .er-route-field select:focus,
+    .er-route-field input:focus {
+      border-color: var(--sess-blue);
+      box-shadow: 0 0 0 3px rgba(10, 132, 255, .1);
+    }
+    .er-route-field select:disabled,
+    .er-route-field input:disabled { opacity: .5; cursor: default; }
+    .er-route-model { flex: 1 1 190px; min-width: 150px; }
+    .er-route-model input { flex: 1; width: auto; }
+    .er-composer-effective {
+      flex: 1 1 260px; min-width: 0;
+      color: var(--sess-text-2); line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+    .er-composer-effective.is-warning {
+      color: var(--sess-amber); font-weight: 600;
+    }
+    .sess-chip.er-runtime-chip.is-warning {
+      color: var(--sess-amber); background: var(--sess-amber-bg);
+      border-color: rgba(180, 83, 9, .34); font-weight: 650;
+    }
+    .sess-chip.er-runtime-chip.is-done {
+      color: var(--sess-green); border-color: rgba(31, 157, 85, .28);
+    }
+    .er-runtime-note {
+      margin: 0; padding: 7px 11px;
+      background: var(--sess-amber-bg); color: var(--sess-amber);
+      border-top: 1px solid rgba(180, 83, 9, .18);
+      font-size: 11px; line-height: 1.5; overflow-wrap: anywhere;
+    }
+    .er-worker-action {
+      min-height: 24px; padding: 0 9px; border-radius: 7px;
+      border: 1px solid var(--sess-border); background: var(--sess-bg);
+      color: var(--sess-blue); font-size: 10.5px; font-weight: 650;
+    }
+    .er-worker-action:hover:not(:disabled) {
+      border-color: var(--sess-blue); background: var(--sess-blue-soft);
+    }
+    .er-task-result {
+      margin: 0 11px 8px; padding: 8px 9px; border-radius: 8px;
+      border: 1px solid var(--sess-border-soft); background: var(--sess-code-bg);
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .er-task-result-row {
+      display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 8px;
+      font-size: 11.5px; line-height: 1.5;
+    }
+    .er-task-result-row b { color: var(--sess-muted); font-weight: 600; }
+    .er-task-result-row pre {
+      margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
+      font: 11.5px/1.5 var(--sess-sans); color: var(--sess-text);
+    }
+    .er-handoff-stack {
+      display: flex; flex-direction: column; gap: 10px; min-width: 0;
+    }
+    .sess-entry > .er-handoff-card { margin-bottom: 10px; }
+    .er-handoff-card {
+      border: 1px solid rgba(10, 132, 255, .28);
+      border-left: 3px solid var(--sess-blue);
+      border-radius: 8px; background: var(--sess-panel);
+      overflow: hidden; min-width: 0;
+    }
+    .er-handoff-card.is-truncated { border-left-color: var(--sess-amber); }
+    details.er-handoff-card > summary {
+      list-style: none; cursor: pointer;
+    }
+    details.er-handoff-card > summary::-webkit-details-marker { display: none; }
+    .er-handoff-head {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+      padding: 8px 10px; background: var(--sess-blue-soft);
+      border-bottom: 1px solid rgba(10, 132, 255, .16);
+      min-width: 0;
+    }
+    .er-handoff-kicker {
+      color: var(--sess-blue); font-size: 10.5px; font-weight: 700;
+    }
+    .er-handoff-badge {
+      display: inline-flex; align-items: center; min-height: 20px;
+      padding: 0 6px; border-radius: 5px;
+      background: var(--sess-panel); color: var(--sess-text-2);
+      border: 1px solid var(--sess-border); font-size: 10px; font-weight: 600;
+    }
+    .er-handoff-badge.is-warning {
+      color: var(--sess-amber); background: var(--sess-amber-bg);
+      border-color: rgba(180, 83, 9, .3);
+    }
+    .er-handoff-id {
+      margin-left: auto; color: var(--sess-muted);
+      font: 10px var(--sess-mono); overflow-wrap: anywhere;
+    }
+    .er-handoff-route {
+      padding: 6px 10px; background: var(--sess-code-bg);
+      border-bottom: 1px solid var(--sess-border-soft);
+      color: var(--sess-text-2); font-size: 10.5px; line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+    .er-handoff-body {
+      padding: 9px 10px; display: flex; flex-direction: column; gap: 8px;
+      min-width: 0;
+    }
+    .er-handoff-fields {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px; min-width: 0;
+    }
+    .er-handoff-field {
+      min-width: 0; padding: 7px 8px; border-radius: 7px;
+      border: 1px solid var(--sess-border-soft); background: var(--sess-bg);
+    }
+    .er-handoff-field.is-wide { grid-column: 1 / -1; }
+    .er-handoff-field > b {
+      display: block; margin-bottom: 3px; color: var(--sess-muted);
+      font-size: 10.5px; font-weight: 650;
+    }
+    .er-handoff-field > p {
+      margin: 0; color: var(--sess-text); font-size: 11.5px;
+      line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    .er-handoff-field ul {
+      margin: 0; padding-left: 16px; color: var(--sess-text);
+      font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere;
+    }
+    .er-handoff-field code {
+      font: 10.5px var(--sess-mono); color: var(--sess-text-2);
+      overflow-wrap: anywhere;
+    }
+    .er-handoff-budget {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+      color: var(--sess-muted); font-size: 10.5px; line-height: 1.45;
+    }
+    .er-handoff-budget .is-warning {
+      color: var(--sess-amber); font-weight: 650;
+    }
+    .er-handoff-instruction {
+      border: 1px solid var(--sess-border); border-radius: 7px;
+      overflow: hidden; background: var(--sess-code-bg);
+    }
+    .er-handoff-instruction-head {
+      padding: 5px 8px; border-bottom: 1px solid var(--sess-border-soft);
+      color: var(--sess-text-2); font-size: 10.5px; font-weight: 650;
+    }
+    .er-handoff-instruction pre {
+      margin: 0; padding: 8px 9px; border: 0;
+      background: transparent; color: var(--sess-text);
+      font: 11.5px/1.55 var(--sess-mono);
+      white-space: pre-wrap; overflow-wrap: anywhere;
+      max-height: none; overflow: visible;
+    }
+    .er-handoff-actions {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+    }
+    .er-handoff-action {
+      min-height: 27px; padding: 0 10px; border-radius: 7px;
+      border: 1px solid rgba(10, 132, 255, .3); background: var(--sess-bg);
+      color: var(--sess-blue); font-size: 10.5px; font-weight: 650;
+    }
+    .er-handoff-action:hover { background: var(--sess-blue-soft); }
+    .er-history-card {
+      width: min(780px, calc(100vw - 32px));
+      max-height: calc(100vh - 40px);
+    }
+    .er-history-budget {
+      display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px;
+    }
+    .er-history-chip {
+      display: inline-flex; align-items: center; min-height: 22px;
+      padding: 0 7px; border-radius: 5px;
+      background: var(--sess-code-bg); border: 1px solid var(--sess-border-soft);
+      color: var(--sess-text-2); font-size: 10.5px;
+    }
+    .er-history-chip.is-warning {
+      color: var(--sess-amber); background: var(--sess-amber-bg);
+      border-color: rgba(180, 83, 9, .28);
+    }
+    .er-history-search {
+      display: flex; align-items: center; gap: 7px; margin: 8px 0 4px;
+    }
+    .er-history-search input {
+      flex: 1; min-width: 0; height: 33px; padding: 0 10px;
+      border: 1px solid var(--sess-border); border-radius: 8px;
+      background: var(--sess-bg); color: var(--sess-text);
+      font-size: 12px; outline: 0;
+    }
+    .er-history-search input:focus {
+      border-color: var(--sess-blue);
+      box-shadow: 0 0 0 3px rgba(10, 132, 255, .1);
+    }
+    .er-history-search button {
+      flex: none; height: 33px; padding: 0 13px; border: 0;
+      border-radius: 8px; background: var(--sess-blue); color: #fff;
+      font-size: 11.5px; font-weight: 650;
+    }
+    .er-history-search button:disabled { opacity: .55; cursor: wait; }
+    .er-history-status {
+      min-height: 18px; margin: 5px 0; color: var(--sess-muted);
+      font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere;
+    }
+    .er-history-results {
+      display: flex; flex-direction: column; gap: 8px; min-height: 70px;
+    }
+    .er-history-row,
+    .er-history-detail {
+      border: 1px solid var(--sess-border); border-radius: 8px;
+      background: var(--sess-bg); overflow: hidden; min-width: 0;
+    }
+    .er-history-detail {
+      border-color: rgba(10, 132, 255, .32);
+      border-left: 3px solid var(--sess-blue);
+    }
+    .er-history-row-head,
+    .er-history-detail-head {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+      padding: 6px 8px; background: var(--sess-code-bg);
+      border-bottom: 1px solid var(--sess-border-soft);
+      color: var(--sess-text-2); font-size: 10.5px;
+    }
+    .er-history-detail-head { background: var(--sess-blue-soft); }
+    .er-history-kind {
+      display: inline-flex; align-items: center; min-height: 19px;
+      padding: 0 5px; border-radius: 4px;
+      border: 1px solid var(--sess-border); background: var(--sess-panel);
+      color: var(--sess-muted); font-size: 10px;
+    }
+    .er-history-label {
+      min-width: 0; color: var(--sess-text-2); font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+    .er-history-offset {
+      margin-left: auto; color: var(--sess-muted);
+      font: 10px var(--sess-mono); white-space: nowrap;
+    }
+    .er-history-locate-btn {
+      min-height: 24px; padding: 0 8px; border-radius: 6px;
+      border: 1px solid rgba(10, 132, 255, .28); background: var(--sess-bg);
+      color: var(--sess-blue); font-size: 10.5px; font-weight: 650;
+    }
+    .er-history-locate-btn:hover:not(:disabled) {
+      background: var(--sess-blue-soft);
+    }
+    .er-history-locate-btn:disabled { opacity: .55; cursor: wait; }
+    .er-history-preview,
+    .er-history-detail pre {
+      margin: 0; padding: 8px 9px; color: var(--sess-text-2);
+      font: 11.5px/1.55 var(--sess-mono); white-space: pre-wrap;
+      overflow-wrap: anywhere; max-height: 190px; overflow: auto;
+    }
+    .er-history-detail pre { max-height: 260px; color: var(--sess-text); }
+    .er-history-preview mark,
+    .er-history-detail mark {
+      background: rgba(255, 196, 0, .34); color: inherit; padding: 0 1px;
+    }
+    .er-history-detail-jump {
+      margin-left: auto; min-height: 24px; padding: 0 8px;
+      border-radius: 6px; border: 1px solid var(--sess-border);
+      background: var(--sess-panel); color: var(--sess-blue);
+      font-size: 10.5px; font-weight: 600;
+    }
+    .er-history-empty {
+      padding: 18px 12px; text-align: center; border-radius: 8px;
+      border: 1px dashed var(--sess-border); color: var(--sess-muted);
+      font-size: 11.5px; line-height: 1.55;
+    }
+    .er-history-located {
+      outline: 2px solid rgba(10, 132, 255, .58);
+      outline-offset: 3px; border-radius: 8px;
+    }
+    .er-retry-current {
+      margin: 0 0 12px; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--sess-border-soft); background: var(--sess-code-bg);
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+      color: var(--sess-text-2); font-size: 11px; overflow-wrap: anywhere;
+    }
+    .er-queue-route {
+      padding: 0 10px 7px; color: var(--sess-text-2);
+      font-size: 10.5px; overflow-wrap: anywhere;
+    }
+    @media (max-width: 680px) {
+      #sessRunRouting { display: none; }
+      .er-route-grid { grid-template-columns: 1fr; }
+      .er-route-section-head { align-items: flex-start; flex-direction: column; gap: 2px; }
+      .er-composer-routing { align-items: stretch; }
+      .er-route-field { flex: 1 1 100%; }
+      .er-route-field select,
+      .er-route-field input { flex: 1; width: auto; max-width: none; }
+      .er-route-model { min-width: 0; }
+      .er-composer-effective { flex-basis: 100%; }
+      .er-handoff-fields { grid-template-columns: 1fr; }
+      .er-history-search { flex-direction: column; align-items: stretch; }
+      .er-history-search button { width: 100%; }
+      .er-task-result-row { grid-template-columns: 1fr; gap: 2px; }
+      .er-history-offset { margin-left: 0; }
+    }
   </style>
 </head>
 <body class="sess-body">
@@ -417,6 +775,7 @@
             <em id="sessSubtitle"></em>
           </div>
           <div class="sess-head-actions">
+            <span class="sess-perm-pill er-route-pill" id="sessRunRouting" hidden></span>
             <span class="sess-perm-pill" id="sessRunPermission" hidden></span>
             <span class="sess-pill" id="sessRunStatus" hidden>—</span>
             <button type="button" class="sess-head-btn" id="sessToggleRun" hidden>暂停调度</button>
@@ -454,6 +813,26 @@
               <button type="button" class="er-mode-btn" data-er-delivery-mode="interrupt" aria-pressed="false" title="证明停止当前轮次后带指令重派">打断</button>
             </div>
             <span class="er-composer-hint" id="sessComposerHint">立即发送给协调者</span>
+          </div>
+          <div class="er-composer-routing" id="sessComposerRouting">
+            <label class="er-route-field" for="sessMessageProvider">
+              <span>Provider</span>
+              <select id="sessMessageProvider" aria-label="本次请求 Provider">
+                <option value="">不改</option>
+              </select>
+            </label>
+            <label class="er-route-field er-route-model" for="sessMessageModel">
+              <span>模型</span>
+              <input id="sessMessageModel" type="text" maxlength="200"
+                     autocomplete="off" spellcheck="false" placeholder="沿用当前模型" />
+            </label>
+            <label class="er-route-field" for="sessMessageEffort">
+              <span>Effort</span>
+              <select id="sessMessageEffort" aria-label="本次请求 Effort">
+                <option value="">不改</option>
+              </select>
+            </label>
+            <span class="er-composer-effective" id="sessComposerEffective" role="status" aria-live="polite">当前生效：—</span>
           </div>
           <p class="er-composer-feedback er-composer-error" id="sessComposerError" role="alert" hidden></p>
           <p class="er-composer-feedback er-composer-notice" id="sessComposerNotice" role="status" hidden></p>
@@ -518,6 +897,44 @@
         <label class="sess-field"><span>协调者</span><select id="sessNewCoordinator"></select></label>
         <label class="sess-field"><span>Worker</span><select id="sessNewWorker"></select></label>
       </div>
+      <div class="er-route-section" id="sessNewRouting">
+        <div class="er-route-section-head">
+          <span>Provider / 模型路由</span>
+          <em>留空沿用命令默认；显式选择由服务端校验</em>
+        </div>
+        <div class="er-route-row">
+          <div class="er-route-row-label">协调者</div>
+          <div class="er-route-grid">
+            <label class="sess-field"><span>协调者 Provider</span>
+              <select id="sessNewCoordProvider" aria-label="协调者 Provider"></select>
+            </label>
+            <label class="sess-field"><span>协调者模型</span>
+              <input id="sessNewCoordModel" type="text" maxlength="200"
+                     autocomplete="off" spellcheck="false" placeholder="沿用命令默认" />
+            </label>
+            <label class="sess-field"><span>协调者 Effort</span>
+              <select id="sessNewCoordEffort" aria-label="协调者 Effort"></select>
+            </label>
+          </div>
+        </div>
+        <div class="er-route-row">
+          <div class="er-route-row-label">Worker</div>
+          <div class="er-route-grid">
+            <label class="sess-field"><span>Worker Provider</span>
+              <select id="sessNewProvider" aria-label="Worker Provider"></select>
+            </label>
+            <label class="sess-field"><span>Worker 模型</span>
+              <input id="sessNewModel" type="text" maxlength="200"
+                     autocomplete="off" spellcheck="false" placeholder="沿用命令默认" />
+            </label>
+            <label class="sess-field"><span>Worker Effort</span>
+              <select id="sessNewEffort" aria-label="Worker Effort"></select>
+            </label>
+          </div>
+        </div>
+        <p class="sess-field-hint" id="sessNewProviderHint" style="margin:8px 0 0">留空沿用命令默认；显式选择会交给服务端严格校验，不支持的组合会显示错误，不会静默丢弃。</p>
+        <p class="er-provider-error" id="sessNewProviderError" role="alert" hidden></p>
+      </div>
       <label class="sess-field"><span>Worker 命令</span>
         <input id="sessNewWorkerCmd" type="text" spellcheck="false" autocomplete="off"
                placeholder='codex exec --sandbox workspace-write "$AGENT_OFFICE_PROMPT"' />
@@ -571,6 +988,62 @@
       </div>
     </section>
   </div>
+  <div class="sess-modal" id="sessRetryModal" hidden>
+    <div class="sess-modal-backdrop" data-er-retry-cancel></div>
+    <section class="sess-modal-card" role="dialog" aria-modal="true" aria-labelledby="sessRetryTitle">
+      <button type="button" class="sess-modal-x" data-er-retry-cancel aria-label="关闭">×</button>
+      <span class="sess-kicker">PORTABLE HANDOFF · RETRY</span>
+      <h2 id="sessRetryTitle">重试 / 更换 Provider 与模型</h2>
+      <p class="sess-modal-sub" id="sessRetrySub">重试会先创建 Portable Handoff，再启动新的 Worker。</p>
+      <div class="er-retry-current" id="sessRetryCurrent"></div>
+      <div class="er-route-grid">
+        <label class="sess-field"><span>Provider</span>
+          <select id="sessRetryProvider" aria-label="重试 Provider"></select>
+        </label>
+        <label class="sess-field"><span>模型</span>
+          <input id="sessRetryModel" type="text" maxlength="200"
+                 autocomplete="off" spellcheck="false" placeholder="沿用当前模型" />
+        </label>
+        <label class="sess-field"><span>Effort</span>
+          <select id="sessRetryEffort" aria-label="重试 Effort"></select>
+        </label>
+      </div>
+      <label class="sess-field" style="margin-top:10px"><span>新指令（可选；逐字保留，且不计入 Handoff 预算）</span>
+        <textarea id="sessRetryInstruction" rows="4" maxlength="4000"
+                  placeholder="例如：保留现有测试覆盖，先修复 provider 切换失败"></textarea>
+      </label>
+      <p class="sess-field-hint" id="sessRetryHint">不支持的 Provider / 模型 / Effort 组合会直接显示服务端错误，不会静默忽略。</p>
+      <p class="sess-modal-error" id="sessRetryError" role="alert" hidden></p>
+      <p class="er-composer-feedback er-composer-notice" id="sessRetryNotice" role="status" hidden></p>
+      <div class="sess-modal-actions">
+        <button type="button" class="sess-ghost" id="sessRetryCancel" data-er-retry-cancel>取消</button>
+        <button type="button" class="sess-primary" id="sessRetryConfirm" data-er-retry-confirm>重试并迁移上下文</button>
+      </div>
+    </section>
+  </div>
+  <div class="sess-modal" id="sessHistoryModal" hidden>
+    <div class="sess-modal-backdrop" data-er-history-close></div>
+    <section class="sess-modal-card er-history-card" role="dialog" aria-modal="true"
+             aria-labelledby="sessHistoryTitle" aria-describedby="sessHistoryMeta">
+      <button type="button" class="sess-modal-x" data-er-history-close aria-label="关闭">×</button>
+      <span class="sess-kicker">PORTABLE HANDOFF · HISTORY</span>
+      <h2 id="sessHistoryTitle">省略历史回读与检索</h2>
+      <p class="sess-modal-sub" id="sessHistoryMeta">读取有界预览，或检索完整原始历史记录。</p>
+      <div class="er-history-budget" id="sessHistoryBudget"></div>
+      <form class="er-history-search" id="sessHistoryForm" role="search">
+        <input id="sessHistoryQuery" type="search" autocomplete="off"
+               placeholder="检索完整原始历史，例如：约束关键词、文件名" aria-label="检索完整原始历史" />
+        <button type="submit" id="sessHistorySearch">检索全文</button>
+      </form>
+      <p class="er-history-status" id="sessHistoryStatus" role="status" aria-live="polite"></p>
+      <p class="sess-modal-error" id="sessHistoryError" role="alert" hidden></p>
+      <div class="er-history-results" id="sessHistoryResults" aria-live="polite"></div>
+      <div class="sess-modal-actions">
+        <button type="button" class="sess-ghost" id="sessHistoryMore" hidden>加载更多</button>
+        <button type="button" class="sess-ghost" data-er-history-close>关闭</button>
+      </div>
+    </section>
+  </div>
   <div class="sess-toast" id="sessToast" role="status" aria-live="polite" hidden></div>
   <script id="sessPermissionUiScript">
   /* P2-6c UI enhancement: permission modes, elevated gates, waiting badges and explicit push confirmation. */
@@ -617,22 +1090,101 @@
       completed: "已完成", failed: "失败", stopped: "已停止",
       superseded: "已取代"
     };
+    const EFFORT_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
+    const PROVIDER_ALIASES = {
+      anthropic: "claude", claude: "claude",
+      openai: "codex", codex: "codex",
+      gemini: "gemini", opencode: "opencode", aider: "aider",
+      goose: "goose", "cursor-agent": "cursor-agent", cursor: "cursor-agent"
+    };
+    const FALLBACK_PROVIDERS = [
+      { id: "anthropic", name: "Claude" },
+      { id: "openai", name: "OpenAI" },
+      { id: "gemini", name: "Gemini" }
+    ];
+    const HANDOFF_REASON_LABELS = {
+      retry: "重试",
+      followup: "追问",
+      steer: "打断重派",
+      continue: "续作",
+      coordinator_run_started: "协调者启动",
+      coordinator_user_message: "协调者新指令",
+      coordinator_user_resume: "协调者继续",
+      coordinator_worker_done: "协调者收到结果"
+    };
+    const HISTORY_SKIP_SUBJECTS = {
+      "Run created": 1, "Task added": 1, "Dispatch queued": 1,
+      "Worker started": 1, "Task accepted": 1, "Gate opened": 1,
+      "Worker question": 1, "Gate resolved": 1
+    };
     const S = {
       transcript: null,
       runs: [],
       codeRuns: {},
       codeRunFetches: {},
+      providers: [],
+      providersLoaded: false,
+      providerLoadError: "",
+      providerFetching: false,
       gateUi: {},
       queueUi: {},
       queueUiFocus: "",
+      newRun: {
+        coordinatorProviderId: "",
+        coordinatorModel: "",
+        coordinatorEffort: "",
+        providerId: "",
+        model: "",
+        effort: "",
+        error: ""
+      },
       composer: {
         runId: "",
         target: "coordinator",
+        routeTarget: "",
         mode: "immediate",
         sending: false,
         pending: null,
         notice: "",
-        error: ""
+        error: "",
+        providerId: "",
+        model: "",
+        effort: ""
+      },
+      retry: {
+        open: false,
+        runId: "",
+        dispatchId: "",
+        taskId: "",
+        providerId: "",
+        model: "",
+        effort: "",
+        instruction: "",
+        busy: false,
+        error: "",
+        notice: "",
+        worker: null,
+        task: null
+      },
+      history: {
+        open: false,
+        runId: "",
+        handoffId: "",
+        query: "",
+        mode: "preview",
+        rows: [],
+        matches: [],
+        cursor: 0,
+        nextCursor: null,
+        busy: false,
+        loadingMore: false,
+        error: "",
+        status: "",
+        detail: null,
+        locating: "",
+        handoff: null,
+        omittedItems: [],
+        runToken: 0
       },
       waitOpen: {},
       dispatchPermissionMode: "",
@@ -884,6 +1436,581 @@
       toast.timer = window.setTimeout(function () { el.hidden = true; }, bad ? 5000 : 2600);
     }
 
+    function hasOwn(obj, key) {
+      return Object.prototype.hasOwnProperty.call(obj || {}, key);
+    }
+
+    function normalizeProviderId(value) {
+      return text(value).trim().toLowerCase();
+    }
+
+    function providerCatalogEntries() {
+      const rows = [];
+      const byId = {};
+      function ensure(id, name, extra) {
+        const key = normalizeProviderId(id);
+        if (!key) return null;
+        if (!byId[key]) {
+          byId[key] = { id: key, name: text(name) || key };
+          rows.push(byId[key]);
+        }
+        if (name && (!byId[key].name || byId[key].name === key)) {
+          byId[key].name = text(name);
+        }
+        if (extra && typeof extra === "object") {
+          Object.assign(byId[key], extra);
+        }
+        return byId[key];
+      }
+      (S.providers || []).forEach(function (provider) {
+        if (!provider || !provider.id) return;
+        ensure(provider.id, provider.name || provider.id, provider);
+      });
+      FALLBACK_PROVIDERS.forEach(function (provider) {
+        ensure(provider.id, provider.name, {});
+      });
+      availableLocalAgents().forEach(function (agent) {
+        const id = normalizeProviderId(agent.id);
+        if (!id) return;
+        const canonical = PROVIDER_ALIASES[id] || id;
+        const targetId = (canonical === "claude" && byId.anthropic) ? "anthropic" :
+          ((canonical === "codex" && byId.openai) ? "openai" : id);
+        const row = byId[targetId] || ensure(targetId, agent.name || targetId, {});
+        if (row) {
+          row.localAgent = agent;
+          if (!row.configured && row.configured !== false) row.configured = true;
+        }
+      });
+      return rows;
+    }
+
+    function providerMeta(providerId) {
+      const id = normalizeProviderId(providerId);
+      if (!id) return null;
+      return providerCatalogEntries().find(function (row) {
+        return row.id === id;
+      }) || null;
+    }
+
+    function providerDisplay(providerId) {
+      const id = normalizeProviderId(providerId);
+      if (!id) return "默认";
+      const meta = providerMeta(id);
+      if (meta && meta.name && normalizeProviderId(meta.name) !== id) {
+        return meta.name + " (" + id + ")";
+      }
+      return id;
+    }
+
+    function providerOptions(placeholder) {
+      const rows = [{
+        value: "",
+        label: placeholder || "不改（沿用当前）"
+      }];
+      providerCatalogEntries().forEach(function (row) {
+        const label = row.name && row.name !== row.id
+          ? row.name + " · " + row.id : row.id;
+        rows.push({ value: row.id, label: label });
+      });
+      return rows;
+    }
+
+    function effortLevelsFor(providerId, fallbackAgent) {
+      const meta = providerMeta(providerId);
+      const agent = (meta && meta.localAgent) || fallbackAgent || null;
+      if (agent) {
+        const caps = agent.capabilities || {};
+        if (caps.effort && Array.isArray(caps.effort.values)) {
+          return caps.effort.values.map(function (value) {
+            return text(value);
+          }).filter(Boolean);
+        }
+        if (Array.isArray(agent.supportedEfforts) &&
+            (agent.supportedEfforts.length || agent.supportsEffort === false)) {
+          return agent.supportedEfforts.map(function (value) {
+            return text(value);
+          }).filter(Boolean);
+        }
+        return EFFORT_LEVELS.slice();
+      }
+      return EFFORT_LEVELS.slice();
+    }
+
+    function effortOptionsFor(providerId, fallbackAgent) {
+      const rows = [{ value: "", label: "不改（沿用当前）" }];
+      effortLevelsFor(providerId, fallbackAgent).forEach(function (level) {
+        rows.push({ value: level, label: level });
+      });
+      return rows;
+    }
+
+    function syncSelectOptions(select, options, value) {
+      if (!select) return;
+      const signature = JSON.stringify((options || []).map(function (option) {
+        return [text(option.value), text(option.label), !!option.disabled];
+      }));
+      if (select.dataset.erOptions !== signature) {
+        select.innerHTML = (options || []).map(function (option) {
+          return '<option value="' + esc(option.value) + '"' +
+            (option.disabled ? " disabled" : "") + '>' +
+            esc(option.label) + '</option>';
+        }).join("");
+        select.dataset.erOptions = signature;
+      }
+      if (value != null) {
+        const next = text(value);
+        const exists = Array.from(select.options || []).some(function (option) {
+          return option.value === next && !option.disabled;
+        });
+        const fallback = next ? "" : "";
+        const finalValue = exists ? next : fallback;
+        if (select.value !== finalValue) select.value = finalValue;
+      }
+    }
+
+    function workspaceProviderError(payload, status, fallback) {
+      return formatError({
+        payload: payload || {},
+        status: status || "",
+        message: (payload && (payload.error || payload.message)) || fallback
+      });
+    }
+
+    function loadProviders(force) {
+      if (!nativeFetch || S.providerFetching) return Promise.resolve();
+      if (!force && S.providersLoaded) return Promise.resolve();
+      S.providerFetching = true;
+      return erApi("/providers", null, 10000).then(function (data) {
+        S.providers = Array.isArray(data && data.providers) ? data.providers : [];
+        S.providersLoaded = true;
+        S.providerLoadError = "";
+      }).catch(function (err) {
+        S.providerLoadError = formatError(err);
+      }).then(function () {
+        S.providerFetching = false;
+        scheduleEnhance();
+      });
+    }
+
+    function ensureProviders() {
+      if (!S.providersLoaded && !S.providerFetching) loadProviders(false);
+    }
+
+    function runtimeView(record, fallback) {
+      record = record || {};
+      fallback = fallback || {};
+      const providerId = normalizeProviderId(
+        record.providerId || record.provider ||
+        fallback.providerId || fallback.provider);
+      const requestedProviderId = normalizeProviderId(
+        record.requestedProviderId || "");
+      const model = text(record.model).trim();
+      const requestedModel = text(record.requestedModel || model).trim();
+      const effort = text(record.effort).trim();
+      const requestedEffort = text(record.requestedEffort || effort).trim();
+      const runtimeOptions = record.runtimeOptions &&
+        typeof record.runtimeOptions === "object" &&
+        !Array.isArray(record.runtimeOptions) ? record.runtimeOptions : {};
+      const ignored = runtimeOptions.ignored &&
+        typeof runtimeOptions.ignored === "object" &&
+        !Array.isArray(runtimeOptions.ignored) ? runtimeOptions.ignored : {};
+      const modelKnown = hasOwn(record, "modelApplied");
+      const modelApplied = record.modelApplied === true;
+      const effortKnown = hasOwn(record, "effortApplied");
+      const effortApplied = record.effortApplied === true;
+      const providerKnown = hasOwn(record, "providerApplied");
+      const providerApplied = record.providerApplied === true;
+      const note = text(record.modelNote || record.providerNote ||
+        runtimeOptions.reason || "").trim();
+      const warnings = [];
+      if (requestedProviderId && providerId &&
+          requestedProviderId !== providerId) {
+        warnings.push("请求 Provider " + requestedProviderId +
+          "，实际 " + providerId);
+      }
+      if (model && modelKnown && !modelApplied) {
+        warnings.push("模型 " + model + " 未生效");
+      }
+      if (!model && ignored.model) {
+        warnings.push("模型 " + text(ignored.model) + " 已忽略");
+      }
+      if (requestedModel && model && requestedModel !== model) {
+        warnings.push("请求模型 " + requestedModel + "，实际 " + model);
+      }
+      if (effort && effortKnown && !effortApplied) {
+        warnings.push("Effort " + effort + " 未生效");
+      }
+      if (!effort && ignored.effort) {
+        warnings.push("Effort " + text(ignored.effort) + " 已忽略");
+      }
+      if (providerId && providerKnown && !providerApplied &&
+          (record.providerSwitched || record.providerNote ||
+           runtimeOptions.providerSwitched || runtimeOptions.reason)) {
+        warnings.push("Provider " + providerId + " 未确认生效");
+      }
+      const explicitlyConfigured = !!(providerId || model || effort ||
+        requestedProviderId || requestedModel || requestedEffort);
+      const state = warnings.length ? "warning" :
+        ((modelApplied || effortApplied || record.providerSwitched) ? "done" : "");
+      const summary = !providerId && !model && !effort
+        ? "默认路由（未显式指定 Provider/模型）"
+        : (providerId || "默认请求") + " / " +
+          (model || "默认模型") + (effort ? " · " + effort : "");
+      const noteParts = warnings.slice();
+      if (note) noteParts.push("后端说明：" + note);
+      return {
+        providerId: providerId,
+        providerLabel: providerDisplay(providerId),
+        model: model,
+        effort: effort,
+        requestedProviderId: requestedProviderId,
+        requestedModel: requestedModel,
+        requestedEffort: requestedEffort,
+        modelKnown: modelKnown,
+        modelApplied: modelApplied,
+        effortKnown: effortKnown,
+        effortApplied: effortApplied,
+        providerKnown: providerKnown,
+        providerApplied: providerApplied,
+        providerSwitched: !!record.providerSwitched,
+        runtimeOptions: runtimeOptions,
+        ignored: ignored,
+        note: note,
+        warnings: warnings,
+        noteText: noteParts.join("；"),
+        explicitlyConfigured: explicitlyConfigured,
+        state: state,
+        summary: summary
+      };
+    }
+
+    function runtimeChipHTML(view, extraClass) {
+      const parts = [];
+      const providerSuffix = view.providerSwitched ? " · 已切换" :
+        ((view.providerId && view.providerKnown && !view.providerApplied &&
+          view.warnings.some(function (row) { return /Provider/.test(row); }))
+          ? " · 未确认" : "");
+      parts.push('<span class="sess-chip er-runtime-chip ' + esc(extraClass || "") +
+        (view.state === "warning" ? " is-warning" : "") +
+        '" data-er-provider-id="' + esc(view.providerId) +
+        '" title="' + esc(view.noteText || view.providerLabel) + '">Provider · ' +
+        esc(view.providerId || "默认") + esc(providerSuffix) + '</span>');
+      const modelSuffix = view.model
+        ? (view.modelKnown ? (view.modelApplied ? " · 已生效" : " · 未生效") : "")
+        : " · 默认";
+      parts.push('<span class="sess-chip er-runtime-chip ' + esc(extraClass || "") +
+        (view.model && view.modelKnown && !view.modelApplied ? " is-warning" :
+          (view.modelKnown && view.modelApplied ? " is-done" : "")) +
+        '" data-er-model="' + esc(view.model) +
+        '" data-model-applied="' + esc(view.modelKnown && view.modelApplied ? "true" : "false") +
+        '" title="' + esc(view.noteText || view.summary) + '">模型 · ' +
+        esc(view.model || "默认") + esc(modelSuffix) + '</span>');
+      if (view.effort) {
+        const effortSuffix = view.effortKnown
+          ? (view.effortApplied ? " · 已生效" : " · 未生效") : "";
+        parts.push('<span class="sess-chip er-runtime-chip ' + esc(extraClass || "") +
+          (view.effortKnown && !view.effortApplied ? " is-warning" :
+            (view.effortKnown && view.effortApplied ? " is-done" : "")) +
+          '" data-er-effort="' + esc(view.effort) + '">Effort · ' +
+          esc(view.effort) + esc(effortSuffix) + '</span>');
+      }
+      return parts.join("");
+    }
+
+    function runtimeNoticeText(view) {
+      if (!view) return "";
+      if (view.warnings.length && view.noteText) {
+        return "未生效 / 已忽略：" + view.noteText;
+      }
+      if (view.note) return "路由说明：" + view.note;
+      return "";
+    }
+
+    function coordinatorRuntime(run) {
+      run = run || {};
+      return runtimeView({
+        providerId: run.coordinatorProviderId || "",
+        requestedProviderId: run.coordinatorProviderId || "",
+        model: run.coordinatorModel || "",
+        requestedModel: run.coordinatorModel || "",
+        effort: run.coordinatorEffort || "",
+        requestedEffort: run.coordinatorEffort || "",
+        modelApplied: !!run.coordinatorModelApplied,
+        effortApplied: !!run.coordinatorEffortApplied,
+        providerApplied: !!run.coordinatorProviderApplied,
+        providerSwitched: false,
+        runtimeOptions: run.coordinatorRuntimeOptions || {}
+      }, {});
+    }
+
+    function composerRoute() {
+      return {
+        providerId: normalizeProviderId(S.composer.providerId),
+        model: text(S.composer.model).trim(),
+        effort: text(S.composer.effort).trim().toLowerCase()
+      };
+    }
+
+    function composerRouteKey(route) {
+      return [route.providerId || "", route.model || "", route.effort || ""].join("|");
+    }
+
+    function composerRouteLabel(route) {
+      route = route || composerRoute();
+      const bits = [];
+      if (route.providerId) bits.push("Provider=" + route.providerId);
+      if (route.model) bits.push("模型=" + route.model);
+      if (route.effort) bits.push("Effort=" + route.effort);
+      return bits.join(" · ");
+    }
+
+    function clearComposerRoute() {
+      S.composer.providerId = "";
+      S.composer.model = "";
+      S.composer.effort = "";
+      const provider = $("sessMessageProvider");
+      const model = $("sessMessageModel");
+      const effort = $("sessMessageEffort");
+      if (provider) provider.value = "";
+      if (model) model.value = "";
+      if (effort) effort.value = "";
+    }
+
+    function baselineComposerRuntime(run, target) {
+      run = run || {};
+      const info = composerTargetInfo(run.id || "", target);
+      if (info.worker) {
+        return runtimeView(info.worker, {
+          providerId: run.providerId || "",
+          provider: run.provider || ""
+        });
+      }
+      if (target && target !== "coordinator") {
+        return runtimeView({
+          providerId: run.providerId || "",
+          model: run.model || "",
+          effort: run.effort || ""
+        }, {});
+      }
+      return coordinatorRuntime(run);
+    }
+
+    function enhanceComposerRouting(run, tr) {
+      const providerSelect = $("sessMessageProvider");
+      const modelInput = $("sessMessageModel");
+      const effortSelect = $("sessMessageEffort");
+      const effective = $("sessComposerEffective");
+      if (!providerSelect || !modelInput || !effortSelect || !effective) return;
+      if (!run) {
+        providerSelect.disabled = true;
+        modelInput.disabled = true;
+        effortSelect.disabled = true;
+        effective.textContent = "当前生效：—";
+        effective.className = "er-composer-effective";
+        effective.removeAttribute("data-provider-id");
+        effective.removeAttribute("data-model");
+        return;
+      }
+      if (S.composer.routeTarget !== S.composer.target) {
+        S.composer.routeTarget = S.composer.target;
+        clearComposerRoute();
+      }
+      const baseline = baselineComposerRuntime(run, S.composer.target);
+      const options = providerOptions("不改（沿用当前）");
+      if (S.composer.providerId && !options.some(function (row) {
+        return row.value === S.composer.providerId;
+      })) {
+        options.push({ value: S.composer.providerId, label: S.composer.providerId });
+      }
+      syncSelectOptions(providerSelect, options, S.composer.providerId || "");
+      const selectedProvider = normalizeProviderId(S.composer.providerId) ||
+        baseline.providerId;
+      const effortOptions = effortOptionsFor(selectedProvider, null);
+      if (S.composer.effort && !effortOptions.some(function (row) {
+        return row.value === S.composer.effort;
+      })) {
+        effortOptions.push({
+          value: S.composer.effort,
+          label: S.composer.effort + "（当前 Provider 不支持）"
+        });
+      }
+      syncSelectOptions(effortSelect, effortOptions, S.composer.effort || "");
+      const meta = providerMeta(S.composer.providerId || baseline.providerId);
+      if (S.composer.providerId) {
+        modelInput.placeholder = meta && meta.model
+          ? "不改则用 " + meta.model
+          : "填写模型名；留空用 Provider 默认";
+      } else {
+        modelInput.placeholder = baseline.model
+          ? "不改（当前 " + baseline.model + "）"
+          : "不改（命令默认模型）";
+      }
+      if (modelInput.value !== S.composer.model &&
+          document.activeElement !== modelInput) {
+        modelInput.value = S.composer.model;
+      }
+      const disabled = !!S.composer.sending;
+      providerSelect.disabled = disabled;
+      modelInput.disabled = disabled;
+      effortSelect.disabled = disabled;
+      let label = "当前生效：" + baseline.summary;
+      if (baseline.warnings.length) {
+        label += " · " + baseline.warnings.join("；");
+      } else if (baseline.note && baseline.noteText) {
+        label += " · " + baseline.noteText;
+      }
+      effective.textContent = label;
+      effective.className = "er-composer-effective" +
+        (baseline.state === "warning" ? " is-warning" : "");
+      effective.dataset.state = baseline.state || "default";
+      if (baseline.providerId) effective.dataset.providerId = baseline.providerId;
+      else effective.removeAttribute("data-provider-id");
+      if (baseline.model) effective.dataset.model = baseline.model;
+      else effective.removeAttribute("data-model");
+    }
+
+    function selectedCoordinatorAgent() {
+      const select = $("sessNewCoordinator");
+      if (!select || select.value === "") return null;
+      const agents = availableLocalAgents();
+      const index = Number(select.value);
+      return Number.isInteger(index) && index >= 0 ? (agents[index] || null) : null;
+    }
+
+    function readNewRunRouteFromDom() {
+      const coordProvider = $("sessNewCoordProvider");
+      const coordModel = $("sessNewCoordModel");
+      const coordEffort = $("sessNewCoordEffort");
+      const provider = $("sessNewProvider");
+      const model = $("sessNewModel");
+      const effort = $("sessNewEffort");
+      if (coordProvider) S.newRun.coordinatorProviderId = coordProvider.value || "";
+      if (coordModel) S.newRun.coordinatorModel = coordModel.value || "";
+      if (coordEffort) S.newRun.coordinatorEffort = coordEffort.value || "";
+      if (provider) S.newRun.providerId = provider.value || "";
+      if (model) S.newRun.model = model.value || "";
+      if (effort) S.newRun.effort = effort.value || "";
+      return {
+        coordinatorProviderId: normalizeProviderId(S.newRun.coordinatorProviderId),
+        coordinatorModel: text(S.newRun.coordinatorModel).trim(),
+        coordinatorEffort: text(S.newRun.coordinatorEffort).trim().toLowerCase(),
+        providerId: normalizeProviderId(S.newRun.providerId),
+        model: text(S.newRun.model).trim(),
+        effort: text(S.newRun.effort).trim().toLowerCase()
+      };
+    }
+
+    function resetNewRunRouteState() {
+      S.newRun.coordinatorProviderId = "";
+      S.newRun.coordinatorModel = "";
+      S.newRun.coordinatorEffort = "";
+      S.newRun.providerId = "";
+      S.newRun.model = "";
+      S.newRun.effort = "";
+      S.newRun.error = "";
+    }
+
+    function enhanceNewRunProviders() {
+      const coordProvider = $("sessNewCoordProvider");
+      if (!coordProvider) return;
+      const catalog = providerCatalogEntries();
+      const providerRows = [{
+        value: "",
+        label: "不改（命令默认）"
+      }].concat(catalog.map(function (row) {
+        return {
+          value: row.id,
+          label: row.name && row.name !== row.id ? row.name + " · " + row.id : row.id
+        };
+      }));
+      function ensureOption(rows, value, label) {
+        const id = normalizeProviderId(value);
+        if (id && !rows.some(function (row) { return row.value === id; })) {
+          rows.push({ value: id, label: label || id });
+        }
+        return rows;
+      }
+      const coordProviderOptions = ensureOption(
+        providerRows.slice(), S.newRun.coordinatorProviderId,
+        S.newRun.coordinatorProviderId + "（自定义）");
+      const workerProviderOptions = ensureOption(
+        providerRows.slice(), S.newRun.providerId,
+        S.newRun.providerId + "（自定义）");
+      syncSelectOptions(
+        coordProvider, coordProviderOptions,
+        S.newRun.coordinatorProviderId || "");
+      const workerProvider = $("sessNewProvider");
+      syncSelectOptions(workerProvider, workerProviderOptions,
+        S.newRun.providerId || "");
+      const coordAgent = selectedCoordinatorAgent();
+      const workerAgent = selectedWorkerAgent();
+      const coordEffort = $("sessNewCoordEffort");
+      const workerEffort = $("sessNewEffort");
+      const coordEffortOptions = effortOptionsFor(
+        S.newRun.coordinatorProviderId, coordAgent);
+      const workerEffortOptions = effortOptionsFor(
+        S.newRun.providerId, workerAgent);
+      if (S.newRun.coordinatorEffort &&
+          !coordEffortOptions.some(function (row) {
+            return row.value === S.newRun.coordinatorEffort;
+          })) {
+        coordEffortOptions.push({
+          value: S.newRun.coordinatorEffort,
+          label: S.newRun.coordinatorEffort + "（当前 Provider 不支持）"
+        });
+      }
+      if (S.newRun.effort &&
+          !workerEffortOptions.some(function (row) {
+            return row.value === S.newRun.effort;
+          })) {
+        workerEffortOptions.push({
+          value: S.newRun.effort,
+          label: S.newRun.effort + "（当前 Provider 不支持）"
+        });
+      }
+      syncSelectOptions(coordEffort, coordEffortOptions,
+        S.newRun.coordinatorEffort || "");
+      syncSelectOptions(workerEffort, workerEffortOptions,
+        S.newRun.effort || "");
+      const coordModel = $("sessNewCoordModel");
+      const workerModel = $("sessNewModel");
+      const coordMeta = providerMeta(S.newRun.coordinatorProviderId);
+      const workerMeta = providerMeta(S.newRun.providerId);
+      if (coordModel) {
+        coordModel.placeholder = coordMeta && coordMeta.model
+          ? "留空用 " + coordMeta.model
+          : (coordAgent && coordAgent.supportsModel === false
+            ? "当前 Agent 不支持模型参数" : "留空沿用命令默认");
+        if (coordModel.value !== S.newRun.coordinatorModel &&
+            document.activeElement !== coordModel) {
+          coordModel.value = S.newRun.coordinatorModel;
+        }
+      }
+      if (workerModel) {
+        workerModel.placeholder = workerMeta && workerMeta.model
+          ? "留空用 " + workerMeta.model
+          : (workerAgent && workerAgent.supportsModel === false
+            ? "当前 Agent 不支持模型参数" : "留空沿用命令默认");
+        if (workerModel.value !== S.newRun.model &&
+            document.activeElement !== workerModel) {
+          workerModel.value = S.newRun.model;
+        }
+      }
+      const hint = $("sessNewProviderHint");
+      if (hint) {
+        const noCoordEffort = coordEffortOptions.length <= 1;
+        const noWorkerEffort = workerEffortOptions.length <= 1;
+        hint.textContent = (noCoordEffort || noWorkerEffort)
+          ? "当前所选 Agent 不支持对应 Effort；显式填写不兼容的组合会由服务端明确报错，不会静默丢弃。"
+          : "留空沿用命令默认；显式选择会交给服务端严格校验，不支持的组合会显示错误，不会静默丢弃。";
+      }
+      const error = $("sessNewProviderError");
+      if (error) {
+        error.textContent = text(S.newRun.error);
+        error.hidden = !S.newRun.error;
+      }
+    }
+
     function parseFetchPath(input) {
       let raw = typeof input === "string" ? input : ((input && input.url) || "");
       try { return new URL(raw, window.location.href).pathname; }
@@ -993,9 +2120,11 @@
       if (S.composer.runId !== runId) {
         S.composer.runId = runId || "";
         S.composer.target = "coordinator";
+        S.composer.routeTarget = "";
         S.composer.pending = null;
         S.composer.notice = "";
         S.composer.error = "";
+        clearComposerRoute();
       }
       const tr = activeTranscript();
       const workers = uniqueComposerWorkers(tr);
@@ -1021,7 +2150,10 @@
         const validTarget = options.some(function (option) {
           return option.value === S.composer.target;
         });
-        if (!validTarget) S.composer.target = "coordinator";
+        if (!validTarget) {
+          S.composer.target = "coordinator";
+          clearComposerRoute();
+        }
         if (targetSelect.value !== S.composer.target) {
           targetSelect.value = S.composer.target;
         }
@@ -1037,7 +2169,12 @@
         });
       }
       if (hint) {
-        const nextHint = composerHint(S.composer.target, S.composer.mode);
+        let nextHint = composerHint(S.composer.target, S.composer.mode);
+        const routeLabel = composerRouteLabel();
+        if (routeLabel) {
+          nextHint += " · 本次 " + routeLabel +
+            "（会按所选路由创建 Portable Handoff）";
+        }
         if (hint.textContent !== nextHint) hint.textContent = nextHint;
       }
       if (input) {
@@ -1062,6 +2199,7 @@
           if (send.textContent !== "发送") send.textContent = "发送";
         }
       }
+      enhanceComposerRouting(run, tr);
       renderComposerFeedback();
     }
 
@@ -1069,8 +2207,9 @@
       S.composer.pending = null;
     }
 
-    function composerRequestId(runId, target, mode, messageText) {
-      const key = [runId, target, mode, messageText].join("\u0000");
+    function composerRequestId(runId, target, mode, messageText, route) {
+      const key = [runId, target, mode, composerRouteKey(route || {}), messageText]
+        .join("\u0000");
       if (!S.composer.pending || S.composer.pending.key !== key) {
         S.composer.pending = {
           key: key,
@@ -1134,6 +2273,26 @@
 
     function sendSuccessNotice(data) {
       if (!data) return "已提交";
+      function appendRoute(base) {
+        const message = data.message || data.queueMessage || {};
+        const dispatch = data.dispatch || null;
+        const handoff = data.handoff || (dispatch && dispatch.handoff) || null;
+        const extras = [];
+        if (dispatch && (dispatch.providerId || dispatch.model ||
+            hasOwn(dispatch, "modelApplied") || hasOwn(dispatch, "effortApplied"))) {
+          const view = runtimeView(dispatch, {});
+          extras.push("实际 " + view.summary +
+            (view.warnings.length ? " · " + view.warnings.join("；") : ""));
+        } else if (message &&
+            (message.providerId || message.model || message.effort)) {
+          const view = runtimeView(message, {});
+          extras.push("请求路由 " + view.summary + "（等待实际生效确认）");
+        }
+        if (handoff && handoff.id) {
+          extras.push("Portable Handoff " + handoff.id);
+        }
+        return base + (extras.length ? " · " + extras.join(" · ") : "");
+      }
       if (data.idempotent || data.action === "replayed") {
         return "已确认（幂等重放，未重复入队）";
       }
@@ -1141,24 +2300,24 @@
       const status = text(data.status || message.status);
       const mode = text(data.mode || message.mode);
       if (data.action === "interrupted" || data.interrupted) {
-        return "已打断当前轮次，新指令进入队列";
+        return appendRoute("已打断当前轮次，新指令进入队列");
       }
       if (data.action === "send_now_deferred" || data.deferred) {
         const reason = text(data.note || message.deferredReason);
-        return "已加入队列 · " + (reason || "等待当前轮结束");
+        return appendRoute("已加入队列 · " + (reason || "等待当前轮结束"));
       }
       if (status === "queued") {
         const reason = text(data.note || message.deferredReason);
-        return (mode === "immediate" ? "立即投递已排队" : "已加入队列") +
-          (reason ? " · " + reason : "");
+        return appendRoute((mode === "immediate" ? "立即投递已排队" : "已加入队列") +
+          (reason ? " · " + reason : ""));
       }
       if (status === "delivered" || data.action === "followup" ||
           data.action === "steered") {
-        return data.keepOpen || message.keepOpen
+        return appendRoute(data.keepOpen || message.keepOpen
           ? "已投递 · keep-open 续作已启动"
-          : "已投递";
+          : "已投递");
       }
-      return "已提交";
+      return appendRoute("已提交");
     }
 
     if (nativeFetch) {
@@ -1166,16 +2325,47 @@
         const path = parseFetchPath(input);
         const method = String((init && init.method) || (input && input.method) || "GET").toUpperCase();
         let nextInit = init;
+        let newRunRequest = false;
 
         if (method === "POST" && path === "/orchestration/runs") {
           const payload = readJsonBody(nextInit);
-          if (payload && !Object.prototype.hasOwnProperty.call(payload, "permissionMode")) {
-            try {
-              payload.permissionMode = selectedPermissionMode();
-            } catch (err) {
-              return Promise.reject(err);
+          if (payload) {
+            if (!Object.prototype.hasOwnProperty.call(payload, "permissionMode")) {
+              try {
+                payload.permissionMode = selectedPermissionMode();
+              } catch (err) {
+                return Promise.reject(err);
+              }
             }
+            const route = readNewRunRouteFromDom();
+            if (route.coordinatorProviderId &&
+                !Object.prototype.hasOwnProperty.call(payload, "coordinatorProviderId")) {
+              payload.coordinatorProviderId = route.coordinatorProviderId;
+            }
+            if (route.coordinatorModel &&
+                !Object.prototype.hasOwnProperty.call(payload, "coordinatorModel")) {
+              payload.coordinatorModel = route.coordinatorModel;
+            }
+            if (route.coordinatorEffort &&
+                !Object.prototype.hasOwnProperty.call(payload, "coordinatorEffort")) {
+              payload.coordinatorEffort = route.coordinatorEffort;
+            }
+            if (route.providerId &&
+                !Object.prototype.hasOwnProperty.call(payload, "providerId")) {
+              payload.providerId = route.providerId;
+            }
+            if (route.model &&
+                !Object.prototype.hasOwnProperty.call(payload, "model")) {
+              payload.model = route.model;
+            }
+            if (route.effort &&
+                !Object.prototype.hasOwnProperty.call(payload, "effort")) {
+              payload.effort = route.effort;
+            }
+            S.newRun.error = "";
             nextInit = writeJsonBody(nextInit, payload);
+            newRunRequest = true;
+            scheduleEnhance();
           }
         }
 
@@ -1212,8 +2402,9 @@
             const mode = normalizeDeliveryMode(S.composer.mode);
             const messageText = text(
               payload.text || payload.body || payload.message).trim();
+            const route = composerRoute();
             const requestId = composerRequestId(
-              runId, target, mode, messageText);
+              runId, target, mode, messageText, route);
             const unified = Object.assign({}, payload, {
               target: target,
               mode: mode,
@@ -1222,22 +2413,40 @@
               requestId: requestId
             });
             if (target !== "coordinator") unified.dispatchId = target;
+            if (route.providerId) unified.providerId = route.providerId;
+            if (route.model) unified.model = route.model;
+            if (route.effort) unified.effort = route.effort;
             nextInit = writeJsonBody(nextInit, unified);
             composerSend = {
               runId: runId, target: target, mode: mode,
-              text: messageText, requestId: requestId
+              text: messageText, requestId: requestId, route: route
             };
           }
         }
 
         const pending = nativeFetch(input, nextInit);
         pending.then(function (res) {
+          if (newRunRequest) {
+            if (res && res.ok) {
+              resetNewRunRouteState();
+            } else {
+              res.clone().json().then(function (data) {
+                S.newRun.error = workspaceProviderError(
+                  data, res && res.status, "创建失败");
+                scheduleEnhance();
+              }).catch(function () {
+                S.newRun.error = workspaceProviderError({}, res && res.status, "创建失败");
+                scheduleEnhance();
+              });
+            }
+          }
           if (composerSend) {
             function handleComposerPayload(data) {
               if (res && res.ok) {
                 S.composer.error = "";
                 S.composer.notice = sendSuccessNotice(data || {});
                 S.composer.pending = null;
+                clearComposerRoute();
               } else {
                 S.composer.notice = "";
                 S.composer.error = formatError({
@@ -1283,6 +2492,10 @@
             }).catch(function () {});
           }
         }).catch(function (err) {
+          if (newRunRequest) {
+            S.newRun.error = "网络错误：" + text((err && err.message) || err);
+            scheduleEnhance();
+          }
           if (composerSend) {
             S.composer.notice = "";
             S.composer.error = "网络错误：" + text((err && err.message) || err);
@@ -1332,15 +2545,45 @@
       enhanceHeader();
       enhanceRuns();
       enhanceComposer();
+      enhanceNewRunProviders();
+      enhanceRetryModal();
       enhanceStream();
       enhanceChanges();
       syncPermissionCapabilities();
+    }
+
+    function enhanceRunRouting(run) {
+      const pill = $("sessRunRouting");
+      if (!pill) return;
+      if (!run) {
+        if (!pill.hidden) pill.hidden = true;
+        if (pill.textContent) pill.textContent = "";
+        pill.removeAttribute("data-provider-id");
+        pill.removeAttribute("data-model");
+        return;
+      }
+      const view = coordinatorRuntime(run);
+      let label = "协调者 · " + view.summary;
+      if (view.warnings.length) label += " · 未生效";
+      if (pill.hidden) pill.hidden = false;
+      if (pill.textContent !== label) pill.textContent = label;
+      const cls = "sess-perm-pill er-route-pill" +
+        (view.state === "warning" ? " is-warning" : "");
+      if (pill.className !== cls) pill.className = cls;
+      pill.dataset.state = view.state || "default";
+      if (view.providerId) pill.dataset.providerId = view.providerId;
+      else pill.removeAttribute("data-provider-id");
+      if (view.model) pill.dataset.model = view.model;
+      else pill.removeAttribute("data-model");
+      pill.title = "协调者实际路由：" + view.summary +
+        (view.noteText ? "；" + view.noteText : "");
     }
 
     function enhanceHeader() {
       const pill = $("sessRunPermission");
       if (!pill) return;
       const run = activeRun();
+      enhanceRunRouting(run);
       if (!run) {
         if (!pill.hidden) pill.hidden = true;
         if (pill.textContent) pill.textContent = "";
@@ -1538,6 +2781,345 @@
       });
     }
 
+    function normalizeList(value) {
+      if (Array.isArray(value)) {
+        return value.map(function (row) { return text(row); })
+          .filter(function (row) { return row.trim() !== ""; });
+      }
+      const single = text(value);
+      return single.trim() ? [single] : [];
+    }
+
+    function handoffReasonLabel(reason, fallback) {
+      const raw = text(reason);
+      if (HANDOFF_REASON_LABELS[raw]) return HANDOFF_REASON_LABELS[raw];
+      if (raw.indexOf("coordinator_") === 0) return "协调者续轮";
+      return raw || text(fallback) || "上下文迁移";
+    }
+
+    function handoffRouteText(part) {
+      part = part || {};
+      const provider = text(part.providerId || part.provider);
+      const model = text(part.model);
+      const effort = text(part.effort);
+      const bits = [];
+      if (provider) bits.push(provider);
+      if (model) bits.push(model);
+      if (effort) bits.push("effort=" + effort);
+      return bits.join(" / ");
+    }
+
+    function handoffInstructionText(worker, handoff, tr) {
+      if (worker && typeof worker.newInstruction === "string" &&
+          worker.newInstruction.length > 0) {
+        return worker.newInstruction;
+      }
+      if (worker && worker.deliveryMessageId) {
+        const row = queueRows(tr).find(function (message) {
+          return message.id === worker.deliveryMessageId;
+        });
+        if (row && typeof row.text === "string" && row.text.length > 0) {
+          return row.text;
+        }
+      }
+      if (handoff && typeof handoff.instruction === "string" &&
+          handoff.instruction.length > 0) {
+        return handoff.instruction;
+      }
+      return "";
+    }
+
+    function handoffFieldHTML(title, rows, options) {
+      options = options || {};
+      const items = normalizeList(rows);
+      let body = '<p>（未记录）</p>';
+      if (items.length === 1) {
+        body = '<p>' + esc(items[0]) + '</p>';
+      } else if (items.length > 1) {
+        body = '<ul>' + items.map(function (item) {
+          return '<li>' + (options.code ? '<code>' + esc(item) + '</code>' : esc(item)) +
+            '</li>';
+        }).join("") + '</ul>';
+      }
+      return '<div class="er-handoff-field' + (options.wide ? " is-wide" : "") +
+        '"><b>' + esc(title) + '</b>' + body + '</div>';
+    }
+
+    function handoffCardHTML(handoff, options) {
+      options = options || {};
+      handoff = handoff || {};
+      const id = text(handoff.id);
+      const fields = handoff.fields && typeof handoff.fields === "object" ?
+        handoff.fields : {};
+      const omitted = handoff.omitted && typeof handoff.omitted === "object" ?
+        handoff.omitted : {};
+      const truncated = !!(handoff.truncated || omitted.truncated);
+      const reason = text(handoff.reason);
+      const reasonLabel = handoffReasonLabel(reason, options.reasonFallback);
+      const source = handoffRouteText(handoff.source);
+      const target = handoffRouteText(handoff.target);
+      const routeBits = [];
+      if (source) routeBits.push("来源 " + source);
+      if (target) routeBits.push("目标 " + target);
+      if (handoff.sourceDispatchId) routeBits.push("源 dispatch " + handoff.sourceDispatchId);
+      if (handoff.source && handoff.source.agentName) {
+        routeBits.push("Agent " + handoff.source.agentName);
+      }
+      const budgetTokens = Number(handoff.budgetTokens) || 0;
+      const estimatedTokens = Number(handoff.estimatedTokens) || 0;
+      const omittedCount = Number(omitted.count) || 0;
+      const omittedChars = Number(omitted.omittedChars) || 0;
+      const budgetBits = [
+        "预算 " + estimatedTokens + " / " + budgetTokens + " tokens",
+        handoff.budgetSatisfied === false ? "超预算" : "预算内",
+        truncated ? "已截断" : "未截断"
+      ];
+      const budgetHTML = '<div class="er-handoff-budget" data-er-handoff-budget>' +
+        budgetBits.map(function (bit, index) {
+          const warn = index > 0 && ((index === 1 && handoff.budgetSatisfied === false) ||
+            (index === 2 && truncated));
+          return '<span' + (warn ? ' class="is-warning"' : '') + '>' + esc(bit) + '</span>';
+        }).join(" · ") +
+        (truncated && omittedCount
+          ? '<span class="is-warning">省略 ' + esc(omittedCount) + ' 项 · ' +
+            esc(omittedChars) + ' 字</span>' : "") +
+        '</div>';
+      const instruction = text(options.instruction);
+      const instructionHTML = instruction
+        ? '<div class="er-handoff-instruction" data-er-handoff-instruction-wrap>' +
+          '<div class="er-handoff-instruction-head">新指令（逐字完整保留；不计入 Handoff 预算）</div>' +
+          '<pre data-er-handoff-instruction>' + esc(instruction) + '</pre></div>'
+        : "";
+      const fieldsHTML = '<div class="er-handoff-fields">' +
+        handoffFieldHTML("任务目标", fields.goal, { wide: true }) +
+        handoffFieldHTML("关键约束", fields.constraints) +
+        handoffFieldHTML("已改文件", fields.changedFiles, { code: true }) +
+        handoffFieldHTML("验证结论", fields.verification) +
+        handoffFieldHTML("未完成项", fields.unfinished) +
+        '</div>';
+      const headerHTML =
+        '<span class="er-handoff-kicker">Portable Handoff</span>' +
+        '<span class="er-handoff-badge">' + esc(reasonLabel) + '</span>' +
+        (truncated
+          ? '<span class="er-handoff-badge is-warning">已截断 · 可回读</span>'
+          : '<span class="er-handoff-badge">完整迁移</span>') +
+        '<span class="er-handoff-id">' + esc(id) + '</span>';
+      const routeHTML = '<div class="er-handoff-route">' +
+        esc(routeBits.length ? routeBits.join(" · ") : "来源与目标路由未记录") +
+        '</div>';
+      const actionsHTML = '<div class="er-handoff-actions">' +
+        '<button type="button" class="er-handoff-action" data-er-open-history="' +
+        esc(id) + '">' +
+        esc(truncated
+          ? "回读 / 检索省略历史" + (omittedCount ? "（" + omittedCount + " 项）" : "")
+          : "回读 / 检索原始历史") +
+        '</button>' +
+        (handoff.readback && handoff.readback.historyEndpoint
+          ? '<span class="er-handoff-budget">' + esc(handoff.readback.historyEndpoint) + '</span>'
+          : "") +
+        '</div>';
+      const attrs = ' data-er-handoff-card="' + esc(id) +
+        '" data-handoff-id="' + esc(id) +
+        '" data-handoff-reason="' + esc(reason) +
+        '" data-handoff-truncated="' + (truncated ? "true" : "false") +
+        '"' + (options.workerId
+          ? ' data-er-worker-handoff="' + esc(options.workerId) + '"' : "");
+      if (options.collapsible) {
+        const open = options.open ? " open" : "";
+        return '<details class="er-handoff-card' + (truncated ? " is-truncated" : "") +
+          '"' + attrs + open + '>' +
+          '<summary class="er-handoff-head">' + headerHTML + '</summary>' +
+          '<div class="er-handoff-body">' + routeHTML + fieldsHTML + budgetHTML +
+          instructionHTML + actionsHTML + '</div></details>';
+      }
+      return '<section class="er-handoff-card' + (truncated ? " is-truncated" : "") +
+        '"' + attrs + '>' +
+        '<div class="er-handoff-head">' + headerHTML + '</div>' +
+        '<div class="er-handoff-body">' + routeHTML + fieldsHTML + budgetHTML +
+        instructionHTML + actionsHTML + '</div></section>';
+    }
+
+    function workerHandoffRecord(tr, worker) {
+      const rows = (tr && tr.handoffs) || [];
+      const id = text(worker && worker.handoffId);
+      if (id) {
+        const found = rows.find(function (row) { return row && row.id === id; });
+        if (found) return found;
+      }
+      if (worker && worker.handoff && typeof worker.handoff === "object" &&
+          worker.handoff.id) {
+        return worker.handoff;
+      }
+      return null;
+    }
+
+    function updateWorkerHandoff(entry, card, worker, handoff, tr) {
+      const existing = Array.from(entry.children || []).find(function (node) {
+        return node.classList && node.classList.contains("er-handoff-card") &&
+          node.hasAttribute("data-er-worker-handoff");
+      });
+      if (!handoff || !handoff.id) {
+        if (existing) existing.remove();
+        return;
+      }
+      const instruction = handoffInstructionText(worker, handoff, tr);
+      const sig = JSON.stringify([
+        handoff.id, handoff.reason, handoff.fields, handoff.omitted,
+        handoff.budgetTokens, handoff.estimatedTokens, handoff.budgetSatisfied,
+        handoff.truncated, handoff.source, handoff.target, handoff.readback,
+        instruction
+      ]);
+      if (existing && existing.dataset.erHandoffSig === sig) return;
+      const holder = document.createElement("div");
+      holder.innerHTML = handoffCardHTML(handoff, {
+        instruction: instruction,
+        workerId: worker.id,
+        reasonFallback: worker.handoffReason
+      });
+      const next = holder.firstElementChild;
+      if (!next) return;
+      next.dataset.erHandoffSig = sig;
+      if (existing) existing.replaceWith(next);
+      else entry.insertBefore(next, card);
+    }
+
+    function enhanceHandoffs(inner, tr, box) {
+      if (!inner) return;
+      const handoffs = Array.isArray(tr && tr.handoffs) ? tr.handoffs.filter(function (row) {
+        return row && row.id;
+      }) : [];
+      const linked = {};
+      ((tr && tr.workers) || []).forEach(function (worker) {
+        if (worker && worker.handoffId) linked[worker.handoffId] = true;
+      });
+      const unlinked = handoffs.filter(function (row) {
+        return !linked[row.id];
+      }).sort(function (a, b) {
+        return text(b.createdAt).localeCompare(text(a.createdAt));
+      });
+      let stack = inner.querySelector(".er-handoff-stack");
+      if (!unlinked.length) {
+        if (stack) stack.remove();
+        return;
+      }
+      if (!stack) {
+        stack = document.createElement("div");
+        stack.className = "er-handoff-stack";
+      }
+      const sig = JSON.stringify(unlinked.map(function (row) {
+        return [row.id, row.reason, row.fields, row.omitted, row.budgetTokens,
+          row.estimatedTokens, row.truncated, row.target, row.source];
+      }));
+      if (stack.dataset.erSig !== sig) {
+        stack.dataset.erSig = sig;
+        stack.innerHTML = unlinked.map(function (row, index) {
+          const collapsible = text(row.reason).indexOf("coordinator") === 0;
+          return handoffCardHTML(row, {
+            collapsible: collapsible,
+            open: index === 0
+          });
+        }).join("");
+      }
+      const queueStack = inner.querySelector(".er-queue-stack");
+      const gateStack = inner.querySelector(".er-gate-stack");
+      const objective = inner.querySelector(".sess-user-entry");
+      if (queueStack) {
+        if (queueStack.nextSibling !== stack) inner.insertBefore(stack, queueStack.nextSibling);
+      } else if (gateStack) {
+        if (gateStack.nextSibling !== stack) inner.insertBefore(stack, gateStack.nextSibling);
+      } else if (objective) {
+        if (objective.nextSibling !== stack) inner.insertBefore(stack, objective.nextSibling);
+      } else if (!stack.parentNode) {
+        inner.insertBefore(stack, inner.firstChild);
+      }
+    }
+
+    function annotateHistoryTargets(inner, tr) {
+      if (!inner || !tr) return;
+      const messages = (tr.messages || []).filter(function (msg) {
+        if (!msg || HISTORY_SKIP_SUBJECTS[msg.subject]) return false;
+        if (msg.type === "coordinator" && msg.subject === "Task accepted") return false;
+        return true;
+      });
+      const nodes = Array.from(inner.children).filter(function (node) {
+        return node && node.classList &&
+          node.classList.contains("sess-entry") &&
+          !node.classList.contains("sess-thinking") &&
+          !node.classList.contains("sess-coord-run") &&
+          !node.querySelector(".sess-worker") &&
+          !node.querySelector(".sess-gate");
+      });
+      if (nodes.length && nodes[0].classList.contains("sess-user-entry")) {
+        nodes.shift();
+      }
+      nodes.forEach(function (node, index) {
+        const msg = messages[index];
+        if (msg && msg.id) {
+          node.setAttribute("data-history-record", "message:" + msg.id);
+        }
+      });
+      const coord = inner.querySelector(".sess-coord-run");
+      if (coord && (tr.coordinatorLog || (tr.coordinatorEvents || []).length)) {
+        coord.setAttribute("data-history-record", "coordinator-log");
+      }
+    }
+
+    function findHistoryDomTarget(recordId) {
+      const wanted = text(recordId);
+      if (!wanted) return null;
+      const exact = document.querySelectorAll("#sessStream [data-history-record]");
+      for (let i = 0; i < exact.length; i += 1) {
+        if (exact[i].getAttribute("data-history-record") === wanted) return exact[i];
+      }
+      if (wanted.indexOf("queue:") === 0) {
+        const id = wanted.slice("queue:".length);
+        const rows = document.querySelectorAll("#sessStream [data-er-queue-item]");
+        for (let i = 0; i < rows.length; i += 1) {
+          if (rows[i].getAttribute("data-er-queue-item") === id) return rows[i];
+        }
+      }
+      if (wanted.indexOf("task:") === 0) {
+        const id = wanted.slice("task:".length);
+        const rows = document.querySelectorAll("#sessStream [data-er-task-id]");
+        for (let i = 0; i < rows.length; i += 1) {
+          if (rows[i].getAttribute("data-er-task-id") === id) {
+            return rows[i].querySelector(".sess-worker") || rows[i];
+          }
+        }
+      }
+      let dispatchId = wanted;
+      if (dispatchId.slice(-4) === ":log") dispatchId = dispatchId.slice(0, -4);
+      const workers = document.querySelectorAll("#sessStream [data-worker]");
+      for (let i = 0; i < workers.length; i += 1) {
+        if (workers[i].getAttribute("data-worker") === dispatchId) {
+          return workers[i].querySelector(".sess-worker") || workers[i];
+        }
+      }
+      if (wanted.indexOf("coordinator") === 0) {
+        const coord = document.querySelector("#sessStream .sess-coord-run");
+        if (coord) return coord;
+      }
+      return null;
+    }
+
+    function focusHistoryRecord(recordId, actuallyFocus) {
+      const target = findHistoryDomTarget(recordId);
+      if (!target) return false;
+      try {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+      } catch (err) {}
+      target.classList.add("er-history-located");
+      window.setTimeout(function () {
+        target.classList.remove("er-history-located");
+      }, 2600);
+      if (actuallyFocus) {
+        const hadTabIndex = target.hasAttribute("tabindex");
+        if (!hadTabIndex) target.setAttribute("tabindex", "-1");
+        try { target.focus({ preventScroll: true }); } catch (err) {}
+      }
+      return true;
+    }
+
     function enhanceStream() {
       const box = $("sessStream");
       if (!box) return;
@@ -1573,6 +3155,8 @@
         }
       }
       enhanceQueue(inner, tr, box);
+      annotateHistoryTargets(inner, tr);
+      enhanceHandoffs(inner, tr, box);
       enhanceWorkers(tr);
     }
 
@@ -1616,15 +3200,24 @@
 
     function enhanceWorkers(tr) {
       if (!tr) return;
+      const run = tr.run || {};
       const runMode = normalizePermissionMode(tr.run && tr.run.permissionMode);
       const workers = tr.workers || [];
       const byId = {};
+      const taskById = {};
       workers.forEach(function (worker) { byId[worker.id] = worker; });
+      (tr.tasks || []).forEach(function (task) {
+        if (task && task.id) taskById[task.id] = task;
+      });
       document.querySelectorAll("#sessStream [data-worker]").forEach(function (entry) {
         const workerId = entry.getAttribute("data-worker");
         const worker = byId[workerId];
         const card = entry.querySelector(".sess-worker");
         if (!worker || !card) return;
+        const task = taskById[worker.taskId] || null;
+        const handoff = workerHandoffRecord(tr, worker);
+        if (worker.taskId) entry.setAttribute("data-er-task-id", worker.taskId);
+        updateWorkerHandoff(entry, card, worker, handoff, tr);
         const mode = PERMISSION_MODES.indexOf(worker.permissionMode) >= 0
           ? worker.permissionMode : runMode;
         const parentDispatchId = text(worker.parentDispatchId);
@@ -1634,14 +3227,32 @@
         const continuationBase = text(worker.continuationBase);
         const wait = workerWaitInfo(tr, worker);
         const waitOpen = !!S.waitOpen[workerId];
+        const runtime = runtimeView(worker, {
+          providerId: run.providerId || "",
+          provider: run.provider || ""
+        });
+        const taskResult = text(task && task.result);
+        const taskNote = text(task && task.note);
         const sig = JSON.stringify([
           mode, parentDispatchId, depth, wait, waitOpen,
           keepOpen, continuedFrom, continuationBase,
-          text(worker.continuedFromWorktree)
+          text(worker.continuedFromWorktree),
+          runtime.providerId, runtime.model, runtime.effort,
+          runtime.modelApplied, runtime.effortApplied, runtime.providerApplied,
+          runtime.providerSwitched, runtime.noteText, runtime.state,
+          text(worker.newInstruction), text(worker.handoffReason),
+          taskResult, taskNote, text(task && task.status)
         ]);
         if (card.dataset.erWorkerSig === sig) return;
         card.dataset.erWorkerSig = sig;
-        card.querySelectorAll(".er-worker-lineage,.er-perm-chip,.er-keepopen-chip,.er-wait-badge,.er-wait-reason")
+        card.dataset.erProviderId = runtime.providerId;
+        card.dataset.erModel = runtime.model;
+        card.dataset.erModelApplied = runtime.modelKnown && runtime.modelApplied
+          ? "true" : "false";
+        card.querySelectorAll(
+          ".er-worker-lineage,.er-perm-chip,.er-keepopen-chip,.er-wait-badge," +
+          ".er-wait-reason,.er-runtime-chip,.er-runtime-note,.er-task-result,.er-worker-action"
+        )
           .forEach(function (node) { node.remove(); });
         const head = card.querySelector(".sess-worker-head");
         if (head && (parentDispatchId || depth > 0)) {
@@ -1680,6 +3291,56 @@
               (continuationBase ? "；基线 " + continuationBase : "");
             meta.insertBefore(keepChip, chip);
           }
+          const runtimeHolder = document.createElement("div");
+          runtimeHolder.innerHTML = runtimeChipHTML(runtime);
+          Array.from(runtimeHolder.children).forEach(function (node) {
+            meta.appendChild(node);
+          });
+          const active = ["queued", "starting", "running", "dispatched"].indexOf(
+            worker.status) >= 0;
+          const taskBlocked = task &&
+            ["done", "dispatched", "racing"].indexOf(task.status) >= 0;
+          if (!active && !taskBlocked && worker.id) {
+            const retryButton = document.createElement("button");
+            retryButton.type = "button";
+            retryButton.className = "er-worker-action";
+            retryButton.setAttribute("data-er-retry-dispatch", worker.id);
+            retryButton.setAttribute("data-er-retry-task", worker.taskId || "");
+            retryButton.textContent = "重试 / 换模型…";
+            retryButton.title = "创建 Portable Handoff 后重试，可指定 Provider、模型与 Effort";
+            meta.appendChild(retryButton);
+          }
+        }
+        if (taskResult || taskNote) {
+          const detail = document.createElement("div");
+          detail.className = "er-task-result";
+          detail.setAttribute("data-er-task-result", worker.taskId || "");
+          function addTaskRow(label, value) {
+            if (!value) return;
+            const row = document.createElement("div");
+            row.className = "er-task-result-row";
+            const name = document.createElement("b");
+            name.textContent = label;
+            const body = document.createElement("pre");
+            body.textContent = value;
+            row.appendChild(name);
+            row.appendChild(body);
+            detail.appendChild(row);
+          }
+          addTaskRow("任务结果", taskResult);
+          addTaskRow("备注", taskNote);
+          if (meta) meta.insertAdjacentElement("beforebegin", detail);
+          else card.appendChild(detail);
+        }
+        const runtimeNote = runtimeNoticeText(runtime);
+        if (runtimeNote) {
+          const note = document.createElement("p");
+          note.className = "er-runtime-note";
+          note.setAttribute("data-er-runtime-note", "true");
+          note.setAttribute("role", "note");
+          note.textContent = runtimeNote;
+          if (meta) meta.insertAdjacentElement("beforebegin", note);
+          else card.appendChild(note);
         }
         if (wait && waitOpen) {
           const reason = document.createElement("p");
@@ -1816,6 +3477,11 @@
           meta.map(function (item) { return '<span>' + esc(item) + '</span>'; }).join("") +
           '</div>');
       }
+      if (message.providerId || message.model || message.effort) {
+        const routeView = runtimeView(message, {});
+        parts.push('<div class="er-queue-route" data-er-queue-route>请求路由：' +
+          esc(routeView.summary) + '</div>');
+      }
       if (status === "queued" && message.deferredReason) {
         parts.push('<p class="er-queue-note" data-er-queue-deferred>' +
           esc(message.deferredReason) + '</p>');
@@ -1906,6 +3572,7 @@
                 row.editedAt, row.deliveredAt, row.deliveredToDispatchId,
                 row.deliveryAction, row.deferredReason, row.blockedReason,
                 row.error, row.keepOpen, row.forwardedFromTarget,
+                row.providerId, row.model, row.effort,
                 ui.editing || false, ui.draft || "", ui.busy || "",
                 ui.error || ""
               ];
@@ -2071,6 +3738,644 @@
         }
         enhanceAll();
       } catch (err) {}
+    }
+
+    function renderRetryModal() {
+      const modal = $("sessRetryModal");
+      if (!modal || !S.retry.open) return;
+      const st = S.retry;
+      const worker = st.worker || {};
+      const task = st.task || {};
+      const view = runtimeView(worker, {});
+      const sub = $("sessRetrySub");
+      const current = $("sessRetryCurrent");
+      const providerSelect = $("sessRetryProvider");
+      const modelInput = $("sessRetryModel");
+      const effortSelect = $("sessRetryEffort");
+      const instruction = $("sessRetryInstruction");
+      const hint = $("sessRetryHint");
+      const error = $("sessRetryError");
+      const notice = $("sessRetryNotice");
+      const cancel = $("sessRetryCancel");
+      const confirm = $("sessRetryConfirm");
+      if (sub) {
+        sub.textContent = "Worker " + text(worker.agentName || st.dispatchId) +
+          " · dispatch " + st.dispatchId +
+          (task.title ? " · 任务 " + task.title : "") +
+          "。重试会创建 Portable Handoff 并启动新的 Worker。";
+      }
+      if (current) {
+        const note = runtimeNoticeText(view);
+        current.innerHTML = '<span>当前实际路由</span>' +
+          runtimeChipHTML(view) +
+          (note ? '<span>' + esc(note) + '</span>' : "");
+      }
+      if (providerSelect) {
+        const providerRows = providerOptions("不改（沿用当前）");
+        if (st.providerId && !providerRows.some(function (row) {
+          return row.value === st.providerId;
+        })) {
+          providerRows.push({
+            value: st.providerId,
+            label: st.providerId + "（自定义）"
+          });
+        }
+        syncSelectOptions(providerSelect, providerRows, st.providerId || "");
+      }
+      if (modelInput) {
+        const nextProvider = normalizeProviderId(st.providerId) || view.providerId;
+        const meta = providerMeta(nextProvider);
+        modelInput.placeholder = st.providerId
+          ? (meta && meta.model
+            ? "不改则用 " + meta.model
+            : "填写模型名；留空用 Provider 默认")
+          : (view.model ? "不改（当前 " + view.model + "）" : "不改（沿用当前模型）");
+        if (modelInput.value !== st.model && document.activeElement !== modelInput) {
+          modelInput.value = st.model;
+        }
+      }
+      if (effortSelect) {
+        const effortRows = effortOptionsFor(
+          normalizeProviderId(st.providerId) || view.providerId, null);
+        if (st.effort && !effortRows.some(function (row) {
+          return row.value === st.effort;
+        })) {
+          effortRows.push({
+            value: st.effort,
+            label: st.effort + "（当前 Provider 不支持）"
+          });
+        }
+        syncSelectOptions(effortSelect, effortRows, st.effort || "");
+      }
+      if (instruction && instruction.value !== st.instruction &&
+          document.activeElement !== instruction) {
+        instruction.value = st.instruction;
+      }
+      if (hint) {
+        hint.textContent = "不支持的 Provider / 模型 / Effort 组合会直接显示服务端错误，不会静默忽略；新指令逐字保留且不截断。";
+      }
+      if (error) {
+        error.textContent = text(st.error);
+        error.hidden = !st.error;
+      }
+      if (notice) {
+        notice.textContent = text(st.notice);
+        notice.hidden = !st.notice;
+      }
+      if (providerSelect) providerSelect.disabled = !!st.busy;
+      if (modelInput) modelInput.disabled = !!st.busy;
+      if (effortSelect) effortSelect.disabled = !!st.busy;
+      if (instruction) instruction.disabled = !!st.busy;
+      if (cancel) cancel.disabled = !!st.busy;
+      if (confirm) {
+        confirm.disabled = !!st.busy;
+        confirm.textContent = st.busy
+          ? "正在重试…"
+          : (st.error ? "重试提交" : "重试并迁移上下文");
+        if (st.busy) confirm.setAttribute("aria-busy", "true");
+        else confirm.removeAttribute("aria-busy");
+      }
+    }
+
+    function enhanceRetryModal() {
+      if (S.retry.open) renderRetryModal();
+    }
+
+    function openRetryModal(dispatchId) {
+      const id = text(dispatchId);
+      const tr = activeTranscript();
+      if (!id || !tr || !tr.run) {
+        toast("当前会话未加载，无法重试", true);
+        return;
+      }
+      const worker = (tr.workers || []).find(function (row) {
+        return row && row.id === id;
+      });
+      if (!worker) {
+        toast("未找到对应的 Worker dispatch", true);
+        return;
+      }
+      const task = (tr.tasks || []).find(function (row) {
+        return row && row.id === worker.taskId;
+      }) || null;
+      S.retry = {
+        open: true,
+        runId: tr.run.id,
+        dispatchId: id,
+        taskId: text(worker.taskId),
+        providerId: "",
+        model: "",
+        effort: "",
+        instruction: "",
+        busy: false,
+        error: "",
+        notice: "",
+        worker: worker,
+        task: task
+      };
+      const modal = $("sessRetryModal");
+      if (modal) modal.hidden = false;
+      renderRetryModal();
+      const provider = $("sessRetryProvider");
+      if (provider) provider.focus();
+    }
+
+    function closeRetryModal() {
+      if (!S.retry.open || S.retry.busy) return;
+      const modal = $("sessRetryModal");
+      if (modal) modal.hidden = true;
+      S.retry.open = false;
+    }
+
+    async function submitRetry() {
+      const st = S.retry;
+      if (!st.open || st.busy) return;
+      const payload = {};
+      const providerId = normalizeProviderId(st.providerId);
+      const model = text(st.model).trim();
+      const effort = text(st.effort).trim().toLowerCase();
+      if (providerId) payload.providerId = providerId;
+      if (model) payload.model = model;
+      if (effort) payload.effort = effort;
+      if (text(st.instruction).length > 0) payload.newInstruction = text(st.instruction);
+      st.busy = true;
+      st.error = "";
+      st.notice = "正在创建 Portable Handoff 并启动新的 Worker…";
+      renderRetryModal();
+      const runId = st.runId;
+      const dispatchId = st.dispatchId;
+      try {
+        const data = await erApi(
+          "/orchestration/dispatches/" + encodeURIComponent(dispatchId) + "/retry", {
+            method: "POST",
+            body: JSON.stringify(payload)
+          }, 25000);
+        if (!st.open) return;
+        const dispatch = (data && data.dispatch) || {};
+        const view = runtimeView(dispatch, {});
+        st.busy = false;
+        st.notice = "";
+        const modal = $("sessRetryModal");
+        if (modal) modal.hidden = true;
+        st.open = false;
+        toast("重试已启动 · 实际 " + view.summary +
+          (view.warnings.length ? " · " + view.warnings.join("；") : ""));
+        refreshTranscript();
+        window.setTimeout(function () {
+          if (currentRunId() === runId) refreshTranscript();
+        }, 900);
+      } catch (err) {
+        st.busy = false;
+        st.notice = "";
+        st.error = formatError(err);
+        renderRetryModal();
+      }
+    }
+
+    function historyRequest(params) {
+      const runId = S.history.runId;
+      const query = [];
+      Object.keys(params || {}).forEach(function (key) {
+        const value = params[key];
+        if (value === undefined || value === null || value === "") return;
+        query.push(encodeURIComponent(key) + "=" + encodeURIComponent(value));
+      });
+      return erApi(
+        "/orchestration/runs/" + encodeURIComponent(runId) + "/history" +
+        (query.length ? "?" + query.join("&") : ""), null, 16000);
+    }
+
+    function applyHistoryMeta(data) {
+      const st = S.history;
+      if (data && data.handoff && typeof data.handoff === "object") {
+        st.handoff = data.handoff;
+      }
+      if (data && Array.isArray(data.omittedItems)) {
+        st.omittedItems = data.omittedItems;
+      }
+    }
+
+    async function loadHistoryPreview(appending) {
+      const st = S.history;
+      if (!st.open || !st.runId) return;
+      const token = st.runToken;
+      const cursor = appending ? st.nextCursor : 0;
+      if (appending && cursor == null) return;
+      if (appending) st.loadingMore = true;
+      else st.busy = true;
+      st.mode = "preview";
+      st.error = "";
+      st.status = appending ? "正在加载更多有界预览…" : "正在读取有界预览…";
+      renderHistoryModal();
+      try {
+        const data = await historyRequest({
+          handoffId: st.handoffId,
+          cursor: cursor || 0,
+          limit: 8,
+          maxChars: 1600
+        });
+        if (!st.open || st.runToken !== token) return;
+        const rows = Array.isArray(data && data.records) ? data.records : [];
+        st.rows = appending ? st.rows.concat(rows) : rows;
+        st.matches = [];
+        st.mode = "preview";
+        st.cursor = Number(data && data.cursor) || 0;
+        st.nextCursor = data && data.nextCursor != null ? data.nextCursor : null;
+        applyHistoryMeta(data);
+        const total = data && data.total != null ? Number(data.total) : st.rows.length;
+        st.status = st.rows.length
+          ? "有界预览：" + st.rows.length + " 条 · 每条最多 1600 字符" +
+            (Number.isFinite(total) ? " · 共 " + total + " 条记录" : "")
+          : "没有可预览的原始历史记录。";
+        st.busy = false;
+        st.loadingMore = false;
+        renderHistoryModal();
+      } catch (err) {
+        if (!st.open || st.runToken !== token) return;
+        st.busy = false;
+        st.loadingMore = false;
+        st.error = formatError(err);
+        st.status = "预览读取失败，可重试。";
+        renderHistoryModal();
+      }
+    }
+
+    async function searchHistory(appending) {
+      const st = S.history;
+      if (!st.open || !st.runId) return;
+      const query = text(st.query).trim();
+      if (!query && !appending) {
+        st.error = "请输入关键词后再检索全文。";
+        st.status = "";
+        renderHistoryModal();
+        return;
+      }
+      const token = st.runToken;
+      const cursor = appending ? st.nextCursor : 0;
+      if (appending && cursor == null) return;
+      if (appending) st.loadingMore = true;
+      else st.busy = true;
+      st.mode = "search";
+      st.error = "";
+      st.status = appending ? "正在加载更多检索结果…" : "正在检索完整原始历史…";
+      renderHistoryModal();
+      try {
+        const data = await historyRequest({
+          handoffId: st.handoffId,
+          query: query,
+          cursor: cursor || 0,
+          limit: 20,
+          maxChars: 3000
+        });
+        if (!st.open || st.runToken !== token) return;
+        const matches = Array.isArray(data && data.matches) ? data.matches : [];
+        st.matches = appending ? st.matches.concat(matches) : matches;
+        st.mode = "search";
+        st.cursor = Number(data && data.cursor) || 0;
+        st.nextCursor = data && data.nextCursor != null ? data.nextCursor : null;
+        applyHistoryMeta(data);
+        const total = Number(data && data.total) || st.matches.length;
+        st.status = "全文检索“" + query + "”：共 " + total + " 处匹配" +
+          (st.matches.length
+            ? " · 当前显示 " + st.matches.length + " 处"
+            : " · 未找到匹配项");
+        st.busy = false;
+        st.loadingMore = false;
+        renderHistoryModal();
+      } catch (err) {
+        if (!st.open || st.runToken !== token) return;
+        st.busy = false;
+        st.loadingMore = false;
+        if (!st.matches.length) st.mode = "preview";
+        st.error = formatError(err);
+        st.status = "检索失败，可重试。";
+        renderHistoryModal();
+      }
+    }
+
+    function loadMoreHistory() {
+      const st = S.history;
+      if (!st.open || st.busy || st.loadingMore || st.locating ||
+          st.nextCursor == null) return;
+      if (st.mode === "search") searchHistory(true);
+      else loadHistoryPreview(true);
+    }
+
+    function highlightHistoryText(raw, query) {
+      const value = text(raw);
+      const needle = text(query);
+      if (!needle) return esc(value);
+      const lower = value.toLowerCase();
+      const lowerNeedle = needle.toLowerCase();
+      if (!lowerNeedle) return esc(value);
+      let out = "";
+      let cursor = 0;
+      let index = lower.indexOf(lowerNeedle, cursor);
+      while (index >= 0) {
+        out += esc(value.slice(cursor, index)) +
+          '<mark>' + esc(value.slice(index, index + needle.length)) + '</mark>';
+        cursor = index + needle.length;
+        index = lower.indexOf(lowerNeedle, cursor);
+      }
+      out += esc(value.slice(cursor));
+      return out;
+    }
+
+    function historyResultHTML(row, mode) {
+      const st = S.history;
+      const recordId = text(row && row.recordId);
+      const offset = Math.max(0, Number(row && row.offset) || 0);
+      const chars = Math.max(0, Number(row && row.chars) || 0);
+      const label = text(row && row.label) || recordId || "历史记录";
+      const kind = text(row && row.kind) || "record";
+      const preview = mode === "search"
+        ? text(row && row.preview)
+        : text(row && row.text);
+      const key = recordId + "@" + offset;
+      const locating = st.locating === key;
+      const locked = !!(st.locating || st.busy);
+      const truncated = mode === "preview" &&
+        (!!(row && row.truncated) || (chars && preview.length < chars));
+      const previewText = preview
+        ? highlightHistoryText(preview, mode === "search" ? st.query.trim() : "")
+        : "（空记录）";
+      return '<div class="er-history-row" data-er-history-row="' +
+        esc(recordId + "@" + offset) + '">' +
+        '<div class="er-history-row-head">' +
+        '<span class="er-history-kind">' + esc(kind) + '</span>' +
+        '<span class="er-history-label">' + esc(label) + '</span>' +
+        '<span class="er-history-offset">字符偏移 ' + esc(offset) +
+        (chars ? ' / 共 ' + esc(chars) + ' 字' : '') +
+        (truncated ? ' · 有界预览' : '') + '</span>' +
+        '<button type="button" class="er-history-locate-btn" data-er-history-locate="' +
+        esc(key) + '" data-record-id="' + esc(recordId) + '" data-offset="' +
+        esc(offset) + '"' + (locked ? " disabled" : "") + '>' +
+        (locating ? "定位中…" : "定位并回读") + '</button>' +
+        '</div>' +
+        '<pre class="er-history-preview">' + previewText + '</pre>' +
+        '</div>';
+    }
+
+    function historyDetailHTML(detail) {
+      if (!detail) return "";
+      const recordId = text(detail.recordId);
+      const offset = Math.max(0, Number(detail.offset) || 0);
+      const label = text(detail.label) || recordId;
+      const query = text(detail.query || S.history.query);
+      return '<div class="er-history-detail" data-er-history-detail data-record-id="' +
+        esc(recordId) + '" data-offset="' + esc(offset) + '">' +
+        '<div class="er-history-detail-head">' +
+        '<span class="er-history-kind">原始记录片段</span>' +
+        '<b class="er-history-label">' + esc(label) + '</b>' +
+        '<span class="er-history-offset">' + esc(recordId) +
+        ' · 字符偏移 ' + esc(offset) +
+        (detail.nextOffset != null ? ' · 下一片段 ' + esc(detail.nextOffset) : '') +
+        '</span>' +
+        (detail.located
+          ? '<button type="button" class="er-history-detail-jump" data-er-history-jump>跳到会话位置</button>'
+          : "") +
+        '</div>' +
+        '<pre>' + highlightHistoryText(detail.text || "", query) + '</pre>' +
+        '</div>';
+    }
+
+    function renderHistoryModal() {
+      const st = S.history;
+      const modal = $("sessHistoryModal");
+      if (!modal || !st.open) return;
+      const handoff = st.handoff || {};
+      const omitted = handoff.omitted && typeof handoff.omitted === "object" ?
+        handoff.omitted : {};
+      const meta = $("sessHistoryMeta");
+      const budget = $("sessHistoryBudget");
+      const queryInput = $("sessHistoryQuery");
+      const searchButton = $("sessHistorySearch");
+      const status = $("sessHistoryStatus");
+      const error = $("sessHistoryError");
+      const results = $("sessHistoryResults");
+      const more = $("sessHistoryMore");
+      const source = handoffRouteText(handoff.source);
+      const target = handoffRouteText(handoff.target);
+      if (meta) {
+        meta.textContent = "Portable Handoff " +
+          text(handoff.id || st.handoffId) + " · " +
+          handoffReasonLabel(handoff.reason) +
+          (source || target
+            ? " · " + (source || "来源未记录") + " → " + (target || "目标未记录")
+            : "") +
+          "。预览由服务端限制长度，检索命中可直接以字符偏移回读原始记录。";
+      }
+      if (budget) {
+        const chips = [];
+        if (handoff.budgetTokens || handoff.estimatedTokens) {
+          chips.push('<span class="er-history-chip">Handoff 预算 ' +
+            esc(Number(handoff.estimatedTokens) || 0) + " / " +
+            esc(Number(handoff.budgetTokens) || 0) + ' tokens</span>');
+        }
+        if (handoff.truncated || omitted.truncated) {
+          chips.push('<span class="er-history-chip is-warning">已截断 · 省略 ' +
+            esc(Number(omitted.count) || 0) + ' 项 · ' +
+            esc(Number(omitted.omittedChars) || 0) + ' 字</span>');
+        } else if (handoff.budgetTokens) {
+          chips.push('<span class="er-history-chip">未截断</span>');
+        }
+        if (handoff.instructionPreserved) {
+          chips.push('<span class="er-history-chip">新指令逐字保留</span>');
+        }
+        (st.omittedItems || []).slice(0, 6).forEach(function (item) {
+          chips.push('<span class="er-history-chip">' +
+            esc(text(item.section || item.reason || "section")) + ' 省略 ' +
+            esc(Number(item.omittedChars) || 0) + ' 字 @ 偏移 ' +
+            esc(Number(item.offset) || 0) + '</span>');
+        });
+        if ((st.omittedItems || []).length > 6) {
+          chips.push('<span class="er-history-chip">另有 ' +
+            esc(st.omittedItems.length - 6) + ' 项省略</span>');
+        }
+        budget.innerHTML = chips.join("");
+      }
+      if (queryInput && queryInput.value !== st.query &&
+          document.activeElement !== queryInput) {
+        queryInput.value = st.query;
+      }
+      if (searchButton) {
+        const locating = !!st.locating;
+        const label = st.busy
+          ? (st.mode === "search" ? "检索中…" : "读取中…")
+          : (locating ? "定位中…" :
+            (st.error ? (st.query.trim() ? "重试检索" : "重试读取") : "检索全文"));
+        if (searchButton.textContent !== label) searchButton.textContent = label;
+        searchButton.disabled = !!st.busy || !!st.loadingMore || locating;
+        if (st.busy) searchButton.setAttribute("aria-busy", "true");
+        else searchButton.removeAttribute("aria-busy");
+      }
+      if (status) status.textContent = text(st.status);
+      if (error) {
+        error.textContent = text(st.error);
+        error.hidden = !st.error;
+      }
+      if (results) {
+        const rows = st.mode === "search" ? st.matches : st.rows;
+        let html = historyDetailHTML(st.detail);
+        if (rows.length) {
+          html += rows.map(function (row) {
+            return historyResultHTML(row, st.mode);
+          }).join("");
+        } else if (!st.busy && !st.detail && !st.error) {
+          html += '<div class="er-history-empty">' +
+            (st.mode === "search"
+              ? "没有匹配“" + esc(st.query.trim()) + "”的原始历史记录。"
+              : "没有可预览的原始历史记录。") +
+            '</div>';
+        }
+        results.innerHTML = html;
+        if (st.busy || st.loadingMore || st.locating) {
+          results.setAttribute("aria-busy", "true");
+        }
+        else results.removeAttribute("aria-busy");
+      }
+      if (more) {
+        const showMore = st.nextCursor != null && !st.busy;
+        more.hidden = !showMore;
+        more.disabled = !!st.loadingMore || !!st.locating;
+        more.textContent = st.loadingMore
+          ? "加载中…"
+          : (st.mode === "search" ? "加载更多结果" : "加载更多预览");
+      }
+      modal.setAttribute("data-history-mode", st.mode);
+      if (st.busy || st.loadingMore || st.locating) {
+        modal.setAttribute("aria-busy", "true");
+      }
+      else modal.removeAttribute("aria-busy");
+    }
+
+    function openHandoffHistory(handoffId) {
+      const id = text(handoffId);
+      const tr = activeTranscript();
+      const runId = tr && tr.run && tr.run.id || currentRunId();
+      if (!id || !runId) {
+        toast("当前会话未加载，无法回读历史", true);
+        return;
+      }
+      let handoff = ((tr && tr.handoffs) || []).find(function (row) {
+        return row && row.id === id;
+      }) || null;
+      if (!handoff) {
+        const worker = ((tr && tr.workers) || []).find(function (row) {
+          return row && row.handoffId === id;
+        });
+        if (worker && worker.handoff) handoff = worker.handoff;
+      }
+      S.history = {
+        open: true,
+        runId: runId,
+        handoffId: id,
+        query: "",
+        mode: "preview",
+        rows: [],
+        matches: [],
+        cursor: 0,
+        nextCursor: null,
+        busy: true,
+        loadingMore: false,
+        error: "",
+        status: "正在读取有界预览…",
+        detail: null,
+        locating: "",
+        handoff: handoff || { id: id },
+        omittedItems: [],
+        runToken: (S.history.runToken || 0) + 1
+      };
+      const modal = $("sessHistoryModal");
+      if (modal) modal.hidden = false;
+      renderHistoryModal();
+      const input = $("sessHistoryQuery");
+      if (input) input.focus();
+      loadHistoryPreview(false);
+    }
+
+    function closeHistoryModal() {
+      if (!S.history.open) return;
+      S.history.open = false;
+      S.history.busy = false;
+      S.history.loadingMore = false;
+      S.history.locating = "";
+      S.history.runToken = (S.history.runToken || 0) + 1;
+      const modal = $("sessHistoryModal");
+      if (modal) {
+        modal.hidden = true;
+        modal.removeAttribute("aria-busy");
+      }
+    }
+
+    async function locateHistoryResult(recordId, offset, query) {
+      const st = S.history;
+      if (!st.open || !recordId || st.locating || st.busy) return;
+      const token = st.runToken;
+      const key = recordId + "@" + Math.max(0, Number(offset) || 0);
+      st.locating = key;
+      st.error = "";
+      st.detail = null;
+      st.status = "正在回读原始记录 " + recordId +
+        "（字符偏移 " + (Number(offset) || 0) + "）…";
+      renderHistoryModal();
+      try {
+        const data = await historyRequest({
+          handoffId: st.handoffId,
+          recordId: recordId,
+          offset: Math.max(0, Number(offset) || 0),
+          maxChars: 2600
+        });
+        if (!st.open || st.runToken !== token) return;
+        applyHistoryMeta(data);
+        const row = Array.isArray(data && data.records) ? data.records[0] : null;
+        if (!row) {
+          st.locating = "";
+          st.error = "未找到对应的原始历史记录：" + recordId;
+          st.status = "回读失败。";
+          renderHistoryModal();
+          return;
+        }
+        const detail = {
+          recordId: text(row.recordId || recordId),
+          kind: text(row.kind),
+          label: text(row.label) || text(row.recordId || recordId),
+          offset: Math.max(0, Number(row.offset) || Number(offset) || 0),
+          nextOffset: row.nextOffset != null ? row.nextOffset : null,
+          chars: Number(row.chars) || 0,
+          text: text(row.text),
+          query: text(query || st.query),
+          located: false
+        };
+        const located = focusHistoryRecord(detail.recordId, false);
+        detail.located = located;
+        st.detail = detail;
+        st.locating = "";
+        st.status = "已定位原始记录 " + detail.recordId + " · 字符偏移 " +
+          detail.offset +
+          (located
+            ? "；会话流已滚动到对应记录并高亮"
+            : "；当前会话流未渲染该记录，已在下方展示原始片段");
+        renderHistoryModal();
+      } catch (err) {
+        if (!st.open || st.runToken !== token) return;
+        st.locating = "";
+        st.error = formatError(err);
+        st.status = "定位失败，可重试。";
+        renderHistoryModal();
+      }
+    }
+
+    function jumpToHistoryDetail() {
+      const detail = S.history.detail;
+      if (!detail) return;
+      const recordId = detail.recordId;
+      const offset = detail.offset;
+      closeHistoryModal();
+      const located = focusHistoryRecord(recordId, true);
+      toast(located
+        ? "已定位到原始历史记录 " + recordId + " · 字符偏移 " + offset
+        : "当前会话流未渲染该记录，可在回读面板查看原始片段", !located);
     }
 
     async function resolveGateAction(gateId, resolution, confirmedPushGate) {
@@ -2385,6 +4690,57 @@
         return;
       }
 
+      const historyOpenBtn = target.closest("[data-er-open-history]");
+      if (historyOpenBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        openHandoffHistory(historyOpenBtn.getAttribute("data-er-open-history"));
+        return;
+      }
+      if (target.closest("[data-er-history-close]")) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeHistoryModal();
+        return;
+      }
+      const historyLocateBtn = target.closest("[data-er-history-locate]");
+      if (historyLocateBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (historyLocateBtn.disabled) return;
+        locateHistoryResult(
+          historyLocateBtn.getAttribute("data-record-id"),
+          Number(historyLocateBtn.getAttribute("data-offset")) || 0,
+          S.history.query);
+        return;
+      }
+      if (target.closest("[data-er-history-jump]")) {
+        event.preventDefault();
+        event.stopPropagation();
+        jumpToHistoryDetail();
+        return;
+      }
+
+      const retryBtn = target.closest("[data-er-retry-dispatch]");
+      if (retryBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        openRetryModal(retryBtn.getAttribute("data-er-retry-dispatch"));
+        return;
+      }
+      if (target.closest("[data-er-retry-cancel]")) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeRetryModal();
+        return;
+      }
+      if (target.closest("[data-er-retry-confirm]")) {
+        event.preventDefault();
+        event.stopPropagation();
+        submitRetry();
+        return;
+      }
+
       const editQueueBtn = target.closest("[data-er-queue-edit]");
       if (editQueueBtn) {
         event.preventDefault();
@@ -2550,7 +4906,41 @@
     const messageTarget = $("sessMessageTarget");
     if (messageTarget) {
       messageTarget.addEventListener("change", function () {
-        S.composer.target = messageTarget.value || "coordinator";
+        const nextTarget = messageTarget.value || "coordinator";
+        if (S.composer.target !== nextTarget) {
+          S.composer.target = nextTarget;
+          S.composer.routeTarget = nextTarget;
+          clearComposerRoute();
+        }
+        S.composer.notice = "";
+        S.composer.error = "";
+        clearComposerPending();
+        enhanceComposer();
+      });
+    }
+    const messageProvider = $("sessMessageProvider");
+    if (messageProvider) {
+      messageProvider.addEventListener("change", function () {
+        const nextProvider = normalizeProviderId(messageProvider.value);
+        if (S.composer.providerId !== nextProvider) {
+          S.composer.providerId = nextProvider;
+          S.composer.model = "";
+          S.composer.effort = "";
+          const modelInput = $("sessMessageModel");
+          const effortSelect = $("sessMessageEffort");
+          if (modelInput) modelInput.value = "";
+          if (effortSelect) effortSelect.value = "";
+        }
+        S.composer.notice = "";
+        S.composer.error = "";
+        clearComposerPending();
+        enhanceComposer();
+      });
+    }
+    const messageEffort = $("sessMessageEffort");
+    if (messageEffort) {
+      messageEffort.addEventListener("change", function () {
+        S.composer.effort = text(messageEffort.value).trim().toLowerCase();
         S.composer.notice = "";
         S.composer.error = "";
         clearComposerPending();
@@ -2561,24 +4951,139 @@
     const newRunButton = $("sessNewRun");
     if (newRunButton) {
       newRunButton.addEventListener("click", function () {
-        window.setTimeout(syncPermissionCapabilities, 0);
+        S.newRun.error = "";
+        ensureProviders();
+        window.setTimeout(function () {
+          syncPermissionCapabilities();
+          enhanceNewRunProviders();
+        }, 0);
       });
     }
     const newWorkerSelect = $("sessNewWorker");
     if (newWorkerSelect && window.MutationObserver) {
       new MutationObserver(function () {
         syncPermissionCapabilities();
+        enhanceNewRunProviders();
       }).observe(newWorkerSelect, { childList: true, subtree: true });
     }
     document.addEventListener("change", function (event) {
-      if (event.target && event.target.id === "sessNewWorker") {
+      const target = event.target;
+      if (!target) return;
+      if (target.id === "sessNewWorker") {
         syncPermissionCapabilities();
+        enhanceNewRunProviders();
+        return;
+      }
+      if (target.id === "sessNewCoordinator") {
+        enhanceNewRunProviders();
+        return;
+      }
+      if (target.id === "sessNewCoordProvider") {
+        S.newRun.coordinatorProviderId = target.value || "";
+        S.newRun.coordinatorModel = "";
+        S.newRun.coordinatorEffort = "";
+        const coordModel = $("sessNewCoordModel");
+        const coordEffort = $("sessNewCoordEffort");
+        if (coordModel) coordModel.value = "";
+        if (coordEffort) coordEffort.value = "";
+        S.newRun.error = "";
+        enhanceNewRunProviders();
+        return;
+      }
+      if (target.id === "sessNewProvider") {
+        S.newRun.providerId = target.value || "";
+        S.newRun.model = "";
+        S.newRun.effort = "";
+        const model = $("sessNewModel");
+        const effort = $("sessNewEffort");
+        if (model) model.value = "";
+        if (effort) effort.value = "";
+        S.newRun.error = "";
+        enhanceNewRunProviders();
+        return;
+      }
+      if (target.id === "sessNewCoordEffort" ||
+          target.id === "sessNewEffort") {
+        readNewRunRouteFromDom();
+        S.newRun.error = "";
+        enhanceNewRunProviders();
+        return;
+      }
+      if (target.id === "sessRetryProvider") {
+        S.retry.providerId = normalizeProviderId(target.value);
+        S.retry.model = "";
+        S.retry.effort = "";
+        S.retry.error = "";
+        S.retry.notice = "";
+        const modelInput = $("sessRetryModel");
+        const effortSelect = $("sessRetryEffort");
+        if (modelInput) modelInput.value = "";
+        if (effortSelect) effortSelect.value = "";
+        renderRetryModal();
+        return;
+      }
+      if (target.id === "sessRetryEffort") {
+        S.retry.effort = text(target.value).trim().toLowerCase();
+        S.retry.error = "";
+        S.retry.notice = "";
+        renderRetryModal();
       }
     }, false);
 
     document.addEventListener("input", function (event) {
       const target = event.target;
       if (!target || !target.closest) return;
+      if (target.id === "sessMessageModel") {
+        if (S.composer.sending) return;
+        S.composer.model = target.value;
+        S.composer.notice = "";
+        S.composer.error = "";
+        clearComposerPending();
+        enhanceComposer();
+        return;
+      }
+      if (target.id === "sessRetryModel") {
+        if (S.retry.busy) return;
+        S.retry.model = target.value;
+        S.retry.error = "";
+        S.retry.notice = "";
+        renderRetryModal();
+        return;
+      }
+      if (target.id === "sessRetryInstruction") {
+        if (S.retry.busy) return;
+        S.retry.instruction = target.value;
+        if (S.retry.error || S.retry.notice) {
+          S.retry.error = "";
+          S.retry.notice = "";
+          renderRetryModal();
+        }
+        return;
+      }
+      if (target.id === "sessHistoryQuery") {
+        S.history.query = target.value;
+        if (S.history.error) {
+          S.history.error = "";
+          const errorEl = $("sessHistoryError");
+          if (errorEl) {
+            errorEl.textContent = "";
+            errorEl.hidden = true;
+          }
+          const searchButton = $("sessHistorySearch");
+          if (searchButton && !S.history.busy && !S.history.loadingMore &&
+              !S.history.locating) {
+            searchButton.textContent = "检索全文";
+          }
+        }
+        return;
+      }
+      if (target.id === "sessNewCoordModel" ||
+          target.id === "sessNewModel") {
+        readNewRunRouteFromDom();
+        S.newRun.error = "";
+        enhanceNewRunProviders();
+        return;
+      }
       if (target.id === "sessInput" && !S.composer.sending) {
         clearComposerPending();
         if (S.composer.notice || S.composer.error) {
@@ -2601,7 +5106,51 @@
       gateUi(card.getAttribute("data-er-gate-card")).draft = input.value;
     }, true);
 
+    const historyForm = $("sessHistoryForm");
+    if (historyForm) {
+      historyForm.addEventListener("submit", function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (S.history.busy || S.history.loadingMore || S.history.locating) return;
+        if (!S.history.query.trim() && S.history.error) {
+          loadHistoryPreview(false);
+        } else {
+          searchHistory(false);
+        }
+      }, true);
+    }
+    const historyMore = $("sessHistoryMore");
+    if (historyMore) {
+      historyMore.addEventListener("click", function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        loadMoreHistory();
+      }, true);
+    }
+
     document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && S.history.open) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeHistoryModal();
+        return;
+      }
+      if (event.key === "Escape" && S.retry.open) {
+        if (!S.retry.busy) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeRetryModal();
+        }
+        return;
+      }
+      if (event.key === "Enter" && (event.metaKey || event.ctrlKey) &&
+          event.target && event.target.id === "sessRetryInstruction" &&
+          !S.retry.busy) {
+        event.preventDefault();
+        event.stopPropagation();
+        submitRetry();
+        return;
+      }
       if (event.target && event.target.matches &&
           event.target.matches("[data-er-queue-edit-input]")) {
         const messageId = event.target.getAttribute("data-er-queue-edit-input");
@@ -2657,6 +5206,7 @@
       const node = $(id);
       if (node) observer.observe(node, { childList: true, subtree: true });
     });
+    ensureProviders();
     scheduleEnhance();
   })();
   </script>

@@ -5384,6 +5384,15 @@ else:
             row for row in transcript["workers"] if row["id"] == second_id)
         self.assertEqual(retry_worker["providerId"], "openai")
         self.assertEqual(retry_worker["handoffId"], handoff_id)
+        self.assertEqual(retry_worker["newInstruction"], instruction)
+        self.assertTrue(retry_worker["modelApplied"])
+        self.assertTrue(retry_worker["effortApplied"])
+        self.assertIsInstance(retry_worker["runtimeOptions"], dict)
+        self.assertTrue(retry_worker["runtimeOptions"].get("modelApplied"))
+        self.assertEqual(retry_worker["modelNote"], second["modelNote"])
+        self.assertEqual(retry_worker["requestedProviderId"], "openai")
+        self.assertEqual(retry_worker["requestedModel"], "gpt-5-codex")
+        self.assertEqual(retry_worker["requestedEffort"], "xhigh")
 
         status, bad_provider = self.request(
             "/orchestration/dispatches/%s/retry" % second_id, "POST", {

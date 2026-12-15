@@ -10997,12 +10997,25 @@ class Handler(BaseHTTPRequestHandler):
                                 public.get("providerApplied")),
                             "providerSwitched": bool(
                                 public.get("providerSwitched")),
+                            "providerNote": public.get("providerNote") or "",
                             "model": public.get("model") or "",
                             "effort": public.get("effort") or "",
                             "modelApplied": bool(public.get("modelApplied")),
                             "effortApplied": bool(public.get("effortApplied")),
+                            "runtimeOptions": public.get("runtimeOptions") or {},
+                            "modelNote": public.get("modelNote") or "",
+                            "ignoredModel": public.get("ignoredModel") or "",
+                            "ignoredEffort": public.get("ignoredEffort") or "",
+                            "requestedProviderId":
+                                public.get("requestedProviderId") or "",
+                            "requestedModel":
+                                public.get("requestedModel") or "",
+                            "requestedEffort":
+                                public.get("requestedEffort") or "",
                             "handoffId": public.get("handoffId") or "",
                             "handoffReason": public.get("handoffReason") or "",
+                            "newInstruction":
+                                public.get("newInstruction") or "",
                             "parentDispatchId": public.get("parentDispatchId") or "",
                             "status": public.get("status"),
                             "attempt": public.get("attempt") or 1,

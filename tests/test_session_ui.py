@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Static contract tests for the Orca-style session workspace."""
+import copy
 import html
 import json
 import os
@@ -11,7 +12,7 @@ import time
 import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 CRSHOT = Path.home() / ".local" / "bin" / "crshot"
@@ -564,6 +565,438 @@ pre{white-space:pre-wrap}
 </script></body></html>'''
 
 
+def provider_handoff_driver_html():
+    return r'''<!doctype html>
+<html><head><meta charset="utf-8"><title>AO provider handoff browser check</title>
+<style>
+body{margin:14px;background:#111;color:#ddd;font:12px/1.5 ui-monospace,Menlo,monospace}
+iframe{position:fixed;left:-5000px;top:0;width:1440px;height:1000px;border:0}
+pre{white-space:pre-wrap}
+</style></head>
+<body data-result="running"><pre id="out">running...</pre><iframe id="f"></iframe>
+<script>
+(function () {
+  "use strict";
+  const frame = document.getElementById("f");
+  const out = document.getElementById("out");
+  const lines = [];
+  let failed = 0;
+  const exactInstruction =
+    "第一行新指令：保持原样\n第二行：必须完整显示 <tag> 与 100%";
+  const followupInstruction =
+    "第一行追问：保留约束\n第二行：Provider 切换后继续执行 <keep>";
+  const retryInstruction =
+    "重试保留 MUST_KEEP_CONSTRAINT_7F3\n第二行：新指令不可截断。";
+  function check(name, ok, detail) {
+    lines.push((ok ? "PASS" : "FAIL") + "  " + name + (detail ? "  " + detail : ""));
+    if (!ok) failed += 1;
+    render();
+  }
+  function render() {
+    out.textContent = lines.join("\n") + "\n\n" +
+      (failed ? "FAILED: " + failed : "ALL CHECKS PASS");
+    document.body.dataset.result = failed ? "fail" : "pass";
+    document.title = failed ? "FAIL" : "PASS";
+  }
+  function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  async function waitFor(label, test, timeout) {
+    const end = Date.now() + (timeout || 9000);
+    let last = null;
+    while (Date.now() < end) {
+      try { const value = test(); if (value) return value; } catch (err) { last = err; }
+      await wait(25);
+    }
+    throw new Error("timeout " + label + (last ? " :: " + last.message : ""));
+  }
+  function doc() { return frame.contentWindow.document; }
+  function q(selector) { return doc().querySelector(selector); }
+  function qa(selector) { return Array.from(doc().querySelectorAll(selector)); }
+  function event(name) { return new frame.contentWindow.Event(name, { bubbles: true }); }
+  function setValue(selector, value, name) {
+    const el = typeof selector === "string" ? q(selector) : selector;
+    if (!el) throw new Error("missing input: " + selector);
+    el.value = value;
+    el.dispatchEvent(event(name || "input"));
+    return el;
+  }
+  function click(target) {
+    const el = typeof target === "string" ? q(target) : target;
+    if (!el) throw new Error("missing click target: " + target);
+    el.click();
+    return el;
+  }
+  async function state() {
+    const response = await fetch("/__state");
+    return response.json();
+  }
+  async function run() {
+    await waitFor("provider handoff workspace loaded", function () {
+      return q("#sessRunRouting") && !q("#sessRunRouting").hidden &&
+        q("#sessMessageProvider") &&
+        Array.from(q("#sessMessageProvider").options).some(function (o) {
+          return o.value === "openai";
+        }) &&
+        qa(".er-handoff-card").length >= 3 &&
+        q('[data-er-runtime-note]') &&
+        q('[data-worker="disp-failed"] [data-er-retry-dispatch]');
+    }, 15000);
+
+    const routePill = q("#sessRunRouting");
+    check("coordinator actual provider/model shown in header",
+      routePill.getAttribute("data-provider-id") === "anthropic" &&
+      routePill.getAttribute("data-model") === "claude-sonnet-4-5" &&
+      /anthropic/.test(routePill.textContent) &&
+      /claude-sonnet-4-5/.test(routePill.textContent),
+      routePill.textContent);
+
+    const failedEntry = q('[data-worker="disp-failed"]');
+    const failedCard = failedEntry.querySelector(".sess-worker");
+    check("worker card shows actual provider/model/effort applied",
+      failedCard.getAttribute("data-er-provider-id") === "anthropic" &&
+      failedCard.getAttribute("data-er-model-applied") === "true" &&
+      /Provider · anthropic/.test(failedEntry.textContent) &&
+      /模型 · claude-sonnet-4-5 · 已生效/.test(failedEntry.textContent) &&
+      /Effort · high · 已生效/.test(failedEntry.textContent));
+    const ignoredEntry = q('[data-worker="disp-ignored"]');
+    const ignoredChip = ignoredEntry.querySelector(
+      '.er-runtime-chip[data-er-model="custom-model"]');
+    check("unsupported/ignored model and effort are surfaced instead of dropped",
+      ignoredChip &&
+      ignoredChip.getAttribute("data-model-applied") === "false" &&
+      /未生效/.test(ignoredChip.textContent) &&
+      /Effort · max · 未生效/.test(ignoredEntry.textContent) &&
+      /未生效 \/ 已忽略/.test(
+        ignoredEntry.querySelector("[data-er-runtime-note]").textContent) &&
+      /requested flags were ignored/.test(
+        ignoredEntry.querySelector("[data-er-runtime-note]").textContent),
+      ignoredEntry.querySelector("[data-er-runtime-note]").textContent);
+    check("task result and note render on the worker task card",
+      /任务结果/.test(failedEntry.textContent) &&
+      /已完成 2\/3 项/.test(failedEntry.textContent) &&
+      /备注/.test(failedEntry.textContent) &&
+      /MUST_KEEP_CONSTRAINT_7F3/.test(failedEntry.textContent));
+
+    const handoff = failedEntry.querySelector('[data-er-handoff-card="handoff-1"]');
+    const instructionPre = handoff && handoff.querySelector("[data-er-handoff-instruction]");
+    check("portable handoff card shows goal, constraints, files, verification, unfinished and budget",
+      handoff &&
+      /任务目标/.test(handoff.textContent) &&
+      /MUST_KEEP_CONSTRAINT_7F3/.test(handoff.textContent) &&
+      /已改文件/.test(handoff.textContent) && /work\.html/.test(handoff.textContent) &&
+      /验证结论/.test(handoff.textContent) && /tests passed/.test(handoff.textContent) &&
+      /未完成项/.test(handoff.textContent) && /待验收/.test(handoff.textContent) &&
+      /预算 288 \/ 320 tokens/.test(handoff.textContent) &&
+      /已截断/.test(handoff.textContent) &&
+      handoff.getAttribute("data-handoff-truncated") === "true" &&
+      /省略 2 项/.test(handoff.textContent));
+    check("new instruction is shown verbatim and in full",
+      instructionPre && instructionPre.textContent === exactInstruction,
+      instructionPre ? JSON.stringify(instructionPre.textContent) : "missing");
+    const coordHandoff = q('.er-handoff-stack [data-er-handoff-card="handoff-coord"]');
+    check("coordinator handoff is also rendered in the session stream",
+      coordHandoff && /协调者新指令/.test(coordHandoff.textContent) &&
+      coordHandoff.hasAttribute("open"));
+
+    const targetSelect = q("#sessMessageTarget");
+    targetSelect.value = "disp-failed";
+    targetSelect.dispatchEvent(event("change"));
+    await wait(20);
+    const providerSelect = q("#sessMessageProvider");
+    setValue(providerSelect, "openai", "change");
+    await wait(20);
+    const effortSelect = q("#sessMessageEffort");
+    const effortValues = Array.from(effortSelect.options).map(function (o) { return o.value; });
+    check("composer provider switch refreshes supported effort options",
+      effortValues.indexOf("high") >= 0 && effortValues.indexOf("max") < 0);
+    setValue(effortSelect, "high", "change");
+    setValue(q("#sessMessageModel"), "gpt-5-codex", "input");
+    await wait(20);
+    check("composer shows current effective route and pending request route",
+      /anthropic \/ claude-sonnet-4-5/.test(q("#sessComposerEffective").textContent) &&
+      /Provider=openai/.test(q("#sessComposerHint").textContent) &&
+      /模型=gpt-5-codex/.test(q("#sessComposerHint").textContent) &&
+      /Portable Handoff/.test(q("#sessComposerHint").textContent),
+      q("#sessComposerHint").textContent);
+
+    setValue(q("#sessInput"), followupInstruction, "input");
+    await wait(20);
+    click("#sessSend");
+    check("composer send immediately shows processing state",
+      q("#sessSend").disabled && q("#sessSend").getAttribute("aria-busy") === "true" &&
+      /发送中/.test(q("#sessSend").textContent));
+    click("#sessSend");
+    await waitFor("composer first failure", function () {
+      return !q("#sessComposerError").hidden && /queue_write_busy/.test(q("#sessComposerError").textContent);
+    }, 5000);
+    let snap = await state();
+    check("busy double-click cannot duplicate composer submission",
+      snap.send_calls.length === 1);
+    check("composer failure keeps draft and selected provider/model for retry",
+      q("#sessInput").value === followupInstruction &&
+      q("#sessMessageProvider").value === "openai" &&
+      q("#sessMessageModel").value === "gpt-5-codex" &&
+      q("#sessMessageEffort").value === "high");
+    await waitFor("composer retry ready", function () {
+      return !q("#sessSend").disabled && /^发送$/.test(q("#sessSend").textContent);
+    }, 5000);
+    click("#sessSend");
+    check("composer retry re-enters processing state immediately",
+      q("#sessSend").disabled && q("#sessSend").getAttribute("aria-busy") === "true");
+    await waitFor("composer route success", function () {
+      return !q("#sessComposerNotice").hidden &&
+        /实际 openai \/ gpt-5-codex · high/.test(q("#sessComposerNotice").textContent) &&
+        /Portable Handoff/.test(q("#sessComposerNotice").textContent);
+    }, 7000);
+    snap = await state();
+    check("composer POST carries explicit provider/model/effort",
+      snap.send_calls.length === 2 &&
+      snap.send_calls.every(function (call) {
+        return call.target === "disp-failed" && call.providerId === "openai" &&
+          call.model === "gpt-5-codex" && call.effort === "high";
+      }),
+      JSON.stringify(snap.send_calls));
+    await waitFor("followup worker and handoff rendered", function () {
+      return q('[data-worker="disp-followup-1"] [data-er-handoff-card="handoff-followup"]');
+    }, 7000);
+    const followupPre = q(
+      '[data-worker="disp-followup-1"] [data-er-handoff-instruction]');
+    check("followup handoff keeps the new instruction verbatim",
+      followupPre && followupPre.textContent === followupInstruction);
+    check("composer route override clears after accepted submission",
+      q("#sessMessageProvider").value === "" &&
+      q("#sessMessageModel").value === "" &&
+      q("#sessMessageEffort").value === "");
+
+    click(q('[data-worker="disp-failed"] [data-er-retry-dispatch]'));
+    await waitFor("retry modal open", function () {
+      return !q("#sessRetryModal").hidden && !q("#sessRetryConfirm").disabled;
+    }, 3000);
+    check("retry modal shows current actual route",
+      /Provider · anthropic/.test(q("#sessRetryCurrent").textContent) &&
+      /模型 · claude-sonnet-4-5 · 已生效/.test(q("#sessRetryCurrent").textContent));
+    setValue(q("#sessRetryProvider"), "openai", "change");
+    setValue(q("#sessRetryModel"), "gpt-5-codex", "input");
+    setValue(q("#sessRetryEffort"), "xhigh", "change");
+    setValue(q("#sessRetryInstruction"), retryInstruction, "input");
+    click("#sessRetryConfirm");
+    check("retry click shows immediate busy state",
+      q("#sessRetryConfirm").disabled &&
+      q("#sessRetryConfirm").getAttribute("aria-busy") === "true" &&
+      /正在重试/.test(q("#sessRetryConfirm").textContent) &&
+      /正在创建 Portable Handoff/.test(q("#sessRetryNotice").textContent));
+    await waitFor("retry unsupported combo error", function () {
+      return !q("#sessRetryError").hidden &&
+        /model_effort_unsupported/.test(q("#sessRetryError").textContent) &&
+        /temporarily rejected by provider/.test(q("#sessRetryError").textContent);
+    }, 5000);
+    snap = await state();
+    check("retry failure stays in modal with retry button and no duplicate POST",
+      !q("#sessRetryModal").hidden &&
+      !q("#sessRetryConfirm").disabled &&
+      /^重试提交$/.test(q("#sessRetryConfirm").textContent) &&
+      snap.retry_calls.length === 1);
+    click("#sessRetryConfirm");
+    check("retry retry immediately re-enters busy state",
+      q("#sessRetryConfirm").disabled &&
+      q("#sessRetryConfirm").getAttribute("aria-busy") === "true");
+    await waitFor("retry success closes modal", function () {
+      return q("#sessRetryModal").hidden;
+    }, 7000);
+    await waitFor("retried worker and handoff visible", function () {
+      return q('[data-worker="disp-retry-new"] [data-er-handoff-card="handoff-retry"]');
+    }, 8000);
+    snap = await state();
+    check("retry POST carries provider/model/effort and verbatim instruction",
+      snap.retry_calls.length === 2 &&
+      snap.retry_calls[1].providerId === "openai" &&
+      snap.retry_calls[1].model === "gpt-5-codex" &&
+      snap.retry_calls[1].effort === "xhigh" &&
+      snap.retry_calls[1].newInstruction === retryInstruction,
+      JSON.stringify(snap.retry_calls));
+    const retryPre = q('[data-worker="disp-retry-new"] [data-er-handoff-instruction]');
+    check("retried handoff shows new instruction verbatim",
+      retryPre && retryPre.textContent === retryInstruction);
+
+    click(q('[data-worker="disp-failed"] [data-er-open-history="handoff-1"]'));
+    check("history modal opens with immediate loading state",
+      !q("#sessHistoryModal").hidden &&
+      q("#sessHistoryModal").getAttribute("aria-busy") === "true" &&
+      /正在读取有界预览/.test(q("#sessHistoryStatus").textContent));
+    await waitFor("history bounded preview", function () {
+      return qa("[data-er-history-row]").length >= 2 &&
+        /有界预览/.test(q("#sessHistoryStatus").textContent) &&
+        !q("#sessHistoryModal").hasAttribute("aria-busy");
+    }, 7000);
+    check("history modal shows bounded previews and omitted budget",
+      /已截断/.test(q("#sessHistoryBudget").textContent) &&
+      /省略/.test(q("#sessHistoryBudget").textContent) &&
+      /OMITTED_NEEDLE/.test(q("#sessHistoryResults").textContent) &&
+      qa("[data-er-history-locate]").length >= 2);
+    setValue(q("#sessHistoryQuery"), "OMITTED_NEEDLE", "input");
+    click("#sessHistorySearch");
+    check("history search immediately shows processing state",
+      q("#sessHistorySearch").disabled &&
+      q("#sessHistorySearch").getAttribute("aria-busy") === "true" &&
+      /检索中/.test(q("#sessHistorySearch").textContent) &&
+      q("#sessHistoryResults").getAttribute("aria-busy") === "true");
+    await waitFor("history search failure", function () {
+      return !q("#sessHistoryError").hidden &&
+        /history_busy/.test(q("#sessHistoryError").textContent) &&
+        /暂时无法检索历史/.test(q("#sessHistoryError").textContent);
+    }, 6000);
+    check("history search failure shows server error and retry",
+      !q("#sessHistorySearch").disabled &&
+      /重试检索/.test(q("#sessHistorySearch").textContent) &&
+      qa("[data-er-history-locate]").length >= 2);
+    click("#sessHistorySearch");
+    check("history search retry immediately re-enters busy state",
+      q("#sessHistorySearch").disabled &&
+      q("#sessHistorySearch").getAttribute("aria-busy") === "true");
+    await waitFor("history search success", function () {
+      return /共 1 处匹配/.test(q("#sessHistoryStatus").textContent) &&
+        q("#sessHistoryResults mark") &&
+        /OMITTED_NEEDLE/.test(q("#sessHistoryResults mark").textContent);
+    }, 7000);
+    const locateBtn = q("[data-er-history-locate]");
+    const locatedRecord = locateBtn.getAttribute("data-record-id");
+    const locatedOffset = Number(locateBtn.getAttribute("data-offset"));
+    click(locateBtn);
+    const pendingLocate = q("[data-er-history-locate]");
+    check("history locate click immediately shows processing state",
+      pendingLocate.disabled && /定位中/.test(pendingLocate.textContent) &&
+      q("#sessHistoryModal").getAttribute("aria-busy") === "true");
+    await waitFor("history exact record located", function () {
+      return q("[data-er-history-detail]") &&
+        /已定位原始记录/.test(q("#sessHistoryStatus").textContent) &&
+        q('[data-history-record="message:m-history"]').classList.contains("er-history-located");
+    }, 7000);
+    const detail = q("[data-er-history-detail]");
+    check("history result locates exact record and character offset",
+      detail.getAttribute("data-record-id") === locatedRecord &&
+      Number(detail.getAttribute("data-offset")) === locatedOffset &&
+      /OMITTED_NEEDLE/.test(detail.querySelector("mark").textContent) &&
+      /message:m-history/.test(detail.textContent) &&
+      /字符偏移/.test(detail.textContent),
+      detail.textContent.slice(0, 160));
+    snap = await state();
+    check("history API was called for bounded preview, failed search retry and exact readback",
+      snap.history_calls.some(function (call) {
+        return call.query === "OMITTED_NEEDLE" && call.recordId === "";
+      }) &&
+      snap.history_calls.some(function (call) {
+        return call.recordId === "message:m-history" && Number(call.offset) === locatedOffset;
+      }) &&
+      snap.history_search_failures >= 1,
+      JSON.stringify(snap.history_calls));
+    click("[data-er-history-jump]");
+    await wait(40);
+    check("jump action closes modal and focuses the original stream record",
+      q("#sessHistoryModal").hidden &&
+      doc().activeElement === q('[data-history-record="message:m-history"]'));
+
+    click(q('[data-worker="disp-failed"] [data-er-open-history="handoff-1"]'));
+    await waitFor("history modal reopened", function () {
+      return !q("#sessHistoryModal").hidden && qa("[data-er-history-row]").length >= 2;
+    }, 5000);
+    setValue(q("#sessHistoryQuery"), "NO_MATCH", "input");
+    click("#sessHistorySearch");
+    await waitFor("history no-match boundary", function () {
+      return q(".er-history-empty") &&
+        /没有匹配/.test(q(".er-history-empty").textContent) &&
+        /未找到匹配项/.test(q("#sessHistoryStatus").textContent);
+    }, 6000);
+    check("history search empty boundary is explicit",
+      /NO_MATCH/.test(q(".er-history-empty").textContent));
+    click("#sessHistoryModal .sess-modal-x");
+    await wait(40);
+    check("history modal closes cleanly", q("#sessHistoryModal").hidden);
+
+    frame.style.width = "390px";
+    await wait(180);
+    const mobileWidth = doc().documentElement.clientWidth;
+    const overflow = qa(
+      ".sess-app,.sess-main,.er-composer-routing,.er-route-field,.er-handoff-card"
+    ).filter(function (el) {
+      const rect = el.getBoundingClientRect();
+      return rect.left < -1 || rect.right > mobileWidth + 1;
+    });
+    check("390px provider routing and handoff UI do not overflow horizontally",
+      mobileWidth <= 391 &&
+      doc().documentElement.scrollWidth <= mobileWidth + 1 &&
+      overflow.length === 0,
+      "client=" + mobileWidth + " scroll=" + doc().documentElement.scrollWidth +
+      " overflow=" + overflow.length);
+    const mobileHeight = frame.contentWindow.innerHeight;
+    const wrapRect = q(".sess-composer-wrap").getBoundingClientRect();
+    const statusRect = q(".sess-statusbar").getBoundingClientRect();
+    check("390px composer and status bar fit within the viewport without clipping",
+      mobileHeight > 0 &&
+      wrapRect.bottom <= mobileHeight + 1 &&
+      statusRect.bottom <= mobileHeight + 1,
+      "height=" + mobileHeight + " wrap=" + wrapRect.bottom +
+      " status=" + statusRect.bottom);
+    frame.style.width = "1440px";
+    await wait(100);
+
+    click("#sessNewRun");
+    await waitFor("new run modal with provider controls", function () {
+      return !q("#sessNewModal").hidden && q("#sessNewProvider") &&
+        Array.from(q("#sessNewProvider").options).some(function (o) {
+          return o.value === "openai";
+        });
+    }, 4000);
+    setValue(q("#sessNewObjective"), "不支持模型组合", "input");
+    setValue(q("#sessNewCoordProvider"), "anthropic", "change");
+    setValue(q("#sessNewCoordModel"), "claude-sonnet-4-5", "input");
+    setValue(q("#sessNewProvider"), "openai", "change");
+    setValue(q("#sessNewModel"), "gpt-5-codex", "input");
+    click("#sessNewCreate");
+    check("create run shows immediate processing state",
+      q("#sessNewCreate").disabled && /创建中/.test(q("#sessNewCreate").textContent));
+    await waitFor("create run unsupported combo error", function () {
+      return !q("#sessNewProviderError").hidden &&
+        /model_effort_unsupported/.test(q("#sessNewProviderError").textContent) &&
+        !q("#sessNewCreate").disabled;
+    }, 6000);
+    check("unsupported create combo displays server error without closing modal",
+      !q("#sessNewModal").hidden &&
+      /不支持模型组合/.test(q("#sessNewObjective").value));
+    setValue(q("#sessNewObjective"), "创建指定模型运行", "input");
+    click("#sessNewCreate");
+    check("create retry immediately re-enters processing state",
+      q("#sessNewCreate").disabled && /创建中/.test(q("#sessNewCreate").textContent));
+    await waitFor("create run with explicit routing", function () {
+      return q("#sessNewModal").hidden &&
+        /创建指定模型运行/.test(q("#sessTitle").textContent) &&
+        q("#sessRunRouting").getAttribute("data-provider-id") === "anthropic" &&
+        q("#sessRunRouting").getAttribute("data-model") === "claude-sonnet-4-5";
+    }, 8000);
+    snap = await state();
+    check("create run POST includes coordinator and worker provider/model",
+      snap.create_calls.length === 2 &&
+      snap.create_calls[1].coordinatorProviderId === "anthropic" &&
+      snap.create_calls[1].coordinatorModel === "claude-sonnet-4-5" &&
+      snap.create_calls[1].providerId === "openai" &&
+      snap.create_calls[1].model === "gpt-5-codex",
+      JSON.stringify(snap.create_calls));
+  }
+  frame.addEventListener("load", function () {
+    frame.contentWindow.addEventListener("error", function (event) {
+      lines.push("PAGE ERROR  " + (event.message || "unknown"));
+      failed += 1;
+      render();
+    });
+    setTimeout(function () {
+      run().catch(function (err) {
+        check("uncaught browser exception", false, (err && err.stack) || String(err));
+      });
+    }, 80);
+  }, { once: true });
+  frame.src = "/work.html?run=run-ui";
+})();
+</script></body></html>'''
+
+
 class SessionUiMockHandler(SimpleHTTPRequestHandler):
     """Temporary same-origin static + API fixture for real-browser UI checks."""
 
@@ -917,6 +1350,640 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
         self._json({"error": "not found"}, 404)
 
 
+PROVIDER_EXACT_INSTRUCTION = (
+    "第一行新指令：保持原样\n"
+    "第二行：必须完整显示 <tag> 与 100%"
+)
+PROVIDER_FOLLOWUP_INSTRUCTION = (
+    "第一行追问：保留约束\n"
+    "第二行：Provider 切换后继续执行 <keep>"
+)
+PROVIDER_RETRY_INSTRUCTION = (
+    "重试保留 MUST_KEEP_CONSTRAINT_7F3\n"
+    "第二行：新指令不可截断。"
+)
+PROVIDER_HISTORY_FULL = (
+    "原始历史记录 HEADER\n"
+    "前文：这一条消息被 Handoff 摘要省略，但必须能在原始历史中回读。\n"
+    "OMITTED_NEEDLE\n"
+    "后文：" + ("保留原文-" * 220)
+)
+
+
+def provider_handoff_fixture_state():
+    full_history = PROVIDER_HISTORY_FULL
+    needle_offset = full_history.index("OMITTED_NEEDLE")
+    return {
+        "runs": [{
+            "id": "run-ui",
+            "objective": "验证 Provider 路由、Handoff 摘要与历史回读",
+            "workspaceId": "ws-1",
+            "permissionMode": "auto-edits",
+            "mode": "coordinator",
+            "coordinatorAgent": "Claude Test",
+            "coordinatorStatus": "idle",
+            "coordinatorCmd": "fake-coord",
+            "agentName": "Codex Test",
+            "auto": False,
+            "status": "running",
+            "taskCount": 3,
+            "doneCount": 0,
+            "activeCount": 0,
+            "providerId": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "effort": "high",
+            "coordinatorProviderId": "anthropic",
+            "coordinatorModel": "claude-sonnet-4-5",
+            "coordinatorEffort": "high",
+            "coordinatorProviderApplied": True,
+            "coordinatorModelApplied": True,
+            "coordinatorEffortApplied": True,
+            "coordinatorRuntimeOptions": {
+                "providerApplied": True, "modelApplied": True,
+                "effortApplied": True, "ignored": {}, "reason": "",
+            },
+            "handoffTokenBudget": 16000,
+            "createdAt": "2026-12-15T01:00:00Z",
+            "updatedAt": "2026-12-15T01:00:45Z",
+        }],
+        "tasks": [
+            {"id": "task-failed", "title": "跨 Provider 重试", "status": "review",
+             "result": "已完成 2/3 项",
+             "note": "保留 MUST_KEEP_CONSTRAINT_7F3"},
+            {"id": "task-ignored", "title": "自定义命令模型说明", "status": "review",
+             "result": "自定义命令执行完成",
+             "note": "模型参数被忽略但已明确展示"},
+            {"id": "task-continued", "title": "续作上下文", "status": "review",
+             "result": "续作完成", "note": ""},
+        ],
+        "workers": [
+            {
+                "id": "disp-failed", "taskId": "task-failed",
+                "agentName": "Codex Retry", "status": "failed", "attempt": 1,
+                "permissionMode": "auto-edits",
+                "providerId": "anthropic", "provider": "anthropic",
+                "providerApplied": True, "providerSwitched": False,
+                "model": "claude-sonnet-4-5", "effort": "high",
+                "modelApplied": True, "effortApplied": True,
+                "runtimeOptions": {
+                    "providerApplied": True, "modelApplied": True,
+                    "effortApplied": True, "ignored": {}, "reason": "",
+                },
+                "modelNote": "", "providerNote": "",
+                "requestedProviderId": "anthropic",
+                "requestedModel": "claude-sonnet-4-5",
+                "requestedEffort": "high",
+                "handoffId": "handoff-1", "handoffReason": "followup",
+                "newInstruction": PROVIDER_EXACT_INSTRUCTION,
+                "codeRunId": "cr-failed", "branch": "ao/cr-failed",
+                "diffStat": "+12 -3", "error": "provider call interrupted",
+                "events": [{"kind": "text", "text": "上一轮失败，等待重试。"}],
+            },
+            {
+                "id": "disp-ignored", "taskId": "task-ignored",
+                "agentName": "Custom Worker", "status": "completed", "attempt": 1,
+                "permissionMode": "auto-edits",
+                "providerId": "nvidia", "provider": "nvidia",
+                "providerApplied": False, "providerSwitched": False,
+                "model": "custom-model", "effort": "max",
+                "modelApplied": False, "effortApplied": False,
+                "runtimeOptions": {
+                    "providerApplied": False, "modelApplied": False,
+                    "effortApplied": False,
+                    "ignored": {"model": "custom-model", "effort": "max"},
+                    "reason": (
+                        "agent command does not declare a built-in model/effort "
+                        "template; requested flags were ignored because "
+                        "provider/model selection is exposed through environment"
+                    ),
+                },
+                "modelNote": (
+                    "agent command does not declare a built-in model/effort "
+                    "template; requested flags were ignored because "
+                    "provider/model selection is exposed through environment"
+                ),
+                "providerNote": (
+                    "provider nvidia is not a built-in command provider; "
+                    "selection is exposed through environment"
+                ),
+                "requestedProviderId": "nvidia",
+                "requestedModel": "custom-model", "requestedEffort": "max",
+                "handoffId": "", "handoffReason": "", "newInstruction": "",
+                "codeRunId": "", "branch": "", "diffStat": "+1",
+                "events": [{"kind": "text", "text": "自定义命令执行完成。"}],
+            },
+            {
+                "id": "disp-continued", "taskId": "task-continued",
+                "agentName": "Claude Continue", "status": "completed",
+                "attempt": 2, "permissionMode": "auto-edits",
+                "providerId": "openai", "provider": "openai",
+                "providerApplied": True, "providerSwitched": True,
+                "previousProviderId": "anthropic",
+                "model": "gpt-5-codex", "effort": "xhigh",
+                "modelApplied": True, "effortApplied": True,
+                "runtimeOptions": {
+                    "providerApplied": True, "providerSwitched": True,
+                    "modelApplied": True, "effortApplied": True,
+                    "ignored": {}, "reason": "",
+                },
+                "modelNote": "", "providerNote": "",
+                "requestedProviderId": "openai",
+                "requestedModel": "gpt-5-codex", "requestedEffort": "xhigh",
+                "handoffId": "handoff-2", "handoffReason": "continue",
+                "newInstruction": "继续执行并保留约束。",
+                "codeRunId": "", "branch": "ao/cr-continued",
+                "diffStat": "+4", "events": [{"kind": "text", "text": "续作完成。"}],
+            },
+        ],
+        "handoffs": [
+            {
+                "id": "handoff-1", "runId": "run-ui", "taskId": "task-failed",
+                "sourceDispatchId": "disp-failed", "reason": "followup",
+                "createdAt": "2026-12-15T01:00:20Z",
+                "budgetTokens": 320, "estimatedTokens": 288,
+                "instructionTokens": 40, "totalEstimatedTokens": 328,
+                "budgetSatisfied": True, "instructionPreserved": True,
+                "truncated": True,
+                "fields": {
+                    "goal": "跨 Provider 保留任务上下文",
+                    "constraints": [
+                        "MUST_KEEP_CONSTRAINT_7F3", "Do not edit work.html",
+                    ],
+                    "changedFiles": ["work.html", "bridge.py"],
+                    "verification": ["tests passed: 12/12"],
+                    "unfinished": ["待验收 UI 卡片"],
+                },
+                "omitted": {
+                    "truncated": True, "count": 2,
+                    "originalChars": 5000, "omittedChars": 4200,
+                },
+                "source": {
+                    "providerId": "anthropic", "model": "claude-sonnet-4-5",
+                    "effort": "high", "agentName": "Codex Retry",
+                },
+                "target": {
+                    "providerId": "openai", "model": "gpt-5-codex",
+                    "effort": "high",
+                },
+                "readback": {
+                    "historyEndpoint": "/orchestration/runs/run-ui/history",
+                },
+            },
+            {
+                "id": "handoff-2", "runId": "run-ui", "taskId": "task-continued",
+                "sourceDispatchId": "disp-continued", "reason": "continue",
+                "createdAt": "2026-12-15T01:00:30Z",
+                "budgetTokens": 320, "estimatedTokens": 190,
+                "instructionTokens": 18, "totalEstimatedTokens": 208,
+                "budgetSatisfied": True, "instructionPreserved": True,
+                "truncated": False,
+                "fields": {
+                    "goal": "续作上下文",
+                    "constraints": ["保留已有检查点"],
+                    "changedFiles": ["handoff.py"],
+                    "verification": ["continuation ready"],
+                    "unfinished": [],
+                },
+                "omitted": {
+                    "truncated": False, "count": 0,
+                    "originalChars": 0, "omittedChars": 0,
+                },
+                "source": {
+                    "providerId": "anthropic", "model": "claude-sonnet-4-5",
+                },
+                "target": {
+                    "providerId": "openai", "model": "gpt-5-codex",
+                    "effort": "xhigh",
+                },
+                "readback": {
+                    "historyEndpoint": "/orchestration/runs/run-ui/history",
+                },
+            },
+            {
+                "id": "handoff-coord", "runId": "run-ui",
+                "taskId": "coordinator-thread",
+                "sourceDispatchId": "", "reason": "coordinator_user_message",
+                "createdAt": "2026-12-15T01:00:40Z",
+                "budgetTokens": 16000, "estimatedTokens": 420,
+                "instructionTokens": 0, "totalEstimatedTokens": 420,
+                "budgetSatisfied": True, "instructionPreserved": True,
+                "truncated": False,
+                "fields": {
+                    "goal": "协调者随后续轮迁移线程摘要",
+                    "constraints": ["必须保留原始目标"],
+                    "changedFiles": ["coordinator-thread.md"],
+                    "verification": ["handoff built"],
+                    "unfinished": ["继续等待 Worker"],
+                },
+                "omitted": {
+                    "truncated": False, "count": 0,
+                    "originalChars": 0, "omittedChars": 0,
+                },
+                "source": {
+                    "providerId": "anthropic", "model": "claude-sonnet-4-5",
+                },
+                "target": {
+                    "providerId": "openai", "model": "gpt-5-codex",
+                },
+                "readback": {
+                    "historyEndpoint": "/orchestration/runs/run-ui/history",
+                },
+            },
+        ],
+        "messages": [
+            {"id": "m-history", "type": "user", "subject": "用户",
+             "body": full_history[:120],
+             "createdAt": "2026-12-15T01:00:01Z"},
+            {"id": "m-coord", "type": "coordinator", "subject": "协调者",
+             "body": "我会在切换 Provider 时保留关键约束。",
+             "createdAt": "2026-12-15T01:00:02Z"},
+        ],
+        "gates": [],
+        "queue": [],
+        "messageQueue": [],
+        "code_runs": {
+            "cr-failed": {"id": "cr-failed", "status": "failed",
+                          "branch": "ao/cr-failed"},
+        },
+        "resolve_attempts": {},
+        "push_attempts": {},
+        "push_calls": [],
+        "create_calls": [],
+        "create_attempts": 0,
+        "send_calls": [],
+        "edit_calls": [],
+        "cancel_calls": [],
+        "send_now_calls": [],
+        "retry_calls": [],
+        "history_calls": [],
+        "history_search_failures": 0,
+        "message_attempts": 0,
+        "history_full": full_history,
+        "history_offset": needle_offset,
+        "omitted_items": [{
+            "section": "history", "reason": "token_budget",
+            "omittedChars": 4200, "offset": 120,
+        }],
+    }
+
+
+class ProviderHandoffMockHandler(SessionUiMockHandler):
+    """Focused fixture for provider routing, handoff cards and history UI."""
+
+    def _transcript(self, run_id):
+        state = self._state()
+        run = next((row for row in state["runs"] if row["id"] == run_id), None)
+        if run_id == "run-created":
+            return {
+                "run": run, "tasks": [], "messages": [], "gates": [],
+                "workers": [], "queue": [], "messageQueue": [],
+                "handoffs": [], "coordinatorLog": "",
+                "coordinatorThread": "", "coordinatorEvents": [],
+                "coordinatorText": "",
+            }
+        return {
+            "run": copy.deepcopy(run),
+            "tasks": copy.deepcopy(state["tasks"]),
+            "messages": copy.deepcopy(state["messages"]),
+            "gates": [],
+            "workers": copy.deepcopy(state["workers"]),
+            "queue": copy.deepcopy(state["queue"]),
+            "messageQueue": copy.deepcopy(state["queue"]),
+            "handoffs": copy.deepcopy(state["handoffs"]),
+            "coordinatorLog": "", "coordinatorThread": "",
+            "coordinatorEvents": [], "coordinatorText": "",
+        }
+
+    def _handoff(self, handoff_id):
+        return next((row for row in self._state()["handoffs"]
+                     if row["id"] == handoff_id), None)
+
+    def _history(self, parsed):
+        state = self._state()
+        qs = parse_qs(parsed.query)
+        def first(name, default=""):
+            return (qs.get(name) or [default])[0]
+
+        query = first("query")
+        record_id = first("recordId")
+        raw_offset = first("offset", "")
+        offset = int(raw_offset) if raw_offset != "" else None
+        handoff_id = first("handoffId")
+        cursor = int(first("cursor", "0") or 0)
+        max_chars = int(first("maxChars", "4000") or 4000)
+        state["history_calls"].append({
+            "query": query, "recordId": record_id, "offset": offset,
+            "handoffId": handoff_id, "cursor": cursor,
+        })
+        full = state["history_full"]
+        needle = "OMITTED_NEEDLE"
+        needle_offset = state["history_offset"]
+        payload = {
+            "ok": True, "runId": "run-ui",
+            "source": "original-records-and-transcripts",
+            "handoffId": handoff_id,
+        }
+        if query:
+            time.sleep(0.08)
+            if query == needle and state["history_search_failures"] < 1:
+                state["history_search_failures"] += 1
+                self._json({
+                    "error": "暂时无法检索历史",
+                    "code": "history_busy",
+                }, 409)
+                return
+            if query == "NO_MATCH":
+                matches = []
+            else:
+                start = max(0, needle_offset - 36)
+                matches = [{
+                    "recordId": "message:m-history",
+                    "kind": "message", "label": "用户 · 原始需求",
+                    "offset": needle_offset, "start": start,
+                    "end": min(len(full), start + 260),
+                    "chars": len(full),
+                    "preview": full[start:start + 260],
+                }]
+            payload.update({
+                "query": query, "matches": matches, "total": len(matches),
+                "cursor": cursor, "nextCursor": None,
+            })
+        elif record_id:
+            time.sleep(0.08)
+            start = max(0, offset or 0)
+            text = full[start:start + max_chars]
+            next_offset = start + len(text) if start + len(text) < len(full) else None
+            payload["records"] = [{
+                "recordId": record_id, "kind": "message",
+                "label": "用户 · 原始需求", "offset": start,
+                "nextOffset": next_offset, "chars": len(full),
+                "text": text,
+            }]
+            payload.update({"total": 1, "cursor": 0, "nextCursor": None})
+        else:
+            time.sleep(0.08)
+            worker_text = "worker log " + ("detail-" * 240)
+            payload["records"] = [{
+                "recordId": "message:m-history", "kind": "message",
+                "label": "用户 · 原始需求", "offset": 0,
+                "chars": len(full), "text": full[:1600], "truncated": True,
+            }, {
+                "recordId": "disp-failed", "kind": "worker",
+                "label": "Codex Retry · failed", "offset": 0,
+                "chars": len(worker_text), "text": worker_text[:1600],
+                "truncated": True,
+            }]
+            payload.update({"total": 2, "cursor": 0, "nextCursor": None})
+        if handoff_id:
+            handoff = self._handoff(handoff_id)
+            if handoff:
+                payload["handoff"] = copy.deepcopy(handoff)
+            payload["omittedItems"] = copy.deepcopy(state["omitted_items"])
+        self._json(payload)
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if path == "/__driver.html":
+            self._html(provider_handoff_driver_html())
+            return
+        if path == "/__state":
+            state = self._state()
+            self._json({
+                "create_calls": copy.deepcopy(state["create_calls"]),
+                "send_calls": copy.deepcopy(state["send_calls"]),
+                "retry_calls": copy.deepcopy(state["retry_calls"]),
+                "history_calls": copy.deepcopy(state["history_calls"]),
+                "history_search_failures": state["history_search_failures"],
+            })
+            return
+        if path == "/providers":
+            self._json({"providers": [
+                {"id": "anthropic", "name": "Claude",
+                 "model": "claude-sonnet-4-5", "configured": True},
+                {"id": "openai", "name": "OpenAI",
+                 "model": "gpt-5-codex", "configured": True},
+                {"id": "gemini", "name": "Gemini",
+                 "model": "gemini-2.5-flash", "configured": True},
+            ]})
+            return
+        if path == "/system/local-agents":
+            self._json({"agents": [
+                {"id": "claude", "name": "Claude Test",
+                 "command": "fake-claude", "coordinatorCommand": "fake-coord",
+                 "available": True, "version": "1.0",
+                 "supportsModel": True, "supportsEffort": True,
+                 "supportedEfforts": ["low", "medium", "high", "xhigh", "max"],
+                 "capabilities": {
+                     "model": {"supported": True},
+                     "effort": {"supported": True,
+                                "values": ["low", "medium", "high", "xhigh", "max"]},
+                     "permissionModes": ["supervised", "auto-edits", "auto", "full"],
+                 }},
+                {"id": "codex", "name": "Codex Test",
+                 "command": "fake-worker", "available": True, "version": "1.0",
+                 "supportsModel": True, "supportsEffort": True,
+                 "supportedEfforts": ["minimal", "low", "medium", "high", "xhigh"],
+                 "capabilities": {
+                     "model": {"supported": True},
+                     "effort": {"supported": True,
+                                "values": ["minimal", "low", "medium", "high", "xhigh"]},
+                     "permissionModes": ["supervised", "auto-edits", "auto", "full"],
+                 }},
+            ]})
+            return
+        if path == "/orchestration/runs/run-ui/history":
+            self._history(parsed)
+            return
+        if path.startswith("/orchestration/runs/") and path.endswith("/transcript"):
+            run_id = path.split("/")[3]
+            self._json(self._transcript(run_id))
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        body = self._body()
+        state = self._state()
+        if path == "/orchestration/runs":
+            state["create_calls"].append(body)
+            time.sleep(0.08)
+            if "不支持模型组合" in str(body.get("objective") or ""):
+                self._json({
+                    "error": (
+                        "effort 'max' is not supported by provider 'openai'; "
+                        "Codex effort supports: minimal, low, high, xhigh"
+                    ),
+                    "code": "model_effort_unsupported",
+                }, 400)
+                return
+            run = {
+                "id": "run-created", "objective": body.get("objective", ""),
+                "workspaceId": body.get("workspaceId", ""),
+                "permissionMode": body.get("permissionMode", "auto-edits"),
+                "mode": "coordinator",
+                "coordinatorAgent": body.get("coordinatorAgent", "Claude Test"),
+                "coordinatorCmd": body.get("coordinatorCmd", "fake-coord"),
+                "coordinatorStatus": "idle",
+                "coordinatorProviderId": body.get("coordinatorProviderId", ""),
+                "coordinatorModel": body.get("coordinatorModel", ""),
+                "coordinatorEffort": body.get("coordinatorEffort", ""),
+                "coordinatorProviderApplied": bool(body.get("coordinatorProviderId")),
+                "coordinatorModelApplied": bool(body.get("coordinatorModel")),
+                "coordinatorEffortApplied": bool(body.get("coordinatorEffort")),
+                "coordinatorRuntimeOptions": {
+                    "providerApplied": bool(body.get("coordinatorProviderId")),
+                    "modelApplied": bool(body.get("coordinatorModel")),
+                    "effortApplied": bool(body.get("coordinatorEffort")),
+                    "ignored": {}, "reason": "",
+                },
+                "providerId": body.get("providerId", "nvidia"),
+                "model": body.get("model", ""),
+                "effort": body.get("effort", ""),
+                "agentName": body.get("agentName", "Codex Test"),
+                "status": "running", "auto": False, "taskCount": 0,
+                "doneCount": 0, "activeCount": 0,
+                "handoffTokenBudget": 16000,
+                "createdAt": "2026-12-15T01:05:00Z",
+                "updatedAt": "2026-12-15T01:05:00Z",
+            }
+            state["runs"].insert(0, run)
+            self._json({"run": run}, 201)
+            return
+        if path == "/orchestration/runs/run-ui/messages":
+            state["send_calls"].append(body)
+            state["message_attempts"] += 1
+            time.sleep(0.08)
+            if state["message_attempts"] == 1:
+                self._json({
+                    "error": "队列暂时无法写入，请重试",
+                    "code": "queue_write_busy",
+                }, 409)
+                return
+            instruction = str(body.get("text") or "")
+            worker = {
+                "id": "disp-followup-1", "taskId": "task-followup-1",
+                "agentName": "Codex Test", "status": "running",
+                "attempt": 2, "permissionMode": "auto-edits",
+                "providerId": body.get("providerId", "openai"),
+                "provider": body.get("providerId", "openai"),
+                "providerApplied": True, "providerSwitched": True,
+                "previousProviderId": "anthropic",
+                "model": body.get("model", ""),
+                "effort": body.get("effort", ""),
+                "modelApplied": True, "effortApplied": True,
+                "runtimeOptions": {
+                    "providerApplied": True, "modelApplied": True,
+                    "effortApplied": True, "ignored": {}, "reason": "",
+                },
+                "modelNote": "", "providerNote": "",
+                "requestedProviderId": body.get("providerId", ""),
+                "requestedModel": body.get("model", ""),
+                "requestedEffort": body.get("effort", ""),
+                "handoffId": "handoff-followup", "handoffReason": "followup",
+                "newInstruction": instruction, "keepOpen": True,
+                "codeRunId": "", "branch": "ao/cr-followup",
+                "diffStat": "+2", "events": [{"kind": "text", "text": "已接手追问。"}],
+            }
+            handoff = copy.deepcopy(state["handoffs"][0])
+            handoff.update({
+                "id": "handoff-followup", "reason": "followup",
+                "createdAt": "2026-12-15T01:00:50Z",
+                "truncated": False,
+                "omitted": {"truncated": False, "count": 0,
+                            "originalChars": 0, "omittedChars": 0},
+                "fields": {
+                    "goal": "换模型追问保留上下文",
+                    "constraints": ["保留 MUST_KEEP_CONSTRAINT_7F3"],
+                    "changedFiles": ["work.html"],
+                    "verification": ["followup handoff built"],
+                    "unfinished": ["等待 Worker 完成"],
+                },
+            })
+            state["workers"].append(worker)
+            state["tasks"].append({
+                "id": "task-followup-1", "title": "换模型追问",
+                "status": "review", "result": "已接手追问",
+                "note": "Portable Handoff 已迁移",
+            })
+            state["handoffs"].append(handoff)
+            self._json({
+                "ok": True, "action": "followup", "status": "delivered",
+                "keepOpen": True, "message": {
+                    "id": "qmsg-followup", "target": "disp-failed",
+                    "status": "delivered", "keepOpen": True,
+                    "text": instruction,
+                    "providerId": body.get("providerId", ""),
+                    "model": body.get("model", ""),
+                    "effort": body.get("effort", ""),
+                },
+                "dispatch": copy.deepcopy(worker),
+                "handoff": {
+                    "id": "handoff-followup", "reason": "followup",
+                    "budgetTokens": 320, "estimatedTokens": 240,
+                    "truncated": False,
+                },
+            }, 201)
+            return
+        if path.startswith("/orchestration/dispatches/") and path.endswith("/retry"):
+            state["retry_calls"].append(body)
+            time.sleep(0.08)
+            if len(state["retry_calls"]) == 1:
+                self._json({
+                    "error": (
+                        "effort 'xhigh' is temporarily rejected by provider "
+                        "'openai'; retry after reviewing the provider selection"
+                    ),
+                    "code": "model_effort_unsupported",
+                }, 400)
+                return
+            instruction = str(body.get("newInstruction") or "")
+            provider_id = body.get("providerId") or "openai"
+            model = body.get("model") or "gpt-5-codex"
+            effort = body.get("effort") or "xhigh"
+            worker = {
+                "id": "disp-retry-new", "taskId": "task-failed",
+                "agentName": "Codex Retry", "status": "running",
+                "attempt": 2, "permissionMode": "auto-edits",
+                "providerId": provider_id, "provider": provider_id,
+                "providerApplied": True, "providerSwitched": True,
+                "previousProviderId": "anthropic",
+                "model": model, "effort": effort,
+                "modelApplied": True, "effortApplied": True,
+                "runtimeOptions": {
+                    "providerApplied": True, "modelApplied": True,
+                    "effortApplied": True, "ignored": {}, "reason": "",
+                },
+                "modelNote": "", "providerNote": "",
+                "requestedProviderId": provider_id, "requestedModel": model,
+                "requestedEffort": effort,
+                "handoffId": "handoff-retry", "handoffReason": "retry",
+                "newInstruction": instruction,
+                "codeRunId": "", "branch": "ao/cr-retry",
+                "diffStat": "+1", "events": [{"kind": "text", "text": "重试 Worker 已启动。"}],
+            }
+            handoff = copy.deepcopy(state["handoffs"][0])
+            handoff.update({
+                "id": "handoff-retry", "reason": "retry",
+                "createdAt": "2026-12-15T01:00:55Z",
+                "truncated": True,
+                "fields": {
+                    "goal": "跨 Provider 重试并保留新指令",
+                    "constraints": ["MUST_KEEP_CONSTRAINT_7F3", "不截断新指令"],
+                    "changedFiles": ["work.html", "bridge.py"],
+                    "verification": ["retry handoff built"],
+                    "unfinished": ["等待重试完成"],
+                },
+                "target": {"providerId": provider_id, "model": model,
+                           "effort": effort},
+            })
+            state["workers"].append(worker)
+            state["handoffs"].append(handoff)
+            self._json({"dispatch": copy.deepcopy(worker)}, 201)
+            return
+        self._json({"error": "not found"}, 404)
+
+
 def browser_fixture_state():
     return {
         "runs": [{
@@ -1019,13 +2086,15 @@ def browser_fixture_state():
     }
 
 
-def render_with_browser(url):
+def render_with_browser(url, wait_ms=12000):
     """Prefer crshot; fall back to the same bare headless shell with no-zygote."""
     if CRSHOT.exists():
         try:
             result = subprocess.run(
-                [str(CRSHOT), url, "--dom", "--wait", "12000", "--timeout", "25"],
-                capture_output=True, text=True, timeout=30)
+                [str(CRSHOT), url, "--dom", "--wait", str(wait_ms),
+                 "--timeout", str(max(25, int(wait_ms / 1000) + 15))],
+                capture_output=True, text=True,
+                timeout=max(30, int(wait_ms / 1000) + 20))
             if result.returncode == 0 and 'data-result="' in result.stdout:
                 return result.stdout
         except (OSError, subprocess.TimeoutExpired):
@@ -1038,9 +2107,11 @@ def render_with_browser(url):
              "--no-zygote", "--disable-gpu", "--disable-crash-reporter",
              "--disable-breakpad", "--disable-background-networking",
              "--hide-scrollbars", "--mute-audio", "--window-size=1440,1000",
-             "--user-data-dir=" + profile, "--virtual-time-budget=12000",
+             "--user-data-dir=" + profile,
+             "--virtual-time-budget=" + str(wait_ms),
              "--dump-dom", url],
-            capture_output=True, text=True, timeout=35)
+            capture_output=True, text=True,
+            timeout=max(35, int(wait_ms / 1000) + 20))
         return result.stdout
 
 
@@ -1208,6 +2279,66 @@ class SessionUiTest(unittest.TestCase):
         self.assertRegex(html, r"@media \(max-width: 680px\)[\s\S]*?\.er-composer-meta")
         self.assertIn(".er-queue-actions .er-queue-btn", html)
 
+    def test_provider_model_routing_and_effective_runtime_contract(self):
+        html = read_work_html()
+        for needle in (
+            'id="sessRunRouting"', 'id="sessMessageProvider"',
+            'id="sessMessageModel"', 'id="sessMessageEffort"',
+            'id="sessComposerEffective"', 'id="sessNewCoordProvider"',
+            'id="sessNewCoordModel"', 'id="sessNewCoordEffort"',
+            'id="sessNewProvider"', 'id="sessNewModel"',
+            'id="sessNewEffort"', 'id="sessRetryModal"',
+            'id="sessRetryProvider"', 'id="sessRetryModel"',
+            'id="sessRetryEffort"', 'id="sessRetryInstruction"',
+            "coordinatorProviderId", "coordinatorModel", "coordinatorEffort",
+            "coordinatorRuntimeOptions", "runtimeOptions", "modelNote",
+            "modelApplied", "effortApplied", "providerApplied",
+            "requestedProviderId", "requestedModel", "ignored",
+            "未生效 / 已忽略", "后端说明", "模型 · ", "Provider · ",
+            "data-er-retry-dispatch", "data-er-runtime-note",
+            "/orchestration/dispatches/", "/retry", "submitRetry",
+            "newInstruction", "Portable Handoff",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, html)
+        self.assertRegex(
+            html,
+            r'if \(method === "POST" && path === "/orchestration/runs"\)[\s\S]*?'
+            r'payload\.coordinatorProviderId = route\.coordinatorProviderId')
+        self.assertIn("payload.providerId = route.providerId", html)
+        self.assertIn("payload.model = route.model", html)
+        self.assertIn("unified.providerId = route.providerId", html)
+        self.assertIn("unified.model = route.model", html)
+        self.assertIn("composerRouteKey(route || {})", html)
+
+    def test_portable_handoff_card_and_history_readback_contract(self):
+        html = read_work_html()
+        for needle in (
+            'id="sessHistoryModal"', 'id="sessHistoryForm"',
+            'id="sessHistoryQuery"', 'id="sessHistorySearch"',
+            'id="sessHistoryStatus"', 'id="sessHistoryResults"',
+            'id="sessHistoryMore"', "/history", "handoffId",
+            "recordId", "offset", "maxChars", "nextCursor",
+            "data-er-open-history", "data-er-history-locate",
+            "data-er-history-detail", "data-er-history-jump",
+            "字符偏移", "有界预览", "全文检索", "原始记录片段",
+            "任务目标", "关键约束", "已改文件", "验证结论", "未完成项",
+            "预算 ", "已截断", "未截断", "新指令（逐字完整保留",
+            "data-er-handoff-instruction", "handoffInstructionText",
+            "er-task-result", "任务结果", "备注", "HISTORY_SKIP_SUBJECTS",
+            "highlightHistoryText", "focusHistoryRecord",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, html)
+        start = html.index("function handoffInstructionText")
+        end = html.index("function handoffFieldHTML", start)
+        instruction_body = html[start:end]
+        self.assertNotIn(".slice(", instruction_body)
+        self.assertNotIn(".substring(", instruction_body)
+        self.assertNotIn(".trim(", instruction_body)
+        self.assertRegex(html, r"\.er-handoff-instruction pre\s*\{[\s\S]*?max-height:\s*none")
+        self.assertIn("white-space: pre-wrap", html)
+
     def test_waiting_badges_and_legacy_transcript_fallback_contract(self):
         html = read_work_html()
         for needle in (
@@ -1229,6 +2360,26 @@ class SessionUiTest(unittest.TestCase):
         try:
             url = "http://127.0.0.1:%d/__driver.html" % server.server_address[1]
             dom = render_with_browser(url)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+        if not dom.strip():
+            self.skipTest("headless browser unavailable in this environment")
+        match = re.search(r'<pre id="out">(.*?)</pre>', dom, re.S)
+        self.assertIsNotNone(match, "browser driver output missing")
+        report = html.unescape(match.group(1))
+        self.assertIn('data-result="pass"', dom, report)
+        self.assertIn("ALL CHECKS PASS", report, report)
+
+    def test_real_browser_provider_handoff_and_history_flow(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), ProviderHandoffMockHandler)
+        server.ui_state = provider_handoff_fixture_state()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = "http://127.0.0.1:%d/__driver.html" % server.server_address[1]
+            dom = render_with_browser(url, wait_ms=25000)
         finally:
             server.shutdown()
             server.server_close()
