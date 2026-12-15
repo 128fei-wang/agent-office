@@ -2433,9 +2433,11 @@
               res.clone().json().then(function (data) {
                 S.newRun.error = workspaceProviderError(
                   data, res && res.status, "创建失败");
+                enhanceNewRunProviders();
                 scheduleEnhance();
               }).catch(function () {
                 S.newRun.error = workspaceProviderError({}, res && res.status, "创建失败");
+                enhanceNewRunProviders();
                 scheduleEnhance();
               });
             }
