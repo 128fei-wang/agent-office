@@ -45,6 +45,25 @@ class CodeWorkspaceError(RuntimeError):
         self.status = status
 
 
+PERMISSION_MODES = ("supervised", "auto-edits", "auto", "full")
+DEFAULT_PERMISSION_MODE = "auto-edits"
+
+
+def _validate_permission_mode(value):
+    if not isinstance(value, str) or value not in PERMISSION_MODES:
+        raise CodeWorkspaceError(
+            "permissionMode must be one of: " + ", ".join(PERMISSION_MODES),
+            "bad_permission_mode", 400)
+    return value
+
+
+def _effective_permission_mode(run):
+    value = run.get("permissionMode") if isinstance(run, dict) else None
+    if isinstance(value, str) and value in PERMISSION_MODES:
+        return value
+    return DEFAULT_PERMISSION_MODE
+
+
 def _now():
     return agentdb.now_iso()
 
@@ -279,6 +298,10 @@ class CodeWorkspaceStore:
             return rows
 
     def start_run(self, workspace_id, body, auto_callback=None):
+        body = body if isinstance(body, dict) else {}
+        permission_mode = (
+            _validate_permission_mode(body.get("permissionMode"))
+            if "permissionMode" in body else DEFAULT_PERMISSION_MODE)
         with self.lock:
             workspace = self._find_workspace(workspace_id)
             if not workspace:
@@ -298,6 +321,10 @@ class CodeWorkspaceStore:
                     shlex.quote(provider_id))
             elif not agent_cmd:
                 raise CodeWorkspaceError("agent command is required", "agent_missing", 400)
+            if executor == "cli" and local_agents:
+                rewrite = getattr(local_agents, "permission_command", None)
+                if callable(rewrite):
+                    agent_cmd = rewrite(agent_cmd, permission_mode)
             prompt = _text(body.get("prompt"), 12000)
             test_command = _text(body.get("testCommand"), 600)
             permission = "auto" if str(body.get("permission") or "") == "auto" else "review"
@@ -357,6 +384,7 @@ class CodeWorkspaceStore:
                 "executor": executor,
                 "providerId": provider_id if executor == "native" else "",
                 "permission": permission,
+                "permissionMode": permission_mode,
                 "missionId": _text(body.get("missionId"), 80),
                 "taskId": _text(body.get("taskId"), 80),
                 "parentRunId": _text(body.get("parentRunId"), 80),
@@ -371,6 +399,7 @@ class CodeWorkspaceStore:
                 "committedAt": "",
                 "mergeCommit": "",
                 "pushedAt": "",
+                "pushConfirmedAt": "",
                 "pushedRemote": "",
                 "pushedBranch": "",
                 "prUrl": "",
@@ -389,6 +418,7 @@ class CodeWorkspaceStore:
             env["BRIDGE_STATE_DIR"] = str(self.state_dir)
             env["AGENT_OFFICE_PROMPT"] = prompt
             env["AGENT_OFFICE_WORKSPACE"] = str(repo)
+            env["AGENT_OFFICE_PERMISSION_MODE"] = permission_mode
             if test_command:
                 env["AGENT_OFFICE_TEST_COMMAND"] = test_command
             extra_env = body.get("env")
@@ -546,6 +576,7 @@ class CodeWorkspaceStore:
             "executor": run.get("executor") or "cli",
             "providerId": run.get("providerId") or "",
             "permission": run.get("permission") or "review",
+            "permissionMode": _effective_permission_mode(run),
             "missionId": run.get("missionId") or "",
             "taskId": run.get("taskId") or "",
             "parentRunId": run.get("parentRunId") or "",
@@ -558,6 +589,7 @@ class CodeWorkspaceStore:
             "baseMergedAt": run.get("baseMergedAt") or "",
             "baseMergeTarget": run.get("baseMergeTarget") or "",
             "pushedAt": run.get("pushedAt") or "",
+            "pushConfirmedAt": run.get("pushConfirmedAt") or "",
             "pushedRemote": run.get("pushedRemote") or "",
             "pushedBranch": run.get("pushedBranch") or "",
             "prUrl": run.get("prUrl") or "",
@@ -678,6 +710,10 @@ class CodeWorkspaceStore:
             parent = self._find_run(run_id)
             if not parent:
                 raise CodeWorkspaceError("run not found", "not_found", 404)
+            permission_mode = _effective_permission_mode(parent)
+            if "permissionMode" in body:
+                permission_mode = _validate_permission_mode(
+                    body.get("permissionMode"))
             workspace = self._find_workspace(parent.get("workspaceId") or "")
             if not workspace:
                 raise CodeWorkspaceError("workspace not found", "not_found", 404)
@@ -696,6 +732,7 @@ class CodeWorkspaceStore:
                 "agentCmd": parent.get("agentCmd") or "",
                 "testCommand": parent.get("testCommand") or "",
                 "permission": parent.get("permission") or "review",
+                "permissionMode": permission_mode,
                 "missionId": parent.get("missionId") or "",
                 "taskId": parent.get("taskId") or "",
             }
@@ -856,6 +893,10 @@ class CodeWorkspaceStore:
             run = self._find_run(run_id)
             if not run:
                 raise CodeWorkspaceError("run not found", "not_found", 404)
+            if body.get("confirm") is not True:
+                raise CodeWorkspaceError(
+                    "push requires explicit confirmation (confirm=true)",
+                    "push_confirmation_required", 409)
             self._reconcile(run)
             if not run.get("committedAt"):
                 raise CodeWorkspaceError(
@@ -874,7 +915,9 @@ class CodeWorkspaceStore:
                 raise CodeWorkspaceError(
                     "git push failed: " + (result.stderr or result.stdout or "")[:500],
                     "push_failed", 409)
-            run["pushedAt"] = _now()
+            pushed_at = _now()
+            run["pushedAt"] = pushed_at
+            run["pushConfirmedAt"] = pushed_at
             run["pushedRemote"] = remote
             run["pushedBranch"] = branch
             run["updatedAt"] = _now()

@@ -2053,6 +2053,29 @@ def _handoff_block_reason(task_id):
 
 
 def _orchestration_prompt(run, task, dispatch):
+    permission_mode = (
+        orchestration_module._effective_permission_mode(dispatch)
+        if orchestration_module else "auto-edits")
+    mode_notes = {
+        "supervised": (
+            "  当前模式 supervised：在任何写文件或执行会改动工作区的命令前，"
+            "必须先 POST /orchestration/dispatches/<dispatchId>/approval"
+            "（当前 dispatchId 见 AGENT_OFFICE_ORCH_DISPATCH）并等待批准；"
+            "只有返回批准类 answer 后才可继续，被拒绝则不要执行并在汇报中说明。"
+            "通过已允许的 Bash 回调 bridge 不受此限制。\n"
+        ),
+        "auto-edits": (
+            "  当前模式 auto-edits：可在当前 worktree 内直接修改文件；"
+            "不得越出任务范围或绕过 runner 保护。\n"
+        ),
+        "auto": (
+            "  当前模式 auto：按命令自带权限自主执行；仍不得越出任务范围或绕过 runner 保护。\n"
+        ),
+        "full": (
+            "  当前模式 full：命令层沙箱/限制已放宽；仍只允许修改当前 worktree 与任务范围，"
+            "且不得绕过 runner 对 push/merge/reset 的保护。\n"
+        ),
+    }
     return (
         "你是 Agent Office 的 worker。\n"
         "Run: " + run["id"] + " · Task: " + task["id"] +
@@ -2060,6 +2083,11 @@ def _orchestration_prompt(run, task, dispatch):
         "目标：" + run.get("objective", "") + "\n"
         "任务：" + task.get("title", "") + "\n"
         "规格：\n" + (task.get("spec") or "") + "\n\n"
+        "权限模式：" + permission_mode + "\n"
+        + mode_notes.get(permission_mode, mode_notes["auto-edits"]) +
+        "  git push 不能由 worker 执行（runner 仍会拦截 push）；如确需 push，"
+        "必须先 POST /orchestration/dispatches/<dispatchId>/approval 且 kind=\"push\" "
+        "请求单独确认。push gate 被 resolve 也不会自动 push；真正 push 仍需用户确认后执行。\n\n"
         "边界：只修改当前 worktree；不要 push、merge、reset --hard 或改主分支。"
         "完成后说明改了哪些文件、如何验证、还有什么风险。"
         "如果任务无法完成，直接说明缺什么条件，不要伪造完成。\n\n"
@@ -2076,6 +2104,14 @@ def _orchestration_prompt(run, task, dispatch):
         "-d '{\"question\":\"...\",\"options\":[\"选项1\",\"选项2\"],\"waitSeconds\":300}'；"
         "返回 JSON 的 answer 字段是协调者答复；如果 status 是 pending_decision 表示等待超时，"
         "请在最终说明里写明未解决的问题，不要伪造完成。\n"
+        "  请求审批并等待回答（默认 300 秒，最长 600 秒）：curl -s --max-time 360 -X POST "
+        "\"$AGENT_OFFICE_BRIDGE_URL/orchestration/dispatches/$AGENT_OFFICE_ORCH_DISPATCH/approval\" "
+        "-H \"Content-Type: application/json\" "
+        "-H \"X-Orchestration-Token: $AGENT_OFFICE_ORCH_TOKEN\" "
+        "-d '{\"action\":\"...\",\"detail\":\"...\",\"kind\":\"action\","
+        "\"options\":[\"批准\",\"拒绝\"],\"waitSeconds\":300}'；"
+        "status=answered 且 answer 为批准类答复时才可继续；pending_decision 表示超时且 gate 仍 open。"
+        "需要单独确认 git push 时把 kind 设为 \"push\"。\n"
         "  派生 helper：同路径 /spawn，body {\"title\":\"...\",\"spec\":\"...\"}；最多嵌套 2 层。\n"
         "  工具记录：同路径 /tool，body {\"tool\":\"edit\",\"args\":{},\"result\":\"...\"}；"
         "只允许 " + (", ".join(dispatch.get("allowedTools") or []) or "未限制") + "。\n"
@@ -2281,6 +2317,7 @@ def _start_orchestration_worker(dispatch, base_url=""):
         "executor": dispatch.get("executor") or run.get("executor") or "cli",
         "providerId": dispatch.get("providerId") or run.get("providerId") or "nvidia",
         "permission": "review",
+        "permissionMode": orchestration_module._effective_permission_mode(private),
         "testCommand": dispatch.get("testCommand") or run.get("testCommand") or "",
         "base": (dispatch.get("base") or run.get("base") or
                  _orchestration_dep_base(run, task)),
@@ -2442,7 +2479,9 @@ def _worker_observation(dispatch, events=None):
             continue
         return {"waitingOnHuman": True, "source": "gate",
                 "reason": str(gate.get("question") or "")[:200],
-                "gateId": gate.get("id") or ""}
+                "gateId": gate.get("id") or "",
+                "kind": gate.get("kind") or "question",
+                "agentName": gate.get("agentName") or ""}
     if events is None:
         events = _worker_events(dispatch)
     tail_parts = []
@@ -2507,6 +2546,7 @@ def _send_to_worker(run_id, body, base_url):
         payload = {
             "agentName": dispatch.get("agentName"),
             "agentCmd": dispatch.get("agentCmd"),
+            "permissionMode": orchestration_module._effective_permission_mode(dispatch),
             "expectedPaths": dispatch.get("expectedPaths") or [],
             "allowedTools": dispatch.get("allowedTools") or [],
             "timeout": dispatch.get("timeout"),
@@ -2560,6 +2600,7 @@ def _send_to_worker(run_id, body, base_url):
         payload = {
             "agentName": dispatch.get("agentName"),
             "agentCmd": dispatch.get("agentCmd"),
+            "permissionMode": orchestration_module._effective_permission_mode(dispatch),
             "expectedPaths": dispatch.get("expectedPaths") or [],
             "allowedTools": dispatch.get("allowedTools") or [],
             "timeout": dispatch.get("timeout"),
@@ -2862,7 +2903,7 @@ def _coordinator_prompt(run, reason, base_url):
         "  python3 " + cli + " task-add --title \"标题\" --spec \"规格与验收\"\n"
         "    （规格较长或含引号/换行时，先写到一个临时文件，再用 --spec-file /tmp/spec.txt）\n"
         "  python3 " + cli + " task-cancel --task <taskId> --reason \"原因\"\n"
-        "  python3 " + cli + " dispatch --task <taskId>\n"
+        "  python3 " + cli + " dispatch --task <taskId> [--permission-mode supervised|auto-edits|auto|full]\n"
         "  python3 " + cli + " accept --task <taskId>\n"
         "  python3 " + cli + " retry --task <taskId>\n"
         "  python3 " + cli + " stop --dispatch <dispatchId>\n"
@@ -2886,9 +2927,14 @@ def _coordinator_prompt(run, reason, base_url):
         "需要补充/纠偏时用 send --dispatch <id> --text \"…\"：已结束的 worker 会带着原任务上下文开一个 follow-up 任务；"
         "仍在运行的 worker 加 --interrupt 会先证明停止再带着你的指令重开。"
         "worker-read 可按游标读 worker 输出并检查 observation.waitingOnHuman。\n"
-        "5. 收到 worker 提问（gate open）：先 gate-list 查看问题和选项。能从任务目标/规格判断就直接 "
+        "5. 收到 worker 提问或审批（gate open）：先 gate-list 查看 kind、问题、选项、agentName、"
+        "parentDispatchId 和 depth。kind=question 时，能从任务目标/规格判断就直接 "
         "gate-resolve --gate <gateId> --resolution \"答案\"（worker 会收到答案继续）；需要用户决定就用 say 向用户提问并结束本轮，"
         "用户回复后你会再次被唤醒，再 gate-resolve。\n"
+        "   kind=approval 表示 worker 正在等待改动工作区的批准（agentName 标出请求者，子 Worker 还会带 "
+        "parentDispatchId 和 depth）；只有任务目标/规格已明确授权时才可 gate-resolve，否则必须用 say 问用户，"
+        "不要编造用户决定。kind=push 是 git push 单独确认：绝不可自动批准，必须先用 say 向用户确认，"
+        "收到用户明确答复后再 gate-resolve；resolve push gate 本身不会执行 push。\n"
         "6. 需要用户做选择时可用 gate-create 或 say；不要自己编造用户决定。\n"
         "7. finish 前必须处理完任务：不允许还有 pending/ready/dispatched/review/blocked 的任务或运行中的 worker。"
         "没用的任务用 task-cancel 取消；仍在跑的 worker 用 stop 停止；否则 finish 会被拒绝。\n"
@@ -6869,6 +6915,34 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_json({"error": "not found"}, 404)
 
+    def _wait_worker_gate(self, gate, body):
+        wait_value = body.get("wait", True)
+        wait_enabled = not (
+            wait_value is False or wait_value is None or wait_value == 0 or
+            (isinstance(wait_value, str) and
+             wait_value.strip().lower() in ("0", "false", "no", "off")))
+        raw_wait = body.get("waitSeconds", 300) if wait_enabled else 0
+        try:
+            wait_seconds = max(0.0, min(600.0, float(raw_wait)))
+        except (TypeError, ValueError):
+            wait_seconds = 0.0
+        if wait_seconds <= 0:
+            return 202, {"ok": True, "gate": gate,
+                         "status": "pending_decision"}
+        deadline = time.time() + wait_seconds
+        current = gate
+        while time.time() < deadline:
+            current = ORCHESTRATION.get_gate(gate["id"]) or current
+            if current.get("status") == "resolved":
+                return 200, {"ok": True, "gate": current,
+                             "status": "answered",
+                             "answer": current.get("resolution") or ""}
+            time.sleep(0.25)
+        return 202, {
+            "ok": True, "gate": current, "status": "pending_decision",
+            "message": "no answer before wait timeout; gate is still open",
+        }
+
     def handle_orchestration_worker(self, path, body):
         if not ORCHESTRATION:
             self.send_json({"error": "orchestration is not available",
@@ -6927,28 +7001,16 @@ class Handler(BaseHTTPRequestHandler):
                 gate = ORCHESTRATION.worker_ask(
                     dispatch_id, body.get("question") or "", body.get("options"))
                 _schedule_coordinator_wake(dispatch.get("runId") or "", "worker_ask")
-                wait_seconds = body.get("waitSeconds", 300 if body.get("wait", True) else 0)
-                try:
-                    wait_seconds = max(0.0, min(600.0, float(wait_seconds)))
-                except (TypeError, ValueError):
-                    wait_seconds = 0.0
-                if wait_seconds <= 0:
-                    self.send_json({"ok": True, "gate": gate,
-                                    "status": "pending_decision"}, 202)
-                    return
-                deadline = time.time() + wait_seconds
-                current = gate
-                while time.time() < deadline:
-                    current = ORCHESTRATION.get_gate(gate["id"]) or current
-                    if current.get("status") == "resolved":
-                        self.send_json({"ok": True, "gate": current,
-                                        "status": "answered",
-                                        "answer": current.get("resolution") or ""}, 200)
-                        return
-                    time.sleep(0.25)
-                self.send_json({"ok": True, "gate": current,
-                                "status": "pending_decision",
-                                "message": "no answer before wait timeout; gate is still open"}, 202)
+                status, payload = self._wait_worker_gate(gate, body)
+                self.send_json(payload, status)
+                return
+            if action == "approval":
+                gate = ORCHESTRATION.worker_approval(dispatch_id, body)
+                _schedule_coordinator_wake(
+                    dispatch.get("runId") or "", "worker_approval")
+                status, payload = self._wait_worker_gate(gate, body)
+                payload["kind"] = gate.get("kind") or "approval"
+                self.send_json(payload, status)
                 return
         except orchestration_module.OrchestrationError as exc:
             self.send_json({"error": str(exc), "code": exc.code}, exc.status)
@@ -7168,6 +7230,8 @@ class Handler(BaseHTTPRequestHandler):
                     payload["agentName"] = str(body.get("agentName"))[:80]
                 if body.get("expectedPaths"):
                     payload["expectedPaths"] = body.get("expectedPaths")
+                if "permissionMode" in body:
+                    payload["permissionMode"] = body.get("permissionMode")
                 dispatch = ORCHESTRATION.create_dispatch(task_id, payload)
                 try:
                     _start_orchestration_worker(dispatch, self.base_url())
@@ -7479,6 +7543,9 @@ class Handler(BaseHTTPRequestHandler):
                     started = []
                     for worker in workers[:3]:
                         payload = dict(worker or {})
+                        if ("permissionMode" not in payload and
+                                "permissionMode" in body):
+                            payload["permissionMode"] = body.get("permissionMode")
                         payload["race"] = True
                         dispatch = ORCHESTRATION.create_dispatch(task_id, payload)
                         try:
@@ -8111,6 +8178,8 @@ class Handler(BaseHTTPRequestHandler):
                             "id": public.get("id"),
                             "taskId": public.get("taskId"),
                             "agentName": public.get("agentName"),
+                            "permissionMode": public.get("permissionMode") or "",
+                            "parentDispatchId": public.get("parentDispatchId") or "",
                             "status": public.get("status"),
                             "attempt": public.get("attempt") or 1,
                             "failedStage": public.get("failedStage") or "",
@@ -8685,6 +8754,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if (path.startswith("/orchestration/dispatches/") and
                 (path.endswith("/done") or path.endswith("/ask") or
+                 path.endswith("/approval") or
                  path.endswith("/spawn") or path.endswith("/tool"))):
             self.handle_orchestration_worker(path, body)
             return

@@ -32,6 +32,8 @@ DISPATCH_TERMINAL = ("completed", "failed", "stopped", "superseded")
 PERMISSION_MODES = ("supervised", "auto-edits", "auto", "full")
 PERMISSION_MODE_RANK = {mode: rank for rank, mode in enumerate(PERMISSION_MODES)}
 DEFAULT_PERMISSION_MODE = "auto-edits"
+GATE_KINDS = ("question", "approval", "push")
+DEFAULT_GATE_KIND = "question"
 
 
 class OrchestrationError(RuntimeError):
@@ -57,6 +59,13 @@ def _list(value):
 
 def _mid(prefix):
     return prefix + "-" + secrets.token_hex(6)
+
+
+def _gate_depth(value):
+    try:
+        return max(0, min(100, int(value or 0)))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _validate_permission_mode(value):
@@ -711,6 +720,7 @@ class OrchestrationStore:
         return self.create_dispatch(task["id"], {
             "agentName": old.get("agentName"), "agentCmd": old.get("agentCmd"),
             "executor": old.get("executor"), "providerId": old.get("providerId"),
+            "permissionMode": _effective_permission_mode(old),
             "testCommand": old.get("testCommand"), "base": old.get("base"),
             "expectedPaths": old.get("expectedPaths") or [],
             "allowedTools": old.get("allowedTools") or [],
@@ -789,6 +799,61 @@ class OrchestrationStore:
             self._save()
             return gate
 
+    def worker_approval(self, dispatch_id, body=None):
+        body = body if isinstance(body, dict) else {}
+        with self.lock:
+            dispatch = self._dispatch(dispatch_id)
+            if not dispatch:
+                raise OrchestrationError("dispatch not found", "not_found", 404)
+            task = self._task(dispatch["taskId"])
+            if not task:
+                raise OrchestrationError("task not found", "not_found", 404)
+            requested_kind = body.get("kind")
+            if requested_kind is None:
+                requested_kind = "action"
+            if not isinstance(requested_kind, str) or requested_kind not in (
+                    "action", "push"):
+                raise OrchestrationError(
+                    "approval kind must be action or push",
+                    "bad_approval_kind", 400)
+            gate_kind = "push" if requested_kind == "push" else "approval"
+            action = _text(body.get("action"), 600)
+            detail = _text(body.get("detail"), 1500)
+            question = _text(body.get("question"), 2000)
+            if not question:
+                if not action:
+                    raise OrchestrationError(
+                        "action or question is required",
+                        "approval_action_required", 400)
+                worker_name = dispatch.get("agentName") or "worker"
+                label = "push approval" if gate_kind == "push" else "approval"
+                question = worker_name + " requests " + label + ": " + action
+                if detail:
+                    question += "\n" + detail
+                question = _text(question, 2000)
+            options = _list(body.get("options")) or ["批准", "拒绝"]
+            gate = self.create_gate(task["id"], {
+                "question": question,
+                "options": options,
+                "dispatchId": dispatch_id,
+                "kind": gate_kind,
+            })
+            subject_prefix = ("Push approval request" if gate_kind == "push"
+                              else "Worker approval request")
+            subject = subject_prefix + " · " + (
+                dispatch.get("agentName") or "worker")
+            lines = []
+            if action:
+                lines.append("Action: " + action)
+            if detail:
+                lines.append("Detail: " + detail)
+            if not lines:
+                lines.append(question)
+            self._message(dispatch["runId"], task["id"], dispatch_id,
+                          "approval", subject, "\n".join(lines))
+            self._save()
+            return gate
+
     def spawn_child(self, parent_dispatch_id, body):
         with self.lock:
             parent = self._dispatch(parent_dispatch_id)
@@ -845,6 +910,14 @@ class OrchestrationStore:
 
     # --------------------------------------------------------------- gates
     def create_gate(self, task_id, body):
+        body = body if isinstance(body, dict) else {}
+        kind = body.get("kind")
+        if kind is None:
+            kind = DEFAULT_GATE_KIND
+        if not isinstance(kind, str) or kind not in GATE_KINDS:
+            raise OrchestrationError(
+                "gate kind must be one of: " + ", ".join(GATE_KINDS),
+                "bad_gate_kind", 400)
         question = _text(body.get("question"), 2000)
         if not question:
             raise OrchestrationError("gate question is required", "question_required")
@@ -852,9 +925,22 @@ class OrchestrationStore:
             task = self._task(task_id)
             if not task:
                 raise OrchestrationError("task not found", "not_found", 404)
+            dispatch_id = _text(body.get("dispatchId"), 80)
+            dispatch = self._dispatch(dispatch_id) if dispatch_id else None
+            if dispatch:
+                agent_name = _text(dispatch.get("agentName"), 80)
+                parent_dispatch_id = _text(dispatch.get("parentDispatchId"), 80)
+                depth = _gate_depth(dispatch.get("depth"))
+            else:
+                agent_name = _text(body.get("agentName"), 80)
+                parent_dispatch_id = _text(body.get("parentDispatchId"), 80)
+                depth = _gate_depth(body.get("depth"))
             gate = {
                 "id": _mid("gate"), "runId": task["runId"], "taskId": task_id,
-                "dispatchId": _text(body.get("dispatchId"), 80),
+                "dispatchId": dispatch_id, "kind": kind,
+                "agentName": agent_name,
+                "parentDispatchId": parent_dispatch_id,
+                "depth": depth,
                 "question": question, "options": _list(body.get("options")),
                 "resolution": "", "status": "open", "createdAt": _now(),
                 "resolvedAt": "", "resolvedBy": "",
@@ -866,14 +952,28 @@ class OrchestrationStore:
             self._save()
             return gate
 
+    def _public_gate(self, gate):
+        if not gate:
+            return None
+        out = dict(gate)
+        kind = out.get("kind")
+        out["kind"] = (
+            kind if isinstance(kind, str) and kind in GATE_KINDS
+            else DEFAULT_GATE_KIND)
+        out["agentName"] = _text(out.get("agentName"), 80)
+        out["parentDispatchId"] = _text(out.get("parentDispatchId"), 80)
+        out["depth"] = _gate_depth(out.get("depth"))
+        return out
+
     def get_gate(self, gate_id):
         with self.lock:
-            return next((dict(g) for g in self.data["gates"]
+            gate = next((g for g in self.data["gates"]
                          if g["id"] == gate_id), None)
+            return self._public_gate(gate)
 
     def list_gates(self, run_id):
         with self.lock:
-            return [dict(g) for g in self.data["gates"]
+            return [self._public_gate(g) for g in self.data["gates"]
                     if g["runId"] == run_id]
 
     def resolve_gate(self, gate_id, resolution, resolved_by="coordinator"):
@@ -898,7 +998,7 @@ class OrchestrationStore:
             self._message(gate["runId"], gate["taskId"], gate.get("dispatchId") or "",
                           "answer", "Gate resolved", answer)
             self._save()
-            return gate
+            return self._public_gate(gate)
 
     def cancel_task(self, task_id, reason=""):
         with self.lock:
@@ -1070,7 +1170,8 @@ class OrchestrationStore:
                     dispatch.update(self.public_dispatch(full, include_diff))
             dispatches = [self.public_dispatch(d, include_diff)
                           for d in self.data["dispatches"] if d["runId"] == run_id]
-            gates = [dict(g) for g in self.data["gates"] if g["runId"] == run_id]
+            gates = [self._public_gate(g) for g in self.data["gates"]
+                     if g["runId"] == run_id]
             return {
                 "run": self.public_run(run),
                 "tasks": tasks,

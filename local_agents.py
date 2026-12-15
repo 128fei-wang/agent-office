@@ -20,6 +20,7 @@ normal diff/test/review gate before commit.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -75,6 +76,128 @@ _CANDIDATES = [
                               '"$AGENT_OFFICE_PROMPT"',
     },
 ]
+
+PERMISSION_MODES = ("supervised", "auto-edits", "auto", "full")
+DEFAULT_PERMISSION_MODE = "auto-edits"
+_CLAUDE_PERMISSION_MODES = {
+    "supervised": "manual",
+    "auto-edits": "acceptEdits",
+    "auto": "auto",
+    "full": "bypassPermissions",
+}
+_CODEX_SANDBOX_MODES = {
+    "supervised": "workspace-write",
+    "auto-edits": "workspace-write",
+    "auto": "workspace-write",
+    "full": "danger-full-access",
+}
+
+
+def _flag_value(tokens: list[str], flag: str) -> str:
+    for index, token in enumerate(tokens):
+        if token == flag and index + 1 < len(tokens):
+            return tokens[index + 1]
+        if token.startswith(flag + "="):
+            return token[len(flag) + 1:]
+    return ""
+
+
+def _builtin_worker_kind(command: str) -> str:
+    """Identify only the built-in Claude/Codex worker command shapes."""
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return ""
+    if not tokens or "$AGENT_OFFICE_PROMPT" not in tokens:
+        return ""
+    executable = os.path.basename(tokens[0].rstrip("/")).lower()
+    if executable.endswith(".exe"):
+        executable = executable[:-4]
+    if executable == "claude":
+        if "-p" not in tokens and "--print" not in tokens:
+            return ""
+        if not _flag_value(tokens, "--permission-mode"):
+            return ""
+        if _flag_value(tokens, "--output-format") == "stream-json":
+            return ""
+        return "claude"
+    if executable == "codex":
+        if len(tokens) < 2 or tokens[1] != "exec":
+            return ""
+        has_sandbox = any(
+            token == "--sandbox" or token.startswith("--sandbox=")
+            for token in tokens)
+        has_bypass = "--dangerously-bypass-approvals-and-sandbox" in tokens
+        return "codex" if has_sandbox or has_bypass else ""
+    return ""
+
+
+def _replace_flag_value(command: str, flag: str, value: str) -> str:
+    pattern = re.compile(
+        r"(" + re.escape(flag) + r"(?:\s+|=))(\"[^\"]*\"|'[^']*'|\S+)")
+
+    def replace(match):
+        raw = match.group(2)
+        if len(raw) >= 2 and raw[0] in ("'", '"') and raw[-1] == raw[0]:
+            return match.group(1) + raw[0] + value + raw[0]
+        return match.group(1) + value
+
+    return pattern.sub(replace, command, count=1)
+
+
+def _ensure_flag_value(command: str, flag: str, value: str) -> str:
+    pattern = re.compile(r"(" + re.escape(flag) + r"(?:\s+|=))(\S+)")
+    if pattern.search(command):
+        return _replace_flag_value(command, flag, value)
+    return re.sub(
+        r"(\bexec)(\s+)",
+        lambda match: match.group(1) + match.group(2) +
+        flag + " " + value + " ",
+        command, count=1)
+
+
+def _remove_flag(command: str, flag: str) -> str:
+    return re.sub(
+        r"\s+" + re.escape(flag) + r"(?=\s|$)", "", command, count=1)
+
+
+def _apply_restricted(command: str, enabled: bool) -> str:
+    command = _remove_flag(command, "--restricted")
+    if not enabled:
+        return command
+    match = re.search(r"\s+--tools(?=\s|$)", command)
+    if match:
+        return (command[:match.start()] + " --restricted" +
+                command[match.start():])
+    match = re.search(
+        r"\"\$AGENT_OFFICE_PROMPT\"|'\$AGENT_OFFICE_PROMPT'|"
+        r"\$AGENT_OFFICE_PROMPT", command)
+    if match:
+        return command[:match.end()] + " --restricted" + command[match.end():]
+    return command + " --restricted"
+
+
+def permission_command(command: str, mode: str) -> str:
+    """Rewrite a built-in worker command to the requested permission mode.
+
+    Unknown commands and partial/custom templates are returned unchanged.
+    Missing or invalid modes fall back to the conservative ``auto-edits``
+    default, and repeated calls are idempotent.
+    """
+    raw = command if isinstance(command, str) else str(command or "")
+    kind = _builtin_worker_kind(raw)
+    if not kind:
+        return raw
+    effective = mode if isinstance(mode, str) and mode in PERMISSION_MODES \
+        else DEFAULT_PERMISSION_MODE
+    if kind == "claude":
+        raw = _replace_flag_value(
+            raw, "--permission-mode", _CLAUDE_PERMISSION_MODES[effective])
+        return _apply_restricted(raw, effective != "full")
+    if effective != "full":
+        raw = _remove_flag(raw, "--dangerously-bypass-approvals-and-sandbox")
+    return _ensure_flag_value(
+        raw, "--sandbox", _CODEX_SANDBOX_MODES[effective])
 
 
 def _path_dirs() -> list[str]:

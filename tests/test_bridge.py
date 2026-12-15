@@ -11,6 +11,7 @@ import io
 import json
 import os
 import secrets
+import shlex
 import zipfile
 import socket
 import subprocess
@@ -1177,6 +1178,7 @@ class BridgeTest(unittest.TestCase):
             "coordinatorAgent": "fake",
             "workerCmd": "printf 'line\\n' >> note.txt",
             "agentName": "shell",
+            "permissionMode": "supervised",
             "allowedPaths": ["note.txt"],
             "concurrency": 1,
         })
@@ -1199,6 +1201,9 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(snap["tasks"][0]["result"], "reviewed")
         self.assertEqual([d["status"] for d in snap["dispatches"]],
                          ["completed", "completed"])
+        self.assertEqual(snap["run"]["permissionMode"], "supervised")
+        self.assertTrue(all(d.get("permissionMode") == "supervised"
+                            for d in snap["dispatches"]))
         branch = snap["dispatches"][1]["branch"]
         shown = subprocess.run(
             ["git", "-C", str(repo), "show", "%s:note.txt" % branch],
@@ -1207,6 +1212,552 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(shown.stdout.count("line"), 2)
         self.assertTrue(any("followup started" in (m.get("body") or "")
                             for m in snap["messages"]))
+
+    def test_orchestration_permission_dispatch_validation_and_steer_inheritance(self):
+        repo = self.make_code_repo("orch-perm", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Permission Dispatch",
+        })
+        self.assertEqual(status, 201, workspace)
+        tmp = Path(self.tmp.name)
+        cli = str(ROOT / "scripts" / "orchctl.py")
+
+        fake_dir = tmp / ("fake-claude-" + uuid.uuid4().hex[:8])
+        fake_dir.mkdir()
+        fake_claude = fake_dir / "claude"
+        fake_claude.write_text(
+            "#!/bin/sh\n"
+            "sleep 2.0\n"
+            "{\n"
+            "  printf 'mode=%s\\n' \"$AGENT_OFFICE_PERMISSION_MODE\"\n"
+            "  printf 'prompt:\\n%s\\n' \"$2\"\n"
+            "  for arg in \"$@\"; do printf 'arg=%s\\n' \"$arg\"; done\n"
+            "} > permission-proof.txt\n",
+            "utf-8")
+        fake_claude.chmod(0o755)
+        worker_cmd = (
+            shlex.quote(str(fake_claude)) +
+            ' -p "$AGENT_OFFICE_PROMPT" --restricted '
+            '--tools "Bash,Read,Edit,Write,Glob,Grep" --allowedTools "Bash" '
+            "--permission-mode acceptEdits --permission-prompts none "
+            "--output-format text --no-session-persistence"
+        )
+
+        coordinator = tmp / ("coord-perm-" + uuid.uuid4().hex[:8] + ".py")
+        coordinator.write_text("""import json, os, subprocess, sys, time, urllib.error, urllib.request
+CLI = %(cli)r
+BASE = os.environ["AO_ORCH_URL"]
+RUN = os.environ["AO_ORCH_RUN"]
+TOKEN = os.environ["AO_ORCH_TOKEN"]
+
+def cli(*args, check=True):
+    p = subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True)
+    if check and p.returncode != 0:
+        raise SystemExit(p.stderr or p.stdout)
+    return json.loads(p.stdout) if p.stdout.strip() else {}
+
+def post(action, payload):
+    req = urllib.request.Request(
+        BASE + "/orchestration/coordinator/" + RUN + "/" + action,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json",
+                 "X-Orchestration-Token": TOKEN})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as res:
+            return res.status, json.load(res)
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8")
+        return exc.code, json.loads(raw) if raw.startswith("{") else {"raw": raw}
+
+tasks = cli("task-list")["tasks"]
+if not tasks:
+    task = cli("task-add", "--title", "Permission check", "--spec",
+               "Write permission proof")["task"]
+    code, body = post("dispatch", {
+        "taskId": task["id"], "permissionMode": "read-only"})
+    if code != 400 or body.get("code") != "bad_permission_mode":
+        raise SystemExit("invalid dispatch not rejected: " + json.dumps([code, body]))
+    code, body = post("dispatch", {
+        "taskId": task["id"], "permissionMode": "full"})
+    if code != 409 or body.get("code") != "permission_escalation":
+        raise SystemExit("escalating dispatch not rejected: " + json.dumps([code, body]))
+    still = cli("task-list", "--brief")["tasks"][0]
+    if still.get("status") != "pending":
+        raise SystemExit("rejected dispatch mutated task: " + json.dumps(still))
+    started = cli("dispatch", "--task", task["id"], "--permission-mode",
+                  "supervised")["dispatch"]
+    if started.get("permissionMode") != "supervised":
+        raise SystemExit("dispatch permissionMode lost: " + json.dumps(started))
+    time.sleep(0.8)
+    steered = cli("send", "--dispatch", started["id"], "--text",
+                  "please steer", "--interrupt")
+    new_dispatch = steered.get("dispatch") or {}
+    if (steered.get("action") != "steered" or
+            new_dispatch.get("permissionMode") != "supervised"):
+        raise SystemExit("steer permissionMode lost: " + json.dumps(steered))
+    cli("say", "--text", "permission dispatch validated and steered")
+else:
+    task = tasks[0]
+    if task.get("status") == "review":
+        cli("accept", "--task", task["id"])
+    tasks = cli("task-list")["tasks"]
+    if all(row.get("status") in ("done", "failed") for row in tasks):
+        cli("finish", "--summary", "permission inheritance verified")
+""" % {"cli": cli}, "utf-8")
+
+        status, run = self.request("/orchestration/runs", "POST", {
+            "objective": "validate permission propagation and steer inheritance",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "%s \"%s\"" % (sys.executable, coordinator),
+            "coordinatorAgent": "fake",
+            "workerCmd": worker_cmd,
+            "agentName": "permission-worker",
+            "permissionMode": "supervised",
+            "allowedPaths": ["permission-proof.txt"],
+            "concurrency": 1,
+        })
+        self.assertEqual(status, 201, run)
+        run_id = run["run"]["id"]
+        deadline = time.time() + 60
+        snap = None
+        while time.time() < deadline:
+            _, snap = self.request(
+                "/orchestration/runs/%s?diff=1" % run_id, timeout=30)
+            if (snap["run"].get("status") == "done" or
+                    snap["run"].get("coordinatorError")):
+                break
+            time.sleep(0.25)
+        self.assertEqual(snap["run"].get("status"), "done", snap["run"])
+        self.assertEqual(snap["run"].get("coordinatorError"), "")
+        self.assertEqual(snap["run"].get("permissionMode"), "supervised")
+        self.assertEqual([t["status"] for t in snap["tasks"]], ["done"])
+        dispatches = snap["dispatches"]
+        self.assertGreaterEqual(len(dispatches), 2)
+        self.assertTrue(all(d.get("permissionMode") == "supervised"
+                            for d in dispatches))
+        self.assertTrue(any(d.get("status") == "stopped" or
+                            d.get("outcome") == "stopped"
+                            for d in dispatches), dispatches)
+        completed = [d for d in dispatches if d.get("status") == "completed"]
+        self.assertTrue(completed)
+
+        for dispatch in dispatches:
+            if not dispatch.get("codeRunId"):
+                continue
+            status, data = self.request(
+                "/code/runs/" + dispatch["codeRunId"])
+            self.assertEqual(status, 200, data)
+            code_run = data["run"]
+            self.assertEqual(code_run.get("permissionMode"), "supervised")
+            self.assertIn("--restricted", code_run.get("agentCmd") or "")
+            self.assertIn("--permission-mode manual",
+                          code_run.get("agentCmd") or "")
+            self.assertNotIn("acceptEdits", code_run.get("agentCmd") or "")
+
+        branch = completed[-1]["branch"]
+        shown = subprocess.run(
+            ["git", "-C", str(repo), "show",
+             "%s:permission-proof.txt" % branch],
+            capture_output=True, text=True)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn("mode=supervised", shown.stdout)
+        self.assertIn("arg=--restricted", shown.stdout)
+        self.assertIn("arg=manual", shown.stdout)
+        self.assertIn("权限模式：supervised", shown.stdout)
+        self.assertIn("/orchestration/dispatches/<dispatchId>/approval",
+                      shown.stdout)
+        self.assertIn('kind="push"', shown.stdout)
+        self.assertTrue(any("permission dispatch validated" in
+                            (m.get("body") or "")
+                            for m in snap["messages"]))
+
+    def test_orchestration_race_propagates_permission_modes(self):
+        repo = self.make_code_repo("orch-race-perm", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Race Permission",
+        })
+        self.assertEqual(status, 201, workspace)
+        status, run = self.request("/orchestration/runs", "POST", {
+            "objective": "race permission propagation",
+            "workspaceId": workspace["workspace"]["id"],
+            "workerCmd": "true",
+            "permissionMode": "auto",
+        })
+        self.assertEqual(status, 201, run)
+        status, task = self.request(
+            "/orchestration/runs/%s/tasks" % run["run"]["id"], "POST",
+            {"title": "Race permissions", "spec": "propagate modes"})
+        self.assertEqual(status, 201, task)
+        status, raced = self.request(
+            "/orchestration/tasks/%s/race" % task["task"]["id"], "POST", {
+                "permissionMode": "supervised",
+                "workers": [
+                    {"agentCmd": "true"},
+                    {"agentCmd": "true", "permissionMode": "auto-edits"},
+                ],
+            })
+        self.assertEqual(status, 201, raced)
+        self.assertEqual(
+            [d.get("permissionMode") for d in raced["dispatches"]],
+            ["supervised", "auto-edits"])
+
+    def test_orchestration_worker_approval_push_gate_and_transcript(self):
+        repo = self.make_code_repo("orch-approval", {"README.md": "base\n"})
+        remote = Path(self.tmp.name) / (
+            "orch-approval-remote-" + uuid.uuid4().hex[:8])
+        subprocess.run(["git", "init", "--bare", str(remote)],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add",
+                        "origin", str(remote)], check=True)
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Approval Flow",
+        })
+        self.assertEqual(status, 201, workspace)
+        tmp = Path(self.tmp.name)
+        cli = str(ROOT / "scripts" / "orchctl.py")
+
+        worker = tmp / ("worker-approval-" + uuid.uuid4().hex[:8] + ".py")
+        worker.write_text("""import json, os, urllib.error, urllib.request
+base = os.environ["AGENT_OFFICE_BRIDGE_URL"]
+disp = os.environ["AGENT_OFFICE_ORCH_DISPATCH"]
+token = os.environ["AGENT_OFFICE_ORCH_TOKEN"]
+
+def approval(payload):
+    req = urllib.request.Request(
+        base + "/orchestration/dispatches/" + disp + "/approval",
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json",
+                 "X-Orchestration-Token": token})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as res:
+            return res.status, json.load(res)
+    except urllib.error.HTTPError as exc:
+        raise SystemExit("approval failed %s %s" % (
+            exc.code, exc.read().decode("utf-8")))
+
+status, immediate = approval({
+    "action": "probe immediate approval", "wait": False, "waitSeconds": 300})
+if (status != 202 or immediate.get("status") != "pending_decision" or
+        immediate.get("kind") != "approval"):
+    raise SystemExit("bad immediate approval: " + json.dumps([status, immediate]))
+status, action_result = approval({
+    "action": "write approval proof",
+    "detail": "create approval-proof.txt",
+    "kind": "action",
+    "waitSeconds": 20})
+if (status != 200 or action_result.get("status") != "answered" or
+        action_result.get("kind") != "approval" or
+        not action_result.get("answer")):
+    raise SystemExit("bad action approval: " + json.dumps([status, action_result]))
+status, push_result = approval({
+    "action": "push branch to origin",
+    "detail": "remote origin",
+    "kind": "push",
+    "waitSeconds": 20})
+if (status != 200 or push_result.get("status") != "answered" or
+        push_result.get("kind") != "push" or
+        not push_result.get("answer")):
+    raise SystemExit("bad push approval: " + json.dumps([status, push_result]))
+with open("approval-proof.txt", "w", encoding="utf-8") as handle:
+    handle.write((action_result.get("answer") or "") + "|" +
+                 (push_result.get("answer") or ""))
+""", "utf-8")
+
+        coordinator = tmp / ("coord-approval-" + uuid.uuid4().hex[:8] + ".py")
+        coordinator.write_text("""import json, subprocess, sys
+CLI = %(cli)r
+
+def cli(*args):
+    p = subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise SystemExit(p.stderr or p.stdout)
+    return json.loads(p.stdout) if p.stdout.strip() else {}
+
+tasks = cli("task-list")["tasks"]
+if not tasks:
+    task = cli("task-add", "--title", "Approval task", "--spec",
+               "Request action and push approval before writing proof")["task"]
+    cli("dispatch", "--task", task["id"])
+    cli("say", "--text", "approval worker dispatched")
+else:
+    open_gates = [g for g in cli("gate-list").get("gates", [])
+                  if g.get("status") == "open"]
+    if open_gates:
+        for gate in open_gates:
+            if gate.get("kind") not in ("approval", "push"):
+                raise SystemExit("unexpected gate kind: " + json.dumps(gate))
+            if gate.get("agentName") != "approval-worker":
+                raise SystemExit("worker name missing: " + json.dumps(gate))
+            if gate.get("parentDispatchId") or gate.get("depth"):
+                raise SystemExit("top-level gate metadata wrong: " + json.dumps(gate))
+            resolution = ("approved-push" if gate.get("kind") == "push"
+                          else "approved-action")
+            cli("gate-resolve", "--gate", gate["id"], "--resolution", resolution)
+        cli("say", "--text", "resolved approval gates")
+    elif tasks[0].get("status") == "review":
+        cli("accept", "--task", tasks[0]["id"])
+        cli("finish", "--summary", "approval flow done")
+""" % {"cli": cli}, "utf-8")
+
+        status, run = self.request("/orchestration/runs", "POST", {
+            "objective": "approval and push gate flow",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "%s \"%s\"" % (sys.executable, coordinator),
+            "coordinatorAgent": "fake",
+            "workerCmd": "%s \"%s\"" % (sys.executable, worker),
+            "agentName": "approval-worker",
+            "permissionMode": "supervised",
+            "allowedPaths": ["approval-proof.txt"],
+            "concurrency": 1,
+        })
+        self.assertEqual(status, 201, run)
+        run_id = run["run"]["id"]
+        deadline = time.time() + 60
+        snap = None
+        while time.time() < deadline:
+            _, snap = self.request(
+                "/orchestration/runs/%s?diff=1" % run_id, timeout=30)
+            if (snap["run"].get("status") == "done" or
+                    snap["run"].get("coordinatorError")):
+                break
+            time.sleep(0.25)
+        self.assertEqual(snap["run"].get("status"), "done", snap["run"])
+        self.assertEqual(snap["run"].get("coordinatorError"), "")
+        self.assertEqual(snap["run"].get("permissionMode"), "supervised")
+        self.assertEqual(snap["tasks"][0]["status"], "done")
+        self.assertEqual(snap["dispatches"][0]["status"], "completed")
+        self.assertEqual(snap["dispatches"][0].get("permissionMode"),
+                         "supervised")
+
+        gates = snap.get("gates") or []
+        self.assertEqual(sorted(g.get("kind") for g in gates),
+                         ["approval", "approval", "push"])
+        self.assertTrue(all(g.get("status") == "resolved" for g in gates))
+        self.assertTrue(all(g.get("agentName") == "approval-worker"
+                            for g in gates))
+        self.assertTrue(all(g.get("parentDispatchId") == "" and
+                            g.get("depth") == 0 for g in gates))
+        approval_messages = [
+            m for m in snap["messages"] if m.get("type") == "approval"
+        ]
+        self.assertEqual(len(approval_messages), 3)
+        self.assertTrue(any("Worker approval request" in m["subject"] and
+                            "approval-worker" in m["subject"] and
+                            "write approval proof" in m["body"]
+                            for m in approval_messages))
+        self.assertTrue(any("Push approval request" in m["subject"] and
+                            "approval-worker" in m["subject"] and
+                            "push branch to origin" in m["body"] and
+                            "remote origin" in m["body"]
+                            for m in approval_messages))
+
+        status, transcript = self.request(
+            "/orchestration/runs/%s/transcript" % run_id, timeout=30)
+        self.assertEqual(status, 200, transcript)
+        self.assertEqual(transcript["run"].get("permissionMode"), "supervised")
+        self.assertTrue(all(g.get("kind") in ("approval", "push") and
+                            g.get("agentName") == "approval-worker" and
+                            "parentDispatchId" in g and "depth" in g
+                            for g in transcript["gates"]))
+        self.assertEqual(len(transcript["workers"]), 1)
+        self.assertEqual(transcript["workers"][0].get("permissionMode"),
+                         "supervised")
+        self.assertEqual(transcript["workers"][0].get("parentDispatchId"), "")
+
+        branch = snap["dispatches"][0]["branch"]
+        shown = subprocess.run(
+            ["git", "-C", str(repo), "show",
+             "%s:approval-proof.txt" % branch],
+            capture_output=True, text=True)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertEqual(shown.stdout, "approved-action|approved-push")
+        remote_refs = subprocess.run(
+            ["git", "-C", str(remote), "for-each-ref", "--format=%(refname)"],
+            capture_output=True, text=True)
+        self.assertEqual(remote_refs.stdout.strip(), "",
+                         "resolving a push gate must not execute git push")
+
+    def test_orchestration_spawn_child_approval_metadata(self):
+        repo = self.make_code_repo("orch-child-approval", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Child Approval",
+        })
+        self.assertEqual(status, 201, workspace)
+        tmp = Path(self.tmp.name)
+        cli = str(ROOT / "scripts" / "orchctl.py")
+
+        child = tmp / ("child-approval-" + uuid.uuid4().hex[:8] + ".py")
+        child.write_text("""import json, os, urllib.error, urllib.request
+base = os.environ["AGENT_OFFICE_BRIDGE_URL"]
+disp = os.environ["AGENT_OFFICE_ORCH_DISPATCH"]
+token = os.environ["AGENT_OFFICE_ORCH_TOKEN"]
+req = urllib.request.Request(
+    base + "/orchestration/dispatches/" + disp + "/approval",
+    data=json.dumps({
+        "action": "write child proof",
+        "detail": "child waits for approval",
+        "kind": "action",
+        "waitSeconds": 20}).encode("utf-8"),
+    method="POST",
+    headers={"Content-Type": "application/json",
+             "X-Orchestration-Token": token})
+try:
+    with urllib.request.urlopen(req, timeout=30) as res:
+        status = res.status
+        data = json.load(res)
+except urllib.error.HTTPError as exc:
+    raise SystemExit("child approval failed: " + exc.read().decode("utf-8"))
+if (status != 200 or data.get("status") != "answered" or
+        data.get("kind") != "approval" or not data.get("answer")):
+    raise SystemExit("bad child approval: " + json.dumps([status, data]))
+with open("child-proof.txt", "w", encoding="utf-8") as handle:
+    handle.write(data.get("answer") or "")
+""", "utf-8")
+        child_cmd = "%s %s" % (
+            shlex.quote(sys.executable), shlex.quote(str(child)))
+
+        parent = tmp / ("parent-spawn-" + uuid.uuid4().hex[:8] + ".py")
+        parent.write_text("""import json, os, urllib.error, urllib.request
+base = os.environ["AGENT_OFFICE_BRIDGE_URL"]
+disp = os.environ["AGENT_OFFICE_ORCH_DISPATCH"]
+token = os.environ["AGENT_OFFICE_ORCH_TOKEN"]
+child_cmd = %(child_cmd)r
+req = urllib.request.Request(
+    base + "/orchestration/dispatches/" + disp + "/spawn",
+    data=json.dumps({
+        "title": "Child approval task",
+        "spec": "Wait for approval then write child-proof.txt",
+        "agentName": "child-worker",
+        "agentCmd": child_cmd}).encode("utf-8"),
+    method="POST",
+    headers={"Content-Type": "application/json",
+             "X-Orchestration-Token": token})
+try:
+    with urllib.request.urlopen(req, timeout=20) as res:
+        status = res.status
+        data = json.load(res)
+except urllib.error.HTTPError as exc:
+    raise SystemExit("spawn failed: " + exc.read().decode("utf-8"))
+spawned = data.get("dispatch") or {}
+if (status != 201 or spawned.get("agentName") != "child-worker" or
+        spawned.get("parentDispatchId") != disp or spawned.get("depth") != 1):
+    raise SystemExit("bad child dispatch: " + json.dumps([status, data]))
+with open("parent-proof.txt", "w", encoding="utf-8") as handle:
+    handle.write("spawned " + str(spawned.get("id") or ""))
+""" % {"child_cmd": child_cmd}, "utf-8")
+
+        coordinator = tmp / ("coord-child-" + uuid.uuid4().hex[:8] + ".py")
+        coordinator.write_text("""import json, subprocess, sys
+CLI = %(cli)r
+
+def cli(*args):
+    p = subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise SystemExit(p.stderr or p.stdout)
+    return json.loads(p.stdout) if p.stdout.strip() else {}
+
+tasks = cli("task-list")["tasks"]
+if not tasks:
+    task = cli("task-add", "--title", "Parent task", "--spec",
+               "Spawn one child that asks for approval")["task"]
+    cli("dispatch", "--task", task["id"])
+    cli("say", "--text", "parent worker dispatched")
+else:
+    open_gates = [g for g in cli("gate-list").get("gates", [])
+                  if g.get("status") == "open"]
+    if open_gates:
+        for gate in open_gates:
+            if (gate.get("kind") != "approval" or
+                    gate.get("agentName") != "child-worker" or
+                    not gate.get("parentDispatchId") or
+                    gate.get("depth") != 1):
+                raise SystemExit("child approval metadata wrong: " +
+                                 json.dumps(gate))
+            cli("gate-resolve", "--gate", gate["id"],
+                "--resolution", "child-approved")
+        cli("say", "--text", "resolved child approval")
+    else:
+        changed = False
+        for task in tasks:
+            if task.get("status") == "review":
+                cli("accept", "--task", task["id"])
+                changed = True
+        tasks = cli("task-list")["tasks"]
+        if all(row.get("status") in ("done", "failed") for row in tasks):
+            cli("finish", "--summary", "child approval done")
+        elif changed:
+            cli("say", "--text", "accepted one child task")
+""" % {"cli": cli}, "utf-8")
+
+        status, run = self.request("/orchestration/runs", "POST", {
+            "objective": "spawn child and lift approval metadata",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "%s \"%s\"" % (sys.executable, coordinator),
+            "coordinatorAgent": "fake",
+            "workerCmd": "%s \"%s\"" % (sys.executable, parent),
+            "agentName": "parent-worker",
+            "permissionMode": "auto",
+            "concurrency": 2,
+        })
+        self.assertEqual(status, 201, run)
+        run_id = run["run"]["id"]
+        deadline = time.time() + 60
+        snap = None
+        while time.time() < deadline:
+            _, snap = self.request(
+                "/orchestration/runs/%s?diff=1" % run_id, timeout=30)
+            if (snap["run"].get("status") == "done" or
+                    snap["run"].get("coordinatorError")):
+                break
+            time.sleep(0.25)
+        self.assertEqual(snap["run"].get("status"), "done", snap["run"])
+        self.assertEqual(snap["run"].get("coordinatorError"), "")
+        self.assertEqual(snap["run"].get("permissionMode"), "auto")
+        self.assertEqual([t["status"] for t in snap["tasks"]],
+                         ["done", "done"], snap["tasks"])
+        parent_dispatch = next(d for d in snap["dispatches"]
+                               if d.get("agentName") == "parent-worker")
+        child_dispatch = next(d for d in snap["dispatches"]
+                              if d.get("agentName") == "child-worker")
+        self.assertEqual(child_dispatch["parentDispatchId"], parent_dispatch["id"])
+        self.assertEqual(child_dispatch["depth"], 1)
+        self.assertEqual(child_dispatch.get("permissionMode"), "auto")
+
+        gates = snap.get("gates") or []
+        self.assertEqual(len(gates), 1)
+        gate = gates[0]
+        self.assertEqual(gate["kind"], "approval")
+        self.assertEqual(gate["agentName"], "child-worker")
+        self.assertEqual(gate["parentDispatchId"], parent_dispatch["id"])
+        self.assertEqual(gate["depth"], 1)
+        self.assertEqual(gate["dispatchId"], child_dispatch["id"])
+        self.assertEqual(gate["resolution"], "child-approved")
+        self.assertTrue(any(m.get("type") == "approval" and
+                            "child-worker" in (m.get("subject") or "")
+                            for m in snap["messages"]))
+
+        status, transcript = self.request(
+            "/orchestration/runs/%s/transcript" % run_id, timeout=30)
+        self.assertEqual(status, 200, transcript)
+        transcript_gate = transcript["gates"][0]
+        self.assertEqual(transcript_gate["agentName"], "child-worker")
+        self.assertEqual(transcript_gate["parentDispatchId"],
+                         parent_dispatch["id"])
+        self.assertEqual(transcript_gate["depth"], 1)
+        transcript_child = next(w for w in transcript["workers"]
+                                if w.get("id") == child_dispatch["id"])
+        self.assertEqual(transcript_child.get("permissionMode"), "auto")
+        self.assertEqual(transcript_child.get("parentDispatchId"),
+                         parent_dispatch["id"])
+
+        branch = child_dispatch["branch"]
+        shown = subprocess.run(
+            ["git", "-C", str(repo), "show", "%s:child-proof.txt" % branch],
+            capture_output=True, text=True)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertEqual(shown.stdout, "child-approved")
 
     def test_concurrent_idempotent_mission_creates_one(self):
         key = "idem-" + uuid.uuid4().hex
@@ -2944,8 +3495,23 @@ class BridgeTest(unittest.TestCase):
 
         status, data = self.request("/code/runs/" + run_id + "/push", "POST",
                                     {"remote": "origin"})
+        self.assertEqual(status, 409, data)
+        self.assertEqual(data.get("code"), "push_confirmation_required")
+        refs = subprocess.run(
+            ["git", "-C", str(remote), "show-ref", "--verify",
+             "refs/heads/" + run["branch"]],
+            capture_output=True, text=True)
+        self.assertNotEqual(refs.returncode, 0,
+                            "unconfirmed push must not change the remote")
+        status, data = self.request("/code/runs/" + run_id + "/push", "POST",
+                                    {"remote": "origin", "confirm": "true"})
+        self.assertEqual(status, 409, data)
+        self.assertEqual(data.get("code"), "push_confirmation_required")
+        status, data = self.request("/code/runs/" + run_id + "/push", "POST",
+                                    {"remote": "origin", "confirm": True})
         self.assertEqual(status, 200, data)
         self.assertEqual(data["run"]["pushedBranch"], data["run"]["branch"])
+        self.assertTrue(data["run"].get("pushConfirmedAt"))
         refs = subprocess.run(
             ["git", "-C", str(remote), "show-ref", "--verify",
              "refs/heads/" + data["run"]["branch"]],

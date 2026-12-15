@@ -475,6 +475,166 @@ class OrchestrationStoreTest(unittest.TestCase):
             dispatch["id"], {"title": "Legacy child"})
         self.assertEqual(child["permissionMode"], "auto-edits")
 
+    def test_retry_dispatch_preserves_permission_mode(self):
+        run = self.store.create_run({
+            "objective": "retry permissions",
+            "workspaceId": "ws-1",
+            "permissionMode": "auto",
+        })
+        task = self.store.add_task(run["id"], {"title": "Retry"})
+        first = self.store.create_dispatch(
+            task["id"], {"permissionMode": "supervised"})
+        self.store.settle_dispatch(first["id"], "failed", {"id": "cr-retry"})
+        retried = self.store.retry_dispatch(first["id"])
+        self.assertEqual(retried["permissionMode"], "supervised")
+        self.assertEqual(
+            self.store.public_dispatch(
+                self.store._dispatch(retried["id"]))["permissionMode"],
+            "supervised")
+
+    def test_gate_kind_validation_and_defaults(self):
+        run = self.make_run()
+        task = self.store.add_task(run["id"], {"title": "Gate kinds"})
+        for invalid in ("authorization", "", 1, []):
+            with self.assertRaises(orchestration.OrchestrationError) as raised:
+                self.store.create_gate(task["id"], {
+                    "question": "Proceed?", "kind": invalid,
+                })
+            self.assertEqual(raised.exception.code, "bad_gate_kind")
+            self.assertEqual(raised.exception.status, 400)
+        self.assertFalse(self.store._task(task["id"])["gateOpen"])
+
+        gate = self.store.create_gate(task["id"], {"question": "Proceed?"})
+        self.assertEqual(gate["kind"], "question")
+        self.assertEqual(gate["agentName"], "")
+        self.assertEqual(gate["parentDispatchId"], "")
+        self.assertEqual(gate["depth"], 0)
+
+    def test_worker_approval_messages_and_gate_open_block(self):
+        run = self.make_run()
+        task = self.store.add_task(run["id"], {"title": "Approval"})
+        dispatch = self.store.create_dispatch(
+            task["id"], {"agentName": "alice"})
+        gate = self.store.worker_approval(dispatch["id"], {
+            "action": "write config",
+            "detail": "update settings.json",
+            "kind": "action",
+        })
+        self.assertEqual(gate["kind"], "approval")
+        self.assertEqual(gate["options"], ["批准", "拒绝"])
+        self.assertEqual(gate["agentName"], "alice")
+        self.assertIn("alice", gate["question"])
+        self.assertIn("write config", gate["question"])
+        self.assertIn("update settings.json", gate["question"])
+        self.assertTrue(self.store._task(task["id"])["gateOpen"])
+        approval_messages = [
+            m for m in self.store.snapshot(run["id"])["messages"]
+            if m.get("type") == "approval"
+        ]
+        self.assertEqual(len(approval_messages), 1)
+        self.assertIn("Worker approval request", approval_messages[0]["subject"])
+        self.assertIn("alice", approval_messages[0]["subject"])
+        self.assertIn("write config", approval_messages[0]["body"])
+        self.assertIn("update settings.json", approval_messages[0]["body"])
+
+        self.store.settle_dispatch(dispatch["id"], "completed", {
+            "id": "cr-approval", "diff": "x", "claim": {"summary": "ok"},
+        })
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.accept_task(task["id"])
+        self.assertEqual(raised.exception.code, "gate_open")
+        self.store.resolve_gate(gate["id"], "批准", "coordinator")
+        self.assertEqual(self.store.accept_task(task["id"])["status"], "done")
+
+        push_task = self.store.add_task(run["id"], {"title": "Push"})
+        push_dispatch = self.store.create_dispatch(
+            push_task["id"], {"agentName": "bob"})
+        push_gate = self.store.worker_approval(push_dispatch["id"], {
+            "action": "git push origin ao/test",
+            "detail": "publish reviewed branch",
+            "kind": "push",
+        })
+        self.assertEqual(push_gate["kind"], "push")
+        self.assertEqual(push_gate["options"], ["批准", "拒绝"])
+        self.assertIn("bob", push_gate["question"])
+        push_messages = [
+            m for m in self.store.snapshot(run["id"])["messages"]
+            if m.get("type") == "approval"
+        ]
+        self.assertTrue(any("Push approval request" in m["subject"] and
+                            "bob" in m["subject"] and
+                            "git push origin ao/test" in m["body"]
+                            for m in push_messages))
+        asked = self.store.worker_ask(push_dispatch["id"], "Which remote?")
+        self.assertEqual(asked["kind"], "question")
+        self.assertEqual(asked["agentName"], "bob")
+
+    def test_spawn_child_approval_metadata_and_legacy_gate_defaults(self):
+        run = self.store.create_run({
+            "objective": "child approval",
+            "workspaceId": "ws-1",
+            "permissionMode": "auto",
+        })
+        parent_task = self.store.add_task(run["id"], {"title": "Parent"})
+        parent = self.store.create_dispatch(
+            parent_task["id"], {"agentName": "parent-worker"})
+        child_task, child = self.store.spawn_child(parent["id"], {
+            "title": "Child", "agentName": "child-worker",
+        })
+        self.assertEqual(child["depth"], 1)
+
+        gate = self.store.worker_approval(child["id"], {
+            "action": "write child output", "kind": "action",
+        })
+        self.assertEqual(gate["dispatchId"], child["id"])
+        self.assertEqual(gate["agentName"], "child-worker")
+        self.assertEqual(gate["parentDispatchId"], parent["id"])
+        self.assertEqual(gate["depth"], 1)
+        child_messages = [
+            m for m in self.store.snapshot(run["id"])["messages"]
+            if m.get("type") == "approval"
+        ]
+        self.assertTrue(any("child-worker" in m["subject"] for m in child_messages))
+
+        explicit = self.store.create_gate(child_task["id"], {
+            "question": "Confirm direct metadata?",
+            "dispatchId": child["id"],
+            "agentName": "wrong",
+            "parentDispatchId": "wrong-parent",
+            "depth": 9,
+        })
+        self.assertEqual(explicit["agentName"], "child-worker")
+        self.assertEqual(explicit["parentDispatchId"], parent["id"])
+        self.assertEqual(explicit["depth"], 1)
+        self.store.settle_dispatch(child["id"], "completed", {
+            "id": "cr-child", "diff": "x", "claim": {"summary": "ok"},
+        })
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.accept_task(child_task["id"])
+        self.assertEqual(raised.exception.code, "gate_open")
+        self.store.resolve_gate(gate["id"], "批准")
+        self.store.resolve_gate(explicit["id"], "批准")
+        self.assertEqual(
+            self.store.accept_task(child_task["id"])["status"], "done")
+
+        legacy_task = self.store.add_task(run["id"], {"title": "Legacy gate"})
+        legacy = self.store.create_gate(legacy_task["id"], {
+            "question": "Legacy?", "options": ["yes", "no"],
+        })
+        raw = next(g for g in self.store.data["gates"]
+                   if g["id"] == legacy["id"])
+        for key in ("kind", "agentName", "parentDispatchId", "depth"):
+            raw.pop(key, None)
+        self.store._save()
+        for row in (
+                self.store.get_gate(legacy["id"]),
+                self.store.list_gates(run["id"])[-1],
+                self.store.snapshot(run["id"])["gates"][-1]):
+            self.assertEqual(row["kind"], "question")
+            self.assertEqual(row["agentName"], "")
+            self.assertEqual(row["parentDispatchId"], "")
+            self.assertEqual(row["depth"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -85,6 +85,8 @@ def main():
     p.add_argument("--task", required=True)
     p.add_argument("--agent-name", default="")
     p.add_argument("--agent-cmd", default="")
+    p.add_argument("--permission-mode", default="",
+                   choices=("supervised", "auto-edits", "auto", "full"))
 
     p = sub.add_parser("accept")
     p.add_argument("--task", required=True)
@@ -179,6 +181,8 @@ def main():
     elif cmd == "dispatch":
         payload = {"taskId": args.task, "agentName": args.agent_name,
                    "agentCmd": args.agent_cmd}
+        if args.permission_mode:
+            payload["permissionMode"] = args.permission_mode
         action = "dispatch"
     elif cmd == "accept":
         payload = {"taskId": args.task, "dispatchId": args.dispatch}

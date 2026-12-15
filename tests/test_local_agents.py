@@ -76,6 +76,108 @@ class LocalAgentsTest(unittest.TestCase):
             codex["command"],
         )
 
+    def test_permission_command_rewrites_builtin_worker_modes(self):
+        original_search = local_agents._search_path
+        original_version = local_agents._version
+        try:
+            local_agents._search_path = lambda binary: "/tmp/bin/" + binary
+            local_agents._version = lambda path: (True, "1.2.3", "")
+            agents = local_agents.detect(force=True)
+        finally:
+            local_agents._search_path = original_search
+            local_agents._version = original_version
+
+        claude = next(agent for agent in agents if agent["id"] == "claude")
+        codex = next(agent for agent in agents if agent["id"] == "codex")
+        claude_cmd = claude["command"]
+        codex_cmd = codex["command"]
+
+        self.assertEqual(local_agents.permission_command(claude_cmd, "auto-edits"),
+                         claude_cmd)
+        self.assertEqual(local_agents.permission_command(claude_cmd, None),
+                         claude_cmd)
+        self.assertEqual(local_agents.permission_command(claude_cmd, "read-only"),
+                         claude_cmd)
+        self.assertEqual(local_agents.permission_command(codex_cmd, "auto-edits"),
+                         codex_cmd)
+        self.assertEqual(local_agents.permission_command(codex_cmd, "invalid"),
+                         codex_cmd)
+
+        claude_supervised = local_agents.permission_command(
+            claude_cmd, "supervised")
+        self.assertIn("--restricted", claude_supervised)
+        self.assertIn("--permission-mode manual", claude_supervised)
+        self.assertIn('--allowedTools "Bash"', claude_supervised)
+        self.assertIn('--tools "Bash,Read,Edit,Write,Glob,Grep"',
+                      claude_supervised)
+        self.assertIn('"$AGENT_OFFICE_PROMPT"', claude_supervised)
+        self.assertNotIn("acceptEdits", claude_supervised)
+
+        claude_auto = local_agents.permission_command(claude_cmd, "auto")
+        self.assertIn("--restricted", claude_auto)
+        self.assertIn("--permission-mode auto", claude_auto)
+
+        claude_full = local_agents.permission_command(claude_cmd, "full")
+        self.assertNotIn("--restricted", claude_full)
+        self.assertIn("--permission-mode bypassPermissions", claude_full)
+        self.assertIn('"$AGENT_OFFICE_PROMPT"', claude_full)
+        self.assertIn("--output-format text", claude_full)
+
+        for mode in ("supervised", "auto-edits", "auto"):
+            codex_sandboxed = local_agents.permission_command(codex_cmd, mode)
+            self.assertIn("--sandbox workspace-write", codex_sandboxed)
+            self.assertNotIn("danger-full-access", codex_sandboxed)
+            self.assertNotIn(
+                "--dangerously-bypass-approvals-and-sandbox",
+                codex_sandboxed)
+            self.assertIn(
+                "-c sandbox_workspace_write.network_access=true",
+                codex_sandboxed)
+
+        codex_full = local_agents.permission_command(codex_cmd, "full")
+        self.assertIn("--sandbox danger-full-access", codex_full)
+        self.assertNotIn("--sandbox workspace-write", codex_full)
+        self.assertNotIn("workspace-write", codex_full)
+        self.assertIn('"$AGENT_OFFICE_PROMPT"', codex_full)
+
+        for mode in local_agents.PERMISSION_MODES:
+            claude_once = local_agents.permission_command(claude_cmd, mode)
+            self.assertEqual(
+                local_agents.permission_command(claude_once, mode), claude_once)
+            codex_once = local_agents.permission_command(codex_cmd, mode)
+            self.assertEqual(
+                local_agents.permission_command(codex_once, mode), codex_once)
+
+        self.assertIn("--restricted",
+                      local_agents.permission_command(claude_full, "supervised"))
+        self.assertIn(
+            "--permission-mode manual",
+            local_agents.permission_command(claude_full, "supervised"))
+        self.assertIn(
+            "--sandbox workspace-write",
+            local_agents.permission_command(codex_full, "supervised"))
+        self.assertNotIn(
+            "danger-full-access",
+            local_agents.permission_command(codex_full, "supervised"))
+
+        custom = "python3 /tmp/worker.py --permission-mode acceptEdits"
+        self.assertEqual(local_agents.permission_command(custom, "full"), custom)
+        self.assertEqual(local_agents.permission_command("printf claude", "auto"),
+                         "printf claude")
+        self.assertEqual(
+            local_agents.permission_command(claude["coordinatorCommand"], "full"),
+            claude["coordinatorCommand"])
+        claude_equals = claude_cmd.replace(
+            "--permission-mode acceptEdits", "--permission-mode=acceptEdits")
+        self.assertIn(
+            "--permission-mode=manual",
+            local_agents.permission_command(claude_equals, "supervised"))
+        codex_equals = codex_cmd.replace(
+            "--sandbox workspace-write", "--sandbox=workspace-write")
+        self.assertIn(
+            "--sandbox=danger-full-access",
+            local_agents.permission_command(codex_equals, "full"))
+
     def test_detect_skips_missing_binaries(self):
         original = local_agents._search_path
         try:
