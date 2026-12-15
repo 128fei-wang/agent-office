@@ -8,7 +8,7 @@
 
 新建运行时选择 **协调者 Agent**（默认 Claude Code）和 **执行 Worker**（默认 Codex CLI）。运行创建后自动开始，**不会预先生成任务清单**：
 
-1. 桥接进程启动协调者的一轮一次性进程（`coordinatorCmd`），把目标、项目目录、当前状态和 `scripts/orchctl.py` 用法写进 `AGENT_OFFICE_PROMPT`，并注入 `AO_ORCH_URL` / `AO_ORCH_RUN` / `AO_ORCH_TOKEN`。
+1. 桥接进程启动协调者的一轮一次性进程（`coordinatorCmd`），把目标、项目目录、当前状态和 `scripts/orchctl.py` 用法写进 `AGENT_OFFICE_PROMPT`，并注入 `AO_ORCH_URL` / `AO_ORCH_RUN` / `AO_ORCH_TOKEN`。Claude 协调者以 `--output-format stream-json --verbose` 输出逐行结构化事件，桥接在进程运行期间实时读取并写入协调者日志。
 2. 协调者用 `orchctl.py task-add` 创建任务、用 `orchctl.py dispatch --task <id>` 派给 Worker；dispatch 后结束本轮，不等待 worker。
 3. 每个 Worker 仍在独立 worktree 中运行，经过 runner 的 diff / 测试 / 路径范围门禁。Worker 完成、失败、提问、派生 helper、被停止或用户发消息时，事件写入该 Run 的持久化 FIFO 队列，由桥接按顺序再次唤醒协调者；同一 Run 同时只运行一轮协调者，轮次中到达的事件留待后续轮次处理。
 4. 协调者用 `orchctl.py inbox` 看 diff、diffStat、测试输出与消息，用 `state` 看不含 diff/tests 的状态快照，用 `worker-list` / `worker-show` 查看 worker 存活与输出；再 `accept`（提交工作成果）、`retry`、`stop`、`task-cancel` 或添加后续任务，用 `say` 和 `finish` 对用户说话。任务全部结束且没有运行中的 worker 后，只有 `finish` 才会结束运行；运行结束后用户仍可在协调者线程里继续发消息，运行会重新打开。
@@ -16,7 +16,7 @@
 
 协调者 Agent 命令（由本机 Agent 检测自动提供，`/system/local-agents` 的 `coordinatorCommand`）：
 
-- Claude Code：`--restricted --tools "Bash" --allowedTools "Bash"`，只开放 Bash 来调用 `orchctl.py`，不能直接改代码。
+- Claude Code：`--restricted --tools "Bash" --allowedTools "Bash" --permission-mode acceptEdits --permission-prompts none --output-format stream-json --verbose --no-session-persistence`。`--output-format stream-json --verbose` 让每轮输出可被桥接实时记录并解析为执行事件；只开放 Bash 来调用 `orchctl.py`，不能直接改代码。
 - Codex CLI：`--sandbox workspace-write -c sandbox_workspace_write.network_access=true`，允许访问本机回环桥接。
 
 ### `orchctl.py` 命令
@@ -74,9 +74,17 @@ finish       {summary}
 - Run / Task / Dispatch / Message / Gate、协调者待处理事件和幂等请求缓存都持久化在 `<state>/orchestration.json`。写入使用锁、临时文件、`fsync` 和原子替换。
 - 协调者事件队列是持久化 FIFO（最多保留最近 100 条），`run.coordinatorQueue` 暴露当前长度；每个 Run 串行执行协调者轮次。Worker 完成 / 失败 / 停止 / 提问 / 派生、用户消息、用户验收或解决 gate、以及恢复事件都会入队。
 - 桥接重启时执行协调者恢复：清理遗留的 `working` / `waking` 状态，继续消费持久队列；如果重启打断了正在执行的协调者轮次且队列为空，会补入 `recovered` 事件并重新唤醒。`paused` / `done` 的 Run 不会自动恢复。
-- `<state>/orchestration-coordinator/<runId>.log` 保存最近一轮输出（每轮覆盖）。
+- `<state>/orchestration-coordinator/<runId>.log` 保存最近一轮协调者的原始输出（每轮覆盖）。Claude 协调者以 `--output-format stream-json --verbose` 运行时，桥接在协调者进程运行期间逐行读取并实时写入该文件，而不是等轮次结束后才落盘。
 - `<state>/orchestration-coordinator/<runId>-thread.md` 追加每轮摘要（时间、唤醒原因、耗时、错误和输出尾部）；下一轮提示词会注入该文件最后 5000 个字符，形成跨轮线程记忆。
 - `<state>/orchestration-coordinator/<runId>-state.json` 每轮写当前任务、调度、决策门和消息状态。注入提示词的当前状态 JSON 超过 24,000 字符时会压缩并标记 `truncated: true`，但该落盘 state 文件不受 24,000 字符截断限制（消息列表仍保留最近 200 条，字段仍受各自长度上限约束）。
+
+### 会话页与工具调用展示
+
+`session.html`（`src/session.js`）轮询 `/orchestration/runs/<id>/transcript`，在同一页面展示协调者与 Worker 的执行过程：
+
+- 协调者：按 `coordinatorEvents` 渲染工具调用块，展示 Bash 命令、输出与耗时等执行事件。
+- Worker：按 Worker 的 `events` / `toolCalls` 渲染工具调用块，同样展示 Bash 命令、输出与耗时。
+- 右侧面板提供“文件”和“Changes”标签页：文件树读取 Worker worktree 并支持预览文件，Changes 展示各个 Worker 的未合入 diff 与 diffStat。
 
 ### 尝试链、熔断与停止证明
 
@@ -136,6 +144,7 @@ finish       {summary}
 ```text
 GET  /orchestration/runs
 GET  /orchestration/runs/<id>?diff=1
+GET  /orchestration/runs/<id>/transcript
 POST /orchestration/runs
 POST /orchestration/runs/<id>/start | /pause
 POST /orchestration/runs/<id>/tasks
@@ -147,6 +156,8 @@ POST /orchestration/gates/<id>/resolve
 POST /orchestration/dispatches/<id>/stop | /retry
 POST /orchestration/runs/<id>/messages
 ```
+
+`GET /orchestration/runs/<id>/transcript` 返回 `run`、`tasks`、`dispatches`、`messages`、`gates`、`coordinatorLog`、`coordinatorThread`、`coordinatorText` 和 `workers`，并额外通过 `coordinatorEvents` 返回由 `log_events.parse_coordinator_output` 解析后的协调者执行过程事件（如 Bash 命令、输出与耗时等工具调用块）；Worker 条目包含 `toolCalls` 与 `events`。该接口供会话页展示执行过程，按浏览器会话鉴权，公开响应不包含协调者或 Worker token。
 
 ## Worker 回调 / Race / Gate
 
