@@ -11,8 +11,8 @@
 1. 桥接进程启动协调者的一轮一次性进程（`coordinatorCmd`），把目标、项目目录、当前状态和 `scripts/orchctl.py` 用法写进 `AGENT_OFFICE_PROMPT`，并注入 `AO_ORCH_URL` / `AO_ORCH_RUN` / `AO_ORCH_TOKEN`。Claude 协调者以 `--output-format stream-json --verbose` 输出逐行结构化事件，桥接在进程运行期间实时读取并写入协调者日志。
 2. 协调者用 `orchctl.py task-add` 创建任务、用 `orchctl.py dispatch --task <id>` 派给 Worker；dispatch 后结束本轮，不等待 worker。
 3. 每个 Worker 仍在独立 worktree 中运行，经过 runner 的 diff / 测试 / 路径范围门禁。Worker 完成、失败、提问、派生 helper、被停止或用户发消息时，事件写入该 Run 的持久化 FIFO 队列，由桥接按顺序再次唤醒协调者；同一 Run 同时只运行一轮协调者，轮次中到达的事件留待后续轮次处理。
-4. 协调者用 `orchctl.py inbox` 看 diff、diffStat、测试输出与消息，用 `state` 看不含 diff/tests 的状态快照，用 `worker-list` / `worker-show` 查看 worker 存活与输出；再 `accept`（提交工作成果）、`retry`、`stop`、`task-cancel` 或添加后续任务，用 `say` 和 `finish` 对用户说话。任务全部结束且没有运行中的 worker 后，只有 `finish` 才会结束运行；运行结束后用户仍可在协调者线程里继续发消息，运行会重新打开。
-5. 工作板右侧显示协调者线程（用户/协调者消息）与动态出现的任务卡；任务验收后可在任务详情点 **合入项目** 把已接受分支合入项目当前分支。
+4. 协调者用 `orchctl.py inbox` 看 diff、diffStat、测试输出与消息，用 `state` 看不含 diff/tests 的状态快照，用 `worker-list` / `worker-show` 查看 worker 存活与输出；再 `accept`（提交 worker 分支并自动尝试合入项目当前分支，返回 `mergedToBase` 与 `baseMerge`；只有 `mergedToBase=true` 才算已合入）、`retry`、`stop`、`task-cancel` 或添加后续任务，用 `say` 和 `finish` 对用户说话。任务全部结束且没有运行中的 worker 后，只有 `finish` 才会结束运行；运行结束后用户仍可在协调者线程里继续发消息，运行会重新打开。
+5. 工作板右侧显示协调者线程（用户/协调者消息）与动态出现的任务卡；验收会自动尝试合入项目当前分支，若因项目工作区未提交或冲突未合入（`baseMerge.ok=false`），解决后仍可在任务详情点 **合入项目**（`merge-to-base`）合入。
 
 协调者 Agent 命令（由本机 Agent 检测自动提供，`/system/local-agents` 的 `coordinatorCommand`）：
 
@@ -42,7 +42,7 @@ state        {}
 inbox        {}
 task-cancel  {taskId, reason?}
 dispatch     {taskId, agentName?, agentCmd?}
-accept       {taskId, dispatchId?}
+accept       {taskId, dispatchId?}   # 返回 task, mergeCommit, mergedToBase, baseMerge
 retry        {taskId}
 stop         {dispatchId}
 worker-list  {}
@@ -57,7 +57,7 @@ finish       {summary}
 ### Worker 追问、打断与任务 API（1.71.4）
 
 - `task-list --ready` 只列可开工任务；`--brief` 压缩 spec（≤160 字符）/result 摘要，适合协调者快速查看。
-- `task-update --task <id> [--status pending|ready|failed|blocked] [--result 文本] [--note 备注]`：协调者更新任务状态/结果/备注；`--status completed` 会走验收流程（等价 `accept`，提交代码）。活动 Worker 存在时不能把任务改回 pending/ready。
+- `task-update --task <id> [--status pending|ready|failed|blocked] [--result 文本] [--note 备注]`：协调者更新任务状态/结果/备注；`--status completed` 会走验收流程（等价 `accept`，提交 worker 分支并自动尝试合入当前分支）。活动 Worker 存在时不能把任务改回 pending/ready。
 - `request-show --id <requestId>` 查幂等请求是否已生效（返回 `found` 与缓存响应）。
 - `run-current` 返回当前绑定 Run 的公开信息（不含 token）。
 - `worker-read --dispatch <id> [--cursor N] [--limit 40]` 以游标读取解析后的 Worker 事件（Bash/Edit 工具块、文本），并返回 `liveness` 与 `observation.waitingOnHuman`（开放 gate 或日志中等待人工审批/输入时标记）；`worker-list` / `worker-show` 也带 `observation`。
@@ -169,7 +169,14 @@ POST /orchestration/dispatches/<id>/stop | /retry
 POST /orchestration/runs/<id>/messages
 ```
 
-`GET /orchestration/runs/<id>/transcript` 返回 `run`、`tasks`、`dispatches`、`messages`、`gates`、`coordinatorLog`、`coordinatorThread`、`coordinatorText` 和 `workers`，并额外通过 `coordinatorEvents` 返回由 `log_events.parse_coordinator_output` 解析后的协调者执行过程事件（如 Bash 命令、输出与耗时等工具调用块）；Worker 条目包含 `toolCalls` 与 `events`。该接口供会话页展示执行过程，按浏览器会话鉴权，公开响应不包含协调者或 Worker token。
+`GET /orchestration/runs/<id>/transcript` 返回 `run`、`tasks`、`dispatches`、`messages`、`gates`、`coordinatorLog`、`coordinatorThread`、`coordinatorText` 和 `workers`，并额外通过 `coordinatorEvents` 返回由 `log_events.parse_coordinator_output` 解析后的协调者执行过程事件（如 Bash 命令、输出与耗时等工具调用块）；Worker 条目包含 `toolCalls`、`events`、`permissionMode` 与 `parentDispatchId`；gate 条目包含 `kind`（question/approval/push）、`agentName`、`parentDispatchId`、`depth`。该接口供会话页展示执行过程，按浏览器会话鉴权，公开响应不包含协调者或 Worker token。
+
+## 权限模式、审批上浮与推送确认（P2-6）
+
+- Run/Worker 权限模式四档：`supervised`、`auto-edits`（默认）、`auto`、`full`；子 Worker 不能高于父级/Run（`permission_escalation` 409）。`local_agents.permission_command` 把内置 Claude/Codex 命令改写为对应边界（如 supervised → Claude `--permission-mode manual` 保留 `--restricted`；full → Claude 去 `--restricted` 用 `bypassPermissions`，Codex `danger-full-access`）。
+- Worker 通过 `POST /orchestration/dispatches/<id>/approval` 发起审批/推送确认（长轮询，默认 300s，最长 600s），生成带 `agentName` / `parentDispatchId` / `depth` 的 approval/push gate；`/ask` 仍生成 question gate。协调者用 `gate-list` / `gate-resolve` 处理；push gate 绝不自动批准，且 resolve 本身不会执行 push。
+- `POST /code/runs/<id>/push` 必须带严格布尔 `confirm: true`，否则 409 `push_confirmation_required`；成功后记录 `pushConfirmedAt`。
+- 长任务运行时 runner 每 10 秒刷新 `heartbeat_at`（`AO_RUNNER_HEARTBEAT_SEC` 可调），避免桥接重启把仍存活的 Worker 误判为 orphaned。
 
 ## Worker 回调 / Race / Gate
 

@@ -46,8 +46,9 @@
 | v1.71.3 | Claude 协调者 `stream-json --verbose` 实时写入日志；transcript 返回 `coordinatorEvents/coordinatorText` 实时渲染；协调者/dispatch token 在 transcript 递归脱敏 | P2-1 / P2-5 会话流前置、安全修复 |
 | v1.71.4 | P2 进度：`send`（已结束 Worker follow-up、运行中 `--interrupt` 证明停止后带指令重派）；`worker-read` 游标事件与 `observation.waitingOnHuman`；`task-list --ready/--brief`、`task-update --status/--result/--note`（completed 走验收）、`request-show`、`run-current`；dispatch/follow-up 并发上限 | P2-1（部分）、P2-2（部分）、P2-3（并发部分） |
 | v1.71.5 | 入口修正：`work.html` 本身成为 Orca 式三栏会话工作区；旧看板移到 `board.html`；`session.html` 重定向；工作区内「新建运行」弹窗（目标/项目选择/协调者/Worker/命令/并发/测试/路径） | P2-4/UI 入口纪律、全部 UI 任务的前置 |
+| 未发版（目标 v1.72.0） | 99702f8 协调者对话提速（提示词边界、transcript 瘦身、轮询 1.2s、待命状态）；aed66a5 P2-6b 四档权限执行边界/审批上浮/push 确认；21efb40 P2-6c work.html 权限选择、gate 卡片与 push 确认 UI；3acdc3d accept 自动尝试合入 base 并返回 mergedToBase/baseMerge、线程摘要不再写入原始 stream-json；3e0df1f runner 长任务心跳 | P2-6 完成、P2-4 进行中；全仓 380 项 Python 测试通过 |
 
-**当前阶段状态**：P1 全部完成（v1.71.0）；**P2 进行中**（已交付上述 v1.71.1–v1.71.5 增量，目标版本 v1.72.0 未完）；P3、P4 未开始。下一版本仍是 v1.72.0，必须等 P2 剩余项全过才发布。
+**当前阶段状态**：P1 全部完成（v1.71.0）；**P2 进行中**（已交付上述 v1.71.1–v1.71.5 增量与 12/15 未发版本地提交，P2-6 已完成，P2-4 进行中，目标版本 v1.72.0 未完）；P3、P4 未开始。下一版本仍是 v1.72.0，必须等 P2 剩余项全过才发布。
 
 ---
 
@@ -155,15 +156,15 @@
 | P2-1 | 部分完成 | 已结束 Worker follow-up（带 spec/追问/结果摘要、依赖已验收基线）；运行中 `--interrupt` 证明停止后带指令重派；`worker-read` 游标事件 + `observation.waitingOnHuman`；`worker-list/show` 带 observation/events；会话页实时工具流与 Changes 页签 | 运行中非打断式 queue 消息投递、`keep-open` 语义；会话页显示等待人类提示徽标/入口；审批/回答 UI 全链路与真实运行 |
 | P2-2 | 部分完成 | `task-list --ready/--brief`、`task-update --status/--result/--note`（completed 走验收）、`request-show`、`run-current`；store/bridge 测试 | `--parent` 建任务、`run-use/run-show/--removed` 历史、`--from` 审计、任务结果/备注 UI 展示 |
 | P2-3 | 部分完成 | 服务端并发上限（dispatch/follow-up 返回 409）；现有 Claude/Codex 命令模板、worktree 基线（含已验收前置） | worker/run 级 `model`/`effort` 真正传入命令；`setupCommand` 只跑一次；`base-branch`/已有/子 worktree/文件夹项目；readiness 探测；更多本机 Agent 探测；批量 `start-group` 与服务端队列 |
-| P2-4 | 未完成/部分 | 会话页 composer 可给协调者发消息；协调者消息入持久队列；运行中 worker 已支持 `--interrupt` 重派 | 前端“排队/立即/打断”选择；排队消息显示、编辑、撤回、立即发送；重启恢复队列；浏览器自检 |
+| P2-4 | 进行中 | 会话页 composer 可给协调者发消息；协调者消息入持久队列；运行中 worker 已支持 `--interrupt` 重派；2026-12-15 已派发 Worker 实现队列持久化与 work.html 前端（dispatch disp-c36108a549e6） | 前端“排队/立即/打断”选择；排队消息显示、编辑、撤回、立即发送；重启恢复队列；浏览器自检 |
 | P2-5 | 未完成/部分 | 协调者轮次线程摘要文件；transcript 同时保留协调者/Worker 历史文本 | 跨 Provider（Claude↔Codex）/模型切换；16k token 预算 Portable Handoff + 省略历史回读；新指令永不截断；真实切换验证 |
-| P2-6 | 未完成 | 现有 `--restricted` / workspace-write 基础边界与审批 gate 数据模型 | 四档权限模式（Supervised/Auto-accept edits/Auto/Full access）；Worker 审批上浮到 `work.html` 会话流并带名字；子 Worker 权限上限继承；push hook 单独确认 |
+| P2-6 | 已完成（未发版） | P2-6a `a6971db` 权限数据模型与继承校验；P2-6b `aed66a5` 四档命令改写、`/approval` 长轮询与 question/approval/push gate（带 agentName/parentDispatchId/depth）、push 严格 `confirm=true`；P2-6c `21efb40` work.html 权限选择展示、gate 卡片与 push 二次确认弹窗；test_orchestration/local_agents/bridge/session_ui 与隔离真实桥接冒烟 | 无（待与 P2 其余项一起做最终真实复合运行与发版门禁） |
 | P2-7 | 部分完成 | `work.html` 右侧 Changes 页签显示 diffStat/diff；Worker 工具块来自日志解析 | Turn 级/未提交/分支/commits diff 切换；选中行写评论→作为反馈发给 Worker/协调者 chip+回执；隐藏空白/查找；浏览器自检 |
 | P2-8 | 未完成 | Worker `/spawn` 子任务/depth 2 后端模型 | `work.html` 子线程/时间线展示（父子谱系、可打开查看/追问、停止父级级联、权限不超父级）；确定性/真实 E2E |
 
 **P2 修订后的执行顺序（先做阻断项，P2 全过才发 v1.72.0）**：
-1. **P2-6 权限模式与审批上浮**（安全边界 + 会话流审批卡片，必须先完成再做无人值守强能力）
-2. **P2-4 Queue/Steer 前端与队列持久化**（`work.html` composer 与消息队列；含 keep-open 展示）
+1. **P2-6 权限模式与审批上浮**（安全边界 + 会话流审批卡片，必须先完成再做无人值守强能力）——✅ 2026-12-15 完成（aed66a5 + 21efb40，未发版）
+2. **P2-4 Queue/Steer 前端与队列持久化**（`work.html` composer 与消息队列；含 keep-open 展示）——进行中
 3. **P2-3 模型/effort、setup hook、放置、批量启动与队列**
 4. **P2-5 跨 Provider + Portable Handoff**
 5. **P2-3/P2-2 剩余 API 与位置选项**
