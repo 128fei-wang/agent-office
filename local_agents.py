@@ -9,7 +9,8 @@ accepts a caller-supplied command.
 The commands returned here are intentionally conservative:
 
 * Claude Code runs with ``--restricted`` (file tools confined to the worktree,
-  no Bash/WebFetch) and ``acceptEdits`` so it can edit but not wander.
+  WebFetch disabled) and ``acceptEdits``; workers may run Bash inside the
+  worktree to execute tests and report back to the bridge.
 * Codex runs in a workspace-write sandbox; interactive approvals are rejected
   because ``codex exec`` is non-interactive.
 
@@ -49,6 +50,8 @@ _CANDIDATES = [
         "name": "Claude Code",
         "bin": "claude",
         "command": '{path} -p "$AGENT_OFFICE_PROMPT" --restricted '
+                   '--tools "Bash,Read,Edit,Write,Glob,Grep" '
+                   '--allowedTools "Bash" '
                    "--permission-mode acceptEdits --permission-prompts none "
                    "--output-format text --no-session-persistence",
         # A coordinator only needs Bash to drive scripts/orchctl.py; restricted
