@@ -62,7 +62,9 @@ _CANDIDATES = [
         "id": "codex",
         "name": "Codex CLI",
         "bin": "codex",
-        "command": '{path} exec --sandbox workspace-write "$AGENT_OFFICE_PROMPT"',
+        "command": '{path} exec --sandbox workspace-write '
+                   "-c sandbox_workspace_write.network_access=true "
+                   '"$AGENT_OFFICE_PROMPT"',
         # Coordinators must reach the local bridge over loopback from inside
         # Codex's sandbox, so workspace-write is paired with network access.
         "coordinatorCommand": '{path} exec --sandbox workspace-write '

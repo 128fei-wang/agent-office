@@ -34,6 +34,24 @@ class LocalAgentsTest(unittest.TestCase):
         self.assertEqual(agents[1]["command"], "")
         self.assertIn("Node", agents[1]["reason"])
 
+    def test_codex_worker_command_enables_network_access(self):
+        original_search = local_agents._search_path
+        original_version = local_agents._version
+        try:
+            local_agents._search_path = lambda binary: (
+                "/tmp/bin/" + binary if binary == "codex" else "")
+            local_agents._version = lambda path: (True, "1.2.3", "")
+            agents = local_agents.detect(force=True)
+        finally:
+            local_agents._search_path = original_search
+            local_agents._version = original_version
+        codex = next(agent for agent in agents if agent["id"] == "codex")
+        self.assertIn("--sandbox workspace-write", codex["command"])
+        self.assertIn(
+            "-c sandbox_workspace_write.network_access=true",
+            codex["command"],
+        )
+
     def test_detect_skips_missing_binaries(self):
         original = local_agents._search_path
         try:
