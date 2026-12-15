@@ -854,6 +854,79 @@ class BridgeTest(unittest.TestCase):
         _, final = self.request("/orchestration/runs/%s" % run_id)
         self.assertEqual(final["run"]["status"], "done")
 
+    def test_orchestration_coordinator_dynamic_loop(self):
+        repo = self.make_code_repo("orch-coord", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Coordinator Test",
+        })
+        self.assertEqual(status, 201, workspace)
+        script = Path(self.tmp.name) / ("coord-" + uuid.uuid4().hex[:8] + ".py")
+        cli = str(ROOT / "scripts" / "orchctl.py")
+        script.write_text(
+            "import json, subprocess, sys\n"
+            "CLI = %r\n" % cli +
+            "def run(*args):\n"
+            "    p = subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True)\n"
+            "    if p.returncode != 0: raise SystemExit(p.stderr or p.stdout)\n"
+            "    return json.loads(p.stdout) if p.stdout.strip() else {}\n"
+            "tasks = run('task-list').get('tasks', [])\n"
+            "snap = run('inbox')\n"
+            "rows = snap.get('dispatches', [])\n"
+            "if not tasks:\n"
+            "    task = run('task-add', '--title', 'Write c.txt', '--spec', 'create c.txt')['task']\n"
+            "    run('dispatch', '--task', task['id'], '--agent-name', 'shell')\n"
+            "    run('say', '--text', 'dispatched one')\n"
+            "elif tasks[0]['status'] == 'review' and len(tasks) == 1:\n"
+            "    run('accept', '--task', tasks[0]['id'], '--dispatch', rows[-1]['id'])\n"
+            "    state = run('inbox')['run']\n"
+            "    if state.get('status') == 'done' or not state.get('auto'):\n"
+            "        raise SystemExit('run closed before the coordinator finished')\n"
+            "    second = run('task-add', '--title', 'Append to c.txt',\n"
+            "                 '--spec', 'append one line',\n"
+            "                 '--deps', tasks[0]['id'])['task']\n"
+            "    run('dispatch', '--task', second['id'], '--agent-name', 'shell')\n"
+            "    run('say', '--text', 'accepted one, dispatched two')\n"
+            "elif len(tasks) == 2 and tasks[1]['status'] == 'review':\n"
+            "    run('accept', '--task', tasks[1]['id'], '--dispatch', rows[-1]['id'])\n"
+            "    run('finish', '--summary', 'coordinator done')\n",
+            "utf-8")
+        status, run = self.request("/orchestration/runs", "POST", {
+            "objective": "coordinator dynamic loop",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "%s \"%s\"" % (sys.executable, script),
+            "coordinatorAgent": "fake",
+            "workerCmd": "printf 'coord\\n' >> c.txt",
+            "agentName": "shell",
+            "allowedPaths": ["c.txt"],
+            "concurrency": 1,
+        })
+        self.assertEqual(status, 201, run)
+        self.assertEqual(run["run"].get("mode"), "coordinator")
+        run_id = run["run"]["id"]
+        deadline = time.time() + 40
+        snap = None
+        while time.time() < deadline:
+            _, snap = self.request("/orchestration/runs/%s?diff=1" % run_id)
+            if snap["run"].get("status") == "done" or snap["run"].get("coordinatorError"):
+                break
+            time.sleep(0.2)
+        self.assertEqual(snap["run"].get("status"), "done", snap["run"])
+        self.assertEqual(snap["run"].get("coordinatorError"), "")
+        self.assertEqual([t["status"] for t in snap["tasks"]], ["done", "done"])
+        self.assertEqual([d["status"] for d in snap["dispatches"]],
+                         ["completed", "completed"])
+        self.assertTrue(any(m.get("type") == "coordinator" and "dispatched one" in m.get("body", "")
+                            for m in snap["messages"]))
+        self.assertTrue(any(m.get("type") == "coordinator" and "coordinator done" in m.get("body", "")
+                            for m in snap["messages"]))
+        second_branch = snap["dispatches"][1]["branch"]
+        shown = subprocess.run(
+            ["git", "-C", str(repo), "show", "%s:c.txt" % second_branch],
+            capture_output=True, text=True)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertEqual(shown.stdout.count("coord"), 2)
+        self.assertNotIn("coordinatorToken", snap["run"])
+
     def test_concurrent_idempotent_mission_creates_one(self):
         key = "idem-" + uuid.uuid4().hex
         title = "Idempotent mission " + key

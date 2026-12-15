@@ -205,8 +205,7 @@
       check("new run sheet opens", !q("#workNewSheet").hidden);
       input("#workNewObjective", "给任务板补失败态回归");
       input("#workNewAgentCmd", "codex exec \"$AGENT_OFFICE_PROMPT\"");
-      check("new run can auto-plan", !!q("#workNewPlan") && q("#workNewPlan").checked);
-      q("#workNewPlan").checked = false;
+      check("new run uses a coordinator", !!q("#workNewCoordinator") && q("#workNewCoordinator").options.length >= 2);
       flags.failNext.createRun = true;
       const createButton = q("#workNewCreateBtn");
       submit();
@@ -227,28 +226,54 @@
       });
       check("created run becomes selected",
         /给任务板补失败态回归/.test(q("#workObjective").textContent || ""));
-      check("created run has empty state",
-        !q("#workEmpty").hidden && q("#workEmptyAction").textContent === "加第一个任务");
-      check("empty run offers AI plan", !!q("#workEmptyPlan") && !q("#workEmptyPlan").hidden);
-      click("#workEmptyPlan");
-      await waitFor("plan creates tasks", function () {
-        return app.state.snapshot && app.state.snapshot.tasks.length === 2;
+      check("created run is coordinator-driven",
+        app.state.snapshot.run.mode === "coordinator" &&
+        !q("#workCoordPanel").hidden && q("#workEmpty").hidden);
+      check("new coordinator run starts with no pre-made tasks",
+        app.state.snapshot.tasks.length === 0);
+      input("#workCoordInput", "先做最小的一件");
+      q("#workCoordForm").dispatchEvent(new (win().Event)("submit", { bubbles: true, cancelable: true }));
+      await waitFor("coordinator message sent", function () {
+        return (app.state.snapshot.messages || []).some(function (msg) {
+          return msg.type === "user" && /先做最小的一件/.test(msg.body || "");
+        });
       });
-      check("AI plan creates a dependent task",
-        app.state.snapshot.tasks.length === 2 &&
-        app.state.snapshot.tasks[1].deps.length === 1);
+      check("coordinator thread renders the user message",
+        /先做最小的一件/.test(q("#workCoordMsgs").textContent || ""));
 
+      check("coordinator run starts automatically",
+        app.state.snapshot.run.auto === true &&
+        /暂停调度/.test(q("#workToggleRun").textContent));
       flags.failNext.toggleRun = true;
       click("#workToggleRun");
+      await wait(20);
       const toggle = q("#workToggleRun");
-      check("start processing is immediate",
+      check("pause processing is immediate",
         toggle.disabled && toggle.getAttribute("aria-busy") === "true" &&
-        /启动中/.test(toggle.textContent));
-      await waitFor("start failure", function () {
+        /暂停中/.test(toggle.textContent));
+      await waitFor("pause failure", function () {
         return !q("#workToast").hidden &&
           /模拟调度切换失败/.test(q("#workToast").textContent);
       });
-      check("start failure restores control", !q("#workToggleRun").disabled);
+      check("pause failure restores control", !q("#workToggleRun").disabled);
+      click("#workToggleRun");
+      await waitFor("pause retry success", function () {
+        return app.state.snapshot.run.auto === false;
+      });
+      check("pause success updates run state",
+        /开始调度/.test(q("#workToggleRun").textContent));
+      flags.failNext.toggleRun = true;
+      click("#workToggleRun");
+      await wait(20);
+      const startToggle = q("#workToggleRun");
+      check("start processing is immediate",
+        startToggle.disabled && startToggle.getAttribute("aria-busy") === "true" &&
+        /启动中/.test(startToggle.textContent));
+      await waitFor("start failure", function () {
+        return !q("#workToggleRun").disabled &&
+          !q("#workToast").hidden &&
+          /模拟调度切换失败/.test(q("#workToast").textContent);
+      });
       click("#workToggleRun");
       await waitFor("start retry success", function () {
         return app.state.snapshot.run.auto === true;

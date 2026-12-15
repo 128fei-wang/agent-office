@@ -146,12 +146,22 @@ class OrchestrationStore:
             concurrency = max(1, min(4, int(concurrency)))
         except (TypeError, ValueError):
             concurrency = 2
+        coordinator_cmd = _text(body.get("coordinatorCmd"), 4000)
+        worker_cmd = _text(body.get("workerCmd"), 4000) or _text(body.get("agentCmd"), 4000)
         with self.lock:
             run = {
                 "id": _mid("run"),
                 "objective": objective,
                 "workspaceId": workspace_id,
-                "agentCmd": _text(body.get("agentCmd"), 4000),
+                "mode": "coordinator" if coordinator_cmd else "board",
+                "coordinatorCmd": coordinator_cmd,
+                "coordinatorAgent": _text(body.get("coordinatorAgent"), 80) or "coordinator",
+                "coordinatorToken": secrets.token_hex(24) if coordinator_cmd else "",
+                "coordinatorStatus": "idle",
+                "coordinatorError": "",
+                "coordinatorTurns": 0,
+                "coordinatorPending": "",
+                "agentCmd": worker_cmd,
                 "raceCmd": _text(body.get("raceCmd"), 4000),
                 "agentName": _text(body.get("agentName"), 80) or "worker",
                 "executor": "native" if body.get("executor") == "native" else "cli",
@@ -385,9 +395,9 @@ class OrchestrationStore:
             task["dispatchIds"].append(dispatch["id"])
             task["status"] = "racing" if race else "dispatched"
             task["updatedAt"] = _now()
-            self.data["messages"].append(self._message(
+            self._message(
                 run["id"], task_id, dispatch["id"], "system",
-                "Dispatch queued", dispatch["agentName"] + " · " + task["title"]))
+                "Dispatch queued", dispatch["agentName"] + " · " + task["title"])
             self._save()
             return self.public_dispatch(dispatch)
 
@@ -461,7 +471,8 @@ class OrchestrationStore:
                 task["updatedAt"] = _now()
             if run:
                 run["updatedAt"] = _now()
-                if self.all_tasks_done(run["id"]):
+                if (run.get("mode") != "coordinator"
+                        and self.all_tasks_done(run["id"])):
                     run["status"] = "done"
                     run["auto"] = False
             self._message(dispatch["runId"], dispatch["taskId"], dispatch_id,
@@ -496,7 +507,11 @@ class OrchestrationStore:
             task["status"] = "done"
             task["updatedAt"] = _now()
             run = self._run(task["runId"])
-            if run and self.all_tasks_done(run["id"]):
+            # A coordinator owns the run lifecycle: it may add follow-up
+            # tasks after accepting the current one, and only its explicit
+            # finish ends the run.
+            if (run and run.get("mode") != "coordinator"
+                    and self.all_tasks_done(run["id"])):
                 run["status"] = "done"
                 run["auto"] = False
             self._message(task["runId"], task_id, chosen["id"], "system",
@@ -518,12 +533,19 @@ class OrchestrationStore:
             if task["status"] in ("done", "dispatched", "racing"):
                 raise OrchestrationError("task is not ready for retry",
                                          "task_not_ready", 409)
+            if old.get("status") == "completed":
+                # Rejecting a finished worker and retrying must not leave it
+                # as an accept candidate for the task.
+                old["status"] = "superseded"
             task["status"] = "pending"
             self._save()
         return self.create_dispatch(task["id"], {
             "agentName": old.get("agentName"), "agentCmd": old.get("agentCmd"),
             "executor": old.get("executor"), "providerId": old.get("providerId"),
             "testCommand": old.get("testCommand"), "base": old.get("base"),
+            "expectedPaths": old.get("expectedPaths") or [],
+            "allowedTools": old.get("allowedTools") or [],
+            "timeout": old.get("timeout"),
         })
 
     def record_tool(self, dispatch_id, tool, args=None, result="", ok=True):
@@ -707,12 +729,27 @@ class OrchestrationStore:
         return rows[-200:]
 
     # -------------------------------------------------------------- public
+    def set_coordinator(self, run_id, **fields):
+        allowed = {"coordinatorStatus", "coordinatorError", "coordinatorTurns",
+                   "coordinatorPending", "auto", "status"}
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            for key, value in fields.items():
+                if key in allowed:
+                    run[key] = value
+            run["updatedAt"] = _now()
+            self._save()
+            return self.public_run(run)
+
     def public_run(self, run):
         if not run:
             return None
         tasks = [t for t in self.data["tasks"] if t["runId"] == run["id"]]
         dispatches = [d for d in self.data["dispatches"] if d["runId"] == run["id"]]
         out = dict(run)
+        out.pop("coordinatorToken", None)
         out["taskCount"] = len(tasks)
         out["doneCount"] = sum(1 for t in tasks if t["status"] == "done")
         out["reviewCount"] = sum(1 for t in tasks if t["status"] == "review")

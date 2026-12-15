@@ -6,9 +6,9 @@
   <title>Agent Office · 任务板</title>
   <meta name="description" content="Agent Office 任务板：用编排任务、独立工作区和可验收结果来推进 AI 团队工作。" />
   <meta name="theme-color" content="#f2f2f7" />
-  <link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.69.0" type="image/svg+xml" />
-  <link rel="stylesheet" href="apple-ui.css?v=1.69.0" />
-  <link rel="stylesheet" href="work.css?v=1.69.0" />
+  <link rel="icon" href="assets/brand/agent-office-favicon.svg?v=1.70.0" type="image/svg+xml" />
+  <link rel="stylesheet" href="apple-ui.css?v=1.70.0" />
+  <link rel="stylesheet" href="work.css?v=1.70.0" />
 </head>
 <body class="ao-apple work-body">
   <div class="work-app" id="workApp">
@@ -55,13 +55,26 @@
         <section class="work-empty" id="workEmpty" hidden>
           <div class="work-empty-mark" aria-hidden="true"><span></span><span></span><span></span></div>
           <h2 id="workEmptyTitle">从一个运行开始</h2>
-          <p id="workEmptyText">运行把目标、工作区和执行 Agent 放在一起；任务会按依赖进入四个阶段。</p>
+          <p id="workEmptyText">写下一个目标，选好项目和 Worker；协调者会动态拆任务、派工、验收，结果都在这里。</p>
           <div class="work-empty-actions">
             <button type="button" class="work-primary" id="workEmptyAction">新建运行</button>
             <button type="button" class="work-empty-plan" id="workEmptyPlan" hidden>AI 拆任务</button>
           </div>
         </section>
 
+        <section class="work-coord" id="workCoordPanel" hidden aria-label="协调者对话">
+          <div class="work-coord-head">
+            <b>协调者</b>
+            <span id="workCoordStatus">待命</span>
+            <em id="workCoordError" hidden></em>
+          </div>
+          <div class="work-coord-msgs" id="workCoordMsgs"></div>
+          <form class="work-coord-form" id="workCoordForm">
+            <input id="workCoordInput" type="text" autocomplete="off"
+                   placeholder="给协调者发消息…" aria-label="给协调者发消息" />
+            <button type="submit" id="workCoordSend">发送</button>
+          </form>
+        </section>
         <section class="work-board" id="workBoard" aria-label="任务列表" hidden>
           <div class="work-board-loading" id="workBoardLoading" hidden>
             <i></i><span>正在载入任务…</span>
@@ -114,7 +127,7 @@
               aria-label="关闭">×</button>
       <span class="work-kicker">NEW RUN</span>
       <h2 id="workNewSheetTitle">新建编排运行</h2>
-      <p class="work-sheet-sub">一个目标对应一个工作区。任务开工后，每个 dispatch 都会落到独立 worktree。</p>
+      <p class="work-sheet-sub">写一个目标，选协调者和 Worker。运行立刻开始，任务由协调者动态创建，每个 Worker 在独立 worktree 里执行。</p>
       <form id="workNewForm" novalidate>
         <label class="work-field">
           <span>目标</span>
@@ -129,7 +142,11 @@
           </div>
         </div>
         <label class="work-field">
-          <span>执行 Agent</span>
+          <span>协调者 Agent</span>
+          <select id="workNewCoordinator"></select>
+        </label>
+        <label class="work-field">
+          <span>执行 Worker</span>
           <select id="workNewAgent"></select>
         </label>
         <label class="work-field">
@@ -161,10 +178,7 @@
             </label>
           </div>
         </details>
-        <label class="work-check">
-          <input type="checkbox" id="workNewPlan" checked />
-          <span>创建后让 AI 拆任务</span>
-        </label>
+        <p class="work-form-note">协调者会先派第一件事；worker 完成后自动唤醒它继续，不需要提前铺满任务。</p>
         <p class="work-form-error" id="workNewError" role="alert" hidden></p>
         <div class="work-sheet-actions">
           <button type="button" class="work-btn" data-work-sheet-close>取消</button>
@@ -176,6 +190,6 @@
   </div>
 
   <div class="work-toast" id="workToast" role="status" aria-live="polite" hidden></div>
-  <script src="src/work.js?v=1.69.0"></script>
+  <script src="src/work.js?v=1.70.0"></script>
 </body>
 </html>

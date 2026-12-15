@@ -51,12 +51,23 @@ _CANDIDATES = [
         "command": '{path} -p "$AGENT_OFFICE_PROMPT" --restricted '
                    "--permission-mode acceptEdits --permission-prompts none "
                    "--output-format text --no-session-persistence",
+        # A coordinator only needs Bash to drive scripts/orchctl.py; restricted
+        # mode drops code-running tools unless they are named explicitly.
+        "coordinatorCommand": '{path} -p "$AGENT_OFFICE_PROMPT" --restricted '
+                              '--tools "Bash" --allowedTools "Bash" '
+                              "--permission-mode acceptEdits --permission-prompts none "
+                              "--output-format text --no-session-persistence",
     },
     {
         "id": "codex",
         "name": "Codex CLI",
         "bin": "codex",
         "command": '{path} exec --sandbox workspace-write "$AGENT_OFFICE_PROMPT"',
+        # Coordinators must reach the local bridge over loopback from inside
+        # Codex's sandbox, so workspace-write is paired with network access.
+        "coordinatorCommand": '{path} exec --sandbox workspace-write '
+                              "-c sandbox_workspace_write.network_access=true "
+                              '"$AGENT_OFFICE_PROMPT"',
     },
 ]
 
@@ -133,6 +144,9 @@ def _detect_uncached() -> list[dict]:
             "available": runnable,
             "reason": reason,
             "command": _command(item["command"], path) if runnable else "",
+            "coordinatorCommand": (
+                _command(item["coordinatorCommand"], path)
+                if runnable and item.get("coordinatorCommand") else ""),
         })
     return agents
 

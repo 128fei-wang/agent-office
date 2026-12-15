@@ -2,18 +2,19 @@
 
 Direction: distill Orca's working model, not its surface.
 
-**one goal → a coordinator turns it into a DAG → Claude and Codex run in independent worktrees → inbox/gates → a human accepts or picks a result.**
+**one goal → a coordinator owns the run → it creates tasks and dispatches Claude/Codex workers in independent worktrees → worker events wake the coordinator → it reviews, accepts/retries and talks to the user → accepted work merges into the project.**
 
 Keep Agent Office's differentiators: local-first, approval/evidence/handoff, zero-build UI.
 
 | Lane | Owner | Status | Scope | Acceptance |
 |---|---|---|---|---|
-| A. Goal → DAG | Claude | **1.69.0** | A run can turn its objective into a validated task DAG, then the existing scheduler dispatches it | invalid deps rejected; no invented IDs; 3-task E2E; manual flow unchanged |
+| A. Goal → DAG (legacy board) | Claude | 1.69.0 (secondary) | Board-mode runs can turn an objective into a validated DAG; new runs default to coordinator mode | invalid deps rejected; no invented IDs; 3-task E2E; manual flow unchanged |
 | B. Worktree editor | Codex | **1.69.0** | Edit and save text files in the FILES inspector | path/symlink/.git/binary/size guards; dirty-state protection; tests |
 | C. Runtime tool gate | Claude | queued | Enforce `allowedTools` at the executor boundary, not only worker self-report | blocked tool never executes; ledger records blocked |
 | D. Remote worker | unassigned | later | SSH host placement for workers | explicit host + token; read-only monitoring first |
 | E. Mobile approvals | unassigned | later | read-only inbox / approve on phone | no agent execution on phone |
-| F. Task board UI | Codex + Claude | **1.69.0** | Vibe Kanban-style board + right-hand workspace; pixel office becomes a Live tab | board from real orchestration data; accept/diff works; empty state |
+| F. Task board UI | Codex + Claude | **1.69.0** | Coordinator thread + dynamic task board + right-hand inspector | board from real orchestration data; accept/diff works; empty state |
+| G. Coordinator-driven runs | Claude | **1.70.0** | Orca model: coordinator command + token, `scripts/orchctl.py`, wake queue, coordinator thread UI, dynamic tasks, follow-up after finish, retry/stop wake-ups | zero pre-made tasks; coordinator CLI loop E2E; real Claude+Codex run; no auto-scheduler in coordinator mode |
 
 ## Rules for parallel work
 

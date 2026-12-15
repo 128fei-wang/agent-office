@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [1.70.0] - 2026-12-15
+
+### Orca-style coordinator-driven runs
+- New runs on the task board are **coordinator-driven by default**: no pre-generated task list and no auto scheduler. A coordinator agent (Claude Code by default) owns the run, creates tasks on demand, dispatches workers (Codex CLI by default) into isolated worktrees, and is woken by worker completion/failure/question events and user messages.
+- Add `scripts/orchctl.py` (stdlib CLI) and `/orchestration/coordinator/<runId>/<action>` (`task-add`, `task-list`, `inbox`, `dispatch`, `accept`, `retry`, `stop`, `say`, `finish`) protected by a per-run token that never appears in public run responses.
+- Coordinators wake through a coalescing wake queue; each turn runs a one-shot agent process with `AGENT_OFFICE_PROMPT` and a log at `<state>/orchestration-coordinator/<runId>.log`.
+- Coordinator-aware lifecycle: accepting a task no longer closes the run before the coordinator finishes; retry releases rejected worktree reservations and supersedes the rejected dispatch; finish/accept/stop/user follow-ups wake the coordinator; finished runs can be reopened by a follow-up message.
+- Local agent detection adds `coordinatorCommand`: Claude Code gets `--restricted --tools Bash --allowedTools Bash` (Bash only, so the coordinator drives `orchctl.py` but does not edit code); Codex gets workspace-write with loopback network access.
+- Task board (`work.html`) shows the coordinator thread, status and message composer above the dynamic task columns; worker dispatch evidence now records a diff stat and test tail for the coordinator inbox.
+- Verified with a real local run (Claude Code coordinator + Codex CLI worker, temp repo): the coordinator created one task, dispatched it, reviewed the diff and 3 passing unittest tests, accepted it, and the accepted branch merged cleanly into the project (`2 files changed, +13 -0`).
+
+### Fixes
+- Remove duplicate "Dispatch queued" system messages.
+- Retrying a completed task now marks the rejected dispatch `superseded` and releases its path reservation.
+
 ## [1.69.0] - 2026-12-15
 
 ### Dependent tasks build on accepted predecessors

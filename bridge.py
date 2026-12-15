@@ -2203,6 +2203,58 @@ def _orchestration_dep_base(run, task):
     return ""
 
 
+def accept_orchestration_task(task_id, dispatch_id="", body=None):
+    body = body or {}
+    current = ORCHESTRATION._task(task_id)
+    if not current:
+        return 404, {"error": "task not found", "code": "not_found"}
+    requested = str(dispatch_id or "")
+    completed = [d for d in ORCHESTRATION._all_dispatches()
+                 if d["taskId"] == task_id and d["status"] == "completed"]
+    winner = next((d for d in completed if d["id"] == requested), None)
+    if not winner:
+        winner = completed[-1] if completed else None
+    merge_commit = ""
+    if winner and winner.get("codeRunId") and CODE_WORKSPACES:
+        try:
+            code_run = CODE_WORKSPACES.get_run(winner["codeRunId"])
+            runner_id = str(code_run.get("runnerRunId") or "")
+            status = str(code_run.get("status") or "")
+            if runner_id and status == "waiting_approval":
+                code, payload = merge_run(runner_id)
+                if code != 200:
+                    return (code if code in (400, 403, 404, 409) else 500), {
+                        "error": "could not commit the accepted run: " +
+                                 str(payload.get("error") or "merge failed")[:300],
+                        "code": payload.get("code") or "merge_failed",
+                        "detail": payload,
+                    }
+                merge_commit = str(payload.get("mergeCommit") or "")
+        except Exception as exc:
+            return 500, {"error": "could not settle the accepted run: " + str(exc)[:300],
+                         "code": "merge_failed"}
+    try:
+        task = ORCHESTRATION.accept_task(task_id, requested, body)
+    except orchestration.OrchestrationError as exc:
+        return exc.status, {"error": str(exc), "code": exc.code}
+    for row in task.get("dispatches") or []:
+        if row["id"] == task.get("winnerDispatchId"):
+            continue
+        code_run_id = row.get("codeRunId") or ""
+        if not code_run_id or not CODE_WORKSPACES:
+            continue
+        try:
+            run = CODE_WORKSPACES.get_run(code_run_id)
+            if run.get("runnerRunId"):
+                if run.get("status") in ("waiting_approval",):
+                    _fail_code_run_on_disk(run, "superseded")
+                else:
+                    kill_run(run["runnerRunId"])
+        except Exception:
+            pass
+    return 200, {"task": task, "mergeCommit": merge_commit}
+
+
 def _start_orchestration_worker(dispatch, base_url=""):
     if not ORCHESTRATION or not CODE_WORKSPACES:
         raise ValueError("orchestration or code workspace is not available")
@@ -2274,6 +2326,38 @@ def _fail_code_run_on_disk(code_run, reason):
                 pass
 
 
+def _release_code_run_for_retry(dispatch):
+    """Free the path reservation held by a rejected/superseded worker run."""
+    if not dispatch or not CODE_WORKSPACES:
+        return
+    code_run_id = str(dispatch.get("codeRunId") or "")
+    if not code_run_id:
+        return
+    try:
+        code_run = CODE_WORKSPACES.get_run(code_run_id)
+    except Exception:
+        return
+    if code_run.get("runnerRunId") and code_run.get("status") in (
+            "queued", "running", "waiting_approval"):
+        _fail_code_run_on_disk(code_run, "retry_requested")
+
+
+def _diff_stat_text(diff):
+    files = adds = deletes = 0
+    for line in str(diff or "").splitlines():
+        if line.startswith("diff --git "):
+            files += 1
+        elif line.startswith(("+++ ", "--- ", "@@ ")):
+            continue
+        elif line.startswith("+"):
+            adds += 1
+        elif line.startswith("-"):
+            deletes += 1
+    if not files:
+        return ""
+    return "%d files changed, +%d -%d" % (files, adds, deletes)
+
+
 def _orchestration_settle(dispatch):
     if not ORCHESTRATION or not CODE_WORKSPACES:
         return
@@ -2284,17 +2368,27 @@ def _orchestration_settle(dispatch):
         code_run = CODE_WORKSPACES.get_run(code_run_id)
     except Exception:
         return
+    if not code_run.get("diffStat"):
+        code_run = dict(code_run)
+        code_run["diffStat"] = _diff_stat_text(code_run.get("diff") or "")
     status = str(code_run.get("status") or "")
     review_reason = str(code_run.get("reviewReason") or "")
+    was_active = dispatch.get("status") in ("queued", "starting", "running")
+    settled = None
     if status in ("done", "waiting_approval", "committed"):
         if (dispatch.get("expectedPaths") and
                 review_reason == "out_of_scope_diff"):
             _fail_code_run_on_disk(code_run, "out_of_scope_diff")
-            ORCHESTRATION.settle_dispatch(dispatch["id"], "failed", code_run)
+            settled = ORCHESTRATION.settle_dispatch(dispatch["id"], "failed", code_run)
         else:
-            ORCHESTRATION.settle_dispatch(dispatch["id"], "completed", code_run)
+            settled = ORCHESTRATION.settle_dispatch(dispatch["id"], "completed", code_run)
     elif status in ("failed", "stopped"):
-        ORCHESTRATION.settle_dispatch(dispatch["id"], status, code_run)
+        settled = ORCHESTRATION.settle_dispatch(dispatch["id"], status, code_run)
+    if was_active and settled and settled.get("status") in (
+            "completed", "failed", "stopped"):
+        run = ORCHESTRATION._run(dispatch.get("runId") or "")
+        if run and run.get("mode") == "coordinator":
+            _schedule_coordinator_wake(run["id"], "worker_" + settled["status"])
 
 
 def _orchestration_tick():
@@ -2307,6 +2401,8 @@ def _orchestration_tick():
         for dispatch in list(ORCHESTRATION.active_dispatches(run["id"])):
             if dispatch.get("codeRunId"):
                 _orchestration_settle(dispatch)
+        if run.get("mode") == "coordinator":
+            continue
         if run.get("status") != "running" or not run.get("auto"):
             continue
         while True:
@@ -2340,6 +2436,211 @@ def _orchestration_loop():
             _orchestration_tick()
         except Exception as exc:
             print("orchestration tick failed: " + str(exc)[:300], file=sys.stderr)
+
+
+_COORDINATOR_ACTIVE = set()
+_COORDINATOR_LOCK = threading.Lock()
+_COORDINATOR_TIMEOUT = 300
+
+
+def _coordinator_cli_path():
+    return str(Path(__file__).resolve().parent / "scripts" / "orchctl.py")
+
+
+def _coordinator_state_text(run_id):
+    tasks = ORCHESTRATION.tasks_for_run(run_id)
+    dispatches = []
+    for d in ORCHESTRATION._all_dispatches():
+        if d.get("runId") != run_id:
+            continue
+        dispatches.append({
+            "id": d.get("id"), "taskId": d.get("taskId"),
+            "agentName": d.get("agentName"), "status": d.get("status"),
+            "error": (d.get("error") or "")[:300],
+            "summary": (d.get("summary") or "")[:400],
+            "diffStat": (d.get("diffStat") or "")[:200],
+            "tests": (d.get("tests") or "")[-600:],
+            "branch": d.get("branch") or "",
+        })
+    messages = ORCHESTRATION.list_messages(run_id)[-16:]
+    compact_messages = [{
+        "type": m.get("type"), "subject": (m.get("subject") or "")[:120],
+        "body": (m.get("body") or "")[:400], "taskId": m.get("taskId") or "",
+    } for m in messages]
+    return json.dumps({"tasks": tasks, "dispatches": dispatches,
+                       "messages": compact_messages},
+                      ensure_ascii=False)[:16000]
+
+
+def _coordinator_prompt(run, reason, base_url):
+    cli = _coordinator_cli_path()
+    workspace = ""
+    try:
+        ws = CODE_WORKSPACES.get_workspace(run.get("workspaceId") or "") if CODE_WORKSPACES else None
+        workspace = str((ws or {}).get("path") or "")
+    except Exception:
+        workspace = ""
+    return (
+        "你是 Agent Office 的协调者（coordinator），不是 worker。不要自己改代码，"
+        "你的工作是拆任务、派 worker、看结果，再决定下一步。\n"
+        "目标：" + str(run.get("objective") or "")[:3000] + "\n"
+        "项目目录：" + workspace + "\n"
+        "Run: " + run["id"] + "\n"
+        "唤醒原因：" + str(reason) + "\n\n"
+        "可用工具（在 Bash 里执行；环境变量已设置）：\n"
+        "  export AO_ORCH_URL=" + base_url + "\n"
+        "  export AO_ORCH_RUN=" + run["id"] + "\n"
+        "  export AO_ORCH_TOKEN=" + str(run.get("coordinatorToken") or "") + "\n"
+        "  python3 " + cli + " task-list\n"
+        "  python3 " + cli + " inbox\n"
+        "  python3 " + cli + " task-add --title \"标题\" --spec \"规格与验收\"\n"
+        "  python3 " + cli + " dispatch --task <taskId>\n"
+        "  python3 " + cli + " accept --task <taskId>\n"
+        "  python3 " + cli + " retry --task <taskId>\n"
+        "  python3 " + cli + " stop --dispatch <dispatchId>\n"
+        "  python3 " + cli + " say --text \"给用户的话\"\n"
+        "  python3 " + cli + " finish --summary \"最终总结\"\n\n"
+        "默认 worker 命令（dispatch 时不传 --agent-cmd 就会用它；通常不需要覆盖）：\n"
+        "  " + str(run.get("agentCmd") or "")[:2000] + "\n\n"
+        "规则：\n"
+        "1. 你的最终回复文本用户看不到；要对用户说话必须调用 say 或 finish。\n"
+        "2. 每次只派必要的任务，默认最多 2 个 worker 同时跑；如果任务很少，一个就够。\n"
+        "3. 用 task-add 创建任务（依赖用 task-list 里的 task id）；然后立刻 dispatch，"
+        "dispatch 完就结束本轮，不要 sleep 等待 worker。worker 完成/失败/提问后系统会再次唤醒你。\n"
+        "4. 收到 worker 完成：先 inbox 看 diff/测试，再 accept 或 retry；accept 会提交该任务。\n"
+        "5. 收到 worker 提问（gate）：用 say 告诉用户需要决定什么，然后结束本轮。\n"
+        "6. 所有事情完成或需要用户决定时，用 say 说明；不要伪造完成。\n"
+        "7. 不要重复创建已完成的任务；不要一次铺很多任务。\n\n"
+        "当前状态（JSON）：\n" + _coordinator_state_text(run["id"]) + "\n"
+    )
+
+
+def _run_coordinator_turn(run_id, reason):
+    run = ORCHESTRATION._run(run_id)
+    if not run or run.get("mode") != "coordinator" or not run.get("coordinatorCmd"):
+        return
+    base_url = BRIDGE_BASE_URL or "http://127.0.0.1:8787"
+    prompt = _coordinator_prompt(run, reason, base_url)
+    workspace = None
+    try:
+        ws = CODE_WORKSPACES.get_workspace(run.get("workspaceId") or "") if CODE_WORKSPACES else None
+        workspace = (ws or {}).get("path") or None
+    except Exception:
+        workspace = None
+    cwd = workspace if workspace and Path(workspace).is_dir() else str(STATE_DIR)
+    log_dir = Path(STATE_DIR) / "orchestration-coordinator"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / (run_id + ".log")
+    env = os.environ.copy()
+    if local_agents:
+        try:
+            env["PATH"] = local_agents.path_env()
+        except Exception:
+            pass
+    env["AGENT_OFFICE_PROMPT"] = prompt
+    env["AGENT_OFFICE_BRIDGE_URL"] = base_url
+    env["AGENT_OFFICE_ORCH_RUN"] = run_id
+    env["AGENT_OFFICE_ORCH_COORDINATOR_TOKEN"] = str(run.get("coordinatorToken") or "")
+    env["AO_ORCH_URL"] = base_url
+    env["AO_ORCH_RUN"] = run_id
+    env["AO_ORCH_TOKEN"] = str(run.get("coordinatorToken") or "")
+    ORCHESTRATION.set_coordinator(run_id, coordinatorStatus="working",
+                                  coordinatorError="", coordinatorPending="")
+    started = time.time()
+    output = ""
+    error = ""
+    try:
+        proc = subprocess.Popen(run["coordinatorCmd"], shell=True, cwd=cwd, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, start_new_session=True)
+        try:
+            output, _ = proc.communicate(timeout=_COORDINATOR_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except Exception:
+                proc.kill()
+            output, _ = proc.communicate()
+            error = "coordinator timed out"
+        if proc.returncode != 0 and not error:
+            error = "coordinator exited with code %s" % proc.returncode
+    except Exception as exc:
+        error = "coordinator failed to start: " + str(exc)[:300]
+    try:
+        log_path.write_text(
+            "== %s · %s · %.1fs ==\n%s\n%s" % (
+                _now_iso(), reason, time.time() - started,
+                (output or "")[:20000], ("\nERROR: " + error) if error else ""),
+            encoding="utf-8")
+    except Exception:
+        pass
+    current = ORCHESTRATION._run(run_id)
+    turns = int((current or {}).get("coordinatorTurns") or 0) + 1
+    ORCHESTRATION.set_coordinator(run_id, coordinatorStatus="idle",
+                                  coordinatorError=error[:1000],
+                                  coordinatorTurns=turns)
+
+
+def _coordinator_loop(run_id, reason):
+    current_reason = reason
+    try:
+        while current_reason:
+            run = ORCHESTRATION._run(run_id)
+            if not run or run.get("mode") != "coordinator":
+                break
+            if not run.get("auto") or run.get("status") in ("paused", "done"):
+                break
+            _run_coordinator_turn(run_id, current_reason)
+            run = ORCHESTRATION._run(run_id)
+            pending = str((run or {}).get("coordinatorPending") or "")
+            if pending:
+                ORCHESTRATION.set_coordinator(run_id, coordinatorPending="")
+                current_reason = pending
+                continue
+            break
+    except Exception as exc:
+        print("coordinator loop failed: " + str(exc)[:300], file=sys.stderr)
+        try:
+            ORCHESTRATION.set_coordinator(run_id, coordinatorStatus="idle",
+                                          coordinatorError=str(exc)[:500])
+        except Exception:
+            pass
+    finally:
+        with _COORDINATOR_LOCK:
+            _COORDINATOR_ACTIVE.discard(run_id)
+        run = ORCHESTRATION._run(run_id)
+        if (run and run.get("coordinatorPending") and run.get("auto") and
+                run.get("status") not in ("paused", "done")):
+            _schedule_coordinator_wake(run_id, run.get("coordinatorPending"))
+
+
+def _schedule_coordinator_wake(run_id, reason):
+    if not ORCHESTRATION:
+        return
+    run = ORCHESTRATION._run(run_id)
+    if not run or run.get("mode") != "coordinator" or not run.get("coordinatorCmd"):
+        return
+    if not run.get("auto") or run.get("status") in ("paused", "done"):
+        return
+    with _COORDINATOR_LOCK:
+        if run_id in _COORDINATOR_ACTIVE:
+            ORCHESTRATION.set_coordinator(run_id, coordinatorPending=reason)
+            return
+        _COORDINATOR_ACTIVE.add(run_id)
+    ORCHESTRATION.set_coordinator(run_id, coordinatorStatus="waking")
+    thread = threading.Thread(target=_coordinator_loop, args=(run_id, reason),
+                              name="ao-coordinator-" + run_id, daemon=True)
+    thread.start()
+
+
+def _start_coordinator(run_id, reason="run_started"):
+    ORCHESTRATION.set_coordinator(run_id, auto=True, status="running",
+                                  coordinatorPending="")
+    _schedule_coordinator_wake(run_id, reason)
+
+
+def _now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 def _mission_pending_approvals(mission):
@@ -6123,6 +6424,7 @@ class Handler(BaseHTTPRequestHandler):
                             kill_run(run["runnerRunId"])
                     except Exception:
                         pass
+                _schedule_coordinator_wake(dispatch.get("runId") or "", "worker_done")
                 self.send_json({"ok": True, "dispatch": result})
                 return
             if action == "tool":
@@ -6140,12 +6442,14 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"error": str(exc)[:500],
                                     "code": "worker_start_failed"}, 502)
                     return
+                _schedule_coordinator_wake(dispatch.get("runId") or "", "worker_spawn")
                 self.send_json({"ok": True, "task": ORCHESTRATION.public_task(task),
                                 "dispatch": child}, 201)
                 return
             if action == "ask":
                 gate = ORCHESTRATION.worker_ask(
                     dispatch_id, body.get("question") or "", body.get("options"))
+                _schedule_coordinator_wake(dispatch.get("runId") or "", "worker_ask")
                 self.send_json({"ok": True, "gate": gate,
                                 "status": "pending_decision"}, 202)
                 return
@@ -6153,6 +6457,152 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": str(exc), "code": exc.code}, exc.status)
             return
         self.send_json({"error": "not found"}, 404)
+
+    def handle_orchestration_coordinator(self, path, body):
+        if not ORCHESTRATION:
+            self.send_json({"error": "orchestration is not available",
+                            "code": "no_orchestration"}, 503)
+            return
+        parts = [part for part in path.split("/") if part]
+        if len(parts) != 4 or parts[1] != "coordinator":
+            self.send_json({"error": "not found"}, 404)
+            return
+        run_id, action = parts[2], parts[3]
+        run = ORCHESTRATION._run(run_id)
+        if not run:
+            self.send_json({"error": "run not found", "code": "not_found"}, 404)
+            return
+        if run.get("mode") != "coordinator":
+            self.send_json({"error": "run is not coordinator-driven",
+                            "code": "not_coordinator"}, 409)
+            return
+        supplied = (self.headers.get("X-Orchestration-Token") or "").strip()
+        if not supplied or not hmac.compare_digest(
+                supplied, str(run.get("coordinatorToken") or "")):
+            self.send_json({"error": "invalid coordinator token",
+                            "code": "unauthorized"}, 403)
+            return
+        try:
+            if action == "task-add":
+                task = ORCHESTRATION.add_task(run_id, {
+                    "title": body.get("title") or "",
+                    "spec": body.get("spec") or "",
+                    "deps": body.get("deps") or [],
+                })
+                self.send_json({"task": task}, 201)
+                return
+            if action == "task-list":
+                self.send_json({"tasks": ORCHESTRATION.tasks_for_run(run_id)})
+                return
+            if action == "inbox":
+                snap = ORCHESTRATION.snapshot(run_id, include_diff=True)
+                self.send_json(snap)
+                return
+            if action == "dispatch":
+                task_id = str(body.get("taskId") or "").strip()
+                if not task_id:
+                    self.send_json({"error": "taskId is required", "code": "task_required"}, 400)
+                    return
+                payload = {}
+                if body.get("agentCmd"):
+                    payload["agentCmd"] = str(body.get("agentCmd"))[:4000]
+                if body.get("agentName"):
+                    payload["agentName"] = str(body.get("agentName"))[:80]
+                if body.get("expectedPaths"):
+                    payload["expectedPaths"] = body.get("expectedPaths")
+                dispatch = ORCHESTRATION.create_dispatch(task_id, payload)
+                try:
+                    _start_orchestration_worker(dispatch, self.base_url())
+                except Exception as exc:
+                    ORCHESTRATION.fail_dispatch(dispatch["id"], str(exc)[:500])
+                    self.send_json({"error": str(exc)[:500],
+                                    "code": "worker_start_failed"}, 502)
+                    return
+                self.send_json({"dispatch": dispatch}, 201)
+                return
+            if action == "accept":
+                status, payload = accept_orchestration_task(
+                    str(body.get("taskId") or ""),
+                    str(body.get("dispatchId") or ""),
+                    {"note": "accepted by coordinator"})
+                if status == 200 and payload.get("task"):
+                    ORCHESTRATION.add_message(run_id, {
+                        "taskId": payload["task"].get("id") or "",
+                        "type": "coordinator", "subject": "Task accepted",
+                        "body": payload["task"].get("title") or "",
+                    })
+                self.send_json(payload, status)
+                return
+            if action == "retry":
+                task_id = str(body.get("taskId") or "")
+                rows = [d for d in ORCHESTRATION._all_dispatches()
+                        if d.get("taskId") == task_id]
+                if not rows:
+                    self.send_json({"error": "no dispatch to retry", "code": "not_found"}, 404)
+                    return
+                _release_code_run_for_retry(rows[-1])
+                new_dispatch = ORCHESTRATION.retry_dispatch(rows[-1]["id"])
+                try:
+                    _start_orchestration_worker(new_dispatch, self.base_url())
+                except Exception as exc:
+                    ORCHESTRATION.fail_dispatch(new_dispatch["id"], str(exc)[:500])
+                    self.send_json({"error": str(exc)[:500],
+                                    "code": "worker_start_failed"}, 502)
+                    return
+                self.send_json({"dispatch": new_dispatch}, 201)
+                return
+            if action == "stop":
+                dispatch_id = str(body.get("dispatchId") or "")
+                dispatch = ORCHESTRATION._dispatch(dispatch_id)
+                if not dispatch:
+                    self.send_json({"error": "dispatch not found", "code": "not_found"}, 404)
+                    return
+                for child in reversed(ORCHESTRATION.descendants(dispatch_id)):
+                    if child.get("codeRunId") and CODE_WORKSPACES:
+                        try:
+                            child_run = CODE_WORKSPACES.get_run(child["codeRunId"])
+                            if child_run.get("runnerRunId"):
+                                kill_run(child_run["runnerRunId"])
+                        except Exception:
+                            pass
+                    ORCHESTRATION.settle_dispatch(child["id"], "stopped",
+                                                  {"id": child.get("codeRunId")})
+                if dispatch.get("codeRunId") and CODE_WORKSPACES:
+                    try:
+                        run_obj = CODE_WORKSPACES.get_run(dispatch["codeRunId"])
+                        if run_obj.get("runnerRunId"):
+                            kill_run(run_obj["runnerRunId"])
+                    except Exception:
+                        pass
+                settled = ORCHESTRATION.settle_dispatch(
+                    dispatch_id, "stopped", {"id": dispatch.get("codeRunId")})
+                self.send_json({"dispatch": settled})
+                return
+            if action == "say":
+                text = str(body.get("text") or "").strip()[:4000]
+                if not text:
+                    self.send_json({"error": "text is required", "code": "text_required"}, 400)
+                    return
+                msg = ORCHESTRATION.add_message(run_id, {
+                    "type": "coordinator", "subject": "协调者", "body": text})
+                self.send_json({"message": msg}, 201)
+                return
+            if action == "finish":
+                summary = str(body.get("summary") or "").strip()[:4000]
+                if summary:
+                    ORCHESTRATION.add_message(run_id, {
+                        "type": "coordinator", "subject": "协调者", "body": summary})
+                ORCHESTRATION.set_coordinator(run_id, auto=False, status="done",
+                                              coordinatorStatus="idle",
+                                              coordinatorPending="")
+                self.send_json({"ok": True,
+                                "run": ORCHESTRATION.public_run(ORCHESTRATION._run(run_id))})
+                return
+        except orchestration_module.OrchestrationError as exc:
+            self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+            return
+        self.send_json({"error": "not found"}, 404)
+        return
 
     def handle_orchestration_post(self, path, body):
         if not ORCHESTRATION:
@@ -6164,12 +6614,29 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/orchestration/runs":
                 run = ORCHESTRATION.create_run(body)
+                if run.get("mode") == "coordinator" and run.get("coordinatorCmd"):
+                    _start_coordinator(run["id"], "run_started")
+                    run = ORCHESTRATION.public_run(ORCHESTRATION._run(run["id"]))
                 self.send_json({"run": run}, 201)
                 return
             parts = [part for part in path.split("/") if part]
             if len(parts) >= 3 and parts[1] == "runs":
                 run_id = parts[2]
                 if len(parts) == 4 and parts[3] in ("start", "pause"):
+                    current = ORCHESTRATION._run(run_id)
+                    if not current:
+                        self.send_json({"error": "run not found", "code": "not_found"}, 404)
+                        return
+                    if current.get("mode") == "coordinator":
+                        if parts[3] == "start":
+                            _start_coordinator(run_id, "user_resume")
+                        else:
+                            ORCHESTRATION.set_coordinator(
+                                run_id, auto=False, status="paused",
+                                coordinatorPending="")
+                        run = ORCHESTRATION.public_run(ORCHESTRATION._run(run_id))
+                        self.send_json({"run": run})
+                        return
                     run = ORCHESTRATION.update_run(run_id, {
                         "auto": parts[3] == "start"})
                     self.send_json({"run": run})
@@ -6243,6 +6710,13 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if len(parts) == 4 and parts[3] == "messages":
                     message = ORCHESTRATION.add_message(run_id, body)
+                    run = ORCHESTRATION._run(run_id)
+                    if (run and run.get("mode") == "coordinator" and
+                            str(body.get("type") or "") in ("user", "boss")):
+                        if run.get("status") == "done":
+                            ORCHESTRATION.set_coordinator(
+                                run_id, auto=True, status="running")
+                        _schedule_coordinator_wake(run_id, "user_message")
                     self.send_json({"message": message}, 201)
                     return
             if len(parts) == 4 and parts[1] == "tasks":
@@ -6281,53 +6755,15 @@ class Handler(BaseHTTPRequestHandler):
                                     "dispatches": started}, 201)
                     return
                 if action == "accept":
-                    current = ORCHESTRATION._task(task_id)
-                    if not current:
-                        self.send_json({"error": "task not found", "code": "not_found"}, 404)
-                        return
-                    requested = str(body.get("dispatchId") or "")
-                    completed = [d for d in ORCHESTRATION._all_dispatches()
-                                 if d["taskId"] == task_id and d["status"] == "completed"]
-                    winner = next((d for d in completed if d["id"] == requested), None)
-                    if not winner:
-                        winner = completed[-1] if completed else None
-                    merge_commit = ""
-                    if winner and winner.get("codeRunId") and CODE_WORKSPACES:
-                        try:
-                            code_run = CODE_WORKSPACES.get_run(winner["codeRunId"])
-                            runner_id = str(code_run.get("runnerRunId") or "")
-                            status = str(code_run.get("status") or "")
-                            if runner_id and status == "waiting_approval":
-                                code, payload = merge_run(runner_id)
-                                if code != 200:
-                                    self.send_json({
-                                        "error": "could not commit the accepted run: " +
-                                                 str(payload.get("error") or "merge failed")[:300],
-                                        "code": payload.get("code") or "merge_failed",
-                                        "detail": payload,
-                                    }, code if code in (400, 403, 404, 409) else 500)
-                                    return
-                                merge_commit = str(payload.get("mergeCommit") or "")
-                        except Exception as exc:
-                            self.send_json({
-                                "error": "could not settle the accepted run: " + str(exc)[:300],
-                                "code": "merge_failed"}, 500)
-                            return
-                    task = ORCHESTRATION.accept_task(
+                    status, payload = accept_orchestration_task(
                         task_id, str(body.get("dispatchId") or ""), body)
-                    for row in task.get("dispatches") or []:
-                        if row["id"] == task.get("winnerDispatchId"):
-                            continue
-                        code_run_id = row.get("codeRunId") or ""
-                        if not code_run_id or not CODE_WORKSPACES:
-                            continue
-                        try:
-                            run = CODE_WORKSPACES.get_run(code_run_id)
-                            if run.get("runnerRunId"):
-                                kill_run(run["runnerRunId"])
-                        except Exception:
-                            pass
-                    self.send_json({"task": task, "mergeCommit": merge_commit})
+                    if status == 200:
+                        task_row = ORCHESTRATION._task(task_id)
+                        run_row = ORCHESTRATION._run(task_row["runId"]) if task_row else None
+                        if run_row and run_row.get("mode") == "coordinator":
+                            _schedule_coordinator_wake(run_row["id"],
+                                                       "task_accepted_by_user")
+                    self.send_json(payload, status)
                     return
                 if action == "gates":
                     gate = ORCHESTRATION.create_gate(task_id, body)
@@ -6363,9 +6799,13 @@ class Handler(BaseHTTPRequestHandler):
                             pass
                     dispatch = ORCHESTRATION.settle_dispatch(
                         dispatch_id, "stopped", {"id": dispatch.get("codeRunId")})
+                    run_row = ORCHESTRATION._run(dispatch.get("runId") or "")
+                    if run_row and run_row.get("mode") == "coordinator":
+                        _schedule_coordinator_wake(run_row["id"], "worker_stopped")
                     self.send_json({"dispatch": dispatch})
                     return
                 if action == "retry":
+                    _release_code_run_for_retry(dispatch)
                     new_dispatch = ORCHESTRATION.retry_dispatch(dispatch_id)
                     try:
                         _start_orchestration_worker(new_dispatch, self.base_url())
@@ -7427,6 +7867,9 @@ class Handler(BaseHTTPRequestHandler):
             body = self.read_json()
         except Exception as exc:
             self.send_json({"error": str(exc)}, 400)
+            return
+        if path.startswith("/orchestration/coordinator/"):
+            self.handle_orchestration_coordinator(path, body)
             return
         if (path.startswith("/orchestration/dispatches/") and
                 (path.endswith("/done") or path.endswith("/ask") or

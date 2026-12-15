@@ -397,12 +397,12 @@
     }
     const run = state.snapshot && state.snapshot.run;
     if (!run) {
-      emptyState("从一个运行开始", "运行把目标、工作区和执行 Agent 放在一起；任务会按依赖进入四个阶段。",
+      emptyState("从一个运行开始", "写下一个目标，选好项目和 Worker；协调者会动态拆任务、派工、验收，结果都在这里。",
         "新建运行", "new");
       return;
     }
     const tasks = state.snapshot.tasks || [];
-    if (!tasks.length && !state.firstTaskOpen) {
+    if (!tasks.length && !state.firstTaskOpen && run.mode !== "coordinator") {
       emptyState("这个运行还没有任务", "先加一个可验收的小任务；依赖、派发和 diff 都会留在同一个工作区。",
         "加第一个任务", "add");
       return;
@@ -439,7 +439,8 @@
     taskInput.disabled = state.taskSaving;
     const planButton = $("workPlanBtn");
     if (planButton) {
-      planButton.hidden = !!state.snapshot && (state.snapshot.tasks || []).length > 0;
+      planButton.hidden = !!run && (run.mode === "coordinator" ||
+        (state.snapshot.tasks || []).length > 0);
     }
     $("workTaskError").hidden = !state.taskError;
     $("workTaskError").textContent = state.taskError;
@@ -587,8 +588,70 @@
   function renderAll() {
     renderTopbar();
     renderSidebar();
+    renderCoordinator();
     renderBoard();
     renderInspector();
+  }
+
+  function renderCoordinator() {
+    const panel = $("workCoordPanel");
+    if (!panel) return;
+    const run = state.snapshot && state.snapshot.run;
+    if (!run || run.mode !== "coordinator") {
+      panel.hidden = true;
+      return;
+    }
+    panel.hidden = false;
+    const status = $("workCoordStatus");
+    const labels = { working: "工作中…", waking: "唤醒中…", idle: "待命" };
+    status.textContent = run.status === "done" ? "已完成" :
+      run.status === "paused" ? "已暂停" :
+      (labels[run.coordinatorStatus] || "待命");
+    const err = $("workCoordError");
+    err.hidden = !run.coordinatorError;
+    err.textContent = run.coordinatorError || "";
+    const box = $("workCoordMsgs");
+    const rows = (state.snapshot.messages || []).filter(function (msg) {
+      return msg.type === "coordinator" || msg.type === "user";
+    });
+    if (!rows.length) {
+      box.innerHTML = '<div class="work-coord-msg empty">' +
+        (run.coordinatorStatus === "working" ? "协调者正在拆第一件事…" :
+          "协调者待命中；发一句话或等 worker 回来。") + "</div>";
+      return;
+    }
+    box.innerHTML = rows.slice(-30).map(function (msg) {
+      const cls = msg.type === "user" ? "user" : "coordinator";
+      return '<div class="work-coord-msg ' + cls + '">' + esc(msg.body || "") + "</div>";
+    }).join("");
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function sendCoordinatorMessage(event) {
+    if (event) event.preventDefault();
+    const run = state.snapshot && state.snapshot.run;
+    if (!run || run.mode !== "coordinator") return;
+    const input = $("workCoordInput");
+    const text = String(input.value || "").trim();
+    if (!text || state.busy) return;
+    state.busy = "coord:" + run.id;
+    const button = $("workCoordSend");
+    if (button) button.disabled = true;
+    try {
+      await api("/orchestration/runs/" + encodeURIComponent(run.id) + "/messages", {
+        method: "POST",
+        body: JSON.stringify({ type: "user", subject: "用户", body: text })
+      }, 20000);
+      input.value = "";
+      await loadSnapshot();
+      await loadRuns({ quiet: true });
+    } catch (err) {
+      showToast(errorText(err), true);
+    } finally {
+      state.busy = "";
+      if (button) button.disabled = false;
+      renderAll();
+    }
   }
 
   async function loadSnapshot() {
@@ -882,6 +945,20 @@
     const available = state.agents.filter(function (agent) {
       return agent.available !== false && agent.command;
     });
+    const coordinatorSelect = $("workNewCoordinator");
+    if (coordinatorSelect) {
+      coordinatorSelect.innerHTML = available.length ? available.map(function (agent, index) {
+        return '<option value="' + index + '">' +
+          esc((agent.name || agent.id) + (agent.version ? " " + agent.version : "")) +
+          "</option>";
+      }).join("") : '<option value="">没有可用的本机 Agent</option>';
+      if (available.length) {
+        const claudeIndex = available.findIndex(function (agent) {
+          return agent.id === "claude" || /claude/i.test(agent.name || "");
+        });
+        coordinatorSelect.value = String(claudeIndex >= 0 ? claudeIndex : 0);
+      }
+    }
     const agentSelect = $("workNewAgent");
     agentSelect.innerHTML = '<option value="__custom__">自定义命令</option>' +
       available.map(function (agent, index) {
@@ -890,8 +967,11 @@
           "</option>";
       }).join("");
     if (available.length) {
-      agentSelect.value = "0";
-      $("workNewAgentCmd").value = available[0].command || "";
+      const codexIndex = available.findIndex(function (agent) {
+        return agent.id === "codex" || /codex/i.test(agent.name || "");
+      });
+      agentSelect.value = String(codexIndex >= 0 ? codexIndex : 0);
+      $("workNewAgentCmd").value = available[codexIndex >= 0 ? codexIndex : 0].command || "";
     }
   }
 
@@ -982,6 +1062,14 @@
       return agent.available !== false && agent.command;
     });
     const local = select.value === "__custom__" ? null : available[Number(select.value)];
+    const coordSelect = $("workNewCoordinator");
+    const coordinator = coordSelect ? available[Number(coordSelect.value)] : available[0];
+    if (!coordinator || !coordinator.command) {
+      state.createError = "没有可用的本机 Agent 作为协调者。";
+      error.textContent = state.createError;
+      error.hidden = false;
+      return;
+    }
     state.creating = true;
     state.createError = "";
     error.hidden = true;
@@ -995,6 +1083,10 @@
         body: JSON.stringify({
           objective: objective,
           workspaceId: workspaceId,
+          mode: "coordinator",
+          coordinatorCmd: coordinator.coordinatorCommand || coordinator.command,
+          coordinatorAgent: coordinator.name || coordinator.id,
+          workerCmd: agentCmd,
           agentCmd: agentCmd,
           agentName: local ? (local.name || local.id) : "custom",
           concurrency: Number($("workNewConcurrency").value || 2),
@@ -1008,21 +1100,7 @@
       $("workNewRaceCmd").value = "";
       $("workNewTest").value = "";
       await loadRuns();
-      const autoPlan = !$("workNewPlan") || $("workNewPlan").checked;
-      if (autoPlan) {
-        try {
-          const plan = await api("/orchestration/runs/" +
-            encodeURIComponent(data.run.id) + "/plan", {
-            method: "POST", body: "{}"
-          }, 90000);
-          await loadRuns();
-          showToast("运行已创建，AI 拆出 " + ((plan.tasks || []).length) + " 个任务", false);
-        } catch (planErr) {
-          showToast("运行已创建；自动拆任务失败：" + errorText(planErr), true);
-        }
-      } else {
-        showToast("编排运行已创建", false);
-      }
+      showToast("运行已创建，协调者已开始工作", false);
     } catch (err) {
       state.createError = errorText(err);
       error.textContent = state.createError;
@@ -1055,6 +1133,7 @@
     if ($("workEmptyPlan")) $("workEmptyPlan").addEventListener("click", planTasks);
     $("workToggleRun").addEventListener("click", toggleRun);
     $("workTaskAddBtn").addEventListener("click", addTask);
+    if ($("workCoordForm")) $("workCoordForm").addEventListener("submit", sendCoordinatorMessage);
     if ($("workPlanBtn")) $("workPlanBtn").addEventListener("click", planTasks);
     $("workTaskInput").addEventListener("keydown", function (event) {
       if (event.key === "Enter" && !event.isComposing) {
@@ -1203,6 +1282,7 @@
         createdAt: "2026-12-14T01:10:00Z", updatedAt: "2026-12-14T01:20:00Z"
       }
     ],
+    messages: [],
     tasks: [
       {
         id: "otask-todo", runId: "run-main", title: "补齐移动端横向滚动回归",
@@ -1354,7 +1434,9 @@
       dispatches: selftestDb.dispatches.filter(function (row) {
         return row.runId === runId;
       }).map(function (row) { return selftestDispatch(row, includeDiff); }),
-      messages: [],
+      messages: selftestDb.messages.filter(function (msg) {
+        return msg.runId === runId;
+      }),
       gates: selftestDb.tasks.filter(function (task) {
         return task.runId === runId && task.gateOpen;
       }).map(function (task) {
@@ -1412,15 +1494,21 @@
       if (!body.objective || !body.workspaceId || !body.agentCmd) {
         throw new Error("objective, workspaceId and agentCmd are required");
       }
+      const isCoordinator = !!body.coordinatorCmd;
       const run = {
         id: "run-created-" + (++selftestSeq),
         objective: String(body.objective),
         workspaceId: String(body.workspaceId),
+        mode: isCoordinator ? "coordinator" : "board",
+        coordinatorCmd: String(body.coordinatorCmd || ""),
+        coordinatorAgent: String(body.coordinatorAgent || ""),
+        coordinatorStatus: isCoordinator ? "working" : "idle",
+        coordinatorError: "", coordinatorTurns: isCoordinator ? 1 : 0,
         agentName: String(body.agentName || "worker"),
         agentCmd: String(body.agentCmd),
         raceCmd: String(body.raceCmd || ""),
         testCommand: String(body.testCommand || ""),
-        status: "ready", auto: false,
+        status: isCoordinator ? "running" : "ready", auto: isCoordinator,
         concurrency: Number(body.concurrency || 2),
         taskCount: 0, doneCount: 0, reviewCount: 0, activeCount: 0,
         createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
@@ -1428,7 +1516,24 @@
       selftestDb.runs.unshift(run);
       return { run: clone(selftestRun(run)) };
     }
-    let match = path.match(/^\/orchestration\/runs\/([^/?]+)\?diff=1$/);
+    let match = path.match(/^\/orchestration\/runs\/([^/?]+)\/messages$/);
+    if (match && method === "POST") {
+      const runId = decodeURIComponent(match[1]);
+      const run = selftestDb.runs.find(function (row) { return row.id === runId; });
+      if (!run) throw new Error("run not found");
+      if (selftestFail("sendMessage")) throw new Error("模拟发送消息失败");
+      const message = {
+        id: "omsg-created-" + (++selftestSeq), runId: runId,
+        type: String(body.type || "note"), subject: String(body.subject || ""),
+        body: String(body.body || ""), createdAt: new Date().toISOString()
+      };
+      selftestDb.messages.push(message);
+      if (message.type === "user" && run.coordinatorStatus !== undefined) {
+        run.coordinatorStatus = "waking";
+      }
+      return { message: clone(message) };
+    }
+    match = path.match(/^\/orchestration\/runs\/([^/?]+)\?diff=1$/);
     if (match && method === "GET") {
       return clone(selftestSnapshot(decodeURIComponent(match[1]), true));
     }

@@ -1213,3 +1213,86 @@ html[data-theme="day"] .work-code { background: #f6f6f8; color: #29292d; }
   font-weight: 600;
 }
 .work-empty-plan:hover { background: var(--ao-selected); }
+
+/* coordinator-driven run */
+.work-board-area { display: flex; flex-direction: column; }
+.work-coord {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-height: 36%;
+  margin: 12px 12px 0;
+  border: 1px solid var(--ao-separator);
+  border-radius: 12px;
+  background: var(--ao-card);
+  overflow: hidden;
+}
+.work-coord[hidden] { display: none !important; }
+.work-coord-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--ao-separator);
+  font-size: 11.5px;
+}
+.work-coord-head b { color: var(--text); font-weight: 650; }
+.work-coord-head span { color: var(--muted); }
+.work-coord-head em { margin-left: auto; color: var(--red); font-style: normal; font-size: 10.5px; }
+.work-coord-msgs {
+  flex: 1;
+  min-height: 44px;
+  overflow: auto;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.work-coord-msg {
+  max-width: 86%;
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: var(--ao-card-2);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.work-coord-msg.user {
+  align-self: flex-end;
+  background: var(--ao-blue);
+  color: #fff;
+  border-bottom-right-radius: 4px;
+}
+.work-coord-msg.empty { color: var(--muted); background: transparent; padding-left: 0; }
+.work-coord-form {
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid var(--ao-separator);
+}
+.work-coord-form input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--ao-separator);
+  border-radius: 8px;
+  background: var(--ao-content);
+  color: var(--text);
+  font-size: 12px;
+}
+.work-coord-form button {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--ao-blue);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.work-coord-form button:disabled { opacity: .55; }
+.work-form-note { margin: 0 0 8px; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.work-board { flex: 1; height: auto; }
