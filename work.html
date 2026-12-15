@@ -3211,10 +3211,10 @@
     let enhanceFrame = 0;
     function scheduleEnhance() {
       if (enhanceFrame) return;
-      enhanceFrame = window.requestAnimationFrame(function () {
+      enhanceFrame = window.setTimeout(function () {
         enhanceFrame = 0;
         enhanceAll();
-      });
+      }, 16);
     }
 
     function enhanceAll() {
@@ -6980,10 +6980,10 @@
 
     function scheduleEnhance() {
       if (T.frame) return;
-      T.frame = window.requestAnimationFrame(function () {
+      T.frame = window.setTimeout(function () {
         T.frame = 0;
         enhanceAll();
-      });
+      }, 16);
     }
 
     document.addEventListener("click", function (event) {
