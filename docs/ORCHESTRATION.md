@@ -70,6 +70,11 @@ POST /orchestration/runs/<id>/messages
 - run/dispatch 的 `allowedPaths` 会传给 runner 的 expected-paths 门禁，支持 `tests/**`、`src/**`、`*.py` 等 glob；越界 diff 直接失败，不进入 review。失败时会释放该 run 的路径占用，重试不会误报冲突。
 - 任务卡显示嵌套层级和允许范围。
 
+## 任务链基线（1.69）
+
+- 依赖任务派发时，自动以前置已验收任务的提交作为新 worktree 的 base；单依赖直接采用，多依赖仅在某个 head 已包含其余依赖时采用。
+- 其余情况回退仓库基线，不伪造合并。
+
 ## 工具契约（1.64）
 
 - run/dispatch 可设置 `allowedTools`；worker 通过 `/tool` 上报；不在白名单返回 403 并记录 blocked。

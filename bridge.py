@@ -2149,6 +2149,60 @@ def _orchestration_plan_prompt(run, tasks):
     )
 
 
+def _committed_head_for_dispatch(dispatch):
+    if not dispatch or not dispatch.get("codeRunId") or not CODE_WORKSPACES or not agentdb:
+        return ""
+    try:
+        code_run = CODE_WORKSPACES.get_run(dispatch["codeRunId"])
+        runner_id = str(code_run.get("runnerRunId") or "")
+        if not runner_id:
+            return ""
+        conn = agentdb.connect(agentdb.default_db_path(STATE_DIR))
+        try:
+            row = agentdb.get_run(conn, runner_id)
+        finally:
+            conn.close()
+        if row and row.get("status") == "done" and row.get("head_commit"):
+            return str(row["head_commit"])
+    except Exception:
+        return ""
+    return ""
+
+
+def _orchestration_dep_base(run, task):
+    """Build a dependent task on top of its accepted predecessor when possible."""
+    deps = task.get("deps") or []
+    if not deps or not ORCHESTRATION or not CODE_WORKSPACES:
+        return ""
+    heads = []
+    dispatches = ORCHESTRATION._all_dispatches()
+    for dep_id in deps:
+        dep = ORCHESTRATION._task(dep_id)
+        if not dep or dep.get("status") != "done":
+            return ""
+        winner_id = dep.get("winnerDispatchId") or ""
+        winner = next((d for d in dispatches if d["id"] == winner_id), None)
+        head = _committed_head_for_dispatch(winner)
+        if not head:
+            return ""
+        heads.append(head)
+    if len(heads) == 1:
+        return heads[0]
+    # Several dependencies: only use a base when one accepted head already
+    # contains all the others; otherwise the task starts from the repo base.
+    workspace = CODE_WORKSPACES.get_workspace(run.get("workspaceId") or "")
+    repo = str((workspace or {}).get("path") or "")
+    if not repo:
+        return ""
+    for candidate in heads:
+        if all(subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor",
+                               other, candidate], capture_output=True,
+                              timeout=20).returncode == 0
+               for other in heads if other != candidate):
+            return candidate
+    return ""
+
+
 def _start_orchestration_worker(dispatch, base_url=""):
     if not ORCHESTRATION or not CODE_WORKSPACES:
         raise ValueError("orchestration or code workspace is not available")
@@ -2166,7 +2220,8 @@ def _start_orchestration_worker(dispatch, base_url=""):
         "providerId": dispatch.get("providerId") or run.get("providerId") or "nvidia",
         "permission": "review",
         "testCommand": dispatch.get("testCommand") or run.get("testCommand") or "",
-        "base": dispatch.get("base") or run.get("base") or "",
+        "base": (dispatch.get("base") or run.get("base") or
+                 _orchestration_dep_base(run, task)),
         "expectedPaths": dispatch.get("expectedPaths") or run.get("allowedPaths") or [],
         "timeout": dispatch.get("timeout") or run.get("timeout") or 1200,
         "env": {

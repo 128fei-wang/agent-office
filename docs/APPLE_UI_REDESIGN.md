@@ -1,6 +1,6 @@
 # Apple-style navigation and layout (1.65)
 
-Status: planned, implemented in 1.68.0. This document records the reference study and the rules the rebuild follows. It is not a claim that the product is an Apple app; it is a macOS-native feel for a local, zero-build web app.
+Status: planned, implemented in 1.69.0. This document records the reference study and the rules the rebuild follows. It is not a claim that the product is an Apple app; it is a macOS-native feel for a local, zero-build web app.
 
 ## Reference study
 
@@ -65,4 +65,4 @@ Status: planned, implemented in 1.68.0. This document records the reference stud
 - Topbar regrouped; secondary actions move into a native-feeling ⋯ menu.
 - Workbench chrome, sidebar rows, tabs, inspector, empty state, composer and modals retuned.
 - Existing pixel office, chat, terminal, orchestration and data flows unchanged.
-- Verification: static checks, 340 Python tests, 44 browser pages, 3-round clean worktree, screenshots at 1440 and 1024 wide in both themes.
+- Verification: static checks, 341 Python tests, 44 browser pages, 3-round clean worktree, screenshots at 1440 and 1024 wide in both themes.

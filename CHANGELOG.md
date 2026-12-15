@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.69.0] - 2026-12-15
+
+### Dependent tasks build on accepted predecessors
+- When a dependent task is dispatched, its new worktree starts from the accepted predecessor's committed head commit (single dependency or a head that contains all dependencies).
+- Independent/conflicting predecessors still fall back to the repository base; no silent merge is invented.
+- Added a real bridge E2E: task A creates seed.txt, task B depends on A and creates child.txt; B's diff contains only child.txt.
+
 ## [1.68.0] - 2026-12-14
 
 ### Merge accepted work into the project

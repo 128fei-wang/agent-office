@@ -803,6 +803,57 @@ class BridgeTest(unittest.TestCase):
                              code_run)
         self.request("/orchestration/runs/%s" % run_id, "DELETE")
 
+    def test_orchestration_dependent_task_uses_accepted_base(self):
+        repo = self.make_code_repo("orch-chain", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Chain Test",
+        })
+        self.assertEqual(status, 201, workspace)
+        cmd = ("if [ -f seed.txt ]; then printf 'child\\n' > child.txt; "
+               "else printf 'seed\\n' > seed.txt; fi")
+        status, run = self.request("/orchestration/runs", "POST", {
+            "objective": "dependency chain", "workspaceId": workspace["workspace"]["id"],
+            "agentCmd": cmd, "agentName": "shell", "concurrency": 2,
+        })
+        self.assertEqual(status, 201, run)
+        run_id = run["run"]["id"]
+        _, first = self.request("/orchestration/runs/%s/tasks" % run_id, "POST",
+                                {"title": "First"})
+        _, second = self.request("/orchestration/runs/%s/tasks" % run_id, "POST",
+                                 {"title": "Second", "deps": [first["task"]["id"]]})
+        self.request("/orchestration/runs/%s/start" % run_id, "POST", {})
+        deadline = time.time() + 40
+        first_state = second_state = None
+        while time.time() < deadline:
+            _, snap = self.request("/orchestration/runs/%s?diff=1" % run_id)
+            states = {row["id"]: row for row in snap["tasks"]}
+            first_state = states[first["task"]["id"]]["status"]
+            second_state = states[second["task"]["id"]]["status"]
+            if first_state == "review":
+                break
+            time.sleep(0.2)
+        self.assertEqual(first_state, "review")
+        status, accepted = self.request(
+            "/orchestration/tasks/%s/accept" % first["task"]["id"], "POST", {})
+        self.assertEqual(status, 200, accepted)
+        deadline = time.time() + 40
+        snap = None
+        while time.time() < deadline:
+            _, snap = self.request("/orchestration/runs/%s?diff=1" % run_id)
+            row = next(t for t in snap["tasks"] if t["id"] == second["task"]["id"])
+            if row["status"] in ("review", "failed"):
+                break
+            time.sleep(0.2)
+        row = next(t for t in snap["tasks"] if t["id"] == second["task"]["id"])
+        self.assertEqual(row["status"], "review", snap)
+        child_dispatch = next(d for d in snap["dispatches"]
+                              if d["taskId"] == second["task"]["id"] and d["status"] == "completed")
+        self.assertIn("child.txt", child_dispatch.get("diff") or "")
+        self.assertNotIn("seed.txt", child_dispatch.get("diff") or "")
+        self.request("/orchestration/tasks/%s/accept" % second["task"]["id"], "POST", {})
+        _, final = self.request("/orchestration/runs/%s" % run_id)
+        self.assertEqual(final["run"]["status"], "done")
+
     def test_concurrent_idempotent_mission_creates_one(self):
         key = "idem-" + uuid.uuid4().hex
         title = "Idempotent mission " + key
