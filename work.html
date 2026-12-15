@@ -1621,6 +1621,368 @@
       .er-task-option > :last-child { grid-column: 2; }
       .er-pairing-countdown { margin-left: 0; }
     }
+    /* P3-2b: multi-Run switching, broadcast routing and thread mailbox. */
+    .er-run-current {
+      margin: 0 10px 8px; padding: 8px 10px;
+      border: 1px solid var(--sess-border-soft); border-radius: 8px;
+      background: var(--sess-bg); min-width: 0;
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .er-run-current-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .er-run-current-label {
+      color: var(--sess-muted); font-size: 10px; font-weight: 650;
+      letter-spacing: .04em; text-transform: uppercase;
+    }
+    .er-run-current-badge {
+      margin-left: auto; padding: 1px 6px; border-radius: 999px;
+      background: var(--sess-blue); color: #fff;
+      font-size: 9.5px; font-weight: 700; white-space: nowrap;
+    }
+    .er-run-current-badge[hidden] { display: none !important; }
+    #erRunCurrentTitle {
+      font-size: 11.5px; font-weight: 600; color: var(--sess-text);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    #erRunCurrentId {
+      font: 10px var(--sess-mono); color: var(--sess-muted);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .er-run-switch-error {
+      margin: 0 10px 8px; padding: 7px 8px; border-radius: 7px;
+      border: 1px solid rgba(217, 54, 54, .24);
+      background: rgba(217, 54, 54, .07); color: var(--sess-red);
+      font-size: 10.5px; line-height: 1.45; overflow-wrap: anywhere;
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .er-run-switch-error[hidden] { display: none !important; }
+    .er-run-switch-error button {
+      align-self: flex-start; min-height: 24px; padding: 0 8px;
+      border: 1px solid rgba(217, 54, 54, .3); border-radius: 6px;
+      background: var(--sess-panel); color: var(--sess-red);
+      font-size: 10px; font-weight: 650;
+    }
+    .sess-run.is-switching { opacity: .62; cursor: wait; }
+    .sess-run.is-switch-failed { box-shadow: inset 2px 0 0 var(--sess-red); }
+    .sess-run-current-tag,
+    .sess-run-switch-busy,
+    .er-run-unread {
+      display: inline-flex; align-items: center; min-height: 16px;
+      padding: 0 4px; border-radius: 4px; margin-left: 4px;
+      font-size: 9px; font-weight: 700; vertical-align: 1px;
+    }
+    .sess-run-current-tag { background: var(--sess-blue); color: #fff; }
+    .sess-run-switch-busy { background: var(--sess-amber-bg); color: var(--sess-amber); }
+    .er-run-unread { background: var(--sess-blue-soft); color: var(--sess-blue); }
+    .er-run-unread.is-zero { display: none; }
+    .er-mail-toggle { display: inline-flex; align-items: center; gap: 5px; }
+    .er-unread-badge {
+      min-width: 17px; height: 17px; padding: 0 5px; border-radius: 999px;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: var(--sess-hover); color: var(--sess-muted);
+      font-size: 9.5px; font-weight: 700; line-height: 1;
+    }
+    .er-unread-badge.has-unread { background: var(--sess-blue); color: #fff; }
+    .er-composer-priority { max-width: 176px; }
+    .er-composer-priority select { max-width: 126px; }
+    #sessMessageThread,
+    #sessMessageRouteValue { width: 124px; }
+    #sessMessageRouteValue:disabled { opacity: .5; cursor: default; }
+    #sessMessageParent { max-width: 212px; }
+    #erRouteValueWrap[hidden] { display: none !important; }
+    .er-composer-receipts {
+      max-width: 880px; margin: 6px auto 0; padding: 7px 9px;
+      border: 1px solid var(--sess-border-soft); border-radius: 8px;
+      background: var(--sess-code-bg);
+      display: flex; flex-direction: column; gap: 4px;
+      max-height: 112px; overflow: auto; min-width: 0;
+    }
+    .er-composer-receipts[hidden] { display: none !important; }
+    .er-send-receipt {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px;
+      min-width: 0; font-size: 10.5px; color: var(--sess-text-2);
+      overflow-wrap: anywhere;
+    }
+    .er-send-receipt + .er-send-receipt {
+      padding-top: 4px; border-top: 1px solid var(--sess-border-soft);
+    }
+    .er-send-receipt b { font-weight: 650; color: var(--sess-text); }
+    .er-send-receipt code { font: 10px var(--sess-mono); }
+    .er-send-receipt.is-failed { color: var(--sess-red); }
+    .er-queue-filter {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px;
+      padding: 6px 10px; border-bottom: 1px solid var(--sess-border-soft);
+      background: var(--sess-bg); color: var(--sess-muted); font-size: 10px;
+    }
+    .er-queue-filter label { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+    .er-queue-filter select {
+      height: 24px; min-width: 0; max-width: 132px; padding: 0 6px;
+      border: 1px solid var(--sess-border); border-radius: 6px;
+      background: var(--sess-panel); color: var(--sess-text-2);
+      font-size: 10px; outline: 0;
+    }
+    .er-queue-filter select:focus { border-color: var(--sess-blue); }
+    .er-queue-filter input[type="checkbox"] { accent-color: var(--sess-blue); }
+    .er-queue-filter button {
+      min-height: 22px; padding: 0 7px; border: 1px solid var(--sess-border);
+      border-radius: 6px; background: var(--sess-panel); color: var(--sess-text-2);
+      font-size: 10px; font-weight: 600;
+    }
+    .er-queue-filter button:hover { border-color: var(--sess-blue); color: var(--sess-blue); }
+    .er-queue-filter-count { margin-left: auto; color: var(--sess-muted); white-space: nowrap; }
+    .er-queue-empty-filter {
+      padding: 14px 10px; color: var(--sess-muted);
+      font-size: 11px; text-align: center;
+    }
+    .er-queue-priority,
+    .er-mail-priority {
+      display: inline-flex; align-items: center; min-height: 20px; padding: 0 6px;
+      border: 1px solid var(--sess-border); border-radius: 5px;
+      background: var(--sess-bg); font-size: 10px; font-weight: 700;
+      white-space: nowrap;
+    }
+    .priority-low { color: var(--sess-muted); }
+    .priority-normal { color: var(--sess-text-2); }
+    .priority-high {
+      color: var(--sess-amber); background: var(--sess-amber-bg);
+      border-color: rgba(180, 83, 9, .3);
+    }
+    .priority-urgent {
+      color: var(--sess-red); background: rgba(217, 54, 54, .08);
+      border-color: rgba(217, 54, 54, .28);
+    }
+    .er-queue-flag {
+      display: inline-flex; align-items: center; gap: 4px;
+      color: var(--sess-blue); font-size: 10px; font-weight: 650;
+    }
+    .er-queue-flag::before {
+      content: ""; width: 6px; height: 6px; border-radius: 50%;
+      background: currentColor;
+    }
+    .er-queue-flag.is-read { color: var(--sess-muted); font-weight: 500; }
+    .er-queue-flag.is-read::before { background: transparent; border: 1px solid currentColor; }
+    .er-queue-thread {
+      display: inline-flex; align-items: center; max-width: 100%;
+      color: var(--sess-muted); font: 10px var(--sess-mono);
+      overflow-wrap: anywhere;
+    }
+    .er-mail-card {
+      width: min(920px, calc(100vw - 24px)); max-height: min(90vh, 940px);
+      padding: 16px 18px 14px; overflow: hidden;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .er-mail-head {
+      display: flex; align-items: flex-start; justify-content: space-between;
+      gap: 12px; padding-right: 28px; min-width: 0;
+    }
+    .er-mail-head h2 { margin: 2px 0 0; font-size: 17px; }
+    .er-mail-stats {
+      display: flex; align-items: baseline; gap: 10px;
+      color: var(--sess-muted); font-size: 10.5px; white-space: nowrap;
+    }
+    .er-mail-stats b { color: var(--sess-text); font-size: 14px; }
+    .er-mail-sub { margin: 0; color: var(--sess-muted); font-size: 11px; line-height: 1.5; }
+    .er-mail-current-strip {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+      padding: 7px 9px; border: 1px solid var(--sess-border-soft);
+      border-radius: 8px; background: var(--sess-code-bg);
+      font-size: 11px; color: var(--sess-muted); min-width: 0;
+    }
+    .er-mail-current-strip b { color: var(--sess-text); font-weight: 600; }
+    .er-mail-current-strip code {
+      font: 10px var(--sess-mono); color: var(--sess-text-2);
+      overflow-wrap: anywhere;
+    }
+    .er-mail-section {
+      border: 1px solid var(--sess-border); border-radius: 8px;
+      overflow: hidden; min-height: 0;
+    }
+    .er-mail-section-head {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 7px;
+      padding: 7px 10px; background: var(--sess-code-bg);
+      border-bottom: 1px solid var(--sess-border-soft); font-size: 11.5px;
+    }
+    .er-mail-section-head b { font-weight: 650; }
+    .er-mail-section-head > span {
+      color: var(--sess-muted); font-size: 10.5px; margin-right: auto;
+    }
+    .er-mail-btn {
+      min-height: 25px; padding: 0 9px; border-radius: 7px;
+      border: 1px solid var(--sess-border); background: var(--sess-bg);
+      color: var(--sess-text-2); font-size: 10.5px; font-weight: 600;
+    }
+    .er-mail-btn:hover:not(:disabled) { border-color: var(--sess-blue); color: var(--sess-blue); }
+    .er-mail-btn.primary { color: var(--sess-blue); border-color: rgba(10, 132, 255, .3); }
+    .er-mail-btn.danger { color: var(--sess-red); border-color: rgba(217, 54, 54, .28); }
+    .er-mail-btn:disabled { opacity: .52; cursor: default; }
+    .er-mail-btn[aria-busy="true"] { cursor: wait; }
+    .er-mail-run-list {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px; padding: 8px; max-height: 168px; overflow: auto;
+    }
+    .er-mail-run {
+      min-width: 0; display: flex; flex-direction: column; gap: 3px;
+      padding: 8px 9px; border: 1px solid var(--sess-border-soft);
+      border-radius: 7px; background: var(--sess-panel); text-align: left;
+    }
+    .er-mail-run:hover:not(:disabled) {
+      border-color: var(--sess-blue); background: var(--sess-hover);
+    }
+    .er-mail-run.is-current { border-left: 3px solid var(--sess-blue); }
+    .er-mail-run.is-active { background: var(--sess-selected); }
+    .er-mail-run:disabled { opacity: .58; cursor: wait; }
+    .er-mail-run-top { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; }
+    .er-mail-run-title {
+      font-size: 11px; font-weight: 600; color: var(--sess-text);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+    }
+    .er-mail-run-meta {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 3px 6px;
+      color: var(--sess-muted); font-size: 10px; min-width: 0;
+    }
+    .er-mail-run-meta code { font: 10px var(--sess-mono); overflow-wrap: anywhere; }
+    .er-mail-filters {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+      padding: 8px 10px; border-bottom: 1px solid var(--sess-border-soft);
+      background: var(--sess-panel); color: var(--sess-muted); font-size: 10.5px;
+    }
+    .er-mail-filters label {
+      display: flex; align-items: center; gap: 4px; min-width: 0;
+    }
+    .er-mail-filters select {
+      height: 25px; max-width: 170px; min-width: 0; padding: 0 6px;
+      border: 1px solid var(--sess-border); border-radius: 6px;
+      background: var(--sess-bg); color: var(--sess-text-2); font-size: 10.5px;
+    }
+    .er-mail-filters select:focus { border-color: var(--sess-blue); }
+    .er-mail-filters input[type="checkbox"] { accent-color: var(--sess-blue); }
+    .er-mail-error,
+    .er-mail-notice {
+      margin: 0; padding: 7px 9px; border-radius: 7px;
+      font-size: 11px; line-height: 1.45; overflow-wrap: anywhere;
+      display: flex; align-items: center; flex-wrap: wrap; gap: 7px;
+    }
+    .er-mail-error {
+      background: rgba(217, 54, 54, .08); color: var(--sess-red);
+      border: 1px solid rgba(217, 54, 54, .22);
+    }
+    .er-mail-notice {
+      background: var(--sess-blue-soft); color: var(--sess-text-2);
+      border: 1px solid rgba(10, 132, 255, .2);
+    }
+    .er-mail-error[hidden],
+    .er-mail-notice[hidden] { display: none !important; }
+    .er-mail-summary-row {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; padding: 7px 10px; border-bottom: 1px solid var(--sess-border-soft);
+      background: var(--sess-panel); color: var(--sess-muted); font-size: 10.5px;
+    }
+    .er-mail-body {
+      min-height: 170px; max-height: 42vh; overflow: auto; padding: 9px;
+      display: flex; flex-direction: column; gap: 9px;
+    }
+    .er-mail-thread-list { display: flex; flex-wrap: wrap; gap: 6px; }
+    .er-mail-thread-card {
+      flex: 1 1 220px; min-width: 170px; padding: 8px 9px;
+      border: 1px solid var(--sess-border-soft); border-radius: 7px;
+      background: var(--sess-code-bg); display: flex; flex-direction: column; gap: 5px;
+    }
+    .er-mail-thread-card.is-unread {
+      border-color: rgba(10, 132, 255, .32); background: var(--sess-blue-soft);
+    }
+    .er-mail-thread-head {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+      font-size: 10.5px; min-width: 0;
+    }
+    .er-mail-thread-head code {
+      font: 10px var(--sess-mono); color: var(--sess-text-2);
+      overflow-wrap: anywhere; cursor: pointer;
+    }
+    .er-mail-thread-head code:hover { color: var(--sess-blue); text-decoration: underline; }
+    .er-mail-thread-meta {
+      color: var(--sess-muted); font-size: 10px; line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+    .er-mail-group {
+      border: 1px solid var(--sess-border-soft); border-radius: 8px; overflow: hidden;
+    }
+    .er-mail-group-head {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+      padding: 6px 9px; background: var(--sess-code-bg);
+      border-bottom: 1px solid var(--sess-border-soft);
+      color: var(--sess-muted); font-size: 10.5px;
+    }
+    .er-mail-group-head code {
+      font: 10px var(--sess-mono); color: var(--sess-text-2);
+      overflow-wrap: anywhere;
+    }
+    .er-mail-message {
+      display: flex; flex-direction: column; gap: 5px;
+      padding: 9px 10px; border-left: 3px solid var(--sess-border);
+      background: var(--sess-panel); min-width: 0;
+    }
+    .er-mail-message + .er-mail-message {
+      border-top: 1px solid var(--sess-border-soft);
+    }
+    .er-mail-message.is-unread { border-left-color: var(--sess-blue); }
+    .er-mail-message.is-read { opacity: .88; }
+    .er-mail-message[aria-busy="true"] { background: var(--sess-code-bg); }
+    .er-mail-message-head {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+      color: var(--sess-muted); font-size: 10.5px; min-width: 0;
+    }
+    .er-mail-message-head b { color: var(--sess-text); font-weight: 650; }
+    .er-mail-status {
+      display: inline-flex; align-items: center; min-height: 20px; padding: 0 6px;
+      border: 1px solid var(--sess-border); border-radius: 5px;
+      background: var(--sess-bg); color: var(--sess-text-2);
+      font-size: 10px; font-weight: 650; white-space: nowrap;
+    }
+    .er-mail-status.is-queued { background: var(--sess-amber-bg); color: var(--sess-amber); }
+    .er-mail-status.is-delivering { background: var(--sess-blue-soft); color: var(--sess-blue); }
+    .er-mail-status.is-delivered { background: rgba(31, 157, 85, .1); color: var(--sess-green); }
+    .er-mail-status.is-failed { background: rgba(217, 54, 54, .09); color: var(--sess-red); }
+    .er-mail-status.is-cancelled { color: var(--sess-muted); }
+    .er-mail-text {
+      white-space: pre-wrap; overflow-wrap: anywhere;
+      color: var(--sess-text); font-size: 12px; line-height: 1.5;
+    }
+    .er-mail-meta {
+      display: flex; flex-wrap: wrap; gap: 4px 8px;
+      color: var(--sess-muted); font-size: 10px; overflow-wrap: anywhere;
+    }
+    .er-mail-meta code { font: 10px var(--sess-mono); overflow-wrap: anywhere; }
+    .er-mail-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .er-mail-empty,
+    .er-mail-loading {
+      padding: 26px 12px; text-align: center; color: var(--sess-muted);
+      font-size: 11.5px; line-height: 1.6;
+    }
+    .er-mail-empty .er-mail-btn { margin-top: 7px; }
+    @media (max-width: 760px) {
+      .er-composer-priority { flex: 1 1 100%; max-width: none; }
+      .er-composer-priority select { flex: 1; max-width: none; }
+      #sessMessageThread,
+      #sessMessageRouteValue,
+      #sessMessageParent { flex: 1; width: auto; max-width: none; }
+      .er-queue-filter label { flex: 1 1 calc(50% - 8px); }
+      .er-queue-filter select { flex: 1; max-width: none; }
+      .er-queue-filter button { flex: 1 1 100%; }
+      .er-queue-filter-count { flex-basis: 100%; margin-left: 0; }
+      .er-mail-card {
+        width: calc(100vw - 12px); height: calc(100vh - 12px);
+        max-height: calc(100vh - 12px); padding: 13px 11px 11px;
+        border-radius: 10px;
+      }
+      .er-mail-head { flex-direction: column; gap: 5px; }
+      .er-mail-head h2 { font-size: 16px; }
+      .er-mail-run-list { grid-template-columns: minmax(0, 1fr); max-height: 156px; }
+      .er-mail-filters label { flex: 1 1 100%; }
+      .er-mail-filters select { flex: 1; max-width: none; }
+      .er-mail-filters .er-mail-btn { flex: 1 1 100%; }
+      .er-mail-body { max-height: 36vh; padding: 7px; }
+      .er-mail-message-head { align-items: flex-start; }
+      .er-mail-actions .er-mail-btn { flex: 1 1 auto; }
+    }
   </style>
 </head>
 <body class="sess-body">
@@ -1658,6 +2020,18 @@
           <span aria-hidden="true">⌕</span>
           <input id="sessSearch" type="search" autocomplete="off" placeholder="搜索" aria-label="搜索会话" />
         </label>
+        <div class="er-run-current" id="erRunCurrent" aria-live="polite">
+          <div class="er-run-current-head">
+            <span class="er-run-current-label">当前 Run</span>
+            <span class="er-run-current-badge" id="erRunCurrentUnread" hidden>未读 0</span>
+          </div>
+          <b id="erRunCurrentTitle">正在读取…</b>
+          <code id="erRunCurrentId">—</code>
+        </div>
+        <div class="er-run-switch-error" id="erRunSwitchError" role="alert" hidden>
+          <span id="erRunSwitchErrorText"></span>
+          <button type="button" id="erRunSwitchRetry" hidden>重试切换</button>
+        </div>
         <div class="sess-side-label">
           <span>运行</span>
           <button type="button" id="sessNewRun" title="新建运行" aria-label="新建运行">＋</button>
@@ -1679,6 +2053,11 @@
             <em id="sessSubtitle"></em>
           </div>
           <div class="sess-head-actions">
+            <button type="button" class="sess-head-btn er-mail-toggle" id="erMailboxToggle"
+                    aria-haspopup="dialog" aria-controls="sessMailboxModal"
+                    title="邮箱、线程与多 Run 切换">邮箱
+              <span class="er-unread-badge" id="erMailboxUnreadBadge" data-er-mail-count>0</span>
+            </button>
             <span class="sess-perm-pill er-route-pill" id="sessRunRouting" hidden></span>
             <span class="sess-perm-pill" id="sessRunPermission" hidden></span>
             <span class="sess-pill" id="sessRunStatus" hidden>—</span>
@@ -1711,6 +2090,15 @@
                 <option value="coordinator">协调者</option>
               </select>
             </label>
+            <label class="er-composer-target er-composer-priority" for="sessMessagePriority">
+              <span>优先级</span>
+              <select id="sessMessagePriority" aria-label="消息优先级">
+                <option value="low">低 low</option>
+                <option value="normal" selected>普通 normal</option>
+                <option value="high">高 high</option>
+                <option value="urgent">紧急 urgent</option>
+              </select>
+            </label>
             <div class="er-mode-group" id="sessMessageMode" role="group" aria-label="投递方式">
               <button type="button" class="er-mode-btn" data-er-delivery-mode="queue" aria-pressed="false" title="当前轮结束后按序处理">排队</button>
               <button type="button" class="er-mode-btn" data-er-delivery-mode="immediate" aria-pressed="true" title="尽快投递；无法无打断注入时会明确显示等待">立即</button>
@@ -1738,8 +2126,40 @@
             </label>
             <span class="er-composer-effective" id="sessComposerEffective" role="status" aria-live="polite">当前生效：—</span>
           </div>
+          <div class="er-composer-routing er-composer-route-thread" id="sessComposerRouteThread">
+            <label class="er-route-field" for="sessMessageRouteKind">
+              <span>显式 route</span>
+              <select id="sessMessageRouteKind" aria-label="显式路由类型">
+                <option value="">跟随发送目标</option>
+                <option value="all">all · 全部存活 Worker</option>
+                <option value="idle">idle · 空闲或等待 Worker</option>
+                <option value="agent">agent · 按 Agent 名</option>
+                <option value="worktree">worktree · 分支或路径</option>
+              </select>
+            </label>
+            <label class="er-route-field" id="erRouteValueWrap" for="sessMessageRouteValue" hidden>
+              <span>路由值</span>
+              <input id="sessMessageRouteValue" type="text" maxlength="500"
+                     autocomplete="off" spellcheck="false" placeholder="Agent 名或 branch/path" />
+            </label>
+            <label class="er-route-field" for="sessMessageThread">
+              <span>线程</span>
+              <input id="sessMessageThread" type="text" maxlength="80"
+                     list="erThreadOptions" autocomplete="off" spellcheck="false"
+                     placeholder="留空新建" />
+              <datalist id="erThreadOptions"></datalist>
+            </label>
+            <label class="er-route-field" for="sessMessageParent">
+              <span>回复</span>
+              <select id="sessMessageParent" aria-label="回复父消息">
+                <option value="">不指定父消息</option>
+              </select>
+            </label>
+          </div>
           <p class="er-composer-feedback er-composer-error" id="sessComposerError" role="alert" hidden></p>
           <p class="er-composer-feedback er-composer-notice" id="sessComposerNotice" role="status" hidden></p>
+          <div class="er-composer-receipts" id="sessComposerReceipts"
+               role="status" aria-live="polite" hidden></div>
           <div class="sess-statusbar">
             <span class="sess-status-item"><i class="sess-dot" id="sessCoordDot"></i><b id="sessCoordAgent">协调者</b> · <span id="sessCoordStatus">待命</span></span>
             <span class="sess-status-item">Worker <b id="sessWorkerAgent">—</b></span>
@@ -2273,6 +2693,84 @@
       </div>
     </section>
   </div>
+  <div class="sess-modal" id="sessMailboxModal" hidden>
+    <div class="sess-modal-backdrop" data-er-mail-close></div>
+    <section class="sess-modal-card er-mail-card" role="dialog" aria-modal="true"
+             aria-labelledby="erMailTitle" aria-describedby="erMailDesc">
+      <button type="button" class="sess-modal-x" data-er-mail-close aria-label="关闭邮箱">×</button>
+      <div class="er-mail-head">
+        <div>
+          <span class="sess-kicker">RUN MAILBOX</span>
+          <h2 id="erMailTitle">邮箱、线程与多 Run</h2>
+        </div>
+        <div class="er-mail-stats" aria-live="polite">
+          <span>未读 <b id="erMailUnreadTotal" data-er-mail-unread>0</b></span>
+          <span>当前结果 <b id="erMailTotal">0</b></span>
+        </div>
+      </div>
+      <p class="er-mail-sub" id="erMailDesc">每个 Run 的消息、队列和已读状态独立保存；切换会同步到 bridge。</p>
+      <div class="er-mail-current-strip" aria-live="polite">
+        <span>当前 Run</span>
+        <b id="erMailCurrentTitle">正在读取…</b>
+        <code id="erMailCurrentId">—</code>
+      </div>
+      <section class="er-mail-section" aria-label="多 Run 管理">
+        <div class="er-mail-section-head">
+          <b>多 Run 管理</b>
+          <span id="erMailRunSummary">正在读取运行列表…</span>
+          <button type="button" class="er-mail-btn" id="erMailRefreshRuns">刷新 Run</button>
+        </div>
+        <div class="er-mail-error" id="erMailRunError" role="alert" hidden>
+          <span id="erMailRunErrorText"></span>
+          <button type="button" class="er-mail-btn danger" id="erMailRunRetry" hidden>重试</button>
+        </div>
+        <div class="er-mail-notice" id="erMailRunNotice" role="status" hidden></div>
+        <div class="er-mail-run-list" id="erMailRunList" aria-live="polite">
+          <div class="er-mail-empty">正在读取运行列表…</div>
+        </div>
+      </section>
+      <section class="er-mail-section" aria-label="邮箱与线程">
+        <div class="er-mail-section-head">
+          <b>邮箱 / 线程</b>
+          <span id="erMailFilterSummary">全部消息</span>
+          <button type="button" class="er-mail-btn" id="erMailRefresh">刷新邮箱</button>
+        </div>
+        <div class="er-mail-filters">
+          <label for="erMailFilterThread">线程
+            <select id="erMailFilterThread">
+              <option value="">全部线程</option>
+            </select>
+          </label>
+          <label for="erMailFilterPriority">优先级
+            <select id="erMailFilterPriority">
+              <option value="">全部</option>
+              <option value="low">low</option>
+              <option value="normal">normal</option>
+              <option value="high">high</option>
+              <option value="urgent">urgent</option>
+            </select>
+          </label>
+          <label for="erMailFilterUnread">
+            <input type="checkbox" id="erMailFilterUnread" />
+            <span>仅未读</span>
+          </label>
+          <button type="button" class="er-mail-btn" id="erMailClearFilter">清除筛选</button>
+        </div>
+        <div class="er-mail-summary-row">
+          <span id="erMailSummary">正在读取邮箱…</span>
+          <button type="button" class="er-mail-btn primary" id="erMailMarkAll" disabled>全部已读</button>
+        </div>
+        <div class="er-mail-error" id="erMailError" role="alert" hidden>
+          <span id="erMailErrorText"></span>
+          <button type="button" class="er-mail-btn danger" id="erMailRetry" hidden>重试</button>
+        </div>
+        <div class="er-mail-notice" id="erMailNotice" role="status" hidden></div>
+        <div class="er-mail-body" id="erMailBody" aria-live="polite">
+          <div class="er-mail-loading">正在读取邮箱…</div>
+        </div>
+      </section>
+    </section>
+  </div>
   <div class="sess-toast" id="sessToast" role="status" aria-live="polite" hidden></div>
   <script id="sessPermissionUiScript">
   /* P2-6c UI enhancement: permission modes, elevated gates, waiting badges and explicit push confirmation. */
@@ -2306,6 +2804,12 @@
       queue: "排队",
       immediate: "立即",
       interrupt: "打断"
+    };
+    const PRIORITY_LABELS = {
+      low: "低",
+      normal: "普通",
+      high: "高",
+      urgent: "紧急"
     };
     const MESSAGE_STATUS_LABELS = {
       queued: "等待投递",
@@ -2358,6 +2862,11 @@
       gateUi: {},
       queueUi: {},
       queueUiFocus: "",
+      queueFilter: {
+        threadId: "",
+        unreadOnly: false,
+        priority: ""
+      },
       newRun: {
         coordinatorProviderId: "",
         coordinatorModel: "",
@@ -2378,7 +2887,8 @@
         error: "",
         providerId: "",
         model: "",
-        effort: ""
+        effort: "",
+        error: ""
       },
       retry: {
         open: false,
@@ -3286,10 +3796,25 @@
       return rows;
     }
 
+    function routeTargetLabel(target) {
+      const raw = text(target);
+      if (raw === "@all") return "全部存活 Worker";
+      if (raw === "@idle") return "空闲或等待 Worker";
+      if (raw.indexOf("@agent:") === 0) return "Agent · " + raw.slice(7);
+      if (raw.indexOf("@worktree:") === 0) return "Worktree · " + raw.slice(10);
+      return raw;
+    }
+
     function composerTargetInfo(runId, target) {
       const tr = activeTranscript();
       if (!target || target === "coordinator") {
         return { value: "coordinator", label: "协调者", worker: null };
+      }
+      if (text(target).charAt(0) === "@") {
+        return {
+          value: target, label: routeTargetLabel(target),
+          worker: null, route: true
+        };
       }
       const worker = uniqueComposerWorkers(tr).find(function (row) {
         return row.id === target;
@@ -3310,6 +3835,21 @@
     function composerHint(target, mode) {
       const info = composerTargetInfo(S.composer.runId, target);
       if (!activeRun()) return "先选择一个会话";
+      if (info.route) {
+        if (target === "@all") {
+          return "群发到当前 Run 所有存活 Worker，终态目标自动排除";
+        }
+        if (target === "@idle") {
+          return "只发送给当前 Run 空闲或等待输入的存活 Worker";
+        }
+        if (text(target).indexOf("@agent:") === 0) {
+          return "按 Agent 名称匹配当前 Run 内的存活 Worker";
+        }
+        if (text(target).indexOf("@worktree:") === 0) {
+          return "按分支或 worktree 路径匹配当前 Run 内的存活 Worker";
+        }
+        return "按路由选择器群发，无匹配时会明确报错";
+      }
       if (!info.worker) {
         if (mode === "queue") return "协调者当前轮结束后按序处理";
         if (mode === "interrupt") return "停止协调者当前轮并立即处理新指令";
@@ -3368,6 +3908,41 @@
               (status ? " · " + status : "")
           };
         }));
+        options.push({
+          value: "@all", label: "群发 · 全部存活 Worker"
+        });
+        options.push({
+          value: "@idle", label: "群发 · 空闲或等待 Worker"
+        });
+        const seenAgents = {};
+        workers.forEach(function (worker) {
+          const name = text(worker.agentName).trim();
+          if (!name || seenAgents[name.toLowerCase()]) return;
+          seenAgents[name.toLowerCase()] = true;
+          options.push({
+            value: "@agent:" + name,
+            label: "群发 · Agent · " + name
+          });
+        });
+        const seenWorktrees = {};
+        workers.forEach(function (worker) {
+          const value = text(worker.branch || worker.worktree).trim();
+          if (!value || seenWorktrees[value]) return;
+          seenWorktrees[value] = true;
+          options.push({
+            value: "@worktree:" + value,
+            label: "群发 · Worktree · " + value
+          });
+        });
+        if (S.composer.target && S.composer.target.charAt(0) === "@" &&
+            !options.some(function (option) {
+              return option.value === S.composer.target;
+            })) {
+          options.push({
+            value: S.composer.target,
+            label: "群发 · " + S.composer.target
+          });
+        }
         const signature = JSON.stringify(options);
         if (targetSelect.dataset.erOptions !== signature) {
           targetSelect.innerHTML = options.map(function (option) {
@@ -3399,6 +3974,14 @@
       }
       if (hint) {
         let nextHint = composerHint(S.composer.target, S.composer.mode);
+        const routeKind = $("sessMessageRouteKind");
+        const routeValue = $("sessMessageRouteValue");
+        if (routeKind && routeKind.value) {
+          nextHint = "显式 route · " + routeKind.value +
+            (routeValue && routeValue.value.trim()
+              ? ":" + routeValue.value.trim() : "") +
+            " · 按后端匹配结果逐目标返回回执";
+        }
         const routeLabel = composerRouteLabel();
         if (routeLabel) {
           nextHint += " · 本次 " + routeLabel +
@@ -3408,10 +3991,16 @@
       }
       if (input) {
         const info = composerTargetInfo(runId, S.composer.target);
-        const label = info.worker ? ("Worker · " + (info.worker.agentName || info.worker.id)) : "协调者";
-        const placeholder = info.worker
-          ? ("给 " + label + " 发消息… 排队、立即或打断")
-          : "给协调者发消息… 继续、改变方向或提问";
+        const label = info.route
+          ? ("群发 · " + info.label)
+          : (info.worker
+            ? ("Worker · " + (info.worker.agentName || info.worker.id))
+            : "协调者");
+        const placeholder = info.route
+          ? ("给 " + label + " 发消息… 群发与逐目标回执")
+          : (info.worker
+            ? ("给 " + label + " 发消息… 排队、立即或打断")
+            : "给协调者发消息… 继续、改变方向或提问");
         if (input.placeholder !== placeholder && !S.composer.sending) {
           input.placeholder = placeholder;
         }
@@ -3436,8 +4025,9 @@
       S.composer.pending = null;
     }
 
-    function composerRequestId(runId, target, mode, messageText, route) {
-      const key = [runId, target, mode, composerRouteKey(route || {}), messageText]
+    function composerRequestId(runId, target, mode, messageText, route, extra) {
+      const key = [runId, target, mode, composerRouteKey(route || {}), messageText,
+        JSON.stringify(extra || {})]
         .join("\u0000");
       if (!S.composer.pending || S.composer.pending.key !== key) {
         S.composer.pending = {
@@ -3523,7 +4113,25 @@
         return base + (extras.length ? " · " + extras.join(" · ") : "");
       }
       if (data.idempotent || data.action === "replayed") {
-        return "已确认（幂等重放，未重复入队）";
+        const replayed = Number(data.count || (data.messages || []).length || 0);
+        return replayed > 1
+          ? "已确认（幂等重放 " + replayed + " 个目标，未重复入队）"
+          : "已确认（幂等重放，未重复入队）";
+      }
+      if (Array.isArray(data.deliveries) && data.deliveries.length) {
+        const total = Number(data.count || data.deliveries.length);
+        const failed = Number(
+          data.partialFailures ||
+          data.deliveries.filter(function (row) {
+            return row && row.ok === false;
+          }).length);
+        const succeeded = Math.max(0, total - failed);
+        if (total > 1 || failed) {
+          return failed
+            ? "部分投递失败：成功 " + succeeded + " / " + total +
+              "，逐目标结果见回执"
+            : "已向 " + total + " 个目标投递，逐目标回执见下方";
+        }
       }
       const message = data.message || data.queueMessage || {};
       const status = text(data.status || message.status);
@@ -3547,6 +4155,27 @@
           : "已投递");
       }
       return appendRoute("已提交");
+    }
+
+    function sendErrorNotice(data, status) {
+      const payload = data || {};
+      let message = formatError({
+        payload: payload,
+        status: status || "",
+        message: payload.error || payload.message || "发送失败"
+      });
+      if (payload.code === "route_no_match") {
+        const info = payload.route || payload.details || {};
+        const selector = text(info.selector || info.value);
+        const excluded = Array.isArray(info.excludedTargetIds)
+          ? info.excludedTargetIds.length : 0;
+        message += " · 路由 " + (selector || "未知选择器") +
+          " 没有匹配任何存活 Worker";
+        if (excluded) {
+          message += "（已排除终态目标 " + excluded + " 个）";
+        }
+      }
+      return message;
     }
 
     if (nativeFetch) {
@@ -3632,23 +4261,40 @@
             const messageText = text(
               payload.text || payload.body || payload.message).trim();
             const route = composerRoute();
+            const p32 = window.__agentOfficeMultiRun;
+            const extra = p32 && typeof p32.composerEnvelope === "function"
+              ? p32.composerEnvelope() : {};
+            const requestTarget = extra && extra.route
+              ? ("route:" + JSON.stringify(extra.route)) : target;
             const requestId = composerRequestId(
-              runId, target, mode, messageText, route);
+              runId, requestTarget, mode, messageText, route, extra);
             const unified = Object.assign({}, payload, {
-              target: target,
               mode: mode,
               text: messageText,
               createdBy: "user",
-              requestId: requestId
+              requestId: requestId,
+              priority: extra && extra.priority || "normal"
             });
-            if (target !== "coordinator") unified.dispatchId = target;
+            if (extra && extra.route) {
+              unified.route = extra.route;
+            } else {
+              unified.target = target;
+              if (target !== "coordinator" && target.charAt(0) !== "@") {
+                unified.dispatchId = target;
+              }
+            }
+            if (extra && extra.threadId) unified.threadId = extra.threadId;
+            if (extra && extra.parentMessageId) {
+              unified.parentMessageId = extra.parentMessageId;
+            }
             if (route.providerId) unified.providerId = route.providerId;
             if (route.model) unified.model = route.model;
             if (route.effort) unified.effort = route.effort;
             nextInit = writeJsonBody(nextInit, unified);
             composerSend = {
               runId: runId, target: target, mode: mode,
-              text: messageText, requestId: requestId, route: route
+              text: messageText, requestId: requestId, route: route,
+              extra: extra || {}
             };
           }
         }
@@ -3658,6 +4304,14 @@
           if (newRunRequest) {
             if (res && res.ok) {
               resetNewRunRouteState();
+              res.clone().json().then(function (data) {
+                const created = data && data.run && data.run.id;
+                const p32 = window.__agentOfficeMultiRun;
+                if (created && p32 &&
+                    typeof p32.registerCreatedRun === "function") {
+                  p32.registerCreatedRun(created);
+                }
+              }).catch(function () {});
             } else {
               res.clone().json().then(function (data) {
                 S.newRun.error = workspaceProviderError(
@@ -3676,15 +4330,20 @@
               if (res && res.ok) {
                 S.composer.error = "";
                 S.composer.notice = sendSuccessNotice(data || {});
+                const p32 = window.__agentOfficeMultiRun;
+                if (p32 && typeof p32.applySendSuccess === "function") {
+                  p32.applySendSuccess(composerSend.runId, data || {});
+                }
                 S.composer.pending = null;
                 clearComposerRoute();
               } else {
                 S.composer.notice = "";
-                S.composer.error = formatError({
-                  payload: data || {},
-                  status: res && res.status || "",
-                  message: (data && (data.error || data.message)) || "发送失败"
-                });
+                S.composer.error = sendErrorNotice(
+                  data || {}, res && res.status || "");
+                const p32 = window.__agentOfficeMultiRun;
+                if (p32 && typeof p32.applySendFailure === "function") {
+                  p32.applySendFailure(composerSend.runId, data || {});
+                }
                 S.composer.pending = null;
               }
               renderComposerFeedback();
@@ -3782,6 +4441,8 @@
       enhanceChanges();
       syncPermissionCapabilities();
     }
+    S.scheduleEnhance = scheduleEnhance;
+    S.enhanceAll = enhanceAll;
 
     function enhanceRunRouting(run) {
       const pill = $("sessRunRouting");
@@ -4598,6 +5259,41 @@
       });
     }
 
+    function normalizeMessagePriority(value) {
+      const raw = text(value).trim().toLowerCase();
+      return ["low", "normal", "high", "urgent"].indexOf(raw) >= 0
+        ? raw : "normal";
+    }
+
+    function messagePriorityLabel(value) {
+      const priority = normalizeMessagePriority(value);
+      return (PRIORITY_LABELS[priority] || priority) + " · " + priority;
+    }
+
+    function queueFilterState() {
+      const raw = S.queueFilter || {};
+      return {
+        threadId: text(raw.threadId),
+        unreadOnly: !!raw.unreadOnly,
+        priority: raw.priority ? normalizeMessagePriority(raw.priority) : ""
+      };
+    }
+
+    function queueFilteredRows(allRows) {
+      const filter = queueFilterState();
+      return (allRows || []).filter(function (row) {
+        const threadId = text(row.threadId || row.thread_id || "");
+        const priority = normalizeMessagePriority(row.priority);
+        const hasReadState = hasOwn(row, "read") || hasOwn(row, "unread");
+        const unread = hasOwn(row, "unread")
+          ? !!row.unread : !row.read;
+        if (filter.threadId && threadId !== filter.threadId) return false;
+        if (filter.priority && priority !== filter.priority) return false;
+        if (filter.unreadOnly && hasReadState && !unread) return false;
+        return true;
+      });
+    }
+
     function queueTargetLabel(tr, target, fallback) {
       if (!target || target === "coordinator") return "协调者";
       const worker = ((tr && tr.workers) || []).find(function (row) {
@@ -4658,6 +5354,13 @@
       const queued = status === "queued";
       const editing = queued && !!ui.editing;
       const busy = text(ui.busy);
+      const priority = normalizeMessagePriority(message.priority);
+      const threadId = text(message.threadId || message.thread_id || "");
+      const parentId = text(
+        message.parentMessageId || message.parentMessage || "");
+      const hasReadState = hasOwn(message, "read") || hasOwn(message, "unread");
+      const unread = hasOwn(message, "unread")
+        ? !!message.unread : !message.read;
       const targetLabel = queueTargetLabel(
         tr, message.target, message.targetLabel);
       const creator = message.createdBy === "user" ? "用户" :
@@ -4667,7 +5370,11 @@
       parts.push('<div class="er-queue-item" data-er-queue-item="' + esc(id) +
         '" data-queue-id="' + esc(id) + '" data-queue-target="' + esc(message.target || "coordinator") +
         '" data-queue-mode="' + esc(mode) + '" data-queue-status="' + esc(status) +
-        '" data-queue-order="' + esc(message.order || 0) +
+        '" data-queue-priority="' + esc(priority) +
+        '" data-queue-thread="' + esc(threadId) + '"' +
+        (hasReadState
+          ? ' data-queue-read="' + (unread ? "unread" : "read") + '"' : "") +
+        ' data-queue-order="' + esc(message.order || 0) +
         '" data-queue-target-label="' + esc(targetLabel) + '"' +
         (busy ? ' aria-busy="true"' : "") + '>');
       parts.push('<div class="er-queue-head">' +
@@ -4676,6 +5383,17 @@
         esc(deliveryModeLabel(mode)) + '</span>' +
         '<span class="er-queue-status is-' + esc(status) + '" data-er-queue-status>' +
         esc(messageStatusLabel(status)) + '</span>' +
+        '<span class="er-queue-priority priority-' + esc(priority) +
+        '" data-er-queue-priority>' + esc(messagePriorityLabel(priority)) + '</span>' +
+        (hasReadState
+          ? '<span class="er-queue-flag ' + (unread ? "is-unread" : "is-read") +
+            '" data-er-queue-read="' + (unread ? "unread" : "read") + '">' +
+            (unread ? "未读" : "已读") + '</span>'
+          : "") +
+        (threadId
+          ? '<span class="er-queue-thread" data-er-queue-thread>线程 ' +
+            esc(threadId) + '</span>'
+          : "") +
         (message.keepOpen
           ? '<span class="sess-chip er-keepopen-chip">keep-open · 延续上下文</span>'
           : "") +
@@ -4700,6 +5418,7 @@
       meta.push("来自 " + creator);
       if (message.createdAt) meta.push(formatTime(message.createdAt));
       if (message.editedAt) meta.push("已编辑 " + formatTime(message.editedAt));
+      if (parentId) meta.push("回复 " + parentId);
       if (message.forwardedFromTarget) {
         meta.push("由 " + message.forwardedFromTarget + " 顺序转交");
       }
@@ -4758,39 +5477,87 @@
       return parts.join("");
     }
 
-    function queueStackHTML(tr, rows, groups) {
+    function queueStackHTML(tr, rows, groups, allRows) {
+      const all = Array.isArray(allRows) ? allRows : rows;
+      const filter = queueFilterState();
       const pending = rows.filter(function (row) {
         return row.status === "queued" || row.status === "delivering";
       }).length;
       const delivered = rows.filter(function (row) {
         return row.status === "delivered";
       }).length;
+      const threads = [];
+      all.forEach(function (row) {
+        const threadId = text(row.threadId || row.thread_id || "");
+        if (threadId && threads.indexOf(threadId) < 0) threads.push(threadId);
+      });
+      if (filter.threadId && threads.indexOf(filter.threadId) < 0) {
+        threads.push(filter.threadId);
+      }
       const parts = [];
       parts.push('<div class="er-queue-panel">' +
         '<div class="er-queue-panel-head">消息队列' +
-        '<span>' + esc(rows.length) + ' 条 · 待处理 ' + esc(pending) +
+        '<span>' + esc(rows.length) +
+        (rows.length !== all.length ? " / " + esc(all.length) : "") +
+        ' 条 · 待处理 ' + esc(pending) +
         ' · 已投递 ' + esc(delivered) + '</span></div>');
-      groups.forEach(function (group) {
-        const groupPending = group.rows.filter(function (row) {
-          return row.status === "queued" || row.status === "delivering";
-        }).length;
-        parts.push('<div class="er-queue-group" data-er-queue-group="' +
-          esc(group.target) + '">' +
-          '<div class="er-queue-group-head"><b>发送给 ' + esc(group.label) + '</b>' +
-          '<span>' + esc(group.rows.length) + ' 条 · 待处理 ' +
-          esc(groupPending) + '</span></div>' +
-          group.rows.map(function (row) {
-            return queueItemHTML(tr, row);
-          }).join("") +
-          '</div>');
-      });
+      parts.push('<div class="er-queue-filter" aria-label="队列筛选">' +
+        '<label for="erQueueThreadFilter">线程' +
+        '<select id="erQueueThreadFilter">' +
+        '<option value="">全部线程</option>' +
+        threads.map(function (threadId) {
+          return '<option value="' + esc(threadId) + '"' +
+            (filter.threadId === threadId ? " selected" : "") + '>' +
+            esc(threadId) + '</option>';
+        }).join("") +
+        '</select></label>' +
+        '<label for="erQueuePriorityFilter">优先级' +
+        '<select id="erQueuePriorityFilter">' +
+        '<option value="">全部</option>' +
+        ["low", "normal", "high", "urgent"].map(function (priority) {
+          return '<option value="' + priority + '"' +
+            (filter.priority === priority ? " selected" : "") + '>' +
+            esc(priority) + '</option>';
+        }).join("") +
+        '</select></label>' +
+        '<label for="erQueueUnreadFilter">' +
+        '<input type="checkbox" id="erQueueUnreadFilter"' +
+        (filter.unreadOnly ? " checked" : "") + ' />' +
+        '<span>仅未读</span></label>' +
+        '<button type="button" id="erQueueClearFilter">清除筛选</button>' +
+        '<span class="er-queue-filter-count">显示 ' + esc(rows.length) +
+        ' / ' + esc(all.length) + '</span></div>');
+      if (!rows.length) {
+        parts.push('<div class="er-queue-empty-filter">' +
+          '当前筛选没有队列消息。</div>');
+      } else {
+        groups.forEach(function (group) {
+          const groupPending = group.rows.filter(function (row) {
+            return row.status === "queued" || row.status === "delivering";
+          }).length;
+          parts.push('<div class="er-queue-group" data-er-queue-group="' +
+            esc(group.target) + '">' +
+            '<div class="er-queue-group-head"><b>发送给 ' + esc(group.label) + '</b>' +
+            '<span>' + esc(group.rows.length) + ' 条 · 待处理 ' +
+            esc(groupPending) + '</span></div>' +
+            group.rows.map(function (row) {
+              return queueItemHTML(tr, row);
+            }).join("") +
+            '</div>');
+        });
+      }
       parts.push('</div>');
       return parts.join("");
     }
 
-    function queueSignature(tr, groups) {
+    function queueSignature(tr, groups, allRows) {
+      const filter = queueFilterState();
       return JSON.stringify({
         run: tr && tr.run && tr.run.id || "",
+        filter: filter,
+        allRows: (allRows || []).map(function (row) {
+          return [row.id, row.threadId, row.priority, row.read, row.unread];
+        }),
         groups: groups.map(function (group) {
           return {
             target: group.target,
@@ -4804,6 +5571,8 @@
                 row.deliveryAction, row.deferredReason, row.blockedReason,
                 row.error, row.keepOpen, row.forwardedFromTarget,
                 row.providerId, row.model, row.effort,
+                row.priority, row.threadId, row.parentMessageId,
+                row.read, row.unread,
                 ui.editing || false, ui.draft || "", ui.busy || "",
                 ui.error || ""
               ];
@@ -4816,21 +5585,22 @@
     function enhanceQueue(inner, tr, box) {
       if (!inner) return;
       let stack = inner.querySelector(".er-queue-stack");
-      const rows = queueRows(tr);
-      if (!rows.length) {
+      const allRows = queueRows(tr);
+      if (!allRows.length) {
         if (stack) stack.remove();
         return;
       }
+      const rows = queueFilteredRows(allRows);
       const groups = queueGroups(tr, rows);
       if (!stack) {
         stack = document.createElement("div");
         stack.className = "er-queue-stack";
       }
-      const sig = queueSignature(tr, groups);
+      const sig = queueSignature(tr, groups, allRows);
       if (stack.dataset.erQueueSig !== sig || !stack.innerHTML) {
         const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
         stack.dataset.erQueueSig = sig;
-        stack.innerHTML = queueStackHTML(tr, rows, groups);
+        stack.innerHTML = queueStackHTML(tr, rows, groups, allRows);
         if (nearBottom) box.scrollTop = box.scrollHeight;
       }
       const gateStack = inner.querySelector(".er-gate-stack");
@@ -11662,6 +12432,1577 @@
       if (S.retry && S.retry.open) syncRetryHostControl(false);
     }, 400);
     loadHostReference();
+  })();
+  </script>
+  <script id="sessMultiRunMailboxUiScript">
+  /* P3-2b UI: persisted multi-Run switching, routed sends, priorities, threads and mailbox read state. */
+  (function () {
+    "use strict";
+
+    const S = window.__agentOfficeSessionUi;
+    if (!S) return;
+    const $ = function (id) { return document.getElementById(id); };
+    const PRIORITIES = ["low", "normal", "high", "urgent"];
+    const STATUS_LABELS = {
+      queued: "等待投递",
+      delivering: "投递中",
+      delivered: "已投递",
+      cancelled: "已撤回",
+      failed: "投递失败"
+    };
+    const MODE_LABELS = { queue: "排队", immediate: "立即", interrupt: "打断" };
+    const PRIORITY_LABELS = { low: "低", normal: "普通", high: "高", urgent: "紧急" };
+    const RUN_STATUS_LABELS = {
+      running: "运行中", ready: "待命", paused: "已暂停", done: "已完成",
+      failed: "失败", queued: "排队中", starting: "启动中"
+    };
+    const P = {
+      initialUrlRun: (function () {
+        try {
+          return text(new URLSearchParams(window.location.search).get("run"));
+        } catch (err) {
+          return "";
+        }
+      })(),
+      serverCurrentRunId: "",
+      activeRunId: "",
+      unreadByRun: {},
+      runSwitching: "",
+      runError: "",
+      runNotice: "",
+      lastFailedRun: "",
+      bypassRunSwitch: "",
+      initStarted: false,
+      initDone: false,
+      initRetryTimer: 0,
+      modalOpen: false,
+      runsLoading: false,
+      unreadRefreshing: false,
+      unreadQueued: false,
+      mailbox: {
+        runId: "",
+        messages: [],
+        threads: [],
+        unreadCount: 0,
+        filteredUnreadCount: 0,
+        loading: false,
+        loaded: false,
+        error: "",
+        notice: "",
+        reqSeq: 0
+      },
+      filters: { threadId: "", unreadOnly: false, priority: "" },
+      readBusy: "",
+      readError: "",
+      readNotice: "",
+      readFailed: null,
+      receipts: [],
+      receiptsRunId: "",
+      composerRunId: "",
+      parentOptionsSig: "",
+      lastAppliedRun: ""
+    };
+    window.__agentOfficeMultiRun = P;
+
+    function esc(value) {
+      return String(value == null ? "" : value)
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+
+    function text(value) {
+      return value == null ? "" : String(value);
+    }
+
+    function formatError(err) {
+      const payload = (err && err.payload) || {};
+      const message = text(
+        payload.error || payload.message || (err && err.message) || err || "未知错误");
+      const code = text(payload.code || (err && err.code) || "");
+      const status = payload.status || (err && err.status) || "";
+      if (code && status) return code + " (" + status + ")：" + message;
+      if (code) return code + "：" + message;
+      if (status) return "HTTP " + status + "：" + message;
+      return message;
+    }
+
+    function formatTime(iso) {
+      if (!iso) return "";
+      const ts = Date.parse(iso);
+      if (!ts) return text(iso);
+      try {
+        return new Date(ts).toLocaleString("zh-CN", { hour12: false });
+      } catch (err) {
+        return text(iso);
+      }
+    }
+
+    function bridgeBase() {
+      try {
+        return String(
+          localStorage.getItem("agent-office.bridge-url") ||
+          "http://127.0.0.1:8787").replace(/\/+$/, "");
+      } catch (err) {
+        return "http://127.0.0.1:8787";
+      }
+    }
+
+    function requestHeaders() {
+      const headers = { "Content-Type": "application/json" };
+      if (window.AGENT_OFFICE_SESSION) {
+        headers["X-Agent-Office-Session"] = window.AGENT_OFFICE_SESSION;
+      }
+      return headers;
+    }
+
+    async function api(path, options, timeout) {
+      const controller = new AbortController();
+      const timer = window.setTimeout(function () { controller.abort(); }, timeout || 15000);
+      const opts = options || {};
+      try {
+        const res = await window.fetch(bridgeBase() + path, {
+          method: opts.method || "GET",
+          body: opts.body,
+          headers: requestHeaders(),
+          cache: "no-store",
+          signal: controller.signal
+        });
+        let data = {};
+        try { data = await res.json(); } catch (err) {}
+        if (!res.ok) {
+          const error = new Error(data.error || data.message || ("HTTP " + res.status));
+          error.code = data.code || "";
+          error.status = res.status;
+          error.payload = data;
+          throw error;
+        }
+        return data;
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          const error = new Error("请求超时");
+          error.code = "timeout";
+          throw error;
+        }
+        throw err;
+      } finally {
+        window.clearTimeout(timer);
+      }
+    }
+
+    function toast(message, bad) {
+      const el = $("sessToast");
+      if (!el) return;
+      el.textContent = message;
+      el.hidden = false;
+      window.clearTimeout(toast.timer);
+      toast.timer = window.setTimeout(function () {
+        el.hidden = true;
+      }, bad ? 5000 : 2600);
+    }
+
+    function runTitle(run) {
+      const raw = text(run && run.objective || "未命名运行")
+        .replace(/\s+/g, " ").trim();
+      return raw.length > 80 ? raw.slice(0, 80) + "…" : raw;
+    }
+
+    function activeRunId() {
+      try {
+        const fromUrl = new URLSearchParams(window.location.search).get("run");
+        if (fromUrl) return fromUrl;
+      } catch (err) {}
+      const active = document.querySelector("#sessRuns .sess-run.active[data-run]");
+      return active ? text(active.getAttribute("data-run")) : "";
+    }
+
+    function runList() {
+      return (Array.isArray(S.runs) ? S.runs : []).filter(function (run) {
+        return run && run.id && !run.removed;
+      });
+    }
+
+    function runById(runId) {
+      return runList().find(function (run) { return run.id === runId; }) || null;
+    }
+
+    function workerByTarget(tr, target) {
+      return ((tr && tr.workers) || []).find(function (worker) {
+        return worker && worker.id === target;
+      }) || null;
+    }
+
+    function targetLabel(runId, target, fallback) {
+      const raw = text(target || "");
+      if (!raw || raw === "coordinator") return "协调者";
+      const tr = S.transcript && S.transcript.run &&
+        S.transcript.run.id === runId ? S.transcript : null;
+      const worker = workerByTarget(tr, raw);
+      if (worker) return "Worker · " + (worker.agentName || worker.id);
+      return fallback && fallback !== "coordinator" && fallback !== raw
+        ? fallback : (raw.indexOf("disp-") === 0 ? "Worker · " + raw : raw);
+    }
+
+    function normalizePriority(value) {
+      const raw = text(value).trim().toLowerCase();
+      return PRIORITIES.indexOf(raw) >= 0 ? raw : "normal";
+    }
+
+    function priorityLabel(value) {
+      const priority = normalizePriority(value);
+      return (PRIORITY_LABELS[priority] || priority) + " · " + priority;
+    }
+
+    function statusLabel(value) {
+      const status = text(value);
+      return STATUS_LABELS[status] || status || "未知";
+    }
+
+    function modeLabel(value) {
+      return MODE_LABELS[text(value) || "queue"] || text(value) || "排队";
+    }
+
+    function unreadCountFor(runId) {
+      if (!runId) return 0;
+      if (P.mailbox.runId === runId && (P.mailbox.loaded || P.mailbox.loading)) {
+        return Number(P.mailbox.unreadCount || 0);
+      }
+      return Number(P.unreadByRun[runId] || 0);
+    }
+
+    function runSwitchErrorText(runId, err) {
+      const code = text(err && err.code || err && err.payload && err.payload.code);
+      const base = formatError(err);
+      if (code === "run_removed") {
+        return "run_removed：该 Run 已移除，无法切换。当前 Run 保持不变。";
+      }
+      if (code === "not_found") {
+        return "not_found：不存在或已删除的 Run「" + runId +
+          "」。当前 Run 保持不变。";
+      }
+      return "切换失败 · " + base + "。当前 Run 保持不变。";
+    }
+
+    function renderRunChrome() {
+      const runId = P.serverCurrentRunId;
+      const run = runById(runId);
+      const titleEl = $("erRunCurrentTitle");
+      const idEl = $("erRunCurrentId");
+      const unreadEl = $("erRunCurrentUnread");
+      const errorEl = $("erRunSwitchError");
+      const errorText = $("erRunSwitchErrorText");
+      const retry = $("erRunSwitchRetry");
+      const title = run ? runTitle(run) :
+        (P.runSwitching ? "正在切换…" :
+          (P.initDone ? "未绑定当前 Run" : "正在读取…"));
+      if (titleEl) titleEl.textContent = title;
+      if (idEl) idEl.textContent = runId || "—";
+      const unread = unreadCountFor(runId);
+      if (unreadEl) {
+        unreadEl.textContent = "未读 " + unread;
+        unreadEl.hidden = !runId || unread <= 0;
+      }
+      if (errorEl) {
+        errorEl.hidden = !P.runError;
+        if (errorText) errorText.textContent = P.runError;
+        if (retry) retry.hidden = !P.lastFailedRun;
+      }
+      const toggle = $("erMailboxToggle");
+      const badge = $("erMailboxUnreadBadge");
+      const activeUnread = unreadCountFor(activeRunId());
+      if (badge) {
+        badge.textContent = activeUnread > 99 ? "99+" : String(activeUnread);
+        badge.classList.toggle("has-unread", activeUnread > 0);
+        badge.setAttribute("data-er-mail-count", String(activeUnread));
+      }
+      if (toggle) {
+        toggle.setAttribute(
+          "aria-label",
+          "邮箱、线程与多 Run 切换，当前 Run 未读 " + activeUnread + " 条");
+      }
+    }
+
+    function decorateRuns() {
+      const buttons = Array.from(
+        document.querySelectorAll("#sessRuns .sess-run[data-run]"));
+      buttons.forEach(function (btn) {
+        const runId = text(btn.getAttribute("data-run"));
+        const unread = unreadCountFor(runId);
+        const switching = P.runSwitching === runId;
+        const current = P.serverCurrentRunId === runId;
+        const failed = !!P.runError && P.lastFailedRun === runId;
+        const signature = [current, unread, switching, failed].join("|");
+        btn.classList.toggle("is-switching", switching);
+        btn.classList.toggle("is-switch-failed", failed);
+        btn.disabled = switching;
+        if (switching) btn.setAttribute("aria-busy", "true");
+        else btn.removeAttribute("aria-busy");
+        if (btn.dataset.erP32Sig === signature) return;
+        btn.dataset.erP32Sig = signature;
+        const em = btn.querySelector(".sess-run-em");
+        if (!em) return;
+        em.querySelectorAll(
+          ".sess-run-current-tag,.sess-run-switch-busy,.er-run-unread"
+        ).forEach(function (node) { node.remove(); });
+        if (switching) {
+          const busy = document.createElement("span");
+          busy.className = "sess-run-switch-busy";
+          busy.textContent = "切换中…";
+          em.appendChild(busy);
+        }
+        if (current) {
+          const tag = document.createElement("span");
+          tag.className = "sess-run-current-tag";
+          tag.textContent = "当前";
+          em.appendChild(tag);
+        }
+        if (unread > 0) {
+          const tag = document.createElement("span");
+          tag.className = "er-run-unread";
+          tag.textContent = "未读 " + unread;
+          em.appendChild(tag);
+        }
+      });
+    }
+
+    function activateRunLocally(runId) {
+      if (!runId) return false;
+      const buttons = Array.from(
+        document.querySelectorAll("#sessRuns .sess-run[data-run]"));
+      const button = buttons.find(function (btn) {
+        return btn.getAttribute("data-run") === runId;
+      });
+      if (!button) return false;
+      if (button.classList.contains("active")) return true;
+      P.bypassRunSwitch = runId;
+      button.click();
+      if (P.bypassRunSwitch === runId) P.bypassRunSwitch = "";
+      return true;
+    }
+
+    function clearMailboxForRun(runId) {
+      P.mailbox = {
+        runId: runId || "",
+        messages: [],
+        threads: [],
+        unreadCount: Number(P.unreadByRun[runId] || 0),
+        filteredUnreadCount: 0,
+        loading: !!runId,
+        loaded: false,
+        error: "",
+        notice: "",
+        reqSeq: P.mailbox.reqSeq + 1
+      };
+    }
+
+    function resetComposerForRun() {
+      const kind = $("sessMessageRouteKind");
+      const value = $("sessMessageRouteValue");
+      const thread = $("sessMessageThread");
+      const parent = $("sessMessageParent");
+      const priority = $("sessMessagePriority");
+      if (kind) kind.value = "";
+      if (value) value.value = "";
+      if (thread) thread.value = "";
+      if (parent) {
+        parent.innerHTML = '<option value="">不指定父消息</option>';
+        parent.value = "";
+      }
+      if (priority) priority.value = "normal";
+      P.parentOptionsSig = "";
+    }
+
+    function onActiveRunChanged(runId) {
+      if (!runId) {
+        renderRunChrome();
+        return;
+      }
+      if (P.activeRunId === runId) {
+        renderComposerExtras();
+        return;
+      }
+      const previous = P.activeRunId;
+      P.activeRunId = runId;
+      S.queueFilter = { threadId: "", unreadOnly: false, priority: "" };
+      P.filters = { threadId: "", unreadOnly: false, priority: "" };
+      P.readBusy = "";
+      P.readError = "";
+      P.readNotice = "";
+      P.readFailed = null;
+      P.receipts = [];
+      P.receiptsRunId = runId;
+      P.mailbox.notice = "";
+      resetComposerForRun();
+      clearMailboxForRun(runId);
+      if (S.scheduleEnhance) S.scheduleEnhance();
+      renderComposerReceipts();
+      renderComposerExtras();
+      renderRunChrome();
+      decorateRuns();
+      if (P.modalOpen) renderMailbox();
+      loadMailbox(runId);
+    }
+
+    function syncActiveRun() {
+      const active = activeRunId();
+      if (active && active !== P.activeRunId) onActiveRunChanged(active);
+    }
+
+    function normalizeReceipt(row, data) {
+      row = row || {};
+      const message = row.message || (data && data.message) || {};
+      const target = text(
+        row.target || row.dispatchId || (data && data.target) ||
+        message.target || "");
+      const worker = workerByTarget(S.transcript, target);
+      const label = worker
+        ? "Worker · " + (worker.agentName || worker.id)
+        : (row.targetLabel || message.targetLabel ||
+          targetLabel(P.receiptsRunId || activeRunId(), target, target));
+      const status = text(row.status || message.status ||
+        (data && data.status) || "queued");
+      return {
+        ok: row.ok !== false && !(data && data.ok === false && row.ok !== true),
+        target: target,
+        targetLabel: label,
+        messageId: text(row.messageId || message.id ||
+          (data && data.message && data.message.id) || ""),
+        status: status,
+        mode: text(row.mode || message.mode || (data && data.mode) || ""),
+        action: text(row.action || (data && data.action) ||
+          message.deliveryAction || ""),
+        deferred: !!(row.deferred || (data && data.deferred)),
+        error: text(row.error || message.error ||
+          ((data && data.ok === false) ? data.error : "") || ""),
+        code: text(row.code || ((data && data.ok === false) ? data.code : "") || "")
+      };
+    }
+
+    function upsertTranscriptQueue(runId, message) {
+      if (!message || !message.id || !S.transcript || !S.transcript.run ||
+          S.transcript.run.id !== runId) return;
+      const tr = S.transcript;
+      let rows = Array.isArray(tr.queue) ? tr.queue :
+        (Array.isArray(tr.messageQueue) ? tr.messageQueue : []);
+      const index = rows.findIndex(function (row) { return row.id === message.id; });
+      if (index >= 0) rows[index] = Object.assign({}, rows[index], message);
+      else rows.push(message);
+      tr.queue = rows;
+      tr.messageQueue = rows;
+      if (tr.run) tr.run.messageQueue = rows;
+    }
+
+    function renderComposerReceipts() {
+      const box = $("sessComposerReceipts");
+      if (!box) return;
+      const active = activeRunId();
+      const rows = P.receiptsRunId && active && P.receiptsRunId !== active
+        ? [] : P.receipts;
+      if (!rows.length) {
+        box.hidden = true;
+        box.innerHTML = "";
+        box.dataset.runId = "";
+        return;
+      }
+      box.hidden = false;
+      box.dataset.runId = P.receiptsRunId || active;
+      box.innerHTML = rows.map(function (row, index) {
+        const status = row.status || "queued";
+        const action = row.deferred ? "已加入队列" :
+          (row.action === "followup" || row.action === "steered"
+            ? "已投递并续作" : "");
+        return '<div class="er-send-receipt' + (row.ok ? "" : " is-failed") +
+          '" data-er-send-receipt="' + esc(index) +
+          '" data-receipt-target="' + esc(row.target) +
+          '" data-receipt-status="' + esc(status) + '">' +
+          '<b>' + esc(row.targetLabel || targetLabel(P.receiptsRunId, row.target)) + '</b>' +
+          '<span class="er-mail-status is-' + esc(status) + '">' +
+          esc(statusLabel(status)) + '</span>' +
+          (action ? '<span>' + esc(action) + '</span>' : '') +
+          (row.mode ? '<span>' + esc(modeLabel(row.mode)) + '</span>' : '') +
+          (row.messageId ? '<code>' + esc(row.messageId) + '</code>' : '') +
+          (row.error
+            ? '<span>' + esc((row.code ? row.code + " · " : "") + row.error) + '</span>'
+            : "") +
+          '</div>';
+      }).join("");
+    }
+
+    function currentMailboxMessages(runId) {
+      if (P.mailbox.runId === runId && P.mailbox.messages.length) {
+        return P.mailbox.messages;
+      }
+      if (S.transcript && S.transcript.run && S.transcript.run.id === runId) {
+        let rows = S.transcript.queue || S.transcript.messageQueue ||
+          (S.transcript.run && S.transcript.run.messageQueue) || [];
+        return Array.isArray(rows) ? rows : [];
+      }
+      return [];
+    }
+
+    function renderComposerExtras() {
+      const active = activeRunId();
+      if (active && active !== P.activeRunId) {
+        onActiveRunChanged(active);
+        return;
+      }
+      if (P.composerRunId !== active) {
+        P.composerRunId = active;
+        resetComposerForRun();
+      }
+      const kindEl = $("sessMessageRouteKind");
+      const valueWrap = $("erRouteValueWrap");
+      const valueEl = $("sessMessageRouteValue");
+      const kind = kindEl ? kindEl.value : "";
+      const requiresValue = kind === "agent" || kind === "worktree";
+      if (valueWrap) valueWrap.hidden = !requiresValue;
+      if (valueEl) {
+        valueEl.disabled = !requiresValue || !!S.composer.sending;
+        valueEl.placeholder = kind === "agent"
+          ? "Agent 名称" : "branch 或 worktree 路径";
+      }
+      const messages = currentMailboxMessages(active);
+      const parent = $("sessMessageParent");
+      if (parent) {
+        const options = [{ value: "", label: "不指定父消息" }];
+        const seen = {};
+        messages.forEach(function (row) {
+          const id = text(row && row.id);
+          if (!id || seen[id]) return;
+          seen[id] = true;
+          const preview = text(row.text || "").replace(/\s+/g, " ").trim()
+            .slice(0, 34);
+          options.push({
+            value: id,
+            label: id + " · " + (row.threadId || "thread") +
+              (preview ? " · " + preview : "")
+          });
+        });
+        const selected = parent.value || "";
+        if (selected && !seen[selected]) {
+          options.push({ value: selected, label: "回复 " + selected });
+        }
+        const signature = active + "|" + JSON.stringify(options);
+        if (P.parentOptionsSig !== signature) {
+          P.parentOptionsSig = signature;
+          parent.innerHTML = options.map(function (option) {
+            return '<option value="' + esc(option.value) + '">' +
+              esc(option.label) + '</option>';
+          }).join("");
+          parent.value = selected;
+        }
+      }
+      const datalist = $("erThreadOptions");
+      if (datalist) {
+        const threadIds = [];
+        messages.forEach(function (row) {
+          const id = text(row && row.threadId);
+          if (id && threadIds.indexOf(id) < 0) threadIds.push(id);
+        });
+        P.mailbox.threads.forEach(function (row) {
+          const id = text(row && row.threadId);
+          if (id && threadIds.indexOf(id) < 0) threadIds.push(id);
+        });
+        const sig = threadIds.join("\u0000");
+        if (datalist.dataset.sig !== sig) {
+          datalist.dataset.sig = sig;
+          datalist.innerHTML = threadIds.map(function (id) {
+            return '<option value="' + esc(id) + '"></option>';
+          }).join("");
+        }
+      }
+    }
+
+    function composerEnvelope() {
+      const priorityEl = $("sessMessagePriority");
+      const kindEl = $("sessMessageRouteKind");
+      const valueEl = $("sessMessageRouteValue");
+      const threadEl = $("sessMessageThread");
+      const parentEl = $("sessMessageParent");
+      const kind = kindEl ? kindEl.value : "";
+      let route = null;
+      if (kind) {
+        route = { kind: kind };
+        if (kind === "agent" || kind === "worktree") {
+          route.value = text(valueEl && valueEl.value).trim();
+        }
+      }
+      return {
+        priority: normalizePriority(priorityEl && priorityEl.value),
+        route: route,
+        threadId: text(threadEl && threadEl.value).trim(),
+        parentMessageId: text(parentEl && parentEl.value).trim()
+      };
+    }
+    P.composerEnvelope = composerEnvelope;
+
+    function applySendSuccess(runId, data) {
+      data = data || {};
+      P.receiptsRunId = runId;
+      P.unreadByRun[runId] = data.unreadCount != null
+        ? Number(data.unreadCount) : Number(P.unreadByRun[runId] || 0);
+      let deliveries = [];
+      if (Array.isArray(data.deliveries) && data.deliveries.length) {
+        deliveries = data.deliveries.map(function (row) {
+          return normalizeReceipt(row, data);
+        });
+      } else if (data.message || data.queueMessage) {
+        deliveries = [normalizeReceipt({ ok: true }, data)];
+      }
+      P.receipts = deliveries;
+      const messages = [];
+      if (Array.isArray(data.messages)) {
+        data.messages.forEach(function (message) {
+          if (message && message.id) messages.push(message);
+        });
+      }
+      if (data.message && data.message.id) messages.push(data.message);
+      if (data.queueMessage && data.queueMessage.id) messages.push(data.queueMessage);
+      deliveries.forEach(function (row) {
+        if (row.message && row.message.id) messages.push(row.message);
+      });
+      const seen = {};
+      messages.forEach(function (message) {
+        if (!message || !message.id || seen[message.id]) return;
+        seen[message.id] = true;
+        upsertTranscriptQueue(runId, message);
+      });
+      const thread = $("sessMessageThread");
+      const parent = $("sessMessageParent");
+      if (thread) thread.value = "";
+      if (parent) parent.value = "";
+      if (S.scheduleEnhance) S.scheduleEnhance();
+      renderComposerReceipts();
+      renderComposerExtras();
+      if (runId === activeRunId() && P.modalOpen) loadMailbox(runId);
+    }
+    P.applySendSuccess = applySendSuccess;
+
+    function applySendFailure(runId, data) {
+      data = data || {};
+      if (Array.isArray(data.deliveries) && data.deliveries.length) {
+        P.receiptsRunId = runId;
+        P.receipts = data.deliveries.map(function (row) {
+          return normalizeReceipt(row, data);
+        });
+      } else {
+        P.receipts = [];
+      }
+      renderComposerReceipts();
+      if (data.messages || data.deliveries) {
+        if (S.scheduleEnhance) S.scheduleEnhance();
+        if (P.modalOpen && runId === activeRunId()) loadMailbox(runId);
+      }
+    }
+    P.applySendFailure = applySendFailure;
+
+    function renderMailRunList() {
+      const box = $("erMailRunList");
+      const summary = $("erMailRunSummary");
+      if (!box) return;
+      const runs = runList();
+      if (summary) {
+        summary.textContent = P.runsLoading
+          ? "正在读取运行列表…"
+          : runs.length + " 个活动 Run" +
+            (P.serverCurrentRunId ? " · 当前 " + P.serverCurrentRunId : "");
+      }
+      if (!runs.length) {
+        box.innerHTML = '<div class="er-mail-empty">' +
+          (P.runsLoading ? "正在读取运行列表…" : "还没有活动 Run。") + '</div>';
+        return;
+      }
+      box.innerHTML = runs.map(function (run) {
+        const switching = P.runSwitching === run.id;
+        const current = P.serverCurrentRunId === run.id;
+        const active = P.activeRunId === run.id;
+        const unread = unreadCountFor(run.id);
+        const status = RUN_STATUS_LABELS[run.status] || run.status || "—";
+        return '<button type="button" class="er-mail-run' +
+          (current ? " is-current" : "") + (active ? " is-active" : "") +
+          '" data-er-run-use="' + esc(run.id) + '"' +
+          ' data-er-run-current="' + (current ? "true" : "false") + '"' +
+          (switching ? ' disabled aria-busy="true"' : "") + '>' +
+          '<span class="er-mail-run-top">' +
+          '<span class="er-mail-run-title">' + esc(runTitle(run)) + '</span>' +
+          (current ? '<span class="sess-run-current-tag">当前</span>' : "") +
+          (switching ? '<span class="sess-run-switch-busy">切换中…</span>' : "") +
+          (unread > 0 ? '<span class="er-run-unread">未读 ' + esc(unread) + '</span>' : "") +
+          '</span>' +
+          '<span class="er-mail-run-meta">' +
+          '<span>' + esc(status) + '</span>' +
+          '<code>' + esc(run.id) + '</code>' +
+          (run.taskCount != null ? '<span>' + esc(run.taskCount) + ' 任务</span>' : "") +
+          '</span></button>';
+      }).join("");
+    }
+
+    function groupMailboxMessages(messages) {
+      const groups = [];
+      const byThread = {};
+      (messages || []).forEach(function (message) {
+        const threadId = text(message.threadId || message.id || "thread");
+        if (!byThread[threadId]) {
+          byThread[threadId] = { threadId: threadId, messages: [] };
+          groups.push(byThread[threadId]);
+        }
+        byThread[threadId].messages.push(message);
+      });
+      return groups;
+    }
+
+    function renderMailboxMessages() {
+      const body = $("erMailBody");
+      if (!body) return;
+      const mailbox = P.mailbox;
+      if (mailbox.loading) {
+        body.setAttribute("aria-busy", "true");
+        body.innerHTML = '<div class="er-mail-loading">正在读取邮箱…</div>';
+        return;
+      }
+      body.removeAttribute("aria-busy");
+      if (mailbox.error && !mailbox.messages.length) {
+        body.innerHTML = '<div class="er-mail-empty">读取邮箱失败：' +
+          esc(mailbox.error) +
+          '<br /><button type="button" class="er-mail-btn" data-er-mail-load-retry>' +
+          '重试读取</button></div>';
+        return;
+      }
+      if (!mailbox.messages.length) {
+        const filtered = !!(P.filters.threadId ||
+          P.filters.unreadOnly || P.filters.priority);
+        body.innerHTML = '<div class="er-mail-empty">' +
+          (filtered ? "当前筛选没有邮箱消息。" : "这个 Run 还没有邮箱消息。") +
+          (filtered
+            ? '<br /><button type="button" class="er-mail-btn" id="erMailEmptyClear">' +
+              '清除筛选</button>' : "") +
+          '</div>';
+        return;
+      }
+      const runId = mailbox.runId || activeRunId();
+      const threads = Array.isArray(mailbox.threads) ? mailbox.threads : [];
+      const parts = [];
+      if (threads.length) {
+        parts.push('<div class="er-mail-thread-list" aria-label="线程汇总">');
+        threads.forEach(function (thread) {
+          const threadId = text(thread.threadId || "");
+          const unread = Number(thread.unreadCount || 0);
+          const busyKey = "thread:" + threadId;
+          const busy = P.readBusy === busyKey;
+          parts.push('<div class="er-mail-thread-card' +
+            (unread > 0 ? " is-unread" : "") +
+            '" data-er-mail-thread-card="' + esc(threadId) + '">' +
+            '<div class="er-mail-thread-head">' +
+            '<code data-er-mail-thread-filter="' + esc(threadId) + '">' +
+            esc(threadId) + '</code>' +
+            '<span>共 ' + esc(thread.count || 0) + '</span>' +
+            '<span class="er-run-unread">未读 ' + esc(unread) + '</span>' +
+            '</div>' +
+            '<div class="er-mail-thread-meta">' +
+            esc((thread.priorities || []).map(priorityLabel).join(" / ")) +
+            (thread.latestAt ? " · " + esc(formatTime(thread.latestAt)) : "") +
+            '</div>' +
+            '<div class="er-mail-actions">' +
+            '<button type="button" class="er-mail-btn primary" data-er-mail-thread-read="' +
+            esc(threadId) + '"' +
+            (unread <= 0 || P.readBusy ? " disabled" : "") +
+            (busy ? ' aria-busy="true"' : "") + '>' +
+            (busy ? "标记中…" : (unread > 0 ? "整线程已读" : "线程已读")) +
+            '</button></div></div>');
+        });
+        parts.push('</div>');
+      }
+      groupMailboxMessages(mailbox.messages).forEach(function (group) {
+        parts.push('<div class="er-mail-group" data-er-mail-group="' +
+          esc(group.threadId) + '">' +
+          '<div class="er-mail-group-head"><span>线程</span>' +
+          '<code>' + esc(group.threadId) + '</code>' +
+          '<span>' + esc(group.messages.length) + ' 条</span></div>');
+        group.messages.forEach(function (message) {
+          const id = text(message.id);
+          const read = !!message.read;
+          const unread = !read;
+          const priority = normalizePriority(message.priority);
+          const status = text(message.status || "queued");
+          const msgBusy = P.readBusy === "msg:" + id;
+          const parentId = text(message.parentMessageId || "");
+          const creator = message.createdBy === "user" ? "用户" :
+            (message.createdBy === "coordinator" ? "协调者" :
+              text(message.createdBy || "用户"));
+          parts.push('<article class="er-mail-message ' +
+            (unread ? "is-unread" : "is-read") + '"' +
+            ' data-er-mail-message="' + esc(id) + '"' +
+            ' data-mail-thread="' + esc(message.threadId || "") + '"' +
+            ' data-mail-priority="' + esc(priority) + '"' +
+            ' data-mail-read="' + (read ? "read" : "unread") + '"' +
+            (msgBusy ? ' aria-busy="true"' : "") + '>' +
+            '<div class="er-mail-message-head">' +
+            '<b>' + esc(targetLabel(runId, message.target, message.targetLabel)) + '</b>' +
+            '<span class="er-mail-status is-' + esc(status) + '">' +
+            esc(statusLabel(status)) + '</span>' +
+            '<span class="er-mail-priority priority-' + esc(priority) + '">' +
+            esc(priorityLabel(priority)) + '</span>' +
+            '<span>' + esc(modeLabel(message.mode)) + '</span>' +
+            '<span>' + (read ? "已读" : "未读") + '</span>' +
+            '<span>' + esc(formatTime(message.createdAt)) + '</span>' +
+            '</div>' +
+            '<div class="er-mail-text">' + esc(message.text || "") + '</div>' +
+            '<div class="er-mail-meta">' +
+            '<span>线程 <code>' + esc(message.threadId || "") + '</code></span>' +
+            (parentId
+              ? '<span>父消息 <code>' + esc(parentId) + '</code></span>' : "") +
+            '<span>来自 ' + esc(creator) + '</span>' +
+            (read && message.readAt
+              ? '<span>已读于 ' + esc(formatTime(message.readAt)) + '</span>' : "") +
+            (read && message.readBy
+              ? '<span>由 ' + esc(message.readBy) + '</span>' : "") +
+            '</div>' +
+            '<div class="er-mail-actions">' +
+            (unread
+              ? '<button type="button" class="er-mail-btn primary" data-er-mail-read="' +
+                esc(id) + '"' + (P.readBusy ? " disabled" : "") +
+                (msgBusy ? ' aria-busy="true"' : "") + '>' +
+                (msgBusy ? "标记中…" : "标记已读") + '</button>'
+              : '<span class="er-mail-thread-meta" data-er-mail-read-state>已读</span>') +
+            '<button type="button" class="er-mail-btn" data-er-mail-reply="' +
+            esc(id) + '">回复</button>' +
+            '</div></article>');
+        });
+        parts.push('</div>');
+      });
+      body.innerHTML = parts.join("");
+    }
+
+    function renderMailbox() {
+      const modal = $("sessMailboxModal");
+      if (!modal) return;
+      const mailbox = P.mailbox;
+      const runId = mailbox.runId || activeRunId();
+      const run = runById(P.serverCurrentRunId || runId);
+      const currentTitle = $("erMailCurrentTitle");
+      const currentId = $("erMailCurrentId");
+      if (currentTitle) {
+        currentTitle.textContent = run ? runTitle(run) :
+          (P.runSwitching ? "正在切换…" : "未绑定当前 Run");
+      }
+      if (currentId) currentId.textContent = P.serverCurrentRunId || "—";
+
+      const totalUnread = unreadCountFor(runId);
+      const unreadTotal = $("erMailUnreadTotal");
+      const totalEl = $("erMailTotal");
+      if (unreadTotal) unreadTotal.textContent = String(totalUnread);
+      if (totalEl) totalEl.textContent = String(mailbox.messages.length);
+
+      renderMailRunList();
+      const runError = $("erMailRunError");
+      const runErrorText = $("erMailRunErrorText");
+      const runRetry = $("erMailRunRetry");
+      if (runError) {
+        runError.hidden = !P.runError;
+        if (runErrorText) runErrorText.textContent = P.runError;
+        if (runRetry) runRetry.hidden = !P.lastFailedRun;
+      }
+      const runNotice = $("erMailRunNotice");
+      if (runNotice) {
+        runNotice.hidden = !P.runNotice;
+        runNotice.textContent = P.runNotice;
+      }
+
+      const threadSelect = $("erMailFilterThread");
+      if (threadSelect) {
+        const threadIds = [];
+        mailbox.threads.forEach(function (row) {
+          const id = text(row && row.threadId);
+          if (id && threadIds.indexOf(id) < 0) threadIds.push(id);
+        });
+        mailbox.messages.forEach(function (row) {
+          const id = text(row && row.threadId);
+          if (id && threadIds.indexOf(id) < 0) threadIds.push(id);
+        });
+        if (P.filters.threadId && threadIds.indexOf(P.filters.threadId) < 0) {
+          threadIds.push(P.filters.threadId);
+        }
+        const signature = threadIds.join("\u0000");
+        if (threadSelect.dataset.sig !== signature) {
+          threadSelect.dataset.sig = signature;
+          threadSelect.innerHTML = '<option value="">全部线程</option>' +
+            threadIds.map(function (id) {
+              return '<option value="' + esc(id) + '">' + esc(id) + '</option>';
+            }).join("");
+        }
+        threadSelect.value = P.filters.threadId || "";
+      }
+      const prioritySelect = $("erMailFilterPriority");
+      if (prioritySelect) prioritySelect.value = P.filters.priority || "";
+      const unreadFilter = $("erMailFilterUnread");
+      if (unreadFilter) unreadFilter.checked = !!P.filters.unreadOnly;
+      const clearFilter = $("erMailClearFilter");
+      if (clearFilter) {
+        clearFilter.disabled = !(P.filters.threadId ||
+          P.filters.unreadOnly || P.filters.priority);
+      }
+      const filterBits = [];
+      if (P.filters.threadId) filterBits.push("线程 " + P.filters.threadId);
+      if (P.filters.unreadOnly) filterBits.push("仅未读");
+      if (P.filters.priority) filterBits.push("优先级 " + P.filters.priority);
+      const filterSummary = $("erMailFilterSummary");
+      if (filterSummary) {
+        filterSummary.textContent = filterBits.length
+          ? filterBits.join(" · ") : "全部消息";
+      }
+      const summary = $("erMailSummary");
+      if (summary) {
+        if (mailbox.loading) {
+          summary.textContent = "正在读取邮箱…";
+        } else if (mailbox.error) {
+          summary.textContent = "读取失败 · 可重试";
+        } else {
+          summary.textContent = "显示 " + mailbox.messages.length +
+            " 条 · 筛选未读 " + Number(mailbox.filteredUnreadCount || 0) +
+            " · Run 未读 " + totalUnread;
+        }
+      }
+      const refresh = $("erMailRefresh");
+      if (refresh) {
+        refresh.disabled = mailbox.loading;
+        if (mailbox.loading) refresh.setAttribute("aria-busy", "true");
+        else refresh.removeAttribute("aria-busy");
+        refresh.textContent = mailbox.loading ? "读取中…" : "刷新邮箱";
+      }
+      const markAll = $("erMailMarkAll");
+      if (markAll) {
+        const busy = P.readBusy === "all";
+        markAll.disabled = mailbox.loading || !!P.readBusy ||
+          totalUnread <= 0 || !runId;
+        if (busy) markAll.setAttribute("aria-busy", "true");
+        else markAll.removeAttribute("aria-busy");
+        markAll.textContent = busy ? "标记中…" : "全部已读";
+      }
+      const loadError = mailbox.error || P.readError;
+      const errorBox = $("erMailError");
+      const errorText = $("erMailErrorText");
+      const retry = $("erMailRetry");
+      if (errorBox) {
+        errorBox.hidden = !loadError;
+        if (errorText) errorText.textContent = loadError;
+        if (retry) {
+          retry.hidden = !loadError;
+          retry.textContent = P.readFailed ? "重试已读" : "重新加载";
+          retry.disabled = !!P.readBusy || mailbox.loading;
+          if (P.readBusy) retry.setAttribute("aria-busy", "true");
+          else retry.removeAttribute("aria-busy");
+        }
+      }
+      const notice = P.readNotice || mailbox.notice;
+      const noticeBox = $("erMailNotice");
+      if (noticeBox) {
+        noticeBox.hidden = !notice;
+        noticeBox.textContent = notice;
+      }
+      renderMailboxMessages();
+    }
+
+    async function loadMailbox(runId) {
+      runId = runId || activeRunId();
+      if (!runId) {
+        clearMailboxForRun("");
+        renderMailbox();
+        renderRunChrome();
+        return;
+      }
+      if (P.mailbox.runId !== runId) clearMailboxForRun(runId);
+      const seq = ++P.mailbox.reqSeq;
+      P.mailbox.runId = runId;
+      P.mailbox.loading = true;
+      P.mailbox.error = "";
+      P.mailbox.notice = "";
+      P.mailbox.reqSeq = seq;
+      if (P.modalOpen) renderMailbox();
+      renderRunChrome();
+      const query = new URLSearchParams();
+      if (P.filters.threadId) query.set("threadId", P.filters.threadId);
+      if (P.filters.unreadOnly) query.set("unread", "1");
+      if (P.filters.priority) query.set("priority", P.filters.priority);
+      const suffix = query.toString() ? "?" + query.toString() : "";
+      try {
+        const data = await api(
+          "/orchestration/runs/" + encodeURIComponent(runId) +
+          "/mailbox" + suffix, null, 15000);
+        if (seq !== P.mailbox.reqSeq) return;
+        P.mailbox.messages = Array.isArray(data.messages) ? data.messages : [];
+        P.mailbox.threads = Array.isArray(data.threads) ? data.threads : [];
+        P.mailbox.unreadCount = Number(data.unreadCount || 0);
+        P.mailbox.filteredUnreadCount = Number(
+          data.filteredUnreadCount != null
+            ? data.filteredUnreadCount : P.mailbox.messages.filter(function (row) {
+              return !row.read;
+            }).length);
+        P.mailbox.loading = false;
+        P.mailbox.loaded = true;
+        P.mailbox.error = "";
+        P.unreadByRun[runId] = P.mailbox.unreadCount;
+        if (P.modalOpen) renderMailbox();
+        renderRunChrome();
+        decorateRuns();
+        renderComposerExtras();
+      } catch (err) {
+        if (seq !== P.mailbox.reqSeq) return;
+        P.mailbox.loading = false;
+        P.mailbox.error = formatError(err);
+        if (P.modalOpen) renderMailbox();
+        renderRunChrome();
+      }
+    }
+    P.loadMailbox = loadMailbox;
+
+    async function refreshUnreadForRuns() {
+      if (P.unreadRefreshing) {
+        P.unreadQueued = true;
+        return;
+      }
+      const runs = runList();
+      if (!runs.length) return;
+      P.unreadRefreshing = true;
+      try {
+        const results = await Promise.allSettled(runs.map(function (run) {
+          return api(
+            "/orchestration/runs/" + encodeURIComponent(run.id) +
+            "/mailbox?unread=1", null, 8000);
+        }));
+        results.forEach(function (result, index) {
+          if (result.status !== "fulfilled") return;
+          const runId = runs[index].id;
+          const count = Number(result.value && result.value.unreadCount || 0);
+          P.unreadByRun[runId] = count;
+          if (P.mailbox.runId === runId &&
+              !P.mailbox.loading && !P.mailbox.error) {
+            P.mailbox.unreadCount = count;
+          }
+        });
+        renderRunChrome();
+        decorateRuns();
+        if (P.modalOpen) renderMailbox();
+      } finally {
+        P.unreadRefreshing = false;
+        if (P.unreadQueued) {
+          P.unreadQueued = false;
+          window.setTimeout(refreshUnreadForRuns, 50);
+        }
+      }
+    }
+
+    function openMailbox() {
+      const modal = $("sessMailboxModal");
+      if (!modal) return;
+      P.modalOpen = true;
+      modal.hidden = false;
+      renderMailbox();
+      refreshRunsAndCurrent(true);
+      loadMailbox(activeRunId());
+      const close = modal.querySelector(".sess-modal-x");
+      if (close) close.focus();
+    }
+
+    function closeMailbox() {
+      const modal = $("sessMailboxModal");
+      if (!modal || modal.hidden) return;
+      modal.hidden = true;
+      P.modalOpen = false;
+      const toggle = $("erMailboxToggle");
+      if (toggle) toggle.focus();
+    }
+
+    async function refreshRunsAndCurrent(quiet) {
+      P.runsLoading = true;
+      if (P.modalOpen) renderMailbox();
+      const results = await Promise.allSettled([
+        api("/orchestration/runs", null, 9000),
+        api("/orchestration/runs/current", null, 9000)
+      ]);
+      P.runsLoading = false;
+      if (results[0].status === "fulfilled") {
+        const rows = Array.isArray(results[0].value && results[0].value.runs)
+          ? results[0].value.runs : [];
+        S.runs = rows;
+      } else if (!quiet) {
+        P.runError = "读取 Run 列表失败 · " + formatError(results[0].reason);
+      }
+      if (results[1].status === "fulfilled") {
+        P.serverCurrentRunId = text(
+          results[1].value && results[1].value.currentRunId || "");
+      } else {
+        const code = results[1].reason && results[1].reason.code;
+        if (code === "no_current_run") {
+          P.serverCurrentRunId = "";
+        } else if (!quiet) {
+          P.runError = "读取当前 Run 失败 · " +
+            formatError(results[1].reason);
+        }
+      }
+      renderRunChrome();
+      decorateRuns();
+      if (P.modalOpen) renderMailbox();
+      refreshUnreadForRuns();
+      return {
+        runs: runList(),
+        currentRunId: P.serverCurrentRunId
+      };
+    }
+
+    async function markRead(payload, busyKey, label) {
+      if (P.readBusy) return;
+      const runId = P.mailbox.runId || activeRunId();
+      if (!runId) return;
+      P.readBusy = busyKey;
+      P.readError = "";
+      P.readNotice = "";
+      P.readFailed = null;
+      P.mailbox.error = "";
+      renderMailbox();
+      try {
+        const data = await api(
+          "/orchestration/runs/" + encodeURIComponent(runId) + "/mark-read", {
+            method: "POST",
+            body: JSON.stringify(payload)
+          }, 15000);
+        if ((P.mailbox.runId || activeRunId()) !== runId) return;
+        P.readBusy = "";
+        P.unreadByRun[runId] = Number(data.unreadCount || 0);
+        P.readNotice = label + " · 更新 " + Number(data.updated || 0) +
+          " 条 · Run 未读 " + Number(data.unreadCount || 0);
+        P.mailbox.notice = P.readNotice;
+        await loadMailbox(runId);
+        P.mailbox.notice = P.readNotice;
+        renderMailbox();
+        renderRunChrome();
+        decorateRuns();
+        refreshUnreadForRuns();
+        toast(label + "，已持久化到 bridge");
+      } catch (err) {
+        if ((P.mailbox.runId || activeRunId()) !== runId) return;
+        P.readBusy = "";
+        P.readError = formatError(err);
+        P.readNotice = "";
+        P.mailbox.notice = "";
+        P.readFailed = {
+          runId: runId, payload: payload, busyKey: busyKey, label: label
+        };
+        renderMailbox();
+        renderRunChrome();
+        toast(label + "失败 · " + P.readError, true);
+      }
+    }
+    P.markRead = markRead;
+
+    function replyToMessage(messageId) {
+      const message = P.mailbox.messages.find(function (row) {
+        return row && row.id === messageId;
+      });
+      if (!message) return;
+      const thread = $("sessMessageThread");
+      const parent = $("sessMessageParent");
+      const routeKind = $("sessMessageRouteKind");
+      if (routeKind) routeKind.value = "";
+      if (thread) thread.value = text(message.threadId || "");
+      if (parent) {
+        if (!Array.from(parent.options).some(function (option) {
+          return option.value === message.id;
+        })) {
+          parent.insertAdjacentHTML(
+            "beforeend",
+            '<option value="' + esc(message.id) + '">回复 ' +
+            esc(message.id) + '</option>');
+        }
+        parent.value = message.id;
+      }
+      closeMailbox();
+      if (S.scheduleEnhance) S.scheduleEnhance();
+      const input = $("sessInput");
+      if (input) input.focus();
+    }
+
+    async function switchRun(runId, options) {
+      options = options || {};
+      runId = text(runId);
+      if (!runId) return false;
+      if (P.runSwitching) return false;
+      const alreadyCurrent = P.serverCurrentRunId === runId &&
+        activeRunId() === runId;
+      if (alreadyCurrent && !options.force) {
+        P.runNotice = "已是当前 Run：" + runId;
+        renderRunChrome();
+        renderMailbox();
+        return true;
+      }
+      P.runSwitching = runId;
+      P.runError = "";
+      P.runNotice = "";
+      P.lastFailedRun = "";
+      renderRunChrome();
+      decorateRuns();
+      if (P.modalOpen) renderMailbox();
+      try {
+        const data = await api(
+          "/orchestration/runs/" + encodeURIComponent(runId) + "/use", {
+            method: "POST",
+            body: JSON.stringify({ source: "work.html" })
+          }, 15000);
+        P.serverCurrentRunId = text(data && data.currentRunId || runId);
+        P.runSwitching = "";
+        P.runError = "";
+        P.lastFailedRun = "";
+        P.runNotice = "当前 Run 已切换并由 bridge 持久化";
+        // Re-enable the clicked row before forwarding selection to src/session.js.
+        decorateRuns();
+        const wasActive = activeRunId() === runId;
+        if (!wasActive) activateRunLocally(runId);
+        if (activeRunId() === runId) {
+          if (P.activeRunId !== runId || options.force) {
+            if (P.activeRunId !== runId) onActiveRunChanged(runId);
+            else {
+              resetComposerForRun();
+              S.queueFilter = { threadId: "", unreadOnly: false, priority: "" };
+              P.filters = { threadId: "", unreadOnly: false, priority: "" };
+              P.readError = "";
+              P.readFailed = null;
+              P.receipts = [];
+              P.receiptsRunId = runId;
+              clearMailboxForRun(runId);
+              if (S.scheduleEnhance) S.scheduleEnhance();
+              renderComposerExtras();
+              if (P.modalOpen) renderMailbox();
+              loadMailbox(runId);
+            }
+          }
+        }
+        renderRunChrome();
+        decorateRuns();
+        if (P.modalOpen) renderMailbox();
+        refreshUnreadForRuns();
+        toast("已切换到 Run " + runId + "（已持久化）");
+        return true;
+      } catch (err) {
+        P.runSwitching = "";
+        P.lastFailedRun = runId;
+        P.runError = runSwitchErrorText(runId, err);
+        renderRunChrome();
+        decorateRuns();
+        if (P.modalOpen) renderMailbox();
+        toast(P.runError, true);
+        return false;
+      }
+    }
+    P.switchRun = switchRun;
+
+    function registerCreatedRun(runId) {
+      if (!runId) return;
+      const buttonExists = !!Array.from(
+        document.querySelectorAll("#sessRuns .sess-run[data-run]")
+      ).some(function (btn) {
+        return btn.getAttribute("data-run") === runId;
+      });
+      switchRun(runId, { force: true, created: true }).then(function () {
+        if (P.serverCurrentRunId) refreshUnreadForRuns();
+      });
+      if (!buttonExists) {
+        window.setTimeout(function () {
+          if (P.serverCurrentRunId === runId) {
+            activateRunLocally(runId);
+            onActiveRunChanged(runId);
+          }
+        }, 100);
+      }
+    }
+    P.registerCreatedRun = registerCreatedRun;
+
+    async function initializeFromServer() {
+      if (P.initStarted || P.initDone) return;
+      P.initStarted = true;
+      try {
+        const listing = await api("/orchestration/runs", null, 9000);
+        const rows = Array.isArray(listing && listing.runs) ? listing.runs : [];
+        S.runs = rows;
+        if (!rows.length) {
+          P.serverCurrentRunId = "";
+          P.initDone = true;
+          P.initStarted = false;
+          renderRunChrome();
+          return;
+        }
+        // Let src/session.js render the run list before local activation.
+        await new Promise(function (resolve) {
+          const started = Date.now();
+          (function waitButtons() {
+            if (document.querySelector("#sessRuns .sess-run[data-run]") ||
+                Date.now() - started > 4000) {
+              resolve();
+            } else {
+              window.setTimeout(waitButtons, 25);
+            }
+          })();
+        });
+        let current = "";
+        try {
+          const data = await api("/orchestration/runs/current", null, 9000);
+          current = text(data && data.currentRunId || "");
+        } catch (err) {
+          if (err && err.code !== "no_current_run") throw err;
+        }
+        // src/session.js may update the URL to the first Run before this init;
+        // only a Run explicitly present at page load should drive run-use.
+        const urlRun = P.initialUrlRun;
+        const validUrlRun = urlRun && rows.some(function (run) {
+          return run.id === urlRun && !run.removed;
+        }) ? urlRun : "";
+        if (validUrlRun && validUrlRun !== current) {
+          P.serverCurrentRunId = current;
+          await switchRun(validUrlRun, { force: true, initial: true });
+        } else if (current) {
+          P.serverCurrentRunId = current;
+          if (activeRunId() !== current) activateRunLocally(current);
+          if (activeRunId() === current) {
+            if (P.activeRunId !== current) onActiveRunChanged(current);
+            else loadMailbox(current);
+          }
+        } else {
+          const fallback = validUrlRun ||
+            (rows.some(function (run) { return run.id === activeRunId(); })
+              ? activeRunId() : rows[0].id);
+          P.serverCurrentRunId = "";
+          await switchRun(fallback, { force: true, initial: true });
+        }
+        P.initDone = true;
+        P.initStarted = false;
+        renderRunChrome();
+        decorateRuns();
+        refreshUnreadForRuns();
+      } catch (err) {
+        P.initStarted = false;
+        P.runError = "初始化当前 Run 失败 · " + formatError(err);
+        renderRunChrome();
+        window.clearTimeout(P.initRetryTimer);
+        P.initRetryTimer = window.setTimeout(maybeInitialize, 1800);
+      }
+    }
+
+    function maybeInitialize() {
+      if (P.initDone || P.initStarted) return;
+      if (!runList().length) return;
+      if (!document.querySelector("#sessRuns .sess-run[data-run]")) return;
+      initializeFromServer();
+    }
+
+    function handleRunClick(event) {
+      const target = event.target;
+      if (!target || !target.closest) return;
+      const modalRun = target.closest("[data-er-run-use]");
+      const sideRun = modalRun ? null : target.closest("#sessRuns .sess-run[data-run]");
+      if (!modalRun && !sideRun) return;
+      const runId = text(modalRun
+        ? modalRun.getAttribute("data-er-run-use")
+        : sideRun.getAttribute("data-run"));
+      if (!modalRun && P.bypassRunSwitch === runId) {
+        P.bypassRunSwitch = "";
+        return;
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (P.runSwitching) return;
+      switchRun(runId);
+    }
+
+    window.addEventListener("click", handleRunClick, true);
+
+    document.addEventListener("click", function (event) {
+      const target = event.target;
+      if (!target || !target.closest) return;
+      if (target.closest("#erMailboxToggle")) {
+        event.preventDefault();
+        openMailbox();
+        return;
+      }
+      if (target.closest("[data-er-mail-close]")) {
+        event.preventDefault();
+        closeMailbox();
+        return;
+      }
+      if (target.closest("#erRunSwitchRetry") ||
+          target.closest("#erMailRunRetry")) {
+        event.preventDefault();
+        if (P.lastFailedRun) switchRun(P.lastFailedRun, { force: true });
+        return;
+      }
+      if (target.closest("#erMailRefreshRuns")) {
+        event.preventDefault();
+        refreshRunsAndCurrent(false);
+        return;
+      }
+      if (target.closest("#erMailRefresh")) {
+        event.preventDefault();
+        loadMailbox(activeRunId());
+        return;
+      }
+      if (target.closest("#erMailClearFilter") ||
+          target.closest("#erMailEmptyClear")) {
+        event.preventDefault();
+        P.filters = { threadId: "", unreadOnly: false, priority: "" };
+        loadMailbox(activeRunId());
+        return;
+      }
+      if (target.closest("#erMailMarkAll")) {
+        event.preventDefault();
+        if (!target.closest("#erMailMarkAll").disabled) {
+          markRead({ all: true }, "all", "全部标记为已读");
+        }
+        return;
+      }
+      const readBtn = target.closest("[data-er-mail-read]");
+      if (readBtn) {
+        event.preventDefault();
+        if (!readBtn.disabled) {
+          markRead(
+            { messageId: readBtn.getAttribute("data-er-mail-read") },
+            "msg:" + readBtn.getAttribute("data-er-mail-read"),
+            "已标记 1 条为已读");
+        }
+        return;
+      }
+      const threadRead = target.closest("[data-er-mail-thread-read]");
+      if (threadRead) {
+        event.preventDefault();
+        if (!threadRead.disabled) {
+          const threadId = threadRead.getAttribute("data-er-mail-thread-read");
+          markRead(
+            { threadId: threadId },
+            "thread:" + threadId,
+            "已标记整个线程为已读");
+        }
+        return;
+      }
+      const threadFilter = target.closest("[data-er-mail-thread-filter]");
+      if (threadFilter) {
+        event.preventDefault();
+        P.filters.threadId = text(
+          threadFilter.getAttribute("data-er-mail-thread-filter"));
+        loadMailbox(activeRunId());
+        return;
+      }
+      const reply = target.closest("[data-er-mail-reply]");
+      if (reply) {
+        event.preventDefault();
+        replyToMessage(reply.getAttribute("data-er-mail-reply"));
+        return;
+      }
+      if (target.closest("#erMailRetry")) {
+        event.preventDefault();
+        if (P.readFailed) {
+          const failed = P.readFailed;
+          markRead(failed.payload, failed.busyKey, failed.label);
+        } else if (P.mailbox.error) {
+          loadMailbox(activeRunId());
+        }
+        return;
+      }
+      if (target.closest("[data-er-mail-load-retry]")) {
+        event.preventDefault();
+        loadMailbox(activeRunId());
+        return;
+      }
+      if (target.closest("#erQueueClearFilter")) {
+        event.preventDefault();
+        S.queueFilter = { threadId: "", unreadOnly: false, priority: "" };
+        if (S.scheduleEnhance) S.scheduleEnhance();
+        return;
+      }
+    }, false);
+
+    document.addEventListener("change", function (event) {
+      const target = event.target;
+      if (!target) return;
+      if (target.id === "erMailFilterThread") {
+        P.filters.threadId = text(target.value);
+        loadMailbox(activeRunId());
+        return;
+      }
+      if (target.id === "erMailFilterPriority") {
+        P.filters.priority = text(target.value);
+        loadMailbox(activeRunId());
+        return;
+      }
+      if (target.id === "erMailFilterUnread") {
+        P.filters.unreadOnly = !!target.checked;
+        loadMailbox(activeRunId());
+        return;
+      }
+      if (target.id === "erQueueThreadFilter") {
+        S.queueFilter.threadId = text(target.value);
+        if (S.scheduleEnhance) S.scheduleEnhance();
+        return;
+      }
+      if (target.id === "erQueuePriorityFilter") {
+        S.queueFilter.priority = text(target.value);
+        if (S.scheduleEnhance) S.scheduleEnhance();
+        return;
+      }
+      if (target.id === "erQueueUnreadFilter") {
+        S.queueFilter.unreadOnly = !!target.checked;
+        if (S.scheduleEnhance) S.scheduleEnhance();
+        return;
+      }
+      if (target.id === "sessMessageRouteKind") {
+        renderComposerExtras();
+        if (S.scheduleEnhance) S.scheduleEnhance();
+        return;
+      }
+      if (target.id === "sessMessageParent") {
+        const message = P.mailbox.messages.find(function (row) {
+          return row && row.id === target.value;
+        });
+        const thread = $("sessMessageThread");
+        if (message && thread && !thread.value.trim()) {
+          thread.value = text(message.threadId || "");
+        }
+        if (S.scheduleEnhance) S.scheduleEnhance();
+      }
+    }, false);
+
+    document.addEventListener("input", function (event) {
+      const target = event.target;
+      if (!target) return;
+      if (target.id === "sessMessageRouteValue") {
+        if (S.scheduleEnhance) S.scheduleEnhance();
+      }
+    }, false);
+
+    window.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && P.modalOpen) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        closeMailbox();
+      }
+    }, true);
+
+    if (window.MutationObserver) {
+      const runs = $("sessRuns");
+      if (runs) {
+        new MutationObserver(function () {
+          decorateRuns();
+          maybeInitialize();
+        }).observe(runs, { childList: true, subtree: true });
+      }
+    }
+
+    window.setInterval(function () {
+      if (document.hidden) return;
+      syncActiveRun();
+      renderRunChrome();
+      decorateRuns();
+      renderComposerExtras();
+      maybeInitialize();
+    }, 250);
+
+    renderRunChrome();
+    renderComposerExtras();
+    maybeInitialize();
   })();
   </script>
 </body>

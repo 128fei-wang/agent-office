@@ -1882,6 +1882,157 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
         except ValueError:
             return {}
 
+    def _mailbox_rows(self, run_id):
+        state = self._state()
+        if isinstance(state.get("mailboxes"), dict) and run_id in state["mailboxes"]:
+            rows = state["mailboxes"].get(run_id) or []
+        elif isinstance(state.get("run_payloads"), dict) and run_id in state["run_payloads"]:
+            rows = state["run_payloads"][run_id].get("queue") or []
+        else:
+            rows = state.get("queue") or []
+            if len(state.get("runs") or []) > 1:
+                rows = [row for row in rows if row.get("runId") == run_id]
+        for row in rows:
+            row.setdefault("runId", run_id)
+            row.setdefault("priority", "normal")
+            row.setdefault("threadId", row.get("id") or "thread")
+            row.setdefault("parentMessageId", "")
+            row.setdefault("read", False)
+            row.setdefault("readAt", "")
+            row.setdefault("readBy", "")
+            row.setdefault("mode", "queue")
+            row.setdefault("status", "queued")
+            row.setdefault("targetLabel", row.get("target") or "coordinator")
+            row["unread"] = not bool(row.get("read"))
+        return rows
+
+    @staticmethod
+    def _thread_summaries(rows):
+        groups = {}
+        for row in rows:
+            thread_id = str(row.get("threadId") or row.get("id") or "")
+            group = groups.setdefault(thread_id, {
+                "threadId": thread_id, "count": 0, "unreadCount": 0,
+                "latestAt": "", "targets": [], "priorities": [],
+            })
+            group["count"] += 1
+            if not row.get("read"):
+                group["unreadCount"] += 1
+            created = str(row.get("createdAt") or row.get("updatedAt") or "")
+            if created > group["latestAt"]:
+                group["latestAt"] = created
+            target = str(row.get("target") or "")
+            if target and target not in group["targets"]:
+                group["targets"].append(target)
+            priority = str(row.get("priority") or "normal")
+            if priority not in group["priorities"]:
+                group["priorities"].append(priority)
+        return sorted(
+            groups.values(),
+            key=lambda item: (item["latestAt"], item["threadId"]),
+            reverse=True,
+        )
+
+    def _mailbox_payload(self, run_id, query):
+        rows = list(self._mailbox_rows(run_id))
+        total_unread = len([row for row in rows if not row.get("read")])
+        thread_id = (query.get("threadId") or query.get("thread") or [""])[0]
+        priority = (query.get("priority") or [""])[0]
+        unread_filter = None
+        raw_unread = None
+        if "unread" in query:
+            raw_unread = (query.get("unread") or [""])[0]
+        if raw_unread is not None:
+            unread_filter = str(raw_unread).lower() not in (
+                "0", "false", "no", "off", "")
+        filtered = rows
+        if thread_id:
+            filtered = [row for row in filtered
+                        if str(row.get("threadId") or row.get("id")) == thread_id]
+        if unread_filter is not None:
+            filtered = [row for row in filtered
+                        if (not bool(row.get("read"))) == unread_filter]
+        if priority:
+            filtered = [row for row in filtered
+                        if str(row.get("priority") or "normal") == priority]
+        rank = {"urgent": 4, "high": 3, "normal": 2, "low": 1}
+        filtered.sort(key=lambda row: (
+            -rank.get(str(row.get("priority") or "normal"), 2),
+            int(row.get("order") or 0),
+            str(row.get("createdAt") or ""),
+            str(row.get("id") or ""),
+        ))
+        has_filter = bool(thread_id or priority or unread_filter is not None)
+        thread_rows = filtered if has_filter else rows
+        return {
+            "ok": True,
+            "runId": run_id,
+            "messages": [copy.deepcopy(row) for row in filtered],
+            "count": len(filtered),
+            "unreadCount": total_unread,
+            "filteredUnreadCount": len([
+                row for row in filtered if not row.get("read")]),
+            "filters": {
+                "threadId": thread_id,
+                "priority": priority,
+                "unread": unread_filter,
+            },
+            "threads": self._thread_summaries(thread_rows),
+        }
+
+    def _mark_read_payload(self, run_id, body):
+        rows = self._mailbox_rows(run_id)
+        message_id = str(
+            body.get("messageId") or body.get("id") or
+            body.get("message") or "")
+        thread_id = str(
+            body.get("threadId") or body.get("thread") or "")
+        mark_all = bool(
+            body.get("all") or body.get("allMessages") or
+            str(body.get("scope") or "").lower() == "all")
+        if message_id:
+            selected = [row for row in rows if row.get("id") == message_id]
+        elif thread_id:
+            selected = [row for row in rows
+                        if str(row.get("threadId") or row.get("id")) == thread_id]
+        elif mark_all:
+            selected = list(rows)
+        else:
+            return 400, {
+                "error": "pass exactly one of messageId, threadId, or all",
+                "code": "bad_read_selector",
+            }
+        if not selected:
+            return 404, {
+                "error": "message not found in this run",
+                "code": "message_not_found",
+            }
+        changed = []
+        for row in selected:
+            if not row.get("read"):
+                row["read"] = True
+                row["readAt"] = "2026-12-15T04:30:00Z"
+                row["readBy"] = "user"
+                row["unread"] = False
+                changed.append(row.get("id") or "")
+        return 200, {
+            "ok": True,
+            "runId": run_id,
+            "action": "mark_read",
+            "read": True,
+            "selector": (
+                {"type": "message", "messageId": message_id}
+                if message_id else
+                {"type": "thread", "threadId": thread_id}
+                if thread_id else {"type": "all"}),
+            "matched": len(selected),
+            "updated": len(changed),
+            "messageIds": changed,
+            "messages": [copy.deepcopy(row) for row in selected],
+            "unreadCount": len([row for row in rows if not row.get("read")]),
+            "threads": self._thread_summaries(rows),
+        }
+
     def _transcript(self, run_id):
         state = self._state()
         run = next((row for row in state["runs"] if row["id"] == run_id), None)
@@ -1955,10 +2106,34 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
                     for key, value in (
                         state.get("review_comments") or {}).items()
                 },
+                "current_run_id": state.get("current_run_id") or "",
+                "run_use_calls": list(state.get("run_use_calls") or []),
+                "mailbox_calls": list(state.get("mailbox_calls") or []),
+                "mark_read_calls": list(state.get("mark_read_calls") or []),
             })
             return
         if path == "/code/workspaces":
             self._json({"workspaces": [{"id": "ws-1", "name": "Demo Project", "path": "/tmp/demo"}]})
+            return
+        if path == "/orchestration/runs/current":
+            state = self._state()
+            runs = [row for row in state.get("runs") or []
+                    if not row.get("removed")]
+            current_id = state.get("current_run_id") or (
+                runs[0]["id"] if runs else "")
+            current = next(
+                (row for row in runs if row["id"] == current_id), None)
+            if not current:
+                self._json({
+                    "error": "no current run is bound to this browser session",
+                    "code": "no_current_run",
+                }, 404)
+                return
+            self._json({
+                "ok": True,
+                "run": copy.deepcopy(current),
+                "currentRunId": current["id"],
+            })
             return
         if path == "/orchestration/runs":
             self._json({"runs": self._state()["runs"]})
@@ -1978,6 +2153,27 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
         if path.startswith("/orchestration/runs/") and path.endswith("/transcript"):
             run_id = path.split("/")[3]
             self._json(self._transcript(run_id))
+            return
+        if (path.startswith("/orchestration/runs/") and
+                path.endswith("/mailbox")):
+            run_id = path.split("/")[3]
+            query = parse_qs(urlparse(self.path).query)
+            state = self._state()
+            state.setdefault("mailbox_calls", []).append({
+                "runId": run_id,
+                "threadId": (query.get("threadId") or [""])[0],
+                "unread": (query.get("unread") or [""])[0],
+                "priority": (query.get("priority") or [""])[0],
+            })
+            self._json(self._mailbox_payload(run_id, query))
+            return
+        if (path.startswith("/orchestration/runs/") and
+                path.endswith("/queue")):
+            run_id = path.split("/")[3]
+            query = parse_qs(urlparse(self.path).query)
+            payload = self._mailbox_payload(run_id, query)
+            payload["queue"] = payload["messages"]
+            self._json(payload)
             return
         if (path.startswith("/orchestration/runs/") and
                 "/workers/" in path):
@@ -2072,6 +2268,78 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         body = self._body()
         state = self._state()
+        parts = [part for part in path.split("/") if part]
+        if (len(parts) == 4 and parts[0] == "orchestration" and
+                parts[1] == "runs" and parts[3] == "use"):
+            run_id = parts[2]
+            state.setdefault("run_use_calls", []).append({
+                "runId": run_id, "body": copy.deepcopy(body),
+            })
+            time.sleep(0.12)
+            fail_once = state.setdefault("run_use_fail_once", {})
+            if fail_once.get(run_id):
+                fail_once[run_id] = int(fail_once[run_id]) - 1
+                self._json({
+                    "error": "切换队列暂时繁忙，请稍后重试",
+                    "code": "bridge_busy",
+                }, 503)
+                return
+            run = next(
+                (row for row in state.get("runs") or []
+                 if row.get("id") == run_id), None)
+            if run_id in (state.get("missing_runs") or []):
+                run = None
+            if not run:
+                self._json({
+                    "error": "run not found", "code": "not_found",
+                }, 404)
+                return
+            if run.get("removed") or run_id in (state.get("removed_runs") or []):
+                self._json({
+                    "error": "run has been removed; use --removed to inspect history",
+                    "code": "run_removed",
+                }, 404)
+                return
+            state["current_run_id"] = run_id
+            self._json({
+                "ok": True,
+                "run": copy.deepcopy(run),
+                "currentRunId": run_id,
+                "from": body.get("source") or "work.html",
+            })
+            return
+        if (len(parts) in (4, 5) and parts[0] == "orchestration" and
+                parts[1] == "runs" and
+                (parts[3] == "mark-read" or
+                 (len(parts) == 5 and parts[3] == "mailbox" and
+                  parts[4] == "mark-read"))):
+            run_id = parts[2]
+            state.setdefault("mark_read_calls", []).append({
+                "runId": run_id, "body": copy.deepcopy(body),
+            })
+            time.sleep(0.12)
+            message_id = str(
+                body.get("messageId") or body.get("id") or
+                body.get("message") or "")
+            thread_id = str(
+                body.get("threadId") or body.get("thread") or "")
+            if message_id:
+                fail_key = run_id + ":message:" + message_id
+            elif thread_id:
+                fail_key = run_id + ":thread:" + thread_id
+            else:
+                fail_key = run_id + ":all"
+            fail_once = state.setdefault("mark_read_fail_once", {})
+            if fail_once.get(fail_key):
+                fail_once[fail_key] = int(fail_once[fail_key]) - 1
+                self._json({
+                    "error": "邮箱暂时无法保存已读状态，请重试",
+                    "code": "mail_busy",
+                }, 503)
+                return
+            code, payload = self._mark_read_payload(run_id, body)
+            self._json(payload, code)
+            return
         if path == "/orchestration/runs":
             state["create_calls"].append(body)
             attempt = state.get("create_attempts", 0) + 1
@@ -5056,6 +5324,989 @@ class RemoteHostsMockHandler(SessionUiMockHandler):
             return
 
 
+def multi_run_mailbox_fixture_state():
+    return {
+        "runs": [
+            {
+                "id": "run-a", "objective": "Run A · 发布准备",
+                "workspaceId": "ws-1", "permissionMode": "auto",
+                "mode": "coordinator", "coordinatorAgent": "Claude",
+                "coordinatorStatus": "idle", "agentName": "codex",
+                "status": "running", "taskCount": 2, "doneCount": 0,
+                "activeCount": 1,
+                "createdAt": "2026-12-15T03:00:00Z",
+                "updatedAt": "2026-12-15T03:10:00Z",
+            },
+            {
+                "id": "run-b", "objective": "Run B · 群发与线程邮箱验收",
+                "workspaceId": "ws-1", "permissionMode": "auto-edits",
+                "mode": "coordinator", "coordinatorAgent": "Claude",
+                "coordinatorStatus": "working", "agentName": "reviewer",
+                "status": "running", "taskCount": 3, "doneCount": 1,
+                "activeCount": 2,
+                "createdAt": "2026-12-15T03:20:00Z",
+                "updatedAt": "2026-12-15T03:30:00Z",
+            },
+            {
+                "id": "run-stale", "objective": "缓存中的已移除 Run",
+                "workspaceId": "ws-1", "permissionMode": "auto-edits",
+                "mode": "coordinator", "coordinatorAgent": "Claude",
+                "coordinatorStatus": "idle", "agentName": "worker",
+                "status": "running", "taskCount": 1, "doneCount": 0,
+                "activeCount": 0,
+                "createdAt": "2026-12-15T02:00:00Z",
+                "updatedAt": "2026-12-15T02:10:00Z",
+            },
+            {
+                "id": "run-ghost", "objective": "不存在的缓存 Run",
+                "workspaceId": "ws-1", "permissionMode": "auto-edits",
+                "mode": "coordinator", "coordinatorAgent": "Claude",
+                "coordinatorStatus": "idle", "agentName": "worker",
+                "status": "running", "taskCount": 0, "doneCount": 0,
+                "activeCount": 0,
+                "createdAt": "2026-12-15T01:30:00Z",
+                "updatedAt": "2026-12-15T01:40:00Z",
+            },
+        ],
+        "current_run_id": "run-a",
+        "run_use_fail_once": {"run-b": 1},
+        "removed_runs": ["run-stale"],
+        "missing_runs": ["run-ghost"],
+        "run_workers": {
+            "run-a": [
+                {
+                    "id": "disp-a1", "taskId": "task-a1",
+                    "agentName": "codex", "permissionMode": "auto",
+                    "parentDispatchId": "", "depth": 0,
+                    "status": "running", "codeRunId": "",
+                    "branch": "ao/a", "worktree": "/tmp/run-a",
+                    "events": [{"kind": "text", "text": "Run A worker 运行中。"}],
+                }
+            ],
+            "run-b": [
+                {
+                    "id": "disp-b1", "taskId": "task-b1",
+                    "agentName": "reviewer", "permissionMode": "auto-edits",
+                    "parentDispatchId": "", "depth": 0,
+                    "status": "running", "codeRunId": "",
+                    "branch": "ao/release", "worktree": "/tmp/release",
+                    "events": [{"kind": "text", "text": "Reviewer 正在检查发布。"}],
+                },
+                {
+                    "id": "disp-b2", "taskId": "task-b2",
+                    "agentName": "builder", "permissionMode": "auto-edits",
+                    "parentDispatchId": "", "depth": 0,
+                    "status": "idle", "codeRunId": "",
+                    "branch": "ao/helper", "worktree": "/tmp/helper",
+                    "events": [{"kind": "text", "text": "Builder 空闲待命。"}],
+                },
+                {
+                    "id": "disp-b3", "taskId": "task-b3",
+                    "agentName": "reviewer", "permissionMode": "auto-edits",
+                    "parentDispatchId": "", "depth": 0,
+                    "status": "completed", "codeRunId": "",
+                    "branch": "ao/done", "worktree": "/tmp/done",
+                    "events": [{"kind": "text", "text": "旧轮次已完成。"}],
+                },
+            ],
+            "run-stale": [],
+            "run-ghost": [],
+        },
+        "mailboxes": {
+            "run-a": [
+                {
+                    "id": "ma1", "runId": "run-a", "target": "coordinator",
+                    "targetType": "coordinator", "targetLabel": "coordinator",
+                    "text": "Run A 待处理消息", "mode": "queue",
+                    "status": "queued", "priority": "normal",
+                    "threadId": "thr-a1", "parentMessageId": "",
+                    "read": False, "readAt": "", "readBy": "",
+                    "order": 1, "createdBy": "user",
+                    "createdAt": "2026-12-15T03:01:00Z",
+                    "updatedAt": "2026-12-15T03:01:00Z",
+                    "error": "",
+                },
+                {
+                    "id": "ma2", "runId": "run-a", "target": "disp-a1",
+                    "targetType": "worker", "targetLabel": "codex",
+                    "text": "Run A 已读回执", "mode": "immediate",
+                    "status": "delivered", "priority": "high",
+                    "threadId": "thr-a2", "parentMessageId": "",
+                    "read": True, "readAt": "2026-12-15T03:05:00Z",
+                    "readBy": "user", "order": 2, "createdBy": "coordinator",
+                    "deliveryAction": "followup",
+                    "deliveredToDispatchId": "disp-a1",
+                    "createdAt": "2026-12-15T03:02:00Z",
+                    "updatedAt": "2026-12-15T03:05:00Z",
+                    "error": "",
+                },
+            ],
+            "run-b": [
+                {
+                    "id": "mb1", "runId": "run-b", "target": "disp-b1",
+                    "targetType": "worker", "targetLabel": "reviewer",
+                    "text": "发布前检查回归", "mode": "queue",
+                    "status": "queued", "priority": "normal",
+                    "threadId": "release-1", "parentMessageId": "",
+                    "read": False, "readAt": "", "readBy": "",
+                    "order": 1, "createdBy": "user",
+                    "createdAt": "2026-12-15T04:01:00Z",
+                    "updatedAt": "2026-12-15T04:01:00Z",
+                    "error": "",
+                },
+                {
+                    "id": "mb2", "runId": "run-b", "target": "disp-b2",
+                    "targetType": "worker", "targetLabel": "builder",
+                    "text": "请复核移动端布局", "mode": "immediate",
+                    "status": "delivered", "priority": "high",
+                    "threadId": "release-1", "parentMessageId": "mb1",
+                    "read": False, "readAt": "", "readBy": "",
+                    "order": 2, "createdBy": "user",
+                    "deliveryAction": "followup",
+                    "deliveredToDispatchId": "disp-b2",
+                    "createdAt": "2026-12-15T04:02:00Z",
+                    "updatedAt": "2026-12-15T04:02:30Z",
+                    "error": "",
+                },
+                {
+                    "id": "mb3", "runId": "run-b", "target": "disp-b1",
+                    "targetType": "worker", "targetLabel": "reviewer",
+                    "text": "紧急修复失败回执", "mode": "interrupt",
+                    "status": "failed", "priority": "urgent",
+                    "threadId": "thr-b2", "parentMessageId": "",
+                    "read": False, "readAt": "", "readBy": "",
+                    "order": 3, "createdBy": "coordinator",
+                    "createdAt": "2026-12-15T04:03:00Z",
+                    "updatedAt": "2026-12-15T04:03:30Z",
+                    "error": "模拟投递失败",
+                },
+                {
+                    "id": "mb4", "runId": "run-b", "target": "coordinator",
+                    "targetType": "coordinator", "targetLabel": "coordinator",
+                    "text": "已读历史消息", "mode": "queue",
+                    "status": "delivered", "priority": "low",
+                    "threadId": "thr-b3", "parentMessageId": "",
+                    "read": True, "readAt": "2026-12-15T04:05:00Z",
+                    "readBy": "user", "order": 4, "createdBy": "user",
+                    "deliveryAction": "coordinator_turn",
+                    "deliveredToDispatchId": "",
+                    "createdAt": "2026-12-15T04:04:00Z",
+                    "updatedAt": "2026-12-15T04:05:00Z",
+                    "error": "",
+                },
+            ],
+            "run-stale": [],
+            "run-ghost": [],
+        },
+        "mark_read_fail_once": {"run-b:message:mb1": 1},
+        "run_use_calls": [],
+        "mailbox_calls": [],
+        "mark_read_calls": [],
+        "send_calls": [],
+        "message_seq": 10,
+        "resolve_attempts": {},
+        "push_calls": [],
+        "create_calls": [],
+        "queue": [],
+        "gates": [],
+        "workers": [],
+    }
+
+
+class MultiRunUiMockHandler(SessionUiMockHandler):
+    """Fixture with isolated Runs, mailbox state, route receipts and failure/retry paths."""
+
+    def _transcript(self, run_id):
+        state = self._state()
+        run = next((row for row in state["runs"] if row["id"] == run_id), None)
+        workers = copy.deepcopy(
+            (state.get("run_workers") or {}).get(run_id) or [])
+        tasks = [
+            {
+                "id": worker.get("taskId") or ("task-" + worker["id"]),
+                "title": "任务 " + (worker.get("agentName") or worker["id"]),
+                "status": ("completed" if worker.get("status") == "completed"
+                           else "running"),
+            }
+            for worker in workers
+        ]
+        queue_rows = copy.deepcopy(self._mailbox_rows(run_id))
+        return {
+            "run": copy.deepcopy(run),
+            "tasks": tasks,
+            "messages": [{
+                "id": "msg-" + run_id, "type": "user", "subject": "用户",
+                "body": (run or {}).get("objective") or "",
+                "createdAt": "2026-12-15T03:00:01Z",
+            }],
+            "gates": [],
+            "workers": workers,
+            "queue": queue_rows,
+            "messageQueue": copy.deepcopy(queue_rows),
+            "coordinatorLog": "", "coordinatorThread": "",
+            "coordinatorEvents": [], "coordinatorText": "",
+        }
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/__state":
+            self._json(self._state())
+            return
+        if path == "/__multirun_driver.html":
+            self._html(multirun_browser_driver_html())
+            return
+        super().do_GET()
+
+    def _send_multirun_message(self, run_id, body):
+        state = self._state()
+        state.setdefault("send_calls", []).append({
+            "runId": run_id, "body": copy.deepcopy(body),
+        })
+        time.sleep(0.16)
+        rows = state.setdefault("mailboxes", {}).setdefault(run_id, [])
+        workers = copy.deepcopy(
+            (state.get("run_workers") or {}).get(run_id) or [])
+        terminal = {"completed", "failed", "stopped", "superseded",
+                    "released", "archived"}
+        route_raw = body.get("route")
+        target_raw = str(body.get("target") or body.get("to") or "")
+        route_kind = ""
+        route_value = ""
+        selector = ""
+        explicit_route = route_raw is not None or target_raw.startswith("@")
+        if isinstance(route_raw, dict):
+            route_kind = str(route_raw.get("kind") or "").lower()
+            route_value = str(
+                route_raw.get("value") or route_raw.get("agent") or
+                route_raw.get("branch") or route_raw.get("path") or "")
+            selector = ("@" + route_kind + (":" + route_value if route_value else ""))
+        elif isinstance(route_raw, str):
+            selector = route_raw.strip()
+            if selector.startswith("@") or selector in ("all", "idle"):
+                cleaned = selector.lstrip("@")
+                parts = cleaned.split(":", 1)
+                route_kind = parts[0]
+                route_value = parts[1] if len(parts) > 1 else ""
+        elif target_raw.startswith("@"):
+            selector = target_raw
+            cleaned = selector.lstrip("@")
+            parts = cleaned.split(":", 1)
+            route_kind = parts[0]
+            route_value = parts[1] if len(parts) > 1 else ""
+
+        if explicit_route:
+            if route_kind in ("all",):
+                selector = "@all"
+                matched = [row for row in workers
+                           if row.get("status") not in terminal]
+            elif route_kind in ("idle",):
+                selector = "@idle"
+                matched = [row for row in workers
+                           if row.get("status") not in terminal and
+                           row.get("status") in ("idle", "queued", "waiting")]
+            elif route_kind == "agent":
+                if not route_value:
+                    self._json({
+                        "error": "@agent requires a worker name",
+                        "code": "bad_route",
+                    }, 400)
+                    return
+                selector = "@agent:" + route_value
+                matched = [
+                    row for row in workers
+                    if row.get("status") not in terminal and
+                    str(row.get("agentName") or "").lower() ==
+                    route_value.lower()
+                ]
+            elif route_kind == "worktree":
+                if not route_value:
+                    self._json({
+                        "error": "@worktree requires a branch or path",
+                        "code": "bad_route",
+                    }, 400)
+                    return
+                selector = "@worktree:" + route_value
+                matched = [
+                    row for row in workers
+                    if row.get("status") not in terminal and
+                    route_value in (
+                        str(row.get("branch") or ""),
+                        str(row.get("worktree") or ""),
+                    )
+                ]
+            else:
+                self._json({
+                    "error": "route must be @all, @idle, @agent:<name>, or @worktree:<branch-or-path>",
+                    "code": "bad_route",
+                }, 400)
+                return
+            if not matched:
+                self._json({
+                    "ok": False,
+                    "error": "no live worker matches " + selector,
+                    "code": "route_no_match",
+                    "route": {
+                        "kind": route_kind,
+                        "value": route_value,
+                        "selector": selector,
+                        "matched": 0,
+                        "targetIds": [],
+                        "excludedTargetIds": [
+                            row["id"] for row in workers
+                            if row.get("status") in terminal
+                        ],
+                    },
+                }, 404)
+                return
+            targets = [
+                {"id": row["id"], "type": "worker",
+                 "label": row.get("agentName") or row["id"]}
+                for row in matched
+            ]
+        else:
+            target = target_raw or str(body.get("dispatchId") or "coordinator")
+            if target == "coordinator":
+                targets = [{"id": "coordinator", "type": "coordinator",
+                            "label": "coordinator"}]
+            else:
+                worker = next((row for row in workers
+                               if row.get("id") == target), None)
+                if not worker:
+                    self._json({
+                        "error": "target dispatch not found",
+                        "code": "target_not_found",
+                    }, 404)
+                    return
+                targets = [{"id": target, "type": "worker",
+                            "label": worker.get("agentName") or target}]
+            selector = target
+
+        parent_id = str(body.get("parentMessageId") or "")
+        thread_id = str(body.get("threadId") or "")
+        if parent_id:
+            parent = next((row for row in rows
+                           if row.get("id") == parent_id), None)
+            if not parent:
+                self._json({
+                    "error": "parent message not found in this run",
+                    "code": "parent_not_found",
+                }, 404)
+                return
+            parent_thread = str(parent.get("threadId") or parent.get("id") or "")
+            if thread_id and parent_thread and thread_id != parent_thread:
+                self._json({
+                    "error": "threadId does not match the parent message thread",
+                    "code": "thread_mismatch",
+                }, 409)
+                return
+            if not thread_id:
+                thread_id = parent_thread
+        priority = str(body.get("priority") or "normal")
+        if priority not in ("low", "normal", "high", "urgent"):
+            self._json({"error": "bad priority", "code": "bad_priority"}, 400)
+            return
+        if not thread_id:
+            state["message_seq"] = int(state.get("message_seq") or 0) + 1
+            thread_id = "thr-sent-" + str(state["message_seq"])
+        mode = str(body.get("mode") or "immediate")
+        message_text = str(body.get("text") or body.get("body") or "")
+        order = max([int(row.get("order") or 0) for row in rows] or [0])
+        broadcast_id = ("bc-" + thread_id) if len(targets) > 1 else ""
+        messages = []
+        deliveries = []
+        for target in targets:
+            state["message_seq"] = int(state.get("message_seq") or 0) + 1
+            order += 1
+            message = {
+                "id": "qmsg-sent-" + str(state["message_seq"]),
+                "runId": run_id,
+                "target": target["id"],
+                "targetType": target["type"],
+                "targetLabel": target["label"],
+                "text": message_text,
+                "mode": mode,
+                "status": "queued" if mode == "queue" else "delivered",
+                "priority": priority,
+                "threadId": thread_id,
+                "parentMessageId": parent_id,
+                "read": False,
+                "readAt": "",
+                "readBy": "",
+                "broadcastId": broadcast_id,
+                "routeKind": route_kind,
+                "routeSelector": selector,
+                "order": order,
+                "createdAt": "2026-12-15T05:00:00Z",
+                "updatedAt": "2026-12-15T05:00:00Z",
+                "createdBy": "user",
+                "requestId": body.get("requestId") or "",
+                "deliveryAction": "queued" if mode == "queue" else "followup",
+                "deliveredToDispatchId": (
+                    target["id"] if mode != "queue" and
+                    target["type"] == "worker" else ""),
+                "error": "",
+                "deferredReason": (
+                    "等待当前轮次结束" if mode == "queue" else ""),
+            }
+            rows.append(message)
+            messages.append(copy.deepcopy(message))
+            deliveries.append({
+                "target": target["id"],
+                "dispatchId": (
+                    target["id"] if target["type"] == "worker" else ""),
+                "messageId": message["id"],
+                "message": copy.deepcopy(message),
+                "status": message["status"],
+                "mode": mode,
+                "httpStatus": 202,
+                "ok": True,
+                "action": "queued" if mode == "queue" else "followup",
+                "deferred": mode == "queue",
+            })
+        payload = {
+            "ok": True,
+            "action": ("broadcast_queued" if len(messages) > 1 and
+                       mode == "queue" else
+                       ("queued" if len(messages) == 1 and mode == "queue"
+                        else "broadcast_routed")),
+            "runId": run_id,
+            "route": {
+                "kind": route_kind,
+                "value": route_value,
+                "selector": selector,
+                "matched": len(messages),
+                "targetIds": [row["target"] for row in messages],
+            },
+            "broadcastId": broadcast_id,
+            "messages": messages,
+            "queueMessages": copy.deepcopy(messages),
+            "deliveries": deliveries,
+            "count": len(messages),
+            "status": ("queued" if all(row["status"] == "queued"
+                                       for row in messages) else
+                       ("delivered" if all(row["status"] == "delivered"
+                                           for row in messages)
+                        else "mixed")),
+            "delivered": all(row["status"] == "delivered" for row in messages),
+            "unreadCount": len([row for row in rows if not row.get("read")]),
+        }
+        if len(messages) == 1:
+            payload.update({
+                "message": copy.deepcopy(messages[0]),
+                "queueMessage": copy.deepcopy(messages[0]),
+                "target": messages[0]["target"],
+                "mode": mode,
+            })
+        self._json(payload, 202)
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        parts = [part for part in path.split("/") if part]
+        if (len(parts) == 4 and parts[0] == "orchestration" and
+                parts[1] == "runs" and parts[3] in ("messages", "send")):
+            body = self._body()
+            self._send_multirun_message(parts[2], body)
+            return
+        super().do_POST()
+
+
+def multirun_browser_driver_html():
+    return r'''<!doctype html>
+<html><head><meta charset="utf-8"><title>AO multi-Run mailbox browser check</title>
+<style>
+body{margin:14px;background:#111;color:#ddd;font:12px/1.5 ui-monospace,Menlo,monospace}
+iframe{position:fixed;left:-5000px;top:0;width:1440px;height:1000px;border:0}
+pre{white-space:pre-wrap}
+</style></head>
+<body data-result="running"><pre id="out">running...</pre><iframe id="f"></iframe>
+<script>
+(function () {
+  "use strict";
+  const frame = document.getElementById("f");
+  const out = document.getElementById("out");
+  const lines = [];
+  let failed = 0;
+  function check(name, ok, detail) {
+    lines.push((ok ? "PASS" : "FAIL") + "  " + name + (detail ? "  " + detail : ""));
+    if (!ok) failed += 1;
+    render();
+  }
+  function render() {
+    out.textContent = lines.join("\n") + "\n\n" +
+      (failed ? "FAILED: " + failed : "ALL CHECKS PASS");
+    document.body.dataset.result = failed ? "fail" : "pass";
+    document.title = failed ? "FAIL" : "PASS";
+  }
+  function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  async function waitFor(label, test, timeout) {
+    const end = Date.now() + (timeout || 8000);
+    let last = null;
+    while (Date.now() < end) {
+      try {
+        const value = test();
+        if (value) return value;
+      } catch (err) { last = err; }
+      await wait(30);
+    }
+    throw new Error("timeout " + label + (last ? " :: " + last.message : ""));
+  }
+  function doc() { return frame.contentWindow.document; }
+  function q(selector) { return doc().querySelector(selector); }
+  function qa(selector) { return Array.from(doc().querySelectorAll(selector)); }
+  function click(target) {
+    const el = typeof target === "string" ? q(target) : target;
+    if (!el) throw new Error("missing click target: " + target);
+    el.click();
+    return el;
+  }
+  function setValue(el, value, eventName) {
+    if (!el) throw new Error("missing input");
+    el.value = value;
+    el.dispatchEvent(new frame.contentWindow.Event(eventName || "input", { bubbles: true }));
+    if ((eventName || "input") !== "change") {
+      el.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
+    }
+  }
+  function setChecked(el, checked) {
+    if (!el) throw new Error("missing checkbox");
+    el.checked = !!checked;
+    el.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
+  }
+  async function state() {
+    const response = await fetch("/__state");
+    return response.json();
+  }
+  function reloadFrame(path) {
+    return new Promise(function (resolve, reject) {
+      const timer = setTimeout(function () {
+        reject(new Error("timeout reloading " + path));
+      }, 14000);
+      frame.addEventListener("load", function () {
+        clearTimeout(timer);
+        setTimeout(resolve, 320);
+      }, { once: true });
+      frame.src = path;
+    });
+  }
+  async function run() {
+    await waitFor("multi-run workspace loaded", function () {
+      return q("#erRunCurrentId") && q("#erRunCurrentId").textContent === "run-a" &&
+        qa("#sessRuns .sess-run[data-run]").length >= 4 &&
+        q("#sessStream").textContent.indexOf("Run A · 发布准备") >= 0 &&
+        q('[data-er-queue-item="ma1"]') &&
+        !q('[data-er-queue-item="mb1"]') &&
+        q("#sessMessagePriority") && q("#sessMessageRouteKind") &&
+        q("#sessMessageThread") && q("#sessMessageParent");
+    }, 18000);
+    await waitFor("initial unread loaded", function () {
+      return q("#erRunCurrentUnread").textContent === "未读 1" &&
+        !q("#erRunCurrentUnread").hidden;
+    }, 8000);
+    const initialCurrent = q('.sess-run[data-run="run-a"] .sess-run-current-tag');
+    check("initial current Run comes from run/current and is marked in the Run list",
+      initialCurrent && initialCurrent.textContent === "当前" &&
+      q("#erRunCurrentId").textContent === "run-a" &&
+      /Run A/.test(q("#erRunCurrentTitle").textContent));
+    check("initial Run header badge exposes backend unread count",
+      q("#erMailboxUnreadBadge").textContent === "1");
+
+    click(q('.sess-run[data-run="run-b"]'));
+    const busyB = q('.sess-run[data-run="run-b"]');
+    check("Run switch shows immediate processing state",
+      busyB && busyB.disabled && busyB.getAttribute("aria-busy") === "true" &&
+      /切换中/.test(busyB.textContent));
+    await waitFor("Run switch failure", function () {
+      return !q("#erRunSwitchError").hidden &&
+        /bridge_busy/.test(q("#erRunSwitchError").textContent) &&
+        !q("#erRunSwitchRetry").hidden;
+    }, 5000);
+    check("failed Run switch reports server error and keeps previous current Run",
+      q("#erRunCurrentId").textContent === "run-a" &&
+      q('.sess-run[data-run="run-a"]').classList.contains("active") &&
+      /Run A/.test(q("#sessStream").textContent) &&
+      !q('[data-er-queue-item="mb1"]'));
+    click("#erRunSwitchRetry");
+    const retryB = q('.sess-run[data-run="run-b"]');
+    check("Run switch retry re-enters processing state immediately",
+      retryB && retryB.disabled && retryB.getAttribute("aria-busy") === "true");
+    await waitFor("Run switch success", function () {
+      return q("#erRunCurrentId").textContent === "run-b" &&
+        q('.sess-run[data-run="run-b"]').classList.contains("active") &&
+        frame.contentWindow.location.search.indexOf("run=run-b") >= 0 &&
+        q('[data-er-queue-item="mb1"]') &&
+        !q('[data-er-queue-item="ma1"]') &&
+        /Run B/.test(q("#sessStream").textContent);
+    }, 14000);
+    let snap = await state();
+    check("run-use persists current Run and isolates stream/queue after switch",
+      snap.current_run_id === "run-b" &&
+      snap.run_use_calls.length === 2 &&
+      snap.run_use_calls[1].runId === "run-b" &&
+      q('.sess-run[data-run="run-b"] .sess-run-current-tag'));
+
+    click(q('.sess-run[data-run="run-stale"]'));
+    const staleBusy = q('.sess-run[data-run="run-stale"]');
+    check("removed Run switch shows immediate processing state",
+      staleBusy && staleBusy.disabled && staleBusy.getAttribute("aria-busy") === "true");
+    await waitFor("removed Run error", function () {
+      return !q("#erRunSwitchError").hidden &&
+        /run_removed/.test(q("#erRunSwitchError").textContent) &&
+        /已移除/.test(q("#erRunSwitchError").textContent);
+    }, 5000);
+    check("removed Run failure is explicit and does not silently switch",
+      q("#erRunCurrentId").textContent === "run-b" &&
+      q('.sess-run[data-run="run-b"]').classList.contains("active"));
+    click(q('.sess-run[data-run="run-ghost"]'));
+    await waitFor("missing Run error", function () {
+      return !q("#erRunSwitchError").hidden &&
+        /not_found/.test(q("#erRunSwitchError").textContent) &&
+        /不存在/.test(q("#erRunSwitchError").textContent);
+    }, 5000);
+    check("nonexistent Run failure is explicit and keeps current Run",
+      q("#erRunCurrentId").textContent === "run-b" &&
+      q('.sess-run[data-run="run-b"]').classList.contains("active"));
+
+    click("#erMailboxToggle");
+    await waitFor("mailbox modal loaded", function () {
+      return !q("#sessMailboxModal").hidden &&
+        q("#erMailUnreadTotal").textContent === "3" &&
+        qa("[data-er-mail-message]").length === 4 &&
+        qa(".er-mail-thread-card").length === 3 &&
+        qa(".er-mail-run").length === 4;
+    }, 10000);
+    const mb1 = q('[data-er-mail-message="mb1"]');
+    const mb2 = q('[data-er-mail-message="mb2"]');
+    const mb3 = q('[data-er-mail-message="mb3"]');
+    const mb4 = q('[data-er-mail-message="mb4"]');
+    check("mailbox groups by thread with unread counts and queue state labels",
+      mb1 && /等待投递/.test(mb1.textContent) && /普通/.test(mb1.textContent) &&
+      /未读/.test(mb1.textContent) && /release-1/.test(mb1.textContent) &&
+      mb2 && /已投递/.test(mb2.textContent) && /高/.test(mb2.textContent) &&
+      /mb1/.test(mb2.textContent) &&
+      mb3 && /投递失败/.test(mb3.textContent) && /紧急/.test(mb3.textContent) &&
+      mb4 && mb4.getAttribute("data-mail-read") === "read");
+
+    setValue(q("#erMailFilterThread"), "release-1", "change");
+    check("mailbox filter immediately shows loading state",
+      q("#erMailBody").getAttribute("aria-busy") === "true" ||
+      /正在读取邮箱/.test(q("#erMailSummary").textContent));
+    await waitFor("mailbox thread filter applied", function () {
+      return qa("[data-er-mail-message]").length === 2 &&
+        q('[data-er-mail-message="mb1"]') && q('[data-er-mail-message="mb2"]');
+    }, 6000);
+    setChecked(q("#erMailFilterUnread"), true);
+    await waitFor("mailbox unread filter applied", function () {
+      return qa("[data-er-mail-message]").length === 2;
+    }, 6000);
+    setValue(q("#erMailFilterPriority"), "high", "change");
+    await waitFor("mailbox priority filter applied", function () {
+      return qa("[data-er-mail-message]").length === 1 &&
+        q('[data-er-mail-message="mb2"]');
+    }, 6000);
+    snap = await state();
+    const lastMailCall = snap.mailbox_calls[snap.mailbox_calls.length - 1];
+    check("mailbox filters send thread, unread and priority to the backend",
+      lastMailCall && lastMailCall.runId === "run-b" &&
+      lastMailCall.threadId === "release-1" &&
+      lastMailCall.unread === "1" &&
+      lastMailCall.priority === "high",
+      JSON.stringify(lastMailCall));
+    click("#erMailClearFilter");
+    await waitFor("mailbox filters cleared", function () {
+      return qa("[data-er-mail-message]").length === 4;
+    }, 6000);
+
+    click(q('[data-er-mail-read="mb1"]'));
+    check("single mark-read shows immediate busy state",
+      q('[data-er-mail-message="mb1"]').getAttribute("aria-busy") === "true" &&
+      /标记中/.test(q('[data-er-mail-message="mb1"]').textContent));
+    await waitFor("single mark-read failure visible", function () {
+      return !q("#erMailError").hidden &&
+        /mail_busy/.test(q("#erMailError").textContent) &&
+        !q("#erMailRetry").hidden &&
+        /重试已读/.test(q("#erMailRetry").textContent);
+    }, 6000);
+    check("failed mark-read keeps message unread and exposes retry",
+      q('[data-er-mail-message="mb1"]').getAttribute("data-mail-read") === "unread" &&
+      q("#erMailUnreadTotal").textContent === "3");
+    click("#erMailRetry");
+    check("mark-read retry immediately shows busy state",
+      q('[data-er-mail-message="mb1"]').getAttribute("aria-busy") === "true");
+    await waitFor("single mark-read success", function () {
+      return q('[data-er-mail-message="mb1"]').getAttribute("data-mail-read") === "read" &&
+        q("#erMailUnreadTotal").textContent === "2";
+    }, 8000);
+
+    click(q('[data-er-mail-thread-read="release-1"]'));
+    const threadBusy = q('[data-er-mail-thread-read="release-1"]');
+    check("thread mark-read shows immediate busy state",
+      threadBusy && threadBusy.disabled &&
+      threadBusy.getAttribute("aria-busy") === "true" &&
+      /标记中/.test(threadBusy.textContent));
+    await waitFor("thread mark-read success", function () {
+      return q("#erMailUnreadTotal").textContent === "1" &&
+        q('[data-er-mail-message="mb2"]').getAttribute("data-mail-read") === "read" &&
+        q('[data-er-mail-message="mb3"]').getAttribute("data-mail-read") === "unread";
+    }, 8000);
+
+    click("#erMailMarkAll");
+    const markAllBusy = q("#erMailMarkAll");
+    check("mark-all shows immediate busy state and disables duplicate clicks",
+      markAllBusy.disabled && markAllBusy.getAttribute("aria-busy") === "true" &&
+      /标记中/.test(markAllBusy.textContent));
+    click(markAllBusy);
+    await waitFor("mark-all success", function () {
+      return q("#erMailUnreadTotal").textContent === "0" &&
+        q('[data-er-mail-message="mb3"]').getAttribute("data-mail-read") === "read";
+    }, 9000);
+    await waitFor("unread badges cleared", function () {
+      return q("#erMailboxUnreadBadge").textContent === "0" &&
+        !q('.sess-run[data-run="run-b"] .er-run-unread');
+    }, 7000);
+    snap = await state();
+    const allCalls = snap.mark_read_calls.filter(function (call) {
+      return call.body && call.body.all === true;
+    });
+    check("mark-read calls cover single, thread and all without duplicate all writes",
+      allCalls.length === 1 &&
+      snap.mark_read_calls.some(function (call) {
+        return call.body && call.body.messageId === "mb1";
+      }) &&
+      snap.mark_read_calls.some(function (call) {
+        return call.body && call.body.threadId === "release-1";
+      }) &&
+      snap.mark_read_calls.filter(function (call) {
+        return call.body && call.body.messageId === "mb1";
+      }).length === 2);
+
+    click("#sessMailboxModal .sess-modal-x");
+    await waitFor("mailbox closed", function () { return q("#sessMailboxModal").hidden; }, 3000);
+    await reloadFrame("/work.html");
+    await waitFor("reload restores persisted current Run", function () {
+      return q("#erRunCurrentId") &&
+        q("#erRunCurrentId").textContent === "run-b" &&
+        q('.sess-run[data-run="run-b"]').classList.contains("active") &&
+        frame.contentWindow.location.search.indexOf("run=run-b") >= 0 &&
+        q('[data-er-queue-item="mb1"]');
+    }, 16000);
+    click("#erMailboxToggle");
+    await waitFor("reloaded mailbox restores read state", function () {
+      return !q("#sessMailboxModal").hidden &&
+        q("#erMailUnreadTotal").textContent === "0" &&
+        qa("[data-er-mail-message]").length === 4 &&
+        qa('[data-er-mail-message][data-mail-read="unread"]').length === 0;
+    }, 9000);
+    check("full page reload keeps backend current Run and persisted read state",
+      q("#erRunCurrentId").textContent === "run-b" &&
+      q("#erMailUnreadTotal").textContent === "0");
+    click("#sessMailboxModal .sess-modal-x");
+    await waitFor("mailbox closed after reload", function () { return q("#sessMailboxModal").hidden; }, 3000);
+
+    const targetValues = Array.from(q("#sessMessageTarget").options).map(function (option) {
+      return option.value;
+    });
+    check("composer exposes single target and broadcast route selectors",
+      targetValues.indexOf("coordinator") >= 0 &&
+      targetValues.indexOf("disp-b1") >= 0 &&
+      targetValues.indexOf("@all") >= 0 &&
+      targetValues.indexOf("@idle") >= 0 &&
+      targetValues.indexOf("@agent:reviewer") >= 0 &&
+      targetValues.indexOf("@worktree:ao/release") >= 0,
+      JSON.stringify(targetValues));
+
+    setValue(q("#sessMessageTarget"), "@all", "change");
+    click('[data-er-delivery-mode="queue"]');
+    setValue(q("#sessMessagePriority"), "high", "change");
+    setValue(q("#sessMessageThread"), "release-1", "input");
+    setValue(q("#sessMessageParent"), "mb1", "change");
+    setValue(q("#sessInput"), "群发验证：发布前复核", "input");
+    click("#sessSend");
+    check("routed send shows immediate processing state",
+      q("#sessSend").disabled && q("#sessSend").getAttribute("aria-busy") === "true" &&
+      /发送中/.test(q("#sessSend").textContent));
+    await waitFor("broadcast receipts rendered", function () {
+      return !q("#sessComposerReceipts").hidden &&
+        qa(".er-send-receipt").length === 2 &&
+        q('[data-receipt-target="disp-b1"]') &&
+        q('[data-receipt-target="disp-b2"]') &&
+        qa('.er-send-receipt[data-receipt-status="queued"]').length === 2 &&
+        !q("#sessSend").getAttribute("aria-busy");
+    }, 10000);
+    check("broadcast success shows per-target receipts and aggregate notice",
+      /已向 2 个目标投递/.test(q("#sessComposerNotice").textContent) &&
+      q("#sessInput").value === "");
+    snap = await state();
+    let lastSend = snap.send_calls[snap.send_calls.length - 1];
+    check("broadcast request carries target, priority, thread, parent and mode",
+      lastSend && lastSend.runId === "run-b" &&
+      lastSend.body.target === "@all" &&
+      lastSend.body.priority === "high" &&
+      lastSend.body.threadId === "release-1" &&
+      lastSend.body.parentMessageId === "mb1" &&
+      lastSend.body.mode === "queue" &&
+      lastSend.body.createdBy === "user" &&
+      /^web-/.test(lastSend.body.requestId || ""),
+      JSON.stringify(lastSend));
+    await waitFor("broadcast messages visible in queue", function () {
+      return qa("#sessStream .er-queue-item").length === 6;
+    }, 6000);
+
+    await waitFor("queue filter controls rendered", function () {
+      return q("#erQueueThreadFilter") && q("#erQueueUnreadFilter") &&
+        q("#erQueuePriorityFilter");
+    }, 5000);
+    setValue(q("#erQueueThreadFilter"), "release-1", "change");
+    await waitFor("queue thread filter applied", function () {
+      return qa("#sessStream .er-queue-item").length === 4 &&
+        !q('[data-er-queue-item="mb3"]') &&
+        q('[data-er-queue-item="mb1"]') &&
+        q('[data-er-queue-item="mb2"]');
+    }, 5000);
+    setChecked(q("#erQueueUnreadFilter"), true);
+    await waitFor("queue unread filter applied", function () {
+      return qa("#sessStream .er-queue-item").length === 2 &&
+        !q('[data-er-queue-item="mb1"]');
+    }, 5000);
+    setValue(q("#erQueuePriorityFilter"), "normal", "change");
+    await waitFor("queue priority filter empty state", function () {
+      return qa("#sessStream .er-queue-item").length === 0 &&
+        !!q(".er-queue-empty-filter");
+    }, 5000);
+    click("#erQueueClearFilter");
+    await waitFor("queue filters cleared", function () {
+      return qa("#sessStream .er-queue-item").length === 6;
+    }, 5000);
+    check("queue filters support thread, unread and priority with explicit empty state",
+      q("#erQueueThreadFilter").value === "" &&
+      !q("#erQueueUnreadFilter").checked &&
+      q("#erQueuePriorityFilter").value === "");
+
+    setValue(q("#sessMessageRouteKind"), "worktree", "change");
+    await waitFor("explicit route value visible", function () {
+      return !q("#erRouteValueWrap").hidden;
+    }, 3000);
+    setValue(q("#sessMessageRouteValue"), "ao/release", "input");
+    setValue(q("#sessMessagePriority"), "urgent", "change");
+    setValue(q("#sessMessageThread"), "thread-explicit", "input");
+    setValue(q("#sessMessageParent"), "", "change");
+    setValue(q("#sessInput"), "显式路由验证", "input");
+    click("#sessSend");
+    check("explicit route send shows immediate processing state",
+      q("#sessSend").disabled && q("#sessSend").getAttribute("aria-busy") === "true");
+    await waitFor("explicit route receipt", function () {
+      return !q("#sessComposerReceipts").hidden &&
+        qa(".er-send-receipt").length === 1 &&
+        q('[data-receipt-target="disp-b1"]') &&
+        !q("#sessSend").getAttribute("aria-busy");
+    }, 10000);
+    snap = await state();
+    lastSend = snap.send_calls[snap.send_calls.length - 1];
+    check("explicit route sends route object instead of target selector",
+      lastSend && lastSend.body.route &&
+      lastSend.body.route.kind === "worktree" &&
+      lastSend.body.route.value === "ao/release" &&
+      !lastSend.body.target &&
+      lastSend.body.priority === "urgent" &&
+      lastSend.body.threadId === "thread-explicit",
+      JSON.stringify(lastSend));
+
+    setValue(q("#sessMessageRouteKind"), "agent", "change");
+    setValue(q("#sessMessageRouteValue"), "missing", "input");
+    setValue(q("#sessMessageThread"), "thread-missing", "input");
+    setValue(q("#sessInput"), "无匹配测试", "input");
+    click("#sessSend");
+    check("route_no_match send shows immediate processing state",
+      q("#sessSend").disabled && q("#sessSend").getAttribute("aria-busy") === "true");
+    await waitFor("route_no_match error visible", function () {
+      return !q("#sessComposerError").hidden &&
+        /route_no_match/.test(q("#sessComposerError").textContent) &&
+        /@agent:missing/.test(q("#sessComposerError").textContent) &&
+        /没有匹配任何存活 Worker/.test(q("#sessComposerError").textContent);
+    }, 10000);
+    check("route_no_match error keeps retryable draft and does not create a queue row",
+      q("#sessInput").value === "无匹配测试" &&
+      !qa("#sessStream .er-queue-item").some(function (el) {
+        return /无匹配测试/.test(el.textContent);
+      }));
+
+    click("#erMailboxToggle");
+    await waitFor("mailbox reopened for modal Run switch", function () {
+      return !q("#sessMailboxModal").hidden &&
+        q("#erMailCurrentId").textContent === "run-b" &&
+        q('[data-er-run-use="run-a"]');
+    }, 9000);
+    click(q('[data-er-run-use="run-a"]'));
+    const modalSwitchBusy = q('[data-er-run-use="run-a"]');
+    check("modal Run switch shows immediate processing state",
+      modalSwitchBusy.disabled && modalSwitchBusy.getAttribute("aria-busy") === "true");
+    await waitFor("modal Run switch success", function () {
+      return q("#erMailCurrentId").textContent === "run-a" &&
+        qa("[data-er-mail-message]").length === 2 &&
+        q('[data-er-mail-message="ma1"]') &&
+        !q('[data-er-mail-message="mb1"]');
+    }, 10000);
+    click("#sessMailboxModal .sess-modal-x");
+    await waitFor("Run A stream after modal switch", function () {
+      return q("#erRunCurrentId").textContent === "run-a" &&
+        /Run A/.test(q("#sessStream").textContent) &&
+        q('[data-er-queue-item="ma1"]') &&
+        !q('[data-er-queue-item="mb1"]');
+    }, 10000);
+    snap = await state();
+    check("modal switch isolates mailbox, stream and queue by Run and persists",
+      snap.current_run_id === "run-a" &&
+      q("#erMailboxUnreadBadge").textContent === "1");
+
+    frame.style.width = "390px";
+    await wait(240);
+    const mobileWidth = doc().documentElement.clientWidth;
+    const overflowNodes = qa(
+      ".sess-app,.sess-main,.sess-composer,.er-composer-meta," +
+      ".er-composer-route-thread,.er-queue-filter"
+    ).filter(function (el) {
+      const rect = el.getBoundingClientRect();
+      return rect.left < -1 || rect.right > mobileWidth + 1;
+    });
+    check("390px multi-Run composer and queue controls do not overflow",
+      mobileWidth <= 391 &&
+      doc().documentElement.scrollWidth <= mobileWidth + 1 &&
+      overflowNodes.length === 0,
+      "client=" + mobileWidth + " scroll=" + doc().documentElement.scrollWidth +
+      " overflow=" + overflowNodes.length);
+    click("#erMailboxToggle");
+    await waitFor("mobile mailbox modal", function () {
+      return !q("#sessMailboxModal").hidden &&
+        q("#sessMailboxModal .er-mail-card") &&
+        qa(".er-mail-run").length >= 4 &&
+        q("#erMailFilterThread");
+    }, 7000);
+    const mobileCard = q("#sessMailboxModal .er-mail-card");
+    const cardRect = mobileCard.getBoundingClientRect();
+    check("390px mailbox modal, Run roster and filters fit without horizontal clipping",
+      cardRect.left >= -1 && cardRect.right <= mobileWidth + 1 &&
+      mobileCard.scrollWidth <= mobileCard.clientWidth + 1 &&
+      q("#sessMailboxModal .sess-modal-x").getBoundingClientRect().right <= mobileWidth + 1);
+    click("#sessMailboxModal .sess-modal-x");
+    frame.style.width = "1440px";
+    await wait(120);
+  }
+  frame.addEventListener("load", function () {
+    frame.contentWindow.addEventListener("error", function (event) {
+      lines.push("PAGE ERROR  " + (event.message || "unknown"));
+      failed += 1;
+      render();
+    });
+    setTimeout(function () {
+      run().catch(function (err) {
+        check("uncaught browser exception", false, (err && err.stack) || String(err));
+      });
+    }, 80);
+  }, { once: true });
+  frame.src = "/work.html?run=run-a";
+})();
+</script></body></html>'''
+
+
 def render_with_browser(url, wait_ms=12000):
     """Prefer crshot; fall back to the same bare headless shell with no-zygote."""
     if CRSHOT.exists():
@@ -5277,6 +6528,49 @@ class SessionUiTest(unittest.TestCase):
         self.assertRegex(html, r"@media \(max-width: 680px\)[\s\S]*?\.er-composer-meta")
         self.assertIn(".er-queue-actions .er-queue-btn", html)
 
+    def test_multirun_routing_mailbox_and_read_state_ui_contract(self):
+        html = read_work_html()
+        for needle in (
+            'id="erRunCurrent"', 'id="erRunCurrentTitle"',
+            'id="erRunCurrentId"', 'id="erRunCurrentUnread"',
+            'id="erRunSwitchError"', 'id="erRunSwitchRetry"',
+            'id="erMailboxToggle"', 'id="erMailboxUnreadBadge"',
+            'id="sessMailboxModal"', 'id="erMailRunList"',
+            'id="erMailRunError"', 'id="erMailRunRetry"',
+            'id="erMailUnreadTotal"', 'id="erMailFilterThread"',
+            'id="erMailFilterPriority"', 'id="erMailFilterUnread"',
+            'id="erMailClearFilter"', 'id="erMailMarkAll"',
+            'id="erMailError"', 'id="erMailNotice"', 'id="erMailBody"',
+            'id="sessMessagePriority"', 'id="sessMessageRouteKind"',
+            'id="sessMessageRouteValue"', 'id="sessMessageThread"',
+            'id="sessMessageParent"', 'id="sessComposerReceipts"',
+            'id="erQueueThreadFilter"', 'id="erQueuePriorityFilter"',
+            'id="erQueueUnreadFilter"', 'id="erQueueClearFilter"',
+            'id="sessMultiRunMailboxUiScript"',
+            "/orchestration/runs/current",
+            '"/use"', '"/mailbox"', '"/mark-read"',
+            '"/use", {', 'method: "POST"',
+            "@all", "@idle", "@agent:", "@worktree:",
+            "low", "normal", "high", "urgent",
+            "route_no_match", "parentMessageId", "threadId", "priority",
+            "data-er-mail-message", "data-er-mail-thread-read",
+            "data-er-mail-read", "data-er-send-receipt",
+            "当前 Run 保持不变", "已移除", "不存在或已删除",
+            "全部已读", "整线程已读", "全部线程", "仅未读",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, html)
+        start = html.index('<script id="sessMultiRunMailboxUiScript">')
+        script = html[start:]
+        self.assertNotIn("localStorage.setItem", script)
+        self.assertNotIn("sessionStorage.setItem", script)
+        self.assertIn('"/orchestration/runs/current"', script)
+        self.assertIn('"/use"', script)
+        self.assertIn('"/mark-read"', script)
+        self.assertIn('"/mailbox" + suffix', script)
+        self.assertIn("P.readBusy", script)
+        self.assertIn("route_no_match", html)
+
     def test_provider_model_routing_and_effective_runtime_contract(self):
         html = read_work_html()
         for needle in (
@@ -5486,6 +6780,28 @@ class SessionUiTest(unittest.TestCase):
         try:
             url = "http://127.0.0.1:%d/__driver.html" % server.server_address[1]
             dom = render_with_browser(url, wait_ms=25000)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+        if not dom.strip():
+            self.skipTest("headless browser unavailable in this environment")
+        match = re.search(r'<pre id="out">(.*?)</pre>', dom, re.S)
+        self.assertIsNotNone(match, "browser driver output missing")
+        report = html.unescape(match.group(1))
+        self.assertIn('data-result="pass"', dom, report)
+        self.assertIn("ALL CHECKS PASS", report, report)
+
+    def test_real_browser_multirun_routing_mailbox_and_read_state_flow(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), MultiRunUiMockHandler)
+        server.ui_state = multi_run_mailbox_fixture_state()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = (
+                "http://127.0.0.1:%d/__multirun_driver.html" %
+                server.server_address[1])
+            dom = render_with_browser(url, wait_ms=48000)
         finally:
             server.shutdown()
             server.server_close()

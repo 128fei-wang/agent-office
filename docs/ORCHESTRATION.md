@@ -348,6 +348,8 @@ orchctl mark-read --all
 浏览器会话视图也可用 REST 查询：
 
 ```text
+GET  /orchestration/runs/current
+POST /orchestration/runs/<runId>/use                {source?}
 GET  /orchestration/runs/<runId>/mailbox?threadId=&unread=1&priority=&target=&status=
 GET  /orchestration/runs/<runId>/inbox?threadId=&unread=1
 GET  /orchestration/runs/<runId>/queue?threadId=&unread=1&priority=
@@ -358,13 +360,15 @@ POST /orchestration/runs/<runId>/send               {target|route, text, priorit
 
 协调者 token 接口等价提供 `mailbox`、`inbox`、`mark-read`、扩展后的 `queue-list` 与 `send`；所有公开响应继续脱敏，不返回 coordinator/dispatch token。
 
+浏览器会话的 `run/current` 与 `run/<id>/use` 是既有 `current_run`/`bind_run` 的轻量代理：绑定按浏览器会话 token 的哈希 handle 持久化，重启后保持；不存在返回 `404 not_found`，已移除返回 `404 run_removed`，未绑定时返回 `404 no_current_run`。这两个入口不改变协调者 token 行为或存储格式。
+
 `inbox` 无筛选时保持原有快照结构并附带 `mailbox`/`unreadCount`/`threads`；传入 `threadId`、`unread`、`priority`、`target` 或 `status` 时，`mailbox`、`queue` 与 `messages` 返回同一份筛选后的邮箱消息，原系统通知留在 `notifications`/`filteredNotifications`。
 
 自动化验证：`tests/test_orchestration.py` 覆盖多 Run 绑定持久化与跨 Run 隔离、全部路由匹配与终态排除、确定性顺序、幂等重放、优先级排序、线程继承与冲突、已读持久化重载及 P2-4 队列兼容；`tests/test_bridge.py` 的真实临时 `BRIDGE_STATE_DIR` E2E 覆盖并发 Worker 路由、CLI、mailbox/未读标记、跨 Run 不串线，以及独立桥接重启后 `run-use`/已读状态保持。所有测试不触碰真实 `~/.agent-office`。
 
 ## 还没做
 
-- 多 Run/线程/邮箱的 `work.html` UI（P3-2b 单独实现）；本任务只交付后端、存储、CLI 与自动化验证。
+- 多 Run/线程/邮箱的 `work.html` UI（P3-2b）已在本分支实现并附真实浏览器回归与截图，待协调者验收；后端仅新增上述浏览器会话 `run/current` 与 `run/<id>/use` 轻量代理，存储格式与协调者 token 契约未变。
 - 远程主机控制面 UI、远程 gate 转发、跨机验收合并、移动审批推送、资源生命周期与 PR/工作流。
 - `@worktree` 当前只在同一 Run 内按 branch/path 匹配存活 Worker；跨其他协调者/跨机路由未伪装为完成。
 - 外部 Agent MCP / Host CLI 与完整 OAuth（P4）。

@@ -7252,6 +7252,25 @@ class MultiRunMailboxBridgeTest(unittest.TestCase):
                 })
             self.assertEqual(status, 201, run_b_payload)
             run_b = run_b_payload["run"]["id"]
+            status, browser_initial = request(
+                "/orchestration/runs/current")
+            self.assertEqual(status, 404, browser_initial)
+            self.assertEqual(
+                browser_initial.get("code"), "no_current_run")
+            status, browser_used = request(
+                "/orchestration/runs/%s/use" % run_b, "POST", {
+                    "source": "work.html-test",
+                })
+            self.assertEqual(status, 200, browser_used)
+            self.assertEqual(browser_used["currentRunId"], run_b)
+            self.assertEqual(browser_used["run"]["id"], run_b)
+            self.assertEqual(browser_used["from"], "work.html-test")
+            self.assertNotIn(
+                "coordinatorToken", json.dumps(browser_used))
+            status, browser_current = request(
+                "/orchestration/runs/current")
+            self.assertEqual(status, 200, browser_current)
+            self.assertEqual(browser_current["currentRunId"], run_b)
             state_path = state / "orchestration.json"
             deadline = time.time() + 5
             token_a = ""
@@ -7296,6 +7315,10 @@ class MultiRunMailboxBridgeTest(unittest.TestCase):
             proc2 = start_bridge()
             current_after = run_cli(token_a, "run", "current")
             self.assertEqual(current_after["run"]["id"], run_b)
+            status, browser_current_after = request(
+                "/orchestration/runs/current")
+            self.assertEqual(status, 200, browser_current_after)
+            self.assertEqual(browser_current_after["currentRunId"], run_b)
             listing = run_cli(token_a, "run", "list")
             self.assertEqual(listing["currentRunId"], run_b)
             self.assertIn(run_a, [row["id"] for row in listing["runs"]])
@@ -7335,6 +7358,21 @@ class MultiRunMailboxBridgeTest(unittest.TestCase):
                 token_a, "run-use", run_b, expect_ok=False)
             self.assertNotEqual(denied.returncode, 0)
             self.assertIn("run_removed", denied.stderr + denied.stdout)
+            status, browser_removed_current = request(
+                "/orchestration/runs/current")
+            self.assertEqual(status, 404, browser_removed_current)
+            self.assertEqual(
+                browser_removed_current.get("code"), "no_current_run")
+            status, browser_removed_use = request(
+                "/orchestration/runs/%s/use" % run_b, "POST", {})
+            self.assertEqual(status, 404, browser_removed_use)
+            self.assertEqual(
+                browser_removed_use.get("code"), "run_removed")
+            status, browser_missing_use = request(
+                "/orchestration/runs/run-missing/use", "POST", {})
+            self.assertEqual(status, 404, browser_missing_use)
+            self.assertEqual(
+                browser_missing_use.get("code"), "not_found")
         finally:
             for running in (proc, proc2):
                 if running is not None:

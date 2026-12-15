@@ -10788,6 +10788,33 @@ class Handler(BaseHTTPRequestHandler):
                         "code": "forbidden"}, 403)
         return False
 
+    def _browser_run_binding_handles(self):
+        """Stable browser-session handles for persisted current-Run binding."""
+        session = (self.headers.get("X-Agent-Office-Session") or "").strip()
+        if not session:
+            try:
+                session = (
+                    parse_qs(urlparse(self.path).query).get("session") or
+                    [""])[0].strip()
+            except ValueError:
+                session = ""
+        if session:
+            digest = hashlib.sha256(
+                session.encode("utf-8")).hexdigest()[:24]
+            return ["browser:session:" + digest]
+        supplied = (self.headers.get("Authorization") or "").strip()
+        if supplied.lower().startswith("bearer "):
+            supplied = supplied[7:].strip()
+        if not supplied:
+            supplied = (
+                self.headers.get("X-Agent-Office-Token") or "").strip()
+        if supplied and BRIDGE_TOKEN and hmac.compare_digest(
+                supplied, BRIDGE_TOKEN):
+            digest = hashlib.sha256(
+                supplied.encode("utf-8")).hexdigest()[:24]
+            return ["browser:bridge:" + digest]
+        return ["browser:local"]
+
     def cors(self):
         if self.allowed_origin:
             self.send_header("Access-Control-Allow-Origin", self.allowed_origin)
@@ -12409,6 +12436,19 @@ class Handler(BaseHTTPRequestHandler):
             parts = [part for part in path.split("/") if part]
             if len(parts) >= 3 and parts[1] == "runs":
                 run_id = parts[2]
+                if len(parts) == 4 and parts[3] == "use":
+                    source = _audit_source(body) or "browser"
+                    used = ORCHESTRATION.bind_run(
+                        run_id,
+                        handles=self._browser_run_binding_handles(),
+                        source=source)
+                    self.send_json(_redact_secrets({
+                        "ok": True,
+                        "run": used,
+                        "currentRunId": used.get("id") or "",
+                        "from": source,
+                    }, _orchestration_secret_values(used.get("id") or "")))
+                    return
                 if len(parts) == 4 and parts[3] == "start-group":
                     code, payload = _start_group_response(
                         run_id, body, self.base_url())
@@ -13329,6 +13369,21 @@ class Handler(BaseHTTPRequestHandler):
             if not ORCHESTRATION:
                 self.send_json({"error": "orchestration is not available",
                                 "code": "no_orchestration"}, 503)
+                return
+            if path == "/orchestration/runs/current":
+                current = ORCHESTRATION.current_run(
+                    self._browser_run_binding_handles())
+                if not current:
+                    self.send_json({
+                        "error": "no current run is bound to this browser session",
+                        "code": "no_current_run",
+                    }, 404)
+                    return
+                self.send_json(_redact_secrets({
+                    "ok": True,
+                    "run": current,
+                    "currentRunId": current.get("id") or "",
+                }, _orchestration_secret_values(current.get("id") or "")))
                 return
             if path == "/orchestration/runs":
                 include_removed = str(
