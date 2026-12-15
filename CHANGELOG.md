@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [1.71.0] - 2026-12-15
+
+### P1: coordinator reliability, ask/reply gates and worker lifecycle
+- **Default worker callbacks now actually work**: the Claude worker keeps `--restricted` and adds controlled file tools + Bash (`--tools "Bash,Read,Edit,Write,Glob,Grep" --allowedTools "Bash"`); the Codex worker adds `-c sandbox_workspace_write.network_access=true`. Verified with real local agents hitting a local callback URL and with a real Claude coordinator + Codex worker run where the worker called `/ask`, the coordinator resolved the gate, the worker wrote the answer, recorded `/tool`, and was accepted.
+- **Bidirectional ask/reply and decision gates**: worker `/ask` long-polls for an answer (default 300s, max 600s, back-compatible immediate mode with `wait: false`/`waitSeconds: 0`); coordinator CLI/API gains `gate-create`, `gate-list`, `gate-resolve`, `task-cancel`, `state`, `worker-list`, `worker-show`. The task board renders open gate cards with option buttons and custom answers; resolving a gate from the board wakes the coordinator; `gateOpen` blocks ready/dispatch/accept.
+- **Durable coordinator state**: FIFO `coordinatorEvents` queue replaces the single pending reason; a per-run thread summary feeds later turns; full state is written to `<state>/orchestration-coordinator/<runId>-state.json` and the prompt truncation points to `state`/`inbox`; bridge boot clears stale working/waking status and resumes queued/running turns (verified by killing the bridge mid-turn and recovering).
+- **Idempotency and finish guard**: coordinator mutations accept a request id (`--request-id` / `requestId` / `X-Orchestration-Request-Id`) and replay the first successful result; `finish` returns `409 unfinished_tasks` or `409 active_workers` instead of silently leaving orphan work; unused tasks can be cancelled with `task-cancel`.
+- **Worker lifecycle proof**: `stop` returns `stopProof` and reports `stop_unknown` instead of settling an unproven stop; retry chains record `attempt`, `retryOf`, `startFailures`; three consecutive start failures trip a circuit breaker and fail the task; failures record `failedStage`/`residualResources`; `worker-list`/`worker-show` expose liveness and output tail; the task inspector shows attempt, failed stage and circuit breaker.
+- **CLI/tooling**: `orchctl.py` adds `state`, `task-cancel`, `gate-create`, `gate-list`, `gate-resolve`, `worker-list`, `worker-show`, `--request-id`, `--spec-file`, and JSON-array `--deps`.
+- **Self-hosted development**: P1-1a/P1-1b and a docs update were developed by running Agent Office's own coordinator (Claude Code) + worker (Codex CLI) on the `agent-office` workspace; the docs run created exactly one task and finished cleanly.
+
 ## [1.70.0] - 2026-12-15
 
 ### Orca-style coordinator-driven runs
