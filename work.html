@@ -9,6 +9,193 @@
   <link rel="icon" href="assets/brand/agent-office-favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="apple-ui.css" />
   <link rel="stylesheet" href="session.css" />
+  <style>
+    [hidden] { display: none !important; }
+    .sess-perm-pill {
+      display: inline-flex; align-items: center; max-width: 170px;
+      padding: 2px 8px; border-radius: 999px; border: 1px solid var(--sess-border);
+      background: var(--sess-code-bg); color: var(--sess-text-2);
+      font-size: 10.5px; font-weight: 600; white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis;
+    }
+    .sess-perm-pill.is-full,
+    .sess-run-perm.is-full,
+    .er-perm-chip.is-full {
+      color: var(--sess-amber);
+      background: var(--sess-amber-bg);
+      border-color: rgba(180, 83, 9, .38);
+      font-weight: 700;
+    }
+    .sess-run-perm {
+      display: inline-block; margin-left: 4px; padding: 0 4px;
+      border-radius: 4px; font-size: 9.5px; font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+    .sess-field-hint {
+      margin: -5px 0 11px; color: var(--sess-muted);
+      font-size: 10.5px; line-height: 1.5;
+    }
+    .er-gate-stack { display: flex; flex-direction: column; gap: 10px; }
+    .er-gate-card {
+      border: 1px solid var(--sess-border);
+      border-left: 3px solid var(--sess-amber);
+      border-radius: 8px;
+      background: var(--sess-panel);
+      padding: 10px 12px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .er-gate-card.kind-approval { border-left-color: var(--sess-blue); }
+    .er-gate-card.kind-push { border-left-color: var(--sess-red); }
+    .er-gate-card.is-resolved { border-left-color: var(--sess-green); }
+    .er-gate-card.er-gate-flash { box-shadow: 0 0 0 3px rgba(10, 132, 255, .2); }
+    .er-gate-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .er-gate-kind {
+      display: inline-flex; align-items: center; height: 21px; padding: 0 7px;
+      border-radius: 5px; font-size: 10.5px; font-weight: 700;
+      background: var(--sess-amber-bg); color: var(--sess-amber);
+      border: 1px solid rgba(180, 83, 9, .22);
+    }
+    .er-gate-kind.kind-approval {
+      background: var(--sess-blue-soft); color: var(--sess-blue);
+      border-color: rgba(10, 132, 255, .25);
+    }
+    .er-gate-kind.kind-push {
+      background: rgba(217, 54, 54, .09); color: var(--sess-red);
+      border-color: rgba(217, 54, 54, .26);
+    }
+    .er-gate-agent { font-size: 11.5px; font-weight: 650; color: var(--sess-text); }
+    .er-gate-state { margin-left: auto; color: var(--sess-muted); font-size: 10.5px; }
+    .er-gate-lineage,
+    .er-worker-lineage {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+      color: var(--sess-muted); font-size: 10.5px;
+    }
+    .er-worker-lineage {
+      padding: 5px 11px; background: var(--sess-code-bg);
+      border-bottom: 1px solid var(--sess-border-soft);
+    }
+    .er-lineage-chip {
+      display: inline-flex; align-items: center; padding: 1px 6px;
+      border-radius: 5px; background: var(--sess-blue-soft);
+      color: var(--sess-blue); font-size: 10px; font-weight: 650;
+    }
+    .er-gate-lineage code, .er-worker-lineage code {
+      font: 10px var(--sess-mono); color: var(--sess-text-2);
+      word-break: break-all;
+    }
+    .er-gate-question { display: flex; gap: 7px; color: var(--sess-text); font-size: 12.5px; line-height: 1.55; }
+    .er-gate-question b { color: var(--sess-amber); flex: none; }
+    .er-gate-question span { overflow-wrap: anywhere; }
+    .er-gate-warning {
+      padding: 7px 9px; border-radius: 7px;
+      background: rgba(217, 54, 54, .07); color: var(--sess-red);
+      border: 1px solid rgba(217, 54, 54, .2);
+      font-size: 11.5px; font-weight: 600; line-height: 1.5;
+    }
+    .er-gate-options { display: flex; flex-wrap: wrap; gap: 6px; }
+    .er-gate-opt,
+    .er-gate-submit,
+    .er-gate-confirm-btn,
+    .er-gate-cancel {
+      min-height: 29px; padding: 0 11px; border-radius: 7px;
+      border: 1px solid var(--sess-border); background: var(--sess-bg);
+      color: var(--sess-text); font-size: 11.5px;
+    }
+    .er-gate-opt:hover:not(:disabled),
+    .er-gate-cancel:hover:not(:disabled) { border-color: var(--sess-blue); color: var(--sess-blue); }
+    .er-gate-submit,
+    .er-gate-confirm-btn { border-color: transparent; background: var(--sess-blue); color: #fff; font-weight: 650; }
+    .er-gate-card.kind-push .er-gate-confirm-btn { background: var(--sess-red); }
+    .er-gate-card button:disabled,
+    #sessPushModal button:disabled { opacity: .52; cursor: default; }
+    .er-gate-custom { display: flex; gap: 6px; }
+    .er-gate-custom input {
+      flex: 1; min-width: 0; height: 30px; padding: 0 9px;
+      border: 1px solid var(--sess-border); border-radius: 7px;
+      background: var(--sess-bg); color: var(--sess-text); outline: 0; font-size: 12px;
+    }
+    .er-gate-custom input:focus { border-color: var(--sess-blue); box-shadow: 0 0 0 3px rgba(10, 132, 255, .1); }
+    .er-gate-confirm {
+      padding: 8px 9px; border-radius: 7px;
+      border: 1px dashed rgba(217, 54, 54, .38);
+      background: rgba(217, 54, 54, .05);
+      display: flex; flex-direction: column; gap: 7px;
+    }
+    .er-gate-confirm p { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--sess-text); }
+    .er-gate-confirm-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+    .er-gate-error {
+      padding: 7px 9px; border-radius: 7px;
+      background: rgba(217, 54, 54, .09); color: var(--sess-red);
+      font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere;
+    }
+    .er-gate-busy { color: var(--sess-blue); font-size: 11.5px; font-weight: 600; }
+    .er-gate-result {
+      padding: 8px 9px; border-radius: 7px;
+      background: rgba(31, 157, 85, .09); color: var(--sess-text);
+      border: 1px solid rgba(31, 157, 85, .22);
+      display: flex; flex-direction: column; gap: 3px; font-size: 11.5px;
+    }
+    .er-gate-result b { color: var(--sess-green); }
+    .er-gate-result span { overflow-wrap: anywhere; }
+    .er-gate-result em { color: var(--sess-muted); font-style: normal; font-size: 10.5px; }
+    .er-gate-note { margin: 0; color: var(--sess-muted); font-size: 10.5px; line-height: 1.45; }
+    .er-perm-chip { font-weight: 600; }
+    .er-wait-badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      min-height: 24px; padding: 0 8px; border-radius: 6px;
+      border: 1px solid rgba(180, 83, 9, .3);
+      background: var(--sess-amber-bg); color: var(--sess-amber);
+      font-size: 10.5px; font-weight: 700;
+    }
+    .er-wait-badge::before {
+      content: ""; width: 6px; height: 6px; border-radius: 50%;
+      background: currentColor; flex: none;
+    }
+    .er-wait-badge:hover { border-color: var(--sess-blue); color: var(--sess-blue); }
+    .er-wait-reason {
+      margin: 0 11px 8px; padding: 7px 9px; border-radius: 7px;
+      background: var(--sess-amber-bg); color: var(--sess-text-2);
+      font-size: 11px; line-height: 1.5; overflow-wrap: anywhere;
+    }
+    .er-change-ops {
+      padding: 8px 9px; border-top: 1px solid var(--sess-border-soft);
+      background: var(--sess-panel); display: flex; align-items: center;
+      flex-wrap: wrap; gap: 6px; font-size: 10.5px; color: var(--sess-muted);
+    }
+    .er-change-target { display: inline-flex; align-items: center; gap: 4px; min-width: 0; flex: 1 1 120px; }
+    .er-change-target code {
+      color: var(--sess-text-2); font: 10px var(--sess-mono);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px;
+    }
+    .er-push-state { color: var(--sess-muted); }
+    .er-push-state.is-done { color: var(--sess-green); font-weight: 600; }
+    .er-push-btn {
+      min-height: 27px; padding: 0 10px; border-radius: 7px;
+      border: 1px solid var(--sess-border); background: var(--sess-bg);
+      color: var(--sess-blue); font-size: 11px; font-weight: 650;
+    }
+    .er-push-btn:hover { border-color: var(--sess-blue); background: var(--sess-blue-soft); }
+    .er-push-target {
+      margin: 0 0 12px; padding: 9px 11px; border-radius: 8px;
+      background: var(--sess-code-bg); border: 1px solid var(--sess-border-soft);
+      display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px;
+    }
+    .er-push-target div { min-width: 0; }
+    .er-push-target dt { color: var(--sess-muted); font-size: 10.5px; margin-bottom: 2px; }
+    .er-push-target dd { margin: 0; color: var(--sess-text); font: 11.5px var(--sess-mono); overflow-wrap: anywhere; }
+    .er-push-success {
+      margin: 4px 0 10px; padding: 8px 10px; border-radius: 8px;
+      background: rgba(31, 157, 85, .1); color: var(--sess-green);
+      border: 1px solid rgba(31, 157, 85, .25);
+      font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere;
+    }
+    @media (max-width: 680px) {
+      .sess-perm-pill { max-width: 122px; padding: 2px 6px; }
+      .er-push-target { grid-template-columns: 1fr; }
+      .er-gate-head { align-items: flex-start; }
+      .er-gate-state { margin-left: 0; }
+    }
+  </style>
 </head>
 <body class="sess-body">
   <div class="sess-app" id="sessApp">
@@ -58,6 +245,7 @@
             <em id="sessSubtitle"></em>
           </div>
           <div class="sess-head-actions">
+            <span class="sess-perm-pill" id="sessRunPermission" hidden></span>
             <span class="sess-pill" id="sessRunStatus" hidden>—</span>
             <button type="button" class="sess-head-btn" id="sessToggleRun" hidden>暂停调度</button>
           </div>
@@ -146,6 +334,15 @@
         <input id="sessNewWorkerCmd" type="text" spellcheck="false" autocomplete="off"
                placeholder='codex exec --sandbox workspace-write "$AGENT_OFFICE_PROMPT"' />
       </label>
+      <label class="sess-field"><span>权限模式</span>
+        <select id="sessNewPermissionMode" data-default="auto-edits" aria-describedby="sessPermissionHint">
+          <option value="supervised">Supervised</option>
+          <option value="auto-edits" selected>Auto-accept edits</option>
+          <option value="auto">Auto</option>
+          <option value="full">Full access</option>
+        </select>
+      </label>
+      <p class="sess-field-hint" id="sessPermissionHint">默认 Auto-accept edits。Supervised 逐步审批，Auto 自动执行，Full access 提供更广权限；Worker 权限不能高于 Run，高于 Run 的权限会被服务端 409 拒绝。</p>
       <div class="sess-field-grid">
         <label class="sess-field"><span>并发</span>
           <select id="sessNewConcurrency"><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option><option value="4">4</option></select>
@@ -164,7 +361,1088 @@
       </div>
     </section>
   </div>
+  <div class="sess-modal" id="sessPushModal" hidden>
+    <div class="sess-modal-backdrop" data-er-push-cancel></div>
+    <section class="sess-modal-card" role="alertdialog" aria-modal="true" aria-labelledby="sessPushTitle" aria-describedby="sessPushDesc">
+      <button type="button" class="sess-modal-x" data-er-push-cancel aria-label="关闭">×</button>
+      <span class="sess-kicker">PUSH CONFIRMATION</span>
+      <h2 id="sessPushTitle">确认推送</h2>
+      <p class="sess-modal-sub" id="sessPushDesc">推送会把当前分支提交发送到远端，请核对目标 remote 与分支。取消不会发送任何请求。</p>
+      <dl class="er-push-target">
+        <div><dt>目标 remote</dt><dd id="sessPushRemote">origin</dd></div>
+        <div><dt>目标分支</dt><dd id="sessPushBranch">—</dd></div>
+      </dl>
+      <p class="sess-modal-error" id="sessPushError" role="alert" hidden></p>
+      <p class="er-push-success" id="sessPushSuccess" role="status" hidden></p>
+      <div class="sess-modal-actions">
+        <button type="button" class="sess-ghost" id="sessPushCancel" data-er-push-cancel>取消</button>
+        <button type="button" class="sess-primary" id="sessPushConfirm" data-er-push-confirm>确认推送</button>
+      </div>
+    </section>
+  </div>
   <div class="sess-toast" id="sessToast" role="status" aria-live="polite" hidden></div>
+  <script id="sessPermissionUiScript">
+  /* P2-6c UI enhancement: permission modes, elevated gates, waiting badges and explicit push confirmation. */
+  (function () {
+    "use strict";
+
+    const $ = function (id) { return document.getElementById(id); };
+    const PERMISSION_MODES = ["supervised", "auto-edits", "auto", "full"];
+    const PERMISSION_LABELS = {
+      "supervised": "Supervised",
+      "auto-edits": "Auto-accept edits",
+      "auto": "Auto",
+      "full": "Full access"
+    };
+    const PERMISSION_HINTS = {
+      "supervised": "每步执行前需要审批",
+      "auto-edits": "自动接受文件编辑",
+      "auto": "自动执行常规操作",
+      "full": "更广权限，请确认任务与路径边界"
+    };
+    const DEFAULT_PERMISSION_MODE = "auto-edits";
+    const GATE_LABELS = {
+      "question": "提问",
+      "approval": "Worker 审批",
+      "push": "Push 单独确认"
+    };
+    const PUSH_GATE_NOTICE = "批准不会自动执行 git push，真正 push 仍需单独确认";
+    const PUSH_TIMEOUT = 130000;
+    const S = {
+      transcript: null,
+      runs: [],
+      codeRuns: {},
+      codeRunFetches: {},
+      gateUi: {},
+      waitOpen: {},
+      dispatchPermissionMode: "",
+      push: {
+        open: false, runId: "", remote: "origin", branch: "",
+        busy: false, loading: false, success: false, failed: false,
+        error: "", confirmedAt: "", pushedAt: ""
+      }
+    };
+    window.__agentOfficeSessionUi = S;
+
+    function esc(value) {
+      return String(value == null ? "" : value)
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+
+    function text(value) {
+      return value == null ? "" : String(value);
+    }
+
+    function normalizePermissionMode(value) {
+      return PERMISSION_MODES.indexOf(value) >= 0 ? value : DEFAULT_PERMISSION_MODE;
+    }
+
+    function permissionLabel(mode) {
+      return PERMISSION_LABELS[normalizePermissionMode(mode)];
+    }
+
+    function normalizeGateKind(value) {
+      return value === "approval" || value === "push" ? value : "question";
+    }
+
+    function gateUi(gateId) {
+      if (!S.gateUi[gateId]) S.gateUi[gateId] = {};
+      return S.gateUi[gateId];
+    }
+
+    function bridgeBase() {
+      try {
+        return String(localStorage.getItem("agent-office.bridge-url") || "http://127.0.0.1:8787")
+          .replace(/\/+$/, "");
+      } catch (err) {
+        return "http://127.0.0.1:8787";
+      }
+    }
+
+    function requestHeaders(extra) {
+      const out = Object.assign({ "Content-Type": "application/json" }, extra || {});
+      if (window.AGENT_OFFICE_SESSION) {
+        out["X-Agent-Office-Session"] = window.AGENT_OFFICE_SESSION;
+      }
+      return out;
+    }
+
+    const nativeFetch = window.fetch ? window.fetch.bind(window) : null;
+
+    async function erApi(path, options, timeout) {
+      if (!nativeFetch) throw new Error("fetch unavailable");
+      const controller = new AbortController();
+      const timer = window.setTimeout(function () { controller.abort(); }, timeout || 15000);
+      const opts = options || {};
+      try {
+        const res = await nativeFetch(bridgeBase() + path, {
+          method: opts.method || "GET",
+          body: opts.body,
+          headers: requestHeaders(opts.headers),
+          cache: "no-store",
+          signal: controller.signal
+        });
+        let data = {};
+        try { data = await res.json(); } catch (err) {}
+        if (!res.ok) {
+          const error = new Error(data.error || data.message || ("HTTP " + res.status));
+          error.code = data.code || "";
+          error.status = res.status;
+          error.payload = data;
+          throw error;
+        }
+        return data;
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          const error = new Error("请求超时");
+          error.code = "timeout";
+          throw error;
+        }
+        throw err;
+      } finally {
+        window.clearTimeout(timer);
+      }
+    }
+
+    function formatError(err) {
+      const payload = (err && err.payload) || {};
+      const message = text(payload.error || payload.message || (err && err.message) || err || "未知错误");
+      const code = text(payload.code || (err && err.code) || "");
+      const status = payload.status || (err && err.status) || "";
+      if (code && status) return code + " (" + status + ")：" + message;
+      if (code) return code + "：" + message;
+      if (status) return "HTTP " + status + "：" + message;
+      return message;
+    }
+
+    function formatTime(iso) {
+      if (!iso) return "";
+      const ts = Date.parse(iso);
+      if (!ts) return text(iso);
+      try {
+        return new Date(ts).toLocaleString("zh-CN", { hour12: false });
+      } catch (err) {
+        return text(iso);
+      }
+    }
+
+    function toast(message, bad) {
+      const el = $("sessToast");
+      if (!el) return;
+      el.textContent = message;
+      el.hidden = false;
+      window.clearTimeout(toast.timer);
+      toast.timer = window.setTimeout(function () { el.hidden = true; }, bad ? 5000 : 2600);
+    }
+
+    function parseFetchPath(input) {
+      let raw = typeof input === "string" ? input : ((input && input.url) || "");
+      try { return new URL(raw, window.location.href).pathname; }
+      catch (err) { return raw.split("?")[0]; }
+    }
+
+    function readJsonBody(init) {
+      if (!init || init.body == null || typeof init.body !== "string") return null;
+      try {
+        const parsed = JSON.parse(init.body);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+      } catch (err) { return null; }
+    }
+
+    function writeJsonBody(init, payload) {
+      const next = Object.assign({}, init || {});
+      next.body = JSON.stringify(payload);
+      next.headers = requestHeaders(init && init.headers);
+      return next;
+    }
+
+    if (nativeFetch) {
+      window.fetch = function (input, init) {
+        const path = parseFetchPath(input);
+        const method = String((init && init.method) || (input && input.method) || "GET").toUpperCase();
+        let nextInit = init;
+
+        if (method === "POST" && path === "/orchestration/runs") {
+          const payload = readJsonBody(nextInit);
+          if (payload && !Object.prototype.hasOwnProperty.call(payload, "permissionMode")) {
+            const select = $("sessNewPermissionMode");
+            payload.permissionMode = normalizePermissionMode(select && select.value);
+            nextInit = writeJsonBody(nextInit, payload);
+          }
+        }
+
+        if (method === "POST" &&
+            /^\/orchestration\/tasks\/[^/]+\/(dispatch|race)$/.test(path)) {
+          const payload = readJsonBody(nextInit);
+          if (payload && S.dispatchPermissionMode &&
+              !Object.prototype.hasOwnProperty.call(payload, "permissionMode")) {
+            payload.permissionMode = normalizePermissionMode(S.dispatchPermissionMode);
+            nextInit = writeJsonBody(nextInit, payload);
+          }
+        }
+
+        if (method === "POST" && /^\/code\/runs\/[^/]+\/push$/.test(path)) {
+          const payload = readJsonBody(nextInit);
+          if (!payload || payload.confirm !== true) {
+            const error = new Error("push requires explicit confirmation (confirm=true)");
+            error.code = "push_confirmation_required";
+            error.status = 409;
+            return Promise.reject(error);
+          }
+        }
+
+        const pending = nativeFetch(input, nextInit);
+        pending.then(function (res) {
+          if (!res || !res.ok) return;
+          if (method === "GET" && /^\/orchestration\/runs\/[^/]+\/transcript$/.test(path)) {
+            res.clone().json().then(function (data) {
+              if (data && data.run) {
+                S.transcript = data;
+                scheduleEnhance();
+              }
+            }).catch(function () {});
+          } else if (method === "GET" && path === "/orchestration/runs") {
+            res.clone().json().then(function (data) {
+              S.runs = Array.isArray(data && data.runs) ? data.runs : [];
+              scheduleEnhance();
+            }).catch(function () {});
+          } else if (method === "GET" && /^\/code\/runs\/[^/]+$/.test(path)) {
+            res.clone().json().then(function (data) {
+              if (data && data.run && data.run.id) {
+                S.codeRuns[data.run.id] = Object.assign({}, S.codeRuns[data.run.id] || {}, data.run);
+                scheduleEnhance();
+              }
+            }).catch(function () {});
+          }
+        }).catch(function () {});
+        return pending;
+      };
+    }
+
+    function currentRunId() {
+      try {
+        const fromUrl = new URLSearchParams(window.location.search).get("run");
+        if (fromUrl) return fromUrl;
+      } catch (err) {}
+      const active = document.querySelector("#sessRuns .sess-run.active[data-run]");
+      return active ? text(active.getAttribute("data-run")) : "";
+    }
+
+    function activeTranscript() {
+      const runId = currentRunId();
+      if (S.transcript && S.transcript.run &&
+          (!runId || S.transcript.run.id === runId)) {
+        return S.transcript;
+      }
+      return null;
+    }
+
+    function activeRun() {
+      const tr = activeTranscript();
+      if (tr && tr.run) return tr.run;
+      const runId = currentRunId();
+      return S.runs.find(function (run) { return run.id === runId; }) || null;
+    }
+
+    let enhanceFrame = 0;
+    function scheduleEnhance() {
+      if (enhanceFrame) return;
+      enhanceFrame = window.requestAnimationFrame(function () {
+        enhanceFrame = 0;
+        enhanceAll();
+      });
+    }
+
+    function enhanceAll() {
+      enhanceHeader();
+      enhanceRuns();
+      enhanceStream();
+      enhanceChanges();
+    }
+
+    function enhanceHeader() {
+      const pill = $("sessRunPermission");
+      if (!pill) return;
+      const run = activeRun();
+      if (!run) {
+        if (!pill.hidden) pill.hidden = true;
+        if (pill.textContent) pill.textContent = "";
+        return;
+      }
+      const mode = normalizePermissionMode(run.permissionMode);
+      const label = "权限 · " + permissionLabel(mode);
+      if (pill.hidden) pill.hidden = false;
+      if (pill.textContent !== label) pill.textContent = label;
+      if (pill.dataset.permissionMode !== mode) pill.dataset.permissionMode = mode;
+      const cls = "sess-perm-pill" + (mode === "full" ? " is-full" : "");
+      if (pill.className !== cls) pill.className = cls;
+      const title = "权限模式：" + permissionLabel(mode) + "。" + PERMISSION_HINTS[mode];
+      if (pill.title !== title) pill.title = title;
+    }
+
+    function enhanceRuns() {
+      const box = $("sessRuns");
+      if (!box) return;
+      const tr = activeTranscript();
+      const runMap = {};
+      S.runs.forEach(function (run) { if (run && run.id) runMap[run.id] = run; });
+      if (tr && tr.run && tr.run.id) runMap[tr.run.id] = tr.run;
+      box.querySelectorAll(".sess-run[data-run]").forEach(function (btn) {
+        const runId = btn.getAttribute("data-run");
+        const run = runMap[runId];
+        if (!run) return;
+        const mode = normalizePermissionMode(run.permissionMode);
+        const em = btn.querySelector(".sess-run-em");
+        if (!em) return;
+        let badge = em.querySelector(".sess-run-perm");
+        if (!badge) {
+          badge = document.createElement("span");
+          badge.className = "sess-run-perm";
+          em.appendChild(badge);
+        }
+        const label = "· " + permissionLabel(mode);
+        if (badge.textContent !== label) badge.textContent = label;
+        if (badge.dataset.permissionMode !== mode) badge.dataset.permissionMode = mode;
+        const cls = "sess-run-perm" + (mode === "full" ? " is-full" : "");
+        if (badge.className !== cls) badge.className = cls;
+        const title = "权限模式：" + permissionLabel(mode);
+        if (badge.title !== title) badge.title = title;
+      });
+    }
+
+    function findWorkerByGate(tr, gate) {
+      const workers = (tr && tr.workers) || [];
+      if (gate && gate.dispatchId) {
+        const matched = workers.find(function (worker) { return worker.id === gate.dispatchId; });
+        if (matched) return matched;
+      }
+      if (gate && gate.taskId) {
+        return workers.find(function (worker) {
+          return !gate.dispatchId && worker.taskId === gate.taskId;
+        }) || null;
+      }
+      return null;
+    }
+
+    function gateView(tr, gate) {
+      const worker = findWorkerByGate(tr, gate);
+      const agentName = text(gate.agentName || (worker && worker.agentName)) || "未知 Worker";
+      const parentDispatchId = text(gate.parentDispatchId || (worker && worker.parentDispatchId));
+      const depthRaw = gate.depth != null ? gate.depth : (worker && worker.depth);
+      const depth = Math.max(0, Number(depthRaw) || 0);
+      return {
+        id: text(gate.id),
+        kind: normalizeGateKind(gate.kind),
+        status: gate.status === "resolved" ? "resolved" : "open",
+        agentName: agentName,
+        parentDispatchId: parentDispatchId,
+        depth: depth,
+        question: text(gate.question),
+        options: Array.isArray(gate.options) ? gate.options.map(text) : [],
+        resolution: text(gate.resolution),
+        resolvedAt: text(gate.resolvedAt),
+        resolvedBy: text(gate.resolvedBy),
+        createdAt: text(gate.createdAt),
+        dispatchId: text(gate.dispatchId),
+        taskId: text(gate.taskId)
+      };
+    }
+
+    function lineageHTML(parentDispatchId, depth) {
+      if (!parentDispatchId && !(depth > 0)) return "";
+      return '<div class="er-gate-lineage">' +
+        '<span class="er-lineage-chip">子 Worker</span>' +
+        '<span>父 dispatch <code>' + esc(parentDispatchId || "—") + '</code></span>' +
+        '<span>depth ' + esc(depth) + '</span></div>';
+    }
+
+    function gateCardHTML(view) {
+      const ui = gateUi(view.id);
+      const open = view.status === "open";
+      const busy = !!ui.busy;
+      const options = view.options || [];
+      const pending = ui.pendingResolution != null && ui.pendingResolution !== "";
+      const parts = [];
+      parts.push('<section class="er-gate-card kind-' + esc(view.kind) +
+        (open ? " is-open" : " is-resolved") +
+        '" data-gate-id="' + esc(view.id) + '" data-er-gate-card="' + esc(view.id) +
+        '" data-gate-kind="' + esc(view.kind) + '" data-gate-status="' + esc(view.status) +
+        '" tabindex="-1" role="group" aria-label="' + esc(GATE_LABELS[view.kind] + " gate") + '"' +
+        (busy ? ' aria-busy="true"' : "") + '>');
+      parts.push('<div class="er-gate-head">' +
+        '<span class="er-gate-kind kind-' + esc(view.kind) + '">' + esc(GATE_LABELS[view.kind]) + '</span>' +
+        '<span class="er-gate-agent">' + esc(view.agentName) + '</span>' +
+        '<span class="er-gate-state">' + (open ? "待处理" : "已解决") + '</span></div>');
+      parts.push(lineageHTML(view.parentDispatchId, view.depth));
+      parts.push('<div class="er-gate-question"><b>' +
+        (view.kind === "push" ? "Push 确认" : (view.kind === "approval" ? "审批事项" : "问题")) +
+        '</b><span>' + esc(view.question || "（无说明）") + '</span></div>');
+      if (view.kind === "push") {
+        parts.push('<div class="er-gate-warning" role="note">' + esc(PUSH_GATE_NOTICE) + '</div>');
+      }
+      if (open) {
+        if (busy) parts.push('<div class="er-gate-busy" role="status">正在提交决定…</div>');
+        if (options.length) {
+          parts.push('<div class="er-gate-options">' + options.map(function (option) {
+            return '<button type="button" class="er-gate-opt" data-er-gate-option="' +
+              esc(option) + '"' + (busy ? " disabled" : "") + '>' + esc(option) + '</button>';
+          }).join("") + '</div>');
+        } else {
+          parts.push('<div class="er-gate-custom">' +
+            '<input type="text" data-er-gate-input autocomplete="off" value="' +
+            esc(ui.draft || "") + '" placeholder="输入回答…" aria-label="回答此问题"' +
+            (busy ? " disabled" : "") + ' />' +
+            '<button type="button" class="er-gate-submit" data-er-gate-submit' +
+            (busy ? " disabled" : "") + '>提交回答</button></div>');
+        }
+        if (view.kind === "push" && pending) {
+          parts.push('<div class="er-gate-confirm" role="group" aria-label="单独确认 push gate">' +
+            '<p><b>确认提交“' + esc(ui.pendingResolution) + '”？</b> ' + esc(PUSH_GATE_NOTICE) + '</p>' +
+            '<div class="er-gate-confirm-actions">' +
+            '<button type="button" class="er-gate-cancel" data-er-gate-cancel' +
+            (busy ? " disabled" : "") + '>取消</button>' +
+            '<button type="button" class="er-gate-confirm-btn" data-er-gate-confirm' +
+            (busy ? " disabled" : "") + '>' +
+            (busy ? "提交中…" : (ui.error ? "重试提交" : "确认提交答复")) + '</button>' +
+            '</div></div>');
+        }
+        if (ui.error) {
+          parts.push('<div class="er-gate-error" role="alert">' + esc(ui.error) + '</div>');
+        }
+      } else {
+        parts.push('<div class="er-gate-result" data-gate-resolution="' +
+          esc(view.resolution) + '"><b>已解决结果</b><span>' +
+          esc(view.resolution || "（空）") + '</span><em>' +
+          esc(view.resolvedBy || "user") +
+          (view.resolvedAt ? " · " + esc(formatTime(view.resolvedAt)) : "") +
+          '</em></div>');
+        if (view.kind === "push") {
+          parts.push('<p class="er-gate-note">已记录 push 确认结果；真正 git push 仍需在 Changes 中单独确认。</p>');
+        }
+      }
+      parts.push('</section>');
+      return parts.join("");
+    }
+
+    function sortedGateViews(tr) {
+      const gates = ((tr && tr.gates) || []).map(function (gate) {
+        return gateView(tr, gate);
+      });
+      gates.sort(function (a, b) {
+        const ao = a.status === "open" ? 0 : 1;
+        const bo = b.status === "open" ? 0 : 1;
+        if (ao !== bo) return ao - bo;
+        const at = Date.parse(a.createdAt || a.resolvedAt || "") || 0;
+        const bt = Date.parse(b.createdAt || b.resolvedAt || "") || 0;
+        return ao === 0 ? at - bt : bt - at;
+      });
+      return gates;
+    }
+
+    function gateStackSignature(tr, views) {
+      return JSON.stringify({
+        run: tr && tr.run && tr.run.id || "",
+        gates: views.map(function (view) {
+          const ui = gateUi(view.id);
+          return [view, ui.busy || false, ui.error || "", ui.draft || "",
+            ui.pendingResolution || ""];
+        })
+      });
+    }
+
+    function hideSessionGateCards(inner) {
+      Array.prototype.forEach.call(inner.children, function (entry) {
+        const first = entry && entry.firstElementChild;
+        if (first && first.classList && first.classList.contains("sess-gate") &&
+            first.hasAttribute("data-gate-id")) {
+          entry.hidden = true;
+          entry.setAttribute("aria-hidden", "true");
+        }
+      });
+    }
+
+    function enhanceStream() {
+      const box = $("sessStream");
+      if (!box) return;
+      const inner = box.querySelector(".sess-stream-inner");
+      if (!inner) return;
+      hideSessionGateCards(inner);
+      const tr = activeTranscript();
+      const views = tr ? sortedGateViews(tr) : [];
+      let stack = inner.querySelector(".er-gate-stack");
+      if (!views.length) {
+        if (stack) stack.remove();
+      } else {
+        const sig = gateStackSignature(tr, views);
+        if (!stack) {
+          stack = document.createElement("div");
+          stack.className = "er-gate-stack";
+        }
+        if (stack.dataset.erSig !== sig) {
+          const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+          stack.dataset.erSig = sig;
+          stack.innerHTML = views.map(gateCardHTML).join("");
+          const objective = inner.querySelector(".sess-user-entry");
+          if (objective) {
+            if (objective.nextSibling !== stack) inner.insertBefore(stack, objective.nextSibling);
+          } else if (!stack.parentNode) {
+            inner.insertBefore(stack, inner.firstChild);
+          }
+          if (nearBottom) box.scrollTop = box.scrollHeight;
+        } else if (!stack.parentNode) {
+          const objective = inner.querySelector(".sess-user-entry");
+          if (objective && objective.nextSibling !== stack) inner.insertBefore(stack, objective.nextSibling);
+          else if (!objective) inner.insertBefore(stack, inner.firstChild);
+        }
+      }
+      enhanceWorkers(tr);
+    }
+
+    function workerWaitInfo(tr, worker) {
+      const observation = worker.observation || {};
+      const openGates = ((tr && tr.gates) || []).filter(function (gate) {
+        return gate.status !== "resolved";
+      }).map(function (gate) { return gateView(tr, gate); });
+      let gate = null;
+      if (observation.gateId) {
+        gate = openGates.find(function (row) { return row.id === observation.gateId; }) || null;
+      }
+      if (!gate) {
+        gate = openGates.find(function (row) {
+          return row.dispatchId && row.dispatchId === worker.id;
+        }) || null;
+      }
+      if (!gate) {
+        gate = openGates.find(function (row) {
+          return !row.dispatchId && row.taskId && row.taskId === worker.taskId;
+        }) || null;
+      }
+      const waiting = !!(observation.waitingOnHuman || gate);
+      if (!waiting) return null;
+      let label = "等待回答";
+      if (gate) {
+        label = gate.kind === "question" ? "等待回答" : "等待审批";
+      } else if (observation.source === "gate") {
+        label = "等待审批";
+      } else if (/approval|审批|permission|权限/i.test(text(observation.reason))) {
+        label = "等待审批";
+      }
+      return {
+        waiting: true,
+        gateId: gate ? gate.id : text(observation.gateId),
+        kind: gate ? gate.kind : "",
+        label: label,
+        reason: text(observation.reason || (gate && gate.question) || "Worker 正在等待人工处理。")
+      };
+    }
+
+    function enhanceWorkers(tr) {
+      if (!tr) return;
+      const runMode = normalizePermissionMode(tr.run && tr.run.permissionMode);
+      const workers = tr.workers || [];
+      const byId = {};
+      workers.forEach(function (worker) { byId[worker.id] = worker; });
+      document.querySelectorAll("#sessStream [data-worker]").forEach(function (entry) {
+        const workerId = entry.getAttribute("data-worker");
+        const worker = byId[workerId];
+        const card = entry.querySelector(".sess-worker");
+        if (!worker || !card) return;
+        const mode = PERMISSION_MODES.indexOf(worker.permissionMode) >= 0
+          ? worker.permissionMode : runMode;
+        const parentDispatchId = text(worker.parentDispatchId);
+        const depth = Math.max(0, Number(worker.depth) || 0);
+        const wait = workerWaitInfo(tr, worker);
+        const waitOpen = !!S.waitOpen[workerId];
+        const sig = JSON.stringify([mode, parentDispatchId, depth, wait, waitOpen]);
+        if (card.dataset.erWorkerSig === sig) return;
+        card.dataset.erWorkerSig = sig;
+        card.querySelectorAll(".er-worker-lineage,.er-perm-chip,.er-wait-badge,.er-wait-reason")
+          .forEach(function (node) { node.remove(); });
+        const head = card.querySelector(".sess-worker-head");
+        if (head && (parentDispatchId || depth > 0)) {
+          const lineage = document.createElement("div");
+          lineage.className = "er-worker-lineage";
+          lineage.innerHTML = '<span class="er-lineage-chip">子 Worker</span>' +
+            '<span>父 dispatch <code>' + esc(parentDispatchId || "—") + '</code></span>' +
+            '<span>depth ' + esc(depth) + '</span>';
+          head.insertAdjacentElement("afterend", lineage);
+        }
+        const meta = card.querySelector(".sess-worker-meta");
+        if (meta) {
+          if (wait) {
+            const badge = document.createElement("button");
+            badge.type = "button";
+            badge.className = "er-wait-badge";
+            if (wait.gateId) badge.setAttribute("data-er-focus-gate", wait.gateId);
+            else badge.setAttribute("data-er-show-wait", workerId);
+            badge.setAttribute("data-er-wait-worker", workerId);
+            badge.title = wait.reason;
+            badge.textContent = wait.label + (wait.gateId ? " · 查看" : " · 原因");
+            meta.insertBefore(badge, meta.firstChild);
+          }
+          const chip = document.createElement("span");
+          chip.className = "sess-chip er-perm-chip" + (mode === "full" ? " is-full" : "");
+          chip.setAttribute("data-permission-mode", mode);
+          chip.textContent = "权限 · " + permissionLabel(mode);
+          chip.title = "权限模式：" + permissionLabel(mode) + "。" + PERMISSION_HINTS[mode];
+          meta.insertBefore(chip, meta.firstChild);
+        }
+        if (wait && waitOpen) {
+          const reason = document.createElement("p");
+          reason.className = "er-wait-reason";
+          reason.textContent = "等待原因：" + wait.reason;
+          const body = card.querySelector(".sess-worker-body") || meta;
+          if (body) body.insertAdjacentElement("beforebegin", reason);
+        }
+      });
+    }
+
+    function findGateView(gateId) {
+      const tr = activeTranscript();
+      if (!tr) return null;
+      return sortedGateViews(tr).find(function (view) { return view.id === gateId; }) || null;
+    }
+
+    function mergeResolvedGate(gateId, result) {
+      const tr = activeTranscript();
+      if (!tr || !Array.isArray(tr.gates)) return;
+      const gate = tr.gates.find(function (row) { return row.id === gateId; });
+      if (gate) Object.assign(gate, result);
+    }
+
+    async function refreshTranscript() {
+      const tr = activeTranscript();
+      const runId = tr && tr.run && tr.run.id;
+      if (!runId) return;
+      try {
+        const data = await erApi("/orchestration/runs/" + encodeURIComponent(runId) +
+          "/transcript", null, 12000);
+        if (data && data.run && activeTranscript() && activeTranscript().run.id === data.run.id) {
+          S.transcript = data;
+        } else if (data && data.run && currentRunId() === data.run.id) {
+          S.transcript = data;
+        }
+        enhanceAll();
+      } catch (err) {}
+    }
+
+    async function resolveGateAction(gateId, resolution, confirmedPushGate) {
+      const view = findGateView(gateId);
+      if (!view || view.status !== "open") return;
+      const ui = gateUi(gateId);
+      if (ui.busy) return;
+      const answer = text(resolution).trim();
+      if (!answer) {
+        ui.error = "请输入回答后再提交。";
+        enhanceAll();
+        return;
+      }
+      if (view.kind === "push" && !confirmedPushGate) {
+        ui.pendingResolution = answer;
+        ui.draft = "";
+        ui.error = "";
+        enhanceAll();
+        const card = findGateCard(gateId);
+        const confirm = card && card.querySelector("[data-er-gate-confirm]");
+        if (confirm) confirm.focus({ preventScroll: true });
+        return;
+      }
+      ui.busy = true;
+      ui.error = "";
+      enhanceAll();
+      const runId = activeTranscript() && activeTranscript().run.id;
+      try {
+        const data = await erApi("/orchestration/gates/" + encodeURIComponent(gateId) + "/resolve", {
+          method: "POST",
+          body: JSON.stringify({ resolution: answer, resolvedBy: "user" })
+        }, 20000);
+        const returned = (data && data.gate) || {};
+        const resolved = Object.assign({}, returned, {
+          id: gateId,
+          status: "resolved",
+          resolution: returned.resolution || answer,
+          resolvedBy: returned.resolvedBy || "user",
+          resolvedAt: returned.resolvedAt || new Date().toISOString()
+        });
+        if (activeTranscript() && activeTranscript().run.id === runId) {
+          mergeResolvedGate(gateId, resolved);
+        }
+        ui.busy = false;
+        ui.error = "";
+        ui.pendingResolution = "";
+        ui.draft = "";
+        toast(view.kind === "push"
+          ? "已记录 push 确认结果；尚未执行 git push"
+          : "已提交决定，Worker 会继续执行");
+        enhanceAll();
+        refreshTranscript();
+      } catch (err) {
+        if (activeTranscript() && activeTranscript().run.id === runId) {
+          ui.busy = false;
+          ui.error = formatError(err);
+          enhanceAll();
+          toast((view.kind === "push" ? "Push 确认失败 · " : "提交失败 · ") + formatError(err), true);
+        }
+      }
+    }
+
+    function findGateCard(gateId) {
+      const cards = document.querySelectorAll("#sessStream [data-er-gate-card]");
+      for (let i = 0; i < cards.length; i += 1) {
+        if (cards[i].getAttribute("data-er-gate-card") === gateId) return cards[i];
+      }
+      return null;
+    }
+
+    function focusGate(gateId) {
+      const card = findGateCard(gateId);
+      if (!card) return false;
+      card.scrollIntoView({ behavior: "smooth", block: "center" });
+      card.classList.add("er-gate-flash");
+      window.setTimeout(function () { card.classList.remove("er-gate-flash"); }, 1200);
+      const control = card.querySelector(
+        "[data-er-gate-option]:not([disabled]), [data-er-gate-input]:not([disabled]), " +
+        "[data-er-gate-confirm]:not([disabled]), [data-er-gate-submit]:not([disabled])");
+      if (control) control.focus({ preventScroll: true });
+      else card.focus({ preventScroll: true });
+      return true;
+    }
+
+    function findWorkerByCodeRun(runId) {
+      const tr = activeTranscript();
+      return ((tr && tr.workers) || []).find(function (worker) {
+        return worker.codeRunId === runId;
+      }) || null;
+    }
+
+    function ensureCodeRun(runId) {
+      if (!runId) return;
+      const last = S.codeRunFetches[runId] || 0;
+      if (Date.now() - last < 4000) return;
+      S.codeRunFetches[runId] = Date.now();
+      erApi("/code/runs/" + encodeURIComponent(runId), null, 9000).then(function (data) {
+        if (data && data.run && data.run.id) {
+          S.codeRuns[runId] = Object.assign({}, S.codeRuns[runId] || {}, data.run);
+          scheduleEnhance();
+        }
+      }).catch(function () {});
+    }
+
+    function enhanceChanges() {
+      const tree = $("sessFiles");
+      if (!tree) return;
+      const cards = tree.querySelectorAll(".sess-change");
+      if (!cards.length) return;
+      const tr = activeTranscript();
+      const workers = ((tr && tr.workers) || []).filter(function (worker) {
+        return !!worker.codeRunId;
+      });
+      cards.forEach(function (card, index) {
+        const worker = workers[index];
+        if (!worker) return;
+        const runId = worker.codeRunId;
+        ensureCodeRun(runId);
+        const codeRun = S.codeRuns[runId] || {};
+        const remote = codeRun.pushedRemote || "origin";
+        const branch = codeRun.pushedBranch || codeRun.branch || worker.branch || "";
+        const confirmedAt = text(codeRun.pushConfirmedAt);
+        const pushedAt = text(codeRun.pushedAt);
+        const sig = JSON.stringify([runId, remote, branch, confirmedAt, pushedAt, codeRun.committedAt]);
+        let ops = card.querySelector(".er-change-ops");
+        if (!ops) {
+          ops = document.createElement("div");
+          ops.className = "er-change-ops";
+          card.appendChild(ops);
+        }
+        if (ops.dataset.erSig === sig) return;
+        ops.dataset.erSig = sig;
+        let status = '<span class="er-push-state">未推送</span>';
+        if (confirmedAt) {
+          status = '<span class="er-push-state is-done" data-push-confirmed-at="' +
+            esc(confirmedAt) + '">pushConfirmedAt · ' + esc(formatTime(confirmedAt)) + '</span>';
+        } else if (pushedAt) {
+          status = '<span class="er-push-state is-done" data-pushed-at="' + esc(pushedAt) +
+            '">已推送 · ' + esc(formatTime(pushedAt)) + '</span>';
+        }
+        ops.innerHTML =
+          '<div class="er-change-target"><span>推送目标：</span><code>' + esc(remote) +
+          ' / ' + esc(branch || "当前分支") + '</code></div>' +
+          status +
+          '<button type="button" class="er-push-btn" data-er-push-run="' + esc(runId) +
+          '" data-er-push-branch="' + esc(branch) + '">推送…</button>';
+      });
+    }
+
+    function renderPushModal() {
+      const modal = $("sessPushModal");
+      if (!modal) return;
+      const remoteEl = $("sessPushRemote");
+      const branchEl = $("sessPushBranch");
+      const errorEl = $("sessPushError");
+      const successEl = $("sessPushSuccess");
+      const cancelBtn = $("sessPushCancel");
+      const confirmBtn = $("sessPushConfirm");
+      const st = S.push;
+      if (remoteEl) remoteEl.textContent = st.remote || "origin";
+      if (branchEl) {
+        branchEl.textContent = st.branch || (st.loading ? "读取中…" : "—");
+        if (st.branch) branchEl.title = st.branch;
+      }
+      if (errorEl) {
+        if (st.error && !st.success) {
+          errorEl.textContent = st.error;
+          errorEl.hidden = false;
+        } else {
+          errorEl.textContent = "";
+          errorEl.hidden = true;
+        }
+      }
+      if (successEl) {
+        if (st.success) {
+          let message = "推送成功。";
+          if (st.confirmedAt) {
+            message = "推送成功 · pushConfirmedAt：" + st.confirmedAt;
+          } else if (st.pushedAt) {
+            message = "推送成功 · 已推送时间：" + st.pushedAt + "（服务端未返回 pushConfirmedAt）";
+          }
+          successEl.textContent = message;
+          successEl.setAttribute("data-push-confirmed-at", st.confirmedAt || "");
+          successEl.hidden = false;
+        } else {
+          successEl.textContent = "";
+          successEl.removeAttribute("data-push-confirmed-at");
+          successEl.hidden = true;
+        }
+      }
+      if (cancelBtn) {
+        cancelBtn.disabled = !!st.busy;
+        cancelBtn.textContent = st.success ? "关闭" : "取消";
+      }
+      if (confirmBtn) {
+        let label = "确认推送";
+        let disabled = false;
+        if (st.success) { label = "已推送"; disabled = true; }
+        else if (st.busy) { label = "推送中…"; disabled = true; }
+        else if (st.loading) { label = "读取目标…"; disabled = true; }
+        else if (!st.branch) { label = "确认推送"; disabled = true; }
+        else if (st.failed) { label = "重试确认推送"; }
+        confirmBtn.textContent = label;
+        confirmBtn.disabled = disabled;
+        if (st.busy) confirmBtn.setAttribute("aria-busy", "true");
+        else confirmBtn.removeAttribute("aria-busy");
+      }
+    }
+
+    async function openPushConfirm(runId) {
+      if (!runId) return;
+      const worker = findWorkerByCodeRun(runId);
+      const cached = S.codeRuns[runId] || {};
+      S.push = {
+        open: true,
+        runId: runId,
+        remote: cached.pushedRemote || "origin",
+        branch: cached.pushedBranch || cached.branch || (worker && worker.branch) || "",
+        busy: false,
+        loading: true,
+        success: false,
+        failed: false,
+        error: "",
+        confirmedAt: text(cached.pushConfirmedAt),
+        pushedAt: text(cached.pushedAt)
+      };
+      renderPushModal();
+      const modal = $("sessPushModal");
+      if (modal) modal.hidden = false;
+      const cancel = $("sessPushCancel");
+      if (cancel) cancel.focus();
+      try {
+        const data = await erApi("/code/runs/" + encodeURIComponent(runId), null, 10000);
+        if (!S.push.open || S.push.runId !== runId) return;
+        const codeRun = (data && data.run) || {};
+        S.codeRuns[runId] = Object.assign({}, cached, codeRun);
+        S.push.remote = codeRun.pushedRemote || S.push.remote || "origin";
+        S.push.branch = codeRun.pushedBranch || codeRun.branch || S.push.branch || "";
+        S.push.confirmedAt = text(codeRun.pushConfirmedAt);
+        S.push.pushedAt = text(codeRun.pushedAt);
+        S.push.loading = false;
+        renderPushModal();
+        scheduleEnhance();
+      } catch (err) {
+        if (!S.push.open || S.push.runId !== runId) return;
+        S.push.loading = false;
+        S.push.error = "读取推送目标失败 · " + formatError(err);
+        renderPushModal();
+      }
+    }
+
+    function closePushConfirm() {
+      if (S.push.busy) return;
+      const modal = $("sessPushModal");
+      if (modal) modal.hidden = true;
+      S.push.open = false;
+    }
+
+    async function confirmPushRequest() {
+      const st = S.push;
+      if (!st.open || st.busy || st.success || !st.branch) return;
+      st.busy = true;
+      st.failed = false;
+      st.error = "";
+      renderPushModal();
+      try {
+        const data = await erApi("/code/runs/" + encodeURIComponent(st.runId) + "/push", {
+          method: "POST",
+          body: JSON.stringify({ remote: st.remote || "origin", confirm: true })
+        }, PUSH_TIMEOUT);
+        if (!st.open || st.runId !== S.push.runId) return;
+        const run = (data && data.run) || {};
+        S.codeRuns[st.runId] = Object.assign({}, S.codeRuns[st.runId] || {}, run, { id: st.runId });
+        st.busy = false;
+        st.success = true;
+        st.confirmedAt = text(run.pushConfirmedAt);
+        st.pushedAt = text(run.pushedAt);
+        st.remote = text(run.pushedRemote) || st.remote || "origin";
+        st.branch = text(run.pushedBranch || run.branch) || st.branch;
+        renderPushModal();
+        toast("推送成功" + (st.confirmedAt ? " · " + formatTime(st.confirmedAt) : ""));
+        enhanceAll();
+      } catch (err) {
+        if (!st.open || st.runId !== S.push.runId) return;
+        st.busy = false;
+        st.failed = true;
+        st.error = formatError(err);
+        renderPushModal();
+        toast("推送失败 · " + st.error, true);
+        enhanceAll();
+      }
+    }
+
+    document.addEventListener("click", function (event) {
+      const target = event.target;
+      if (!target || !target.closest) return;
+
+      const pushBtn = target.closest("[data-er-push-run]");
+      if (pushBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        openPushConfirm(pushBtn.getAttribute("data-er-push-run"));
+        return;
+      }
+      if (target.closest("[data-er-push-cancel]")) {
+        event.preventDefault();
+        event.stopPropagation();
+        closePushConfirm();
+        return;
+      }
+      if (target.closest("[data-er-push-confirm]")) {
+        event.preventDefault();
+        event.stopPropagation();
+        confirmPushRequest();
+        return;
+      }
+
+      const focus = target.closest("[data-er-focus-gate]");
+      if (focus) {
+        event.preventDefault();
+        event.stopPropagation();
+        const gateId = focus.getAttribute("data-er-focus-gate");
+        if (!focusGate(gateId)) {
+          const workerId = focus.getAttribute("data-er-wait-worker") || "";
+          if (workerId) {
+            S.waitOpen[workerId] = true;
+            enhanceWorkers(activeTranscript());
+          }
+        }
+        return;
+      }
+      const waitBtn = target.closest("[data-er-show-wait]");
+      if (waitBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        const workerId = waitBtn.getAttribute("data-er-show-wait");
+        S.waitOpen[workerId] = !S.waitOpen[workerId];
+        enhanceWorkers(activeTranscript());
+        return;
+      }
+
+      const card = target.closest("[data-er-gate-card]");
+      if (card) {
+        const gateId = card.getAttribute("data-er-gate-card");
+        const option = target.closest("[data-er-gate-option]");
+        if (option) {
+          event.preventDefault();
+          event.stopPropagation();
+          resolveGateAction(gateId, option.getAttribute("data-er-gate-option"), false);
+          return;
+        }
+        if (target.closest("[data-er-gate-submit]")) {
+          event.preventDefault();
+          event.stopPropagation();
+          const input = card.querySelector("[data-er-gate-input]");
+          resolveGateAction(gateId, input ? input.value : "", false);
+          return;
+        }
+        if (target.closest("[data-er-gate-cancel]")) {
+          event.preventDefault();
+          event.stopPropagation();
+          const ui = gateUi(gateId);
+          if (ui.busy) return;
+          ui.pendingResolution = "";
+          ui.error = "";
+          enhanceAll();
+          return;
+        }
+        if (target.closest("[data-er-gate-confirm]")) {
+          event.preventDefault();
+          event.stopPropagation();
+          const ui = gateUi(gateId);
+          resolveGateAction(gateId, ui.pendingResolution || ui.draft || "", true);
+          return;
+        }
+      }
+    }, true);
+
+    document.addEventListener("input", function (event) {
+      const target = event.target;
+      if (!target || !target.closest) return;
+      const input = target.closest("[data-er-gate-input]");
+      if (!input) return;
+      const card = input.closest("[data-er-gate-card]");
+      if (!card) return;
+      gateUi(card.getAttribute("data-er-gate-card")).draft = input.value;
+    }, true);
+
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Enter" && event.target && event.target.matches &&
+          event.target.matches("[data-er-gate-input]")) {
+        event.preventDefault();
+        event.stopPropagation();
+        const card = event.target.closest("[data-er-gate-card]");
+        if (card) {
+          resolveGateAction(card.getAttribute("data-er-gate-card"), event.target.value, false);
+        }
+        return;
+      }
+      if (event.key === "Escape" && S.push.open && !$("sessPushModal").hidden) {
+        if (!S.push.busy) {
+          event.preventDefault();
+          event.stopPropagation();
+          closePushConfirm();
+        }
+      }
+    }, true);
+
+    const observer = new MutationObserver(function () {
+      scheduleEnhance();
+    });
+    ["sessStream", "sessRuns", "sessFiles"].forEach(function (id) {
+      const node = $(id);
+      if (node) observer.observe(node, { childList: true, subtree: true });
+    });
+    scheduleEnhance();
+  })();
+  </script>
   <script src="src/session.js"></script>
 </body>
 </html>
