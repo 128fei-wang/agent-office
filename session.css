@@ -485,3 +485,35 @@ button { cursor: pointer; }
 .sess-coord-run { border: 1px solid var(--sess-border-soft); border-radius: 10px; padding: 6px 10px 4px; background: var(--sess-code-bg); }
 .sess-coord-run .sess-entry-head { margin-bottom: 2px; }
 .sess-coord-body { padding: 0; }
+.sess-side-label button { border: 0; background: transparent; color: var(--sess-muted); font-size: 16px; padding: 0 2px; cursor: pointer; }
+.sess-side-label button:hover { color: var(--sess-text); }
+.sess-modal { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; }
+.sess-modal[hidden] { display: none; }
+.sess-modal-backdrop { position: absolute; inset: 0; background: rgba(20,22,28,.32); backdrop-filter: blur(3px); }
+.sess-modal-card {
+  position: relative; width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto;
+  background: var(--sess-panel); border: 1px solid var(--sess-border); border-radius: 14px;
+  padding: 20px 22px 18px; box-shadow: 0 24px 70px rgba(0,0,0,.22);
+}
+.sess-modal-x { position: absolute; top: 10px; right: 12px; border: 0; background: transparent; color: var(--sess-muted); font-size: 20px; line-height: 1; padding: 3px 5px; }
+.sess-modal-x:hover { color: var(--sess-text); }
+.sess-kicker { display: block; color: var(--sess-muted); font-size: 10.5px; font-weight: 650; letter-spacing: .08em; }
+.sess-modal-card h2 { margin: 3px 0 5px; font-size: 18px; font-weight: 650; }
+.sess-modal-sub { margin: 0 0 14px; color: var(--sess-muted); font-size: 12px; line-height: 1.55; }
+.sess-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 11px; font-size: 11.5px; color: var(--sess-text-2); }
+.sess-field > span { font-weight: 550; }
+.sess-field input, .sess-field textarea, .sess-field select {
+  width: 100%; border: 1px solid var(--sess-border); border-radius: 8px; background: var(--sess-bg);
+  color: var(--sess-text); padding: 7px 9px; outline: 0; font-size: 12.5px;
+}
+.sess-field textarea { resize: vertical; min-height: 68px; line-height: 1.5; }
+.sess-field input:focus, .sess-field textarea:focus, .sess-field select:focus { border-color: var(--sess-blue); box-shadow: 0 0 0 3px rgba(10,132,255,.1); }
+.sess-field-row { display: flex; gap: 6px; }
+.sess-field-row select { flex: 1; min-width: 0; }
+.sess-field-row button { flex: none; height: 32px; padding: 0 11px; border: 1px solid var(--sess-border); border-radius: 8px; background: var(--sess-bg); font-size: 12px; }
+.sess-field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.sess-modal-error { margin: 4px 0 10px; padding: 7px 9px; border-radius: 8px; background: rgba(217,54,54,.09); color: var(--sess-red); font-size: 11.5px; }
+.sess-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+.sess-modal-actions .sess-primary, .sess-modal-actions .sess-ghost { height: 32px; padding: 0 14px; border: 1px solid transparent; border-radius: 8px; font-size: 12px; cursor: pointer; }
+.sess-modal-actions .sess-ghost { border-color: var(--sess-border); background: var(--sess-bg); }
+.sess-modal-actions .sess-ghost:hover { background: var(--sess-hover); }

@@ -32,8 +32,8 @@ ROUNDS=3 bash scripts/release-gate.sh
 
 ## 本次结果
 
-- 版本：`1.71.4`
+- 版本：`1.71.5`
 - 全量：359 Python / 45 浏览器页 / 3 轮
 - 基本功能：`BASIC FUNCTIONAL CHECK: PASS`
-- 安装版：`1.71.4`，basic check PASS
+- 安装版：`1.71.5`，basic check PASS
 - 证据日志：`/tmp/release-gate-final.log`；安装版 basic check 输出见 `~/agent-office` 运行记录

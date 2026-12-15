@@ -17,6 +17,8 @@
   const state = {
     runs: [],
     workspaces: [],
+    agents: [],
+    creating: false,
     selectedId: params.get("run") || "",
     transcript: null,
     loading: false,
@@ -483,8 +485,10 @@
     if (!run) {
       box.innerHTML = '<div class="sess-empty"><div class="sess-empty-mark" aria-hidden="true">✳</div>' +
         '<h2>还没有运行</h2><p>写下一个目标，协调者会动态拆任务、派 Worker 执行，工具调用和输出会实时出现在这里。</p>' +
-        '<div class="sess-empty-actions"><a class="sess-primary" href="work.html">新建运行</a>' +
+        '<div class="sess-empty-actions"><button type="button" class="sess-primary" id="sessEmptyNew">新建运行</button>' +
         '<a class="sess-ghost" href="workbench.html">打开 Workbench</a></div></div>';
+      const emptyBtn = $("sessEmptyNew");
+      if (emptyBtn) emptyBtn.addEventListener("click", openNewRun);
       return;
     }
     const active = document.activeElement;
@@ -689,6 +693,178 @@
     tree.innerHTML = treeHTML("", 0) || '<div class="sess-tree-empty">正在读取 worktree…</div>';
   }
 
+  /* ----------------------------------------------------------- new run */
+  function openNewRun() {
+    const modal = $("sessNewModal");
+    if (!modal) return;
+    const error = $("sessNewError");
+    if (error) error.hidden = true;
+    renderNewRunOptions();
+    modal.hidden = false;
+    window.setTimeout(function () {
+      const ta = $("sessNewObjective");
+      if (ta) ta.focus();
+    }, 0);
+  }
+
+  function closeNewRun() {
+    const modal = $("sessNewModal");
+    if (modal) modal.hidden = true;
+    state.creating = false;
+  }
+
+  function availableAgents() {
+    return (state.agents || []).filter(function (agent) {
+      return agent.available !== false && agent.command;
+    });
+  }
+
+  function renderNewRunOptions(selectedWorkspace) {
+    const wsSelect = $("sessNewWorkspace");
+    if (wsSelect) {
+      const current = selectedWorkspace || wsSelect.value || "";
+      wsSelect.innerHTML = state.workspaces.length ? state.workspaces.map(function (ws) {
+        return '<option value="' + esc(ws.id) + '">' +
+          esc(ws.name || String(ws.path || "").split("/").pop() || ws.id) + '</option>';
+      }).join("") : '<option value="">还没有代码工作区</option>';
+      if (current && state.workspaces.some(function (w) { return w.id === current; })) {
+        wsSelect.value = current;
+      }
+    }
+    const agents = availableAgents();
+    const coord = $("sessNewCoordinator");
+    if (coord) {
+      coord.innerHTML = agents.length ? agents.map(function (agent, i) {
+        return '<option value="' + i + '">' +
+          esc((agent.name || agent.id) + (agent.version ? " " + agent.version : "")) +
+          '</option>';
+      }).join("") : '<option value="">没有可用的本机 Agent</option>';
+      if (agents.length) {
+        const ci = agents.findIndex(function (a) {
+          return a.id === "claude" || /claude/i.test(a.name || "");
+        });
+        coord.value = String(ci >= 0 ? ci : 0);
+      }
+    }
+    const worker = $("sessNewWorker");
+    if (worker) {
+      worker.innerHTML = agents.length ? agents.map(function (agent, i) {
+        return '<option value="' + i + '">' +
+          esc((agent.name || agent.id) + (agent.version ? " " + agent.version : "")) +
+          '</option>';
+      }).join("") : '<option value="">没有可用的本机 Agent</option>';
+      if (agents.length) {
+        const wi = agents.findIndex(function (a) {
+          return a.id === "codex" || /codex/i.test(a.name || "");
+        });
+        worker.value = String(wi >= 0 ? wi : 0);
+        useNewWorkerAgent();
+      }
+    }
+  }
+
+  function useNewWorkerAgent() {
+    const sel = $("sessNewWorker");
+    const cmd = $("sessNewWorkerCmd");
+    if (!sel || !cmd) return;
+    const agents = availableAgents();
+    const agent = agents[Number(sel.value)];
+    if (agent) cmd.value = agent.command || "";
+  }
+
+  async function pickNewWorkspace() {
+    const button = $("sessNewPick");
+    const error = $("sessNewError");
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    button.textContent = "选择中…";
+    if (error) error.hidden = true;
+    try {
+      const picked = await api("/system/pick-folder", { method: "POST", body: "{}" }, 185000);
+      if (!picked || !picked.path) return;
+      const path = String(picked.path).replace(/\/+$/, "");
+      let ws = state.workspaces.find(function (w) { return w.path === path; });
+      if (!ws) {
+        const created = await api("/code/workspaces", {
+          method: "POST",
+          body: JSON.stringify({ path: path, name: path.split("/").pop() || "project" })
+        }, 20000);
+        ws = created.workspace;
+      }
+      const data = await api("/code/workspaces", null, 9000);
+      state.workspaces = data.workspaces || [];
+      renderNewRunOptions(ws && ws.id);
+    } catch (err) {
+      if (error) {
+        error.textContent = "选择项目失败 · " + (err.message || String(err));
+        error.hidden = false;
+      }
+    } finally {
+      button.disabled = false;
+      button.textContent = "选择…";
+    }
+  }
+
+  async function createRun() {
+    if (state.creating) return;
+    const objective = String(($("sessNewObjective") || {}).value || "").trim();
+    const workspaceId = String(($("sessNewWorkspace") || {}).value || "");
+    const workerCmd = String(($("sessNewWorkerCmd") || {}).value || "").trim();
+    const error = $("sessNewError");
+    function fail(msg) {
+      if (error) { error.textContent = msg; error.hidden = false; }
+    }
+    if (!objective) return fail("先写这次运行要完成的目标。");
+    if (!workspaceId) return fail("选择一个代码工作区（还没有就点「选择…」）。");
+    const agents = availableAgents();
+    const coordAgent = agents[Number(($("sessNewCoordinator") || {}).value)];
+    const workerAgent = agents[Number(($("sessNewWorker") || {}).value)];
+    if (!coordAgent) return fail("没有可用的本机协调者 Agent。");
+    if (!workerCmd) return fail("填写 Worker 命令。");
+    state.creating = true;
+    const button = $("sessNewCreate");
+    if (button) { button.disabled = true; button.textContent = "创建中…"; }
+    if (error) error.hidden = true;
+    try {
+      const paths = String(($("sessNewPaths") || {}).value || "").split(/[,，]/).map(function (x) {
+        return x.trim();
+      }).filter(Boolean);
+      const data = await api("/orchestration/runs", {
+        method: "POST",
+        body: JSON.stringify({
+          objective: objective,
+          workspaceId: workspaceId,
+          mode: "coordinator",
+          coordinatorCmd: coordAgent.coordinatorCommand || coordAgent.command,
+          coordinatorAgent: coordAgent.name || coordAgent.id,
+          workerCmd: workerCmd,
+          agentCmd: workerCmd,
+          agentName: (workerAgent && (workerAgent.name || workerAgent.id)) || "worker",
+          concurrency: Number(($("sessNewConcurrency") || {}).value || 2),
+          testCommand: String(($("sessNewTest") || {}).value || ""),
+          allowedPaths: paths,
+        })
+      }, 20000);
+      const run = data.run;
+      closeNewRun();
+      if ($("sessNewObjective")) $("sessNewObjective").value = "";
+      if ($("sessNewTest")) $("sessNewTest").value = "";
+      if ($("sessNewPaths")) $("sessNewPaths").value = "";
+      state.runs = [run].concat(state.runs.filter(function (row) { return row.id !== run.id; }));
+      state.selectedId = run.id;
+      state.transcript = null;
+      state.files = { workerId: "", cache: {}, expanded: {}, preview: null, workerIndex: 0, tab: "files" };
+      updateUrl();
+      toast("运行已创建，协调者已开始工作");
+      await loadAll(true);
+    } catch (err) {
+      fail("创建失败 · " + (err.message || String(err)));
+    } finally {
+      state.creating = false;
+      if (button) { button.disabled = false; button.textContent = "创建运行"; }
+    }
+  }
+
   /* -------------------------------------------------------------- actions */
   async function loadTranscript(force) {
     const id = state.selectedId;
@@ -747,10 +923,12 @@
     try {
       const results = await Promise.allSettled([
         api("/code/workspaces", null, 9000),
-        api("/orchestration/runs", null, 9000)
+        api("/orchestration/runs", null, 9000),
+        api("/system/local-agents", null, 9000)
       ]);
       if (results[0].status === "fulfilled") state.workspaces = results[0].value.workspaces || [];
       if (results[1].status === "fulfilled") state.runs = results[1].value.runs || [];
+      if (results[2].status === "fulfilled") state.agents = results[2].value.agents || [];
       if (!state.selectedId || !state.runs.some(function (run) { return run.id === state.selectedId; })) {
         state.selectedId = state.runs.length ? state.runs[0].id : "";
         state.transcript = null;
@@ -901,6 +1079,22 @@
       if (file) { openFile(file.getAttribute("data-file")); return; }
     });
 
+    const newRun = $("sessNewRun");
+    if (newRun) newRun.addEventListener("click", openNewRun);
+    const pickBtn = $("sessNewPick");
+    if (pickBtn) pickBtn.addEventListener("click", pickNewWorkspace);
+    const workerSel = $("sessNewWorker");
+    if (workerSel) workerSel.addEventListener("change", useNewWorkerAgent);
+    const createBtn = $("sessNewCreate");
+    if (createBtn) createBtn.addEventListener("click", createRun);
+    document.addEventListener("click", function (event) {
+      if (event.target && event.target.closest && event.target.closest("[data-sess-modal-close]")) {
+        closeNewRun();
+      }
+    });
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && $("sessNewModal") && !$("sessNewModal").hidden) closeNewRun();
+    });
     const search = $("sessSearch");
     if (search) search.addEventListener("input", renderRuns);
     const form = $("sessForm");

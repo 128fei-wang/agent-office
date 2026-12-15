@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.71.5] - 2026-12-15
+
+### work.html is now the Orca-style session workspace (old kanban moved to board.html)
+- The route users actually open — `work.html` (“任务板”/“会话”) — now serves the three-pane Orca-style workspace instead of the four-column kanban board: runs sidebar, live coordinator/Worker tool stream, composer/statusbar, worktree file tree and Files/Changes tabs.
+- The old kanban coordinator board moved to `board.html` (legacy secondary view; dev-work-board self-check points there).
+- `session.html` is now a redirect alias to `work.html` preserving query strings.
+- Add an in-workspace **新建运行** modal (objective, workspace select/folder picker, coordinator, Worker, Worker command, concurrency, test command, allowed paths) wired to `POST /orchestration/runs` and `/system/local-agents`; the workspace no longer sends users to the old board to start a run.
+- Navigation/serve allowlist/checks/sync/Pages lists include `work.html`, `board.html`, `session.html`; browser selftest covers the new-run modal opening/closing.
+- Verified screenshot of `work.html?run=run-a77d4cfb00ff`; 359 Python tests, 45 browser pages, 3/3 S1–S9 gate.
+
 ## [1.71.4] - 2026-12-15
 
 ### P2 progress: worker follow-up/steer, read cursor and task API

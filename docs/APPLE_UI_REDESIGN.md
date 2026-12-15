@@ -1,6 +1,6 @@
 # Apple-style navigation and layout (1.65)
 
-Status: planned, implemented in 1.65; extended to the coordinator thread in 1.71.4. This document records the reference study and the rules the rebuild follows. It is not a claim that the product is an Apple app; it is a macOS-native feel for a local, zero-build web app.
+Status: planned, implemented in 1.65; extended to the coordinator thread in 1.71.5. This document records the reference study and the rules the rebuild follows. It is not a claim that the product is an Apple app; it is a macOS-native feel for a local, zero-build web app.
 
 ## Reference study
 
@@ -66,4 +66,4 @@ Status: planned, implemented in 1.65; extended to the coordinator thread in 1.71
 - Workbench chrome, sidebar rows, tabs, inspector, empty state, composer and modals retuned.
 - Existing pixel office, chat, terminal, orchestration and data flows unchanged.
 - Verification: static checks, 359 Python tests, 45 browser pages, 3-round clean worktree, screenshots at 1440 and 1024 wide in both themes.
-- 1.71.4: the task board (`work.html`) follows the same shell and adds the coordinator thread above the dynamic task board; the Orca coordinator-driven model is documented in `docs/UI_DIRECTION.md` and `docs/ORCHESTRATION.md`.
+- 1.71.5: the task board (`work.html`) follows the same shell and adds the coordinator thread above the dynamic task board; the Orca coordinator-driven model is documented in `docs/UI_DIRECTION.md` and `docs/ORCHESTRATION.md`.

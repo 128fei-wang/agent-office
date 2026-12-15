@@ -57,9 +57,22 @@
       check("stream renders empty state or a real run",
         /还没有运行/.test(streamText) || !!q(".sess-user-entry") ||
         /读取会话失败/.test(streamText) === false && !!q("#sessStream .sess-entry"));
-      check("next action link exists", !!q('a[href="work.html"]'));
+      check("next action button or run entry exists",
+        !!q("#sessEmptyNew") || !!q(".sess-user-entry"));
       check("right pane is file explorer", /资源管理器/.test(q(".sess-right").textContent || "") &&
         !!q("#sessFiles"));
+      q("#sessNewRun").click();
+      await waitFor("new run modal opens", function () {
+        return !q("#sessNewModal").hidden && !!q("#sessNewObjective") && !!q("#sessNewCreate");
+      }, 3000);
+      check("new run modal has objective, project, agents and commands",
+        !!q("#sessNewWorkspace") && !!q("#sessNewCoordinator") && !!q("#sessNewWorker") &&
+        !!q("#sessNewWorkerCmd") && !!q("#sessNewTest"));
+      q("#sessNewModal [data-sess-modal-close]").click();
+      await waitFor("new run modal closes", function () {
+        return q("#sessNewModal").hidden;
+      }, 2000);
+      check("new run modal closes", q("#sessNewModal").hidden);
       frame.style.width = "390px";
       frame.style.height = "820px";
       frame.contentWindow.dispatchEvent(new frame.contentWindow.Event("resize"));

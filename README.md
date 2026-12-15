@@ -10,7 +10,7 @@
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.71.4-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.71.5-55d6c2.svg)
 
 > **看见 AI 团队，把事做完。**<br>
 > 谁在干 · 干到哪 · 交付了什么，一眼看清。
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.71.4</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ 10 秒有声宣传片 · 原创配乐 · v1.71.5</a>
 </p>
 
 一个零构建、本地优先的「多 agent 可视化办公室 + 一人公司 + 任务工作台」（前端 xterm.js 已内置，无 npm 运行时）：6 个自主协作的 agent 在像素办公室里认领任务、互相评审、开会、处理突发需求，最后把产品发上线；同时提供任务章程、外部 Agent 优先推荐、可编辑职务与头像、逐任务分配、时间与 token 消耗评估、可选价格表（含 DeepSeek 缓存命中/峰谷价）与真实成本核算、群聊与私聊、文档/图片上传与识别、老板审批门禁、结构化汇报、可追责的工作账本、交付验证与文件哈希证据、本机签名证据回执、沙箱测试执行、审计、Trace Lab、Evals、外部 Agent 配对、代码工作区（Git worktree / diff / PR）、任务委派、中英文切换、自行升级，以及左侧功能导航栏、统一群聊/私聊与代码会话的 Workbench、白天/夜间主题和移动端布局。
@@ -84,7 +84,7 @@ python3 bridge.py          # 外部 Agent bridge，127.0.0.1:8787
 - **默认入口是一句话**：首次打开先看到 Quick Start——「今天想让 AI 完成什么？」。输入目标后团队自动选人、拆任务并执行；要改代码就切到「改代码」，用 macOS 原生选择器选项目文件夹，自动检测并调用本机 Claude Code / Codex。没接模型也能先改代码；不想配置就点「先看演示」。右上角「＋ 开始」随时可以回到这个入口。
 - **Worktree 文件编辑器（1.66）**：Workbench 右侧 FILES 现在可以直接编辑、保存文本文件；Cmd/Ctrl+S、未保存保护、保存后刷新 tree/diff。写入被限制在 run worktree，路径穿越、符号链接、`.git`、二进制、超过 1 MB 和匿名写入全部拒绝。
 - **Workbench 工作台（按 Orca 重建）**：`workbench.html` 现在是浅色三栏工作区：左侧项目/会话 + 搜索，中间会话页签 + Chat/右侧视图分屏，右侧是 run 的 worktree 文件树（目录懒加载、Git 状态、文件预览）。Chat 沿 `continue` 链显示完整多轮对话，支持 Markdown、`Worked for` 和 Recap；Terminal 是真实 PTY，最多 4 个页签；分隔条可拖动或方向键调整，也支持深色主题和移动端单栏。没有真实会话时会自动打开带标识的演示会话；输入框是 Orca 的两行 composer：`›` + `Ask Claude Code to do anything`，下方是琥珀色模型名、绿色 `~`、`...` 和快捷键行。侧栏同时列出真实群聊/私聊，群聊和代码 run 共用页签；任务群聊与对应 run 可用顶栏 `#` 互相跳转。群聊内可直接加附件、引用回复、批准/驳回审批、置顶/静音、搜索消息，并可通过顶栏 `⋯` 打开群设置：改群名、增删成员、建群/删群/建私聊；老板文本消息可编辑（显示「已编辑」）或墓碑删除，消息可加 emoji 回应；侧栏搜索可跨群查消息并跳到原消息，composer 支持拖放/粘贴上传和表情。Quick Start 改代码会直接进入对应 Workbench。顶栏 `⚙` 可调字号、密度、默认右侧视图和分栏，`?` 查看快捷键；设置只保存在本机浏览器，不改团队数据。
-- **Orca 式会话工作区（1.71.4）**：`session.html` 现在是主工作界面——左侧项目/会话搜索与运行列表，中间实时执行流（目标、协调者消息、工具/事件块、Worker 输出日志、待回答 gate、协调者日志），底部 composer 与权限/状态栏，右侧当前 worktree 的真实文件树与文件预览；工具日志、Worker 状态、diffStat、测试结果都直接来自真实 Run/Transcript 数据，不再只是任务看板。
+- **Orca 式会话工作区（1.71.5）**：`session.html` 现在是主工作界面——左侧项目/会话搜索与运行列表，中间实时执行流（目标、协调者消息、工具/事件块、Worker 输出日志、待回答 gate、协调者日志），底部 composer 与权限/状态栏，右侧当前 worktree 的真实文件树与文件预览；工具日志、Worker 状态、diffStat、测试结果都直接来自真实 Run/Transcript 数据，不再只是任务看板。
 - **协调者驱动编排（1.70）**：任务板（`work.html`）新建运行默认采用 Orca 的协调者模型：选好协调者（默认 Claude Code）和 Worker（默认 Codex CLI）后运行立刻开始，**不预先生成任务清单**。协调者按目标动态创建任务并派工，Worker 在独立 worktree 执行；Worker 完成、失败、提问或用户发消息会自动唤醒协调者，它查看 diff/测试后验收或重试，任务板显示协调者线程与动态任务卡。验收后的任务可「合入项目」，已完成的运行也能继续发消息追问。旧的看板调度模式保留兼容。
 - **多 Agent 编排（1.61）**：Workbench「🧭 编排」创建 Run，把目标拆成带依赖的 Task；每个 Task 派发到独立 worktree 的 worker，默认 2 路并行；worker 成功后进入待验收，验收后才解锁下游；失败可重试；INBOX 记录任务/worker/完成/失败/验收。1.64 补上 per-dispatch 工具契约和调用账本（合作式 worker 上报；文件范围仍由 runner 硬门禁）；远程/手机仍在后续。
 - **人 ↔ 助手确认门禁（1.60）**：`team.html` 列出同事与助手的绑定、待确认事项和确认码入口。绑定需要「<同事名> 的助手」显示名；pending / expired handoff 会阻止任务标记完成（包括自动执行路径）；确认码一次性、默认 30 分钟，handoff 默认 24 小时过期；所有人员与 handoff 读取都需要浏览器会话或 Agent 身份。
@@ -109,7 +109,7 @@ python3 bridge.py          # 外部 Agent bridge，127.0.0.1:8787
 
 ![Quick Start · 一句话开始](docs/screenshots/quick-start.png)
 
-![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png?v=1.71.4)
+![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png?v=1.71.5)
 
 | Office | Trace Lab |
 | --- | --- |
@@ -1006,7 +1006,7 @@ bash scripts/basic-functional-check.sh
 - 发布清单：[docs/OPEN_SOURCE_CHECKLIST.md](docs/OPEN_SOURCE_CHECKLIST.md)
 - Roadmap / 已知缺口：[docs/ROADMAP.md](docs/ROADMAP.md)
 
-仓库已经公开；当前版本 `1.71.4`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
+仓库已经公开；当前版本 `1.71.5`，历史版本见 GitHub Releases。发布清单见 `docs/OPEN_SOURCE_CHECKLIST.md`。
 
 ## 已知限制
 

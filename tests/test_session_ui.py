@@ -8,19 +8,23 @@ ROOT = Path(__file__).resolve().parent.parent
 
 class SessionUiTest(unittest.TestCase):
     def test_session_page_structure(self):
-        html = (ROOT / "session.html").read_text("utf-8")
+        html = (ROOT / "work.html").read_text("utf-8")
         for needle in (
             'class="sess-side"', 'class="sess-main"',
             'class="sess-right"', 'id="sessRuns"', 'id="sessStream"',
             'id="sessForm"', 'id="sessInput"', 'id="sessFiles"',
             'id="sessTabs"', 'src="src/session.js"', 'href="session.css"',
             'class="sess-statusbar"', 'data-rtab="changes"', 'id="sessChangeCount"',
+            'id="sessNewModal"', 'id="sessNewCreate"', 'id="sessNewObjective"',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, html)
         self.assertIn('"session.html"', (ROOT / "serve.py").read_text("utf-8"))
-        self.assertIn("session.html", (ROOT / "index.html").read_text("utf-8"))
-        self.assertIn("session.html", (ROOT / "work.html").read_text("utf-8"))
+        self.assertIn('"board.html"', (ROOT / "serve.py").read_text("utf-8"))
+        self.assertIn("work.html", (ROOT / "index.html").read_text("utf-8"))
+        alias = (ROOT / "session.html").read_text("utf-8")
+        self.assertIn("work.html", alias)
+        self.assertIn('id="sessNewModal"', html)
 
     def test_session_script_uses_real_run_transcript_and_files(self):
         js = (ROOT / "src" / "session.js").read_text("utf-8")

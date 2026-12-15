@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 class WorkBoardTest(unittest.TestCase):
     def test_page_shell_and_controls_are_wired(self):
-        html = (ROOT / "work.html").read_text("utf-8")
+        html = (ROOT / "board.html").read_text("utf-8")
         for needle in (
             'class="ao-apple work-body"',
             'id="workProjects"',
@@ -109,7 +109,7 @@ class WorkBoardTest(unittest.TestCase):
         import serve as serve_module
         serve = (ROOT / "serve.py").read_text("utf-8")
         self.assertIn('"work.html"', serve)
-        self.assertIn('"work.html", "session.html", "team.html"', serve)
+        self.assertIn('"work.html", "board.html", "session.html", "team.html"', serve)
         self.assertIn("self._serve_html", serve)
         self.assertIn("window.AGENT_OFFICE_SESSION", serve)
         self.assertTrue(serve_module.is_public("/work.html"))
