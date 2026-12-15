@@ -456,3 +456,27 @@ button { cursor: pointer; }
   .sess-composer-wrap { padding: 8px 10px 6px; }
   .sess-title-wrap em { display: none; }
 }
+
+.sess-right-tabs {
+  flex: none; display: flex; align-items: center; gap: 4px;
+  padding: 0 10px 6px;
+  border-bottom: 1px solid var(--sess-border-soft);
+}
+.sess-right-tabs button {
+  height: 25px; padding: 0 9px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--sess-muted); font-size: 11.5px;
+}
+.sess-right-tabs button.active { background: var(--sess-selected); color: var(--sess-text); font-weight: 600; }
+.sess-right-tabs i { font-style: normal; font-size: 10px; color: var(--sess-muted); }
+.sess-worker-body { padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.sess-worker-text { padding-left: 17px; color: var(--sess-text); font-size: 12.5px; overflow-wrap: anywhere; }
+.sess-worker-text p { margin: 0 0 5px; }
+.sess-worker-text pre { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: var(--sess-code-bg); border: 1px solid var(--sess-border-soft); font: 11.5px/1.5 var(--sess-mono); overflow: auto; white-space: pre-wrap; }
+.sess-worker-text code { font: 11.5px var(--sess-mono); background: var(--sess-code-bg); padding: 1px 4px; border-radius: 4px; }
+.sess-worker-body .sess-tool > summary { padding: 3px 4px; }
+.sess-worker-body .sess-tool-body { margin-left: 15px; max-height: 200px; }
+.sess-change { margin: 8px 8px 12px; border: 1px solid var(--sess-border); border-radius: 9px; background: var(--sess-panel); overflow: hidden; }
+.sess-change-head { display: flex; align-items: center; gap: 6px; padding: 7px 9px; font-size: 11px; border-bottom: 1px solid var(--sess-border-soft); background: var(--sess-code-bg); }
+.sess-change-head b { font-weight: 600; }
+.sess-change-head span { color: var(--sess-muted); margin-left: auto; white-space: nowrap; }
+.sess-change pre { margin: 0; padding: 9px 10px; font: 11px/1.55 var(--sess-mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow: auto; color: var(--sess-text-2); }

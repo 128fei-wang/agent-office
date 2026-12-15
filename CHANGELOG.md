@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.71.2] - 2026-12-15
+
+### Parsed tool blocks and Changes tab in the session workspace
+- Add `log_events.py`: best-effort parser turning raw Codex/Claude worker logs into meta, prose text and tool events (`Bash` command/output/duration, `Edit`/apply_patch output), hiding prompt boilerplate and bounded for safety.
+- `GET /orchestration/runs/<runId>/transcript` now returns parsed `events` for every worker alongside the raw log tail; the session stream renders text paragraphs and collapsible tool blocks (green dot, command preview, duration, output) instead of one raw log wall.
+- Right pane gains **文件 / Changes** tabs; Changes lists each worker's diffStat and diff.
+- Add `tests/test_log_events.py` covering Codex/Claude logs and fallbacks; counts: 356 Python tests, 45 browser pages.
+
 ## [1.71.1] - 2026-12-15
 
 ### Orca-style session workspace

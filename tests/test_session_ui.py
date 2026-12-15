@@ -14,7 +14,7 @@ class SessionUiTest(unittest.TestCase):
             'class="sess-right"', 'id="sessRuns"', 'id="sessStream"',
             'id="sessForm"', 'id="sessInput"', 'id="sessFiles"',
             'id="sessTabs"', 'src="src/session.js"', 'href="session.css"',
-            'class="sess-statusbar"',
+            'class="sess-statusbar"', 'data-rtab="changes"', 'id="sessChangeCount"',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, html)
@@ -34,6 +34,9 @@ class SessionUiTest(unittest.TestCase):
             "/file?path=",
             "renderMarkdown",
             "workerHTML",
+            "workerEventsHTML",
+            "sess-worker-text",
+            "[data-rtab]",
             "gateHTML",
             "resolveGate",
             "sess-set",

@@ -930,6 +930,7 @@ class BridgeTest(unittest.TestCase):
             "/orchestration/runs/%s/transcript" % run_id, timeout=30)
         self.assertEqual(status, 200, transcript)
         self.assertEqual(len(transcript["workers"]), 2)
+        self.assertIsInstance(transcript["workers"][0].get("events"), list)
         self.assertIn("coordinatorThread", transcript)
         self.assertIn("messages", transcript)
         self.assertNotIn("coordinatorToken", json.dumps(transcript))

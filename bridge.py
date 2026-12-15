@@ -80,6 +80,10 @@ try:
 except Exception:  # Phase 1 run database is optional for old installations
     agentdb = None
 import people_bindings
+try:
+    import log_events
+except Exception:  # older installs may not have the parser module
+    log_events = None
 
 PB = None
 
@@ -2439,6 +2443,10 @@ def _stop_dispatch_verified(dispatch_id):
     settled = ORCHESTRATION.settle_dispatch(
         dispatch_id, "stopped", {"id": dispatch.get("codeRunId")})
     return {"dispatch": settled, "stopProof": proof}
+
+
+def _parse_agent_log_events(text):
+    return log_events.parse_agent_log_events(text)
 
 
 def _diff_stat_text(diff):
@@ -7764,6 +7772,8 @@ class Handler(BaseHTTPRequestHandler):
                                                (code_run.get("agentOutput") or ""))[-20000:]
                             except Exception:
                                 pass
+                        item["events"] = (_parse_agent_log_events(item.get("log") or "")
+                                              if log_events else [])
                         workers.append(item)
                     self.send_json({
                         "run": snap["run"], "tasks": snap["tasks"],

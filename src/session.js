@@ -28,7 +28,8 @@
       cache: {},
       expanded: {},
       preview: null,
-      workerIndex: 0
+      workerIndex: 0,
+      tab: "files"
     },
     pollTimer: null,
     loadedOnce: false
@@ -260,11 +261,34 @@
       '</div></div>';
   }
 
+  function workerEventsHTML(worker) {
+    const events = worker.events || [];
+    if (events.length) {
+      return '<div class="sess-worker-body">' + events.map(function (ev) {
+        if (ev.kind === "tool") {
+          return toolHTML(ev.name || "工具", ev.command || "", ev.output || "",
+            "done", ev.duration || "");
+        }
+        if (ev.kind === "text") {
+          return '<div class="sess-worker-text">' + renderMarkdown(ev.text || "") + '</div>';
+        }
+        return "";
+      }).join("") + '</div>';
+    }
+    const log = String(worker.log || "").trim();
+    if (log) {
+      return '<div class="sess-worker-body"><pre class="sess-worker-log">' +
+        esc(log.slice(-14000)) + '</pre></div>';
+    }
+    return '<div class="sess-worker-empty">' +
+      (worker.status === "completed" ? "这个 Worker 没有产生文本输出。" : "Worker 正在执行，等待输出…") +
+      '</div>';
+  }
+
   function workerHTML(worker, task) {
     const cls = worker.status === "completed" ? "done" :
       (worker.status === "failed" ? "failed" : "running");
     const title = task ? task.title : (worker.taskId || "任务");
-    const log = String(worker.log || "").trim();
     const testsTail = String(worker.tests || "").trim().split("\n").slice(-1)[0] || "";
     const chips = [];
     chips.push('<span class="sess-chip ' + cls + '">' + esc(STATUS_LABEL[worker.status] || worker.status || "") + '</span>');
@@ -279,9 +303,7 @@
       '<b>Worker · ' + esc(worker.agentName || "worker") + '</b>' +
       '<span class="branch">' + esc(title.length > 38 ? title.slice(0, 38) + "…" : title) + '</span>' +
       '<span class="stat">' + esc(worker.branch || "") + '</span></div>' +
-      (log ? '<pre class="sess-worker-log">' + esc(log.slice(-14000)) + '</pre>' :
-        '<div class="sess-worker-empty">' + (cls === "running" ? "Worker 正在执行，等待输出…" :
-          "这个 Worker 没有产生文本输出。") + '</div>') +
+      workerEventsHTML(worker) +
       '<div class="sess-worker-meta">' + chips.join("") + '</div>' +
       '</div>';
   }
@@ -457,7 +479,8 @@
       messages: (tr.messages || []).length,
       gates: (tr.gates || []).map(function (g) { return [g.id, g.status, g.resolution]; }),
       workers: (tr.workers || []).map(function (w) {
-        return [w.id, w.status, (w.log || "").length, w.diffStat, w.error];
+        return [w.id, w.status, (w.log || "").length, (w.events || []).length,
+          w.diffStat, w.error];
       }),
       log: (tr.coordinatorLog || "").length,
       thread: (tr.coordinatorThread || "").length
@@ -590,8 +613,31 @@
     const workerLabel = $("sessFilesWorkerLabel");
     if (!tree || !preview) return;
     const workers = fileWorkers();
-    if (toggle) toggle.hidden = workers.length < 2;
+    const changeCount = $("sessChangeCount");
+    if (changeCount) changeCount.textContent = workers.length ? String(workers.length) : "";
+    document.querySelectorAll("[data-rtab]").forEach(function (btn) {
+      btn.classList.toggle("active", btn.getAttribute("data-rtab") === state.files.tab);
+    });
+    if (toggle) toggle.hidden = workers.length < 2 || state.files.tab !== "files";
     const worker = activeFileWorker();
+    if (state.files.tab === "changes") {
+      tree.hidden = false;
+      preview.hidden = true;
+      if (pathEl) pathEl.textContent = "Changes";
+      if (workerLabel) workerLabel.textContent = "未合入改动";
+      if (!workers.length) {
+        tree.innerHTML = '<div class="sess-tree-empty">还没有 Worker 改动。Worker 启动后会在这里显示 diff。</div>';
+        return;
+      }
+      tree.innerHTML = workers.map(function (w) {
+        const diff = String(w.diff || "").trim();
+        return '<div class="sess-change"><div class="sess-change-head"><b>' +
+          esc(w.agentName || "Worker") + '</b><span>' + esc(w.status || "") +
+          (w.diffStat ? " · " + esc(w.diffStat) : "") + '</span></div>' +
+          '<pre>' + esc(diff || "（这个 Worker 还没有 diff；完成后会显示改动内容。）") + '</pre></div>';
+      }).join("");
+      return;
+    }
     if (!worker) {
       if (pathEl) pathEl.textContent = "~";
       tree.hidden = false;
@@ -804,6 +850,12 @@
       if (!target || !target.closest) return;
       const runBtn = target.closest("[data-run]");
       if (runBtn) { selectRun(runBtn.getAttribute("data-run")); return; }
+      const rtab = target.closest("[data-rtab]");
+      if (rtab) {
+        state.files.tab = rtab.getAttribute("data-rtab") || "files";
+        renderFiles();
+        return;
+      }
       const gateCard = target.closest("[data-gate-id]");
       if (gateCard) {
         const opt = target.closest("[data-gate-answer]");
