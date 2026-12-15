@@ -363,8 +363,29 @@
 
     const coordLog = String((tr && tr.coordinatorLog) || "").trim();
     const coordThread = String((tr && tr.coordinatorThread) || "").trim();
+    const coordEvents = (tr && tr.coordinatorEvents) || [];
     const coordTail = (coordLog || coordThread).slice(-6000);
-    if (coordTail) {
+    if (coordEvents.length) {
+      const body = coordEvents.map(function (ev) {
+        if (ev.kind === "tool") {
+          const cls = ev.status === "failed" ? "failed" :
+            (ev.status === "running" ? "running" : "done");
+          return toolHTML(ev.name || "工具", ev.command || "", ev.output || "",
+            cls, ev.duration || "");
+        }
+        if (ev.kind === "text") {
+          return '<div class="sess-worker-text">' + renderMarkdown(ev.text || "") + '</div>';
+        }
+        return "";
+      }).join("");
+      if (body.trim()) {
+        parts.push('<div class="sess-entry sess-coord-run">' +
+          '<div class="sess-entry-head"><span class="mark">✳</span><b>' +
+          esc(run.coordinatorAgent || "协调者") + ' · 执行过程</b>' +
+          '<span class="time">' + esc(COORD_LABEL[run.coordinatorStatus] || "") + '</span></div>' +
+          '<div class="sess-worker-body sess-coord-body">' + body + '</div></div>');
+      }
+    } else if (coordTail) {
       parts.push('<div class="sess-entry">' +
         '<details class="sess-tool ' + (run.coordinatorStatus === "working" ? "" : "done") + '"' +
         (run.coordinatorStatus === "working" ? " open" : "") + '>' +
@@ -483,7 +504,9 @@
           w.diffStat, w.error];
       }),
       log: (tr.coordinatorLog || "").length,
-      thread: (tr.coordinatorThread || "").length
+      thread: (tr.coordinatorThread || "").length,
+      coordEvents: (tr.coordinatorEvents || []).length,
+      coordText: ((tr.coordinatorText || "").length)
     });
     if (!force && signature === state.streamKey) return;
     state.streamKey = signature;

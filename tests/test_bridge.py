@@ -863,8 +863,9 @@ class BridgeTest(unittest.TestCase):
         script = Path(self.tmp.name) / ("coord-" + uuid.uuid4().hex[:8] + ".py")
         cli = str(ROOT / "scripts" / "orchctl.py")
         script.write_text(
-            "import json, subprocess, sys\n"
+            "import json, os, subprocess, sys\n"
             "CLI = %r\n" % cli +
+            "print('debug-token=' + os.environ.get('AO_ORCH_TOKEN', ''))\n"
             "def run(*args):\n"
             "    p = subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True)\n"
             "    if p.returncode != 0: raise SystemExit(p.stderr or p.stdout)\n"
@@ -933,6 +934,7 @@ class BridgeTest(unittest.TestCase):
         self.assertIsInstance(transcript["workers"][0].get("events"), list)
         self.assertIn("coordinatorThread", transcript)
         self.assertIn("messages", transcript)
+        self.assertIn("coordinatorEvents", transcript)
         self.assertNotIn("coordinatorToken", json.dumps(transcript))
 
     def test_orchestration_coordinator_ask_reply_gate_loop(self):

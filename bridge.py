@@ -2449,6 +2449,24 @@ def _parse_agent_log_events(text):
     return log_events.parse_agent_log_events(text)
 
 
+def _redact_secrets(value, secrets_list):
+    """Recursively scrub known run/dispatch tokens from transcript payloads."""
+    secrets_sorted = sorted({str(x) for x in secrets_list if x}, key=len, reverse=True)
+    if not secrets_sorted:
+        return value
+    if isinstance(value, str):
+        out = value
+        for secret in secrets_sorted:
+            out = out.replace(secret, "[redacted]")
+        return out
+    if isinstance(value, list):
+        return [_redact_secrets(item, secrets_sorted) for item in value]
+    if isinstance(value, dict):
+        return {key: _redact_secrets(item, secrets_sorted)
+                for key, item in value.items()}
+    return value
+
+
 def _diff_stat_text(diff):
     files = adds = deletes = 0
     for line in str(diff or "").splitlines():
@@ -2701,36 +2719,75 @@ def _run_coordinator_turn(run_id, reason):
     ORCHESTRATION.set_coordinator(run_id, coordinatorStatus="working",
                                   coordinatorError="")
     started = time.time()
-    output = ""
+    raw_chunks = []
+    raw_len = 0
     error = ""
+    log_handle = None
+    try:
+        log_handle = open(log_path, "w", encoding="utf-8")
+        log_handle.write("== %s · %s ==\n" % (_now_iso(), reason))
+        log_handle.flush()
+    except Exception:
+        log_handle = None
     try:
         proc = subprocess.Popen(run["coordinatorCmd"], shell=True, cwd=cwd, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, start_new_session=True)
+                                text=True, bufsize=1, start_new_session=True)
+
+        def _read_output():
+            nonlocal raw_len
+            try:
+                for line in iter(proc.stdout.readline, ""):
+                    if raw_len < 600000:
+                        raw_chunks.append(line)
+                        raw_len += len(line)
+                    if log_handle is not None:
+                        try:
+                            log_handle.write(line)
+                            log_handle.flush()
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+
+        reader = threading.Thread(target=_read_output,
+                                  name="ao-coord-out-" + run_id, daemon=True)
+        reader.start()
         try:
-            output, _ = proc.communicate(timeout=_COORDINATOR_TIMEOUT)
+            proc.wait(timeout=_COORDINATOR_TIMEOUT)
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except Exception:
                 proc.kill()
-            output, _ = proc.communicate()
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
             error = "coordinator timed out"
-        if proc.returncode != 0 and not error:
+        reader.join(timeout=5)
+        if proc.returncode not in (0, None) and not error:
             error = "coordinator exited with code %s" % proc.returncode
     except Exception as exc:
         error = "coordinator failed to start: " + str(exc)[:300]
+    if log_handle is not None:
+        try:
+            if error:
+                log_handle.write("\nERROR: " + error + "\n")
+            log_handle.close()
+        except Exception:
+            pass
+        log_handle = None
+    output = "".join(raw_chunks)
+    parsed = (log_events.parse_coordinator_output(output)
+              if log_events else {"events": [], "text": output})
+    final_text = str(parsed.get("text") or output or "").strip()
     elapsed = time.time() - started
     try:
-        log_path.write_text(
-            "== %s · %s · %.1fs ==\n%s\n%s" % (
-                _now_iso(), reason, elapsed,
-                (output or "")[:20000], ("\nERROR: " + error) if error else ""),
-            encoding="utf-8")
         with _coordinator_thread_path(run_id).open("a", encoding="utf-8") as handle:
             handle.write("\n== %s · reason=%s · %.1fs%s ==\n%s\n" % (
                 _now_iso(), reason, elapsed, (" · ERROR: " + error) if error else "",
-                (output or "")[-1800:]))
+                (final_text or "")[-1800:]))
     except Exception:
         pass
     current = ORCHESTRATION._run(run_id)
@@ -7738,6 +7795,8 @@ class Handler(BaseHTTPRequestHandler):
                             "utf-8", errors="replace")[-60000:]
                     except OSError:
                         coord_thread = ""
+                    coord_parsed = (log_events.parse_coordinator_output(coord_log)
+                                    if log_events else {"events": [], "text": ""})
                     workers = []
                     for d in ORCHESTRATION._all_dispatches():
                         if d.get("runId") != parts[2]:
@@ -7775,14 +7834,21 @@ class Handler(BaseHTTPRequestHandler):
                         item["events"] = (_parse_agent_log_events(item.get("log") or "")
                                               if log_events else [])
                         workers.append(item)
-                    self.send_json({
+                    transcript_payload = {
                         "run": snap["run"], "tasks": snap["tasks"],
                         "dispatches": snap["dispatches"], "messages": snap["messages"],
                         "gates": snap["gates"],
                         "coordinatorLog": coord_log,
                         "coordinatorThread": coord_thread,
+                        "coordinatorEvents": coord_parsed.get("events") or [],
+                        "coordinatorText": coord_parsed.get("text") or "",
                         "workers": workers,
-                    })
+                    }
+                    secrets_list = [run.get("coordinatorToken") or ""]
+                    secrets_list.extend(
+                        d.get("token") or "" for d in ORCHESTRATION._all_dispatches()
+                        if d.get("runId") == parts[2])
+                    self.send_json(_redact_secrets(transcript_payload, secrets_list))
                 except orchestration_module.OrchestrationError as exc:
                     self.send_json({"error": str(exc), "code": exc.code}, exc.status)
                 return

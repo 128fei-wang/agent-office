@@ -480,3 +480,8 @@ button { cursor: pointer; }
 .sess-change-head b { font-weight: 600; }
 .sess-change-head span { color: var(--sess-muted); margin-left: auto; white-space: nowrap; }
 .sess-change pre { margin: 0; padding: 9px 10px; font: 11px/1.55 var(--sess-mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow: auto; color: var(--sess-text-2); }
+
+.sess-tool.running .bullet { background: var(--sess-blue); animation: sess-pulse 1.1s infinite; }
+.sess-coord-run { border: 1px solid var(--sess-border-soft); border-radius: 10px; padding: 6px 10px 4px; background: var(--sess-code-bg); }
+.sess-coord-run .sess-entry-head { margin-bottom: 2px; }
+.sess-coord-body { padding: 0; }

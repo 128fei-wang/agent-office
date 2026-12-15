@@ -54,6 +54,9 @@ class LocalAgentsTest(unittest.TestCase):
             '--tools "Bash" --allowedTools "Bash"',
             claude["coordinatorCommand"],
         )
+        self.assertIn("--output-format stream-json", claude["coordinatorCommand"])
+        self.assertIn("--verbose", claude["coordinatorCommand"])
+        self.assertIn("--output-format text", claude["command"])
 
     def test_codex_worker_command_enables_network_access(self):
         original_search = local_agents._search_path
