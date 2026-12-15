@@ -77,9 +77,12 @@
       frame.style.height = "820px";
       frame.contentWindow.dispatchEvent(new frame.contentWindow.Event("resize"));
       await wait(220);
-      check("mobile hides sidebar to single column",
+      const rightPanel = q(".sess-right");
+      const rightStyle = getComputedStyle(rightPanel);
+      const rightRect = rightPanel.getBoundingClientRect();
+      check("mobile hides sidebar and keeps right panel off-canvas as a drawer",
         getComputedStyle(q(".sess-side")).display === "none" &&
-        getComputedStyle(q(".sess-right")).display === "none");
+        (rightStyle.display === "none" || rightRect.left >= 389));
       finish();
     }
     frame.addEventListener("load", function () {
