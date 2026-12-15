@@ -883,6 +883,24 @@ class CodeWorkspaceStore:
             elif not agent_cmd:
                 raise CodeWorkspaceError("agent command is required", "agent_missing", 400)
             if executor == "cli" and local_agents:
+                support = getattr(local_agents, "permission_support", None)
+                if callable(support):
+                    check = support(agent_cmd, permission_mode)
+                    if check.get("known") and not check.get("supported"):
+                        modes = check.get("permissionModes") or []
+                        raise CodeWorkspaceError(
+                            "%s does not support permissionMode '%s'; "
+                            "supported modes: %s" % (
+                                check.get("agent") or "agent",
+                                permission_mode,
+                                ", ".join(modes) if modes else "(none)"),
+                            "permission_mode_unsupported", 409,
+                            details={
+                                "agent": check.get("agent") or "",
+                                "permissionMode": permission_mode,
+                                "permissionModes": modes,
+                            },
+                            stage="agent_options")
                 rewrite = getattr(local_agents, "permission_command", None)
                 if callable(rewrite):
                     agent_cmd = rewrite(agent_cmd, permission_mode)
@@ -1517,6 +1535,10 @@ class CodeWorkspaceStore:
         if not row:
             return self._mark_if_runner_gone(run)
         changed = False
+        folder_mode = (
+            run.get("projectMode") == "folder" or
+            run.get("worktreeMode") == "folder")
+        accepted_in_place = folder_mode and bool(run.get("acceptedAt"))
         mapping = {
             "runnerRunId": row["id"],
             "status": row["status"],
@@ -1531,10 +1553,13 @@ class CodeWorkspaceStore:
             "mergedAt": row["merged_at"] or "",
         }
         for key, value in mapping.items():
+            if accepted_in_place and key == "status":
+                continue
             if run.get(key) != value:
                 run[key] = value
                 changed = True
-        if run.get("status") == "done" and not run.get("committedAt"):
+        if (run.get("status") == "done" and not run.get("committedAt")
+                and not folder_mode):
             run["committedAt"] = row["merged_at"] or _now()
             run["mergeCommit"] = row["head_commit"] or ""
             changed = True
@@ -1697,6 +1722,7 @@ class CodeWorkspaceStore:
             "createdAt": run.get("createdAt") or "",
             "startedAt": run.get("startedAt") or "",
             "endedAt": run.get("endedAt") or "",
+            "acceptedAt": run.get("acceptedAt") or "",
             "committedAt": run.get("committedAt") or "",
             "mergeCommit": run.get("mergeCommit") or "",
             "baseMergedAt": run.get("baseMergedAt") or "",
@@ -1956,6 +1982,33 @@ class CodeWorkspaceStore:
             run["mergeCommit"] = str(merge_commit or "")
             run["status"] = "done"
             run["updatedAt"] = _now()
+            self._save()
+            return self._public_run(run)
+
+    def mark_folder_accepted(self, run_id):
+        """Close an in-place folder run as accepted without touching Git."""
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError("run not found", "not_found", 404)
+            folder_mode = (
+                run.get("projectMode") == "folder" or
+                run.get("worktreeMode") == "folder")
+            if not folder_mode:
+                raise CodeWorkspaceError(
+                    "folder acceptance requires a folder project",
+                    "not_folder_project", 409)
+            status = str(run.get("status") or "")
+            if status not in ("waiting_approval", "done") and not run.get("acceptedAt"):
+                raise CodeWorkspaceError(
+                    "run is not waiting for approval (status=%s)" % status,
+                    "not_waiting_approval", 409)
+            if run.get("acceptedAt") and status == "done":
+                return self._public_run(run)
+            now = _now()
+            run["status"] = "done"
+            run["acceptedAt"] = run.get("acceptedAt") or now
+            run["updatedAt"] = now
             self._save()
             return self._public_run(run)
 

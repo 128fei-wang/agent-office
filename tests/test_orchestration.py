@@ -7,6 +7,7 @@ import threading
 import unittest
 from pathlib import Path
 
+import local_agents
 import orchestration
 
 
@@ -796,6 +797,56 @@ class OrchestrationStoreTest(unittest.TestCase):
                 invalid_task["id"], {"permissionMode": "read-only"})
         self.assertEqual(raised.exception.code, "bad_permission_mode")
         self.assertEqual(raised.exception.status, 400)
+
+    def test_builtin_agent_permission_capabilities_are_enforced(self):
+        gemini_cmd = local_agents._command(
+            local_agents._CANDIDATES[2]["command"], "/tmp/bin/gemini")
+        run_count = len(self.store.data["runs"])
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.create_run({
+                "objective": "Gemini unsupported policy",
+                "workspaceId": "ws-1",
+                "agentCmd": gemini_cmd,
+                "permissionMode": "full",
+            })
+        self.assertEqual(raised.exception.code, "permission_mode_unsupported")
+        self.assertEqual(raised.exception.status, 409)
+        self.assertIn("gemini", str(raised.exception))
+        self.assertIn("auto-edits", str(raised.exception))
+        self.assertEqual(len(self.store.data["runs"]), run_count)
+
+        run = self.store.create_run({
+            "objective": "dispatch capability check",
+            "workspaceId": "ws-1",
+            "agentCmd": "printf worker",
+            "permissionMode": "auto",
+        })
+        task = self.store.add_task(run["id"], {"title": "Gemini worker"})
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.create_dispatch(task["id"], {
+                "agentCmd": gemini_cmd,
+                "permissionMode": "auto",
+            })
+        self.assertEqual(raised.exception.code, "permission_mode_unsupported")
+        self.assertEqual(raised.exception.status, 409)
+        self.assertEqual(self.store._task(task["id"])["dispatchIds"], [])
+
+        supported_task = self.store.add_task(
+            run["id"], {"title": "Gemini auto-edits"})
+        dispatch = self.store.create_dispatch(supported_task["id"], {
+            "agentCmd": gemini_cmd,
+            "permissionMode": "auto-edits",
+        })
+        self.assertEqual(dispatch["permissionMode"], "auto-edits")
+        self.assertEqual(dispatch["agentCmd"], gemini_cmd)
+
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.update_run(
+                run["id"], {"agentCmd": gemini_cmd, "permissionMode": "full"})
+        self.assertEqual(raised.exception.code, "permission_mode_unsupported")
+        stored = self.store._run(run["id"])
+        self.assertEqual(stored["agentCmd"], "printf worker")
+        self.assertEqual(stored["permissionMode"], "auto")
 
     def test_child_dispatch_inherits_parent_and_cannot_escalate(self):
         run = self.store.create_run({

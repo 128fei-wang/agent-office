@@ -2258,6 +2258,36 @@ def _orchestration_dep_base(run, task):
     return ""
 
 
+def _accept_folder_code_run(code_run_id, runner_run_id):
+    """Close a folder run in place without any Git commit, merge or push."""
+    if not CODE_WORKSPACES:
+        raise RuntimeError("Code Workspace is not available")
+    if not agentdb:
+        raise RuntimeError("run database is not available")
+    if not runner_run_id:
+        raise RuntimeError("runner run id is missing")
+    db_path = agentdb.default_db_path(STATE_DIR)
+    if not db_path.exists():
+        raise RuntimeError("run database is not available")
+    conn = agentdb.connect(db_path)
+    try:
+        row = agentdb.get_run(conn, runner_run_id)
+        if not row:
+            raise RuntimeError("runner run not found")
+        status = str(row.get("status") or "")
+        if status == "waiting_approval":
+            agentdb.set_run_status(conn, runner_run_id, "done")
+            agentdb.add_event(
+                conn, "approval", "browser", "run", runner_run_id,
+                {"status": "done", "accepted": True, "projectMode": "folder"})
+        elif status != "done":
+            raise RuntimeError(
+                "runner run is not waiting for approval (status=%s)" % status)
+    finally:
+        conn.close()
+    return CODE_WORKSPACES.mark_folder_accepted(code_run_id)
+
+
 def accept_orchestration_task(task_id, dispatch_id="", body=None):
     body = body or {}
     current = ORCHESTRATION._task(task_id)
@@ -2287,6 +2317,7 @@ def accept_orchestration_task(task_id, dispatch_id="", body=None):
                     "ok": True, "skipped": True,
                     "reason": "folder projects run in place; no Git merge",
                 }
+                _accept_folder_code_run(winner_code_run_id, runner_id)
             elif runner_id and status == "waiting_approval":
                 code, payload = merge_run(runner_id)
                 if code != 200:
@@ -2297,9 +2328,15 @@ def accept_orchestration_task(task_id, dispatch_id="", body=None):
                         "detail": payload,
                     }
                 merge_commit = str(payload.get("mergeCommit") or "")
+        except code_workspace_module.CodeWorkspaceError as exc:
+            return exc.status, {
+                "error": "could not settle the accepted run: " + str(exc)[:300],
+                "code": exc.code,
+                "detail": exc.details,
+            }
         except Exception as exc:
             return 500, {"error": "could not settle the accepted run: " + str(exc)[:300],
-                         "code": "merge_failed"}
+                         "code": getattr(exc, "code", "") or "merge_failed"}
     try:
         task = ORCHESTRATION.accept_task(task_id, requested, body)
     except orchestration.OrchestrationError as exc:
@@ -2578,6 +2615,7 @@ def _orchestration_start_failure_stage(exc):
         "bad_readiness_timeout": "readiness",
         "readiness_failed": "readiness",
         "readiness_timeout": "readiness",
+        "permission_mode_unsupported": "agent_options",
         "folder_no_worktree": "worktree",
         "folder_not_writable": "workspace",
         "folder_unreadable": "workspace",

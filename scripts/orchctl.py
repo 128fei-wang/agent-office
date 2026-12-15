@@ -36,7 +36,9 @@ def _add_dispatch_options(p):
     p.add_argument("--agent-name", default="")
     p.add_argument("--agent-cmd", default="")
     p.add_argument("--permission-mode", default="",
-                   choices=("supervised", "auto-edits", "auto", "full"))
+                   choices=("supervised", "auto-edits", "auto", "full"),
+                   help="worker permission mode; it must be present in the "
+                        "selected Agent's capabilities.permissionModes")
     p.add_argument("--model", default="")
     p.add_argument("--effort", default="")
     p.add_argument("--provider", "--provider-id", dest="provider_id", default="")

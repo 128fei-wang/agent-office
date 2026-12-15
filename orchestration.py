@@ -25,6 +25,11 @@ import threading
 import time
 from pathlib import Path
 
+try:
+    import local_agents
+except Exception:  # local capability checks are optional
+    local_agents = None
+
 MAX_TEXT = 12000
 TASK_STATUSES = ("pending", "ready", "dispatched", "review", "racing",
                  "done", "failed", "blocked")
@@ -236,6 +241,25 @@ def _effective_permission_mode(record):
     return DEFAULT_PERMISSION_MODE
 
 
+def _validate_agent_permission_mode(agent_cmd, permission_mode):
+    """Reject a known built-in agent that cannot honor the selected mode."""
+    if not local_agents or not _text(agent_cmd):
+        return
+    check = getattr(local_agents, "permission_support", None)
+    if not callable(check):
+        return
+    support = check(agent_cmd, permission_mode)
+    if not support.get("known") or support.get("supported"):
+        return
+    modes = support.get("permissionModes") or []
+    raise OrchestrationError(
+        "%s does not support permissionMode '%s'; supported modes: %s" % (
+            support.get("agent") or "agent",
+            permission_mode,
+            ", ".join(modes) if modes else "(none)"),
+        "permission_mode_unsupported", 409)
+
+
 def _resolve_dispatch_permission_mode(run, parent, body):
     run_mode = _effective_permission_mode(run)
     parent_mode = _effective_permission_mode(parent) if parent else None
@@ -350,6 +374,7 @@ class OrchestrationStore:
         permission_mode = (
             _validate_permission_mode(body.get("permissionMode"))
             if "permissionMode" in body else DEFAULT_PERMISSION_MODE)
+        _validate_agent_permission_mode(worker_cmd, permission_mode)
         provider_id = _provider_from_body(body, "nvidia")
         model = _validate_model(body.get("model"))
         effort = _validate_effort(body.get("effort"))
@@ -416,6 +441,16 @@ class OrchestrationStore:
             run = self._run(run_id)
             if not run:
                 raise OrchestrationError("run not found", "not_found", 404)
+            if "permissionMode" in body or "agentCmd" in body:
+                next_permission = (
+                    _validate_permission_mode(body.get("permissionMode"))
+                    if "permissionMode" in body
+                    else _effective_permission_mode(run))
+                next_agent_cmd = (
+                    _text(body.get("agentCmd"), 4000)
+                    if "agentCmd" in body else run.get("agentCmd") or "")
+                _validate_agent_permission_mode(
+                    next_agent_cmd, next_permission)
             if "permissionMode" in body:
                 run["permissionMode"] = _validate_permission_mode(
                     body.get("permissionMode"))
@@ -885,6 +920,8 @@ class OrchestrationStore:
         setup_key = (_text(body.get("setupKey"), 160) or
                      _text((setup_source or {}).get("setupKey"), 160) or
                      dispatch_id)
+        agent_cmd = _text(body.get("agentCmd"), 4000) or run["agentCmd"]
+        _validate_agent_permission_mode(agent_cmd, permission_mode)
         parent_worktree = _text(
             body.get("parentWorktree") or
             (parent or {}).get("worktree") or
@@ -913,7 +950,7 @@ class OrchestrationStore:
             "toolCalls": [],
             "timeout": int(body.get("timeout") or run.get("timeout") or 1200),
             "agentName": _text(body.get("agentName"), 80) or run["agentName"],
-            "agentCmd": _text(body.get("agentCmd"), 4000) or run["agentCmd"],
+            "agentCmd": agent_cmd,
             "executor": body.get("executor") or run["executor"],
             "testCommand": _text(body.get("testCommand"), 600) or run["testCommand"],
             "base": _text(body.get("base"), 200) or run["base"],

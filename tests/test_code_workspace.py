@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import code_workspace
 import local_agents
@@ -423,6 +424,51 @@ class CodeWorkspacePlacementTest(unittest.TestCase):
         self.assertIn("api-change", current.get("diff") or "")
         self.assertTrue((folder / "created.txt").is_file())
         self.assertFalse((folder / ".git").exists())
+        with mock.patch.object(
+                real_store, "_git",
+                side_effect=AssertionError("folder acceptance must not call git")):
+            accepted = real_store.mark_folder_accepted(real_run["id"])
+            repeated = real_store.mark_folder_accepted(real_run["id"])
+            reread = real_store.get_run(real_run["id"])
+        self.assertEqual(accepted["status"], "done")
+        self.assertTrue(accepted.get("acceptedAt"))
+        self.assertEqual(repeated.get("acceptedAt"), accepted["acceptedAt"])
+        self.assertEqual(reread["status"], "done")
+        self.assertEqual(reread.get("acceptedAt"), accepted["acceptedAt"])
+        self.assertEqual(reread.get("committedAt"), "")
+        self.assertEqual(reread.get("mergeCommit"), "")
+        self.assertFalse((folder / ".git").exists())
+
+    def test_builtin_agent_permission_mode_capability_is_enforced(self):
+        gemini_cmd = local_agents._command(
+            local_agents._CANDIDATES[2]["command"], "/tmp/bin/gemini")
+        before = len(self.store.data["runs"])
+        for mode in ("supervised", "auto", "full"):
+            with self.subTest(mode=mode):
+                with self.assertRaises(code_workspace.CodeWorkspaceError) as raised:
+                    self.start(agentCmd=gemini_cmd, permissionMode=mode)
+                self.assertEqual(
+                    raised.exception.code, "permission_mode_unsupported")
+                self.assertEqual(raised.exception.status, 409)
+                self.assertEqual(raised.exception.stage, "agent_options")
+                self.assertEqual(
+                    raised.exception.details.get("agent"), "gemini")
+                self.assertEqual(
+                    raised.exception.details.get("permissionModes"),
+                    ["auto-edits"])
+        self.assertEqual(len(self.store.data["runs"]), before)
+
+        gemini = self.start(
+            agentCmd=gemini_cmd, permissionMode="auto-edits")
+        self.assertEqual(gemini["permissionMode"], "auto-edits")
+        self.assertEqual(gemini["agentCmd"], gemini_cmd)
+
+        claude_cmd = local_agents._command(
+            local_agents._CANDIDATES[0]["command"], "/tmp/bin/claude")
+        claude = self.start(agentCmd=claude_cmd, permissionMode="full")
+        self.assertEqual(claude["permissionMode"], "full")
+        self.assertIn(
+            "--permission-mode bypassPermissions", claude["agentCmd"])
 
     def test_legacy_code_workspace_records_default_new_fields(self):
         legacy = {

@@ -35,6 +35,19 @@
       margin: -5px 0 11px; color: var(--sess-muted);
       font-size: 10.5px; line-height: 1.5;
     }
+    .sess-field select.is-capability-restricted {
+      border-color: rgba(180, 83, 9, .45);
+      background: var(--sess-amber-bg);
+    }
+    .sess-field select option:disabled {
+      color: var(--sess-muted);
+      background: var(--sess-code-bg);
+    }
+    .sess-permission-capability {
+      margin-top: -6px;
+      color: var(--sess-amber);
+      font-weight: 600;
+    }
     .er-gate-stack { display: flex; flex-direction: column; gap: 10px; }
     .er-gate-card {
       border: 1px solid var(--sess-border);
@@ -510,7 +523,8 @@
                placeholder='codex exec --sandbox workspace-write "$AGENT_OFFICE_PROMPT"' />
       </label>
       <label class="sess-field"><span>权限模式</span>
-        <select id="sessNewPermissionMode" data-default="auto-edits" aria-describedby="sessPermissionHint">
+        <select id="sessNewPermissionMode" data-default="auto-edits"
+                aria-describedby="sessPermissionHint sessPermissionCapability">
           <option value="supervised">Supervised</option>
           <option value="auto-edits" selected>Auto-accept edits</option>
           <option value="auto">Auto</option>
@@ -518,6 +532,8 @@
         </select>
       </label>
       <p class="sess-field-hint" id="sessPermissionHint">默认 Auto-accept edits。Supervised 逐步审批，Auto 自动执行，Full access 提供更广权限；Worker 权限不能高于 Run，高于 Run 的权限会被服务端 409 拒绝。</p>
+      <p class="sess-field-hint sess-permission-capability" id="sessPermissionCapability"
+         role="status" aria-live="polite" hidden></p>
       <div class="sess-field-grid">
         <label class="sess-field"><span>并发</span>
           <select id="sessNewConcurrency"><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option><option value="4">4</option></select>
@@ -620,6 +636,8 @@
       },
       waitOpen: {},
       dispatchPermissionMode: "",
+      localAgents: [],
+      permissionCapability: null,
       push: {
         open: false, runId: "", remote: "origin", branch: "",
         busy: false, loading: false, success: false, failed: false,
@@ -644,6 +662,132 @@
 
     function permissionLabel(mode) {
       return PERMISSION_LABELS[normalizePermissionMode(mode)];
+    }
+
+    function availableLocalAgents() {
+      return (Array.isArray(S.localAgents) ? S.localAgents : []).filter(function (agent) {
+        return agent && agent.available !== false && agent.command;
+      });
+    }
+
+    function selectedWorkerAgent() {
+      const select = $("sessNewWorker");
+      if (!select || select.value === "") return null;
+      const agents = availableLocalAgents();
+      const index = Number(select.value);
+      return Number.isInteger(index) && index >= 0 ? (agents[index] || null) : null;
+    }
+
+    function agentPermissionModes(agent) {
+      const capabilities = agent && agent.capabilities;
+      if (!capabilities ||
+          !Object.prototype.hasOwnProperty.call(capabilities, "permissionModes") ||
+          !Array.isArray(capabilities.permissionModes)) {
+        return null;
+      }
+      return PERMISSION_MODES.filter(function (mode) {
+        return capabilities.permissionModes.indexOf(mode) >= 0;
+      });
+    }
+
+    function fallbackPermissionMode(allowed) {
+      if (!allowed || !allowed.length) return "";
+      return allowed.indexOf(DEFAULT_PERMISSION_MODE) >= 0
+        ? DEFAULT_PERMISSION_MODE : allowed[0];
+    }
+
+    function syncPermissionCapabilities() {
+      const select = $("sessNewPermissionMode");
+      const hint = $("sessPermissionCapability");
+      if (!select) return null;
+      const agent = selectedWorkerAgent();
+      const allowed = agentPermissionModes(agent);
+      const options = Array.from(select.options || []);
+      if (!allowed) {
+        S.permissionCapability = null;
+        select.disabled = false;
+        select.classList.remove("is-capability-restricted");
+        select.removeAttribute("data-permission-modes");
+        select.removeAttribute("aria-invalid");
+        options.forEach(function (option) {
+          option.disabled = false;
+          const base = PERMISSION_LABELS[option.value] || option.value;
+          if (option.textContent !== base) option.textContent = base;
+          option.removeAttribute("title");
+        });
+        if (hint) {
+          hint.textContent = "";
+          hint.hidden = true;
+        }
+        return null;
+      }
+      S.permissionCapability = {
+        agent: agent,
+        modes: allowed.slice()
+      };
+      select.disabled = allowed.length === 0;
+      select.setAttribute("data-permission-modes", allowed.join(","));
+      const restricted = allowed.length < PERMISSION_MODES.length;
+      select.classList.toggle("is-capability-restricted", restricted && allowed.length > 0);
+      options.forEach(function (option) {
+        const mode = option.value;
+        const supported = allowed.indexOf(mode) >= 0;
+        option.disabled = !supported;
+        const base = PERMISSION_LABELS[mode] || mode;
+        const label = supported ? base : base + "（当前 Agent 不支持）";
+        if (option.textContent !== label) option.textContent = label;
+        if (supported) {
+          option.removeAttribute("title");
+        } else {
+          option.title = (agent.name || agent.id) + " 不支持 " + base +
+            "；可选：" + allowed.map(permissionLabel).join("、");
+        }
+      });
+      if (allowed.length) {
+        const current = normalizePermissionMode(select.value);
+        const next = allowed.indexOf(current) >= 0
+          ? current : fallbackPermissionMode(allowed);
+        if (select.value !== next) select.value = next;
+        select.removeAttribute("aria-invalid");
+      } else {
+        select.value = "";
+        select.setAttribute("aria-invalid", "true");
+      }
+      if (hint) {
+        if (allowed.length) {
+          hint.textContent = (agent.name || agent.id || "当前 Worker Agent") +
+            " 支持权限模式：" + allowed.map(permissionLabel).join("、") +
+            (restricted ? "。其余模式已禁用，创建运行时会使用所选模式。" : "。");
+          hint.hidden = !restricted;
+        } else {
+          hint.textContent = (agent.name || agent.id || "当前 Worker Agent") +
+            " 未声明任何可用的权限模式，无法创建运行。";
+          hint.hidden = false;
+        }
+      }
+      return S.permissionCapability;
+    }
+
+    function selectedPermissionMode() {
+      syncPermissionCapabilities();
+      const select = $("sessNewPermissionMode");
+      const raw = normalizePermissionMode(select && select.value);
+      const capability = S.permissionCapability;
+      const allowed = capability && capability.modes;
+      if (Array.isArray(allowed)) {
+        if (!allowed.length) {
+          const error = new Error("当前 Worker Agent 未声明可用的权限模式");
+          error.code = "permission_mode_unsupported";
+          error.status = 409;
+          throw error;
+        }
+        if (allowed.indexOf(raw) < 0) {
+          const next = fallbackPermissionMode(allowed);
+          if (select) select.value = next;
+          return next;
+        }
+      }
+      return raw;
     }
 
     function normalizeGateKind(value) {
@@ -1026,8 +1170,11 @@
         if (method === "POST" && path === "/orchestration/runs") {
           const payload = readJsonBody(nextInit);
           if (payload && !Object.prototype.hasOwnProperty.call(payload, "permissionMode")) {
-            const select = $("sessNewPermissionMode");
-            payload.permissionMode = normalizePermissionMode(select && select.value);
+            try {
+              payload.permissionMode = selectedPermissionMode();
+            } catch (err) {
+              return Promise.reject(err);
+            }
             nextInit = writeJsonBody(nextInit, payload);
           }
         }
@@ -1121,6 +1268,12 @@
               S.runs = Array.isArray(data && data.runs) ? data.runs : [];
               scheduleEnhance();
             }).catch(function () {});
+          } else if (method === "GET" && path === "/system/local-agents") {
+            res.clone().json().then(function (data) {
+              S.localAgents = Array.isArray(data && data.agents) ? data.agents : [];
+              syncPermissionCapabilities();
+              scheduleEnhance();
+            }).catch(function () {});
           } else if (method === "GET" && /^\/code\/runs\/[^/]+$/.test(path)) {
             res.clone().json().then(function (data) {
               if (data && data.run && data.run.id) {
@@ -1181,6 +1334,7 @@
       enhanceComposer();
       enhanceStream();
       enhanceChanges();
+      syncPermissionCapabilities();
     }
 
     function enhanceHeader() {
@@ -2403,6 +2557,24 @@
         enhanceComposer();
       });
     }
+
+    const newRunButton = $("sessNewRun");
+    if (newRunButton) {
+      newRunButton.addEventListener("click", function () {
+        window.setTimeout(syncPermissionCapabilities, 0);
+      });
+    }
+    const newWorkerSelect = $("sessNewWorker");
+    if (newWorkerSelect && window.MutationObserver) {
+      new MutationObserver(function () {
+        syncPermissionCapabilities();
+      }).observe(newWorkerSelect, { childList: true, subtree: true });
+    }
+    document.addEventListener("change", function (event) {
+      if (event.target && event.target.id === "sessNewWorker") {
+        syncPermissionCapabilities();
+      }
+    }, false);
 
     document.addEventListener("input", function (event) {
       const target = event.target;

@@ -5030,6 +5030,14 @@ else:
         self.assertEqual(accepted["task"]["status"], "done")
         self.assertTrue((accepted.get("baseMerge") or {}).get("skipped"))
         group_run = group["results"][0]["dispatch"]["codeRunId"]
+        status, group_run_data = self.request("/code/runs/%s" % group_run)
+        self.assertEqual(status, 200, group_run_data)
+        accepted_run = group_run_data["run"]
+        self.assertEqual(accepted_run["status"], "done", accepted_run)
+        self.assertTrue(accepted_run.get("acceptedAt"), accepted_run)
+        self.assertEqual(accepted_run.get("committedAt"), "", accepted_run)
+        self.assertEqual(accepted_run.get("mergeCommit"), "", accepted_run)
+        self.assertFalse((folder / ".git").exists())
         status, push_error = self.request(
             "/code/runs/%s/push" % group_run, "POST", {"confirm": True})
         self.assertEqual(status, 409, push_error)
@@ -5037,6 +5045,130 @@ else:
         status, pr_error = self.request("/code/runs/%s/pr" % group_run, "POST", {})
         self.assertEqual(status, 409, pr_error)
         self.assertEqual(pr_error.get("code"), "folder_not_git")
+        self.request("/orchestration/runs/%s" % run_id, "DELETE")
+
+    def test_builtin_agent_permission_capability_validation(self):
+        repo = self.make_code_repo(
+            "agent-permission-capabilities", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Agent Capabilities",
+        })
+        self.assertEqual(status, 201, workspace)
+        workspace_id = workspace["workspace"]["id"]
+        tmp = Path(self.tmp.name)
+        fake_dir = tmp / ("fake-gemini-" + uuid.uuid4().hex[:8])
+        fake_dir.mkdir()
+        fake_gemini = fake_dir / "gemini"
+        fake_gemini.write_text(
+            "#!/bin/sh\n"
+            "printf 'gemini-ran\\n' > gemini-proof.txt\n"
+            "printf '%s\\n' \"$@\" > gemini-args.txt\n",
+            "utf-8")
+        fake_gemini.chmod(0o755)
+        gemini_cmd = (
+            shlex.quote(str(fake_gemini)) +
+            ' --prompt "$AGENT_OFFICE_PROMPT" --sandbox '
+            "--approval-mode auto_edit"
+        )
+
+        _, before_runs = self.request("/code/runs")
+        status, code_rejected = self.request("/code/runs", "POST", {
+            "workspaceId": workspace_id,
+            "prompt": "unsupported Gemini mode",
+            "agentCmd": gemini_cmd,
+            "permissionMode": "full",
+        })
+        self.assertEqual(status, 409, code_rejected)
+        self.assertEqual(
+            code_rejected.get("code"), "permission_mode_unsupported")
+        self.assertEqual(code_rejected.get("failedStage"), "agent_options")
+        self.assertEqual(
+            (code_rejected.get("details") or {}).get("agent"), "gemini")
+        _, after_runs = self.request("/code/runs")
+        self.assertEqual(
+            len(after_runs.get("runs") or []),
+            len(before_runs.get("runs") or []))
+
+        _, before_orch = self.request("/orchestration/runs")
+        status, run_rejected = self.request("/orchestration/runs", "POST", {
+            "objective": "reject unsupported Gemini policy",
+            "workspaceId": workspace_id,
+            "workerCmd": gemini_cmd,
+            "permissionMode": "full",
+        })
+        self.assertEqual(status, 409, run_rejected)
+        self.assertEqual(
+            run_rejected.get("code"), "permission_mode_unsupported")
+        self.assertIn("gemini", run_rejected.get("error") or "")
+        self.assertIn("auto-edits", run_rejected.get("error") or "")
+        _, after_orch = self.request("/orchestration/runs")
+        self.assertEqual(
+            len(after_orch.get("runs") or []),
+            len(before_orch.get("runs") or []))
+
+        status, permissive = self.request("/orchestration/runs", "POST", {
+            "objective": "dispatch override capability check",
+            "workspaceId": workspace_id,
+            "workerCmd": "printf worker",
+            "permissionMode": "full",
+        })
+        self.assertEqual(status, 201, permissive)
+        permissive_id = permissive["run"]["id"]
+        _, task = self.request(
+            "/orchestration/runs/%s/tasks" % permissive_id, "POST",
+            {"title": "Reject unsupported override"})
+        status, dispatch_rejected = self.request(
+            "/orchestration/tasks/%s/dispatch" % task["task"]["id"],
+            "POST", {
+                "agentCmd": gemini_cmd,
+                "permissionMode": "supervised",
+            })
+        self.assertEqual(status, 409, dispatch_rejected)
+        self.assertEqual(
+            dispatch_rejected.get("code"), "permission_mode_unsupported")
+        _, unchanged = self.request(
+            "/orchestration/runs/%s" % permissive_id)
+        task_row = next(
+            row for row in unchanged["tasks"]
+            if row["id"] == task["task"]["id"])
+        self.assertEqual(task_row["status"], "pending")
+        self.assertEqual(task_row.get("dispatchIds") or [], [])
+        self.request("/orchestration/runs/%s" % permissive_id, "DELETE")
+
+        status, created = self.request("/orchestration/runs", "POST", {
+            "objective": "Gemini defaults to auto-edits",
+            "workspaceId": workspace_id,
+            "workerCmd": gemini_cmd,
+            "permissionMode": "auto-edits",
+            "concurrency": 1,
+        })
+        self.assertEqual(status, 201, created)
+        run_id = created["run"]["id"]
+        self.assertEqual(created["run"]["permissionMode"], "auto-edits")
+        _, gemini_task = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST",
+            {"title": "Run Gemini with supported policy"})
+        status, dispatched = self.request(
+            "/orchestration/tasks/%s/dispatch" % gemini_task["task"]["id"],
+            "POST", {})
+        self.assertEqual(status, 201, dispatched)
+        done, _ = self.wait_orchestration_dispatch(
+            run_id, dispatched["dispatch"]["id"])
+        self.assertEqual(done["status"], "completed", done)
+        status, code_data = self.request(
+            "/code/runs/%s" % done["codeRunId"])
+        self.assertEqual(status, 200, code_data)
+        code_run = code_data["run"]
+        self.assertEqual(code_run["permissionMode"], "auto-edits")
+        self.assertIn(
+            "--approval-mode auto_edit", code_run.get("agentCmd") or "")
+        self.assertNotIn(
+            "--permission-mode", code_run.get("agentCmd") or "")
+        args_path = Path(done["worktree"]) / "gemini-args.txt"
+        self.assertTrue(args_path.is_file(), done)
+        args_text = args_path.read_text("utf-8")
+        self.assertIn("auto_edit", args_text)
+        self.assertNotIn("bypassPermissions", args_text)
         self.request("/orchestration/runs/%s" % run_id, "DELETE")
 
 

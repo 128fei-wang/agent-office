@@ -145,6 +145,10 @@ _CANDIDATES = [
 PERMISSION_MODES = ("supervised", "auto-edits", "auto", "full")
 DEFAULT_PERMISSION_MODE = "auto-edits"
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
+_PERMISSION_MODES_BY_KIND = {
+    item["id"]: tuple(item.get("permissionModes") or ())
+    for item in _CANDIDATES
+}
 _CLAUDE_PERMISSION_MODES = {
     "supervised": "manual",
     "auto-edits": "acceptEdits",
@@ -404,7 +408,10 @@ def permission_command(command: str, mode: str) -> str:
 
     Unknown commands and partial/custom templates are returned unchanged.
     Missing or invalid modes fall back to the conservative ``auto-edits``
-    default, and repeated calls are idempotent.
+    default, and repeated calls are idempotent. Callers that enforce the
+    advertised capability contract should check :func:`permission_support`
+    before rewriting so a known agent is never recorded with an unsupported
+    mode while its command keeps another policy.
     """
     raw = command if isinstance(command, str) else str(command or "")
     kind = _builtin_worker_kind(raw)
@@ -422,6 +429,28 @@ def permission_command(command: str, mode: str) -> str:
         raw = _remove_flag(raw, "--dangerously-bypass-approvals-and-sandbox")
     return _ensure_flag_value(
         raw, "--sandbox", _CODEX_SANDBOX_MODES[effective])
+
+
+def permission_support(command: str, mode: str) -> dict:
+    """Report whether a built-in worker command supports a permission mode.
+
+    Custom and partial commands remain unknown so existing caller-supplied
+    commands keep their compatibility path. Known built-in agents are checked
+    against the same ``permissionModes`` capability list exposed by detection.
+    """
+    raw = command if isinstance(command, str) else str(command or "")
+    kind = _builtin_worker_kind(raw)
+    requested = (
+        mode if isinstance(mode, str) and mode in PERMISSION_MODES
+        else DEFAULT_PERMISSION_MODE)
+    declared = list(_PERMISSION_MODES_BY_KIND.get(kind) or ())
+    return {
+        "agent": kind,
+        "known": bool(kind),
+        "supported": bool(kind and requested in declared),
+        "mode": requested,
+        "permissionModes": declared,
+    }
 
 
 def _path_dirs() -> list[str]:

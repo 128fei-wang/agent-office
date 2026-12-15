@@ -258,6 +258,42 @@ class LocalAgentsTest(unittest.TestCase):
             "--sandbox=danger-full-access",
             local_agents.permission_command(codex_equals, "full"))
 
+    def test_permission_support_uses_declared_agent_capabilities(self):
+        claude_cmd = local_agents._command(
+            local_agents._CANDIDATES[0]["command"], "/tmp/bin/claude")
+        gemini_cmd = local_agents._command(
+            local_agents._CANDIDATES[2]["command"], "/tmp/bin/gemini")
+        opencode_cmd = local_agents._command(
+            local_agents._CANDIDATES[3]["command"], "/tmp/bin/opencode")
+        custom = 'python3 /tmp/worker.py "$AGENT_OFFICE_PROMPT" --mode full'
+
+        claude_full = local_agents.permission_support(claude_cmd, "full")
+        self.assertTrue(claude_full["known"])
+        self.assertEqual(claude_full["agent"], "claude")
+        self.assertTrue(claude_full["supported"])
+        self.assertEqual(
+            claude_full["permissionModes"],
+            list(local_agents.PERMISSION_MODES))
+
+        gemini_auto = local_agents.permission_support(
+            gemini_cmd, "auto-edits")
+        self.assertTrue(gemini_auto["known"])
+        self.assertEqual(gemini_auto["agent"], "gemini")
+        self.assertTrue(gemini_auto["supported"])
+        self.assertEqual(gemini_auto["permissionModes"], ["auto-edits"])
+        for mode in ("supervised", "auto", "full"):
+            with self.subTest(agent="gemini", mode=mode):
+                support = local_agents.permission_support(gemini_cmd, mode)
+                self.assertTrue(support["known"])
+                self.assertFalse(support["supported"])
+                self.assertEqual(support["mode"], mode)
+
+        self.assertFalse(
+            local_agents.permission_support(opencode_cmd, "auto")["supported"])
+        unknown = local_agents.permission_support(custom, "full")
+        self.assertFalse(unknown["known"])
+        self.assertEqual(unknown["permissionModes"], [])
+
     def test_model_effort_reach_builtin_claude_and_codex_commands(self):
         original_search = local_agents._search_path
         original_version = local_agents._version

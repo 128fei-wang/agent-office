@@ -445,18 +445,111 @@ pre{white-space:pre-wrap}
       JSON.stringify(options));
     check("new run UI explains 409 escalation rejection",
       /高于 Run 的权限会被服务端 409 拒绝/.test(q("#sessPermissionHint").textContent));
-    q("#sessNewObjective").value = "创建带权限模式的运行";
-    q("#sessNewPermissionMode").value = "full";
+
+    const workerSelect = q("#sessNewWorker");
+    const geminiOption = Array.from(workerSelect.options).find(function (option) {
+      return /Gemini Test/.test(option.textContent);
+    });
+    check("new run lists Gemini worker", !!geminiOption);
+    workerSelect.value = geminiOption.value;
+    workerSelect.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
+    await waitFor("Gemini permission constraints", function () {
+      return q('#sessNewPermissionMode option[value="full"]').disabled &&
+        q("#sessNewPermissionMode").getAttribute("data-permission-modes") === "auto-edits";
+    }, 3000);
+    const permissionSelect = q("#sessNewPermissionMode");
+    const geminiOptions = Array.from(permissionSelect.options);
+    check("Gemini disables unsupported modes with clear labels",
+      geminiOptions.find(function (option) { return option.value === "supervised"; }).disabled &&
+      geminiOptions.find(function (option) { return option.value === "auto"; }).disabled &&
+      geminiOptions.find(function (option) { return option.value === "full"; }).disabled &&
+      !geminiOptions.find(function (option) { return option.value === "auto-edits"; }).disabled &&
+      /当前 Agent 不支持/.test(
+        geminiOptions.find(function (option) { return option.value === "full"; }).textContent) &&
+      permissionSelect.classList.contains("is-capability-restricted"));
+    check("Gemini defaults to legal auto-edits",
+      permissionSelect.value === "auto-edits" && !permissionSelect.disabled &&
+      /fake-gemini/.test(q("#sessNewWorkerCmd").value));
+    check("capability hint lists the supported mode",
+      !q("#sessPermissionCapability").hidden &&
+      /Gemini Test/.test(q("#sessPermissionCapability").textContent) &&
+      /Auto-accept edits/.test(q("#sessPermissionCapability").textContent));
+
+    permissionSelect.value = "full";
+    q("#sessNewObjective").value = "重试创建 Gemini 运行";
     click("#sessNewCreate");
     check("create run shows immediate processing state",
       q("#sessNewCreate").disabled && /创建中/.test(q("#sessNewCreate").textContent));
+    await waitFor("create run failure surfaced", function () {
+      return !q("#sessNewError").hidden &&
+        /创建队列暂时繁忙/.test(q("#sessNewError").textContent) &&
+        !q("#sessNewCreate").disabled &&
+        /^创建运行$/.test(q("#sessNewCreate").textContent);
+    }, 4000);
+    check("failed create keeps Gemini constraints and legal default",
+      !q("#sessNewModal").hidden &&
+      q("#sessNewPermissionMode").value === "auto-edits" &&
+      q('#sessNewPermissionMode option[value="full"]').disabled);
+    click("#sessNewCreate");
+    check("create retry immediately re-enters processing state",
+      q("#sessNewCreate").disabled &&
+      /创建中/.test(q("#sessNewCreate").textContent));
+    await waitFor("Gemini run created after retry", function () {
+      return q("#sessNewModal").hidden &&
+        /重试创建 Gemini 运行/.test(q("#sessTitle").textContent);
+    }, 5000);
+    await waitFor("Gemini run displays executed permission", function () {
+      return q("#sessRunPermission").getAttribute("data-permission-mode") === "auto-edits" &&
+        /Auto-accept edits/.test(q("#sessRunPermission").textContent);
+    }, 4000);
+    snap = await state();
+    check("unsupported Gemini mode is clamped before every POST",
+      snap.create_calls.length === 2 &&
+      snap.create_calls.every(function (call) {
+        return call.permissionMode === "auto-edits" &&
+          /fake-gemini/.test(call.workerCmd || "");
+      }),
+      JSON.stringify(snap.create_calls));
+
+    click("#sessNewRun");
+    await waitFor("new run modal reopened", function () {
+      return !q("#sessNewModal").hidden;
+    }, 3000);
+    const workerSelectAgain = q("#sessNewWorker");
+    const codexOption = Array.from(workerSelectAgain.options).find(function (option) {
+      return /Codex Test/.test(option.textContent);
+    });
+    workerSelectAgain.value = codexOption.value;
+    workerSelectAgain.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
+    await waitFor("Codex permission modes restored", function () {
+      return !q('#sessNewPermissionMode option[value="full"]').disabled &&
+        q("#sessPermissionCapability").hidden;
+    }, 3000);
+    const restoredOptions = Array.from(q("#sessNewPermissionMode").options);
+    check("switching to unrestricted Agent restores labels and modes",
+      restoredOptions.every(function (option) {
+        return !option.disabled && !/当前 Agent 不支持/.test(option.textContent);
+      }) &&
+      restoredOptions.map(function (option) { return option.textContent; }).join("|") ===
+        "Supervised|Auto-accept edits|Auto|Full access");
+    q("#sessNewObjective").value = "创建带权限模式的运行";
+    q("#sessNewPermissionMode").value = "full";
+    click("#sessNewCreate");
+    check("full access create shows immediate processing state",
+      q("#sessNewCreate").disabled &&
+      /创建中/.test(q("#sessNewCreate").textContent));
     await waitFor("created run loaded", function () {
       return q("#sessNewModal").hidden &&
         /创建带权限模式的运行/.test(q("#sessTitle").textContent);
+    }, 5000);
+    await waitFor("full access run displays executed mode", function () {
+      return q("#sessRunPermission").getAttribute("data-permission-mode") === "full";
     }, 4000);
     snap = await state();
-    check("create run POST carries permissionMode",
-      snap.create_calls.length === 1 && snap.create_calls[0].permissionMode === "full",
+    check("create run POST carries full only when Agent supports it",
+      snap.create_calls.length === 3 &&
+      snap.create_calls[2].permissionMode === "full" &&
+      /fake-worker/.test(snap.create_calls[2].workerCmd || ""),
       JSON.stringify(snap.create_calls));
   }
   frame.addEventListener("load", function () {
@@ -566,6 +659,10 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
                  "coordinatorCommand": "fake-coord", "available": True, "version": "1.0"},
                 {"id": "codex", "name": "Codex Test", "command": "fake-worker",
                  "available": True, "version": "1.0"},
+                {"id": "gemini", "name": "Gemini Test",
+                 "command": "fake-gemini --prompt \"$AGENT_OFFICE_PROMPT\" --sandbox --approval-mode auto_edit",
+                 "available": True, "version": "1.0",
+                 "capabilities": {"permissionModes": ["auto-edits"]}},
             ]})
             return
         if path.startswith("/orchestration/runs/") and path.endswith("/transcript"):
@@ -596,7 +693,15 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
         state = self._state()
         if path == "/orchestration/runs":
             state["create_calls"].append(body)
+            attempt = state.get("create_attempts", 0) + 1
+            state["create_attempts"] = attempt
             time.sleep(0.08)
+            if "重试创建" in str(body.get("objective") or "") and attempt == 1:
+                self._json({
+                    "error": "创建队列暂时繁忙",
+                    "code": "create_busy",
+                }, 409)
+                return
             run = {
                 "id": "run-created", "objective": body.get("objective", ""),
                 "workspaceId": body.get("workspaceId", ""),
@@ -1020,6 +1125,9 @@ class SessionUiTest(unittest.TestCase):
             "权限 · ",
             "is-full",
             "PERMISSION_MODES = [\"supervised\", \"auto-edits\", \"auto\", \"full\"]",
+            'id="sessPermissionCapability"', "capabilities.permissionModes",
+            "selectedPermissionMode", "permission_mode_unsupported",
+            "is-capability-restricted", "当前 Agent 不支持",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, html)
