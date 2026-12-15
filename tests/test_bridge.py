@@ -926,6 +926,13 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(shown.returncode, 0, shown.stderr)
         self.assertEqual(shown.stdout.count("coord"), 2)
         self.assertNotIn("coordinatorToken", snap["run"])
+        status, transcript = self.request(
+            "/orchestration/runs/%s/transcript" % run_id, timeout=30)
+        self.assertEqual(status, 200, transcript)
+        self.assertEqual(len(transcript["workers"]), 2)
+        self.assertIn("coordinatorThread", transcript)
+        self.assertIn("messages", transcript)
+        self.assertNotIn("coordinatorToken", json.dumps(transcript))
 
     def test_orchestration_coordinator_ask_reply_gate_loop(self):
         repo = self.make_code_repo("orch-ask", {"README.md": "base\n"})

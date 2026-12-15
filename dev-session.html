@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>Session workspace self-check</title>
+  <style>
+    html, body { margin: 0; min-height: 100%; background: #0b1118; color: #cfe0ee; }
+    body { padding: 14px; font: 12px/1.6 ui-monospace, Menlo, monospace; }
+    h1 { margin: 0 0 10px; font-size: 15px; }
+    pre { margin: 0; padding: 12px; border: 1px solid #233545; border-radius: 8px; background: #121c26; white-space: pre-wrap; }
+    iframe { position: fixed; left: -3800px; top: 0; width: 1440px; height: 900px; border: 0; }
+  </style>
+</head>
+<body>
+  <h1>SESSION WORKSPACE / ORCA-STYLE SELF-CHECK</h1>
+  <pre id="out">running…</pre>
+  <iframe id="f" title="session workspace selftest"></iframe>
+  <script>
+  (function () {
+    "use strict";
+    const frame = document.getElementById("f");
+    const out = document.getElementById("out");
+    const lines = [];
+    let failed = 0;
+    function check(name, ok, extra) {
+      lines.push((ok ? "PASS" : "FAIL") + "  " + name + (extra ? "  " + extra : ""));
+      if (!ok) failed += 1;
+    }
+    function finish() {
+      out.textContent = lines.join("\n") + "\n\n" + (failed ? "FAILED: " + failed : "ALL CHECKS PASS");
+      document.title = failed ? "FAIL" : "PASS";
+      document.body.setAttribute("data-result", failed ? "fail" : "pass");
+    }
+    function wait(ms) { return new Promise(function (r) { window.setTimeout(r, ms); }); }
+    async function waitFor(label, test, timeout) {
+      const deadline = Date.now() + (timeout || 9000);
+      while (Date.now() < deadline) {
+        try { if (test()) return; } catch (err) {}
+        await wait(40);
+      }
+      throw new Error("timeout: " + label);
+    }
+    function doc() { return frame.contentWindow.document; }
+    function q(sel) { return doc().querySelector(sel); }
+
+    async function run() {
+      await waitFor("session page boot", function () {
+        const d = q("#sessStream");
+        return d && !/正在读取会话/.test(d.textContent || "");
+      }, 9000);
+      check("three-pane shell exists", !!q(".sess-shell") && !!q(".sess-side") &&
+        !!q(".sess-main") && !!q(".sess-right"));
+      check("sidebar search and runs list exist", !!q("#sessSearch") && !!q("#sessRuns"));
+      check("composer and statusbar exist", !!q("#sessForm") && !!q("#sessInput") &&
+        !!q("#sessSend") && !!q(".sess-statusbar"));
+      const streamText = q("#sessStream").textContent || "";
+      check("stream renders empty state or a real run",
+        /还没有运行/.test(streamText) || !!q(".sess-user-entry") ||
+        /读取会话失败/.test(streamText) === false && !!q("#sessStream .sess-entry"));
+      check("next action link exists", !!q('a[href="work.html"]'));
+      check("right pane is file explorer", /资源管理器/.test(q(".sess-right").textContent || "") &&
+        !!q("#sessFiles"));
+      frame.style.width = "390px";
+      frame.style.height = "820px";
+      frame.contentWindow.dispatchEvent(new frame.contentWindow.Event("resize"));
+      await wait(220);
+      check("mobile hides sidebar to single column",
+        getComputedStyle(q(".sess-side")).display === "none" &&
+        getComputedStyle(q(".sess-right")).display === "none");
+      finish();
+    }
+    frame.addEventListener("load", function () {
+      window.setTimeout(function () {
+        run().catch(function (err) {
+          check("uncaught exception", false, (err && err.message) || String(err));
+          finish();
+        });
+      }, 250);
+    }, { once: true });
+    frame.src = "session.html";
+  })();
+  </script>
+</body>
+</html>

@@ -18,6 +18,7 @@ Keep Agent Office's differentiators: local-first, approval/evidence/handoff, zer
 | F. Task board UI | Codex + Claude | **1.69.0** | Coordinator thread + dynamic task board + right-hand inspector | board from real orchestration data; accept/diff works; empty state |
 | G. Coordinator-driven runs | Claude | **1.70.0** | Orca model: coordinator command + token, `scripts/orchctl.py`, wake queue, coordinator thread UI, dynamic tasks, follow-up after finish, retry/stop wake-ups | zero pre-made tasks; coordinator CLI loop E2E; real Claude+Codex run; no auto-scheduler in coordinator mode |
 | H. P1 coordinator reliability | Claude + Codex (dogfood) | **1.71.0** | Durable coordinator event queue + thread summary + boot recovery; request-id idempotency; finish guard + task-cancel; worker /ask long-poll + gate-create/list/resolve + board gate cards; verified stop / stop_unknown; retry attempt chain + 3-failure circuit breaker; worker-list/show; real default-worker callback channels | real Claude+Codex ask/tool/gate run; crash-recovery and ask-loop bridge tests; 352 Python tests, 44 browser pages, 3/3 S1–S9 gate |
+| I. Orca-style session workspace | Claude | **1.71.1** | Three-pane session.html (runs sidebar, live transcript tool/worker/gate stream, composer/statusbar, worktree file tree); transcript endpoint; main nav + dev-session selftest | real run screenshot matches Orca-style layout; 354 Python tests, 45 browser pages, 3/3 S1–S9 gate |
 
 ## Rules for parallel work
 

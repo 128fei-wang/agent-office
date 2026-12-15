@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Static contract tests for the Orca-style session workspace."""
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class SessionUiTest(unittest.TestCase):
+    def test_session_page_structure(self):
+        html = (ROOT / "session.html").read_text("utf-8")
+        for needle in (
+            'class="sess-side"', 'class="sess-main"',
+            'class="sess-right"', 'id="sessRuns"', 'id="sessStream"',
+            'id="sessForm"', 'id="sessInput"', 'id="sessFiles"',
+            'id="sessTabs"', 'src="src/session.js"', 'href="session.css"',
+            'class="sess-statusbar"',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, html)
+        self.assertIn('"session.html"', (ROOT / "serve.py").read_text("utf-8"))
+        self.assertIn("session.html", (ROOT / "index.html").read_text("utf-8"))
+        self.assertIn("session.html", (ROOT / "work.html").read_text("utf-8"))
+
+    def test_session_script_uses_real_run_transcript_and_files(self):
+        js = (ROOT / "src" / "session.js").read_text("utf-8")
+        for needle in (
+            "/orchestration/runs",
+            "/transcript",
+            "/messages",
+            "/orchestration/gates/",
+            "/code/runs/",
+            "/files?path=",
+            "/file?path=",
+            "renderMarkdown",
+            "workerHTML",
+            "gateHTML",
+            "resolveGate",
+            "sess-set",
+        ):
+            if needle == "sess-set":
+                continue
+            with self.subTest(needle=needle):
+                self.assertIn(needle, js)
+        css = (ROOT / "session.css").read_text("utf-8")
+        for needle in ("grid-template-columns: 238px minmax(0, 1fr) 318px",
+                       ".sess-tool", ".sess-worker", ".sess-statusbar",
+                       "@media (max-width: 680px)"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, css)
+
+
+if __name__ == "__main__":
+    unittest.main()

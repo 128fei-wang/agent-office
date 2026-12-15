@@ -7711,6 +7711,71 @@ class Handler(BaseHTTPRequestHandler):
                 except orchestration_module.OrchestrationError as exc:
                     self.send_json({"error": str(exc), "code": exc.code}, exc.status)
                 return
+            if (len(parts) == 4 and parts[1] == "runs" and
+                    parts[3] == "transcript"):
+                try:
+                    run = ORCHESTRATION._run(parts[2])
+                    if not run:
+                        self.send_json({"error": "run not found", "code": "not_found"}, 404)
+                        return
+                    snap = ORCHESTRATION.snapshot(parts[2], include_diff=True)
+                    coord_dir = Path(STATE_DIR) / "orchestration-coordinator"
+                    try:
+                        coord_log = (coord_dir / (parts[2] + ".log")).read_text(
+                            "utf-8", errors="replace")[-30000:]
+                    except OSError:
+                        coord_log = ""
+                    try:
+                        coord_thread = (coord_dir / (parts[2] + "-thread.md")).read_text(
+                            "utf-8", errors="replace")[-60000:]
+                    except OSError:
+                        coord_thread = ""
+                    workers = []
+                    for d in ORCHESTRATION._all_dispatches():
+                        if d.get("runId") != parts[2]:
+                            continue
+                        public = ORCHESTRATION.public_dispatch(d, include_diff=True)
+                        item = {
+                            "id": public.get("id"),
+                            "taskId": public.get("taskId"),
+                            "agentName": public.get("agentName"),
+                            "status": public.get("status"),
+                            "attempt": public.get("attempt") or 1,
+                            "failedStage": public.get("failedStage") or "",
+                            "circuitBroken": bool(public.get("circuitBroken")),
+                            "codeRunId": public.get("codeRunId") or "",
+                            "branch": public.get("branch") or "",
+                            "diffStat": public.get("diffStat") or "",
+                            "error": public.get("error") or "",
+                            "summary": public.get("summary") or "",
+                            "diff": public.get("diff") or "",
+                            "tests": public.get("tests") or "",
+                            "toolCalls": public.get("toolCalls") or [],
+                            "worktree": "",
+                            "codeRunStatus": "",
+                            "log": "",
+                        }
+                        if item["codeRunId"] and CODE_WORKSPACES:
+                            try:
+                                code_run = CODE_WORKSPACES.get_run(item["codeRunId"])
+                                item["worktree"] = code_run.get("worktree") or ""
+                                item["codeRunStatus"] = code_run.get("status") or ""
+                                item["log"] = ((code_run.get("logTail") or "") or
+                                               (code_run.get("agentOutput") or ""))[-20000:]
+                            except Exception:
+                                pass
+                        workers.append(item)
+                    self.send_json({
+                        "run": snap["run"], "tasks": snap["tasks"],
+                        "dispatches": snap["dispatches"], "messages": snap["messages"],
+                        "gates": snap["gates"],
+                        "coordinatorLog": coord_log,
+                        "coordinatorThread": coord_thread,
+                        "workers": workers,
+                    })
+                except orchestration_module.OrchestrationError as exc:
+                    self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+                return
             self.send_json({"error": "not found"}, 404)
             return
         if path in ("/missions", "/missions/overview", "/missions/agents",

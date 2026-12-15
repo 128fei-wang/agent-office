@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.71.1] - 2026-12-15
+
+### Orca-style session workspace
+- Add `session.html` as the primary Orca-like work surface: left sidebar with search and run/session list, center live session stream (objective, coordinator messages, tool/event blocks, worker logs, open gates with answer buttons, coordinator log), bottom composer + status bar, and right worktree file explorer with lazy directories and file preview.
+- Add `GET /orchestration/runs/<runId>/transcript` (browser-session protected) returning run/tasks/messages/gates plus per-worker worktree, status, log tail and coordinator log/thread files; public responses keep tokens hidden.
+- The session stream renders real coordinator/worker output as collapsible tool-style blocks with status dots, worker branch/diffStat/test/attempt/failure chips and inline gate answering; polling refreshes live progress every 1.6s.
+- Wire **会话** into the main topbar/rail and task board; add `dev-session.html` browser self-check for three-pane shell, empty/loaded states, composer and mobile layout.
+- Counts: 354 Python tests (1 skipped), 45 browser self-check pages.
+
 ## [1.71.0] - 2026-12-15
 
 ### P1: coordinator reliability, ask/reply gates and worker lifecycle

@@ -109,7 +109,7 @@ class WorkBoardTest(unittest.TestCase):
         import serve as serve_module
         serve = (ROOT / "serve.py").read_text("utf-8")
         self.assertIn('"work.html"', serve)
-        self.assertIn('"work.html", "team.html"', serve)
+        self.assertIn('"work.html", "session.html", "team.html"', serve)
         self.assertIn("self._serve_html", serve)
         self.assertIn("window.AGENT_OFFICE_SESSION", serve)
         self.assertTrue(serve_module.is_public("/work.html"))

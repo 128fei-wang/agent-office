@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.71.0 · 更新：2026-12-15
+> 版本：1.71.1 · 更新：2026-12-15
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,13 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.71.1 验收证据（2026-12-15）
+
+- **Orca 式三栏会话工作区**：新增 `session.html`，左侧运行/会话搜索列表、中间实时执行流（协调者消息、工具/事件块、Worker 输出、gate 回答、协调者日志）、底部 composer + 状态栏、右侧 worktree 文件树与文件预览；真实 `run-74ae2d7250b2` 页面截图核对通过。
+- **真实 transcript 接口**：`GET /orchestration/runs/<runId>/transcript` 返回 run/tasks/dispatches/messages/gates、每 Worker 的 worktree/日志尾部、协调者日志/线程文件；公开响应不泄露协调者 token。
+- **自检**：`dev-session.html` 覆盖三栏结构、空/加载运行状态、composer/statusbar、资源管理器与移动端单栏；静态测试 + bridge 集成测试覆盖 transcript。
+- **测试**：Python **354** 项（1 个环境跳过）；浏览器 45/45 页；S1–S9 门禁 3 轮 PASS。
 
 ## 1.71.0 验收证据（2026-12-15）
 
