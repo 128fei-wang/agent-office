@@ -10,7 +10,7 @@
 ![No build step](https://img.shields.io/badge/build-none-brightgreen.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.71.5-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.72.0-55d6c2.svg)
 
 > **Watch an AI team get work done.**<br>
 > Who's on it · How far · What shipped.
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.71.5</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">▶ Watch the 10-second promo with original music · v1.72.0</a>
 </p>
 
 A no-build, local-first pixel-art office, one-person company and mission workspace: six autonomous agents claim work, review each other, hold meetings, handle incidents and ship a product — with mission charters, real-external-agent-first recommendations, editable appointments and avatars, per-task executors, time/token evaluation, optional price tables (including DeepSeek cache/peak pricing) with real cost accounting, groups/DMs, document/image upload and recognition, boss-only approval gates, structured reports, an evidence ledger, delivery verification with file hashes and syntax checks, sandboxed Python/Node test execution and tamper-evident evidence receipts, audit view, Trace Lab, deterministic evals, external-agent pairing, a Git worktree code workspace (diff / commit / push / PR), task delegation, real-time chat, bilingual UI, self-update, a macOS-style source-list sidebar, one Workbench for group/DM chat and code sessions, day/night themes and a mobile layout.
@@ -56,7 +56,7 @@ The first launch opens **Quick Start** first: type one goal and the team picks r
 
 The **Workbench** (`workbench.html`) is rebuilt to match Orca’s working layout: a light three-column IDE with projects and sessions on the left, session tabs over a Chat + view split in the center, and the run’s worktree file tree on the right. Chat is a full multi-turn transcript with Markdown, `Worked for` rows and Recap blocks; Terminal is a real PTY with up to four shell tabs; the divider is draggable, and a dark theme is one click away. With no real sessions it opens a clearly labelled demo session, and the composer mirrors Orca’s two-row card (`›` + `Ask Claude Code to do anything`, with the agent name in amber, a green `~`, `...` and the shortcut line). The sidebar also lists real group/DM chats; chats and code runs share typed session tabs, and a task’s group chat and run can jump to each other from the top bar. Group chats support file attachments, quote replies, inline approve/reject for approval gates, pin/mute, message search, a `⋯` settings drawer (rename, add/remove members, create/delete groups), cross-conversation search that jumps to the original message, drag/paste upload and an emoji picker; direct chats can be created from the same modal, boss text messages can be edited (已编辑 marker) or tombstone-deleted, and messages support emoji reactions. One 工作台 entry opens all of it; the separate chat hub and QQ/WeChat chat styles are gone. Quick Start’s **Change code** opens the matching Workbench run. The `⚙` menu adjusts font size, density, default right view and the split, and `?` shows shortcuts; these preferences stay in the local browser and never touch team data.
 
-The **session workspace** (`session.html`) is the primary Orca-style surface: a left sidebar lists runs with search, the center shows the live execution stream (objective, coordinator messages, collapsible tool/event blocks, worker logs, open gates and coordinator log), the bottom holds the composer and status bar, and the right pane is the live worktree file tree with file preview. It is backed by the real `/orchestration/runs/<id>/transcript` endpoint.
+The **session workspace** (`work.html`) is the primary Orca-style surface: a left sidebar lists runs with search, the center shows the live execution stream (objective, coordinator messages, collapsible tool/event blocks, worker logs, open gates and coordinator log), the bottom holds the composer and status bar, and the right pane is the live worktree file tree with file preview. It is backed by the real `/orchestration/runs/<id>/transcript` endpoint. P2 (1.72.0) adds four permission modes with approval bubbling and push confirmation, a persisted queue/steer composer, model/effort routing with setup hooks and worktree placement, Portable Handoff with cross-provider (Claude ↔ Codex) switching and readable omitted history, turn/uncommitted/branch/commits diff views with inline review comments routed back to workers, and child-agent threads with lineage, follow-up and stop cascade.
 
 The **task board** (`work.html`) now defaults to Orca's coordinator model (1.70): pick a coordinator (Claude Code by default) and a worker (Codex CLI by default), and the run starts immediately with **no pre-generated task list**. The coordinator creates tasks on demand and dispatches workers into isolated worktrees; worker completion, failure, questions or user messages wake the coordinator, which inspects diff/tests and accepts or retries. The board shows the coordinator thread and dynamic task cards; accepted tasks can be merged into the project, and finished runs can be reopened with a follow-up message. The older scheduler/board mode stays available for compatibility.
 
@@ -93,7 +93,7 @@ python3 bridge.py          # external agent bridge on 127.0.0.1:8787
 
 ![Quick Start · one goal to begin](docs/screenshots/quick-start.png)
 
-![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png?v=1.71.5)
+![Workbench · Orca-style projects, group chats, terminal and files](docs/screenshots/workbench.png?v=1.72.0)
 
 | Office | Trace Lab |
 | --- | --- |

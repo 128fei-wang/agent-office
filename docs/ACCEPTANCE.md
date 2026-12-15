@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.71.5 · 更新：2026-12-15
+> 版本：1.72.0 · 更新：2026-12-15
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -12,7 +12,7 @@
 | 功能/工具 | 9.3 | 9.8 | 任务、讨论、审批、模型调用、记忆、群聊、MCP、外部 Agent、升级、跨平台测试执行、证据回执、价格表、MCP HMAC 签名、Workbench 三栏工作区/多终端/文件树/群聊附件/引用/审批/置顶/消息搜索/群设置/建群/增删成员/跨群搜索/消息修订与墓碑删除/emoji 回应，以及单一工作台入口（不再有独立 ChatHub）已打通；公钥身份签名仍缺 |
 | UI/布局/动画 | 9.5 | 9.8 | Workbench 按 Orca 三栏工作区重建：项目/会话侧栏、会话页签、Chat+终端分屏、文件树、浅色/深色主题与移动端单栏均已验收；任务板新增协调者线程 + 动态任务流，苹果风格壳层统一 |
 | 数据可信 | 8.8 | 9.8 | Token 和成本来自真实 provider 响应与用户价格表，交付文件有哈希/语法证据，汇报有本机 HMAC 回执与哈希链；价格表由用户维护，外部公钥身份和独立复核未完成 |
-| 工程/安全 | 8.2 | 9.8 | 352 个 Python 测试（1 个按环境跳过）、44 个浏览器自检页（14 项 smoke 含品牌页）、PTY/文件接口仅浏览器会话且文件路径限制在 run worktree、Linux CI 沙箱与 Windows 兼容 job 由 CI 覆盖；bridge 仍是大型单文件，未做多租户，TLS 为可选 |
+| 工程/安全 | 8.4 | 9.8 | 449 个 Python 测试（1 个按环境跳过）、45 个浏览器自检页、PTY/文件接口仅浏览器会话且文件路径限制在 run worktree、Linux CI 沙箱与 Windows 兼容 job 由 CI 覆盖；bridge 仍是大型单文件，未做多租户，TLS 为可选 |
 | 品牌/安装面 | 9.2 | 9.8 | 像素标识、字标、favicon、Apple touch、PWA（any/maskable + 网络直通 SW）、OG/Twitter、macOS ICNS、Windows ICO 全部本地打包；GitHub 社交预览仍需手动上传 |
 | 生产执行 | 7.7 | 9.8 | macOS seatbelt 已实测；Linux bubblewrap 已在 GitHub CI 实跑 19 项（含 Node --test）；支持 Python unittest/pytest、Node 和允许列表自定义命令；Windows 原生沙箱仍无、公钥身份仍未做 |
 | **综合（Agent 控制台）** | **9.1** | **9.8** | 产品形态、可视化、品牌识别和任务闭环已到可演示/可试用水平 |
@@ -59,6 +59,13 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.72.0 验收证据（2026-12-15）
+
+- **P2 全部功能任务合入**：P2-2 `27c8ad2`、P2-3a `cb65a6b`、P2-3b `7ed9c89` + `dd8353e`、P2-4 `664d8ed`、P2-5a `72c78fe`、P2-5b `33c714e`、P2-6a `a6971db`、P2-6b `aed66a5`、P2-6c `21efb40`、P2-7 `c1abdfd`、P2-8 `b10d059`；全部通过协调者+Codex Worker 在 Agent Office 内真实开发、验收并自动合入 `feat/mission-delivery`。
+- **真实复合任务（隔离临时桥接 + 真实 Claude 协调者 + 真实 Codex Worker）**：协调者按目标创建两个依赖任务（multiply / divide）；中途用户消息被协调者接收并更新任务 2 规格；Worker 在 supervised 模式下发起 approval gate，协调者解析并批准；两任务测试通过、验收并合入；对已验收代码写入行内审阅评论并回流 Worker，Worker 续作产出 `replyStatus=replied` 与测试通过；对同一任务执行真实跨 Provider 重试（Codex→Claude，`providerSwitched=true`、`modelApplied=true`、handoff 记录），Claude Worker 完成 docstring 改动并 7 项 unittest 通过。
+- **入口截图核对**：真实 `work.html` 三栏会话工作区（运行列表 / 实时执行流+工具块+路由 composer / 资源管理器文件树+Changes）截图核对通过；`work.html` 入口测试继续锁定旧看板仅在 `board.html`。
+- **测试与门禁**：Python 449 项通过（1 skipped）、浏览器 45/45 页、S1–S9 release gate 3/3 轮通过（详见 `docs/GLOBAL_CHECK.md`）。
 
 ## 1.71.5 验收证据（2026-12-15）
 

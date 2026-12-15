@@ -1,4 +1,4 @@
-# Agent Office 开发总计划 P1–P4（2026-12-15 定稿，v1.71.5 后修订）
+# Agent Office 开发总计划 P1–P4（2026-12-15 定稿，v1.72.0 发布）
 
 ## 0. 意见统一：方向与边界
 
@@ -46,9 +46,9 @@
 | v1.71.3 | Claude 协调者 `stream-json --verbose` 实时写入日志；transcript 返回 `coordinatorEvents/coordinatorText` 实时渲染；协调者/dispatch token 在 transcript 递归脱敏 | P2-1 / P2-5 会话流前置、安全修复 |
 | v1.71.4 | P2 进度：`send`（已结束 Worker follow-up、运行中 `--interrupt` 证明停止后带指令重派）；`worker-read` 游标事件与 `observation.waitingOnHuman`；`task-list --ready/--brief`、`task-update --status/--result/--note`（completed 走验收）、`request-show`、`run-current`；dispatch/follow-up 并发上限 | P2-1（部分）、P2-2（部分）、P2-3（并发部分） |
 | v1.71.5 | 入口修正：`work.html` 本身成为 Orca 式三栏会话工作区；旧看板移到 `board.html`；`session.html` 重定向；工作区内「新建运行」弹窗（目标/项目选择/协调者/Worker/命令/并发/测试/路径） | P2-4/UI 入口纪律、全部 UI 任务的前置 |
-| 未发版（目标 v1.72.0） | 99702f8 协调者对话提速（提示词边界、transcript 瘦身、轮询 1.2s、待命状态）；aed66a5 P2-6b 四档权限执行边界/审批上浮/push 确认；21efb40 P2-6c work.html 权限选择、gate 卡片与 push 确认 UI；3acdc3d accept 自动尝试合入 base 并返回 mergedToBase/baseMerge、线程摘要不再写入原始 stream-json；3e0df1f runner 长任务心跳；664d8ed P2-4 Queue/Steer 持久消息队列（排队/立即/打断、编辑/撤回/立即发送、keep-open 检查点续作、work.html 队列面板）；cb65a6b P2-3a model/effort 透传、setupCommand 一次执行、base-branch/已有/子 worktree 复用；7ed9c89 P2-3b readiness 探测、新本机 Agent 探测与 capabilities、start-group 批量启动与服务端队列、文件夹项目；dd8353e P2-3b 收尾（文件夹项目 accept 后 code_run 状态闭环、新 Agent 权限能力约束）；72c78fe P2-5a 跨 Provider/模型切换与 Portable Handoff 后端（16000 token 预算、新指令永不截断、省略历史回读检索、handoff.py）；33c714e P2-5b work.html Provider/模型选择、Handoff 卡片与省略历史回读/检索 UI；8a4725c 新建运行 provider 错误即时渲染修复；d882949 Worker 默认超时 20→40 分钟；27c8ad2 P2-2 收尾（task --parent、run list/current/use/show/remove --removed、--from 审计、旧数据幂等）；c1abdfd P2-7 Turn 级/未提交/分支/commits diff 切换、行内/行范围审阅评论回流与回执、隐藏空白/查找 | P2-6、P2-4、P2-3、P2-5、P2-2、P2-7 完成；P2-8 进行中；全仓 443 项 Python 测试通过 |
+| 未发版（目标 v1.72.0） | 99702f8 协调者对话提速（提示词边界、transcript 瘦身、轮询 1.2s、待命状态）；aed66a5 P2-6b 四档权限执行边界/审批上浮/push 确认；21efb40 P2-6c work.html 权限选择、gate 卡片与 push 确认 UI；3acdc3d accept 自动尝试合入 base 并返回 mergedToBase/baseMerge、线程摘要不再写入原始 stream-json；3e0df1f runner 长任务心跳；664d8ed P2-4 Queue/Steer 持久消息队列（排队/立即/打断、编辑/撤回/立即发送、keep-open 检查点续作、work.html 队列面板）；cb65a6b P2-3a model/effort 透传、setupCommand 一次执行、base-branch/已有/子 worktree 复用；7ed9c89 P2-3b readiness 探测、新本机 Agent 探测与 capabilities、start-group 批量启动与服务端队列、文件夹项目；dd8353e P2-3b 收尾（文件夹项目 accept 后 code_run 状态闭环、新 Agent 权限能力约束）；72c78fe P2-5a 跨 Provider/模型切换与 Portable Handoff 后端（16000 token 预算、新指令永不截断、省略历史回读检索、handoff.py）；33c714e P2-5b work.html Provider/模型选择、Handoff 卡片与省略历史回读/检索 UI；8a4725c 新建运行 provider 错误即时渲染修复；d882949 Worker 默认超时 20→40 分钟；27c8ad2 P2-2 收尾（task --parent、run list/current/use/show/remove --removed、--from 审计、旧数据幂等）；c1abdfd P2-7 Turn 级/未提交/分支/commits diff 切换、行内/行范围审阅评论回流与回执、隐藏空白/查找；b10d059 P2-8 子 Agent 子线程谱系/时间线、追问投递与回执、父级停止级联、子权限不超父级 | **P2 全部完成并发布 v1.72.0**；全仓 449 项 Python 测试通过（1 skipped）；真实复合任务与入口截图核对通过 |
 
-**当前阶段状态**：P1 全部完成（v1.71.0）；**P2 进行中**（已交付上述 v1.71.1–v1.71.5 增量与 12/15 未发版本地提交，P2-6、P2-4、P2-3、P2-5、P2-2、P2-7 已完成，P2-8 进行中；目标版本 v1.72.0 未完）；P3、P4 未开始。下一版本仍是 v1.72.0，必须等 P2 剩余项全过才发布。
+**当前阶段状态**：P1 全部完成（v1.71.0）；**P2 全部完成并发布 v1.72.0（2026-12-15）**——单机日常主流程对标 Orca：权限模式/审批上浮、队列/Steer、模型/放置/批量并发、Portable Handoff 跨 Provider、任务/运行 API、turn 级 diff 与行内评论、子 Agent 子线程；真实复合任务通过（多任务+中途指令+审批+审阅评论+模型切换），449 项测试、45 浏览器页、S1–S9 3/3 轮。**下一步 P3（全量对齐 + T3 差异化）**；P4 未开始。
 
 ---
 
@@ -160,7 +160,7 @@
 | P2-5 | 已完成（未发版） | `72c78fe` P2-5a 后端 + `33c714e` P2-5b UI：Provider/模型选择、Portable Handoff 摘要卡片、新指令逐字显示、省略历史有界预览/全文检索/字符偏移定位、重试/换模型弹窗；`8a4725c` 修复新建运行 provider 错误即时渲染；全仓 438 项测试通过 | 无（待真实 Claude↔Codex 切换复合运行与发版门禁统一验收） |
 | P2-6 | 已完成（未发版） | P2-6a `a6971db` 权限数据模型与继承校验；P2-6b `aed66a5` 四档命令改写、`/approval` 长轮询与 question/approval/push gate（带 agentName/parentDispatchId/depth）、push 严格 `confirm=true`；P2-6c `21efb40` work.html 权限选择展示、gate 卡片与 push 二次确认弹窗；test_orchestration/local_agents/bridge/session_ui 与隔离真实桥接冒烟 | 无（待与 P2 其余项一起做最终真实复合运行与发版门禁） |
 | P2-7 | 已完成（未发版） | `c1abdfd`：Turn 级/未提交/分支/commits diff 范围切换、选中行/行范围评论回流 Worker 与协调者并带投递/回复回执、隐藏空白、查找跳转、390 移动抽屉；全仓 443 项测试通过 | 无（待真实复合任务与发版门禁统一验收） |
-| P2-8 | 进行中 | Worker `/spawn` 子任务/depth 2 后端模型；基础父子权限约束；2026-12-15 已派发 P2-8 Worker（dispatch disp-4183f326d313，超时 2400s） | `work.html` 子线程/时间线展示（父子谱系、可打开查看/追问、停止父级级联、权限不超父级）；确定性/真实 E2E |
+| P2-8 | 已完成（v1.72.0） | `b10d059`：work.html 子线程谱系/只读时间线弹窗、追问投递（queue/immediate/interrupt 回执）、父级停止级联与失败不谎报、子权限不超父级；6 文件 +3142/-125；真实浏览器回归通过 | 无（真实复合任务与发版门禁已完成） |
 
 **P2 修订后的执行顺序（先做阻断项，P2 全过才发 v1.72.0）**：
 1. **P2-6 权限模式与审批上浮**（安全边界 + 会话流审批卡片，必须先完成再做无人值守强能力）——✅ 2026-12-15 完成（aed66a5 + 21efb40，未发版）
@@ -230,11 +230,11 @@
 - [x] 默认 Worker 回调真实可用，Worker 能提问并收到回答继续。（v1.71.0）
 - [x] 决策门可从协调者 CLI 和会话页创建/查看/解决，阻塞与恢复语义正确。（v1.71.0，work.html gate 卡片）
 - [x] 协调者多轮有上下文，重启/超时/多 Worker 并发事件不丢，同一请求重放不重复执行。（v1.70–v1.71.0）
-- [ ] 能对运行中 Worker 追问/打断，对已结束 Worker 续作；能读 Worker 实时/历史输出并识别等待人类输入。**已完成 CLI/后端（v1.71.4），待 work.html 等待提示徽标与非打断队列消息**
+- [x] 能对运行中 Worker 追问/打断，对已结束 Worker 续作；能读 Worker 实时/历史输出并识别等待人类输入。（v1.71.4 CLI/后端 + v1.72.0 队列/Steer、等待审批/回答徽标、keep-open 续作）
 - [x] 失败有重试链、3 次熔断、结构化失败阶段；停止有证明，不谎报停止。（v1.71.0）
-- [ ] 任务/运行 CLI 能力齐全（ready/brief、task-update result/note、run 历史）；并行批量启动与服务端并发上限生效；可选模型/effort 与 setup/放置。**已完成 ready/brief、task-update、并发上限（v1.71.4），待 run 历史/parent、模型/effort、setup、放置、批量启动**
-- [ ] 权限模式、diff 行内评论回流、跨 Provider 续作、子 Agent 子线程可用。**均为 P2 剩余项**
-- [ ] **入口正确**：用户从任务板/会话入口打开的 `work.html` 就是 Orca 式会话工作区，旧看板仅归档在 `board.html`，并有自动化测试锁定。（v1.71.5 已修复，后续每次 UI 改动必须保持）
+- [x] 任务/运行 CLI 能力齐全（ready/brief、task-update result/note、run 历史）；并行批量启动与服务端并发上限生效；可选模型/effort 与 setup/放置。（v1.72.0：P2-2 + P2-3a/b）
+- [x] 权限模式、diff 行内评论回流、跨 Provider 续作、子 Agent 子线程可用。（v1.72.0：P2-5/P2-6/P2-7/P2-8，真实复合任务验证）
+- [x] **入口正确**：用户从任务板/会话入口打开的 `work.html` 就是 Orca 式会话工作区，旧看板仅归档在 `board.html`，并有自动化测试锁定。（v1.71.5 修复，v1.72.0 真实入口截图核对通过）
 
 ### 7.2 全量（P3 结束必须全过 → 与 Orca 核心编排一样好用）
 
@@ -283,7 +283,7 @@
 
 **一句话**：**P1 结束（12/24）开始敢用；P2 结束（1/12）真正上生产力，单机日常可以与 Orca 一样好用；P3 结束（2/5）核心能力全面对齐 Orca 并叠加 T3 蒸馏优势；P4 结束（3/5）完成产品化。**
 
-**实际节奏（2026-12-15）**：P1 已于 12/15 提前完成（v1.71.0）；12/15 当天发布 v1.71.1–v1.71.5 为 P2 前置/进度增量（会话工作区、工具块、实时协调者流与脱敏、Worker 追问/打断与任务 API、work.html 入口修正）；P2 目标版本 v1.72.0（2027-01-12）仍按上表执行，剩余项以 §4 执行看板为准。
+**实际节奏（2026-12-15）**：P1 已于 12/15 提前完成（v1.71.0）；12/15 当天发布 v1.71.1–v1.71.5 为 P2 前置/进度增量；12/15 晚完成 P2 全部功能任务（P2-2～P2-8）并通过真实复合任务、入口截图核对、449 项 Python 测试、45 浏览器页与 S1–S9 3/3 轮门禁，发布 v1.72.0（原计划 2027-01-12，提前完成）。下一步按本计划进入 P3（全量对齐 + T3 差异化），再进入 P4。
 
 ## 10. 参考来源
 
