@@ -6,6 +6,8 @@ Direction: distill Orca's working model, not its surface.
 
 Keep Agent Office's differentiators: local-first, approval/evidence/handoff, zero-build UI.
 
+**2026-12-15 定稿开发总计划：见 [docs/DEVELOPMENT_PLAN_P1_P4.md](DEVELOPMENT_PLAN_P1_P4.md)（P1 闭环做实 → P2 上生产力/单机对标 Orca → P3 全量对齐 + T3 差异化 → P4 完整产品化）；逐项差距证据见 [docs/ORCA_ORCHESTRATION_GAP.md](ORCA_ORCHESTRATION_GAP.md)。**
+
 | Lane | Owner | Status | Scope | Acceptance |
 |---|---|---|---|---|
 | A. Goal → DAG (legacy board) | Claude | 1.69.0 (secondary) | Board-mode runs can turn an objective into a validated DAG; new runs default to coordinator mode | invalid deps rejected; no invented IDs; 3-task E2E; manual flow unchanged |
