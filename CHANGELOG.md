@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.71.4] - 2026-12-15
+
+### P2 progress: worker follow-up/steer, read cursor and task API
+- Coordinator CLI/API adds `send --dispatch <id> --text "…" [--interrupt]`: finished workers get a follow-up task that carries the original spec, follow-up instruction and previous result summary (depending on the accepted task when done); running workers can be interrupted with verified stop and restarted with the steering instruction appended.
+- `worker-read --dispatch <id> [--cursor] [--limit]` returns parsed Worker events with cursor/liveness and `observation.waitingOnHuman` (open gate or approval/input prompt in log); `worker-list`/`worker-show` include observation/events.
+- Task/Run API alignment: `task-list --ready --brief`, `task-update --status/--result/--note` (completed routes through accept), `request-show`, `run-current`.
+- Server-side concurrency limit enforced for dispatch and follow-up (409 concurrency_limit).
+- Tests: follow-up/steer bridge E2E and store task-update/follow-up tests; counts 359 Python tests, 45 browser pages.
+
 ## [1.71.3] - 2026-12-15
 
 ### Live streaming coordinator events and transcript redaction

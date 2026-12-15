@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.71.3 · 更新：2026-12-15
+> 版本：1.71.4 · 更新：2026-12-15
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,11 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.71.4 验收证据（2026-12-15）
+
+- **P2 进度（v1.72.0 前）**：协调者 `send` 支持已结束 Worker follow-up（带原 spec、追问与结果摘要，依赖已验收任务并沿用基线）和运行中 `--interrupt` 停止后带指令重派；`worker-read` 游标事件与 `observation.waitingOnHuman`；`task-list --ready/--brief`、`task-update --status/--result/--note`、`request-show`、`run-current`；服务端并发上限在 dispatch/follow-up 生效。
+- **测试**：新增 bridge follow-up E2E（两次 Worker 修改同一文件，follow-up 基于已验收提交、最终文件两行）与 store task-update/follow-up 测试；Python **359** 项（1 个环境跳过）；浏览器 45/45 页；S1–S9 门禁 3 轮 PASS。
 
 ## 1.71.3 验收证据（2026-12-15）
 

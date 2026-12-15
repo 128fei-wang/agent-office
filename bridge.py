@@ -2395,6 +2395,193 @@ def _dispatch_liveness(dispatch):
     return {"state": "unverifiable", "proof": "unknown_status", "runnerStatus": status}
 
 
+def _worker_log_text(dispatch):
+    """Read the live worker log (file if present, else code-run tail)."""
+    if not dispatch or not dispatch.get("codeRunId") or not CODE_WORKSPACES:
+        return ""
+    try:
+        code_run = CODE_WORKSPACES.get_run(dispatch["codeRunId"])
+    except Exception:
+        return ""
+    log_path = str(code_run.get("agentLog") or "")
+    text = ""
+    if log_path and Path(log_path).is_file():
+        try:
+            with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
+                handle.seek(0, 2)
+                size = handle.tell()
+                handle.seek(max(0, size - 400000))
+                text = handle.read()
+        except OSError:
+            text = ""
+    if not text:
+        text = str(code_run.get("logTail") or code_run.get("agentOutput") or "")
+    return text
+
+
+def _worker_events(dispatch):
+    if not log_events:
+        return []
+    return log_events.parse_agent_log_events(_worker_log_text(dispatch))
+
+
+def _worker_observation(dispatch, events=None):
+    """Detect whether a worker is blocked on a human (open gate or prompt)."""
+    if not dispatch:
+        return {"waitingOnHuman": False, "source": "", "reason": ""}
+    try:
+        gates = ORCHESTRATION.list_gates(dispatch.get("runId") or "")
+    except Exception:
+        gates = []
+    for gate in gates:
+        if gate.get("status") != "open":
+            continue
+        if gate.get("taskId") != dispatch.get("taskId"):
+            continue
+        if gate.get("dispatchId") and gate.get("dispatchId") != dispatch.get("id"):
+            continue
+        return {"waitingOnHuman": True, "source": "gate",
+                "reason": str(gate.get("question") or "")[:200],
+                "gateId": gate.get("id") or ""}
+    if events is None:
+        events = _worker_events(dispatch)
+    tail_parts = []
+    for ev in (events or [])[-8:]:
+        if ev.get("kind") == "text":
+            tail_parts.append(str(ev.get("text") or ""))
+        elif ev.get("kind") == "tool":
+            tail_parts.append(str(ev.get("output") or ""))
+    tail = "\n".join(tail_parts)[-2000:]
+    cleaned = "\n".join(
+        line for line in tail.splitlines()
+        if "configured to ask a human" not in line and
+        "approval requests it receives" not in line and
+        "approval_policy" not in line and "saved reviewer" not in line
+    )
+    match = re.search(
+        r"(?i)(waiting for (?:your )?approval|requires? approval|approval required|"
+        r"do you want to proceed|\[y/n\]|\(y/n\)|permission to (?:run|use)|"
+        r"needs? your input|waiting for human)", cleaned)
+    if match:
+        line_start = cleaned.rfind("\n", 0, match.start()) + 1
+        line_end = cleaned.find("\n", match.end())
+        if line_end < 0:
+            line_end = len(cleaned)
+        return {"waitingOnHuman": True, "source": "log",
+                "reason": cleaned[line_start:line_end][:200]}
+    return {"waitingOnHuman": False, "source": "", "reason": ""}
+
+
+def _send_to_worker(run_id, body, base_url):
+    """Coordinator send: steer a running worker (interrupt) or start a
+    follow-up task for a finished/failed/stopped worker."""
+    dispatch_id = str(body.get("dispatchId") or body.get("dispatch") or "").strip()
+    text = str(body.get("text") or body.get("body") or body.get("message") or "").strip()[:4000]
+    interrupt = bool(body.get("interrupt"))
+    dispatch = ORCHESTRATION._dispatch(dispatch_id)
+    if not dispatch or dispatch.get("runId") != run_id:
+        return 404, {"error": "dispatch not found in this run", "code": "not_found"}
+    if not text:
+        return 400, {"error": "text is required", "code": "text_required"}
+    task = ORCHESTRATION._task(dispatch["taskId"])
+    if not task:
+        return 404, {"error": "task not found", "code": "not_found"}
+    active = dispatch.get("status") in orchestration_module.DISPATCH_ACTIVE
+    if active:
+        if not interrupt:
+            return 409, {"error": "worker is still running; pass interrupt to stop and steer",
+                         "code": "worker_busy"}
+        result = _stop_dispatch_verified(dispatch_id)
+        if result.get("error"):
+            return 502, result
+        events = _worker_events(dispatch)
+        prior_text = "\n".join(e.get("text", "") for e in events
+                                if e.get("kind") == "text")[-1200:]
+        new_spec = ((task.get("spec") or task.get("title") or "")[:6000] +
+                    "\n\n---\n协调者中断并要求改做：\n" + text[:3000] +
+                    ("\n\n中断前 Worker 输出摘要：\n" + prior_text if prior_text else ""))
+        try:
+            ORCHESTRATION.update_task(task["id"], {"spec": new_spec})
+        except orchestration_module.OrchestrationError as exc:
+            return exc.status, {"error": str(exc), "code": exc.code}
+        payload = {
+            "agentName": dispatch.get("agentName"),
+            "agentCmd": dispatch.get("agentCmd"),
+            "expectedPaths": dispatch.get("expectedPaths") or [],
+            "allowedTools": dispatch.get("allowedTools") or [],
+            "timeout": dispatch.get("timeout"),
+            "base": dispatch.get("base") or "",
+        }
+        try:
+            new_dispatch = ORCHESTRATION.create_dispatch(task["id"], payload)
+            _start_orchestration_worker(new_dispatch, base_url)
+        except Exception as exc:
+            if 'new_dispatch' in locals():
+                ORCHESTRATION.fail_dispatch(new_dispatch["id"], str(exc)[:500],
+                                            stage="worker_start")
+            return 502, {"error": str(exc)[:500], "code": "worker_start_failed"}
+        live = ORCHESTRATION._dispatch(new_dispatch["id"]) or new_dispatch
+        ORCHESTRATION.add_message(run_id, {
+            "taskId": task["id"], "dispatchId": live["id"],
+            "type": "coordinator", "subject": "Steered worker", "body": text})
+        return 201, {"ok": True, "action": "steered",
+                     "interrupted": result.get("dispatch"),
+                     "stopProof": result.get("stopProof"),
+                     "dispatch": ORCHESTRATION.public_dispatch(live),
+                     "task": ORCHESTRATION.public_task(ORCHESTRATION._task(task["id"]))}
+    if dispatch.get("status") == "superseded":
+        return 409, {"error": "superseded dispatch cannot receive follow-ups",
+                     "code": "dispatch_superseded"}
+    run = ORCHESTRATION._run(run_id) or {}
+    try:
+        limit = max(1, min(4, int(run.get("concurrency") or 2)))
+    except (TypeError, ValueError):
+        limit = 2
+    active_rows = ORCHESTRATION.active_dispatches(run_id)
+    if len(active_rows) >= limit:
+        return 409, {"error": "active worker limit reached (%d)" % limit,
+                     "code": "concurrency_limit",
+                     "activeDispatches": [d["id"] for d in active_rows]}
+    prior = (dispatch.get("summary") or dispatch.get("workerSummary") or
+             dispatch.get("error") or "")
+    if not prior:
+        events = _worker_events(dispatch)
+        prior = "\n".join(e.get("text", "") for e in events
+                           if e.get("kind") == "text")[-1200:]
+    spec = ((task.get("spec") or task.get("title") or "")[:6000] +
+            "\n\n---\n协调者/用户追问：\n" + text +
+            "\n\n上一次 Worker 结果摘要：\n" + (prior or "(无额外摘要)")[:1500])
+    try:
+        follow = ORCHESTRATION.followup_task(task["id"], {
+            "title": ("Follow-up: " + task["title"])[:300],
+            "spec": spec,
+            "parentDispatchId": dispatch["id"],
+        })
+        payload = {
+            "agentName": dispatch.get("agentName"),
+            "agentCmd": dispatch.get("agentCmd"),
+            "expectedPaths": dispatch.get("expectedPaths") or [],
+            "allowedTools": dispatch.get("allowedTools") or [],
+            "timeout": dispatch.get("timeout"),
+        }
+        new_dispatch = ORCHESTRATION.create_dispatch(follow["id"], payload)
+        _start_orchestration_worker(new_dispatch, base_url)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, {"error": str(exc), "code": exc.code}
+    except Exception as exc:
+        if 'new_dispatch' in locals():
+            ORCHESTRATION.fail_dispatch(new_dispatch["id"], str(exc)[:500],
+                                        stage="worker_start")
+        return 502, {"error": str(exc)[:500], "code": "worker_start_failed"}
+    live = ORCHESTRATION._dispatch(new_dispatch["id"]) or new_dispatch
+    ORCHESTRATION.add_message(run_id, {
+        "taskId": follow["id"], "dispatchId": live["id"],
+        "type": "coordinator", "subject": "Follow-up started", "body": text})
+    return 201, {"ok": True, "action": "followup",
+                 "task": ORCHESTRATION.public_task(ORCHESTRATION._task(follow["id"])),
+                 "dispatch": ORCHESTRATION.public_dispatch(live)}
+
+
 def _stop_code_run_proof(code_run_id):
     if not code_run_id or not CODE_WORKSPACES:
         return {"confirmed": True, "reason": "no_code_run", "signaled": False}
@@ -2650,7 +2837,10 @@ def _coordinator_prompt(run, reason, base_url):
         "  export AO_ORCH_URL=" + base_url + "\n"
         "  export AO_ORCH_RUN=" + run["id"] + "\n"
         "  export AO_ORCH_TOKEN=" + str(run.get("coordinatorToken") or "") + "\n"
-        "  python3 " + cli + " task-list\n"
+        "  python3 " + cli + " task-list [--ready] [--brief]\n"
+        "  python3 " + cli + " task-update --task <taskId> [--status pending|ready|failed|blocked] [--result 文本] [--note 备注]\n"
+        "  python3 " + cli + " request-show --id <requestId>\n"
+        "  python3 " + cli + " run-current\n"
         "  python3 " + cli + " state\n"
         "  python3 " + cli + " inbox\n"
         "  python3 " + cli + " task-add --title \"标题\" --spec \"规格与验收\"\n"
@@ -2662,6 +2852,8 @@ def _coordinator_prompt(run, reason, base_url):
         "  python3 " + cli + " stop --dispatch <dispatchId>\n"
         "  python3 " + cli + " worker-list\n"
         "  python3 " + cli + " worker-show --dispatch <dispatchId>\n"
+        "  python3 " + cli + " worker-read --dispatch <dispatchId> [--cursor 0] [--limit 40]\n"
+        "  python3 " + cli + " send --dispatch <dispatchId> --text \"补充指令\" [--interrupt]\n"
         "  python3 " + cli + " gate-create --task <taskId> --question \"问题\"\n"
         "  python3 " + cli + " gate-list\n"
         "  python3 " + cli + " gate-resolve --gate <gateId> --resolution \"回答\"\n"
@@ -2674,7 +2866,10 @@ def _coordinator_prompt(run, reason, base_url):
         "2. 每次只派必要的任务，默认最多 2 个 worker 同时跑；如果任务很少，一个就够。\n"
         "3. 先 task-list 看现有任务。同一件事不要重复建任务；用 task-add 创建任务（依赖用 task-list 里的 task id），"
         "然后立刻 dispatch，dispatch 完就结束本轮，不要 sleep 等待 worker。worker 完成/失败/提问后系统会再次唤醒你。\n"
-        "4. 收到 worker 完成：先 inbox 看 diff/测试，再 accept 或 retry；accept 会提交该任务。\n"
+        "4. 收到 worker 完成：先 inbox 看 diff/测试，再 accept 或 retry；accept 会提交该任务。"
+        "需要补充/纠偏时用 send --dispatch <id> --text \"…\"：已结束的 worker 会带着原任务上下文开一个 follow-up 任务；"
+        "仍在运行的 worker 加 --interrupt 会先证明停止再带着你的指令重开。"
+        "worker-read 可按游标读 worker 输出并检查 observation.waitingOnHuman。\n"
         "5. 收到 worker 提问（gate open）：先 gate-list 查看问题和选项。能从任务目标/规格判断就直接 "
         "gate-resolve --gate <gateId> --resolution \"答案\"（worker 会收到答案继续）；需要用户决定就用 say 向用户提问并结束本轮，"
         "用户回复后你会再次被唤醒，再 gate-resolve。\n"
@@ -6792,7 +6987,83 @@ class Handler(BaseHTTPRequestHandler):
                 reply(201, {"task": task})
                 return
             if action == "task-list":
-                self.send_json({"tasks": ORCHESTRATION.tasks_for_run(run_id)})
+                if body.get("ready"):
+                    tasks = ORCHESTRATION.ready_tasks(run_id)
+                else:
+                    tasks = ORCHESTRATION.tasks_for_run(run_id)
+                if body.get("brief"):
+                    tasks = [{
+                        "id": t.get("id"), "status": t.get("status"),
+                        "title": t.get("title"),
+                        "spec": " ".join(str(t.get("spec") or "").split())[:160],
+                        "result": str(t.get("result") or "")[:200],
+                        "deps": t.get("deps") or [],
+                    } for t in tasks]
+                self.send_json({"tasks": tasks})
+                return
+            if action == "request-show":
+                rid = str(body.get("requestId") or body.get("id") or "").strip()
+                entry = ORCHESTRATION.get_coordinator_request(run_id, rid)
+                self.send_json({"found": bool(entry), "requestId": rid,
+                                "request": entry or {}})
+                return
+            if action == "run-current":
+                self.send_json({"run": ORCHESTRATION.public_run(ORCHESTRATION._run(run_id))})
+                return
+            if action == "task-update":
+                update_id = str(body.get("taskId") or "").strip()
+                owner_task = ORCHESTRATION._task(update_id)
+                if not owner_task or owner_task.get("runId") != run_id:
+                    self.send_json({"error": "task not found in this run",
+                                    "code": "not_found"}, 404)
+                    return
+                update_status = str(body.get("status") or "").strip().lower()
+                if update_status == "completed":
+                    code, payload = accept_orchestration_task(
+                        update_id, str(body.get("dispatchId") or ""),
+                        {"note": str(body.get("result") or "completed by coordinator")[:1000]})
+                    if code == 200 and body.get("result"):
+                        ORCHESTRATION.update_task_status(update_id, {"result": body.get("result")})
+                    reply(code, payload)
+                    return
+                patch = {}
+                for key in ("status", "result", "note"):
+                    if key in body:
+                        patch[key] = body[key]
+                updated = ORCHESTRATION.update_task_status(update_id, patch)
+                reply(200, {"task": updated})
+                return
+            if action == "worker-read":
+                dispatch_id = str(body.get("dispatchId") or "").strip()
+                dispatch = ORCHESTRATION._dispatch(dispatch_id)
+                if not dispatch or dispatch.get("runId") != run_id:
+                    self.send_json({"error": "dispatch not found in this run",
+                                    "code": "not_found"}, 404)
+                    return
+                try:
+                    cursor = max(0, int(body.get("cursor") or 0))
+                except (TypeError, ValueError):
+                    cursor = 0
+                try:
+                    limit = max(1, min(100, int(body.get("limit") or 40)))
+                except (TypeError, ValueError):
+                    limit = 40
+                events = _worker_events(dispatch)
+                start = min(cursor, len(events))
+                rows = events[start:start + limit]
+                next_cursor = start + len(rows)
+                self.send_json({
+                    "dispatchId": dispatch_id, "source": "auto",
+                    "events": rows, "cursor": next_cursor,
+                    "nextCursor": next_cursor if next_cursor < len(events) else None,
+                    "total": len(events),
+                    "liveness": _dispatch_liveness(dispatch),
+                    "observation": _worker_observation(dispatch, events),
+                })
+                return
+            if action == "send":
+                code, payload = _send_to_worker(run_id, body, self.base_url())
+                reply(code, payload)
                 return
             if action == "state":
                 self.send_json(ORCHESTRATION.snapshot(run_id, include_diff=False))
@@ -6860,6 +7131,18 @@ class Handler(BaseHTTPRequestHandler):
                 if not owner_task or owner_task.get("runId") != run_id:
                     self.send_json({"error": "task not found in this run",
                                     "code": "not_found"}, 404)
+                    return
+                try:
+                    limit = max(1, min(4, int(run.get("concurrency") or 2)))
+                except (TypeError, ValueError):
+                    limit = 2
+                active_rows = ORCHESTRATION.active_dispatches(run_id)
+                if len(active_rows) >= limit:
+                    self.send_json({
+                        "error": "active worker limit reached (%d)" % limit,
+                        "code": "concurrency_limit",
+                        "activeDispatches": [d["id"] for d in active_rows],
+                    }, 409)
                     return
                 payload = {}
                 if body.get("agentCmd"):
@@ -6953,6 +7236,7 @@ class Handler(BaseHTTPRequestHandler):
                         "branch": d.get("branch") or "",
                         "error": (d.get("error") or "")[:400],
                         "liveness": _dispatch_liveness(d),
+                        "observation": _worker_observation(d),
                     })
                 self.send_json({"dispatches": rows})
                 return
@@ -6982,9 +7266,12 @@ class Handler(BaseHTTPRequestHandler):
                                        code_run.get("agentOutput") or "")[-4000:]
                     except Exception:
                         pass
+                events = _worker_events(dispatch)
                 self.send_json({
                     "dispatch": ORCHESTRATION.public_dispatch(dispatch, include_diff=True),
                     "liveness": _dispatch_liveness(dispatch),
+                    "observation": _worker_observation(dispatch, events),
+                    "events": events,
                     "codeRun": code_info,
                     "outputTail": output_tail,
                 })

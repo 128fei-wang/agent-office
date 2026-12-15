@@ -1130,6 +1130,84 @@ class BridgeTest(unittest.TestCase):
         self.assertTrue(any("stopped proof=" in (m.get("body") or "")
                             for m in snap["messages"]))
 
+    def test_orchestration_coordinator_followup_and_worker_read(self):
+        repo = self.make_code_repo("orch-followup", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Follow-up",
+        })
+        self.assertEqual(status, 201, workspace)
+        cli = str(ROOT / "scripts" / "orchctl.py")
+        coordinator = Path(self.tmp.name) / ("coord-follow-" + uuid.uuid4().hex[:8] + ".py")
+        coordinator.write_text(
+            "import json, subprocess, sys\n"
+            "CLI = %r\n" % cli +
+            "def run(*args):\n"
+            "    p = subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True)\n"
+            "    if p.returncode != 0: raise SystemExit(p.stderr or p.stdout)\n"
+            "    return json.loads(p.stdout) if p.stdout.strip() else {}\n"
+            "tasks = run('task-list').get('tasks', [])\n"
+            "if not tasks:\n"
+            "    task = run('task-add', '--title', 'Write note', '--spec', 'append one line to note.txt')['task']\n"
+            "    run('dispatch', '--task', task['id'])\n"
+            "    run('say', '--text', 'dispatched note task')\n"
+            "elif len(tasks) == 1 and tasks[0]['status'] == 'review':\n"
+            "    snap = run('inbox')\n"
+            "    disp = snap['dispatches'][-1]\n"
+            "    read = run('worker-read', '--dispatch', disp['id'], '--limit', '5')\n"
+            "    if 'events' not in read or 'observation' not in read:\n"
+            "        raise SystemExit('worker-read missing fields')\n"
+            "    brief = run('task-list', '--brief')['tasks'][0]\n"
+            "    if 'spec' not in brief or len(brief['spec']) > 160:\n"
+            "        raise SystemExit('task-list --brief missing spec')\n"
+            "    run('accept', '--task', tasks[0]['id'])\n"
+            "    updated = run('task-update', '--task', tasks[0]['id'], '--result', 'reviewed')\n"
+            "    if updated['task'].get('result') != 'reviewed': raise SystemExit('task-update failed')\n"
+            "    sent = run('send', '--dispatch', disp['id'], '--text', 'append a second line')\n"
+            "    if sent.get('action') != 'followup' or not sent.get('dispatch'):\n"
+            "        raise SystemExit('send followup failed: ' + json.dumps(sent))\n"
+            "    run('say', '--text', 'followup started')\n"
+            "elif len(tasks) == 2 and tasks[1]['status'] == 'review':\n"
+            "    run('accept', '--task', tasks[1]['id'])\n"
+            "    run('finish', '--summary', 'followup done')\n",
+            "utf-8")
+        status, run = self.request("/orchestration/runs", "POST", {
+            "objective": "follow-up on a finished worker",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "%s \"%s\"" % (sys.executable, coordinator),
+            "coordinatorAgent": "fake",
+            "workerCmd": "printf 'line\\n' >> note.txt",
+            "agentName": "shell",
+            "allowedPaths": ["note.txt"],
+            "concurrency": 1,
+        })
+        self.assertEqual(status, 201, run)
+        run_id = run["run"]["id"]
+        deadline = time.time() + 45
+        snap = None
+        while time.time() < deadline:
+            _, snap = self.request("/orchestration/runs/%s?diff=1" % run_id)
+            if snap["run"].get("status") == "done" or snap["run"].get("coordinatorError"):
+                break
+            time.sleep(0.25)
+        self.assertEqual(snap["run"].get("status"), "done", snap["run"])
+        self.assertEqual(snap["run"].get("coordinatorError"), "")
+        self.assertEqual([t["status"] for t in snap["tasks"]], ["done", "done"])
+        follow = snap["tasks"][1]
+        self.assertTrue(follow["title"].startswith("Follow-up:"))
+        self.assertIn("append a second line", follow["spec"])
+        self.assertIn("上一次 Worker 结果摘要", follow["spec"])
+        self.assertEqual(snap["tasks"][0]["result"], "reviewed")
+        self.assertEqual([d["status"] for d in snap["dispatches"]],
+                         ["completed", "completed"])
+        branch = snap["dispatches"][1]["branch"]
+        shown = subprocess.run(
+            ["git", "-C", str(repo), "show", "%s:note.txt" % branch],
+            capture_output=True, text=True)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertEqual(shown.stdout.count("line"), 2)
+        self.assertTrue(any("followup started" in (m.get("body") or "")
+                            for m in snap["messages"]))
+
     def test_concurrent_idempotent_mission_creates_one(self):
         key = "idem-" + uuid.uuid4().hex
         title = "Idempotent mission " + key

@@ -52,7 +52,21 @@ def main():
     p.add_argument("--task", required=True)
     p.add_argument("--reason", default="")
 
-    sub.add_parser("task-list")
+    p = sub.add_parser("task-list")
+    p.add_argument("--ready", action="store_true")
+    p.add_argument("--brief", action="store_true")
+
+    p = sub.add_parser("task-update")
+    p.add_argument("--task", required=True)
+    p.add_argument("--status", default="")
+    p.add_argument("--result", default=None)
+    p.add_argument("--note", default=None)
+    p.add_argument("--dispatch", default="")
+
+    p = sub.add_parser("request-show")
+    p.add_argument("--id", dest="request_id_query", default="")
+
+    sub.add_parser("run-current")
     sub.add_parser("state")
     sub.add_parser("inbox")
 
@@ -86,6 +100,16 @@ def main():
 
     p = sub.add_parser("worker-show")
     p.add_argument("--dispatch", required=True)
+
+    p = sub.add_parser("worker-read")
+    p.add_argument("--dispatch", required=True)
+    p.add_argument("--cursor", type=int, default=0)
+    p.add_argument("--limit", type=int, default=40)
+
+    p = sub.add_parser("send")
+    p.add_argument("--dispatch", "--to", dest="dispatch", required=True)
+    p.add_argument("--text", "--body", dest="text", required=True)
+    p.add_argument("--interrupt", action="store_true")
 
     p = sub.add_parser("say")
     p.add_argument("--text", required=True)
@@ -121,7 +145,24 @@ def main():
     elif cmd == "task-cancel":
         payload, action = {"taskId": args.task, "reason": args.reason}, "task-cancel"
     elif cmd == "task-list":
-        payload, action = {}, "task-list"
+        payload = {"ready": bool(args.ready), "brief": bool(args.brief)}
+        action = "task-list"
+    elif cmd == "task-update":
+        payload = {"taskId": args.task}
+        if args.status:
+            payload["status"] = args.status
+        if args.result is not None:
+            payload["result"] = args.result
+        if args.note is not None:
+            payload["note"] = args.note
+        if args.dispatch:
+            payload["dispatchId"] = args.dispatch
+        action = "task-update"
+    elif cmd == "request-show":
+        payload = {"requestId": args.request_id_query or getattr(args, "request_id", "")}
+        action = "request-show"
+    elif cmd == "run-current":
+        payload, action = {}, "run-current"
     elif cmd == "state":
         payload, action = {}, "state"
     elif cmd == "inbox":
@@ -150,6 +191,14 @@ def main():
         payload, action = {}, "worker-list"
     elif cmd == "worker-show":
         payload, action = {"dispatchId": args.dispatch}, "worker-show"
+    elif cmd == "worker-read":
+        payload = {"dispatchId": args.dispatch, "cursor": args.cursor,
+                   "limit": args.limit}
+        action = "worker-read"
+    elif cmd == "send":
+        payload = {"dispatchId": args.dispatch, "text": args.text,
+                   "interrupt": bool(args.interrupt)}
+        action = "send"
     elif cmd == "say":
         payload, action = {"text": args.text}, "say"
     else:

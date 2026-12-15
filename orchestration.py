@@ -258,6 +258,8 @@ class OrchestrationStore:
                 "spec": spec,
                 "deps": deps,
                 "status": "pending",
+                "result": "",
+                "note": "",
                 "dispatchIds": [],
                 "winnerDispatchId": "",
                 "parentDispatchId": _text(body.get("parentDispatchId"), 80),
@@ -289,6 +291,89 @@ class OrchestrationStore:
                     raise OrchestrationError("unknown dependency", "bad_dependency")
                 task["deps"] = deps
             task["updatedAt"] = _now()
+            self._save()
+            return self.public_task(task)
+
+    def update_task_status(self, task_id, body):
+        """Coordinator task-update: pending/ready/failed/blocked plus result/note."""
+        with self.lock:
+            task = self._task(task_id)
+            if not task:
+                raise OrchestrationError("task not found", "not_found", 404)
+            status = _text(body.get("status"), 40).lower()
+            if status:
+                if status == "completed":
+                    raise OrchestrationError(
+                        "use accept to complete a task with code changes",
+                        "use_accept", 409)
+                if status not in ("pending", "ready", "failed", "blocked"):
+                    raise OrchestrationError("unsupported task status", "bad_status")
+                active = [d for d in self.data["dispatches"]
+                          if d["taskId"] == task_id and
+                          d["status"] in DISPATCH_ACTIVE]
+                if status in ("pending", "ready") and active:
+                    raise OrchestrationError("stop active dispatches before changing status",
+                                             "active_dispatch", 409)
+                if status == "ready" and task.get("gateOpen"):
+                    raise OrchestrationError("task has an open gate", "gate_open", 409)
+                task["status"] = status
+                if status == "ready":
+                    task["circuitBroken"] = False
+            if "result" in body:
+                task["result"] = _text(body.get("result"), 4000)
+            if "note" in body:
+                task["note"] = _text(body.get("note"), 1000)
+                self._message(task["runId"], task_id, "", "note",
+                              "Task note", task["note"] or "(cleared)")
+            task["updatedAt"] = _now()
+            self._save()
+            return self.public_task(task)
+
+    def append_dispatch_note(self, dispatch_id, note):
+        with self.lock:
+            dispatch = self._dispatch(dispatch_id)
+            if not dispatch:
+                raise OrchestrationError("dispatch not found", "not_found", 404)
+            text = _text(note, 500)
+            if not text:
+                raise OrchestrationError("note is required", "note_required")
+            dispatch.setdefault("notes", []).append({"text": text, "at": _now()})
+            self._save()
+            return self.public_dispatch(dispatch)
+
+    def followup_task(self, source_task_id, body):
+        """Create a follow-up task when a finished worker gets a new message."""
+        body = body or {}
+        with self.lock:
+            source = self._task(source_task_id)
+            if not source:
+                raise OrchestrationError("task not found", "not_found", 404)
+            run = self._run(source["runId"])
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            title = _text(body.get("title"), 300) or ("Follow-up: " + source["title"])[:300]
+            spec = _text(body.get("spec"), 8000) or source.get("spec") or source["title"]
+            deps = _list(body.get("deps"))
+            if source.get("status") == "done":
+                deps = [source["id"]]
+            task = {
+                "id": _mid("otask"), "runId": run["id"], "title": title,
+                "spec": spec, "deps": deps, "status": "pending",
+                "result": "", "note": "",
+                "dispatchIds": [], "winnerDispatchId": "",
+                "parentDispatchId": _text(body.get("parentDispatchId"), 80),
+                "depth": int(body.get("depth") or 0),
+                "gateOpen": False,
+                "followupOfTaskId": source["id"],
+                "order": len([t for t in self.data["tasks"]
+                              if t["runId"] == run["id"]]),
+                "createdAt": _now(), "updatedAt": _now(),
+            }
+            if any(not any(t["id"] == dep for t in self.data["tasks"]) for dep in deps):
+                raise OrchestrationError("unknown dependency", "bad_dependency")
+            self.data["tasks"].append(task)
+            self._message(run["id"], task["id"], body.get("parentDispatchId") or "",
+                          "system", "Follow-up task", title)
             self._save()
             return self.public_task(task)
 

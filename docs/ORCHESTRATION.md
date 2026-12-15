@@ -54,6 +54,18 @@ say          {text}
 finish       {summary}
 ```
 
+### Worker 追问、打断与任务 API（1.71.4）
+
+- `task-list --ready` 只列可开工任务；`--brief` 压缩 spec（≤160 字符）/result 摘要，适合协调者快速查看。
+- `task-update --task <id> [--status pending|ready|failed|blocked] [--result 文本] [--note 备注]`：协调者更新任务状态/结果/备注；`--status completed` 会走验收流程（等价 `accept`，提交代码）。活动 Worker 存在时不能把任务改回 pending/ready。
+- `request-show --id <requestId>` 查幂等请求是否已生效（返回 `found` 与缓存响应）。
+- `run-current` 返回当前绑定 Run 的公开信息（不含 token）。
+- `worker-read --dispatch <id> [--cursor N] [--limit 40]` 以游标读取解析后的 Worker 事件（Bash/Edit 工具块、文本），并返回 `liveness` 与 `observation.waitingOnHuman`（开放 gate 或日志中等待人工审批/输入时标记）；`worker-list` / `worker-show` 也带 `observation`。
+- `send --dispatch <id> --text "…" [--interrupt]`：
+  - 对已结束/失败/停止的 Worker：创建一个 follow-up 任务（标题 `Follow-up: …`，spec 保留原任务 + 追问 + 上次结果摘要；若原任务已验收则依赖原任务并从其提交基线开始），自动派发并复用原 Agent 配置。
+  - 对正在运行的 Worker：`--interrupt` 先用停止证明停止旧 Worker，再把指令与中断前输出摘要追加进任务 spec，重新派发尝试；不能证明停止时返回 `stop_unknown`。不带 `--interrupt` 返回 `409 worker_busy`。
+  - 启动前检查 Run 并发上限（`concurrency`，1–4），超限返回 `409 concurrency_limit`（dispatch 与 follow-up 同样受限）。
+
 ### 完成前检查与 `task-cancel`
 
 - `finish` 先检查未结束的任务：只要仍有 `pending`、`ready`、`dispatched`、`review`、`racing` 或 `blocked` 任务，接口返回 `409`（`code: "unfinished_tasks"`）并列出任务。

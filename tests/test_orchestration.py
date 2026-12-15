@@ -289,5 +289,38 @@ class OrchestrationStoreTest(unittest.TestCase):
         self.assertEqual(self.store.list_gates(run["id"])[-1]["id"], gate["id"])
 
 
+    def test_task_update_result_note_and_followup_task(self):
+        run = self.make_run()
+        task = self.store.add_task(run["id"], {"title": "Original", "spec": "do a"})
+        dispatch = self.store.create_dispatch(task["id"])
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.update_task_status(task["id"], {"status": "ready"})
+        self.assertEqual(raised.exception.code, "active_dispatch")
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.update_task_status(task["id"], {"status": "completed"})
+        self.assertEqual(raised.exception.code, "use_accept")
+        self.store.settle_dispatch(dispatch["id"], "completed",
+                                   {"id": "cr-1", "diff": "x"})
+        self.store.accept_task(task["id"])
+        updated = self.store.update_task_status(
+            task["id"], {"result": "verified ok", "note": "keep tests green"})
+        self.assertEqual(updated["result"], "verified ok")
+        self.assertEqual(updated["note"], "keep tests green")
+        follow = self.store.followup_task(task["id"], {
+            "title": "Follow-up: Original", "spec": "do a + append",
+            "parentDispatchId": dispatch["id"]})
+        self.assertEqual(follow["deps"], [task["id"]])
+        self.assertEqual(follow["followupOfTaskId"], task["id"])
+        self.assertEqual(follow["status"], "pending")
+        ready = [t["id"] for t in self.store.ready_tasks(run["id"])]
+        self.assertEqual(ready, [follow["id"]])
+        blocked = self.store.update_task_status(follow["id"], {"status": "blocked"})
+        self.assertEqual(blocked["status"], "blocked")
+        note_disp = self.store.add_task(run["id"], {"title": "n"})
+        d2 = self.store.create_dispatch(note_disp["id"])
+        noted = self.store.append_dispatch_note(d2["id"], "progress")
+        self.assertEqual(noted["notes"][-1]["text"], "progress")
+
+
 if __name__ == "__main__":
     unittest.main()
