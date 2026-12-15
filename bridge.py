@@ -2979,6 +2979,24 @@ def _validate_message_selection(run, body):
     if not any(key in body for key in (
             "providerId", "provider", "model", "effort", "permissionMode")):
         return
+    route = orchestration_module.parse_message_route(body)
+    if route:
+        resolved = ORCHESTRATION.resolve_message_route(
+            run["id"], route, require_match=True)
+        normalized_provider = ""
+        for target in resolved.get("targets") or []:
+            dispatch = ORCHESTRATION._dispatch(target.get("id") or "")
+            task = ORCHESTRATION._task(
+                (dispatch or {}).get("taskId") or "")
+            if not dispatch or not task:
+                raise orchestration_module.OrchestrationError(
+                    "task not found", "not_found", 404)
+            selection = _transition_selection(dispatch, run, task, body)
+            normalized_provider = selection.get("providerId") or ""
+        if any(key in body for key in ("providerId", "provider")):
+            body["providerId"] = normalized_provider
+        body.pop("provider", None)
+        return
     target, target_type, dispatch = ORCHESTRATION._queue_target(run, body)
     if target_type == "worker":
         task = ORCHESTRATION._task((dispatch or {}).get("taskId") or "")
@@ -5491,7 +5509,7 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
     if not run or not dispatch or dispatch.get("runId") != run_id:
         return {"error": "target dispatch not found", "code": "target_not_found",
                 "status": 404}
-    if dispatch.get("status") in orchestration_module.DISPATCH_ACTIVE:
+    if ORCHESTRATION.dispatch_is_live(target_dispatch_id):
         return {"waiting": True}
     if dispatch.get("status") == "superseded":
         pending = ORCHESTRATION.pending_queue_messages(
@@ -5721,39 +5739,8 @@ def _resume_worker_queue_deliveries(run_id, base_url=""):
                 pass
 
 
-def _send_orchestration_message(run_id, body, base_url="", created_by="user"):
-    """Unified queue/immediate/interrupt send used by browser and CLI."""
-    body = dict(body or {})
-    run = ORCHESTRATION._run(run_id)
-    if not run:
-        return 404, {"error": "run not found", "code": "not_found"}
-    if "mode" not in body and "deliveryMode" not in body:
-        body["mode"] = "interrupt" if body.get("interrupt") else "immediate"
-    if not body.get("createdBy"):
-        body["createdBy"] = created_by
-    try:
-        _validate_provider_fields(body, "providerId", "provider")
-        _validate_message_selection(run, body)
-    except orchestration_module.OrchestrationError as exc:
-        return exc.status, {"error": str(exc), "code": exc.code}
-    try:
-        message = ORCHESTRATION.enqueue_message(run_id, body)
-    except orchestration_module.OrchestrationError as exc:
-        return exc.status, {"error": str(exc), "code": exc.code}
-    if message.get("replayed"):
-        if (message.get("target") == "coordinator" and
-                message.get("status") == "queued"):
-            if run.get("status") == "done":
-                ORCHESTRATION.set_coordinator(
-                    run_id, auto=True, status="running")
-            _spawn_coordinator_thread(run_id)
-        status = 200
-        return status, {
-            "ok": True, "action": "replayed", "idempotent": True,
-            "message": message, "queueMessage": message,
-            "target": message.get("target"), "mode": message.get("mode"),
-            "status": message.get("status"),
-        }
+def _deliver_enqueued_message(run_id, run, message, base_url=""):
+    """Deliver one persisted queue message through the P2-4 state machine."""
     target = message.get("target") or "coordinator"
     mode = message.get("mode") or "immediate"
     message_id = message["id"]
@@ -5825,7 +5812,7 @@ def _send_orchestration_message(run_id, body, base_url="", created_by="user"):
             "target": target, "mode": mode, "status": "delivered",
         })
         return code, payload
-    if dispatch.get("status") in orchestration_module.DISPATCH_ACTIVE:
+    if ORCHESTRATION.dispatch_is_live(target):
         return 202, {
             "ok": True, "action": "queued", "delivered": False,
             "deferred": True, "message": message, "queueMessage": message,
@@ -5873,16 +5860,299 @@ def _send_orchestration_message(run_id, body, base_url="", created_by="user"):
     }
 
 
-def _queue_list_response(run_id, target="", status=""):
+def _send_routed_orchestration_messages(run_id, run, body, route,
+                                        base_url="", created_by="user"):
+    try:
+        _validate_provider_fields(body, "providerId", "provider")
+        _validate_message_selection(run, body)
+        batch = ORCHESTRATION.enqueue_routed_messages(run_id, body)
+    except orchestration_module.OrchestrationError as exc:
+        payload = _orchestration_error_payload(exc)
+        if isinstance(exc.details, dict) and exc.details.get("route"):
+            payload["route"] = dict(exc.details["route"])
+        return exc.status, payload
+    route_info = dict(batch.get("route") or {})
+    route_info["selector"] = route_info.get("selector") or route.get("selector") or ""
+    messages = list(batch.get("messages") or [])
+    deliveries = []
+    if batch.get("replayed"):
+        for message in messages:
+            deliveries.append({
+                "target": message.get("target"),
+                "dispatchId": (
+                    message.get("target")
+                    if message.get("targetType") == "worker" else ""),
+                "messageId": message.get("id"),
+                "message": message,
+                "status": message.get("status"),
+                "mode": message.get("mode"),
+                "replayed": True,
+            })
+        payload = {
+            "ok": True,
+            "action": "replayed",
+            "idempotent": True,
+            "runId": run_id,
+            "route": route_info,
+            "broadcastId": batch.get("broadcastId") or "",
+            "messages": messages,
+            "queueMessages": messages,
+            "deliveries": deliveries,
+            "count": len(messages),
+            "status": "replayed",
+        }
+        if len(messages) == 1:
+            payload.update({
+                "message": messages[0],
+                "queueMessage": messages[0],
+                "target": messages[0].get("target"),
+                "mode": messages[0].get("mode"),
+            })
+        payload["unreadCount"] = ORCHESTRATION.unread_counts(
+            run_id).get("unreadCount", 0)
+        return 200, payload
+    for message in messages:
+        code, result = _deliver_enqueued_message(
+            run_id, run, message, base_url=base_url)
+        current = (
+            result.get("message") or
+            ORCHESTRATION.get_queue_message(run_id, message["id"]))
+        delivery = {
+            "target": message.get("target"),
+            "dispatchId": (
+                message.get("target")
+                if message.get("targetType") == "worker" else ""),
+            "messageId": message.get("id"),
+            "message": current,
+            "status": current.get("status"),
+            "mode": message.get("mode"),
+            "httpStatus": int(code),
+            "ok": code < 400,
+            "action": result.get("action") or "",
+            "deferred": bool(result.get("deferred")),
+            "deliveryBoundary": (
+                result.get("deliveryBoundary") or
+                current.get("deliveryBoundary") or ""),
+        }
+        for key in (
+                "task", "dispatch", "error", "failedStage", "code",
+                "activeDispatches"):
+            if key in result and result.get(key) not in (None, ""):
+                delivery[key] = result.get(key)
+        deliveries.append(delivery)
+    messages = [
+        ORCHESTRATION.get_queue_message(run_id, message["id"]) or message
+        for message in messages]
+    successes = [row for row in deliveries if row.get("ok")]
+    failures = [row for row in deliveries if not row.get("ok")]
+    if not successes:
+        first = failures[0] if failures else {}
+        payload = {
+            "ok": False,
+            "error": first.get("error") or "routed delivery failed",
+            "code": first.get("code") or "worker_delivery_failed",
+            "runId": run_id,
+            "route": route_info,
+            "broadcastId": batch.get("broadcastId") or "",
+            "messages": messages,
+            "queueMessages": messages,
+            "deliveries": deliveries,
+            "count": len(messages),
+        }
+        return int(first.get("httpStatus") or 502), payload
+    statuses = {row.get("status") or "" for row in deliveries}
+    if len(messages) == 1:
+        first = deliveries[0]
+        payload = dict(first)
+        payload.update({
+            "ok": True,
+            "runId": run_id,
+            "route": route_info,
+            "messages": messages,
+            "queueMessages": messages,
+            "deliveries": deliveries,
+            "count": 1,
+            "message": first.get("message"),
+            "queueMessage": first.get("message"),
+            "target": first.get("target"),
+            "mode": first.get("mode"),
+        })
+    else:
+        all_queued = statuses == {"queued"}
+        payload = {
+            "ok": True,
+            "action": "broadcast_queued" if all_queued else "broadcast_routed",
+            "runId": run_id,
+            "route": route_info,
+            "broadcastId": batch.get("broadcastId") or "",
+            "messages": messages,
+            "queueMessages": messages,
+            "deliveries": deliveries,
+            "count": len(messages),
+            "status": next(iter(statuses)) if len(statuses) == 1 else "mixed",
+            "delivered": all(
+                row.get("status") == "delivered" for row in deliveries),
+        }
+    if failures:
+        payload["partialFailures"] = len(failures)
+    payload["unreadCount"] = ORCHESTRATION.unread_counts(
+        run_id).get("unreadCount", 0)
+    success_codes = [int(row.get("httpStatus") or 200) for row in deliveries
+                     if row.get("ok")]
+    if len(messages) > 1:
+        status = 202 if 202 in success_codes else (
+            201 if 201 in success_codes else
+            (success_codes[0] if success_codes else 200))
+    else:
+        status = 201 if 201 in success_codes else (
+            202 if 202 in success_codes else
+            (success_codes[0] if success_codes else 200))
+    return status, payload
+
+
+def _send_orchestration_message(run_id, body, base_url="", created_by="user"):
+    """Unified queue/immediate/interrupt send used by browser and CLI."""
+    body = dict(body or {})
+    run = ORCHESTRATION._run(run_id)
+    if not run:
+        return 404, {"error": "run not found", "code": "not_found"}
+    if "target" not in body and body.get("to") not in (None, ""):
+        body["target"] = body.get("to")
+    if "mode" not in body and "deliveryMode" not in body:
+        body["mode"] = "interrupt" if body.get("interrupt") else "immediate"
+    if not body.get("createdBy"):
+        body["createdBy"] = created_by
+    try:
+        route = orchestration_module.parse_message_route(body)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, _orchestration_error_payload(exc)
+    if route:
+        return _send_routed_orchestration_messages(
+            run_id, run, body, route, base_url=base_url,
+            created_by=created_by)
+    try:
+        _validate_provider_fields(body, "providerId", "provider")
+        _validate_message_selection(run, body)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, _orchestration_error_payload(exc)
+    try:
+        message = ORCHESTRATION.enqueue_message(run_id, body)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, _orchestration_error_payload(exc)
+    if message.get("replayed"):
+        if (message.get("target") == "coordinator" and
+                message.get("status") == "queued"):
+            if run.get("status") == "done":
+                ORCHESTRATION.set_coordinator(
+                    run_id, auto=True, status="running")
+            _spawn_coordinator_thread(run_id)
+        return 200, {
+            "ok": True, "action": "replayed", "idempotent": True,
+            "message": message, "queueMessage": message,
+            "target": message.get("target"), "mode": message.get("mode"),
+            "status": message.get("status"),
+        }
+    return _deliver_enqueued_message(
+        run_id, run, message, base_url=base_url)
+
+
+def _queue_list_response(run_id, target="", status="", thread_id="",
+                         unread=None, priority=""):
     run = ORCHESTRATION._run(run_id)
     if not run:
         return 404, {"error": "run not found", "code": "not_found"}
     try:
-        queue = ORCHESTRATION.list_queue(run_id, target=target, status=status)
+        queue = ORCHESTRATION.list_queue(
+            run_id, target=target, status=status, thread_id=thread_id,
+            unread=unread, priority=priority)
+        counts = ORCHESTRATION.unread_counts(
+            run_id, thread_id=thread_id)
     except orchestration_module.OrchestrationError as exc:
-        return exc.status, {"error": str(exc), "code": exc.code}
-    return 200, {"ok": True, "runId": run_id, "queue": queue,
-                 "count": len(queue)}
+        return exc.status, _orchestration_error_payload(exc)
+    return 200, {
+        "ok": True,
+        "runId": run_id,
+        "queue": queue,
+        "count": len(queue),
+        "unreadCount": counts.get("unreadCount", 0),
+        "filters": {
+            "target": str(target or ""),
+            "status": str(status or ""),
+            "threadId": str(thread_id or ""),
+            "unread": unread,
+            "priority": str(priority or ""),
+        },
+    }
+
+
+def _query_unread_filter(qs):
+    if "unread" in qs:
+        return (qs.get("unread") or [""])[0]
+    if "unreadOnly" in qs:
+        return (qs.get("unreadOnly") or [""])[0]
+    return None
+
+
+def _mailbox_response(run_id, target="", status="", thread_id="",
+                      unread=None, priority=""):
+    try:
+        payload = ORCHESTRATION.list_mailbox(
+            run_id, target=target, status=status, thread_id=thread_id,
+            unread=unread, priority=priority)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, _orchestration_error_payload(exc)
+    return 200, payload
+
+
+def _mark_read_response(run_id, body, actor=""):
+    body = body if isinstance(body, dict) else {}
+    scope = _text(body.get("scope") or body.get("mode"), 40).lower()
+    try:
+        payload = ORCHESTRATION.mark_messages_read(
+            run_id,
+            message_id=str(
+                body.get("messageId") or body.get("id") or
+                body.get("message") or ""),
+            thread_id=str(
+                body.get("threadId") or body.get("thread") or ""),
+            all_messages=bool(
+                body.get("all") or body.get("allMessages") or
+                scope == "all"),
+            read=body.get("read", True) is not False,
+            actor=actor or _audit_source(body) or "user")
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, _orchestration_error_payload(exc)
+    return 200, payload
+
+
+def _inbox_response(run_id, thread_id="", unread=None, target="",
+                    priority="", status=""):
+    try:
+        snapshot = ORCHESTRATION.snapshot(run_id, include_diff=True)
+        mailbox = ORCHESTRATION.list_mailbox(
+            run_id, target=target, status=status, thread_id=thread_id,
+            unread=unread, priority=priority)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, _orchestration_error_payload(exc)
+    snapshot["mailbox"] = mailbox["messages"]
+    snapshot["unreadCount"] = mailbox["unreadCount"]
+    snapshot["filteredUnreadCount"] = mailbox["filteredUnreadCount"]
+    snapshot["threads"] = mailbox["threads"]
+    snapshot["mailboxFilters"] = mailbox["filters"]
+    has_filter = bool(
+        str(thread_id or "").strip() or
+        unread is not None or str(target or "").strip() or
+        str(priority or "").strip() or str(status or "").strip())
+    if has_filter:
+        snapshot["notifications"] = snapshot.get("messages") or []
+        snapshot["queue"] = mailbox["messages"]
+        snapshot["messages"] = mailbox["messages"]
+        try:
+            snapshot["filteredNotifications"] = ORCHESTRATION.list_messages(
+                run_id, thread_id=thread_id, unread=unread)
+        except orchestration_module.OrchestrationError as exc:
+            return exc.status, _orchestration_error_payload(exc)
+    return 200, snapshot
 
 
 def _queue_action_response(run_id, message_id, action, body, base_url=""):
@@ -5926,7 +6196,7 @@ def _queue_action_response(run_id, message_id, action, body, base_url=""):
     if not dispatch or dispatch.get("runId") != run_id:
         return 404, {"error": "target dispatch not found",
                      "code": "target_not_found"}
-    if dispatch.get("status") in orchestration_module.DISPATCH_ACTIVE:
+    if ORCHESTRATION.dispatch_is_live(target):
         return 202, {
             "ok": True, "action": "send_now_deferred", "delivered": False,
             "deferred": True, "message": message, "queueMessage": message,
@@ -6527,6 +6797,8 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
             "\n".join(
                 "- " + str(row.get("id") or "") +
                 " · mode=" + str(row.get("mode") or "") +
+                " · priority=" + str(row.get("priority") or "normal") +
+                " · thread=" + str(row.get("threadId") or "") +
                 " · createdBy=" + str(row.get("createdBy") or "") +
                 "：\n  " + str(row.get("text") or "").replace("\n", "\n  ")
                 for row in delivered) + "\n\n"
@@ -6553,11 +6825,15 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "  python3 " + cli + " task-list [--ready] [--brief]\n"
         "  python3 " + cli + " task-update --task <taskId> [--status pending|ready|failed|blocked] [--result 文本] [--note 备注]\n"
         "  python3 " + cli + " request-show --id <requestId>\n"
+        "  python3 " + cli + " run-list [--removed]\n"
         "  python3 " + cli + " run-current\n"
+        "  python3 " + cli + " run-use <runId>\n"
         "  python3 " + cli + " run-update [--provider <id> --model <name> --effort <level>]"
         " [--coordinator-provider <id> --coordinator-model <name> --coordinator-effort <level>]\n"
         "  python3 " + cli + " state\n"
-        "  python3 " + cli + " inbox\n"
+        "  python3 " + cli + " inbox [--thread <threadId>] [--unread]\n"
+        "  python3 " + cli + " mailbox [--thread <threadId>] [--unread] [--priority low|normal|high|urgent]\n"
+        "  python3 " + cli + " mark-read (--message <id> | --thread <threadId> | --all)\n"
         "  python3 " + cli + " task-add --title \"标题\" --spec \"规格与验收\""
         " [--model <name> --effort low|medium|high|xhigh|max]"
         " [--base-branch <branch> --setup-command <cmd>]"
@@ -6586,10 +6862,14 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "  python3 " + cli + " worker-read --dispatch <dispatchId> [--cursor 0] [--limit 40]\n"
         "  python3 " + cli + " send --dispatch <dispatchId> --text \"补充指令\""
         " [--mode queue|immediate|interrupt]"
+        " [--priority low|normal|high|urgent] [--thread <threadId>] [--parent <messageId>]"
         " [--provider <id> --model <name> --effort <level>]\n"
+        "  python3 " + cli + " send --target @all|@idle|@agent:<name>|@worktree:<branch-or-path> --text \"...\""
+        " [--route <selector>] [--mode ...] [--priority ...]\n"
         "    （兼容旧参数 --interrupt；queue/immediate 对运行中 Worker 会等待当前轮次结束，"
         "immediate 也不能无打断注入，结果会如实显示等待状态；interrupt 会先证明停止再重派。）\n"
-        "  python3 " + cli + " queue-list [--target coordinator|<dispatchId>] [--status queued|delivering|delivered|cancelled|failed]\n"
+        "  python3 " + cli + " queue-list [--target coordinator|<dispatchId>] [--status queued|delivering|delivered|cancelled|failed]"
+        " [--thread <threadId>] [--unread] [--priority ...]\n"
         "  python3 " + cli + " queue-edit --message <messageId> --text \"修正后的内容\"\n"
         "  python3 " + cli + " queue-cancel --message <messageId> [--reason \"原因\"]\n"
         "  python3 " + cli + " queue-send-now --message <messageId>\n"
@@ -11507,7 +11787,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not removed:
                     raise orchestration_module.OrchestrationError(
                         "run not found", "not_found", 404)
-                current = ORCHESTRATION.current_run(caller_keys)
+                fallback_id = (
+                    _text(token_run.get("id"), 80)
+                    if token_run and not token_run.get("removed") else "")
+                current = ORCHESTRATION.current_run(
+                    caller_keys, fallback_run_id=fallback_id)
                 reply(200, {"ok": True, "run": removed,
                             "currentRunId": (current or {}).get("id") or ""},
                       cache_run_id=_text(token_run.get("id"), 80))
@@ -11625,7 +11909,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if action == "send":
                 if ("mode" not in body and "deliveryMode" not in body and
-                        "target" not in body and "to" not in body):
+                        "target" not in body and "to" not in body and
+                        "route" not in body and "priority" not in body and
+                        "threadId" not in body and "thread" not in body and
+                        "parentMessageId" not in body):
                     code, payload = _send_to_worker(
                         run_id, body, self.base_url())
                 else:
@@ -11637,7 +11924,11 @@ class Handler(BaseHTTPRequestHandler):
             if action == "queue-list":
                 code, payload = _queue_list_response(
                     run_id, target=str(body.get("target") or ""),
-                    status=str(body.get("status") or ""))
+                    status=str(body.get("status") or ""),
+                    thread_id=str(
+                        body.get("threadId") or body.get("thread") or ""),
+                    unread=body.get("unread"),
+                    priority=str(body.get("priority") or ""))
                 reply(code, payload)
                 return
             if action in ("queue-edit", "queue-cancel", "queue-send-now"):
@@ -11662,10 +11953,36 @@ class Handler(BaseHTTPRequestHandler):
                     ORCHESTRATION.snapshot(run_id, include_diff=False),
                     _orchestration_secret_values(run_id)))
                 return
+            if action == "mailbox":
+                code, payload = _mailbox_response(
+                    run_id,
+                    target=str(body.get("target") or ""),
+                    status=str(body.get("status") or ""),
+                    thread_id=str(
+                        body.get("threadId") or body.get("thread") or ""),
+                    unread=body.get("unread"),
+                    priority=str(body.get("priority") or ""))
+                reply(code, _redact_secrets(
+                    payload, _orchestration_secret_values(run_id)))
+                return
+            if action in ("mark-read", "mark_read"):
+                code, payload = _mark_read_response(
+                    run_id, body,
+                    actor=_audit_source(body) or explicit_handle or token_key)
+                reply(code, _redact_secrets(
+                    payload, _orchestration_secret_values(run_id)))
+                return
             if action == "inbox":
-                snap = ORCHESTRATION.snapshot(run_id, include_diff=True)
+                code, payload = _inbox_response(
+                    run_id,
+                    thread_id=str(
+                        body.get("threadId") or body.get("thread") or ""),
+                    unread=body.get("unread"),
+                    target=str(body.get("target") or ""),
+                    priority=str(body.get("priority") or ""),
+                    status=str(body.get("status") or ""))
                 self.send_json(_redact_secrets(
-                    snap, _orchestration_secret_values(run_id)))
+                    payload, _orchestration_secret_values(run_id)), code)
                 return
             if action in ("handoff-list", "handoff-show", "history-search"):
                 if action == "handoff-list":
@@ -12192,6 +12509,26 @@ class Handler(BaseHTTPRequestHandler):
                         run_id, body, self.base_url(), created_by="user")
                     self.send_json(payload, code)
                     return
+                if ((len(parts) == 4 and parts[3] in ("mark-read", "read")) or
+                        (len(parts) == 5 and parts[3] == "mailbox" and
+                         parts[4] == "mark-read") or
+                        (len(parts) == 5 and parts[3] == "messages" and
+                         parts[4] == "mark-read")):
+                    code, payload = _mark_read_response(
+                        run_id, body, actor=_audit_source(body) or "user")
+                    self.send_json(_redact_secrets(
+                        payload, _orchestration_secret_values(run_id)), code)
+                    return
+                if (len(parts) == 6 and parts[3] == "messages" and
+                        parts[5] == "read"):
+                    read_body = dict(body)
+                    read_body["messageId"] = parts[4]
+                    code, payload = _mark_read_response(
+                        run_id, read_body,
+                        actor=_audit_source(body) or "user")
+                    self.send_json(_redact_secrets(
+                        payload, _orchestration_secret_values(run_id)), code)
+                    return
                 if (len(parts) == 6 and parts[3] == "queue" and
                         parts[5] in ("send-now", "edit", "cancel")):
                     action = parts[5]
@@ -12211,7 +12548,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if len(parts) == 4 and parts[3] == "messages":
                     if any(key in body for key in (
-                            "target", "to", "mode", "deliveryMode")):
+                            "target", "to", "mode", "deliveryMode",
+                            "route", "routes")):
                         code, payload = _send_orchestration_message(
                             run_id, body, self.base_url(), created_by="user")
                         self.send_json(payload, code)
@@ -13086,8 +13424,38 @@ class Handler(BaseHTTPRequestHandler):
                 code, payload = _queue_list_response(
                     parts[2],
                     target=(qs.get("target") or [""])[0],
-                    status=(qs.get("status") or [""])[0])
-                self.send_json(payload, code)
+                    status=(qs.get("status") or [""])[0],
+                    thread_id=(
+                        qs.get("threadId") or qs.get("thread") or [""])[0],
+                    unread=_query_unread_filter(qs),
+                    priority=(qs.get("priority") or [""])[0])
+                self.send_json(_redact_secrets(
+                    payload, _orchestration_secret_values(parts[2])), code)
+                return
+            if (len(parts) == 4 and parts[1] == "runs" and
+                    parts[3] in ("mailbox", "inbox")):
+                if parts[3] == "mailbox":
+                    code, payload = _mailbox_response(
+                        parts[2],
+                        target=(qs.get("target") or [""])[0],
+                        status=(qs.get("status") or [""])[0],
+                        thread_id=(
+                            qs.get("threadId") or qs.get("thread") or
+                            [""])[0],
+                        unread=_query_unread_filter(qs),
+                        priority=(qs.get("priority") or [""])[0])
+                else:
+                    code, payload = _inbox_response(
+                        parts[2],
+                        thread_id=(
+                            qs.get("threadId") or qs.get("thread") or
+                            [""])[0],
+                        unread=_query_unread_filter(qs),
+                        target=(qs.get("target") or [""])[0],
+                        priority=(qs.get("priority") or [""])[0],
+                        status=(qs.get("status") or [""])[0])
+                self.send_json(_redact_secrets(
+                    payload, _orchestration_secret_values(parts[2])), code)
                 return
             if (len(parts) == 4 and parts[1] == "runs" and
                     parts[3] == "handoffs"):

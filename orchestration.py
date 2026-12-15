@@ -38,6 +38,10 @@ TASK_STATUSES = ("pending", "ready", "dispatched", "review", "racing",
                  "done", "failed", "blocked")
 DISPATCH_ACTIVE = ("queued", "starting", "running")
 DISPATCH_TERMINAL = ("completed", "failed", "stopped", "superseded")
+DISPATCH_LIVE = ("queued", "starting", "running", "idle", "waiting",
+                 "waiting_input", "waiting_approval")
+DISPATCH_IDLE = ("queued", "idle", "waiting", "waiting_input",
+                 "waiting_approval")
 PERMISSION_MODES = ("supervised", "auto-edits", "auto", "full")
 PERMISSION_MODE_RANK = {mode: rank for rank, mode in enumerate(PERMISSION_MODES)}
 DEFAULT_PERMISSION_MODE = "auto-edits"
@@ -46,6 +50,11 @@ DEFAULT_GATE_KIND = "question"
 MESSAGE_MODES = ("queue", "immediate", "interrupt")
 MESSAGE_STATUSES = ("queued", "delivering", "delivered", "cancelled", "failed")
 MESSAGE_ACTIVE_STATUSES = ("queued", "delivering")
+MESSAGE_PRIORITIES = ("low", "normal", "high", "urgent")
+MESSAGE_PRIORITY_RANK = {
+    "low": 0, "normal": 1, "high": 2, "urgent": 3,
+}
+DEFAULT_MESSAGE_PRIORITY = "normal"
 EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
 SETUP_MODES = ("run", "inherit", "skip")
 WORKTREE_MODES = ("new-top-level", "new-child", "reuse", "folder")
@@ -75,10 +84,11 @@ REMOTE_SYNC_FIELDS = (
 
 
 class OrchestrationError(RuntimeError):
-    def __init__(self, message, code="bad_request", status=400):
+    def __init__(self, message, code="bad_request", status=400, details=None):
         super().__init__(message)
         self.code = code
         self.status = status
+        self.details = dict(details or {}) if isinstance(details, dict) else {}
 
 
 def _now():
@@ -139,6 +149,151 @@ def _validate_message_status(value):
             "status must be one of: " + ", ".join(MESSAGE_STATUSES),
             "bad_status", 400)
     return status
+
+
+def _validate_message_priority(value, default=DEFAULT_MESSAGE_PRIORITY):
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise OrchestrationError(
+            "priority must be one of: " + ", ".join(MESSAGE_PRIORITIES),
+            "bad_priority", 400)
+    priority = value.strip().lower()
+    if not priority:
+        return default
+    if priority not in MESSAGE_PRIORITY_RANK:
+        raise OrchestrationError(
+            "priority must be one of: " + ", ".join(MESSAGE_PRIORITIES),
+            "bad_priority", 400)
+    return priority
+
+
+def _message_priority_rank(value):
+    priority = _text(value, 20).lower()
+    return MESSAGE_PRIORITY_RANK.get(priority, MESSAGE_PRIORITY_RANK[
+        DEFAULT_MESSAGE_PRIORITY])
+
+
+def _optional_bool_filter(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return value
+    text = _text(value, 20).lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    raise OrchestrationError(
+        "unread filter must be true or false", "bad_unread_filter", 400)
+
+
+def _path_key(value):
+    text = _text(value, 500)
+    if not text:
+        return ""
+    return os.path.normpath(os.path.expanduser(text)).rstrip("/") or "/"
+
+
+def parse_message_route(body):
+    """Return a normalized route spec, or None for a direct target.
+
+    Selectors may be passed as ``route`` (string or object) or as a
+    ``target``/``to`` value using the ``@all`` syntax.
+    """
+    body = body if isinstance(body, dict) else {}
+    explicit = "route" in body
+    raw = body.get("route") if explicit else (
+        body.get("target") if "target" in body else body.get("to"))
+    if not explicit:
+        if not isinstance(raw, str):
+            return None
+        candidate = raw.strip()
+        lowered = candidate.lower()
+        if not (candidate.startswith("@") or
+                lowered in ("all", "idle") or
+                lowered.startswith(("agent:", "worktree:"))):
+            return None
+    if isinstance(raw, str):
+        value = raw.strip()
+        if not value:
+            raise OrchestrationError(
+                "route cannot be empty", "bad_route", 400)
+        lowered = value.lower()
+        if lowered in ("@all", "all"):
+            return {"kind": "all", "value": "", "selector": "@all"}
+        if lowered in ("@idle", "idle"):
+            return {"kind": "idle", "value": "", "selector": "@idle"}
+        for prefix in ("@agent:", "agent:"):
+            if lowered.startswith(prefix):
+                name = value[len(prefix):].strip()
+                if not name:
+                    raise OrchestrationError(
+                        "@agent requires a worker name",
+                        "bad_route", 400)
+                return {
+                    "kind": "agent", "value": name,
+                    "selector": "@agent:" + name,
+                }
+        for prefix in ("@worktree:", "worktree:"):
+            if lowered.startswith(prefix):
+                selector = value[len(prefix):].strip()
+                if not selector:
+                    raise OrchestrationError(
+                        "@worktree requires a branch or path",
+                        "bad_route", 400)
+                return {
+                    "kind": "worktree", "value": selector,
+                    "selector": "@worktree:" + selector,
+                }
+        raise OrchestrationError(
+            "route must be @all, @idle, @agent:<name>, or "
+            "@worktree:<branch-or-path>", "bad_route", 400)
+    if not isinstance(raw, dict):
+        raise OrchestrationError("route must be a string or object",
+                                 "bad_route", 400)
+    kind = _text(
+        raw.get("kind") or raw.get("type") or raw.get("mode"), 40).lower()
+    selector_value = _text(
+        raw.get("value") or raw.get("selector") or raw.get("target"), 500)
+    if not kind:
+        if any(key in raw for key in ("agent", "agentName")):
+            kind = "agent"
+        elif any(key in raw for key in ("worktree", "branch", "path")):
+            kind = "worktree"
+        else:
+            nested_selector = raw.get("selector") or raw.get("target")
+            if isinstance(nested_selector, str) and nested_selector.strip():
+                return parse_message_route({"route": nested_selector})
+    if kind in ("all", "@all"):
+        return {"kind": "all", "value": "", "selector": "@all"}
+    if kind in ("idle", "@idle"):
+        return {"kind": "idle", "value": "", "selector": "@idle"}
+    if kind in ("agent", "@agent"):
+        name = _text(
+            raw.get("agent") or raw.get("agentName") or
+            raw.get("name") or selector_value, 80)
+        if not name:
+            raise OrchestrationError(
+                "@agent requires a worker name", "bad_route", 400)
+        return {
+            "kind": "agent", "value": name,
+            "selector": "@agent:" + name,
+        }
+    if kind in ("worktree", "@worktree"):
+        selector = _text(
+            raw.get("worktree") or raw.get("branch") or raw.get("path") or
+            selector_value, 500)
+        if not selector:
+            raise OrchestrationError(
+                "@worktree requires a branch or path", "bad_route", 400)
+        return {
+            "kind": "worktree", "value": selector,
+            "selector": "@worktree:" + selector,
+        }
+    raise OrchestrationError(
+        "route must be @all, @idle, @agent:<name>, or "
+        "@worktree:<branch-or-path>", "bad_route", 400)
 
 
 def _validate_model(value):
@@ -409,7 +564,9 @@ def _message_defaults():
     return {
         "runId": "", "taskId": "", "dispatchId": "", "type": "system",
         "subject": "", "body": "", "createdAt": "", "read": False,
-        "source": "",
+        "readAt": "", "readBy": "", "source": "",
+        "priority": DEFAULT_MESSAGE_PRIORITY,
+        "threadId": "", "parentMessageId": "",
     }
 
 
@@ -555,6 +712,15 @@ class OrchestrationStore:
         if not isinstance(message, dict):
             return False
         changed = _fill_defaults(message, _message_defaults())
+        priority = _text(message.get("priority"), 20).lower()
+        if priority not in MESSAGE_PRIORITY_RANK:
+            priority = DEFAULT_MESSAGE_PRIORITY
+        if message.get("priority") != priority:
+            message["priority"] = priority
+            changed = True
+        if not isinstance(message.get("read"), bool):
+            message["read"] = bool(message.get("read"))
+            changed = True
         changed = self._normalize_source(message) or changed
         return changed
 
@@ -701,14 +867,20 @@ class OrchestrationStore:
             return [handoff.compact(row) for row in rows]
 
     def _message(self, run_id, task_id="", dispatch_id="", kind="system",
-                 subject="", body="", source=""):
+                 subject="", body="", source="", priority=DEFAULT_MESSAGE_PRIORITY,
+                 thread_id="", parent_message_id=""):
+        message_id = _mid("omsg")
         msg = {
-            "id": _mid("omsg"), "runId": run_id, "taskId": task_id,
+            "id": message_id, "runId": run_id, "taskId": task_id,
             "dispatchId": dispatch_id, "type": kind,
             "subject": _text(subject, 300), "body": _text(body, MAX_TEXT),
             "createdAt": _now(), "read": False,
+            "readAt": "", "readBy": "",
             "source": _text(source, 160) or "system",
             "from": _text(source, 160) or "system",
+            "priority": _validate_message_priority(priority),
+            "threadId": _text(thread_id, 80) or message_id,
+            "parentMessageId": _text(parent_message_id, 80),
         }
         self.data["messages"].append(msg)
         return msg
@@ -2581,26 +2753,218 @@ class OrchestrationStore:
             return self.public_task(task)
 
     # -------------------------------------------------------------- messages
+    @staticmethod
+    def _thread_identity(row):
+        row = row or {}
+        return _text(
+            row.get("threadId") or row.get("thread_id") or row.get("id"), 80)
+
+    def _find_message_in_run_locked(self, run, message_id):
+        wanted = _text(message_id, 80)
+        if not wanted:
+            return None, ""
+        for row in self._message_queue_rows(run):
+            if row.get("id") == wanted:
+                return row, "queue"
+        for row in self.data.get("messages", []):
+            if row.get("runId") == run.get("id") and row.get("id") == wanted:
+                return row, "message"
+        return None, ""
+
+    def _resolve_thread_locked(self, run, body):
+        body = body if isinstance(body, dict) else {}
+        parent_id = _text(
+            body.get("parentMessageId") or body.get("parentMessage") or
+            body.get("replyTo"), 80)
+        parent = None
+        parent_thread = ""
+        if parent_id:
+            parent, _ = self._find_message_in_run_locked(run, parent_id)
+            if not parent:
+                raise OrchestrationError(
+                    "parent message not found in this run",
+                    "parent_not_found", 404)
+            parent_thread = self._thread_identity(parent)
+        provided_thread = _text(
+            body.get("threadId") or body.get("thread"), 80)
+        if provided_thread and parent_thread and provided_thread != parent_thread:
+            raise OrchestrationError(
+                "threadId does not match the parent message thread",
+                "thread_mismatch", 409,
+                {"threadId": provided_thread,
+                 "parentThreadId": parent_thread})
+        return provided_thread or parent_thread, parent_id
+
+    def _dispatch_is_live_locked(self, dispatch):
+        if not dispatch or dispatch.get("removed"):
+            return False
+        if dispatch.get("released") or dispatch.get("releasedAt"):
+            return False
+        status = _text(dispatch.get("status"), 40).lower()
+        if not status or status in DISPATCH_TERMINAL:
+            return False
+        if status in ("released", "archived", "cancelled", "canceled"):
+            return False
+        return True
+
+    def _dispatch_is_idle_locked(self, run, dispatch):
+        if not self._dispatch_is_live_locked(dispatch):
+            return False
+        status = _text(dispatch.get("status"), 40).lower()
+        if status in DISPATCH_IDLE or bool(dispatch.get("idle")):
+            return True
+        if dispatch.get("waitingOnHuman") or dispatch.get("waitingForInput"):
+            return True
+        worker_state = _text(
+            dispatch.get("workerState") or dispatch.get("activity"), 40).lower()
+        if worker_state in ("idle", "waiting", "waiting_input",
+                            "waiting_approval"):
+            return True
+        remote_status = _text(dispatch.get("remoteStatus"), 40).lower()
+        if remote_status in ("queued", "idle", "waiting", "waiting_input",
+                             "waiting_approval"):
+            return True
+        task = self._task(dispatch.get("taskId") or "")
+        if task and task.get("gateOpen"):
+            return True
+        for gate in self.data.get("gates", []):
+            if gate.get("runId") != run.get("id") or gate.get("status") != "open":
+                continue
+            if gate.get("taskId") != dispatch.get("taskId"):
+                continue
+            gate_dispatch = _text(gate.get("dispatchId"), 80)
+            if not gate_dispatch or gate_dispatch == dispatch.get("id"):
+                return True
+        return False
+
+    @staticmethod
+    def _branch_key(value):
+        branch = _text(value, 200)
+        if branch.startswith("refs/heads/"):
+            return branch[len("refs/heads/"):]
+        return branch
+
+    def _dispatch_matches_worktree(self, dispatch, selector):
+        wanted_branch = self._branch_key(selector)
+        for key in ("branch", "reuseBranch"):
+            branch = self._branch_key(dispatch.get(key))
+            if branch and branch == wanted_branch:
+                return True
+        wanted_path = _path_key(selector)
+        if not wanted_path:
+            return False
+        for key in ("worktree", "requestedWorktree"):
+            path = _path_key(dispatch.get(key))
+            if path and path == wanted_path:
+                return True
+        return False
+
+    def _resolve_route_locked(self, run, route):
+        candidates = [
+            row for row in self.data.get("dispatches", [])
+            if row.get("runId") == run.get("id") and not row.get("removed")]
+        kind = route.get("kind")
+        value = _text(route.get("value"), 500)
+        matched = []
+        excluded = []
+        for dispatch in candidates:
+            live = self._dispatch_is_live_locked(dispatch)
+            if kind == "all":
+                ok = live
+            elif kind == "idle":
+                ok = self._dispatch_is_idle_locked(run, dispatch)
+            elif kind == "agent":
+                ok = bool(
+                    live and
+                    _text(dispatch.get("agentName"), 80).casefold() ==
+                    value.casefold())
+            elif kind == "worktree":
+                ok = bool(
+                    live and self._dispatch_matches_worktree(dispatch, value))
+            else:
+                ok = False
+            if ok:
+                matched.append(dispatch)
+            elif kind == "all" and live is False:
+                excluded.append(dispatch)
+        return {
+            "kind": kind,
+            "selector": route.get("selector") or "",
+            "value": value,
+            "matched": len(matched),
+            "targetIds": [row.get("id") or "" for row in matched],
+            "targetAgentNames": [
+                _text(row.get("agentName"), 80) for row in matched],
+            "targetBranches": [
+                _text(row.get("branch"), 200) for row in matched],
+            "excludedTargetIds": [row.get("id") or "" for row in excluded],
+        }, matched
+
+    def resolve_message_route(self, run_id, route_or_body, require_match=False):
+        try:
+            if isinstance(route_or_body, dict) and any(
+                    key in route_or_body for key in (
+                        "kind", "type", "agent", "agentName", "worktree",
+                        "branch", "path")):
+                route = parse_message_route({"route": route_or_body})
+            elif isinstance(route_or_body, str):
+                route = parse_message_route({"route": route_or_body})
+            else:
+                route = parse_message_route(route_or_body)
+        except OrchestrationError:
+            raise
+        if not route:
+            raise OrchestrationError(
+                "a routing selector is required", "bad_route", 400)
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            info, targets = self._resolve_route_locked(run, route)
+            if require_match and not targets:
+                raise OrchestrationError(
+                    "no live worker matches " + info["selector"],
+                    "route_no_match", 404, {"route": info})
+            info["targets"] = [
+                self.public_dispatch(row) for row in targets]
+            return info
+
     def add_message(self, run_id, body):
         body = body if isinstance(body, dict) else {}
         source = _source_from_body(body)
         with self.lock:
-            if not self._run(run_id):
+            run = self._run(run_id)
+            if not run:
                 raise OrchestrationError("run not found", "not_found", 404)
+            priority = _validate_message_priority(body.get("priority"))
+            thread_id, parent_id = self._resolve_thread_locked(run, body)
             msg = self._message(run_id, _text(body.get("taskId"), 80),
                                 _text(body.get("dispatchId"), 80),
                                 _text(body.get("type"), 40) or "note",
                                 _text(body.get("subject"), 300),
                                 _text(body.get("body"), MAX_TEXT),
-                                source=source or "system")
+                                source=source or "system",
+                                priority=priority, thread_id=thread_id,
+                                parent_message_id=parent_id)
             self._save()
             return self.public_message(msg)
 
-    def list_messages(self, run_id, since=""):
+    def list_messages(self, run_id, since="", thread_id="", unread=None,
+                      include_removed=False):
+        wanted_unread = _optional_bool_filter(unread)
+        wanted_thread = _text(thread_id, 80)
         with self.lock:
+            if not self._run(run_id, include_removed=include_removed):
+                raise OrchestrationError("run not found", "not_found", 404)
             rows = [m for m in self.data["messages"] if m["runId"] == run_id]
         if since:
             rows = [m for m in rows if m["createdAt"] > since or m["id"] == since]
+        if wanted_thread:
+            rows = [
+                m for m in rows
+                if self._thread_identity(m) == wanted_thread]
+        if wanted_unread is not None:
+            rows = [m for m in rows if bool(m.get("read")) != wanted_unread]
         return [self.public_message(row) for row in rows[-200:]]
 
     # --------------------------------------------------------- message queue
@@ -2618,6 +2982,17 @@ class OrchestrationStore:
         out["source"] = source
         out["from"] = source
         out["id"] = _text(out.get("id"), 80)
+        priority = _text(out.get("priority"), 20).lower()
+        out["priority"] = (
+            priority if priority in MESSAGE_PRIORITY_RANK else
+            DEFAULT_MESSAGE_PRIORITY)
+        out["priorityRank"] = _message_priority_rank(out["priority"])
+        out["threadId"] = self._thread_identity(out)
+        out["parentMessageId"] = _text(out.get("parentMessageId"), 80)
+        out["read"] = bool(out.get("read"))
+        out["unread"] = not out["read"]
+        out["readAt"] = _text(out.get("readAt"), 80)
+        out["readBy"] = _text(out.get("readBy"), 160)
         out["target"] = _text(out.get("target"), 80) or "coordinator"
         out["targetType"] = (
             "coordinator" if out["target"] == "coordinator" else
@@ -2640,7 +3015,8 @@ class OrchestrationStore:
                 "deliveryDispatchId", "deliveryTaskId", "deliveryBoundary",
                 "deferredReason", "blockedReason", "originalTarget",
                 "forwardedFromTarget", "forwardedAt", "recoveredAt",
-                "interruptProof", "deliveryNote", "previousMode"):
+                "interruptProof", "deliveryNote", "previousMode",
+                "broadcastId", "routeKind", "routeSelector"):
             value = out.get(key)
             out[key] = value if isinstance(value, (dict, list)) or key == "interruptProof" else _text(value, 300)
         out["error"] = _text(out.get("error") or out.get("deliveryError"), 1000)
@@ -2657,7 +3033,7 @@ class OrchestrationStore:
     def _queue_target(self, run, body):
         dispatch_hint = _text(
             body.get("dispatchId") or body.get("dispatch"), 80)
-        raw = body.get("target")
+        raw = body.get("target") if "target" in body else body.get("to")
         if raw is None or not str(raw).strip():
             raw = dispatch_hint
         if isinstance(raw, bool) or not isinstance(raw, (str, int)):
@@ -2681,6 +3057,10 @@ class OrchestrationStore:
             raise OrchestrationError("target dispatch not found",
                                      "target_not_found", 404)
         return target, "worker", dispatch
+
+    def dispatch_is_live(self, dispatch_id):
+        with self.lock:
+            return self._dispatch_is_live_locked(self._dispatch(dispatch_id))
 
     @staticmethod
     def _queue_mode(body):
@@ -2723,96 +3103,118 @@ class OrchestrationStore:
                 "failed message cannot be " + label,
                 "message_failed", 409)
 
-    def enqueue_message(self, run_id, body):
-        body = body or {}
-        with self.lock:
-            run = self._run(run_id)
-            if not run:
-                raise OrchestrationError("run not found", "not_found", 404)
-            request_id = _text(
-                body.get("requestId") or body.get("idempotencyKey"), 160)
-            if request_id:
-                existing = next(
-                    (row for row in self._message_queue_rows(run)
-                     if row.get("requestId") == request_id), None)
-                if existing:
-                    out = self._public_queue_message(existing)
-                    out["replayed"] = True
-                    return out
-            mode = self._queue_mode(body)
-            text = _verbatim(
-                body.get("text") if "text" in body else body.get("body"))
-            if not text.strip():
-                raise OrchestrationError("text is required", "text_required")
-            target, target_type, dispatch = self._queue_target(run, body)
-            rows = self._message_queue_rows(run)
-            max_order = max([int(row.get("order") or 0) for row in rows] or [0])
-            seq = max(int(run.get("messageQueueSeq") or 0), max_order) + 1
-            run["messageQueueSeq"] = seq
-            now = _now()
-            active = bool(dispatch and
-                          dispatch.get("status") in DISPATCH_ACTIVE)
-            if target_type == "coordinator":
-                boundary = (
-                    "coordinator_turn_interrupt" if mode == "interrupt"
-                    else "coordinator_turn")
-                deferred = (
-                    "等待协调者当前轮结束后处理"
-                    if mode == "queue" and
-                    run.get("coordinatorStatus") in ("working", "waking")
-                    else "")
-            elif mode == "interrupt":
-                boundary = ("worker_stop_proof" if active else "worker_idle")
-                deferred = ""
-            elif active:
-                boundary = "worker_turn_end"
-                deferred = (
-                    "当前 runner 不支持无打断注入，将在当前轮次结束后的续作边界立即投递"
-                    if mode == "immediate" else "等待 Worker 当前轮次自然结束")
-            else:
-                boundary = "worker_idle"
-                deferred = ""
-            message = {
-                "id": _mid("qmsg"),
-                "runId": run_id,
-                "target": target,
-                "targetType": target_type,
-                "targetLabel": (
-                    "coordinator" if target_type == "coordinator" else
-                    _text((dispatch or {}).get("agentName"), 80) or target),
-                "text": text,
-                "mode": mode,
-                "status": "queued",
-                "order": seq,
-                "createdAt": now,
-                "updatedAt": now,
-                "editedAt": "",
-                "createdBy": _text(body.get("createdBy"), 80) or "user",
-                "source": _source_from_body(body),
-                "from": _source_from_body(body),
-                "providerId": _provider_from_body(body),
-                "model": _validate_model(body.get("model")),
-                "effort": _validate_effort(body.get("effort")),
-                "permissionMode": (
-                    _validate_permission_mode(body.get("permissionMode"))
-                    if body.get("permissionMode") not in (None, "") else ""),
-                "handoffTokenBudget": _validate_handoff_budget(
-                    body.get("handoffTokenBudget")),
-                "requestId": request_id,
-                "deliveredAt": "",
-                "deliveryStartedAt": "",
-                "deliveryAction": "",
-                "deliveredToDispatchId": "",
-                "deliveryDispatchId": "",
-                "deliveryTaskId": "",
-                "deliveryBoundary": boundary,
-                "deferredReason": deferred,
-                "blockedReason": "",
-                "error": "",
-                "originalText": text if body.get("editedAt") else "",
-                "keepOpen": False,
-            }
+    def _new_queue_message_locked(self, run, body, target, target_type,
+                                  dispatch, seq, mode, priority, thread_id,
+                                  parent_id, request_id, broadcast_id="",
+                                  route_info=None):
+        text = _verbatim(
+            body.get("text") if "text" in body else body.get("body"))
+        now = _now()
+        active = self._dispatch_is_live_locked(dispatch)
+        if target_type == "coordinator":
+            boundary = (
+                "coordinator_turn_interrupt" if mode == "interrupt"
+                else "coordinator_turn")
+            deferred = (
+                "等待协调者当前轮结束后处理"
+                if mode == "queue" and
+                run.get("coordinatorStatus") in ("working", "waking")
+                else "")
+        elif mode == "interrupt":
+            boundary = ("worker_stop_proof" if active else "worker_idle")
+            deferred = ""
+        elif active:
+            boundary = "worker_turn_end"
+            deferred = (
+                "当前 runner 不支持无打断注入，将在当前轮次结束后的续作边界立即投递"
+                if mode == "immediate" else "等待 Worker 当前轮次自然结束")
+        else:
+            boundary = "worker_idle"
+            deferred = ""
+        if not thread_id:
+            thread_id = _mid("thr")
+        return {
+            "id": _mid("qmsg"),
+            "runId": run["id"],
+            "target": target,
+            "targetType": target_type,
+            "targetLabel": (
+                "coordinator" if target_type == "coordinator" else
+                _text((dispatch or {}).get("agentName"), 80) or target),
+            "text": text,
+            "mode": mode,
+            "status": "queued",
+            "priority": priority,
+            "threadId": thread_id,
+            "parentMessageId": _text(parent_id, 80),
+            "read": False,
+            "readAt": "",
+            "readBy": "",
+            "broadcastId": _text(broadcast_id, 80),
+            "routeKind": _text((route_info or {}).get("kind"), 40),
+            "routeSelector": _text((route_info or {}).get("selector"), 500),
+            "order": seq,
+            "createdAt": now,
+            "updatedAt": now,
+            "editedAt": "",
+            "createdBy": _text(body.get("createdBy"), 80) or "user",
+            "source": _source_from_body(body),
+            "from": _source_from_body(body),
+            "providerId": _provider_from_body(body),
+            "model": _validate_model(body.get("model")),
+            "effort": _validate_effort(body.get("effort")),
+            "permissionMode": (
+                _validate_permission_mode(body.get("permissionMode"))
+                if body.get("permissionMode") not in (None, "") else ""),
+            "handoffTokenBudget": _validate_handoff_budget(
+                body.get("handoffTokenBudget")),
+            "requestId": request_id,
+            "deliveredAt": "",
+            "deliveryStartedAt": "",
+            "deliveryAction": "",
+            "deliveredToDispatchId": "",
+            "deliveryDispatchId": "",
+            "deliveryTaskId": "",
+            "deliveryBoundary": boundary,
+            "deferredReason": deferred,
+            "blockedReason": "",
+            "error": "",
+            "originalText": text if body.get("editedAt") else "",
+            "keepOpen": False,
+        }
+
+    def _enqueue_targets_locked(self, run, body, targets, route_info=None,
+                                replay=False):
+        request_id = _text(
+            body.get("requestId") or body.get("idempotencyKey"), 160)
+        rows = self._message_queue_rows(run)
+        if replay and request_id:
+            existing = [
+                row for row in rows
+                if row.get("requestId") == request_id]
+            if existing:
+                return existing, request_id, True
+        mode = self._queue_mode(body)
+        priority = _validate_message_priority(body.get("priority"))
+        text = _verbatim(
+            body.get("text") if "text" in body else body.get("body"))
+        if not text.strip():
+            raise OrchestrationError("text is required", "text_required")
+        thread_id, parent_id = self._resolve_thread_locked(run, body)
+        if not thread_id:
+            thread_id = _mid("thr")
+        broadcast_id = _mid("bc") if len(targets) > 1 else ""
+        max_order = max([int(row.get("order") or 0) for row in rows] or [0])
+        seq = max(int(run.get("messageQueueSeq") or 0), max_order)
+        created = []
+        for target, target_type, dispatch in targets:
+            seq += 1
+            message = self._new_queue_message_locked(
+                run, body, target, target_type, dispatch, seq, mode,
+                priority, thread_id, parent_id, request_id, broadcast_id,
+                route_info=route_info)
             rows.append(message)
+            created.append(message)
             if target_type == "coordinator":
                 reason = (
                     "queued_message_interrupt" if mode == "interrupt" else
@@ -2820,16 +3222,106 @@ class OrchestrationStore:
                      else "queued_message"))
                 self._append_coordinator_event_locked(
                     run, reason, message["id"],
-                    priority=(mode != "queue"))
-            self._save()
-            out = self._public_queue_message(message)
-            out["replayed"] = False
+                    priority=(mode != "queue"),
+                    message_priority=priority, delivery_mode=mode)
+        run["messageQueueSeq"] = seq
+        return created, request_id, False
+
+    def enqueue_message(self, run_id, body):
+        body = body or {}
+        if parse_message_route(body):
+            batch = self.enqueue_routed_messages(run_id, body)
+            messages = list(batch.get("messages") or [])
+            if len(messages) == 1:
+                out = dict(messages[0])
+                out["replayed"] = bool(batch.get("replayed"))
+                out["route"] = batch.get("route") or {}
+                return out
+            return batch
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            target_data = self._queue_target(run, body)
+            created, _, replayed = self._enqueue_targets_locked(
+                run, body, [target_data], replay=True)
+            if not replayed:
+                self._save()
+            out = self._public_queue_message(created[0])
+            out["replayed"] = replayed
             return out
 
+    def enqueue_routed_messages(self, run_id, body):
+        body = body if isinstance(body, dict) else {}
+        route = parse_message_route(body)
+        if not route:
+            raise OrchestrationError(
+                "a routing selector is required", "bad_route", 400)
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            request_id = _text(
+                body.get("requestId") or body.get("idempotencyKey"), 160)
+            if request_id:
+                existing = [
+                    row for row in self._message_queue_rows(run)
+                    if row.get("requestId") == request_id]
+                if existing:
+                    first = existing[0]
+                    info = {
+                        "kind": first.get("routeKind") or "",
+                        "selector": first.get("routeSelector") or "",
+                        "value": "",
+                        "matched": len(existing),
+                        "targetIds": [
+                            row.get("target") or "" for row in existing],
+                    }
+                    return {
+                        "ok": True,
+                        "runId": run_id,
+                        "route": info,
+                        "broadcastId": first.get("broadcastId") or "",
+                        "messages": [
+                            self._public_queue_message(row)
+                            for row in existing],
+                        "count": len(existing),
+                        "replayed": True,
+                    }
+            info, matched = self._resolve_route_locked(run, route)
+            if not matched:
+                raise OrchestrationError(
+                    "no live worker matches " + info["selector"],
+                    "route_no_match", 404, {"route": info})
+            targets = [
+                (row["id"], "worker", row) for row in matched]
+            created, _, replayed = self._enqueue_targets_locked(
+                run, body, targets, route_info=info, replay=True)
+            if not replayed:
+                self._save()
+            info["targets"] = [
+                self.public_dispatch(row) for row in matched]
+            info["matched"] = len(created)
+            return {
+                "ok": True,
+                "runId": run_id,
+                "route": info,
+                "broadcastId": (
+                    created[0].get("broadcastId") if created else ""),
+                "messages": [
+                    self._public_queue_message(row) for row in created],
+                "count": len(created),
+                "replayed": replayed,
+            }
+
     def list_queue(self, run_id, target="", status="",
-                   include_removed=False):
+                   include_removed=False, thread_id="", unread=None,
+                   priority=""):
         wanted_status = _validate_message_status(status)
         wanted_target = _text(target, 80)
+        wanted_thread = _text(thread_id, 80)
+        wanted_unread = _optional_bool_filter(unread)
+        wanted_priority = _validate_message_priority(priority, "") if priority else ""
         with self.lock:
             run = self._run(run_id, include_removed=include_removed)
             if not run:
@@ -2840,11 +3332,209 @@ class OrchestrationStore:
         if wanted_status:
             rows = [row for row in rows
                     if row.get("status") == wanted_status]
+        if wanted_thread:
+            rows = [
+                row for row in rows
+                if self._thread_identity(row) == wanted_thread]
+        if wanted_priority:
+            rows = [
+                row for row in rows
+                if _validate_message_priority(
+                    row.get("priority")) == wanted_priority]
+        if wanted_unread is not None:
+            rows = [
+                row for row in rows
+                if bool(row.get("read")) != wanted_unread]
         rows.sort(key=lambda row: (
+            -_message_priority_rank(row.get("priority")),
             int(row.get("order") or 0),
             row.get("createdAt") or "",
             row.get("id") or ""))
         return [self._public_queue_message(row) for row in rows]
+
+    def _thread_summaries(self, rows):
+        groups = {}
+        for row in rows:
+            thread_id = self._thread_identity(row)
+            group = groups.setdefault(thread_id, {
+                "threadId": thread_id,
+                "count": 0,
+                "unreadCount": 0,
+                "latestAt": "",
+                "targets": [],
+                "priorities": [],
+            })
+            group["count"] += 1
+            if not row.get("read"):
+                group["unreadCount"] += 1
+            created = _text(
+                row.get("createdAt") or row.get("updatedAt"), 80)
+            if created and created > group["latestAt"]:
+                group["latestAt"] = created
+            target = _text(row.get("target"), 80)
+            if target and target not in group["targets"]:
+                group["targets"].append(target)
+            priority = _validate_message_priority(row.get("priority"))
+            if priority not in group["priorities"]:
+                group["priorities"].append(priority)
+        return sorted(
+            groups.values(),
+            key=lambda row: (row.get("latestAt") or "",
+                             row.get("threadId") or ""),
+            reverse=True)
+
+    def unread_counts(self, run_id, thread_id=""):
+        wanted_thread = _text(thread_id, 80)
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            queue_rows = list(self._message_queue_rows(run))
+            message_rows = [
+                row for row in self.data.get("messages", [])
+                if row.get("runId") == run_id]
+        if wanted_thread:
+            queue_rows = [
+                row for row in queue_rows
+                if self._thread_identity(row) == wanted_thread]
+            message_rows = [
+                row for row in message_rows
+                if self._thread_identity(row) == wanted_thread]
+        by_thread = {}
+        for row in list(queue_rows) + list(message_rows):
+            if row.get("read"):
+                continue
+            thread = self._thread_identity(row)
+            by_thread[thread] = int(by_thread.get(thread, 0)) + 1
+        return {
+            "runId": run_id,
+            "threadId": wanted_thread,
+            "unreadCount": len([
+                row for row in queue_rows if not row.get("read")]),
+            "notificationUnreadCount": len([
+                row for row in message_rows if not row.get("read")]),
+            "byThread": by_thread,
+        }
+
+    def list_mailbox(self, run_id, target="", status="", thread_id="",
+                     unread=None, priority=""):
+        wanted_thread = _text(thread_id, 80)
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            all_rows = list(self._message_queue_rows(run))
+        rows = self.list_queue(
+            run_id, target=target, status=status,
+            thread_id=wanted_thread, unread=unread, priority=priority)
+        total_unread = len([row for row in all_rows if not row.get("read")])
+        filtered_unread = len([
+            row for row in rows if bool(row.get("unread"))])
+        return {
+            "ok": True,
+            "runId": run_id,
+            "messages": rows,
+            "count": len(rows),
+            "unreadCount": total_unread,
+            "filteredUnreadCount": filtered_unread,
+            "filters": {
+                "target": _text(target, 80),
+                "status": _validate_message_status(status),
+                "threadId": wanted_thread,
+                "unread": _optional_bool_filter(unread),
+                "priority": (
+                    _validate_message_priority(priority, "")
+                    if priority else ""),
+            },
+            "threads": self._thread_summaries(
+                rows if (wanted_thread or unread is not None or
+                         _text(target, 80) or _text(status, 80) or priority)
+                else all_rows),
+        }
+
+    def mark_messages_read(self, run_id, message_id="", thread_id="",
+                           all_messages=False, read=True, actor=""):
+        wanted_id = _text(message_id, 80)
+        wanted_thread = _text(thread_id, 80)
+        selector_count = (
+            int(bool(wanted_id)) + int(bool(wanted_thread)) +
+            int(bool(all_messages)))
+        if selector_count != 1:
+            raise OrchestrationError(
+                "pass exactly one of messageId, threadId, or all",
+                "bad_read_selector", 400)
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            queue_rows = list(self._message_queue_rows(run))
+            legacy_rows = [
+                row for row in self.data.get("messages", [])
+                if row.get("runId") == run_id]
+            selected = []
+            if wanted_id:
+                found_queue = next(
+                    (row for row in queue_rows
+                     if row.get("id") == wanted_id), None)
+                if found_queue:
+                    selected.append(found_queue)
+                else:
+                    found_legacy = next(
+                        (row for row in legacy_rows
+                         if row.get("id") == wanted_id), None)
+                    if not found_legacy:
+                        raise OrchestrationError(
+                            "message not found in this run",
+                            "message_not_found", 404)
+                    selected.append(found_legacy)
+            elif wanted_thread:
+                selected = [
+                    row for row in list(queue_rows) + list(legacy_rows)
+                    if self._thread_identity(row) == wanted_thread]
+                if not selected:
+                    raise OrchestrationError(
+                        "thread not found in this run",
+                        "thread_not_found", 404)
+            else:
+                selected = list(queue_rows) + list(legacy_rows)
+            now = _now()
+            changed_ids = []
+            mark_read = bool(read)
+            for row in selected:
+                if bool(row.get("read")) == mark_read:
+                    continue
+                row["read"] = mark_read
+                row["readAt"] = now if mark_read else ""
+                row["readBy"] = _text(actor, 160) if mark_read else ""
+                if row.get("id") not in changed_ids:
+                    changed_ids.append(row.get("id") or "")
+            if changed_ids:
+                self._save()
+            queue_ids = {row.get("id") for row in queue_rows}
+            public_rows = [
+                self._public_queue_message(row)
+                if row.get("id") in queue_ids else self.public_message(row)
+                for row in selected]
+            counts = self.unread_counts(run_id)
+            exported = self._thread_summaries(queue_rows)
+        return {
+            "ok": True,
+            "runId": run_id,
+            "action": "mark_read" if mark_read else "mark_unread",
+            "read": mark_read,
+            "selector": (
+                {"type": "message", "messageId": wanted_id}
+                if wanted_id else
+                {"type": "thread", "threadId": wanted_thread}
+                if wanted_thread else {"type": "all"}),
+            "matched": len(selected),
+            "updated": len(changed_ids),
+            "messageIds": changed_ids,
+            "messages": public_rows,
+            "unreadCount": counts["unreadCount"],
+            "notificationUnreadCount": counts["notificationUnreadCount"],
+            "threads": exported,
+        }
 
     def get_queue_message(self, run_id, message_id):
         with self.lock:
@@ -2960,7 +3650,7 @@ class OrchestrationStore:
             else:
                 dispatch = self._dispatch(target)
                 active = bool(dispatch and
-                              dispatch.get("status") in DISPATCH_ACTIVE)
+                              self._dispatch_is_live_locked(dispatch))
                 message["deliveryBoundary"] = (
                     "worker_turn_end" if active else "worker_idle")
                 message["deferredReason"] = (
@@ -3150,7 +3840,8 @@ class OrchestrationStore:
         rows = self.list_queue(run_id, target=target, status="queued")
         if priority:
             rows.sort(key=lambda row: (
-                0 if row.get("mode") == "immediate" else 1,
+                -_message_priority_rank(row.get("priority")),
+                0 if row.get("mode") in ("immediate", "interrupt") else 1,
                 int(row.get("order") or 0),
                 row.get("createdAt") or "",
                 row.get("id") or ""))
@@ -3369,8 +4060,13 @@ class OrchestrationStore:
                     [row for row in rows
                      if row.get("target") == "coordinator" and
                      row.get("status") == "queued"],
-                    key=lambda row: (int(row.get("order") or 0),
-                                     row.get("createdAt") or ""))
+                    key=lambda row: (
+                        -_message_priority_rank(row.get("priority")),
+                        0 if row.get("mode") in ("immediate", "interrupt")
+                        else 1,
+                        int(row.get("order") or 0),
+                        row.get("createdAt") or "",
+                        row.get("id") or ""))
                 for message in pending_coord:
                     if any(event.get("messageId") == message.get("id")
                            for event in events):
@@ -3380,21 +4076,22 @@ class OrchestrationStore:
                         "reason": "queued_message_recovered",
                         "at": now,
                         "messageId": message.get("id"),
+                        "priority": _validate_message_priority(
+                            message.get("priority")),
+                        "priorityRank": _message_priority_rank(
+                            message.get("priority")),
+                        "deliveryMode": _text(
+                            message.get("mode"), 20) or "queue",
                     }
-                    insert_at = 0
+                    score = self._coordinator_event_score_locked(run, event)
+                    insert_at = len(events)
                     for index, existing in enumerate(events):
-                        other_id = existing.get("messageId")
-                        if not other_id:
+                        if not existing.get("messageId"):
                             continue
-                        other = next(
-                            (row for row in rows if row.get("id") == other_id),
-                            None)
-                        if (other and int(other.get("order") or 0) >
-                                int(message.get("order") or 0)):
+                        if self._coordinator_event_score_locked(
+                                run, existing) < score:
                             insert_at = index
                             break
-                    else:
-                        insert_at = len(events)
                     events.insert(insert_at, event)
                     changed = True
                 if events:
@@ -3415,6 +4112,17 @@ class OrchestrationStore:
             return None
         out = dict(message)
         _fill_defaults(out, _message_defaults())
+        priority = _text(out.get("priority"), 20).lower()
+        out["priority"] = (
+            priority if priority in MESSAGE_PRIORITY_RANK else
+            DEFAULT_MESSAGE_PRIORITY)
+        out["priorityRank"] = _message_priority_rank(out["priority"])
+        out["threadId"] = self._thread_identity(out)
+        out["parentMessageId"] = _text(out.get("parentMessageId"), 80)
+        out["read"] = bool(out.get("read"))
+        out["unread"] = not out["read"]
+        out["readAt"] = _text(out.get("readAt"), 80)
+        out["readBy"] = _text(out.get("readBy"), 160)
         source = _text(
             out.get("source") or out.get("from") or
             out.get("createdBy"), 160)
@@ -3424,8 +4132,24 @@ class OrchestrationStore:
             out["createdBy"] = source
         return out
 
+    def _coordinator_event_score_locked(self, run, event):
+        event = event or {}
+        row = None
+        message_id = _text(event.get("messageId"), 80)
+        if message_id:
+            row = self._find_queue_message(run, message_id)
+        priority = _text(
+            event.get("priority") or
+            ((row or {}).get("priority")), 20).lower()
+        mode = _text(
+            event.get("deliveryMode") or
+            ((row or {}).get("mode")), 20).lower()
+        mode_rank = 1 if mode in ("immediate", "interrupt") else 0
+        return _message_priority_rank(priority) * 10 + mode_rank
+
     def _append_coordinator_event_locked(self, run, reason, message_id="",
-                                         priority=False):
+                                         priority=False, message_priority="",
+                                         delivery_mode=""):
         events = run.setdefault("coordinatorEvents", [])
         event = {
             "id": _mid("cev"),
@@ -3434,7 +4158,44 @@ class OrchestrationStore:
         }
         if message_id:
             event["messageId"] = _text(message_id, 80)
-        if priority:
+            row = self._find_queue_message(run, message_id) or {}
+            next_priority = _validate_message_priority(
+                message_priority or row.get("priority"))
+            next_mode = _text(
+                delivery_mode or row.get("mode") or "queue", 20).lower()
+            event["priority"] = next_priority
+            event["priorityRank"] = _message_priority_rank(next_priority)
+            event["deliveryMode"] = next_mode
+            score = self._coordinator_event_score_locked(run, event)
+            if priority:
+                higher_until = -1
+                lower_at = None
+                for index, existing in enumerate(events):
+                    if not existing.get("messageId"):
+                        continue
+                    existing_score = self._coordinator_event_score_locked(
+                        run, existing)
+                    if existing_score >= score:
+                        higher_until = index
+                    elif existing_score < score and lower_at is None:
+                        lower_at = index
+                if higher_until < 0:
+                    insert_at = 0
+                elif lower_at is not None and lower_at > higher_until:
+                    insert_at = lower_at
+                else:
+                    insert_at = higher_until + 1
+            else:
+                insert_at = len(events)
+                for index, existing in enumerate(events):
+                    if not existing.get("messageId"):
+                        continue
+                    if self._coordinator_event_score_locked(
+                            run, existing) < score:
+                        insert_at = index
+                        break
+            events.insert(insert_at, event)
+        elif priority:
             events.insert(0, event)
         else:
             events.append(event)
@@ -3592,6 +4353,12 @@ class OrchestrationStore:
         out["queuedMessageCount"] = sum(
             1 for row in queue_rows
             if isinstance(row, dict) and row.get("status") == "queued")
+        out["unreadCount"] = sum(
+            1 for row in queue_rows
+            if isinstance(row, dict) and not row.get("read"))
+        out["threadCount"] = len({
+            self._thread_identity(row) for row in queue_rows
+            if isinstance(row, dict)})
         out["taskCount"] = len(tasks)
         out["doneCount"] = sum(1 for t in tasks if t["status"] == "done")
         out["reviewCount"] = sum(1 for t in tasks if t["status"] == "review")
@@ -3881,14 +4648,22 @@ class OrchestrationStore:
                 (d.get("removed") or d.get("removedAt"))]
             gates = [self._public_gate(g) for g in self.data["gates"]
                      if g["runId"] == run_id]
+            messages = self.list_messages(
+                run_id, include_removed=include_removed)
+            queue = self.list_queue(
+                run_id, include_removed=include_removed)
             payload = {
                 "run": self.public_run(run),
                 "tasks": tasks,
                 "dispatches": dispatches,
-                "messages": self.list_messages(run_id),
+                "messages": messages,
                 "gates": gates,
-                "queue": self.list_queue(
-                    run_id, include_removed=include_removed),
+                "queue": queue,
+                "unreadCount": len([
+                    row for row in queue if not row.get("read")]),
+                "notificationUnreadCount": len([
+                    row for row in messages if not row.get("read")]),
+                "threads": self._thread_summaries(queue),
                 "handoffs": self.list_handoffs(
                     run_id, include_removed=include_removed),
             }

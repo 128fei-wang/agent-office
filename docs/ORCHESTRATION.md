@@ -21,7 +21,9 @@
 
 ### `orchctl.py` 命令
 
-- 读取：`task-list`、`state`、`inbox`、`gate-list`、`worker-list`、`worker-show --dispatch <dispatchId>`。
+- 读取：`task-list`、`state`、`inbox [--thread <id>] [--unread]`、`mailbox [--thread <id>] [--unread] [--priority ...]`、`gate-list`、`worker-list`、`worker-show --dispatch <dispatchId>`。
+- 多 Run：`run-list [--removed]`、`run-current`、`run-use <runId>`、`run-show <runId> [--removed]`、`run-remove <runId>`（也支持 `run list/current/use/show/remove`）；当前选择按协调者 token/handle 持久化，重启后保持。
+- 邮箱：`mark-read --message <id> | --thread <threadId> | --all`；`queue-list` 支持 `--thread`、`--unread`、`--priority` 筛选。
 - 任务：`task-add`、`task-cancel --task <taskId> --reason "原因"`、`dispatch --task <taskId>`、`accept --task <taskId>`、`retry --task <taskId>`。
 - 决策门：`gate-create --task <taskId> --question "问题" [--options 选项1,选项2]`、`gate-list`、`gate-resolve --gate <gateId> --resolution "回答"`。
 - Worker 控制：`stop --dispatch <dispatchId>`、`worker-list`、`worker-show --dispatch <dispatchId>`。
@@ -33,13 +35,21 @@
 
 ### 协调者 HTTP 接口
 
-基础路径为 `POST /orchestration/coordinator/<runId>/<action>`，需要该 Run 的 `X-Orchestration-Token`；token 只注入给协调者，公开 API 不暴露：
+基础路径为 `POST /orchestration/coordinator/<runId>/<action>`，需要该 Run 的 `X-Orchestration-Token`（或已持久绑定的协调者 handle）；token 只注入给协调者，公开 API 不暴露：
 
 ```text
+run-list     {removed?}             # 含 currentRunId
+run-current  {}
+run-use      {runId}
+run-show     {runId, removed?}
 task-add     {title, spec, deps?}
 task-list    {}
 state        {}
-inbox        {}
+inbox        {threadId?, unread?, target?, priority?, status?}
+mailbox      {threadId?, unread?, target?, priority?, status?}
+mark-read    {messageId} | {threadId} | {all: true}
+send         {target|route, text, mode?, priority?, threadId?, parentMessageId?}
+queue-list   {target?, status?, threadId?, unread?, priority?}
 task-cancel  {taskId, reason?}
 dispatch     {taskId, agentName?, agentCmd?}
 accept       {taskId, dispatchId?}   # 返回 task, mergeCommit, mergedToBase, baseMerge
@@ -281,9 +291,82 @@ orchctl project setup --project <workspaceId> --on build \
 
 自动化验证位于 `tests/test_remote_hosts.py`：确定性单测覆盖二维码载荷、单次消费/过期、设备审批/撤销、30 天会话、scope、递归脱敏、SSH 命令适配器与主机解析；双桥接 loopback E2E 覆盖真实远程 Worker、主机 setup、成功/运行失败/启动失败/停止证明、只读越权、离线、撤销与日志/transcript 不泄密。所有测试只使用临时 state，不触碰真实 `~/.agent-office`。
 
+## 多 Run、路由群发与线程邮箱（P3-2a 后端/CLI）
+
+### 一协调者多 Run
+
+- 一个协调者 token/handle 可以通过 `orchctl run-use <runId>` 切换默认 Run；绑定写入 `orchestration.json` 的 `coordinatorBindings`，桥接重启后 `run-current`、`run-list` 的 `currentRunId` 和无 `--run` 的后续命令继续使用同一选择。
+- `run-list` 只列活动 Run，`--removed` 包含归档历史；`run-show --removed` 可查看被移除 Run 的 Task/Dispatch 历史。切换不存在 Run 返回 `404 not_found`，切换已归档/已移除 Run 返回 `404 run_removed`，不会静默保留旧绑定。
+- Run 仍是消息隔离边界：队列存在各自 Run 的 `messageQueue` 中，flat `messages`、coordinator event、mailbox/query、parent 回复和已读状态都按 `runId` 过滤；跨 Run 的 `parentMessageId` 返回 `404 parent_not_found`，不会串线或泄漏目标内容。
+- 同一协调者仍可显式传 `--run <runId>` 操作另一个 Run；未绑定的其他 Run 仍由现有 token/handle 鉴权拒绝。
+
+### 路由与群发
+
+`orchctl send` 的 `--target`/`--to` 或 API `target`/`to` 支持以下选择器；也可用显式 `route` 字段（字符串或等价的 `{kind, value}` / `{kind, agent|branch|path}` 对象）：
+
+| 选择器 | 匹配规则 |
+|---|---|
+| `@all` | 当前 Run 内所有存活/活动 Worker；只包含非终态（`queued`、`starting`、`running`、`idle`、`waiting*` 等），排除 `completed`、`failed`、`stopped`、`superseded` 及带 `released`/`archived` 标记的 Worker |
+| `@idle` | 当前 Run 内当前空闲或等待输入的存活 Worker：队列中未启动、显式 `idle`/`waiting*`、开放 gate / `waitingOnHuman`、或远端 `waiting_approval` |
+| `@agent:<name>` | 当前 Run 内 `agentName` 匹配的存活 Worker（名称大小写不敏感） |
+| `@worktree:<branch-or-path>` | 当前 Run 内 `branch`（可带/不带 `refs/heads/`）或规范化 `worktree` 路径匹配的存活 Worker |
+
+- 匹配按 dispatch 创建顺序确定性排列；并发多 Worker 群发时，`messages`、`deliveries`、queue `order` 都使用同一顺序。每个目标得到独立的持久化 queue message；同一批广播共享 `broadcastId`，并默认共享一个线程。
+- 无匹配目标返回 `404 route_no_match`（`details.route` 给出选择器、匹配数和排除的终态目标），非法选择器返回 `400 bad_route`，绝不返回静默成功。
+- 广播响应包含 `route`、`broadcastId`、`messages`、`queueMessages`、`deliveries`、`count` 与整体 `status`。单目标兼容保留顶层 `message`/`queueMessage`/`target`/`mode`；多目标每个 delivery 都带目标、messageId、状态和实际投递结果。
+- 路由批次支持原 `requestId` 幂等：同批重放返回原消息集合与 `replayed/idempotent`，不会重复入队或重复投递。
+
+### 优先级、线程与未读
+
+- 消息优先级为 `low < normal < high < urgent`，默认 `normal`；支持在 `send`、队列/mailbox 过滤中使用。`list_queue`/`mailbox` 按优先级从高到低、同优先级按 `order` FIFO 排序；实际投递在同一优先级内再优先 `interrupt`/`immediate`，最后按创建顺序。
+- `threadId` 将消息显式归入线程；省略时新消息生成独立线程。`parentMessageId` 必须指向同一 Run 内的消息，回复自动继承父消息的 `threadId`；同时给出不匹配的 `threadId` 返回 `409 thread_mismatch`。
+- 每条队列消息持久化 `read`、`readAt`、`readBy`。`mark-read` 支持单选（`messageId`）、线程（`threadId`）和全部（`all: true`/`--all`），重复标记幂等；mailbox 返回总数与过滤后的未读数以及按线程汇总的 `threads`。
+- P2-4 的持久队列状态机（`queued → delivering → delivered`，以及 `cancelled`/`failed`）、编辑/取消/send-now、keep-open 续作和重启恢复完全保留；新字段只是扩展，不改变已有队列接口。
+
+### API 与 CLI
+
+```bash
+# 切换并确认默认 Run；重启后仍保持
+orchctl run-list
+orchctl run-use run-xxxxxxxx
+orchctl run-current
+
+# 群发与路由
+orchctl send --target @all --mode queue --priority high --thread release-1 --text "..."
+orchctl send --route @idle --priority urgent --text "..."
+orchctl send --target @agent:reviewer --text "..."
+orchctl send --target @worktree:ao/branch-or-path --text "..."
+
+# 线程/优先级/未读查询与已读
+orchctl mailbox --thread release-1 --unread
+orchctl queue-list --priority high --thread release-1
+orchctl mark-read --message <messageId>
+orchctl mark-read --thread release-1
+orchctl mark-read --all
+```
+
+浏览器会话视图也可用 REST 查询：
+
+```text
+GET  /orchestration/runs/<runId>/mailbox?threadId=&unread=1&priority=&target=&status=
+GET  /orchestration/runs/<runId>/inbox?threadId=&unread=1
+GET  /orchestration/runs/<runId>/queue?threadId=&unread=1&priority=
+POST /orchestration/runs/<runId>/mark-read          {messageId|threadId|all}
+POST /orchestration/runs/<runId>/mailbox/mark-read  {messageId|threadId|all}
+POST /orchestration/runs/<runId>/send               {target|route, text, priority?, threadId?, parentMessageId?}
+```
+
+协调者 token 接口等价提供 `mailbox`、`inbox`、`mark-read`、扩展后的 `queue-list` 与 `send`；所有公开响应继续脱敏，不返回 coordinator/dispatch token。
+
+`inbox` 无筛选时保持原有快照结构并附带 `mailbox`/`unreadCount`/`threads`；传入 `threadId`、`unread`、`priority`、`target` 或 `status` 时，`mailbox`、`queue` 与 `messages` 返回同一份筛选后的邮箱消息，原系统通知留在 `notifications`/`filteredNotifications`。
+
+自动化验证：`tests/test_orchestration.py` 覆盖多 Run 绑定持久化与跨 Run 隔离、全部路由匹配与终态排除、确定性顺序、幂等重放、优先级排序、线程继承与冲突、已读持久化重载及 P2-4 队列兼容；`tests/test_bridge.py` 的真实临时 `BRIDGE_STATE_DIR` E2E 覆盖并发 Worker 路由、CLI、mailbox/未读标记、跨 Run 不串线，以及独立桥接重启后 `run-use`/已读状态保持。所有测试不触碰真实 `~/.agent-office`。
+
 ## 还没做
 
-- 远程主机控制面 UI、远程 gate 转发、跨机验收合并、移动审批推送、多 Run、资源生命周期与 PR/工作流（P3-2 之后）。
+- 多 Run/线程/邮箱的 `work.html` UI（P3-2b 单独实现）；本任务只交付后端、存储、CLI 与自动化验证。
+- 远程主机控制面 UI、远程 gate 转发、跨机验收合并、移动审批推送、资源生命周期与 PR/工作流。
+- `@worktree` 当前只在同一 Run 内按 branch/path 匹配存活 Worker；跨其他协调者/跨机路由未伪装为完成。
 - 外部 Agent MCP / Host CLI 与完整 OAuth（P4）。
 
 这些没有伪装成已完成。

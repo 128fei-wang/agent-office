@@ -78,6 +78,32 @@ def _add_source_option(p):
         help="caller handle or audit source recorded with this request")
 
 
+def _add_mailbox_filters(p):
+    p.add_argument("--thread", "--thread-id", dest="thread_id", default="",
+                   help="filter messages by thread id")
+    p.add_argument("--unread", action="store_true",
+                   help="only return unread mailbox messages")
+    p.add_argument("--target", default="",
+                   help="filter by coordinator or dispatch id")
+    p.add_argument(
+        "--priority", default="",
+        choices=("", "low", "normal", "high", "urgent"),
+        help="filter or send with a priority")
+
+
+def _mailbox_filters(args):
+    payload = {
+        "threadId": getattr(args, "thread_id", ""),
+        "target": getattr(args, "target", ""),
+        "priority": getattr(args, "priority", ""),
+    }
+    if getattr(args, "unread", False):
+        payload["unread"] = True
+    if getattr(args, "status", ""):
+        payload["status"] = args.status
+    return payload
+
+
 def _add_run_target(p, removed=False):
     p.add_argument("run_id", nargs="?", default="",
                    help="run id (same as AO_ORCH_RUN or the bound current run)")
@@ -149,6 +175,14 @@ def _parse_task_ids(raw):
             raise SystemExit("--tasks JSON must be an array")
         return [str(item).strip() for item in parsed if str(item).strip()]
     return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def _looks_like_route(value):
+    text = str(value or "").strip()
+    lowered = text.lower()
+    return bool(
+        text.startswith("@") or lowered in ("all", "idle") or
+        lowered.startswith(("agent:", "worktree:")))
 
 
 def main():
@@ -246,6 +280,30 @@ def main():
     p = sub.add_parser("state")
     _add_source_option(p)
     p = sub.add_parser("inbox")
+    _add_mailbox_filters(p)
+    p.add_argument("--status", default="",
+                   choices=("", "queued", "delivering", "delivered",
+                            "cancelled", "failed"))
+    _add_source_option(p)
+
+    p = sub.add_parser("mailbox",
+                       help="query the persisted Run mailbox by thread/unread")
+    _add_mailbox_filters(p)
+    p.add_argument("--status", default="",
+                   choices=("", "queued", "delivering", "delivered",
+                            "cancelled", "failed"))
+    _add_source_option(p)
+
+    p = sub.add_parser("mark-read",
+                       help="mark one message, a thread, or the whole mailbox read")
+    p.add_argument("message_id", nargs="?", default="",
+                   help="message id (same as --message)")
+    p.add_argument("--message", "--id", dest="message", default="",
+                   help="mark one message read")
+    p.add_argument("--thread", "--thread-id", dest="thread", default="",
+                   help="mark every message in a thread read")
+    p.add_argument("--all", action="store_true",
+                   help="mark every message in this Run read")
     _add_source_option(p)
 
     p = sub.add_parser("gate-create")
@@ -415,7 +473,11 @@ def main():
     p.add_argument("--dispatch", "--to", dest="dispatch", default="",
                    help="worker dispatch id, or use --target coordinator")
     p.add_argument("--target", default="",
-                   help="coordinator or a dispatch id (defaults to --dispatch)")
+                   help="coordinator, dispatch id, or @all/@idle/@agent:<name>/"
+                        "@worktree:<branch-or-path>")
+    p.add_argument("--route", default="",
+                   help="@all, @idle, @agent:<name>, @worktree:<branch-or-path>, "
+                        "or a route JSON object")
     p.add_argument("--text", "--body", dest="text", required=True)
     p.add_argument("--mode", choices=("queue", "immediate", "interrupt"),
                    default="",
@@ -424,6 +486,14 @@ def main():
                         "boundary; interrupt stops and redispatches")
     p.add_argument("--interrupt", action="store_true",
                    help="legacy alias for --mode interrupt")
+    p.add_argument("--priority", default="",
+                   choices=("", "low", "normal", "high", "urgent"),
+                   help="message priority; higher priority is delivered first")
+    p.add_argument("--thread", "--thread-id", dest="thread_id", default="",
+                   help="attach the message to an existing thread id")
+    p.add_argument("--parent", "--parent-message",
+                   dest="parent_message", default="",
+                   help="reply to a message; inherits its thread when needed")
     p.add_argument("--provider", "--provider-id", dest="provider_id", default="")
     p.add_argument("--model", default="")
     p.add_argument("--effort", default="")
@@ -434,6 +504,13 @@ def main():
                        help="list persisted queue messages for the run")
     p.add_argument("--target", default="",
                    help="coordinator or dispatch id")
+    p.add_argument("--thread", "--thread-id", dest="thread_id", default="",
+                   help="filter messages by thread id")
+    p.add_argument("--unread", action="store_true",
+                   help="only return unread messages")
+    p.add_argument("--priority", default="",
+                   choices=("", "low", "normal", "high", "urgent"),
+                   help="filter by message priority")
     p.add_argument("--status", default="",
                    choices=("", "queued", "delivering", "delivered",
                             "cancelled", "failed"))
@@ -698,7 +775,25 @@ def main():
     elif cmd == "state":
         payload, action = {}, "state"
     elif cmd == "inbox":
-        payload, action = {}, "inbox"
+        payload, action = _mailbox_filters(args), "inbox"
+    elif cmd == "mailbox":
+        payload, action = _mailbox_filters(args), "mailbox"
+    elif cmd == "mark-read":
+        message_id = args.message or args.message_id
+        selectors = sum([
+            int(bool(message_id)), int(bool(args.thread)), int(bool(args.all))])
+        if selectors != 1:
+            raise SystemExit(
+                "mark-read requires exactly one of --message <id>, "
+                "--thread <threadId>, or --all")
+        payload = {}
+        if message_id:
+            payload["messageId"] = message_id
+        elif args.thread:
+            payload["threadId"] = args.thread
+        else:
+            payload["all"] = True
+        action = "mark-read"
     elif cmd == "gate-create":
         payload = {"taskId": args.task, "question": args.question,
                    "options": [x.strip() for x in args.options.split(",") if x.strip()]}
@@ -778,13 +873,40 @@ def main():
                    "limit": args.limit}
         action = "worker-read"
     elif cmd == "send":
+        if args.route and (args.target or args.dispatch):
+            raise SystemExit(
+                "--route cannot be combined with --target or --dispatch")
+        route = args.route
+        if route.strip().startswith("{"):
+            try:
+                route = json.loads(route)
+            except ValueError as exc:
+                raise SystemExit("--route JSON must be valid: %s" % exc)
+            if not isinstance(route, dict):
+                raise SystemExit("--route JSON must be an object")
         target = args.target or args.dispatch
-        if not target:
-            raise SystemExit("--dispatch or --target is required")
+        dispatch_id = args.dispatch
+        if (not args.route and not args.target and target and
+                _looks_like_route(target)):
+            target = target.strip()
+            dispatch_id = ""
+        if not target and not dispatch_id and not route:
+            raise SystemExit("--dispatch, --target, or --route is required")
         mode = args.mode or ("interrupt" if args.interrupt else "immediate")
-        payload = {"target": target, "dispatchId": args.dispatch,
-                   "text": args.text, "mode": mode,
+        payload = {"text": args.text, "mode": mode,
                    "interrupt": bool(args.interrupt)}
+        if target:
+            payload["target"] = target
+        if dispatch_id:
+            payload["dispatchId"] = dispatch_id
+        if route:
+            payload["route"] = route
+        if args.priority:
+            payload["priority"] = args.priority
+        if args.thread_id:
+            payload["threadId"] = args.thread_id
+        if args.parent_message:
+            payload["parentMessageId"] = args.parent_message
         if args.provider_id:
             payload["providerId"] = args.provider_id
         if args.model:
@@ -795,7 +917,12 @@ def main():
             payload["handoffTokenBudget"] = args.handoff_token_budget
         action = "send"
     elif cmd == "queue-list":
-        payload = {"target": args.target, "status": args.status}
+        payload = {
+            "target": args.target, "status": args.status,
+            "threadId": args.thread_id, "priority": args.priority,
+        }
+        if args.unread:
+            payload["unread"] = True
         action = "queue-list"
     elif cmd == "queue-edit":
         payload = {"messageId": args.message, "text": args.text}

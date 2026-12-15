@@ -1116,6 +1116,10 @@ class OrchestrationStoreTest(unittest.TestCase):
         })
         other_task = self.store.add_task(other["id"], {"title": "Other"})
         other_dispatch = self.store.create_dispatch(other_task["id"])
+        other_dispatch = self.store.attach_code_run(other_dispatch["id"], {
+            "id": "cr-other-run", "branch": "ao/reviewer",
+            "worktree": "/tmp/reviewer",
+        })
         other_task_2 = self.store.add_task(run["id"], {"title": "Cross-run"})
         with self.assertRaises(orchestration.OrchestrationError) as raised:
             self.store.create_dispatch(other_task_2["id"], {
@@ -1949,6 +1953,322 @@ class OrchestrationStoreTest(unittest.TestCase):
         self.assertTrue(failed["errorDetails"]["retryable"])
         self.assertFalse(failed["errorDetails"]["automaticRetry"])
         self.assertEqual(failed["errorDetails"]["retryPolicy"], "manual_only")
+
+    def test_multirun_binding_persistence_and_message_isolation(self):
+        first = self.store.create_run({
+            "objective": "First run", "workspaceId": "ws-1",
+            "coordinatorCmd": "true", "agentCmd": "printf worker",
+        })
+        second = self.store.create_run({
+            "objective": "Second run", "workspaceId": "ws-1",
+            "coordinatorCmd": "true", "agentCmd": "printf worker",
+        })
+        self.store.bind_run(first["id"], ["token:multi"], "planner")
+        self.store.bind_run(second["id"], ["token:multi"], "planner")
+        reloaded = orchestration.OrchestrationStore(self.store.path)
+        self.assertEqual(
+            reloaded.current_run(["token:multi"])["id"], second["id"])
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            reloaded.bind_run("run-missing", ["token:multi"])
+        self.assertEqual(raised.exception.code, "not_found")
+
+        msg_a = reloaded.enqueue_message(first["id"], {
+            "target": "coordinator", "text": "only first",
+            "mode": "queue", "priority": "high",
+        })
+        msg_b = reloaded.enqueue_message(second["id"], {
+            "target": "coordinator", "text": "only second",
+            "mode": "queue", "priority": "urgent",
+        })
+        note_a = reloaded.add_message(first["id"], {
+            "type": "note", "subject": "A", "body": "alpha",
+        })
+        note_b = reloaded.add_message(second["id"], {
+            "type": "note", "subject": "B", "body": "beta",
+        })
+        self.assertEqual(
+            [row["id"] for row in reloaded.list_queue(first["id"])],
+            [msg_a["id"]])
+        self.assertEqual(
+            [row["id"] for row in reloaded.list_queue(second["id"])],
+            [msg_b["id"]])
+        first_messages = reloaded.list_messages(first["id"])
+        second_messages = reloaded.list_messages(second["id"])
+        self.assertIn(note_a["id"], [row["id"] for row in first_messages])
+        self.assertNotIn(note_b["id"], [row["id"] for row in first_messages])
+        self.assertIn(note_b["id"], [row["id"] for row in second_messages])
+        self.assertNotIn(note_a["id"], [row["id"] for row in second_messages])
+        self.assertTrue(all(
+            row["runId"] == first["id"] for row in first_messages))
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            reloaded.enqueue_message(second["id"], {
+                "target": "coordinator", "text": "cross-run reply",
+                "parentMessageId": msg_a["id"], "mode": "queue",
+            })
+        self.assertEqual(raised.exception.code, "parent_not_found")
+
+        marked = reloaded.mark_messages_read(
+            first["id"], all_messages=True, actor="planner")
+        self.assertEqual(marked["unreadCount"], 0)
+        self.assertEqual(
+            reloaded.unread_counts(second["id"])["unreadCount"], 1)
+        self.assertEqual(
+            reloaded.get_queue_message(second["id"], msg_b["id"])["read"],
+            False)
+        self.assertEqual(
+            reloaded.snapshot(first["id"])["queue"][0]["id"], msg_a["id"])
+        self.assertNotIn(
+            msg_b["id"],
+            [row["id"] for row in reloaded.snapshot(first["id"])["queue"]])
+
+        reloaded.remove_run(second["id"], "planner")
+        active = reloaded.list_runs()
+        self.assertNotIn(second["id"], [row["id"] for row in active])
+        self.assertIsNone(reloaded.current_run(["token:multi"]))
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            reloaded.bind_run(second["id"], ["token:multi"])
+        self.assertEqual(
+            (raised.exception.code, raised.exception.status),
+            ("run_removed", 404))
+        archived = reloaded.list_runs(include_removed=True)
+        self.assertIn(second["id"], [row["id"] for row in archived])
+
+    def test_routed_broadcasts_targets_are_live_scoped_and_deterministic(self):
+        other = self.store.create_run({
+            "objective": "Other run", "workspaceId": "ws-1",
+            "agentCmd": "printf other", "agentName": "reviewer",
+        })
+        other_task = self.store.add_task(other["id"], {"title": "Other"})
+        other_dispatch = self.store.create_dispatch(other_task["id"])
+
+        run = self.store.create_run({
+            "objective": "Routed run", "workspaceId": "ws-1",
+            "agentCmd": "printf worker", "agentName": "worker",
+            "concurrency": 4,
+        })
+
+        def dispatch(title, agent, branch="", worktree=""):
+            task = self.store.add_task(run["id"], {"title": title})
+            row = self.store.create_dispatch(
+                task["id"], {"agentName": agent})
+            if branch or worktree:
+                self.store.attach_code_run(row["id"], {
+                    "id": "cr-" + row["id"], "branch": branch,
+                    "worktree": worktree,
+                })
+            return task, self.store.public_dispatch(
+                self.store._dispatch(row["id"]))
+
+        _, running = dispatch(
+            "running", "reviewer", "ao/reviewer", "/tmp/reviewer")
+        idle_task, idle = dispatch("idle", "reviewer")
+        self.store.attach_code_run(idle["id"], {
+            "id": "cr-idle", "branch": "ao/idle",
+            "worktree": "/tmp/idle",
+        })
+        self.store.create_gate(idle_task["id"], {"question": "Need input?"})
+        _, other_agent = dispatch(
+            "other", "builder", "ao/builder", "/tmp/builder")
+        _, completed = dispatch(
+            "completed", "reviewer", "ao/reviewer", "/tmp/reviewer")
+        self.store.settle_dispatch(completed["id"], "completed", {
+            "id": "cr-completed", "diff": "x", "claim": {"summary": "done"},
+        })
+        _, failed = dispatch("failed", "reviewer", "ao/failed", "/tmp/failed")
+        self.store.settle_dispatch(failed["id"], "failed", {
+            "id": "cr-failed", "error": "boom",
+        })
+        _, stopped = dispatch("stopped", "reviewer", "ao/stopped", "/tmp/stopped")
+        self.store.settle_dispatch(stopped["id"], "stopped", {
+            "id": "cr-stopped", "error": "stopped",
+        })
+        _, released = dispatch(
+            "released", "reviewer", "ao/released", "/tmp/released")
+        raw_released = self.store._dispatch(released["id"])
+        raw_released["released"] = True
+        raw_released["releasedAt"] = "2026-12-15T00:00:00Z"
+        self.store._save()
+
+        expected_live = [running["id"], idle["id"], other_agent["id"]]
+        all_route = self.store.resolve_message_route(run["id"], "@all")
+        self.assertEqual(all_route["targetIds"], expected_live)
+        self.assertEqual(
+            set(all_route["excludedTargetIds"]),
+            {completed["id"], failed["id"], stopped["id"], released["id"]})
+
+        idle_route = self.store.resolve_message_route(run["id"], "@idle")
+        self.assertEqual(idle_route["targetIds"], [idle["id"]])
+        agent_route = self.store.resolve_message_route(
+            run["id"], "@agent:reviewer")
+        self.assertEqual(
+            agent_route["targetIds"], [running["id"], idle["id"]])
+        branch_route = self.store.resolve_message_route(
+            run["id"], "@worktree:ao/reviewer")
+        self.assertEqual(branch_route["targetIds"], [running["id"]])
+        path_route = self.store.resolve_message_route(
+            run["id"], {"kind": "worktree", "path": "/tmp/reviewer/"})
+        self.assertEqual(path_route["targetIds"], [running["id"]])
+        explicit_agent = self.store.resolve_message_route(
+            run["id"], {"kind": "agent", "name": "reviewer"})
+        self.assertEqual(
+            explicit_agent["targetIds"], [running["id"], idle["id"]])
+        self.assertNotIn(
+            other_dispatch["id"], agent_route["targetIds"])
+        self.assertNotIn(
+            other_dispatch["id"], branch_route["targetIds"])
+        self.assertNotIn(
+            other_dispatch["id"], all_route["targetIds"])
+
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.resolve_message_route(
+                run["id"], "@agent:missing", require_match=True)
+        self.assertEqual(raised.exception.code, "route_no_match")
+        self.assertEqual(raised.exception.status, 404)
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.resolve_message_route(run["id"], "@nobody")
+        self.assertEqual(raised.exception.code, "bad_route")
+
+        batch = self.store.enqueue_routed_messages(run["id"], {
+            "route": "@agent:reviewer", "text": "fan out",
+            "mode": "queue", "priority": "high",
+            "requestId": "routed-replay",
+        })
+        self.assertEqual(
+            [row["target"] for row in batch["messages"]],
+            [running["id"], idle["id"]])
+        self.assertEqual(
+            [row["order"] for row in batch["messages"]], [1, 2])
+        self.assertTrue(batch["broadcastId"])
+        self.assertTrue(all(
+            row["priority"] == "high" and
+            row["threadId"] == batch["messages"][0]["threadId"]
+            for row in batch["messages"]))
+        replay = self.store.enqueue_routed_messages(run["id"], {
+            "route": "@agent:reviewer", "text": "fan out",
+            "mode": "queue", "priority": "high",
+            "requestId": "routed-replay",
+        })
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(
+            [row["id"] for row in replay["messages"]],
+            [row["id"] for row in batch["messages"]])
+        self.assertEqual(len(self.store.list_queue(run["id"])), 2)
+
+        everyone = self.store.enqueue_routed_messages(run["id"], {
+            "target": "@all", "text": "live only", "mode": "queue",
+        })
+        self.assertEqual(
+            [row["target"] for row in everyone["messages"]], expected_live)
+        queued_targets = {
+            row["target"] for row in self.store.list_queue(run["id"])}
+        self.assertNotIn(completed["id"], queued_targets)
+        self.assertNotIn(failed["id"], queued_targets)
+        self.assertNotIn(stopped["id"], queued_targets)
+        self.assertNotIn(released["id"], queued_targets)
+        self.assertNotIn(other_dispatch["id"], queued_targets)
+
+    def test_priority_thread_unread_and_queue_compatibility(self):
+        run = self.store.create_run({
+            "objective": "Priority mailbox", "workspaceId": "ws-1",
+            "coordinatorCmd": "true", "agentCmd": "printf worker",
+        })
+        low = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "text": "low", "mode": "queue",
+            "priority": "low",
+        })
+        normal = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "text": "normal", "mode": "queue",
+            "priority": "normal",
+        })
+        high = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "text": "high", "mode": "queue",
+            "priority": "high",
+        })
+        urgent = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "text": "urgent", "mode": "queue",
+            "priority": "urgent",
+        })
+        urgent_two = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "text": "urgent two", "mode": "queue",
+            "priority": "urgent",
+        })
+        ordered = self.store.list_queue(run["id"], target="coordinator")
+        self.assertEqual(
+            [row["id"] for row in ordered],
+            [urgent["id"], urgent_two["id"], high["id"],
+             normal["id"], low["id"]])
+        self.assertEqual(
+            [row["id"] for row in self.store.pending_queue_messages(
+                run["id"], priority=True)],
+            [row["id"] for row in ordered])
+        self.assertEqual(
+            [event.get("messageId")
+             for event in self.store.pending_coordinator_events(run["id"])],
+            [row["id"] for row in ordered])
+
+        reply = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "text": "reply",
+            "parentMessageId": low["id"], "mode": "queue",
+        })
+        self.assertEqual(reply["threadId"], low["threadId"])
+        self.assertEqual(reply["parentMessageId"], low["id"])
+        explicit = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "text": "thread root",
+            "threadId": "thread-custom", "mode": "queue",
+        })
+        child = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "text": "thread child",
+            "parentMessageId": explicit["id"], "mode": "queue",
+        })
+        self.assertEqual(child["threadId"], "thread-custom")
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.enqueue_message(run["id"], {
+                "target": "coordinator", "text": "wrong thread",
+                "parentMessageId": explicit["id"],
+                "threadId": "thread-other", "mode": "queue",
+            })
+        self.assertEqual(raised.exception.code, "thread_mismatch")
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.enqueue_message(run["id"], {
+                "target": "coordinator", "text": "bad priority",
+                "priority": "critical", "mode": "queue",
+            })
+        self.assertEqual(raised.exception.code, "bad_priority")
+
+        before = self.store.unread_counts(run["id"])
+        self.assertEqual(before["unreadCount"], 8)
+        mailbox = self.store.list_mailbox(
+            run["id"], thread_id="thread-custom")
+        self.assertEqual(
+            [row["id"] for row in mailbox["messages"]],
+            [explicit["id"], child["id"]])
+        marked_one = self.store.mark_messages_read(
+            run["id"], message_id=low["id"], actor="planner")
+        self.assertEqual(marked_one["updated"], 1)
+        self.assertEqual(marked_one["unreadCount"], 7)
+        marked_thread = self.store.mark_messages_read(
+            run["id"], thread_id="thread-custom", actor="planner")
+        self.assertEqual(marked_thread["updated"], 2)
+        self.assertEqual(marked_thread["unreadCount"], 5)
+        marked_all = self.store.mark_messages_read(
+            run["id"], all_messages=True, actor="planner")
+        self.assertEqual(marked_all["unreadCount"], 0)
+        # Five queued mailbox messages and the legacy "Run created" note.
+        self.assertEqual(len(marked_all["messageIds"]), 6)
+
+        reloaded = orchestration.OrchestrationStore(self.store.path)
+        rows = reloaded.list_queue(run["id"], target="coordinator")
+        self.assertEqual(
+            [row["priority"] for row in rows],
+            ["urgent", "urgent", "high", "normal", "normal", "normal",
+             "normal", "low"])
+        self.assertTrue(all(row["read"] and row["readAt"] for row in rows))
+        self.assertEqual(reloaded.unread_counts(run["id"])["unreadCount"], 0)
+        delivered = reloaded.begin_queue_delivery(run["id"], urgent["id"])
+        self.assertEqual(delivered["status"], "delivering")
+        finished = reloaded.complete_queue_delivery(
+            run["id"], urgent["id"], action="coordinator_turn")
+        self.assertEqual(finished["status"], "delivered")
 
 
 if __name__ == "__main__":
