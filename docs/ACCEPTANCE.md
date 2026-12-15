@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.71.2 · 更新：2026-12-15
+> 版本：1.71.3 · 更新：2026-12-15
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,13 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.71.3 验收证据（2026-12-15）
+
+- **协调者实时执行流**：Claude 协调者改用 `--output-format stream-json --verbose`，桥接逐行实时写入协调者日志；真实自举运行 `run-a77d4cfb00ff` 中 transcript 的 `coordinatorEvents` 实时出现 Bash 工具调用（`orchctl` 命令与输出），会话页显示协调者执行过程块。
+- **Worker 工具块 + Changes**：transcript 为 Worker 返回解析后的 `events`；会话页右侧提供 文件 / Changes 页签。
+- **安全修复**：transcript 对协调者 token 与全部 dispatch token 递归脱敏（`[redacted]`）；修复协调者打印环境变量时 token 进入日志/事件的风险，bridge 测试用打印 token 的假协调者验证不再泄露。
+- **测试**：新增 Claude stream-json 解析、协调者输出规范化、transcript 脱敏断言；Python **357** 项（1 个环境跳过）；浏览器 45/45 页；S1–S9 门禁 3 轮 PASS。
 
 ## 1.71.2 验收证据（2026-12-15）
 

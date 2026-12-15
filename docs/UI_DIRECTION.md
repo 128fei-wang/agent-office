@@ -38,5 +38,5 @@ The 1.67 board auto-planned a full DAG and ran a scheduler. In real use that fel
 ## Status
 
 - Direction chosen (this document).
-- Coordinator runtime + CLI + thread UI shipped in 1.71.2.
+- Coordinator runtime + CLI + thread UI shipped in 1.71.3.
 - Legacy board mode and manual AI `/plan` remain available for compatibility.

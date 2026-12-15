@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.71.3] - 2026-12-15
+
+### Live streaming coordinator events and transcript redaction
+- Claude coordinator runs with `--output-format stream-json --verbose`; the bridge reads stdout line by line and writes the coordinator log live during the turn instead of waiting until the process exits.
+- `log_events.py` parses Claude stream-json (assistant text/tool_use, paired tool_result output, final result) and `parse_coordinator_output` normalizes stream or plain output for logs and thread summaries.
+- `GET /orchestration/runs/<runId>/transcript` returns `coordinatorEvents` / `coordinatorText` and recursively redacts the coordinator token and all dispatch tokens from logs, events, thread summaries and worker fields (`[redacted]`).
+- Session workspace renders the coordinator execution as live tool/text blocks alongside Worker tool blocks; verified with a real Claude coordinator + Codex worker docs run (`run-a77d4cfb00ff`) and screenshot.
+- Add stream-json parser, coordinator output and token-redaction tests; counts: 357 Python tests, 45 browser pages.
+
 ## [1.71.2] - 2026-12-15
 
 ### Parsed tool blocks and Changes tab in the session workspace
