@@ -46,9 +46,9 @@
 | v1.71.3 | Claude 协调者 `stream-json --verbose` 实时写入日志；transcript 返回 `coordinatorEvents/coordinatorText` 实时渲染；协调者/dispatch token 在 transcript 递归脱敏 | P2-1 / P2-5 会话流前置、安全修复 |
 | v1.71.4 | P2 进度：`send`（已结束 Worker follow-up、运行中 `--interrupt` 证明停止后带指令重派）；`worker-read` 游标事件与 `observation.waitingOnHuman`；`task-list --ready/--brief`、`task-update --status/--result/--note`（completed 走验收）、`request-show`、`run-current`；dispatch/follow-up 并发上限 | P2-1（部分）、P2-2（部分）、P2-3（并发部分） |
 | v1.71.5 | 入口修正：`work.html` 本身成为 Orca 式三栏会话工作区；旧看板移到 `board.html`；`session.html` 重定向；工作区内「新建运行」弹窗（目标/项目选择/协调者/Worker/命令/并发/测试/路径） | P2-4/UI 入口纪律、全部 UI 任务的前置 |
-| 未发版（目标 v1.72.0） | 99702f8 协调者对话提速（提示词边界、transcript 瘦身、轮询 1.2s、待命状态）；aed66a5 P2-6b 四档权限执行边界/审批上浮/push 确认；21efb40 P2-6c work.html 权限选择、gate 卡片与 push 确认 UI；3acdc3d accept 自动尝试合入 base 并返回 mergedToBase/baseMerge、线程摘要不再写入原始 stream-json；3e0df1f runner 长任务心跳；664d8ed P2-4 Queue/Steer 持久消息队列（排队/立即/打断、编辑/撤回/立即发送、keep-open 检查点续作、work.html 队列面板）；cb65a6b P2-3a model/effort 透传、setupCommand 一次执行、base-branch/已有/子 worktree 复用；7ed9c89 P2-3b readiness 探测、新本机 Agent 探测与 capabilities、start-group 批量启动与服务端队列、文件夹项目；dd8353e P2-3b 收尾（文件夹项目 accept 后 code_run 状态闭环、新 Agent 权限能力约束）；72c78fe P2-5a 跨 Provider/模型切换与 Portable Handoff 后端（16000 token 预算、新指令永不截断、省略历史回读检索、handoff.py） | P2-6、P2-4、P2-3 完成；P2-5b 进行中；全仓 431 项 Python 测试通过 |
+| 未发版（目标 v1.72.0） | 99702f8 协调者对话提速（提示词边界、transcript 瘦身、轮询 1.2s、待命状态）；aed66a5 P2-6b 四档权限执行边界/审批上浮/push 确认；21efb40 P2-6c work.html 权限选择、gate 卡片与 push 确认 UI；3acdc3d accept 自动尝试合入 base 并返回 mergedToBase/baseMerge、线程摘要不再写入原始 stream-json；3e0df1f runner 长任务心跳；664d8ed P2-4 Queue/Steer 持久消息队列（排队/立即/打断、编辑/撤回/立即发送、keep-open 检查点续作、work.html 队列面板）；cb65a6b P2-3a model/effort 透传、setupCommand 一次执行、base-branch/已有/子 worktree 复用；7ed9c89 P2-3b readiness 探测、新本机 Agent 探测与 capabilities、start-group 批量启动与服务端队列、文件夹项目；dd8353e P2-3b 收尾（文件夹项目 accept 后 code_run 状态闭环、新 Agent 权限能力约束）；72c78fe P2-5a 跨 Provider/模型切换与 Portable Handoff 后端（16000 token 预算、新指令永不截断、省略历史回读检索、handoff.py）；33c714e P2-5b work.html Provider/模型选择、Handoff 卡片与省略历史回读/检索 UI；8a4725c 新建运行 provider 错误即时渲染修复；d882949 Worker 默认超时 20→40 分钟；27c8ad2 P2-2 收尾（task --parent、run list/current/use/show/remove --removed、--from 审计、旧数据幂等） | P2-6、P2-4、P2-3、P2-5、P2-2 完成；P2-7 进行中；全仓 438 项 Python 测试通过 |
 
-**当前阶段状态**：P1 全部完成（v1.71.0）；**P2 进行中**（已交付上述 v1.71.1–v1.71.5 增量与 12/15 未发版本地提交，P2-6、P2-4、P2-3 已完成，P2-5a 完成、P2-5b 进行中；P2-2 剩余 API、P2-7、P2-8 未完成；目标版本 v1.72.0 未完）；P3、P4 未开始。下一版本仍是 v1.72.0，必须等 P2 剩余项全过才发布。
+**当前阶段状态**：P1 全部完成（v1.71.0）；**P2 进行中**（已交付上述 v1.71.1–v1.71.5 增量与 12/15 未发版本地提交，P2-6、P2-4、P2-3、P2-5、P2-2 已完成，P2-7 进行中；P2-8 未完成；目标版本 v1.72.0 未完）；P3、P4 未开始。下一版本仍是 v1.72.0，必须等 P2 剩余项全过才发布。
 
 ---
 
@@ -154,20 +154,20 @@
 | ID | 当前状态 | 已完成（有测试/真实验证） | 待完成（v1.72.0 剩余） |
 |---|---|---|---|
 | P2-1 | 部分完成 | 已结束 Worker follow-up（带 spec/追问/结果摘要、依赖已验收基线）；运行中 `--interrupt` 证明停止后带指令重派；`worker-read` 游标事件 + `observation.waitingOnHuman`；`worker-list/show` 带 observation/events；会话页实时工具流与 Changes 页签 | 运行中非打断式 queue 消息投递、`keep-open` 语义；会话页显示等待人类提示徽标/入口；审批/回答 UI 全链路与真实运行 |
-| P2-2 | 部分完成 | `task-list --ready/--brief`、`task-update --status/--result/--note`（completed 走验收）、`request-show`、`run-current`；store/bridge 测试 | `--parent` 建任务、`run-use/run-show/--removed` 历史、`--from` 审计、任务结果/备注 UI 展示 |
+| P2-2 | 已完成（未发版） | `27c8ad2`：task-add `--parent`、run list/current/use/show/remove `--removed`、`--from` 审计、旧数据幂等兼容；此前已交付 `task-list --ready/--brief`、`task-update --status/--result/--note`、`request-show`、`run-current`；任务结果/备注已在 work.html 显示（P2-5b 测试覆盖） | 无（待真实复合任务与发版门禁统一验收） |
 | P2-3 | 已完成（未发版） | 服务端并发上限（dispatch/follow-up 返回 409）；`cb65a6b` P2-3a：model/effort 真传入 Agent 命令、setupCommand 只执行一次、`--base-branch`、复用已有/子 worktree；`7ed9c89` P2-3b：readiness 探测、更多本机 Agent 探测与 capabilities、start-group 2–4 Worker 并发队列（默认并发 4、queuedForSlot）、文件夹项目；`dd8353e` 收尾：文件夹项目 accept 后 code_run 状态闭环、Gemini 等新探测 Agent 四档权限能力约束；全仓 416 项测试通过 | 无（待真实复合任务与发版门禁统一验收） |
 | P2-4 | 已完成（未发版） | `664d8ed`：持久消息队列（排队/立即/打断）、队列编辑/撤回/立即发送、keep-open 检查点续作、协调者队列事件恢复、orchctl queue 命令、work.html 队列/转向面板与浏览器自检；test_orchestration 30、session_ui 10、bridge 83 通过 | 无（真实复合任务与发版门禁统一验收） |
-| P2-5 | 进行中 | `72c78fe` P2-5a：`handoff.py` + 跨 Provider/模型切换、16000 token 预算 Portable Handoff、关键约束与证据迁移、新指令永不截断、省略历史有界预览/全文检索/定位、retry/follow-up/continue 切换；全仓 431 项测试通过；2026-12-15 已派发 P2-5b（dispatch disp-4fe323775a30） | P2-5b：work.html Provider/模型选择、Handoff 摘要卡片、省略历史回读/检索 UI；真实 Claude↔Codex 切换验证 |
+| P2-5 | 已完成（未发版） | `72c78fe` P2-5a 后端 + `33c714e` P2-5b UI：Provider/模型选择、Portable Handoff 摘要卡片、新指令逐字显示、省略历史有界预览/全文检索/字符偏移定位、重试/换模型弹窗；`8a4725c` 修复新建运行 provider 错误即时渲染；全仓 438 项测试通过 | 无（待真实 Claude↔Codex 切换复合运行与发版门禁统一验收） |
 | P2-6 | 已完成（未发版） | P2-6a `a6971db` 权限数据模型与继承校验；P2-6b `aed66a5` 四档命令改写、`/approval` 长轮询与 question/approval/push gate（带 agentName/parentDispatchId/depth）、push 严格 `confirm=true`；P2-6c `21efb40` work.html 权限选择展示、gate 卡片与 push 二次确认弹窗；test_orchestration/local_agents/bridge/session_ui 与隔离真实桥接冒烟 | 无（待与 P2 其余项一起做最终真实复合运行与发版门禁） |
-| P2-7 | 部分完成 | `work.html` 右侧 Changes 页签显示 diffStat/diff；Worker 工具块来自日志解析 | Turn 级/未提交/分支/commits diff 切换；选中行写评论→作为反馈发给 Worker/协调者 chip+回执；隐藏空白/查找；浏览器自检 |
+| P2-7 | 进行中 | `work.html` 右侧 Changes 页签显示 diffStat/diff；Worker 工具块来自日志解析；2026-12-15 已派发 P2-7 Worker（dispatch disp-24b561132ae6，Turn 级 Diff、行内评论回流、隐藏空白/查找） | Turn 级/未提交/分支/commits diff 切换；选中行写评论→作为反馈发给 Worker/协调者 chip+回执；隐藏空白/查找；浏览器自检 |
 | P2-8 | 未完成 | Worker `/spawn` 子任务/depth 2 后端模型 | `work.html` 子线程/时间线展示（父子谱系、可打开查看/追问、停止父级级联、权限不超父级）；确定性/真实 E2E |
 
 **P2 修订后的执行顺序（先做阻断项，P2 全过才发 v1.72.0）**：
 1. **P2-6 权限模式与审批上浮**（安全边界 + 会话流审批卡片，必须先完成再做无人值守强能力）——✅ 2026-12-15 完成（aed66a5 + 21efb40，未发版）
 2. **P2-4 Queue/Steer 前端与队列持久化**（`work.html` composer 与消息队列；含 keep-open 展示）——✅ 2026-12-15 完成（664d8ed，未发版）
 3. **P2-3 模型/effort、setup hook、放置、批量启动与队列**——✅ 2026-12-15 完成（cb65a6b + 7ed9c89 + dd8353e，未发版）
-4. **P2-5 跨 Provider + Portable Handoff**——P2-5a ✅（72c78fe）；P2-5b 进行中
-5. **P2-3/P2-2 剩余 API 与位置选项**
+4. **P2-5 跨 Provider + Portable Handoff**——✅ 2026-12-15 完成（72c78fe + 33c714e，未发版）
+5. **P2-3/P2-2 剩余 API 与位置选项**——✅ P2-3（cb65a6b+7ed9c89+dd8353e）、P2-2（27c8ad2）完成
 6. **P2-7 行内审阅评论回流 + P2-8 子线程时间线**（全部在 `work.html` 会话工作区呈现）
 7. 全量真实复合任务 + 入口截图对照 + 359+/45 页测试 + S1–S9 3/3 轮 → 发 v1.72.0
 
