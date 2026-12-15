@@ -3690,6 +3690,7 @@ ORCH_DISPATCH_PAYLOAD_KEYS = (
     "parentDispatchId", "parentWorktree", "testCommand", "expectedPaths",
     "allowedTools", "timeout", "keepOpen", "handoffId", "handoffReason",
     "newInstruction", "handoffTokenBudget", "providerSwitched",
+    "autoReleaseAt", "autoReleaseSeconds",
     "previousProviderId", "source", "from", "environment", "env", "on",
     "host", "hostId", "targetHost", "transport", "hostSetupApplied",
 )
@@ -4283,6 +4284,8 @@ def _remote_relay_start_handler(body, base_url):
         "allowedTools": body.get("allowedTools") or [],
         "timeout": body.get("timeout") or 2400,
         "concurrency": 4,
+        "autoReleaseSeconds": body.get("autoReleaseSeconds"),
+        "autoReleaseAt": body.get("autoReleaseAt") or "",
         "auto": False,
     }
     try:
@@ -4291,6 +4294,8 @@ def _remote_relay_start_handler(body, base_url):
             "title": _text(body.get("taskTitle"), 300) or
                      ("Remote worker " + external_id),
             "spec": _text(body.get("taskSpec"), 12000),
+            "autoReleaseSeconds": body.get("autoReleaseSeconds"),
+            "autoReleaseAt": body.get("autoReleaseAt") or "",
         })
     except Exception as exc:
         return int(getattr(exc, "status", 400) or 400), {
@@ -4307,6 +4312,7 @@ def _remote_relay_start_handler(body, base_url):
             "setupCommand", "setupMode", "setupKey", "worktreeMode",
             "readinessCommand", "readinessTimeout", "testCommand",
             "expectedPaths", "allowedTools", "timeout", "keepOpen",
+            "autoReleaseAt", "autoReleaseSeconds",
             "newInstruction", "handoffId", "handoffReason",
             "handoffTokenBudget", "contextSummary"):
         if key in body and body.get(key) not in (None, ""):
@@ -4551,6 +4557,8 @@ def _start_remote_orchestration_worker(private, run, task, base_url=""):
         "allowedTools": private.get("allowedTools") or [],
         "timeout": private.get("timeout") or run.get("timeout") or 2400,
         "keepOpen": bool(private.get("keepOpen")),
+        "autoReleaseAt": private.get("autoReleaseAt") or "",
+        "autoReleaseSeconds": private.get("autoReleaseSeconds"),
         "newInstruction": private.get("newInstruction") or "",
         "handoffId": private.get("handoffId") or "",
         "handoffReason": private.get("handoffReason") or "",
@@ -4690,6 +4698,12 @@ def _poll_remote_dispatch(dispatch, base_url=""):
         "error": remote_dispatch.get("error") or failure.get("error") or "",
         "outcome": remote_dispatch.get("outcome") or "",
     }
+    if "autoReleaseAt" in remote_dispatch:
+        sync["autoReleaseAt"] = remote_dispatch.get("autoReleaseAt") or ""
+    if "autoReleaseSeconds" in remote_dispatch:
+        sync["autoReleaseSeconds"] = remote_dispatch.get("autoReleaseSeconds")
+    if "keepOpen" in remote_dispatch:
+        sync["keepOpen"] = bool(remote_dispatch.get("keepOpen"))
     for key in (
             "providerId", "provider", "model", "effort", "modelApplied",
             "effortApplied", "runtimeOptions", "modelNote", "providerApplied",
@@ -4926,6 +4940,9 @@ def _start_orchestration_worker(dispatch, base_url=""):
         "expectedPaths": [] if dispatch.get("keepOpen") else (
             dispatch.get("expectedPaths") or run.get("allowedPaths") or []),
         "timeout": dispatch.get("timeout") or run.get("timeout") or 2400,
+        "keepOpen": bool(dispatch.get("keepOpen")),
+        "autoReleaseAt": dispatch.get("autoReleaseAt") or "",
+        "autoReleaseSeconds": dispatch.get("autoReleaseSeconds"),
         "parentRunId": parent_code_run_id or str(
             private.get("continuedFromCodeRunId") or ""),
         "env": {
@@ -5171,6 +5188,852 @@ def _worker_observation(dispatch, events=None):
     return {"waitingOnHuman": False, "source": "", "reason": ""}
 
 
+def _resource_path(value):
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        return Path(raw).expanduser().resolve()
+    except OSError:
+        return Path(raw).expanduser()
+
+
+def _path_within(child, parent):
+    child_path = _resource_path(child)
+    parent_path = _resource_path(parent)
+    if not child_path or not parent_path or child_path == parent_path:
+        return False
+    try:
+        return parent_path in child_path.parents
+    except OSError:
+        return False
+
+
+def _dispatch_worktree_view(dispatch, cache=None):
+    """Build the actual worktree ledger entry for one dispatch."""
+    cache = cache if isinstance(cache, dict) else {}
+    worktree_cache = cache.setdefault("worktree", {})
+    dispatch = dispatch or {}
+    dispatch_id = str(dispatch.get("id") or "")
+    code_run_id = str(dispatch.get("codeRunId") or "")
+    remote = bool(
+        dispatch.get("remoteJobId") or
+        (dispatch.get("remoteHostId") and
+         str(dispatch.get("hostId") or "local") != "local"))
+    base_path = (
+        str(dispatch.get("worktree") or "") or
+        str(dispatch.get("requestedWorktree") or "") or
+        str(dispatch.get("projectWorktree") or ""))
+    branch = (
+        str(dispatch.get("branch") or "") or
+        str(dispatch.get("reuseBranch") or ""))
+    view = {
+        "path": base_path,
+        "branch": branch,
+        "mode": dispatch.get("worktreeMode") or "new-top-level",
+        "projectMode": dispatch.get("projectMode") or "git",
+        "reused": bool(
+            dispatch.get("worktreeReused") or
+            dispatch.get("worktreeMode") == "reuse"),
+        "exists": False,
+        "registered": False,
+        "state": "not_created",
+        "dirty": False,
+        "uncommitted": False,
+        "unmerged": False,
+        "merged": False,
+        "ahead": None,
+        "mergeTarget": "",
+        "safeToRelease": False,
+        "retainReason": "",
+        "retainReasons": [],
+        "retainDetail": "",
+        "checkedAt": "",
+        "released": False,
+        "releasedAt": dispatch.get("worktreeReleasedAt") or "",
+        "codeRunId": code_run_id,
+        "error": "",
+        "sharedRefs": [],
+    }
+    if remote:
+        view.update({
+            "state": "remote",
+            "retainReason": "remote_worktree_unmanaged",
+            "retainReasons": ["remote_worktree_unmanaged"],
+            "retainDetail": (
+                "worktree is managed on the paired host; local cleanup is not attempted"),
+            "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "remote": True,
+        })
+        return view
+    if code_run_id and CODE_WORKSPACES:
+        inspect_key = "run:" + code_run_id
+        cached = worktree_cache.get(inspect_key)
+        if cached is None:
+            try:
+                cached = CODE_WORKSPACES.inspect_worktree(code_run_id)
+            except Exception as exc:
+                cached = {
+                    "error": str(exc)[:500],
+                    "code": getattr(exc, "code", "") or "inspect_failed",
+                }
+            worktree_cache[inspect_key] = cached
+        if cached.get("error") and not cached.get("path"):
+            view.update({
+                "state": "unknown",
+                "retainReason": "code_run_missing",
+                "retainReasons": ["code_run_missing"],
+                "retainDetail": str(cached.get("error") or "")[:500],
+                "checkedAt": time.strftime(
+                    "%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "error": str(cached.get("error") or "")[:500],
+            })
+            if base_path:
+                view["exists"] = bool(_resource_path(base_path) and
+                                      _resource_path(base_path).is_dir())
+            return view
+        actual_state = cached.get("state") or "present"
+        stored_released = bool(
+            dispatch.get("worktreeReleasedAt") or
+            dispatch.get("worktreeState") == "released")
+        released = bool(
+            actual_state == "released" or
+            (stored_released and not cached.get("exists")))
+        reasons = list(cached.get("retainReasons") or [])
+        stored_retain = _text(dispatch.get("worktreeRetainReason"), 80)
+        inspection_reasons = {
+            "uncommitted_changes", "unmerged_changes", "process_alive",
+            "active_run", "worktree_missing", "worktree_unregistered",
+            "inspect_error", "workspace_error",
+        }
+        if (stored_retain and not released and
+                stored_retain not in inspection_reasons and
+                stored_retain not in reasons):
+            reasons.append(stored_retain)
+        if released:
+            reasons = []
+        view.update({
+            "path": str(cached.get("path") or base_path),
+            "branch": str(cached.get("branch") or branch),
+            "mode": cached.get("worktreeMode") or view["mode"],
+            "projectMode": cached.get("projectMode") or view["projectMode"],
+            "reused": bool(cached.get("worktreeReused") or view["reused"]),
+            "exists": bool(cached.get("exists")),
+            "registered": bool(cached.get("registered")),
+            "state": "released" if released else actual_state,
+            "dirty": bool(cached.get("dirty")),
+            "uncommitted": bool(cached.get("uncommitted")),
+            "unmerged": bool(cached.get("unmerged")),
+            "merged": bool(cached.get("merged")),
+            "ahead": cached.get("ahead"),
+            "mergeTarget": cached.get("mergeTarget") or "",
+            "safeToRelease": (
+                bool(cached.get("safeToRelease")) and not reasons),
+            "retainReason": reasons[0] if reasons else "",
+            "retainReasons": reasons,
+            "retainDetail": str(
+                cached.get("retainDetail") or
+                dispatch.get("worktreeRetainDetail") or "")[:1000],
+            "checkedAt": cached.get("checkedAt") or "",
+            "released": released,
+            "releasedAt": (
+                dispatch.get("worktreeReleasedAt") or
+                (cached.get("checkedAt") if actual_state == "released" else "")),
+            "codeRunId": code_run_id,
+            "error": cached.get("error") or "",
+            "sharedRefs": list(cached.get("sharedRefs") or []),
+        })
+        if view["projectMode"] == "folder":
+            view["state"] = "folder"
+            view["released"] = False
+            if "folder_project" not in view["retainReasons"]:
+                view["retainReasons"].append("folder_project")
+            view["retainReason"] = view["retainReasons"][0]
+            view["safeToRelease"] = False
+        return view
+    if (dispatch.get("projectMode") == "folder" or
+            dispatch.get("worktreeMode") == "folder"):
+        path = _resource_path(base_path)
+        view.update({
+            "exists": bool(path and path.is_dir()),
+            "state": "folder",
+            "retainReason": "folder_project",
+            "retainReasons": ["folder_project"],
+            "retainDetail": "folder projects run in place",
+            "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        })
+        return view
+    if code_run_id and not CODE_WORKSPACES:
+        view.update({
+            "state": "unknown",
+            "retainReason": "code_workspace_unavailable",
+            "retainReasons": ["code_workspace_unavailable"],
+            "retainDetail": "Code Workspace store is unavailable",
+        })
+        return view
+    path = _resource_path(base_path)
+    if path:
+        exists = path.is_dir()
+        view.update({
+            "path": str(path),
+            "exists": exists,
+            "state": "present" if exists else (
+                "released" if dispatch.get("worktreeReleasedAt") else "missing"),
+            "released": bool(
+                dispatch.get("worktreeReleasedAt") and not exists),
+            "retainReasons": [] if dispatch.get("worktreeReleasedAt") else (
+                ["untracked_worktree"] if exists else ["worktree_missing"]),
+        })
+        if view["retainReasons"]:
+            view["retainReason"] = view["retainReasons"][0]
+            view["safeToRelease"] = False
+    else:
+        view["safeToRelease"] = True
+    return view
+
+
+def _dispatch_resource_runtime_state(dispatch, liveness, worktree):
+    status = _text((dispatch or {}).get("status"), 40).lower()
+    terminal = status in orchestration_module.DISPATCH_TERMINAL
+    released = bool(dispatch.get("releasedAt") or dispatch.get("released"))
+    liveness_state = _text((liveness or {}).get("state"), 40).lower()
+    if released:
+        return "released"
+    if not terminal:
+        return "active"
+    if liveness_state == "live":
+        return "active"
+    if liveness_state != "exited":
+        return "release_unknown"
+    if dispatch.get("releaseState") == "release_failed":
+        return "release_failed"
+    if (dispatch.get("keepOpen") or dispatch.get("abandoned") or
+            worktree.get("retainReasons")):
+        return "retained"
+    seconds = dispatch.get("autoReleaseSeconds")
+    try:
+        seconds_value = int(seconds or 0)
+    except (TypeError, ValueError):
+        seconds_value = 0
+    enabled = bool(dispatch.get("autoReleaseAt")) or seconds_value > 0
+    return "reclaimable" if enabled else "retained"
+
+
+def _helper_manifest_row(dispatch, parent_dispatch_id, cache=None,
+                         direct=False):
+    liveness = _dispatch_liveness(dispatch)
+    worktree = _dispatch_worktree_view(dispatch, cache)
+    released = bool(
+        dispatch.get("releasedAt") or dispatch.get("released"))
+    resource_state = _dispatch_resource_runtime_state(
+        dispatch, liveness, worktree)
+    return {
+        "id": dispatch.get("id") or "",
+        "taskId": dispatch.get("taskId") or "",
+        "parentDispatchId": dispatch.get("parentDispatchId") or "",
+        "direct": bool(direct),
+        "depth": int(dispatch.get("depth") or 0),
+        "agentName": dispatch.get("agentName") or "",
+        "status": dispatch.get("status") or "",
+        "liveness": liveness,
+        "resourceState": resource_state,
+        "released": released,
+        "releasedAt": dispatch.get("releasedAt") or "",
+        "abandoned": bool(dispatch.get("abandoned")),
+        "fenced": bool(dispatch.get("fenced") or dispatch.get("abandoned")),
+        "branch": worktree.get("branch") or "",
+        "worktree": worktree.get("path") or "",
+        "worktreeState": worktree.get("state") or "",
+        "cascadeStopped": bool(dispatch.get("cascadeStopped")),
+        "stoppedByDispatchId": dispatch.get("stoppedByDispatchId") or "",
+        "stopReason": dispatch.get("stopReason") or "",
+        "stopProof": dict(dispatch.get("stopProof") or {}),
+    }
+
+
+def _dispatch_resource_view(dispatch, cache=None):
+    """Return one dispatch's resource ledger entry and helper manifest."""
+    dispatch = dispatch or {}
+    cache = cache if isinstance(cache, dict) else {}
+    liveness = _dispatch_liveness(dispatch)
+    worktree = _dispatch_worktree_view(dispatch, cache)
+    status = _text(dispatch.get("status"), 40).lower()
+    terminal = status in orchestration_module.DISPATCH_TERMINAL
+    released = bool(dispatch.get("releasedAt") or dispatch.get("released"))
+    state = _dispatch_resource_runtime_state(dispatch, liveness, worktree)
+    helpers = []
+    for child in sorted(
+            ORCHESTRATION.descendants(dispatch.get("id") or ""),
+            key=lambda row: (
+                int(row.get("depth") or 0), row.get("id") or "")):
+        direct = child.get("parentDispatchId") == dispatch.get("id")
+        helpers.append(_helper_manifest_row(
+            child, dispatch.get("id") or "", cache, direct=direct))
+    retain_reason = ""
+    if released:
+        retain_reason = worktree.get("retainReason") or ""
+    else:
+        if dispatch.get("keepOpen") and terminal:
+            retain_reason = "keep_open"
+        elif dispatch.get("abandoned"):
+            retain_reason = "abandoned"
+        elif worktree.get("retainReason"):
+            retain_reason = worktree.get("retainReason") or ""
+        elif dispatch.get("releaseRetainReason"):
+            retain_reason = dispatch.get("releaseRetainReason") or ""
+    issues = []
+    if released and liveness.get("state") == "live":
+        issues.append("released_process_alive")
+    if terminal and liveness.get("state") == "live":
+        issues.append("terminal_process_alive")
+    if (dispatch.get("worktreeReleasedAt") and worktree.get("exists")):
+        issues.append("released_worktree_present")
+    actual_path = _resource_path(worktree.get("path"))
+    recorded_path = _resource_path(dispatch.get("worktree"))
+    if (actual_path and recorded_path and actual_path != recorded_path and
+            worktree.get("exists")):
+        issues.append("worktree_path_mismatch")
+    recorded_branch = _text(dispatch.get("branch"), 200)
+    actual_branch = _text(worktree.get("branch"), 200)
+    if (recorded_branch and actual_branch and
+            recorded_branch != actual_branch and worktree.get("exists")):
+        issues.append("branch_mismatch")
+    if (dispatch.get("codeRunId") and
+            worktree.get("retainReason") == "code_run_missing"):
+        issues.append("code_run_missing")
+    elif (dispatch.get("codeRunId") and CODE_WORKSPACES and
+            not dispatch.get("worktreeReleasedAt") and
+            worktree.get("state") == "missing"):
+        issues.append("worktree_missing")
+    if (worktree.get("exists") and
+            worktree.get("projectMode") != "folder" and
+            worktree.get("registered") is False and
+            worktree.get("state") != "released" and
+            not worktree.get("error")):
+        issues.append("worktree_unregistered")
+    if dispatch.get("releaseState") == "released" and not released:
+        issues.append("released_state_mismatch")
+    if dispatch.get("worktreeState") == "released" and worktree.get("exists"):
+        if "released_worktree_present" not in issues:
+            issues.append("released_worktree_present")
+    issues = list(dict.fromkeys(issues))
+    seconds = dispatch.get("autoReleaseSeconds")
+    return {
+        "dispatchId": dispatch.get("id") or "",
+        "taskId": dispatch.get("taskId") or "",
+        "agentName": dispatch.get("agentName") or "",
+        "status": dispatch.get("status") or "",
+        "state": state,
+        "terminal": terminal,
+        "keepOpen": bool(dispatch.get("keepOpen")),
+        "autoReleaseAt": dispatch.get("autoReleaseAt") or "",
+        "autoReleaseSeconds": seconds,
+        "autoReleaseSource": dispatch.get("autoReleaseSource") or "",
+        "releaseState": dispatch.get("releaseState") or "",
+        "releaseRetainReason": dispatch.get("releaseRetainReason") or "",
+        "retainReason": retain_reason,
+        "released": released,
+        "releasedAt": dispatch.get("releasedAt") or "",
+        "releaseMode": dispatch.get("releaseMode") or "",
+        "releaseReason": dispatch.get("releaseReason") or "",
+        "releaseProof": dict(dispatch.get("releaseProof") or {}),
+        "autoReleaseAttemptedAt":
+            dispatch.get("autoReleaseAttemptedAt") or "",
+        "autoReleaseRetryAt": dispatch.get("autoReleaseRetryAt") or "",
+        "autoReleaseError": dispatch.get("autoReleaseError") or "",
+        "abandoned": bool(dispatch.get("abandoned")),
+        "abandonedAt": dispatch.get("abandonedAt") or "",
+        "abandonedBy": dispatch.get("abandonedBy") or "",
+        "abandonReason": dispatch.get("abandonReason") or "",
+        "fenced": bool(dispatch.get("fenced") or dispatch.get("abandoned")),
+        "liveness": liveness,
+        "runtime": {
+            "state": liveness.get("state") or "",
+            "proof": liveness.get("proof") or "",
+            "processAlive": liveness.get("state") == "live",
+            "codeRunId": dispatch.get("codeRunId") or "",
+            "runnerRunId": dispatch.get("runnerRunId") or "",
+            "remoteHostId": dispatch.get("remoteHostId") or "",
+            "remoteJobId": dispatch.get("remoteJobId") or "",
+            "remoteRunId": dispatch.get("remoteRunId") or "",
+            "remoteStatus": dispatch.get("remoteStatus") or "",
+        },
+        "remoteHostId": dispatch.get("remoteHostId") or "",
+        "remoteJobId": dispatch.get("remoteJobId") or "",
+        "remoteRunId": dispatch.get("remoteRunId") or "",
+        "remoteCodeRunId": dispatch.get("remoteCodeRunId") or "",
+        "remoteStatus": dispatch.get("remoteStatus") or "",
+        "worktree": worktree,
+        "helpers": helpers,
+        "helperCount": len(helpers),
+        "lifecycle": {
+            "settled": terminal,
+            "ended": terminal and liveness.get("state") == "exited",
+            "destroyed": released and liveness.get("state") == "exited",
+            "released": released,
+            "fenced": bool(
+                dispatch.get("fenced") or dispatch.get("abandoned")),
+        },
+        "issues": issues,
+        "consistent": not issues,
+    }
+
+
+def _resource_ledger_payload(run_id="", include_remote=True, state_filter=""):
+    cache = {}
+    resources = []
+    for dispatch in ORCHESTRATION._all_dispatches():
+        if run_id and dispatch.get("runId") != run_id:
+            continue
+        is_remote = bool(
+            dispatch.get("remoteJobId") or
+            (dispatch.get("remoteHostId") and
+             str(dispatch.get("hostId") or "local") != "local"))
+        if is_remote and include_remote is False:
+            continue
+        resource = _dispatch_resource_view(dispatch, cache)
+        if state_filter and resource.get("state") != state_filter:
+            continue
+        resources.append(resource)
+    counts = {}
+    for resource in resources:
+        state = resource.get("state") or "unknown"
+        counts[state] = counts.get(state, 0) + 1
+    issues = []
+    for resource in resources:
+        for issue in resource.get("issues") or []:
+            issues.append({
+                "dispatchId": resource.get("dispatchId") or "",
+                "issue": issue,
+            })
+    orphan_directories = []
+    if CODE_WORKSPACES:
+        try:
+            orphan_directories = (
+                CODE_WORKSPACES.list_orphan_worktree_directories())
+        except Exception:
+            orphan_directories = []
+    helpers_by_id = {}
+    for resource in resources:
+        for helper in resource.get("helpers") or []:
+            helper_id = helper.get("id") or ""
+            if helper_id and helper_id not in helpers_by_id:
+                helpers_by_id[helper_id] = helper
+    return {
+        "resources": resources,
+        "summary": {
+            "total": len(resources),
+            "byState": counts,
+            "inconsistent": sum(
+                1 for item in resources if not item.get("consistent")),
+        },
+        "reconciliation": {
+            "checkedAt": time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "issues": issues,
+            "orphanDirectories": orphan_directories,
+            "consistent": not issues and not orphan_directories,
+        },
+        "helpers": list(helpers_by_id.values()),
+    }
+
+
+def _worktree_release_summary(result):
+    result = result if isinstance(result, dict) else {}
+    inspection = (
+        result.get("inspection")
+        if isinstance(result.get("inspection"), dict) else {})
+    released = bool(result.get("released"))
+    reasons = list(result.get("reasons") or [])
+    if not reasons and not released and result.get("reason"):
+        reasons.append(str(result.get("reason")))
+    state = result.get("state") or (
+        "released" if released else "retained")
+    return {
+        "ok": bool(result.get("ok", True)),
+        "released": released,
+        "already": bool(result.get("already")),
+        "retained": bool(result.get("retained", not released)),
+        "state": state,
+        "reason": result.get("reason") or "",
+        "reasons": reasons,
+        "detail": _text(
+            result.get("detail") or inspection.get("retainDetail"), 1000),
+        "path": result.get("path") or inspection.get("path") or "",
+        "branch": result.get("branch") or inspection.get("branch") or "",
+        "exists": bool(inspection.get("exists", result.get("exists", False))),
+        "registered": bool(inspection.get(
+            "registered", result.get("registered", False))),
+        "dirty": bool(inspection.get("dirty", result.get("dirty", False))),
+        "uncommitted": bool(inspection.get(
+            "uncommitted", result.get("dirty", False))),
+        "unmerged": bool(inspection.get(
+            "unmerged", result.get("unmerged", False))),
+        "code": result.get("code") or "",
+        "error": result.get("error") or "",
+    }
+
+
+def _release_dispatch_worktree(dispatch, helpers, reason, actor):
+    """Attempt one safe worktree cleanup and return a truthful summary."""
+    dispatch = dispatch or {}
+    code_run_id = str(dispatch.get("codeRunId") or "")
+    remote = bool(
+        dispatch.get("remoteJobId") or
+        (dispatch.get("remoteHostId") and
+         str(dispatch.get("hostId") or "local") != "local"))
+    if remote:
+        return _worktree_release_summary({
+            "ok": True,
+            "released": False,
+            "retained": True,
+            "state": "remote",
+            "reason": "remote_worktree_unmanaged",
+            "detail": (
+                "remote worktree is managed by the paired host; "
+                "local cleanup was not attempted"),
+            "path": dispatch.get("worktree") or "",
+            "branch": dispatch.get("branch") or "",
+        })
+    if (dispatch.get("projectMode") == "folder" or
+            dispatch.get("worktreeMode") == "folder"):
+        return _worktree_release_summary({
+            "ok": True,
+            "released": False,
+            "retained": True,
+            "state": "folder",
+            "reason": "folder_project",
+            "detail": "folder projects run in place and are never deleted",
+            "path": dispatch.get("worktree") or "",
+            "branch": dispatch.get("branch") or "",
+        })
+    if code_run_id and CODE_WORKSPACES:
+        extra = []
+        parent_path = dispatch.get("worktree") or ""
+        if not parent_path:
+            try:
+                info = CODE_WORKSPACES.inspect_worktree(code_run_id)
+                parent_path = info.get("path") or ""
+            except Exception:
+                parent_path = ""
+        for helper in helpers or []:
+            helper_released = bool(
+                helper.get("releasedAt") or helper.get("released"))
+            if helper_released:
+                continue
+            helper_terminal = (
+                helper.get("status") in orchestration_module.DISPATCH_TERMINAL)
+            if not helper_terminal:
+                if "active_helpers" not in extra:
+                    extra.append("active_helpers")
+            helper_path = helper.get("worktree") or ""
+            if parent_path and _path_within(helper_path, parent_path):
+                if "nested_helper_worktrees" not in extra:
+                    extra.append("nested_helper_worktrees")
+            if (helper.get("continuedFromDispatchId") == dispatch.get("id") or
+                    helper.get("reuseFromDispatchId") == dispatch.get("id")):
+                if "helper_dependency" not in extra:
+                    extra.append("helper_dependency")
+        dispatch_path = _resource_path(dispatch.get("worktree"))
+        dispatch_branch = _text(dispatch.get("branch"), 200)
+        for other in ORCHESTRATION._all_dispatches():
+            if (other.get("id") == dispatch.get("id") or
+                    other.get("releasedAt") or other.get("released")):
+                continue
+            same_path = bool(
+                dispatch_path and
+                _resource_path(other.get("worktree")) == dispatch_path)
+            same_branch = bool(
+                dispatch_branch and
+                _text(other.get("branch"), 200) == dispatch_branch)
+            if same_path or same_branch:
+                if "shared_worktree" not in extra:
+                    extra.append("shared_worktree")
+                break
+        try:
+            result = CODE_WORKSPACES.release_run_worktree(
+                code_run_id, reason=reason, released_by=actor,
+                extra_retain_reasons=extra)
+        except Exception as exc:
+            return _worktree_release_summary({
+                "ok": False,
+                "released": False,
+                "retained": True,
+                "state": "release_failed",
+                "reason": getattr(exc, "code", "") or "worktree_release_failed",
+                "code": getattr(exc, "code", "") or "worktree_release_failed",
+                "error": _redact_secrets(
+                    str(exc), _all_remote_secret_values())[:500],
+                "path": dispatch.get("worktree") or "",
+                "branch": dispatch.get("branch") or "",
+            })
+        return _worktree_release_summary(result)
+    if dispatch.get("worktree"):
+        path = _resource_path(dispatch.get("worktree"))
+        if path and path.is_dir():
+            return _worktree_release_summary({
+                "ok": True,
+                "released": False,
+                "retained": True,
+                "state": "retained",
+                "reason": "untracked_worktree",
+                "detail": (
+                    "dispatch has a worktree path without a registered code run; "
+                    "directory was not removed"),
+                "path": str(path),
+                "branch": dispatch.get("branch") or "",
+                "exists": True,
+            })
+    return _worktree_release_summary({
+        "ok": True,
+        "released": False,
+        "retained": False,
+        "state": "not_created",
+        "reason": "no_worktree",
+        "path": "",
+        "branch": dispatch.get("branch") or "",
+    })
+
+
+def _release_orchestration_dispatch(dispatch_id, mode="manual", reason="",
+                                    actor=""):
+    dispatch = ORCHESTRATION._dispatch(dispatch_id)
+    if not dispatch:
+        return 404, {"error": "dispatch not found", "code": "not_found"}
+    already_released = bool(
+        dispatch.get("releasedAt") or dispatch.get("released"))
+    if already_released:
+        liveness = _dispatch_liveness(dispatch)
+        if liveness.get("state") == "live":
+            return 409, {
+                "error": "released dispatch still has a live process",
+                "code": "released_process_alive",
+                "already": True,
+                "liveness": liveness,
+                "dispatch": ORCHESTRATION.public_dispatch(dispatch),
+                "resource": _dispatch_resource_view(dispatch),
+            }
+        retry_worktree = bool(
+            dispatch.get("codeRunId") and
+            dispatch.get("worktreeState") == "retained" and
+            dispatch.get("projectMode") != "folder" and
+            dispatch.get("worktreeMode") != "folder" and
+            not dispatch.get("remoteJobId") and CODE_WORKSPACES)
+        if not retry_worktree:
+            resource = _dispatch_resource_view(dispatch)
+            worktree_meta = resource.get("worktree") or {}
+            return 200, {
+                "ok": True,
+                "released": True,
+                "runtimeReleased": True,
+                "worktreeReleased": bool(worktree_meta.get("released")),
+                "retained": bool(
+                    not worktree_meta.get("released") and
+                    worktree_meta.get("retainReasons")),
+                "retainReason": worktree_meta.get("retainReason") or "",
+                "already": True,
+                "dispatch": ORCHESTRATION.public_dispatch(dispatch),
+                "resource": resource,
+                "helpers": resource.get("helpers") or [],
+            }
+        helpers = ORCHESTRATION.descendants(dispatch_id)
+        result = _release_dispatch_worktree(
+            dispatch, helpers, reason or "release_retry", actor)
+        if not result.get("ok"):
+            ORCHESTRATION.mark_dispatch_release_failed(
+                dispatch_id, result.get("error") or
+                "worktree cleanup failed",
+                code=result.get("code") or "worktree_release_failed",
+                retry_after_epoch=time.time() + 60)
+            return 502, {
+                "error": result.get("error") or
+                         "worktree cleanup failed",
+                "code": result.get("code") or
+                        "worktree_release_failed",
+                "already": True,
+                "released": True,
+                "runtimeReleased": True,
+                "worktreeReleased": False,
+                "retained": True,
+                "retainReason": result.get("reason") or "",
+                "worktree": result,
+                "dispatch": ORCHESTRATION.public_dispatch(
+                    ORCHESTRATION._dispatch(dispatch_id)),
+                "resource": _dispatch_resource_view(
+                    ORCHESTRATION._dispatch(dispatch_id)),
+            }
+        updated = ORCHESTRATION.record_dispatch_worktree_attempt(
+            dispatch_id, result)
+        resource = _dispatch_resource_view(
+            ORCHESTRATION._dispatch(dispatch_id))
+        return 200, {
+            "ok": True,
+            "released": True,
+            "runtimeReleased": True,
+            "worktreeReleased": bool(result.get("released")),
+            "retained": bool(result.get("retained")),
+            "retainReason": result.get("reason") or "",
+            "already": True,
+            "worktreeRetried": True,
+            "worktree": result,
+            "dispatch": updated,
+            "resource": resource,
+            "helpers": resource.get("helpers") or [],
+        }
+    status = _text(dispatch.get("status"), 40).lower()
+    allowed_statuses = (
+        orchestration_module.AUTO_RELEASE_STATUSES
+        if mode == "auto" else
+        orchestration_module.DISPATCH_TERMINAL)
+    if status not in allowed_statuses:
+        return 409, {
+            "error": "only a settled terminal worker can be released",
+            "code": "worker_active" if status not in (
+                orchestration_module.DISPATCH_TERMINAL) else
+                "release_not_eligible",
+            "dispatch": ORCHESTRATION.public_dispatch(dispatch),
+            "liveness": _dispatch_liveness(dispatch),
+        }
+    liveness = _dispatch_liveness(dispatch)
+    if liveness.get("state") != "exited":
+        code = "worker_active" if liveness.get("state") == "live" else (
+            "release_unknown")
+        return (409 if code == "worker_active" else 502), {
+            "error": (
+                "worker process is still live" if code == "worker_active"
+                else "could not prove the worker process has exited"),
+            "code": code,
+            "dispatch": ORCHESTRATION.public_dispatch(dispatch),
+            "liveness": liveness,
+            "resource": _dispatch_resource_view(dispatch),
+        }
+    helpers = ORCHESTRATION.descendants(dispatch_id)
+    worktree_result = _release_dispatch_worktree(
+        dispatch, helpers, reason or (
+            "auto_release" if mode == "auto" else "release_requested"),
+        actor or ("auto-release" if mode == "auto" else "coordinator"))
+    if not worktree_result.get("ok"):
+        error_text = worktree_result.get("error") or (
+            "worktree cleanup failed")
+        ORCHESTRATION.mark_dispatch_release_failed(
+            dispatch_id, error_text,
+            code=worktree_result.get("code") or "worktree_release_failed",
+            retry_after_epoch=time.time() + 60)
+        return 502, {
+            "error": error_text,
+            "code": worktree_result.get("code") or
+                    "worktree_release_failed",
+            "released": False,
+            "runtimeReleased": False,
+            "worktreeReleased": False,
+            "worktree": worktree_result,
+            "dispatch": ORCHESTRATION.public_dispatch(
+                ORCHESTRATION._dispatch(dispatch_id)),
+            "resource": _dispatch_resource_view(
+                ORCHESTRATION._dispatch(dispatch_id)),
+        }
+    proof = {
+        "confirmed": True,
+        "mode": "auto" if mode == "auto" else "manual",
+        "reason": reason or (
+            "auto_release" if mode == "auto" else "release_requested"),
+        "liveness": liveness,
+        "worktreeReleased": bool(worktree_result.get("released")),
+        "worktreeReason": worktree_result.get("reason") or "",
+    }
+    settled, already = ORCHESTRATION.mark_dispatch_released(
+        dispatch_id, mode=mode, reason=reason or "",
+        actor=actor or ("auto-release" if mode == "auto" else "coordinator"),
+        proof=proof, worktree=worktree_result)
+    live = ORCHESTRATION._dispatch(dispatch_id) or dispatch
+    resource = _dispatch_resource_view(live)
+    return 200, {
+        "ok": True,
+        "released": True,
+        "runtimeReleased": True,
+        "worktreeReleased": bool(worktree_result.get("released")),
+        "retained": bool(worktree_result.get("retained")),
+        "retainReason": worktree_result.get("reason") or "",
+        "already": already,
+        "proof": proof,
+        "worktree": worktree_result,
+        "dispatch": settled,
+        "resource": resource,
+        "helpers": resource.get("helpers") or [],
+    }
+
+
+def _abandon_orchestration_dispatch(dispatch_id, reason="", actor=""):
+    try:
+        dispatch, already = ORCHESTRATION.abandon_dispatch(
+            dispatch_id, reason=reason, actor=actor)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, {"error": str(exc), "code": exc.code}
+    liveness = _dispatch_liveness(dispatch)
+    resource = _dispatch_resource_view(
+        ORCHESTRATION._dispatch(dispatch_id))
+    return 200, {
+        "ok": True,
+        "abandoned": True,
+        "already": already,
+        "fenced": True,
+        "processStopped": liveness.get("state") == "exited",
+        "processStopClaimed": False,
+        "liveness": liveness,
+        "proof": {
+            "confirmed": False,
+            "reason": "abandon_does_not_assert_process_exit",
+            "liveness": liveness,
+        },
+        "worktreeReleased": False,
+        "dispatch": dispatch,
+        "resource": resource,
+        "helpers": resource.get("helpers") or [],
+    }
+
+
+def _configure_orchestration_lifecycle(dispatch_id, body, actor=""):
+    try:
+        dispatch = ORCHESTRATION.configure_dispatch_lifecycle(
+            dispatch_id, body, actor=actor)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, {"error": str(exc), "code": exc.code}
+    live = ORCHESTRATION._dispatch(dispatch_id) or dispatch
+    resource = _dispatch_resource_view(live)
+    return 200, {
+        "ok": True,
+        "dispatch": dispatch,
+        "resource": resource,
+        "helpers": resource.get("helpers") or [],
+    }
+
+
+def _orchestration_release_tick(now_epoch=None):
+    if not ORCHESTRATION:
+        return []
+    results = []
+    for candidate in ORCHESTRATION.due_auto_release_candidates(now_epoch):
+        dispatch_id = candidate.get("id") or ""
+        if not dispatch_id:
+            continue
+        status, payload = _release_orchestration_dispatch(
+            dispatch_id, mode="auto", reason="auto_release",
+            actor="auto-release")
+        results.append({
+            "dispatchId": dispatch_id,
+            "status": status,
+            "payload": payload,
+        })
+        if status >= 400:
+            print("auto release failed for %s: %s" % (
+                dispatch_id,
+                _redact_secrets(
+                    str(payload.get("error") or payload.get("code") or ""),
+                    _all_remote_secret_values())[:300]),
+                file=sys.stderr)
+    return results
+
+
 def _worker_detail_payload(dispatch):
     """Shared read-only worker detail for CLI and browser thread views."""
     if not dispatch:
@@ -5236,6 +6099,7 @@ def _worker_detail_payload(dispatch):
     if not output_tail:
         output_tail = _worker_log_text(dispatch)[-4000:]
     events = _worker_events(dispatch)
+    resource = _dispatch_resource_view(dispatch)
     return {
         "dispatch": ORCHESTRATION.public_dispatch(dispatch, include_diff=True),
         "liveness": _dispatch_liveness(dispatch),
@@ -5243,6 +6107,8 @@ def _worker_detail_payload(dispatch):
         "events": events,
         "codeRun": code_info,
         "outputTail": output_tail,
+        "resource": resource,
+        "helpers": resource.get("helpers") or [],
     }
 
 
@@ -5257,6 +6123,12 @@ def _send_to_worker(run_id, body, base_url):
     dispatch = ORCHESTRATION._dispatch(dispatch_id)
     if not dispatch or dispatch.get("runId") != run_id:
         return 404, {"error": "dispatch not found in this run", "code": "not_found"}
+    if dispatch.get("abandoned") or dispatch.get("fenced"):
+        return 409, {
+            "error": "dispatch is abandoned and fenced from new work",
+            "code": "dispatch_abandoned",
+            "dispatch": ORCHESTRATION.public_dispatch(dispatch),
+        }
     if not text.strip():
         return 400, {"error": "text is required", "code": "text_required"}
     task = ORCHESTRATION._task(dispatch["taskId"])
@@ -5509,6 +6381,12 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
     if not run or not dispatch or dispatch.get("runId") != run_id:
         return {"error": "target dispatch not found", "code": "target_not_found",
                 "status": 404}
+    if dispatch.get("abandoned") or dispatch.get("fenced"):
+        return {
+            "error": "dispatch is abandoned and fenced from queued work",
+            "code": "dispatch_abandoned",
+            "status": 409,
+        }
     if ORCHESTRATION.dispatch_is_live(target_dispatch_id):
         return {"waiting": True}
     if dispatch.get("status") == "superseded":
@@ -6540,7 +7418,10 @@ def _orchestration_settle(dispatch):
 
 
 def _orchestration_tick():
-    if not ORCHESTRATION or not CODE_WORKSPACES:
+    if not ORCHESTRATION:
+        return
+    if not CODE_WORKSPACES:
+        _orchestration_release_tick()
         return
     for run_summary in ORCHESTRATION.list_runs():
         run = ORCHESTRATION._run(run_summary["id"])
@@ -6606,6 +7487,7 @@ def _orchestration_tick():
                         "body": str(exc)[:1000],
                     })
                 break
+    _orchestration_release_tick()
 
 
 def _drain_queued_dispatches(run, base_url=""):
@@ -11835,7 +12717,8 @@ class Handler(BaseHTTPRequestHandler):
                         "baseBranch", "setupCommand", "setupMode",
                         "readinessCommand", "readinessTimeout",
                         "parentDispatchId", "parentTaskId", "parentId",
-                        "parent", "source", "from"):
+                        "parent", "source", "from",
+                        "autoReleaseAt", "autoReleaseSeconds"):
                     if key in body:
                         task_payload[key] = body.get(key)
                 _validate_dispatch_selection(run, {}, task_payload)
@@ -11898,7 +12781,9 @@ class Handler(BaseHTTPRequestHandler):
                     reply(code, payload)
                     return
                 patch = {}
-                for key in ("status", "result", "note"):
+                for key in (
+                        "status", "result", "note",
+                        "autoReleaseAt", "autoReleaseSeconds"):
                     if key in body:
                         patch[key] = body[key]
                 if source:
@@ -12271,15 +13156,56 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     reply(200, result)
                 return
-            if action == "worker-list":
+            if action in ("worker-release", "release",
+                          "worker-abandon", "abandon",
+                          "worker-keep-open", "keep-open"):
+                dispatch_id = str(body.get("dispatchId") or "").strip()
+                owner_dispatch = ORCHESTRATION._dispatch(dispatch_id)
+                if not owner_dispatch or owner_dispatch.get("runId") != run_id:
+                    self.send_json({
+                        "error": "dispatch not found in this run",
+                        "code": "not_found"}, 404)
+                    return
+                actor = _audit_source(body) or "coordinator"
+                if action in ("worker-release", "release"):
+                    code, payload = _release_orchestration_dispatch(
+                        dispatch_id, mode="manual",
+                        reason=str(body.get("reason") or ""), actor=actor)
+                elif action in ("worker-abandon", "abandon"):
+                    code, payload = _abandon_orchestration_dispatch(
+                        dispatch_id,
+                        reason=str(body.get("reason") or ""), actor=actor)
+                else:
+                    patch = {}
+                    for key in (
+                            "keepOpen", "autoReleaseAt",
+                            "autoReleaseSeconds"):
+                        if key in body:
+                            patch[key] = body.get(key)
+                    if "keepOpen" not in patch and "off" in body:
+                        patch["keepOpen"] = not bool(body.get("off"))
+                    code, payload = _configure_orchestration_lifecycle(
+                        dispatch_id, patch, actor=actor)
+                reply(code, payload)
+                return
+            if action in ("worker-list", "resource-list"):
+                include_remote = body.get("includeRemote") is not False
+                state_filter = str(body.get("state") or "").strip().lower()
+                ledger = _resource_ledger_payload(
+                    run_id, include_remote=include_remote,
+                    state_filter=state_filter)
+                by_id = {
+                    resource.get("dispatchId"): resource
+                    for resource in ledger.get("resources") or []}
                 rows = []
                 for d in ORCHESTRATION._all_dispatches():
-                    if d.get("runId") != run_id:
+                    if d.get("runId") != run_id or d.get("id") not in by_id:
                         continue
                     public = ORCHESTRATION.public_dispatch(
                         d, include_diff=False)
                     events = _worker_events(d)
-                    rows.append({
+                    resource = by_id[d.get("id")]
+                    row = {
                         "id": d.get("id"), "taskId": d.get("taskId"),
                         "agentName": d.get("agentName"), "status": d.get("status"),
                         "attempt": d.get("attempt") or 1,
@@ -12346,8 +13272,31 @@ class Handler(BaseHTTPRequestHandler):
                             bool(public.get("cascadeIncomplete")),
                         "liveness": _dispatch_liveness(d),
                         "observation": _worker_observation(d, events),
-                    })
-                self.send_json({"dispatches": rows})
+                        "autoReleaseAt": public.get("autoReleaseAt") or "",
+                        "autoReleaseSeconds":
+                            public.get("autoReleaseSeconds"),
+                        "keepOpen": bool(public.get("keepOpen")),
+                        "releaseState": public.get("releaseState") or "",
+                        "releaseRetainReason":
+                            public.get("releaseRetainReason") or "",
+                        "releasedAt": public.get("releasedAt") or "",
+                        "releaseMode": public.get("releaseMode") or "",
+                        "releaseReason": public.get("releaseReason") or "",
+                        "worktreeState": public.get("worktreeState") or "",
+                        "worktreeReleasedAt":
+                            public.get("worktreeReleasedAt") or "",
+                        "worktreeRetainReason":
+                            public.get("worktreeRetainReason") or "",
+                        "abandoned": bool(public.get("abandoned")),
+                        "abandonedAt": public.get("abandonedAt") or "",
+                        "fenced": bool(public.get("fenced")),
+                        "resource": resource,
+                        "helpers": resource.get("helpers") or [],
+                    }
+                    rows.append(row)
+                payload = {"dispatches": rows}
+                payload.update(ledger)
+                self.send_json(payload)
                 return
             if action == "worker-show":
                 dispatch_id = str(body.get("dispatchId") or "").strip()
@@ -12745,6 +13694,31 @@ class Handler(BaseHTTPRequestHandler):
                     if run_row and run_row.get("mode") == "coordinator":
                         _schedule_coordinator_wake(run_row["id"], "worker_stopped")
                     self.send_json(result)
+                    return
+                if action in ("release", "abandon", "keep-open"):
+                    actor = _audit_source(body) or "user"
+                    if action == "release":
+                        code, payload = _release_orchestration_dispatch(
+                            dispatch_id, mode="manual",
+                            reason=str(body.get("reason") or ""),
+                            actor=actor)
+                    elif action == "abandon":
+                        code, payload = _abandon_orchestration_dispatch(
+                            dispatch_id,
+                            reason=str(body.get("reason") or ""),
+                            actor=actor)
+                    else:
+                        patch = {}
+                        for key in (
+                                "keepOpen", "autoReleaseAt",
+                                "autoReleaseSeconds"):
+                            if key in body:
+                                patch[key] = body.get(key)
+                        if "keepOpen" not in patch and "off" in body:
+                            patch["keepOpen"] = not bool(body.get("off"))
+                        code, payload = _configure_orchestration_lifecycle(
+                            dispatch_id, patch, actor=actor)
+                    self.send_json(payload, code)
                     return
                 if action == "retry":
                     new_dispatch = _retry_orchestration_dispatch(
@@ -13543,6 +14517,26 @@ class Handler(BaseHTTPRequestHandler):
                         "handoff": ORCHESTRATION.public_handoff(
                             row, include_text=True),
                     }
+                    self.send_json(_redact_secrets(
+                        payload, _orchestration_secret_values(parts[2])))
+                except orchestration_module.OrchestrationError as exc:
+                    self.send_json({
+                        "error": str(exc), "code": exc.code}, exc.status)
+                return
+            if (len(parts) == 4 and parts[1] == "runs" and
+                    parts[3] == "resources"):
+                try:
+                    if not ORCHESTRATION._run(parts[2]):
+                        self.send_json({
+                            "error": "run not found", "code": "not_found"}, 404)
+                        return
+                    include_remote = str(
+                        (qs.get("includeRemote") or ["1"])[0]).lower() not in (
+                            "0", "false", "no", "off")
+                    payload = _resource_ledger_payload(
+                        parts[2], include_remote=include_remote,
+                        state_filter=(qs.get("state") or [""])[0])
+                    payload.update({"ok": True, "runId": parts[2]})
                     self.send_json(_redact_secrets(
                         payload, _orchestration_secret_values(parts[2])))
                 except orchestration_module.OrchestrationError as exc:

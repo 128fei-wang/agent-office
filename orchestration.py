@@ -16,6 +16,7 @@ back into this module with the settled state.
 """
 from __future__ import annotations
 
+import datetime
 import hmac
 import json
 import os
@@ -62,6 +63,9 @@ READINESS_STATUSES = ("not_configured", "pending", "running", "ready",
                       "failed", "timeout")
 DEFAULT_READINESS_TIMEOUT = 30.0
 DEFAULT_HANDOFF_TOKEN_BUDGET = handoff.DEFAULT_TOKEN_BUDGET
+DEFAULT_AUTO_RELEASE_SECONDS = 120
+MAX_AUTO_RELEASE_SECONDS = 7 * 24 * 3600
+AUTO_RELEASE_STATUSES = ("completed", "failed", "stopped")
 
 REMOTE_SYNC_FIELDS = (
     "providerId", "provider", "model", "effort", "modelApplied",
@@ -79,7 +83,7 @@ REMOTE_SYNC_FIELDS = (
     "remoteCodeRunId", "remoteStatus", "remoteEvents", "remoteCodeRun",
     "remoteOutputTail", "remoteLiveness", "remoteFailure", "failedStage",
     "errorDetails", "summary", "error", "diff", "diffStat", "tests",
-    "outcome",
+    "outcome", "autoReleaseAt", "autoReleaseSeconds", "keepOpen",
 )
 
 
@@ -93,6 +97,85 @@ class OrchestrationError(RuntimeError):
 
 def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _utc_iso(epoch):
+    return datetime.datetime.fromtimestamp(
+        float(epoch), datetime.timezone.utc
+    ).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_utc_timestamp(value):
+    """Return an aware UTC datetime for an ISO timestamp or epoch value."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ValueError("boolean is not a timestamp")
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.datetime.fromtimestamp(
+                float(value), datetime.timezone.utc)
+        except (OSError, OverflowError, ValueError):
+            raise ValueError("timestamp is out of range")
+    raw = str(value).strip()
+    if not raw:
+        return None
+    if re.match(r"^[0-9]+(?:\.[0-9]+)?$", raw):
+        try:
+            return datetime.datetime.fromtimestamp(
+                float(raw), datetime.timezone.utc)
+        except (OSError, OverflowError, ValueError):
+            raise ValueError("timestamp is out of range")
+    try:
+        parsed = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError("timestamp must be ISO-8601 or Unix epoch seconds")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.astimezone(datetime.timezone.utc)
+
+
+def _normalize_auto_release_at(value):
+    parsed = _parse_utc_timestamp(value)
+    if parsed is None:
+        return ""
+    return parsed.replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _validate_auto_release_at(value):
+    try:
+        return _normalize_auto_release_at(value)
+    except ValueError as exc:
+        raise OrchestrationError(str(exc), "bad_auto_release_at", 400)
+
+
+def _validate_auto_release_seconds(value, default=None):
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        raise OrchestrationError(
+            "autoReleaseSeconds must be between 0 and %d" %
+            MAX_AUTO_RELEASE_SECONDS, "bad_auto_release_seconds", 400)
+    try:
+        seconds = int(float(value))
+    except (TypeError, ValueError):
+        raise OrchestrationError(
+            "autoReleaseSeconds must be between 0 and %d" %
+            MAX_AUTO_RELEASE_SECONDS, "bad_auto_release_seconds", 400)
+    if seconds < 0 or seconds > MAX_AUTO_RELEASE_SECONDS:
+        raise OrchestrationError(
+            "autoReleaseSeconds must be between 0 and %d" %
+            MAX_AUTO_RELEASE_SECONDS, "bad_auto_release_seconds", 400)
+    return seconds
+
+
+def _normalize_auto_release_seconds(value):
+    if value is None or value == "":
+        return ""
+    try:
+        return _validate_auto_release_seconds(value)
+    except OrchestrationError:
+        return ""
 
 
 def _text(value, limit=MAX_TEXT):
@@ -513,6 +596,8 @@ def _run_defaults():
         "testCommand": "", "base": "", "allowedPaths": [],
         "allowedTools": [], "timeout": 2400, "concurrency": 4,
         "maxWorkers": 4, "auto": False, "status": "ready",
+        "autoReleaseSeconds": DEFAULT_AUTO_RELEASE_SECONDS,
+        "autoReleaseAt": "",
         "createdAt": "", "updatedAt": "", "source": "",
         "removed": False, "removedAt": "", "removedBy": "",
         "lastUsedBy": "", "lastUsedAt": "", "updatedBy": "",
@@ -533,6 +618,7 @@ def _task_defaults():
         "readinessCommand": "",
         "readinessTimeout": DEFAULT_READINESS_TIMEOUT,
         "handoffTokenBudget": DEFAULT_HANDOFF_TOKEN_BUDGET,
+        "autoReleaseSeconds": "", "autoReleaseAt": "",
     }
 
 
@@ -550,6 +636,16 @@ def _dispatch_defaults():
         "outcome": "", "codeRunId": "", "runnerRunId": "", "worktree": "",
         "branch": "", "diff": "", "diffStat": "", "tests": "",
         "keepOpen": False, "continuedFromDispatchId": "",
+        "autoReleaseAt": "", "autoReleaseSeconds": "",
+        "autoReleaseSource": "", "releaseState": "",
+        "releaseRetainReason": "", "released": False, "releasedAt": "",
+        "releasedBy": "", "releaseMode": "", "releaseReason": "",
+        "releaseProof": {}, "autoReleaseAttemptedAt": "",
+        "autoReleaseRetryAt": "", "autoReleaseError": "",
+        "worktreeState": "", "worktreeReleasedAt": "",
+        "worktreeRetainReason": "", "worktreeRetainDetail": "",
+        "worktreeCheckedAt": "", "abandoned": False, "abandonedAt": "",
+        "abandonedBy": "", "abandonReason": "", "fenced": False,
         "reuseFromDispatchId": "", "reuseFromCodeRunId": "",
         "cascadeStopped": False, "stoppedByDispatchId": "",
         "stopReason": "", "stopProof": {}, "cascadeIncomplete": False,
@@ -928,6 +1024,12 @@ class OrchestrationStore:
             body.get("readinessCommand") or body.get("readyCommand"), 4000)
         readiness_timeout = _validate_readiness_timeout(
             body.get("readinessTimeout", body.get("readyTimeout")))
+        auto_release_seconds = _validate_auto_release_seconds(
+            body.get("autoReleaseSeconds"),
+            DEFAULT_AUTO_RELEASE_SECONDS)
+        auto_release_at = (
+            _validate_auto_release_at(body.get("autoReleaseAt"))
+            if "autoReleaseAt" in body else "")
         source = _source_from_body(body)
         placement = _placement_from_body(body)
         with self.lock:
@@ -984,6 +1086,8 @@ class OrchestrationStore:
                 "timeout": max(30, min(3600, int(body.get("timeout") or 2400))),
                 "concurrency": concurrency,
                 "maxWorkers": concurrency,
+                "autoReleaseSeconds": auto_release_seconds,
+                "autoReleaseAt": auto_release_at,
                 "auto": False,
                 "status": "ready",
                 "source": source,
@@ -1113,6 +1217,13 @@ class OrchestrationStore:
                     run["timeout"] = max(30, min(3600, int(body.get("timeout"))))
                 except (TypeError, ValueError):
                     raise OrchestrationError("timeout must be 30-3600", "bad_timeout")
+            if "autoReleaseSeconds" in body:
+                run["autoReleaseSeconds"] = _validate_auto_release_seconds(
+                    body.get("autoReleaseSeconds"),
+                    DEFAULT_AUTO_RELEASE_SECONDS)
+            if "autoReleaseAt" in body:
+                run["autoReleaseAt"] = _validate_auto_release_at(
+                    body.get("autoReleaseAt"))
             source = _source_from_body(body)
             if source:
                 run["updatedBy"] = source
@@ -1244,6 +1355,14 @@ class OrchestrationStore:
             body.get("readinessTimeout", body.get("readyTimeout")))
         handoff_budget = _validate_handoff_budget(
             body.get("handoffTokenBudget"))
+        auto_release_seconds = (
+            _validate_auto_release_seconds(body.get("autoReleaseSeconds"))
+            if "autoReleaseSeconds" in body else "")
+        if auto_release_seconds is None:
+            auto_release_seconds = ""
+        auto_release_at = (
+            _validate_auto_release_at(body.get("autoReleaseAt"))
+            if "autoReleaseAt" in body else "")
         with self.lock:
             run = self._run(run_id)
             if not run:
@@ -1292,6 +1411,8 @@ class OrchestrationStore:
                     _validate_handoff_budget(
                         run.get("handoffTokenBudget"),
                         DEFAULT_HANDOFF_TOKEN_BUDGET)),
+                "autoReleaseSeconds": auto_release_seconds,
+                "autoReleaseAt": auto_release_at,
                 "gateOpen": False,
                 "order": len([t for t in self.data["tasks"] if t["runId"] == run_id]),
                 "createdAt": _now(),
@@ -1339,6 +1460,14 @@ class OrchestrationStore:
                         cursor = self._task(
                             _text(cursor.get("parentTaskId"), 80))
                 task["parentTaskId"] = parent_id
+            if "autoReleaseSeconds" in body:
+                seconds = _validate_auto_release_seconds(
+                    body.get("autoReleaseSeconds"))
+                task["autoReleaseSeconds"] = (
+                    "" if seconds is None else seconds)
+            if "autoReleaseAt" in body:
+                task["autoReleaseAt"] = _validate_auto_release_at(
+                    body.get("autoReleaseAt"))
             source = _source_from_body(body)
             if source:
                 task["updatedBy"] = source
@@ -1379,6 +1508,14 @@ class OrchestrationStore:
                 self._message(task["runId"], task_id, "", "note",
                               "Task note", task["note"] or "(cleared)",
                               source=_source_from_body(body) or "system")
+            if "autoReleaseSeconds" in body:
+                seconds = _validate_auto_release_seconds(
+                    body.get("autoReleaseSeconds"))
+                task["autoReleaseSeconds"] = (
+                    "" if seconds is None else seconds)
+            if "autoReleaseAt" in body:
+                task["autoReleaseAt"] = _validate_auto_release_at(
+                    body.get("autoReleaseAt"))
             source = _source_from_body(body)
             if source:
                 task["updatedBy"] = source
@@ -1429,6 +1566,13 @@ class OrchestrationStore:
             raise OrchestrationError("unknown dependency", "bad_dependency")
         now = _now()
         audit_source = _source_from_body(body)
+        auto_release_seconds = _normalize_auto_release_seconds(
+            source.get("autoReleaseSeconds"))
+        if "autoReleaseSeconds" in body:
+            validated_seconds = _validate_auto_release_seconds(
+                body.get("autoReleaseSeconds"))
+            auto_release_seconds = (
+                "" if validated_seconds is None else validated_seconds)
         task = {
             "id": _mid("otask"), "runId": run["id"], "title": title,
             "spec": spec, "deps": deps, "status": "pending",
@@ -1452,6 +1596,10 @@ class OrchestrationStore:
             "handoffId": _text(body.get("handoffId"), 80),
             "handoffReason": _text(body.get("handoffReason"), 40),
             "newInstruction": _verbatim(body.get("newInstruction")),
+            "autoReleaseSeconds": auto_release_seconds,
+            "autoReleaseAt": (
+                _validate_auto_release_at(body.get("autoReleaseAt"))
+                if "autoReleaseAt" in body else ""),
             "handoffTokenBudget": _validate_handoff_budget(
                 body.get("handoffTokenBudget"),
                 run.get("handoffTokenBudget") or
@@ -1701,6 +1849,48 @@ class OrchestrationStore:
             if (upstream or {}).get("handoffTokenBudget") is not None
             else run.get("handoffTokenBudget"),
             DEFAULT_HANDOFF_TOKEN_BUDGET)
+        # Lifecycle policy: dispatch request > task override > upstream
+        # retry/continuation seconds > run default. An absolute timestamp stays
+        # attached to the dispatch/task that supplied it; child helpers inherit
+        # only the relative policy so they get their own completion window.
+        auto_release_at = ""
+        auto_release_seconds = ""
+        auto_release_source = ""
+        if "autoReleaseAt" in body:
+            auto_release_at = _validate_auto_release_at(
+                body.get("autoReleaseAt"))
+            if auto_release_at:
+                auto_release_source = "dispatch:autoReleaseAt"
+        if not auto_release_at and "autoReleaseSeconds" in body:
+            seconds = _validate_auto_release_seconds(
+                body.get("autoReleaseSeconds"))
+            auto_release_seconds = "" if seconds is None else seconds
+            auto_release_source = "dispatch:autoReleaseSeconds"
+        if not auto_release_source and _text(
+                (task or {}).get("autoReleaseAt"), 80):
+            auto_release_at = _validate_auto_release_at(
+                task.get("autoReleaseAt"))
+            auto_release_source = "task:autoReleaseAt"
+        if (not auto_release_source and
+                (task or {}).get("autoReleaseSeconds") not in (None, "")):
+            auto_release_seconds = _validate_auto_release_seconds(
+                task.get("autoReleaseSeconds"))
+            auto_release_source = "task:autoReleaseSeconds"
+        if (not auto_release_source and
+                (upstream or {}).get("autoReleaseSeconds") not in (None, "")):
+            auto_release_seconds = _validate_auto_release_seconds(
+                upstream.get("autoReleaseSeconds"))
+            auto_release_source = "upstream:autoReleaseSeconds"
+        if not auto_release_source and _text(
+                run.get("autoReleaseAt"), 80):
+            auto_release_at = _validate_auto_release_at(
+                run.get("autoReleaseAt"))
+            auto_release_source = "run:autoReleaseAt"
+        if not auto_release_source:
+            auto_release_seconds = _validate_auto_release_seconds(
+                run.get("autoReleaseSeconds"),
+                DEFAULT_AUTO_RELEASE_SECONDS)
+            auto_release_source = "run:default"
 
         base_branch = _text(
             body.get("baseBranch") or body.get("base_branch") or
@@ -1860,6 +2050,9 @@ class OrchestrationStore:
             "queuedAt": _now() if body.get("queuedForSlot") else "",
             "queueStartedAt": "",
             "keepOpen": bool(body.get("keepOpen")),
+            "autoReleaseAt": auto_release_at,
+            "autoReleaseSeconds": auto_release_seconds,
+            "autoReleaseSource": auto_release_source,
             "continuedFromDispatchId": continued_from_id,
             "continuedFromCodeRunId": _text(
                 body.get("continuedFromCodeRunId"), 80),
@@ -1873,7 +2066,20 @@ class OrchestrationStore:
             "handoffTokenBudget": handoff_budget,
             "newInstruction": _verbatim(body.get("newInstruction")),
         }
+        _fill_defaults(dispatch, _dispatch_defaults())
         self.data["dispatches"].append(dispatch)
+        for source_dispatch, retain_reason in (
+                (continued_old, "continued"),
+                (reuse_from_dispatch, "reused_worktree"),
+                (parent if worktree_mode == "reuse" else None,
+                 "reused_worktree")):
+            if (source_dispatch and
+                    source_dispatch.get("id") != dispatch_id and
+                    not source_dispatch.get("releasedAt")):
+                source_dispatch["autoReleaseSeconds"] = 0
+                source_dispatch["autoReleaseAt"] = ""
+                source_dispatch["releaseState"] = "retained"
+                source_dispatch["releaseRetainReason"] = retain_reason
         task["dispatchIds"].append(dispatch["id"])
         task["status"] = "racing" if race else "dispatched"
         task["updatedAt"] = _now()
@@ -2085,6 +2291,7 @@ class OrchestrationStore:
             dispatch["remoteStatus"] = "unreachable"
             dispatch["outcome"] = "failed"
             dispatch["endedAt"] = now
+            self._schedule_dispatch_auto_release_locked(dispatch)
             task = self._task(dispatch["taskId"])
             if task:
                 others = [
@@ -2142,6 +2349,7 @@ class OrchestrationStore:
                     if key in details:
                         dispatch[key] = details.get(key)
             dispatch["endedAt"] = _now()
+            self._schedule_dispatch_auto_release_locked(dispatch)
             count = int(dispatch.get("startFailures") or 0) + 1
             dispatch["startFailures"] = count
             task = self._task(dispatch["taskId"])
@@ -2166,6 +2374,230 @@ class OrchestrationStore:
                           "failure", "Dispatch failed to start", dispatch["error"])
             self._save()
             return self.public_dispatch(dispatch)
+
+    def _dispatch_auto_release_seconds_locked(self, dispatch):
+        raw = dispatch.get("autoReleaseSeconds")
+        if raw in (None, ""):
+            task = self._task(dispatch.get("taskId") or "") or {}
+            raw = task.get("autoReleaseSeconds")
+        if raw in (None, ""):
+            run = self._run(dispatch.get("runId") or "") or {}
+            raw = run.get("autoReleaseSeconds")
+        try:
+            return _validate_auto_release_seconds(
+                raw, DEFAULT_AUTO_RELEASE_SECONDS)
+        except OrchestrationError:
+            return DEFAULT_AUTO_RELEASE_SECONDS
+
+    def _schedule_dispatch_auto_release_locked(self, dispatch,
+                                               now_epoch=None):
+        if not dispatch.get("autoReleaseAt"):
+            seconds = self._dispatch_auto_release_seconds_locked(dispatch)
+            if seconds and int(seconds) > 0:
+                when = time.time() if now_epoch is None else float(now_epoch)
+                dispatch["autoReleaseAt"] = _utc_iso(when + int(seconds))
+        status = _text(dispatch.get("status"), 40).lower()
+        if dispatch.get("releasedAt") or dispatch.get("released"):
+            dispatch["releaseState"] = "released"
+            dispatch["releaseRetainReason"] = ""
+        elif status == "superseded":
+            dispatch["releaseState"] = "retained"
+            dispatch["releaseRetainReason"] = "superseded"
+        elif dispatch.get("keepOpen"):
+            dispatch["releaseState"] = "retained"
+            dispatch["releaseRetainReason"] = "keep_open"
+        elif dispatch.get("autoReleaseAt"):
+            dispatch["releaseState"] = "scheduled"
+            dispatch["releaseRetainReason"] = ""
+        else:
+            dispatch["releaseState"] = "retained"
+            dispatch["releaseRetainReason"] = "auto_release_disabled"
+
+    def configure_dispatch_lifecycle(self, dispatch_id, body, actor=""):
+        """Update keep-open/auto-release policy without touching worktrees."""
+        body = body if isinstance(body, dict) else {}
+        with self.lock:
+            dispatch = self._dispatch(dispatch_id)
+            if not dispatch:
+                raise OrchestrationError(
+                    "dispatch not found", "not_found", 404)
+            if dispatch.get("releasedAt") or dispatch.get("released"):
+                raise OrchestrationError(
+                    "dispatch resource is already released",
+                    "dispatch_released", 409)
+            if "keepOpen" in body:
+                dispatch["keepOpen"] = bool(body.get("keepOpen"))
+            if "autoReleaseSeconds" in body:
+                dispatch["autoReleaseSeconds"] = _validate_auto_release_seconds(
+                    body.get("autoReleaseSeconds"))
+                dispatch["autoReleaseAt"] = ""
+                dispatch["autoReleaseSource"] = "dispatch:autoReleaseSeconds"
+            if "autoReleaseAt" in body:
+                dispatch["autoReleaseAt"] = _validate_auto_release_at(
+                    body.get("autoReleaseAt"))
+                dispatch["autoReleaseSource"] = "dispatch:autoReleaseAt"
+            status = _text(dispatch.get("status"), 40).lower()
+            if status in DISPATCH_TERMINAL:
+                self._schedule_dispatch_auto_release_locked(dispatch)
+            elif dispatch.get("keepOpen"):
+                dispatch["releaseRetainReason"] = "keep_open"
+            if actor:
+                dispatch["updatedBy"] = _text(actor, 160)
+            self._save()
+            return self.public_dispatch(dispatch)
+
+    def mark_dispatch_released(self, dispatch_id, mode="manual", reason="",
+                               actor="", proof=None, worktree=None):
+        """Persist a verified runtime release and its worktree disposition."""
+        with self.lock:
+            dispatch = self._dispatch(dispatch_id)
+            if not dispatch:
+                raise OrchestrationError(
+                    "dispatch not found", "not_found", 404)
+            already = bool(
+                dispatch.get("releasedAt") or dispatch.get("released"))
+            self._schedule_dispatch_auto_release_locked(dispatch)
+            if already:
+                return self.public_dispatch(dispatch), True
+            status = _text(dispatch.get("status"), 40).lower()
+            if status not in DISPATCH_TERMINAL:
+                raise OrchestrationError(
+                    "only a settled terminal dispatch can be released",
+                    "worker_active", 409)
+            worktree = worktree if isinstance(worktree, dict) else {}
+            now = _now()
+            dispatch["released"] = True
+            dispatch["releasedAt"] = now
+            dispatch["releasedBy"] = _text(actor, 160) or (
+                "auto-release" if mode == "auto" else "coordinator")
+            dispatch["releaseMode"] = (
+                "auto" if mode == "auto" else "manual")
+            dispatch["releaseReason"] = _text(reason, 200) or (
+                "auto_release" if mode == "auto" else "release_requested")
+            dispatch["releaseState"] = "released"
+            dispatch["releaseRetainReason"] = ""
+            dispatch["releaseProof"] = (
+                dict(proof) if isinstance(proof, dict) else {})
+            dispatch["worktreeCheckedAt"] = now
+            dispatch["worktreeState"] = (
+                _text(worktree.get("state"), 40) or
+                ("released" if worktree.get("released") else "retained"))
+            dispatch["worktreeReleasedAt"] = (
+                now if worktree.get("released") else "")
+            dispatch["worktreeRetainReason"] = (
+                "" if worktree.get("released") else
+                _text(worktree.get("reason"), 80))
+            dispatch["worktreeRetainDetail"] = (
+                "" if worktree.get("released") else
+                _text(worktree.get("detail"), 500))
+            if worktree.get("reason"):
+                dispatch["releaseProof"]["worktreeReason"] = _text(
+                    worktree.get("reason"), 80)
+            dispatch["autoReleaseError"] = ""
+            dispatch["autoReleaseRetryAt"] = ""
+            self._save()
+            return self.public_dispatch(dispatch), False
+
+    def record_dispatch_worktree_attempt(self, dispatch_id, worktree):
+        """Update worktree cleanup after an already-released terminal retry."""
+        with self.lock:
+            dispatch = self._dispatch(dispatch_id)
+            if not dispatch:
+                raise OrchestrationError(
+                    "dispatch not found", "not_found", 404)
+            worktree = worktree if isinstance(worktree, dict) else {}
+            now = _now()
+            dispatch["worktreeCheckedAt"] = now
+            dispatch["worktreeState"] = (
+                _text(worktree.get("state"), 40) or "retained")
+            if worktree.get("released"):
+                dispatch["worktreeReleasedAt"] = now
+                dispatch["worktreeRetainReason"] = ""
+                dispatch["worktreeRetainDetail"] = ""
+            else:
+                dispatch["worktreeReleasedAt"] = ""
+                dispatch["worktreeRetainReason"] = _text(
+                    worktree.get("reason"), 80)
+                dispatch["worktreeRetainDetail"] = _text(
+                    worktree.get("detail"), 500)
+            proof = dict(dispatch.get("releaseProof") or {})
+            if worktree.get("reason"):
+                proof["worktreeReason"] = _text(
+                    worktree.get("reason"), 80)
+            else:
+                proof.pop("worktreeReason", None)
+            dispatch["releaseProof"] = proof
+            self._save()
+            return self.public_dispatch(dispatch)
+
+    def mark_dispatch_release_failed(self, dispatch_id, error, code="",
+                                     retry_after_epoch=None):
+        with self.lock:
+            dispatch = self._dispatch(dispatch_id)
+            if not dispatch:
+                return None
+            if dispatch.get("releasedAt") or dispatch.get("released"):
+                return self.public_dispatch(dispatch)
+            dispatch["releaseState"] = "release_failed"
+            dispatch["autoReleaseError"] = _text(error, 1000)
+            dispatch["autoReleaseAttemptedAt"] = _now()
+            if retry_after_epoch:
+                dispatch["autoReleaseRetryAt"] = _utc_iso(retry_after_epoch)
+            proof = dict(dispatch.get("releaseProof") or {})
+            proof["error"] = {
+                "code": _text(code, 80) or "release_failed",
+                "message": _text(error, 1000),
+            }
+            dispatch["releaseProof"] = proof
+            self._save()
+            return self.public_dispatch(dispatch)
+
+    def abandon_dispatch(self, dispatch_id, reason="", actor=""):
+        """Fence a worker without claiming that its process was stopped."""
+        with self.lock:
+            dispatch = self._dispatch(dispatch_id)
+            if not dispatch:
+                raise OrchestrationError(
+                    "dispatch not found", "not_found", 404)
+            already = bool(dispatch.get("abandoned"))
+            if not already:
+                dispatch["abandoned"] = True
+                dispatch["abandonedAt"] = _now()
+                dispatch["abandonedBy"] = (
+                    _text(actor, 160) or "coordinator")
+                dispatch["abandonReason"] = (
+                    _text(reason, 300) or "abandon_requested")
+            dispatch["fenced"] = True
+            self._save()
+            return self.public_dispatch(dispatch), already
+
+    def due_auto_release_candidates(self, now_epoch=None):
+        now = time.time() if now_epoch is None else float(now_epoch)
+        with self.lock:
+            due = []
+            for dispatch in self.data["dispatches"]:
+                status = _text(dispatch.get("status"), 40).lower()
+                if status not in AUTO_RELEASE_STATUSES:
+                    continue
+                if (dispatch.get("releasedAt") or dispatch.get("released") or
+                        dispatch.get("keepOpen") or
+                        dispatch.get("abandoned")):
+                    continue
+                if not dispatch.get("autoReleaseAt"):
+                    continue
+                try:
+                    due_at = _parse_utc_timestamp(
+                        dispatch.get("autoReleaseAt"))
+                    retry_at = _parse_utc_timestamp(
+                        dispatch.get("autoReleaseRetryAt"))
+                except ValueError:
+                    continue
+                if not due_at or due_at.timestamp() > now:
+                    continue
+                if retry_at and retry_at.timestamp() > now:
+                    continue
+                due.append(self.public_dispatch(dispatch, include_diff=False))
+            return due
 
     def settle_dispatch(self, dispatch_id, status, code_run=None, stop_info=None):
         code_run = code_run or {}
@@ -2213,6 +2645,7 @@ class OrchestrationStore:
                 dispatch["stopProof"] = proof
                 dispatch["cascadeIncomplete"] = bool(
                     info.get("cascadeIncomplete"))
+            self._schedule_dispatch_auto_release_locked(dispatch)
             task = self._task(dispatch["taskId"])
             run = self._run(dispatch["runId"])
             if task:
@@ -2259,6 +2692,8 @@ class OrchestrationStore:
             for item in self.data["dispatches"]:
                 if item["taskId"] == task_id and item["id"] != chosen["id"]:
                     item["status"] = "superseded"
+                    item["releaseState"] = "retained"
+                    item["releaseRetainReason"] = "superseded"
             task["winnerDispatchId"] = chosen["id"]
             task["status"] = "done"
             task["updatedAt"] = _now()
@@ -2406,6 +2841,9 @@ class OrchestrationStore:
                 body.get("handoffReason") or "retry", 40),
             "handoffTokenBudget": handoff_budget,
             "newInstruction": new_instruction,
+            "keepOpen": bool(body.get("keepOpen", old.get("keepOpen"))),
+            "autoReleaseSeconds": old.get("autoReleaseSeconds"),
+            "autoReleaseAt": "",
             "source": _source_from_body(body) or old.get("source") or "retry",
         }
         for key in (
@@ -2416,7 +2854,8 @@ class OrchestrationStore:
                 "parentDispatchId", "parentWorktree", "worktree", "branch",
                 "reuseWorktree", "reuseFromDispatchId", "reuseFromCodeRunId",
                 "testCommand", "base", "expectedPaths", "allowedTools",
-                "timeout", "contextSummary", "source", "from"):
+                "timeout", "contextSummary", "source", "from",
+                "autoReleaseSeconds", "autoReleaseAt", "keepOpen"):
             if key in body and body.get(key) is not None:
                 payload[key] = body.get(key)
         if "providerSwitched" not in body:
@@ -2471,6 +2910,8 @@ class OrchestrationStore:
             if outcome == "failed":
                 dispatch["status"] = "failed"
                 dispatch["error"] = dispatch["workerSummary"] or "worker failed"
+                dispatch["endedAt"] = dispatch.get("endedAt") or _now()
+                self._schedule_dispatch_auto_release_locked(dispatch)
                 task = self._task(dispatch["taskId"])
                 if task:
                     task["status"] = "failed"
@@ -2797,6 +3238,8 @@ class OrchestrationStore:
 
     def _dispatch_is_live_locked(self, dispatch):
         if not dispatch or dispatch.get("removed"):
+            return False
+        if dispatch.get("fenced") or dispatch.get("abandoned"):
             return False
         if dispatch.get("released") or dispatch.get("releasedAt"):
             return False
@@ -4344,6 +4787,17 @@ class OrchestrationStore:
                 out.get("readinessTimeout", out.get("readyTimeout")))
         except OrchestrationError:
             out["readinessTimeout"] = DEFAULT_READINESS_TIMEOUT
+        try:
+            out["autoReleaseSeconds"] = _validate_auto_release_seconds(
+                out.get("autoReleaseSeconds"),
+                DEFAULT_AUTO_RELEASE_SECONDS)
+        except OrchestrationError:
+            out["autoReleaseSeconds"] = DEFAULT_AUTO_RELEASE_SECONDS
+        try:
+            out["autoReleaseAt"] = _normalize_auto_release_at(
+                out.get("autoReleaseAt"))
+        except ValueError:
+            out["autoReleaseAt"] = ""
         out.pop("coordinatorToken", None)
         out.pop("coordinatorRequests", None)
         out["coordinatorQueue"] = len(out.get("coordinatorEvents") or [])
@@ -4403,6 +4857,13 @@ class OrchestrationStore:
         out["removed"] = bool(out.get("removed") or out.get("removedAt"))
         out["result"] = str(out.get("result") or "")
         out["note"] = str(out.get("note") or "")
+        out["autoReleaseSeconds"] = _normalize_auto_release_seconds(
+            out.get("autoReleaseSeconds"))
+        try:
+            out["autoReleaseAt"] = _normalize_auto_release_at(
+                out.get("autoReleaseAt"))
+        except ValueError:
+            out["autoReleaseAt"] = ""
         rows = [d for d in self.data["dispatches"]
                 if d["taskId"] == task["id"]]
         out["dispatches"] = [self.public_dispatch(d, include_diff=False)
@@ -4565,6 +5026,59 @@ class OrchestrationStore:
             dict(out.get("errorDetails"))
             if isinstance(out.get("errorDetails"), dict) else {})
         out["keepOpen"] = bool(out.get("keepOpen"))
+        out["autoReleaseSeconds"] = _normalize_auto_release_seconds(
+            out.get("autoReleaseSeconds"))
+        try:
+            out["autoReleaseAt"] = _normalize_auto_release_at(
+                out.get("autoReleaseAt"))
+        except ValueError:
+            out["autoReleaseAt"] = ""
+        out["autoReleaseSource"] = _text(
+            out.get("autoReleaseSource"), 80)
+        out["releaseState"] = _text(
+            out.get("releaseState"), 40) or (
+                "released" if out.get("releasedAt") else "")
+        out["releaseRetainReason"] = _text(
+            out.get("releaseRetainReason"), 80)
+        out["released"] = bool(
+            out.get("released") or out.get("releasedAt"))
+        out["releasedAt"] = _text(out.get("releasedAt"), 80)
+        out["releasedBy"] = _text(out.get("releasedBy"), 160)
+        out["releaseMode"] = _text(out.get("releaseMode"), 40)
+        out["releaseReason"] = _text(out.get("releaseReason"), 200)
+        out["releaseProof"] = (
+            dict(out.get("releaseProof"))
+            if isinstance(out.get("releaseProof"), dict) else {})
+        out["autoReleaseAttemptedAt"] = _text(
+            out.get("autoReleaseAttemptedAt"), 80)
+        out["autoReleaseRetryAt"] = _text(
+            out.get("autoReleaseRetryAt"), 80)
+        out["autoReleaseError"] = _text(
+            out.get("autoReleaseError"), 1000)
+        out["worktreeState"] = _text(out.get("worktreeState"), 40)
+        out["worktreeReleasedAt"] = _text(
+            out.get("worktreeReleasedAt"), 80)
+        out["worktreeRetainReason"] = _text(
+            out.get("worktreeRetainReason"), 80)
+        out["worktreeRetainDetail"] = _text(
+            out.get("worktreeRetainDetail"), 500)
+        out["worktreeCheckedAt"] = _text(
+            out.get("worktreeCheckedAt"), 80)
+        out["abandoned"] = bool(out.get("abandoned"))
+        out["abandonedAt"] = _text(out.get("abandonedAt"), 80)
+        out["abandonedBy"] = _text(out.get("abandonedBy"), 160)
+        out["abandonReason"] = _text(out.get("abandonReason"), 300)
+        out["fenced"] = bool(out.get("fenced") or out["abandoned"])
+        status = _text(out.get("status"), 40).lower()
+        out["lifecycle"] = {
+            "settled": status in DISPATCH_TERMINAL,
+            "ended": status in DISPATCH_TERMINAL,
+            "destroyed": bool(out["releasedAt"]),
+            "released": bool(out["releasedAt"]),
+            "fenced": out["fenced"],
+            "releaseState": out["releaseState"],
+            "retainReason": out["releaseRetainReason"],
+        }
         out["continuedFromDispatchId"] = _text(
             out.get("continuedFromDispatchId"), 80)
         out["continuedFromCodeRunId"] = _text(

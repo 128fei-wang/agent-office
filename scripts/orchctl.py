@@ -69,6 +69,12 @@ def _add_dispatch_options(p):
     p.add_argument("--reuse-from-code-run", default="")
     p.add_argument("--parent-dispatch", default="")
     p.add_argument("--parent-worktree", default="")
+    p.add_argument("--keep-open", action="store_true",
+                   help="retain the worker and suppress automatic release")
+    p.add_argument("--auto-release-at", default="",
+                   help="absolute ISO-8601 auto-release time")
+    p.add_argument("--auto-release-seconds", type=int, default=None,
+                   help="auto-release delay after terminal state; 0 disables")
     p.add_argument("--test-command", default="")
 
 
@@ -145,6 +151,7 @@ def _optional_dispatch_fields(args):
             ("reuse_from_code_run", "reuseFromCodeRunId"),
             ("parent_dispatch", "parentDispatchId"),
             ("parent_worktree", "parentWorktree"),
+            ("auto_release_at", "autoReleaseAt"),
             ("test_command", "testCommand")):
         value = getattr(args, arg, "")
         if value:
@@ -157,8 +164,12 @@ def _optional_dispatch_fields(args):
         payload["readinessTimeout"] = args.readiness_timeout
     if getattr(args, "handoff_token_budget", None) is not None:
         payload["handoffTokenBudget"] = args.handoff_token_budget
+    if getattr(args, "auto_release_seconds", None) is not None:
+        payload["autoReleaseSeconds"] = args.auto_release_seconds
     if getattr(args, "reuse_worktree", False):
         payload["reuseWorktree"] = True
+    if getattr(args, "keep_open", False):
+        payload["keepOpen"] = True
     return payload
 
 
@@ -216,6 +227,10 @@ def main():
     p.add_argument("--handoff-token-budget", type=int, default=None)
     p.add_argument("--parent", default="",
                    help="parent task id in the same run")
+    p.add_argument("--auto-release-at", default=None,
+                   help="task default absolute auto-release time")
+    p.add_argument("--auto-release-seconds", type=int, default=None,
+                   help="task default release delay after terminal state")
     _add_source_option(p)
 
     p = sub.add_parser("task-cancel")
@@ -234,6 +249,9 @@ def main():
     p.add_argument("--result", default=None)
     p.add_argument("--note", default=None)
     p.add_argument("--dispatch", default="")
+    p.add_argument("--auto-release-at", default=None)
+    p.add_argument("--auto-release-seconds", type=int, default=None)
+    p.add_argument("--no-auto-release", action="store_true")
     _add_source_option(p)
 
     p = sub.add_parser("request-show")
@@ -276,6 +294,9 @@ def main():
     p.add_argument("--coordinator-model", default="")
     p.add_argument("--coordinator-effort", default="")
     p.add_argument("--handoff-token-budget", type=int, default=None)
+    p.add_argument("--auto-release-at", default=None)
+    p.add_argument("--auto-release-seconds", type=int, default=None)
+    p.add_argument("--no-auto-release", action="store_true")
     _add_source_option(p)
     p = sub.add_parser("state")
     _add_source_option(p)
@@ -456,7 +477,41 @@ def main():
     p.add_argument("--dispatch", required=True)
     _add_source_option(p)
 
-    p = sub.add_parser("worker-list")
+    p = sub.add_parser("worker-release", aliases=["release"],
+                       help="release a settled worker and safely clean its worktree")
+    p.add_argument("--dispatch", required=True)
+    p.add_argument("--reason", default="")
+    _add_source_option(p)
+
+    p = sub.add_parser("worker-abandon", aliases=["abandon"],
+                       help="fence a worker without claiming its process stopped")
+    p.add_argument("--dispatch", required=True)
+    p.add_argument("--reason", default="")
+    _add_source_option(p)
+
+    p = sub.add_parser("worker-keep-open", aliases=["keep-open"],
+                       help="enable/disable keep-open and adjust auto release")
+    p.add_argument("--dispatch", required=True)
+    p.add_argument("--off", action="store_true",
+                   help="disable keep-open and allow auto release")
+    p.add_argument("--auto-release-at", default=None)
+    p.add_argument("--auto-release-seconds", type=int, default=None)
+    _add_source_option(p)
+
+    p = sub.add_parser("worker-list",
+                       help="list workers, resources and helper manifests")
+    p.add_argument("--include-remote", action="store_true",
+                   help="include paired-host dispatches (default: true)")
+    p.add_argument("--state", default="",
+                   choices=("", "active", "reclaimable", "retained",
+                            "release_unknown", "release_failed", "released"))
+    _add_source_option(p)
+
+    p = sub.add_parser("resources", help="alias for worker-list resource ledger")
+    p.add_argument("--include-remote", action="store_true")
+    p.add_argument("--state", default="",
+                   choices=("", "active", "reclaimable", "retained",
+                            "release_unknown", "release_failed", "released"))
     _add_source_option(p)
 
     p = sub.add_parser("worker-show")
@@ -725,6 +780,10 @@ def main():
             payload["readinessTimeout"] = args.readiness_timeout
         if getattr(args, "handoff_token_budget", None) is not None:
             payload["handoffTokenBudget"] = args.handoff_token_budget
+        if args.auto_release_at is not None:
+            payload["autoReleaseAt"] = args.auto_release_at
+        if args.auto_release_seconds is not None:
+            payload["autoReleaseSeconds"] = args.auto_release_seconds
         action = "task-add"
     elif cmd == "task-cancel":
         payload, action = {"taskId": args.task, "reason": args.reason}, "task-cancel"
@@ -741,6 +800,12 @@ def main():
             payload["note"] = args.note
         if args.dispatch:
             payload["dispatchId"] = args.dispatch
+        if args.auto_release_at is not None:
+            payload["autoReleaseAt"] = args.auto_release_at
+        if args.auto_release_seconds is not None:
+            payload["autoReleaseSeconds"] = args.auto_release_seconds
+        if args.no_auto_release:
+            payload["autoReleaseSeconds"] = 0
         action = "task-update"
     elif cmd == "request-show":
         payload = {"requestId": args.request_id_query or getattr(args, "request_id", "")}
@@ -771,6 +836,12 @@ def main():
                 payload[key] = getattr(args, arg)
         if args.handoff_token_budget is not None:
             payload["handoffTokenBudget"] = args.handoff_token_budget
+        if args.auto_release_at is not None:
+            payload["autoReleaseAt"] = args.auto_release_at
+        if args.auto_release_seconds is not None:
+            payload["autoReleaseSeconds"] = args.auto_release_seconds
+        if args.no_auto_release:
+            payload["autoReleaseSeconds"] = 0
         action = "run-update"
     elif cmd == "state":
         payload, action = {}, "state"
@@ -864,8 +935,32 @@ def main():
         action = "retry"
     elif cmd == "stop":
         payload, action = {"dispatchId": args.dispatch}, "stop"
-    elif cmd == "worker-list":
-        payload, action = {}, "worker-list"
+    elif cmd in ("worker-release", "release"):
+        payload = {"dispatchId": args.dispatch, "reason": args.reason}
+        action = "worker-release"
+    elif cmd in ("worker-abandon", "abandon"):
+        payload = {"dispatchId": args.dispatch, "reason": args.reason}
+        action = "worker-abandon"
+    elif cmd in ("worker-keep-open", "keep-open"):
+        payload = {
+            "dispatchId": args.dispatch,
+            "keepOpen": not bool(args.off),
+        }
+        if args.auto_release_at is not None:
+            payload["autoReleaseAt"] = args.auto_release_at
+        if args.auto_release_seconds is not None:
+            payload["autoReleaseSeconds"] = args.auto_release_seconds
+        action = "worker-keep-open"
+    elif cmd in ("worker-list", "resources"):
+        payload = {
+            "includeRemote": True if args.include_remote else None,
+            "state": args.state,
+        }
+        if payload["includeRemote"] is None:
+            payload.pop("includeRemote")
+        if not payload["state"]:
+            payload.pop("state")
+        action = "worker-list" if cmd == "worker-list" else "resource-list"
     elif cmd == "worker-show":
         payload, action = {"dispatchId": args.dispatch}, "worker-show"
     elif cmd == "worker-read":

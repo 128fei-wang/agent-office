@@ -26,7 +26,8 @@
 - 邮箱：`mark-read --message <id> | --thread <threadId> | --all`；`queue-list` 支持 `--thread`、`--unread`、`--priority` 筛选。
 - 任务：`task-add`、`task-cancel --task <taskId> --reason "原因"`、`dispatch --task <taskId>`、`accept --task <taskId>`、`retry --task <taskId>`。
 - 决策门：`gate-create --task <taskId> --question "问题" [--options 选项1,选项2]`、`gate-list`、`gate-resolve --gate <gateId> --resolution "回答"`。
-- Worker 控制：`stop --dispatch <dispatchId>`、`worker-list`、`worker-show --dispatch <dispatchId>`。
+- Worker 控制：`stop --dispatch <dispatchId>`、`worker-release`（别名 `release`）`--dispatch <id>`、`worker-abandon`（别名 `abandon`）`--dispatch <id>`、`worker-keep-open`（别名 `keep-open`）`--dispatch <id> [--off]`、`worker-list`、`worker-show --dispatch <dispatchId>`。
+- 资源账本：`worker-list [--state <state>] [--include-remote]`（等价别名 `resources`）返回每个 Worker 的资源条目、worktree 实际检查、helper/子 dispatch 清单和一致性校验。
 - 对话与结束：`say --text "给用户的话"`、`finish --summary "最终总结"`。
 - `task-add` 支持 `--spec` 或 `--spec-file <path|->`（`-` 从 stdin 读取，覆盖 `--spec`）。`--deps` 同时支持 JSON 数组（如 `'["otask-a","otask-b"]'`）和逗号分隔的任务 ID，并校验依赖存在于同一 Run。
 - `state` 返回 Run / Task / Dispatch / Message / Gate 快照，但不带 diff 和 tests；`inbox` 带 diff / tests，供验收前检查。
@@ -55,8 +56,12 @@ dispatch     {taskId, agentName?, agentCmd?}
 accept       {taskId, dispatchId?}   # 返回 task, mergeCommit, mergedToBase, baseMerge
 retry        {taskId}
 stop         {dispatchId}
-worker-list  {}
+worker-list  {includeRemote?, state?}
+resource-list {includeRemote?, state?}
 worker-show  {dispatchId}
+worker-release  {dispatchId, reason?}
+worker-abandon  {dispatchId, reason?}
+worker-keep-open {dispatchId, keepOpen?, autoReleaseAt?, autoReleaseSeconds?}
 gate-create  {taskId, question, options?}
 gate-list    {}
 gate-resolve {gateId, resolution}
@@ -115,6 +120,16 @@ finish       {summary}
 - `stop` 使用停止证明：先级联处理子 helper，再验证目标 code run / runner 是否已退出或成功收到停止信号。证明成立才把 dispatch 置为 `stopped` 并返回 `stopProof`；无法证明时返回 HTTP 502、`code: "stop_unknown"` 和 `stopProof`（`confirmed: false`，`reason` 如 `stop_unknown`、`kill_failed` 或 `code_run_missing`），不会把目标 dispatch 谎报为 `stopped`。
 - `worker-list` 列出本 Run 每个 dispatch 的 `status`、`attempt`、`retryOf`、`startFailures`、`circuitBroken`、`failedStage`、`branch`、`error` 和 `liveness`。
 - `worker-show` 返回公开 dispatch 详情（含 `failedStage`、`residualResources`、diff、tests、最近 30 条 `toolCalls` 与总 `toolCount`）、`liveness`、关联 `codeRun` 信息及最多 4000 字符的 `outputTail`。`liveness.state` 为 `live` / `exited` / `unverifiable`，并附带 `proof`（如 `pid_alive`、`pid_gone`、`runner_terminal`、`no_pid`）。
+
+### 资源生命周期与自动释放
+
+- 默认策略在 dispatch 进入终态后等待 120 秒。优先级为 dispatch 请求 > task 配置 > 重试/续作来源的秒数 > Run 默认；Run、task、dispatch 都支持 `autoReleaseSeconds`（0 关闭）与绝对时间 `autoReleaseAt`（ISO-8601 或 Unix 秒）。`keepOpen: true` 保留 Worker 并阻止自动释放，关闭后按已记录的 `autoReleaseAt` 继续。
+- `worker-release` 只接受已结算且已证明退出（`liveness.state == "exited"`）的 dispatch；活动 Worker 返回 `409 worker_active`，无法证明退出返回 `502 release_unknown`。重复调用幂等返回 `already: true`。
+- 释放总是保留未提交或未合并改动。`CodeWorkspaceStore` 通过真实 `git status`、提交祖先关系、共享路径/分支、进程状态检查 worktree；仅当无脏改动、无未合并提交、无共享引用且目录已登记时才执行非强制的 `git worktree remove`。否则保留 worktree，并在账本的 `worktree.state`、`worktree.retainReasons`、`worktree.retainReason` 中明确记录原因。
+- helper 子树不会在仍被引用时被误删：父 worktree 下存在未释放的嵌套 helper worktree 时保留父目录并标记 `nested_helper_worktrees`；helper 释放后再次调用 `worker-release` 会安全重试残留 worktree 清理。
+- `worker-abandon` 只设置 `abandoned/fenced`，停止把消息路由到该 Worker，不杀进程也不声称进程已停止（返回 `processStopClaimed: false`）。它不删除 worktree；显式 `worker-release` 仍负责释放。
+- `worker-list` 的 `resources` 条目包含 `state`（`active` / `reclaimable` / `retained` / `release_unknown` / `release_failed` / `released`）、`autoReleaseAt`、`keepOpen`、`releasedAt`、`releaseState`、`releaseProof`、`worktree` 实际状态、`liveness`、`helpers`、`issues` 与 `consistent`。响应顶层的 `reconciliation` 报告账本问题与 AO 自有 worktree 目录中的未登记孤儿目录；只报告，不自动删除。
+- 远端 dispatch 保留 `remoteHostId`、`remoteJobId`、`remoteRunId`、`remoteCodeRunId` 等元数据；本地不会猜测远端目录并删除，账本以 `remote_worktree_unmanaged` 明确标记远端 worktree 未做本地清理。浏览器可用 `GET /orchestration/runs/<runId>/resources` 查询同一账本。
 
 真实本机回归：Claude Code 协调者 + Codex Worker 在临时仓库 26 秒内完成“加 divide() 与单测”任务，Worker diffStat `2 files changed, +13 -0`、3 个 unittest 通过，协调者检查并验收，`merge-to-base` 后主分支测试通过。
 

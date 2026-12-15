@@ -496,7 +496,9 @@ class BridgeTest(unittest.TestCase):
                        "--worktree-mode", "--worktree", "--branch",
                        "--reuse-worktree", "--reuse-from-dispatch",
                        "--reuse-from-code-run", "--parent-dispatch",
-                       "--readiness-command", "--readiness-timeout"):
+                       "--readiness-command", "--readiness-timeout",
+                       "--keep-open", "--auto-release-at",
+                       "--auto-release-seconds"):
             self.assertIn(needle, dispatch_help.stdout)
         group_help = subprocess.run(
             [sys.executable, "-I", str(cli), "start-group", "--help"],
@@ -512,8 +514,18 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(task_help.returncode, 0, task_help.stderr)
         for needle in ("--model", "--effort", "--base-branch",
                        "--setup-command", "--setup-mode",
-                       "--readiness-command", "--readiness-timeout"):
+                       "--readiness-command", "--readiness-timeout",
+                       "--auto-release-at", "--auto-release-seconds"):
             self.assertIn(needle, task_help.stdout)
+        for command in ("worker-release", "release",
+                        "worker-abandon", "abandon",
+                        "worker-keep-open", "keep-open",
+                        "worker-list", "resources"):
+            help_result = subprocess.run(
+                [sys.executable, "-I", str(cli), command, "--help"],
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(help_result.returncode, 0, help_result.stderr)
+            self.assertIn("usage:", help_result.stdout)
 
     def test_orchctl_parent_run_history_removed_and_from_audit(self):
         cli = str(ROOT / "scripts" / "orchctl.py")
@@ -1452,6 +1464,435 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(snap["dispatches"][0]["status"], "stopped")
         self.assertTrue(any("stopped proof=" in (m.get("body") or "")
                             for m in snap["messages"]))
+
+    def wait_resource_row(self, run_id, dispatch_id, predicate, timeout=15):
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            status, data = self.coordinator_request(run_id, "worker-list", {})
+            self.assertEqual(status, 200, data)
+            last = next(
+                (row for row in data.get("dispatches") or []
+                 if row.get("id") == dispatch_id), None)
+            if last and predicate(last, data):
+                return last, data
+            time.sleep(0.25)
+        self.fail("resource condition not reached: %r" % (last,))
+
+    def test_orchestration_resource_auto_release_keep_open_and_dirty_guard(self):
+        repo = self.make_code_repo("orch-resource-auto", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Resource Auto",
+        })
+        self.assertEqual(status, 201, workspace)
+        status, created = self.request("/orchestration/runs", "POST", {
+            "objective": "resource auto release lifecycle",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "true",
+            "coordinatorAgent": "fake",
+            "workerCmd": "true",
+            "agentName": "lifecycle-worker",
+            "permissionMode": "auto",
+            "concurrency": 4,
+            "autoReleaseSeconds": 1,
+        })
+        self.assertEqual(status, 201, created)
+        run_id = created["run"]["id"]
+        token = self.coordinator_token(run_id)
+        cli = str(ROOT / "scripts" / "orchctl.py")
+
+        def cli_json(*args):
+            proc = subprocess.run(
+                [sys.executable, "-I", cli, "--url", self.base,
+                 "--run", run_id, "--token", token, *args],
+                capture_output=True, text=True, timeout=20)
+            self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+            return json.loads(proc.stdout) if proc.stdout.strip() else {}
+
+        try:
+            # A clean terminal worker is reclaimed after its due time.
+            status, task = self.coordinator_request(run_id, "task-add", {
+                "title": "Clean auto release",
+                "spec": "no changes",
+                "autoReleaseSeconds": 1,
+            })
+            self.assertEqual(status, 201, task)
+            status, started = self.coordinator_request(run_id, "dispatch", {
+                "taskId": task["task"]["id"],
+                "agentCmd": "true",
+                "autoReleaseSeconds": 1,
+            })
+            self.assertEqual(status, 201, started)
+            clean_id = started["dispatch"]["id"]
+            self.wait_orchestration_dispatch(run_id, clean_id)
+            clean_row, _ = self.wait_resource_row(
+                run_id, clean_id,
+                lambda row, data: bool(row.get("releasedAt")))
+            self.assertTrue(clean_row.get("autoReleaseAt"))
+            self.assertTrue(clean_row.get("releasedAt"))
+            self.assertEqual(clean_row["resource"]["state"], "released")
+            self.assertEqual(clean_row["resource"]["worktree"]["state"],
+                             "released")
+            self.assertTrue(clean_row["resource"]["worktree"]["released"])
+            self.assertFalse(Path(clean_row["worktree"]).exists())
+            self.assertTrue(clean_row["resource"]["consistent"],
+                            clean_row["resource"])
+
+            released_again = cli_json(
+                "worker-release", "--dispatch", clean_id)
+            self.assertTrue(released_again.get("already"))
+            self.assertTrue(released_again.get("worktreeReleased"))
+            resources = cli_json("resources", "--state", "released")
+            self.assertTrue(any(
+                row.get("dispatchId") == clean_id
+                for row in resources.get("resources") or []))
+            status, browser_resources = self.request(
+                "/orchestration/runs/%s/resources?state=released" % run_id)
+            self.assertEqual(status, 200, browser_resources)
+            self.assertTrue(any(
+                row.get("dispatchId") == clean_id
+                for row in browser_resources.get("resources") or []))
+
+            # keep-open blocks auto release until explicitly turned off.
+            status, task = self.coordinator_request(run_id, "task-add", {
+                "title": "Keep open",
+                "spec": "keep the worktree",
+                "autoReleaseSeconds": 1,
+            })
+            self.assertEqual(status, 201, task)
+            status, started = self.coordinator_request(run_id, "dispatch", {
+                "taskId": task["task"]["id"],
+                "agentCmd": "true",
+                "keepOpen": True,
+                "autoReleaseSeconds": 1,
+            })
+            self.assertEqual(status, 201, started)
+            kept_id = started["dispatch"]["id"]
+            self.wait_orchestration_dispatch(run_id, kept_id)
+            time.sleep(2.2)
+            kept_row, _ = self.wait_resource_row(
+                run_id, kept_id,
+                lambda row, data: row.get("resource", {}).get("state") ==
+                "retained")
+            self.assertTrue(kept_row["keepOpen"])
+            self.assertTrue(kept_row["autoReleaseAt"])
+            self.assertFalse(kept_row.get("releasedAt"))
+            self.assertEqual(kept_row["resource"]["retainReason"], "keep_open")
+            self.assertTrue(Path(kept_row["worktree"]).is_dir())
+            reopened = cli_json(
+                "worker-keep-open", "--dispatch", kept_id, "--off")
+            self.assertFalse(reopened["dispatch"]["keepOpen"])
+            kept_released, _ = self.wait_resource_row(
+                run_id, kept_id,
+                lambda row, data: bool(row.get("releasedAt")))
+            self.assertFalse(Path(kept_released["worktree"]).exists())
+
+            # A running worker is never released even if its timestamp is past.
+            status, task = self.coordinator_request(run_id, "task-add", {
+                "title": "Still running",
+                "spec": "sleep",
+            })
+            self.assertEqual(status, 201, task)
+            status, started = self.coordinator_request(run_id, "dispatch", {
+                "taskId": task["task"]["id"],
+                "agentCmd": "python3 -c 'import time; time.sleep(30)'",
+                "autoReleaseAt": "2000-01-01T00:00:00Z",
+            })
+            self.assertEqual(status, 201, started)
+            live_id = started["dispatch"]["id"]
+            live_row, _ = self.wait_resource_row(
+                run_id, live_id,
+                lambda row, data: row.get("liveness", {}).get("state") ==
+                "live")
+            self.assertEqual(live_row["resource"]["state"], "active")
+            self.assertFalse(live_row.get("releasedAt"))
+            time.sleep(1.2)
+            status, refused = self.coordinator_request(
+                run_id, "worker-release", {"dispatchId": live_id})
+            self.assertEqual(status, 409, refused)
+            self.assertEqual(refused.get("code"), "worker_active")
+            status, stopped = self.coordinator_request(
+                run_id, "stop", {"dispatchId": live_id})
+            self.assertEqual(status, 200, stopped)
+            self.wait_orchestration_dispatch(run_id, live_id)
+            live_released, _ = self.wait_resource_row(
+                run_id, live_id,
+                lambda row, data: bool(row.get("releasedAt")))
+            self.assertFalse(Path(live_released["worktree"]).exists())
+
+            # Dirty work releases the runtime but keeps the worktree and reason.
+            status, task = self.coordinator_request(run_id, "task-add", {
+                "title": "Dirty worktree",
+                "spec": "write an uncommitted file",
+            })
+            self.assertEqual(status, 201, task)
+            status, started = self.coordinator_request(run_id, "dispatch", {
+                "taskId": task["task"]["id"],
+                "agentCmd": "printf keep-me > dirty.txt",
+                "autoReleaseSeconds": 1,
+            })
+            self.assertEqual(status, 201, started)
+            dirty_id = started["dispatch"]["id"]
+            self.wait_orchestration_dispatch(run_id, dirty_id)
+            dirty_row, _ = self.wait_resource_row(
+                run_id, dirty_id,
+                lambda row, data: bool(row.get("releasedAt")))
+            self.assertTrue(Path(dirty_row["worktree"]).is_dir())
+            self.assertTrue((Path(dirty_row["worktree"]) / "dirty.txt").is_file())
+            self.assertTrue(dirty_row["resource"]["worktree"]["exists"])
+            self.assertFalse(dirty_row["resource"]["worktree"]["released"])
+            self.assertIn(
+                "uncommitted_changes",
+                dirty_row["resource"]["worktree"]["retainReasons"])
+            self.assertEqual(dirty_row["worktreeState"], "retained")
+            self.assertEqual(dirty_row["worktreeRetainReason"],
+                             "uncommitted_changes")
+            self.assertTrue(dirty_row["resource"]["consistent"],
+                            dirty_row["resource"])
+        finally:
+            try:
+                self.request("/orchestration/runs/%s" % run_id, "DELETE")
+            except Exception:
+                pass
+
+    def test_orchestration_helper_abandon_release_ledger_and_idempotency(self):
+        repo = self.make_code_repo("orch-resource-ledger",
+                                   {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Resource Ledger",
+        })
+        self.assertEqual(status, 201, workspace)
+        status, created = self.request("/orchestration/runs", "POST", {
+            "objective": "helper ledger and manual lifecycle",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "true",
+            "coordinatorAgent": "fake",
+            "workerCmd": "true",
+            "agentName": "ledger-worker",
+            "permissionMode": "auto",
+            "concurrency": 4,
+            "autoReleaseSeconds": 0,
+        })
+        self.assertEqual(status, 201, created)
+        run_id = created["run"]["id"]
+        token = self.coordinator_token(run_id)
+        cli = str(ROOT / "scripts" / "orchctl.py")
+
+        def cli_json(*args, expect=0):
+            proc = subprocess.run(
+                [sys.executable, "-I", cli, "--url", self.base,
+                 "--run", run_id, "--token", token, *args],
+                capture_output=True, text=True, timeout=20)
+            self.assertEqual(proc.returncode, expect, proc.stderr or proc.stdout)
+            return json.loads(proc.stdout) if proc.stdout.strip() else {}
+
+        try:
+            status, parent_task = self.coordinator_request(
+                run_id, "task-add", {
+                    "title": "Parent worker", "spec": "parent",
+                    "autoReleaseSeconds": 0,
+                })
+            self.assertEqual(status, 201, parent_task)
+            status, parent_start = self.coordinator_request(
+                run_id, "dispatch", {
+                    "taskId": parent_task["task"]["id"],
+                    "agentCmd": "true",
+                    "autoReleaseSeconds": 0,
+                })
+            self.assertEqual(status, 201, parent_start)
+            parent_id = parent_start["dispatch"]["id"]
+            self.wait_orchestration_dispatch(run_id, parent_id)
+            _, parent_rows = self.coordinator_request(
+                run_id, "worker-list", {})
+            parent_row = next(
+                row for row in parent_rows["dispatches"]
+                if row["id"] == parent_id)
+            parent_path = Path(parent_row["worktree"])
+            self.assertTrue(parent_path.is_dir())
+
+            status, child_task = self.coordinator_request(
+                run_id, "task-add", {
+                    "title": "Helper worker", "spec": "helper",
+                    "autoReleaseSeconds": 0,
+                })
+            self.assertEqual(status, 201, child_task)
+            status, child_start = self.coordinator_request(
+                run_id, "dispatch", {
+                    "taskId": child_task["task"]["id"],
+                    "parentDispatchId": parent_id,
+                    "parentWorktree": str(parent_path),
+                    "agentCmd": "true",
+                    "autoReleaseSeconds": 0,
+                })
+            self.assertEqual(status, 201, child_start)
+            child_id = child_start["dispatch"]["id"]
+            self.wait_orchestration_dispatch(run_id, child_id)
+
+            _, listed = self.coordinator_request(run_id, "worker-list", {})
+            parent_row = next(
+                row for row in listed["dispatches"]
+                if row["id"] == parent_id)
+            child_row = next(
+                row for row in listed["dispatches"]
+                if row["id"] == child_id)
+            self.assertEqual(child_row["parentDispatchId"], parent_id)
+            self.assertEqual(child_row["resource"]["helpers"], [])
+            helper_ids = [row["id"] for row in parent_row["helpers"]]
+            self.assertEqual(helper_ids, [child_id])
+            self.assertTrue(parent_row["helpers"][0]["direct"])
+            self.assertEqual(parent_row["helpers"][0]["depth"], 1)
+            self.assertEqual(
+                parent_row["helpers"][0]["parentDispatchId"], parent_id)
+            child_path = Path(child_row["worktree"])
+            self.assertTrue(child_path.is_dir())
+            self.assertEqual(child_path.parent,
+                             (parent_path / ".agent-office" / "children").resolve())
+
+            first_abandon = cli_json(
+                "worker-abandon", "--dispatch", parent_id,
+                "--reason", "operator handed off")
+            self.assertTrue(first_abandon["abandoned"])
+            self.assertFalse(first_abandon["already"])
+            self.assertTrue(first_abandon["fenced"])
+            self.assertFalse(first_abandon["processStopClaimed"])
+            self.assertFalse(first_abandon["worktreeReleased"])
+            self.assertEqual(first_abandon["dispatch"]["status"],
+                             parent_row["status"])
+            self.assertTrue(parent_path.is_dir())
+            status, second_abandon = self.request(
+                "/orchestration/dispatches/%s/abandon" % parent_id,
+                "POST", {"reason": "repeat"})
+            self.assertEqual(status, 200, second_abandon)
+            self.assertTrue(second_abandon["already"])
+            self.assertEqual(second_abandon["dispatch"]["abandonReason"],
+                             "operator handed off")
+
+            parent_release = cli_json(
+                "worker-release", "--dispatch", parent_id,
+                "--reason", "manual release")
+            self.assertTrue(parent_release["released"])
+            self.assertFalse(parent_release["worktreeReleased"])
+            self.assertTrue(parent_release["retained"])
+            self.assertIn("nested_helper_worktrees",
+                          parent_release["worktree"]["reasons"])
+            self.assertTrue(parent_path.is_dir())
+            self.assertTrue(child_path.is_dir())
+
+            child_release = cli_json(
+                "worker-release", "--dispatch", child_id,
+                "--reason", "release helper")
+            self.assertTrue(child_release["released"])
+            self.assertTrue(child_release["worktreeReleased"])
+            self.assertFalse(child_path.exists())
+            self.assertTrue(parent_path.is_dir())
+            child_again = cli_json(
+                "worker-release", "--dispatch", child_id)
+            self.assertTrue(child_again["already"])
+            self.assertTrue(child_again["worktreeReleased"])
+
+            parent_retry = cli_json(
+                "worker-release", "--dispatch", parent_id)
+            self.assertTrue(parent_retry["already"])
+            self.assertTrue(parent_retry.get("worktreeRetried"))
+            self.assertTrue(parent_retry["worktreeReleased"])
+            self.assertFalse(parent_path.exists())
+
+            _, final = self.coordinator_request(run_id, "worker-list", {})
+            final_by_id = {
+                row["id"]: row for row in final["dispatches"]}
+            for dispatch_id in (parent_id, child_id):
+                resource = final_by_id[dispatch_id]["resource"]
+                self.assertTrue(resource["released"])
+                self.assertEqual(resource["worktree"]["state"], "released")
+                self.assertTrue(resource["consistent"], resource)
+            self.assertFalse(any(
+                issue.get("dispatchId") in (parent_id, child_id)
+                for issue in final["reconciliation"]["issues"]))
+            self.assertFalse(any(
+                parent_id in (item.get("path") or "") or
+                child_id in (item.get("path") or "")
+                for item in final["reconciliation"]["orphanDirectories"]))
+        finally:
+            try:
+                self.request("/orchestration/runs/%s" % run_id, "DELETE")
+            except Exception:
+                pass
+
+    def test_remote_dispatch_resource_metadata_and_release_ledger(self):
+        work = Path(self.tmp.name) / (
+            "remote-resource-" + uuid.uuid4().hex[:8])
+        work.mkdir()
+        script = work / "check.py"
+        script.write_text("""import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import bridge
+import orchestration
+
+store = orchestration.OrchestrationStore(
+    os.path.join(sys.argv[2], "orchestration.json"))
+bridge.ORCHESTRATION = store
+bridge.CODE_WORKSPACES = None
+run = store.create_run({
+    "objective": "remote lifecycle", "workspaceId": "ws-1",
+    "workerCmd": "printf worker", "autoReleaseSeconds": 3,
+})
+task = store.add_task(run["id"], {"title": "Remote worker"})
+dispatch = store.create_dispatch(task["id"], {
+    "environment": "gpu-box", "hostId": "host-1", "on": "gpu-box",
+    "autoReleaseSeconds": 3,
+})
+store.attach_remote_run(dispatch["id"], {
+    "remoteHostId": "host-1", "remoteJobId": "job-1",
+    "remoteRunId": "remote-run-1", "remoteTaskId": "remote-task-1",
+    "status": "running",
+})
+store.sync_remote_dispatch(dispatch["id"], {
+    "remoteCodeRunId": "remote-cr-1",
+    "remoteCodeRun": {"id": "remote-cr-1", "status": "done"},
+    "remoteStatus": "running",
+})
+store.settle_dispatch(dispatch["id"], "completed", {
+    "id": "", "worktree": "/remote/worktree", "branch": "ao/remote",
+})
+resource = bridge._dispatch_resource_view(store._dispatch(dispatch["id"]))
+assert resource["remoteHostId"] == "host-1", resource
+assert resource["remoteJobId"] == "job-1", resource
+assert resource["remoteRunId"] == "remote-run-1", resource
+assert resource["remoteCodeRunId"] == "remote-cr-1", resource
+assert resource["worktree"]["state"] == "remote", resource
+assert "remote_worktree_unmanaged" in resource["worktree"]["retainReasons"], resource
+
+code, payload = bridge._release_orchestration_dispatch(
+    dispatch["id"], mode="manual", reason="remote done", actor="tester")
+assert code == 200, payload
+assert payload["released"] is True, payload
+assert payload["runtimeReleased"] is True, payload
+assert payload["worktreeReleased"] is False, payload
+assert payload["retained"] is True, payload
+assert payload["retainReason"] == "remote_worktree_unmanaged", payload
+live = store.public_dispatch(store._dispatch(dispatch["id"]))
+assert live["remoteHostId"] == "host-1", live
+assert live["remoteJobId"] == "job-1", live
+assert live["remoteRunId"] == "remote-run-1", live
+assert live["remoteCodeRunId"] == "remote-cr-1", live
+assert live["worktreeState"] == "remote", live
+reloaded = orchestration.OrchestrationStore(
+    os.path.join(sys.argv[2], "orchestration.json"))
+persisted = reloaded.public_dispatch(reloaded._dispatch(dispatch["id"]))
+assert persisted["released"] is True, persisted
+assert persisted["remoteJobId"] == "job-1", persisted
+assert persisted["worktreeState"] == "remote", persisted
+print("OK")
+""", "utf-8")
+        env = os.environ.copy()
+        env["BRIDGE_STATE_DIR"] = str(work / "state")
+        env["BRIDGE_STATE"] = str(work / "state" / "bridge-state.json")
+        (work / "state").mkdir()
+        proc = subprocess.run(
+            [sys.executable, "-I", str(script), str(ROOT), str(work / "state")],
+            cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        self.assertIn("OK", proc.stdout)
 
     def test_orchestration_coordinator_followup_and_worker_read(self):
         repo = self.make_code_repo("orch-followup", {"README.md": "base\n"})

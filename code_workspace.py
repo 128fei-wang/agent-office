@@ -1433,6 +1433,9 @@ class CodeWorkspaceStore:
                 "branch": branch,
                 "worktree": str(worktree),
                 "baseCommit": base_commit,
+                "autoReleaseAt": _text(body.get("autoReleaseAt"), 80),
+                "autoReleaseSeconds": body.get("autoReleaseSeconds"),
+                "keepOpen": bool(body.get("keepOpen")),
                 "runnerTaskId": runner_task,
                 "runnerRunId": "",
                 "status": "starting",
@@ -1525,6 +1528,13 @@ class CodeWorkspaceStore:
                 "failReason": "",
                 "autoCommittedAt": "",
                 "autoError": "",
+                "worktreeState": (
+                    "folder" if project_mode == "folder" else "present"),
+                "worktreeReleasedAt": "",
+                "worktreeReleasedBy": "",
+                "worktreeRetainReason": "",
+                "worktreeRetainDetail": "",
+                "worktreeCheckedAt": "",
             }
             if setup_reused and isinstance(marker, dict):
                 run["setupExitCode"] = marker.get("exitCode")
@@ -1792,6 +1802,490 @@ class CodeWorkspaceStore:
                 run["endedAt"] = _now()
                 return True
         return False
+
+    # -------------------------------------------------- worktree lifecycle
+
+    @staticmethod
+    def _resolved_path(value):
+        raw = str(value or "").strip()
+        if not raw:
+            return None
+        try:
+            return Path(raw).expanduser().resolve()
+        except OSError:
+            return Path(raw).expanduser()
+
+    @staticmethod
+    def _pid_alive(pid):
+        try:
+            pid = int(pid or 0)
+        except (TypeError, ValueError):
+            return False, "unverifiable"
+        if pid <= 0:
+            return False, "no_pid"
+        try:
+            os.kill(pid, 0)
+            return True, "pid_alive"
+        except ProcessLookupError:
+            return False, "pid_gone"
+        except PermissionError:
+            return True, "pid_unreadable"
+        except OSError:
+            return False, "pid_unknown"
+
+    def _workspace_repo_for_run(self, run):
+        workspace = self._find_workspace(
+            str((run or {}).get("workspaceId") or ""))
+        if not workspace:
+            return None, ""
+        raw = str(workspace.get("path") or "")
+        repo = Path(raw).expanduser() if raw else None
+        if not repo or not repo.is_dir():
+            return None, "workspace_missing"
+        try:
+            return repo.resolve(), ""
+        except OSError:
+            return repo, ""
+
+    def _worktree_registered(self, repo, path):
+        if not repo or not path:
+            return False, "missing_repo"
+        try:
+            entries = self._worktree_entries(repo)
+        except CodeWorkspaceError as exc:
+            return False, str(exc)
+        wanted = self._resolved_path(path)
+        return any(
+            entry.get("path") == wanted for entry in entries), ""
+
+    def _merge_target_ref(self, repo, run):
+        base_branch = _safe_branch_name(
+            (run or {}).get("baseBranch") or "")
+        if base_branch:
+            try:
+                _, canonical = self._resolve_base_branch(repo, base_branch)
+                return "refs/heads/" + canonical, canonical
+            except CodeWorkspaceError:
+                # Fall back to the project's current branch below.
+                pass
+        current = self._git(repo, "symbolic-ref", "--short", "-q", "HEAD")
+        branch = (current.stdout or "").strip() if current.returncode == 0 else ""
+        if branch:
+            return "refs/heads/" + branch, branch
+        return "HEAD", "HEAD"
+
+    def _inspect_worktree_locked(self, run):
+        """Compare persisted run metadata with the actual worktree and Git."""
+        now = _now()
+        project_mode = (
+            run.get("projectMode")
+            if run.get("projectMode") in PROJECT_MODES else "git")
+        if run.get("worktreeMode") == "folder":
+            project_mode = "folder"
+        raw_path = str(run.get("worktree") or "")
+        path = self._resolved_path(raw_path)
+        repo, repo_error = self._workspace_repo_for_run(run)
+        exists = bool(path and path.is_dir())
+        registered = False
+        registry_error = ""
+        if path and repo and project_mode != "folder":
+            registered, registry_error = self._worktree_registered(repo, path)
+        branch = _text(run.get("branch"), 200)
+        head = ""
+        base = str(run.get("baseCommit") or "").strip()
+        merge_target_ref = ""
+        merge_target_branch = ""
+        ahead = None
+        merged = False
+        unmerged = False
+        dirty = False
+        uncommitted_paths = []
+        status_error = ""
+        active_state = str(run.get("status") or "")
+        already_released = bool(
+            run.get("worktreeReleasedAt") or
+            run.get("worktreeState") == "released")
+        process_alive, process_proof = self._pid_alive(run.get("pid"))
+        if active_state not in ("starting", "queued", "running"):
+            process_alive = False
+            process_proof = "runner_terminal"
+        if exists and project_mode != "folder":
+            status = self._git(
+                path, "status", "--porcelain", "--untracked-files=normal")
+            if status.returncode != 0:
+                status_error = (
+                    status.stderr or status.stdout or "git status failed"
+                )[:300]
+            else:
+                uncommitted_paths = [
+                    line for line in (status.stdout or "").splitlines()
+                    if line.strip()
+                ][:100]
+                dirty = bool(uncommitted_paths)
+            symbolic = self._git(
+                path, "symbolic-ref", "--short", "-q", "HEAD")
+            if symbolic.returncode == 0 and symbolic.stdout.strip():
+                branch = symbolic.stdout.strip()
+            resolved_head = self._git(path, "rev-parse", "HEAD")
+            if resolved_head.returncode == 0:
+                head = resolved_head.stdout.strip()
+        elif exists and project_mode == "folder":
+            folder_status = self._git(
+                path, "status", "--porcelain", "--untracked-files=normal")
+            if folder_status.returncode == 0:
+                uncommitted_paths = [
+                    line for line in (folder_status.stdout or "").splitlines()
+                    if line.strip()
+                ][:100]
+                dirty = bool(uncommitted_paths)
+            else:
+                dirty = False
+
+        if repo and project_mode != "folder":
+            merge_target_ref, merge_target_branch = self._merge_target_ref(
+                repo, run)
+            if run.get("baseMergedAt"):
+                merged = True
+            elif head and base and head == base:
+                merged = True
+            elif head and merge_target_ref:
+                contained = self._git(
+                    repo, "merge-base", "--is-ancestor", head,
+                    merge_target_ref)
+                merged = contained.returncode == 0
+            if head and base:
+                counted = self._git(
+                    path, "rev-list", "--count", base + ".." + head)
+                if counted.returncode == 0:
+                    try:
+                        ahead = int((counted.stdout or "0").strip())
+                    except ValueError:
+                        ahead = None
+            unmerged = bool(
+                head and not merged and (not base or head != base))
+
+        shared_refs = []
+        self_path = path.resolve() if path and path.exists() else path
+        for other in self.data.get("runs") or []:
+            if other is run:
+                continue
+            if (other.get("worktreeReleasedAt") or
+                    other.get("worktreeState") == "released"):
+                continue
+            other_path = self._resolved_path(other.get("worktree"))
+            same_path = bool(
+                self_path and other_path and self_path == other_path)
+            same_branch = bool(
+                branch and _text(other.get("branch"), 200) == branch)
+            if same_path or same_branch:
+                shared_refs.append({
+                    "runId": other.get("id") or "",
+                    "path": str(other_path or ""),
+                    "branch": _text(other.get("branch"), 200),
+                })
+        reused = bool(
+            run.get("worktreeReused") or
+            run.get("worktreeMode") == "reuse")
+        if reused and not shared_refs:
+            shared_refs.append({
+                "runId": "",
+                "path": str(path or ""),
+                "branch": branch,
+                "reason": "reused_worktree",
+            })
+
+        reasons = []
+        details = []
+
+        def retain(reason, detail=""):
+            if reason and reason not in reasons:
+                reasons.append(reason)
+            if detail:
+                details.append(str(detail)[:300])
+
+        if project_mode == "folder":
+            retain("folder_project", "folder projects run in place")
+        if not exists and not already_released:
+            retain("worktree_missing", "worktree directory is missing")
+        if exists and project_mode != "folder" and not registered:
+            retain(
+                "worktree_unregistered",
+                registry_error or "directory is not a registered Git worktree")
+        if repo_error:
+            retain("workspace_error", repo_error)
+        if registry_error and not registry_error.startswith("workspace"):
+            retain("inspect_error", registry_error)
+        if status_error:
+            retain("inspect_error", status_error)
+        if dirty:
+            retain(
+                "uncommitted_changes",
+                "%d uncommitted path(s)" % len(uncommitted_paths))
+        if unmerged:
+            retain(
+                "unmerged_changes",
+                "HEAD is not contained in " +
+                (merge_target_branch or merge_target_ref or "base"))
+        if shared_refs:
+            retain(
+                "shared_worktree",
+                "%d shared reference(s)" % len(shared_refs))
+        if process_alive:
+            retain("process_alive", process_proof)
+        if (active_state in ("starting", "queued", "running") and
+                process_proof not in ("pid_gone", "runner_terminal")):
+            retain("active_run", process_proof or active_state)
+
+        if project_mode == "folder":
+            state = "folder"
+        elif exists:
+            state = "retained" if reasons else "present"
+        elif already_released:
+            state = "released"
+        else:
+            state = "missing"
+
+        return {
+            "runId": run.get("id") or "",
+            "path": str(path or ""),
+            "branch": branch,
+            "projectMode": project_mode,
+            "worktreeMode": run.get("worktreeMode") or "",
+            "worktreeReused": reused,
+            "exists": exists,
+            "registered": registered,
+            "state": state,
+            "head": head,
+            "baseCommit": base,
+            "ahead": ahead,
+            "merged": merged,
+            "mergeTarget": merge_target_branch or merge_target_ref,
+            "dirty": dirty,
+            "uncommitted": dirty,
+            "uncommittedPaths": uncommitted_paths,
+            "unmerged": unmerged,
+            "sharedRefs": shared_refs,
+            "processAlive": process_alive,
+            "processProof": process_proof,
+            "activeRunState": active_state,
+            "safeToRelease": not reasons,
+            "retainReasons": reasons,
+            "retainDetail": "; ".join(details)[:1000],
+            "retainReason": reasons[0] if reasons else "",
+            "checkedAt": now,
+            "error": "; ".join(details)[:1000] if status_error else "",
+        }
+
+    def inspect_worktree(self, run_id):
+        """Read-only view of the actual worktree for one Code Workspace run."""
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError(
+                    "run not found", "not_found", 404)
+            changed = self._reconcile(run)
+            if changed:
+                self._save()
+            return self._inspect_worktree_locked(run)
+
+    def release_run_worktree(self, run_id, reason="released",
+                             released_by="", extra_retain_reasons=None):
+        """Remove a worktree only after proving it is safe to discard."""
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError(
+                    "run not found", "not_found", 404)
+            changed = self._reconcile(run)
+            inspection = self._inspect_worktree_locked(run)
+            if (run.get("worktreeReleasedAt") and
+                    not inspection.get("exists") and
+                    not inspection.get("registered")):
+                if changed:
+                    self._save()
+                return {
+                    "ok": True,
+                    "released": True,
+                    "already": True,
+                    "retained": False,
+                    "state": "released",
+                    "reason": reason,
+                    "inspection": inspection,
+                    "path": inspection.get("path") or "",
+                    "branch": inspection.get("branch") or "",
+                }
+            extra = [
+                _text(item, 80) for item in (extra_retain_reasons or [])
+                if _text(item, 80)
+            ]
+            reasons = list(inspection.get("retainReasons") or [])
+            for item in extra:
+                if item not in reasons:
+                    reasons.append(item)
+            project_mode = inspection.get("projectMode") or "git"
+            if reasons:
+                state = "folder" if project_mode == "folder" else "retained"
+                run["worktreeState"] = state
+                run["worktreeRetainReason"] = reasons[0]
+                run["worktreeRetainDetail"] = (
+                    inspection.get("retainDetail") or
+                    ", ".join(reasons))[:1000]
+                run["worktreeCheckedAt"] = inspection.get("checkedAt") or _now()
+                run["updatedAt"] = _now()
+                self._save()
+                return {
+                    "ok": True,
+                    "released": False,
+                    "already": False,
+                    "retained": True,
+                    "state": state,
+                    "reason": reasons[0],
+                    "reasons": reasons,
+                    "detail": run["worktreeRetainDetail"],
+                    "inspection": inspection,
+                    "path": inspection.get("path") or "",
+                    "branch": inspection.get("branch") or "",
+                }
+            if not inspection.get("exists"):
+                run["worktreeState"] = "released"
+                run["worktreeReleasedAt"] = _now()
+                run["worktreeReleasedBy"] = _text(released_by, 160) or "system"
+                run["worktreeRetainReason"] = ""
+                run["worktreeRetainDetail"] = ""
+                run["worktreeCheckedAt"] = _now()
+                run["updatedAt"] = _now()
+                self._save()
+                return {
+                    "ok": True,
+                    "released": True,
+                    "already": True,
+                    "retained": False,
+                    "state": "released",
+                    "reason": reason,
+                    "inspection": inspection,
+                    "path": inspection.get("path") or "",
+                    "branch": inspection.get("branch") or "",
+                }
+            repo, repo_error = self._workspace_repo_for_run(run)
+            path = self._resolved_path(run.get("worktree") or "")
+            if not repo or repo_error or not path:
+                return {
+                    "ok": False,
+                    "released": False,
+                    "retained": True,
+                    "state": "release_failed",
+                    "reason": repo_error or "workspace_missing",
+                    "code": "worktree_release_failed",
+                    "error": repo_error or "workspace is unavailable",
+                    "inspection": inspection,
+                    "path": str(path or ""),
+                    "branch": inspection.get("branch") or "",
+                }
+            removed = self._git(
+                repo, "worktree", "remove", str(path), timeout=60)
+            if removed.returncode != 0:
+                error_text = (
+                    removed.stderr or removed.stdout or
+                    "git worktree remove failed")[:500]
+                run["worktreeState"] = "retained"
+                run["worktreeRetainReason"] = "remove_failed"
+                run["worktreeRetainDetail"] = error_text
+                run["worktreeCheckedAt"] = _now()
+                run["updatedAt"] = _now()
+                self._save()
+                return {
+                    "ok": False,
+                    "released": False,
+                    "retained": True,
+                    "state": "release_failed",
+                    "reason": "remove_failed",
+                    "code": "worktree_remove_failed",
+                    "error": error_text,
+                    "inspection": inspection,
+                    "path": str(path),
+                    "branch": inspection.get("branch") or "",
+                }
+            exists_after = path.is_dir()
+            registered_after, registry_error = self._worktree_registered(
+                repo, path)
+            if exists_after or registered_after:
+                error_text = (
+                    "worktree remains after git remove" +
+                    (": " + registry_error if registry_error else ""))
+                run["worktreeState"] = "retained"
+                run["worktreeRetainReason"] = "remove_unverified"
+                run["worktreeRetainDetail"] = error_text
+                run["worktreeCheckedAt"] = _now()
+                run["updatedAt"] = _now()
+                self._save()
+                return {
+                    "ok": False,
+                    "released": False,
+                    "retained": True,
+                    "state": "release_failed",
+                    "reason": "remove_unverified",
+                    "code": "worktree_remove_unverified",
+                    "error": error_text,
+                    "inspection": inspection,
+                    "path": str(path),
+                    "branch": inspection.get("branch") or "",
+                }
+            now = _now()
+            run["worktreeState"] = "released"
+            run["worktreeReleasedAt"] = now
+            run["worktreeReleasedBy"] = _text(released_by, 160) or "system"
+            run["worktreeRetainReason"] = ""
+            run["worktreeRetainDetail"] = ""
+            run["worktreeCheckedAt"] = now
+            run["updatedAt"] = now
+            self._save()
+            return {
+                "ok": True,
+                "released": True,
+                "already": False,
+                "retained": False,
+                "state": "released",
+                "reason": reason,
+                "inspection": inspection,
+                "path": str(path),
+                "branch": inspection.get("branch") or "",
+            }
+
+    def list_orphan_worktree_directories(self):
+        """List AO-owned worktree directories that no run record references."""
+        with self.lock:
+            referenced = set()
+            roots = [self.root / "worktrees"]
+            for run in self.data.get("runs") or []:
+                path = self._resolved_path(run.get("worktree") or "")
+                if path:
+                    referenced.add(path)
+                    if path.is_dir():
+                        roots.append(path / ".agent-office" / "children")
+            orphans = []
+            seen = set()
+            for root in roots:
+                try:
+                    entries = sorted(root.iterdir(), key=lambda p: p.name) \
+                        if root.is_dir() else []
+                except OSError:
+                    continue
+                for entry in entries:
+                    if entry.is_symlink() or not entry.is_dir():
+                        continue
+                    resolved = self._resolved_path(entry)
+                    if not resolved or resolved in seen:
+                        continue
+                    seen.add(resolved)
+                    if resolved in referenced:
+                        continue
+                    orphans.append({
+                        "path": str(resolved),
+                        "name": entry.name,
+                        "root": str(self._resolved_path(root)),
+                        "reason": "unregistered_in_code_workspace_store",
+                    })
+            return orphans
 
     # ------------------------------------------------------- diff review data
 
@@ -2231,6 +2725,16 @@ class CodeWorkspaceStore:
             "branch": run.get("branch"),
             "worktree": run.get("worktree"),
             "baseCommit": run.get("baseCommit"),
+            "autoReleaseAt": run.get("autoReleaseAt") or "",
+            "autoReleaseSeconds": run.get("autoReleaseSeconds"),
+            "keepOpen": bool(run.get("keepOpen")),
+            "worktreeState": run.get("worktreeState") or (
+                "folder" if project_mode == "folder" else "present"),
+            "worktreeReleasedAt": run.get("worktreeReleasedAt") or "",
+            "worktreeReleasedBy": run.get("worktreeReleasedBy") or "",
+            "worktreeRetainReason": run.get("worktreeRetainReason") or "",
+            "worktreeRetainDetail": run.get("worktreeRetainDetail") or "",
+            "worktreeCheckedAt": run.get("worktreeCheckedAt") or "",
             "runnerRunId": run.get("runnerRunId") or "",
             "status": run.get("status") or "starting",
             "prompt": run.get("prompt") or "",

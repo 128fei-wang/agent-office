@@ -2270,6 +2270,265 @@ class OrchestrationStoreTest(unittest.TestCase):
             run["id"], urgent["id"], action="coordinator_turn")
         self.assertEqual(finished["status"], "delivered")
 
+    def test_auto_release_schedule_keep_open_due_and_continuation_guard(self):
+        run = self.store.create_run({
+            "objective": "auto release", "workspaceId": "ws-1",
+            "agentCmd": "printf worker", "autoReleaseSeconds": 60,
+        })
+        task = self.store.add_task(run["id"], {
+            "title": "Task policy",
+            "autoReleaseSeconds": 5,
+        })
+        dispatch = self.store.create_dispatch(task["id"])
+        self.assertEqual(dispatch["autoReleaseSeconds"], 5)
+        self.assertEqual(dispatch["autoReleaseSource"],
+                         "task:autoReleaseSeconds")
+        self.assertEqual(dispatch["autoReleaseAt"], "")
+        self.assertEqual(
+            self.store.due_auto_release_candidates(now_epoch=10 ** 12), [])
+
+        settled = self.store.settle_dispatch(dispatch["id"], "completed", {
+            "id": "cr-release", "worktree": "/tmp/release",
+            "branch": "ao/release", "claim": {"summary": "done"},
+        })
+        self.assertEqual(settled["releaseState"], "scheduled")
+        self.assertTrue(settled["autoReleaseAt"])
+        due = orchestration._parse_utc_timestamp(
+            settled["autoReleaseAt"]).timestamp()
+        self.assertEqual(
+            self.store.due_auto_release_candidates(now_epoch=due - 1), [])
+        due_rows = self.store.due_auto_release_candidates(now_epoch=due + 1)
+        self.assertEqual([row["id"] for row in due_rows], [dispatch["id"]])
+
+        kept = self.store.configure_dispatch_lifecycle(
+            dispatch["id"], {"keepOpen": True}, actor="tester")
+        self.assertTrue(kept["keepOpen"])
+        self.assertEqual(kept["releaseState"], "retained")
+        self.assertEqual(kept["releaseRetainReason"], "keep_open")
+        self.assertEqual(kept["autoReleaseAt"], settled["autoReleaseAt"])
+        self.assertEqual(
+            self.store.due_auto_release_candidates(now_epoch=due + 3600), [])
+
+        resumed = self.store.configure_dispatch_lifecycle(
+            dispatch["id"], {"keepOpen": False}, actor="tester")
+        self.assertFalse(resumed["keepOpen"])
+        self.assertEqual(resumed["releaseState"], "scheduled")
+        self.assertEqual(
+            [row["id"] for row in self.store.due_auto_release_candidates(
+                now_epoch=due + 1)],
+            [dispatch["id"]])
+
+        released, already = self.store.mark_dispatch_released(
+            dispatch["id"], mode="manual", reason="cleanup",
+            actor="tester", proof={"confirmed": True},
+            worktree={
+                "state": "retained", "released": False,
+                "reason": "uncommitted_changes",
+            })
+        self.assertFalse(already)
+        self.assertTrue(released["released"])
+        self.assertEqual(released["releaseState"], "released")
+        self.assertEqual(released["worktreeState"], "retained")
+        self.assertEqual(released["worktreeRetainReason"],
+                         "uncommitted_changes")
+        self.assertTrue(released["lifecycle"]["destroyed"])
+        again, already_again = self.store.mark_dispatch_released(
+            dispatch["id"], mode="auto", reason="different")
+        self.assertTrue(already_again)
+        self.assertEqual(again["releasedAt"], released["releasedAt"])
+        self.assertEqual(again["releaseMode"], "manual")
+        self.assertEqual(
+            self.store.due_auto_release_candidates(now_epoch=due + 3600), [])
+
+        zero_task = self.store.add_task(run["id"], {
+            "title": "Disabled auto release", "autoReleaseSeconds": 0,
+        })
+        zero = self.store.create_dispatch(zero_task["id"])
+        zero = self.store.settle_dispatch(zero["id"], "failed", {})
+        self.assertEqual(zero["autoReleaseAt"], "")
+        self.assertEqual(zero["releaseState"], "retained")
+        self.assertEqual(zero["releaseRetainReason"],
+                         "auto_release_disabled")
+
+        absolute_task = self.store.add_task(run["id"], {
+            "title": "Absolute override",
+        })
+        absolute = self.store.create_dispatch(absolute_task["id"], {
+            "autoReleaseAt": "2000-01-01T00:00:00Z",
+        })
+        absolute = self.store.settle_dispatch(absolute["id"], "completed", {
+            "id": "cr-absolute",
+        })
+        self.assertEqual(absolute["autoReleaseAt"],
+                         "2000-01-01T00:00:00Z")
+        self.assertEqual(absolute["autoReleaseSource"],
+                         "dispatch:autoReleaseAt")
+        self.store.mark_dispatch_released(
+            absolute["id"], mode="auto", reason="due_absolute",
+            proof={"confirmed": True},
+            worktree={"state": "not_created", "released": False,
+                      "reason": "no_worktree"})
+
+        first_task = self.store.add_task(run["id"], {"title": "Continued"})
+        first = self.store.create_dispatch(first_task["id"], {
+            "autoReleaseSeconds": 1,
+        })
+        self.store.attach_code_run(first["id"], {
+            "id": "cr-first", "worktree": "/tmp/first",
+            "branch": "ao/first",
+        })
+        self.store.settle_dispatch(first["id"], "completed", {
+            "id": "cr-first", "worktree": "/tmp/first",
+            "branch": "ao/first",
+        })
+        follow_task = self.store.add_task(run["id"], {
+            "title": "Continuation",
+        })
+        self.store.create_dispatch(follow_task["id"], {
+            "continuedFromDispatchId": first["id"],
+            "autoReleaseSeconds": 1,
+        })
+        guarded = self.store.public_dispatch(
+            self.store._dispatch(first["id"]))
+        self.assertEqual(guarded["autoReleaseSeconds"], 0)
+        self.assertEqual(guarded["autoReleaseAt"], "")
+        self.assertEqual(guarded["releaseState"], "retained")
+        self.assertEqual(guarded["releaseRetainReason"], "continued")
+
+        retry_task = self.store.add_task(run["id"], {"title": "Retry cleanup"})
+        retry_dispatch = self.store.create_dispatch(retry_task["id"], {
+            "autoReleaseSeconds": 1,
+        })
+        retry_dispatch = self.store.settle_dispatch(
+            retry_dispatch["id"], "completed", {"id": "cr-retry"})
+        retry_due = orchestration._parse_utc_timestamp(
+            retry_dispatch["autoReleaseAt"]).timestamp()
+        failed_release = self.store.mark_dispatch_release_failed(
+            retry_dispatch["id"], "simulated remove failure",
+            code="worktree_remove_failed",
+            retry_after_epoch=retry_due + 60)
+        self.assertEqual(failed_release["releaseState"], "release_failed")
+        self.assertEqual(failed_release["autoReleaseError"],
+                         "simulated remove failure")
+        self.assertTrue(failed_release["autoReleaseRetryAt"])
+        self.assertEqual(
+            self.store.due_auto_release_candidates(
+                now_epoch=retry_due + 1), [])
+        self.assertEqual(
+            [row["id"] for row in self.store.due_auto_release_candidates(
+                now_epoch=retry_due + 61)],
+            [retry_dispatch["id"]])
+
+        reloaded = orchestration.OrchestrationStore(self.store.path)
+        persisted = reloaded.public_dispatch(
+            reloaded._dispatch(dispatch["id"]))
+        self.assertEqual(persisted["releasedAt"], released["releasedAt"])
+        self.assertEqual(persisted["releaseReason"], "cleanup")
+        self.assertEqual(persisted["worktreeRetainReason"],
+                         "uncommitted_changes")
+        self.assertEqual(persisted["autoReleaseAt"],
+                         settled["autoReleaseAt"])
+
+    def test_abandon_release_and_remote_metadata_persist_across_reload(self):
+        run = self.store.create_run({
+            "objective": "remote lifecycle", "workspaceId": "ws-1",
+            "agentCmd": "printf worker",
+        })
+        task = self.store.add_task(run["id"], {"title": "Remote"})
+        dispatch = self.store.create_dispatch(task["id"], {
+            "autoReleaseSeconds": 30,
+            "environment": "gpu-box",
+            "hostId": "host-1",
+            "on": "gpu-box",
+        })
+        self.store.attach_remote_run(dispatch["id"], {
+            "remoteHostId": "host-1", "remoteJobId": "job-1",
+            "remoteRunId": "remote-run-1", "remoteTaskId": "remote-task-1",
+            "status": "running",
+        })
+        self.store.sync_remote_dispatch(dispatch["id"], {
+            "remoteCodeRunId": "remote-cr-1",
+            "remoteCodeRun": {"id": "remote-cr-1", "status": "running"},
+            "remoteStatus": "running",
+        })
+        settled = self.store.settle_dispatch(
+            dispatch["id"], "completed", {
+                "id": "", "remoteCodeRunId": "remote-cr-1",
+                "worktree": "/remote/worktree", "branch": "ao/remote",
+                "remoteCodeRun": {"id": "remote-cr-1", "status": "done"},
+            })
+        self.assertEqual(settled["remoteHostId"], "host-1")
+        self.assertEqual(settled["remoteJobId"], "job-1")
+        self.assertEqual(settled["remoteRunId"], "remote-run-1")
+        self.assertEqual(settled["releaseState"], "scheduled")
+
+        configured = self.store.configure_dispatch_lifecycle(
+            dispatch["id"], {
+                "keepOpen": True,
+                "autoReleaseAt": "2030-01-01T00:00:00Z",
+            }, actor="operator")
+        self.assertEqual(configured["autoReleaseAt"],
+                         "2030-01-01T00:00:00Z")
+        self.assertEqual(configured["remoteJobId"], "job-1")
+        abandoned, first_abandon = self.store.abandon_dispatch(
+            dispatch["id"], reason="handoff", actor="operator")
+        self.assertFalse(first_abandon)
+        self.assertTrue(abandoned["abandoned"])
+        self.assertTrue(abandoned["fenced"])
+        self.assertEqual(abandoned["status"], "completed")
+        self.assertEqual(abandoned["releasedAt"], "")
+        abandoned_again, second_abandon = self.store.abandon_dispatch(
+            dispatch["id"], reason="ignored")
+        self.assertTrue(second_abandon)
+        self.assertEqual(abandoned_again["abandonReason"], "handoff")
+
+        released, already = self.store.mark_dispatch_released(
+            dispatch["id"], mode="auto", reason="auto_release",
+            actor="auto-release", proof={
+                "confirmed": True, "liveness": {"state": "exited"},
+            }, worktree={
+                "state": "remote", "released": False,
+                "reason": "remote_worktree_unmanaged",
+            })
+        self.assertFalse(already)
+        self.assertEqual(released["remoteHostId"], "host-1")
+        self.assertEqual(released["remoteJobId"], "job-1")
+        self.assertEqual(released["remoteCodeRunId"], "remote-cr-1")
+        self.assertEqual(released["worktreeState"], "remote")
+        self.assertEqual(released["worktreeRetainReason"],
+                         "remote_worktree_unmanaged")
+
+        reloaded = orchestration.OrchestrationStore(self.store.path)
+        persisted = reloaded.public_dispatch(
+            reloaded._dispatch(dispatch["id"]))
+        self.assertEqual(persisted["remoteHostId"], "host-1")
+        self.assertEqual(persisted["remoteJobId"], "job-1")
+        self.assertEqual(persisted["autoReleaseAt"],
+                         "2030-01-01T00:00:00Z")
+        self.assertTrue(persisted["keepOpen"])
+        self.assertTrue(persisted["abandoned"])
+        self.assertTrue(persisted["released"])
+        self.assertEqual(persisted["worktreeState"], "remote")
+
+        bad_task = self.store.add_task(run["id"], {"title": "Bad policy"})
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.create_dispatch(bad_task["id"], {
+                "autoReleaseSeconds": -1,
+            })
+        self.assertEqual(raised.exception.code, "bad_auto_release_seconds")
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.create_dispatch(bad_task["id"], {
+                "autoReleaseAt": "not-a-time",
+            })
+        self.assertEqual(raised.exception.code, "bad_auto_release_at")
+        updated = self.store.update_task(bad_task["id"], {
+            "autoReleaseSeconds": 9,
+            "autoReleaseAt": "2031-02-03T04:05:06Z",
+        })
+        self.assertEqual(updated["autoReleaseSeconds"], 9)
+        self.assertEqual(updated["autoReleaseAt"],
+                         "2031-02-03T04:05:06Z")
+
 
 if __name__ == "__main__":
     unittest.main()
