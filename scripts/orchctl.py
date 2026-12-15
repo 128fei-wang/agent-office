@@ -37,15 +37,35 @@ def main():
     parser.add_argument("--url", default=DEFAULT_URL)
     parser.add_argument("--run", default=DEFAULT_RUN)
     parser.add_argument("--token", default=DEFAULT_TOKEN)
+    parser.add_argument("--request-id", default="",
+                        help="idempotency key; replaying the same id returns the original result")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("task-add")
     p.add_argument("--title", required=True)
     p.add_argument("--spec", default="")
+    p.add_argument("--spec-file", default="",
+                   help="read the task spec from a file, or - for stdin")
     p.add_argument("--deps", default="")
 
+    p = sub.add_parser("task-cancel")
+    p.add_argument("--task", required=True)
+    p.add_argument("--reason", default="")
+
     sub.add_parser("task-list")
+    sub.add_parser("state")
     sub.add_parser("inbox")
+
+    p = sub.add_parser("gate-create")
+    p.add_argument("--task", required=True)
+    p.add_argument("--question", required=True)
+    p.add_argument("--options", default="")
+
+    sub.add_parser("gate-list")
+
+    p = sub.add_parser("gate-resolve")
+    p.add_argument("--gate", required=True)
+    p.add_argument("--resolution", required=True)
 
     p = sub.add_parser("dispatch")
     p.add_argument("--task", required=True)
@@ -62,6 +82,11 @@ def main():
     p = sub.add_parser("stop")
     p.add_argument("--dispatch", required=True)
 
+    sub.add_parser("worker-list")
+
+    p = sub.add_parser("worker-show")
+    p.add_argument("--dispatch", required=True)
+
     p = sub.add_parser("say")
     p.add_argument("--text", required=True)
 
@@ -76,13 +101,40 @@ def main():
 
     cmd = args.command
     if cmd == "task-add":
-        payload = {"title": args.title, "spec": args.spec,
-                   "deps": [x.strip() for x in args.deps.split(",") if x.strip()]}
+        spec = args.spec
+        if args.spec_file:
+            try:
+                spec = sys.stdin.read() if args.spec_file == "-" else open(
+                    args.spec_file, "r", encoding="utf-8").read()
+            except OSError as exc:
+                raise SystemExit("could not read spec file: %s" % exc)
+        raw_deps = (args.deps or "").strip()
+        if raw_deps.startswith("["):
+            try:
+                deps = [str(x).strip() for x in json.loads(raw_deps) if str(x).strip()]
+            except ValueError:
+                raise SystemExit("--deps must be a JSON array or comma-separated ids")
+        else:
+            deps = [x.strip() for x in raw_deps.split(",") if x.strip()]
+        payload = {"title": args.title, "spec": spec, "deps": deps}
         action = "task-add"
+    elif cmd == "task-cancel":
+        payload, action = {"taskId": args.task, "reason": args.reason}, "task-cancel"
     elif cmd == "task-list":
         payload, action = {}, "task-list"
+    elif cmd == "state":
+        payload, action = {}, "state"
     elif cmd == "inbox":
         payload, action = {}, "inbox"
+    elif cmd == "gate-create":
+        payload = {"taskId": args.task, "question": args.question,
+                   "options": [x.strip() for x in args.options.split(",") if x.strip()]}
+        action = "gate-create"
+    elif cmd == "gate-list":
+        payload, action = {}, "gate-list"
+    elif cmd == "gate-resolve":
+        payload = {"gateId": args.gate, "resolution": args.resolution}
+        action = "gate-resolve"
     elif cmd == "dispatch":
         payload = {"taskId": args.task, "agentName": args.agent_name,
                    "agentCmd": args.agent_cmd}
@@ -94,10 +146,16 @@ def main():
         payload, action = {"taskId": args.task}, "retry"
     elif cmd == "stop":
         payload, action = {"dispatchId": args.dispatch}, "stop"
+    elif cmd == "worker-list":
+        payload, action = {}, "worker-list"
+    elif cmd == "worker-show":
+        payload, action = {"dispatchId": args.dispatch}, "worker-show"
     elif cmd == "say":
         payload, action = {"text": args.text}, "say"
     else:
         payload, action = {"summary": args.summary}, "finish"
+    if getattr(args, "request_id", ""):
+        payload["requestId"] = args.request_id
 
     result = call(args.url, args.run, args.token, action, payload)
     print(json.dumps(result, ensure_ascii=False, indent=2))

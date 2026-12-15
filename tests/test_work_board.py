@@ -153,6 +153,9 @@ class WorkBoardTest(unittest.TestCase):
             "task add processing is immediate",
             "create run processing is immediate",
             "start processing is immediate",
+            "workCoordGates",
+            "data-gate-answer",
+            "gate card answers and disappears",
             "mobile board scrolls horizontally",
             "mobile inspector stacks below board",
         ):
@@ -162,6 +165,9 @@ class WorkBoardTest(unittest.TestCase):
         self.assertIn('selftestFail("dispatch")', js)
         self.assertIn("failNext.accept", page)
         self.assertIn("failNext.addTask", page)
+        self.assertIn("resolveGate", js)
+        self.assertIn("已回复，Worker 会继续执行", js)
+        self.assertIn("workCoordGates", js)
 
 
 if __name__ == "__main__":

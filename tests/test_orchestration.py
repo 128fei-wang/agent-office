@@ -199,5 +199,95 @@ class OrchestrationStoreTest(unittest.TestCase):
             __import__("json").loads(self.store.path.read_text("utf-8")), dict)
 
 
+    def test_coordinator_event_queue_and_request_replay(self):
+        run = self.store.create_run({
+            "objective": "coord", "workspaceId": "ws-1",
+            "coordinatorCmd": "true", "agentCmd": "true",
+        })
+        first = self.store.enqueue_coordinator_event(run["id"], "worker_done")
+        second = self.store.enqueue_coordinator_event(run["id"], "user_message")
+        self.assertEqual(len(self.store.pending_coordinator_events(run["id"])), 2)
+        popped = self.store.pop_coordinator_event(run["id"])
+        self.assertEqual(popped["id"], first["id"])
+        self.assertEqual(self.store.pop_coordinator_event(run["id"])["id"], second["id"])
+        self.assertIsNone(self.store.pop_coordinator_event(run["id"]))
+        self.assertIsNone(self.store.get_coordinator_request(run["id"], "req-1"))
+        self.store.remember_coordinator_request(
+            run["id"], "req-1", {"action": "task-add", "status": 201,
+                                 "payload": {"task": {"id": "otask-x"}}})
+        cached = self.store.get_coordinator_request(run["id"], "req-1")
+        self.assertEqual(cached["payload"]["task"]["id"], "otask-x")
+        public = self.store.public_run(self.store._run(run["id"]))
+        self.assertNotIn("coordinatorRequests", public)
+        self.assertNotIn("coordinatorToken", public)
+
+    def test_cancel_task_refuses_done_and_active_dispatch(self):
+        run = self.make_run()
+        task = self.store.add_task(run["id"], {"title": "A"})
+        dispatch = self.store.create_dispatch(task["id"])
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.cancel_task(task["id"], "unused")
+        self.assertEqual(raised.exception.code, "active_dispatch")
+        self.store.settle_dispatch(dispatch["id"], "failed", {"id": "cr-1"})
+        cancelled = self.store.cancel_task(task["id"], "not needed")
+        self.assertEqual(cancelled["status"], "failed")
+        self.assertTrue(cancelled["cancelled"])
+        done_task = self.store.add_task(run["id"], {"title": "B"})
+        done_dispatch = self.store.create_dispatch(done_task["id"])
+        self.store.settle_dispatch(done_dispatch["id"], "completed",
+                                   {"id": "cr-2", "diff": "x"})
+        self.store.accept_task(done_task["id"])
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.cancel_task(done_task["id"])
+        self.assertEqual(raised.exception.code, "task_done")
+
+    def test_start_failure_circuit_breaker_and_worker_failure_not_counted(self):
+        run = self.make_run()
+        task = self.store.add_task(run["id"], {"title": "flush"})
+        dispatch = self.store.create_dispatch(task["id"])
+        first = self.store.fail_dispatch(dispatch["id"], "boom 1", stage="worker_start")
+        self.assertEqual(first["startFailures"], 1)
+        self.assertEqual(first["failedStage"], "worker_start")
+        second = self.store.retry_dispatch(dispatch["id"])
+        self.assertEqual(second["attempt"], 2)
+        self.assertEqual(second["retryOf"], dispatch["id"])
+        failed2 = self.store.fail_dispatch(second["id"], "boom 2")
+        self.assertEqual(failed2["startFailures"], 2)
+        third = self.store.retry_dispatch(second["id"])
+        self.assertEqual(third["attempt"], 3)
+        broken = self.store.fail_dispatch(third["id"], "boom 3")
+        self.assertTrue(broken["circuitBroken"])
+        self.assertTrue(self.store._task(task["id"])["circuitBroken"])
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.retry_dispatch(third["id"])
+        self.assertEqual(raised.exception.code, "circuit_broken")
+
+        other = self.store.add_task(run["id"], {"title": "worker fail"})
+        disp = self.store.create_dispatch(other["id"])
+        self.store.report_worker(disp["id"], "failed", "tests failed")
+        reported = self.store.settle_dispatch(disp["id"], "failed", {"id": "cr-w"})
+        self.assertEqual(reported["status"], "failed")
+        self.assertEqual(self.store._dispatch(disp["id"])["startFailures"], 0)
+        retried = self.store.retry_dispatch(disp["id"])
+        self.assertEqual(retried["startFailures"], 0)
+        self.assertEqual(retried["attempt"], 2)
+
+    def test_gate_answer_metadata_and_dispatch_gate(self):
+        run = self.make_run()
+        task = self.store.add_task(run["id"], {"title": "ask"})
+        dispatch = self.store.create_dispatch(task["id"])
+        gate = self.store.worker_ask(dispatch["id"], "Which db?", ["sqlite", "pg"])
+        self.assertEqual(gate["dispatchId"], dispatch["id"])
+        self.assertEqual(gate["status"], "open")
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.resolve_gate(gate["id"], "  ")
+        self.assertEqual(raised.exception.code, "answer_required")
+        resolved = self.store.resolve_gate(gate["id"], "sqlite", "coordinator")
+        self.assertEqual(resolved["resolution"], "sqlite")
+        self.assertEqual(resolved["resolvedBy"], "coordinator")
+        self.assertEqual(self.store.get_gate(gate["id"])["status"], "resolved")
+        self.assertEqual(self.store.list_gates(run["id"])[-1]["id"], gate["id"])
+
+
 if __name__ == "__main__":
     unittest.main()

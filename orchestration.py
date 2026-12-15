@@ -161,6 +161,8 @@ class OrchestrationStore:
                 "coordinatorError": "",
                 "coordinatorTurns": 0,
                 "coordinatorPending": "",
+                "coordinatorEvents": [],
+                "coordinatorRequests": {},
                 "agentCmd": worker_cmd,
                 "raceCmd": _text(body.get("raceCmd"), 4000),
                 "agentName": _text(body.get("agentName"), 80) or "worker",
@@ -390,6 +392,12 @@ class OrchestrationStore:
                 "token": secrets.token_hex(24),
                 "workerOutcome": "",
                 "workerSummary": "",
+                "attempt": max(1, int(body.get("attempt") or 1)),
+                "retryOf": _text(body.get("retryOf"), 80),
+                "startFailures": max(0, int(body.get("startFailures") or 0)),
+                "failedStage": "",
+                "residualResources": list(body.get("residualResources") or []),
+                "circuitBroken": False,
             }
             self.data["dispatches"].append(dispatch)
             task["dispatchIds"].append(dispatch["id"])
@@ -415,22 +423,48 @@ class OrchestrationStore:
             self._save()
             return self.public_dispatch(dispatch)
 
-    def fail_dispatch(self, dispatch_id, error):
+    def fail_dispatch(self, dispatch_id, error, stage="worker_start", residual=None):
+        """Fail a Dispatch that could not start.
+
+        Consecutive start failures in one retry chain are counted; three in a
+        row trip the circuit breaker and fail the Task so the coordinator
+        cannot loop on an unreachable/misconfigured worker. A worker's own
+        failed report goes through report_worker/settle_dispatch and does NOT
+        advance this count.
+        """
         with self.lock:
             dispatch = self._dispatch(dispatch_id)
             if not dispatch:
                 return None
+            if dispatch["status"] in DISPATCH_TERMINAL:
+                return self.public_dispatch(dispatch)
             dispatch["status"] = "failed"
             dispatch["error"] = _text(error, 2000)
+            dispatch["failedStage"] = _text(stage, 80) or "worker_start"
+            dispatch["residualResources"] = _list(residual)
             dispatch["endedAt"] = _now()
+            count = int(dispatch.get("startFailures") or 0) + 1
+            dispatch["startFailures"] = count
             task = self._task(dispatch["taskId"])
-            if task and not any(d["taskId"] == task["id"] and
-                                d["status"] in DISPATCH_ACTIVE and
-                                d["id"] != dispatch["id"]
-                                for d in self.data["dispatches"]):
-                task["status"] = "failed"
+            if task:
+                active_other = any(
+                    d["taskId"] == task["id"] and
+                    d["status"] in DISPATCH_ACTIVE and d["id"] != dispatch["id"]
+                    for d in self.data["dispatches"])
+                if not active_other:
+                    task["status"] = "failed"
+                    task["error"] = dispatch["error"]
+                if count >= 3:
+                    dispatch["circuitBroken"] = True
+                    task["status"] = "failed"
+                    task["circuitBroken"] = True
+                    task["error"] = ("circuit broken after %d consecutive start failures: %s"
+                                     % (count, dispatch["error"]))
+                    self._message(task["runId"], task["id"], dispatch["id"],
+                                  "failure", "Circuit broken",
+                                  task["error"])
             self._message(dispatch["runId"], dispatch["taskId"], dispatch["id"],
-                          "failure", "Dispatch failed", dispatch["error"])
+                          "failure", "Dispatch failed to start", dispatch["error"])
             self._save()
             return self.public_dispatch(dispatch)
 
@@ -533,6 +567,10 @@ class OrchestrationStore:
             if task["status"] in ("done", "dispatched", "racing"):
                 raise OrchestrationError("task is not ready for retry",
                                          "task_not_ready", 409)
+            if old.get("circuitBroken") or task.get("circuitBroken"):
+                raise OrchestrationError(
+                    "retry chain is circuit broken; reopen the task explicitly",
+                    "circuit_broken", 409)
             if old.get("status") == "completed":
                 # Rejecting a finished worker and retrying must not leave it
                 # as an accept candidate for the task.
@@ -546,6 +584,9 @@ class OrchestrationStore:
             "expectedPaths": old.get("expectedPaths") or [],
             "allowedTools": old.get("allowedTools") or [],
             "timeout": old.get("timeout"),
+            "attempt": int(old.get("attempt") or 1) + 1,
+            "retryOf": old.get("id") or "",
+            "startFailures": int(old.get("startFailures") or 0),
         })
 
     def record_tool(self, dispatch_id, tool, args=None, result="", ok=True):
@@ -610,6 +651,7 @@ class OrchestrationStore:
                 raise OrchestrationError("task not found", "not_found", 404)
             gate = self.create_gate(task["id"], {
                 "question": question, "options": options or [],
+                "dispatchId": dispatch_id,
             })
             self._message(dispatch["runId"], task["id"], dispatch_id,
                           "question", "Worker question", question)
@@ -679,8 +721,10 @@ class OrchestrationStore:
                 raise OrchestrationError("task not found", "not_found", 404)
             gate = {
                 "id": _mid("gate"), "runId": task["runId"], "taskId": task_id,
+                "dispatchId": _text(body.get("dispatchId"), 80),
                 "question": question, "options": _list(body.get("options")),
                 "resolution": "", "status": "open", "createdAt": _now(),
+                "resolvedAt": "", "resolvedBy": "",
             }
             self.data["gates"].append(gate)
             task["gateOpen"] = True
@@ -689,24 +733,62 @@ class OrchestrationStore:
             self._save()
             return gate
 
-    def resolve_gate(self, gate_id, resolution):
+    def get_gate(self, gate_id):
+        with self.lock:
+            return next((dict(g) for g in self.data["gates"]
+                         if g["id"] == gate_id), None)
+
+    def list_gates(self, run_id):
+        with self.lock:
+            return [dict(g) for g in self.data["gates"]
+                    if g["runId"] == run_id]
+
+    def resolve_gate(self, gate_id, resolution, resolved_by="coordinator"):
+        answer = _text(resolution, 4000)
+        if not answer:
+            raise OrchestrationError("a gate answer is required", "answer_required")
         with self.lock:
             gate = next((g for g in self.data["gates"] if g["id"] == gate_id), None)
             if not gate:
                 raise OrchestrationError("gate not found", "not_found", 404)
             if gate["status"] != "open":
                 raise OrchestrationError("gate is already resolved", "gate_closed", 409)
-            gate["resolution"] = _text(resolution, 1000)
+            gate["resolution"] = answer
             gate["status"] = "resolved"
+            gate["resolvedAt"] = _now()
+            gate["resolvedBy"] = _text(resolved_by, 80) or "coordinator"
             task = self._task(gate["taskId"])
             if task:
                 task["gateOpen"] = any(g["taskId"] == task["id"] and
                                        g["status"] == "open"
                                        for g in self.data["gates"])
-            self._message(gate["runId"], gate["taskId"], "", "answer",
-                          "Gate resolved", gate["resolution"])
+            self._message(gate["runId"], gate["taskId"], gate.get("dispatchId") or "",
+                          "answer", "Gate resolved", answer)
             self._save()
             return gate
+
+    def cancel_task(self, task_id, reason=""):
+        with self.lock:
+            task = self._task(task_id)
+            if not task:
+                raise OrchestrationError("task not found", "not_found", 404)
+            if task["status"] == "done":
+                raise OrchestrationError("accepted task cannot be cancelled",
+                                         "task_done", 409)
+            active = [d for d in self.data["dispatches"]
+                      if d["taskId"] == task_id and
+                      d["status"] in DISPATCH_ACTIVE]
+            if active:
+                raise OrchestrationError("stop active dispatches before cancelling",
+                                         "active_dispatch", 409)
+            task["status"] = "failed"
+            task["cancelled"] = True
+            task["error"] = _text(reason, 1000) or "cancelled by coordinator"
+            task["updatedAt"] = _now()
+            self._message(task["runId"], task_id, "", "system",
+                          "Task cancelled", task["error"])
+            self._save()
+            return self.public_task(task)
 
     # -------------------------------------------------------------- messages
     def add_message(self, run_id, body):
@@ -729,9 +811,65 @@ class OrchestrationStore:
         return rows[-200:]
 
     # -------------------------------------------------------------- public
+    def enqueue_coordinator_event(self, run_id, reason):
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            events = run.setdefault("coordinatorEvents", [])
+            event = {"id": _mid("cev"), "reason": _text(reason, 200) or "wake",
+                     "at": _now()}
+            events.append(event)
+            if len(events) > 100:
+                run["coordinatorEvents"] = events[-100:]
+            run["coordinatorPending"] = run["coordinatorEvents"][0]["reason"]
+            self._save()
+            return event
+
+    def pop_coordinator_event(self, run_id):
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                return None
+            events = run.setdefault("coordinatorEvents", [])
+            if not events:
+                run["coordinatorPending"] = ""
+                return None
+            event = events.pop(0)
+            run["coordinatorPending"] = events[0]["reason"] if events else ""
+            self._save()
+            return event
+
+    def pending_coordinator_events(self, run_id):
+        with self.lock:
+            run = self._run(run_id)
+            return list((run or {}).get("coordinatorEvents") or [])
+
+    def get_coordinator_request(self, run_id, request_id):
+        if not request_id:
+            return None
+        with self.lock:
+            run = self._run(run_id)
+            entry = (run or {}).get("coordinatorRequests", {}).get(request_id)
+            return dict(entry) if entry else None
+
+    def remember_coordinator_request(self, run_id, request_id, entry):
+        if not request_id:
+            return
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                return
+            requests = run.setdefault("coordinatorRequests", {})
+            requests[request_id] = dict(entry)
+            if len(requests) > 200:
+                for key in list(requests.keys())[:len(requests) - 200]:
+                    requests.pop(key, None)
+            self._save()
+
     def set_coordinator(self, run_id, **fields):
         allowed = {"coordinatorStatus", "coordinatorError", "coordinatorTurns",
-                   "coordinatorPending", "auto", "status"}
+                   "coordinatorPending", "coordinatorEvents", "auto", "status"}
         with self.lock:
             run = self._run(run_id)
             if not run:
@@ -750,6 +888,8 @@ class OrchestrationStore:
         dispatches = [d for d in self.data["dispatches"] if d["runId"] == run["id"]]
         out = dict(run)
         out.pop("coordinatorToken", None)
+        out.pop("coordinatorRequests", None)
+        out["coordinatorQueue"] = len(out.get("coordinatorEvents") or [])
         out["taskCount"] = len(tasks)
         out["doneCount"] = sum(1 for t in tasks if t["status"] == "done")
         out["reviewCount"] = sum(1 for t in tasks if t["status"] == "review")

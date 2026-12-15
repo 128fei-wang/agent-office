@@ -241,6 +241,24 @@
       check("coordinator thread renders the user message",
         /先做最小的一件/.test(q("#workCoordMsgs").textContent || ""));
 
+      const createdRunId = app.state.snapshot.run.id;
+      win().__workSelftestDb.gates.push({
+        id: "gate-selftest-1", runId: createdRunId, taskId: "",
+        status: "open", question: "要发布吗？", options: ["发布", "暂缓"]
+      });
+      await app.reload();
+      await waitFor("gate card visible", function () {
+        return !q("#workCoordGates").hidden && !!q('[data-gate-answer="发布"]');
+      });
+      click('[data-gate-answer="发布"]');
+      await waitFor("gate resolved", function () {
+        return win().__workSelftestDb.gates[0].status === "resolved" &&
+          q("#workCoordGates").hidden;
+      });
+      check("gate card answers and disappears",
+        win().__workSelftestDb.gates[0].resolution === "发布" &&
+        /已回复/.test(q("#workToast").textContent || ""));
+
       check("coordinator run starts automatically",
         app.state.snapshot.run.auto === true &&
         /暂停调度/.test(q("#workToggleRun").textContent));

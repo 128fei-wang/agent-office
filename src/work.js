@@ -566,6 +566,11 @@
           '<span class="work-chip">派发 ' + esc(task.dispatchCount != null ?
             task.dispatchCount : (task.dispatches || []).length) + " 次</span>" +
           (task.gateOpen ? '<span class="work-chip status failed">等待决定</span>' : "") +
+          (dispatch && ((dispatch.attempt || 1) > 1 || dispatch.failedStage) ?
+            '<span class="work-chip">尝试 ' + esc(dispatch.attempt || 1) +
+            (dispatch.failedStage ? ' · ' + esc(dispatch.failedStage) : "") + "</span>" : "") +
+          (dispatch && dispatch.circuitBroken ?
+            '<span class="work-chip status failed">已熔断</span>' : "") +
         "</div>" +
         (actions.length ? '<div class="work-inspector-actions">' +
           actions.join("") + "</div>" : "") +
@@ -618,13 +623,80 @@
       box.innerHTML = '<div class="work-coord-msg empty">' +
         (run.coordinatorStatus === "working" ? "协调者正在拆第一件事…" :
           "协调者待命中；发一句话或等 worker 回来。") + "</div>";
+    } else {
+      box.innerHTML = rows.slice(-30).map(function (msg) {
+        const cls = msg.type === "user" ? "user" : "coordinator";
+        return '<div class="work-coord-msg ' + cls + '">' + esc(msg.body || "") + "</div>";
+      }).join("");
+      box.scrollTop = box.scrollHeight;
+    }
+    renderCoordinatorGates();
+  }
+
+  function renderCoordinatorGates() {
+    const gatesBox = $("workCoordGates");
+    if (!gatesBox) return;
+    const gates = ((state.snapshot && state.snapshot.gates) || []).filter(function (gate) {
+      return gate.status === "open";
+    });
+    if (!gates.length) {
+      gatesBox.hidden = true;
+      gatesBox.innerHTML = "";
       return;
     }
-    box.innerHTML = rows.slice(-30).map(function (msg) {
-      const cls = msg.type === "user" ? "user" : "coordinator";
-      return '<div class="work-coord-msg ' + cls + '">' + esc(msg.body || "") + "</div>";
+    gatesBox.hidden = false;
+    gatesBox.innerHTML = gates.map(function (gate) {
+      const options = (gate.options || []).map(function (option) {
+        return '<button type="button" class="work-gate-option" data-gate-answer="' +
+          esc(option) + '">' + esc(option) + "</button>";
+      }).join("");
+      return '<div class="work-coord-gate" data-gate-id="' + esc(gate.id) + '">' +
+        '<div class="work-gate-q"><b>需要决定</b><span>' + esc(gate.question || "") + "</span></div>" +
+        (options ? '<div class="work-gate-options">' + options + "</div>" : "") +
+        '<div class="work-gate-custom">' +
+          '<input type="text" data-gate-input autocomplete="off" placeholder="输入回答…" aria-label="回答这个问题" />' +
+          '<button type="button" data-gate-send>回复</button>' +
+        "</div></div>";
     }).join("");
-    box.scrollTop = box.scrollHeight;
+  }
+
+  async function resolveGate(gateId, resolution) {
+    const answer = String(resolution || "").trim();
+    if (!answer || state.busy) return;
+    const run = state.snapshot && state.snapshot.run;
+    state.busy = "gate:" + gateId;
+    try {
+      await api("/orchestration/gates/" + encodeURIComponent(gateId) + "/resolve", {
+        method: "POST",
+        body: JSON.stringify({ resolution: answer })
+      }, 20000);
+      await loadSnapshot();
+      if (run) await loadRuns({ quiet: true });
+      showToast("已回复，Worker 会继续执行", false);
+    } catch (err) {
+      showToast(errorText(err), true);
+    } finally {
+      state.busy = "";
+      renderAll();
+    }
+  }
+
+  function handleGateClick(event) {
+    const target = event.target;
+    if (!target || !target.closest) return;
+    const card = target.closest("[data-gate-id]");
+    if (!card) return;
+    const gateId = card.getAttribute("data-gate-id");
+    const option = target.closest("[data-gate-answer]");
+    if (option) {
+      resolveGate(gateId, option.getAttribute("data-gate-answer"));
+      return;
+    }
+    const send = target.closest("[data-gate-send]");
+    if (send) {
+      const input = card.querySelector("[data-gate-input]");
+      resolveGate(gateId, input ? input.value : "");
+    }
   }
 
   async function sendCoordinatorMessage(event) {
@@ -1134,6 +1206,7 @@
     $("workToggleRun").addEventListener("click", toggleRun);
     $("workTaskAddBtn").addEventListener("click", addTask);
     if ($("workCoordForm")) $("workCoordForm").addEventListener("submit", sendCoordinatorMessage);
+    if ($("workCoordGates")) $("workCoordGates").addEventListener("click", handleGateClick);
     if ($("workPlanBtn")) $("workPlanBtn").addEventListener("click", planTasks);
     $("workTaskInput").addEventListener("keydown", function (event) {
       if (event.key === "Enter" && !event.isComposing) {
@@ -1283,6 +1356,7 @@
       }
     ],
     messages: [],
+    gates: [],
     tasks: [
       {
         id: "otask-todo", runId: "run-main", title: "补齐移动端横向滚动回归",
@@ -1442,7 +1516,9 @@
       }).map(function (task) {
         return { id: "gate-" + task.id, taskId: task.id, status: "open",
           question: "依赖结果尚未验收，是否仍要继续？", options: ["继续", "等待"] };
-      })
+      }).concat(selftestDb.gates.filter(function (gate) {
+        return gate.runId === runId;
+      }))
     };
   }
 
@@ -1516,7 +1592,24 @@
       selftestDb.runs.unshift(run);
       return { run: clone(selftestRun(run)) };
     }
-    let match = path.match(/^\/orchestration\/runs\/([^/?]+)\/messages$/);
+    let match = path.match(/^\/orchestration\/gates\/([^/?]+)\/resolve$/);
+    if (match && method === "POST") {
+      const gateId = decodeURIComponent(match[1]);
+      const stored = selftestDb.gates.find(function (row) { return row.id === gateId; });
+      if (stored) {
+        stored.status = "resolved";
+        stored.resolution = String(body.resolution || "");
+        stored.resolvedAt = new Date().toISOString();
+        return { gate: clone(stored) };
+      }
+      const taskId = gateId.replace(/^gate-/, "");
+      const task = selftestDb.tasks.find(function (row) { return row.id === taskId; });
+      if (!task) throw new Error("gate not found");
+      task.gateOpen = false;
+      return { gate: { id: gateId, taskId: task.id, status: "resolved",
+        resolution: String(body.resolution || "") } };
+    }
+    match = path.match(/^\/orchestration\/runs\/([^/?]+)\/messages$/);
     if (match && method === "POST") {
       const runId = decodeURIComponent(match[1]);
       const run = selftestDb.runs.find(function (row) { return row.id === runId; });

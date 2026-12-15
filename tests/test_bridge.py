@@ -927,6 +927,199 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(shown.stdout.count("coord"), 2)
         self.assertNotIn("coordinatorToken", snap["run"])
 
+    def test_orchestration_coordinator_ask_reply_gate_loop(self):
+        repo = self.make_code_repo("orch-ask", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Ask Loop",
+        })
+        self.assertEqual(status, 201, workspace)
+        tmp = Path(self.tmp.name)
+        cli = str(ROOT / "scripts" / "orchctl.py")
+        worker_script = tmp / ("worker-ask-" + uuid.uuid4().hex[:8] + ".py")
+        worker_script.write_text(
+            "import json, os, sys, urllib.request\n"
+            "base = os.environ['AGENT_OFFICE_BRIDGE_URL']\n"
+            "disp = os.environ['AGENT_OFFICE_ORCH_DISPATCH']\n"
+            "token = os.environ['AGENT_OFFICE_ORCH_TOKEN']\n"
+            "req = urllib.request.Request(\n"
+            "    base + '/orchestration/dispatches/' + disp + '/ask',\n"
+            "    data=json.dumps({'question': 'Which value?', 'options': ['yes-42', 'no'],\n"
+            "                      'waitSeconds': 20}).encode('utf-8'), method='POST',\n"
+            "    headers={'Content-Type': 'application/json', 'X-Orchestration-Token': token})\n"
+            "with urllib.request.urlopen(req, timeout=25) as res:\n"
+            "    data = json.load(res)\n"
+            "if data.get('status') != 'answered' or not data.get('answer'):\n"
+            "    open('answer.txt', 'w').write('FAILED:' + json.dumps(data))\n"
+            "    raise SystemExit(1)\n"
+            "open('answer.txt', 'w').write(data['answer'])\n",
+            "utf-8")
+        coordinator = tmp / ("coord-ask-" + uuid.uuid4().hex[:8] + ".py")
+        coordinator.write_text(
+            "import json, subprocess, sys\n"
+            "CLI = %r\n" % cli +
+            "def run(*args, check=True):\n"
+            "    p = subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True)\n"
+            "    if check and p.returncode != 0: raise SystemExit(p.stderr or p.stdout)\n"
+            "    return p\n"
+            "tasks = json.loads(run('task-list').stdout).get('tasks', [])\n"
+            "if not tasks:\n"
+            "    task = json.loads(run('task-add', '--title', 'Write answer', '--spec',\n"
+            "                          'Ask the coordinator and write the answer to answer.txt').stdout)['task']\n"
+            "    run('dispatch', '--task', task['id'])\n"
+            "    run('say', '--text', 'dispatched ask task')\n"
+            "else:\n"
+            "    gates = json.loads(run('gate-list').stdout).get('gates', [])\n"
+            "    open_gates = [g for g in gates if g.get('status') == 'open']\n"
+            "    if open_gates:\n"
+            "        run('gate-resolve', '--gate', open_gates[0]['id'], '--resolution', 'yes-42')\n"
+            "        run('say', '--text', 'answered gate')\n"
+            "    elif tasks[0]['status'] == 'review':\n"
+            "        run('accept', '--task', tasks[0]['id'])\n"
+            "        run('finish', '--summary', 'ask loop done')\n",
+            "utf-8")
+        status, run = self.request("/orchestration/runs", "POST", {
+            "objective": "coordinator asks and replies",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "%s \"%s\"" % (sys.executable, coordinator),
+            "coordinatorAgent": "fake",
+            "workerCmd": "%s \"%s\"" % (sys.executable, worker_script),
+            "agentName": "asker",
+            "allowedPaths": ["answer.txt"],
+        })
+        self.assertEqual(status, 201, run)
+        run_id = run["run"]["id"]
+        deadline = time.time() + 45
+        snap = None
+        while time.time() < deadline:
+            _, snap = self.request("/orchestration/runs/%s?diff=1" % run_id, timeout=30)
+            if snap["run"].get("status") == "done" or snap["run"].get("coordinatorError"):
+                break
+            time.sleep(0.25)
+        self.assertEqual(snap["run"].get("status"), "done", snap["run"])
+        self.assertEqual(snap["run"].get("coordinatorError"), "")
+        self.assertEqual(snap["tasks"][0]["status"], "done")
+        self.assertEqual(snap["dispatches"][0]["status"], "completed")
+        gates = snap.get("gates") or []
+        self.assertEqual(len(gates), 1)
+        self.assertEqual(gates[0]["status"], "resolved")
+        self.assertEqual(gates[0]["resolution"], "yes-42")
+        self.assertEqual(gates[0]["resolvedBy"], "coordinator")
+        branch = snap["dispatches"][0]["branch"]
+        shown = subprocess.run(
+            ["git", "-C", str(repo), "show", "%s:answer.txt" % branch],
+            capture_output=True, text=True)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertEqual(shown.stdout.strip(), "yes-42")
+        self.assertTrue(any(m.get("type") == "coordinator" and "answered gate" in (m.get("body") or "")
+                            for m in snap["messages"]))
+
+    def test_orchestration_coordinator_idempotency_and_finish_guard(self):
+        repo = self.make_code_repo("orch-finish", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Finish Guard",
+        })
+        self.assertEqual(status, 201, workspace)
+        cli = str(ROOT / "scripts" / "orchctl.py")
+        coordinator = Path(self.tmp.name) / ("coord-finish-" + uuid.uuid4().hex[:8] + ".py")
+        coordinator.write_text(
+            "import json, subprocess, sys\n"
+            "CLI = %r\n" % cli +
+            "def run(*args, check=True):\n"
+            "    p = subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True)\n"
+            "    if check and p.returncode != 0: raise SystemExit(p.stderr or p.stdout)\n"
+            "    return p\n"
+            "tasks = json.loads(run('task-list').stdout).get('tasks', [])\n"
+            "if not tasks:\n"
+            "    a = json.loads(run('--request-id', 'req-a', 'task-add', '--title', 'Once',\n"
+            "                       '--spec', 'only one').stdout)['task']\n"
+            "    b = json.loads(run('--request-id', 'req-a', 'task-add', '--title', 'Once',\n"
+            "                       '--spec', 'only one').stdout)['task']\n"
+            "    if a['id'] != b['id']: raise SystemExit('request replay made a second task')\n"
+            "    early = run('finish', '--summary', 'too early', check=False)\n"
+            "    if early.returncode == 0: raise SystemExit('finish accepted unfinished task')\n"
+            "    run('task-cancel', '--task', a['id'], '--reason', 'unused')\n"
+            "    run('finish', '--summary', 'cleaned up')\n",
+            "utf-8")
+        status, run = self.request("/orchestration/runs", "POST", {
+            "objective": "finish guard and idempotency",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "%s \"%s\"" % (sys.executable, coordinator),
+            "coordinatorAgent": "fake",
+            "workerCmd": "true",
+            "agentName": "noop",
+        })
+        self.assertEqual(status, 201, run)
+        run_id = run["run"]["id"]
+        deadline = time.time() + 30
+        snap = None
+        while time.time() < deadline:
+            _, snap = self.request("/orchestration/runs/%s?diff=1" % run_id)
+            if snap["run"].get("status") == "done" or snap["run"].get("coordinatorError"):
+                break
+            time.sleep(0.2)
+        self.assertEqual(snap["run"].get("status"), "done", snap["run"])
+        self.assertEqual(snap["run"].get("coordinatorError"), "")
+        self.assertEqual(len(snap["tasks"]), 1)
+        self.assertEqual(snap["tasks"][0]["status"], "failed")
+        self.assertTrue(snap["tasks"][0].get("cancelled"))
+        self.assertTrue(any("cleaned up" in (m.get("body") or "")
+                            for m in snap["messages"]))
+
+    def test_orchestration_coordinator_worker_list_and_verified_stop(self):
+        repo = self.make_code_repo("orch-stop", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Stop Proof",
+        })
+        self.assertEqual(status, 201, workspace)
+        cli = str(ROOT / "scripts" / "orchctl.py")
+        coordinator = Path(self.tmp.name) / ("coord-stop-" + uuid.uuid4().hex[:8] + ".py")
+        coordinator.write_text(
+            "import json, subprocess, sys, time\n"
+            "CLI = %r\n" % cli +
+            "def run(*args, check=True):\n"
+            "    p = subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True)\n"
+            "    if check and p.returncode != 0: raise SystemExit(p.stderr or p.stdout)\n"
+            "    return p\n"
+            "task = json.loads(run('task-add', '--title', 'Long worker', '--spec', 'sleep').stdout)['task']\n"
+            "run('dispatch', '--task', task['id'])\n"
+            "time.sleep(2.5)\n"
+            "rows = json.loads(run('worker-list').stdout).get('dispatches', [])\n"
+            "if not rows: raise SystemExit('worker-list empty')\n"
+            "row = rows[0]\n"
+            "if row['liveness']['state'] not in ('live', 'unverifiable', 'exited'):\n"
+            "    raise SystemExit('bad liveness ' + repr(row['liveness']))\n"
+            "shown = json.loads(run('worker-show', '--dispatch', row['id']).stdout)\n"
+            "if 'dispatch' not in shown or 'liveness' not in shown: raise SystemExit('worker-show incomplete')\n"
+            "stopped = json.loads(run('stop', '--dispatch', row['id']).stdout)\n"
+            "proof = stopped.get('stopProof') or {}\n"
+            "if not proof.get('confirmed'): raise SystemExit('stop unproven: ' + json.dumps(stopped))\n"
+            "run('say', '--text', 'stopped proof=' + str(proof.get('reason')))\n"
+            "run('task-cancel', '--task', task['id'], '--reason', 'stopped for test')\n"
+            "run('finish', '--summary', 'stop proof done')\n",
+            "utf-8")
+        status, run = self.request("/orchestration/runs", "POST", {
+            "objective": "worker-list, worker-show and verified stop",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "%s \"%s\"" % (sys.executable, coordinator),
+            "coordinatorAgent": "fake",
+            "workerCmd": "python3 -c 'import time; time.sleep(30)'",
+            "agentName": "sleeper",
+        })
+        self.assertEqual(status, 201, run)
+        run_id = run["run"]["id"]
+        deadline = time.time() + 35
+        snap = None
+        while time.time() < deadline:
+            _, snap = self.request("/orchestration/runs/%s?diff=1" % run_id)
+            if snap["run"].get("status") == "done" or snap["run"].get("coordinatorError"):
+                break
+            time.sleep(0.25)
+        self.assertEqual(snap["run"].get("status"), "done", snap["run"])
+        self.assertEqual(snap["run"].get("coordinatorError"), "")
+        self.assertEqual(snap["dispatches"][0]["status"], "stopped")
+        self.assertTrue(any("stopped proof=" in (m.get("body") or "")
+                            for m in snap["messages"]))
+
     def test_concurrent_idempotent_mission_creates_one(self):
         key = "idem-" + uuid.uuid4().hex
         title = "Idempotent mission " + key
@@ -3065,6 +3258,137 @@ class BridgeTest(unittest.TestCase):
         status, data = self.request("/events", "POST", {"agentId": "ext-missing", "kind": "skill"})
         self.assertEqual(status, 400)
         self.assertIn("unknown agentId", data["error"])
+
+
+class CoordinatorRecoveryTest(unittest.TestCase):
+    def test_interrupted_coordinator_turn_recovers_after_restart(self):
+        tmp = Path(tempfile.mkdtemp(prefix="ao-coord-recover-"))
+        state = tmp / "state"
+        state.mkdir()
+        repo = tmp / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        (repo / "README.md").write_text("base\n", encoding="utf-8")
+        session = secrets.token_hex(32)
+        (state / "browser-session.token").write_text(session + "\n")
+        (state / "browser-session.token").chmod(0o600)
+        (state / "providers.json").write_text("{}")
+        port = free_port()
+        base = "http://127.0.0.1:%d" % port
+        marker = tmp / "turn1-started.txt"
+        cli = str(ROOT / "scripts" / "orchctl.py")
+        coordinator = tmp / "coord-recover.py"
+        coordinator.write_text(
+            "import os, pathlib, subprocess, sys, time\n"
+            "MARKER = pathlib.Path(%r)\n" % str(marker) +
+            "CLI = %r\n" % cli +
+            "if not MARKER.exists():\n"
+            "    MARKER.write_text(str(os.getpid()))\n"
+            "    time.sleep(60)\n"
+            "    raise SystemExit(1)\n"
+            "def run(*args):\n"
+            "    p = subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True)\n"
+            "    if p.returncode != 0: raise SystemExit(p.stderr or p.stdout)\n"
+            "run('say', '--text', 'recovered turn ran')\n"
+            "run('finish', '--summary', 'recovered done')\n",
+            "utf-8")
+        env = dict(os.environ)
+        env.update({
+            "BRIDGE_STATE_DIR": str(state),
+            "BRIDGE_STATE": str(state / "bridge-state.json"),
+            "BRIDGE_PROVIDERS": str(state / "providers.json"),
+            "AGENT_OFFICE_BRIDGE_URL": base,
+        })
+
+        def request(path, method="GET", body=None):
+            data = None if body is None else json.dumps(body).encode("utf-8")
+            req = urllib.request.Request(base + path, data=data, method=method,
+                headers={"Content-Type": "application/json",
+                         "Origin": "http://127.0.0.1:5173",
+                         "X-Agent-Office-Session": session})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as res:
+                    raw = res.read().decode("utf-8")
+                    return res.status, json.loads(raw) if raw.startswith(("{", "[")) else raw
+            except urllib.error.HTTPError as exc:
+                raw = exc.read().decode("utf-8")
+                return exc.code, json.loads(raw) if raw.startswith(("{", "[")) else raw
+
+        def start_bridge():
+            proc = subprocess.Popen(
+                [sys.executable, "-I", str(BRIDGE), "--port", str(port)],
+                cwd=str(tmp), env=env, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+            deadline = time.time() + 30
+            while time.time() < deadline:
+                try:
+                    status, _ = request("/health")
+                    if status == 200:
+                        return proc
+                except Exception:
+                    pass
+                time.sleep(0.1)
+            proc.kill()
+            raise AssertionError("bridge did not start")
+
+        proc = None
+        proc2 = None
+        old_pid = None
+        try:
+            proc = start_bridge()
+            status, ws = request("/code/workspaces", "POST", {
+                "path": str(repo), "name": "Recover Repo"})
+            self.assertEqual(status, 201, ws)
+            status, created = request("/orchestration/runs", "POST", {
+                "objective": "recover after crash",
+                "workspaceId": ws["workspace"]["id"],
+                "coordinatorCmd": "%s \"%s\"" % (sys.executable, coordinator),
+                "coordinatorAgent": "fake", "workerCmd": "true",
+            })
+            self.assertEqual(status, 201, created)
+            run_id = created["run"]["id"]
+            deadline = time.time() + 15
+            while time.time() < deadline and not marker.exists():
+                time.sleep(0.1)
+            self.assertTrue(marker.exists(), "first coordinator turn did not start")
+            old_pid = int(marker.read_text().strip())
+            time.sleep(0.5)
+            proc.kill()
+            proc.wait(timeout=5)
+            proc = None
+            try:
+                os.kill(old_pid, 9)
+            except OSError:
+                pass
+            proc2 = start_bridge()
+            deadline = time.time() + 30
+            snap = None
+            while time.time() < deadline:
+                _, snap = request("/orchestration/runs/%s?diff=1" % run_id)
+                if snap["run"].get("status") == "done" or snap["run"].get("coordinatorError"):
+                    break
+                time.sleep(0.25)
+            self.assertEqual(snap["run"].get("status"), "done", snap["run"])
+            self.assertEqual(snap["run"].get("coordinatorError"), "")
+            self.assertTrue(any("recovered done" in (m.get("body") or "")
+                                for m in snap["messages"]))
+            self.assertTrue(any("recovered turn ran" in (m.get("body") or "")
+                                for m in snap["messages"]))
+        finally:
+            for timed in (proc, proc2):
+                if timed is not None:
+                    timed.kill()
+                    try:
+                        timed.wait(timeout=5)
+                    except Exception:
+                        pass
+            if old_pid:
+                try:
+                    os.kill(old_pid, 9)
+                except OSError:
+                    pass
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
