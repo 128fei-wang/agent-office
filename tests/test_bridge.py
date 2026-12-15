@@ -837,6 +837,9 @@ class BridgeTest(unittest.TestCase):
         status, accepted = self.request(
             "/orchestration/tasks/%s/accept" % first["task"]["id"], "POST", {})
         self.assertEqual(status, 200, accepted)
+        self.assertTrue(accepted.get("mergedToBase"), accepted)
+        self.assertTrue(accepted.get("baseMerge", {}).get("ok"), accepted)
+        self.assertTrue((repo / "seed.txt").exists())
         deadline = time.time() + 40
         snap = None
         while time.time() < deadline:
@@ -851,7 +854,11 @@ class BridgeTest(unittest.TestCase):
                               if d["taskId"] == second["task"]["id"] and d["status"] == "completed")
         self.assertIn("child.txt", child_dispatch.get("diff") or "")
         self.assertNotIn("seed.txt", child_dispatch.get("diff") or "")
-        self.request("/orchestration/tasks/%s/accept" % second["task"]["id"], "POST", {})
+        status, accepted_second = self.request(
+            "/orchestration/tasks/%s/accept" % second["task"]["id"], "POST", {})
+        self.assertEqual(status, 200, accepted_second)
+        self.assertTrue(accepted_second.get("mergedToBase"), accepted_second)
+        self.assertTrue((repo / "child.txt").exists())
         _, final = self.request("/orchestration/runs/%s" % run_id)
         self.assertEqual(final["run"]["status"], "done")
 

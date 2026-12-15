@@ -134,7 +134,8 @@ def parse_coordinator_output(text):
     parsed = parse_claude_stream(text)
     if parsed.get("is_stream"):
         events = parsed.get("events") or []
-        return {"events": events, "text": parsed.get("text") or ""}
+        return {"events": events, "text": parsed.get("text") or "",
+                "is_stream": True}
     raw = _ANSI_RE.sub("", str(text or "")).replace("\r\n", "\n").replace("\r", "\n")
     lines = [
         line for line in raw.split("\n")
@@ -142,9 +143,9 @@ def parse_coordinator_output(text):
     ]
     cleaned = "\n".join(lines).strip()
     if not cleaned:
-        return {"events": [], "text": ""}
+        return {"events": [], "text": "", "is_stream": False}
     return {"events": [{"kind": "text", "text": cleaned[:12000]}],
-            "text": cleaned}
+            "text": cleaned, "is_stream": False}
 
 
 def parse_agent_log_events(text):

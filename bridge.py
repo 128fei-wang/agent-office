@@ -2261,9 +2261,13 @@ def accept_orchestration_task(task_id, dispatch_id="", body=None):
     if not winner:
         winner = completed[-1] if completed else None
     merge_commit = ""
+    base_merge = {"ok": False, "code": "skipped"}
+    merged_to_base = False
+    winner_code_run_id = ""
     if winner and winner.get("codeRunId") and CODE_WORKSPACES:
+        winner_code_run_id = str(winner.get("codeRunId") or "")
         try:
-            code_run = CODE_WORKSPACES.get_run(winner["codeRunId"])
+            code_run = CODE_WORKSPACES.get_run(winner_code_run_id)
             runner_id = str(code_run.get("runnerRunId") or "")
             status = str(code_run.get("status") or "")
             if runner_id and status == "waiting_approval":
@@ -2283,6 +2287,37 @@ def accept_orchestration_task(task_id, dispatch_id="", body=None):
         task = ORCHESTRATION.accept_task(task_id, requested, body)
     except orchestration.OrchestrationError as exc:
         return exc.status, {"error": str(exc), "code": exc.code}
+    if winner_code_run_id and CODE_WORKSPACES:
+        try:
+            code_run = CODE_WORKSPACES.get_run(winner_code_run_id)
+            if code_run.get("baseMergedAt"):
+                merged_to_base = True
+                merge_commit = str(code_run.get("mergeCommit") or merge_commit)
+                base_merge = {
+                    "ok": True, "already": True,
+                    "branch": str(code_run.get("baseMergeTarget") or ""),
+                    "mergeCommit": merge_commit,
+                }
+            else:
+                bcode, bpayload = merge_code_run_to_base(winner_code_run_id)
+                merged_to_base = bcode == 200 and bool(bpayload.get("ok"))
+                base_merge = {
+                    "ok": merged_to_base,
+                    "status": bcode,
+                    "branch": str(bpayload.get("branch") or ""),
+                    "mergeCommit": str(bpayload.get("mergeCommit") or ""),
+                    "rebased": bool(bpayload.get("rebased")),
+                }
+                if merged_to_base:
+                    if base_merge["mergeCommit"]:
+                        merge_commit = base_merge["mergeCommit"]
+                else:
+                    base_merge["code"] = str(bpayload.get("code") or "merge_failed")
+                    base_merge["error"] = str(
+                        bpayload.get("error") or "merge failed")[:300]
+        except Exception as exc:
+            base_merge = {"ok": False, "code": "merge_failed",
+                          "error": str(exc)[:300]}
     for row in task.get("dispatches") or []:
         if row["id"] == task.get("winnerDispatchId"):
             continue
@@ -2298,7 +2333,8 @@ def accept_orchestration_task(task_id, dispatch_id="", body=None):
                     kill_run(run["runnerRunId"])
         except Exception:
             pass
-    return 200, {"task": task, "mergeCommit": merge_commit}
+    return 200, {"task": task, "mergeCommit": merge_commit,
+                 "mergedToBase": merged_to_base, "baseMerge": base_merge}
 
 
 def _start_orchestration_worker(dispatch, base_url=""):
@@ -2923,7 +2959,10 @@ def _coordinator_prompt(run, reason, base_url):
         "2. 每次只派必要的任务，默认最多 2 个 worker 同时跑；如果任务很少，一个就够。\n"
         "3. 先 task-list 看现有任务。同一件事不要重复建任务；用 task-add 创建任务（依赖用 task-list 里的 task id），"
         "然后立刻 dispatch，dispatch 完就结束本轮，不要 sleep 等待 worker。worker 完成/失败/提问后系统会再次唤醒你。\n"
-        "4. 收到 worker 完成：先 inbox 看 diff/测试，再 accept 或 retry；accept 会提交该任务。"
+        "4. 收到 worker 完成：先 inbox 看 diff/测试，再 accept 或 retry。accept 会提交 worker 分支并自动尝试合入项目当前分支，"
+        "返回 baseMerge 与 mergedToBase：只有 mergedToBase=true 才能说“已合入项目”；"
+        "若 mergedToBase=false，如实说明任务已验收但未合入及 baseMerge.code（例如 worktree_dirty/merge_conflict），"
+        "不要谎称合入，也不要把 mergeCommit（worker 分支提交）说成已合入项目。"
         "需要补充/纠偏时用 send --dispatch <id> --text \"…\"：已结束的 worker 会带着原任务上下文开一个 follow-up 任务；"
         "仍在运行的 worker 加 --interrupt 会先证明停止再带着你的指令重开。"
         "worker-read 可按游标读 worker 输出并检查 observation.waitingOnHuman。\n"
@@ -3039,7 +3078,16 @@ def _run_coordinator_turn(run_id, reason):
     output = "".join(raw_chunks)
     parsed = (log_events.parse_coordinator_output(output)
               if log_events else {"events": [], "text": output})
-    final_text = str(parsed.get("text") or output or "").strip()
+    parsed_text = str(parsed.get("text") or "").strip()
+    if parsed_text:
+        final_text = parsed_text
+    elif parsed.get("is_stream"):
+        tool_count = sum(1 for ev in (parsed.get("events") or [])
+                         if isinstance(ev, dict) and ev.get("kind") == "tool")
+        final_text = "（本轮无文字回复%s）" % (
+            ("；执行了 %d 个工具调用" % tool_count) if tool_count else "")
+    else:
+        final_text = str(output or "").strip()
     elapsed = time.time() - started
     try:
         with _coordinator_thread_path(run_id).open("a", encoding="utf-8") as handle:

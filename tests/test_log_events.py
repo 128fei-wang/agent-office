@@ -111,6 +111,11 @@ class LogEventsTest(unittest.TestCase):
             "== 2026-12-15T00:00:00Z · run_started · 1.0s ==\n[claude-code:x] y\n已完成。")
         self.assertFalse(plain["events"] == [])
         self.assertEqual(plain["text"], "已完成。")
+        # Stream-json without a text/result line stays stream-shaped with
+        # empty text so callers never wrap raw JSON as display text.
+        partial = log_events.parse_coordinator_output("\n".join(lines[:5]))
+        self.assertTrue(partial.get("is_stream"))
+        self.assertEqual(partial["text"], "")
 
 
 if __name__ == "__main__":
