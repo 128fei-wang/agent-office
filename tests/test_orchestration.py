@@ -321,6 +321,160 @@ class OrchestrationStoreTest(unittest.TestCase):
         noted = self.store.append_dispatch_note(d2["id"], "progress")
         self.assertEqual(noted["notes"][-1]["text"], "progress")
 
+    def test_run_permission_mode_defaults_validation_and_update(self):
+        default_run = self.make_run()
+        self.assertEqual(default_run["permissionMode"], "auto-edits")
+        self.assertEqual(
+            self.store.public_run(self.store._run(default_run["id"]))["permissionMode"],
+            "auto-edits")
+
+        for mode in orchestration.PERMISSION_MODES:
+            created = self.store.create_run({
+                "objective": "mode " + mode,
+                "workspaceId": "ws-1",
+                "permissionMode": mode,
+            })
+            self.assertEqual(created["permissionMode"], mode)
+            self.assertEqual(
+                self.store.public_run(self.store._run(created["id"]))["permissionMode"],
+                mode)
+
+        for invalid in ("", "read-only", "AUTO", None, 1, []):
+            with self.assertRaises(orchestration.OrchestrationError) as raised:
+                self.store.create_run({
+                    "objective": "invalid",
+                    "workspaceId": "ws-1",
+                    "permissionMode": invalid,
+                })
+            self.assertEqual(raised.exception.code, "bad_permission_mode")
+            self.assertEqual(raised.exception.status, 400)
+
+        updated = self.store.update_run(
+            default_run["id"], {"permissionMode": "full"})
+        self.assertEqual(updated["permissionMode"], "full")
+        for invalid in ("", None, "read-only", True):
+            with self.assertRaises(orchestration.OrchestrationError) as raised:
+                self.store.update_run(
+                    default_run["id"], {"permissionMode": invalid})
+            self.assertEqual(raised.exception.code, "bad_permission_mode")
+            self.assertEqual(raised.exception.status, 400)
+        self.assertEqual(
+            self.store.public_run(self.store._run(default_run["id"]))["permissionMode"],
+            "full")
+        reloaded = orchestration.OrchestrationStore(self.store.path)
+        self.assertEqual(
+            reloaded.public_run(reloaded._run(default_run["id"]))["permissionMode"],
+            "full")
+
+    def test_dispatch_permission_mode_inherits_and_respects_run_limit(self):
+        run = self.store.create_run({
+            "objective": "dispatch permissions",
+            "workspaceId": "ws-1",
+            "permissionMode": "auto",
+        })
+
+        inherited_task = self.store.add_task(run["id"], {"title": "Inherited"})
+        inherited = self.store.create_dispatch(inherited_task["id"])
+        self.assertEqual(inherited["permissionMode"], "auto")
+        self.assertEqual(
+            self.store.public_dispatch(self.store._dispatch(inherited["id"]))
+            ["permissionMode"],
+            "auto")
+
+        lower_task = self.store.add_task(run["id"], {"title": "Lower"})
+        lower = self.store.create_dispatch(
+            lower_task["id"], {"permissionMode": "supervised"})
+        self.assertEqual(lower["permissionMode"], "supervised")
+
+        equal_task = self.store.add_task(run["id"], {"title": "Equal"})
+        equal = self.store.create_dispatch(
+            equal_task["id"], {"permissionMode": "auto"})
+        self.assertEqual(equal["permissionMode"], "auto")
+
+        blocked_task = self.store.add_task(run["id"], {"title": "Too high"})
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.create_dispatch(
+                blocked_task["id"], {"permissionMode": "full"})
+        self.assertEqual(raised.exception.code, "permission_escalation")
+        self.assertEqual(raised.exception.status, 409)
+        self.assertEqual(
+            self.store._task(blocked_task["id"])["dispatchIds"], [])
+
+        invalid_task = self.store.add_task(run["id"], {"title": "Invalid"})
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.create_dispatch(
+                invalid_task["id"], {"permissionMode": "read-only"})
+        self.assertEqual(raised.exception.code, "bad_permission_mode")
+        self.assertEqual(raised.exception.status, 400)
+
+    def test_child_dispatch_inherits_parent_and_cannot_escalate(self):
+        run = self.store.create_run({
+            "objective": "child permissions",
+            "workspaceId": "ws-1",
+            "permissionMode": "auto",
+        })
+        parent_task = self.store.add_task(run["id"], {"title": "Parent"})
+        parent = self.store.create_dispatch(
+            parent_task["id"], {"permissionMode": "auto-edits"})
+
+        child_task = self.store.add_task(run["id"], {"title": "Child"})
+        child = self.store.create_dispatch(child_task["id"], {
+            "parentDispatchId": parent["id"],
+        })
+        self.assertEqual(child["permissionMode"], "auto-edits")
+        self.assertEqual(
+            self.store.public_dispatch(self.store._dispatch(child["id"]))
+            ["permissionMode"],
+            "auto-edits")
+
+        blocked_task = self.store.add_task(run["id"], {"title": "Escalated child"})
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.create_dispatch(blocked_task["id"], {
+                "parentDispatchId": parent["id"],
+                "permissionMode": "auto",
+            })
+        self.assertEqual(raised.exception.code, "permission_escalation")
+        self.assertEqual(raised.exception.status, 409)
+
+        spawned_task, spawned = self.store.spawn_child(
+            parent["id"], {"title": "Spawned child"})
+        self.assertEqual(spawned_task["parentDispatchId"], parent["id"])
+        self.assertEqual(spawned["permissionMode"], "auto-edits")
+        self.assertEqual(
+            self.store.public_dispatch(self.store._dispatch(spawned["id"]))
+            ["permissionMode"],
+            "auto-edits")
+
+        task_count = len(self.store.tasks_for_run(run["id"]))
+        dispatch_count = len(self.store._all_dispatches())
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.spawn_child(parent["id"], {
+                "title": "Spawned escalation",
+                "permissionMode": "auto",
+            })
+        self.assertEqual(raised.exception.code, "permission_escalation")
+        self.assertEqual(raised.exception.status, 409)
+        self.assertEqual(len(self.store.tasks_for_run(run["id"])), task_count)
+        self.assertEqual(len(self.store._all_dispatches()), dispatch_count)
+
+    def test_legacy_records_without_permission_mode_default(self):
+        run = self.make_run()
+        task = self.store.add_task(run["id"], {"title": "Legacy"})
+        dispatch = self.store.create_dispatch(task["id"])
+        del self.store._run(run["id"])["permissionMode"]
+        del self.store._dispatch(dispatch["id"])["permissionMode"]
+
+        self.assertEqual(
+            self.store.public_run(self.store._run(run["id"]))["permissionMode"],
+            "auto-edits")
+        self.assertEqual(
+            self.store.public_dispatch(self.store._dispatch(dispatch["id"]))
+            ["permissionMode"],
+            "auto-edits")
+        _, child = self.store.spawn_child(
+            dispatch["id"], {"title": "Legacy child"})
+        self.assertEqual(child["permissionMode"], "auto-edits")
+
 
 if __name__ == "__main__":
     unittest.main()

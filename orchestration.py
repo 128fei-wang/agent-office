@@ -29,6 +29,9 @@ TASK_STATUSES = ("pending", "ready", "dispatched", "review", "racing",
                  "done", "failed", "blocked")
 DISPATCH_ACTIVE = ("queued", "starting", "running")
 DISPATCH_TERMINAL = ("completed", "failed", "stopped", "superseded")
+PERMISSION_MODES = ("supervised", "auto-edits", "auto", "full")
+PERMISSION_MODE_RANK = {mode: rank for rank, mode in enumerate(PERMISSION_MODES)}
+DEFAULT_PERMISSION_MODE = "auto-edits"
 
 
 class OrchestrationError(RuntimeError):
@@ -54,6 +57,40 @@ def _list(value):
 
 def _mid(prefix):
     return prefix + "-" + secrets.token_hex(6)
+
+
+def _validate_permission_mode(value):
+    if not isinstance(value, str) or value not in PERMISSION_MODE_RANK:
+        raise OrchestrationError(
+            "permissionMode must be one of: " + ", ".join(PERMISSION_MODES),
+            "bad_permission_mode", 400)
+    return value
+
+
+def _effective_permission_mode(record):
+    value = record.get("permissionMode") if isinstance(record, dict) else None
+    if isinstance(value, str) and value in PERMISSION_MODE_RANK:
+        return value
+    return DEFAULT_PERMISSION_MODE
+
+
+def _resolve_dispatch_permission_mode(run, parent, body):
+    run_mode = _effective_permission_mode(run)
+    parent_mode = _effective_permission_mode(parent) if parent else None
+    if "permissionMode" in body:
+        mode = _validate_permission_mode(body.get("permissionMode"))
+    else:
+        mode = parent_mode if parent_mode is not None else run_mode
+    if PERMISSION_MODE_RANK[mode] > PERMISSION_MODE_RANK[run_mode]:
+        raise OrchestrationError(
+            "permissionMode cannot exceed the run permission mode",
+            "permission_escalation", 409)
+    if (parent_mode is not None and
+            PERMISSION_MODE_RANK[mode] > PERMISSION_MODE_RANK[parent_mode]):
+        raise OrchestrationError(
+            "permissionMode cannot exceed the parent dispatch permission mode",
+            "permission_escalation", 409)
+    return mode
 
 
 class OrchestrationStore:
@@ -148,11 +185,15 @@ class OrchestrationStore:
             concurrency = 2
         coordinator_cmd = _text(body.get("coordinatorCmd"), 4000)
         worker_cmd = _text(body.get("workerCmd"), 4000) or _text(body.get("agentCmd"), 4000)
+        permission_mode = (
+            _validate_permission_mode(body.get("permissionMode"))
+            if "permissionMode" in body else DEFAULT_PERMISSION_MODE)
         with self.lock:
             run = {
                 "id": _mid("run"),
                 "objective": objective,
                 "workspaceId": workspace_id,
+                "permissionMode": permission_mode,
                 "mode": "coordinator" if coordinator_cmd else "board",
                 "coordinatorCmd": coordinator_cmd,
                 "coordinatorAgent": _text(body.get("coordinatorAgent"), 80) or "coordinator",
@@ -191,6 +232,9 @@ class OrchestrationStore:
             run = self._run(run_id)
             if not run:
                 raise OrchestrationError("run not found", "not_found", 404)
+            if "permissionMode" in body:
+                run["permissionMode"] = _validate_permission_mode(
+                    body.get("permissionMode"))
             if "auto" in body:
                 run["auto"] = bool(body.get("auto"))
                 if run.get("status") != "done":
@@ -442,12 +486,14 @@ class OrchestrationStore:
             if depth > 2:
                 raise OrchestrationError("nested worker depth limit is 2",
                                          "depth_limit", 409)
+            permission_mode = _resolve_dispatch_permission_mode(run, parent, body)
             dispatch = {
                 "id": _mid("disp"),
                 "runId": run["id"],
                 "taskId": task_id,
                 "parentDispatchId": parent_id,
                 "depth": depth,
+                "permissionMode": permission_mode,
                 "expectedPaths": _list(body.get("expectedPaths")) or
                                  list(run.get("allowedPaths") or []),
                 "allowedTools": _list(body.get("allowedTools")) or
@@ -759,6 +805,7 @@ class OrchestrationStore:
             if not title:
                 raise OrchestrationError("child task title is required",
                                          "title_required")
+            permission_mode = _resolve_dispatch_permission_mode(run, parent, body)
             task = {
                 "id": _mid("otask"), "runId": run["id"], "title": title,
                 "spec": _text(body.get("spec"), 8000) or title, "deps": [],
@@ -781,6 +828,7 @@ class OrchestrationStore:
                 "executor": parent.get("executor"),
                 "providerId": parent.get("providerId"),
                 "expectedPaths": body.get("expectedPaths") or parent.get("expectedPaths"),
+                "permissionMode": permission_mode,
                 "timeout": body.get("timeout") or parent.get("timeout"),
             })
         return task, dispatch
@@ -972,6 +1020,7 @@ class OrchestrationStore:
         tasks = [t for t in self.data["tasks"] if t["runId"] == run["id"]]
         dispatches = [d for d in self.data["dispatches"] if d["runId"] == run["id"]]
         out = dict(run)
+        out["permissionMode"] = _effective_permission_mode(run)
         out.pop("coordinatorToken", None)
         out.pop("coordinatorRequests", None)
         out["coordinatorQueue"] = len(out.get("coordinatorEvents") or [])
@@ -997,6 +1046,7 @@ class OrchestrationStore:
         if not dispatch:
             return None
         out = dict(dispatch)
+        out["permissionMode"] = _effective_permission_mode(dispatch)
         out.pop("token", None)
         if not include_diff:
             out["diff"] = ""
