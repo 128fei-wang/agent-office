@@ -517,3 +517,9 @@ button { cursor: pointer; }
 .sess-modal-actions .sess-primary, .sess-modal-actions .sess-ghost { height: 32px; padding: 0 14px; border: 1px solid transparent; border-radius: 8px; font-size: 12px; cursor: pointer; }
 .sess-modal-actions .sess-ghost { border-color: var(--sess-border); background: var(--sess-bg); }
 .sess-modal-actions .sess-ghost:hover { background: var(--sess-hover); }
+
+.sess-thinking { display: flex; align-items: center; gap: 7px; padding: 4px 2px; color: var(--sess-muted); font-size: 12px; }
+.sess-thinking .mark { color: #c05a3a; animation: sess-pulse 1.2s infinite ease-in-out; }
+
+.sess-run-top i.idle { background: #9a9aa3; }
+.sess-pill.idle { background: var(--sess-hover); color: var(--sess-muted); }

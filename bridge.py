@@ -2752,7 +2752,7 @@ def _orchestration_loop():
 
 _COORDINATOR_ACTIVE = set()
 _COORDINATOR_LOCK = threading.Lock()
-_COORDINATOR_TIMEOUT = 300
+_COORDINATOR_TIMEOUT = max(30, min(300, int(os.environ.get("AO_COORDINATOR_TIMEOUT") or 120)))
 
 
 def _coordinator_cli_path():
@@ -2765,12 +2765,25 @@ def _coordinator_thread_path(run_id):
     return log_dir / (run_id + "-thread.md")
 
 
-def _coordinator_thread_tail(run_id, max_chars=5000):
+def _read_tail_text(path, max_bytes=300000, align_lines=True):
+    """Read only the last max_bytes of a file; optionally drop a partial first line."""
     try:
-        text = _coordinator_thread_path(run_id).read_text("utf-8", errors="replace")
+        with open(path, "rb") as handle:
+            handle.seek(0, 2)
+            size = handle.tell()
+            start = max(0, size - max_bytes)
+            handle.seek(start)
+            data = handle.read(max_bytes)
+        text = data.decode("utf-8", errors="replace")
+        if start > 0 and align_lines and "\n" in text:
+            text = text.split("\n", 1)[1]
+        return text
     except OSError:
         return ""
-    return text[-max_chars:].strip()
+
+
+def _coordinator_thread_tail(run_id, max_chars=5000):
+    return _read_tail_text(_coordinator_thread_path(run_id), 20000)[-max_chars:].strip()
 
 
 def _coordinator_state_text(run_id, limit=24000):
@@ -2833,10 +2846,13 @@ def _coordinator_prompt(run, reason, base_url):
         "项目目录：" + workspace + "\n"
         "Run: " + run["id"] + "\n"
         "唤醒原因：" + str(reason) + "\n\n"
-        "可用工具（在 Bash 里执行；环境变量已设置）：\n"
-        "  export AO_ORCH_URL=" + base_url + "\n"
-        "  export AO_ORCH_RUN=" + run["id"] + "\n"
-        "  export AO_ORCH_TOKEN=" + str(run.get("coordinatorToken") or "") + "\n"
+        "【速度与边界（必须遵守）】\n"
+        "- 环境变量 AO_ORCH_URL / AO_ORCH_RUN / AO_ORCH_TOKEN 已注入你的进程环境，直接运行 `python3 <orchctl> ...`，不要 export，也不要把 token 写进命令。\n"
+        "- 你只负责编排：禁止用 cat/sed/grep/find/head/tail 或 python 读仓库源码、大文件、~/.agent-office 来自己调查；源码由 Worker 阅读和修改。\n"
+        "- 确需确认计划时只读 `docs/DEVELOPMENT_PLAN_P1_P4.md` 的相关小节（最多 1 次、≤150 行）；禁止读其它源码文件。\n"
+        "- 每轮最多执行 5 个 Bash 命令；用户消息唤醒（user_message）时在 1–2 个 orchctl 命令内用 say 回复（或 task-add + dispatch + say）并结束本轮。\n"
+        "- 所有代码/文档工作通过 task-add 写清规格后交给 Worker；规格写目标、允许文件、验收和测试命令即可，不需要你先读源码。\n\n"
+        "可用工具（直接执行，环境变量已注入）：\n"
         "  python3 " + cli + " task-list [--ready] [--brief]\n"
         "  python3 " + cli + " task-update --task <taskId> [--status pending|ready|failed|blocked] [--result 文本] [--note 备注]\n"
         "  python3 " + cli + " request-show --id <requestId>\n"
@@ -2876,7 +2892,8 @@ def _coordinator_prompt(run, reason, base_url):
         "6. 需要用户做选择时可用 gate-create 或 say；不要自己编造用户决定。\n"
         "7. finish 前必须处理完任务：不允许还有 pending/ready/dispatched/review/blocked 的任务或运行中的 worker。"
         "没用的任务用 task-cancel 取消；仍在跑的 worker 用 stop 停止；否则 finish 会被拒绝。\n"
-        "8. 不要伪造完成；不要创建重复任务；state 太大被截断时用 `state` 或 `inbox` 命令查看完整数据。\n\n"
+        "8. 不要伪造完成；不要创建重复任务；state 太大被截断时用 `state` 或 `inbox` 命令查看完整数据。\n"
+        "9. 用户在对话里发消息时优先短平快：先 say 回复或直接派 1 个任务再 say，不要在回复前做长调研；需要继续按计划推进时从当前状态/计划文档判断下一步，写清规格派给 Worker 后立即结束本轮。\n\n"
         + ("之前的协调者轮次摘要：\n" + thread + "\n\n" if thread else "")
         + "当前状态（JSON）：\n" + _coordinator_state_text(run["id"]) + "\n"
     )
@@ -8070,20 +8087,21 @@ class Handler(BaseHTTPRequestHandler):
                     if not run:
                         self.send_json({"error": "run not found", "code": "not_found"}, 404)
                         return
-                    snap = ORCHESTRATION.snapshot(parts[2], include_diff=True)
+                    snap = ORCHESTRATION.snapshot(parts[2], include_diff=False)
                     coord_dir = Path(STATE_DIR) / "orchestration-coordinator"
-                    try:
-                        coord_log = (coord_dir / (parts[2] + ".log")).read_text(
-                            "utf-8", errors="replace")[-30000:]
-                    except OSError:
-                        coord_log = ""
-                    try:
-                        coord_thread = (coord_dir / (parts[2] + "-thread.md")).read_text(
-                            "utf-8", errors="replace")[-60000:]
-                    except OSError:
-                        coord_thread = ""
-                    coord_parsed = (log_events.parse_coordinator_output(coord_log)
+                    coord_raw = _read_tail_text(coord_dir / (parts[2] + ".log"), 300000)
+                    coord_log = coord_raw[-5000:]
+                    coord_thread = _read_tail_text(
+                        coord_dir / (parts[2] + "-thread.md"), 30000)
+                    coord_parsed = (log_events.parse_coordinator_output(coord_raw)
                                     if log_events else {"events": [], "text": ""})
+                    coord_events = []
+                    for ev in (coord_parsed.get("events") or [])[-80:]:
+                        item_ev = dict(ev)
+                        for key in ("output", "text", "command"):
+                            if isinstance(item_ev.get(key), str) and len(item_ev[key]) > 4000:
+                                item_ev[key] = item_ev[key][:4000]
+                        coord_events.append(item_ev)
                     workers = []
                     for d in ORCHESTRATION._all_dispatches():
                         if d.get("runId") != parts[2]:
@@ -8120,15 +8138,19 @@ class Handler(BaseHTTPRequestHandler):
                                 pass
                         item["events"] = (_parse_agent_log_events(item.get("log") or "")
                                               if log_events else [])
+                        if item["events"]:
+                            item["log"] = (item.get("log") or "")[-1500:]
+                        else:
+                            item["log"] = (item.get("log") or "")[-4000:]
                         workers.append(item)
                     transcript_payload = {
                         "run": snap["run"], "tasks": snap["tasks"],
-                        "dispatches": snap["dispatches"], "messages": snap["messages"],
+                        "messages": snap["messages"],
                         "gates": snap["gates"],
                         "coordinatorLog": coord_log,
-                        "coordinatorThread": coord_thread,
-                        "coordinatorEvents": coord_parsed.get("events") or [],
-                        "coordinatorText": coord_parsed.get("text") or "",
+                        "coordinatorThread": coord_thread[-12000:],
+                        "coordinatorEvents": coord_events,
+                        "coordinatorText": (coord_parsed.get("text") or "")[-12000:],
                         "workers": workers,
                     }
                     secrets_list = [run.get("coordinatorToken") or ""]

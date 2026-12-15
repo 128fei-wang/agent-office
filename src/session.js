@@ -119,11 +119,17 @@
     return text.length > 90 ? text.slice(0, 90) + "…" : text;
   }
 
+  function runIsActive(run) {
+    return !!run && run.status === "running" && (
+      run.coordinatorStatus === "working" || run.coordinatorStatus === "waking" ||
+      Number(run.activeCount || 0) > 0);
+  }
+
   function runStatusKey(run) {
     if (!run) return "failed";
     if (run.status === "done") return "done";
     if (run.status === "paused") return "review";
-    if (run.status === "running") return "running";
+    if (run.status === "running") return runIsActive(run) ? "running" : "idle";
     if (run.status === "failed") return "failed";
     return "review";
   }
@@ -132,7 +138,7 @@
     if (!run) return "—";
     if (run.status === "done") return "已完成";
     if (run.status === "paused") return "已暂停";
-    if (run.status === "running") return "运行中";
+    if (run.status === "running") return runIsActive(run) ? "运行中" : "待命";
     return STATUS_LABEL[run.status] || run.status || "—";
   }
 
@@ -401,10 +407,11 @@
       parts.push('<div class="sess-entry">' +
         toolHTML("协调者错误", run.coordinatorError, "", "failed", "") + '</div>');
     }
-    if (!messages.length && !workers.length && !coordTail && run.coordinatorStatus === "working") {
-      parts.push('<div class="sess-entry"><div class="sess-entry-head"><span class="mark">✳</span>' +
-        '<b>' + esc(run.coordinatorAgent || "协调者") + '</b></div>' +
-        '<div class="sess-assistant-body"><p>协调者正在启动…</p></div></div>');
+    if (run.status === "running" &&
+        (run.coordinatorStatus === "working" || run.coordinatorStatus === "waking")) {
+      parts.push('<div class="sess-entry sess-thinking"><span class="mark">✳</span>' +
+        '<span>协调者正在' + (run.coordinatorStatus === "waking" ? "唤醒" : "思考") +
+        '…</span></div>');
     }
     return '<div class="sess-stream-inner">' + parts.join("") + '</div>';
   }
@@ -1163,7 +1170,7 @@
         await loadTranscript(false);
         renderHeader();
       } catch (err) {}
-    }, 1600);
+    }, 1200);
   }
 
   const versionEl = $("sessVersion");
