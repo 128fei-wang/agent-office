@@ -11,6 +11,9 @@ import urllib.request
 DEFAULT_URL = os.environ.get("AO_ORCH_URL") or os.environ.get("AGENT_OFFICE_BRIDGE_URL") or "http://127.0.0.1:8787"
 DEFAULT_RUN = os.environ.get("AO_ORCH_RUN") or os.environ.get("AGENT_OFFICE_ORCH_RUN") or ""
 DEFAULT_TOKEN = os.environ.get("AO_ORCH_TOKEN") or os.environ.get("AGENT_OFFICE_ORCH_COORDINATOR_TOKEN") or ""
+DEFAULT_SOURCE = (
+    os.environ.get("AO_ORCH_FROM") or
+    os.environ.get("AGENT_OFFICE_ORCH_FROM") or "")
 
 
 def call(url, run_id, token, action, payload):
@@ -65,6 +68,37 @@ def _add_dispatch_options(p):
     p.add_argument("--test-command", default="")
 
 
+def _add_source_option(p):
+    p.add_argument(
+        "--from", "--source", dest="source", default=argparse.SUPPRESS,
+        help="caller handle or audit source recorded with this request")
+
+
+def _add_run_target(p, removed=False):
+    p.add_argument("run_id", nargs="?", default="",
+                   help="run id (same as AO_ORCH_RUN or the bound current run)")
+    p.add_argument("--id", "--run-id", dest="target_run", default="",
+                   help="run id")
+    if removed:
+        p.add_argument("--removed", action="store_true",
+                       help="include removed/archived run history")
+    _add_source_option(p)
+
+
+def _resolve_current_run(args):
+    payload = {}
+    if getattr(args, "source", ""):
+        payload["from"] = args.source
+    try:
+        result = call(args.url, "_", args.token, "run-current", payload)
+    except SystemExit:
+        return ""
+    if not isinstance(result, dict):
+        return ""
+    run = result.get("run") if isinstance(result.get("run"), dict) else {}
+    return str(run.get("id") or result.get("currentRunId") or "").strip()
+
+
 def _optional_dispatch_fields(args):
     payload = {}
     for arg, key in (
@@ -112,10 +146,14 @@ def _parse_task_ids(raw):
 def main():
     parser = argparse.ArgumentParser(description="Agent Office coordinator CLI")
     parser.add_argument("--url", default=DEFAULT_URL)
-    parser.add_argument("--run", default=DEFAULT_RUN)
+    parser.add_argument("--run", default=None,
+                        help="run id; defaults to the bound current run")
     parser.add_argument("--token", default=DEFAULT_TOKEN)
     parser.add_argument("--request-id", default="",
                         help="idempotency key; replaying the same id returns the original result")
+    parser.add_argument(
+        "--from", "--source", dest="source", default=DEFAULT_SOURCE,
+        help="caller handle or audit source recorded with this request")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("task-add")
@@ -134,14 +172,19 @@ def main():
     p.add_argument("--readiness-command", default="")
     p.add_argument("--readiness-timeout", type=float, default=None)
     p.add_argument("--handoff-token-budget", type=int, default=None)
+    p.add_argument("--parent", default="",
+                   help="parent task id in the same run")
+    _add_source_option(p)
 
     p = sub.add_parser("task-cancel")
     p.add_argument("--task", required=True)
     p.add_argument("--reason", default="")
+    _add_source_option(p)
 
     p = sub.add_parser("task-list")
     p.add_argument("--ready", action="store_true")
     p.add_argument("--brief", action="store_true")
+    _add_source_option(p)
 
     p = sub.add_parser("task-update")
     p.add_argument("--task", required=True)
@@ -149,11 +192,40 @@ def main():
     p.add_argument("--result", default=None)
     p.add_argument("--note", default=None)
     p.add_argument("--dispatch", default="")
+    _add_source_option(p)
 
     p = sub.add_parser("request-show")
     p.add_argument("--id", dest="request_id_query", default="")
+    _add_source_option(p)
 
-    sub.add_parser("run-current")
+    p = sub.add_parser("run-list",
+                       help="list runs, optionally including removed history")
+    p.add_argument("--removed", action="store_true")
+    _add_source_option(p)
+    p = sub.add_parser("run-current")
+    _add_source_option(p)
+    p = sub.add_parser("run-use", help="bind this coordinator to a run")
+    _add_run_target(p)
+    p = sub.add_parser("run-show", help="show one run and its tasks")
+    _add_run_target(p, removed=True)
+    p = sub.add_parser("run-remove", help="archive/remove a run from active lists")
+    _add_run_target(p)
+
+    p = sub.add_parser("run", help="run history commands")
+    run_sub = p.add_subparsers(dest="run_command", required=True)
+    r = run_sub.add_parser("list",
+                           help="list runs, optionally including removed history")
+    r.add_argument("--removed", action="store_true")
+    _add_source_option(r)
+    r = run_sub.add_parser("current", help="show the current bound run")
+    _add_source_option(r)
+    r = run_sub.add_parser("use", help="bind this coordinator to a run")
+    _add_run_target(r)
+    r = run_sub.add_parser("show", help="show one run and its tasks")
+    _add_run_target(r, removed=True)
+    r = run_sub.add_parser("remove", help="archive/remove a run")
+    _add_run_target(r)
+
     p = sub.add_parser("run-update")
     p.add_argument("--provider", "--provider-id", dest="provider_id", default="")
     p.add_argument("--model", default="")
@@ -162,23 +234,30 @@ def main():
     p.add_argument("--coordinator-model", default="")
     p.add_argument("--coordinator-effort", default="")
     p.add_argument("--handoff-token-budget", type=int, default=None)
-    sub.add_parser("state")
-    sub.add_parser("inbox")
+    _add_source_option(p)
+    p = sub.add_parser("state")
+    _add_source_option(p)
+    p = sub.add_parser("inbox")
+    _add_source_option(p)
 
     p = sub.add_parser("gate-create")
     p.add_argument("--task", required=True)
     p.add_argument("--question", required=True)
     p.add_argument("--options", default="")
+    _add_source_option(p)
 
-    sub.add_parser("gate-list")
+    p = sub.add_parser("gate-list")
+    _add_source_option(p)
 
     p = sub.add_parser("gate-resolve")
     p.add_argument("--gate", required=True)
     p.add_argument("--resolution", required=True)
+    _add_source_option(p)
 
     p = sub.add_parser("dispatch")
     p.add_argument("--task", required=True)
     _add_dispatch_options(p)
+    _add_source_option(p)
 
     p = sub.add_parser(
         "start-group",
@@ -192,6 +271,7 @@ def main():
     p.add_argument("--specs-file", default="",
                    help="read --specs JSON from a file, or - for stdin")
     _add_dispatch_options(p)
+    _add_source_option(p)
 
     p = sub.add_parser("agent-list",
                        help="probe installed local agents and capabilities")
@@ -199,36 +279,45 @@ def main():
                    help="query one local agent id")
     p.add_argument("--refresh", action="store_true",
                    help="ignore the short detection cache")
+    _add_source_option(p)
 
-    sub.add_parser("workspace-list",
-                   help="list code workspaces with project mode")
+    p = sub.add_parser("workspace-list",
+                       help="list code workspaces with project mode")
+    _add_source_option(p)
     p = sub.add_parser("workspace-add",
                        help="register a Git repository or folder project")
     p.add_argument("--path", required=True)
     p.add_argument("--name", default="")
     p.add_argument("--project-mode", choices=("git", "folder"), default="git")
+    _add_source_option(p)
 
     p = sub.add_parser("accept")
     p.add_argument("--task", required=True)
     p.add_argument("--dispatch", default="")
+    _add_source_option(p)
 
     p = sub.add_parser("retry")
     p.add_argument("--task", required=True)
     p.add_argument("--instruction", default="")
     _add_dispatch_options(p)
+    _add_source_option(p)
 
     p = sub.add_parser("stop")
     p.add_argument("--dispatch", required=True)
+    _add_source_option(p)
 
-    sub.add_parser("worker-list")
+    p = sub.add_parser("worker-list")
+    _add_source_option(p)
 
     p = sub.add_parser("worker-show")
     p.add_argument("--dispatch", required=True)
+    _add_source_option(p)
 
     p = sub.add_parser("worker-read")
     p.add_argument("--dispatch", required=True)
     p.add_argument("--cursor", type=int, default=0)
     p.add_argument("--limit", type=int, default=40)
+    _add_source_option(p)
 
     p = sub.add_parser("send")
     p.add_argument("--dispatch", "--to", dest="dispatch", default="",
@@ -247,6 +336,7 @@ def main():
     p.add_argument("--model", default="")
     p.add_argument("--effort", default="")
     p.add_argument("--handoff-token-budget", type=int, default=None)
+    _add_source_option(p)
 
     p = sub.add_parser("queue-list",
                        help="list persisted queue messages for the run")
@@ -255,28 +345,34 @@ def main():
     p.add_argument("--status", default="",
                    choices=("", "queued", "delivering", "delivered",
                             "cancelled", "failed"))
+    _add_source_option(p)
 
     p = sub.add_parser("queue-edit", help="edit a queued message before delivery")
     p.add_argument("--message", "--id", dest="message", required=True)
     p.add_argument("--text", required=True)
+    _add_source_option(p)
 
     p = sub.add_parser("queue-cancel",
                        help="withdraw an undelivered queued message")
     p.add_argument("--message", "--id", dest="message", required=True)
     p.add_argument("--reason", default="")
+    _add_source_option(p)
 
     p = sub.add_parser("queue-send-now",
                        help="deliver a queued message at the next safe boundary")
     p.add_argument("--message", "--id", dest="message", required=True)
+    _add_source_option(p)
 
     p = sub.add_parser("handoff-list",
                        help="list portable handoffs recorded for this run")
     p.add_argument("--task", default="")
     p.add_argument("--dispatch", default="")
+    _add_source_option(p)
 
     p = sub.add_parser("handoff-show",
                        help="show one handoff summary and migration text")
     p.add_argument("--id", dest="handoff_id", required=True)
+    _add_source_option(p)
 
     p = sub.add_parser("history-search",
                        help="search original transcripts/records with locators")
@@ -287,20 +383,42 @@ def main():
     p.add_argument("--record", default="")
     p.add_argument("--offset", type=int, default=None)
     p.add_argument("--max-chars", type=int, default=4000)
+    _add_source_option(p)
 
     p = sub.add_parser("say")
     p.add_argument("--text", required=True)
+    _add_source_option(p)
 
     p = sub.add_parser("finish")
     p.add_argument("--summary", default="")
+    _add_source_option(p)
 
     args = parser.parse_args()
-    if not args.run:
-        raise SystemExit("--run or AO_ORCH_RUN is required")
     if not args.token:
         raise SystemExit("--token or AO_ORCH_TOKEN is required")
 
     cmd = args.command
+    if cmd == "run":
+        cmd = "run-" + args.run_command
+    explicit_run = args.run or ""
+    target_run = (getattr(args, "run_id", "") or
+                  getattr(args, "target_run", "") or "")
+    if cmd in ("run-use", "run-remove") and not target_run:
+        target_run = explicit_run
+    if cmd == "run-show" and not target_run:
+        target_run = explicit_run or _resolve_current_run(args)
+    if cmd in ("run-list", "run-current", "run-use",
+               "run-show", "run-remove"):
+        scope_run = explicit_run or "_"
+    else:
+        scope_run = explicit_run
+        if not scope_run:
+            scope_run = _resolve_current_run(args) or DEFAULT_RUN
+        if not scope_run:
+            raise SystemExit("--run or AO_ORCH_RUN is required")
+    if cmd in ("run-use", "run-show", "run-remove") and not target_run:
+        raise SystemExit("run id is required (positional or --id)")
+
     if cmd == "task-add":
         spec = args.spec
         if args.spec_file:
@@ -318,6 +436,8 @@ def main():
         else:
             deps = [x.strip() for x in raw_deps.split(",") if x.strip()]
         payload = {"title": args.title, "spec": spec, "deps": deps}
+        if args.parent:
+            payload["parent"] = args.parent
         for arg, key in (
                 ("model", "model"), ("effort", "effort"),
                 ("provider_id", "providerId"),
@@ -351,8 +471,20 @@ def main():
     elif cmd == "request-show":
         payload = {"requestId": args.request_id_query or getattr(args, "request_id", "")}
         action = "request-show"
+    elif cmd == "run-list":
+        payload = {"removed": bool(args.removed)}
+        action = "run-list"
     elif cmd == "run-current":
         payload, action = {}, "run-current"
+    elif cmd == "run-use":
+        payload = {"runId": target_run}
+        action = "run-use"
+    elif cmd == "run-show":
+        payload = {"runId": target_run, "removed": bool(args.removed)}
+        action = "run-show"
+    elif cmd == "run-remove":
+        payload = {"runId": target_run}
+        action = "run-remove"
     elif cmd == "run-update":
         payload = {}
         for arg, key in (
@@ -498,8 +630,10 @@ def main():
         payload, action = {"summary": args.summary}, "finish"
     if getattr(args, "request_id", ""):
         payload["requestId"] = args.request_id
+    if getattr(args, "source", ""):
+        payload.setdefault("from", args.source)
 
-    result = call(args.url, args.run, args.token, action, payload)
+    result = call(args.url, scope_run, args.token, action, payload)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

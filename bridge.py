@@ -2058,6 +2058,12 @@ def _text(value, limit=2000):
     return str(value or "").strip()[:limit]
 
 
+def _audit_source(body):
+    body = body if isinstance(body, dict) else {}
+    return _text(body.get("source") or body.get("from") or
+                 body.get("createdBy"), 160)
+
+
 def _known_runtime_provider(provider_id):
     provider = str(provider_id or "").strip().lower()
     if not provider:
@@ -2677,7 +2683,8 @@ def _retry_orchestration_dispatch(dispatch_id, body=None):
             "projectMode", "projectWorktree", "worktreeMode",
             "parentDispatchId", "parentWorktree", "worktree", "branch",
             "reuseWorktree", "reuseFromDispatchId", "reuseFromCodeRunId",
-            "testCommand", "base", "expectedPaths", "allowedTools", "timeout"):
+            "testCommand", "base", "expectedPaths", "allowedTools", "timeout",
+            "source", "from"):
         if key in body and body.get(key) is not None:
             payload[key] = body.get(key)
     _release_code_run_for_retry(old)
@@ -3240,7 +3247,7 @@ ORCH_DISPATCH_PAYLOAD_KEYS = (
     "parentDispatchId", "parentWorktree", "testCommand", "expectedPaths",
     "allowedTools", "timeout", "keepOpen", "handoffId", "handoffReason",
     "newInstruction", "handoffTokenBudget", "providerSwitched",
-    "previousProviderId",
+    "previousProviderId", "source", "from",
 )
 
 
@@ -3949,6 +3956,7 @@ def _send_to_worker(run_id, body, base_url):
             "readinessCommand": dispatch.get("readinessCommand") or "",
             "readinessTimeout": dispatch.get("readinessTimeout") or
                                  orchestration_module.DEFAULT_READINESS_TIMEOUT,
+            "source": _audit_source(body) or "coordinator",
         }
         new_dispatch = None
         try:
@@ -3964,7 +3972,8 @@ def _send_to_worker(run_id, body, base_url):
         live = ORCHESTRATION._dispatch(new_dispatch["id"]) or new_dispatch
         ORCHESTRATION.add_message(run_id, {
             "taskId": task["id"], "dispatchId": live["id"],
-            "type": "coordinator", "subject": "Steered worker", "body": text})
+            "type": "coordinator", "subject": "Steered worker", "body": text,
+            "source": _audit_source(body) or "coordinator"})
         return 201, {"ok": True, "action": "steered",
                      "interrupted": result.get("dispatch"),
                      "stopProof": result.get("stopProof"),
@@ -4006,6 +4015,7 @@ def _send_to_worker(run_id, body, base_url):
             "handoffReason": "followup",
             "newInstruction": text,
             "handoffTokenBudget": budget,
+            "source": _audit_source(body) or "coordinator",
             "setupCommand": dispatch.get("setupCommand") or "",
             "setupMode": dispatch.get("setupMode") or "run",
             "readinessCommand": dispatch.get("readinessCommand") or "",
@@ -4039,6 +4049,7 @@ def _send_to_worker(run_id, body, base_url):
             "readinessCommand": dispatch.get("readinessCommand") or "",
             "readinessTimeout": dispatch.get("readinessTimeout") or
                                  orchestration_module.DEFAULT_READINESS_TIMEOUT,
+            "source": _audit_source(body) or "coordinator",
         }
         new_dispatch = None
         new_dispatch = ORCHESTRATION.create_dispatch(follow["id"], payload)
@@ -4054,7 +4065,8 @@ def _send_to_worker(run_id, body, base_url):
     live = ORCHESTRATION._dispatch(new_dispatch["id"]) or new_dispatch
     ORCHESTRATION.add_message(run_id, {
         "taskId": follow["id"], "dispatchId": live["id"],
-        "type": "coordinator", "subject": "Follow-up started", "body": text})
+        "type": "coordinator", "subject": "Follow-up started", "body": text,
+        "source": _audit_source(body) or "coordinator"})
     return 201, {"ok": True, "action": "followup",
                  "task": ORCHESTRATION.public_task(ORCHESTRATION._task(follow["id"])),
                  "dispatch": ORCHESTRATION.public_dispatch(live),
@@ -4203,6 +4215,7 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
             "handoffReason": recorded.get("reason") or "continue",
             "newInstruction": str(message.get("text") or ""),
             "handoffTokenBudget": recorded.get("budgetTokens"),
+            "source": message.get("source") or "coordinator",
             "setupCommand": dispatch.get("setupCommand") or run.get("setupCommand") or "",
             "setupMode": dispatch.get("setupMode") or "run",
             "readinessCommand": dispatch.get("readinessCommand") or
@@ -4240,6 +4253,7 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
             "readinessTimeout": dispatch.get("readinessTimeout") or
                                 run.get("readinessTimeout") or
                                 orchestration_module.DEFAULT_READINESS_TIMEOUT,
+            "source": message.get("source") or "coordinator",
             "base": base,
             "keepOpen": True,
             "continuedFromDispatchId": dispatch["id"],
@@ -4247,6 +4261,7 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
             "continuedFromWorktree": worktree,
             "continuationBase": checkpoint or base,
             "deliveryMessageId": message["id"],
+            "source": message.get("source") or "coordinator",
             "contextSummary": context_summary,
         },
     }
@@ -4421,7 +4436,7 @@ def _send_orchestration_message(run_id, body, base_url="", created_by="user"):
     if mode == "interrupt" and dispatch.get("status") in orchestration_module.DISPATCH_ACTIVE:
         interrupt_body = {
             "dispatchId": target, "text": message.get("text") or "",
-            "interrupt": True,
+            "interrupt": True, "source": message.get("source") or "",
         }
         for key in ("providerId", "model", "effort", "handoffTokenBudget"):
             if message.get(key) not in (None, ""):
@@ -9418,37 +9433,173 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) != 4 or parts[1] != "coordinator":
             self.send_json({"error": "not found"}, 404)
             return
-        run_id, action = parts[2], parts[3]
-        run = ORCHESTRATION._run(run_id)
-        if not run:
-            self.send_json({"error": "run not found", "code": "not_found"}, 404)
-            return
-        if run.get("mode") != "coordinator":
-            self.send_json({"error": "run is not coordinator-driven",
-                            "code": "not_coordinator"}, 409)
-            return
+        body = body if isinstance(body, dict) else {}
+        requested_run_id, action = parts[2], parts[3]
+        run_id = "" if requested_run_id == "_" else requested_run_id
         supplied = (self.headers.get("X-Orchestration-Token") or "").strip()
-        if not supplied or not hmac.compare_digest(
-                supplied, str(run.get("coordinatorToken") or "")):
+        token_run = ORCHESTRATION.find_run_by_coordinator_token(
+            supplied, include_removed=True)
+        if not supplied or not token_run:
             self.send_json({"error": "invalid coordinator token",
                             "code": "unauthorized"}, 403)
             return
+        explicit_handle = _text(
+            body.get("from") or body.get("source") or
+            self.headers.get("X-Orchestration-From") or
+            self.headers.get("X-Agent-Office-From"), 160)
+        if explicit_handle:
+            body = dict(body)
+            body.setdefault("source", explicit_handle)
+        token_key = "token:" + hashlib.sha256(
+            supplied.encode("utf-8")).hexdigest()[:24]
+        caller_keys = [token_key]
+        if explicit_handle:
+            caller_keys.append("from:" + explicit_handle)
+        audit_source = _audit_source(body)
+        if audit_source and ("from:" + audit_source) not in caller_keys:
+            caller_keys.append("from:" + audit_source)
+        run = ORCHESTRATION._run(run_id) if run_id else None
+        management_actions = (
+            "run-list", "run-current", "run-use", "run-show", "run-remove")
+        if action not in management_actions:
+            if not run:
+                self.send_json({"error": "run not found",
+                                "code": "not_found"}, 404)
+                return
+            if run.get("mode") != "coordinator":
+                self.send_json({"error": "run is not coordinator-driven",
+                                "code": "not_coordinator"}, 409)
+                return
+            authorized = hmac.compare_digest(
+                supplied, str(run.get("coordinatorToken") or ""))
+            if not authorized:
+                authorized = ORCHESTRATION.is_run_bound(caller_keys, run_id)
+            if not authorized:
+                self.send_json({"error": "invalid coordinator token",
+                                "code": "unauthorized"}, 403)
+                return
         request_id = str(body.get("requestId") or
                          self.headers.get("X-Orchestration-Request-Id") or "").strip()[:160]
-        if request_id:
-            cached = ORCHESTRATION.get_coordinator_request(run_id, request_id)
+        cache_lookup_id = run_id
+        if not cache_lookup_id and action in management_actions and token_run:
+            cache_lookup_id = _text(token_run.get("id"), 80)
+        if request_id and cache_lookup_id:
+            cached = ORCHESTRATION.get_coordinator_request(
+                cache_lookup_id, request_id)
             if cached:
                 self.send_json(cached.get("payload") or {},
                                int(cached.get("status") or 200))
                 return
 
-        def reply(code, payload):
-            if request_id and 200 <= int(code) < 300:
-                ORCHESTRATION.remember_coordinator_request(run_id, request_id, {
+        def reply(code, payload, cache_run_id=""):
+            target_cache = cache_run_id or run_id
+            if (request_id and 200 <= int(code) < 300 and target_cache and
+                    ORCHESTRATION._run(
+                        target_cache, include_removed=True)):
+                ORCHESTRATION.remember_coordinator_request(
+                    target_cache, request_id, {
                     "action": action, "status": int(code), "payload": payload})
             self.send_json(payload, int(code))
 
         try:
+            if action == "run-list":
+                include_removed = bool(body.get("removed"))
+                rows = ORCHESTRATION.list_runs(
+                    include_removed=include_removed)
+                fallback_id = run_id
+                if (not fallback_id and token_run and
+                        not token_run.get("removed")):
+                    fallback_id = _text(token_run.get("id"), 80)
+                current = ORCHESTRATION.current_run(
+                    caller_keys, fallback_run_id=fallback_id)
+                payload = {
+                    "ok": True,
+                    "runs": rows,
+                    "count": len(rows),
+                    "removed": include_removed,
+                    "removedRuns": [
+                        row for row in rows if row.get("removed")],
+                    "currentRunId": (current or {}).get("id") or "",
+                }
+                reply(200, payload)
+                return
+            if action == "run-current":
+                fallback_id = run_id
+                if not fallback_id and token_run and not token_run.get("removed"):
+                    fallback_id = _text(token_run.get("id"), 80)
+                current = ORCHESTRATION.current_run(
+                    caller_keys, fallback_run_id=fallback_id)
+                if not current:
+                    removed = ORCHESTRATION._run(
+                        _text(body.get("runId") or token_run.get("id"), 80),
+                        include_removed=True)
+                    if removed:
+                        raise orchestration_module.OrchestrationError(
+                            "run has been removed; use --removed to inspect history",
+                            "run_removed", 404)
+                    raise orchestration_module.OrchestrationError(
+                        "no current run is bound to this coordinator",
+                        "no_current_run", 404)
+                reply(200, {
+                    "ok": True,
+                    "run": current,
+                    "currentRunId": current.get("id") or "",
+                })
+                return
+            if action == "run-use":
+                target_id = _text(
+                    body.get("runId") or body.get("targetRunId") or
+                    body.get("id"), 80)
+                if not target_id:
+                    raise orchestration_module.OrchestrationError(
+                        "runId is required", "run_required", 400)
+                source = _audit_source(body) or explicit_handle or token_key
+                handles = list(caller_keys)
+                if ("from:" + source) not in handles:
+                    handles.append("from:" + source)
+                used = ORCHESTRATION.bind_run(
+                    target_id, handles=handles, source=source)
+                reply(200, {
+                    "ok": True,
+                    "run": used,
+                    "currentRunId": used.get("id") or "",
+                    "from": source,
+                }, cache_run_id=_text(token_run.get("id"), 80) or target_id)
+                return
+            if action == "run-show":
+                target_id = _text(
+                    body.get("runId") or body.get("id") or
+                    body.get("run"), 80) or run_id
+                if not target_id and token_run:
+                    target_id = _text(token_run.get("id"), 80)
+                if not target_id:
+                    raise orchestration_module.OrchestrationError(
+                        "runId is required", "run_required", 400)
+                included = ORCHESTRATION.snapshot(
+                    target_id,
+                    include_diff=bool(body.get("diff")),
+                    include_removed=bool(body.get("removed")))
+                payload = {"ok": True}
+                payload.update(included)
+                reply(200, payload)
+                return
+            if action == "run-remove":
+                target_id = _text(
+                    body.get("runId") or body.get("id"), 80) or run_id
+                if not target_id:
+                    raise orchestration_module.OrchestrationError(
+                        "runId is required", "run_required", 400)
+                removed = ORCHESTRATION.remove_run(
+                    target_id,
+                    removed_by=_audit_source(body) or explicit_handle or token_key)
+                if not removed:
+                    raise orchestration_module.OrchestrationError(
+                        "run not found", "not_found", 404)
+                current = ORCHESTRATION.current_run(caller_keys)
+                reply(200, {"ok": True, "run": removed,
+                            "currentRunId": (current or {}).get("id") or ""},
+                      cache_run_id=_text(token_run.get("id"), 80))
+                return
             if action == "task-add":
                 _validate_provider_fields(body, "providerId", "provider")
                 task_payload = {
@@ -9460,7 +9611,8 @@ class Handler(BaseHTTPRequestHandler):
                         "model", "effort", "providerId", "provider",
                         "baseBranch", "setupCommand", "setupMode",
                         "readinessCommand", "readinessTimeout",
-                        "parentDispatchId"):
+                        "parentDispatchId", "parentTaskId", "parentId",
+                        "parent", "source", "from"):
                     if key in body:
                         task_payload[key] = body.get(key)
                 _validate_dispatch_selection(run, {}, task_payload)
@@ -9479,6 +9631,10 @@ class Handler(BaseHTTPRequestHandler):
                         "spec": " ".join(str(t.get("spec") or "").split())[:160],
                         "result": str(t.get("result") or "")[:200],
                         "deps": t.get("deps") or [],
+                        "parentTaskId": t.get("parentTaskId") or "",
+                        "parent": t.get("parent") or "",
+                        "childTaskIds": t.get("childTaskIds") or [],
+                        "source": t.get("source") or "",
                     } for t in tasks]
                 self.send_json({"tasks": tasks})
                 return
@@ -9488,13 +9644,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"found": bool(entry), "requestId": rid,
                                 "request": entry or {}})
                 return
-            if action == "run-current":
-                self.send_json({"run": ORCHESTRATION.public_run(ORCHESTRATION._run(run_id))})
-                return
             if action == "run-update":
                 _validate_provider_fields(body, "providerId", "provider")
                 _validate_dispatch_selection(run, {}, body)
                 patch = _prepare_coordinator_body(body, run)
+                source = _audit_source(body)
+                if source:
+                    patch["source"] = source
                 updated = ORCHESTRATION.update_run(run_id, patch)
                 reply(200, {"run": updated})
                 return
@@ -9506,18 +9662,24 @@ class Handler(BaseHTTPRequestHandler):
                                     "code": "not_found"}, 404)
                     return
                 update_status = str(body.get("status") or "").strip().lower()
+                source = _audit_source(body)
                 if update_status == "completed":
                     code, payload = accept_orchestration_task(
                         update_id, str(body.get("dispatchId") or ""),
                         {"note": str(body.get("result") or "completed by coordinator")[:1000]})
                     if code == 200 and body.get("result"):
-                        ORCHESTRATION.update_task_status(update_id, {"result": body.get("result")})
+                        result_patch = {"result": body.get("result")}
+                        if source:
+                            result_patch["source"] = source
+                        ORCHESTRATION.update_task_status(update_id, result_patch)
                     reply(code, payload)
                     return
                 patch = {}
                 for key in ("status", "result", "note"):
                     if key in body:
                         patch[key] = body[key]
+                if source:
+                    patch["source"] = source
                 updated = ORCHESTRATION.update_task_status(update_id, patch)
                 reply(200, {"task": updated})
                 return
@@ -9878,6 +10040,7 @@ class Handler(BaseHTTPRequestHandler):
                         "worktreeReused": bool(public.get("worktreeReused")),
                         "parentDispatchId": public.get("parentDispatchId") or "",
                         "parentWorktree": public.get("parentWorktree") or "",
+                        "source": public.get("source") or "",
                         "model": public.get("model") or "",
                         "effort": public.get("effort") or "",
                         "modelApplied": bool(public.get("modelApplied")),
@@ -9989,7 +10152,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"error": "text is required", "code": "text_required"}, 400)
                     return
                 msg = ORCHESTRATION.add_message(run_id, {
-                    "type": "coordinator", "subject": "协调者", "body": text})
+                    "type": "coordinator", "subject": "协调者", "body": text,
+                    "source": _audit_source(body) or "coordinator",
+                })
                 reply(201, {"message": msg})
                 return
             if action == "finish":
@@ -10016,7 +10181,10 @@ class Handler(BaseHTTPRequestHandler):
                 summary = str(body.get("summary") or "").strip()[:4000]
                 if summary:
                     ORCHESTRATION.add_message(run_id, {
-                        "type": "coordinator", "subject": "协调者", "body": summary})
+                        "type": "coordinator", "subject": "协调者",
+                        "body": summary,
+                        "source": _audit_source(body) or "coordinator",
+                    })
                 finished_run = ORCHESTRATION.finish_coordinator_run(run_id)
                 reply(200, {"ok": True,
                             "run": finished_run})
@@ -10034,6 +10202,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._require_browser_write():
             return
+        body = body if isinstance(body, dict) else {}
+        if not body.get("source") and not body.get("from"):
+            header_source = _text(
+                self.headers.get("X-Agent-Office-From") or
+                self.headers.get("X-Orchestration-From"), 160)
+            if header_source:
+                body = dict(body)
+                body["source"] = header_source
         try:
             if path == "/orchestration/runs":
                 _validate_provider_fields(body, "providerId", "provider")
@@ -10883,15 +11059,29 @@ class Handler(BaseHTTPRequestHandler):
                                 "code": "no_orchestration"}, 503)
                 return
             if path == "/orchestration/runs":
-                self.send_json({"runs": ORCHESTRATION.list_runs()})
+                include_removed = str(
+                    (qs.get("removed") or [""])[0]).lower() in (
+                        "1", "true", "yes")
+                rows = ORCHESTRATION.list_runs(
+                    include_removed=include_removed)
+                self.send_json({
+                    "runs": rows,
+                    "removed": include_removed,
+                    "removedRuns": [
+                        row for row in rows if row.get("removed")],
+                })
                 return
             parts = [part for part in path.split("/") if part]
             if len(parts) == 3 and parts[1] == "runs":
                 include_diff = str((qs.get("diff") or [""])[0]).lower() in (
                     "1", "true", "yes")
+                include_removed = str(
+                    (qs.get("removed") or [""])[0]).lower() in (
+                        "1", "true", "yes")
                 try:
                     self.send_json(ORCHESTRATION.snapshot(
-                        parts[2], include_diff=include_diff))
+                        parts[2], include_diff=include_diff,
+                        include_removed=include_removed))
                 except orchestration_module.OrchestrationError as exc:
                     self.send_json({"error": str(exc), "code": exc.code}, exc.status)
                 return
@@ -12464,6 +12654,17 @@ class Handler(BaseHTTPRequestHandler):
                                 "code": "no_orchestration"}, 503)
                 return
             parts = [part for part in path.split("/") if part]
+            if len(parts) == 3 and parts[1] == "runs":
+                removed = ORCHESTRATION.remove_run(
+                    parts[2],
+                    removed_by=(self.headers.get("X-Agent-Office-From") or
+                                "browser"))
+                if not removed:
+                    self.send_json({"error": "run not found",
+                                    "code": "not_found"}, 404)
+                    return
+                self.send_json({"ok": True, "run": removed})
+                return
             if (len(parts) == 5 and parts[0] == "orchestration" and
                     parts[1] == "runs" and parts[3] == "queue"):
                 code, payload = _queue_action_response(

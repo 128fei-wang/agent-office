@@ -514,6 +514,184 @@ class BridgeTest(unittest.TestCase):
                        "--readiness-command", "--readiness-timeout"):
             self.assertIn(needle, task_help.stdout)
 
+    def test_orchctl_parent_run_history_removed_and_from_audit(self):
+        cli = str(ROOT / "scripts" / "orchctl.py")
+        status, created_a = self.request("/orchestration/runs", "POST", {
+            "objective": "run history A", "workspaceId": "ws-run-history",
+            "coordinatorCmd": "true", "coordinatorAgent": "noop",
+            "workerCmd": "printf worker", "from": "bootstrap-api",
+        })
+        self.assertEqual(status, 201, created_a)
+        run_a = created_a["run"]["id"]
+        self.assertEqual(created_a["run"]["source"], "bootstrap-api")
+        self.assertEqual(created_a["run"]["from"], "bootstrap-api")
+        status, created_b = self.request("/orchestration/runs", "POST", {
+            "objective": "run history B", "workspaceId": "ws-run-history",
+            "coordinatorCmd": "true", "coordinatorAgent": "noop",
+            "workerCmd": "printf worker",
+        })
+        self.assertEqual(status, 201, created_b)
+        run_b = created_b["run"]["id"]
+        token_a = self.coordinator_token(run_a)
+        token_b = self.coordinator_token(run_b)
+
+        def cli_json(token, *args, run_id=""):
+            command = [
+                sys.executable, "-I", cli, "--url", self.base,
+                "--token", token,
+            ]
+            if run_id:
+                command.extend(["--run", run_id])
+            command.extend(args)
+            proc = subprocess.run(
+                command, capture_output=True, text=True, timeout=20)
+            self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+            return json.loads(proc.stdout)
+
+        parent = cli_json(
+            token_a, "task-add", "--title", "Parent task",
+            "--spec", "parent spec", "--from", "cli-planner",
+            run_id=run_a)["task"]
+        self.assertEqual(parent["source"], "cli-planner")
+        self.assertEqual(parent["from"], "cli-planner")
+        child = cli_json(
+            token_a, "task-add", "--title", "Child task",
+            "--parent", parent["id"], "--from", "cli-child",
+            run_id=run_a)["task"]
+        self.assertEqual(child["parentTaskId"], parent["id"])
+        self.assertEqual(child["parent"], parent["id"])
+        self.assertEqual(child["source"], "cli-child")
+        listed = cli_json(token_a, "task-list", run_id=run_a)["tasks"]
+        parent_row = next(row for row in listed if row["id"] == parent["id"])
+        child_row = next(row for row in listed if row["id"] == child["id"])
+        self.assertEqual(parent_row["childTaskIds"], [child["id"]])
+        self.assertEqual(child_row["parentTaskId"], parent["id"])
+        brief = cli_json(
+            token_a, "task-list", "--brief", run_id=run_a)["tasks"]
+        self.assertEqual(
+            next(row for row in brief
+                 if row["id"] == child["id"])["parentTaskId"],
+            parent["id"])
+        state = cli_json(token_a, "state", run_id=run_a)
+        self.assertEqual(
+            next(row for row in state["tasks"]
+                 if row["id"] == child["id"])["parent"],
+            parent["id"])
+
+        status, rejected = self.request(
+            "/orchestration/runs/%s/tasks" % run_a, "POST", {
+                "title": "Orphan child", "parent": "otask-missing",
+            })
+        self.assertEqual(status, 404, rejected)
+        self.assertEqual(rejected.get("code"), "parent_not_found")
+        self.assertIn("parent task not found", rejected.get("error") or "")
+
+        said = cli_json(
+            token_a, "say", "--text", "audited coordinator note",
+            "--from", "cli-say", run_id=run_a)
+        self.assertEqual(said["message"]["source"], "cli-say")
+        status, direct_message = self.request(
+            "/orchestration/runs/%s/messages" % run_a, "POST", {
+                "type": "user", "subject": "Direct", "body": "audit me",
+                "from": "webhook",
+            })
+        self.assertEqual(status, 201, direct_message)
+        self.assertEqual(direct_message["message"]["source"], "webhook")
+        _, snap_a = self.request("/orchestration/runs/%s" % run_a)
+        self.assertTrue(any(
+            row.get("source") == "cli-say" for row in snap_a["messages"]))
+        self.assertTrue(any(
+            row.get("from") == "webhook" for row in snap_a["messages"]))
+
+        listing = cli_json(token_a, "run-list")
+        self.assertIn(run_a, [row["id"] for row in listing["runs"]])
+        self.assertIn(run_b, [row["id"] for row in listing["runs"]])
+        current = cli_json(token_a, "run-current")
+        self.assertEqual(current["currentRunId"], run_a)
+        switched = cli_json(token_a, "run-use", run_b)
+        self.assertEqual(switched["currentRunId"], run_b)
+        self.assertEqual(switched["run"]["id"], run_b)
+        current = cli_json(token_a, "run-current")
+        self.assertEqual(current["run"]["id"], run_b)
+        # Subsequent unscoped commands follow the bound current run.
+        self.assertEqual(cli_json(token_a, "task-list")["tasks"], [])
+        shown = cli_json(token_a, "run-show", run_a)
+        self.assertEqual(shown["run"]["id"], run_a)
+        self.assertEqual(
+            sorted(row["id"] for row in shown["tasks"]),
+            sorted([parent["id"], child["id"]]))
+        nested = cli_json(token_a, "run", "show", "--id", run_a)
+        self.assertEqual(nested["run"]["id"], run_a)
+
+        removed = cli_json(
+            token_a, "run-remove", run_a, "--from", "cli-remover")
+        self.assertTrue(removed["run"]["removed"])
+        self.assertEqual(removed["run"]["removedBy"], "cli-remover")
+        self.assertEqual(removed["currentRunId"], run_b)
+        listing = cli_json(token_a, "run-list")
+        self.assertNotIn(run_a, [row["id"] for row in listing["runs"]])
+        listing = cli_json(token_a, "run-list", "--removed")
+        archived_row = next(
+            row for row in listing["runs"] if row["id"] == run_a)
+        self.assertTrue(archived_row["removed"])
+        self.assertTrue(archived_row["removedAt"])
+        self.assertIn(run_a, [
+            row["id"] for row in listing.get("removedRuns") or []])
+        archived = cli_json(token_a, "run-show", run_a, "--removed")
+        self.assertTrue(archived["run"]["removed"])
+        self.assertTrue(archived["removed"]["run"])
+        self.assertIn(parent["id"], [row["id"] for row in archived["tasks"]])
+        proc = subprocess.run(
+            [sys.executable, "-I", cli, "--url", self.base,
+             "--token", token_a, "run-show", run_a],
+            capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("run_removed", proc.stderr + proc.stdout)
+
+        status, active = self.request("/orchestration/runs")
+        self.assertNotIn(run_a, [row["id"] for row in active["runs"]])
+        status, archived_list = self.request(
+            "/orchestration/runs?removed=1")
+        self.assertIn(run_a, [
+            row["id"] for row in archived_list["runs"]])
+        status, missing = self.request("/orchestration/runs/%s" % run_a)
+        self.assertEqual(status, 404, missing)
+        status, archived_api = self.request(
+            "/orchestration/runs/%s?removed=1" % run_a)
+        self.assertEqual(status, 200, archived_api)
+        self.assertTrue(archived_api["run"]["removed"])
+        self.assertTrue(archived_api["removed"]["run"])
+        self.assertEqual(token_b, self.coordinator_token(run_b))
+        self.request("/orchestration/runs/%s" % run_b, "DELETE")
+
+    def test_orchctl_run_history_help_contract(self):
+        cli = ROOT / "scripts" / "orchctl.py"
+        root = subprocess.run(
+            [sys.executable, "-I", str(cli), "--help"],
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(root.returncode, 0, root.stderr)
+        for command in ("run-list", "run-current", "run-use",
+                        "run-show", "run-remove", "run"):
+            self.assertIn(command, root.stdout)
+        run_help = subprocess.run(
+            [sys.executable, "-I", str(cli), "run", "--help"],
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(run_help.returncode, 0, run_help.stderr)
+        for command in ("list", "current", "use", "show"):
+            self.assertIn(command, run_help.stdout)
+        show_help = subprocess.run(
+            [sys.executable, "-I", str(cli), "run-show", "--help"],
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(show_help.returncode, 0, show_help.stderr)
+        for needle in ("--removed", "--id", "--from", "run_id"):
+            self.assertIn(needle, show_help.stdout)
+        task_help = subprocess.run(
+            [sys.executable, "-I", str(cli), "task-add", "--help"],
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(task_help.returncode, 0, task_help.stderr)
+        for needle in ("--parent", "--from"):
+            self.assertIn(needle, task_help.stdout)
+
     def test_local_system_tools_are_browser_only(self):
         status, _ = self.anon_request("/system/local-agents")
         self.assertIn(status, (401, 403))

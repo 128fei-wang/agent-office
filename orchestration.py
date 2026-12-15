@@ -16,6 +16,7 @@ back into this module with the settled state.
 """
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -249,6 +250,111 @@ def _first_text(*values):
     return ""
 
 
+def _source_from_body(body):
+    if not isinstance(body, dict):
+        return ""
+    raw = body.get("source")
+    if not _text(raw, 160):
+        raw = body.get("from")
+    if not _text(raw, 160):
+        raw = body.get("createdBy")
+    return _text(raw, 160)
+
+
+def _parent_from_body(body):
+    if not isinstance(body, dict):
+        return ""
+    raw = body.get("parentTaskId")
+    if not _text(raw, 80):
+        raw = body.get("parentId")
+    if not _text(raw, 80):
+        raw = body.get("parent")
+    if isinstance(raw, dict):
+        raw = raw.get("id") or raw.get("taskId")
+    return _text(raw, 80)
+
+
+def _fill_defaults(record, defaults):
+    if not isinstance(record, dict):
+        return False
+    changed = False
+    for key, value in defaults.items():
+        if key not in record:
+            record[key] = value
+            changed = True
+    return changed
+
+
+def _run_defaults():
+    return {
+        "objective": "", "workspaceId": "",
+        "permissionMode": DEFAULT_PERMISSION_MODE, "mode": "board",
+        "coordinatorCmd": "", "coordinatorAgent": "coordinator",
+        "coordinatorProviderId": "", "coordinatorProvider": "",
+        "coordinatorModel": "", "coordinatorEffort": "",
+        "coordinatorRuntimeOptions": {}, "coordinatorProviderApplied": False,
+        "coordinatorModelApplied": False, "coordinatorEffortApplied": False,
+        "coordinatorToken": "", "coordinatorStatus": "idle",
+        "coordinatorError": "", "coordinatorTurns": 0,
+        "coordinatorPending": "", "coordinatorEvents": [],
+        "coordinatorRequests": {}, "messageQueue": [], "messageQueueSeq": 0,
+        "agentCmd": "", "raceCmd": "", "agentName": "worker",
+        "executor": "cli", "providerId": "nvidia", "provider": "nvidia",
+        "model": "", "effort": "",
+        "handoffTokenBudget": DEFAULT_HANDOFF_TOKEN_BUDGET,
+        "baseBranch": "", "setupCommand": "", "setupMode": "run",
+        "readinessCommand": "",
+        "readinessTimeout": DEFAULT_READINESS_TIMEOUT,
+        "testCommand": "", "base": "", "allowedPaths": [],
+        "allowedTools": [], "timeout": 2400, "concurrency": 4,
+        "maxWorkers": 4, "auto": False, "status": "ready",
+        "createdAt": "", "updatedAt": "", "source": "",
+        "removed": False, "removedAt": "", "removedBy": "",
+        "lastUsedBy": "", "lastUsedAt": "", "updatedBy": "",
+        "lastSource": "",
+    }
+
+
+def _task_defaults():
+    return {
+        "runId": "", "title": "", "spec": "", "deps": [],
+        "status": "pending", "result": "", "note": "",
+        "dispatchIds": [], "winnerDispatchId": "",
+        "parentTaskId": "", "parentDispatchId": "", "depth": 0,
+        "gateOpen": False, "order": 0, "createdAt": "", "updatedAt": "",
+        "source": "", "removed": False, "removedAt": "",
+        "removedBy": "", "model": "", "effort": "", "providerId": "",
+        "baseBranch": "", "setupCommand": "", "setupMode": "",
+        "readinessCommand": "",
+        "readinessTimeout": DEFAULT_READINESS_TIMEOUT,
+        "handoffTokenBudget": DEFAULT_HANDOFF_TOKEN_BUDGET,
+    }
+
+
+def _dispatch_defaults():
+    return {
+        "runId": "", "taskId": "", "parentDispatchId": "",
+        "parentWorktree": "", "depth": 0,
+        "permissionMode": DEFAULT_PERMISSION_MODE, "status": "queued",
+        "agentName": "worker", "agentCmd": "", "model": "", "effort": "",
+        "providerId": "nvidia", "provider": "nvidia", "source": "",
+        "removed": False, "removedAt": "", "removedBy": "",
+        "startedAt": "", "endedAt": "", "summary": "", "error": "",
+        "outcome": "", "codeRunId": "", "runnerRunId": "", "worktree": "",
+        "branch": "", "diff": "", "diffStat": "", "tests": "",
+        "keepOpen": False, "continuedFromDispatchId": "",
+        "reuseFromDispatchId": "", "reuseFromCodeRunId": "",
+    }
+
+
+def _message_defaults():
+    return {
+        "runId": "", "taskId": "", "dispatchId": "", "type": "system",
+        "subject": "", "body": "", "createdAt": "", "read": False,
+        "source": "",
+    }
+
+
 def _effective_permission_mode(record):
     value = record.get("permissionMode") if isinstance(record, dict) else None
     if isinstance(value, str) and value in PERMISSION_MODE_RANK:
@@ -299,12 +405,95 @@ class OrchestrationStore:
         self.path = Path(path)
         self.lock = threading.RLock()
         self._save_version = 0
+        self._load_changed = False
         self.data = self._load()
+        if self._load_changed:
+            self._save()
 
     # ------------------------------------------------------------- storage
     def _empty(self):
         return {"version": 1, "runs": [], "tasks": [], "dispatches": [],
-                "messages": [], "gates": [], "handoffs": [], "next": 1}
+                "messages": [], "gates": [], "handoffs": [],
+                "coordinatorBindings": {}, "next": 1}
+
+    def _normalize_source(self, row):
+        changed = False
+        source = _text(
+            row.get("source") or row.get("from") or
+            row.get("createdBy"), 160)
+        if "source" not in row:
+            changed = True
+        if row.get("source") != source:
+            row["source"] = source
+            changed = True
+        if "from" not in row:
+            changed = True
+        if row.get("from") != source:
+            row["from"] = source
+            changed = True
+        return changed
+
+    def _normalize_run_record(self, run):
+        if not isinstance(run, dict):
+            return False
+        changed = _fill_defaults(run, _run_defaults())
+        if (not run.get("removed") and
+                (run.get("archived") or run.get("removedAt"))):
+            run["removed"] = True
+            changed = True
+        changed = self._normalize_source(run) or changed
+        return changed
+
+    def _normalize_task_record(self, task):
+        if not isinstance(task, dict):
+            return False
+        changed = _fill_defaults(task, _task_defaults())
+        raw_parent = (
+            task.get("parentTaskId") or task.get("parentId") or
+            task.get("parent") or "")
+        if isinstance(raw_parent, dict):
+            raw_parent = raw_parent.get("id") or raw_parent.get("taskId") or ""
+        parent_id = _text(raw_parent, 80)
+        if parent_id and task.get("parentTaskId") != parent_id:
+            task["parentTaskId"] = parent_id
+            changed = True
+        changed = self._normalize_source(task) or changed
+        if not task.get("removed") and task.get("removedAt"):
+            task["removed"] = True
+            changed = True
+        return changed
+
+    def _normalize_dispatch_record(self, dispatch):
+        if not isinstance(dispatch, dict):
+            return False
+        changed = _fill_defaults(dispatch, _dispatch_defaults())
+        changed = self._normalize_source(dispatch) or changed
+        if not dispatch.get("removed") and dispatch.get("removedAt"):
+            dispatch["removed"] = True
+            changed = True
+        return changed
+
+    def _normalize_message_record(self, message):
+        if not isinstance(message, dict):
+            return False
+        changed = _fill_defaults(message, _message_defaults())
+        changed = self._normalize_source(message) or changed
+        return changed
+
+    def _normalize_loaded(self, data):
+        changed = False
+        for row in data.get("runs") or []:
+            changed = self._normalize_run_record(row) or changed
+        for row in data.get("tasks") or []:
+            changed = self._normalize_task_record(row) or changed
+        for row in data.get("dispatches") or []:
+            changed = self._normalize_dispatch_record(row) or changed
+        for row in data.get("messages") or []:
+            changed = self._normalize_message_record(row) or changed
+        if "coordinatorBindings" not in data:
+            data["coordinatorBindings"] = {}
+            changed = True
+        return changed
 
     def _load(self):
         try:
@@ -317,6 +506,9 @@ class OrchestrationStore:
         for key in out:
             if key in raw and isinstance(raw[key], type(out[key])):
                 out[key] = raw[key]
+            elif key == "coordinatorBindings" and key not in raw:
+                self._load_changed = True
+        self._load_changed = self._normalize_loaded(out) or self._load_changed
         return out
 
     def _save(self):
@@ -350,8 +542,11 @@ class OrchestrationStore:
             raise
 
     # -------------------------------------------------------------- lookups
-    def _run(self, run_id):
-        return next((r for r in self.data["runs"] if r["id"] == run_id), None)
+    def _run(self, run_id, include_removed=False):
+        row = next((r for r in self.data["runs"] if r["id"] == run_id), None)
+        if row and row.get("removed") and not include_removed:
+            return None
+        return row
 
     def _task(self, task_id):
         return next((t for t in self.data["tasks"] if t["id"] == task_id), None)
@@ -363,6 +558,19 @@ class OrchestrationStore:
     def _handoff_row(self, handoff_id):
         return next((h for h in self.data.get("handoffs", [])
                      if h.get("id") == handoff_id), None)
+
+    def find_run_by_coordinator_token(self, token, include_removed=False):
+        supplied = str(token or "").strip()
+        if not supplied:
+            return None
+        with self.lock:
+            for run in self.data["runs"]:
+                if run.get("removed") and not include_removed:
+                    continue
+                expected = str(run.get("coordinatorToken") or "")
+                if expected and hmac.compare_digest(supplied, expected):
+                    return dict(run)
+        return None
 
     def record_handoff(self, run_id, row):
         """Persist one bounded handoff summary without duplicating raw logs."""
@@ -399,9 +607,10 @@ class OrchestrationStore:
     def public_handoff(self, row, include_text=False):
         return handoff.compact(row or {}, include_text=include_text)
 
-    def list_handoffs(self, run_id, task_id="", dispatch_id=""):
+    def list_handoffs(self, run_id, task_id="", dispatch_id="",
+                      include_removed=False):
         with self.lock:
-            if not self._run(run_id):
+            if not self._run(run_id, include_removed=include_removed):
                 raise OrchestrationError("run not found", "not_found", 404)
             rows = [row for row in self.data.get("handoffs", [])
                     if row.get("runId") == run_id]
@@ -414,18 +623,21 @@ class OrchestrationStore:
             return [handoff.compact(row) for row in rows]
 
     def _message(self, run_id, task_id="", dispatch_id="", kind="system",
-                 subject="", body=""):
+                 subject="", body="", source=""):
         msg = {
             "id": _mid("omsg"), "runId": run_id, "taskId": task_id,
             "dispatchId": dispatch_id, "type": kind,
             "subject": _text(subject, 300), "body": _text(body, MAX_TEXT),
             "createdAt": _now(), "read": False,
+            "source": _text(source, 160) or "system",
+            "from": _text(source, 160) or "system",
         }
         self.data["messages"].append(msg)
         return msg
 
     # ----------------------------------------------------------------- runs
     def create_run(self, body):
+        body = body if isinstance(body, dict) else {}
         objective = _text(body.get("objective"), 4000)
         workspace_id = _text(body.get("workspaceId"), 120)
         if not objective:
@@ -466,7 +678,9 @@ class OrchestrationStore:
             body.get("readinessCommand") or body.get("readyCommand"), 4000)
         readiness_timeout = _validate_readiness_timeout(
             body.get("readinessTimeout", body.get("readyTimeout")))
+        source = _source_from_body(body)
         with self.lock:
+            now = _now()
             run = {
                 "id": _mid("run"),
                 "objective": objective,
@@ -518,12 +732,22 @@ class OrchestrationStore:
                 "maxWorkers": concurrency,
                 "auto": False,
                 "status": "ready",
-                "createdAt": _now(),
-                "updatedAt": _now(),
+                "source": source,
+                "from": source,
+                "removed": False,
+                "removedAt": "",
+                "removedBy": "",
+                "lastUsedBy": "",
+                "lastUsedAt": "",
+                "updatedBy": "",
+                "lastSource": "",
+                "createdAt": now,
+                "updatedAt": now,
             }
             self.data["runs"].append(run)
             self._save()
-            self._message(run["id"], subject="Run created", body=objective)
+            self._message(run["id"], subject="Run created", body=objective,
+                          source=source or "system")
             self._save()
             return self.public_run(run)
 
@@ -627,36 +851,123 @@ class OrchestrationStore:
                     run["timeout"] = max(30, min(3600, int(body.get("timeout"))))
                 except (TypeError, ValueError):
                     raise OrchestrationError("timeout must be 30-3600", "bad_timeout")
+            source = _source_from_body(body)
+            if source:
+                run["updatedBy"] = source
+                run["lastSource"] = source
             run["updatedAt"] = _now()
             self._save()
             return self.public_run(run)
 
-    def delete_run(self, run_id):
+    def remove_run(self, run_id, removed_by=""):
+        with self.lock:
+            run = self._run(run_id, include_removed=True)
+            if not run:
+                return None
+            if run.get("removed"):
+                return self.public_run(run)
+            now = _now()
+            run["removed"] = True
+            run["archived"] = True
+            run["removedAt"] = now
+            run["removedBy"] = _text(removed_by, 160) or "user"
+            run["updatedAt"] = now
+            for task in self.data["tasks"]:
+                if task.get("runId") != run_id or task.get("removed"):
+                    continue
+                task["removed"] = True
+                task["removedAt"] = now
+                task["removedBy"] = run["removedBy"]
+            for dispatch in self.data["dispatches"]:
+                if dispatch.get("runId") != run_id or dispatch.get("removed"):
+                    continue
+                dispatch["removed"] = True
+                dispatch["removedAt"] = now
+                dispatch["removedBy"] = run["removedBy"]
+            bindings = self.data.setdefault("coordinatorBindings", {})
+            for key in [key for key, value in bindings.items()
+                        if value == run_id]:
+                bindings.pop(key, None)
+            self._save()
+            return self.public_run(run)
+
+    def delete_run(self, run_id, removed_by=""):
+        return self.remove_run(run_id, removed_by=removed_by) is not None
+
+    def bind_run(self, run_id, handles=(), source=""):
+        if isinstance(handles, str):
+            handles = [handles]
+        keys = []
+        for handle in handles or []:
+            key = _text(handle, 200)
+            if key and key not in keys:
+                keys.append(key)
+        if not keys:
+            raise OrchestrationError("caller handle is required",
+                                     "caller_required", 400)
         with self.lock:
             run = self._run(run_id)
             if not run:
-                return False
-            self.data["runs"] = [r for r in self.data["runs"] if r["id"] != run_id]
-            self.data["tasks"] = [t for t in self.data["tasks"] if t["runId"] != run_id]
-            self.data["dispatches"] = [d for d in self.data["dispatches"]
-                                       if d["runId"] != run_id]
-            self.data["messages"] = [m for m in self.data["messages"]
-                                     if m["runId"] != run_id]
-            self.data["gates"] = [g for g in self.data["gates"]
-                                  if g["runId"] != run_id]
-            self.data["handoffs"] = [h for h in self.data.get("handoffs", [])
-                                     if h.get("runId") != run_id]
+                removed = self._run(run_id, include_removed=True)
+                if removed:
+                    raise OrchestrationError(
+                        "run has been removed; use --removed to inspect history",
+                        "run_removed", 404)
+                raise OrchestrationError("run not found", "not_found", 404)
+            bindings = self.data.setdefault("coordinatorBindings", {})
+            for key in keys:
+                bindings[key] = run_id
+            now = _now()
+            run["lastUsedBy"] = _text(source, 160) or run.get("lastUsedBy") or ""
+            run["lastUsedAt"] = now
+            if _text(source, 160):
+                run["lastSource"] = _text(source, 160)
+            run["updatedAt"] = now
             self._save()
-            return True
+            return self.public_run(run)
+
+    def is_run_bound(self, handles, run_id):
+        if isinstance(handles, str):
+            handles = [handles]
+        wanted = _text(run_id, 80)
+        if not wanted:
+            return False
+        with self.lock:
+            bindings = self.data.get("coordinatorBindings") or {}
+            return any(bindings.get(_text(handle, 200)) == wanted
+                       for handle in handles or [])
+
+    def current_run(self, handles=(), fallback_run_id=""):
+        if isinstance(handles, str):
+            handles = [handles]
+        with self.lock:
+            bindings = self.data.setdefault("coordinatorBindings", {})
+            for handle in handles or []:
+                key = _text(handle, 200)
+                bound = _text(bindings.get(key), 80)
+                if not bound:
+                    continue
+                run = self._run(bound)
+                if run:
+                    return self.public_run(run)
+                bindings.pop(key, None)
+            fallback = _text(fallback_run_id, 80)
+            if fallback:
+                run = self._run(fallback)
+                if run:
+                    return self.public_run(run)
+            return None
 
     # ---------------------------------------------------------------- tasks
     def add_task(self, run_id, body):
-        body = body or {}
+        body = body if isinstance(body, dict) else {}
         title = _text(body.get("title"), 300)
         spec = _verbatim(body.get("spec")).strip()
         if not title:
             raise OrchestrationError("task title is required", "title_required")
         deps = _list(body.get("deps"))
+        parent_id = _parent_from_body(body)
+        source = _source_from_body(body)
         model = _validate_model(body.get("model"))
         effort = _validate_effort(body.get("effort"))
         provider_id = _provider_from_body(body)
@@ -680,6 +991,12 @@ class OrchestrationStore:
             if bad:
                 raise OrchestrationError("unknown dependency: " + ", ".join(bad),
                                          "bad_dependency")
+            if parent_id:
+                parent = self._task(parent_id)
+                if not parent or parent.get("runId") != run_id:
+                    raise OrchestrationError(
+                        "parent task not found in this run: " + parent_id,
+                        "parent_not_found", 404)
             task = {
                 "id": _mid("otask"),
                 "runId": run_id,
@@ -691,8 +1008,14 @@ class OrchestrationStore:
                 "note": "",
                 "dispatchIds": [],
                 "winnerDispatchId": "",
+                "parentTaskId": parent_id,
                 "parentDispatchId": _text(body.get("parentDispatchId"), 80),
                 "depth": int(body.get("depth") or 0),
+                "source": source,
+                "from": source,
+                "removed": False,
+                "removedAt": "",
+                "removedBy": "",
                 "model": model,
                 "effort": effort,
                 "providerId": provider_id,
@@ -713,7 +1036,8 @@ class OrchestrationStore:
                 "updatedAt": _now(),
             }
             self.data["tasks"].append(task)
-            self._message(run_id, task["id"], subject="Task added", body=title)
+            self._message(run_id, task["id"], subject="Task added",
+                          body=title, source=source or "system")
             self._save()
             return self.public_task(task)
 
@@ -733,6 +1057,30 @@ class OrchestrationStore:
                 if any(dep not in known for dep in deps):
                     raise OrchestrationError("unknown dependency", "bad_dependency")
                 task["deps"] = deps
+            if any(key in body for key in
+                   ("parentTaskId", "parentId", "parent")):
+                parent_id = _parent_from_body(body)
+                if parent_id:
+                    parent = self._task(parent_id)
+                    if not parent or parent.get("runId") != task["runId"]:
+                        raise OrchestrationError(
+                            "parent task not found in this run: " + parent_id,
+                            "parent_not_found", 404)
+                    cursor = parent
+                    seen = set()
+                    while cursor and cursor.get("id") not in seen:
+                        if cursor.get("id") == task_id:
+                            raise OrchestrationError(
+                                "task parent would create a cycle",
+                                "parent_cycle", 409)
+                        seen.add(cursor.get("id"))
+                        cursor = self._task(
+                            _text(cursor.get("parentTaskId"), 80))
+                task["parentTaskId"] = parent_id
+            source = _source_from_body(body)
+            if source:
+                task["updatedBy"] = source
+                task["lastSource"] = source
             task["updatedAt"] = _now()
             self._save()
             return self.public_task(task)
@@ -767,7 +1115,12 @@ class OrchestrationStore:
             if "note" in body:
                 task["note"] = _text(body.get("note"), 1000)
                 self._message(task["runId"], task_id, "", "note",
-                              "Task note", task["note"] or "(cleared)")
+                              "Task note", task["note"] or "(cleared)",
+                              source=_source_from_body(body) or "system")
+            source = _source_from_body(body)
+            if source:
+                task["updatedBy"] = source
+                task["lastSource"] = source
             task["updatedAt"] = _now()
             self._save()
             return self.public_task(task)
@@ -813,14 +1166,21 @@ class OrchestrationStore:
         if any(dep not in known for dep in deps):
             raise OrchestrationError("unknown dependency", "bad_dependency")
         now = _now()
+        audit_source = _source_from_body(body)
         task = {
             "id": _mid("otask"), "runId": run["id"], "title": title,
             "spec": spec, "deps": deps, "status": "pending",
             "result": "", "note": "",
             "dispatchIds": [], "winnerDispatchId": "",
+            "parentTaskId": _parent_from_body(body),
             "parentDispatchId": _text(body.get("parentDispatchId"), 80),
             "depth": int(body.get("depth") or 0),
             "gateOpen": False,
+            "source": audit_source,
+            "from": audit_source,
+            "removed": False,
+            "removedAt": "",
+            "removedBy": "",
             "followupOfTaskId": source["id"],
             "keepOpen": bool(body.get("keepOpen")),
             "continuationOfDispatchId": _text(
@@ -932,8 +1292,9 @@ class OrchestrationStore:
             return self.public_dispatch(dispatch)
 
     def _add_dispatch_locked(self, run, task, body):
-        body = body or {}
+        body = body if isinstance(body, dict) else {}
         task_id = task["id"]
+        source = _source_from_body(body)
         race = bool(body.get("race"))
         if task["status"] in ("done", "dispatched", "racing") and not race:
             raise OrchestrationError("task is not ready for a dispatch",
@@ -1111,6 +1472,11 @@ class OrchestrationStore:
             "id": dispatch_id,
             "runId": run["id"],
             "taskId": task_id,
+            "source": source,
+            "from": source,
+            "removed": False,
+            "removedAt": "",
+            "removedBy": "",
             "projectMode": project_mode,
             "parentDispatchId": parent_id,
             "parentWorktree": parent_worktree,
@@ -1559,6 +1925,7 @@ class OrchestrationStore:
                 body.get("handoffReason") or "retry", 40),
             "handoffTokenBudget": handoff_budget,
             "newInstruction": new_instruction,
+            "source": _source_from_body(body) or old.get("source") or "retry",
         }
         for key in (
                 "agentName", "agentCmd", "executor", "baseBranch", "setupCommand",
@@ -1567,7 +1934,7 @@ class OrchestrationStore:
                 "parentDispatchId", "parentWorktree", "worktree", "branch",
                 "reuseWorktree", "reuseFromDispatchId", "reuseFromCodeRunId",
                 "testCommand", "base", "expectedPaths", "allowedTools",
-                "timeout", "contextSummary"):
+                "timeout", "contextSummary", "source", "from"):
             if key in body and body.get(key) is not None:
                 payload[key] = body.get(key)
         if "providerSwitched" not in body:
@@ -1720,10 +2087,15 @@ class OrchestrationStore:
             task = {
                 "id": _mid("otask"), "runId": run["id"], "title": title,
                 "spec": _text(body.get("spec"), 8000) or title, "deps": [],
-                "status": "pending", "dispatchIds": [], "winnerDispatchId": "",
+                "status": "pending", "result": "", "note": "",
+                "dispatchIds": [], "winnerDispatchId": "",
+                "parentTaskId": _text(parent.get("taskId"), 80),
                 "parentDispatchId": parent_dispatch_id,
                 "depth": int(parent.get("depth") or 0) + 1,
                 "gateOpen": False,
+                "source": _source_from_body(body) or "worker",
+                "from": _source_from_body(body) or "worker",
+                "removed": False, "removedAt": "", "removedBy": "",
                 "order": len([t for t in self.data["tasks"]
                               if t["runId"] == run["id"]]),
                 "createdAt": _now(), "updatedAt": _now(),
@@ -1752,6 +2124,7 @@ class OrchestrationStore:
                 "permissionMode": permission_mode,
                 "timeout": body.get("timeout") or parent.get("timeout"),
                 "testCommand": body.get("testCommand") or parent.get("testCommand"),
+                "source": _source_from_body(body) or "worker",
             })
         return task, dispatch
 
@@ -1882,6 +2255,8 @@ class OrchestrationStore:
 
     # -------------------------------------------------------------- messages
     def add_message(self, run_id, body):
+        body = body if isinstance(body, dict) else {}
+        source = _source_from_body(body)
         with self.lock:
             if not self._run(run_id):
                 raise OrchestrationError("run not found", "not_found", 404)
@@ -1889,16 +2264,17 @@ class OrchestrationStore:
                                 _text(body.get("dispatchId"), 80),
                                 _text(body.get("type"), 40) or "note",
                                 _text(body.get("subject"), 300),
-                                _text(body.get("body"), MAX_TEXT))
+                                _text(body.get("body"), MAX_TEXT),
+                                source=source or "system")
             self._save()
-            return msg
+            return self.public_message(msg)
 
     def list_messages(self, run_id, since=""):
         with self.lock:
             rows = [m for m in self.data["messages"] if m["runId"] == run_id]
         if since:
             rows = [m for m in rows if m["createdAt"] > since or m["id"] == since]
-        return rows[-200:]
+        return [self.public_message(row) for row in rows[-200:]]
 
     # --------------------------------------------------------- message queue
     def _message_queue_rows(self, run):
@@ -1910,6 +2286,10 @@ class OrchestrationStore:
 
     def _public_queue_message(self, row):
         out = dict(row or {})
+        source = _text(
+            out.get("source") or out.get("from") or out.get("createdBy"), 160)
+        out["source"] = source
+        out["from"] = source
         out["id"] = _text(out.get("id"), 80)
         out["target"] = _text(out.get("target"), 80) or "coordinator"
         out["targetType"] = (
@@ -2078,6 +2458,8 @@ class OrchestrationStore:
                 "updatedAt": now,
                 "editedAt": "",
                 "createdBy": _text(body.get("createdBy"), 80) or "user",
+                "source": _source_from_body(body),
+                "from": _source_from_body(body),
                 "providerId": _provider_from_body(body),
                 "model": _validate_model(body.get("model")),
                 "effort": _validate_effort(body.get("effort")),
@@ -2111,11 +2493,12 @@ class OrchestrationStore:
             out["replayed"] = False
             return out
 
-    def list_queue(self, run_id, target="", status=""):
+    def list_queue(self, run_id, target="", status="",
+                   include_removed=False):
         wanted_status = _validate_message_status(status)
         wanted_target = _text(target, 80)
         with self.lock:
-            run = self._run(run_id)
+            run = self._run(run_id, include_removed=include_removed)
             if not run:
                 raise OrchestrationError("run not found", "not_found", 404)
             rows = list(self._message_queue_rows(run))
@@ -2675,6 +3058,20 @@ class OrchestrationStore:
         return changed_total
 
     # -------------------------------------------------------------- public
+    def public_message(self, message):
+        if not message:
+            return None
+        out = dict(message)
+        _fill_defaults(out, _message_defaults())
+        source = _text(
+            out.get("source") or out.get("from") or
+            out.get("createdBy"), 160)
+        out["source"] = source
+        out["from"] = source
+        if not _text(out.get("createdBy"), 160):
+            out["createdBy"] = source
+        return out
+
     def _append_coordinator_event_locked(self, run, reason, message_id="",
                                          priority=False):
         events = run.setdefault("coordinatorEvents", [])
@@ -2775,6 +3172,7 @@ class OrchestrationStore:
         tasks = [t for t in self.data["tasks"] if t["runId"] == run["id"]]
         dispatches = [d for d in self.data["dispatches"] if d["runId"] == run["id"]]
         out = dict(run)
+        _fill_defaults(out, _run_defaults())
         queue_rows = out.get("messageQueue")
         if not isinstance(queue_rows, list):
             queue_rows = []
@@ -2809,6 +3207,18 @@ class OrchestrationStore:
         out["setupMode"] = (
             out.get("setupMode")
             if out.get("setupMode") in SETUP_MODES else "run")
+        out["source"] = _text(
+            out.get("source") or out.get("from") or
+            out.get("createdBy"), 160)
+        out["from"] = out["source"]
+        out["removed"] = bool(out.get("removed") or out.get("archived"))
+        out["archived"] = bool(out.get("archived") or out["removed"])
+        out["removedAt"] = _text(out.get("removedAt"), 80)
+        out["removedBy"] = _text(out.get("removedBy"), 160)
+        out["lastUsedBy"] = _text(out.get("lastUsedBy"), 160)
+        out["lastUsedAt"] = _text(out.get("lastUsedAt"), 80)
+        out["updatedBy"] = _text(out.get("updatedBy"), 160)
+        out["lastSource"] = _text(out.get("lastSource"), 160)
         out["readinessCommand"] = _text(
             out.get("readinessCommand") or out.get("readyCommand"), 4000)
         try:
@@ -2836,6 +3246,35 @@ class OrchestrationStore:
         if not task:
             return None
         out = dict(task)
+        _fill_defaults(out, _task_defaults())
+        source = _text(
+            out.get("source") or out.get("from") or
+            out.get("createdBy"), 160)
+        out["source"] = source
+        out["from"] = source
+        raw_parent = (
+            out.get("parentTaskId") or out.get("parentId") or
+            out.get("parent") or "")
+        if isinstance(raw_parent, dict):
+            raw_parent = raw_parent.get("id") or raw_parent.get("taskId") or ""
+        parent_id = _text(raw_parent, 80)
+        out["parentTaskId"] = parent_id
+        out["parentId"] = parent_id
+        out["parent"] = parent_id
+        out["childTaskIds"] = []
+        for row in self.data["tasks"]:
+            if row.get("runId") != task.get("runId"):
+                continue
+            raw_parent = (
+                row.get("parentTaskId") or row.get("parentId") or
+                row.get("parent") or "")
+            if isinstance(raw_parent, dict):
+                raw_parent = raw_parent.get("id") or raw_parent.get("taskId") or ""
+            if _text(raw_parent, 80) == out.get("id"):
+                out["childTaskIds"].append(row["id"])
+        out["removed"] = bool(out.get("removed") or out.get("removedAt"))
+        out["result"] = str(out.get("result") or "")
+        out["note"] = str(out.get("note") or "")
         rows = [d for d in self.data["dispatches"]
                 if d["taskId"] == task["id"]]
         out["dispatches"] = [self.public_dispatch(d, include_diff=False)
@@ -2847,6 +3286,15 @@ class OrchestrationStore:
         if not dispatch:
             return None
         out = dict(dispatch)
+        _fill_defaults(out, _dispatch_defaults())
+        source = _text(
+            out.get("source") or out.get("from") or
+            out.get("createdBy"), 160)
+        out["source"] = source
+        out["from"] = source
+        out["removed"] = bool(out.get("removed") or out.get("removedAt"))
+        out["removedAt"] = _text(out.get("removedAt"), 80)
+        out["removedBy"] = _text(out.get("removedBy"), 160)
         out["permissionMode"] = _effective_permission_mode(dispatch)
         out["model"] = _text(out.get("model"), 200)
         out["effort"] = _text(out.get("effort"), 20)
@@ -2968,33 +3416,63 @@ class OrchestrationStore:
         out["toolCalls"] = calls[-30:]
         return out
 
-    def snapshot(self, run_id, include_diff=False):
+    def snapshot(self, run_id, include_diff=False, include_removed=False):
         with self.lock:
-            run = self._run(run_id)
+            run = self._run(run_id, include_removed=include_removed)
             if not run:
+                removed = self._run(run_id, include_removed=True)
+                if removed:
+                    raise OrchestrationError(
+                        "run has been removed; use --removed to inspect history",
+                        "run_removed", 404)
                 raise OrchestrationError("run not found", "not_found", 404)
-            tasks = [self.public_task(t) for t in self.data["tasks"]
-                     if t["runId"] == run_id]
+            task_rows = [t for t in self.data["tasks"]
+                         if t.get("runId") == run_id]
+            tasks = [self.public_task(t) for t in task_rows
+                     if include_removed or not
+                     (t.get("removed") or t.get("removedAt"))]
             for task in tasks:
                 for dispatch in task["dispatches"]:
                     full = self._dispatch(dispatch["id"])
                     dispatch.update(self.public_dispatch(full, include_diff))
-            dispatches = [self.public_dispatch(d, include_diff)
-                          for d in self.data["dispatches"] if d["runId"] == run_id]
+            dispatch_rows = [d for d in self.data["dispatches"]
+                             if d.get("runId") == run_id]
+            dispatches = [
+                self.public_dispatch(d, include_diff)
+                for d in dispatch_rows
+                if include_removed or not
+                (d.get("removed") or d.get("removedAt"))]
             gates = [self._public_gate(g) for g in self.data["gates"]
                      if g["runId"] == run_id]
-            return {
+            payload = {
                 "run": self.public_run(run),
                 "tasks": tasks,
                 "dispatches": dispatches,
                 "messages": self.list_messages(run_id),
                 "gates": gates,
-                "queue": self.list_queue(run_id),
-                "handoffs": self.list_handoffs(run_id),
+                "queue": self.list_queue(
+                    run_id, include_removed=include_removed),
+                "handoffs": self.list_handoffs(
+                    run_id, include_removed=include_removed),
             }
+            if include_removed:
+                payload["removed"] = {
+                    "run": bool(run.get("removed")),
+                    "runId": run_id if run.get("removed") else "",
+                    "tasks": [
+                        self.public_task(t) for t in task_rows
+                        if t.get("removed") or t.get("removedAt")],
+                    "dispatches": [
+                        self.public_dispatch(d, include_diff=False)
+                        for d in dispatch_rows
+                        if d.get("removed") or d.get("removedAt")],
+                }
+            return payload
 
-    def list_runs(self):
+    def list_runs(self, include_removed=False):
         with self.lock:
-            rows = sorted(self.data["runs"],
+            rows = [row for row in self.data["runs"]
+                    if include_removed or not row.get("removed")]
+            rows = sorted(rows,
                           key=lambda r: r.get("createdAt", ""), reverse=True)
             return [self.public_run(r) for r in rows]

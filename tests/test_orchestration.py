@@ -69,6 +69,139 @@ class OrchestrationStoreTest(unittest.TestCase):
             self.store.add_task(run["id"], {"title": "A", "deps": ["otask-missing"]})
         self.assertEqual(raised.exception.code, "bad_dependency")
 
+    def test_task_parent_and_source_audit(self):
+        run = self.store.create_run({
+            "objective": "Parented work", "workspaceId": "ws-1",
+            "agentCmd": "printf worker", "agentName": "tester",
+            "from": "run-source",
+        })
+        self.assertEqual(run["source"], "run-source")
+        self.assertEqual(run["from"], "run-source")
+        parent = self.store.add_task(run["id"], {
+            "title": "Parent", "source": "planner",
+        })
+        child = self.store.add_task(run["id"], {
+            "title": "Child", "parent": parent["id"],
+            "from": "delegator",
+        })
+        self.assertEqual(child["parentTaskId"], parent["id"])
+        self.assertEqual(child["parent"], parent["id"])
+        self.assertEqual(child["parentId"], parent["id"])
+        self.assertEqual(child["source"], "delegator")
+        self.assertEqual(child["from"], "delegator")
+        refreshed = self.store.public_task(self.store._task(parent["id"]))
+        self.assertEqual(refreshed["childTaskIds"], [child["id"]])
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.add_task(run["id"], {
+                "title": "Broken child", "parent": "otask-missing"})
+        self.assertEqual(raised.exception.code, "parent_not_found")
+        self.assertIn("parent task not found", str(raised.exception))
+
+        other = self.make_run()
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.add_task(other["id"], {
+                "title": "Cross-run child", "parent": parent["id"]})
+        self.assertEqual(raised.exception.code, "parent_not_found")
+
+        message = self.store.add_message(run["id"], {
+            "type": "note", "subject": "Audit", "body": "from coordinator",
+            "from": "coordinator-handle",
+        })
+        self.assertEqual(message["source"], "coordinator-handle")
+        self.assertEqual(message["from"], "coordinator-handle")
+        snap = self.store.snapshot(run["id"])
+        self.assertEqual(
+            next(t for t in snap["tasks"] if t["id"] == child["id"])
+            ["parent"], parent["id"])
+        self.assertEqual(snap["messages"][-1]["source"], "coordinator-handle")
+
+    def test_run_history_removed_binding_and_old_data_backfill(self):
+        first = self.store.create_run({
+            "objective": "First", "workspaceId": "ws-1",
+            "coordinatorCmd": "true", "agentCmd": "printf worker",
+            "source": "creator",
+        })
+        second = self.store.create_run({
+            "objective": "Second", "workspaceId": "ws-1",
+            "coordinatorCmd": "true", "agentCmd": "printf worker",
+        })
+        task = self.store.add_task(first["id"], {"title": "Keep history"})
+        used = self.store.bind_run(second["id"], ["token:first"], "alice")
+        self.assertEqual(used["lastUsedBy"], "alice")
+        self.assertEqual(
+            self.store.current_run(["token:first"])["id"], second["id"])
+        self.assertTrue(self.store.is_run_bound(["token:first"], second["id"]))
+        self.assertFalse(self.store.is_run_bound(["token:first"], first["id"]))
+
+        removed = self.store.remove_run(first["id"], "alice")
+        self.assertTrue(removed["removed"])
+        self.assertTrue(removed["removedAt"])
+        self.assertEqual(removed["removedBy"], "alice")
+        self.assertEqual(removed["source"], "creator")
+        self.assertIsNone(self.store._run(first["id"]))
+        self.assertNotIn(first["id"], [r["id"] for r in self.store.list_runs()])
+        all_runs = self.store.list_runs(include_removed=True)
+        self.assertIn(first["id"], [r["id"] for r in all_runs])
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.snapshot(first["id"])
+        self.assertEqual(raised.exception.code, "run_removed")
+        archived = self.store.snapshot(first["id"], include_removed=True)
+        self.assertTrue(archived["run"]["removed"])
+        self.assertTrue(archived["removed"]["run"])
+        self.assertIn(task["id"], [t["id"] for t in archived["tasks"]])
+        self.assertIn(task["id"], [
+            row["id"] for row in archived["removed"]["tasks"]])
+        again = self.store.remove_run(first["id"], "someone-else")
+        self.assertEqual(again["removedBy"], "alice")
+        self.assertEqual(
+            len([r for r in self.store.data["runs"]
+                 if r["id"] == first["id"]]), 1)
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.bind_run(first["id"], ["token:first"])
+        self.assertEqual(raised.exception.code, "run_removed")
+
+        legacy_path = self.tmp / "legacy-orchestration.json"
+        legacy_path.write_text(json.dumps({
+            "version": 1,
+            "runs": [{
+                "id": "run-legacy", "objective": "Legacy",
+                "workspaceId": "ws-1", "agentCmd": "true",
+                "agentName": "legacy-worker",
+                "createdAt": "2025-01-01T00:00:00Z",
+                "archived": True,
+            }],
+            "tasks": [{
+                "id": "otask-parent", "runId": "run-legacy",
+                "title": "Legacy parent",
+            }, {
+                "id": "otask-child", "runId": "run-legacy",
+                "title": "Legacy child", "parent": "otask-parent",
+            }],
+            "dispatches": [],
+            "messages": [{
+                "id": "omsg-legacy", "runId": "run-legacy",
+                "body": "legacy note", "createdBy": "legacy-user",
+            }],
+            "gates": [], "handoffs": [], "next": 1,
+        }), "utf-8")
+        legacy = orchestration.OrchestrationStore(legacy_path)
+        public_run = legacy.public_run(legacy._run(
+            "run-legacy", include_removed=True))
+        self.assertTrue(public_run["removed"])
+        self.assertIn("permissionMode", public_run)
+        self.assertEqual(public_run["source"], "")
+        child = legacy.public_task(legacy._task("otask-child"))
+        self.assertEqual(child["parentTaskId"], "otask-parent")
+        self.assertEqual(child["result"], "")
+        self.assertEqual(child["note"], "")
+        self.assertEqual(child["source"], "")
+        self.assertEqual(
+            legacy.public_message(legacy.data["messages"][0])["source"],
+            "legacy-user")
+        normalized = legacy_path.read_text("utf-8")
+        orchestration.OrchestrationStore(legacy_path)
+        self.assertEqual(legacy_path.read_text("utf-8"), normalized)
+
     def test_tool_policy_and_ledger(self):
         run = self.store.create_run({
             "objective": "tools", "workspaceId": "ws-1",
