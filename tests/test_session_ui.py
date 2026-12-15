@@ -5,11 +5,14 @@ import html
 import json
 import os
 import re
+import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -3436,6 +3439,1623 @@ def browser_fixture_state():
     }
 
 
+def remote_hosts_driver_html():
+    return r'''<!doctype html>
+<html><head><meta charset="utf-8"><title>AO remote hosts browser check</title>
+<style>
+body{margin:14px;background:#111;color:#ddd;font:12px/1.5 ui-monospace,Menlo,monospace}
+iframe{position:fixed;left:-5000px;top:0;width:1440px;height:1000px;border:0}
+pre{white-space:pre-wrap}
+</style></head>
+<body data-result="running"><pre id="out">running...</pre><iframe id="f"></iframe>
+<script>
+(function () {
+  "use strict";
+  const frame = document.getElementById("f");
+  const out = document.getElementById("out");
+  const lines = [];
+  const consoleLines = [];
+  let failed = 0;
+  function check(name, ok, detail) {
+    lines.push((ok ? "PASS" : "FAIL") + "  " + name + (detail ? "  " + detail : ""));
+    if (!ok) failed += 1;
+    render();
+  }
+  function render() {
+    out.textContent = lines.join("\n") + "\n\n" +
+      (failed ? "FAILED: " + failed : "ALL CHECKS PASS");
+    document.body.dataset.result = failed ? "fail" : "pass";
+    document.title = failed ? "FAIL" : "PASS";
+  }
+  function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  async function waitFor(label, test, timeout) {
+    const end = Date.now() + (timeout || 8000);
+    let last = null;
+    while (Date.now() < end) {
+      try { const value = test(); if (value) return value; } catch (err) { last = err; }
+      await wait(30);
+    }
+    throw new Error("timeout " + label + (last ? " :: " + last.message : ""));
+  }
+  function doc() { return frame.contentWindow.document; }
+  function q(selector) { return doc().querySelector(selector); }
+  function qa(selector) { return Array.from(doc().querySelectorAll(selector)); }
+  function click(target) {
+    const el = typeof target === "string" ? q(target) : target;
+    if (!el) throw new Error("missing click target: " + target);
+    el.click();
+    return el;
+  }
+  function setValue(el, value, eventName) {
+    if (!el) throw new Error("missing input");
+    el.value = value;
+    el.dispatchEvent(new frame.contentWindow.Event(eventName || "input", { bubbles: true }));
+    el.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
+  }
+  function storageText() {
+    const parts = [];
+    try {
+      for (let i = 0; i < frame.contentWindow.localStorage.length; i += 1) {
+        const key = frame.contentWindow.localStorage.key(i);
+        parts.push(key + "=" + frame.contentWindow.localStorage.getItem(key));
+      }
+    } catch (err) {}
+    return parts.join("\n");
+  }
+  async function state() {
+    const response = await fetch("/__state");
+    return response.json();
+  }
+  async function run() {
+    await waitFor("remote session loaded", function () {
+      return q("#sessRemoteToggle") &&
+        q("#sessNewHost option[value='host-build']") &&
+        q('[data-worker="disp-remote-failed"] .er-remote-detail') &&
+        q('[data-worker="disp-remote-running"] [data-er-stop-dispatch]');
+    }, 15000);
+
+    const remoteOk = q('[data-worker="disp-remote-ok"] .sess-worker');
+    check("remote completed worker shows remote host badge and detail",
+      !!remoteOk.querySelector(".er-remote-badge") &&
+      /远程 · build/.test(remoteOk.querySelector(".er-remote-badge").textContent) &&
+      /host-build/.test(remoteOk.textContent) &&
+      /lan/.test(remoteOk.textContent) &&
+      /succeeded/.test(remoteOk.textContent) &&
+      /远程执行已完成/.test(remoteOk.textContent) &&
+      /未在本机落盘/.test(remoteOk.textContent),
+      remoteOk.textContent.slice(0, 220));
+
+    const failedCard = q('[data-worker="disp-remote-failed"] .sess-worker');
+    check("remote failure card shows structured failure and never claims local completion",
+      !/本机 · local/.test(failedCard.textContent) &&
+      /remote_worker_failed/.test(failedCard.textContent) &&
+      /failedStage：remote_worker/.test(failedCard.textContent) &&
+      /retryPolicy：never/.test(failedCard.textContent) &&
+      /automaticRetry：false/.test(failedCard.textContent) &&
+      /remote command exited with code 9/.test(failedCard.textContent) &&
+      !/已完成/.test(failedCard.textContent),
+      failedCard.textContent.slice(0, 260));
+
+    click("#sessRemoteToggle");
+    check("host panel opens with immediate loading state",
+      !q("#sessRemoteModal").hidden &&
+      q("#erRemoteRefresh").disabled &&
+      /读取中/.test(q("#erRemoteRefresh").textContent) &&
+      q("#erRemoteRefresh").getAttribute("aria-busy") === "true");
+    await waitFor("host data loaded", function () {
+      return qa(".er-host-row").length >= 4 &&
+        /Build Mac/.test(q("#erHostsList").textContent) &&
+        !q("#erRemoteRefresh").disabled;
+    }, 6000);
+    const hostText = q("#erHostsList").textContent;
+    check("host list shows local and paired hosts with environment, transport, scope, status and last seen",
+      /This machine/.test(hostText) && /Build Mac/.test(hostText) &&
+      /environment build/.test(hostText) && /transport lan/.test(hostText) &&
+      /scope supervised/.test(hostText) && /在线/.test(hostText) &&
+      /Edge Box/.test(hostText) && /离线/.test(hostText) &&
+      /最后在线/.test(hostText) && /remote_host_unreachable/.test(hostText));
+    const buildRow = q('[data-er-host-row="host-build"]');
+    check("paired host exposes enable state and remove control",
+      buildRow.getAttribute("data-host-enabled") === "true" &&
+      !!buildRow.querySelector("[data-er-host-toggle]") &&
+      !!buildRow.querySelector("[data-er-host-remove]"));
+
+    setValue(q("#erServerName"), "Pairing UI Host", "input");
+    setValue(q("#erServerEnvironment"), "ui-env", "input");
+    click("#erServerEnabled");
+    click("#erServerSave");
+    check("server config save shows immediate busy state",
+      q("#erServerSave").disabled &&
+      /保存中/.test(q("#erServerSave").textContent) &&
+      q("#erServerSave").getAttribute("aria-busy") === "true");
+    await waitFor("server config failure surfaced", function () {
+      return !q("#erServerError").hidden &&
+        /remote_transport_config/.test(q("#erServerError").textContent);
+    }, 5000);
+    check("server config failure is readable and offers retry",
+      /远程传输配置不完整/.test(q("#erServerError").textContent) &&
+      /重试保存/.test(q("#erServerSave").textContent) &&
+      !q("#erServerSave").disabled);
+    check("credential-shaped error text is redacted before display",
+      /\[已脱敏\]/.test(q("#erServerError").textContent) &&
+      q("#erServerError").textContent.indexOf(
+        "ao_pair_error_secret_1234567890") < 0);
+    click("#erServerSave");
+    check("server config retry re-enters busy state",
+      q("#erServerSave").disabled &&
+      q("#erServerSave").getAttribute("aria-busy") === "true");
+    await waitFor("server config saved", function () {
+      return /已开启/.test(q("#erServerState").textContent) &&
+        !q("#erServerNotice").hidden &&
+        /保存/.test(q("#erServerNotice").textContent);
+    }, 5000);
+    let snap = await state();
+    check("server config retry sends real name, environment and enable fields once",
+      snap.config_calls.length === 2 &&
+      snap.config_calls[1].enabled === true &&
+      snap.config_calls[1].name === "Pairing UI Host" &&
+      snap.config_calls[1].environment === "ui-env");
+
+    click('[data-er-remote-tab="pairing"]');
+    await waitFor("pairing tab visible", function () {
+      return !q("#erRemotePanelPairing").hidden &&
+        !!q("#erPairingGenerate");
+    }, 3000);
+    click("#erPairingGenerate");
+    check("pairing code generation shows immediate busy state",
+      q("#erPairingGenerate").disabled &&
+      /生成中/.test(q("#erPairingGenerate").textContent) &&
+      q("#erPairingGenerate").getAttribute("aria-busy") === "true" &&
+      /正在生成/.test(q("#erPairingIssue").textContent));
+    const codeOne = "ao_pair_ui_one_1234567890";
+    await waitFor("first pairing code shown", function () {
+      return q("[data-er-pairing-code]") &&
+        q("[data-er-pairing-code]").textContent === codeOne &&
+        q("[data-er-pairing-payload]") &&
+        /剩余 \d\d:\d\d/.test(q("#erPairingCountdown").textContent);
+    }, 5000);
+    check("pairing code and QR payload render with countdown and explicit one-time warning",
+      q("[data-er-pairing-payload]").textContent.indexOf("agent-office://pair?") === 0 &&
+      q("[data-er-pairing-payload]").textContent.indexOf(codeOne) >= 0 &&
+      /仅本次显示/.test(q("#erPairingIssue").textContent) &&
+      /首次 claim 后立即失效/.test(q("#erPairingIssue").textContent));
+    const inMemory = JSON.stringify(
+      frame.contentWindow.__agentOfficeSessionUi.remoteUi || {});
+    check("pairing code is not persisted to localStorage or UI state object",
+      storageText().indexOf(codeOne) < 0 &&
+      inMemory.indexOf(codeOne) < 0 &&
+      consoleLines.join("\n").indexOf(codeOne) < 0);
+
+    await waitFor("pairing code expires and is masked", function () {
+      return q("[data-er-pairing-masked]") &&
+        /过期并已脱敏/.test(q("#erPairingIssue").textContent);
+    }, 6000);
+    check("expired pairing code is removed from DOM instead of remaining visible",
+      q("#erRemotePanelPairing").textContent.indexOf(codeOne) < 0 &&
+      /刷新生成/.test(q("#erPairingIssue").textContent));
+
+    click("#erPairingGenerate");
+    const codeTwo = "ao_pair_ui_two_1234567890";
+    await waitFor("refreshed pairing code shown", function () {
+      return q("[data-er-pairing-code]") &&
+        q("[data-er-pairing-code]").textContent === codeTwo &&
+        /刷新配对码/.test(q("#erPairingGenerate").textContent);
+    }, 5000);
+    check("refresh generates a new pairing code without reusing the old one",
+      q("[data-er-pairing-code]").textContent !== codeOne &&
+      q("[data-er-pairing-code]").textContent === codeTwo);
+    click("[data-er-secret-mask]");
+    await waitFor("secret masked", function () {
+      return !q("[data-er-pairing-code]") && !!q("[data-er-pairing-masked]");
+    }, 3000);
+    check("clearing a displayed secret masks both code and QR payload",
+      q("#erRemotePanelPairing").textContent.indexOf(codeTwo) < 0 &&
+      storageText().indexOf(codeTwo) < 0);
+
+    await waitFor("pending devices loaded", function () {
+      return qa('#erDevicesPending [data-device-status="pending"]').length === 2 &&
+        qa('#erDevicesApproved [data-device-status="approved"]').length === 2;
+    }, 3000);
+    const remoteUiJson = JSON.stringify(
+      frame.contentWindow.__agentOfficeSessionUi.remoteUi || {});
+    const visibleRemoteText = q("#sessRemoteModal").textContent;
+    const persisted = storageText() + "\n" + consoleLines.join("\n") +
+      "\n" + remoteUiJson;
+    check("host and device credential fields are stripped from UI state, DOM, storage and console",
+      visibleRemoteText.indexOf("ao_sess_ui_leak_test_1234567890") < 0 &&
+      visibleRemoteText.indexOf("ao_poll_ui_leak_test_1234567890") < 0 &&
+      persisted.indexOf("ao_sess_ui_leak_test_1234567890") < 0 &&
+      persisted.indexOf("ao_poll_ui_leak_test_1234567890") < 0);
+    let laptop = qa('#erDevicesPending [data-er-device-row]').find(function (row) {
+      return /Laptop/.test(row.textContent);
+    });
+    setValue(laptop.querySelector("[data-er-device-scope]"), "supervised", "change");
+    click(laptop.querySelector("[data-er-device-approve]"));
+    const laptopBusy = q('[data-er-device-row="device-pending-1"]');
+    check("device approval shows immediate busy and prevents duplicate submit",
+      laptopBusy.getAttribute("aria-busy") === "true" &&
+      laptopBusy.querySelector("[data-er-device-approve]").disabled &&
+      /批准中/.test(laptopBusy.querySelector("[data-er-device-approve]").textContent));
+    await waitFor("laptop approved", function () {
+      return !q('#erDevicesPending [data-er-device-row="device-pending-1"]') &&
+        /Laptop/.test(q("#erDevicesApproved").textContent);
+    }, 5000);
+    check("approved device moves to approved list with granted scope",
+      /Laptop/.test(q("#erDevicesApproved").textContent) &&
+      /supervised/.test(q("#erDevicesApproved").textContent));
+
+    const tablet = q('[data-er-device-row="device-pending-2"]');
+    click(tablet.querySelector("[data-er-device-reject]"));
+    const tabletBusy = q('[data-er-device-row="device-pending-2"]');
+    check("device rejection shows immediate busy state",
+      tabletBusy && tabletBusy.querySelector("[data-er-device-reject]").disabled &&
+      /拒绝中/.test(tabletBusy.querySelector("[data-er-device-reject]").textContent));
+    await waitFor("tablet rejected", function () {
+      return !q('#erDevicesPending [data-er-device-row="device-pending-2"]') &&
+        !q("#erDevicesRevokedWrap").hidden;
+    }, 5000);
+
+    const phone = q('[data-er-device-row="device-approved-2"]');
+    click(phone.querySelector("[data-er-device-revoke]"));
+    check("revoking device requires explicit second confirmation",
+      /确认撤销\/移除/.test(
+        q('[data-er-device-row="device-approved-2"]').textContent));
+    click(q('[data-er-device-row="device-approved-2"] [data-er-device-revoke]'));
+    const phoneBusy = q('[data-er-device-row="device-approved-2"]');
+    check("device revoke shows immediate busy state",
+      phoneBusy && phoneBusy.getAttribute("aria-busy") === "true" &&
+      /撤销中/.test(phoneBusy.textContent));
+    await waitFor("phone revoked", function () {
+      return !q('#erDevicesApproved [data-er-device-row="device-approved-2"]') &&
+        /Phone/.test(q("#erDevicesRevoked").textContent);
+    }, 5000);
+    snap = await state();
+    check("device actions hit approve, reject and revoke endpoints with real scope",
+      snap.device_calls.length === 3 &&
+      snap.device_calls[0].action === "approve" &&
+      snap.device_calls[0].body.scope === "supervised" &&
+      snap.device_calls[1].action === "reject" &&
+      snap.device_calls[2].action === "revoke");
+
+    click('[data-er-remote-tab="setups"]');
+    await waitFor("project setups loaded", function () {
+      return qa("#erSetupsList .er-setup-row").length === 3 &&
+        /npm ci/.test(q("#erSetupsList").textContent);
+    }, 5000);
+    const setupText = q("#erSetupsList").textContent;
+    check("project setups show host, command, mode, path and last execution state",
+      /Build Mac/.test(setupText) && /npm ci/.test(setupText) &&
+      /\/srv\/app/.test(setupText) && /succeeded/.test(setupText) &&
+      /exit 0/.test(setupText) && /installed 42 packages/.test(setupText) &&
+      /failed/.test(setupText) && /exit 7/.test(setupText) &&
+      /remote_worker_start_failed/.test(setupText) &&
+      /running/.test(setupText));
+    click('[data-er-setup-edit="host-build"]');
+    await waitFor("setup edit populated", function () {
+      return q("#erSetupCommand").value === "npm ci" &&
+        q("#erSetupPath").value === "/srv/app";
+    }, 3000);
+    setValue(q("#erSetupCommand"), "npm ci --prefer-offline", "input");
+    click("#erSetupSave");
+    check("setup save shows immediate busy state",
+      q("#erSetupSave").disabled &&
+      /保存中/.test(q("#erSetupSave").textContent) &&
+      q("#erSetupSave").getAttribute("aria-busy") === "true");
+    await waitFor("setup save failure surfaced", function () {
+      return !q("#erSetupError").hidden &&
+        /remote_scope_denied/.test(q("#erSetupError").textContent);
+    }, 5000);
+    check("setup failure keeps form values and offers retry",
+      q("#erSetupCommand").value === "npm ci --prefer-offline" &&
+      /重试保存/.test(q("#erSetupSave").textContent));
+    click("#erSetupSave");
+    await waitFor("setup edit saved", function () {
+      return !q("#erSetupNotice").hidden &&
+        /npm ci --prefer-offline/.test(q("#erSetupsList").textContent);
+    }, 5000);
+    click("#erSetupNew");
+    setValue(q("#erSetupHost"), "host-remove", "change");
+    setValue(q("#erSetupMode"), "run", "change");
+    setValue(q("#erSetupCommand"), "make prepare", "input");
+    setValue(q("#erSetupPath"), "/srv/lab", "input");
+    click("#erSetupSave");
+    await waitFor("new setup added", function () {
+      return /make prepare/.test(q("#erSetupsList").textContent) &&
+        qa("#erSetupsList .er-setup-row").length === 4;
+    }, 5000);
+    snap = await state();
+    const savedSetup = snap.setup_calls[snap.setup_calls.length - 1] || {};
+    check("setup add/edit posts hostId, command, mode and path",
+      snap.setup_calls.length >= 3 &&
+      savedSetup.hostId === "host-remove" &&
+      savedSetup.command === "make prepare" &&
+      savedSetup.mode === "run" &&
+      savedSetup.path === "/srv/lab");
+
+    click('[data-er-remote-tab="dispatch"]');
+    await waitFor("dispatch tasks loaded", function () {
+      return q('[data-er-dispatch-task-check="task-single"]') &&
+        q('[data-er-dispatch-task-check="task-batch-1"]') &&
+        q('[data-er-dispatch-task-check="task-batch-2"]');
+    }, 5000);
+    check("worker dispatch defaults to local host",
+      q("#erDispatchHost").value === "local" &&
+      /hostId: local/.test(q("#erDispatchHostHint").textContent));
+    setValue(q("#erDispatchHost"), "host-build", "change");
+    check("dispatch host selection exposes equivalent host and environment",
+      q("#erDispatchHost").value === "host-build" &&
+      /hostId: host-build/.test(q("#erDispatchHostHint").textContent) &&
+      /environment: build/.test(q("#erDispatchHostHint").textContent));
+    click('[data-er-dispatch-task-check="task-single"]');
+    click("#erDispatchSubmit");
+    check("single dispatch shows immediate busy state",
+      q("#erDispatchSubmit").disabled &&
+      /派发中/.test(q("#erDispatchSubmit").textContent) &&
+      q("#erDispatchSubmit").getAttribute("aria-busy") === "true");
+    await waitFor("remote dispatch failure surfaced", function () {
+      return !q("#erDispatchError").hidden &&
+        /remote_host_unreachable/.test(q("#erDispatchError").textContent);
+    }, 5000);
+    check("unreachable remote dispatch fails explicitly without local fallback success",
+      /未在本机回退执行/.test(q("#erDispatchError").textContent) &&
+      /重试派发/.test(q("#erDispatchSubmit").textContent) &&
+      q("#erDispatchNotice").hidden);
+    click("#erDispatchSubmit");
+    check("dispatch retry re-enters immediate busy state",
+      q("#erDispatchSubmit").disabled &&
+      q("#erDispatchSubmit").getAttribute("aria-busy") === "true");
+    await waitFor("remote dispatch succeeded", function () {
+      return !q("#erDispatchNotice").hidden &&
+        /已派发到 build（host-build）/.test(q("#erDispatchNotice").textContent);
+    }, 5000);
+    snap = await state();
+    check("single dispatch sends hostId/environment to task dispatch API",
+      snap.dispatch_calls.length === 2 &&
+      snap.dispatch_calls[0].hostId === "host-build" &&
+      snap.dispatch_calls[0].environment === "build" &&
+      snap.dispatch_calls[1].hostId === "host-build" &&
+      snap.dispatch_calls[1].environment === "build");
+
+    click('[data-er-dispatch-task-check="task-batch-1"]');
+    click('[data-er-dispatch-task-check="task-batch-2"]');
+    check("selecting multiple tasks switches action to batch dispatch",
+      !q("#erDispatchSubmit").disabled &&
+      /批量派发 2/.test(q("#erDispatchSubmit").textContent));
+    click("#erDispatchSubmit");
+    check("batch dispatch shows immediate batch busy state",
+      q("#erDispatchSubmit").disabled &&
+      /批量派发中/.test(q("#erDispatchSubmit").textContent) &&
+      q("#erDispatchSubmit").getAttribute("aria-busy") === "true");
+    await waitFor("batch dispatch accepted", function () {
+      return !q("#erDispatchNotice").hidden &&
+        /批量派发已接受 2\/2/.test(q("#erDispatchNotice").textContent);
+    }, 5000);
+    snap = await state();
+    check("batch dispatch uses start-group with shared hostId/environment",
+      snap.group_calls.length === 1 &&
+      snap.group_calls[0].hostId === "host-build" &&
+      snap.group_calls[0].environment === "build" &&
+      snap.group_calls[0].tasks.map(function (row) { return row.taskId; })
+        .join(",") === "task-batch-1,task-batch-2");
+
+    click('[data-er-remote-tab="hosts"]');
+    const edgeToggle = q('[data-er-host-toggle="host-edge"]');
+    click(edgeToggle);
+    check("host enable toggle shows immediate busy state",
+      q('[data-er-host-toggle="host-edge"]').disabled &&
+      /更新中/.test(q('[data-er-host-toggle="host-edge"]').textContent));
+    await waitFor("edge host disabled", function () {
+      return q('[data-er-host-row="host-edge"]').getAttribute("data-host-enabled") === "false" &&
+        /启用/.test(q('[data-er-host-toggle="host-edge"]').textContent);
+    }, 5000);
+    click('[data-er-host-remove="host-remove"]');
+    check("host removal requires second confirmation",
+      /确认移除/.test(q('[data-er-host-remove="host-remove"]').textContent));
+    click(q('[data-er-host-remove="host-remove"]'));
+    check("host removal shows immediate busy state",
+      q('[data-er-host-remove="host-remove"]').disabled &&
+      /移除中/.test(q('[data-er-host-remove="host-remove"]').textContent));
+    await waitFor("host removed", function () {
+      return !q('[data-er-host-row="host-remove"]');
+    }, 5000);
+
+    click("#sessRemoteModal [data-er-remote-close]");
+    await waitFor("host modal closed", function () {
+      return q("#sessRemoteModal").hidden;
+    }, 3000);
+    click('[data-worker="disp-remote-failed"] [data-er-thread-open="disp-remote-failed"]');
+    await waitFor("remote failure thread detail loaded", function () {
+      const detail = q("#sessThreadModal .er-remote-thread-detail");
+      return !q("#sessThreadModal").hidden && detail &&
+        /host-build/.test(detail.textContent) &&
+        /remote_worker_failed/.test(detail.textContent);
+    }, 6000);
+    check("worker detail timeline also shows remote placement and failure structure",
+      /host-build/.test(q("#sessThreadModal .er-remote-thread-detail").textContent) &&
+      /remote_worker_failed/.test(q("#sessThreadModal .er-remote-thread-detail").textContent) &&
+      /failedStage：remote_worker/.test(q("#sessThreadModal .er-remote-thread-detail").textContent));
+    click("#sessThreadModal [data-er-thread-close]");
+    await waitFor("thread modal closed", function () {
+      return q("#sessThreadModal").hidden;
+    }, 3000);
+    click('[data-worker="disp-remote-failed"] [data-er-retry-dispatch]');
+    await waitFor("retry host selector initialized", function () {
+      return !q("#sessRetryModal").hidden &&
+        q("#sessRetryHost").value === "host-build" &&
+        /hostId: host-build/.test(q("#sessRetryHostHint").textContent);
+    }, 5000);
+    check("retry form preserves the failed worker's remote host by default",
+      q("#sessRetryHost").value === "host-build" &&
+      /environment: build/.test(q("#sessRetryHostHint").textContent));
+    setValue(q("#sessRetryHost"), "local", "change");
+    check("retry form lets the user explicitly choose another target",
+      q("#sessRetryHost").value === "local" &&
+      /hostId: local/.test(q("#sessRetryHostHint").textContent));
+    click("#sessRetryConfirm");
+    check("retry with explicit placement shows immediate busy state",
+      q("#sessRetryConfirm").disabled &&
+      /重试中/.test(q("#sessRetryConfirm").textContent) &&
+      q("#sessRetryConfirm").getAttribute("aria-busy") === "true");
+    await waitFor("retry completed", function () {
+      return q("#sessRetryModal").hidden;
+    }, 5000);
+    snap = await state();
+    check("retry request includes explicit hostId/environment without silent fallback",
+      snap.retry_calls.length === 1 &&
+      snap.retry_calls[0].hostId === "local" &&
+      snap.retry_calls[0].environment === "local");
+
+    const stopButton = q('[data-er-stop-dispatch="disp-remote-running"]');
+    check("remote running worker uses the existing stop flow control",
+      !!stopButton && /停止/.test(stopButton.textContent));
+    click(stopButton);
+    check("remote stop shows immediate verification busy state",
+      q('[data-er-stop-dispatch="disp-remote-running"]').disabled &&
+      /停止中/.test(q('[data-er-stop-dispatch="disp-remote-running"]').textContent));
+    await waitFor("remote stop unconfirmed shown", function () {
+      const card = q('[data-worker="disp-remote-running"]');
+      return card && q('[data-worker="disp-remote-running"] [data-er-remote-stop="unconfirmed"]') &&
+        /停止未确认/.test(q('[data-worker="disp-remote-running"]').textContent);
+    }, 6000);
+    const unconfirmedCardText =
+      q('[data-worker="disp-remote-running"] .sess-worker').textContent;
+    const unconfirmedDetailText =
+      q('[data-worker="disp-remote-running"] [data-er-remote-stop]').textContent;
+    check("unconfirmed remote stop stays running and exposes the proof failure",
+      /运行中/.test(unconfirmedCardText) &&
+      /remote_stop_unconfirmed/.test(unconfirmedDetailText),
+      unconfirmedCardText + " | " + unconfirmedDetailText);
+    click(q('[data-er-stop-dispatch="disp-remote-running"]'));
+    await waitFor("remote stop confirmed", function () {
+      const detail = q('[data-worker="disp-remote-running"] [data-er-remote-stop="confirmed"]');
+      return detail && /remote_stop_confirmed/.test(detail.textContent) &&
+        /rjob-run/.test(detail.textContent) &&
+        /已停止/.test(q('[data-worker="disp-remote-running"] .sess-worker').textContent);
+    }, 7000);
+    snap = await state();
+    check("remote stop retry records verified remote proof",
+      snap.stop_calls.length === 2 &&
+      snap.stop_calls[0].dispatchId === "disp-remote-running" &&
+      snap.stop_calls[1].dispatchId === "disp-remote-running");
+    click("#sessNewRun");
+    await waitFor("new run modal with placement", function () {
+      return !q("#sessNewModal").hidden &&
+        q("#sessNewHost option[value='host-build']");
+    }, 4000);
+    q("#sessNewObjective").value = "验证新建运行的主机放置";
+    q("#sessNewObjective").dispatchEvent(
+      new frame.contentWindow.Event("input", { bubbles: true }));
+    setValue(q("#sessNewHost"), "host-build", "change");
+    click("#sessNewCreate");
+    await waitFor("new run created with placement", function () {
+      return q("#sessNewModal").hidden;
+    }, 5000);
+    snap = await state();
+    const createCall = snap.create_calls[snap.create_calls.length - 1] || {};
+    check("new run placement sends selected hostId and environment",
+      createCall.hostId === "host-build" &&
+      createCall.environment === "build");
+    check("1440px remote host and worker UI stays within viewport",
+      doc().documentElement.scrollWidth <= 1441);
+  }
+  frame.addEventListener("load", function () {
+    const childConsole = frame.contentWindow.console || {};
+    ["log", "info", "warn", "error"].forEach(function (name) {
+      if (!childConsole[name]) return;
+      const original = childConsole[name].bind(childConsole);
+      childConsole[name] = function () {
+        consoleLines.push(Array.prototype.map.call(arguments, String).join(" "));
+        original.apply(null, arguments);
+      };
+    });
+    setTimeout(function () {
+      run().catch(function (err) {
+        check("uncaught browser exception", false,
+          (err && err.stack) || String(err));
+      });
+    }, 80);
+  }, { once: true });
+  frame.src = "/work.html?run=run-ui";
+})();
+</script></body></html>'''
+
+
+def remote_hosts_mobile_driver_html():
+    return r'''<!doctype html>
+<html><head><meta charset="utf-8"><title>AO mobile remote hosts layout check</title>
+<style>
+body{margin:14px;background:#111;color:#ddd;font:12px/1.5 ui-monospace,Menlo,monospace}
+iframe{position:fixed;left:-5000px;top:0;width:390px;height:844px;border:0}
+pre{white-space:pre-wrap}
+</style></head>
+<body data-result="running"><pre id="out">running...</pre><iframe id="f"></iframe>
+<script>
+(function () {
+  "use strict";
+  const frame = document.getElementById("f");
+  const out = document.getElementById("out");
+  const lines = [];
+  let failed = 0;
+  function check(name, ok, detail) {
+    lines.push((ok ? "PASS" : "FAIL") + "  " + name + (detail ? "  " + detail : ""));
+    if (!ok) failed += 1;
+    render();
+  }
+  function render() {
+    out.textContent = lines.join("\n") + "\n\n" +
+      (failed ? "FAILED: " + failed : "ALL CHECKS PASS");
+    document.body.dataset.result = failed ? "fail" : "pass";
+    document.title = failed ? "FAIL" : "PASS";
+  }
+  function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  async function waitFor(label, test, timeout) {
+    const end = Date.now() + (timeout || 8000);
+    while (Date.now() < end) {
+      try { if (test()) return; } catch (err) {}
+      await wait(30);
+    }
+    throw new Error("timeout " + label);
+  }
+  function doc() { return frame.contentWindow.document; }
+  function q(selector) { return doc().querySelector(selector); }
+  function qa(selector) { return Array.from(doc().querySelectorAll(selector)); }
+  function visible(el) {
+    if (!el) return false;
+    const style = frame.contentWindow.getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    return style.display !== "none" && style.visibility !== "hidden" &&
+      rect.width > 0 && rect.height > 0;
+  }
+  async function run() {
+    await waitFor("mobile remote session loaded", function () {
+      return q("#sessRemoteToggle") &&
+        q('[data-worker="disp-remote-failed"] .er-remote-badge');
+    }, 15000);
+    check("390px workspace has no horizontal overflow with remote host control",
+      doc().documentElement.scrollWidth <= 391 &&
+      q("#sessRemoteToggle").getBoundingClientRect().right <= 391,
+      "scroll=" + doc().documentElement.scrollWidth);
+    const mobileFailure = q('[data-worker="disp-remote-failed"] .sess-worker');
+    check("390px remote failure card shows host badge and structured error",
+      mobileFailure &&
+      /远程 · build/.test(mobileFailure.textContent) &&
+      /remote_worker_failed/.test(mobileFailure.textContent) &&
+      mobileFailure.getBoundingClientRect().right <= 391,
+      mobileFailure ? mobileFailure.textContent.slice(0, 180) : "");
+
+    q("#sessRemoteToggle").click();
+    await waitFor("mobile host panel loaded", function () {
+      return !q("#sessRemoteModal").hidden &&
+        qa(".er-host-row").length >= 4;
+    }, 8000);
+    let modal = q(".er-remote-card-modal").getBoundingClientRect();
+    check("390px host modal fits inside viewport",
+      modal.left >= -1 && modal.right <= 391 &&
+      modal.top >= -1 && modal.bottom <= 845 &&
+      doc().documentElement.scrollWidth <= 391,
+      JSON.stringify({ left: modal.left, right: modal.right,
+                       top: modal.top, bottom: modal.bottom }));
+    let controls = qa(
+      "#sessRemoteModal button, #sessRemoteModal input, #sessRemoteModal select, #sessRemoteModal textarea")
+      .filter(visible);
+    let overflow = controls.filter(function (el) {
+      const rect = el.getBoundingClientRect();
+      return rect.left < -1 || rect.right > 391;
+    });
+    check("390px host tab controls stay inside viewport",
+      overflow.length === 0, "overflow=" + overflow.length);
+
+    const tabs = ["pairing", "setups", "dispatch"];
+    for (let i = 0; i < tabs.length; i += 1) {
+      const name = tabs[i];
+      q('[data-er-remote-tab="' + name + '"]').click();
+      await waitFor("mobile " + name + " tab visible", function () {
+        return !q('[data-er-remote-panel="' + name + '"]').hidden;
+      }, 4000);
+      await wait(80);
+      modal = q(".er-remote-card-modal").getBoundingClientRect();
+      controls = qa(
+        '#sessRemoteModal [data-er-remote-panel="' + name + '"] button, ' +
+        '#sessRemoteModal [data-er-remote-panel="' + name + '"] input, ' +
+        '#sessRemoteModal [data-er-remote-panel="' + name + '"] select, ' +
+        '#sessRemoteModal [data-er-remote-panel="' + name + '"] textarea')
+        .filter(visible);
+      overflow = controls.filter(function (el) {
+        const rect = el.getBoundingClientRect();
+        const style = frame.contentWindow.getComputedStyle(el);
+        return style.display !== "none" &&
+          (rect.left < -1 || rect.right > 391 || rect.right > modal.right + 1);
+      });
+      const body = q(".er-remote-body");
+      check("390px " + name + " panel fits without horizontal overflow",
+        overflow.length === 0 &&
+        modal.left >= -1 && modal.right <= 391 &&
+        doc().documentElement.scrollWidth <= 391 &&
+        body.scrollWidth <= body.clientWidth + 2,
+        "overflow=" + overflow.length +
+        " body=" + body.scrollWidth + "/" + body.clientWidth +
+        " scroll=" + doc().documentElement.scrollWidth);
+    }
+    q('[data-er-remote-tab="pairing"]').click();
+    await waitFor("mobile pairing panels shown", function () {
+      return !q("#erRemotePanelPairing").hidden &&
+        visible(q("#erPairingGenerate"));
+    }, 4000);
+    check("390px pairing and device sections remain readable and reachable",
+      /配对码/.test(q("#erRemotePanelPairing").textContent) &&
+      /设备审批/.test(q("#erRemotePanelPairing").textContent) &&
+      q("#erRemotePanelPairing").getBoundingClientRect().right <= 391);
+    q("#erPairingGenerate").click();
+    await waitFor("mobile pairing code generated", function () {
+      return q("[data-er-pairing-code]") &&
+        /剩余 \d\d:\d\d/.test(q("#erPairingCountdown").textContent);
+    }, 5000);
+    check("390px pairing code, countdown and mask action remain within viewport",
+      q("[data-er-pairing-code]").getBoundingClientRect().right <= 391 &&
+      q("[data-er-secret-mask]").getBoundingClientRect().right <= 391);
+    q("[data-er-secret-mask]").click();
+    await waitFor("mobile pairing secret masked", function () {
+      return !q("[data-er-pairing-code]") && !!q("[data-er-pairing-masked]");
+    }, 3000);
+    q('[data-er-remote-tab="setups"]').click();
+    await waitFor("mobile setups displayed", function () {
+      return qa("#erSetupsList .er-setup-row").length === 3 &&
+        /succeeded/.test(q("#erSetupsList").textContent);
+    }, 5000);
+    check("390px project setup list shows execution state without overflow",
+      /exit 0/.test(q("#erSetupsList").textContent) &&
+      /failed/.test(q("#erSetupsList").textContent) &&
+      q("#erSetupsList").getBoundingClientRect().right <= 391);
+    q('[data-er-remote-tab="dispatch"]').click();
+    await waitFor("mobile dispatch choices shown", function () {
+      return q('[data-er-dispatch-task-check="task-single"]') &&
+        q("#erDispatchHost option[value='host-build']");
+    }, 5000);
+    q("#erDispatchHost").value = "host-build";
+    q("#erDispatchHost").dispatchEvent(
+      new frame.contentWindow.Event("change", { bubbles: true }));
+    q('[data-er-dispatch-task-check="task-single"]').click();
+    check("390px dispatch host selection and action fit inside viewport",
+      /hostId: host-build/.test(q("#erDispatchHostHint").textContent) &&
+      /environment: build/.test(q("#erDispatchHostHint").textContent) &&
+      !q("#erDispatchSubmit").disabled &&
+      q("#erDispatchSubmit").getBoundingClientRect().right <= 391);
+    q("#sessRemoteModal [data-er-remote-close]").click();
+    check("mobile host panel exits cleanly",
+      q("#sessRemoteModal").hidden);
+  }
+  frame.addEventListener("load", function () {
+    setTimeout(function () {
+      run().catch(function (err) {
+        check("uncaught browser exception", false,
+          (err && err.stack) || String(err));
+      });
+    }, 80);
+  }, { once: true });
+  frame.src = "/work.html?run=run-ui";
+})();
+</script></body></html>'''
+
+
+def real_bridge_remote_ui_driver_html():
+    return r'''<!doctype html>
+<html><head><meta charset="utf-8"><title>AO real bridge remote UI check</title>
+<style>
+body{margin:14px;background:#111;color:#ddd;font:12px/1.5 ui-monospace,Menlo,monospace}
+iframe{position:fixed;left:-5000px;top:0;width:1440px;height:1000px;border:0}
+pre{white-space:pre-wrap}
+</style></head>
+<body data-result="running"><pre id="out">running...</pre><iframe id="f"></iframe>
+<script>
+(function () {
+  "use strict";
+  const frame = document.getElementById("f");
+  const out = document.getElementById("out");
+  const lines = [];
+  let failed = 0;
+  function check(name, ok, detail) {
+    lines.push((ok ? "PASS" : "FAIL") + "  " + name + (detail ? "  " + detail : ""));
+    if (!ok) failed += 1;
+    render();
+  }
+  function render() {
+    out.textContent = lines.join("\n") + "\n\n" +
+      (failed ? "FAILED: " + failed : "ALL CHECKS PASS");
+    document.body.dataset.result = failed ? "fail" : "pass";
+    document.title = failed ? "FAIL" : "PASS";
+  }
+  function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  async function waitFor(label, test, timeout) {
+    const end = Date.now() + (timeout || 10000);
+    let last = null;
+    while (Date.now() < end) {
+      try { const value = test(); if (value) return value; } catch (err) { last = err; }
+      await wait(40);
+    }
+    throw new Error("timeout " + label + (last ? " :: " + last.message : ""));
+  }
+  function doc() { return frame.contentWindow.document; }
+  function q(selector) { return doc().querySelector(selector); }
+  function qa(selector) { return Array.from(doc().querySelectorAll(selector)); }
+  function click(selector) {
+    const el = typeof selector === "string" ? q(selector) : selector;
+    if (!el) throw new Error("missing click target: " + selector);
+    el.click();
+    return el;
+  }
+  function setValue(el, value) {
+    if (!el) throw new Error("missing input");
+    el.value = value;
+    el.dispatchEvent(new frame.contentWindow.Event("input", { bubbles: true }));
+    el.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
+  }
+  function storageText() {
+    const parts = [];
+    for (let i = 0; i < frame.contentWindow.localStorage.length; i += 1) {
+      const key = frame.contentWindow.localStorage.key(i);
+      parts.push(key + "=" + frame.contentWindow.localStorage.getItem(key));
+    }
+    return parts.join("\n");
+  }
+  async function bridgeApi(path, options) {
+    const base = frame.contentWindow.localStorage.getItem("agent-office.bridge-url");
+    const token = frame.contentWindow.AGENT_OFFICE_SESSION;
+    const opts = options || {};
+    const response = await fetch(base + path, {
+      method: opts.method || "GET",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Agent-Office-Session": token
+      },
+      body: opts.body,
+      cache: "no-store"
+    });
+    let data = {};
+    try { data = await response.json(); } catch (err) {}
+    if (!response.ok) {
+      throw new Error((data.code || response.status) + " " + (data.error || ""));
+    }
+    return data;
+  }
+  async function run() {
+    await waitFor("real bridge session ready", function () {
+      return q("#sessRemoteToggle") &&
+        typeof frame.contentWindow.AGENT_OFFICE_SESSION === "string" &&
+        !!frame.contentWindow.localStorage.getItem("agent-office.bridge-url");
+    }, 15000);
+    const workspaceData = await bridgeApi("/code/workspaces", {
+      method: "POST",
+      body: JSON.stringify({
+        path: window.__TEST_REPO__,
+        name: "Real Bridge Project"
+      })
+    });
+    const workspaceId = workspaceData.workspace.id;
+
+    click("#sessRemoteToggle");
+    await waitFor("real hosts and config loaded", function () {
+      return !q("#sessRemoteModal").hidden &&
+        qa(".er-host-row").length >= 1 &&
+        /This machine/.test(q("#erHostsList").textContent) &&
+        !q("#erRemoteRefresh").disabled;
+    }, 10000);
+    check("real bridge returns the built-in local host through /hosts UI",
+      q('[data-er-host-row="local"]') &&
+      q('[data-er-host-row="local"]').getAttribute("data-host-status") === "online");
+
+    setValue(q("#erServerName"), "Real Bridge Host");
+    setValue(q("#erServerEnvironment"), "real-ui");
+    click("#erServerEnabled");
+    click("#erServerSave");
+    check("real /remote/config save shows immediate busy state",
+      q("#erServerSave").disabled &&
+      /保存中/.test(q("#erServerSave").textContent));
+    await waitFor("real pairing server enabled", function () {
+      return /已开启/.test(q("#erServerState").textContent) &&
+        !q("#erServerNotice").hidden;
+    }, 10000);
+
+    click('[data-er-remote-tab="pairing"]');
+    click("#erPairingGenerate");
+    check("real pairing code generation shows immediate busy state",
+      q("#erPairingGenerate").disabled &&
+      /生成中/.test(q("#erPairingGenerate").textContent));
+    await waitFor("real pairing code displayed", function () {
+      const code = q("[data-er-pairing-code]");
+      return code && /^ao_pair_/.test(code.textContent) &&
+        /剩余 \d\d:\d\d/.test(q("#erPairingCountdown").textContent);
+    }, 10000);
+    const code = q("[data-er-pairing-code]").textContent;
+    check("real pairing code is displayed with countdown but not persisted",
+      /^ao_pair_/.test(code) &&
+      storageText().indexOf(code) < 0 &&
+      JSON.stringify(frame.contentWindow.__agentOfficeSessionUi.remoteUi)
+        .indexOf(code) < 0);
+
+    const claim = await bridgeApi("/remote/pair/claim", {
+      method: "POST",
+      body: JSON.stringify({
+        code: code,
+        deviceName: "Real Bridge Laptop",
+        requestedScope: "supervised"
+      })
+    });
+    check("real bridge accepts one-time pairing code and creates pending device",
+      claim.status === "pending" && /^device-/.test(claim.deviceId || ""));
+    claim.pollToken = "";
+    click("[data-er-secret-mask]");
+    check("real pairing secret can be cleared immediately after use",
+      !q("[data-er-pairing-code]") && !!q("[data-er-pairing-masked]"));
+
+    click("#erDevicesRefresh");
+    await waitFor("real pending device visible", function () {
+      return /Real Bridge Laptop/.test(q("#erDevicesPending").textContent) &&
+        !!q('#erDevicesPending [data-er-device-row]');
+    }, 10000);
+    const pendingRow = q('#erDevicesPending [data-er-device-row]');
+    setValue(pendingRow.querySelector("[data-er-device-scope]"), "supervised");
+    click(pendingRow.querySelector("[data-er-device-approve]"));
+    await waitFor("real device approved through UI", function () {
+      return /Real Bridge Laptop/.test(q("#erDevicesApproved").textContent);
+    }, 10000);
+    check("real device approval persists pending to approved transition",
+      /Real Bridge Laptop/.test(q("#erDevicesApproved").textContent) &&
+      /supervised/.test(q("#erDevicesApproved").textContent));
+
+    click(q('#erDevicesApproved [data-er-device-row] [data-er-device-revoke]'));
+    click(q('#erDevicesApproved [data-er-device-row] [data-er-device-revoke]'));
+    await waitFor("real device revoked through UI", function () {
+      return !q("#erDevicesRevokedWrap").hidden &&
+        /Real Bridge Laptop/.test(q("#erDevicesRevoked").textContent);
+    }, 10000);
+    check("real device revoke removes approved access and records revoked status",
+      !/Real Bridge Laptop/.test(q("#erDevicesApproved").textContent) &&
+      /Real Bridge Laptop/.test(q("#erDevicesRevoked").textContent));
+
+    click('[data-er-remote-tab="setups"]');
+    await waitFor("real project loaded for setups", function () {
+      return q("#erSetupProject").value === workspaceId &&
+        !q("#erSetupsList").textContent.includes("正在读取");
+    }, 10000);
+    setValue(q("#erSetupHost"), "local");
+    setValue(q("#erSetupMode"), "run");
+    setValue(q("#erSetupCommand"), "printf real-setup");
+    setValue(q("#erSetupPath"), window.__TEST_REPO__);
+    click("#erSetupSave");
+    check("real project setup save shows immediate busy state",
+      q("#erSetupSave").disabled &&
+      /保存中/.test(q("#erSetupSave").textContent));
+    await waitFor("real project setup visible", function () {
+      return /printf real-setup/.test(q("#erSetupsList").textContent) &&
+        /Real Bridge Project|ws-/.test(q("#erSetupSummary").textContent);
+    }, 10000);
+    const setupData = await bridgeApi(
+      "/projects/" + encodeURIComponent(workspaceId) + "/setups");
+    check("real bridge persists project setup for project and host",
+      Array.isArray(setupData.setups) &&
+      setupData.setups.some(function (row) {
+        return row.hostId === "local" &&
+          row.command === "printf real-setup" &&
+          row.path === window.__TEST_REPO__;
+      }));
+
+    click("#sessRemoteModal [data-er-remote-close]");
+    check("closing real host panel clears pairing code from page state",
+      q("#sessRemoteModal").hidden &&
+      storageText().indexOf(code) < 0 &&
+      doc().body.textContent.indexOf(code) < 0);
+  }
+  frame.addEventListener("load", function () {
+    setTimeout(function () {
+      run().catch(function (err) {
+        check("uncaught browser exception", false,
+          (err && err.stack) || String(err));
+      });
+    }, 80);
+  }, { once: true });
+  frame.src = "/work.html";
+})();
+</script></body></html>'''
+
+
+class RealBridgeRemoteUiHandler(SimpleHTTPRequestHandler):
+    """Static work.html fixture wired to a real temporary bridge."""
+
+    bridge_base = ""
+    session_token = ""
+    repo_path = ""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(ROOT), **kwargs)
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _html(self, raw):
+        body = raw.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/__real_bridge_driver.html":
+            raw = real_bridge_remote_ui_driver_html()
+            inject = ("<script>window.__TEST_REPO__ = %s;</script>\n" %
+                      json.dumps(self.repo_path))
+            self._html(raw.replace("</head>", inject + "</head>", 1))
+            return
+        if path == "/work.html":
+            raw = read_work_html()
+            inject = (
+                "<script>try{localStorage.setItem("
+                "'agent-office.bridge-url', %s);}catch(e){} "
+                "window.AGENT_OFFICE_SESSION = %s;</script>\n" %
+                (json.dumps(self.bridge_base), json.dumps(self.session_token))
+            )
+            self._html(raw.replace("</head>", inject + "</head>", 1))
+            return
+        super().do_GET()
+
+
+def _free_local_port():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+    finally:
+        sock.close()
+
+
+def remote_hosts_fixture_state():
+    return {
+        "runs": [{
+            "id": "run-ui", "objective": "验证远程主机、配对审批与 Worker 放置",
+            "workspaceId": "ws-1", "permissionMode": "auto", "mode": "coordinator",
+            "coordinatorAgent": "Claude", "coordinatorStatus": "idle",
+            "coordinatorCmd": "fake-coord", "agentName": "worker", "auto": False,
+            "status": "running", "taskCount": 6, "doneCount": 0, "activeCount": 1,
+            "createdAt": "2026-12-15T04:00:00Z", "updatedAt": "2026-12-15T04:01:00Z",
+        }],
+        "messages": [
+            {"id": "m-remote", "type": "user", "subject": "用户",
+             "body": "把 Worker 放到远程主机并保留失败语义。",
+             "createdAt": "2026-12-15T04:00:01Z"},
+            {"id": "m-coord", "type": "coordinator", "subject": "协调者",
+             "body": "已读取主机列表，等待派发。",
+             "createdAt": "2026-12-15T04:00:02Z"},
+        ],
+        "gates": [],
+        "queue": [],
+        "tasks": [
+            {"id": "task-ok", "title": "远程构建已完成", "status": "done",
+             "deps": [], "gateOpen": False},
+            {"id": "task-failed", "title": "远程失败案例", "status": "failed",
+             "deps": [], "gateOpen": False},
+            {"id": "task-running", "title": "远程运行中案例", "status": "dispatched",
+             "deps": [], "gateOpen": False},
+            {"id": "task-single", "title": "单任务远程派发", "status": "pending",
+             "deps": [], "gateOpen": False},
+            {"id": "task-batch-1", "title": "批量任务一", "status": "ready",
+             "deps": [], "gateOpen": False},
+            {"id": "task-batch-2", "title": "批量任务二", "status": "ready",
+             "deps": [], "gateOpen": False},
+        ],
+        "workers": [
+            {
+                "id": "disp-remote-ok", "taskId": "task-ok",
+                "agentName": "Remote Build", "status": "completed",
+                "permissionMode": "auto-edits", "hostId": "host-build",
+                "environment": "build", "transport": "lan", "scope": "supervised",
+                "remoteJobId": "rjob-ok", "remoteRunId": "rrun-ok",
+                "setupStatus": "succeeded", "setupExecuted": True,
+                "hostSetupApplied": True, "codeRunId": "", "branch": "ao/remote-ok",
+                "diffStat": "+3 -1",
+                "events": [{"kind": "text", "text": "远程构建成功。"}],
+            },
+            {
+                "id": "disp-remote-failed", "taskId": "task-failed",
+                "agentName": "Remote Failure", "status": "failed",
+                "permissionMode": "auto-edits", "hostId": "host-build",
+                "environment": "build", "transport": "lan", "scope": "supervised",
+                "remoteJobId": "rjob-fail", "remoteRunId": "rrun-fail",
+                "setupStatus": "succeeded", "setupExecuted": True,
+                "hostSetupApplied": True, "codeRunId": "", "branch": "ao/remote-fail",
+                "failedStage": "remote_worker",
+                "error": "remote command exited with code 9",
+                "errorDetails": {
+                    "code": "remote_worker_failed",
+                    "failedStage": "remote_worker",
+                    "retryable": False, "automaticRetry": False,
+                    "retryPolicy": "never", "setupExitCode": 0,
+                },
+                "events": [{"kind": "text", "text": "远程失败输出。"}],
+            },
+            {
+                "id": "disp-remote-running", "taskId": "task-running",
+                "agentName": "Remote Stop", "status": "running",
+                "permissionMode": "auto-edits", "hostId": "host-build",
+                "environment": "build", "transport": "lan", "scope": "supervised",
+                "remoteJobId": "rjob-run", "remoteRunId": "rrun-run",
+                "setupStatus": "running", "setupExecuted": False,
+                "hostSetupApplied": True, "codeRunId": "", "branch": "ao/remote-run",
+                "events": [{"kind": "text", "text": "sleeping on remote"}],
+            },
+        ],
+        "code_runs": {},
+        "workspaces": [{
+            "id": "ws-1", "name": "Remote Demo", "path": "/tmp/remote-demo",
+        }],
+        "hosts": [
+            {
+                "id": "local", "name": "This machine", "environment": "local",
+                "kind": "local", "transport": "local", "endpoint": "local://bridge",
+                "status": "online", "scope": "full", "authorized": True,
+                "isLocal": True, "enabled": True, "lastSeenAt": "",
+                "lastCheckedAt": "", "lastError": "",
+            },
+            {
+                "id": "host-build", "name": "Build Mac", "environment": "build",
+                "kind": "paired", "transport": "lan", "endpoint": "http://127.0.0.1:8791",
+                "status": "online", "scope": "supervised", "authorized": True,
+                "isLocal": False, "enabled": True,
+                "sessionToken": "ao_sess_ui_leak_test_1234567890",
+                "lastSeenAt": "2026-12-15T04:00:45Z",
+                "lastCheckedAt": "2026-12-15T04:00:46Z", "lastError": "",
+            },
+            {
+                "id": "host-edge", "name": "Edge Box", "environment": "edge",
+                "kind": "paired", "transport": "tailscale",
+                "endpoint": "http://100.64.0.10:8787", "status": "offline",
+                "scope": "read", "authorized": True, "isLocal": False,
+                "enabled": True, "lastSeenAt": "2026-12-15T03:40:00Z",
+                "lastCheckedAt": "2026-12-15T04:00:50Z",
+                "lastError": "remote_host_unreachable",
+            },
+            {
+                "id": "host-remove", "name": "Lab Mini", "environment": "lab",
+                "kind": "paired", "transport": "tailscale",
+                "endpoint": "http://100.64.0.11:8787", "status": "online",
+                "scope": "supervised", "authorized": True, "isLocal": False,
+                "enabled": True, "lastSeenAt": "2026-12-15T03:59:00Z",
+                "lastCheckedAt": "2026-12-15T04:00:40Z", "lastError": "",
+            },
+        ],
+        "remote_server": {
+            "enabled": False, "hostId": "host-swift-ui", "name": "",
+            "environment": "", "transports": [], "pairingEnabled": False,
+            "createdAt": "2026-12-15T03:00:00Z", "updatedAt": "2026-12-15T03:00:00Z",
+        },
+        "devices": [
+            {
+                "id": "device-pending-1", "name": "Laptop", "status": "pending",
+                "requestedScope": "supervised",
+                "allowedScopes": ["read", "supervised", "full"],
+                "pollToken": "ao_poll_ui_leak_test_1234567890",
+                "grantedScope": "", "createdAt": "2026-12-15T04:01:00Z",
+                "updatedAt": "2026-12-15T04:01:00Z", "approvedAt": "",
+                "revokedAt": "", "claimExpiresAt": "2026-12-15T04:16:00Z",
+            },
+            {
+                "id": "device-pending-2", "name": "Tablet", "status": "pending",
+                "requestedScope": "read", "allowedScopes": ["read", "supervised"],
+                "grantedScope": "", "createdAt": "2026-12-15T04:01:10Z",
+                "updatedAt": "2026-12-15T04:01:10Z", "approvedAt": "",
+                "revokedAt": "", "claimExpiresAt": "2026-12-15T04:16:10Z",
+            },
+            {
+                "id": "device-approved-1", "name": "Studio Mac", "status": "approved",
+                "requestedScope": "full", "allowedScopes": ["read", "supervised", "full"],
+                "grantedScope": "full", "createdAt": "2026-12-15T03:30:00Z",
+                "updatedAt": "2026-12-15T03:30:05Z",
+                "approvedAt": "2026-12-15T03:30:05Z", "revokedAt": "",
+                "claimExpiresAt": "2026-12-15T03:45:00Z",
+            },
+            {
+                "id": "device-approved-2", "name": "Phone", "status": "approved",
+                "requestedScope": "read", "allowedScopes": ["read", "supervised"],
+                "grantedScope": "read", "createdAt": "2026-12-15T03:32:00Z",
+                "updatedAt": "2026-12-15T03:32:05Z",
+                "approvedAt": "2026-12-15T03:32:05Z", "revokedAt": "",
+                "claimExpiresAt": "2026-12-15T03:47:00Z",
+            },
+        ],
+        "setups": [
+            {
+                "projectId": "ws-1", "hostId": "host-build", "hostName": "Build Mac",
+                "environment": "build", "transport": "lan", "command": "npm ci",
+                "mode": "run", "path": "/srv/app", "enabled": True,
+                "lastRun": {
+                    "dispatchId": "disp-remote-ok", "status": "succeeded",
+                    "executed": True, "reused": False, "exitCode": 0,
+                    "error": "", "output": "installed 42 packages",
+                    "endedAt": "2026-12-15T04:00:40Z",
+                },
+            },
+            {
+                "projectId": "ws-1", "hostId": "host-edge", "hostName": "Edge Box",
+                "environment": "edge", "transport": "tailscale",
+                "command": "npm ci --omit=dev", "mode": "run",
+                "path": "/srv/edge", "enabled": True,
+                "lastRun": {
+                    "dispatchId": "disp-edge-fail", "status": "failed",
+                    "executed": True, "reused": False, "exitCode": 7,
+                    "code": "remote_worker_start_failed",
+                    "error": "setup command exited 7",
+                    "output": "setup failed at dependency step",
+                    "endedAt": "2026-12-15T04:00:30Z",
+                },
+            },
+            {
+                "projectId": "ws-1", "hostId": "local", "hostName": "This machine",
+                "environment": "local", "transport": "local",
+                "command": "python3 -m venv .venv", "mode": "inherit", "path": "",
+                "enabled": True,
+                "lastRun": {
+                    "dispatchId": "disp-local-run", "status": "running",
+                    "executed": False, "reused": False, "exitCode": None,
+                    "error": "", "output": "creating venv…",
+                    "endedAt": "2026-12-15T04:00:55Z",
+                },
+            },
+        ],
+        "config_calls": [],
+        "pairing_calls": [],
+        "device_calls": [],
+        "host_calls": [],
+        "setup_calls": [],
+        "dispatch_calls": [],
+        "group_calls": [],
+        "retry_calls": [],
+        "stop_calls": [],
+        "config_fail_once": True,
+        "setup_fail_once": True,
+        "dispatch_fail_once": True,
+        "stop_fail_once": True,
+        "pairing_attempt": 0,
+        "create_calls": [],
+    }
+
+
+class RemoteHostsMockHandler(SessionUiMockHandler):
+    """Real-browser fixture matching the P3-1a bridge routes and response fields."""
+
+    PAIR_CODES = (
+        "ao_pair_ui_one_1234567890",
+        "ao_pair_ui_two_1234567890",
+    )
+
+    def _transcript(self, run_id):
+        state = self._state()
+        run = next((row for row in state["runs"] if row["id"] == run_id), None)
+        return {
+            "run": copy.deepcopy(run),
+            "tasks": copy.deepcopy(state["tasks"]),
+            "messages": copy.deepcopy(state["messages"]),
+            "gates": copy.deepcopy(state["gates"]),
+            "workers": copy.deepcopy(state["workers"]),
+            "queue": copy.deepcopy(state["queue"]),
+            "messageQueue": copy.deepcopy(state["queue"]),
+            "coordinatorLog": "", "coordinatorThread": "",
+            "coordinatorEvents": [], "coordinatorText": "",
+        }
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        state = self._state()
+        if path == "/__remote_driver.html":
+            self._html(remote_hosts_driver_html())
+            return
+        if path == "/__remote_mobile_driver.html":
+            self._html(remote_hosts_mobile_driver_html())
+            return
+        if path == "/__state":
+            self._json({
+                "config_calls": copy.deepcopy(state["config_calls"]),
+                "pairing_calls": copy.deepcopy(state["pairing_calls"]),
+                "device_calls": copy.deepcopy(state["device_calls"]),
+                "host_calls": copy.deepcopy(state["host_calls"]),
+                "setup_calls": copy.deepcopy(state["setup_calls"]),
+                "dispatch_calls": copy.deepcopy(state["dispatch_calls"]),
+                "group_calls": copy.deepcopy(state["group_calls"]),
+                "retry_calls": copy.deepcopy(state["retry_calls"]),
+                "stop_calls": copy.deepcopy(state["stop_calls"]),
+                "create_calls": copy.deepcopy(state["create_calls"]),
+                "devices": copy.deepcopy(state["devices"]),
+                "hosts": copy.deepcopy(state["hosts"]),
+                "tasks": copy.deepcopy(state["tasks"]),
+            })
+            return
+        if path == "/hosts":
+            time.sleep(0.08)
+            self._json({
+                "ok": True, "hosts": copy.deepcopy(state["hosts"]),
+                "remoteServer": copy.deepcopy(state["remote_server"]),
+                "pendingPairings": [],
+            })
+            return
+        if path == "/remote/config":
+            time.sleep(0.08)
+            self._json({
+                "ok": True, "server": copy.deepcopy(state["remote_server"]),
+                "pendingPairings": [],
+            })
+            return
+        if path == "/remote/devices":
+            self._json({"ok": True, "devices": copy.deepcopy(state["devices"])})
+            return
+        if path == "/projects/ws-1/setups":
+            self._json({
+                "ok": True, "projectId": "ws-1",
+                "setups": copy.deepcopy(state["setups"]),
+            })
+            return
+        if path == "/code/workspaces":
+            self._json({"workspaces": copy.deepcopy(state["workspaces"])})
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        state = self._state()
+        handled = (
+            path in ("/remote/config", "/remote/pairing-codes",
+                     "/projects/ws-1/setups",
+                     "/orchestration/runs/run-ui/start-group") or
+            path.startswith("/remote/devices/") or
+            (path.startswith("/orchestration/tasks/") and
+             path.endswith("/dispatch")) or
+            (path.startswith("/orchestration/dispatches/") and
+             (path.endswith("/retry") or path.endswith("/stop")))
+        )
+        if not handled:
+            super().do_POST()
+            return
+        body = self._body()
+        if path == "/remote/config":
+            state["config_calls"].append(copy.deepcopy(body))
+            time.sleep(0.12)
+            if state["config_fail_once"]:
+                state["config_fail_once"] = False
+                self._json({
+                    "error": (
+                        "remote transport endpoint is not configured; "
+                        "token ao_pair_error_secret_1234567890 rejected"
+                    ),
+                    "code": "remote_transport_config",
+                }, 400)
+                return
+            server = dict(state["remote_server"])
+            server.update({
+                "enabled": bool(body.get("enabled")),
+                "name": body.get("name") or server.get("name") or "",
+                "environment": body.get("environment") or "",
+                "pairingEnabled": bool(body.get("enabled")),
+                "updatedAt": "2026-12-15T04:05:00Z",
+            })
+            if isinstance(body.get("transports"), list):
+                server["transports"] = copy.deepcopy(body["transports"])
+            elif body.get("transport"):
+                server["transports"] = [{
+                    "kind": body.get("transport"),
+                    "endpoint": body.get("endpoint") or "",
+                    "enabled": True, "configured": True,
+                }]
+            state["remote_server"] = server
+            self._json({"ok": True, "server": copy.deepcopy(server)})
+            return
+        if path == "/remote/pairing-codes":
+            state["pairing_calls"].append(copy.deepcopy(body))
+            time.sleep(0.12)
+            attempt = state["pairing_attempt"]
+            state["pairing_attempt"] = attempt + 1
+            code = self.PAIR_CODES[min(attempt, len(self.PAIR_CODES) - 1)]
+            expires = time.time() + (1.5 if attempt == 0 else 300)
+            expires_iso = time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime(expires))
+            self._json({
+                "ok": True,
+                "code": code,
+                "qrPayload": (
+                    "agent-office://pair?hostId=host-swift-ui&name=Pairing+UI+Host"
+                    "&environment=ui-env&transport=lan&endpoint=http%3A%2F%2F127.0.0.1"
+                    "&code=" + code + "&scopes=read%2Csupervised"
+                ),
+                "pairingUri": (
+                    "agent-office://pair?code=" + code +
+                    "&transport=lan&endpoint=http%3A%2F%2F127.0.0.1"
+                ),
+                "transport": "lan",
+                "endpoint": "http://127.0.0.1",
+                "scopes": body.get("allowedScopes") or ["read", "supervised"],
+                "expiresAt": expires_iso,
+                "host": {
+                    "id": "host-swift-ui", "name": "Pairing UI Host",
+                    "environment": "ui-env", "transport": "lan",
+                    "endpoint": "http://127.0.0.1",
+                },
+            })
+            return
+        if path.startswith("/remote/devices/"):
+            parts = [part for part in path.split("/") if part]
+            if len(parts) == 4 and parts[3] in ("approve", "reject", "revoke"):
+                device_id, action = parts[2], parts[3]
+                state["device_calls"].append({
+                    "id": device_id, "action": action,
+                    "body": copy.deepcopy(body),
+                })
+                time.sleep(0.12)
+                device = next((row for row in state["devices"]
+                               if row["id"] == device_id), None)
+                if not device:
+                    self._json({"error": "device not found",
+                                "code": "device_not_found"}, 404)
+                    return
+                if action == "approve":
+                    scope = body.get("scope") or device.get("requestedScope") or "read"
+                    allowed = device.get("allowedScopes") or []
+                    if scope not in allowed or (
+                            {"read": 0, "supervised": 1, "full": 2}.get(scope, -1) >
+                            {"read": 0, "supervised": 1, "full": 2}.get(
+                                device.get("requestedScope"), 0)):
+                        self._json({"error": "scope exceeds pairing request",
+                                    "code": "remote_scope_denied"}, 403)
+                        return
+                    device.update({
+                        "status": "approved", "grantedScope": scope,
+                        "approvedAt": "2026-12-15T04:06:00Z",
+                        "updatedAt": "2026-12-15T04:06:00Z",
+                    })
+                else:
+                    device.update({
+                        "status": "revoked", "revokedAt": "2026-12-15T04:07:00Z",
+                        "updatedAt": "2026-12-15T04:07:00Z",
+                    })
+                self._json({"ok": True, "device": copy.deepcopy(device)})
+                return
+        if path == "/projects/ws-1/setups":
+            state["setup_calls"].append(copy.deepcopy(body))
+            time.sleep(0.12)
+            if state["setup_fail_once"]:
+                state["setup_fail_once"] = False
+                self._json({
+                    "error": "host token scope 'read' cannot write setup",
+                    "code": "remote_scope_denied",
+                }, 403)
+                return
+            host_id = body.get("hostId") or "local"
+            host = next((row for row in state["hosts"]
+                         if row["id"] == host_id), {})
+            previous = next((row for row in state["setups"]
+                             if row["hostId"] == host_id), {})
+            setup = {
+                "projectId": "ws-1", "hostId": host_id,
+                "hostName": host.get("name") or host_id,
+                "environment": host.get("environment") or host_id,
+                "transport": host.get("transport") or "local",
+                "command": body.get("command") or "",
+                "mode": body.get("mode") or "run",
+                "path": body.get("path") or "",
+                "enabled": bool(body.get("enabled", True)),
+                "lastRun": copy.deepcopy(previous.get("lastRun") or {}),
+            }
+            existing = next((i for i, row in enumerate(state["setups"])
+                             if row["hostId"] == host_id), None)
+            if existing is None:
+                state["setups"].append(setup)
+            else:
+                state["setups"][existing] = setup
+            self._json({"ok": True, "setup": copy.deepcopy(setup)}, 201)
+            return
+        if (path.startswith("/orchestration/tasks/") and
+                path.endswith("/dispatch")):
+            task_id = path.split("/")[3]
+            state["dispatch_calls"].append(copy.deepcopy(body))
+            time.sleep(0.12)
+            if task_id == "task-single" and state["dispatch_fail_once"]:
+                state["dispatch_fail_once"] = False
+                self._json({
+                    "error": "remote host is unreachable",
+                    "code": "remote_host_unreachable",
+                    "failedStage": "remote_transport",
+                    "retryable": True, "automaticRetry": False,
+                    "retryPolicy": "manual_only",
+                }, 502)
+                return
+            host_id = body.get("hostId") or "local"
+            environment = body.get("environment") or host_id
+            task = next((row for row in state["tasks"]
+                         if row["id"] == task_id), None)
+            if task:
+                task["status"] = "dispatched"
+            dispatch = {
+                "id": "disp-new-single", "taskId": task_id,
+                "agentName": "worker", "status": "running",
+                "hostId": host_id, "environment": environment,
+                "transport": "local" if host_id == "local" else "lan",
+                "remoteJobId": "" if host_id == "local" else "rjob-new-single",
+                "setupStatus": "not_configured", "codeRunId": "",
+            }
+            self._json({"dispatch": dispatch}, 201)
+            return
+        if path == "/orchestration/runs/run-ui/start-group":
+            state["group_calls"].append(copy.deepcopy(body))
+            time.sleep(0.12)
+            items = body.get("tasks") or []
+            ids = [row.get("taskId") for row in items
+                   if isinstance(row, dict) and row.get("taskId")]
+            results = []
+            for task_id in ids:
+                task = next((row for row in state["tasks"]
+                             if row["id"] == task_id), None)
+                if task:
+                    task["status"] = "dispatched"
+                results.append({
+                    "taskId": task_id, "ok": True, "status": "running",
+                    "dispatch": {
+                        "id": "disp-batch-" + task_id, "taskId": task_id,
+                        "status": "running",
+                        "hostId": body.get("hostId") or "local",
+                        "environment": body.get("environment") or "local",
+                        "remoteJobId": "rjob-batch-" + task_id,
+                    },
+                })
+            self._json({
+                "ok": True, "runId": "run-ui", "concurrency": 4,
+                "requestedCount": len(ids), "acceptedCount": len(ids),
+                "startedCount": len(ids), "queuedCount": 0,
+                "failedCount": 0, "results": results,
+            }, 201)
+            return
+        if (path.startswith("/orchestration/dispatches/") and
+                path.endswith("/retry")):
+            dispatch_id = path.split("/")[3]
+            state["retry_calls"].append(copy.deepcopy(body))
+            time.sleep(0.12)
+            host_id = body.get("hostId") or "host-build"
+            dispatch = {
+                "id": "disp-remote-retried", "taskId": "task-failed",
+                "agentName": "Remote Retry", "status": "running",
+                "attempt": 2, "permissionMode": "auto-edits",
+                "providerId": body.get("providerId") or "",
+                "model": body.get("model") or "",
+                "effort": body.get("effort") or "",
+                "hostId": host_id,
+                "environment": body.get("environment") or host_id,
+                "transport": "local" if host_id == "local" else "lan",
+                "remoteJobId": "" if host_id == "local" else "rjob-retry",
+                "setupStatus": "not_configured", "codeRunId": "",
+                "branch": "ao/remote-retry",
+                "events": [{"kind": "text", "text": "retry started on " + host_id}],
+            }
+            self._json({"dispatch": dispatch}, 201)
+            return
+        if (path.startswith("/orchestration/dispatches/") and
+                path.endswith("/stop")):
+            dispatch_id = path.split("/")[3]
+            state["stop_calls"].append({"dispatchId": dispatch_id})
+            time.sleep(0.12)
+            worker = next((row for row in state["workers"]
+                           if row["id"] == dispatch_id), None)
+            if not worker:
+                self._json({"error": "dispatch not found",
+                            "code": "not_found"}, 404)
+                return
+            if dispatch_id == "disp-remote-running" and state["stop_fail_once"]:
+                state["stop_fail_once"] = False
+                failed = copy.deepcopy(worker)
+                proof = {"confirmed": False, "reason": "stop_unknown",
+                         "remoteJobId": "rjob-run"}
+                failed["stopProof"] = copy.deepcopy(proof)
+                self._json({
+                    "error": "remote stop proof unavailable",
+                    "code": "remote_stop_unconfirmed",
+                    "dispatch": failed, "stopProof": proof,
+                }, 502)
+                return
+            proof = {
+                "confirmed": True, "remote": True,
+                "reason": "remote_stop_confirmed",
+                "remoteJobId": worker.get("remoteJobId") or "",
+                "remoteHostId": worker.get("hostId") or "",
+            }
+            worker.update({
+                "status": "stopped", "stopReason": "stop_requested",
+                "stopProof": copy.deepcopy(proof),
+            })
+            self._json({
+                "dispatch": copy.deepcopy(worker),
+                "stopProof": copy.deepcopy(proof),
+                "cascade": [], "cascadeStopped": [],
+            })
+            return
+        self._json({"error": "not found"}, 404)
+
+    def do_PATCH(self):
+        path = urlparse(self.path).path
+        state = self._state()
+        parts = [part for part in path.split("/") if part]
+        if not (len(parts) == 2 and parts[0] == "hosts"):
+            super().do_PATCH()
+            return
+        body = self._body()
+        if len(parts) == 2 and parts[0] == "hosts":
+            host_id = parts[1]
+            state["host_calls"].append({
+                "method": "PATCH", "id": host_id,
+                "body": copy.deepcopy(body),
+            })
+            time.sleep(0.1)
+            host = next((row for row in state["hosts"]
+                         if row["id"] == host_id), None)
+            if not host:
+                self._json({"error": "host not found",
+                            "code": "host_not_found"}, 404)
+                return
+            if "enabled" in body:
+                host["enabled"] = bool(body.get("enabled"))
+            self._json({"ok": True, "host": copy.deepcopy(host)})
+            return
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        state = self._state()
+        parts = [part for part in path.split("/") if part]
+        if not ((len(parts) == 2 and parts[0] == "hosts") or
+                (len(parts) == 4 and parts[0] == "projects" and
+                 parts[2] == "setups")):
+            super().do_DELETE()
+            return
+        if len(parts) == 2 and parts[0] == "hosts":
+            host_id = parts[1]
+            state["host_calls"].append({"method": "DELETE", "id": host_id})
+            time.sleep(0.1)
+            before = len(state["hosts"])
+            state["hosts"] = [row for row in state["hosts"]
+                              if row["id"] != host_id]
+            if len(state["hosts"]) == before:
+                self._json({"error": "host not found",
+                            "code": "host_not_found"}, 404)
+                return
+            self._json({"ok": True})
+            return
+        if (len(parts) == 4 and parts[0] == "projects" and
+                parts[2] == "setups"):
+            host_id = parts[3]
+            state["setup_calls"].append({
+                "delete": True, "hostId": host_id,
+            })
+            state["setups"] = [row for row in state["setups"]
+                               if row["hostId"] != host_id]
+            self._json({"ok": True})
+            return
+
+
 def render_with_browser(url, wait_ms=12000):
     """Prefer crshot; fall back to the same bare headless shell with no-zygote."""
     if CRSHOT.exists():
@@ -3877,6 +5497,232 @@ class SessionUiTest(unittest.TestCase):
         report = html.unescape(match.group(1))
         self.assertIn('data-result="pass"', dom, report)
         self.assertIn("ALL CHECKS PASS", report, report)
+
+
+class RemoteHostsSessionUiTest(unittest.TestCase):
+    def test_remote_hosts_ui_contract(self):
+        html = read_work_html()
+        for needle in (
+            'id="sessRemoteToggle"', 'id="sessRemoteModal"',
+            'id="erRemoteTabHosts"', 'id="erRemoteTabPairing"',
+            'id="erRemoteTabSetups"', 'id="erRemoteTabDispatch"',
+            'id="sessNewHost"', 'id="sessRetryHost"',
+            'id="erHostsList"', 'id="erServerEnabled"',
+            'id="erPairingGenerate"', 'id="erPairingIssue"',
+            'id="erDevicesPending"', 'id="erDevicesApproved"',
+            'id="erSetupsList"', 'id="erSetupForm"',
+            'id="erDispatchHost"', 'id="erDispatchTasks"',
+            'id="erDispatchSubmit"', 'data-er-secret-mask',
+            'data-er-pairing-code', 'data-er-pairing-payload',
+            'data-er-device-approve', 'data-er-device-reject',
+            'data-er-device-revoke', 'data-er-host-toggle',
+            'data-er-host-remove',
+            '/hosts', '/remote/config', '/remote/pairing-codes',
+            '/remote/devices/', '/projects/', '/setups',
+            '/start-group', '/dispatch', '/retry',
+            'hostId', 'environment', 'remoteJobId', 'setupStatus',
+            'failedStage', 'errorDetails', 'retryPolicy', 'automaticRetry',
+            'stopProof', 'data-er-remote-stop',
+            'data-er-remote-error', 'data-er-remote-detail',
+            'secretIssue', 'wipeSecretIssue', 'cleanPublic',
+            '@media (max-width: 760px)', 'er-remote-card-modal',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, html)
+        script_start = html.index('<script id="sessRemoteHostsUiScript">')
+        remote_script = html[script_start:]
+        for code in (
+            "host_not_found", "remote_host_unreachable",
+            "remote_scope_denied", "remote_session_revoked",
+            "remote_project_invalid", "remote_worker_start_failed",
+            "remote_worker_failed", "pairing_code_expired",
+            "pairing_code_used", "pairing_code_invalid",
+            "remote_disabled", "remote_host_offline",
+        ):
+            with self.subTest(code=code):
+                self.assertIn(code + ":", remote_script)
+        self.assertNotIn("localStorage.setItem", remote_script)
+        self.assertNotIn("sessionStorage", remote_script)
+        self.assertNotIn("console.", remote_script)
+        self.assertIn(
+            'textContent = secretIssue.code', remote_script)
+        self.assertIn(
+            'textContent = secretIssue.qrPayload', remote_script)
+        self.assertIn(
+            'payload.hostId = placement.hostId', remote_script)
+        self.assertIn(
+            'payload.environment = placement.environment', remote_script)
+        self.assertIn(
+            'tasks: selected.map(function (taskId) { return { taskId: taskId }; })',
+            remote_script)
+        self.assertIn('hostId: placement.hostId', remote_script)
+        self.assertIn('environment: placement.environment', remote_script)
+        self.assertIn('默认沿用原主机，避免远程失败静默改跑本机', remote_script)
+        self.assertIn('未在本机回退执行', remote_script)
+        self.assertIn('远程执行已完成；结果未静默改写到本机', remote_script)
+        self.assertIn('停止已确认', remote_script)
+        self.assertIn('停止未确认', remote_script)
+
+    def _run_driver(self, driver_path, state, wait_ms):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), RemoteHostsMockHandler)
+        server.ui_state = state
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = "http://127.0.0.1:%d%s" % (
+                server.server_address[1], driver_path)
+            dom = render_with_browser(url, wait_ms=wait_ms)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+        if not dom.strip():
+            self.skipTest("headless browser unavailable in this environment")
+        match = re.search(r'<pre id="out">(.*?)</pre>', dom, re.S)
+        self.assertIsNotNone(match, "browser driver output missing")
+        report = html.unescape(match.group(1))
+        self.assertIn('data-result="pass"', dom, report)
+        self.assertIn("ALL CHECKS PASS", report, report)
+
+    def test_real_browser_remote_hosts_pairing_setup_dispatch_flow(self):
+        self._run_driver(
+            "/__remote_driver.html",
+            remote_hosts_fixture_state(),
+            wait_ms=36000,
+        )
+
+    def test_real_browser_mobile_remote_hosts_layout(self):
+        self._run_driver(
+            "/__remote_mobile_driver.html",
+            remote_hosts_fixture_state(),
+            wait_ms=24000,
+        )
+
+    def test_real_bridge_remote_hosts_pairing_and_setup_ui(self):
+        bridge_proc = None
+        ui_server = None
+        tmp_obj = tempfile.TemporaryDirectory(prefix="ao-real-remote-ui-")
+        self.addCleanup(tmp_obj.cleanup)
+        root = Path(tmp_obj.name)
+        state = root / "state"
+        state.mkdir()
+        (state / "providers.json").write_text("{}", encoding="utf-8")
+        repo = root / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "config", "user.email",
+             "ui@example.test"], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "config", "user.name",
+             "Remote UI Test"], check=True)
+        (repo / "README.md").write_text("base\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "commit", "-qm", "base"], check=True)
+
+        bridge_port = _free_local_port()
+        bridge_base = "http://127.0.0.1:%d" % bridge_port
+        bridge_log = root / "bridge.log"
+        log_handle = bridge_log.open("wb")
+        env = dict(os.environ)
+        env.update({
+            "BRIDGE_STATE_DIR": str(state),
+            "BRIDGE_STATE": str(state / "bridge-state.json"),
+            "BRIDGE_PROVIDERS": str(state / "providers.json"),
+            "AGENT_OFFICE_REMOTE_ENABLED": "0",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        })
+        bridge_proc = subprocess.Popen(
+            [sys.executable, "-I", str(ROOT / "bridge.py"),
+             "--port", str(bridge_port)],
+            cwd=str(root), env=env, stdout=log_handle,
+            stderr=subprocess.STDOUT,
+        )
+
+        def stop_temporary_bridge():
+            if bridge_proc.poll() is None:
+                bridge_proc.terminate()
+                try:
+                    bridge_proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    bridge_proc.kill()
+                    bridge_proc.wait(timeout=5)
+            if not log_handle.closed:
+                log_handle.close()
+
+        self.addCleanup(stop_temporary_bridge)
+        ready = False
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if bridge_proc.poll() is not None:
+                break
+            try:
+                with urllib.request.urlopen(
+                        bridge_base + "/health", timeout=2) as response:
+                    if response.status == 200:
+                        ready = True
+                        break
+            except Exception:
+                pass
+            time.sleep(0.1)
+        if not ready:
+            log_handle.flush()
+            detail = bridge_log.read_text("utf-8", "replace")[-2000:]
+            bridge_proc.kill()
+            bridge_proc.wait(timeout=5)
+            log_handle.close()
+            self.fail("temporary bridge did not start:\n" + detail)
+        token = (state / "browser-session.token").read_text(
+            encoding="utf-8").strip()
+        self.assertTrue(token)
+
+        class Handler(RealBridgeRemoteUiHandler):
+            pass
+
+        Handler.bridge_base = bridge_base
+        Handler.session_token = token
+        Handler.repo_path = str(repo)
+        for ui_port in (5173, 5174):
+            try:
+                ui_server = ThreadingHTTPServer(("127.0.0.1", ui_port), Handler)
+                break
+            except OSError:
+                ui_server = None
+        if ui_server is None:
+            self.skipTest("ports 5173/5174 unavailable for real-bridge UI test")
+        ui_thread = threading.Thread(target=ui_server.serve_forever, daemon=True)
+        ui_thread.start()
+        try:
+            url = "http://127.0.0.1:%d/__real_bridge_driver.html" % (
+                ui_server.server_address[1])
+            dom = render_with_browser(url, wait_ms=36000)
+        finally:
+            ui_server.shutdown()
+            ui_server.server_close()
+            ui_thread.join(timeout=3)
+            if bridge_proc.poll() is None:
+                bridge_proc.terminate()
+                try:
+                    bridge_proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    bridge_proc.kill()
+                    bridge_proc.wait(timeout=5)
+            log_handle.close()
+        if not dom.strip():
+            self.skipTest("headless browser unavailable in this environment")
+        match = re.search(r'<pre id="out">(.*?)</pre>', dom, re.S)
+        self.assertIsNotNone(match, "browser driver output missing")
+        report = html.unescape(match.group(1))
+        self.assertIn('data-result="pass"', dom, report)
+        self.assertIn("ALL CHECKS PASS", report, report)
+        remote_state = state / "remote-hosts.json"
+        if remote_state.exists():
+            persisted = remote_state.read_text("utf-8")
+            self.assertNotRegex(
+                persisted, r"ao_pair_[A-Za-z0-9_-]{8,}",
+                "pairing code must only be persisted as a hash")
+            self.assertIn("codeHash", persisted)
 
 
 if __name__ == "__main__":
