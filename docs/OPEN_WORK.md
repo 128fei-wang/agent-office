@@ -6,7 +6,7 @@ Direction: distill Orca's working model, not its surface.
 
 Keep Agent Office's differentiators: local-first, approval/evidence/handoff, zero-build UI.
 
-**2026-12-15 定稿开发总计划：见 [docs/DEVELOPMENT_PLAN_P1_P4.md](DEVELOPMENT_PLAN_P1_P4.md)（P1 闭环做实 → P2 上生产力/单机对标 Orca → P3 全量对齐 + T3 差异化 → P4 完整产品化）；逐项差距证据见 [docs/ORCA_ORCHESTRATION_GAP.md](ORCA_ORCHESTRATION_GAP.md)。**
+**2026-12-15 定稿开发总计划（v1.71.5 后修订）：见 [docs/DEVELOPMENT_PLAN_P1_P4.md](DEVELOPMENT_PLAN_P1_P4.md)（P1 闭环做实 → P2 上生产力/单机对标 Orca → P3 全量对齐 + T3 差异化 → P4 完整产品化）；§0.1 新增入口纪律与防走偏规则，§0.2/§4 记录真实交付与 P2 剩余项；逐项差距证据见 [docs/ORCA_ORCHESTRATION_GAP.md](ORCA_ORCHESTRATION_GAP.md)。**
 
 | Lane | Owner | Status | Scope | Acceptance |
 |---|---|---|---|---|
@@ -19,6 +19,8 @@ Keep Agent Office's differentiators: local-first, approval/evidence/handoff, zer
 | G. Coordinator-driven runs | Claude | **1.70.0** | Orca model: coordinator command + token, `scripts/orchctl.py`, wake queue, coordinator thread UI, dynamic tasks, follow-up after finish, retry/stop wake-ups | zero pre-made tasks; coordinator CLI loop E2E; real Claude+Codex run; no auto-scheduler in coordinator mode |
 | H. P1 coordinator reliability | Claude + Codex (dogfood) | **1.71.0** | Durable coordinator event queue + thread summary + boot recovery; request-id idempotency; finish guard + task-cancel; worker /ask long-poll + gate-create/list/resolve + board gate cards; verified stop / stop_unknown; retry attempt chain + 3-failure circuit breaker; worker-list/show; real default-worker callback channels | real Claude+Codex ask/tool/gate run; crash-recovery and ask-loop bridge tests; 352 Python tests, 44 browser pages, 3/3 S1–S9 gate |
 | I. Orca-style session workspace | Claude | **1.71.1** | Three-pane session.html (runs sidebar, live transcript tool/worker/gate stream, composer/statusbar, worktree file tree); transcript endpoint; main nav + dev-session selftest | real run screenshot matches Orca-style layout; 354 Python tests, 45 browser pages, 3/3 S1–S9 gate |
+| J. P2 worker follow-up/steer + task API | Claude | **1.71.4** | send follow-up/interrupt, worker-read cursor + observation, task-update/ready/brief/request-show/run-current, concurrency limit | bridge follow-up E2E; 359 Python tests, 45 browser pages, 3/3 gate |
+| K. Canonical Orca workspace entry | Claude | **1.71.5** | work.html itself is the Orca-style three-pane session workspace; old kanban moved to board.html; session.html redirect; new-run modal inside workspace | screenshot of work.html + dev-session modal selftest; 359 Python tests, 45 browser pages, 3/3 gate |
 
 ## Rules for parallel work
 

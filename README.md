@@ -954,7 +954,7 @@ open http://127.0.0.1:5173/dev-check.html
 
 `dev-ai-setup.html`、`dev-mission-live.html` 和 `dev-demo-mode.html` 会验证 3 步 AI 接入、首页 MISSION LIVE、演示关闭 / 真实 Agent 模式、真实任务看板和恢复演示。`dev-onboarding.html` 会验证首次使用指南、3 个主步骤、示例任务和本机 AI 起步。`dev-activity.html` 会验证任务进度到角色进度条、完成后庆祝自动回到日常活动，以及「新一轮」重置。
 
-当前 359 个 Python 测试（bridge 集成、更新器、任务工作台、上下文、交付验证、证据回执、沙箱执行器、成本与 MCP 签名、品牌安装面、文件格式修复与生成前端、真实模式本机 AI 兜底、ClawChat 迁移与本机代答、代码工作区 worktree/diff/commit/push、内置模型工具循环、Orca 三栏工作台、群聊/私聊与附件/引用/审批/置顶/消息搜索/群管理/跨群搜索/消息编辑与墓碑删除/emoji 回应、单一工作台入口与真实 bridge 端到端、自定义 Agent/模板/导入导出、群公告/回复模式、多终端 PTY 与 worktree 文件树）；其中浏览器相关用例会使用本机 Chrome，1 个环境相关测试按条件跳过：
+当前 360 个 Python 测试（bridge 集成、更新器、任务工作台、上下文、交付验证、证据回执、沙箱执行器、成本与 MCP 签名、品牌安装面、文件格式修复与生成前端、真实模式本机 AI 兜底、ClawChat 迁移与本机代答、代码工作区 worktree/diff/commit/push、内置模型工具循环、Orca 三栏工作台、群聊/私聊与附件/引用/审批/置顶/消息搜索/群管理/跨群搜索/消息编辑与墓碑删除/emoji 回应、单一工作台入口与真实 bridge 端到端、自定义 Agent/模板/导入导出、群公告/回复模式、多终端 PTY 与 worktree 文件树）；其中浏览器相关用例会使用本机 Chrome，1 个环境相关测试按条件跳过：
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -972,7 +972,7 @@ python3 scripts/browser_suite.py --smoke --jobs 2
 
 ## 全局功能测试（给其他 agent / CI）
 
-一条命令跑完仓库检查、359 个 Python 测试、前端 JS 语法和真实浏览器自检（含星环）：
+一条命令跑完仓库检查、360 个 Python 测试、前端 JS 语法和真实浏览器自检（含星环）：
 
 ```bash
 bash scripts/global-check.sh

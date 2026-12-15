@@ -1,4 +1,4 @@
-# Agent Office 开发总计划 P1–P4（2026-12-15 定稿）
+# Agent Office 开发总计划 P1–P4（2026-12-15 定稿，v1.71.5 后修订）
 
 ## 0. 意见统一：方向与边界
 
@@ -13,6 +13,41 @@
 - 每个阶段结束必须通过 S1–S9 门禁 3 轮、完整 Python + 浏览器回归、至少一条真实本机 Claude+Codex 运行；没有证据的功能不算完成。
 
 对照证据：Orca 1.4.299 的官方 `orca skills get orchestration` 全文、7 个 reference 和全部 `orca orchestration <cmd> --help`；T3 Code 官方 docs（README、composer、subagents、workflows、source-control、diffs、permission-modes、portable-handoffs、remote-access、outside-agents、snap-shot、cli）。详细差距矩阵见 `docs/ORCA_ORCHESTRATION_GAP.md`。
+
+---
+
+## 0.1 2026-12-15 修订：为什么会走偏，以及硬性防走偏规则
+
+### 走偏记录（不掩盖）
+
+- v1.71.0 之后做 Orca 风格界面时，我把新工作区做成了一个**独立页面 `session.html`**，却没有替换用户实际从「任务板」点进去的 `work.html`；`work.html` 仍是旧的四列看板。我却在 v1.71.1 汇报“主界面已是 Orca 式会话工作区”，用户 13:45 打开任务板看到的仍是旧看板——这是误导，不是“已经对齐”。
+- 原计划把 UI 工作拆成 P2-4 等任务，但**没有规定“用户实际打开的入口就是交付页”**，也没有要求并排截图/入口自动化测试，导致“做了新页 ≠ 用户看到新页”。
+- 已修复（v1.71.5）：`work.html` 本身成为 Orca 式三栏会话工作区；旧看板移到 `board.html`（旧版兼容）；`session.html` 重定向到 `work.html`；工作区内新增「新建运行」弹窗；`dev-session.html` 增加弹窗/三栏/空状态自检；入口自动化测试断言 `work.html` 含 `sess-shell` 且不含旧看板 `work-columns`。
+
+### 强制的入口与 UI 交付规则（之后所有阶段必须遵守）
+
+1. **唯一主入口**：用户从导航的「任务板」「会话」点进去的页面必须就是 Orca 式会话工作区（当前 `work.html`）。不允许“新页面做好了但主入口还是旧页”；新增页面不自动算交付，必须替换/重定向主入口，旧页面归档到 `board.html` 且主导航不再把人送回旧页。
+2. **UI 交付证据四件套**：真实入口 URL 的真实数据截图（桌面 + 移动至少各一张）+ 与 Orca/参考实现的并排对照 + 静态/浏览器测试锁定入口与结构 + 对应功能真实运行证据。缺任何一项，任务只能标“进行中”。
+3. **不许用局部相似冒充对齐**：没有并排对照前不写“一样/对齐/完成”；只能写“已做 X、还缺 Y”。
+4. **功能必须做进当前主工作区**：P2-4～P2-8 等 T3 蒸馏 UI 一律融入 `work.html`（侧栏/会话流/右侧文件/Changes/审批卡/弹窗），不再另起一个孤立页面充当交付。
+5. **计划先行与可追溯**：发现方向变化或计划缺口，先更新本文件与 `docs/OPEN_WORK.md`，再写代码；每个交付版本必须映射到计划任务 ID，不得临时改口径。
+6. **如实标记状态**：每版 CHANGELOG / ACCEPTANCE 写清实际入口、真实版本、已知差异与未完成项；`work.html` 入口结构由自动化测试锁定，防止回退（例如重新出现旧 `work-columns`）。
+7. **发布硬门禁**：S1–S9 三轮 + 真实入口截图 + 真实本机 Claude/Codex 运行 + 本机安装同步重启健康检查；缺一不可发布。
+
+---
+
+## 0.2 当前真实交付与计划状态（2026-12-15，v1.71.5）
+
+| 版本 | 实际交付 | 对应计划 |
+|---|---|---|
+| v1.71.0 | P1：默认 Worker 回调真实可用；`/ask` 长轮询与 `gate-create/list/resolve` + 会话 gate 卡片；协调者持久事件队列/线程摘要/状态文件/重启恢复/请求幂等；`finish` 校验与 `task-cancel`；停止证明/`stop_unknown`；重试链/3 次启动失败熔断/`failedStage`；`worker-list/show`；orchctl 新命令 | P1-1～P1-4 |
+| v1.71.1 | Orca 式三栏会话工作区（左侧运行搜索列表、中间执行流、composer/状态栏、右侧 worktree 文件树 + 文件/Changes 页签）；`/orchestration/runs/<id>/transcript`；初始 `dev-session.html` | P2-1 观察/执行流前置、P2-4/P2-7 UI 前置（当时入口错误，v1.71.5 修正） |
+| v1.71.2 | `log_events.py` 解析 Worker 日志为 meta/text/tool（Bash 命令/输出/耗时、Edit）；transcript 返回 `events`；Changes 页签显示 Worker diff | P2-1 / P2-7 前置 |
+| v1.71.3 | Claude 协调者 `stream-json --verbose` 实时写入日志；transcript 返回 `coordinatorEvents/coordinatorText` 实时渲染；协调者/dispatch token 在 transcript 递归脱敏 | P2-1 / P2-5 会话流前置、安全修复 |
+| v1.71.4 | P2 进度：`send`（已结束 Worker follow-up、运行中 `--interrupt` 证明停止后带指令重派）；`worker-read` 游标事件与 `observation.waitingOnHuman`；`task-list --ready/--brief`、`task-update --status/--result/--note`（completed 走验收）、`request-show`、`run-current`；dispatch/follow-up 并发上限 | P2-1（部分）、P2-2（部分）、P2-3（并发部分） |
+| v1.71.5 | 入口修正：`work.html` 本身成为 Orca 式三栏会话工作区；旧看板移到 `board.html`；`session.html` 重定向；工作区内「新建运行」弹窗（目标/项目选择/协调者/Worker/命令/并发/测试/路径） | P2-4/UI 入口纪律、全部 UI 任务的前置 |
+
+**当前阶段状态**：P1 全部完成（v1.71.0）；**P2 进行中**（已交付上述 v1.71.1–v1.71.5 增量，目标版本 v1.72.0 未完）；P3、P4 未开始。下一版本仍是 v1.72.0，必须等 P2 剩余项全过才发布。
 
 ---
 
@@ -68,6 +103,8 @@
 | **P3** | v1.73.0 | 2027-02-05（周五） | 18 | Orca 远程/多 Run 全量对齐 + T3 工作流/PR 看护/移动审批 | **核心编排与 Orca 一样好用，并具备 T3 差异化** |
 | **P4** | v1.80.0 | 2027-03-05（周五） | 20 | 生态/扩展/多仓/浏览器截图/多机 + 打磨 | 完整产品化：简单、强大、小白易上手 |
 
+> 实际状态（2026-12-15）：P1 已在 v1.71.0 完成；P2 进行中（v1.71.1–v1.71.5 为计划内增量，其中 v1.71.5 修正了工作入口）；P3/P4 未开始。下面 P2 的执行顺序按此修订执行。
+
 ---
 
 ## 3. P1 — 协调者闭环做实（v1.71.0，2026-12-16 → 2026-12-24）
@@ -82,6 +119,8 @@
 | P1-4 | Worker 生命周期证明、重试链与熔断 | Orca worker-teardown / recovery-and-cleanup | Dispatch 增加尝试链；连续 3 次启动失败熔断失败 Task（worker 上报失败不计入）；区分启动失败与执行失败，记录 `failedStage/residualResources` 与恢复建议；`stop` 返回 `signaled/stop_unknown` 并校验退出，不谎报 stopped；`worker-list/worker-show` 最小 CLI；helper 级联停止；保留/释放 worktree 标记 | 单测覆盖熔断、上报失败不计入、stop_unknown、启动失败阶段；真实启动失败与停止；worker-list/show 区分 live/exited/unverifiable；UI 显示失败阶段/重试次数 | 2d |
 
 **P1 出口门禁**：342+ Python 测试全绿；44+ 浏览器页全绿；真实本机“线性任务 + 含提问/重试任务”各一条跑通；S1–S9 门禁 3/3 轮；v1.71.0 发布并同步本机。
+
+**实际完成**：2026-12-15 发布 v1.71.0，P1-1～P1-4 全部交付并通过 3 轮 S1–S9 门禁与真实 Claude+Codex 问答/tool 运行。
 
 **P1 结束时能做什么**：协调者能可靠接任务、派 Worker、回答 Worker 问题、崩溃恢复、失败熔断；适合把明确的小任务交给它无人值守执行。**还不能**说和 Orca 一样好用（缺中途打断、实时观察、审阅回流、模型切换、远程、移动等）。
 
@@ -109,7 +148,29 @@
 | P2-7 | Turn 级 Diff + 行内审阅评论回流 | T3 本轮改动/未提交/分支/commits diff、行内评论 chip、隐藏空白/查找 | 任务详情 diff 按轮次/未提交/分支/commits 切换；选中行写评论→作为反馈发送给 Worker/协调者并带回复回执；隐藏空白/查找 | 浏览器选择行评论并发送成功，Worker 收到反馈修改；commits 切换可用；自检覆盖 | 2d |
 | P2-8 | 子 Agent 子线程与时间线 | T3 委派子 agent 自己的 composer/时间线；停止父级级联；权限上限 | Worker `/spawn` 子任务显示为子线程/时间线，可打开查看与追问；父停止级联；权限不超父级 | 父 Worker 派生 helper 子线程可见可停；真实或确定性 E2E；权限上限测试 | 1.5d |
 
-**P2 出口门禁**：Orca 单机核心检查表全勾（下文 §7）；T3 蒸馏 5 项全部有真实交互验证；真实“多任务+中途指令+审批+审阅评论+模型切换”复合任务通过；S1–S9 3/3 轮；v1.72.0 发布。
+### P2 执行看板（2026-12-15 修订；所有 UI 改动必须做进 `work.html`，不得另起孤立页面）
+
+| ID | 当前状态 | 已完成（有测试/真实验证） | 待完成（v1.72.0 剩余） |
+|---|---|---|---|
+| P2-1 | 部分完成 | 已结束 Worker follow-up（带 spec/追问/结果摘要、依赖已验收基线）；运行中 `--interrupt` 证明停止后带指令重派；`worker-read` 游标事件 + `observation.waitingOnHuman`；`worker-list/show` 带 observation/events；会话页实时工具流与 Changes 页签 | 运行中非打断式 queue 消息投递、`keep-open` 语义；会话页显示等待人类提示徽标/入口；审批/回答 UI 全链路与真实运行 |
+| P2-2 | 部分完成 | `task-list --ready/--brief`、`task-update --status/--result/--note`（completed 走验收）、`request-show`、`run-current`；store/bridge 测试 | `--parent` 建任务、`run-use/run-show/--removed` 历史、`--from` 审计、任务结果/备注 UI 展示 |
+| P2-3 | 部分完成 | 服务端并发上限（dispatch/follow-up 返回 409）；现有 Claude/Codex 命令模板、worktree 基线（含已验收前置） | worker/run 级 `model`/`effort` 真正传入命令；`setupCommand` 只跑一次；`base-branch`/已有/子 worktree/文件夹项目；readiness 探测；更多本机 Agent 探测；批量 `start-group` 与服务端队列 |
+| P2-4 | 未完成/部分 | 会话页 composer 可给协调者发消息；协调者消息入持久队列；运行中 worker 已支持 `--interrupt` 重派 | 前端“排队/立即/打断”选择；排队消息显示、编辑、撤回、立即发送；重启恢复队列；浏览器自检 |
+| P2-5 | 未完成/部分 | 协调者轮次线程摘要文件；transcript 同时保留协调者/Worker 历史文本 | 跨 Provider（Claude↔Codex）/模型切换；16k token 预算 Portable Handoff + 省略历史回读；新指令永不截断；真实切换验证 |
+| P2-6 | 未完成 | 现有 `--restricted` / workspace-write 基础边界与审批 gate 数据模型 | 四档权限模式（Supervised/Auto-accept edits/Auto/Full access）；Worker 审批上浮到 `work.html` 会话流并带名字；子 Worker 权限上限继承；push hook 单独确认 |
+| P2-7 | 部分完成 | `work.html` 右侧 Changes 页签显示 diffStat/diff；Worker 工具块来自日志解析 | Turn 级/未提交/分支/commits diff 切换；选中行写评论→作为反馈发给 Worker/协调者 chip+回执；隐藏空白/查找；浏览器自检 |
+| P2-8 | 未完成 | Worker `/spawn` 子任务/depth 2 后端模型 | `work.html` 子线程/时间线展示（父子谱系、可打开查看/追问、停止父级级联、权限不超父级）；确定性/真实 E2E |
+
+**P2 修订后的执行顺序（先做阻断项，P2 全过才发 v1.72.0）**：
+1. **P2-6 权限模式与审批上浮**（安全边界 + 会话流审批卡片，必须先完成再做无人值守强能力）
+2. **P2-4 Queue/Steer 前端与队列持久化**（`work.html` composer 与消息队列；含 keep-open 展示）
+3. **P2-3 模型/effort、setup hook、放置、批量启动与队列**
+4. **P2-5 跨 Provider + Portable Handoff**
+5. **P2-3/P2-2 剩余 API 与位置选项**
+6. **P2-7 行内审阅评论回流 + P2-8 子线程时间线**（全部在 `work.html` 会话工作区呈现）
+7. 全量真实复合任务 + 入口截图对照 + 359+/45 页测试 + S1–S9 3/3 轮 → 发 v1.72.0
+
+**P2 出口门禁**：Orca 单机核心检查表全勾（下文 §7）；T3 蒸馏 5 项全部有真实交互验证；真实“多任务+中途指令+审批+审阅评论+模型切换”复合任务通过；`work.html` 真实入口截图与参考图并排核对；S1–S9 3/3 轮；v1.72.0 发布。
 
 **P2 结束时**：**上生产力节点**——本地单人日常编码任务可以交给协调者+多 Worker，能追问、打断、审批、换模型、审阅评论、失败可恢复，体验对标 Orca 单机主流程。
 
@@ -165,13 +226,14 @@
 
 ### 7.1 核心（P2 结束必须全过 → 单机日常可对标 Orca）
 
-- [ ] 默认 Worker 回调真实可用，Worker 能提问并收到回答继续。
-- [ ] 决策门可从协调者 CLI 和任务板创建/查看/解决，阻塞与恢复语义正确。
-- [ ] 协调者多轮有上下文，重启/超时/多 Worker 并发事件不丢，同一请求重放不重复执行。
-- [ ] 能对运行中 Worker 追问/打断，对已结束 Worker 续作；能读 Worker 实时/历史输出并识别等待人类输入。
-- [ ] 失败有重试链、3 次熔断、结构化失败阶段；停止有证明，不谎报停止。
-- [ ] 任务/运行 CLI 能力齐全（ready/brief、task-update result/note、run 历史）；并行批量启动与服务端并发上限生效；可选模型/effort 与 setup/放置。
-- [ ] 权限模式、diff 行内评论回流、跨 Provider 续作、子 Agent 子线程可用。
+- [x] 默认 Worker 回调真实可用，Worker 能提问并收到回答继续。（v1.71.0）
+- [x] 决策门可从协调者 CLI 和会话页创建/查看/解决，阻塞与恢复语义正确。（v1.71.0，work.html gate 卡片）
+- [x] 协调者多轮有上下文，重启/超时/多 Worker 并发事件不丢，同一请求重放不重复执行。（v1.70–v1.71.0）
+- [ ] 能对运行中 Worker 追问/打断，对已结束 Worker 续作；能读 Worker 实时/历史输出并识别等待人类输入。**已完成 CLI/后端（v1.71.4），待 work.html 等待提示徽标与非打断队列消息**
+- [x] 失败有重试链、3 次熔断、结构化失败阶段；停止有证明，不谎报停止。（v1.71.0）
+- [ ] 任务/运行 CLI 能力齐全（ready/brief、task-update result/note、run 历史）；并行批量启动与服务端并发上限生效；可选模型/effort 与 setup/放置。**已完成 ready/brief、task-update、并发上限（v1.71.4），待 run 历史/parent、模型/effort、setup、放置、批量启动**
+- [ ] 权限模式、diff 行内评论回流、跨 Provider 续作、子 Agent 子线程可用。**均为 P2 剩余项**
+- [ ] **入口正确**：用户从任务板/会话入口打开的 `work.html` 就是 Orca 式会话工作区，旧看板仅归档在 `board.html`，并有自动化测试锁定。（v1.71.5 已修复，后续每次 UI 改动必须保持）
 
 ### 7.2 全量（P3 结束必须全过 → 与 Orca 核心编排一样好用）
 
@@ -200,7 +262,12 @@
    - Worker 沙箱放开回调带来的越界风险 → 用 seatbelt/沙箱仅允许 worktree + 桥接回环端口，配路径门禁与越界测试；
    - 一次性 Agent 进程无持久会话 → P1-3 先做会话 resume/线程摘要文件，P2-5 做 portable handoff；
    - 远程/移动的安全暴露 → scoped token + 设备审批 + 默认关闭 + 文档明确；
-   - 范围膨胀 → T3 低优先级项（语音、完整 issue 平台、OAuth 云生态）不进 P1–P3，留 P4 或不做。
+   - 范围膨胀 → T3 低优先级项（语音、完整 issue 平台、OAuth 云生态）不进 P1–P3，留 P4 或不做；
+   - transcript/日志泄露 token → 对 coordinator/dispatch token 递归脱敏（v1.71.3 已做），新增日志接口必须过同样的脱敏测试。
+8. **入口即交付（新增，2026-12-15）**：UI 变更必须落到用户真实入口 `work.html`；旧 `board.html` 只作兼容，不得成为新建/默认路径；新页面须先替换/重定向主入口并更新导航、serve 白名单、检查/同步/Pages 列表与 selftest，否则不能算完成。
+9. **UI 证据硬性要求（新增）**：每个 UI 任务提交真实入口桌面截图 + 移动截图（真实运行数据），并与 Orca/参考截图并排核对；自动化测试必须锁定入口结构（例如 `work.html` 有 `sess-shell`、无旧 `work-columns`）和关键交互；没有这些证据只能写“进行中”。
+10. **不许自说“一样”**：没有并排截图和功能清单逐项对照前，禁止在汇报、CHANGELOG、ACCEPTANCE 中写“对齐/一样/完成”；只能写实际做了哪些、证据在哪、还差哪些。
+11. **先改计划再改代码**：任何方向调整或计划缺口先修订本文件（含版本映射和未完成项），再开工；每版必须能对应到任务 ID。
 
 ---
 
@@ -214,6 +281,8 @@
 | 2027-03-05 | v1.80.0 | **完整产品化** | 外部 Agent MCP/CLI、浏览器/截图、多仓、回退/草稿、多机迁移、多 Agent/扩展与打磨 | 持续迭代与社区反馈 |
 
 **一句话**：**P1 结束（12/24）开始敢用；P2 结束（1/12）真正上生产力，单机日常可以与 Orca 一样好用；P3 结束（2/5）核心能力全面对齐 Orca 并叠加 T3 蒸馏优势；P4 结束（3/5）完成产品化。**
+
+**实际节奏（2026-12-15）**：P1 已于 12/15 提前完成（v1.71.0）；12/15 当天发布 v1.71.1–v1.71.5 为 P2 前置/进度增量（会话工作区、工具块、实时协调者流与脱敏、Worker 追问/打断与任务 API、work.html 入口修正）；P2 目标版本 v1.72.0（2027-01-12）仍按上表执行，剩余项以 §4 执行看板为准。
 
 ## 10. 参考来源
 

@@ -26,6 +26,18 @@ class SessionUiTest(unittest.TestCase):
         self.assertIn("work.html", alias)
         self.assertIn('id="sessNewModal"', html)
 
+    def test_work_html_is_canonical_orca_workspace_not_old_board(self):
+        work = (ROOT / "work.html").read_text("utf-8")
+        board = (ROOT / "board.html").read_text("utf-8")
+        self.assertIn('class="sess-shell"', work)
+        self.assertIn('src="src/session.js"', work)
+        self.assertNotIn("work-columns", work)
+        self.assertNotIn("data-work-column", work)
+        self.assertIn("work-columns", board)
+        alias = (ROOT / "session.html").read_text("utf-8")
+        self.assertIn("location.replace", alias)
+        self.assertIn("work.html", alias)
+
     def test_session_script_uses_real_run_transcript_and_files(self):
         js = (ROOT / "src" / "session.js").read_text("utf-8")
         for needle in (

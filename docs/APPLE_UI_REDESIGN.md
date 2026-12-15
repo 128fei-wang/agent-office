@@ -65,5 +65,5 @@ Status: planned, implemented in 1.65; extended to the coordinator thread in 1.71
 - Topbar regrouped; secondary actions move into a native-feeling ⋯ menu.
 - Workbench chrome, sidebar rows, tabs, inspector, empty state, composer and modals retuned.
 - Existing pixel office, chat, terminal, orchestration and data flows unchanged.
-- Verification: static checks, 359 Python tests, 45 browser pages, 3-round clean worktree, screenshots at 1440 and 1024 wide in both themes.
+- Verification: static checks, 360 Python tests, 45 browser pages, 3-round clean worktree, screenshots at 1440 and 1024 wide in both themes.
 - 1.71.5: the task board (`work.html`) follows the same shell and adds the coordinator thread above the dynamic task board; the Orca coordinator-driven model is documented in `docs/UI_DIRECTION.md` and `docs/ORCHESTRATION.md`.
