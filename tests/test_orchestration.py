@@ -1067,6 +1067,137 @@ class OrchestrationStoreTest(unittest.TestCase):
                 self.store._dispatch(retried["id"]))["permissionMode"],
             "supervised")
 
+    def test_child_thread_lineage_transitions_and_cascade_metadata(self):
+        run = self.store.create_run({
+            "objective": "child thread lineage",
+            "workspaceId": "ws-1",
+            "agentCmd": "printf worker",
+            "permissionMode": "auto",
+        })
+        parent_task = self.store.add_task(run["id"], {"title": "Parent"})
+        parent = self.store.create_dispatch(
+            parent_task["id"], {"permissionMode": "auto-edits"})
+        self.store.attach_code_run(parent["id"], {
+            "id": "cr-parent", "worktree": "/tmp/parent-worktree",
+            "branch": "ao/parent",
+        })
+        child_task, child = self.store.spawn_child(parent["id"], {
+            "title": "Helper", "spec": "help parent",
+        })
+        self.store.attach_code_run(child["id"], {
+            "id": "cr-child", "worktree": "/tmp/child-worktree",
+            "branch": "ao/child",
+        })
+        grand_task, grand = self.store.spawn_child(child["id"], {
+            "title": "Grandchild",
+        })
+        public_child = self.store.public_dispatch(
+            self.store._dispatch(child["id"]))
+        self.assertEqual(public_child["parentDispatchId"], parent["id"])
+        self.assertEqual(public_child["depth"], 1)
+        self.assertEqual(public_child["parentWorktree"],
+                         "/tmp/parent-worktree")
+        self.assertEqual(public_child["permissionMode"], "auto-edits")
+        self.assertEqual(public_child["parentPermissionMode"], "auto-edits")
+        self.assertEqual(public_child["lineage"]["rootDispatchId"], parent["id"])
+        self.assertEqual(public_child["lineage"]["ancestorIds"], [parent["id"]])
+        self.assertEqual(public_child["lineage"]["path"],
+                         [parent["id"], child["id"]])
+        self.assertIn(grand["id"], public_child["childDispatchIds"])
+        public_grand = self.store.public_dispatch(
+            self.store._dispatch(grand["id"]))
+        self.assertEqual(public_grand["depth"], 2)
+        self.assertEqual(public_grand["lineage"]["path"],
+                         [parent["id"], child["id"], grand["id"]])
+
+        other = self.store.create_run({
+            "objective": "other", "workspaceId": "ws-2",
+            "agentCmd": "printf other", "permissionMode": "auto",
+        })
+        other_task = self.store.add_task(other["id"], {"title": "Other"})
+        other_dispatch = self.store.create_dispatch(other_task["id"])
+        other_task_2 = self.store.add_task(run["id"], {"title": "Cross-run"})
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.create_dispatch(other_task_2["id"], {
+                "parentDispatchId": other_dispatch["id"],
+            })
+        self.assertEqual(raised.exception.code, "parent_not_found")
+
+        self.store.settle_dispatch(child["id"], "completed", {
+            "id": "cr-child", "worktree": "/tmp/child-worktree",
+            "claim": {"summary": "child done"},
+        })
+        message = self.store.enqueue_message(run["id"], {
+            "target": child["id"], "mode": "queue",
+            "text": "continue the helper work",
+        })
+        prepared = self.store.queue_worker_continuation(
+            child["id"], message["id"], {
+                "base": "/tmp/checkpoint",
+                "task": {"title": "Follow-up: Helper", "spec": "continue"},
+                "dispatch": {"agentCmd": "printf worker", "keepOpen": True},
+            })
+        follow = prepared["dispatch"]
+        follow_task = prepared["task"]
+        self.assertEqual(follow["parentDispatchId"], parent["id"])
+        self.assertEqual(follow["depth"], 1)
+        self.assertEqual(follow["permissionMode"], "auto-edits")
+        self.assertEqual(follow["lineage"]["rootDispatchId"], parent["id"])
+        self.assertEqual(follow["lineage"]["path"],
+                         [parent["id"], follow["id"]])
+        self.assertEqual(follow_task["depth"], 1)
+
+        escalation = self.store.enqueue_message(run["id"], {
+            "target": grand["id"], "mode": "queue",
+            "text": "try to elevate",
+        })
+        task_count = len(self.store.tasks_for_run(run["id"]))
+        dispatch_count = len(self.store._all_dispatches())
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.queue_worker_continuation(
+                grand["id"], escalation["id"], {
+                    "task": {"title": "Escalated helper"},
+                    "dispatch": {
+                        "agentCmd": "printf worker",
+                        "permissionMode": "auto",
+                    },
+                })
+        self.assertEqual(raised.exception.code, "permission_escalation")
+        self.assertEqual(len(self.store.tasks_for_run(run["id"])), task_count)
+        self.assertEqual(len(self.store._all_dispatches()), dispatch_count)
+        self.assertEqual(
+            self.store.get_queue_message(run["id"], escalation["id"])["status"],
+            "queued")
+
+        self.store.settle_dispatch(grand["id"], "stopped", {
+            "id": "cr-grand",
+        })
+        before_retry = len(self.store._all_dispatches())
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.retry_dispatch(grand["id"], {
+                "permissionMode": "auto",
+            })
+        self.assertEqual(raised.exception.code, "permission_escalation")
+        self.assertEqual(len(self.store._all_dispatches()), before_retry)
+        self.assertEqual(self.store._task(grand_task["id"])["status"], "ready")
+
+        cascade_task, cascade_child = self.store.spawn_child(parent["id"], {
+            "title": "Cascade helper",
+        })
+        settled = self.store.settle_dispatch(
+            cascade_child["id"], "stopped", {"id": "cr-cascade"},
+            stop_info={
+                "reason": "cascade_parent_stop",
+                "cascadeStopped": True,
+                "stoppedByDispatchId": parent["id"],
+                "proof": {"confirmed": True, "reason": "signaled"},
+            })
+        self.assertEqual(settled["status"], "stopped")
+        self.assertTrue(settled["cascadeStopped"])
+        self.assertEqual(settled["stoppedByDispatchId"], parent["id"])
+        self.assertEqual(settled["stopReason"], "cascade_parent_stop")
+        self.assertTrue(settled["stopProof"]["confirmed"])
+
     def test_gate_kind_validation_and_defaults(self):
         run = self.make_run()
         task = self.store.add_task(run["id"], {"title": "Gate kinds"})

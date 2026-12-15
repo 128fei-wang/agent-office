@@ -1047,6 +1047,251 @@
       background: var(--sess-blue-soft); color: var(--sess-text-2);
       border: 1px solid rgba(10, 132, 255, .2);
     }
+    .er-thread-roster {
+      border: 1px solid var(--sess-border);
+      border-radius: 8px;
+      background: var(--sess-panel);
+      overflow: hidden;
+    }
+    .er-thread-roster-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; padding: 8px 11px; background: var(--sess-code-bg);
+      border-bottom: 1px solid var(--sess-border-soft);
+      font-size: 11px; font-weight: 650; color: var(--sess-text-2);
+    }
+    .er-thread-roster-head span {
+      color: var(--sess-muted); font-weight: 500; font-size: 10.5px;
+    }
+    .er-thread-row {
+      width: 100%; display: flex; flex-direction: column; gap: 5px;
+      min-width: 0; padding: 9px 11px 9px calc(11px + var(--thread-depth, 0) * 16px);
+      border: 0; border-top: 1px solid var(--sess-border-soft);
+      background: transparent; color: var(--sess-text); text-align: left;
+    }
+    .er-thread-row:first-of-type { border-top: 0; }
+    .er-thread-row:hover { background: var(--sess-hover); }
+    .er-thread-row:focus-visible {
+      outline: 2px solid var(--sess-blue); outline-offset: -2px;
+    }
+    .er-thread-row-top {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0;
+    }
+    .er-thread-branch {
+      flex: none; color: var(--sess-muted); font: 10px var(--sess-mono);
+    }
+    .er-thread-agent {
+      min-width: 0; overflow-wrap: anywhere; font-size: 12px; font-weight: 650;
+    }
+    .er-thread-task {
+      min-width: 0; color: var(--sess-muted); font-size: 11px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .er-thread-open-hint {
+      margin-left: auto; color: var(--sess-blue); font-size: 10.5px; font-weight: 650;
+      white-space: nowrap;
+    }
+    .er-thread-status,
+    .er-thread-chip,
+    .er-thread-cascade {
+      display: inline-flex; align-items: center; max-width: 100%;
+      min-height: 19px; padding: 1px 6px; border-radius: 5px;
+      border: 1px solid var(--sess-border); color: var(--sess-text-2);
+      font-size: 10px; font-weight: 600; overflow-wrap: anywhere;
+    }
+    .er-thread-status.is-running,
+    .er-thread-status.is-starting {
+      background: var(--sess-blue-soft); color: var(--sess-blue);
+      border-color: rgba(10, 132, 255, .25);
+    }
+    .er-thread-status.is-completed {
+      background: rgba(31, 157, 85, .1); color: var(--sess-green);
+      border-color: rgba(31, 157, 85, .22);
+    }
+    .er-thread-status.is-failed {
+      background: rgba(217, 54, 54, .09); color: var(--sess-red);
+      border-color: rgba(217, 54, 54, .24);
+    }
+    .er-thread-status.is-stopped { color: var(--sess-muted); }
+    .er-thread-cascade {
+      background: var(--sess-amber-bg); color: var(--sess-amber);
+      border-color: rgba(180, 83, 9, .25);
+    }
+    .er-thread-chip.is-full { background: var(--sess-amber-bg); color: var(--sess-amber); }
+    .er-thread-meta {
+      display: flex; flex-wrap: wrap; gap: 5px 9px;
+      color: var(--sess-muted); font-size: 10.5px; overflow-wrap: anywhere;
+    }
+    .er-thread-meta code,
+    .er-thread-detail-lineage code {
+      font: 10px var(--sess-mono); color: var(--sess-text-2); word-break: break-all;
+    }
+    .er-thread-preview {
+      min-width: 0; color: var(--sess-text-2); font-size: 10.5px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .er-thread-card-controls {
+      border-top: 1px solid var(--sess-border-soft);
+      background: var(--sess-code-bg);
+    }
+    .er-thread-controls {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+      padding: 8px 11px; min-width: 0;
+    }
+    .er-thread-btn {
+      min-height: 26px; padding: 0 9px; border-radius: 6px;
+      border: 1px solid var(--sess-border); background: var(--sess-bg);
+      color: var(--sess-text-2); font-size: 10.5px; font-weight: 600;
+    }
+    .er-thread-btn:hover:not(:disabled) {
+      border-color: var(--sess-blue); color: var(--sess-blue);
+    }
+    .er-thread-btn.primary {
+      border-color: transparent; background: var(--sess-blue); color: #fff;
+    }
+    .er-thread-btn.danger {
+      border-color: rgba(217, 54, 54, .28); color: var(--sess-red);
+      background: var(--sess-bg);
+    }
+    .er-thread-btn.danger:hover:not(:disabled) {
+      border-color: var(--sess-red); color: var(--sess-red);
+    }
+    .er-thread-btn:disabled { opacity: .55; cursor: default; }
+    .er-thread-btn[aria-busy="true"] { cursor: wait; }
+    .er-thread-controls-note,
+    .er-thread-busy {
+      min-width: 0; color: var(--sess-muted); font-size: 10.5px;
+      overflow-wrap: anywhere;
+    }
+    .er-thread-controls-note.is-ok { color: var(--sess-green); font-weight: 600; }
+    .er-thread-controls-note.is-error { color: var(--sess-red); font-weight: 600; }
+    .er-thread-controls-note.is-cascade { color: var(--sess-amber); font-weight: 600; }
+    .er-thread-busy { color: var(--sess-blue); font-weight: 600; }
+    .er-thread-card.is-cascade-stopped { border-color: rgba(180, 83, 9, .3); }
+    .er-thread-card.is-stop-unverified { border-color: rgba(217, 54, 54, .35); }
+    .er-thread-card-modal {
+      width: min(780px, calc(100vw - 24px));
+      max-height: min(90vh, 850px);
+      display: flex; flex-direction: column; gap: 10px;
+      overflow: hidden;
+    }
+    .er-thread-modal-head { padding-right: 28px; min-width: 0; }
+    .er-thread-modal-head h2 { overflow-wrap: anywhere; }
+    .er-thread-detail-lineage {
+      display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center;
+      padding: 8px 10px; border-radius: 7px; background: var(--sess-code-bg);
+      border: 1px solid var(--sess-border-soft);
+      color: var(--sess-text-2); font-size: 10.5px; overflow-wrap: anywhere;
+    }
+    .er-thread-detail-meta {
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+      color: var(--sess-muted); font-size: 10.5px;
+    }
+    .er-thread-output-panel {
+      min-height: 110px; flex: 1 1 auto; display: flex; flex-direction: column;
+      border: 1px solid var(--sess-border); border-radius: 7px;
+      overflow: hidden; background: var(--sess-bg);
+    }
+    .er-thread-output-head {
+      flex: none; display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; padding: 6px 9px; background: var(--sess-code-bg);
+      border-bottom: 1px solid var(--sess-border-soft);
+      color: var(--sess-text-2); font-size: 10.5px; font-weight: 650;
+    }
+    .er-thread-output-head span { color: var(--sess-muted); font-weight: 500; }
+    .er-thread-output {
+      flex: 1 1 auto; min-height: 0; max-height: 310px; overflow: auto;
+      padding: 9px 10px; display: flex; flex-direction: column; gap: 7px;
+    }
+    .er-thread-output-empty {
+      padding: 16px 8px; color: var(--sess-muted); text-align: center; font-size: 11.5px;
+    }
+    .er-thread-event { min-width: 0; }
+    .er-thread-event-tool > summary {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+      cursor: pointer; color: var(--sess-text-2); font-size: 11px;
+      list-style: none;
+    }
+    .er-thread-event-tool > summary::-webkit-details-marker { display: none; }
+    .er-thread-event-kind {
+      flex: none; padding: 0 5px; border-radius: 4px;
+      background: var(--sess-hover); color: var(--sess-muted);
+      font-size: 9.5px; font-weight: 650;
+    }
+    .er-thread-event-kind.is-tool { background: var(--sess-blue-soft); color: var(--sess-blue); }
+    .er-thread-event-tool pre,
+    .er-thread-text,
+    .er-thread-output-tail {
+      margin: 5px 0 0; padding: 7px 8px; border-radius: 6px;
+      background: var(--sess-code-bg); border: 1px solid var(--sess-border-soft);
+      color: var(--sess-text); font: 10.5px/1.55 var(--sess-mono);
+      white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    .er-thread-text {
+      font: 11.5px/1.55 var(--sess-sans); white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .er-thread-text p { margin: 0 0 5px; }
+    .er-thread-text p:last-child { margin-bottom: 0; }
+    .er-thread-modal-error,
+    .er-thread-error,
+    .er-thread-stop-error {
+      margin: 0; padding: 6px 8px; border-radius: 6px;
+      background: rgba(217, 54, 54, .08); border: 1px solid rgba(217, 54, 54, .22);
+      color: var(--sess-red); font-size: 10.5px; font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+    .er-thread-receipt,
+    .er-thread-notice {
+      margin: 0; padding: 6px 8px; border-radius: 6px;
+      background: var(--sess-blue-soft); border: 1px solid rgba(10, 132, 255, .2);
+      color: var(--sess-text-2); font-size: 10.5px; line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    .er-thread-receipt b { color: var(--sess-blue); }
+    .er-thread-receipt code { font: 10px var(--sess-mono); word-break: break-all; }
+    .er-thread-composer {
+      flex: none; display: flex; flex-direction: column; gap: 7px;
+      padding-top: 2px;
+    }
+    .er-thread-composer > label {
+      display: flex; align-items: baseline; justify-content: space-between;
+      gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--sess-text-2);
+    }
+    .er-thread-composer > label span { color: var(--sess-muted); font-size: 10px; }
+    .er-thread-modes { display: flex; flex-wrap: wrap; gap: 5px; }
+    .er-thread-mode {
+      min-height: 25px; padding: 0 8px; border-radius: 6px;
+      border: 1px solid var(--sess-border); background: var(--sess-bg);
+      color: var(--sess-text-2); font-size: 10.5px;
+    }
+    .er-thread-mode[aria-pressed="true"] {
+      border-color: rgba(10, 132, 255, .35); background: var(--sess-blue-soft);
+      color: var(--sess-blue); font-weight: 650;
+    }
+    .er-thread-mode:disabled { opacity: .55; cursor: default; }
+    .er-thread-composer textarea {
+      width: 100%; min-height: 68px; max-height: 140px; resize: vertical;
+      padding: 8px 9px; border: 1px solid var(--sess-border);
+      border-radius: 7px; background: var(--sess-bg); color: var(--sess-text);
+      font: 12px/1.5 var(--sess-sans); outline: 0;
+    }
+    .er-thread-composer textarea:focus {
+      border-color: var(--sess-blue); box-shadow: 0 0 0 3px rgba(10, 132, 255, .1);
+    }
+    .er-thread-composer-foot {
+      display: flex; align-items: center; justify-content: flex-end;
+      flex-wrap: wrap; gap: 8px;
+    }
+    .er-thread-composer-foot > p { flex: 1 1 220px; }
+    .er-thread-composer-foot .er-thread-btn { margin-left: auto; }
+    .er-thread-modal-actions {
+      flex: none; display: flex; align-items: center; justify-content: flex-end;
+      flex-wrap: wrap; gap: 7px; padding-top: 4px;
+      border-top: 1px solid var(--sess-border-soft);
+    }
+    .er-thread-modal-actions .er-thread-stop-error {
+      margin-right: auto; flex: 1 1 200px;
+    }
     @media (max-width: 920px) {
       #sessMobileRightToggle { display: inline-flex; }
       #sessMobileRightClose { display: inline-flex; }
@@ -1080,6 +1325,15 @@
       .er-comment-send-row select { max-width: 112px; }
       .er-comment-composer { max-height: 48vh; }
       .er-review-log { max-height: 160px; }
+      .er-thread-row { padding-left: 10px; }
+      .er-thread-card-modal {
+        width: calc(100vw - 12px); max-height: calc(100vh - 12px);
+        padding: 14px; gap: 8px;
+      }
+      .er-thread-output { max-height: 28vh; }
+      .er-thread-composer textarea { min-height: 58px; max-height: 22vh; }
+      .er-thread-modal-actions .er-thread-btn { flex: 1 1 auto; }
+      .er-thread-composer-foot .er-thread-btn { width: 100%; }
     }
   </style>
 </head>
@@ -1405,6 +1659,62 @@
       <div class="sess-modal-actions">
         <button type="button" class="sess-ghost" id="sessHistoryMore" hidden>加载更多</button>
         <button type="button" class="sess-ghost" data-er-history-close>关闭</button>
+      </div>
+    </section>
+  </div>
+  <div class="sess-modal" id="sessThreadModal" hidden>
+    <div class="sess-modal-backdrop" data-er-thread-close></div>
+    <section class="sess-modal-card er-thread-card-modal" role="dialog"
+             aria-modal="true" aria-labelledby="sessThreadTitle"
+             aria-describedby="sessThreadSubtitle">
+      <button type="button" class="sess-modal-x" data-er-thread-close
+              aria-label="关闭子线程详情">×</button>
+      <div class="er-thread-modal-head">
+        <span class="sess-kicker">CHILD THREAD · TIMELINE</span>
+        <h2 id="sessThreadTitle">子线程时间线</h2>
+        <p class="sess-modal-sub" id="sessThreadSubtitle">正在读取子线程详情…</p>
+      </div>
+      <div class="er-thread-detail-lineage" id="sessThreadLineage"></div>
+      <div class="er-thread-detail-meta" id="sessThreadStatus" aria-live="polite"></div>
+      <p class="er-thread-modal-error" id="sessThreadLoadError" role="alert" hidden></p>
+      <div class="er-thread-output-panel">
+        <div class="er-thread-output-head">
+          <b>只读时间线</b>
+          <span id="sessThreadOutputCount"></span>
+        </div>
+        <div class="er-thread-output" id="sessThreadOutput" aria-live="polite"></div>
+      </div>
+      <div class="er-thread-receipt" id="sessThreadReceipt" role="status" hidden></div>
+      <div class="er-thread-composer">
+        <label for="sessThreadInput">
+          <b>追问子线程</b>
+          <span>沿用 queue / immediate / interrupt 语义，权限继承父级上限</span>
+        </label>
+        <div class="er-thread-modes" id="sessThreadModes" role="group" aria-label="追问投递方式">
+          <button type="button" class="er-thread-mode" data-er-thread-mode="queue"
+                  aria-pressed="false" title="子线程当前轮结束后按序续作">排队</button>
+          <button type="button" class="er-thread-mode" data-er-thread-mode="immediate"
+                  aria-pressed="true" title="不打断当前运行，尽快投递">立即</button>
+          <button type="button" class="er-thread-mode" data-er-thread-mode="interrupt"
+                  aria-pressed="false" title="先验证停止当前子线程，再带指令重派">打断</button>
+        </div>
+        <textarea id="sessThreadInput" rows="3" maxlength="4000"
+                  placeholder="给这个子线程追加指令或追问…"
+                  aria-label="给子线程发送追问或指令"></textarea>
+        <div class="er-thread-composer-foot">
+          <p class="er-thread-error" id="sessThreadError" role="alert" hidden></p>
+          <p class="er-thread-notice" id="sessThreadNotice" role="status" hidden></p>
+          <button type="button" class="er-thread-btn primary" id="sessThreadSend"
+                  data-er-thread-send disabled>发送追问</button>
+        </div>
+      </div>
+      <div class="er-thread-modal-actions">
+        <p class="er-thread-stop-error" id="sessThreadStopError" role="alert" hidden></p>
+        <button type="button" class="er-thread-btn danger" id="sessThreadStop"
+                data-er-thread-stop hidden>停止此子线程</button>
+        <button type="button" class="er-thread-btn" id="sessThreadRefresh"
+                data-er-thread-refresh>刷新时间线</button>
+        <button type="button" class="er-thread-btn" data-er-thread-close>关闭</button>
       </div>
     </section>
   </div>
@@ -5573,6 +5883,1213 @@
       if (node) observer.observe(node, { childList: true, subtree: true });
     });
     ensureProviders();
+    scheduleEnhance();
+  })();
+  </script>
+  <script id="sessThreadUiScript">
+  /* P2-8 UI enhancement: child threads, read-only timelines, follow-ups and verified cascade stop. */
+  (function () {
+    "use strict";
+
+    const S = window.__agentOfficeSessionUi;
+    if (!S) return;
+    const $ = function (id) { return document.getElementById(id); };
+    const DELIVERY_MODES = ["queue", "immediate", "interrupt"];
+    const DELIVERY_LABELS = { queue: "排队", immediate: "立即", interrupt: "打断" };
+    const STATUS_LABELS = {
+      queued: "排队中", starting: "启动中", running: "运行中",
+      completed: "已完成", failed: "失败", stopped: "已停止",
+      superseded: "已取代"
+    };
+    const PERMISSION_LABELS = {
+      supervised: "Supervised",
+      "auto-edits": "Auto-accept edits",
+      auto: "Auto",
+      full: "Full access"
+    };
+    const MESSAGE_STATUS_LABELS = {
+      queued: "排队中", delivering: "投递中", delivered: "已投递",
+      failed: "投递失败", cancelled: "已撤回"
+    };
+    const ACTIVE_STATUSES = ["queued", "starting", "running"];
+    const T = {
+      modal: {
+        open: false, runId: "", dispatchId: "", loading: false,
+        loadingToken: 0, detail: null, error: "", stale: false,
+        sending: false, mode: "immediate", draft: "", errorMessage: "",
+        notice: "", receipt: null, requestKey: "", requestId: "",
+        sig: ""
+      },
+      stop: {},
+      rosterSig: "",
+      frame: 0
+    };
+
+    function text(value) {
+      return value == null ? "" : String(value);
+    }
+
+    function esc(value) {
+      return text(value)
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+
+    function normalizeMode(value) {
+      return DELIVERY_MODES.indexOf(value) >= 0 ? value : "immediate";
+    }
+
+    function normalizePermission(value) {
+      return PERMISSION_LABELS[value] ? value : "auto-edits";
+    }
+
+    function permissionLabel(value) {
+      return PERMISSION_LABELS[normalizePermission(value)];
+    }
+
+    function statusLabel(value) {
+      return STATUS_LABELS[value] || value || "未知";
+    }
+
+    function bridgeBase() {
+      try {
+        return text(localStorage.getItem("agent-office.bridge-url") ||
+          "http://127.0.0.1:8787").replace(/\/+$/, "");
+      } catch (err) {
+        return "http://127.0.0.1:8787";
+      }
+    }
+
+    function requestHeaders(extra) {
+      const out = Object.assign({ "Content-Type": "application/json" }, extra || {});
+      if (window.AGENT_OFFICE_SESSION) {
+        out["X-Agent-Office-Session"] = window.AGENT_OFFICE_SESSION;
+      }
+      return out;
+    }
+
+    async function api(path, options, timeout) {
+      const controller = new AbortController();
+      const timer = window.setTimeout(function () { controller.abort(); }, timeout || 15000);
+      const opts = options || {};
+      try {
+        const res = await window.fetch(bridgeBase() + path, {
+          method: opts.method || "GET",
+          body: opts.body,
+          headers: requestHeaders(opts.headers),
+          cache: "no-store",
+          signal: controller.signal
+        });
+        let data = {};
+        try { data = await res.json(); } catch (err) {}
+        if (!res.ok) {
+          const error = new Error(data.error || data.message || ("HTTP " + res.status));
+          error.code = data.code || "";
+          error.status = res.status;
+          error.payload = data;
+          throw error;
+        }
+        return data;
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          const error = new Error("请求超时");
+          error.code = "timeout";
+          throw error;
+        }
+        throw err;
+      } finally {
+        window.clearTimeout(timer);
+      }
+    }
+
+    function formatError(err) {
+      const payload = (err && err.payload) || {};
+      const message = text(payload.error || payload.message ||
+        (err && err.message) || err || "未知错误");
+      const code = text(payload.code || (err && err.code) || "");
+      const status = payload.status || (err && err.status) || "";
+      if (code && status) return code + " (" + status + ")：" + message;
+      if (code) return code + "：" + message;
+      if (status) return "HTTP " + status + "：" + message;
+      return message;
+    }
+
+    function toast(message, bad) {
+      const el = $("sessToast");
+      if (!el) return;
+      el.textContent = message;
+      el.hidden = false;
+      window.clearTimeout(toast.timer);
+      toast.timer = window.setTimeout(function () {
+        el.hidden = true;
+      }, bad ? 5200 : 2800);
+    }
+
+    function currentTranscript() {
+      const tr = S.transcript;
+      return tr && tr.run && tr.run.id ? tr : null;
+    }
+
+    function currentRunId() {
+      const tr = currentTranscript();
+      return tr ? tr.run.id : "";
+    }
+
+    function workersOf(tr) {
+      return Array.isArray(tr && tr.workers) ? tr.workers : [];
+    }
+
+    function findWorker(dispatchId, tr) {
+      return workersOf(tr || currentTranscript()).find(function (worker) {
+        return worker && worker.id === dispatchId;
+      }) || null;
+    }
+
+    function findTask(taskId, tr) {
+      return ((tr && tr.tasks) || []).find(function (task) {
+        return task && task.id === taskId;
+      }) || null;
+    }
+
+    function isChildWorker(worker) {
+      return !!(worker && (
+        text(worker.parentDispatchId) ||
+        Number(worker.depth || 0) > 0));
+    }
+
+    function childWorkers(tr) {
+      return workersOf(tr).filter(isChildWorker);
+    }
+
+    function descendantIds(dispatchId, tr) {
+      const rows = workersOf(tr);
+      const out = [];
+      const queue = [dispatchId];
+      const seen = { [dispatchId]: true };
+      while (queue.length) {
+        const current = queue.shift();
+        rows.forEach(function (worker) {
+          if (!worker || worker.parentDispatchId !== current ||
+              seen[worker.id]) return;
+          seen[worker.id] = true;
+          out.push(worker.id);
+          queue.push(worker.id);
+        });
+      }
+      return out;
+    }
+
+    function lineagePath(worker, tr) {
+      const lineage = worker && worker.lineage || {};
+      if (Array.isArray(lineage.path) && lineage.path.length) {
+        return lineage.path.slice();
+      }
+      const path = [];
+      const seen = {};
+      let current = worker;
+      while (current && current.id && !seen[current.id]) {
+        seen[current.id] = true;
+        path.unshift(current.id);
+        current = current.parentDispatchId
+          ? findWorker(current.parentDispatchId, tr) : null;
+      }
+      return path;
+    }
+
+    function latestEventPreview(worker) {
+      const events = (worker && worker.events) || [];
+      for (let i = events.length - 1; i >= 0; i -= 1) {
+        const ev = events[i] || {};
+        let value = "";
+        if (ev.kind === "text") value = text(ev.text);
+        else if (ev.kind === "tool") {
+          value = "工具 " + text(ev.name || "Tool") +
+            (ev.command ? " · " + text(ev.command) : "");
+        }
+        value = value.replace(/\s+/g, " ").trim();
+        if (value) return value.length > 180 ? value.slice(0, 180) + "…" : value;
+      }
+      return text(worker && (worker.summary || worker.error || worker.log))
+        .replace(/\s+/g, " ").trim().slice(0, 180);
+    }
+
+    function workerCounts(worker) {
+      const events = (worker && worker.events) || [];
+      const tools = events.filter(function (ev) {
+        return ev && ev.kind === "tool";
+      }).length || ((worker && worker.toolCalls) || []).length;
+      return { events: events.length, tools: tools };
+    }
+
+    function stopUi(dispatchId) {
+      if (!T.stop[dispatchId]) {
+        T.stop[dispatchId] = {
+          busy: false, error: "", notice: "", unverified: false
+        };
+      }
+      return T.stop[dispatchId];
+    }
+
+    function threadRowHTML(worker, tr) {
+      const id = text(worker.id);
+      const depth = Math.max(0, Number(worker.depth) || 0);
+      const parentId = text(worker.parentDispatchId);
+      const task = findTask(worker.taskId, tr);
+      const taskTitle = text(task && task.title || worker.taskId || "任务");
+      const mode = normalizePermission(worker.permissionMode);
+      const counts = workerCounts(worker);
+      const ui = T.stop[id] || {};
+      const preview = latestEventPreview(worker) || "暂无事件输出";
+      let cascade = "";
+      if (worker.cascadeStopped) {
+        cascade = '<span class="er-thread-cascade" data-er-cascade-note>' +
+          '随父级停止 · 来源 <code>' +
+          esc(worker.stoppedByDispatchId || parentId || "—") +
+          '</code></span>';
+      } else if (ui.error) {
+        cascade = '<span class="er-thread-chip is-full" data-er-stop-unverified>' +
+          '停止未确认</span>';
+      }
+      return '<button type="button" class="er-thread-row" ' +
+        'data-er-thread-open="' + esc(id) + '" ' +
+        'data-er-thread-row="' + esc(id) + '" ' +
+        'data-thread-depth="' + esc(depth) + '" ' +
+        'data-thread-status="' + esc(worker.status || "") + '" ' +
+        'data-permission-mode="' + esc(mode) + '" ' +
+        'style="--thread-depth:' + esc(Math.max(0, depth - 1)) + '">' +
+        '<span class="er-thread-row-top">' +
+          '<span class="er-thread-branch">├─</span>' +
+          '<span class="er-thread-status is-' + esc(worker.status || "") + '">' +
+            esc(statusLabel(worker.status)) + '</span>' +
+          '<b class="er-thread-agent">' + esc(worker.agentName || "worker") + '</b>' +
+          '<span class="er-thread-task">' + esc(taskTitle) + '</span>' +
+          cascade +
+          '<span class="er-thread-open-hint">查看</span>' +
+        '</span>' +
+        '<span class="er-thread-meta">' +
+          '<span>parent <code>' + esc(parentId || "—") + '</code></span>' +
+          '<span>depth ' + esc(depth) + '</span>' +
+          '<span>权限 · ' + esc(permissionLabel(mode)) + '</span>' +
+          '<span>' + esc(counts.tools) + ' 工具 · ' +
+            esc(counts.events) + ' 事件</span>' +
+        '</span>' +
+        '<span class="er-thread-preview">' + esc(preview) + '</span>' +
+        '</button>';
+    }
+
+    function rosterSignature(rows, tr) {
+      return JSON.stringify({
+        run: tr && tr.run && tr.run.id || "",
+        rows: rows.map(function (worker) {
+          const ui = T.stop[worker.id] || {};
+          const counts = workerCounts(worker);
+          return [
+            worker.id, worker.status, worker.permissionMode,
+            worker.parentDispatchId, worker.depth, worker.cascadeStopped,
+            worker.stoppedByDispatchId, worker.summary, worker.error,
+            counts.events, counts.tools, latestEventPreview(worker),
+            ui.busy, ui.error
+          ];
+        })
+      });
+    }
+
+    function renderThreadRoster() {
+      const box = $("sessStream");
+      const inner = box && box.querySelector(".sess-stream-inner");
+      if (!inner) return;
+      const tr = currentTranscript();
+      const rows = childWorkers(tr);
+      let roster = inner.querySelector(".er-thread-roster");
+      if (!rows.length) {
+        if (roster) roster.remove();
+        T.rosterSig = "";
+        return;
+      }
+      if (!roster) {
+        roster = document.createElement("section");
+        roster.className = "er-thread-roster";
+        roster.setAttribute("aria-label", "子线程与时间线");
+      }
+      const sig = rosterSignature(rows, tr);
+      if (T.rosterSig !== sig || roster.dataset.erSig !== sig) {
+        T.rosterSig = sig;
+        roster.dataset.erSig = sig;
+        const running = rows.filter(function (worker) {
+          return ACTIVE_STATUSES.indexOf(worker.status) >= 0;
+        }).length;
+        roster.innerHTML =
+          '<div class="er-thread-roster-head">' +
+            '<b>子线程与时间线</b>' +
+            '<span>' + esc(rows.length) + ' 个子线程 · ' +
+              esc(running) + ' 运行中</span>' +
+          '</div>' +
+          rows.map(function (worker) {
+            return threadRowHTML(worker, tr);
+          }).join("");
+      }
+      const firstWorker = inner.querySelector('.sess-entry[data-worker]');
+      if (firstWorker) {
+        if (roster.nextSibling !== firstWorker) {
+          inner.insertBefore(roster, firstWorker);
+        }
+      } else if (roster.parentNode !== inner) {
+        inner.appendChild(roster);
+      }
+    }
+
+    function stopButtonText(ui, childCount, active) {
+      if (ui.busy) return "停止中…";
+      const base = ui.error ? "重试停止" : "停止";
+      if (active && childCount > 0) {
+        return base + "（级联 " + childCount + "）";
+      }
+      return base;
+    }
+
+    function renderWorkerControls() {
+      const tr = currentTranscript();
+      const byId = {};
+      workersOf(tr).forEach(function (worker) {
+        if (worker && worker.id) byId[worker.id] = worker;
+      });
+      document.querySelectorAll("#sessStream [data-worker]").forEach(function (entry) {
+        const id = entry.getAttribute("data-worker");
+        const worker = byId[id];
+        const card = entry.querySelector(".sess-worker");
+        if (!worker || !card) return;
+        const active = ACTIVE_STATUSES.indexOf(worker.status) >= 0;
+        const children = descendantIds(id, tr);
+        const ui = T.stop[id] || {};
+        const canStop = active || (!!ui.error && children.length > 0);
+        const sig = JSON.stringify([
+          id, worker.status, active, canStop, children.length,
+          worker.cascadeStopped, worker.stoppedByDispatchId,
+          worker.parentDispatchId, ui.busy, ui.error, ui.notice
+        ]);
+        let holder = card.querySelector(".er-thread-card-controls");
+        if (!holder) {
+          holder = document.createElement("div");
+          holder.className = "er-thread-card-controls";
+          card.appendChild(holder);
+        }
+        card.classList.toggle("er-thread-card", true);
+        card.classList.toggle("is-cascade-stopped", !!worker.cascadeStopped);
+        card.classList.toggle("is-stop-unverified", !!ui.error);
+        if (worker.cascadeStopped) {
+          card.setAttribute("data-stop-source",
+            text(worker.stoppedByDispatchId || worker.parentDispatchId));
+        } else {
+          card.removeAttribute("data-stop-source");
+        }
+        if (holder.dataset.erSig === sig) return;
+        holder.dataset.erSig = sig;
+        const parts = [];
+        parts.push('<div class="er-thread-controls">');
+        parts.push('<button type="button" class="er-thread-btn" data-er-thread-open="' +
+          esc(id) + '">' +
+          (isChildWorker(worker) ? "打开子线程" : "查看时间线") +
+          '</button>');
+        if (canStop) {
+          parts.push('<button type="button" class="er-thread-btn danger er-stop-btn" ' +
+            'data-er-stop-dispatch="' + esc(id) + '"' +
+            (ui.busy ? ' disabled aria-busy="true"' : "") + '>' +
+            esc(stopButtonText(ui, children.length, canStop)) + '</button>');
+        }
+        if (ui.busy) {
+          parts.push('<span class="er-thread-busy" role="status">正在验证停止…</span>');
+        } else if (worker.cascadeStopped) {
+          parts.push('<span class="er-thread-controls-note is-cascade" ' +
+            'data-er-cascade-note>随父级停止 · 来源 <code>' +
+            esc(worker.stoppedByDispatchId || worker.parentDispatchId || "—") +
+            '</code></span>');
+        } else if (ui.error) {
+          parts.push('<span class="er-thread-controls-note is-error" ' +
+            'role="alert" data-er-stop-error>' + esc(ui.error) + '</span>');
+        } else if (worker.status === "stopped") {
+          parts.push('<span class="er-thread-controls-note is-ok">已确认停止</span>');
+        } else if (ui.notice) {
+          parts.push('<span class="er-thread-controls-note is-ok" ' +
+            'role="status" data-er-stop-notice>' + esc(ui.notice) + '</span>');
+        }
+        parts.push('</div>');
+        holder.innerHTML = parts.join("");
+      });
+    }
+
+    function eventList(detail, worker) {
+      if (detail && Array.isArray(detail.events) && detail.events.length) {
+        return detail.events;
+      }
+      if (worker && Array.isArray(worker.events) && worker.events.length) {
+        return worker.events;
+      }
+      const calls = ((worker && worker.toolCalls) || []).map(function (call) {
+        return {
+          kind: "tool", name: call.tool || "Tool",
+          command: JSON.stringify(call.args || {}),
+          output: call.result || "",
+          status: call.allowed === false || call.ok === false ? "failed" : "completed",
+          duration: call.at || ""
+        };
+      });
+      return calls;
+    }
+
+    function eventTimelineHTML(detail, worker) {
+      const events = eventList(detail, worker);
+      if (events.length) {
+        return events.map(function (ev) {
+          ev = ev || {};
+          if (ev.kind === "meta") {
+            const lines = Array.isArray(ev.lines) ? ev.lines : [];
+            return '<div class="er-thread-meta" data-event-kind="meta">' +
+              lines.map(function (line) {
+                return '<span>' + esc(line) + '</span>';
+              }).join("") + '</div>';
+          }
+          if (ev.kind === "tool") {
+            const status = text(ev.status || "");
+            return '<details class="er-thread-event er-thread-event-tool" ' +
+              'data-event-kind="tool">' +
+              '<summary><span class="er-thread-event-kind is-tool">工具</span>' +
+              '<b>' + esc(ev.name || "Tool") + '</b>' +
+              (ev.command ? '<span class="er-thread-meta">' +
+                esc(ev.command) + '</span>' : "") +
+              (ev.duration ? '<span class="er-thread-meta">' +
+                esc(ev.duration) + '</span>' : "") +
+              (status ? '<span class="er-thread-meta">' +
+                esc(status) + '</span>' : "") +
+              '</summary>' +
+              '<pre>' + esc(ev.output || "（无工具输出）") + '</pre>' +
+              '</details>';
+          }
+          if (ev.kind === "text" || ev.text) {
+            const bodyText = text(ev.text || "");
+            return '<div class="er-thread-event" data-event-kind="text">' +
+              '<span class="er-thread-event-kind">文本</span>' +
+              '<div class="er-thread-text">' +
+                esc(bodyText).replace(/\n/g, "<br>") +
+              '</div></div>';
+          }
+          return "";
+        }).join("");
+      }
+      const tail = text(detail && detail.outputTail ||
+        (worker && (worker.log || worker.summary || worker.error)) || "").trim();
+      if (tail) {
+        return '<pre class="er-thread-output-tail">' + esc(tail) + '</pre>';
+      }
+      return '<div class="er-thread-output-empty">这个子线程暂时没有可显示的事件输出。</div>';
+    }
+
+    function lineageHTML(worker, detail, tr) {
+      if (!worker) {
+        return '<span>正在读取父子谱系…</span>';
+      }
+      const path = lineagePath(worker, tr);
+      const parent = worker.parentDispatchId
+        ? findWorker(worker.parentDispatchId, tr) : null;
+      const mode = normalizePermission(worker.permissionMode);
+      const parentMode = worker.parentPermissionMode ||
+        (parent && parent.permissionMode) || "";
+      const lineage = worker.lineage || {};
+      const ancestry = path.map(function (id) {
+        return '<code>' + esc(id) + '</code>';
+      }).join(" → ");
+      const worktree = worker.parentWorktree ||
+        (detail && detail.codeRun && detail.codeRun.parentWorktree) || "";
+      const bits = [];
+      bits.push('<span>谱系：' + (ancestry || "<code>" + esc(worker.id) + "</code>") +
+        '</span>');
+      bits.push('<span>parent <code>' +
+        esc(worker.parentDispatchId || "—") + '</code></span>');
+      bits.push('<span>depth ' + esc(Number(worker.depth) || 0) + '</span>');
+      if (lineage.rootDispatchId) {
+        bits.push('<span>root <code>' + esc(lineage.rootDispatchId) + '</code></span>');
+      }
+      bits.push('<span data-effective-permission="' + esc(mode) + '">有效权限 · ' +
+        esc(permissionLabel(mode)) + '</span>');
+      if (worker.parentDispatchId) {
+        bits.push('<span>父级上限 · ' +
+          esc(parentMode ? permissionLabel(parentMode) : "未知") + '</span>');
+      }
+      if (worktree) {
+        bits.push('<span title="' + esc(worktree) + '">父 worktree · <code>' +
+          esc(worktree) + '</code></span>');
+      }
+      if (worker.cascadeStopped) {
+        bits.push('<span class="er-thread-cascade" data-er-cascade-note>' +
+          '随父级停止 · 来源 <code>' +
+          esc(worker.stoppedByDispatchId || worker.parentDispatchId || "—") +
+          '</code></span>');
+      }
+      return bits.join("");
+    }
+
+    function receiptText(receipt) {
+      if (!receipt) return "";
+      const bits = [];
+      const status = text(receipt.status);
+      bits.push("回执：" + (MESSAGE_STATUS_LABELS[status] || status || "已提交"));
+      if (receipt.action) bits.push("动作 " + receipt.action);
+      if (receipt.messageId) bits.push("消息 " + receipt.messageId);
+      if (receipt.deliveredTo) bits.push("新尝试 " + receipt.deliveredTo);
+      if (receipt.handoff) bits.push("Handoff " + receipt.handoff);
+      if (receipt.reply) bits.push("回复：" + receipt.reply);
+      return bits.join(" · ");
+    }
+
+    function renderReceipt(receipt) {
+      const el = $("sessThreadReceipt");
+      if (!el) return;
+      if (!receipt) {
+        el.hidden = true;
+        el.innerHTML = "";
+        el.removeAttribute("data-receipt-status");
+        el.removeAttribute("data-message-id");
+        el.removeAttribute("data-delivered-to");
+        return;
+      }
+      el.hidden = false;
+      el.setAttribute("data-er-thread-receipt", "true");
+      el.setAttribute("data-receipt-status", text(receipt.status));
+      el.setAttribute("data-message-id", text(receipt.messageId));
+      el.setAttribute("data-delivered-to", text(receipt.deliveredTo));
+      let html = '<b>投递回执</b> · ' + esc(receiptText(receipt));
+      if (receipt.reply) {
+        html += '<div data-er-thread-reply>回复摘要：' + esc(receipt.reply) + '</div>';
+      }
+      el.innerHTML = html;
+    }
+
+    function modalWorker() {
+      const st = T.modal;
+      const detail = st.detail || {};
+      const cached = findWorker(st.dispatchId, currentTranscript());
+      return Object.assign({}, cached || {}, detail.dispatch || {}, {
+        id: st.dispatchId,
+        events: Array.isArray(detail.events) && detail.events.length
+          ? detail.events : ((cached && cached.events) || [])
+      });
+    }
+
+    function modalSignature(worker, events) {
+      const st = T.modal;
+      const ui = T.stop[st.dispatchId] || {};
+      return JSON.stringify([
+        st.open, st.runId, st.dispatchId, st.loading, st.error, st.stale,
+        st.sending, st.mode, st.draft, st.errorMessage, st.notice,
+        st.receipt, ui.busy, ui.error, ui.notice,
+        worker.status, worker.permissionMode, worker.parentDispatchId,
+        worker.depth, worker.cascadeStopped, worker.stoppedByDispatchId,
+        worker.summary, worker.error,
+        events.map(function (ev) {
+          ev = ev || {};
+          return [
+            ev.kind, ev.name, text(ev.text).length,
+            text(ev.command).length, text(ev.output).length,
+            text(ev.text).slice(-80)
+          ];
+        })
+      ]);
+    }
+
+    function renderThreadModal() {
+      const modal = $("sessThreadModal");
+      const st = T.modal;
+      if (!modal) return;
+      if (!st.open) {
+        modal.hidden = true;
+        modal.removeAttribute("aria-busy");
+        return;
+      }
+      modal.hidden = false;
+      const worker = modalWorker();
+      const detail = st.detail || {};
+      const tr = currentTranscript();
+      const events = eventList(detail, worker);
+      const sig = modalSignature(worker, events);
+      if (st.sig === sig) return;
+      st.sig = sig;
+      const ui = T.stop[st.dispatchId] || {};
+      const busy = st.loading || st.sending || !!ui.busy;
+      if (busy) modal.setAttribute("aria-busy", "true");
+      else modal.removeAttribute("aria-busy");
+      modal.setAttribute("data-dispatch-id", st.dispatchId);
+      modal.setAttribute("data-thread-loading", st.loading ? "true" : "false");
+      const title = $("sessThreadTitle");
+      if (title) {
+        title.textContent = (isChildWorker(worker) ? "子线程 · " :
+          "Worker 时间线 · ") + text(worker.agentName || st.dispatchId);
+      }
+      const task = findTask(worker.taskId, tr);
+      const subtitle = $("sessThreadSubtitle");
+      if (subtitle) {
+        const bits = [text(task && task.title || worker.title || "只读子线程详情")];
+        bits.push("dispatch " + st.dispatchId);
+        if (worker.status) bits.push(statusLabel(worker.status));
+        if (st.loading) bits.push("正在读取最新事件…");
+        subtitle.textContent = bits.join(" · ");
+      }
+      const lineage = $("sessThreadLineage");
+      if (lineage) {
+        lineage.innerHTML = lineageHTML(worker.id ? worker : null, detail, tr);
+      }
+      const statusEl = $("sessThreadStatus");
+      if (statusEl) {
+        const liveness = detail.liveness || worker.liveness || {};
+        const livenessText = liveness.state === "live" ? "进程存活" :
+          (liveness.state === "exited" ? "已退出" :
+            (liveness.state === "unverifiable" ? "存活无法验证" : "—"));
+        const counts = workerCounts({ events: events, toolCalls: worker.toolCalls });
+        const bits = [];
+        bits.push('<span class="er-thread-status is-' + esc(worker.status || "") +
+          '" data-thread-status="' + esc(worker.status || "") + '">' +
+          esc(statusLabel(worker.status)) + '</span>');
+        bits.push('<span>存活：' + esc(livenessText) +
+          (liveness.proof ? '（' + esc(liveness.proof) + '）' : "") + '</span>');
+        bits.push('<span>' + esc(counts.tools) + ' 工具 · ' +
+          esc(counts.events) + ' 事件</span>');
+        if (worker.branch) bits.push('<span>分支 <code>' +
+          esc(worker.branch) + '</code></span>');
+        if (st.loading) {
+          bits.push('<span class="er-thread-busy" role="status">读取中…</span>');
+        }
+        if (st.stale) bits.push('<span>显示会话缓存</span>');
+        statusEl.innerHTML = bits.join("");
+      }
+      const loadError = $("sessThreadLoadError");
+      if (loadError) {
+        loadError.textContent = st.error || "";
+        loadError.hidden = !st.error;
+      }
+      const output = $("sessThreadOutput");
+      if (output) {
+        const next = st.loading && !events.length
+          ? '<div class="er-thread-output-empty" role="status" aria-busy="true">正在读取子线程详情…</div>'
+          : eventTimelineHTML(detail, worker);
+        if (output.dataset.erSig !== sig) {
+          const top = output.scrollTop;
+          output.dataset.erSig = sig;
+          output.innerHTML = next;
+          if (top) output.scrollTop = top;
+        }
+      }
+      const count = $("sessThreadOutputCount");
+      if (count) count.textContent = events.length
+        ? (events.length + " 条 · 只读") : "只读";
+      renderReceipt(st.receipt);
+      const err = $("sessThreadError");
+      if (err) {
+        err.textContent = st.errorMessage || "";
+        err.hidden = !st.errorMessage;
+      }
+      const notice = $("sessThreadNotice");
+      if (notice) {
+        const nextNotice = st.sending
+          ? "发送中，正在等待投递回执…"
+          : (st.errorMessage ? "" : st.notice);
+        notice.textContent = nextNotice;
+        notice.hidden = !nextNotice;
+      }
+      const modes = $("sessThreadModes");
+      if (modes) {
+        modes.querySelectorAll("[data-er-thread-mode]").forEach(function (button) {
+          const mode = normalizeMode(button.getAttribute("data-er-thread-mode"));
+          button.setAttribute("aria-pressed", mode === st.mode ? "true" : "false");
+          button.disabled = st.sending;
+        });
+      }
+      const input = $("sessThreadInput");
+      if (input && document.activeElement !== input && input.value !== st.draft) {
+        input.value = st.draft;
+      }
+      if (input) input.disabled = st.sending;
+      const send = $("sessThreadSend");
+      if (send) {
+        send.disabled = st.loading || st.sending || !text(st.draft).trim();
+        send.textContent = st.sending ? "发送中…" :
+          (st.errorMessage ? "重试发送" : "发送追问");
+        if (st.sending) send.setAttribute("aria-busy", "true");
+        else send.removeAttribute("aria-busy");
+      }
+      const active = ACTIVE_STATUSES.indexOf(worker.status) >= 0;
+      const stop = $("sessThreadStop");
+      if (stop) {
+        stop.hidden = !worker.id || !active;
+        stop.disabled = !!ui.busy;
+        stop.textContent = ui.busy ? "停止中…" :
+          (ui.error ? "重试停止" : "停止此子线程");
+        if (ui.busy) stop.setAttribute("aria-busy", "true");
+        else stop.removeAttribute("aria-busy");
+      }
+      const stopError = $("sessThreadStopError");
+      if (stopError) {
+        stopError.textContent = ui.error || "";
+        stopError.hidden = !ui.error;
+      }
+      const refresh = $("sessThreadRefresh");
+      if (refresh) {
+        refresh.disabled = st.loading;
+        refresh.textContent = st.loading ? "读取中…" : "刷新时间线";
+      }
+    }
+
+    function syncThreadModalFromTranscript() {
+      const st = T.modal;
+      if (!st.open) return;
+      const worker = findWorker(st.dispatchId, currentTranscript());
+      if (!worker) return;
+      if (!st.detail) st.detail = { dispatch: worker, events: worker.events || [] };
+      const previous = st.detail.dispatch || {};
+      st.detail.dispatch = Object.assign({}, previous, worker, {
+        lineage: worker.lineage || previous.lineage || {},
+        parentPermissionMode: worker.parentPermissionMode ||
+          previous.parentPermissionMode || ""
+      });
+      if (Array.isArray(worker.events) && worker.events.length) {
+        st.detail.events = worker.events;
+      }
+      if (worker.cascadeStopped) {
+        const ui = T.stop[st.dispatchId];
+        if (ui) {
+          ui.error = "";
+          ui.unverified = false;
+        }
+      }
+    }
+
+    async function loadThreadDetail(dispatchId, runId, token) {
+      const st = T.modal;
+      st.loading = true;
+      st.error = "";
+      st.stale = false;
+      st.sig = "";
+      renderThreadModal();
+      try {
+        const data = await api(
+          "/orchestration/runs/" + encodeURIComponent(runId) +
+          "/workers/" + encodeURIComponent(dispatchId), null, 15000);
+        if (st.loadingToken !== token || !st.open ||
+            st.dispatchId !== dispatchId) return;
+        st.detail = data || {};
+        st.loading = false;
+        st.error = "";
+        st.stale = false;
+        st.sig = "";
+        renderThreadModal();
+      } catch (err) {
+        if (st.loadingToken !== token || !st.open ||
+            st.dispatchId !== dispatchId) return;
+        st.loading = false;
+        st.error = "读取子线程详情失败 · " + formatError(err);
+        st.stale = true;
+        if (!st.detail) {
+          const cached = findWorker(dispatchId, currentTranscript());
+          st.detail = cached
+            ? { dispatch: cached, events: cached.events || [] } : {};
+        }
+        st.sig = "";
+        renderThreadModal();
+      }
+    }
+
+    function openThread(dispatchId) {
+      const tr = currentTranscript();
+      if (!tr || !dispatchId) return;
+      const worker = findWorker(dispatchId, tr);
+      if (!worker) return;
+      const st = T.modal;
+      st.open = true;
+      st.runId = tr.run.id;
+      st.dispatchId = dispatchId;
+      st.loading = true;
+      st.loadingToken += 1;
+      st.detail = { dispatch: worker, events: worker.events || [] };
+      st.error = "";
+      st.stale = false;
+      st.sending = false;
+      st.mode = "immediate";
+      st.draft = "";
+      st.errorMessage = "";
+      st.notice = "";
+      st.receipt = null;
+      st.requestKey = "";
+      st.requestId = "";
+      st.sig = "";
+      const input = $("sessThreadInput");
+      if (input) input.value = "";
+      renderThreadModal();
+      loadThreadDetail(dispatchId, st.runId, st.loadingToken);
+    }
+
+    function closeThread() {
+      const st = T.modal;
+      st.open = false;
+      st.loadingToken += 1;
+      st.sig = "";
+      const modal = $("sessThreadModal");
+      if (modal) modal.hidden = true;
+    }
+
+    function refreshThread() {
+      const st = T.modal;
+      if (!st.open || !st.runId || !st.dispatchId || st.loading) return;
+      st.loadingToken += 1;
+      loadThreadDetail(st.dispatchId, st.runId, st.loadingToken);
+    }
+
+    async function refreshTranscript(runId) {
+      if (!runId) return;
+      try {
+        const res = await window.fetch(
+          bridgeBase() + "/orchestration/runs/" +
+          encodeURIComponent(runId) + "/transcript", {
+            headers: requestHeaders(),
+            cache: "no-store"
+          });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data && data.run && currentRunId() === data.run.id) {
+          S.transcript = data;
+          scheduleEnhance();
+        }
+      } catch (err) {}
+    }
+
+    function upsertTranscriptWorker(worker) {
+      if (!worker || !worker.id || !S.transcript || !S.transcript.run) return;
+      ["workers", "dispatches"].forEach(function (key) {
+        if (!Array.isArray(S.transcript[key])) S.transcript[key] = [];
+        const rows = S.transcript[key];
+        const index = rows.findIndex(function (row) {
+          return row && row.id === worker.id;
+        });
+        if (index >= 0) rows[index] = Object.assign({}, rows[index], worker);
+        else rows.push(Object.assign({}, worker));
+      });
+    }
+
+    function upsertTranscriptQueue(message) {
+      if (!message || !message.id || !S.transcript || !S.transcript.run) return;
+      const rows = Array.isArray(S.transcript.queue) ? S.transcript.queue :
+        (Array.isArray(S.transcript.messageQueue) ? S.transcript.messageQueue : []);
+      const index = rows.findIndex(function (row) {
+        return row && row.id === message.id;
+      });
+      if (index >= 0) rows[index] = Object.assign({}, rows[index], message);
+      else rows.push(Object.assign({}, message));
+      S.transcript.queue = rows;
+      S.transcript.messageQueue = rows;
+    }
+
+    function applyStopPayload(payload, parentId) {
+      payload = payload || {};
+      if (payload.dispatch && payload.dispatch.id) {
+        upsertTranscriptWorker(payload.dispatch);
+      }
+      (payload.cascade || []).forEach(function (row) {
+        if (row && row.dispatch && row.dispatch.id) {
+          upsertTranscriptWorker(row.dispatch);
+        } else if (row && row.confirmed && row.dispatchId) {
+          const existing = findWorker(row.dispatchId, currentTranscript());
+          if (existing) {
+            upsertTranscriptWorker(Object.assign({}, existing, {
+              status: "stopped",
+              cascadeStopped: true,
+              stoppedByDispatchId: parentId,
+              stopReason: "cascade_parent_stop"
+            }));
+          }
+        }
+      });
+      (payload.cascadeStopped || []).forEach(function (childId) {
+        if (!childId || childId === parentId) return;
+        const existing = findWorker(childId, currentTranscript());
+        if (existing) {
+          upsertTranscriptWorker(Object.assign({}, existing, {
+            status: "stopped",
+            cascadeStopped: true,
+            stoppedByDispatchId: parentId,
+            stopReason: "cascade_parent_stop"
+          }));
+        }
+        const childUi = T.stop[childId];
+        if (childUi) {
+          childUi.error = "";
+          childUi.unverified = false;
+        }
+      });
+      (payload.failedChildren || []).forEach(function (failure) {
+        if (!failure || !failure.dispatchId) return;
+        const ui = stopUi(failure.dispatchId);
+        ui.busy = false;
+        ui.unverified = true;
+        ui.error = "级联停止未确认 · " +
+          text((failure.stopProof || {}).reason || failure.code || "stop_unknown");
+      });
+    }
+
+    async function stopDispatch(dispatchId) {
+      if (!dispatchId) return;
+      const ui = stopUi(dispatchId);
+      if (ui.busy) return;
+      ui.busy = true;
+      ui.error = "";
+      ui.notice = "";
+      ui.unverified = false;
+      T.modal.sig = "";
+      renderWorkerControls();
+      renderThreadModal();
+      const runId = currentRunId();
+      try {
+        const data = await api(
+          "/orchestration/dispatches/" + encodeURIComponent(dispatchId) + "/stop",
+          { method: "POST", body: "{}" }, 30000);
+        applyStopPayload(data, dispatchId);
+        ui.error = "";
+        const stoppedCount = Array.isArray(data && data.cascadeStopped)
+          ? data.cascadeStopped.length : 0;
+        ui.notice = stoppedCount
+          ? "已停止父级并级联停止 " + stoppedCount + " 个子线程"
+          : "已确认停止";
+        toast(ui.notice, false);
+      } catch (err) {
+        const payload = (err && err.payload) || {};
+        applyStopPayload(payload, dispatchId);
+        ui.error = formatError(err);
+        if (Array.isArray(payload.failedChildren) &&
+            payload.failedChildren.length) {
+          ui.error += " · 未确认子线程：" + payload.failedChildren.map(
+            function (row) { return text(row && row.dispatchId); }
+          ).filter(Boolean).join("、");
+        }
+        toast("停止未确认 · " + ui.error, true);
+      } finally {
+        ui.busy = false;
+        T.modal.sig = "";
+        renderWorkerControls();
+        renderThreadModal();
+        scheduleEnhance();
+        refreshTranscript(runId);
+      }
+    }
+
+    async function submitThreadFollowup() {
+      const st = T.modal;
+      const input = $("sessThreadInput");
+      if (!st.open || st.loading || st.sending || !st.runId || !st.dispatchId) {
+        return;
+      }
+      const value = text(input ? input.value : st.draft).trim();
+      if (!value) {
+        st.errorMessage = "追问内容不能为空";
+        st.notice = "";
+        st.sig = "";
+        renderThreadModal();
+        return;
+      }
+      st.draft = input ? input.value : value;
+      const mode = normalizeMode(st.mode);
+      const originRunId = st.runId;
+      const originDispatchId = st.dispatchId;
+      const key = [st.runId, st.dispatchId, mode, value].join("\u0000");
+      if (st.requestKey !== key || !st.requestId) {
+        st.requestKey = key;
+        st.requestId = "thread-" + Date.now().toString(36) + "-" +
+          Math.random().toString(36).slice(2, 10);
+      }
+      st.sending = true;
+      st.errorMessage = "";
+      st.notice = "";
+      st.receipt = null;
+      st.sig = "";
+      renderThreadModal();
+      try {
+        const data = await api(
+          "/orchestration/runs/" + encodeURIComponent(st.runId) + "/messages", {
+            method: "POST",
+            body: JSON.stringify({
+              target: st.dispatchId,
+              dispatchId: st.dispatchId,
+              text: value,
+              mode: mode,
+              createdBy: "user",
+              source: "child-thread-ui",
+              requestId: st.requestId
+            })
+          }, 20000);
+        const message = data.message || data.queueMessage || {};
+        const dispatched = data.dispatch || {};
+        const deliveredTo = text(dispatched.id ||
+          message.deliveredToDispatchId || "");
+        const receipt = {
+          status: data.status || message.status || "",
+          action: data.action || message.deliveryAction || "",
+          messageId: message.id || "",
+          deliveredTo: deliveredTo,
+          handoff: data.handoff && data.handoff.id || "",
+          reply: data.replySummary || (dispatched.summary || "") ||
+            (data.task && data.task.result) || ""
+        };
+        const sameThread = st.open && st.runId === originRunId &&
+          st.dispatchId === originDispatchId;
+        if (sameThread) {
+          st.sending = false;
+          st.errorMessage = "";
+          st.requestKey = "";
+          st.requestId = "";
+          st.draft = "";
+          if (input) input.value = "";
+          st.receipt = receipt;
+          st.notice = receiptText(st.receipt);
+        } else {
+          toast(receiptText(receipt), false);
+        }
+        if (message.id) upsertTranscriptQueue(message);
+        if (dispatched.id) upsertTranscriptWorker(dispatched);
+        if (sameThread) {
+          st.sig = "";
+          renderThreadModal();
+        }
+        scheduleEnhance();
+        refreshTranscript(originRunId);
+      } catch (err) {
+        const sameThread = st.open && st.runId === originRunId &&
+          st.dispatchId === originDispatchId;
+        const message = formatError(err);
+        if (sameThread) {
+          st.sending = false;
+          st.errorMessage = message;
+          st.notice = "";
+          st.receipt = null;
+          st.sig = "";
+          renderThreadModal();
+        }
+        toast("追问发送失败 · " + message, true);
+      }
+    }
+
+    function enhanceAll() {
+      renderThreadRoster();
+      renderWorkerControls();
+      syncThreadModalFromTranscript();
+      renderThreadModal();
+    }
+
+    function scheduleEnhance() {
+      if (T.frame) return;
+      T.frame = window.requestAnimationFrame(function () {
+        T.frame = 0;
+        enhanceAll();
+      });
+    }
+
+    document.addEventListener("click", function (event) {
+      const target = event.target;
+      if (!target || !target.closest) return;
+      const threadOpen = target.closest("[data-er-thread-open]");
+      if (threadOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        openThread(threadOpen.getAttribute("data-er-thread-open"));
+        return;
+      }
+      if (target.closest("[data-er-thread-close]")) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeThread();
+        return;
+      }
+      const modeBtn = target.closest("[data-er-thread-mode]");
+      if (modeBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (modeBtn.disabled) return;
+        const mode = normalizeMode(modeBtn.getAttribute("data-er-thread-mode"));
+        if (T.modal.mode !== mode) {
+          T.modal.mode = mode;
+          T.modal.requestKey = "";
+          T.modal.requestId = "";
+          T.modal.errorMessage = "";
+          T.modal.sig = "";
+          renderThreadModal();
+        }
+        return;
+      }
+      if (target.closest("[data-er-thread-send]")) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!target.closest("[data-er-thread-send]").disabled) {
+          submitThreadFollowup();
+        }
+        return;
+      }
+      if (target.closest("[data-er-thread-refresh]")) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!target.closest("[data-er-thread-refresh]").disabled) {
+          refreshThread();
+        }
+        return;
+      }
+      const modalStop = target.closest("[data-er-thread-stop]");
+      if (modalStop) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!modalStop.disabled) stopDispatch(T.modal.dispatchId);
+        return;
+      }
+      const stopBtn = target.closest("[data-er-stop-dispatch]");
+      if (stopBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!stopBtn.disabled) {
+          stopDispatch(stopBtn.getAttribute("data-er-stop-dispatch"));
+        }
+      }
+    }, true);
+
+    document.addEventListener("input", function (event) {
+      const target = event.target;
+      if (!target || target.id !== "sessThreadInput" || T.modal.sending) return;
+      T.modal.draft = target.value;
+      T.modal.errorMessage = "";
+      T.modal.notice = "";
+      T.modal.requestKey = "";
+      T.modal.requestId = "";
+      T.modal.sig = "";
+      renderThreadModal();
+    }, true);
+
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && T.modal.open) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeThread();
+        return;
+      }
+      if (event.key === "Enter" && (event.metaKey || event.ctrlKey) &&
+          event.target && event.target.id === "sessThreadInput" &&
+          !T.modal.sending) {
+        event.preventDefault();
+        event.stopPropagation();
+        submitThreadFollowup();
+      }
+    }, true);
+
+    if (window.MutationObserver) {
+      const stream = $("sessStream");
+      if (stream) {
+        new MutationObserver(scheduleEnhance).observe(stream, {
+          childList: true, subtree: true
+        });
+      }
+    }
+    window.setInterval(function () {
+      if (!document.hidden) scheduleEnhance();
+    }, 700);
     scheduleEnhance();
   })();
   </script>

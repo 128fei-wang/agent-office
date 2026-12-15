@@ -344,6 +344,8 @@ def _dispatch_defaults():
         "branch": "", "diff": "", "diffStat": "", "tests": "",
         "keepOpen": False, "continuedFromDispatchId": "",
         "reuseFromDispatchId": "", "reuseFromCodeRunId": "",
+        "cascadeStopped": False, "stoppedByDispatchId": "",
+        "stopReason": "", "stopProof": {}, "cascadeIncomplete": False,
     }
 
 
@@ -396,6 +398,26 @@ def _resolve_dispatch_permission_mode(run, parent, body):
             PERMISSION_MODE_RANK[mode] > PERMISSION_MODE_RANK[parent_mode]):
         raise OrchestrationError(
             "permissionMode cannot exceed the parent dispatch permission mode",
+            "permission_escalation", 409)
+    return mode
+
+
+def _validate_transition_permission_mode(run, source, body):
+    """Keep follow-up/retry/steer transitions within the source and Run caps."""
+    run_mode = _effective_permission_mode(run)
+    source_mode = _effective_permission_mode(source) if source else run_mode
+    if isinstance(body, dict) and "permissionMode" in body:
+        mode = _validate_permission_mode(body.get("permissionMode"))
+    else:
+        mode = source_mode
+    if PERMISSION_MODE_RANK[mode] > PERMISSION_MODE_RANK[run_mode]:
+        raise OrchestrationError(
+            "permissionMode cannot exceed the run permission mode",
+            "permission_escalation", 409)
+    if (source and
+            PERMISSION_MODE_RANK[mode] > PERMISSION_MODE_RANK[source_mode]):
+        raise OrchestrationError(
+            "permissionMode cannot exceed the source dispatch permission mode",
             "permission_escalation", 409)
     return mode
 
@@ -1301,21 +1323,28 @@ class OrchestrationStore:
                                      "task_not_ready", 409)
         if task.get("gateOpen"):
             raise OrchestrationError("task has an open gate", "gate_open", 409)
-        parent_id = _text(body.get("parentDispatchId"), 80)
-        parent = self._dispatch(parent_id) if parent_id else None
-        if parent_id and not parent:
-            raise OrchestrationError("parent dispatch not found",
-                                     "parent_not_found", 404)
-        depth = (int(parent.get("depth") or 0) + 1) if parent else 0
-        if depth > 2:
-            raise OrchestrationError("nested worker depth limit is 2",
-                                     "depth_limit", 409)
-        permission_mode = _resolve_dispatch_permission_mode(run, parent, body)
         continued_from_id = _text(body.get("continuedFromDispatchId"), 80)
         retry_of_id = _text(body.get("retryOf"), 80)
         continued_old = (self._dispatch(continued_from_id)
                          if continued_from_id else None)
         retry_old = self._dispatch(retry_of_id) if retry_of_id else None
+        parent_id = _text(body.get("parentDispatchId"), 80)
+        lineage_source = continued_old or retry_old
+        if not parent_id and lineage_source:
+            parent_id = _text(lineage_source.get("parentDispatchId"), 80)
+        parent = self._dispatch(parent_id) if parent_id else None
+        if parent_id and not parent:
+            raise OrchestrationError("parent dispatch not found",
+                                     "parent_not_found", 404)
+        if parent and parent.get("runId") != run["id"]:
+            raise OrchestrationError(
+                "parent dispatch must belong to the same run",
+                "parent_not_found", 404)
+        depth = (int(parent.get("depth") or 0) + 1) if parent else 0
+        if depth > 2:
+            raise OrchestrationError("nested worker depth limit is 2",
+                                     "depth_limit", 409)
+        permission_mode = _resolve_dispatch_permission_mode(run, parent, body)
         reuse_from_id = _text(body.get("reuseFromDispatchId"), 80)
         reuse_from_dispatch = (self._dispatch(reuse_from_id)
                                if reuse_from_id else None)
@@ -1732,7 +1761,7 @@ class OrchestrationStore:
             self._save()
             return self.public_dispatch(dispatch)
 
-    def settle_dispatch(self, dispatch_id, status, code_run=None):
+    def settle_dispatch(self, dispatch_id, status, code_run=None, stop_info=None):
         code_run = code_run or {}
         with self.lock:
             dispatch = self._dispatch(dispatch_id)
@@ -1755,6 +1784,22 @@ class OrchestrationStore:
             dispatch["error"] = str(code_run.get("failReason") or
                                     code_run.get("reviewReason") or "")[:2000]
             dispatch["outcome"] = status
+            if status == "stopped":
+                info = stop_info if isinstance(stop_info, dict) else {}
+                proof = (dict(info.get("proof"))
+                         if isinstance(info.get("proof"), dict) else {})
+                dispatch["stopReason"] = _text(
+                    info.get("reason") or dispatch.get("stopReason") or
+                    "stop_requested", 80)
+                dispatch["cascadeStopped"] = bool(
+                    info.get("cascadeStopped") or
+                    dispatch.get("cascadeStopped"))
+                dispatch["stoppedByDispatchId"] = _text(
+                    info.get("stoppedByDispatchId") or
+                    dispatch.get("stoppedByDispatchId"), 80)
+                dispatch["stopProof"] = proof
+                dispatch["cascadeIncomplete"] = bool(
+                    info.get("cascadeIncomplete"))
             task = self._task(dispatch["taskId"])
             run = self._run(dispatch["runId"])
             if task:
@@ -1836,6 +1881,23 @@ class OrchestrationStore:
                 raise OrchestrationError(
                     "retry chain is circuit broken; reopen the task explicitly",
                     "circuit_broken", 409)
+            run_for_permission = self._run(old.get("runId") or "") or {}
+            old_permission_mode = _effective_permission_mode(old)
+            requested_permission_mode = (
+                _validate_permission_mode(body.get("permissionMode"))
+                if "permissionMode" in body
+                else old_permission_mode)
+            if (PERMISSION_MODE_RANK[requested_permission_mode] >
+                    PERMISSION_MODE_RANK[old_permission_mode]):
+                raise OrchestrationError(
+                    "permissionMode cannot exceed the source dispatch permission mode",
+                    "permission_escalation", 409)
+            if (PERMISSION_MODE_RANK[requested_permission_mode] >
+                    PERMISSION_MODE_RANK[
+                        _effective_permission_mode(run_for_permission)]):
+                raise OrchestrationError(
+                    "permissionMode cannot exceed the run permission mode",
+                    "permission_escalation", 409)
             if old.get("status") == "completed":
                 # Rejecting a finished worker and retrying must not leave it
                 # as an accept candidate for the task.
@@ -1878,10 +1940,7 @@ class OrchestrationStore:
         payload = {
             "agentName": old.get("agentName"), "agentCmd": old.get("agentCmd"),
             "executor": old.get("executor"), "providerId": provider_id,
-            "permissionMode": (
-                _validate_permission_mode(body.get("permissionMode"))
-                if "permissionMode" in body
-                else _effective_permission_mode(old)),
+            "permissionMode": requested_permission_mode,
             "model": model,
             "effort": effort,
             "baseBranch": old.get("baseBranch") or "",
@@ -2103,40 +2162,57 @@ class OrchestrationStore:
             self.data["tasks"].append(task)
             self._message(run["id"], task["id"], parent_dispatch_id,
                           "system", "Nested task", title)
-            self._save()
-            dispatch = self.create_dispatch(task["id"], {
-                "parentDispatchId": parent_dispatch_id,
-                "parentWorktree": parent.get("worktree") or "",
-                "agentName": body.get("agentName") or parent.get("agentName"),
-                "agentCmd": body.get("agentCmd") or parent.get("agentCmd"),
-                "executor": parent.get("executor"),
-                "providerId": body.get("providerId") or parent.get("providerId"),
-                "model": body.get("model") if body.get("model") is not None
-                         else parent.get("model"),
-                "effort": body.get("effort") if body.get("effort") is not None
-                          else parent.get("effort"),
-                "setupCommand": (
-                    body.get("setupCommand")
-                    if body.get("setupCommand") is not None
-                    else parent.get("setupCommand")),
-                "setupMode": body.get("setupMode") or parent.get("setupMode"),
-                "expectedPaths": body.get("expectedPaths") or parent.get("expectedPaths"),
-                "permissionMode": permission_mode,
-                "timeout": body.get("timeout") or parent.get("timeout"),
-                "testCommand": body.get("testCommand") or parent.get("testCommand"),
-                "source": _source_from_body(body) or "worker",
-            })
+            try:
+                dispatch = self.create_dispatch(task["id"], {
+                    "parentDispatchId": parent_dispatch_id,
+                    "parentWorktree": parent.get("worktree") or "",
+                    "agentName": body.get("agentName") or parent.get("agentName"),
+                    "agentCmd": body.get("agentCmd") or parent.get("agentCmd"),
+                    "executor": parent.get("executor"),
+                    "providerId": body.get("providerId") or parent.get("providerId"),
+                    "model": body.get("model") if body.get("model") is not None
+                             else parent.get("model"),
+                    "effort": body.get("effort") if body.get("effort") is not None
+                              else parent.get("effort"),
+                    "setupCommand": (
+                        body.get("setupCommand")
+                        if body.get("setupCommand") is not None
+                        else parent.get("setupCommand")),
+                    "setupMode": body.get("setupMode") or parent.get("setupMode"),
+                    "expectedPaths": body.get("expectedPaths") or parent.get("expectedPaths"),
+                    "permissionMode": permission_mode,
+                    "timeout": body.get("timeout") or parent.get("timeout"),
+                    "testCommand": body.get("testCommand") or parent.get("testCommand"),
+                    "source": _source_from_body(body) or "worker",
+                })
+            except Exception:
+                self.data["tasks"] = [
+                    row for row in self.data["tasks"]
+                    if row.get("id") != task["id"]]
+                self.data["messages"] = [
+                    row for row in self.data.get("messages") or []
+                    if not (row.get("runId") == run["id"] and
+                            row.get("taskId") == task["id"])]
+                self._save()
+                raise
         return task, dispatch
 
     def descendants(self, dispatch_id):
-        out, stack = [], [dispatch_id]
-        while stack:
-            current = stack.pop()
-            children = [d for d in self.data["dispatches"]
-                        if d.get("parentDispatchId") == current]
-            out.extend(children)
-            stack.extend([d["id"] for d in children])
-        return out
+        with self.lock:
+            out, stack = [], [dispatch_id]
+            seen = {dispatch_id}
+            while stack:
+                current = stack.pop()
+                children = [d for d in self.data["dispatches"]
+                            if d.get("parentDispatchId") == current]
+                for child in children:
+                    child_id = child.get("id") or ""
+                    if not child_id or child_id in seen:
+                        continue
+                    seen.add(child_id)
+                    out.append(child)
+                    stack.append(child_id)
+            return out
 
     # --------------------------------------------------------------- gates
     def create_gate(self, task_id, body):
@@ -2303,6 +2379,9 @@ class OrchestrationStore:
         status = _text(out.get("status"), 20)
         out["status"] = status if status in MESSAGE_STATUSES else "queued"
         out["createdBy"] = _text(out.get("createdBy"), 80) or "user"
+        permission_mode = _text(out.get("permissionMode"), 20)
+        out["permissionMode"] = (
+            permission_mode if permission_mode in PERMISSION_MODE_RANK else "")
         for key in (
                 "createdAt", "updatedAt", "editedAt", "deliveredAt",
                 "deliveryStartedAt", "cancelledAt", "failedAt", "sentNowAt",
@@ -2463,6 +2542,9 @@ class OrchestrationStore:
                 "providerId": _provider_from_body(body),
                 "model": _validate_model(body.get("model")),
                 "effort": _validate_effort(body.get("effort")),
+                "permissionMode": (
+                    _validate_permission_mode(body.get("permissionMode"))
+                    if body.get("permissionMode") not in (None, "") else ""),
                 "handoffTokenBudget": _validate_handoff_budget(
                     body.get("handoffTokenBudget")),
                 "requestId": request_id,
@@ -2881,12 +2963,17 @@ class OrchestrationStore:
                     "target_changed", 409)
             now = _now()
             context_summary = _text(body.get("contextSummary"), 2000)
+            requested_dispatch = dict(body.get("dispatch") or {})
+            requested_dispatch["permissionMode"] = (
+                _validate_transition_permission_mode(
+                    run, old_dispatch, requested_dispatch))
             follow_body = dict(body.get("task") or {})
             follow_body.setdefault("title",
                                    ("Follow-up: " + source_task["title"])[:300])
             follow_body.setdefault("spec", body.get("spec") or
                                    source_task.get("spec") or source_task["title"])
             follow_body["parentDispatchId"] = old_dispatch_id
+            follow_body["depth"] = int(old_dispatch.get("depth") or 0)
             follow_body["keepOpen"] = True
             follow_body["continuationOfDispatchId"] = old_dispatch_id
             follow_body["contextSummary"] = context_summary
@@ -2897,7 +2984,7 @@ class OrchestrationStore:
                     follow_body.setdefault(key, body.get(key))
             follow_task = self._add_followup_task_locked(
                 source_task, run, follow_body)
-            dispatch_body = dict(body.get("dispatch") or {})
+            dispatch_body = dict(requested_dispatch)
             for key in (
                     "agentName", "agentCmd", "executor", "providerId",
                     "model", "effort", "permissionMode", "expectedPaths",
@@ -2914,6 +3001,13 @@ class OrchestrationStore:
             dispatch_body["base"] = (
                 body.get("base") or dispatch_body.get("base") or
                 old_dispatch.get("base") or "")
+            if old_dispatch.get("parentDispatchId"):
+                dispatch_body.setdefault(
+                    "parentDispatchId",
+                    old_dispatch.get("parentDispatchId") or "")
+                dispatch_body.setdefault(
+                    "parentWorktree",
+                    old_dispatch.get("parentWorktree") or "")
             dispatch_body["keepOpen"] = True
             dispatch_body["continuedFromDispatchId"] = old_dispatch_id
             dispatch_body["continuedFromCodeRunId"] = (
@@ -2924,8 +3018,15 @@ class OrchestrationStore:
                 dispatch_body["base"] or "")
             dispatch_body["deliveryMessageId"] = message_id
             dispatch_body["contextSummary"] = context_summary
-            dispatch = self._add_dispatch_locked(
-                run, follow_task, dispatch_body)
+            try:
+                dispatch = self._add_dispatch_locked(
+                    run, follow_task, dispatch_body)
+            except Exception:
+                self.data["tasks"] = [
+                    row for row in self.data["tasks"]
+                    if row.get("id") != follow_task["id"]]
+                self._save()
+                raise
             if run.get("mode") != "coordinator" and run.get("status") == "done":
                 run["status"] = "running"
                 run["updatedAt"] = now
@@ -3261,6 +3362,10 @@ class OrchestrationStore:
         out["parentTaskId"] = parent_id
         out["parentId"] = parent_id
         out["parent"] = parent_id
+        try:
+            out["depth"] = max(0, int(out.get("depth") or 0))
+        except (TypeError, ValueError):
+            out["depth"] = 0
         out["childTaskIds"] = []
         for row in self.data["tasks"]:
             if row.get("runId") != task.get("runId"):
@@ -3296,6 +3401,44 @@ class OrchestrationStore:
         out["removedAt"] = _text(out.get("removedAt"), 80)
         out["removedBy"] = _text(out.get("removedBy"), 160)
         out["permissionMode"] = _effective_permission_mode(dispatch)
+        parent_id = _text(out.get("parentDispatchId"), 80)
+        out["parentDispatchId"] = parent_id
+        ancestors = []
+        cursor = parent_id
+        seen = {out.get("id") or ""}
+        while cursor and cursor not in seen:
+            seen.add(cursor)
+            parent_row = self._dispatch(cursor)
+            if (not parent_row or
+                    parent_row.get("runId") != out.get("runId")):
+                break
+            ancestors.append(parent_row["id"])
+            cursor = _text(parent_row.get("parentDispatchId"), 80)
+        ancestors.reverse()
+        try:
+            stored_depth = max(0, int(out.get("depth") or 0))
+        except (TypeError, ValueError):
+            stored_depth = 0
+        out["depth"] = max(stored_depth, len(ancestors))
+        child_ids = [
+            row["id"] for row in self.data.get("dispatches") or []
+            if row.get("runId") == out.get("runId") and
+            row.get("parentDispatchId") == out.get("id")
+        ]
+        out["childDispatchIds"] = child_ids
+        out["lineage"] = {
+            "rootDispatchId": ancestors[0] if ancestors else out.get("id") or "",
+            "parentDispatchId": parent_id,
+            "depth": out["depth"],
+            "ancestorIds": ancestors,
+            "path": ancestors + [out.get("id") or ""],
+            "childDispatchIds": child_ids,
+            "isChild": bool(parent_id or ancestors),
+        }
+        parent_dispatch = self._dispatch(parent_id) if parent_id else None
+        out["parentPermissionMode"] = (
+            _effective_permission_mode(parent_dispatch)
+            if parent_dispatch else "")
         out["model"] = _text(out.get("model"), 200)
         out["effort"] = _text(out.get("effort"), 20)
         out["modelApplied"] = bool(out.get("modelApplied"))
@@ -3333,6 +3476,14 @@ class OrchestrationStore:
         out["reuseFromDispatchId"] = _text(out.get("reuseFromDispatchId"), 80)
         out["reuseFromCodeRunId"] = _text(out.get("reuseFromCodeRunId"), 80)
         out["parentWorktree"] = _text(out.get("parentWorktree"), 500)
+        out["cascadeStopped"] = bool(out.get("cascadeStopped"))
+        out["stoppedByDispatchId"] = _text(
+            out.get("stoppedByDispatchId"), 80)
+        out["stopReason"] = _text(out.get("stopReason"), 80)
+        out["stopProof"] = (
+            dict(out.get("stopProof"))
+            if isinstance(out.get("stopProof"), dict) else {})
+        out["cascadeIncomplete"] = bool(out.get("cascadeIncomplete"))
         out["setupCommand"] = _text(out.get("setupCommand"), 4000)
         out["setupMode"] = (
             out.get("setupMode")

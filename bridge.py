@@ -2841,11 +2841,8 @@ def _transition_selection(source, run, task, body):
     agent_cmd = _text(
         body.get("agentCmd") or source.get("agentCmd") or
         run.get("agentCmd") or "", 4000)
-    permission_mode = (
-        orchestration_module._validate_permission_mode(
-            body.get("permissionMode"))
-        if "permissionMode" in body
-        else orchestration_module._effective_permission_mode(source))
+    permission_mode = orchestration_module._validate_transition_permission_mode(
+        run, source, body)
     executor = _text(
         body.get("executor") or source.get("executor") or
         run.get("executor") or "cli", 20) or "cli"
@@ -2952,7 +2949,7 @@ def _validate_message_selection(run, body):
     """Validate queued/sent runtime overrides before mutating the queue."""
     body = body or {}
     if not any(key in body for key in (
-            "providerId", "provider", "model", "effort")):
+            "providerId", "provider", "model", "effort", "permissionMode")):
         return
     target, target_type, dispatch = ORCHESTRATION._queue_target(run, body)
     if target_type == "worker":
@@ -2963,7 +2960,13 @@ def _validate_message_selection(run, body):
         selection = _transition_selection(dispatch, run, task, body)
         body["providerId"] = selection["providerId"]
         body.pop("provider", None)
+        if "permissionMode" in body:
+            body["permissionMode"] = selection["permissionMode"]
         return
+    if "permissionMode" in body:
+        raise orchestration_module.OrchestrationError(
+            "permissionMode applies only to worker targets",
+            "bad_permission_mode", 400)
     previous_provider = _text(
         run.get("coordinatorProviderId") or
         run.get("coordinatorProvider"), 80)
@@ -4273,6 +4276,75 @@ def _worker_observation(dispatch, events=None):
     return {"waitingOnHuman": False, "source": "", "reason": ""}
 
 
+def _worker_detail_payload(dispatch):
+    """Shared read-only worker detail for CLI and browser thread views."""
+    if not dispatch:
+        return None
+    code_info = None
+    output_tail = ""
+    if dispatch.get("codeRunId") and CODE_WORKSPACES:
+        try:
+            code_run = CODE_WORKSPACES.get_run(dispatch["codeRunId"])
+            code_info = {
+                "id": code_run.get("id"),
+                "status": code_run.get("status"),
+                "runnerRunId": code_run.get("runnerRunId"),
+                "branch": code_run.get("branch"),
+                "worktree": code_run.get("worktree"),
+                "pid": code_run.get("pid"),
+                "model": code_run.get("model") or "",
+                "effort": code_run.get("effort") or "",
+                "modelApplied": bool(code_run.get("modelApplied")),
+                "effortApplied": bool(code_run.get("effortApplied")),
+                "runtimeOptions": code_run.get("runtimeOptions") or {},
+                "modelNote": code_run.get("modelNote") or "",
+                "projectMode": code_run.get("projectMode") or "git",
+                "baseBranch": code_run.get("baseBranch") or "",
+                "worktreeMode": code_run.get("worktreeMode") or "",
+                "worktreeReused": bool(code_run.get("worktreeReused")),
+                "parentWorktree": code_run.get("parentWorktree") or "",
+                "setupCommand": code_run.get("setupCommand") or "",
+                "setupMode": code_run.get("setupMode") or "run",
+                "setupKey": code_run.get("setupKey") or "",
+                "setupStatus": code_run.get("setupStatus") or "not_configured",
+                "setupExecuted": bool(code_run.get("setupExecuted")),
+                "setupReused": bool(code_run.get("setupReused")),
+                "setupReusedFromRunId": code_run.get("setupReusedFromRunId") or "",
+                "setupExitCode": code_run.get("setupExitCode"),
+                "setupOutput": code_run.get("setupOutput") or "",
+                "setupError": code_run.get("setupError") or "",
+                "setupLog": code_run.get("setupLog") or "",
+                "readinessCommand": code_run.get("readinessCommand") or "",
+                "readinessTimeout": code_run.get("readinessTimeout"),
+                "readinessStatus": code_run.get("readinessStatus") or
+                                   "not_configured",
+                "readinessReady": bool(code_run.get("readinessReady")),
+                "readinessProbed": bool(code_run.get("readinessProbed")),
+                "readinessExitCode": code_run.get("readinessExitCode"),
+                "readinessOutput": code_run.get("readinessOutput") or "",
+                "readinessError": code_run.get("readinessError") or "",
+                "readinessLog": code_run.get("readinessLog") or "",
+                "diffStat": code_run.get("diffStat") or "",
+                "failReason": code_run.get("failReason") or "",
+                "reviewReason": code_run.get("reviewReason") or "",
+            }
+            output_tail = (code_run.get("logTail") or
+                           code_run.get("agentOutput") or "")[-4000:]
+        except Exception:
+            pass
+    if not output_tail:
+        output_tail = _worker_log_text(dispatch)[-4000:]
+    events = _worker_events(dispatch)
+    return {
+        "dispatch": ORCHESTRATION.public_dispatch(dispatch, include_diff=True),
+        "liveness": _dispatch_liveness(dispatch),
+        "observation": _worker_observation(dispatch, events),
+        "events": events,
+        "codeRun": code_info,
+        "outputTail": output_tail,
+    }
+
+
 def _send_to_worker(run_id, body, base_url):
     """Coordinator send: steer a running worker (interrupt) or start a
     follow-up task for a finished/failed/stopped worker."""
@@ -4339,6 +4411,8 @@ def _send_to_worker(run_id, body, base_url):
             "timeout": dispatch.get("timeout"),
             "base": dispatch.get("base") or "",
             "baseBranch": dispatch.get("baseBranch") or "",
+            "parentDispatchId": dispatch.get("parentDispatchId") or "",
+            "parentWorktree": dispatch.get("parentWorktree") or "",
             "setupCommand": dispatch.get("setupCommand") or "",
             "setupMode": dispatch.get("setupMode") or "run",
             "setupKey": dispatch.get("setupKey") or "",
@@ -4397,6 +4471,8 @@ def _send_to_worker(run_id, body, base_url):
             "title": ("Follow-up: " + task["title"])[:300],
             "spec": spec,
             "parentDispatchId": dispatch["id"],
+            "depth": int(dispatch.get("depth") or 0),
+            "continuationOfDispatchId": dispatch["id"],
             "model": selection["model"],
             "effort": selection["effort"],
             "providerId": selection["providerId"],
@@ -4431,6 +4507,11 @@ def _send_to_worker(run_id, body, base_url):
             "expectedPaths": dispatch.get("expectedPaths") or [],
             "allowedTools": dispatch.get("allowedTools") or [],
             "timeout": dispatch.get("timeout"),
+            "parentDispatchId": dispatch.get("parentDispatchId") or "",
+            "parentWorktree": dispatch.get("parentWorktree") or "",
+            "continuedFromDispatchId": (
+                dispatch.get("id") or ""
+                if dispatch.get("parentDispatchId") else ""),
             "baseBranch": dispatch.get("baseBranch") or "",
             "setupCommand": dispatch.get("setupCommand") or "",
             "setupMode": dispatch.get("setupMode") or "run",
@@ -4563,7 +4644,8 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
     if not task:
         return {"error": "task not found", "code": "not_found", "status": 404}
     selection_body = {}
-    for key in ("providerId", "model", "effort", "handoffTokenBudget"):
+    for key in ("providerId", "model", "effort", "permissionMode",
+                "handoffTokenBudget"):
         if message.get(key) not in (None, ""):
             selection_body[key] = message.get(key)
     try:
@@ -4621,6 +4703,8 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
             "model": selection["model"],
             "effort": selection["effort"],
             "permissionMode": selection["permissionMode"],
+            "parentDispatchId": dispatch.get("parentDispatchId") or "",
+            "parentWorktree": dispatch.get("parentWorktree") or "",
             "providerSwitched": selection["providerChanged"],
             "previousProviderId": selection["previousProviderId"],
             "requestedProviderId": selection["providerId"],
@@ -5031,23 +5115,106 @@ def _stop_dispatch_verified(dispatch_id):
     if not dispatch:
         raise orchestration_module.OrchestrationError(
             "dispatch not found", "not_found", 404)
-    if dispatch.get("status") in orchestration_module.DISPATCH_TERMINAL:
-        return {"dispatch": ORCHESTRATION.public_dispatch(dispatch),
-                "stopProof": {"confirmed": True, "reason": "already_settled",
-                              "signaled": False}}
-    for child in reversed(ORCHESTRATION.descendants(dispatch_id)):
+    already_settled = (
+        dispatch.get("status") in orchestration_module.DISPATCH_TERMINAL)
+    children = sorted(
+        ORCHESTRATION.descendants(dispatch_id),
+        key=lambda row: int(row.get("depth") or 0), reverse=True)
+    cascade = []
+    cascade_stopped = []
+    failed_children = []
+    for child in children:
         if child.get("status") in orchestration_module.DISPATCH_TERMINAL:
+            cascade.append({
+                "dispatchId": child["id"],
+                "status": child.get("status") or "",
+                "confirmed": True,
+                "skipped": True,
+                "dispatch": ORCHESTRATION.public_dispatch(
+                    child, include_diff=False),
+            })
             continue
-        _stop_code_run_proof(child.get("codeRunId"))
-        ORCHESTRATION.settle_dispatch(child["id"], "stopped",
-                                      {"id": child.get("codeRunId")})
+        child_proof = _stop_code_run_proof(child.get("codeRunId"))
+        if not child_proof.get("confirmed"):
+            failure = {
+                "dispatchId": child["id"],
+                "parentDispatchId": dispatch_id,
+                "status": child.get("status") or "",
+                "code": "cascade_stop_unknown",
+                "stopProof": child_proof,
+            }
+            failed_children.append(failure)
+            cascade.append({
+                "dispatchId": child["id"],
+                "status": child.get("status") or "",
+                "confirmed": False,
+                "stopProof": child_proof,
+                "dispatch": ORCHESTRATION.public_dispatch(
+                    child, include_diff=False),
+            })
+            continue
+        settled_child = ORCHESTRATION.settle_dispatch(
+            child["id"], "stopped", {"id": child.get("codeRunId")},
+            stop_info={
+                "reason": "cascade_parent_stop",
+                "cascadeStopped": True,
+                "stoppedByDispatchId": dispatch_id,
+                "proof": child_proof,
+            })
+        cascade_stopped.append(child["id"])
+        cascade.append({
+            "dispatchId": child["id"],
+            "status": "stopped",
+            "confirmed": True,
+            "stopProof": child_proof,
+            "dispatch": settled_child,
+        })
+    if already_settled:
+        result = {
+            "dispatch": ORCHESTRATION.public_dispatch(dispatch),
+            "stopProof": {"confirmed": True, "reason": "already_settled",
+                          "signaled": False},
+            "cascade": cascade,
+            "cascadeStopped": cascade_stopped,
+        }
+        if failed_children:
+            result.update({
+                "error": "helper cascade stop could not be verified",
+                "code": "cascade_stop_unknown",
+                "failedChildren": failed_children,
+            })
+        return result
     proof = _stop_code_run_proof(dispatch.get("codeRunId"))
     if not proof.get("confirmed"):
-        return {"error": "could not prove worker stopped",
-                "code": "stop_unknown", "stopProof": proof}
+        return {
+            "error": "could not prove worker stopped",
+            "code": "stop_unknown",
+            "dispatch": ORCHESTRATION.public_dispatch(dispatch),
+            "stopProof": proof,
+            "cascade": cascade,
+            "failedChildren": failed_children,
+        }
     settled = ORCHESTRATION.settle_dispatch(
-        dispatch_id, "stopped", {"id": dispatch.get("codeRunId")})
-    return {"dispatch": settled, "stopProof": proof}
+        dispatch_id, "stopped", {"id": dispatch.get("codeRunId")},
+        stop_info={
+            "reason": "stop_requested",
+            "cascadeStopped": False,
+            "proof": proof,
+            "cascadeIncomplete": bool(failed_children),
+        })
+    result = {
+        "dispatch": settled,
+        "stopProof": proof,
+        "cascade": cascade,
+        "cascadeStopped": cascade_stopped,
+    }
+    if failed_children:
+        result.update({
+            "error": "parent stopped but helper cascade could not be verified",
+            "code": "cascade_stop_unknown",
+            "failedChildren": failed_children,
+        })
+    return result
 
 
 def _parse_agent_log_events(text):
@@ -10414,6 +10581,7 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     public = ORCHESTRATION.public_dispatch(
                         d, include_diff=False)
+                    events = _worker_events(d)
                     rows.append({
                         "id": d.get("id"), "taskId": d.get("taskId"),
                         "agentName": d.get("agentName"), "status": d.get("status"),
@@ -10429,6 +10597,13 @@ class Handler(BaseHTTPRequestHandler):
                         "worktreeReused": bool(public.get("worktreeReused")),
                         "parentDispatchId": public.get("parentDispatchId") or "",
                         "parentWorktree": public.get("parentWorktree") or "",
+                        "depth": public.get("depth") or 0,
+                        "permissionMode": public.get("permissionMode") or "",
+                        "parentPermissionMode":
+                            public.get("parentPermissionMode") or "",
+                        "lineage": public.get("lineage") or {},
+                        "childDispatchIds":
+                            public.get("childDispatchIds") or [],
                         "source": public.get("source") or "",
                         "model": public.get("model") or "",
                         "effort": public.get("effort") or "",
@@ -10462,8 +10637,18 @@ class Handler(BaseHTTPRequestHandler):
                         "queueReason": public.get("queueReason") or "",
                         "queuePosition": public.get("queuePosition") or 0,
                         "error": (d.get("error") or "")[:400],
+                        "toolCalls": public.get("toolCalls") or [],
+                        "toolCount": public.get("toolCount") or 0,
+                        "events": events[-80:],
+                        "cascadeStopped": bool(public.get("cascadeStopped")),
+                        "stoppedByDispatchId":
+                            public.get("stoppedByDispatchId") or "",
+                        "stopReason": public.get("stopReason") or "",
+                        "stopProof": public.get("stopProof") or {},
+                        "cascadeIncomplete":
+                            bool(public.get("cascadeIncomplete")),
                         "liveness": _dispatch_liveness(d),
-                        "observation": _worker_observation(d),
+                        "observation": _worker_observation(d, events),
                     })
                 self.send_json({"dispatches": rows})
                 return
@@ -10473,67 +10658,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not dispatch or dispatch.get("runId") != run_id:
                     self.send_json({"error": "dispatch not found", "code": "not_found"}, 404)
                     return
-                code_info = None
-                output_tail = ""
-                if dispatch.get("codeRunId") and CODE_WORKSPACES:
-                    try:
-                        code_run = CODE_WORKSPACES.get_run(dispatch["codeRunId"])
-                        code_info = {
-                            "id": code_run.get("id"),
-                            "status": code_run.get("status"),
-                            "runnerRunId": code_run.get("runnerRunId"),
-                            "branch": code_run.get("branch"),
-                            "worktree": code_run.get("worktree"),
-                            "pid": code_run.get("pid"),
-                            "model": code_run.get("model") or "",
-                            "effort": code_run.get("effort") or "",
-                            "modelApplied": bool(code_run.get("modelApplied")),
-                            "effortApplied": bool(code_run.get("effortApplied")),
-                            "runtimeOptions": code_run.get("runtimeOptions") or {},
-                            "modelNote": code_run.get("modelNote") or "",
-                            "projectMode": code_run.get("projectMode") or "git",
-                            "baseBranch": code_run.get("baseBranch") or "",
-                            "worktreeMode": code_run.get("worktreeMode") or "",
-                            "worktreeReused": bool(code_run.get("worktreeReused")),
-                            "parentWorktree": code_run.get("parentWorktree") or "",
-                            "setupCommand": code_run.get("setupCommand") or "",
-                            "setupMode": code_run.get("setupMode") or "run",
-                            "setupKey": code_run.get("setupKey") or "",
-                            "setupStatus": code_run.get("setupStatus") or "not_configured",
-                            "setupExecuted": bool(code_run.get("setupExecuted")),
-                            "setupReused": bool(code_run.get("setupReused")),
-                            "setupReusedFromRunId": code_run.get("setupReusedFromRunId") or "",
-                            "setupExitCode": code_run.get("setupExitCode"),
-                            "setupOutput": code_run.get("setupOutput") or "",
-                            "setupError": code_run.get("setupError") or "",
-                            "setupLog": code_run.get("setupLog") or "",
-                            "readinessCommand": code_run.get("readinessCommand") or "",
-                            "readinessTimeout": code_run.get("readinessTimeout"),
-                            "readinessStatus": code_run.get("readinessStatus") or
-                                               "not_configured",
-                            "readinessReady": bool(code_run.get("readinessReady")),
-                            "readinessProbed": bool(code_run.get("readinessProbed")),
-                            "readinessExitCode": code_run.get("readinessExitCode"),
-                            "readinessOutput": code_run.get("readinessOutput") or "",
-                            "readinessError": code_run.get("readinessError") or "",
-                            "readinessLog": code_run.get("readinessLog") or "",
-                            "diffStat": code_run.get("diffStat") or "",
-                            "failReason": code_run.get("failReason") or "",
-                            "reviewReason": code_run.get("reviewReason") or "",
-                        }
-                        output_tail = (code_run.get("logTail") or
-                                       code_run.get("agentOutput") or "")[-4000:]
-                    except Exception:
-                        pass
-                events = _worker_events(dispatch)
-                self.send_json({
-                    "dispatch": ORCHESTRATION.public_dispatch(dispatch, include_diff=True),
-                    "liveness": _dispatch_liveness(dispatch),
-                    "observation": _worker_observation(dispatch, events),
-                    "events": events,
-                    "codeRun": code_info,
-                    "outputTail": output_tail,
-                })
+                self.send_json(_worker_detail_payload(dispatch))
                 return
             if action == "say":
                 text = str(body.get("text") or "").strip()[:4000]
@@ -11496,6 +11621,18 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 return
             parts = [part for part in path.split("/") if part]
+            if (len(parts) == 5 and parts[1] == "runs" and
+                    parts[3] == "workers"):
+                dispatch = ORCHESTRATION._dispatch(parts[4])
+                if not dispatch or dispatch.get("runId") != parts[2]:
+                    self.send_json({
+                        "error": "dispatch not found", "code": "not_found"},
+                        404)
+                    return
+                self.send_json(_redact_secrets(
+                    _worker_detail_payload(dispatch),
+                    _orchestration_secret_values(parts[2])))
+                return
             if (len(parts) == 6 and parts[1] == "runs" and
                     parts[3] == "workers" and parts[5] in ("diff", "commits")):
                 if not CODE_WORKSPACES:
@@ -11679,10 +11816,26 @@ class Handler(BaseHTTPRequestHandler):
                             "newInstruction":
                                 public.get("newInstruction") or "",
                             "parentDispatchId": public.get("parentDispatchId") or "",
+                            "parentWorktree":
+                                public.get("parentWorktree") or "",
+                            "parentPermissionMode":
+                                public.get("parentPermissionMode") or "",
+                            "depth": public.get("depth") or 0,
+                            "lineage": public.get("lineage") or {},
+                            "childDispatchIds":
+                                public.get("childDispatchIds") or [],
                             "status": public.get("status"),
                             "attempt": public.get("attempt") or 1,
                             "failedStage": public.get("failedStage") or "",
                             "circuitBroken": bool(public.get("circuitBroken")),
+                            "cascadeStopped":
+                                bool(public.get("cascadeStopped")),
+                            "stoppedByDispatchId":
+                                public.get("stoppedByDispatchId") or "",
+                            "stopReason": public.get("stopReason") or "",
+                            "stopProof": public.get("stopProof") or {},
+                            "cascadeIncomplete":
+                                bool(public.get("cascadeIncomplete")),
                             "codeRunId": public.get("codeRunId") or "",
                             "branch": public.get("branch") or "",
                             "diffStat": public.get("diffStat") or "",
@@ -11717,6 +11870,9 @@ class Handler(BaseHTTPRequestHandler):
                                 pass
                         item["events"] = (_parse_agent_log_events(item.get("log") or "")
                                               if log_events else [])
+                        item["liveness"] = _dispatch_liveness(d)
+                        item["observation"] = _worker_observation(
+                            d, item["events"])
                         if item["events"]:
                             item["log"] = (item.get("log") or "")[-1500:]
                         else:
@@ -11724,6 +11880,7 @@ class Handler(BaseHTTPRequestHandler):
                         workers.append(item)
                     transcript_payload = {
                         "run": snap["run"], "tasks": snap["tasks"],
+                        "dispatches": snap.get("dispatches") or [],
                         "messages": snap["messages"],
                         "gates": snap["gates"],
                         "coordinatorLog": coord_log,

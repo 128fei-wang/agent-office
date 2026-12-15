@@ -1381,6 +1381,366 @@ pre{white-space:pre-wrap}
 </script></body></html>'''
 
 
+def thread_browser_driver_html():
+    return r'''<!doctype html>
+<html><head><meta charset="utf-8"><title>AO child thread browser check</title>
+<style>
+body{margin:14px;background:#111;color:#ddd;font:12px/1.5 ui-monospace,Menlo,monospace}
+iframe{position:fixed;left:-5000px;top:0;width:1440px;height:1000px;border:0}
+pre{white-space:pre-wrap}
+</style></head>
+<body data-result="running"><pre id="out">running...</pre><iframe id="f"></iframe>
+<script>
+(function () {
+  "use strict";
+  const frame = document.getElementById("f");
+  const out = document.getElementById("out");
+  const lines = [];
+  let failed = 0;
+  function check(name, ok, detail) {
+    lines.push((ok ? "PASS" : "FAIL") + "  " + name + (detail ? "  " + detail : ""));
+    if (!ok) failed += 1;
+    render();
+  }
+  function render() {
+    out.textContent = lines.join("\n") + "\n\n" + (failed ? "FAILED: " + failed : "ALL CHECKS PASS");
+    document.body.dataset.result = failed ? "fail" : "pass";
+    document.title = failed ? "FAIL" : "PASS";
+  }
+  function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  async function waitFor(label, test, timeout) {
+    const end = Date.now() + (timeout || 8000);
+    let last = null;
+    while (Date.now() < end) {
+      try { const value = test(); if (value) return value; } catch (err) { last = err; }
+      await wait(25);
+    }
+    throw new Error("timeout " + label + (last ? " :: " + last.message : ""));
+  }
+  function doc() { return frame.contentWindow.document; }
+  function q(selector) { return doc().querySelector(selector); }
+  function qa(selector) { return Array.from(doc().querySelectorAll(selector)); }
+  function click(target) {
+    const el = typeof target === "string" ? q(target) : target;
+    if (!el) throw new Error("missing click target: " + target);
+    el.click();
+    return el;
+  }
+  function setValue(el, value, eventName) {
+    if (!el) throw new Error("missing input");
+    el.value = value;
+    el.dispatchEvent(new frame.contentWindow.Event(eventName || "input", { bubbles: true }));
+  }
+  async function state() {
+    const response = await fetch("/__state");
+    return response.json();
+  }
+  function workerState(snap, id) {
+    return (snap.worker_states || []).find(function (row) { return row.id === id; }) || {};
+  }
+  async function run() {
+    await waitFor("session and child thread roster loaded", function () {
+      return q("#sessRunPermission") && !q("#sessRunPermission").hidden &&
+        qa(".er-thread-roster .er-thread-row").length >= 2 &&
+        !!q('[data-er-thread-open="disp-p8-helper"]');
+    }, 12000);
+    frame.contentWindow.addEventListener("error", function (event) {
+      lines.push("PAGE ERROR  " + (event.message || "unknown"));
+      failed += 1;
+      render();
+    });
+
+    const childRow = q('.er-thread-row[data-er-thread-open="disp-p8-helper"]');
+    check("child thread roster shows direct parent, depth and actual permission",
+      /disp-p8-parent/.test(childRow.textContent) &&
+      /depth 1/.test(childRow.textContent) &&
+      /Auto-accept edits/.test(childRow.textContent) &&
+      /1 工具 · 2 事件/.test(childRow.textContent),
+      childRow.textContent);
+    check("child worker card offers explicit thread open control",
+      !!q('[data-worker="disp-p8-helper"] [data-er-thread-open="disp-p8-helper"]'));
+
+    click(childRow);
+    check("opening a thread immediately shows loading state",
+      !q("#sessThreadModal").hidden &&
+      q("#sessThreadModal").getAttribute("data-thread-loading") === "true" &&
+      /正在读取/.test(q("#sessThreadSubtitle").textContent));
+    await waitFor("thread detail loaded", function () {
+      return q("#sessThreadModal").getAttribute("data-thread-loading") === "false" &&
+        qa('#sessThreadOutput [data-event-kind="text"]').length >= 1 &&
+        qa('#sessThreadOutput [data-event-kind="tool"]').length >= 1;
+    }, 6000);
+    const modalText = q("#sessThreadModal").textContent;
+    check("read-only thread detail shows lineage, permission ceiling and worktree",
+      /disp-p8-parent/.test(modalText) &&
+      /depth 1/.test(modalText) &&
+      /有效权限 · Auto-accept edits/.test(modalText) &&
+      /父级上限 · Auto/.test(modalText) &&
+      /p8-parent-worktree/.test(modalText) &&
+      /只读时间线/.test(modalText));
+    check("thread timeline renders text and tool events",
+      /helper 已启动并等待指令/.test(q("#sessThreadOutput").textContent) &&
+      /Bash/.test(q("#sessThreadOutput").textContent) &&
+      /echo helper/.test(q("#sessThreadOutput").textContent));
+
+    setValue(q("#sessThreadInput"), "请补充 helper 结果", "input");
+    click('[data-er-thread-mode="immediate"]');
+    click("[data-er-thread-send]");
+    check("follow-up send shows immediate busy and disables duplicate submission",
+      q("#sessThreadSend").disabled &&
+      q("#sessThreadSend").getAttribute("aria-busy") === "true" &&
+      /发送中/.test(q("#sessThreadSend").textContent) &&
+      q("#sessThreadModal").getAttribute("aria-busy") === "true");
+    await waitFor("first follow-up failure", function () {
+      return /child_delivery_busy \(409\)/.test(
+        (q("#sessThreadError") || {}).textContent || "");
+    }, 5000);
+    check("failed follow-up keeps draft and exposes retry",
+      q("#sessThreadInput").value === "请补充 helper 结果" &&
+      /重试发送/.test(q("#sessThreadSend").textContent) &&
+      !q("#sessThreadSend").disabled);
+    let snap = await state();
+    const firstSend = snap.send_calls[0] || {};
+    check("follow-up payload targets child with explicit delivery mode",
+      firstSend.target === "disp-p8-helper" &&
+      firstSend.dispatchId === "disp-p8-helper" &&
+      firstSend.mode === "immediate" &&
+      firstSend.text === "请补充 helper 结果" &&
+      !!firstSend.requestId,
+      JSON.stringify(firstSend));
+
+    click("[data-er-thread-send]");
+    check("retry immediately re-enters busy state",
+      q("#sessThreadSend").disabled &&
+      q("#sessThreadSend").getAttribute("aria-busy") === "true");
+    await waitFor("follow-up delivery receipt", function () {
+      return q("#sessThreadReceipt") && !q("#sessThreadReceipt").hidden &&
+        q("#sessThreadReceipt").getAttribute("data-receipt-status") === "delivered" &&
+        /已投递/.test(q("#sessThreadReceipt").textContent) &&
+        /disp-p8-child-next/.test(q("#sessThreadReceipt").textContent);
+    }, 5000);
+    snap = await state();
+    check("retry reuses request id and produces one delivered follow-up",
+      snap.send_calls.length === 2 &&
+      snap.send_calls[0].requestId === snap.send_calls[1].requestId &&
+      snap.p28_send_attempts === 2 &&
+      /回复摘要/.test(q("#sessThreadReceipt").textContent));
+    check("delivered follow-up exposes reply summary receipt",
+      /helper 已接收追问/.test(q("#sessThreadReceipt").textContent));
+
+    click('[data-er-thread-mode="interrupt"]');
+    check("interrupt mode is selectable for child follow-up",
+      q('[data-er-thread-mode="interrupt"]').getAttribute("aria-pressed") === "true");
+    setValue(q("#sessThreadInput"), "打断并重派 helper", "input");
+    click("[data-er-thread-send]");
+    check("interrupt follow-up shows immediate busy state",
+      q("#sessThreadSend").disabled &&
+      q("#sessThreadSend").getAttribute("aria-busy") === "true");
+    await waitFor("interrupt follow-up receipt", function () {
+      return q("#sessThreadReceipt").getAttribute("data-receipt-status") === "delivered" &&
+        /steered/.test(q("#sessThreadReceipt").textContent);
+    }, 5000);
+    snap = await state();
+    check("interrupt mode preserves interrupt re-dispatch semantics",
+      snap.send_calls[2].mode === "interrupt" &&
+      snap.p28_send_attempts === 3);
+
+    click('[data-er-thread-mode="queue"]');
+    setValue(q("#sessThreadInput"), "排队补充边界", "input");
+    click("[data-er-thread-send]");
+    await waitFor("queued follow-up receipt", function () {
+      return q("#sessThreadReceipt").getAttribute("data-receipt-status") === "queued" &&
+        /排队中/.test(q("#sessThreadReceipt").textContent);
+    }, 5000);
+    snap = await state();
+    check("queue mode preserves queue semantics and receipt",
+      snap.send_calls[snap.send_calls.length - 1].mode === "queue" &&
+      q('[data-er-thread-mode="queue"]').getAttribute("aria-pressed") === "true");
+
+    click("#sessThreadModal [data-er-thread-close]");
+    await waitFor("thread modal closed", function () {
+      return q("#sessThreadModal").hidden;
+    }, 2000);
+    const parentStop = q('[data-er-stop-dispatch="disp-p8-parent"]');
+    click(parentStop);
+    const busyStop = await waitFor("parent stop busy state", function () {
+      const button = q('[data-er-stop-dispatch="disp-p8-parent"]');
+      const controls = q('[data-worker="disp-p8-parent"] .er-thread-card-controls');
+      return button && controls &&
+        button.disabled && button.getAttribute("aria-busy") === "true" &&
+        /停止中/.test(button.textContent) &&
+        /正在验证停止/.test(controls.textContent) ? button : null;
+    }, 1000);
+    check("parent stop immediately shows verification busy state",
+      busyStop.disabled && !!busyStop.getAttribute("aria-busy"));
+    await waitFor("cascade stop failure shown", function () {
+      return !!q('[data-worker="disp-p8-parent"] [data-er-stop-error]');
+    }, 5000);
+    const stopError = q('[data-worker="disp-p8-parent"] [data-er-stop-error]').textContent;
+    snap = await state();
+    check("failed cascade stop is explicit and does not mark helpers stopped",
+      /cascade_stop_unknown \(502\)/.test(stopError) &&
+      /未确认子线程/.test(stopError) &&
+      workerState(snap, "disp-p8-parent").status === "running" &&
+      workerState(snap, "disp-p8-helper").status === "running" &&
+      q('[data-worker="disp-p8-helper"] .sess-worker').textContent.indexOf("运行中") >= 0);
+
+    const retryStop = q('[data-er-stop-dispatch="disp-p8-parent"]');
+    check("failed stop leaves an explicit retry action",
+      retryStop && /重试停止/.test(retryStop.textContent));
+    click(retryStop);
+    const retryBusy = await waitFor("stop retry busy state", function () {
+      const button = q('[data-er-stop-dispatch="disp-p8-parent"]');
+      return button && button.disabled &&
+        button.getAttribute("aria-busy") === "true" ? button : null;
+    }, 1000);
+    check("stop retry re-enters immediate busy state",
+      retryBusy.disabled && retryBusy.getAttribute("aria-busy") === "true");
+    await waitFor("verified cascade stop completed", function () {
+      const helper = q('[data-worker="disp-p8-helper"] .sess-worker');
+      const parent = q('[data-worker="disp-p8-parent"] .sess-worker');
+      return helper && helper.classList.contains("is-cascade-stopped") &&
+        /随父级停止/.test(q('[data-worker="disp-p8-helper"] .er-thread-card-controls').textContent) &&
+        parent && /已停止/.test(parent.textContent);
+    }, 6000);
+    snap = await state();
+    check("parent stop cascades to helpers and records source",
+      snap.stop_calls.length === 2 &&
+      workerState(snap, "disp-p8-parent").status === "stopped" &&
+      workerState(snap, "disp-p8-helper").status === "stopped" &&
+      workerState(snap, "disp-p8-helper").cascadeStopped === true &&
+      workerState(snap, "disp-p8-helper").stoppedByDispatchId === "disp-p8-parent" &&
+      workerState(snap, "disp-p8-child-next").cascadeStopped === true &&
+      /随父级停止 · 来源 disp-p8-parent/.test(
+        q('[data-worker="disp-p8-helper"] .er-thread-card-controls').textContent));
+    const cascadeRows = qa(".er-thread-row").filter(function (row) {
+      return /随父级停止/.test(row.textContent);
+    });
+    check("child thread roster reflects cascade-stopped state",
+      cascadeRows.length >= 2 &&
+      cascadeRows.some(function (row) {
+        return /disp-p8-parent/.test(row.textContent);
+      }));
+    check("1440px child thread workspace stays within viewport",
+      doc().documentElement.scrollWidth <= 1441 &&
+      q("#sessThreadModal").getBoundingClientRect().right <= 1441);
+  }
+  frame.addEventListener("load", function () {
+    frame.contentWindow.addEventListener("error", function (event) {
+      lines.push("PAGE ERROR  " + (event.message || "unknown"));
+      failed += 1;
+      render();
+    });
+    setTimeout(function () {
+      run().catch(function (err) {
+        check("uncaught browser exception", false, (err && err.stack) || String(err));
+      });
+    }, 80);
+  }, { once: true });
+  frame.src = "/work.html?run=run-ui";
+})();
+</script></body></html>'''
+
+
+def thread_mobile_driver_html():
+    return r'''<!doctype html>
+<html><head><meta charset="utf-8"><title>AO mobile child thread layout check</title>
+<style>
+body{margin:14px;background:#111;color:#ddd;font:12px/1.5 ui-monospace,Menlo,monospace}
+iframe{position:fixed;left:-5000px;top:0;width:390px;height:844px;border:0}
+pre{white-space:pre-wrap}
+</style></head>
+<body data-result="running"><pre id="out">running...</pre><iframe id="f"></iframe>
+<script>
+(function () {
+  "use strict";
+  const frame = document.getElementById("f");
+  const out = document.getElementById("out");
+  const lines = [];
+  let failed = 0;
+  function check(name, ok, detail) {
+    lines.push((ok ? "PASS" : "FAIL") + "  " + name + (detail ? "  " + detail : ""));
+    if (!ok) failed += 1;
+    render();
+  }
+  function render() {
+    out.textContent = lines.join("\n") + "\n\n" + (failed ? "FAILED: " + failed : "ALL CHECKS PASS");
+    document.body.dataset.result = failed ? "fail" : "pass";
+    document.title = failed ? "FAIL" : "PASS";
+  }
+  function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  async function waitFor(label, test, timeout) {
+    const end = Date.now() + (timeout || 8000);
+    while (Date.now() < end) {
+      try { if (test()) return; } catch (err) {}
+      await wait(30);
+    }
+    throw new Error("timeout " + label);
+  }
+  function doc() { return frame.contentWindow.document; }
+  function q(selector) { return doc().querySelector(selector); }
+  function qa(selector) { return Array.from(doc().querySelectorAll(selector)); }
+  async function run() {
+    await waitFor("child roster loaded", function () {
+      return !!q('.er-thread-row[data-er-thread-open="disp-p8-helper"]');
+    }, 12000);
+    check("390px child thread roster does not overflow horizontally",
+      doc().documentElement.scrollWidth <= 391 &&
+      q(".er-thread-roster").getBoundingClientRect().right <= 391,
+      "scroll=" + doc().documentElement.scrollWidth);
+    q('.er-thread-row[data-er-thread-open="disp-p8-helper"]').click();
+    await waitFor("mobile thread modal loaded", function () {
+      return !q("#sessThreadModal").hidden &&
+        q("#sessThreadModal").getAttribute("data-thread-loading") === "false" &&
+        qa('#sessThreadOutput [data-event-kind="tool"]').length >= 1;
+    }, 8000);
+    const card = q(".er-thread-card-modal").getBoundingClientRect();
+    check("mobile child thread modal fits inside 390px viewport",
+      card.left >= -1 && card.right <= 391 &&
+      card.top >= -1 && card.bottom <= 845 &&
+      doc().documentElement.scrollWidth <= 391,
+      JSON.stringify({ left: card.left, right: card.right,
+                       top: card.top, bottom: card.bottom }));
+    const controls = qa(
+      "#sessThreadModal button, #sessThreadModal textarea, #sessThreadModal select, #sessThreadModal input");
+    const overflow = controls.filter(function (el) {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && (rect.left < -1 || rect.right > 391);
+    });
+    check("mobile thread controls stay inside viewport",
+      overflow.length === 0, "overflow=" + overflow.length);
+    const sendRect = q("#sessThreadSend").getBoundingClientRect();
+    const inputRect = q("#sessThreadInput").getBoundingClientRect();
+    check("mobile follow-up composer and actions do not overlap",
+      inputRect.right <= 391 &&
+      sendRect.right <= 391 &&
+      sendRect.bottom <= card.bottom + 1 &&
+      inputRect.bottom <= sendRect.top + 1,
+      JSON.stringify({ inputBottom: inputRect.bottom,
+                       sendTop: sendRect.top, sendBottom: sendRect.bottom,
+                       cardBottom: card.bottom }));
+    check("mobile modal exposes read-only timeline and lineage",
+      /只读时间线/.test(q("#sessThreadModal").textContent) &&
+      /disp-p8-parent/.test(q("#sessThreadLineage").textContent) &&
+      /父级上限/.test(q("#sessThreadLineage").textContent));
+  }
+  frame.addEventListener("load", function () {
+    frame.contentWindow.addEventListener("error", function (event) {
+      lines.push("PAGE ERROR  " + (event.message || "unknown"));
+      failed += 1;
+      render();
+    });
+    setTimeout(function () {
+      run().catch(function (err) {
+        check("uncaught browser exception", false, (err && err.stack) || String(err));
+      });
+    }, 80);
+  }, { once: true });
+  frame.src = "/work.html?run=run-ui";
+})();
+</script></body></html>'''
+
+
 P27_Q_DIFF = (
     "diff --git a/q.txt b/q.txt\n"
     "index 1111111..2222222 100644\n"
@@ -1556,6 +1916,12 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
         if path == "/__mobile_driver.html":
             self._html(mobile_diff_driver_html())
             return
+        if path == "/__thread_driver.html":
+            self._html(thread_browser_driver_html())
+            return
+        if path == "/__thread_mobile_driver.html":
+            self._html(thread_mobile_driver_html())
+            return
         if path == "/__state":
             state = self._state()
             self._json({
@@ -1573,6 +1939,14 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
                     state.get("review_comment_calls") or []),
                 "comment_send_calls": list(
                     state.get("comment_send_calls") or []),
+                "stop_calls": list(state.get("stop_calls") or []),
+                "p28_send_attempts": state.get("p28_send_attempts", 0),
+                "worker_states": [{
+                    "id": row.get("id"), "status": row.get("status"),
+                    "cascadeStopped": bool(row.get("cascadeStopped")),
+                    "stoppedByDispatchId":
+                        row.get("stoppedByDispatchId") or "",
+                } for row in state.get("workers") or []],
                 "review_comments": {
                     key: [dict(row) for row in value]
                     for key, value in (
@@ -1601,6 +1975,35 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
         if path.startswith("/orchestration/runs/") and path.endswith("/transcript"):
             run_id = path.split("/")[3]
             self._json(self._transcript(run_id))
+            return
+        if (path.startswith("/orchestration/runs/") and
+                "/workers/" in path):
+            parts = [part for part in path.split("/") if part]
+            dispatch_id = parts[-1]
+            state = self._state()
+            worker = next((row for row in state["workers"]
+                           if row["id"] == dispatch_id), None)
+            if not worker:
+                self._json({"error": "dispatch not found",
+                            "code": "not_found"}, 404)
+                return
+            time.sleep(0.08)
+            code_run = dict(state.get("code_runs", {}).get(
+                worker.get("codeRunId") or "", {}))
+            self._json({
+                "dispatch": copy.deepcopy(worker),
+                "events": copy.deepcopy(worker.get("events") or []),
+                "liveness": {
+                    "state": "exited" if worker.get("status") == "stopped"
+                    else "live",
+                    "proof": "runner_terminal"
+                    if worker.get("status") == "stopped" else "pid_alive",
+                },
+                "observation": copy.deepcopy(
+                    worker.get("observation") or {"waitingOnHuman": False}),
+                "codeRun": code_run or None,
+                "outputTail": "helper output tail",
+            })
             return
         code_parts = path.split("/")
         if (len(code_parts) == 5 and code_parts[2] == "runs" and
@@ -1690,6 +2093,84 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
             self._json({"run": run}, 201)
             return
         if path == "/orchestration/runs/run-ui/messages":
+            if str(body.get("target") or "").startswith("disp-p8-"):
+                state.setdefault("send_calls", []).append(body)
+                state["p28_send_attempts"] = state.get(
+                    "p28_send_attempts", 0) + 1
+                attempt = state["p28_send_attempts"]
+                time.sleep(0.12)
+                if attempt == 1:
+                    self._json({
+                        "error": "子线程暂时无法接收追问，请重试",
+                        "code": "child_delivery_busy",
+                    }, 409)
+                    return
+                target = str(body.get("target") or "")
+                mode = body.get("mode") or "immediate"
+                if mode == "queue":
+                    item = {
+                        "id": "qmsg-p8-thread", "runId": "run-ui",
+                        "target": target, "targetType": "worker",
+                        "targetLabel": "Helper Worker", "text": body.get("text") or "",
+                        "mode": "queue", "status": "queued",
+                        "order": 40 + attempt, "createdAt": "2026-12-15T03:00:00Z",
+                        "updatedAt": "2026-12-15T03:00:00Z", "createdBy": "user",
+                        "requestId": body.get("requestId") or "",
+                        "deferredReason": "等待子线程当前轮次结束后按序续作",
+                        "keepOpen": False, "error": "",
+                    }
+                    state["queue"].append(item)
+                    self._json({
+                        "ok": True, "action": "queued", "display": "queued",
+                        "status": "queued", "message": item, "queueMessage": item,
+                        "target": target, "mode": mode,
+                    }, 202)
+                    return
+                child_id = "disp-p8-child-next"
+                existing = next((row for row in state["workers"]
+                                 if row["id"] == child_id), None)
+                if not existing:
+                    existing = {
+                        "id": child_id, "taskId": "task-p8-helper",
+                        "agentName": "Helper Worker",
+                        "permissionMode": "auto-edits",
+                        "parentDispatchId": "disp-p8-parent",
+                        "parentPermissionMode": "auto", "depth": 1,
+                        "parentWorktree": "/tmp/p8-parent-worktree",
+                        "status": "running", "codeRunId": "",
+                        "branch": "", "lineage": {
+                            "rootDispatchId": "disp-p8-parent",
+                            "parentDispatchId": "disp-p8-parent",
+                            "depth": 1, "ancestorIds": ["disp-p8-parent"],
+                            "path": ["disp-p8-parent", child_id],
+                            "childDispatchIds": [], "isChild": True,
+                        },
+                        "events": [{"kind": "text",
+                                    "text": "已带追问指令重派 helper。"}],
+                    }
+                    state["workers"].append(existing)
+                item = {
+                    "id": "qmsg-p8-thread", "runId": "run-ui",
+                    "target": target, "targetType": "worker",
+                    "targetLabel": "Helper Worker", "text": body.get("text") or "",
+                    "mode": mode, "status": "delivered",
+                    "order": 40 + attempt, "createdAt": "2026-12-15T03:00:00Z",
+                    "updatedAt": "2026-12-15T03:00:02Z", "createdBy": "user",
+                    "requestId": body.get("requestId") or "",
+                    "deliveryAction": "steered" if mode == "interrupt" else "followup",
+                    "deliveredToDispatchId": child_id,
+                    "keepOpen": True, "error": "",
+                }
+                state["queue"].append(item)
+                self._json({
+                    "ok": True, "action": "steered" if mode == "interrupt" else "followup",
+                    "status": "delivered", "message": item, "queueMessage": item,
+                    "target": target, "mode": mode,
+                    "dispatch": copy.deepcopy(existing),
+                    "handoff": {"id": "handoff-p8-thread"},
+                    "replySummary": "helper 已接收追问并开始处理。",
+                }, 201)
+                return
             state.setdefault("send_calls", []).append(body)
             attempt = len(state["send_calls"])
             time.sleep(0.12)
@@ -2029,6 +2510,80 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
                     "deliveredToDispatchId": worker_id,
                 },
             }, 201)
+            return
+        if (path.startswith("/orchestration/dispatches/") and
+                path.endswith("/stop")):
+            parts = [part for part in path.split("/") if part]
+            dispatch_id = parts[2] if len(parts) > 2 else ""
+            state.setdefault("stop_calls", []).append({
+                "dispatchId": dispatch_id,
+            })
+            attempts = state.setdefault("stop_attempts", {})
+            count = attempts.get(dispatch_id, 0) + 1
+            attempts[dispatch_id] = count
+            time.sleep(0.12)
+            target = next((row for row in state["workers"]
+                           if row["id"] == dispatch_id), None)
+            if not target:
+                self._json({"error": "dispatch not found",
+                            "code": "not_found"}, 404)
+                return
+            children = [row for row in state["workers"]
+                        if row.get("parentDispatchId") == dispatch_id]
+            if dispatch_id == "disp-p8-parent" and count == 1:
+                failed = [{
+                    "dispatchId": child["id"],
+                    "parentDispatchId": dispatch_id,
+                    "status": child.get("status") or "",
+                    "code": "cascade_stop_unknown",
+                    "stopProof": {"confirmed": False,
+                                  "reason": "stop_unknown"},
+                } for child in children if child.get("status") != "stopped"]
+                self._json({
+                    "error": "parent stop proof could not verify helpers",
+                    "code": "cascade_stop_unknown",
+                    "dispatch": copy.deepcopy(target),
+                    "stopProof": {"confirmed": False,
+                                  "reason": "stop_unknown"},
+                    "cascade": [{
+                        "dispatchId": child["id"],
+                        "status": child.get("status") or "",
+                        "confirmed": False,
+                        "stopProof": {"confirmed": False,
+                                      "reason": "stop_unknown"},
+                        "dispatch": copy.deepcopy(child),
+                    } for child in children],
+                    "failedChildren": failed,
+                }, 502)
+                return
+            stopped = []
+            for child in children:
+                if child.get("status") in ("completed", "failed", "stopped"):
+                    continue
+                child.update({
+                    "status": "stopped", "cascadeStopped": True,
+                    "stoppedByDispatchId": dispatch_id,
+                    "stopReason": "cascade_parent_stop",
+                    "stopProof": {"confirmed": True,
+                                  "reason": "signaled", "signaled": True},
+                })
+                stopped.append(child["id"])
+            target.update({
+                "status": "stopped", "cascadeStopped": False,
+                "stopReason": "stop_requested",
+                "stopProof": {"confirmed": True,
+                              "reason": "signaled", "signaled": True},
+            })
+            self._json({
+                "dispatch": copy.deepcopy(target),
+                "stopProof": {"confirmed": True,
+                              "reason": "signaled", "signaled": True},
+                "cascade": [{
+                    "dispatchId": child["id"], "status": "stopped",
+                    "confirmed": True, "dispatch": copy.deepcopy(child),
+                } for child in children],
+                "cascadeStopped": stopped,
+            })
             return
         self._json({"error": "not found"}, 404)
 
@@ -2797,6 +3352,37 @@ def browser_fixture_state():
              "observation": {"waitingOnHuman": True, "source": "gate",
                              "gateId": "gate-push", "reason": "分支 ao/cr-child 可以推送吗？"},
              "events": [{"kind": "text", "text": "等待 push 单独确认。"}]},
+            {"id": "disp-p8-parent", "taskId": "task-p8-parent",
+             "agentName": "Parent Worker", "permissionMode": "auto",
+             "parentDispatchId": "", "parentPermissionMode": "", "depth": 0,
+             "status": "running", "codeRunId": "",
+             "branch": "ao/cr-p8-parent", "diffStat": "+2",
+             "diff": "diff --git a/parent.txt b/parent.txt\n+parent",
+             "lineage": {"rootDispatchId": "disp-p8-parent",
+                         "parentDispatchId": "", "depth": 0,
+                         "ancestorIds": [], "path": ["disp-p8-parent"],
+                         "childDispatchIds": ["disp-p8-helper"], "isChild": False},
+             "childDispatchIds": ["disp-p8-helper"],
+             "events": [{"kind": "text", "text": "父 Worker 已派生 helper。"}]},
+            {"id": "disp-p8-helper", "taskId": "task-p8-helper",
+             "agentName": "Helper Worker", "permissionMode": "auto-edits",
+             "parentDispatchId": "disp-p8-parent",
+             "parentPermissionMode": "auto", "depth": 1,
+             "parentWorktree": "/tmp/p8-parent-worktree",
+             "status": "running", "codeRunId": "",
+             "branch": "ao/cr-p8-helper", "diffStat": "+4 -1",
+             "diff": "diff --git a/helper.txt b/helper.txt\n+helper",
+             "lineage": {"rootDispatchId": "disp-p8-parent",
+                         "parentDispatchId": "disp-p8-parent",
+                         "depth": 1, "ancestorIds": ["disp-p8-parent"],
+                         "path": ["disp-p8-parent", "disp-p8-helper"],
+                         "childDispatchIds": [], "isChild": True},
+             "childDispatchIds": [],
+             "events": [
+                 {"kind": "text", "text": "helper 已启动并等待指令。"},
+                 {"kind": "tool", "name": "Bash", "command": "echo helper",
+                  "output": "helper", "status": "completed", "duration": "12ms"},
+             ]},
         ],
         "code_runs": {
             "cr-child": {
@@ -2806,8 +3392,13 @@ def browser_fixture_state():
             },
             "cr-q": {"id": "cr-q", "status": "running", "branch": "ao/cr-q"},
             "cr-push": {"id": "cr-push", "status": "running", "branch": "ao/cr-push"},
+            "cr-p8-parent": {"id": "cr-p8-parent", "status": "running",
+                             "branch": "ao/cr-p8-parent"},
+            "cr-p8-helper": {"id": "cr-p8-helper", "status": "running",
+                             "branch": "ao/cr-p8-helper"},
         },
         "resolve_attempts": {}, "push_attempts": {}, "push_calls": [], "create_calls": [],
+        "stop_attempts": {}, "stop_calls": [], "p28_send_attempts": 0,
         "queue": [
             {"id": "qmsg-delivered", "runId": "run-ui", "target": "disp-q",
              "targetType": "worker", "targetLabel": "Codex Q", "mode": "interrupt",
@@ -2961,6 +3552,34 @@ class SessionUiTest(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, html)
+
+    def test_child_threads_timeline_cascade_and_permission_contract(self):
+        html = read_work_html()
+        for needle in (
+            'id="sessThreadModal"', 'id="sessThreadOutput"',
+            'id="sessThreadReceipt"', 'id="sessThreadStopError"',
+            'id="sessThreadLineage"', 'id="sessThreadModes"',
+            'data-er-thread-open', 'data-er-thread-close',
+            'data-er-thread-mode="queue"',
+            'data-er-thread-mode="immediate"',
+            'data-er-thread-mode="interrupt"',
+            'data-er-thread-send', 'data-er-thread-refresh',
+            'data-er-thread-stop', 'data-er-stop-dispatch',
+            'data-er-cascade-note', 'data-er-stop-error',
+            'data-receipt-status', 'data-er-thread-receipt',
+            '只读时间线', '权限继承父级上限', '父级上限 · ',
+            '随父级停止', '正在验证停止', '停止未确认',
+            'parentDispatchId', 'parentPermissionMode',
+            'depth ', 'is-cascade-stopped',
+            '/orchestration/dispatches/', '/workers/',
+            'function openThread', 'function submitThreadFollowup',
+            'function stopDispatch', 'function renderThreadRoster',
+            'function applyStopPayload',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, html)
+        self.assertIn("sessThreadUiScript", html)
+        self.assertNotIn('src="thread.html"', html)
 
     def test_gate_cards_kind_agent_lineage_and_resolve_contract(self):
         html = read_work_html()
@@ -3165,6 +3784,47 @@ class SessionUiTest(unittest.TestCase):
         thread.start()
         try:
             url = "http://127.0.0.1:%d/__mobile_driver.html" % server.server_address[1]
+            dom = render_with_browser(url, wait_ms=22000)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+        if not dom.strip():
+            self.skipTest("headless browser unavailable in this environment")
+        match = re.search(r'<pre id="out">(.*?)</pre>', dom, re.S)
+        self.assertIsNotNone(match, "browser driver output missing")
+        report = html.unescape(match.group(1))
+        self.assertIn('data-result="pass"', dom, report)
+        self.assertIn("ALL CHECKS PASS", report, report)
+
+    def test_real_browser_child_thread_timeline_followup_and_cascade_flow(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), SessionUiMockHandler)
+        server.ui_state = browser_fixture_state()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = "http://127.0.0.1:%d/__thread_driver.html" % server.server_address[1]
+            dom = render_with_browser(url, wait_ms=30000)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+        if not dom.strip():
+            self.skipTest("headless browser unavailable in this environment")
+        match = re.search(r'<pre id="out">(.*?)</pre>', dom, re.S)
+        self.assertIsNotNone(match, "browser driver output missing")
+        report = html.unescape(match.group(1))
+        self.assertIn('data-result="pass"', dom, report)
+        self.assertIn("ALL CHECKS PASS", report, report)
+
+    def test_real_browser_mobile_child_thread_layout(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), SessionUiMockHandler)
+        server.ui_state = browser_fixture_state()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = ("http://127.0.0.1:%d/__thread_mobile_driver.html" %
+                   server.server_address[1])
             dom = render_with_browser(url, wait_ms=22000)
         finally:
             server.shutdown()

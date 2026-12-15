@@ -2345,6 +2345,407 @@ else:
         self.assertEqual(shown.returncode, 0, shown.stderr)
         self.assertEqual(shown.stdout, "child-approved")
 
+    def test_orchestration_child_thread_e2e_lineage_followup_cascade_permissions(self):
+        repo = self.make_code_repo(
+            "orch-child-thread-e2e", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Child Thread E2E",
+        })
+        self.assertEqual(status, 201, workspace)
+        tmp = Path(self.tmp.name)
+        child_script = tmp / ("child-thread-" + uuid.uuid4().hex[:8] + ".py")
+        child_script.write_text("""import json, time
+print(json.dumps({
+    "type": "assistant",
+    "message": {"content": [{"type": "text",
+                             "text": "helper stream output"}]}
+}), flush=True)
+print(json.dumps({
+    "type": "assistant",
+    "message": {"content": [{
+        "type": "tool_use", "id": "tool-1", "name": "Bash",
+        "input": {"command": "echo helper-tool"}}]}
+}), flush=True)
+print(json.dumps({
+    "type": "user",
+    "message": {"content": [{
+        "type": "tool_result", "tool_use_id": "tool-1",
+        "content": "helper-tool"}]}
+}), flush=True)
+time.sleep(20)
+""", "utf-8")
+        child_cmd = "%s %s" % (
+            shlex.quote(sys.executable), shlex.quote(str(child_script)))
+        parent_script = tmp / ("parent-thread-" + uuid.uuid4().hex[:8] + ".py")
+        parent_script.write_text("""import json, os, time, urllib.request
+base = os.environ["AGENT_OFFICE_BRIDGE_URL"]
+token = os.environ["AGENT_OFFICE_ORCH_TOKEN"]
+child_cmd = %(child_cmd)r
+time.sleep(0.6)
+req = urllib.request.Request(
+    base + "/orchestration/dispatches/" +
+    os.environ["AGENT_OFFICE_ORCH_DISPATCH"] + "/spawn",
+    data=json.dumps({
+        "title": "Helper thread",
+        "spec": "emit deterministic text and tool events",
+        "agentName": "helper-worker",
+        "agentCmd": child_cmd,
+    }).encode("utf-8"),
+    method="POST",
+    headers={"Content-Type": "application/json",
+             "X-Orchestration-Token": token})
+with urllib.request.urlopen(req, timeout=20) as res:
+    spawned = json.load(res)
+if not (spawned.get("dispatch") or {}).get("parentDispatchId"):
+    raise SystemExit("spawn response missing lineage: " + json.dumps(spawned))
+print(json.dumps({
+    "type": "assistant",
+    "message": {"content": [{"type": "text",
+                             "text": "parent spawned helper"}]}
+}), flush=True)
+time.sleep(20)
+""" % {"child_cmd": child_cmd}, "utf-8")
+        parent_cmd = "%s %s" % (
+            shlex.quote(sys.executable), shlex.quote(str(parent_script)))
+        status, created = self.request("/orchestration/runs", "POST", {
+            "objective": "child thread lineage, follow-up and cascade stop",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "true",
+            "coordinatorAgent": "fake",
+            "workerCmd": parent_cmd,
+            "agentName": "parent-worker",
+            "permissionMode": "auto",
+            "concurrency": 3,
+        })
+        self.assertEqual(status, 201, created)
+        run_id = created["run"]["id"]
+        token = self.coordinator_token(run_id)
+        parent_dispatch_id = ""
+        try:
+            status, added = self.coordinator_request(run_id, "task-add", {
+                "title": "Parent thread",
+                "spec": "spawn one helper and keep running",
+            })
+            self.assertEqual(status, 201, added)
+            status, started = self.coordinator_request(run_id, "dispatch", {
+                "taskId": added["task"]["id"],
+                "permissionMode": "auto-edits",
+            })
+            self.assertEqual(status, 201, started)
+            parent_dispatch_id = started["dispatch"]["id"]
+            self.assertEqual(started["dispatch"]["permissionMode"], "auto-edits")
+
+            child = None
+            parent = None
+            deadline = time.time() + 30
+            while time.time() < deadline:
+                _, snap = self.request(
+                    "/orchestration/runs/%s?diff=1" % run_id)
+                parent = next(
+                    (row for row in snap.get("dispatches") or []
+                     if row.get("id") == parent_dispatch_id), None)
+                child = next(
+                    (row for row in snap.get("dispatches") or []
+                     if row.get("parentDispatchId") == parent_dispatch_id),
+                    None)
+                if parent and child and child.get("status") == "running":
+                    break
+                time.sleep(0.2)
+            self.assertIsNotNone(parent, "parent dispatch missing")
+            self.assertIsNotNone(child, "spawned child dispatch missing")
+            child_id = child["id"]
+            self.assertEqual(child["depth"], 1)
+            self.assertEqual(child["parentDispatchId"], parent_dispatch_id)
+            self.assertEqual(child["permissionMode"], "auto-edits")
+            self.assertEqual(child["parentPermissionMode"], "auto-edits")
+            self.assertTrue(child.get("parentWorktree"))
+            self.assertEqual(
+                Path(child["parentWorktree"]).resolve(),
+                Path(parent["worktree"]).resolve())
+            self.assertEqual(child["lineage"]["rootDispatchId"],
+                             parent_dispatch_id)
+            self.assertEqual(child["lineage"]["path"],
+                             [parent_dispatch_id, child_id])
+
+            state_path = Path(self.tmp.name) / "orchestration.json"
+
+            def worker_token(dispatch_id):
+                data = json.loads(state_path.read_text("utf-8"))
+                row = next(row for row in data["dispatches"]
+                           if row["id"] == dispatch_id)
+                return row.get("token") or ""
+
+            # Wait for deterministic child events to reach the worker log.
+            shown = {}
+            deadline = time.time() + 12
+            while time.time() < deadline:
+                status, shown = self.coordinator_request(
+                    run_id, "worker-show", {"dispatchId": child_id})
+                self.assertEqual(status, 200, shown)
+                kinds = {event.get("kind")
+                         for event in shown.get("events") or []}
+                if "text" in kinds and "tool" in kinds:
+                    break
+                time.sleep(0.2)
+            self.assertIn("text", kinds, shown.get("events"))
+            self.assertIn("tool", kinds, shown.get("events"))
+            self.assertEqual(shown["dispatch"]["depth"], 1)
+            self.assertEqual(shown["dispatch"]["lineage"]["path"],
+                             [parent_dispatch_id, child_id])
+            self.assertEqual(
+                Path(shown["dispatch"]["parentWorktree"]).resolve(),
+                Path(parent["worktree"]).resolve())
+            self.assertEqual(shown["dispatch"]["permissionMode"],
+                             "auto-edits")
+            status, browser_detail = self.request(
+                "/orchestration/runs/%s/workers/%s" % (run_id, child_id))
+            self.assertEqual(status, 200, browser_detail)
+            self.assertEqual(browser_detail["dispatch"]["depth"], 1)
+            self.assertEqual(
+                browser_detail["dispatch"]["lineage"]["path"],
+                [parent_dispatch_id, child_id])
+            kinds = {event.get("kind")
+                     for event in browser_detail.get("events") or []}
+            self.assertIn("text", kinds)
+            self.assertIn("tool", kinds)
+            self.assertNotIn("token", browser_detail["dispatch"])
+
+            cli = str(ROOT / "scripts" / "orchctl.py")
+            listed_proc = subprocess.run([
+                sys.executable, "-I", cli, "--url", self.base,
+                "--run", run_id, "--token", token, "worker-list",
+            ], capture_output=True, text=True, timeout=20)
+            self.assertEqual(listed_proc.returncode, 0, listed_proc.stderr)
+            listed = json.loads(listed_proc.stdout)
+            listed_child = next(
+                row for row in listed["dispatches"] if row["id"] == child_id)
+            self.assertEqual(listed_child["depth"], 1)
+            self.assertEqual(listed_child["parentDispatchId"],
+                             parent_dispatch_id)
+            self.assertEqual(
+                Path(listed_child["parentWorktree"]).resolve(),
+                Path(parent["worktree"]).resolve())
+            self.assertEqual(listed_child["permissionMode"], "auto-edits")
+            self.assertEqual(listed_child["lineage"]["path"],
+                             [parent_dispatch_id, child_id])
+            self.assertTrue(listed_child.get("events"))
+            shown_proc = subprocess.run([
+                sys.executable, "-I", cli, "--url", self.base,
+                "--run", run_id, "--token", token, "worker-show",
+                "--dispatch", child_id,
+            ], capture_output=True, text=True, timeout=20)
+            self.assertEqual(shown_proc.returncode, 0, shown_proc.stderr)
+            cli_shown = json.loads(shown_proc.stdout)
+            self.assertEqual(cli_shown["dispatch"]["permissionMode"],
+                             "auto-edits")
+            self.assertEqual(cli_shown["dispatch"]["lineage"]["path"],
+                             [parent_dispatch_id, child_id])
+            self.assertTrue(cli_shown.get("events"))
+
+            # Spawn path cannot exceed the parent permission cap.
+            before_dispatch_count = len(
+                json.loads(state_path.read_text("utf-8"))["dispatches"])
+            status, rejected_spawn = self.request(
+                "/orchestration/dispatches/%s/spawn" % parent_dispatch_id,
+                "POST", {
+                    "title": "Escalated helper",
+                    "permissionMode": "auto",
+                    "agentCmd": child_cmd,
+                }, headers={"X-Orchestration-Token": worker_token(
+                    parent_dispatch_id)})
+            self.assertEqual(status, 409, rejected_spawn)
+            self.assertEqual(rejected_spawn.get("code"),
+                             "permission_escalation")
+            self.assertEqual(
+                len(json.loads(state_path.read_text("utf-8"))["dispatches"]),
+                before_dispatch_count)
+
+            # Follow-up path cannot elevate a child above its parent.
+            status, rejected_send = self.coordinator_request(run_id, "send", {
+                "dispatchId": child_id, "text": "try to elevate",
+                "mode": "immediate", "permissionMode": "auto",
+            })
+            self.assertEqual(status, 409, rejected_send)
+            self.assertEqual(rejected_send.get("code"),
+                             "permission_escalation")
+
+            # Queue/immediate/interrupt semantics preserve receipts and the
+            # child thread's lineage/cap across re-dispatch.
+            status, queued = self.coordinator_request(run_id, "send", {
+                "dispatchId": child_id, "text": "queue helper note",
+                "mode": "queue",
+            })
+            self.assertEqual(status, 202, queued)
+            self.assertEqual(queued.get("status"), "queued")
+            status, immediate = self.coordinator_request(run_id, "send", {
+                "dispatchId": child_id, "text": "immediate helper note",
+                "mode": "immediate",
+            })
+            self.assertEqual(status, 202, immediate)
+            self.assertEqual(immediate.get("status"), "queued")
+            self.assertTrue(immediate.get("message", {}).get("id"))
+            status, interrupted = self.coordinator_request(run_id, "send", {
+                "dispatchId": child_id, "text": "interrupt and steer helper",
+                "mode": "interrupt",
+            })
+            self.assertEqual(status, 201, interrupted)
+            self.assertEqual(interrupted.get("action"), "steered")
+            new_child = interrupted.get("dispatch") or {}
+            new_child_id = new_child.get("id") or ""
+            self.assertTrue(new_child_id)
+            self.assertNotEqual(new_child_id, child_id)
+            self.assertEqual(new_child.get("parentDispatchId"),
+                             parent_dispatch_id)
+            self.assertEqual(new_child.get("depth"), 1)
+            self.assertEqual(new_child.get("permissionMode"), "auto-edits")
+            self.assertEqual(new_child.get("lineage", {}).get("path"),
+                             [parent_dispatch_id, new_child_id])
+            self.assertEqual(interrupted.get("status"), "delivered")
+            self.assertEqual(interrupted.get("message", {}).get("status"),
+                             "delivered")
+            self.assertEqual(interrupted.get("message", {}).get(
+                "deliveredToDispatchId"), new_child_id)
+
+            # Retry path also rejects elevation above the child's inherited cap.
+            status, retry_helper = self.request(
+                "/orchestration/dispatches/%s/spawn" % parent_dispatch_id,
+                "POST", {
+                    "title": "Retry helper",
+                    "agentCmd": child_cmd,
+                    "agentName": "retry-helper",
+                }, headers={"X-Orchestration-Token": worker_token(
+                    parent_dispatch_id)})
+            self.assertEqual(status, 201, retry_helper)
+            retry_helper_id = retry_helper["dispatch"]["id"]
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                _, snap = self.request(
+                    "/orchestration/runs/%s?diff=1" % run_id)
+                row = next((item for item in snap.get("dispatches") or []
+                            if item.get("id") == retry_helper_id), None)
+                if row and row.get("status") == "running":
+                    break
+                time.sleep(0.15)
+            status, stopped_helper = self.request(
+                "/orchestration/dispatches/%s/stop" % retry_helper_id,
+                "POST", {})
+            self.assertEqual(status, 200, stopped_helper)
+            self.assertEqual(stopped_helper["dispatch"]["status"], "stopped")
+            before_retry_dispatches = len(
+                json.loads(state_path.read_text("utf-8"))["dispatches"])
+            status, rejected_retry = self.request(
+                "/orchestration/dispatches/%s/retry" % retry_helper_id,
+                "POST", {"permissionMode": "auto"})
+            self.assertEqual(status, 409, rejected_retry)
+            self.assertEqual(rejected_retry.get("code"),
+                             "permission_escalation")
+            self.assertEqual(
+                len(json.loads(state_path.read_text("utf-8"))["dispatches"]),
+                before_retry_dispatches)
+
+            # Stopping the parent proves both parent and active helper exits,
+            # and persists explicit cascade origins.
+            status, cascade = self.request(
+                "/orchestration/dispatches/%s/stop" % parent_dispatch_id,
+                "POST", {})
+            self.assertEqual(status, 200, cascade)
+            self.assertEqual(cascade.get("code"), None)
+            self.assertEqual(cascade["dispatch"]["status"], "stopped")
+            self.assertTrue(cascade["stopProof"]["confirmed"])
+            stopped_child = next(
+                row for row in cascade.get("cascade") or []
+                if row.get("dispatchId") == new_child_id)
+            self.assertTrue(stopped_child["confirmed"])
+            self.assertEqual(stopped_child["status"], "stopped")
+            self.assertEqual(stopped_child["dispatch"]["cascadeStopped"], True)
+            self.assertEqual(
+                stopped_child["dispatch"]["stoppedByDispatchId"],
+                parent_dispatch_id)
+            self.assertIn(new_child_id, cascade.get("cascadeStopped") or [])
+
+            _, final_list = self.coordinator_request(run_id, "worker-list", {})
+            final_by_id = {row["id"]: row for row in final_list["dispatches"]}
+            self.assertEqual(final_by_id[parent_dispatch_id]["status"], "stopped")
+            self.assertEqual(final_by_id[new_child_id]["status"], "stopped")
+            self.assertTrue(final_by_id[new_child_id]["cascadeStopped"])
+            self.assertEqual(final_by_id[new_child_id]["stoppedByDispatchId"],
+                             parent_dispatch_id)
+        finally:
+            if parent_dispatch_id:
+                try:
+                    self.coordinator_request(run_id, "stop", {
+                        "dispatchId": parent_dispatch_id,
+                    })
+                except Exception:
+                    pass
+            try:
+                self.request("/orchestration/runs/%s" % run_id, "DELETE")
+            except Exception:
+                pass
+
+    def test_stop_cascade_reports_unverified_helper_without_false_status(self):
+        work = Path(self.tmp.name) / (
+            "stop-cascade-" + uuid.uuid4().hex[:8])
+        work.mkdir()
+        script = work / "check.py"
+        script.write_text("""import os, sys
+sys.path.insert(0, sys.argv[1])
+import orchestration
+import bridge
+
+work = sys.argv[2]
+store = orchestration.OrchestrationStore(os.path.join(work, "orch.json"))
+bridge.ORCHESTRATION = store
+bridge.CODE_WORKSPACES = None
+run = store.create_run({
+    "objective": "stop proof", "workspaceId": "ws-1",
+    "agentCmd": "printf worker", "permissionMode": "auto",
+})
+parent_task = store.add_task(run["id"], {"title": "Parent"})
+parent = store.create_dispatch(
+    parent_task["id"], {"permissionMode": "auto-edits"})
+store.attach_code_run(parent["id"], {
+    "id": "cr-parent-ok", "worktree": "/tmp/parent"})
+_, child = store.spawn_child(parent["id"], {"title": "Helper"})
+store.attach_code_run(child["id"], {
+    "id": "cr-child-bad", "worktree": "/tmp/child"})
+
+def proof(code_run_id):
+    if code_run_id == "cr-child-bad":
+        return {"confirmed": False, "reason": "stop_unknown"}
+    return {"confirmed": True, "reason": "signaled", "signaled": True}
+
+bridge._stop_code_run_proof = proof
+first = bridge._stop_dispatch_verified(parent["id"])
+assert first.get("code") == "cascade_stop_unknown", first
+assert first["dispatch"]["status"] == "stopped", first
+assert first["dispatch"]["cascadeIncomplete"] is True, first
+assert first["failedChildren"][0]["dispatchId"] == child["id"], first
+assert first["cascadeStopped"] == [], first
+child_live = store.public_dispatch(store._dispatch(child["id"]))
+assert child_live["status"] != "stopped", child_live
+assert child_live["cascadeStopped"] is False, child_live
+
+bridge._stop_code_run_proof = lambda _id: {
+    "confirmed": True, "reason": "signaled", "signaled": True}
+second = bridge._stop_dispatch_verified(parent["id"])
+assert "error" not in second, second
+assert child["id"] in second["cascadeStopped"], second
+child_done = store.public_dispatch(store._dispatch(child["id"]))
+assert child_done["status"] == "stopped", child_done
+assert child_done["cascadeStopped"] is True, child_done
+assert child_done["stoppedByDispatchId"] == parent["id"], child_done
+print("OK")
+""", "utf-8")
+        env = os.environ.copy()
+        env["BRIDGE_STATE_DIR"] = str(work / "state")
+        env["BRIDGE_STATE"] = str(work / "state" / "bridge-state.json")
+        proc = subprocess.run(
+            [sys.executable, "-I", str(script), str(ROOT), str(work)],
+            cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        self.assertIn("OK", proc.stdout)
+
     def test_concurrent_idempotent_mission_creates_one(self):
         key = "idem-" + uuid.uuid4().hex
         title = "Idempotent mission " + key
