@@ -33,6 +33,18 @@ _CACHE: dict = {"at": 0.0, "agents": []}
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CODEX_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
 EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
+PROVIDER_AGENT_ALIASES = {
+    "claude": "claude",
+    "anthropic": "claude",
+    "codex": "codex",
+    "openai": "codex",
+    "gemini": "gemini",
+    "opencode": "opencode",
+    "aider": "aider",
+    "goose": "goose",
+    "cursor-agent": "cursor-agent",
+    "cursor": "cursor-agent",
+}
 
 # Known installation locations used by the popular installers. The bridge may
 # be launched from Finder or an app bundle with a minimal PATH, so a plain
@@ -172,8 +184,14 @@ def _flag_value(tokens: list[str], flag: str) -> str:
     return ""
 
 
-def _builtin_worker_kind(command: str) -> str:
-    """Identify only the built-in Claude/Codex worker command shapes."""
+def _builtin_agent_kind(command: str, allow_coordinator: bool = False) -> str:
+    """Identify a built-in local-agent command shape.
+
+    Worker command detection stays deliberately strict so permission rewriting
+    never mutates custom commands.  Coordinator commands use Claude's
+    ``stream-json`` output mode, which is only recognized when explicitly
+    allowed by the caller.
+    """
     try:
         tokens = shlex.split(command, posix=True)
     except ValueError:
@@ -186,10 +204,15 @@ def _builtin_worker_kind(command: str) -> str:
     if executable == "claude":
         if "-p" not in tokens and "--print" not in tokens:
             return ""
-        if not _flag_value(tokens, "--permission-mode"):
-            return ""
-        if _flag_value(tokens, "--output-format") == "stream-json":
-            return ""
+        stream_json = _flag_value(tokens, "--output-format") == "stream-json"
+        if allow_coordinator:
+            if not stream_json and not _flag_value(tokens, "--permission-mode"):
+                return ""
+        else:
+            if not _flag_value(tokens, "--permission-mode"):
+                return ""
+            if stream_json:
+                return ""
         return "claude"
     if executable == "codex":
         if len(tokens) < 2 or tokens[1] != "exec":
@@ -210,6 +233,52 @@ def _builtin_worker_kind(command: str) -> str:
     if executable in ("cursor-agent", "cursor"):
         return "cursor-agent" if ("-p" in tokens or "--print" in tokens) else ""
     return ""
+
+
+def _builtin_worker_kind(command: str) -> str:
+    """Identify only the built-in Claude/Codex worker command shapes."""
+    return _builtin_agent_kind(command, allow_coordinator=False)
+
+
+def agent_kind(command: str, allow_coordinator: bool = False) -> str:
+    """Return the built-in local-Agent id for a command template, or empty."""
+    return _builtin_agent_kind(
+        command if isinstance(command, str) else str(command or ""),
+        allow_coordinator=bool(allow_coordinator))
+
+
+def _candidate_for_kind(kind: str) -> dict:
+    return next((item for item in _CANDIDATES if item.get("id") == kind), {})
+
+
+def provider_agent_id(provider_id: str) -> str:
+    """Map a provider id/alias to a local Agent command template, if any."""
+    provider = str(provider_id or "").strip().lower()
+    if provider in PROVIDER_AGENT_ALIASES:
+        return PROVIDER_AGENT_ALIASES[provider]
+    if provider in {item.get("id") for item in _CANDIDATES}:
+        return provider
+    return ""
+
+
+def provider_capabilities(provider_id: str) -> dict:
+    """Expose local command capabilities for a provider/alias."""
+    kind = provider_agent_id(provider_id)
+    item = _candidate_for_kind(kind)
+    return {
+        "providerId": str(provider_id or "").strip().lower(),
+        "agent": kind,
+        "known": bool(item),
+        "supportsModel": bool(item.get("supportsModel", True)) if item else False,
+        "modelFlag": item.get("modelFlag") or "",
+        "efforts": list(item.get("efforts") or []),
+        "effortFlag": item.get("effortFlag") or "",
+        "permissionModes": list(item.get("permissionModes") or []),
+    }
+
+
+def is_known_provider(provider_id: str) -> bool:
+    return bool(provider_agent_id(provider_id))
 
 
 def _replace_flag_value(command: str, flag: str, value: str) -> str:
@@ -296,7 +365,8 @@ def _remove_codex_effort(command: str) -> str:
     return out
 
 
-def apply_model_effort(command: str, model="", effort="", executor="cli") -> dict:
+def apply_model_effort(command: str, model="", effort="", executor="cli",
+                       allow_coordinator=False) -> dict:
     """Apply model/effort to built-in Claude/Codex worker commands.
 
     Returns a structured record of what was actually applied and what was
@@ -325,7 +395,7 @@ def apply_model_effort(command: str, model="", effort="", executor="cli") -> dic
             "native executor reads provider configuration and does not accept "
             "per-run model/effort flags")
         return out
-    kind = _builtin_worker_kind(raw)
+    kind = _builtin_agent_kind(raw, allow_coordinator=allow_coordinator)
     out["supported"] = bool(kind)
     if not kind:
         out["ignored"] = {key: value for key, value in (
@@ -384,6 +454,202 @@ def apply_model_effort(command: str, model="", effort="", executor="cli") -> dic
             out["reason"] = (
                 kind + " does not declare an effort flag; effort was ignored")
     out["command"] = raw
+    return out
+
+
+def _resolved_target_executable(command: str, target_kind: str) -> str:
+    """Resolve the target binary, preferring a sibling of the current CLI."""
+    target = _candidate_for_kind(target_kind)
+    target_bin = str(target.get("bin") or target_kind)
+    tokens = []
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        tokens = []
+    if tokens:
+        current = tokens[0]
+        if os.path.sep in current:
+            return str(Path(current).expanduser().parent / target_bin)
+    found = _search_path(target_bin)
+    return found or target_bin
+
+
+def command_for_provider(provider_id: str, model="", effort="",
+                         permission_mode="", role="worker",
+                         executable="") -> dict:
+    """Build a built-in command template for a provider and runtime options."""
+    kind = provider_agent_id(provider_id)
+    item = _candidate_for_kind(kind)
+    if not item:
+        raise ValueError(
+            "provider '%s' has no built-in local agent command" %
+            str(provider_id or ""))
+    role_name = str(role or "worker").lower()
+    template_key = ("coordinatorCommand"
+                    if role_name == "coordinator" and
+                    item.get("coordinatorCommand") else "command")
+    binary = str(executable or "").strip() or (
+        _search_path(item.get("bin") or "") or
+        str(item.get("bin") or kind))
+    command = _command(item.get(template_key) or "", binary)
+    if role_name != "coordinator" and permission_mode:
+        command = permission_command(command, permission_mode)
+    applied = apply_model_effort(
+        command, model=model, effort=effort,
+        allow_coordinator=(role_name == "coordinator"))
+    applied["supported"] = True
+    applied.update({
+        "providerId": str(provider_id or "").strip().lower(),
+        "providerApplied": True,
+        "providerSwitched": False,
+        "previousAgentKind": "",
+        "agentKind": kind,
+        "selectionDelivery": (
+            "command+env"
+            if applied.get("modelApplied") or applied.get("effortApplied")
+            else "command"),
+    })
+    return applied
+
+
+def configure_agent_command(command: str, provider_id="", model="", effort="",
+                            permission_mode="auto-edits", executor="cli",
+                            role="worker", strict=False,
+                            provider_switch=False) -> dict:
+    """Apply provider/model/effort selection to a worker or coordinator command.
+
+    Built-in Claude/Codex-like commands are rewritten to the requested
+    provider template. Custom commands keep their command text and receive
+    the selection through environment variables in Code Workspace. When
+    ``strict`` is true (explicit provider/model switch), combinations that
+    cannot be honored are rejected instead of silently ignored.
+    """
+    raw = command if isinstance(command, str) else str(command or "")
+    provider = str(provider_id or "").strip().lower()
+    model = validate_model(model)
+    effort = validate_effort(effort)
+    role_name = str(role or "worker").lower()
+    executor_name = str(executor or "cli").lower()
+    target_kind = provider_agent_id(provider)
+    current_kind = agent_kind(raw, allow_coordinator=(
+        role_name == "coordinator"))
+    out = {
+        "command": raw,
+        "supported": False,
+        "providerId": provider,
+        "providerApplied": False,
+        "providerSwitched": False,
+        "previousAgentKind": current_kind,
+        "agentKind": current_kind,
+        "model": model,
+        "effort": effort,
+        "modelApplied": False,
+        "effortApplied": False,
+        "ignored": {},
+        "reason": "",
+        "selectionDelivery": "command" if current_kind else "env",
+    }
+    if executor_name == "native":
+        out["providerApplied"] = bool(provider)
+        out["selectionDelivery"] = "native"
+        out["ignored"] = {
+            key: value for key, value in (
+                ("model", model), ("effort", effort)) if value}
+        out["reason"] = (
+            "native executor uses provider/model settings directly; "
+            "CLI model/effort flags are not applicable")
+        if strict and out["ignored"]:
+            raise ValueError(
+                "native executor does not accept CLI model/effort flags")
+        return out
+
+    if current_kind:
+        out["supported"] = True
+        if target_kind and target_kind != current_kind:
+            executable = _resolved_target_executable(raw, target_kind)
+            built = command_for_provider(
+                provider, model=model, effort=effort,
+                permission_mode=permission_mode, role=role_name,
+                executable=executable)
+            built["providerSwitched"] = True
+            built["previousAgentKind"] = current_kind
+            if strict:
+                ignored = built.get("ignored") or {}
+                if model and not built.get("modelApplied"):
+                    raise ValueError(
+                        "model '%s' is not supported by provider '%s'" %
+                        (model, provider))
+                if effort and not built.get("effortApplied"):
+                    raise ValueError(
+                        "effort '%s' is not supported by provider '%s'%s" % (
+                            effort, provider,
+                            ("; " + str(built.get("reason") or ""))
+                            if built.get("reason") else ""))
+                if ignored:
+                    raise ValueError(
+                        "unsupported provider/model combination: " +
+                        ", ".join(sorted(ignored)))
+            return built
+        if provider_switch and strict and not target_kind:
+            raise ValueError(
+                "provider '%s' has no built-in local agent command; "
+                "supply an explicit agentCmd for cross-provider switching" %
+                provider)
+        rewritten = raw
+        if role_name != "coordinator" and permission_mode:
+            rewritten = permission_command(rewritten, permission_mode)
+        applied = apply_model_effort(
+            rewritten, model=model, effort=effort,
+            allow_coordinator=(role_name == "coordinator"))
+        out.update(applied)
+        out["providerApplied"] = bool(target_kind == current_kind)
+        out["agentKind"] = current_kind
+        out["previousAgentKind"] = current_kind
+        out["selectionDelivery"] = (
+            "command+env"
+            if applied.get("modelApplied") or applied.get("effortApplied")
+            else "command")
+        if strict:
+            ignored = out.get("ignored") or {}
+            if model and not out.get("modelApplied"):
+                raise ValueError(
+                    "model '%s' is not supported by provider '%s'" %
+                    (model, provider))
+            if effort and not out.get("effortApplied"):
+                raise ValueError(
+                    "effort '%s' is not supported by provider '%s'%s" % (
+                        effort, provider,
+                        ("; " + str(out.get("reason") or ""))
+                        if out.get("reason") else ""))
+            if ignored:
+                raise ValueError(
+                    "unsupported provider/model combination: " +
+                    ", ".join(sorted(ignored)))
+        if not out["providerApplied"] and provider:
+            prefix = str(out.get("reason") or "").strip()
+            if prefix and not prefix.endswith(";"):
+                prefix += "; "
+            out["reason"] = (
+                prefix +
+                "provider '%s' is not a built-in command provider; "
+                "selection is exposed through environment" % provider)
+        return out
+
+    # Custom command: never rewrite it, but make the requested provider/model
+    # available through the environment and surface the limitation.
+    if strict and provider_switch:
+        raise ValueError(
+            "provider '%s' cannot be switched on a custom agent command; "
+            "supply a built-in Claude/Codex command or update agentCmd" %
+            provider)
+    out["ignored"] = {
+        key: value for key, value in (
+            ("model", model), ("effort", effort)) if value}
+    out["reason"] = (
+        "agent command does not declare a built-in model/effort template; "
+        "requested flags were ignored because provider/model selection is "
+        "exposed through environment")
+    out["selectionDelivery"] = "env"
     return out
 
 

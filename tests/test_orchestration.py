@@ -7,6 +7,7 @@ import threading
 import unittest
 from pathlib import Path
 
+import handoff
 import local_agents
 import orchestration
 
@@ -1398,6 +1399,179 @@ class OrchestrationStoreTest(unittest.TestCase):
             [row["id"] for row in self.store.occupying_dispatches(run["id"])],
             [second["id"], third["id"]])
         self.assertIsNone(self.store.claim_queued_dispatch(fourth["id"]))
+
+    def test_portable_handoff_provider_switch_retry_and_queue_continuation(self):
+        run = self.store.create_run({
+            "objective": "Switch providers safely",
+            "workspaceId": "ws-1",
+            "coordinatorCmd": "true",
+            "agentCmd": "printf worker",
+            "providerId": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "effort": "high",
+            "handoffTokenBudget": 320,
+        })
+        self.assertEqual(run["handoffTokenBudget"], 320)
+        task = self.store.add_task(run["id"], {
+            "title": "Portable work",
+            "spec": "MUST preserve constraints\nDo not edit work.html",
+        })
+        first = self.store.create_dispatch(task["id"], {
+            "providerId": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "effort": "high",
+        })
+        self.store.settle_dispatch(first["id"], "failed", {
+            "id": "cr-first",
+            "summary": "first attempt failed",
+            "diff": "diff --git a/a.py b/a.py\n+one\n",
+        })
+        instruction = "NEW_START\n" + ("i" * 18000) + "\nNEW_END"
+        built = handoff.build_handoff(
+            run=self.store.public_run(self.store._run(run["id"])),
+            task=self.store.public_task(self.store._task(task["id"])),
+            source_dispatch=self.store.public_dispatch(
+                self.store._dispatch(first["id"])),
+            history=[{
+                "id": "worker-log", "kind": "worker",
+                "label": "long worker log",
+                "text": ("filler " * 5000) + "OMITTED_NEEDLE",
+            }],
+            instruction=instruction,
+            target={"providerId": "openai", "model": "gpt-5-codex"},
+            reason="retry", budget_tokens=320)
+        recorded = self.store.record_handoff(run["id"], built)
+        self.assertEqual(recorded["budgetTokens"], 320)
+        self.assertLessEqual(recorded["estimatedTokens"], 320)
+
+        retry = self.store.retry_dispatch(first["id"], {
+            "providerId": "openai",
+            "model": "gpt-5-codex",
+            "effort": "xhigh",
+            "handoffId": recorded["id"],
+            "newInstruction": instruction,
+            "handoffTokenBudget": 320,
+            "instruction": instruction,
+        })
+        self.assertEqual(retry["providerId"], "openai")
+        self.assertEqual(retry["model"], "gpt-5-codex")
+        self.assertEqual(retry["effort"], "xhigh")
+        self.assertTrue(retry["providerSwitched"])
+        self.assertTrue(retry["modelSwitched"])
+        self.assertEqual(retry["previousProviderId"], "anthropic")
+        self.assertEqual(retry["previousModel"], "claude-sonnet-4-5")
+        self.assertEqual(retry["handoffId"], recorded["id"])
+        self.assertEqual(retry["newInstruction"], instruction)
+        self.assertEqual(retry["handoff"]["id"], recorded["id"])
+        self.assertEqual(retry["handoff"]["budgetTokens"], 320)
+        self.assertEqual(len(self.store.list_handoffs(run["id"])), 1)
+        detail = self.store.get_handoff(recorded["id"], run["id"])
+        self.assertEqual(detail["instruction"], instruction)
+        found = handoff.readback(
+            [{"id": "worker-log", "kind": "worker",
+              "text": ("filler " * 5000) + "OMITTED_NEEDLE"}],
+            query="OMITTED_NEEDLE")
+        self.assertEqual(found["total"], 1)
+        self.assertIn("OMITTED_NEEDLE", found["matches"][0]["preview"])
+
+        self.store.settle_dispatch(retry["id"], "completed", {
+            "id": "cr-retry", "summary": "retry done",
+        })
+        long_message = "QUEUE_START " + ("q" * 16000) + " QUEUE_END"
+        message = self.store.enqueue_message(run["id"], {
+            "target": retry["id"], "mode": "queue", "text": long_message,
+            "providerId": "claude", "model": "claude-opus-4-1",
+            "effort": "max", "handoffTokenBudget": 320,
+        })
+        self.assertEqual(message["text"], long_message)
+        self.assertEqual(message["providerId"], "claude")
+        second_handoff = self.store.record_handoff(run["id"], {
+            "id": "handoff-queue-2",
+            "runId": run["id"],
+            "taskId": task["id"],
+            "sourceDispatchId": retry["id"],
+            "reason": "continue",
+            "budgetTokens": 320,
+            "estimatedTokens": 100,
+            "fields": {"goal": "Continue safely"},
+        })
+        prepared = self.store.queue_worker_continuation(
+            retry["id"], message["id"], {
+                "base": "/tmp/checkpoint",
+                "handoffId": second_handoff["id"],
+                "handoffReason": "continue",
+                "newInstruction": long_message,
+                "handoffTokenBudget": 320,
+                "task": {
+                    "title": "Follow-up: Portable work",
+                    "spec": "continue with constraints",
+                    "providerId": "claude",
+                    "model": "claude-opus-4-1",
+                    "effort": "max",
+                },
+                "dispatch": {
+                    "agentCmd": "printf worker",
+                    "providerId": "claude",
+                    "model": "claude-opus-4-1",
+                    "effort": "max",
+                    "keepOpen": True,
+                },
+            })
+        follow = prepared["dispatch"]
+        self.assertEqual(follow["providerId"], "claude")
+        self.assertEqual(follow["model"], "claude-opus-4-1")
+        self.assertEqual(follow["effort"], "max")
+        self.assertTrue(follow["providerSwitched"])
+        self.assertEqual(follow["handoffId"], second_handoff["id"])
+        self.assertEqual(follow["newInstruction"], long_message)
+        self.assertEqual(follow["handoffTokenBudget"], 320)
+
+    def test_selection_baseline_and_queued_instruction_verbatim(self):
+        run = self.store.create_run({
+            "objective": "Preserve selection lineage",
+            "workspaceId": "ws-1",
+            "agentCmd": "printf worker",
+            "providerId": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "effort": "high",
+        })
+        switched = self.store.add_task(run["id"], {
+            "title": "Switch provider without leaking model",
+            "providerId": "openai",
+        })
+        first = self.store.create_dispatch(switched["id"])
+        self.assertEqual(first["providerId"], "openai")
+        self.assertEqual(first["model"], "")
+        self.assertEqual(first["effort"], "")
+        self.assertEqual(first["previousProviderId"], "anthropic")
+        self.assertTrue(first["providerSwitched"])
+
+        explicit = self.store.add_task(run["id"], {
+            "title": "Explicit provider model",
+            "providerId": "openai",
+            "model": "gpt-5-codex",
+            "effort": "xhigh",
+        })
+        second = self.store.create_dispatch(explicit["id"])
+        self.assertEqual(second["model"], "gpt-5-codex")
+        self.assertEqual(second["effort"], "xhigh")
+        self.assertTrue(second["modelSwitched"])
+
+        instruction = (
+            "\n  QUEUE_START preserve leading and trailing whitespace\n"
+            + ("x" * 15000) + "\nQUEUE_END  \n")
+        message = self.store.enqueue_message(run["id"], {
+            "target": second["id"],
+            "mode": "queue",
+            "text": instruction,
+            "providerId": "claude",
+            "model": "claude-opus-4-1",
+            "effort": "max",
+            "handoffTokenBudget": 512,
+        })
+        self.assertEqual(message["text"], instruction)
+        self.assertEqual(message["providerId"], "claude")
+        self.assertEqual(message["handoffTokenBudget"], 512)
 
 
 if __name__ == "__main__":

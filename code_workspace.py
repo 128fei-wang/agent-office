@@ -33,6 +33,7 @@ import uuid
 from pathlib import Path
 
 import agentdb
+import handoff
 
 try:
     import local_agents
@@ -60,6 +61,7 @@ READINESS_STATUSES = ("not_configured", "pending", "running", "ready",
 DEFAULT_READINESS_TIMEOUT = 30.0
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
 EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
+PROVIDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 CHILD_WORKTREE_DIR = ".agent-office/children"
 
 # Folder projects run in place (no Git worktree). runner.py still owns the
@@ -218,6 +220,17 @@ def _validate_model(value):
     return model
 
 
+def _validate_provider_id(value):
+    provider = _text(value, 80)
+    if not provider:
+        return ""
+    if not PROVIDER_RE.fullmatch(provider):
+        raise CodeWorkspaceError(
+            "providerId must use letters, digits, dot, underscore or hyphen",
+            "bad_provider", 400, stage="agent_options")
+    return provider
+
+
 def _validate_effort(value):
     effort = _text(value, 20).lower()
     if not effort:
@@ -262,19 +275,14 @@ def _text_sha256(value):
 
 
 def _compose_prompt(prompt, feedback="", comments=None, limit=12000):
-    """Build a continuation prompt without truncating the reviewer's feedback.
-
-    ``start_run`` caps prompts at 12 KB. Appending feedback first and slicing
-    afterwards would silently drop it for long task briefs, so reserve the
-    tail budget up front and trim the old prompt instead.
-    """
+    """Build a continuation prompt without truncating the new instruction."""
     base = _text(prompt, limit)
-    feedback = _text(feedback, 6000)
+    feedback = "" if feedback is None else str(feedback)
     notes = []
-    for comment in (comments or [])[:40]:
+    for comment in (comments or [])[:100]:
         if not isinstance(comment, dict):
             continue
-        body = _text(comment.get("body"), 2000)
+        body = str(comment.get("body") or "")
         if not body:
             continue
         notes.append("- %s:%s (%s): %s" % (
@@ -287,10 +295,10 @@ def _compose_prompt(prompt, feedback="", comments=None, limit=12000):
         tail += "\n\nInline review comments:\n" + "\n".join(notes)
     if not tail:
         return base[:limit]
+    # The reviewer's feedback is the new instruction and must remain verbatim.
+    # If it exceeds the history budget, expand the prompt rather than drop it.
     if len(tail) >= limit:
-        # Feedback is first in the tail, so truncation keeps the actionable
-        # review request and only drops older inline comments.
-        return tail[:limit]
+        return tail
     return base[:limit - len(tail)] + tail
 
 
@@ -596,10 +604,50 @@ class CodeWorkspaceStore:
                 "could not prepare nested worktree exclude: " + str(exc)[:200],
                 "worktree_child_failed", 500, stage="worktree_child")
 
-    def _runtime_options(self, agent_cmd, model, effort, executor):
+    def _runtime_options(self, agent_cmd, model, effort, executor,
+                         provider_id="", provider_switch=False, strict=False,
+                         permission_mode=DEFAULT_PERMISSION_MODE,
+                         role="worker"):
         model = _validate_model(model)
         effort = _validate_effort(effort)
-        apply = getattr(local_agents, "apply_model_effort", None) if local_agents else None
+        provider_id = _validate_provider_id(provider_id)
+        configure = (
+            getattr(local_agents, "configure_agent_command", None)
+            if local_agents else None)
+        apply = (
+            getattr(local_agents, "apply_model_effort", None)
+            if local_agents else None)
+        if callable(configure):
+            try:
+                result = configure(
+                    agent_cmd, provider_id=provider_id, model=model,
+                    effort=effort, permission_mode=permission_mode,
+                    executor=executor, role=role, strict=bool(strict),
+                    provider_switch=bool(provider_switch))
+            except ValueError as exc:
+                message = str(exc)
+                lowered = message.lower()
+                if ("has no built-in local agent command" in lowered or
+                        "cannot be switched on a custom" in lowered or
+                        (provider_switch and "provider" in lowered and
+                         "model" not in lowered and
+                         "effort" not in lowered)):
+                    code = ("provider_switch_unsupported"
+                            if provider_switch else "provider_unsupported")
+                elif "model" in lowered or "effort" in lowered:
+                    code = ("model_effort_unsupported"
+                            if provider_switch else
+                            ("bad_model" if "model" in lowered
+                             else "bad_effort"))
+                else:
+                    code = "agent_options_unsupported"
+                raise CodeWorkspaceError(
+                    message, code, 400, stage="agent_options")
+            command = str(result.pop("command", agent_cmd))
+            result["model"] = model
+            result["effort"] = effort
+            result["providerId"] = provider_id
+            return command, result
         if callable(apply):
             try:
                 result = apply(agent_cmd, model=model, effort=effort,
@@ -611,9 +659,13 @@ class CodeWorkspaceStore:
             command = str(result.pop("command", agent_cmd))
             result["model"] = model
             result["effort"] = effort
+            result["providerId"] = provider_id
             return command, result
         return agent_cmd, {
             "supported": False,
+            "providerId": provider_id,
+            "providerApplied": False,
+            "selectionDelivery": "env",
             "model": model,
             "effort": effort,
             "modelApplied": False,
@@ -838,6 +890,12 @@ class CodeWorkspaceStore:
             if "permissionMode" in body else DEFAULT_PERMISSION_MODE)
         model = _validate_model(body.get("model"))
         effort = _validate_effort(body.get("effort"))
+        try:
+            handoff_budget = handoff.normalize_budget(
+                body.get("handoffTokenBudget"), handoff.DEFAULT_TOKEN_BUDGET)
+        except ValueError as exc:
+            raise CodeWorkspaceError(
+                str(exc), "bad_handoff_budget", 400, stage="agent_options")
         readiness_command = _text(
             body.get("readinessCommand") or body.get("readyCommand"), 4000)
         readiness_timeout = _validate_readiness_timeout(
@@ -870,9 +928,25 @@ class CodeWorkspaceStore:
                 raise CodeWorkspaceError(
                     "workspace directory is missing", "bad_path", 409)
             executor = "native" if str(body.get("executor") or "") == "native" else "cli"
-            provider_id = _text(
-                body.get("providerId") or body.get("provider") or "nvidia", 80)
+            provider_id = _validate_provider_id(
+                body.get("providerId") or body.get("provider") or "nvidia") \
+                or "nvidia"
+            previous_provider_id = _validate_provider_id(
+                body.get("previousProviderId"))
+            provider_switch = bool(body.get("providerSwitched")) or bool(
+                previous_provider_id and previous_provider_id != provider_id)
             agent_cmd = _text(body.get("agentCmd"), 4000)
+            if (not provider_switch and executor == "cli" and local_agents and
+                    agent_cmd):
+                inspect = getattr(local_agents, "agent_kind", None)
+                resolve_provider = getattr(
+                    local_agents, "provider_agent_id", None)
+                if callable(inspect) and callable(resolve_provider):
+                    current_kind = inspect(agent_cmd)
+                    target_kind = resolve_provider(provider_id)
+                    provider_switch = bool(
+                        current_kind and target_kind and
+                        current_kind != target_kind)
             if executor == "native":
                 native = Path(__file__).resolve().parent / "native_coder.py"
                 if not native.is_file():
@@ -882,6 +956,16 @@ class CodeWorkspaceStore:
                     shlex.quote(provider_id))
             elif not agent_cmd:
                 raise CodeWorkspaceError("agent command is required", "agent_missing", 400)
+            explicit_runtime = any(
+                key in body for key in (
+                    "providerId", "provider", "model", "effort",
+                    "previousProviderId", "providerSwitched"))
+            agent_cmd, runtime = self._runtime_options(
+                agent_cmd, model, effort, executor,
+                provider_id=provider_id,
+                provider_switch=provider_switch,
+                strict=bool(provider_switch or explicit_runtime),
+                permission_mode=permission_mode)
             if executor == "cli" and local_agents:
                 support = getattr(local_agents, "permission_support", None)
                 if callable(support):
@@ -904,12 +988,13 @@ class CodeWorkspaceStore:
                 rewrite = getattr(local_agents, "permission_command", None)
                 if callable(rewrite):
                     agent_cmd = rewrite(agent_cmd, permission_mode)
-            agent_cmd, runtime = self._runtime_options(
-                agent_cmd, model, effort, executor)
             ignored = runtime.get("ignored")
             if not isinstance(ignored, dict):
                 ignored = {}
-            prompt = _text(body.get("prompt"), 12000)
+            if body.get("preservePrompt"):
+                prompt = str(body.get("prompt") or "")
+            else:
+                prompt = _text(body.get("prompt"), 12000)
             test_command = _text(body.get("testCommand"), 600)
             permission = "auto" if str(body.get("permission") or "") == "auto" else "review"
             timeout = body.get("timeout")
@@ -1252,6 +1337,14 @@ class CodeWorkspaceStore:
                 "executor": executor,
                 "providerId": provider_id,
                 "provider": provider_id,
+                "providerAgent": runtime.get("agentKind") or "",
+                "providerApplied": bool(runtime.get("providerApplied")),
+                "providerSwitched": bool(
+                    runtime.get("providerSwitched") or provider_switch),
+                "previousProviderId": previous_provider_id,
+                "providerNote": _text(runtime.get("reason"), 500),
+                "selectionDelivery": _text(
+                    runtime.get("selectionDelivery"), 40),
                 "model": model,
                 "effort": effort,
                 "modelApplied": bool(runtime.get("modelApplied")),
@@ -1260,6 +1353,16 @@ class CodeWorkspaceStore:
                 "ignoredEffort": _text(ignored.get("effort"), 20),
                 "runtimeOptions": runtime,
                 "modelNote": _text(runtime.get("reason"), 500),
+                "requestedProviderId": _text(
+                    body.get("requestedProviderId") or provider_id, 80),
+                "requestedModel": _text(
+                    body.get("requestedModel") or model, 200),
+                "requestedEffort": _text(
+                    body.get("requestedEffort") or effort, 20),
+                "handoffTokenBudget": handoff_budget,
+                "handoff": (
+                    dict(body.get("handoff"))
+                    if isinstance(body.get("handoff"), dict) else {}),
                 "permission": permission,
                 "permissionMode": permission_mode,
                 "baseBranch": base_branch,
@@ -1271,7 +1374,8 @@ class CodeWorkspaceStore:
                 "taskId": _text(body.get("taskId"), 80),
                 "parentRunId": (_text(body.get("parentRunId"), 80) or
                                 parent_code_run_id),
-                "feedback": _text(body.get("feedback"), 6000),
+                "feedback": "" if body.get("feedback") is None else str(
+                    body.get("feedback")),
                 "setupCommand": setup_command,
                 "setupMode": setup_mode,
                 "setupKey": setup_key,
@@ -1336,6 +1440,9 @@ class CodeWorkspaceStore:
             env["AGENT_OFFICE_RUN_ID"] = run_key
             env["AGENT_OFFICE_PROJECT_MODE"] = project_mode
             env["AGENT_OFFICE_PERMISSION_MODE"] = permission_mode
+            env["AGENT_OFFICE_PROVIDER_ID"] = provider_id
+            env["AGENT_OFFICE_MODEL"] = model
+            env["AGENT_OFFICE_EFFORT"] = effort
             if test_command:
                 env["AGENT_OFFICE_TEST_COMMAND"] = test_command
             extra_env = body.get("env")
@@ -1668,6 +1775,20 @@ class CodeWorkspaceStore:
             "executor": run.get("executor") or "cli",
             "providerId": run.get("providerId") or "",
             "provider": run.get("provider") or run.get("providerId") or "",
+            "providerAgent": run.get("providerAgent") or "",
+            "providerApplied": bool(run.get("providerApplied")),
+            "providerSwitched": bool(run.get("providerSwitched")),
+            "previousProviderId": run.get("previousProviderId") or "",
+            "providerNote": run.get("providerNote") or "",
+            "selectionDelivery": run.get("selectionDelivery") or "",
+            "requestedProviderId": run.get("requestedProviderId") or "",
+            "requestedModel": run.get("requestedModel") or "",
+            "requestedEffort": run.get("requestedEffort") or "",
+            "handoffTokenBudget": run.get("handoffTokenBudget") or
+                                  handoff.DEFAULT_TOKEN_BUDGET,
+            "handoff": (
+                dict(run.get("handoff"))
+                if isinstance(run.get("handoff"), dict) else {}),
             "model": run.get("model") or "",
             "effort": run.get("effort") or "",
             "modelApplied": bool(run.get("modelApplied")),
@@ -1848,7 +1969,7 @@ class CodeWorkspaceStore:
             return self._public_run(run)
 
     def continue_run(self, run_id, body=None, auto_callback=None):
-        """Fork a new run from a checkpoint of the selected run."""
+        """Fork a new run from a checkpoint with a portable handoff."""
         body = body if isinstance(body, dict) else {}
         with self.lock:
             parent = self._find_run(run_id)
@@ -1863,18 +1984,69 @@ class CodeWorkspaceStore:
                 raise CodeWorkspaceError("workspace not found", "not_found", 404)
             snapshot = self.snapshot(run_id)
             prompt = _text(body.get("prompt"), 12000) or parent.get("prompt") or ""
-            feedback = _text(body.get("feedback"), 6000)
-            prompt = _compose_prompt(prompt, feedback,
-                                     parent.get("reviewComments") or [])
+            feedback = ("" if body.get("feedback") is None
+                        else str(body.get("feedback")))
+            try:
+                budget = handoff.normalize_budget(
+                    body.get("handoffTokenBudget")
+                    if body.get("handoffTokenBudget") is not None
+                    else parent.get("handoffTokenBudget"),
+                    handoff.DEFAULT_TOKEN_BUDGET)
+            except ValueError as exc:
+                raise CodeWorkspaceError(
+                    str(exc), "bad_handoff_budget", 400, stage="agent_options")
+            portable = handoff.build_code_run_handoff(
+                parent, instruction=feedback,
+                comments=parent.get("reviewComments") or [],
+                budget_tokens=budget)
+            handoff_base = (
+                ("--- Portable Handoff (compacted) ---\n" +
+                 portable["handoffText"] + "\n\n--- Parent Context ---\n" +
+                 prompt)
+                if portable.get("handoffText") else prompt)
+            comments = parent.get("reviewComments") or []
+            comment_chars = sum(len(str(row.get("body") or ""))
+                                for row in comments
+                                if isinstance(row, dict))
+            compose_limit = max(
+                12000,
+                len(portable.get("handoffText") or "") +
+                len(feedback) + comment_chars + 500)
+            prompt = _compose_prompt(
+                handoff_base, feedback, comments, limit=compose_limit)
+            parent_provider = _text(parent.get("providerId") or "", 80)
+            provider_id = (
+                _validate_provider_id(
+                    body.get("providerId") or body.get("provider"))
+                if ("providerId" in body or "provider" in body)
+                else _validate_provider_id(parent_provider))
+            provider_changed = bool(
+                provider_id and provider_id != parent_provider)
+            if "model" in body:
+                model = _validate_model(body.get("model"))
+            else:
+                model = "" if provider_changed else _validate_model(
+                    parent.get("model"))
+            if "effort" in body:
+                effort = _validate_effort(body.get("effort"))
+            else:
+                effort = "" if provider_changed else _validate_effort(
+                    parent.get("effort"))
             new_body = {
                 "prompt": prompt,
+                "preservePrompt": True,
                 "parentRunId": run_id,
                 "feedback": feedback,
                 "base": snapshot.get("checkpointCommit") or snapshot.get("checkpointRef"),
                 "executor": parent.get("executor") or "cli",
-                "providerId": parent.get("providerId") or "",
-                "model": parent.get("model") or "",
-                "effort": parent.get("effort") or "",
+                "providerId": provider_id or parent_provider,
+                "providerSwitched": provider_changed,
+                "previousProviderId": parent_provider,
+                "requestedProviderId": provider_id or parent_provider,
+                "model": model,
+                "effort": effort,
+                "requestedModel": model,
+                "requestedEffort": effort,
                 "agentCmd": parent.get("agentCmd") or "",
                 "testCommand": parent.get("testCommand") or "",
                 "permission": parent.get("permission") or "review",
@@ -1884,19 +2056,23 @@ class CodeWorkspaceStore:
                 "setupKey": parent.get("setupKey") or "",
                 "missionId": parent.get("missionId") or "",
                 "taskId": parent.get("taskId") or "",
+                "handoffTokenBudget": budget,
+                "handoff": handoff.compact(portable, include_text=True),
             }
             new_body.update({key: value for key, value in body.items()
-                             if key in ("executor", "providerId", "agentCmd",
+                             if key in ("executor", "providerId", "provider",
+                                        "agentCmd",
                                         "testCommand", "permission", "model",
                                         "effort", "setupCommand", "setupMode",
-                                        "setupKey") and value})
+                                        "setupKey") and value is not None})
             created = self.start_run(workspace["id"], new_body,
                                      auto_callback=auto_callback)
             parent["continuedBy"] = created.get("id")
             parent["continuedAt"] = _now()
             self._save()
             return {"run": created, "parentId": run_id,
-                    "checkpoint": snapshot.get("checkpointCommit") or ""}
+                    "checkpoint": snapshot.get("checkpointCommit") or "",
+                    "handoff": handoff.compact(portable)}
 
     def add_comment(self, run_id, body=None):
         """Attach a line-anchored review comment to a Code Workspace run."""

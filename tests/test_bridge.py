@@ -452,17 +452,35 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(root.returncode, 0, root.stderr)
         for command in ("send", "queue-list", "queue-edit",
                         "queue-cancel", "queue-send-now", "start-group",
-                        "agent-list", "workspace-list", "workspace-add"):
+                        "agent-list", "workspace-list", "workspace-add",
+                        "run-update", "handoff-list", "handoff-show",
+                        "history-search"):
             self.assertIn(command, root.stdout)
         send_help = subprocess.run(
             [sys.executable, "-I", str(cli), "send", "--help"],
             capture_output=True, text=True, timeout=10)
         self.assertEqual(send_help.returncode, 0, send_help.stderr)
         for needle in ("--mode {queue,immediate,interrupt}",
-                       "--interrupt", "--target", "legacy alias"):
+                       "--interrupt", "--target", "legacy alias",
+                       "--provider", "--model", "--effort",
+                       "--handoff-token-budget"):
             self.assertIn(needle, send_help.stdout)
         for command in ("queue-list", "queue-edit",
                         "queue-cancel", "queue-send-now"):
+            help_result = subprocess.run(
+                [sys.executable, "-I", str(cli), command, "--help"],
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(help_result.returncode, 0, help_result.stderr)
+            self.assertIn("usage:", help_result.stdout)
+        retry_help = subprocess.run(
+            [sys.executable, "-I", str(cli), "retry", "--help"],
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(retry_help.returncode, 0, retry_help.stderr)
+        for needle in ("--instruction", "--provider", "--model",
+                       "--effort", "--handoff-token-budget"):
+            self.assertIn(needle, retry_help.stdout)
+        for command in ("handoff-list", "handoff-show", "history-search",
+                        "run-update"):
             help_result = subprocess.run(
                 [sys.executable, "-I", str(cli), command, "--help"],
                 capture_output=True, text=True, timeout=10)
@@ -3831,6 +3849,12 @@ else:
         self.assertIn("Keep the greeting and cover the empty-name case.",
                       data["run"].get("prompt") or "")
         self.assertLessEqual(len(data["run"].get("prompt") or ""), 12000)
+        status, code_history = self.request(
+            "/code/runs/%s/history?query=empty-name" % run_id)
+        self.assertEqual(status, 200, code_history)
+        self.assertGreaterEqual(code_history.get("total") or 0, 1)
+        self.assertIn("empty-name",
+                      code_history["matches"][0]["preview"])
         continued = {}
         deadline = time.time() + 20
         while time.time() < deadline:
@@ -5169,6 +5193,406 @@ else:
         args_text = args_path.read_text("utf-8")
         self.assertIn("auto_edit", args_text)
         self.assertNotIn("bypassPermissions", args_text)
+        self.request("/orchestration/runs/%s" % run_id, "DELETE")
+
+    def test_portable_handoff_claude_codex_retry_and_readback(self):
+        repo = self.make_code_repo(
+            "portable-handoff", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Portable Handoff",
+        })
+        self.assertEqual(status, 201, workspace)
+        workspace_id = workspace["workspace"]["id"]
+        tmp = Path(self.tmp.name)
+        fake_dir = tmp / ("fake-agents-" + uuid.uuid4().hex[:8])
+        fake_dir.mkdir()
+        fake_claude = fake_dir / "claude"
+        fake_codex = fake_dir / "codex"
+        filler = "log-filler-" * 2200
+        fake_claude.write_text(
+            "#!/bin/sh\n"
+            "printf 'created by claude\\n' > claude.txt\n"
+            "printf '%s\\n' \"$AGENT_OFFICE_PROMPT\" > claude-prompt.txt\n"
+            "printf '%s\\n' " + shlex.quote(
+                filler + " OMITTED_HANDOFF_NEEDLE") + "\n",
+            "utf-8")
+        fake_claude.chmod(0o755)
+        fake_codex.write_text(
+            "#!/bin/sh\n"
+            "printf 'created by codex\\n' > codex.txt\n"
+            "printf '%s\\n' \"$@\" > codex-args.txt\n"
+            "printf '%s' \"$AGENT_OFFICE_PROMPT\" > codex-prompt.txt\n",
+            "utf-8")
+        fake_codex.chmod(0o755)
+        claude_cmd = (
+            shlex.quote(str(fake_claude)) +
+            ' -p "$AGENT_OFFICE_PROMPT" --restricted '
+            '--tools "Bash,Read,Edit,Write,Glob,Grep" --allowedTools "Bash" '
+            "--permission-mode acceptEdits --permission-prompts none "
+            "--output-format text --no-session-persistence"
+        )
+        status, created = self.request("/orchestration/runs", "POST", {
+            "objective": "Preserve constraints across providers",
+            "workspaceId": workspace_id,
+            "workerCmd": claude_cmd,
+            "agentName": "portable-worker",
+            "providerId": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "effort": "high",
+            "handoffTokenBudget": 1000,
+            "concurrency": 1,
+        })
+        self.assertEqual(status, 201, created)
+        run_id = created["run"]["id"]
+        self.assertEqual(created["run"]["handoffTokenBudget"], 1000)
+        status, bad_task_combo = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST", {
+                "title": "Reject unsupported task selection",
+                "providerId": "openai",
+                "model": "gpt-5-codex",
+                "effort": "max",
+            })
+        self.assertEqual(status, 400, bad_task_combo)
+        self.assertEqual(
+            bad_task_combo.get("code"), "model_effort_unsupported")
+        _, before_tasks = self.request("/orchestration/runs/%s" % run_id)
+        self.assertEqual(before_tasks.get("tasks"), [])
+        status, task = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST", {
+                "title": "Portable retry",
+                "spec": (
+                    "MUST_KEEP_CONSTRAINT_7F3\n"
+                    "Do not edit work.html\n"
+                    "Acceptance: preserve the constraint after provider switch"),
+            })
+        self.assertEqual(status, 201, task)
+        task_id = task["task"]["id"]
+        status, first_started = self.request(
+            "/orchestration/tasks/%s/dispatch" % task_id, "POST", {})
+        self.assertEqual(status, 201, first_started)
+        first, _ = self.wait_orchestration_dispatch(
+            run_id, first_started["dispatch"]["id"])
+        self.assertEqual(first["status"], "completed", first)
+        self.assertEqual(first["providerId"], "anthropic")
+        self.assertTrue(first["modelApplied"])
+        status, first_code = self.request(
+            "/code/runs/%s" % first["codeRunId"])
+        self.assertEqual(status, 200, first_code)
+        agent_log = Path(first_code["run"]["agentLog"])
+        agent_log.write_text(
+            "EARLY_OVER_2MB_NEEDLE\n" +
+            ("x" * 2100000) +
+            "\nOMITTED_HANDOFF_NEEDLE\n",
+            encoding="utf-8")
+        status, bad_send = self.request(
+            "/orchestration/runs/%s/send" % run_id, "POST", {
+                "target": first["id"],
+                "mode": "queue",
+                "text": "reject incompatible send",
+                "providerId": "openai",
+                "effort": "max",
+            })
+        self.assertEqual(status, 400, bad_send)
+        self.assertEqual(bad_send.get("code"), "model_effort_unsupported")
+        _, queue = self.request("/orchestration/runs/%s/queue" % run_id)
+        self.assertEqual(queue.get("queue"), [])
+
+        instruction = (
+            "RETRY_START\n" + ("instruction-payload-" * 1500) +
+            "\nRETRY_END")
+        status, retried = self.request(
+            "/orchestration/dispatches/%s/retry" % first["id"],
+            "POST", {
+                "providerId": "openai",
+                "model": "gpt-5-codex",
+                "effort": "xhigh",
+                "instruction": instruction,
+                "handoffTokenBudget": 1000,
+            })
+        self.assertEqual(status, 201, retried)
+        second_id = retried["dispatch"]["id"]
+        second, snapshot = self.wait_orchestration_dispatch(run_id, second_id)
+        self.assertEqual(second["status"], "completed", second)
+        self.assertEqual(second["providerId"], "openai")
+        self.assertEqual(second["model"], "gpt-5-codex")
+        self.assertEqual(second["effort"], "xhigh")
+        self.assertTrue(second["providerSwitched"])
+        self.assertTrue(second["providerApplied"])
+        self.assertTrue(second["modelApplied"])
+        self.assertTrue(second["effortApplied"])
+        self.assertEqual(second["previousProviderId"], "anthropic")
+        self.assertIn(str(fake_codex), second["agentCmd"])
+        self.assertIn(" exec ", second["agentCmd"])
+        self.assertTrue(second["handoffId"])
+        self.assertEqual(second["newInstruction"], instruction)
+        self.assertTrue(Path(second["worktree"]).is_dir())
+        codex_args = (Path(second["worktree"]) / "codex-args.txt").read_text(
+            "utf-8")
+        self.assertIn("gpt-5-codex", codex_args)
+        self.assertIn("model_reasoning_effort", codex_args)
+        codex_prompt = (
+            Path(second["worktree"]) / "codex-prompt.txt").read_text("utf-8")
+        self.assertIn("MUST_KEEP_CONSTRAINT_7F3", codex_prompt)
+        self.assertIn(instruction, codex_prompt)
+
+        handoff_id = second["handoffId"]
+        status, handoff_detail = self.request(
+            "/orchestration/runs/%s/handoffs/%s" % (run_id, handoff_id))
+        self.assertEqual(status, 200, handoff_detail)
+        detail = handoff_detail["handoff"]
+        self.assertEqual(detail["budgetTokens"], 1000)
+        self.assertLessEqual(detail["estimatedTokens"], 1000)
+        self.assertTrue(detail["instructionPreserved"])
+        self.assertEqual(detail["instruction"], instruction)
+        self.assertTrue(any("MUST_KEEP_CONSTRAINT_7F3" in row
+                            for row in detail["fields"]["constraints"]))
+        self.assertTrue(detail["omitted"]["truncated"])
+        status, handoff_list = self.request(
+            "/orchestration/runs/%s/handoffs" % run_id)
+        self.assertEqual(status, 200, handoff_list)
+        self.assertTrue(any(row["id"] == handoff_id
+                            for row in handoff_list["handoffs"]))
+
+        status, history = self.request(
+            "/orchestration/runs/%s/history?query=OMITTED_HANDOFF_NEEDLE" %
+            run_id)
+        self.assertEqual(status, 200, history)
+        self.assertGreaterEqual(history["total"], 1)
+        self.assertIn("OMITTED_HANDOFF_NEEDLE",
+                      history["matches"][0]["preview"])
+        self.assertTrue(history["matches"][0]["recordId"])
+        status, early_history = self.request(
+            "/orchestration/runs/%s/history?query=EARLY_OVER_2MB_NEEDLE" %
+            run_id)
+        self.assertEqual(status, 200, early_history)
+        self.assertGreaterEqual(early_history["total"], 1)
+        self.assertIn("EARLY_OVER_2MB_NEEDLE",
+                      early_history["matches"][0]["preview"])
+        status, code_early_history = self.request(
+            "/code/runs/%s/history?query=EARLY_OVER_2MB_NEEDLE" %
+            first["codeRunId"])
+        self.assertEqual(status, 200, code_early_history)
+        self.assertGreaterEqual(code_early_history["total"], 1)
+        self.assertIn("EARLY_OVER_2MB_NEEDLE",
+                      code_early_history["matches"][0]["preview"])
+        status, transcript = self.request(
+            "/orchestration/runs/%s/transcript" % run_id)
+        self.assertEqual(status, 200, transcript)
+        self.assertTrue(any(row.get("id") == handoff_id
+                            for row in transcript.get("handoffs") or []))
+        retry_worker = next(
+            row for row in transcript["workers"] if row["id"] == second_id)
+        self.assertEqual(retry_worker["providerId"], "openai")
+        self.assertEqual(retry_worker["handoffId"], handoff_id)
+
+        status, bad_provider = self.request(
+            "/orchestration/dispatches/%s/retry" % second_id, "POST", {
+                "providerId": "definitely-not-a-provider",
+                "model": "some-model",
+            })
+        self.assertEqual(status, 400, bad_provider)
+        self.assertEqual(bad_provider.get("code"), "unsupported_provider")
+        before = len(snapshot["dispatches"])
+        status, bad_combo = self.request(
+            "/orchestration/dispatches/%s/retry" % second_id, "POST", {
+                "providerId": "openai",
+                "model": "gpt-5-codex",
+                "effort": "max",
+            })
+        self.assertEqual(status, 400, bad_combo)
+        self.assertEqual(bad_combo.get("code"), "model_effort_unsupported")
+        _, unchanged = self.request("/orchestration/runs/%s" % run_id)
+        self.assertEqual(len(unchanged["dispatches"]), before)
+        status, pending = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST", {
+                "title": "Reject incompatible dispatch",
+            })
+        self.assertEqual(status, 201, pending)
+        status, bad_dispatch = self.request(
+            "/orchestration/tasks/%s/dispatch" % pending["task"]["id"],
+            "POST", {
+                "providerId": "openai",
+                "model": "gpt-5-codex",
+                "effort": "max",
+            })
+        self.assertEqual(status, 400, bad_dispatch)
+        self.assertEqual(
+            bad_dispatch.get("code"), "model_effort_unsupported")
+        _, unchanged_after = self.request(
+            "/orchestration/runs/%s" % run_id)
+        self.assertEqual(len(unchanged_after["dispatches"]), before)
+        self.request("/orchestration/runs/%s" % run_id, "DELETE")
+
+    def test_coordinator_provider_model_create_and_switch_contract(self):
+        repo = self.make_code_repo(
+            "coordinator-handoff", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Coordinator Handoff",
+        })
+        self.assertEqual(status, 201, workspace)
+        tmp = Path(self.tmp.name)
+        fake_dir = tmp / ("coord-agents-" + uuid.uuid4().hex[:8])
+        fake_dir.mkdir()
+        fake_claude = fake_dir / "claude"
+        fake_codex = fake_dir / "codex"
+        script = (
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$@\" > coordinator-args.txt\n"
+            "exit 0\n")
+        for path in (fake_claude, fake_codex):
+            path.write_text(script, "utf-8")
+            path.chmod(0o755)
+        coordinator_cmd = (
+            shlex.quote(str(fake_claude)) +
+            ' -p "$AGENT_OFFICE_PROMPT" --restricted --tools "Bash" '
+            '--allowedTools "Bash" --permission-mode acceptEdits '
+            "--permission-prompts none --output-format stream-json "
+            "--verbose --no-session-persistence"
+        )
+        status, created = self.request("/orchestration/runs", "POST", {
+            "objective": "Coordinator runtime selection",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": coordinator_cmd,
+            "coordinatorProviderId": "anthropic",
+            "coordinatorModel": "claude-sonnet-4-5",
+            "coordinatorEffort": "high",
+            "workerCmd": "printf worker",
+        })
+        self.assertEqual(status, 201, created)
+        run_id = created["run"]["id"]
+        self.assertEqual(created["run"]["coordinatorProviderId"], "anthropic")
+        self.assertEqual(created["run"]["coordinatorModel"], "claude-sonnet-4-5")
+        self.assertEqual(created["run"]["coordinatorEffort"], "high")
+        self.assertTrue(created["run"]["coordinatorProviderApplied"])
+        self.assertTrue(created["run"]["coordinatorModelApplied"])
+        self.assertTrue(created["run"]["coordinatorEffortApplied"])
+        self.assertIn("--model claude-sonnet-4-5",
+                      created["run"]["coordinatorCmd"])
+        self.assertIn("--effort high", created["run"]["coordinatorCmd"])
+        deadline = time.time() + 10
+        current = created["run"]
+        while time.time() < deadline:
+            _, snapshot = self.request(
+                "/orchestration/runs/%s" % run_id)
+            current = snapshot["run"]
+            if (current.get("coordinatorTurns") or 0) >= 1 and \
+                    current.get("coordinatorStatus") == "idle":
+                break
+            time.sleep(0.1)
+        self.assertGreaterEqual(current.get("coordinatorTurns") or 0, 1)
+
+        status, queued = self.request(
+            "/orchestration/runs/%s/send" % run_id, "POST", {
+                "target": "coordinator",
+                "mode": "queue",
+                "text": "probe per-turn coordinator handoff budget",
+                "handoffTokenBudget": 320,
+            })
+        self.assertIn(status, (200, 202), queued)
+        deadline = time.time() + 10
+        budgeted_handoffs = []
+        while time.time() < deadline:
+            _, handoff_list = self.request(
+                "/orchestration/runs/%s/handoffs" % run_id)
+            budgeted_handoffs = [
+                row for row in handoff_list.get("handoffs") or []
+                if row.get("budgetTokens") == 320]
+            if budgeted_handoffs:
+                break
+            time.sleep(0.1)
+        self.assertTrue(budgeted_handoffs)
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            _, snapshot = self.request(
+                "/orchestration/runs/%s" % run_id)
+            if ((snapshot["run"].get("coordinatorTurns") or 0) >= 2 and
+                    snapshot["run"].get("coordinatorStatus") == "idle"):
+                break
+            time.sleep(0.1)
+        self.assertGreaterEqual(
+            snapshot["run"].get("coordinatorTurns") or 0, 2)
+
+        status, updated = self.request(
+            "/orchestration/runs/%s" % run_id, "PATCH", {
+                "coordinatorProviderId": "openai",
+                "coordinatorModel": "gpt-5-codex",
+                "coordinatorEffort": "xhigh",
+            })
+        self.assertEqual(status, 200, updated)
+        run = updated["run"]
+        self.assertEqual(run["coordinatorProviderId"], "openai")
+        self.assertEqual(run["coordinatorModel"], "gpt-5-codex")
+        self.assertEqual(run["coordinatorEffort"], "xhigh")
+        self.assertIn(str(fake_codex), run["coordinatorCmd"])
+        self.assertIn(" exec ", run["coordinatorCmd"])
+        self.assertIn("--model gpt-5-codex", run["coordinatorCmd"])
+        self.assertIn("model_reasoning_effort", run["coordinatorCmd"])
+
+        token = self.coordinator_token(run_id)
+        cli = str(ROOT / "scripts" / "orchctl.py")
+
+        def cli_json(*args):
+            proc = subprocess.run(
+                [sys.executable, str(cli), "--url", self.base,
+                 "--run", run_id, "--token", token, *args],
+                capture_output=True, text=True, timeout=20)
+            self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+            return json.loads(proc.stdout)
+
+        switched = cli_json(
+            "run-update", "--coordinator-provider", "anthropic",
+            "--coordinator-model", "claude-sonnet-4-5",
+            "--coordinator-effort", "high")
+        self.assertEqual(switched["run"]["coordinatorProviderId"], "anthropic")
+        self.assertIn(str(fake_claude), switched["run"]["coordinatorCmd"])
+        handoffs = cli_json("handoff-list")
+        self.assertGreaterEqual(handoffs["count"], 1)
+        first_handoff = handoffs["handoffs"][0]["id"]
+        shown = cli_json("handoff-show", "--id", first_handoff)
+        self.assertEqual(shown["handoff"]["id"], first_handoff)
+        history = cli_json(
+            "history-search", "--query", "runtime", "--limit", "5")
+        self.assertTrue(history["ok"])
+        self.assertGreaterEqual(history["total"], 1)
+
+        status, provider_only = self.request(
+            "/orchestration/runs/%s" % run_id, "PATCH", {
+                "coordinatorProviderId": "openai",
+            })
+        self.assertEqual(status, 200, provider_only)
+        self.assertEqual(
+            provider_only["run"]["coordinatorProviderId"], "openai")
+        self.assertEqual(provider_only["run"]["coordinatorModel"], "")
+        self.assertEqual(provider_only["run"]["coordinatorEffort"], "")
+        self.assertIn(" exec ", provider_only["run"]["coordinatorCmd"])
+
+        status, bad_provider = self.request(
+            "/orchestration/runs/%s" % run_id, "PATCH", {
+                "coordinatorProviderId": "not-a-provider",
+            })
+        self.assertEqual(status, 400, bad_provider)
+        self.assertEqual(bad_provider.get("code"), "unsupported_provider")
+        status, bad_combo = self.request(
+            "/orchestration/runs/%s" % run_id, "PATCH", {
+                "coordinatorProviderId": "openai",
+                "coordinatorModel": "gpt-5-codex",
+                "coordinatorEffort": "max",
+            })
+        self.assertEqual(status, 400, bad_combo)
+        self.assertEqual(bad_combo.get("code"), "model_effort_unsupported")
+        status, bad_created_coordinator = self.request(
+            "/orchestration/runs", "POST", {
+                "objective": "Reject unsupported generated coordinator",
+                "workspaceId": workspace["workspace"]["id"],
+                "workerCmd": "printf worker",
+                "coordinatorProviderId": "openai",
+                "coordinatorModel": "gpt-5-codex",
+                "coordinatorEffort": "max",
+            })
+        self.assertEqual(status, 400, bad_created_coordinator)
+        self.assertEqual(
+            bad_created_coordinator.get("code"),
+            "model_effort_unsupported")
         self.request("/orchestration/runs/%s" % run_id, "DELETE")
 
 

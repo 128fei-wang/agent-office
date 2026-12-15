@@ -42,6 +42,8 @@ def _add_dispatch_options(p):
     p.add_argument("--model", default="")
     p.add_argument("--effort", default="")
     p.add_argument("--provider", "--provider-id", dest="provider_id", default="")
+    p.add_argument("--handoff-token-budget", type=int, default=None,
+                   help="portable handoff budget in tokens (default 16000)")
     p.add_argument("--base", default="")
     p.add_argument("--base-branch", default="")
     p.add_argument("--setup-command", default="")
@@ -85,6 +87,8 @@ def _optional_dispatch_fields(args):
             payload[key] = value
     if getattr(args, "readiness_timeout", None) is not None:
         payload["readinessTimeout"] = args.readiness_timeout
+    if getattr(args, "handoff_token_budget", None) is not None:
+        payload["handoffTokenBudget"] = args.handoff_token_budget
     if getattr(args, "reuse_worktree", False):
         payload["reuseWorktree"] = True
     return payload
@@ -129,6 +133,7 @@ def main():
                    choices=("", "run", "inherit", "skip"))
     p.add_argument("--readiness-command", default="")
     p.add_argument("--readiness-timeout", type=float, default=None)
+    p.add_argument("--handoff-token-budget", type=int, default=None)
 
     p = sub.add_parser("task-cancel")
     p.add_argument("--task", required=True)
@@ -149,6 +154,14 @@ def main():
     p.add_argument("--id", dest="request_id_query", default="")
 
     sub.add_parser("run-current")
+    p = sub.add_parser("run-update")
+    p.add_argument("--provider", "--provider-id", dest="provider_id", default="")
+    p.add_argument("--model", default="")
+    p.add_argument("--effort", default="")
+    p.add_argument("--coordinator-provider", default="")
+    p.add_argument("--coordinator-model", default="")
+    p.add_argument("--coordinator-effort", default="")
+    p.add_argument("--handoff-token-budget", type=int, default=None)
     sub.add_parser("state")
     sub.add_parser("inbox")
 
@@ -201,6 +214,8 @@ def main():
 
     p = sub.add_parser("retry")
     p.add_argument("--task", required=True)
+    p.add_argument("--instruction", default="")
+    _add_dispatch_options(p)
 
     p = sub.add_parser("stop")
     p.add_argument("--dispatch", required=True)
@@ -228,6 +243,10 @@ def main():
                         "boundary; interrupt stops and redispatches")
     p.add_argument("--interrupt", action="store_true",
                    help="legacy alias for --mode interrupt")
+    p.add_argument("--provider", "--provider-id", dest="provider_id", default="")
+    p.add_argument("--model", default="")
+    p.add_argument("--effort", default="")
+    p.add_argument("--handoff-token-budget", type=int, default=None)
 
     p = sub.add_parser("queue-list",
                        help="list persisted queue messages for the run")
@@ -249,6 +268,25 @@ def main():
     p = sub.add_parser("queue-send-now",
                        help="deliver a queued message at the next safe boundary")
     p.add_argument("--message", "--id", dest="message", required=True)
+
+    p = sub.add_parser("handoff-list",
+                       help="list portable handoffs recorded for this run")
+    p.add_argument("--task", default="")
+    p.add_argument("--dispatch", default="")
+
+    p = sub.add_parser("handoff-show",
+                       help="show one handoff summary and migration text")
+    p.add_argument("--id", dest="handoff_id", required=True)
+
+    p = sub.add_parser("history-search",
+                       help="search original transcripts/records with locators")
+    p.add_argument("--query", default="")
+    p.add_argument("--cursor", type=int, default=0)
+    p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--handoff", default="")
+    p.add_argument("--record", default="")
+    p.add_argument("--offset", type=int, default=None)
+    p.add_argument("--max-chars", type=int, default=4000)
 
     p = sub.add_parser("say")
     p.add_argument("--text", required=True)
@@ -291,6 +329,8 @@ def main():
                 payload[key] = getattr(args, arg)
         if getattr(args, "readiness_timeout", None) is not None:
             payload["readinessTimeout"] = args.readiness_timeout
+        if getattr(args, "handoff_token_budget", None) is not None:
+            payload["handoffTokenBudget"] = args.handoff_token_budget
         action = "task-add"
     elif cmd == "task-cancel":
         payload, action = {"taskId": args.task, "reason": args.reason}, "task-cancel"
@@ -313,6 +353,19 @@ def main():
         action = "request-show"
     elif cmd == "run-current":
         payload, action = {}, "run-current"
+    elif cmd == "run-update":
+        payload = {}
+        for arg, key in (
+                ("provider_id", "providerId"), ("model", "model"),
+                ("effort", "effort"),
+                ("coordinator_provider", "coordinatorProviderId"),
+                ("coordinator_model", "coordinatorModel"),
+                ("coordinator_effort", "coordinatorEffort")):
+            if getattr(args, arg):
+                payload[key] = getattr(args, arg)
+        if args.handoff_token_budget is not None:
+            payload["handoffTokenBudget"] = args.handoff_token_budget
+        action = "run-update"
     elif cmd == "state":
         payload, action = {}, "state"
     elif cmd == "inbox":
@@ -375,7 +428,16 @@ def main():
         payload = {"taskId": args.task, "dispatchId": args.dispatch}
         action = "accept"
     elif cmd == "retry":
-        payload, action = {"taskId": args.task}, "retry"
+        payload = {"taskId": args.task}
+        if args.agent_name:
+            payload["agentName"] = args.agent_name
+        if args.agent_cmd:
+            payload["agentCmd"] = args.agent_cmd
+        payload.update(_optional_dispatch_fields(args))
+        if args.instruction:
+            payload["instruction"] = args.instruction
+            payload["newInstruction"] = args.instruction
+        action = "retry"
     elif cmd == "stop":
         payload, action = {"dispatchId": args.dispatch}, "stop"
     elif cmd == "worker-list":
@@ -394,6 +456,14 @@ def main():
         payload = {"target": target, "dispatchId": args.dispatch,
                    "text": args.text, "mode": mode,
                    "interrupt": bool(args.interrupt)}
+        if args.provider_id:
+            payload["providerId"] = args.provider_id
+        if args.model:
+            payload["model"] = args.model
+        if args.effort:
+            payload["effort"] = args.effort
+        if args.handoff_token_budget is not None:
+            payload["handoffTokenBudget"] = args.handoff_token_budget
         action = "send"
     elif cmd == "queue-list":
         payload = {"target": args.target, "status": args.status}
@@ -407,6 +477,21 @@ def main():
     elif cmd == "queue-send-now":
         payload = {"messageId": args.message}
         action = "queue-send-now"
+    elif cmd == "handoff-list":
+        payload = {"taskId": args.task, "dispatchId": args.dispatch}
+        action = "handoff-list"
+    elif cmd == "handoff-show":
+        payload = {"handoffId": args.handoff_id}
+        action = "handoff-show"
+    elif cmd == "history-search":
+        payload = {
+            "query": args.query, "cursor": args.cursor,
+            "limit": args.limit, "handoffId": args.handoff,
+            "recordId": args.record, "maxChars": args.max_chars,
+        }
+        if args.offset is not None:
+            payload["offset"] = args.offset
+        action = "history-search"
     elif cmd == "say":
         payload, action = {"text": args.text}, "say"
     else:

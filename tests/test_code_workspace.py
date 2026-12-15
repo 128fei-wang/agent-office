@@ -504,6 +504,89 @@ class CodeWorkspacePlacementTest(unittest.TestCase):
         self.assertEqual(run["readinessTimeout"], 30.0)
         self.assertIsInstance(store.data.get("setupRuns"), dict)
 
+    def test_provider_switch_rewrites_command_and_rejects_unsupported_combo(self):
+        claude_cmd = local_agents._command(
+            local_agents._CANDIDATES[0]["command"], "/tmp/bin/claude")
+        switched = self.start(
+            agentCmd=claude_cmd, providerId="openai",
+            model="gpt-5-codex", effort="xhigh")
+        self.assertEqual(switched["providerId"], "openai")
+        self.assertEqual(switched["providerAgent"], "codex")
+        self.assertTrue(switched["providerApplied"])
+        self.assertTrue(switched["providerSwitched"])
+        self.assertTrue(switched["modelApplied"])
+        self.assertTrue(switched["effortApplied"])
+        self.assertIn("/tmp/bin/codex exec", switched["agentCmd"])
+        self.assertIn("--model gpt-5-codex", switched["agentCmd"])
+        self.assertIn(
+            'model_reasoning_effort="xhigh"', switched["agentCmd"])
+
+        with self.assertRaises(
+                code_workspace.CodeWorkspaceError) as initial_bad_effort:
+            self.start(
+                agentCmd=claude_cmd, providerId="openai",
+                model="gpt-5-codex", effort="max")
+        self.assertEqual(
+            initial_bad_effort.exception.code, "model_effort_unsupported")
+        self.assertEqual(initial_bad_effort.exception.stage, "agent_options")
+
+        with self.assertRaises(code_workspace.CodeWorkspaceError) as bad_effort:
+            self.start(
+                agentCmd=claude_cmd, providerId="openai",
+                previousProviderId="anthropic", providerSwitched=True,
+                model="gpt-5-codex", effort="max")
+        self.assertEqual(bad_effort.exception.code, "model_effort_unsupported")
+        self.assertEqual(bad_effort.exception.stage, "agent_options")
+
+        with self.assertRaises(code_workspace.CodeWorkspaceError) as bad_provider:
+            self.start(
+                agentCmd=claude_cmd, providerId="fake-provider",
+                previousProviderId="anthropic", providerSwitched=True,
+                model="whatever")
+        self.assertEqual(
+            bad_provider.exception.code, "provider_switch_unsupported")
+
+        with self.assertRaises(code_workspace.CodeWorkspaceError) as custom:
+            self.start(
+                agentCmd="python3 /tmp/custom-worker.py",
+                providerId="codex", previousProviderId="anthropic",
+                providerSwitched=True, model="gpt-5-codex")
+        self.assertEqual(custom.exception.code, "provider_switch_unsupported")
+
+    def test_continue_switch_provider_and_never_truncate_new_instruction(self):
+        claude_cmd = local_agents._command(
+            local_agents._CANDIDATES[0]["command"], "/tmp/bin/claude")
+        parent = self.start(
+            agentCmd=claude_cmd, providerId="anthropic",
+            model="claude-sonnet-4-5", effort="high",
+            prompt="MUST preserve public API compatibility")
+        (Path(parent["worktree"]) / "parent-change.txt").write_text(
+            "checkpoint me\n", encoding="utf-8")
+        feedback = "FIX_START\n" + ("f" * 24000) + "\nFIX_END"
+        result = self.store.continue_run(parent["id"], {
+            "feedback": feedback,
+            "providerId": "openai",
+            "model": "gpt-5-codex",
+            "effort": "xhigh",
+            "handoffTokenBudget": 400,
+        })
+        child = result["run"]
+        self.pids.append(int(child.get("pid") or 0))
+        self.assertEqual(child["providerId"], "openai")
+        self.assertEqual(child["model"], "gpt-5-codex")
+        self.assertTrue(child["providerSwitched"])
+        self.assertTrue(child["providerApplied"])
+        self.assertIn("/tmp/bin/codex exec", child["agentCmd"])
+        self.assertEqual(child["feedback"], feedback)
+        self.assertIn(feedback, child["prompt"])
+        self.assertGreaterEqual(len(child["prompt"]), len(feedback))
+        self.assertEqual(child["handoff"]["budgetTokens"], 400)
+        self.assertEqual(child["handoff"]["instruction"], feedback)
+        self.assertTrue(child["handoff"]["instructionPreserved"])
+        self.assertLessEqual(
+            child["handoff"]["estimatedTokens"],
+            child["handoff"]["budgetTokens"])
+
 
 if __name__ == "__main__":
     unittest.main()

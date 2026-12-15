@@ -442,6 +442,70 @@ class LocalAgentsTest(unittest.TestCase):
             local_agents.sys.platform = original_platform
             local_agents.subprocess.run = original_run
 
+    def test_provider_switch_rewrites_claude_codex_and_rejects_unsupported(self):
+        claude_cmd = local_agents._command(
+            local_agents._CANDIDATES[0]["command"], "/tmp/agents/claude")
+        to_codex = local_agents.configure_agent_command(
+            claude_cmd, provider_id="openai", model="gpt-5-codex",
+            effort="xhigh", permission_mode="auto-edits",
+            strict=True, provider_switch=True)
+        self.assertEqual(to_codex["agentKind"], "codex")
+        self.assertEqual(to_codex["previousAgentKind"], "claude")
+        self.assertTrue(to_codex["providerSwitched"])
+        self.assertTrue(to_codex["providerApplied"])
+        self.assertTrue(to_codex["modelApplied"])
+        self.assertTrue(to_codex["effortApplied"])
+        self.assertIn("/tmp/agents/codex exec", to_codex["command"])
+        self.assertIn("--model gpt-5-codex", to_codex["command"])
+        self.assertIn('model_reasoning_effort="xhigh"', to_codex["command"])
+
+        back_to_claude = local_agents.configure_agent_command(
+            to_codex["command"], provider_id="anthropic",
+            model="claude-opus-4-1", effort="max", permission_mode="supervised",
+            strict=True, provider_switch=True)
+        self.assertEqual(back_to_claude["agentKind"], "claude")
+        self.assertTrue(back_to_claude["providerSwitched"])
+        self.assertIn("/tmp/agents/claude", back_to_claude["command"])
+        self.assertIn("--model claude-opus-4-1", back_to_claude["command"])
+        self.assertIn("--effort max", back_to_claude["command"])
+        self.assertIn("--permission-mode manual", back_to_claude["command"])
+
+        with self.assertRaises(ValueError) as unsupported_provider:
+            local_agents.configure_agent_command(
+                claude_cmd, provider_id="not-a-provider",
+                model="x", strict=True, provider_switch=True)
+        self.assertIn("no built-in local agent", str(unsupported_provider.exception))
+
+        with self.assertRaises(ValueError) as unsupported_effort:
+            local_agents.configure_agent_command(
+                claude_cmd, provider_id="openai", model="gpt-5-codex",
+                effort="max", strict=True, provider_switch=True)
+        self.assertIn("not supported", str(unsupported_effort.exception))
+
+        with self.assertRaises(ValueError) as custom_switch:
+            local_agents.configure_agent_command(
+                "python3 /tmp/custom-worker.py", provider_id="codex",
+                model="gpt-5-codex", strict=True, provider_switch=True)
+        self.assertIn("custom agent command", str(custom_switch.exception))
+        caps = local_agents.provider_capabilities("openai")
+        self.assertTrue(caps["known"])
+        self.assertEqual(caps["agent"], "codex")
+
+    def test_provider_command_builder_supports_coordinator_role(self):
+        built = local_agents.command_for_provider(
+            "anthropic", model="claude-sonnet-4-5", effort="high",
+            role="coordinator", executable="/tmp/agents/claude")
+        self.assertIn("/tmp/agents/claude", built["command"])
+        self.assertIn("--output-format stream-json", built["command"])
+        self.assertIn("--model claude-sonnet-4-5", built["command"])
+        self.assertIn("--effort high", built["command"])
+        self.assertTrue(built["modelApplied"])
+        codex = local_agents.command_for_provider(
+            "openai", model="gpt-5-codex", effort="xhigh",
+            role="coordinator", executable="/tmp/agents/codex")
+        self.assertIn("codex exec", codex["command"])
+        self.assertIn('model_reasoning_effort="xhigh"', codex["command"])
+
 
 if __name__ == "__main__":
     unittest.main()

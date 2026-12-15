@@ -47,6 +47,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+import handoff
 try:
     import updater
 except Exception:  # keep the bridge usable if the updater module is missing
@@ -2053,6 +2054,801 @@ def _handoff_block_reason(task_id):
     return "" if ok else reason
 
 
+def _text(value, limit=2000):
+    return str(value or "").strip()[:limit]
+
+
+def _known_runtime_provider(provider_id):
+    provider = str(provider_id or "").strip().lower()
+    if not provider:
+        return False
+    if provider == "native" or provider in PROVIDER_CATALOG:
+        return True
+    if local_agents:
+        check = getattr(local_agents, "is_known_provider", None)
+        if callable(check) and check(provider):
+            return True
+    return False
+
+
+def _validate_runtime_provider(value, default=""):
+    if not orchestration_module:
+        return str(value or default or "").strip()
+    provider = orchestration_module._validate_provider_id(value)
+    if not provider:
+        return default
+    provider = provider.lower()
+    if not _known_runtime_provider(provider):
+        raise orchestration_module.OrchestrationError(
+            "unsupported provider '" + provider +
+            "'; use a configured provider or a built-in Claude/Codex provider",
+            "unsupported_provider", 400)
+    return provider
+
+
+def _handoff_budget(run, body):
+    raw = None
+    body = body if isinstance(body, dict) else {}
+    for key in ("handoffTokenBudget", "handoffBudget", "tokenBudget"):
+        if key in body and body.get(key) not in (None, ""):
+            raw = body.get(key)
+            break
+    if raw is None and isinstance(run, dict):
+        raw = run.get("handoffTokenBudget")
+    try:
+        return handoff.normalize_budget(
+            raw, handoff.DEFAULT_TOKEN_BUDGET)
+    except ValueError as exc:
+        if orchestration_module:
+            raise orchestration_module.OrchestrationError(
+                str(exc), "bad_handoff_budget", 400)
+        raise
+
+
+def _read_log_text(path, max_bytes=2000000):
+    """Read a bounded log tail, or the full file when max_bytes is None."""
+    if not path:
+        return ""
+    try:
+        target = Path(str(path)).expanduser()
+        if not target.is_file():
+            return ""
+        if max_bytes is None:
+            return target.read_text("utf-8", errors="replace")
+        with target.open("rb") as handle:
+            handle.seek(0, 2)
+            size = handle.tell()
+            start = max(0, size - int(max_bytes))
+            handle.seek(start)
+            data = handle.read(int(max_bytes))
+        text = data.decode("utf-8", errors="replace")
+        if start > 0 and "\n" in text:
+            text = text.split("\n", 1)[1]
+        return text
+    except OSError:
+        return ""
+
+
+def _orchestration_history_records(run_id, full=False):
+    """Collect full source records for portable search/readback.
+
+    Handoffs only embed a budgeted slice; this function keeps the source
+    transcript/records authoritative for later inspection.
+    """
+    records = []
+    log_limit = None if full else 2000000
+    run = ORCHESTRATION._run(run_id) if ORCHESTRATION else None
+    if not run:
+        return records
+    coord_dir = Path(STATE_DIR) / "orchestration-coordinator"
+    thread_raw = _read_log_text(
+        coord_dir / (run_id + "-thread.md"), log_limit)
+    if thread_raw:
+        chunks = re.split(r"(?m)(?=^== .* ==$)", thread_raw)
+        for index, chunk in enumerate(chunks):
+            text = chunk.strip()
+            if not text:
+                continue
+            records.append({
+                "id": "coordinator-thread-%d" % index,
+                "kind": "coordinator",
+                "label": "coordinator turn %d" % index,
+                "text": text,
+            })
+    coord_log = _read_log_text(coord_dir / (run_id + ".log"), log_limit)
+    if coord_log:
+        records.append({
+            "id": "coordinator-log",
+            "kind": "coordinator",
+            "label": "coordinator current log",
+            "text": coord_log,
+        })
+    with ORCHESTRATION.lock:
+        raw_messages = list(ORCHESTRATION.data.get("messages", []))
+        raw_tasks = [task for task in ORCHESTRATION.data.get("tasks", [])
+                     if task.get("runId") == run_id]
+        raw_dispatches = [
+            row for row in ORCHESTRATION.data.get("dispatches", [])
+            if row.get("runId") == run_id]
+    for msg in raw_messages:
+        if msg.get("runId") != run_id:
+            continue
+        body = str(msg.get("body") or "")
+        if not body:
+            continue
+        records.append({
+            "id": "message:%s" % msg.get("id"),
+            "kind": str(msg.get("type") or "message"),
+            "label": str(msg.get("subject") or msg.get("id") or "message"),
+            "text": body,
+            "at": msg.get("createdAt") or "",
+        })
+    for task in raw_tasks:
+        parts = []
+        for label, value in (
+                ("title", task.get("title")),
+                ("status", task.get("status")),
+                ("spec", task.get("spec")),
+                ("result", task.get("result")),
+                ("note", task.get("note")),
+                ("error", task.get("error"))):
+            if value:
+                parts.append("%s:\n%s" % (label, value))
+        if parts:
+            records.append({
+                "id": "task:%s" % task.get("id"),
+                "kind": "task",
+                "label": str(task.get("title") or task.get("id")),
+                "text": "\n\n".join(parts),
+                "at": task.get("updatedAt") or task.get("createdAt") or "",
+            })
+    for dispatch in raw_dispatches:
+        parts = []
+        for label, key in (
+                ("agent", "agentName"), ("status", "status"),
+                ("provider", "providerId"), ("model", "model"),
+                ("effort", "effort"), ("error", "error"),
+                ("summary", "summary"), ("workerSummary", "workerSummary"),
+                ("diffStat", "diffStat"), ("tests", "tests"),
+                ("diff", "diff")):
+            value = dispatch.get(key)
+            if value:
+                parts.append("%s:\n%s" % (label, value))
+        if dispatch.get("handoffId"):
+            parts.append("handoffId: " + str(dispatch.get("handoffId")))
+        if parts:
+            records.append({
+                "id": str(dispatch.get("id") or ""),
+                "kind": "worker",
+                "label": "%s · %s" % (
+                    dispatch.get("agentName") or "worker",
+                    dispatch.get("status") or "dispatch"),
+                "text": "\n\n".join(parts),
+                "at": dispatch.get("endedAt") or dispatch.get("startedAt") or "",
+            })
+        code_run_id = str(dispatch.get("codeRunId") or "")
+        if code_run_id and CODE_WORKSPACES:
+            log_text = ""
+            try:
+                code_run = CODE_WORKSPACES.get_run(code_run_id)
+                log_text = _read_log_text(
+                    code_run.get("agentLog"), log_limit)
+                if not log_text:
+                    log_text = str(
+                        code_run.get("logTail") or
+                        code_run.get("agentOutput") or "")
+            except Exception:
+                log_text = ""
+            if log_text:
+                records.append({
+                    "id": str(dispatch.get("id") or code_run_id) + ":log",
+                    "kind": "worker",
+                    "label": "worker transcript " + str(dispatch.get("id") or ""),
+                    "text": log_text,
+                    "at": dispatch.get("endedAt") or "",
+                })
+    for row in ORCHESTRATION.list_queue(run_id):
+        text = str(row.get("text") or "")
+        if not text:
+            continue
+        records.append({
+            "id": "queue:%s" % row.get("id"),
+            "kind": "queue",
+            "label": "%s → %s (%s)" % (
+                row.get("createdBy") or "user", row.get("targetLabel") or "",
+                row.get("status") or ""),
+            "text": text,
+            "at": row.get("createdAt") or "",
+        })
+    token_values = [run.get("coordinatorToken") or ""]
+    token_values.extend(
+        row.get("token") or "" for row in raw_dispatches)
+    return _redact_secrets(records, token_values)
+
+
+def _handoff_history_response(run_id, query="", cursor=0, limit=20,
+                              handoff_id="", record_id="", offset=None,
+                              max_chars=4000):
+    try:
+        cursor = max(0, int(cursor or 0))
+        limit = max(1, min(100, int(limit or 20)))
+        max_chars = max(200, min(20000, int(max_chars or 4000)))
+        if offset is not None and str(offset).strip() != "":
+            offset = max(0, int(offset))
+        else:
+            offset = None
+    except (TypeError, ValueError):
+        raise orchestration_module.OrchestrationError(
+            "cursor, limit, offset and maxChars must be integers",
+            "bad_readback", 400)
+    records = _orchestration_history_records(run_id, full=True)
+    record_ids = [record_id] if record_id else None
+    result = handoff.readback(
+        records, query=query, cursor=cursor, limit=limit,
+        max_chars=max_chars, record_ids=record_ids, offset=offset)
+    result.update({
+        "ok": True,
+        "runId": run_id,
+        "source": "original-records-and-transcripts",
+        "handoffId": handoff_id,
+    })
+    if handoff_id:
+        row = ORCHESTRATION.get_handoff(handoff_id, run_id)
+        if not row:
+            raise orchestration_module.OrchestrationError(
+                "handoff not found", "not_found", 404)
+        result["handoff"] = handoff.compact(row)
+        result["omittedItems"] = (
+            dict(row.get("omitted") or {}).get("items") or [])
+    return result
+
+
+def _code_run_history_records(run, full=False):
+    run = run or {}
+    records = []
+    fields = (
+        ("prompt", "task", "parent prompt", run.get("prompt")),
+        ("feedback", "instruction", "continue feedback", run.get("feedback")),
+        ("diff", "diff", "captured diff", run.get("diff")),
+        ("tests", "verification", "test output",
+         run.get("testOutput") or run.get("tests")),
+        ("agent-output", "worker", "agent output",
+         run.get("agentOutput")),
+    )
+    for record_id, kind, label, value in fields:
+        text = str(value or "")
+        if text:
+            records.append({
+                "id": record_id, "kind": kind, "label": label, "text": text,
+            })
+    log_text = _read_log_text(
+        run.get("agentLog"), None if full else 2000000)
+    if log_text:
+        records.append({
+            "id": "agent-log", "kind": "worker",
+            "label": "full agent transcript", "text": log_text,
+        })
+    comments = run.get("reviewComments") or []
+    if comments:
+        records.append({
+            "id": "review-comments", "kind": "review",
+            "label": "inline review comments",
+            "text": "\n".join(
+                "%s:%s: %s" % (
+                    row.get("file") or "", row.get("line") or 0,
+                    row.get("body") or "")
+                for row in comments if isinstance(row, dict)),
+        })
+    if run.get("handoff"):
+        h = run.get("handoff") or {}
+        text = str(h.get("handoffText") or h.get("summary") or "")
+        if text:
+            records.append({
+                "id": "portable-handoff", "kind": "handoff",
+                "label": "portable handoff migration", "text": text,
+            })
+    return records
+
+
+def _code_run_history_response(run_id, query="", cursor=0, limit=20,
+                               record_id="", offset=None, max_chars=4000):
+    run = CODE_WORKSPACES.get_run(run_id)
+    try:
+        cursor = max(0, int(cursor or 0))
+        limit = max(1, min(100, int(limit or 20)))
+        max_chars = max(200, min(20000, int(max_chars or 4000)))
+        offset = (
+            max(0, int(offset))
+            if offset is not None and str(offset).strip() != "" else None)
+    except (TypeError, ValueError):
+        raise code_workspace_module.CodeWorkspaceError(
+            "cursor, limit, offset and maxChars must be integers",
+            "bad_readback", 400)
+    result = handoff.readback(
+        _code_run_history_records(run, full=True), query=query, cursor=cursor,
+        limit=limit, max_chars=max_chars,
+        record_ids=[record_id] if record_id else None, offset=offset)
+    result.update({
+        "ok": True, "runId": run_id, "source": "code-run-original-records",
+    })
+    return result
+
+
+def _orchestration_secret_values(run_id):
+    run = ORCHESTRATION._run(run_id) if ORCHESTRATION else None
+    values = [str((run or {}).get("coordinatorToken") or "")]
+    if ORCHESTRATION:
+        values.extend(
+            str(row.get("token") or "")
+            for row in ORCHESTRATION._all_dispatches()
+            if row.get("runId") == run_id)
+    return [value for value in values if value]
+
+
+def _switch_runtime_command(agent_cmd, provider_id, model, effort,
+                            permission_mode, executor="cli",
+                            role="worker", strict=True,
+                            provider_switch=False):
+    if not local_agents:
+        return agent_cmd, ""
+    configure = getattr(local_agents, "configure_agent_command", None)
+    if not callable(configure):
+        return agent_cmd, ""
+    try:
+        result = configure(
+            agent_cmd, provider_id=provider_id, model=model, effort=effort,
+            permission_mode=permission_mode, executor=executor, role=role,
+            strict=bool(strict), provider_switch=bool(provider_switch))
+    except ValueError as exc:
+        message = str(exc)
+        lowered = message.lower()
+        code = "provider_switch_unsupported"
+        if "model" in lowered or "effort" in lowered:
+            code = "model_effort_unsupported"
+        raise orchestration_module.OrchestrationError(
+            message, code, 400)
+    return str(result.get("command") or agent_cmd), str(
+        result.get("agentKind") or "")
+
+
+def _transition_selection(source, run, task, body):
+    """Resolve a retry/continue/steer provider+model+effort override."""
+    source = source or {}
+    run = run or {}
+    task = task or {}
+    body = dict(body or {})
+    old_provider = _text(
+        source.get("providerId") or run.get("providerId") or "nvidia", 80)
+    raw_provider = (
+        body.get("providerId") if "providerId" in body
+        else body.get("provider") if "provider" in body else "")
+    explicit_provider = _validate_runtime_provider(raw_provider)
+    provider_id = explicit_provider or old_provider
+    provider_changed = bool(
+        explicit_provider and explicit_provider != old_provider)
+    if "model" in body and body.get("model") is not None:
+        model = orchestration_module._validate_model(body.get("model"))
+    elif provider_changed:
+        model = ""
+    else:
+        model = _text(source.get("model") or task.get("model") or
+                      run.get("model") or "", 200)
+    if "effort" in body and body.get("effort") is not None:
+        effort = orchestration_module._validate_effort(body.get("effort"))
+    elif provider_changed:
+        effort = ""
+    else:
+        effort = _text(source.get("effort") or task.get("effort") or
+                       run.get("effort") or "", 20)
+    model_changed = bool(
+        model != _text(source.get("model") or "", 200) or
+        effort != _text(source.get("effort") or "", 20))
+    agent_cmd = _text(
+        body.get("agentCmd") or source.get("agentCmd") or
+        run.get("agentCmd") or "", 4000)
+    permission_mode = (
+        orchestration_module._validate_permission_mode(
+            body.get("permissionMode"))
+        if "permissionMode" in body
+        else orchestration_module._effective_permission_mode(source))
+    executor = _text(
+        body.get("executor") or source.get("executor") or
+        run.get("executor") or "cli", 20) or "cli"
+    agent_kind = ""
+    if provider_changed:
+        agent_cmd, agent_kind = _switch_runtime_command(
+            agent_cmd, provider_id, model, effort, permission_mode,
+            executor=executor, strict=True, provider_switch=True)
+    elif local_agents:
+        inspect = getattr(local_agents, "agent_kind", None)
+        if callable(inspect):
+            agent_kind = inspect(
+                agent_cmd, allow_coordinator=False)
+        if agent_kind and (
+                ("model" in body and body.get("model") is not None) or
+                ("effort" in body and body.get("effort") is not None)):
+            agent_cmd, agent_kind = _switch_runtime_command(
+                agent_cmd, provider_id, model, effort, permission_mode,
+                executor=executor, strict=True, provider_switch=False)
+    return {
+        "providerId": provider_id,
+        "providerChanged": provider_changed,
+        "model": model,
+        "effort": effort,
+        "modelChanged": model_changed,
+        "agentCmd": agent_cmd,
+        "agentKind": agent_kind,
+        "permissionMode": permission_mode,
+        "executor": executor,
+        "previousProviderId": old_provider,
+    }
+
+
+def _validate_dispatch_selection(run, task, body=None, source_dispatch=None):
+    """Reject unsupported selections before creating a dispatch or task."""
+    body = dict(body or {})
+    task = task or {}
+    run = run or {}
+    if source_dispatch is not None:
+        _transition_selection(source_dispatch, run, task, body)
+        return
+    selection = {}
+    for key in ("providerId", "provider", "model", "effort"):
+        if key in body and body.get(key) is not None:
+            if key in ("providerId", "provider") and not _text(
+                    body.get(key), 80):
+                continue
+            selection[key] = body.get(key)
+    if not any(key in selection for key in ("providerId", "provider")):
+        task_provider = task.get("providerId") or task.get("provider")
+        if str(task_provider or "").strip():
+            selection["providerId"] = task_provider
+    if "model" not in selection and str(task.get("model") or "").strip():
+        selection["model"] = task.get("model")
+    if "effort" not in selection and str(task.get("effort") or "").strip():
+        selection["effort"] = task.get("effort")
+    if not selection:
+        return
+    for key in ("agentCmd", "executor", "permissionMode"):
+        if key in body and body.get(key) is not None:
+            selection[key] = body.get(key)
+    baseline = {
+        "id": "baseline",
+        "providerId": _text(run.get("providerId"), 80),
+        "model": _text(run.get("model"), 200),
+        "effort": _text(run.get("effort"), 20),
+        "agentCmd": str(run.get("agentCmd") or ""),
+        "permissionMode": (
+            orchestration_module._effective_permission_mode(run)
+            if orchestration_module else "auto-edits"),
+        "executor": run.get("executor") or "cli",
+    }
+    _transition_selection(baseline, run, {}, selection)
+
+
+def _validate_worker_creation_selection(body):
+    """Validate worker provider/model/effort on a Run creation request."""
+    body = body or {}
+    if not any(key in body for key in (
+            "providerId", "provider", "model", "effort")):
+        return
+    command = _text(
+        body.get("workerCmd") or body.get("agentCmd"), 4000)
+    requested_provider = _text(
+        body.get("providerId") or body.get("provider"), 80)
+    provider_id = requested_provider
+    if not provider_id and command and local_agents:
+        inspect = getattr(local_agents, "agent_kind", None)
+        if callable(inspect):
+            provider_id = inspect(command, allow_coordinator=False)
+    provider_id = provider_id or "nvidia"
+    model = orchestration_module._validate_model(body.get("model"))
+    effort = orchestration_module._validate_effort(body.get("effort"))
+    if command and local_agents:
+        _switch_runtime_command(
+            command, provider_id, model, effort,
+            orchestration_module._validate_permission_mode(
+                body.get("permissionMode") or "auto-edits"),
+            executor=(body.get("executor") or "cli"),
+            strict=True, provider_switch=False)
+
+
+def _validate_message_selection(run, body):
+    """Validate queued/sent runtime overrides before mutating the queue."""
+    body = body or {}
+    if not any(key in body for key in (
+            "providerId", "provider", "model", "effort")):
+        return
+    target, target_type, dispatch = ORCHESTRATION._queue_target(run, body)
+    if target_type == "worker":
+        task = ORCHESTRATION._task((dispatch or {}).get("taskId") or "")
+        if not task:
+            raise orchestration_module.OrchestrationError(
+                "task not found", "not_found", 404)
+        selection = _transition_selection(dispatch, run, task, body)
+        body["providerId"] = selection["providerId"]
+        body.pop("provider", None)
+        return
+    previous_provider = _text(
+        run.get("coordinatorProviderId") or
+        run.get("coordinatorProvider"), 80)
+    override_provider = _text(
+        body.get("providerId") or body.get("provider"), 80)
+    provider_id = (
+        _validate_runtime_provider(override_provider)
+        if override_provider else previous_provider)
+    provider_changed = bool(
+        override_provider and override_provider != previous_provider)
+    model = (
+        orchestration_module._validate_model(body.get("model"))
+        if "model" in body and body.get("model") is not None
+        else ("" if provider_changed else _text(
+            run.get("coordinatorModel"), 200)))
+    effort = (
+        orchestration_module._validate_effort(body.get("effort"))
+        if "effort" in body and body.get("effort") is not None
+        else ("" if provider_changed else _text(
+            run.get("coordinatorEffort"), 20)))
+    _resolve_coordinator_runtime(
+        run.get("coordinatorCmd") or "",
+        provider_id=provider_id, model=model, effort=effort,
+        previous_provider_id=previous_provider, strict=True)
+    if provider_id:
+        body["providerId"] = provider_id
+        body.pop("provider", None)
+
+
+def _record_transition_handoff(run, task, source_dispatch, body, reason,
+                               instruction, selection):
+    budget = _handoff_budget(run, body)
+    target = {
+        "providerId": selection.get("providerId") or "",
+        "model": selection.get("model") or "",
+        "effort": selection.get("effort") or "",
+        "agentName": _text(
+            body.get("agentName") or (source_dispatch or {}).get("agentName") or
+            run.get("agentName"), 80),
+        "agentKind": selection.get("agentKind") or "",
+    }
+    row = handoff.build_handoff(
+        run=run, task=task, source_dispatch=source_dispatch,
+        history=_orchestration_history_records(run["id"]),
+        instruction=instruction, target=target, reason=reason,
+        budget_tokens=budget)
+    row["readback"] = {
+        **dict(row.get("readback") or {}),
+        "listEndpoint": "/orchestration/runs/%s/handoffs" % run["id"],
+        "historyEndpoint": "/orchestration/runs/%s/history" % run["id"],
+        "historyCli": (
+            "python3 scripts/orchctl.py history-search --query <text>"),
+        "handoffCli": (
+            "python3 scripts/orchctl.py handoff-show --id " + row["id"]),
+    }
+    return ORCHESTRATION.record_handoff(run["id"], row)
+
+
+def _retry_orchestration_dispatch(dispatch_id, body=None):
+    """Create a retry dispatch with provider/model switch and handoff."""
+    body = dict(body or {})
+    old = ORCHESTRATION._dispatch(dispatch_id)
+    if not old:
+        raise orchestration_module.OrchestrationError(
+            "dispatch not found", "not_found", 404)
+    run = ORCHESTRATION._run(old.get("runId") or "")
+    task = ORCHESTRATION._task(old.get("taskId") or "")
+    if not run or not task:
+        raise orchestration_module.OrchestrationError(
+            "run or task not found", "not_found", 404)
+    if task.get("status") in ("done", "dispatched", "racing"):
+        raise orchestration_module.OrchestrationError(
+            "task is not ready for retry", "task_not_ready", 409)
+    if old.get("circuitBroken") or task.get("circuitBroken"):
+        raise orchestration_module.OrchestrationError(
+            "retry chain is circuit broken; reopen the task explicitly",
+            "circuit_broken", 409)
+    selection = _transition_selection(old, run, task, body)
+    instruction = ""
+    for key in ("newInstruction", "instruction", "feedback", "text"):
+        if key in body:
+            instruction = "" if body.get(key) is None else str(body.get(key))
+            break
+    recorded = _record_transition_handoff(
+        run, task, old, body, "retry", instruction, selection)
+    payload = {
+        "providerId": selection["providerId"],
+        "model": selection["model"],
+        "effort": selection["effort"],
+        "agentCmd": selection["agentCmd"],
+        "permissionMode": selection["permissionMode"],
+        "providerSwitched": selection["providerChanged"],
+        "previousProviderId": selection["previousProviderId"],
+        "handoffId": recorded["id"],
+        "handoffReason": "retry",
+        "newInstruction": instruction,
+        "handoffTokenBudget": recorded.get("budgetTokens"),
+        "contextSummary": (
+            "portable handoff " + recorded["id"] + " · " +
+            str(recorded.get("estimatedTokens") or 0) + "/" +
+            str(recorded.get("budgetTokens") or 0) + " tokens"),
+    }
+    for key in (
+            "agentName", "executor", "baseBranch", "setupCommand",
+            "setupMode", "setupKey", "readinessCommand", "readinessTimeout",
+            "projectMode", "projectWorktree", "worktreeMode",
+            "parentDispatchId", "parentWorktree", "worktree", "branch",
+            "reuseWorktree", "reuseFromDispatchId", "reuseFromCodeRunId",
+            "testCommand", "base", "expectedPaths", "allowedTools", "timeout"):
+        if key in body and body.get(key) is not None:
+            payload[key] = body.get(key)
+    _release_code_run_for_retry(old)
+    return ORCHESTRATION.retry_dispatch(old["id"], payload)
+
+
+def _resolve_coordinator_runtime(command, provider_id="", model="",
+                                 effort="", previous_provider_id="",
+                                 strict=False):
+    """Resolve a coordinator provider/model selection without silent ignores."""
+    command = _text(command, 4000)
+    provider_id = _validate_runtime_provider(provider_id) if provider_id else ""
+    model = orchestration_module._validate_model(model)
+    effort = orchestration_module._validate_effort(effort)
+    provider_switch = bool(
+        previous_provider_id and provider_id and
+        previous_provider_id != provider_id)
+    if not provider_id and not model and not effort:
+        return {
+            "command": command,
+            "providerId": "",
+            "model": "",
+            "effort": "",
+            "providerApplied": False,
+            "providerSwitched": False,
+            "modelApplied": False,
+            "effortApplied": False,
+            "agentKind": "",
+            "selectionDelivery": "command" if command else "",
+            "ignored": {},
+            "reason": "",
+        }
+    if local_agents and command:
+        configure = getattr(local_agents, "configure_agent_command", None)
+        if callable(configure):
+            try:
+                runtime = configure(
+                    command, provider_id=provider_id, model=model,
+                    effort=effort, executor="cli", role="coordinator",
+                    strict=bool(strict), provider_switch=provider_switch)
+            except ValueError as exc:
+                message = str(exc)
+                code = (
+                    "provider_switch_unsupported"
+                    if "provider" in message.lower() and
+                    "model" not in message.lower() and
+                    "effort" not in message.lower()
+                    else "model_effort_unsupported")
+                raise orchestration_module.OrchestrationError(
+                    message, code, 400)
+            runtime["command"] = str(runtime.get("command") or command)
+            runtime["providerId"] = provider_id or runtime.get("providerId") or ""
+            runtime["model"] = model
+            runtime["effort"] = effort
+            runtime["providerSwitched"] = bool(
+                runtime.get("providerSwitched") or provider_switch)
+            return runtime
+    if not command:
+        if local_agents and provider_id:
+            try:
+                runtime = local_agents.command_for_provider(
+                    provider_id, model=model, effort=effort,
+                    role="coordinator")
+                if strict:
+                    ignored = runtime.get("ignored") or {}
+                    if model and not runtime.get("modelApplied"):
+                        raise ValueError(
+                            "model '%s' is not supported by provider '%s'" %
+                            (model, provider_id))
+                    if effort and not runtime.get("effortApplied"):
+                        raise ValueError(
+                            "effort '%s' is not supported by provider '%s'%s" % (
+                                effort, provider_id,
+                                ("; " + str(runtime.get("reason") or ""))
+                                if runtime.get("reason") else ""))
+                    if ignored:
+                        raise ValueError(
+                            "unsupported provider/model combination: " +
+                            ", ".join(sorted(ignored)))
+                runtime["command"] = str(runtime.get("command") or "")
+                runtime["providerId"] = provider_id
+                runtime["providerApplied"] = True
+                runtime["providerSwitched"] = provider_switch
+                return runtime
+            except ValueError as exc:
+                raise orchestration_module.OrchestrationError(
+                    str(exc), "model_effort_unsupported"
+                    if "model" in str(exc).lower() or
+                    "effort" in str(exc).lower() else
+                    "unsupported_coordinator_provider", 400)
+            except AttributeError:
+                pass
+        raise orchestration_module.OrchestrationError(
+            "provider '" + (provider_id or "(missing)") +
+            "' cannot create a coordinator command; pass coordinatorCmd",
+            "unsupported_coordinator_provider", 400)
+    return {
+        "command": command,
+        "providerId": provider_id,
+        "model": model,
+        "effort": effort,
+        "providerApplied": False,
+        "providerSwitched": provider_switch,
+        "modelApplied": False,
+        "effortApplied": False,
+        "agentKind": "",
+        "selectionDelivery": "env",
+        "ignored": {key: value for key, value in (
+            ("model", model), ("effort", effort)) if value},
+        "reason": (
+            "coordinator command is custom; provider/model selection is "
+            "exposed through environment variables"),
+    }
+
+
+def _prepare_coordinator_body(body, run=None):
+    """Apply coordinator selection to a create/update request body."""
+    body = dict(body or {})
+    run = run or {}
+    keys = (
+        "coordinatorCmd", "coordinatorProviderId", "coordinatorProvider",
+        "coordinatorModel", "coordinatorEffort")
+    if not any(key in body for key in keys):
+        return body
+    current_provider = _text(
+        run.get("coordinatorProviderId") or
+        run.get("coordinatorProvider"), 80)
+    if ("coordinatorProviderId" in body or
+            "coordinatorProvider" in body):
+        provider_id = body.get("coordinatorProviderId") or body.get(
+            "coordinatorProvider") or ""
+    else:
+        provider_id = current_provider
+    if provider_id:
+        provider_id = _validate_runtime_provider(provider_id)
+    provider_changed = bool(
+        provider_id and current_provider and
+        provider_id != current_provider)
+    model = (
+        orchestration_module._validate_model(body.get("coordinatorModel"))
+        if "coordinatorModel" in body else
+        ("" if provider_changed else _text(
+            run.get("coordinatorModel"), 200)))
+    effort = (
+        orchestration_module._validate_effort(body.get("coordinatorEffort"))
+        if "coordinatorEffort" in body else
+        ("" if provider_changed else _text(
+            run.get("coordinatorEffort"), 20)))
+    command = (
+        _text(body.get("coordinatorCmd"), 4000)
+        if "coordinatorCmd" in body else
+        _text(run.get("coordinatorCmd"), 4000))
+    selection_requested = any(
+        key in body for key in (
+            "coordinatorProviderId", "coordinatorProvider",
+            "coordinatorModel", "coordinatorEffort"))
+    if command or selection_requested:
+        runtime = _resolve_coordinator_runtime(
+            command, provider_id=provider_id, model=model, effort=effort,
+            previous_provider_id=current_provider,
+            strict=bool(selection_requested))
+        body["coordinatorCmd"] = runtime.get("command") or command
+        body["coordinatorRuntimeOptions"] = runtime
+        body["coordinatorModel"] = model
+        body["coordinatorEffort"] = effort
+        if provider_id:
+            body["coordinatorProviderId"] = provider_id
+            body["coordinatorProvider"] = provider_id
+    return body
+
+
 def _orchestration_prompt(run, task, dispatch):
     permission_mode = (
         orchestration_module._effective_permission_mode(dispatch)
@@ -2084,6 +2880,42 @@ def _orchestration_prompt(run, task, dispatch):
             "worktree 的检查点继续；前序 dispatch："
             + str(dispatch.get("continuedFromDispatchId") or "(unknown)") + "。\n"
         )
+    provider_id = _text(
+        dispatch.get("providerId") or dispatch.get("provider") or
+        run.get("providerId") or "nvidia", 80)
+    model = _text(
+        dispatch.get("model") or run.get("model") or "", 200)
+    effort = _text(
+        dispatch.get("effort") or run.get("effort") or "", 20)
+    provider_note = _text(dispatch.get("providerNote"), 500)
+    selection_line = (
+        "Provider/模型：" + provider_id +
+        " · model=" + (model or "(provider default)") +
+        " · effort=" + (effort or "(default)") + "\n"
+    )
+    if provider_note:
+        selection_line += "运行时说明：" + provider_note + "\n"
+    handoff_block = ""
+    handoff_id = _text(dispatch.get("handoffId"), 80)
+    handoff_row = (
+        ORCHESTRATION.get_handoff(handoff_id, run["id"])
+        if ORCHESTRATION and handoff_id else None)
+    if handoff_row:
+        handoff_block = (
+            "\n\n【Portable Handoff · " + handoff_id + "】\n" +
+            str(handoff_row.get("prompt") or
+                handoff_row.get("handoffText") or "") +
+            "\n【Portable Handoff 结束】\n")
+    new_instruction = (
+        "" if dispatch.get("newInstruction") is None
+        else str(dispatch.get("newInstruction")))
+    if new_instruction and new_instruction not in handoff_block:
+        handoff_block += (
+            "\n\n【新指令（完整，不可截断）】\n" + new_instruction + "\n")
+    if not handoff_block and dispatch.get("contextSummary"):
+        handoff_block = (
+            "\n\n前序上下文摘要：\n" +
+            str(dispatch.get("contextSummary") or ""))
     return (
         "你是 Agent Office 的 worker。\n"
         "Run: " + run["id"] + " · Task: " + task["id"] +
@@ -2091,6 +2923,8 @@ def _orchestration_prompt(run, task, dispatch):
         "目标：" + run.get("objective", "") + "\n"
         "任务：" + task.get("title", "") + "\n"
         "规格：\n" + (task.get("spec") or "") + "\n\n"
+        + selection_line +
+        handoff_block + "\n"
         "权限模式：" + permission_mode + "\n"
         + mode_notes.get(permission_mode, mode_notes["auto-edits"]) +
         keep_open_note +
@@ -2404,13 +3238,23 @@ ORCH_DISPATCH_PAYLOAD_KEYS = (
     "worktree", "worktreePath", "reuseWorktreePath", "branch",
     "reuseWorktree", "reuseFromDispatchId", "reuseFromCodeRunId",
     "parentDispatchId", "parentWorktree", "testCommand", "expectedPaths",
-    "allowedTools", "timeout", "keepOpen",
+    "allowedTools", "timeout", "keepOpen", "handoffId", "handoffReason",
+    "newInstruction", "handoffTokenBudget", "providerSwitched",
+    "previousProviderId",
 )
+
+
+def _validate_provider_fields(body, *fields):
+    body = body if isinstance(body, dict) else {}
+    for field in fields:
+        if field in body and str(body.get(field) or "").strip():
+            _validate_runtime_provider(body.get(field))
 
 
 def _dispatch_payload_from_body(body):
     """Copy only supported dispatch fields from a request body."""
     body = body if isinstance(body, dict) else {}
+    _validate_provider_fields(body, "providerId", "provider")
     payload = {}
     for key in ORCH_DISPATCH_PAYLOAD_KEYS:
         if key not in body:
@@ -2533,6 +3377,8 @@ def _start_group_response(run_id, body, base_url=""):
             if project_worktree:
                 payload["projectWorktree"] = project_worktree
         try:
+            _validate_provider_fields(payload, "providerId", "provider")
+            _validate_dispatch_selection(run, task, payload)
             dispatch = ORCHESTRATION.create_dispatch(
                 task_id, payload, slot_limit=limit, queue_for_slot=True)
         except orchestration_module.OrchestrationError as exc:
@@ -2612,6 +3458,11 @@ def _orchestration_start_failure_stage(exc):
         "parent_worktree_missing": "worktree_child",
         "bad_model": "agent_options",
         "bad_effort": "agent_options",
+        "bad_handoff_budget": "agent_options",
+        "unsupported_provider": "agent_options",
+        "provider_switch_unsupported": "agent_options",
+        "provider_unsupported": "agent_options",
+        "model_effort_unsupported": "agent_options",
         "bad_readiness_timeout": "readiness",
         "readiness_failed": "readiness",
         "readiness_timeout": "readiness",
@@ -2789,12 +3640,20 @@ def _start_orchestration_worker(dispatch, base_url=""):
             base_branch = ""
     body = {
         "prompt": _orchestration_prompt(run, task, dispatch),
+        "preservePrompt": True,
         "agentCmd": dispatch.get("agentCmd") or "",
         "executor": dispatch.get("executor") or run.get("executor") or "cli",
         "providerId": provider_id,
         "provider": provider_id,
         "model": model,
         "effort": effort,
+        "previousProviderId": private.get("previousProviderId") or "",
+        "providerSwitched": bool(private.get("providerSwitched")),
+        "requestedProviderId": private.get("requestedProviderId") or provider_id,
+        "requestedModel": private.get("requestedModel") or model,
+        "requestedEffort": private.get("requestedEffort") or effort,
+        "handoffTokenBudget": private.get("handoffTokenBudget") or
+                              run.get("handoffTokenBudget") or 16000,
         "projectMode": project_mode,
         "baseBranch": base_branch,
         "setupCommand": setup_command,
@@ -3021,17 +3880,27 @@ def _worker_observation(dispatch, events=None):
 def _send_to_worker(run_id, body, base_url):
     """Coordinator send: steer a running worker (interrupt) or start a
     follow-up task for a finished/failed/stopped worker."""
+    body = dict(body or {})
     dispatch_id = str(body.get("dispatchId") or body.get("dispatch") or "").strip()
-    text = str(body.get("text") or body.get("body") or body.get("message") or "").strip()[:4000]
+    text = str(
+        body.get("text") or body.get("body") or body.get("message") or "")
     interrupt = bool(body.get("interrupt"))
     dispatch = ORCHESTRATION._dispatch(dispatch_id)
     if not dispatch or dispatch.get("runId") != run_id:
         return 404, {"error": "dispatch not found in this run", "code": "not_found"}
-    if not text:
+    if not text.strip():
         return 400, {"error": "text is required", "code": "text_required"}
     task = ORCHESTRATION._task(dispatch["taskId"])
     if not task:
         return 404, {"error": "task not found", "code": "not_found"}
+    run = ORCHESTRATION._run(run_id)
+    if not run:
+        return 404, {"error": "run not found", "code": "not_found"}
+    try:
+        selection = _transition_selection(dispatch, run, task, body)
+        budget = _handoff_budget(run, body)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, {"error": str(exc), "code": exc.code}
     active = dispatch.get("status") in orchestration_module.DISPATCH_ACTIVE
     if active:
         if not interrupt:
@@ -3043,21 +3912,32 @@ def _send_to_worker(run_id, body, base_url):
         events = _worker_events(dispatch)
         prior_text = "\n".join(e.get("text", "") for e in events
                                 if e.get("kind") == "text")[-1200:]
-        new_spec = ((task.get("spec") or task.get("title") or "")[:6000] +
-                    "\n\n---\n协调者中断并要求改做：\n" + text[:3000] +
+        new_spec = (str(task.get("spec") or task.get("title") or "") +
+                    "\n\n---\n协调者中断并要求改做：\n" + text +
                     ("\n\n中断前 Worker 输出摘要：\n" + prior_text if prior_text else ""))
         try:
             ORCHESTRATION.update_task(task["id"], {"spec": new_spec})
+            recorded = _record_transition_handoff(
+                run, task, dispatch, body, "steer", text, selection)
         except orchestration_module.OrchestrationError as exc:
             return exc.status, {"error": str(exc), "code": exc.code}
         payload = {
             "agentName": dispatch.get("agentName"),
-            "agentCmd": dispatch.get("agentCmd"),
-            "executor": dispatch.get("executor"),
-            "providerId": dispatch.get("providerId"),
-            "model": dispatch.get("model") or "",
-            "effort": dispatch.get("effort") or "",
-            "permissionMode": orchestration_module._effective_permission_mode(dispatch),
+            "agentCmd": selection["agentCmd"],
+            "executor": selection["executor"],
+            "providerId": selection["providerId"],
+            "model": selection["model"],
+            "effort": selection["effort"],
+            "permissionMode": selection["permissionMode"],
+            "providerSwitched": selection["providerChanged"],
+            "previousProviderId": selection["previousProviderId"],
+            "requestedProviderId": selection["providerId"],
+            "requestedModel": selection["model"],
+            "requestedEffort": selection["effort"],
+            "handoffId": recorded["id"],
+            "handoffReason": "steer",
+            "newInstruction": text,
+            "handoffTokenBudget": budget,
             "expectedPaths": dispatch.get("expectedPaths") or [],
             "allowedTools": dispatch.get("allowedTools") or [],
             "timeout": dispatch.get("timeout"),
@@ -3070,11 +3950,12 @@ def _send_to_worker(run_id, body, base_url):
             "readinessTimeout": dispatch.get("readinessTimeout") or
                                  orchestration_module.DEFAULT_READINESS_TIMEOUT,
         }
+        new_dispatch = None
         try:
             new_dispatch = ORCHESTRATION.create_dispatch(task["id"], payload)
             _start_orchestration_worker(new_dispatch, base_url)
         except Exception as exc:
-            if 'new_dispatch' in locals():
+            if new_dispatch:
                 _, failure = _record_orchestration_start_failure(
                     new_dispatch, exc)
                 return 502, failure
@@ -3088,11 +3969,11 @@ def _send_to_worker(run_id, body, base_url):
                      "interrupted": result.get("dispatch"),
                      "stopProof": result.get("stopProof"),
                      "dispatch": ORCHESTRATION.public_dispatch(live),
-                     "task": ORCHESTRATION.public_task(ORCHESTRATION._task(task["id"]))}
+                     "task": ORCHESTRATION.public_task(ORCHESTRATION._task(task["id"])),
+                     "handoff": ORCHESTRATION.public_handoff(recorded)}
     if dispatch.get("status") == "superseded":
         return 409, {"error": "superseded dispatch cannot receive follow-ups",
                      "code": "dispatch_superseded"}
-    run = ORCHESTRATION._run(run_id) or {}
     try:
         limit = max(1, min(4, int(run.get("concurrency") or 4)))
     except (TypeError, ValueError):
@@ -3108,17 +3989,23 @@ def _send_to_worker(run_id, body, base_url):
         events = _worker_events(dispatch)
         prior = "\n".join(e.get("text", "") for e in events
                            if e.get("kind") == "text")[-1200:]
-    spec = ((task.get("spec") or task.get("title") or "")[:6000] +
+    spec = (str(task.get("spec") or task.get("title") or "") +
             "\n\n---\n协调者/用户追问：\n" + text +
             "\n\n上一次 Worker 结果摘要：\n" + (prior or "(无额外摘要)")[:1500])
     try:
+        recorded = _record_transition_handoff(
+            run, task, dispatch, body, "followup", text, selection)
         follow = ORCHESTRATION.followup_task(task["id"], {
             "title": ("Follow-up: " + task["title"])[:300],
             "spec": spec,
             "parentDispatchId": dispatch["id"],
-            "model": dispatch.get("model") or "",
-            "effort": dispatch.get("effort") or "",
-            "providerId": dispatch.get("providerId") or "",
+            "model": selection["model"],
+            "effort": selection["effort"],
+            "providerId": selection["providerId"],
+            "handoffId": recorded["id"],
+            "handoffReason": "followup",
+            "newInstruction": text,
+            "handoffTokenBudget": budget,
             "setupCommand": dispatch.get("setupCommand") or "",
             "setupMode": dispatch.get("setupMode") or "run",
             "readinessCommand": dispatch.get("readinessCommand") or "",
@@ -3127,12 +4014,21 @@ def _send_to_worker(run_id, body, base_url):
         })
         payload = {
             "agentName": dispatch.get("agentName"),
-            "agentCmd": dispatch.get("agentCmd"),
-            "executor": dispatch.get("executor"),
-            "providerId": dispatch.get("providerId"),
-            "model": dispatch.get("model") or "",
-            "effort": dispatch.get("effort") or "",
-            "permissionMode": orchestration_module._effective_permission_mode(dispatch),
+            "agentCmd": selection["agentCmd"],
+            "executor": selection["executor"],
+            "providerId": selection["providerId"],
+            "model": selection["model"],
+            "effort": selection["effort"],
+            "permissionMode": selection["permissionMode"],
+            "providerSwitched": selection["providerChanged"],
+            "previousProviderId": selection["previousProviderId"],
+            "requestedProviderId": selection["providerId"],
+            "requestedModel": selection["model"],
+            "requestedEffort": selection["effort"],
+            "handoffId": recorded["id"],
+            "handoffReason": "followup",
+            "newInstruction": text,
+            "handoffTokenBudget": budget,
             "expectedPaths": dispatch.get("expectedPaths") or [],
             "allowedTools": dispatch.get("allowedTools") or [],
             "timeout": dispatch.get("timeout"),
@@ -3144,6 +4040,7 @@ def _send_to_worker(run_id, body, base_url):
             "readinessTimeout": dispatch.get("readinessTimeout") or
                                  orchestration_module.DEFAULT_READINESS_TIMEOUT,
         }
+        new_dispatch = None
         new_dispatch = ORCHESTRATION.create_dispatch(follow["id"], payload)
         _start_orchestration_worker(new_dispatch, base_url)
     except orchestration_module.OrchestrationError as exc:
@@ -3160,7 +4057,8 @@ def _send_to_worker(run_id, body, base_url):
         "type": "coordinator", "subject": "Follow-up started", "body": text})
     return 201, {"ok": True, "action": "followup",
                  "task": ORCHESTRATION.public_task(ORCHESTRATION._task(follow["id"])),
-                 "dispatch": ORCHESTRATION.public_dispatch(live)}
+                 "dispatch": ORCHESTRATION.public_dispatch(live),
+                 "handoff": ORCHESTRATION.public_handoff(recorded)}
 
 
 def _worker_prior_summary(dispatch):
@@ -3208,8 +4106,8 @@ def _worker_continuation_base(dispatch):
 
 def _worker_continuation_spec(task, dispatch, message):
     prior = _worker_prior_summary(dispatch)
-    base_spec = str(task.get("spec") or task.get("title") or "")[:5000]
-    queued = str(message.get("text") or "").strip()[:3000]
+    base_spec = str(task.get("spec") or task.get("title") or "")
+    queued = str(message.get("text") or "")
     return (
         base_spec +
         "\n\n---\n队列补充指令（" + str(message.get("mode") or "queue") +
@@ -3217,7 +4115,7 @@ def _worker_continuation_spec(task, dispatch, message):
         "\n\n上一次 Worker 结果摘要：\n" + (prior or "(无额外摘要)")[:1500] +
         "\n\nkeep-open：沿用原任务上下文与 Worker 配置，并从上一轮 worktree "
         "的检查点/基线继续；不要丢弃前序改动，不要重复已经完成的步骤。"
-    )[:8000]
+    )
 
 
 def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
@@ -3263,6 +4161,21 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
     task = ORCHESTRATION._task(dispatch.get("taskId") or "")
     if not task:
         return {"error": "task not found", "code": "not_found", "status": 404}
+    selection_body = {}
+    for key in ("providerId", "model", "effort", "handoffTokenBudget"):
+        if message.get(key) not in (None, ""):
+            selection_body[key] = message.get(key)
+    try:
+        selection = _transition_selection(
+            dispatch, run, task, selection_body)
+        recorded = _record_transition_handoff(
+            run, task, dispatch, selection_body,
+            "steer" if message.get("mode") == "interrupt" else "continue",
+            str(message.get("text") or ""), selection)
+    except orchestration_module.OrchestrationError as exc:
+        return {"error": str(exc), "code": exc.code, "status": exc.status,
+                "message": ORCHESTRATION.get_queue_message(
+                    run_id, message["id"])}
     base, worktree, checkpoint, snapshot_error = _worker_continuation_base(dispatch)
     prior = _worker_prior_summary(dispatch)
     spec = _worker_continuation_spec(task, dispatch, message)
@@ -3283,9 +4196,13 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
             "continuationOfDispatchId": dispatch["id"],
             "contextSummary": context_summary,
             "sourceMessageId": message["id"],
-            "model": dispatch.get("model") or run.get("model") or "",
-            "effort": dispatch.get("effort") or run.get("effort") or "",
-            "providerId": dispatch.get("providerId") or run.get("providerId") or "",
+            "model": selection["model"],
+            "effort": selection["effort"],
+            "providerId": selection["providerId"],
+            "handoffId": recorded["id"],
+            "handoffReason": recorded.get("reason") or "continue",
+            "newInstruction": str(message.get("text") or ""),
+            "handoffTokenBudget": recorded.get("budgetTokens"),
             "setupCommand": dispatch.get("setupCommand") or run.get("setupCommand") or "",
             "setupMode": dispatch.get("setupMode") or "run",
             "readinessCommand": dispatch.get("readinessCommand") or
@@ -3296,12 +4213,21 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
         },
         "dispatch": {
             "agentName": dispatch.get("agentName") or run.get("agentName") or "worker",
-            "agentCmd": dispatch.get("agentCmd") or run.get("agentCmd") or "",
-            "executor": dispatch.get("executor") or run.get("executor") or "cli",
-            "providerId": dispatch.get("providerId") or run.get("providerId") or "",
-            "model": dispatch.get("model") or run.get("model") or "",
-            "effort": dispatch.get("effort") or run.get("effort") or "",
-            "permissionMode": orchestration_module._effective_permission_mode(dispatch),
+            "agentCmd": selection["agentCmd"],
+            "executor": selection["executor"],
+            "providerId": selection["providerId"],
+            "model": selection["model"],
+            "effort": selection["effort"],
+            "permissionMode": selection["permissionMode"],
+            "providerSwitched": selection["providerChanged"],
+            "previousProviderId": selection["previousProviderId"],
+            "requestedProviderId": selection["providerId"],
+            "requestedModel": selection["model"],
+            "requestedEffort": selection["effort"],
+            "handoffId": recorded["id"],
+            "handoffReason": recorded.get("reason") or "continue",
+            "newInstruction": str(message.get("text") or ""),
+            "handoffTokenBudget": recorded.get("budgetTokens"),
             "expectedPaths": dispatch.get("expectedPaths") or [],
             "allowedTools": dispatch.get("allowedTools") or [],
             "timeout": dispatch.get("timeout") or run.get("timeout") or 1200,
@@ -3358,6 +4284,7 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
         "task": ORCHESTRATION.public_task(
             ORCHESTRATION._task(prepared["task"]["id"])),
         "dispatch": ORCHESTRATION.public_dispatch(live),
+        "handoff": ORCHESTRATION.public_handoff(recorded),
         "movedMessages": moved,
         "contextSummary": context_summary,
         "priorSummary": prior[:400],
@@ -3430,6 +4357,11 @@ def _send_orchestration_message(run_id, body, base_url="", created_by="user"):
     if not body.get("createdBy"):
         body["createdBy"] = created_by
     try:
+        _validate_provider_fields(body, "providerId", "provider")
+        _validate_message_selection(run, body)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, {"error": str(exc), "code": exc.code}
+    try:
         message = ORCHESTRATION.enqueue_message(run_id, body)
     except orchestration_module.OrchestrationError as exc:
         return exc.status, {"error": str(exc), "code": exc.code}
@@ -3487,11 +4419,15 @@ def _send_orchestration_message(run_id, body, base_url="", created_by="user"):
         return 404, {"error": "target dispatch not found",
                      "code": "target_not_found", "message": failed}
     if mode == "interrupt" and dispatch.get("status") in orchestration_module.DISPATCH_ACTIVE:
+        interrupt_body = {
+            "dispatchId": target, "text": message.get("text") or "",
+            "interrupt": True,
+        }
+        for key in ("providerId", "model", "effort", "handoffTokenBudget"):
+            if message.get(key) not in (None, ""):
+                interrupt_body[key] = message.get(key)
         code, payload = _send_to_worker(
-            run_id,
-            {"dispatchId": target, "text": message.get("text") or "",
-             "interrupt": True},
-            base_url)
+            run_id, interrupt_body, base_url)
         if code >= 400:
             failed = ORCHESTRATION.fail_queue_message(
                 run_id, message_id,
@@ -4027,15 +4963,53 @@ def _coordinator_state_text(run_id, limit=24000):
 
 def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
     cli = _coordinator_cli_path()
+    delivered = [row for row in (delivered_messages or [])
+                 if isinstance(row, dict)]
     workspace = ""
     try:
         ws = CODE_WORKSPACES.get_workspace(run.get("workspaceId") or "") if CODE_WORKSPACES else None
         workspace = str((ws or {}).get("path") or "")
     except Exception:
         workspace = ""
-    thread = _coordinator_thread_tail(run["id"])
-    delivered = [row for row in (delivered_messages or [])
-                 if isinstance(row, dict)]
+    raw_budget = run.get("handoffTokenBudget")
+    for row in reversed(delivered):
+        if row.get("handoffTokenBudget") not in (None, ""):
+            raw_budget = row.get("handoffTokenBudget")
+            break
+    try:
+        budget = handoff.normalize_budget(
+            raw_budget, handoff.DEFAULT_TOKEN_BUDGET)
+    except ValueError:
+        budget = handoff.DEFAULT_TOKEN_BUDGET
+    coord_handoff = handoff.build_handoff(
+        run=run,
+        task={
+            "id": "coordinator-thread",
+            "title": "Coordinator thread",
+            "spec": str(run.get("objective") or ""),
+            "status": str(run.get("status") or ""),
+        },
+        source_dispatch={},
+        history=_orchestration_history_records(run["id"]),
+        instruction="",
+        target={
+            "providerId": run.get("coordinatorProviderId") or "",
+            "model": run.get("coordinatorModel") or "",
+            "effort": run.get("coordinatorEffort") or "",
+            "agentName": run.get("coordinatorAgent") or "coordinator",
+        },
+        reason="coordinator_" + str(reason or "turn"),
+        budget_tokens=budget)
+    coord_handoff["readback"] = {
+        **dict(coord_handoff.get("readback") or {}),
+        "listEndpoint": "/orchestration/runs/%s/handoffs" % run["id"],
+        "historyEndpoint": "/orchestration/runs/%s/history" % run["id"],
+    }
+    try:
+        coord_handoff = ORCHESTRATION.record_handoff(run["id"], coord_handoff)
+    except orchestration_module.OrchestrationError:
+        pass
+    thread = str(coord_handoff.get("handoffText") or "")
     delivered_block = ""
     if delivered:
         delivered_block = (
@@ -4053,6 +5027,10 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "目标：" + str(run.get("objective") or "")[:3000] + "\n"
         "项目目录：" + workspace + "\n"
         "Run: " + run["id"] + "\n"
+        "协调者 Provider/模型：" +
+        str(run.get("coordinatorProviderId") or "(default)") +
+        " · model=" + str(run.get("coordinatorModel") or "(default)") +
+        " · effort=" + str(run.get("coordinatorEffort") or "(default)") + "\n"
         "唤醒原因：" + str(reason) + "\n\n" +
         delivered_block +
         "【速度与边界（必须遵守）】\n"
@@ -4066,6 +5044,8 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "  python3 " + cli + " task-update --task <taskId> [--status pending|ready|failed|blocked] [--result 文本] [--note 备注]\n"
         "  python3 " + cli + " request-show --id <requestId>\n"
         "  python3 " + cli + " run-current\n"
+        "  python3 " + cli + " run-update [--provider <id> --model <name> --effort <level>]"
+        " [--coordinator-provider <id> --coordinator-model <name> --coordinator-effort <level>]\n"
         "  python3 " + cli + " state\n"
         "  python3 " + cli + " inbox\n"
         "  python3 " + cli + " task-add --title \"标题\" --spec \"规格与验收\""
@@ -4084,12 +5064,15 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "  python3 " + cli + " agent-list [--agent <id>] [--refresh]\n"
         "  python3 " + cli + " workspace-list\n"
         "  python3 " + cli + " accept --task <taskId>\n"
-        "  python3 " + cli + " retry --task <taskId>\n"
+        "  python3 " + cli + " retry --task <taskId>"
+        " [--provider <id> --model <name> --effort <level>] [--instruction 文本]\n"
         "  python3 " + cli + " stop --dispatch <dispatchId>\n"
         "  python3 " + cli + " worker-list\n"
         "  python3 " + cli + " worker-show --dispatch <dispatchId>\n"
         "  python3 " + cli + " worker-read --dispatch <dispatchId> [--cursor 0] [--limit 40]\n"
-        "  python3 " + cli + " send --dispatch <dispatchId> --text \"补充指令\" [--mode queue|immediate|interrupt]\n"
+        "  python3 " + cli + " send --dispatch <dispatchId> --text \"补充指令\""
+        " [--mode queue|immediate|interrupt]"
+        " [--provider <id> --model <name> --effort <level>]\n"
         "    （兼容旧参数 --interrupt；queue/immediate 对运行中 Worker 会等待当前轮次结束，"
         "immediate 也不能无打断注入，结果会如实显示等待状态；interrupt 会先证明停止再重派。）\n"
         "  python3 " + cli + " queue-list [--target coordinator|<dispatchId>] [--status queued|delivering|delivered|cancelled|failed]\n"
@@ -4099,6 +5082,9 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "  python3 " + cli + " gate-create --task <taskId> --question \"问题\"\n"
         "  python3 " + cli + " gate-list\n"
         "  python3 " + cli + " gate-resolve --gate <gateId> --resolution \"回答\"\n"
+        "  python3 " + cli + " handoff-list [--task <taskId>] [--dispatch <dispatchId>]\n"
+        "  python3 " + cli + " handoff-show --id <handoffId>\n"
+        "  python3 " + cli + " history-search --query \"关键词\" [--cursor 0] [--limit 20]\n"
         "  python3 " + cli + " say --text \"给用户的话\"\n"
         "  python3 " + cli + " finish --summary \"最终总结\"\n\n"
         "默认 worker 命令（dispatch 时不传 --agent-cmd 就会用它；通常不需要覆盖）：\n"
@@ -4134,7 +5120,12 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "没用的任务用 task-cancel 取消；仍在跑的 worker 用 stop 停止；否则 finish 会被拒绝。\n"
         "8. 不要伪造完成；不要创建重复任务；state 太大被截断时用 `state` 或 `inbox` 命令查看完整数据。\n"
         "9. 用户在对话里发消息时优先短平快：先 say 回复或直接派 1 个任务再 say，不要在回复前做长调研；需要继续按计划推进时从当前状态/计划文档判断下一步，写清规格派给 Worker 后立即结束本轮。\n\n"
-        + ("之前的协调者轮次摘要：\n" + thread + "\n\n" if thread else "")
+        + (("之前的协调者线程（Portable Handoff " +
+            str(coord_handoff.get("id") or "") + " · " +
+            str(coord_handoff.get("estimatedTokens") or 0) + "/" +
+            str(coord_handoff.get("budgetTokens") or budget) +
+            " tokens；省略内容可按 history-search 回读）：\n" +
+            thread + "\n\n") if thread else "")
         + "当前状态（JSON）：\n" + _coordinator_state_text(run["id"]) + "\n"
     )
 
@@ -4144,6 +5135,84 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
     if not run or run.get("mode") != "coordinator" or not run.get("coordinatorCmd"):
         return
     base_url = BRIDGE_BASE_URL or "http://127.0.0.1:8787"
+    override_provider = ""
+    override_model_given = False
+    override_model = ""
+    override_effort_given = False
+    override_effort = ""
+    for row in delivered_messages or []:
+        if not isinstance(row, dict):
+            continue
+        if not override_provider and row.get("providerId"):
+            override_provider = str(row.get("providerId") or "")
+        if not override_model_given and row.get("model"):
+            override_model = str(row.get("model") or "")
+            override_model_given = True
+        if not override_effort_given and row.get("effort"):
+            override_effort = str(row.get("effort") or "")
+            override_effort_given = True
+    previous_provider = str(run.get("coordinatorProviderId") or "")
+    provider_changed = bool(
+        override_provider and override_provider != previous_provider)
+    target_provider = override_provider or previous_provider
+    if override_model_given:
+        target_model = override_model
+    elif provider_changed:
+        target_model = ""
+    else:
+        target_model = str(run.get("coordinatorModel") or "")
+    if override_effort_given:
+        target_effort = override_effort
+    elif provider_changed:
+        target_effort = ""
+    else:
+        target_effort = str(run.get("coordinatorEffort") or "")
+    selection_present = bool(
+        override_provider or override_model_given or override_effort_given or
+        target_provider or target_model or target_effort)
+    runtime = {
+        "command": str(run.get("coordinatorCmd") or ""),
+        "providerId": target_provider,
+        "model": target_model,
+        "effort": target_effort,
+        "providerApplied": bool(run.get("coordinatorProviderApplied")),
+        "modelApplied": bool(run.get("coordinatorModelApplied")),
+        "effortApplied": bool(run.get("coordinatorEffortApplied")),
+        "providerSwitched": False,
+        "agentKind": "",
+        "selectionDelivery": "command",
+        "ignored": {},
+        "reason": "",
+    }
+    if selection_present:
+        try:
+            runtime = _resolve_coordinator_runtime(
+                run.get("coordinatorCmd") or "",
+                provider_id=target_provider, model=target_model,
+                effort=target_effort,
+                previous_provider_id=previous_provider,
+                strict=bool(override_provider or override_model_given or
+                            override_effort_given))
+            updated = ORCHESTRATION.update_run(run_id, {
+                "coordinatorCmd": runtime.get("command") or run.get("coordinatorCmd"),
+                "coordinatorProviderId": target_provider,
+                "coordinatorProvider": target_provider,
+                "coordinatorModel": target_model,
+                "coordinatorEffort": target_effort,
+                "coordinatorRuntimeOptions": runtime,
+                "coordinatorProviderApplied": bool(
+                    runtime.get("providerApplied")),
+                "coordinatorModelApplied": bool(
+                    runtime.get("modelApplied")),
+                "coordinatorEffortApplied": bool(
+                    runtime.get("effortApplied")),
+            })
+            run = ORCHESTRATION._run(run_id) or updated
+        except orchestration_module.OrchestrationError as exc:
+            ORCHESTRATION.set_coordinator(
+                run_id, coordinatorStatus="idle",
+                coordinatorError=str(exc)[:1000])
+            return
     prompt = _coordinator_prompt(
         run, reason, base_url, delivered_messages=delivered_messages)
     workspace = None
@@ -4169,6 +5238,13 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
     env["AO_ORCH_URL"] = base_url
     env["AO_ORCH_RUN"] = run_id
     env["AO_ORCH_TOKEN"] = str(run.get("coordinatorToken") or "")
+    env["AGENT_OFFICE_PROVIDER_ID"] = str(
+        run.get("coordinatorProviderId") or "")
+    env["AGENT_OFFICE_MODEL"] = str(run.get("coordinatorModel") or "")
+    env["AGENT_OFFICE_EFFORT"] = str(run.get("coordinatorEffort") or "")
+    env["AGENT_OFFICE_COORDINATOR_PROVIDER"] = env["AGENT_OFFICE_PROVIDER_ID"]
+    env["AGENT_OFFICE_COORDINATOR_MODEL"] = env["AGENT_OFFICE_MODEL"]
+    env["AGENT_OFFICE_COORDINATOR_EFFORT"] = env["AGENT_OFFICE_EFFORT"]
     ORCHESTRATION.set_coordinator(run_id, coordinatorStatus="working",
                                   coordinatorError="")
     started = time.time()
@@ -4184,7 +5260,9 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
         log_handle = None
     proc = None
     try:
-        proc = subprocess.Popen(run["coordinatorCmd"], shell=True, cwd=cwd, env=env,
+        coordinator_command = str(
+            runtime.get("command") or run.get("coordinatorCmd") or "")
+        proc = subprocess.Popen(coordinator_command, shell=True, cwd=cwd, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, bufsize=1, start_new_session=True)
         with _COORDINATOR_PROC_LOCK:
@@ -4267,7 +5345,7 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
         with _coordinator_thread_path(run_id).open("a", encoding="utf-8") as handle:
             handle.write("\n== %s · reason=%s · %.1fs%s ==\n%s\n" % (
                 _now_iso(), reason, elapsed, (" · ERROR: " + error) if error else "",
-                (final_text or "")[-1800:]))
+                final_text or ""))
     except Exception:
         pass
     current = ORCHESTRATION._run(run_id)
@@ -8372,6 +9450,7 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             if action == "task-add":
+                _validate_provider_fields(body, "providerId", "provider")
                 task_payload = {
                     "title": body.get("title") or "",
                     "spec": body.get("spec") or "",
@@ -8384,6 +9463,7 @@ class Handler(BaseHTTPRequestHandler):
                         "parentDispatchId"):
                     if key in body:
                         task_payload[key] = body.get(key)
+                _validate_dispatch_selection(run, {}, task_payload)
                 task = ORCHESTRATION.add_task(run_id, task_payload)
                 reply(201, {"task": task})
                 return
@@ -8410,6 +9490,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if action == "run-current":
                 self.send_json({"run": ORCHESTRATION.public_run(ORCHESTRATION._run(run_id))})
+                return
+            if action == "run-update":
+                _validate_provider_fields(body, "providerId", "provider")
+                _validate_dispatch_selection(run, {}, body)
+                patch = _prepare_coordinator_body(body, run)
+                updated = ORCHESTRATION.update_run(run_id, patch)
+                reply(200, {"run": updated})
                 return
             if action == "task-update":
                 update_id = str(body.get("taskId") or "").strip()
@@ -8502,6 +9589,64 @@ class Handler(BaseHTTPRequestHandler):
             if action == "inbox":
                 snap = ORCHESTRATION.snapshot(run_id, include_diff=True)
                 self.send_json(snap)
+                return
+            if action in ("handoff-list", "handoff-show", "history-search"):
+                if action == "handoff-list":
+                    rows = ORCHESTRATION.list_handoffs(
+                        run_id,
+                        task_id=_text(body.get("taskId"), 80),
+                        dispatch_id=_text(
+                            body.get("dispatchId") or
+                            body.get("sourceDispatchId"), 80))
+                    self.send_json({"ok": True, "runId": run_id,
+                                    "handoffs": rows,
+                                    "count": len(rows)})
+                    return
+                if action == "handoff-show":
+                    handoff_id = _text(
+                        body.get("handoffId") or body.get("id"), 80)
+                    row = ORCHESTRATION.get_handoff(handoff_id, run_id)
+                    if not row:
+                        self.send_json({
+                            "error": "handoff not found",
+                            "code": "not_found"}, 404)
+                        return
+                    secrets_list = [run.get("coordinatorToken") or ""]
+                    secrets_list.extend(
+                        d.get("token") or ""
+                        for d in ORCHESTRATION._all_dispatches()
+                        if d.get("runId") == run_id)
+                    self.send_json(_redact_secrets({
+                        "ok": True,
+                        "handoff": ORCHESTRATION.public_handoff(
+                            row, include_text=True),
+                    }, secrets_list))
+                    return
+                try:
+                    query_value = (
+                        body.get("query") if "query" in body
+                        else body.get("q"))
+                    result = _handoff_history_response(
+                        run_id,
+                        query="" if query_value is None else str(query_value),
+                        cursor=body.get("cursor") or 0,
+                        limit=body.get("limit") or 20,
+                        handoff_id=_text(
+                            body.get("handoffId") or body.get("id"), 80),
+                        record_id=_text(
+                            body.get("recordId") or body.get("record"), 160),
+                        offset=body.get("offset"),
+                        max_chars=body.get("maxChars") or 4000)
+                except orchestration_module.OrchestrationError as exc:
+                    self.send_json({
+                        "error": str(exc), "code": exc.code}, exc.status)
+                    return
+                secrets_list = [run.get("coordinatorToken") or ""]
+                secrets_list.extend(
+                    d.get("token") or ""
+                    for d in ORCHESTRATION._all_dispatches()
+                    if d.get("runId") == run_id)
+                self.send_json(_redact_secrets(result, secrets_list))
                 return
             if action == "gate-create":
                 task_id = str(body.get("taskId") or "").strip()
@@ -8633,6 +9778,7 @@ class Handler(BaseHTTPRequestHandler):
                     limit = 4
                 payload = _dispatch_payload_from_body(body)
                 try:
+                    _validate_dispatch_selection(run, owner_task, payload)
                     dispatch = ORCHESTRATION.create_dispatch(
                         task_id, payload, slot_limit=limit,
                         queue_for_slot=False)
@@ -8685,8 +9831,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not rows:
                     self.send_json({"error": "no dispatch to retry", "code": "not_found"}, 404)
                     return
-                _release_code_run_for_retry(rows[-1])
-                new_dispatch = ORCHESTRATION.retry_dispatch(rows[-1]["id"])
+                new_dispatch = _retry_orchestration_dispatch(
+                    rows[-1]["id"], body)
                 try:
                     _start_orchestration_worker(new_dispatch, self.base_url())
                 except Exception as exc:
@@ -8890,6 +10036,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             if path == "/orchestration/runs":
+                _validate_provider_fields(body, "providerId", "provider")
+                _validate_worker_creation_selection(body)
+                body = _prepare_coordinator_body(body)
                 run = ORCHESTRATION.create_run(body)
                 if run.get("mode") == "coordinator" and run.get("coordinatorCmd"):
                     _start_coordinator(run["id"], "run_started")
@@ -8924,6 +10073,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"run": run})
                     return
                 if len(parts) == 4 and parts[3] == "tasks":
+                    _validate_provider_fields(body, "providerId", "provider")
+                    current = ORCHESTRATION._run(run_id)
+                    if current:
+                        _validate_dispatch_selection(current, {}, body)
                     task = ORCHESTRATION.add_task(run_id, body)
                     self.send_json({"task": task}, 201)
                     return
@@ -9041,6 +10194,10 @@ class Handler(BaseHTTPRequestHandler):
                         }, 404)
                         return
                     try:
+                        _validate_provider_fields(
+                            body, "providerId", "provider")
+                        _validate_dispatch_selection(
+                            owner_run, owner_task, body)
                         limit = max(1, min(4, int(
                             owner_run.get("concurrency") or 4)))
                         dispatch = ORCHESTRATION.create_dispatch(
@@ -9077,6 +10234,10 @@ class Handler(BaseHTTPRequestHandler):
                         self.send_json({"error": "race supports at most 3 workers",
                                         "code": "too_many_workers"}, 400)
                         return
+                    owner_task = ORCHESTRATION._task(task_id) or {}
+                    owner_run = (
+                        ORCHESTRATION._run(owner_task.get("runId") or "") or {}
+                        if owner_task else {})
                     started = []
                     for worker in workers[:3]:
                         payload = dict(worker or {})
@@ -9084,6 +10245,11 @@ class Handler(BaseHTTPRequestHandler):
                             if key not in payload and key in body:
                                 payload[key] = body.get(key)
                         payload["race"] = True
+                        _validate_provider_fields(
+                            payload, "providerId", "provider")
+                        if owner_task and owner_run:
+                            _validate_dispatch_selection(
+                                owner_run, owner_task, payload)
                         dispatch = ORCHESTRATION.create_dispatch(task_id, payload)
                         try:
                             _start_orchestration_worker(dispatch, self.base_url())
@@ -9139,8 +10305,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(result)
                     return
                 if action == "retry":
-                    _release_code_run_for_retry(dispatch)
-                    new_dispatch = ORCHESTRATION.retry_dispatch(dispatch_id)
+                    new_dispatch = _retry_orchestration_dispatch(
+                        dispatch_id, body)
                     try:
                         _start_orchestration_worker(new_dispatch, self.base_url())
                     except Exception as exc:
@@ -9689,6 +10855,19 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         self.send_json({"file": read_run_file(run, rel)})
                     return
+                if (len(parts) == 5 and parts[2] == "runs" and
+                        parts[4] == "history"):
+                    result = _code_run_history_response(
+                        parts[3],
+                        query=(qs.get("query") or qs.get("q") or [""])[0],
+                        cursor=(qs.get("cursor") or ["0"])[0],
+                        limit=(qs.get("limit") or ["20"])[0],
+                        record_id=(
+                            qs.get("recordId") or qs.get("record") or [""])[0],
+                        offset=(qs.get("offset") or [None])[0],
+                        max_chars=(qs.get("maxChars") or ["4000"])[0])
+                    self.send_json(result)
+                    return
             except code_workspace_module.CodeWorkspaceError as exc:
                 self.send_json({"error": str(exc), "code": exc.code}, exc.status)
                 return
@@ -9725,6 +10904,62 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(payload, code)
                 return
             if (len(parts) == 4 and parts[1] == "runs" and
+                    parts[3] == "handoffs"):
+                try:
+                    rows = ORCHESTRATION.list_handoffs(
+                        parts[2],
+                        task_id=(qs.get("taskId") or [""])[0],
+                        dispatch_id=(qs.get("dispatchId") or [""])[0])
+                    payload = {
+                        "ok": True, "runId": parts[2],
+                        "handoffs": rows, "count": len(rows),
+                    }
+                    self.send_json(_redact_secrets(
+                        payload, _orchestration_secret_values(parts[2])))
+                except orchestration_module.OrchestrationError as exc:
+                    self.send_json({
+                        "error": str(exc), "code": exc.code}, exc.status)
+                return
+            if (len(parts) == 5 and parts[1] == "runs" and
+                    parts[3] == "handoffs"):
+                try:
+                    row = ORCHESTRATION.get_handoff(parts[4], parts[2])
+                    if not row:
+                        self.send_json({
+                            "error": "handoff not found",
+                            "code": "not_found"}, 404)
+                        return
+                    payload = {
+                        "ok": True,
+                        "handoff": ORCHESTRATION.public_handoff(
+                            row, include_text=True),
+                    }
+                    self.send_json(_redact_secrets(
+                        payload, _orchestration_secret_values(parts[2])))
+                except orchestration_module.OrchestrationError as exc:
+                    self.send_json({
+                        "error": str(exc), "code": exc.code}, exc.status)
+                return
+            if (len(parts) == 4 and parts[1] == "runs" and
+                    parts[3] == "history"):
+                try:
+                    query = (qs.get("query") or qs.get("q") or [""])[0]
+                    payload = _handoff_history_response(
+                        parts[2], query=query,
+                        cursor=(qs.get("cursor") or ["0"])[0],
+                        limit=(qs.get("limit") or ["20"])[0],
+                        handoff_id=(qs.get("handoffId") or [""])[0],
+                        record_id=(
+                            qs.get("recordId") or qs.get("record") or [""])[0],
+                        offset=(qs.get("offset") or [None])[0],
+                        max_chars=(qs.get("maxChars") or ["4000"])[0])
+                    self.send_json(_redact_secrets(
+                        payload, _orchestration_secret_values(parts[2])))
+                except orchestration_module.OrchestrationError as exc:
+                    self.send_json({
+                        "error": str(exc), "code": exc.code}, exc.status)
+                return
+            if (len(parts) == 4 and parts[1] == "runs" and
                     parts[3] == "transcript"):
                 try:
                     run = ORCHESTRATION._run(parts[2])
@@ -9756,6 +10991,18 @@ class Handler(BaseHTTPRequestHandler):
                             "taskId": public.get("taskId"),
                             "agentName": public.get("agentName"),
                             "permissionMode": public.get("permissionMode") or "",
+                            "providerId": public.get("providerId") or "",
+                            "provider": public.get("provider") or "",
+                            "providerApplied": bool(
+                                public.get("providerApplied")),
+                            "providerSwitched": bool(
+                                public.get("providerSwitched")),
+                            "model": public.get("model") or "",
+                            "effort": public.get("effort") or "",
+                            "modelApplied": bool(public.get("modelApplied")),
+                            "effortApplied": bool(public.get("effortApplied")),
+                            "handoffId": public.get("handoffId") or "",
+                            "handoffReason": public.get("handoffReason") or "",
                             "parentDispatchId": public.get("parentDispatchId") or "",
                             "status": public.get("status"),
                             "attempt": public.get("attempt") or 1,
@@ -9811,6 +11058,7 @@ class Handler(BaseHTTPRequestHandler):
                         "workers": workers,
                         "queue": snap.get("queue") or [],
                         "messageQueue": snap.get("queue") or [],
+                        "handoffs": snap.get("handoffs") or [],
                     }
                     secrets_list = [run.get("coordinatorToken") or ""]
                     secrets_list.extend(
@@ -10430,6 +11678,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "Code Workspace is not available",
                                 "code": "no_code_workspace"}, 503)
                 return
+            try:
+                _validate_provider_fields(body, "providerId", "provider")
+            except orchestration_module.OrchestrationError as exc:
+                self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+                return
             task_id = str(body.get("taskId") or "").strip()
             if task_id:
                 mission, task = MISSION_STORE.find_task(task_id) if MISSION_STORE else (None, None)
@@ -10516,6 +11769,13 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"ok": True, "run": result}, 201)
                     return
                 if action == "continue":
+                    try:
+                        _validate_provider_fields(
+                            body, "providerId", "provider")
+                    except orchestration_module.OrchestrationError as exc:
+                        self.send_json({
+                            "error": str(exc), "code": exc.code}, exc.status)
+                        return
                     result = CODE_WORKSPACES.continue_run(
                         run_id, body, auto_callback=_code_auto_merge)
                     self.send_json({"ok": True, **result}, 201)
@@ -11066,6 +12326,21 @@ class Handler(BaseHTTPRequestHandler):
                                 "code": "no_orchestration"}, 503)
                 return
             parts = [part for part in path.split("/") if part]
+            if (len(parts) == 3 and parts[1] == "runs"):
+                run_id = parts[2]
+                try:
+                    _validate_provider_fields(
+                        body, "providerId", "provider")
+                    current = ORCHESTRATION._run(run_id)
+                    if current:
+                        _validate_dispatch_selection(current, {}, body)
+                    patch = _prepare_coordinator_body(body, current)
+                    updated = ORCHESTRATION.update_run(run_id, patch)
+                    self.send_json({"ok": True, "run": updated})
+                except orchestration_module.OrchestrationError as exc:
+                    self.send_json({
+                        "error": str(exc), "code": exc.code}, exc.status)
+                return
             if (parts[:1] == ["orchestration"] and len(parts) in (5, 6) and
                     parts[1] == "runs" and parts[3] == "queue" and
                     (len(parts) == 5 or parts[5] == "edit")):

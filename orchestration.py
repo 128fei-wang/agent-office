@@ -25,6 +25,8 @@ import threading
 import time
 from pathlib import Path
 
+import handoff
+
 try:
     import local_agents
 except Exception:  # local capability checks are optional
@@ -49,6 +51,7 @@ WORKTREE_MODES = ("new-top-level", "new-child", "reuse", "folder")
 READINESS_STATUSES = ("not_configured", "pending", "running", "ready",
                       "failed", "timeout")
 DEFAULT_READINESS_TIMEOUT = 30.0
+DEFAULT_HANDOFF_TOKEN_BUDGET = handoff.DEFAULT_TOKEN_BUDGET
 
 
 class OrchestrationError(RuntimeError):
@@ -70,6 +73,11 @@ def _list(value):
     if not isinstance(value, list):
         return []
     return [str(item).strip() for item in value if str(item).strip()]
+
+
+def _verbatim(value):
+    """Keep a user instruction intact; only coerce None to an empty string."""
+    return "" if value is None else str(value)
 
 
 def _mid(prefix):
@@ -151,6 +159,13 @@ def _provider_from_body(body, default=""):
     if not _text(raw, 80):
         raw = body.get("provider")
     return _validate_provider_id(raw) or default
+
+
+def _validate_handoff_budget(value, default=DEFAULT_HANDOFF_TOKEN_BUDGET):
+    try:
+        return handoff.normalize_budget(value, default)
+    except ValueError as exc:
+        raise OrchestrationError(str(exc), "bad_handoff_budget", 400)
 
 
 def _validate_base_branch(value):
@@ -289,7 +304,7 @@ class OrchestrationStore:
     # ------------------------------------------------------------- storage
     def _empty(self):
         return {"version": 1, "runs": [], "tasks": [], "dispatches": [],
-                "messages": [], "gates": [], "next": 1}
+                "messages": [], "gates": [], "handoffs": [], "next": 1}
 
     def _load(self):
         try:
@@ -345,6 +360,59 @@ class OrchestrationStore:
         return next((d for d in self.data["dispatches"]
                      if d["id"] == dispatch_id), None)
 
+    def _handoff_row(self, handoff_id):
+        return next((h for h in self.data.get("handoffs", [])
+                     if h.get("id") == handoff_id), None)
+
+    def record_handoff(self, run_id, row):
+        """Persist one bounded handoff summary without duplicating raw logs."""
+        if not isinstance(row, dict):
+            raise OrchestrationError("handoff must be an object",
+                                     "bad_handoff", 400)
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError("run not found", "not_found", 404)
+            entry = dict(row)
+            entry["runId"] = run_id
+            entry["id"] = _text(entry.get("id"), 80) or _mid("handoff")
+            entry["createdAt"] = _text(entry.get("createdAt"), 80) or _now()
+            # Replace an idempotently replayed handoff instead of duplicating.
+            existing = self._handoff_row(entry["id"])
+            if existing is not None:
+                existing.update(entry)
+                entry = existing
+            else:
+                self.data.setdefault("handoffs", []).append(entry)
+            self._save()
+            return dict(entry)
+
+    def get_handoff(self, handoff_id, run_id=""):
+        with self.lock:
+            row = self._handoff_row(_text(handoff_id, 80))
+            if not row:
+                return None
+            if run_id and row.get("runId") != run_id:
+                return None
+            return dict(row)
+
+    def public_handoff(self, row, include_text=False):
+        return handoff.compact(row or {}, include_text=include_text)
+
+    def list_handoffs(self, run_id, task_id="", dispatch_id=""):
+        with self.lock:
+            if not self._run(run_id):
+                raise OrchestrationError("run not found", "not_found", 404)
+            rows = [row for row in self.data.get("handoffs", [])
+                    if row.get("runId") == run_id]
+            if task_id:
+                rows = [row for row in rows if row.get("taskId") == task_id]
+            if dispatch_id:
+                rows = [row for row in rows
+                        if row.get("sourceDispatchId") == dispatch_id]
+            rows.sort(key=lambda row: row.get("createdAt") or "")
+            return [handoff.compact(row) for row in rows]
+
     def _message(self, run_id, task_id="", dispatch_id="", kind="system",
                  subject="", body=""):
         msg = {
@@ -378,6 +446,17 @@ class OrchestrationStore:
         provider_id = _provider_from_body(body, "nvidia")
         model = _validate_model(body.get("model"))
         effort = _validate_effort(body.get("effort"))
+        coordinator_provider = _validate_provider_id(
+            body.get("coordinatorProviderId") or
+            body.get("coordinatorProvider") or
+            body.get("coordinatorProviderID") or "")
+        coordinator_model = _validate_model(body.get("coordinatorModel"))
+        coordinator_effort = _validate_effort(body.get("coordinatorEffort"))
+        coordinator_runtime = (
+            dict(body.get("coordinatorRuntimeOptions"))
+            if isinstance(body.get("coordinatorRuntimeOptions"), dict) else {})
+        handoff_budget = _validate_handoff_budget(
+            body.get("handoffTokenBudget"))
         base_branch = _validate_base_branch(
             body.get("baseBranch") or body.get("base_branch"))
         setup_command = _text(body.get("setupCommand"), 4000)
@@ -396,6 +475,17 @@ class OrchestrationStore:
                 "mode": "coordinator" if coordinator_cmd else "board",
                 "coordinatorCmd": coordinator_cmd,
                 "coordinatorAgent": _text(body.get("coordinatorAgent"), 80) or "coordinator",
+                "coordinatorProviderId": coordinator_provider,
+                "coordinatorProvider": coordinator_provider,
+                "coordinatorModel": coordinator_model,
+                "coordinatorEffort": coordinator_effort,
+                "coordinatorRuntimeOptions": coordinator_runtime,
+                "coordinatorProviderApplied": bool(
+                    coordinator_runtime.get("providerApplied")),
+                "coordinatorModelApplied": bool(
+                    coordinator_runtime.get("modelApplied")),
+                "coordinatorEffortApplied": bool(
+                    coordinator_runtime.get("effortApplied")),
                 "coordinatorToken": secrets.token_hex(24) if coordinator_cmd else "",
                 "coordinatorStatus": "idle",
                 "coordinatorError": "",
@@ -413,6 +503,7 @@ class OrchestrationStore:
                 "provider": provider_id,
                 "model": model,
                 "effort": effort,
+                "handoffTokenBudget": handoff_budget,
                 "baseBranch": base_branch,
                 "setupCommand": setup_command,
                 "setupMode": setup_mode,
@@ -468,6 +559,36 @@ class OrchestrationStore:
                 run["agentName"] = _text(body.get("agentName"), 80) or "worker"
             if "agentCmd" in body:
                 run["agentCmd"] = _text(body.get("agentCmd"), 4000)
+            if "coordinatorCmd" in body:
+                run["coordinatorCmd"] = _text(body.get("coordinatorCmd"), 4000)
+            if ("coordinatorProviderId" in body or
+                    "coordinatorProvider" in body):
+                provider = _validate_provider_id(
+                    body.get("coordinatorProviderId") or
+                    body.get("coordinatorProvider") or "")
+                run["coordinatorProviderId"] = provider
+                run["coordinatorProvider"] = provider
+            if "coordinatorModel" in body:
+                run["coordinatorModel"] = _validate_model(
+                    body.get("coordinatorModel"))
+            if "coordinatorEffort" in body:
+                run["coordinatorEffort"] = _validate_effort(
+                    body.get("coordinatorEffort"))
+            if "coordinatorRuntimeOptions" in body:
+                runtime = body.get("coordinatorRuntimeOptions")
+                runtime = dict(runtime) if isinstance(runtime, dict) else {}
+                run["coordinatorRuntimeOptions"] = runtime
+                run["coordinatorProviderApplied"] = bool(
+                    runtime.get("providerApplied"))
+                run["coordinatorModelApplied"] = bool(
+                    runtime.get("modelApplied"))
+                run["coordinatorEffortApplied"] = bool(
+                    runtime.get("effortApplied"))
+                run["coordinatorCmd"] = _text(
+                    runtime.get("command") or run.get("coordinatorCmd"), 4000)
+            if "handoffTokenBudget" in body:
+                run["handoffTokenBudget"] = _validate_handoff_budget(
+                    body.get("handoffTokenBudget"))
             if "raceCmd" in body:
                 run["raceCmd"] = _text(body.get("raceCmd"), 4000)
             if "allowedPaths" in body:
@@ -523,6 +644,8 @@ class OrchestrationStore:
                                      if m["runId"] != run_id]
             self.data["gates"] = [g for g in self.data["gates"]
                                   if g["runId"] != run_id]
+            self.data["handoffs"] = [h for h in self.data.get("handoffs", [])
+                                     if h.get("runId") != run_id]
             self._save()
             return True
 
@@ -530,7 +653,7 @@ class OrchestrationStore:
     def add_task(self, run_id, body):
         body = body or {}
         title = _text(body.get("title"), 300)
-        spec = _text(body.get("spec"), 8000)
+        spec = _verbatim(body.get("spec")).strip()
         if not title:
             raise OrchestrationError("task title is required", "title_required")
         deps = _list(body.get("deps"))
@@ -546,6 +669,8 @@ class OrchestrationStore:
             body.get("readinessCommand") or body.get("readyCommand"), 4000)
         readiness_timeout = _validate_readiness_timeout(
             body.get("readinessTimeout", body.get("readyTimeout")))
+        handoff_budget = _validate_handoff_budget(
+            body.get("handoffTokenBudget"))
         with self.lock:
             run = self._run(run_id)
             if not run:
@@ -576,6 +701,12 @@ class OrchestrationStore:
                 "setupMode": setup_mode,
                 "readinessCommand": readiness_command,
                 "readinessTimeout": readiness_timeout,
+                "handoffTokenBudget": (
+                    handoff_budget
+                    if "handoffTokenBudget" in body else
+                    _validate_handoff_budget(
+                        run.get("handoffTokenBudget"),
+                        DEFAULT_HANDOFF_TOKEN_BUDGET)),
                 "gateOpen": False,
                 "order": len([t for t in self.data["tasks"] if t["runId"] == run_id]),
                 "createdAt": _now(),
@@ -594,7 +725,7 @@ class OrchestrationStore:
             if "title" in body:
                 task["title"] = _text(body.get("title"), 300) or task["title"]
             if "spec" in body:
-                task["spec"] = _text(body.get("spec"), 8000)
+                task["spec"] = _verbatim(body.get("spec")).strip()
             if "deps" in body:
                 deps = _list(body.get("deps"))
                 known = {t["id"] for t in self.data["tasks"]
@@ -673,7 +804,8 @@ class OrchestrationStore:
         body = body or {}
         title = (_text(body.get("title"), 300) or
                  ("Follow-up: " + source["title"])[:300])
-        spec = _text(body.get("spec"), 8000) or source.get("spec") or source["title"]
+        spec = (_verbatim(body.get("spec")).strip() or
+                source.get("spec") or source["title"])
         deps = _list(body.get("deps"))
         if source.get("status") == "done":
             deps = [source["id"]]
@@ -695,6 +827,13 @@ class OrchestrationStore:
                 body.get("continuationOfDispatchId"), 80),
             "contextSummary": _text(body.get("contextSummary"), 2000),
             "sourceMessageId": _text(body.get("sourceMessageId"), 80),
+            "handoffId": _text(body.get("handoffId"), 80),
+            "handoffReason": _text(body.get("handoffReason"), 40),
+            "newInstruction": _verbatim(body.get("newInstruction")),
+            "handoffTokenBudget": _validate_handoff_budget(
+                body.get("handoffTokenBudget"),
+                run.get("handoffTokenBudget") or
+                DEFAULT_HANDOFF_TOKEN_BUDGET),
             "model": _validate_model(body.get("model")),
             "effort": _validate_effort(body.get("effort")),
             "providerId": _provider_from_body(body),
@@ -872,15 +1011,57 @@ class OrchestrationStore:
                     return validator(value)
             return default
 
-        model = pick("model", _validate_model)
-        effort = pick("effort", _validate_effort)
-        provider_id = _provider_from_body(body)
-        if not provider_id:
-            provider_id = _text(
-                (task or {}).get("providerId") or
-                (upstream or {}).get("providerId") or
-                run.get("providerId") or "nvidia", 80)
-        provider_id = _validate_provider_id(provider_id) or "nvidia"
+        body_provider = _provider_from_body(body)
+        provider_id = _validate_provider_id(
+            body_provider or
+            (task or {}).get("providerId") or
+            (upstream or {}).get("providerId") or
+            run.get("providerId") or "nvidia") or "nvidia"
+        # ``previous*`` describes the attempt being replaced.  On a first
+        # dispatch that is the Run baseline, not a task override.
+        old_provider = _validate_provider_id(
+            body.get("previousProviderId") or
+            (upstream or {}).get("providerId") or
+            run.get("providerId") or "")
+        old_model = _validate_model(
+            (upstream or {}).get("model")
+            if upstream else run.get("model"))
+        old_effort = _validate_effort(
+            (upstream or {}).get("effort")
+            if upstream else run.get("effort"))
+        if "model" in body and body.get("model") is not None:
+            model = _validate_model(body.get("model"))
+        elif _text((task or {}).get("model"), 200):
+            model = _validate_model(task.get("model"))
+        elif provider_id == old_provider:
+            model = _validate_model(
+                (upstream or {}).get("model")
+                if upstream else run.get("model"))
+        else:
+            model = ""
+        if "effort" in body and body.get("effort") is not None:
+            effort = _validate_effort(body.get("effort"))
+        elif _text((task or {}).get("effort"), 20):
+            effort = _validate_effort(task.get("effort"))
+        elif provider_id == old_provider:
+            effort = _validate_effort(
+                (upstream or {}).get("effort")
+                if upstream else run.get("effort"))
+        else:
+            effort = ""
+        provider_switched = bool(
+            (old_provider and provider_id != old_provider) or
+            body.get("providerSwitched"))
+        model_switched = bool(
+            model != old_model or effort != old_effort or
+            body.get("modelSwitched"))
+        handoff_budget = _validate_handoff_budget(
+            body.get("handoffTokenBudget")
+            if body.get("handoffTokenBudget") is not None
+            else (upstream or {}).get("handoffTokenBudget")
+            if (upstream or {}).get("handoffTokenBudget") is not None
+            else run.get("handoffTokenBudget"),
+            DEFAULT_HANDOFF_TOKEN_BUDGET)
 
         base_branch = _text(
             body.get("baseBranch") or body.get("base_branch") or
@@ -941,8 +1122,18 @@ class OrchestrationStore:
             "effortApplied": False,
             "runtimeOptions": {},
             "modelNote": "",
+            "providerNote": "",
             "providerId": provider_id,
             "provider": provider_id,
+            "providerApplied": False,
+            "providerSwitched": provider_switched,
+            "modelSwitched": model_switched,
+            "previousProviderId": old_provider,
+            "previousModel": old_model,
+            "previousEffort": old_effort,
+            "requestedProviderId": provider_id,
+            "requestedModel": model,
+            "requestedEffort": effort,
             "expectedPaths": _list(body.get("expectedPaths")) or
                              list(run.get("allowedPaths") or []),
             "allowedTools": _list(body.get("allowedTools")) or
@@ -1025,6 +1216,10 @@ class OrchestrationStore:
             "continuationBase": _text(body.get("continuationBase"), 200),
             "deliveryMessageId": _text(body.get("deliveryMessageId"), 80),
             "contextSummary": _text(body.get("contextSummary"), 2000),
+            "handoffId": _text(body.get("handoffId"), 80),
+            "handoffReason": _text(body.get("handoffReason"), 40),
+            "handoffTokenBudget": handoff_budget,
+            "newInstruction": _verbatim(body.get("newInstruction")),
         }
         self.data["dispatches"].append(dispatch)
         task["dispatchIds"].append(dispatch["id"])
@@ -1092,7 +1287,9 @@ class OrchestrationStore:
                     "projectMode", "readinessCommand", "readinessTimeout",
                     "readinessStatus", "readinessReady", "readinessProbed",
                     "readinessExitCode", "readinessOutput", "readinessError",
-                    "readinessLog", "readinessStartedAt", "readinessEndedAt"):
+                    "readinessLog", "readinessStartedAt", "readinessEndedAt",
+                    "providerApplied", "providerAgent", "previousProviderId",
+                    "providerNote", "selectionDelivery", "providerSwitched"):
                 if key in code_run:
                     dispatch[key] = code_run.get(key)
             if code_run.get("model"):
@@ -1257,7 +1454,8 @@ class OrchestrationStore:
     def choose_winner(self, task_id, dispatch_id):
         return self.accept_task(task_id, dispatch_id, {})
 
-    def retry_dispatch(self, dispatch_id):
+    def retry_dispatch(self, dispatch_id, body=None):
+        body = dict(body or {})
         with self.lock:
             old = self._dispatch(dispatch_id)
             if not old:
@@ -1282,12 +1480,44 @@ class OrchestrationStore:
         retry_worktree = old.get("requestedWorktree") or (
             old.get("worktree") if reuse_flag or old.get("worktreeMode") == "reuse"
             else "")
-        return self.create_dispatch(task["id"], {
+        run = self._run(old.get("runId") or "") or {}
+        old_provider = _text(old.get("providerId") or "", 80)
+        requested_provider = _provider_from_body(body)
+        provider_changed = bool(
+            requested_provider and requested_provider != old_provider)
+        provider_id = (
+            requested_provider or old_provider or
+            _text(run.get("providerId") or "", 80) or "nvidia")
+        if "model" in body and body.get("model") is not None:
+            model = _validate_model(body.get("model"))
+        else:
+            model = "" if provider_changed else _text(old.get("model"), 200)
+        if "effort" in body and body.get("effort") is not None:
+            effort = _validate_effort(body.get("effort"))
+        else:
+            effort = "" if provider_changed else _text(old.get("effort"), 20)
+        instruction_keys = ("newInstruction", "instruction", "feedback", "text")
+        new_instruction = ""
+        for key in instruction_keys:
+            if key in body:
+                new_instruction = _verbatim(body.get(key))
+                break
+        handoff_budget = _validate_handoff_budget(
+            body.get("handoffTokenBudget")
+            if body.get("handoffTokenBudget") is not None
+            else old.get("handoffTokenBudget")
+            if old.get("handoffTokenBudget") is not None
+            else run.get("handoffTokenBudget"),
+            DEFAULT_HANDOFF_TOKEN_BUDGET)
+        payload = {
             "agentName": old.get("agentName"), "agentCmd": old.get("agentCmd"),
-            "executor": old.get("executor"), "providerId": old.get("providerId"),
-            "permissionMode": _effective_permission_mode(old),
-            "model": old.get("model") or "",
-            "effort": old.get("effort") or "",
+            "executor": old.get("executor"), "providerId": provider_id,
+            "permissionMode": (
+                _validate_permission_mode(body.get("permissionMode"))
+                if "permissionMode" in body
+                else _effective_permission_mode(old)),
+            "model": model,
+            "effort": effort,
             "baseBranch": old.get("baseBranch") or "",
             "setupCommand": old.get("setupCommand") or "",
             "setupMode": old.get("setupMode") or "run",
@@ -1314,7 +1544,37 @@ class OrchestrationStore:
             "attempt": int(old.get("attempt") or 1) + 1,
             "retryOf": old.get("id") or "",
             "startFailures": int(old.get("startFailures") or 0),
-        })
+            "providerSwitched": provider_changed,
+            "previousProviderId": old_provider,
+            "previousModel": _text(old.get("model"), 200),
+            "previousEffort": _text(old.get("effort"), 20),
+            "modelSwitched": bool(
+                model != _text(old.get("model"), 200) or
+                effort != _text(old.get("effort"), 20)),
+            "requestedProviderId": provider_id,
+            "requestedModel": model,
+            "requestedEffort": effort,
+            "handoffId": _text(body.get("handoffId"), 80),
+            "handoffReason": _text(
+                body.get("handoffReason") or "retry", 40),
+            "handoffTokenBudget": handoff_budget,
+            "newInstruction": new_instruction,
+        }
+        for key in (
+                "agentName", "agentCmd", "executor", "baseBranch", "setupCommand",
+                "setupMode", "setupKey", "readinessCommand", "readinessTimeout",
+                "projectMode", "projectWorktree", "worktreeMode",
+                "parentDispatchId", "parentWorktree", "worktree", "branch",
+                "reuseWorktree", "reuseFromDispatchId", "reuseFromCodeRunId",
+                "testCommand", "base", "expectedPaths", "allowedTools",
+                "timeout", "contextSummary"):
+            if key in body and body.get(key) is not None:
+                payload[key] = body.get(key)
+        if "providerSwitched" not in body:
+            payload["providerSwitched"] = provider_changed
+        else:
+            payload["providerSwitched"] = bool(body.get("providerSwitched"))
+        return self.create_dispatch(task["id"], payload)
 
     def record_tool(self, dispatch_id, tool, args=None, result="", ok=True):
         tool = _text(tool, 80)
@@ -1657,7 +1917,7 @@ class OrchestrationStore:
             (_text(out.get("targetType"), 20) or "worker"))
         out["targetLabel"] = _text(out.get("targetLabel"), 120) or (
             "coordinator" if out["target"] == "coordinator" else out["target"])
-        out["text"] = _text(out.get("text"), MAX_TEXT)
+        out["text"] = _verbatim(out.get("text"))
         mode = _text(out.get("mode"), 20)
         out["mode"] = mode if mode in MESSAGE_MODES else "queue"
         status = _text(out.get("status"), 20)
@@ -1770,10 +2030,9 @@ class OrchestrationStore:
                     out["replayed"] = True
                     return out
             mode = self._queue_mode(body)
-            text = _text(
-                body.get("text") if "text" in body else body.get("body"),
-                MAX_TEXT)
-            if not text:
+            text = _verbatim(
+                body.get("text") if "text" in body else body.get("body"))
+            if not text.strip():
                 raise OrchestrationError("text is required", "text_required")
             target, target_type, dispatch = self._queue_target(run, body)
             rows = self._message_queue_rows(run)
@@ -1819,6 +2078,11 @@ class OrchestrationStore:
                 "updatedAt": now,
                 "editedAt": "",
                 "createdBy": _text(body.get("createdBy"), 80) or "user",
+                "providerId": _provider_from_body(body),
+                "model": _validate_model(body.get("model")),
+                "effort": _validate_effort(body.get("effort")),
+                "handoffTokenBudget": _validate_handoff_budget(
+                    body.get("handoffTokenBudget")),
                 "requestId": request_id,
                 "deliveredAt": "",
                 "deliveryStartedAt": "",
@@ -2244,6 +2508,10 @@ class OrchestrationStore:
             follow_body["continuationOfDispatchId"] = old_dispatch_id
             follow_body["contextSummary"] = context_summary
             follow_body["sourceMessageId"] = message_id
+            for key in ("handoffId", "handoffReason", "newInstruction",
+                        "handoffTokenBudget"):
+                if key in body and body.get(key) is not None:
+                    follow_body.setdefault(key, body.get(key))
             follow_task = self._add_followup_task_locked(
                 source_task, run, follow_body)
             dispatch_body = dict(body.get("dispatch") or {})
@@ -2251,9 +2519,15 @@ class OrchestrationStore:
                     "agentName", "agentCmd", "executor", "providerId",
                     "model", "effort", "permissionMode", "expectedPaths",
                     "allowedTools", "timeout", "testCommand", "setupCommand",
-                    "setupMode", "setupKey"):
+                    "setupMode", "setupKey", "handoffId", "handoffReason",
+                    "newInstruction", "handoffTokenBudget",
+                    "providerSwitched"):
                 if not dispatch_body.get(key) and old_dispatch.get(key) is not None:
                     dispatch_body[key] = old_dispatch.get(key)
+            for key in ("handoffId", "handoffReason", "newInstruction",
+                        "handoffTokenBudget"):
+                if key in body and body.get(key) is not None:
+                    dispatch_body[key] = body.get(key)
             dispatch_body["base"] = (
                 body.get("base") or dispatch_body.get("base") or
                 old_dispatch.get("base") or "")
@@ -2510,6 +2784,26 @@ class OrchestrationStore:
         out["effort"] = _text(out.get("effort"), 20)
         out["providerId"] = _text(out.get("providerId"), 80) or "nvidia"
         out["provider"] = out["providerId"]
+        out["coordinatorProviderId"] = _text(
+            out.get("coordinatorProviderId") or
+            out.get("coordinatorProvider"), 80)
+        out["coordinatorProvider"] = out["coordinatorProviderId"]
+        out["coordinatorModel"] = _text(out.get("coordinatorModel"), 200)
+        out["coordinatorEffort"] = _text(out.get("coordinatorEffort"), 20)
+        runtime = out.get("coordinatorRuntimeOptions")
+        out["coordinatorRuntimeOptions"] = (
+            dict(runtime) if isinstance(runtime, dict) else {})
+        out["coordinatorProviderApplied"] = bool(
+            out.get("coordinatorProviderApplied"))
+        out["coordinatorModelApplied"] = bool(
+            out.get("coordinatorModelApplied"))
+        out["coordinatorEffortApplied"] = bool(
+            out.get("coordinatorEffortApplied"))
+        try:
+            out["handoffTokenBudget"] = _validate_handoff_budget(
+                out.get("handoffTokenBudget"))
+        except OrchestrationError:
+            out["handoffTokenBudget"] = DEFAULT_HANDOFF_TOKEN_BUDGET
         out["baseBranch"] = _text(out.get("baseBranch"), 200)
         out["setupCommand"] = _text(out.get("setupCommand"), 4000)
         out["setupMode"] = (
@@ -2564,6 +2858,20 @@ class OrchestrationStore:
         out["modelNote"] = _text(out.get("modelNote"), 500)
         out["providerId"] = _text(out.get("providerId"), 80) or "nvidia"
         out["provider"] = _text(out.get("provider"), 80) or out["providerId"]
+        out["providerApplied"] = bool(out.get("providerApplied"))
+        out["providerSwitched"] = bool(out.get("providerSwitched"))
+        out["modelSwitched"] = bool(out.get("modelSwitched"))
+        out["providerAgent"] = _text(out.get("providerAgent"), 40)
+        out["previousProviderId"] = _text(
+            out.get("previousProviderId"), 80)
+        out["providerNote"] = _text(out.get("providerNote"), 500)
+        out["selectionDelivery"] = _text(out.get("selectionDelivery"), 40)
+        out["requestedProviderId"] = _text(
+            out.get("requestedProviderId") or out["providerId"], 80)
+        out["requestedModel"] = _text(
+            out.get("requestedModel") or out["model"], 200)
+        out["requestedEffort"] = _text(
+            out.get("requestedEffort") or out["effort"], 20)
         out["baseBranch"] = _text(out.get("baseBranch"), 200)
         out["projectMode"] = (
             "folder" if out.get("projectMode") == "folder" else "git")
@@ -2637,6 +2945,19 @@ class OrchestrationStore:
         out["continuationBase"] = _text(out.get("continuationBase"), 200)
         out["contextSummary"] = _text(out.get("contextSummary"), 2000)
         out["deliveryMessageId"] = _text(out.get("deliveryMessageId"), 80)
+        out["handoffId"] = _text(out.get("handoffId"), 80)
+        out["handoffReason"] = _text(out.get("handoffReason"), 40)
+        try:
+            out["handoffTokenBudget"] = _validate_handoff_budget(
+                out.get("handoffTokenBudget"))
+        except OrchestrationError:
+            out["handoffTokenBudget"] = DEFAULT_HANDOFF_TOKEN_BUDGET
+        out["newInstruction"] = _verbatim(out.get("newInstruction"))
+        handoff_row = (
+            self._handoff_row(out["handoffId"])
+            if out["handoffId"] else None)
+        out["handoff"] = (
+            handoff.compact(handoff_row) if handoff_row else {})
         out.pop("token", None)
         if not include_diff:
             out["diff"] = ""
@@ -2669,6 +2990,7 @@ class OrchestrationStore:
                 "messages": self.list_messages(run_id),
                 "gates": gates,
                 "queue": self.list_queue(run_id),
+                "handoffs": self.list_handoffs(run_id),
             }
 
     def list_runs(self):
