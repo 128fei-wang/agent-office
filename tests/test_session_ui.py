@@ -997,6 +997,484 @@ pre{white-space:pre-wrap}
 </script></body></html>'''
 
 
+def diff_browser_driver_html():
+    return r'''<!doctype html>
+<html><head><meta charset="utf-8"><title>AO diff review browser check</title>
+<style>
+body{margin:14px;background:#111;color:#ddd;font:12px/1.5 ui-monospace,Menlo,monospace}
+iframe{position:fixed;left:-5000px;top:0;width:1440px;height:1000px;border:0}
+pre{white-space:pre-wrap}
+</style></head>
+<body data-result="running"><pre id="out">running...</pre><iframe id="f"></iframe>
+<script>
+(function () {
+  "use strict";
+  const frame = document.getElementById("f");
+  const out = document.getElementById("out");
+  const lines = [];
+  let failed = 0;
+  function check(name, ok, detail) {
+    lines.push((ok ? "PASS" : "FAIL") + "  " + name + (detail ? "  " + detail : ""));
+    if (!ok) failed += 1;
+    render();
+  }
+  function render() {
+    out.textContent = lines.join("\n") + "\n\n" + (failed ? "FAILED: " + failed : "ALL CHECKS PASS");
+    document.body.dataset.result = failed ? "fail" : "pass";
+    document.title = failed ? "FAIL" : "PASS";
+  }
+  function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  async function waitFor(label, test, timeout) {
+    const end = Date.now() + (timeout || 8000);
+    let last = null;
+    while (Date.now() < end) {
+      try { const value = test(); if (value) return value; } catch (err) { last = err; }
+      await wait(30);
+    }
+    throw new Error("timeout " + label + (last ? " :: " + last.message : ""));
+  }
+  function doc() { return frame.contentWindow.document; }
+  function q(selector) { return doc().querySelector(selector); }
+  function qa(selector) { return Array.from(doc().querySelectorAll(selector)); }
+  function click(target) {
+    const el = typeof target === "string" ? q(target) : target;
+    if (!el) throw new Error("missing click target: " + target);
+    el.click();
+    return el;
+  }
+  function setValue(el, value, eventName) {
+    if (!el) throw new Error("missing input");
+    el.value = value;
+    el.dispatchEvent(new frame.contentWindow.Event(eventName || "input", { bubbles: true }));
+  }
+  async function state() {
+    const response = await fetch("/__state");
+    return response.json();
+  }
+  function rowWith(text) {
+    return qa("[data-er-diff-row]").find(function (row) {
+      return (row.textContent || "").indexOf(text) >= 0;
+    });
+  }
+  async function run() {
+    await waitFor("session loaded", function () {
+      return q("#sessRunPermission") && !q("#sessRunPermission").hidden &&
+        qa(".sess-worker").length >= 3;
+    }, 12000);
+    click('[data-rtab="changes"]');
+    await waitFor("diff pane visible", function () {
+      return !q("#sessDiffPane").hidden && qa("[data-er-diff-row]").length >= 5;
+    }, 8000);
+    check("Changes tab shows four diff scopes",
+      qa("[data-er-diff-scope]").length === 4 &&
+      /本轮改动/.test(q('[data-er-diff-scope="turn"]').textContent) &&
+      /未提交/.test(q('[data-er-diff-scope="uncommitted"]').textContent) &&
+      /分支/.test(q('[data-er-diff-scope="branch"]').textContent) &&
+      /Commits/.test(q('[data-er-diff-scope="commits"]').textContent));
+    check("changes pane keeps existing push action for every Worker",
+      !!(q('[data-er-push-run="cr-child"]') && q('[data-er-push-run="cr-q"]')));
+    check("turn diff renders additions, context and whitespace file",
+      /queued feedback/.test(q("#sessDiffPane").textContent) &&
+      /alpha  =  1/.test(q("#sessDiffPane").textContent));
+
+    const diffBefore = (await state()).diff_calls.length;
+    click("#erDiffWhitespace");
+    check("whitespace toggle shows immediate loading state",
+      q("#erDiffWhitespace").checked && !!q(".er-diff-status.is-loading"));
+    await waitFor("whitespace diff reloaded", function () {
+      return q("#erDiffWhitespace") && q("#erDiffWhitespace").checked &&
+        !q(".er-diff-status.is-loading") &&
+        !/alpha  =  1/.test(q("#sessDiffPane").textContent);
+    }, 5000);
+    let snap = await state();
+    check("hide whitespace requests ignoreWhitespace=1 and removes pure whitespace rows",
+      snap.diff_calls.length > diffBefore &&
+      snap.diff_calls[snap.diff_calls.length - 1].ignoreWhitespace === "1" &&
+      /queued feedback/.test(q("#sessDiffPane").textContent));
+
+    setValue(q("#erDiffFind"), "review", "input");
+    await wait(50);
+    check("diff find highlights matches and reports count",
+      qa(".er-diff-hit").length === 2 &&
+      /1\/2/.test(q("#erDiffFindCount").textContent) &&
+      qa(".er-diff-hit.is-current").length === 1);
+    click("[data-er-diff-find-next]");
+    await wait(30);
+    check("diff find jumps to the next match",
+      /2\/2/.test(q("#erDiffFindCount").textContent) &&
+      /review follow-up/.test(
+        q(".er-diff-hit.is-current").closest("[data-er-diff-row]").textContent));
+    setValue(q("#erDiffFind"), "NO_SUCH_MATCH", "input");
+    await wait(30);
+    check("diff find clearly reports no results",
+      /无结果/.test(q("#erDiffFindCount").textContent) &&
+      qa(".er-diff-hit").length === 0);
+    setValue(q("#erDiffFind"), "", "input");
+
+    click('[data-er-diff-scope="commits"]');
+    await waitFor("commit list", function () {
+      return q("[data-er-diff-commit]") &&
+        /Fix review target/.test(q("[data-er-diff-commit]").textContent);
+    }, 5000);
+    click("[data-er-diff-commit]");
+    await waitFor("commit diff", function () {
+      return /commit reviewed line/.test(q("#sessDiffPane").textContent) &&
+        !!q("[data-er-diff-back-commits]");
+    }, 5000);
+    check("commits list opens a single commit diff",
+      /abc1234/.test(q("#sessDiffPane").textContent));
+    click('[data-er-diff-scope="turn"]');
+    await waitFor("turn diff restored", function () {
+      return !!rowWith("newline first") && !!rowWith("queued feedback");
+    }, 5000);
+
+    click("[data-er-comment-open]");
+    check("empty selection shows explicit boundary error",
+      /请先在 diff 中选择/.test((q(".er-comment-error") || {}).textContent || "") &&
+      ((await state()).review_comment_calls || []).length === 0);
+    click("[data-er-comment-cancel]");
+
+    click(rowWith("newline first"));
+    await waitFor("first row selected", function () {
+      return qa(".er-diff-row.is-selected").length === 1 &&
+        !!q("#erCommentBody");
+    }, 3000);
+    rowWith("queued feedback").dispatchEvent(
+      new frame.contentWindow.MouseEvent("click", { bubbles: true, shiftKey: true }));
+    await waitFor("line range selected", function () {
+      return qa(".er-diff-row.is-selected").length >= 2 &&
+        /q\.txt:/.test((q(".er-comment-anchor") || {}).textContent || "");
+    }, 3000);
+    check("selected line range is shown in composer with code context",
+      /newline first/.test(q(".er-comment-snippet").textContent) &&
+      /queued feedback/.test(q(".er-comment-snippet").textContent));
+    const paneRect = q("#sessDiffPane").getBoundingClientRect();
+    const composerRect = q("#erCommentComposer").getBoundingClientRect();
+    const composerSendRect = q(".er-comment-send").getBoundingClientRect();
+    check("desktop inline composer fits the right panel",
+      composerRect.left >= paneRect.left - 1 &&
+      composerRect.right <= paneRect.right + 1 &&
+      composerSendRect.right <= paneRect.right + 1,
+      JSON.stringify({ pane: paneRect.right, composer: composerRect.right,
+                       send: composerSendRect.right }));
+    click("[data-er-comment-send]");
+    check("empty comment body is rejected without sending",
+      /评论内容不能为空/.test((q(".er-comment-error") || {}).textContent || "") &&
+      ((await state()).review_comment_calls || []).length === 0);
+
+    setValue(q("#erCommentMode"), "immediate", "change");
+    setValue(q("#erCommentBody"), "FAIL_ONCE 请修复边界", "input");
+    click("[data-er-comment-send]");
+    check("comment send shows immediate processing state and pending chip",
+      q(".er-comment-send").disabled &&
+      q(".er-comment-send").getAttribute("aria-busy") === "true" &&
+      /发送中/.test(q(".er-comment-send").textContent) &&
+      /发送中/.test(q("#sessDiffPane").textContent));
+    const busy = q(".er-comment-send");
+    if (busy && !busy.disabled) busy.click();
+    await waitFor("comment failure surfaced", function () {
+      return /worker_unavailable/.test((q(".er-comment-error") || {}).textContent || "") &&
+        q('[data-comment-status="failed"]');
+    }, 5000);
+    snap = await state();
+    const failedCall = snap.review_comment_calls[0] || {};
+    check("failed send keeps comment chip, error and retry action",
+      snap.review_comment_calls.length === 1 &&
+      /投递失败/.test(q('[data-comment-status="failed"]').textContent) &&
+      !!q("[data-er-comment-retry]"));
+    check("feedback payload carries file, line range, code and Worker context",
+      failedCall.file === "q.txt" &&
+      Number(failedCall.lineEnd) >= Number(failedCall.line) &&
+      /newline first/.test(failedCall.lineContent || "") &&
+      /queued feedback/.test(failedCall.lineContent || "") &&
+      /FAIL_ONCE/.test(failedCall.body || "") &&
+      failedCall.target === "disp-q" &&
+      failedCall.dispatchId === "disp-q" &&
+      failedCall.orchestrationRunId === "run-ui" &&
+      failedCall.mode === "immediate",
+      JSON.stringify(failedCall));
+
+    const sendsBefore = snap.comment_send_calls.length;
+    click("[data-er-comment-retry]");
+    check("retry immediately re-enters busy state",
+      q(".er-comment-send").disabled &&
+      q(".er-comment-send").getAttribute("aria-busy") === "true" &&
+      /发送中/.test(q(".er-comment-send").textContent));
+    const retryBusy = q(".er-comment-send");
+    if (retryBusy && !retryBusy.disabled) retryBusy.click();
+    await waitFor("comment reply receipt", function () {
+      return q('[data-comment-status="replied"]') &&
+        /已回复/.test(q('[data-comment-status="replied"]').textContent) &&
+        /已按行内评论修复并补充回归/.test(q("#sessDiffPane").textContent);
+    }, 5000);
+    snap = await state();
+    check("retry delivers once and displays Worker reply summary",
+      snap.comment_send_calls.length === sendsBefore + 1 &&
+      snap.comment_send_calls[snap.comment_send_calls.length - 1].commentId ===
+      snap.review_comments["cr-q"][0].id);
+
+    click(rowWith("review target"));
+    await waitFor("composer reopened", function () { return !!q("#erCommentBody"); }, 3000);
+    setValue(q("#erCommentMode"), "queue", "change");
+    setValue(q("#erCommentBody"), "QUEUE_ONLY", "input");
+    const reviewBefore = (await state()).review_comment_calls.length;
+    click("[data-er-comment-send]");
+    const secondBusy = q(".er-comment-send");
+    if (secondBusy && !secondBusy.disabled) secondBusy.click();
+    await waitFor("queued comment chip", function () {
+      return qa('[data-comment-status="queued"]').some(function (row) {
+        return /QUEUE_ONLY/.test(row.textContent);
+      });
+    }, 5000);
+    snap = await state();
+    check("duplicate click while sending creates a single queued comment",
+      snap.review_comment_calls.length === reviewBefore + 1 &&
+      /排队中/.test(qa('[data-comment-status="queued"]').find(function (row) {
+        return /QUEUE_ONLY/.test(row.textContent);
+      }).textContent));
+
+    click(rowWith("newline first"));
+    await waitFor("composer for coordinator", function () { return !!q("#erCommentTarget"); }, 3000);
+    setValue(q("#erCommentTarget"), "coordinator", "change");
+    setValue(q("#erCommentMode"), "queue", "change");
+    setValue(q("#erCommentBody"), "COORD_NOTE", "input");
+    click("[data-er-comment-send]");
+    await waitFor("coordinator comment chip", function () {
+      return qa("[data-er-comment-chip]").some(function (row) {
+        return /COORD_NOTE/.test(row.textContent) &&
+          /排队中/.test(row.textContent);
+      });
+    }, 5000);
+    snap = await state();
+    const coordCall = snap.review_comment_calls[snap.review_comment_calls.length - 1];
+    check("inline comment can target coordinator instead of Worker",
+      coordCall.target === "coordinator" &&
+      coordCall.targetType === "coordinator" &&
+      coordCall.dispatchId === "");
+    check("1440px diff workspace stays within viewport",
+      doc().documentElement.scrollWidth <= 1441 &&
+      q("#sessDiffPane").getBoundingClientRect().right <= 1441);
+  }
+  frame.addEventListener("load", function () {
+    frame.contentWindow.addEventListener("error", function (event) {
+      lines.push("PAGE ERROR  " + (event.message || "unknown"));
+      failed += 1;
+      render();
+    });
+    setTimeout(function () {
+      run().catch(function (err) {
+        check("uncaught browser exception", false, (err && err.stack) || String(err));
+      });
+    }, 80);
+  }, { once: true });
+  frame.src = "/work.html?run=run-ui";
+})();
+</script></body></html>'''
+
+
+def mobile_diff_driver_html():
+    return r'''<!doctype html>
+<html><head><meta charset="utf-8"><title>AO mobile diff layout check</title>
+<style>
+body{margin:14px;background:#111;color:#ddd;font:12px/1.5 ui-monospace,Menlo,monospace}
+iframe{position:fixed;left:-5000px;top:0;width:390px;height:844px;border:0}
+pre{white-space:pre-wrap}
+</style></head>
+<body data-result="running"><pre id="out">running...</pre><iframe id="f"></iframe>
+<script>
+(function () {
+  "use strict";
+  const frame = document.getElementById("f");
+  const out = document.getElementById("out");
+  const lines = [];
+  let failed = 0;
+  function check(name, ok, detail) {
+    lines.push((ok ? "PASS" : "FAIL") + "  " + name + (detail ? "  " + detail : ""));
+    if (!ok) failed += 1;
+    render();
+  }
+  function render() {
+    out.textContent = lines.join("\n") + "\n\n" + (failed ? "FAILED: " + failed : "ALL CHECKS PASS");
+    document.body.dataset.result = failed ? "fail" : "pass";
+    document.title = failed ? "FAIL" : "PASS";
+  }
+  function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  async function waitFor(label, test, timeout) {
+    const end = Date.now() + (timeout || 8000);
+    while (Date.now() < end) {
+      try { if (test()) return; } catch (err) {}
+      await wait(30);
+    }
+    throw new Error("timeout " + label);
+  }
+  function doc() { return frame.contentWindow.document; }
+  function q(selector) { return doc().querySelector(selector); }
+  function qa(selector) { return Array.from(doc().querySelectorAll(selector)); }
+  async function run() {
+    await waitFor("session loaded", function () {
+      return q("#sessRunPermission") && !q("#sessRunPermission").hidden;
+    }, 12000);
+    check("390px has a visible right-panel toggle",
+      q("#sessMobileRightToggle") &&
+      frame.contentWindow.getComputedStyle(q("#sessMobileRightToggle")).display !== "none");
+    const closedRect = q(".sess-right").getBoundingClientRect();
+    check("right panel starts off-canvas on mobile",
+      closedRect.left >= 389, "left=" + closedRect.left);
+    q("#sessMobileRightToggle").click();
+    await waitFor("mobile drawer open", function () {
+      return q(".sess-right").classList.contains("is-mobile-open") &&
+        q("#sessMobileRightToggle").getAttribute("aria-expanded") === "true";
+    }, 3000);
+    await wait(260);
+    const openRect = q(".sess-right").getBoundingClientRect();
+    check("mobile drawer fits inside 390px viewport",
+      openRect.left >= -1 && openRect.right <= 391 && openRect.width <= 391,
+      JSON.stringify({ left: openRect.left, right: openRect.right, width: openRect.width }));
+    q('[data-rtab="changes"]').click();
+    await waitFor("mobile diff pane", function () {
+      return !q("#sessDiffPane").hidden && qa("[data-er-diff-row]").length >= 5;
+    }, 6000);
+    const paneRect = q("#sessDiffPane").getBoundingClientRect();
+    check("mobile diff pane stays within viewport",
+      paneRect.left >= -1 && paneRect.right <= 391 &&
+      doc().documentElement.scrollWidth <= 391,
+      JSON.stringify({ left: paneRect.left, right: paneRect.right,
+                       scroll: doc().documentElement.scrollWidth }));
+    const row = qa("[data-er-diff-row]").find(function (item) {
+      return /newline first/.test(item.textContent);
+    });
+    row.click();
+    await waitFor("mobile composer", function () { return !!q("#erCommentComposer"); }, 3000);
+    const composerRect = q("#erCommentComposer").getBoundingClientRect();
+    const sendRect = q(".er-comment-send").getBoundingClientRect();
+    const areaRect = q("#erCommentBody").getBoundingClientRect();
+    check("mobile comment composer and controls do not clip or overlap",
+      composerRect.left >= -1 && composerRect.right <= 391 &&
+      composerRect.top >= -1 && composerRect.bottom <= 845 &&
+      sendRect.right <= 391 && areaRect.right <= 391 &&
+      areaRect.bottom <= sendRect.top + 1,
+      JSON.stringify({ composer: composerRect.right, send: sendRect.right,
+                       composerBottom: composerRect.bottom,
+                       areaBottom: areaRect.bottom, sendTop: sendRect.top }));
+    const overflow = qa("#sessDiffPane button, #sessDiffPane input, #sessDiffPane select, #sessDiffPane textarea")
+      .filter(function (el) {
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && (rect.left < -1 || rect.right > 391);
+      });
+    check("mobile visible controls remain inside the drawer",
+      overflow.length === 0, "overflow=" + overflow.length);
+  }
+  frame.addEventListener("load", function () {
+    frame.contentWindow.addEventListener("error", function (event) {
+      lines.push("PAGE ERROR  " + (event.message || "unknown"));
+      failed += 1;
+      render();
+    });
+    setTimeout(function () {
+      run().catch(function (err) {
+        check("uncaught browser exception", false, (err && err.stack) || String(err));
+      });
+    }, 80);
+  }, { once: true });
+  frame.src = "/work.html?run=run-ui";
+})();
+</script></body></html>'''
+
+
+P27_Q_DIFF = (
+    "diff --git a/q.txt b/q.txt\n"
+    "index 1111111..2222222 100644\n"
+    "--- a/q.txt\n"
+    "+++ b/q.txt\n"
+    "@@ -1,3 +1,5 @@\n"
+    " gray\n"
+    "-oldline\n"
+    "+newline first\n"
+    "+queued feedback\n"
+    "+review target\n"
+    "+review follow-up\n"
+)
+P27_WS_DIFF = (
+    "diff --git a/ws.txt b/ws.txt\n"
+    "index 3333333..4444444 100644\n"
+    "--- a/ws.txt\n"
+    "+++ b/ws.txt\n"
+    "@@ -1 +1 @@\n"
+    "-alpha = 1\n"
+    "+alpha  =  1\n"
+)
+P27_BRANCH_DIFF = (
+    "diff --git a/branch.txt b/branch.txt\n"
+    "index 5555555..6666666 100644\n"
+    "--- a/branch.txt\n"
+    "+++ b/branch.txt\n"
+    "@@ -1 +1 @@\n"
+    "-base\n"
+    "+branch only\n"
+)
+P27_COMMIT_DIFF = (
+    "diff --git a/q.txt b/q.txt\n"
+    "index 1111111..7777777 100644\n"
+    "--- a/q.txt\n"
+    "+++ b/q.txt\n"
+    "@@ -1 +1 @@\n"
+    "-gray\n"
+    "+commit reviewed line\n"
+)
+P27_COMMITS = [{
+    "sha": "abc1234def567890abc1234def567890abc12345",
+    "shortSha": "abc1234",
+    "subject": "Fix review target",
+    "author": "Codex",
+    "date": "2026-12-15T02:00:00+08:00",
+    "additions": 1,
+    "deletions": 1,
+    "files": [{"path": "q.txt", "additions": 1, "deletions": 1}],
+}]
+
+
+def p27_diff_payload(run_id, scope="turn", commit="", ignore_whitespace=False):
+    if scope == "commits":
+        depth = P27_COMMITS if run_id == "cr-q" else []
+        return {
+            "ok": True, "runId": run_id, "scope": "commits",
+            "diff": "", "diffStat": "", "stats": {"files": []},
+            "commits": [dict(row) for row in depth],
+            "commit": None, "ignoreWhitespace": ignore_whitespace,
+        }
+    if scope == "commit":
+        return {
+            "ok": True, "runId": run_id, "scope": "commit",
+            "diff": P27_COMMIT_DIFF if run_id == "cr-q" else "",
+            "diffStat": "1 files changed, +1 -1",
+            "stats": {"files": [{"path": "q.txt", "additions": 1, "deletions": 1}]},
+            "commits": [], "commit": dict(P27_COMMITS[0]),
+            "ignoreWhitespace": ignore_whitespace,
+        }
+    if run_id != "cr-q":
+        diff = ("diff --git a/child.txt b/child.txt\n"
+                "--- a/child.txt\n+++ b/child.txt\n"
+                "@@ -1 +1 @@\n-child\n+child updated\n")
+        return {
+            "ok": True, "runId": run_id, "scope": scope,
+            "diff": diff, "diffStat": "1 files changed, +1 -1",
+            "stats": {"files": []}, "commits": [], "commit": None,
+            "ignoreWhitespace": ignore_whitespace,
+        }
+    if scope == "branch":
+        diff = P27_BRANCH_DIFF
+    else:
+        diff = P27_Q_DIFF + ("" if ignore_whitespace else P27_WS_DIFF)
+    return {
+        "ok": True, "runId": run_id, "scope": scope,
+        "diff": diff,
+        "diffStat": "2 files changed, +4 -2" if not ignore_whitespace
+        else "1 files changed, +4 -1",
+        "stats": {"files": []}, "commits": [], "commit": None,
+        "ignoreWhitespace": ignore_whitespace,
+    }
+
+
 class SessionUiMockHandler(SimpleHTTPRequestHandler):
     """Temporary same-origin static + API fixture for real-browser UI checks."""
 
@@ -1016,7 +1494,10 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _html(self, raw):
         body = raw.encode("utf-8")
@@ -1025,7 +1506,10 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _body(self):
         size = int(self.headers.get("Content-Length") or 0)
@@ -1066,6 +1550,12 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
         if path == "/__driver.html":
             self._html(browser_driver_html())
             return
+        if path == "/__diff_driver.html":
+            self._html(diff_browser_driver_html())
+            return
+        if path == "/__mobile_driver.html":
+            self._html(mobile_diff_driver_html())
+            return
         if path == "/__state":
             state = self._state()
             self._json({
@@ -1078,6 +1568,16 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
                 "edit_calls": list(state.get("edit_calls") or []),
                 "cancel_calls": list(state.get("cancel_calls") or []),
                 "send_now_calls": list(state.get("send_now_calls") or []),
+                "diff_calls": list(state.get("diff_calls") or []),
+                "review_comment_calls": list(
+                    state.get("review_comment_calls") or []),
+                "comment_send_calls": list(
+                    state.get("comment_send_calls") or []),
+                "review_comments": {
+                    key: [dict(row) for row in value]
+                    for key, value in (
+                        state.get("review_comments") or {}).items()
+                },
             })
             return
         if path == "/code/workspaces":
@@ -1102,6 +1602,43 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
             run_id = path.split("/")[3]
             self._json(self._transcript(run_id))
             return
+        code_parts = path.split("/")
+        if (len(code_parts) == 5 and code_parts[2] == "runs" and
+                code_parts[4] in ("diff", "commits", "comments")):
+            run_id = code_parts[3]
+            state = self._state()
+            if code_parts[4] == "comments":
+                comments = list(
+                    (state.get("review_comments") or {}).get(run_id) or [])
+                self._json({
+                    "ok": True, "runId": run_id, "comments": comments,
+                })
+                return
+            if code_parts[4] == "commits":
+                self._json({
+                    "ok": True, "runId": run_id,
+                    "commits": [dict(row) for row in P27_COMMITS]
+                    if run_id == "cr-q" else [],
+                    "baseCommit": "base-sha", "head": "head-sha",
+                })
+                return
+            query = parse_qs(urlparse(self.path).query)
+            scope = (query.get("scope") or ["turn"])[0]
+            commit = (query.get("commit") or [""])[0]
+            ignore_ws = (query.get("ignoreWhitespace") or ["0"])[0] in (
+                "1", "true", "yes")
+            state.setdefault("diff_calls", []).append({
+                "runId": run_id, "scope": scope, "commit": commit,
+                "ignoreWhitespace": "1" if ignore_ws else "0",
+            })
+            time.sleep(0.04)
+            payload = p27_diff_payload(
+                run_id, scope=scope, commit=commit,
+                ignore_whitespace=ignore_ws)
+            payload["reviewComments"] = list(
+                (state.get("review_comments") or {}).get(run_id) or [])
+            self._json(payload)
+            return
         if path.startswith("/code/runs/") and path.endswith("/files"):
             self._json({"tree": {"entries": []}})
             return
@@ -1109,7 +1646,12 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
             run_id = path.split("/")[3]
             time.sleep(0.08)
             state = self._state()
-            self._json({"run": dict(state["code_runs"].get(run_id, {"id": run_id}))})
+            run = dict(state["code_runs"].get(run_id, {"id": run_id}))
+            run["reviewComments"] = [
+                dict(row) for row in
+                (state.get("review_comments") or {}).get(run_id, [])
+            ]
+            self._json({"run": run})
             return
         if path == "/work.html":
             raw = read_work_html()
@@ -1270,6 +1812,223 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
                 "pushConfirmedAt": "2026-12-15T01:02:00Z",
             })
             self._json({"ok": True, "run": dict(run)})
+            return
+        parts = path.split("/")
+        if (len(parts) == 5 and parts[2] == "runs" and
+                parts[4] == "comments"):
+            run_id = parts[3]
+            state.setdefault("review_comment_calls", []).append(dict(body))
+            time.sleep(0.22)
+            comments = state.setdefault("review_comments", {}).setdefault(
+                run_id, [])
+            request_id = body.get("requestId") or ""
+            existing = next(
+                (row for row in comments
+                 if request_id and row.get("requestId") == request_id),
+                None)
+            if existing and existing.get("deliveryStatus") != "failed":
+                self._json({
+                    "ok": True, "replayed": True, "comment": dict(existing),
+                    "run": {"id": run_id, "reviewComments": [dict(r) for r in comments]},
+                    "delivery": {"replayed": True},
+                }, 200)
+                return
+            target = body.get("target") or "coordinator"
+            target_type = body.get("targetType") or (
+                "coordinator" if target == "coordinator" else "worker")
+            mode = body.get("mode") or "immediate"
+            comment = {
+                "id": "rc-mock-" + str(len(comments) + 1),
+                "file": body.get("file") or "",
+                "line": int(body.get("line") or 0),
+                "lineEnd": int(body.get("lineEnd") or body.get("line") or 0),
+                "side": body.get("side") or "new",
+                "body": body.get("body") or "",
+                "lineContent": body.get("lineContent") or "",
+                "scope": body.get("scope") or "turn",
+                "commit": body.get("commit") or "",
+                "orchestrationRunId": body.get("orchestrationRunId") or "",
+                "dispatchId": body.get("dispatchId") or "",
+                "target": target,
+                "targetType": target_type,
+                "mode": mode,
+                "requestId": request_id,
+                "deliveryStatus": "failed",
+                "deliveryAction": "",
+                "messageId": "",
+                "deliveredToDispatchId": "",
+                "replyStatus": "",
+                "replySummary": "",
+                "error": "",
+                "createdAt": "2026-12-15T02:10:00Z",
+                "updatedAt": "2026-12-15T02:10:00Z",
+            }
+            if "FAIL_ONCE" in str(body.get("body") or "") and not state.get(
+                    "p27_failed_once"):
+                state["p27_failed_once"] = True
+                comment["error"] = "Worker 暂时不可用"
+                comment["replyStatus"] = "failed"
+                comments.append(comment)
+                self._json({
+                    "ok": False, "error": "Worker 暂时不可用",
+                    "code": "worker_unavailable",
+                    "comment": dict(comment),
+                    "run": {"id": run_id, "reviewComments": [
+                        dict(row) for row in comments]},
+                }, 502)
+                return
+            message_id = "qmsg-review-" + comment["id"]
+            comment["messageId"] = message_id
+            if mode == "interrupt" and target_type == "worker":
+                worker_id = "disp-review-followup"
+                if not any(row.get("id") == worker_id
+                           for row in state.get("workers") or []):
+                    state.setdefault("workers", []).append({
+                        "id": worker_id,
+                        "taskId": "task-review-followup",
+                        "agentName": "Codex Q",
+                        "status": "completed",
+                        "codeRunId": "",
+                        "branch": "",
+                        "summary": "已按行内评论修复并补充回归",
+                        "events": [{
+                            "kind": "text",
+                            "text": "已按行内评论修复并补充回归",
+                        }],
+                    })
+                comment["deliveryStatus"] = "delivered"
+                comment["deliveryAction"] = "followup"
+                comment["deliveredToDispatchId"] = worker_id
+                comment["replyStatus"] = "replied"
+                comment["replySummary"] = "已按行内评论修复并补充回归"
+                state.setdefault("queue", []).append({
+                    "id": message_id, "runId": "run-ui", "target": target,
+                    "targetType": "worker", "targetLabel": "Codex Q",
+                    "mode": mode, "status": "delivered", "order": 90,
+                    "text": "行内审阅评论", "requestId": request_id,
+                    "deliveryAction": "followup",
+                    "deliveredToDispatchId": worker_id,
+                    "createdAt": "2026-12-15T02:10:00Z",
+                    "updatedAt": "2026-12-15T02:10:05Z",
+                    "error": "",
+                })
+                comments.append(comment)
+                self._json({
+                    "ok": True, "comment": dict(comment),
+                    "run": {"id": run_id, "reviewComments": [
+                        dict(row) for row in comments]},
+                    "delivery": {
+                        "action": "followup", "status": "delivered",
+                        "target": target, "mode": mode,
+                        "messageId": message_id,
+                        "deliveredToDispatchId": worker_id,
+                    },
+                }, 201)
+                return
+            comment["deliveryStatus"] = "queued"
+            comment["deliveryAction"] = "queued"
+            comment["replyStatus"] = "pending"
+            state.setdefault("queue", []).append({
+                "id": message_id, "runId": "run-ui", "target": target,
+                "targetType": target_type,
+                "targetLabel": "coordinator" if target_type == "coordinator"
+                else "Codex Q",
+                "mode": mode, "status": "queued", "order": 91,
+                "text": "行内审阅评论", "requestId": request_id,
+                "deliveryAction": "queued",
+                "deliveredToDispatchId": "",
+                "createdAt": "2026-12-15T02:10:00Z",
+                "updatedAt": "2026-12-15T02:10:00Z",
+                "error": "",
+            })
+            comments.append(comment)
+            self._json({
+                "ok": True, "comment": dict(comment),
+                "run": {"id": run_id, "reviewComments": [
+                    dict(row) for row in comments]},
+                "delivery": {
+                    "action": "queued", "status": "queued",
+                    "target": target, "mode": mode,
+                    "messageId": message_id,
+                    "deliveredToDispatchId": "",
+                },
+            }, 202)
+            return
+        if (len(parts) == 7 and parts[2] == "runs" and
+                parts[4] == "comments" and parts[6] == "send"):
+            run_id, comment_id = parts[3], parts[5]
+            state.setdefault("comment_send_calls", []).append({
+                "runId": run_id, "commentId": comment_id, "body": dict(body),
+            })
+            time.sleep(0.22)
+            comments = state.setdefault("review_comments", {}).setdefault(
+                run_id, [])
+            comment = next(
+                (row for row in comments if row.get("id") == comment_id),
+                None)
+            if not comment:
+                self._json({"error": "comment not found",
+                            "code": "not_found"}, 404)
+                return
+            if comment.get("deliveryStatus") in (
+                    "queued", "delivering", "delivered"):
+                self._json({
+                    "ok": True, "replayed": True, "comment": dict(comment),
+                    "run": {"id": run_id, "reviewComments": [
+                        dict(row) for row in comments]},
+                    "delivery": {"replayed": True},
+                }, 200)
+                return
+            worker_id = "disp-review-followup"
+            if not any(row.get("id") == worker_id
+                       for row in state.get("workers") or []):
+                state.setdefault("workers", []).append({
+                    "id": worker_id,
+                    "taskId": "task-review-followup",
+                    "agentName": "Codex Q",
+                    "status": "completed",
+                    "codeRunId": "",
+                    "branch": "",
+                    "summary": "已按行内评论修复并补充回归",
+                    "events": [{
+                        "kind": "text",
+                        "text": "已按行内评论修复并补充回归",
+                    }],
+                })
+            message_id = "qmsg-review-followup-" + comment_id
+            comment.update({
+                "deliveryStatus": "delivered",
+                "deliveryAction": "followup",
+                "messageId": message_id,
+                "deliveredToDispatchId": worker_id,
+                "replyStatus": "replied",
+                "replySummary": "已按行内评论修复并补充回归",
+                "error": "",
+                "updatedAt": "2026-12-15T02:10:10Z",
+            })
+            state.setdefault("queue", []).append({
+                "id": message_id, "runId": "run-ui",
+                "target": body.get("target") or comment.get("target"),
+                "targetType": "worker", "targetLabel": "Codex Q",
+                "mode": body.get("mode") or comment.get("mode") or "immediate",
+                "status": "delivered", "order": 92,
+                "text": "行内审阅评论", "requestId": body.get("requestId") or "",
+                "deliveryAction": "followup",
+                "deliveredToDispatchId": worker_id,
+                "createdAt": "2026-12-15T02:10:10Z",
+                "updatedAt": "2026-12-15T02:10:12Z",
+                "error": "",
+            })
+            self._json({
+                "ok": True, "comment": dict(comment),
+                "run": {"id": run_id, "reviewComments": [
+                    dict(row) for row in comments]},
+                "delivery": {
+                    "action": "followup", "status": "delivered",
+                    "messageId": message_id,
+                    "deliveredToDispatchId": worker_id,
+                },
+            }, 201)
             return
         self._json({"error": "not found"}, 404)
 
@@ -2351,6 +3110,73 @@ class SessionUiTest(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, html)
+
+    def test_diff_scope_review_comment_whitespace_and_find_contract(self):
+        html = read_work_html()
+        for needle in (
+            'id="sessDiffPane"', 'id="sessMobileRightToggle"',
+            'id="sessMobileRightBackdrop"', 'id="sessMobileRightClose"',
+            '["turn", "本轮改动"]', '["uncommitted", "未提交"]',
+            '["branch", "分支"]', '["commits", "Commits"]',
+            "data-er-diff-scope", "/diff?", "ignoreWhitespace=1",
+            "scope=commit", "commit=", "diffKey",
+            "data-er-diff-row", "data-er-diff-whitespace",
+            'id="erDiffFind"', "data-er-diff-find-prev",
+            "data-er-diff-find-next", "无结果", "er-diff-hit",
+            "event.shiftKey", "buildSelection", "lineContent",
+            "data-er-comment-open", "data-er-comment-send",
+            "data-er-comment-retry", "erCommentTarget", "erCommentMode",
+            "/comments", "/send", "orchestrationRunId", "dispatchId",
+            "请先在 diff 中选择要评论的代码行", "评论内容不能为空",
+            "发送中…", "排队中", "已投递", "已回复", "投递失败",
+            "data-er-push-run", "er-changes-active",
+            "@media (max-width: 920px)",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, html)
+        self.assertNotIn('src="diff.html"', html)
+        self.assertIn('id="sessFiles"', html)
+        self.assertIn("data-er-push-run", html)
+
+    def test_real_browser_diff_scope_review_and_find_flow(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), SessionUiMockHandler)
+        server.ui_state = browser_fixture_state()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = "http://127.0.0.1:%d/__diff_driver.html" % server.server_address[1]
+            dom = render_with_browser(url, wait_ms=26000)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+        if not dom.strip():
+            self.skipTest("headless browser unavailable in this environment")
+        match = re.search(r'<pre id="out">(.*?)</pre>', dom, re.S)
+        self.assertIsNotNone(match, "browser driver output missing")
+        report = html.unescape(match.group(1))
+        self.assertIn('data-result="pass"', dom, report)
+        self.assertIn("ALL CHECKS PASS", report, report)
+
+    def test_real_browser_mobile_diff_layout(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), SessionUiMockHandler)
+        server.ui_state = browser_fixture_state()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = "http://127.0.0.1:%d/__mobile_driver.html" % server.server_address[1]
+            dom = render_with_browser(url, wait_ms=22000)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+        if not dom.strip():
+            self.skipTest("headless browser unavailable in this environment")
+        match = re.search(r'<pre id="out">(.*?)</pre>', dom, re.S)
+        self.assertIsNotNone(match, "browser driver output missing")
+        report = html.unescape(match.group(1))
+        self.assertIn('data-result="pass"', dom, report)
+        self.assertIn("ALL CHECKS PASS", report, report)
 
     def test_real_browser_permission_gate_and_push_flow(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), SessionUiMockHandler)

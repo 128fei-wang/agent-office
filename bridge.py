@@ -2380,6 +2380,395 @@ def _code_run_history_response(run_id, query="", cursor=0, limit=20,
     return result
 
 
+def _review_queue_row(orchestration_run_id, comment, queue_rows=None):
+    if not ORCHESTRATION or not orchestration_run_id:
+        return None
+    if queue_rows is None:
+        try:
+            queue_rows = ORCHESTRATION.list_queue(orchestration_run_id)
+        except Exception:
+            return None
+    message_id = str((comment or {}).get("messageId") or "")
+    request_id = str((comment or {}).get("requestId") or "")
+    if message_id:
+        by_id = next(
+            (row for row in queue_rows if row.get("id") == message_id), None)
+        if by_id:
+            return by_id
+    if request_id:
+        return next(
+            (row for row in queue_rows
+             if row.get("requestId") == request_id), None)
+    return None
+
+
+def _review_comment_receipt(comment, queue_rows=None):
+    """Derive durable delivery/reply receipt fields from orchestration state."""
+    fields = {}
+    orchestration_run_id = str(
+        (comment or {}).get("orchestrationRunId") or "")
+    if not ORCHESTRATION or not orchestration_run_id:
+        return fields
+    row = _review_queue_row(
+        orchestration_run_id, comment, queue_rows=queue_rows)
+    if row:
+        status = str(row.get("status") or "")
+        if status in ("queued", "delivering", "delivered", "failed",
+                      "cancelled"):
+            fields["deliveryStatus"] = status
+        if row.get("id"):
+            fields["messageId"] = str(row.get("id") or "")
+        if row.get("deliveryAction"):
+            fields["deliveryAction"] = str(row.get("deliveryAction") or "")
+        delivered_to = str(row.get("deliveredToDispatchId") or "")
+        if delivered_to:
+            fields["deliveredToDispatchId"] = delivered_to
+            dispatch = ORCHESTRATION._dispatch(delivered_to)
+            if dispatch:
+                dispatch_status = str(dispatch.get("status") or "")
+                if dispatch_status == "completed":
+                    fields["replyStatus"] = "replied"
+                    summary = (
+                        dispatch.get("summary") or
+                        dispatch.get("workerSummary") or "")
+                    if not summary:
+                        try:
+                            events = _worker_events(dispatch)
+                            summary = "\n".join(
+                                str(event.get("text") or "")
+                                for event in events
+                                if event.get("kind") == "text")
+                        except Exception:
+                            summary = ""
+                    fields["replySummary"] = (
+                        str(summary or "Worker 已完成续作处理").strip()[:600])
+                    fields["error"] = ""
+                elif dispatch_status in ("failed", "stopped"):
+                    fields["replyStatus"] = "failed"
+                    fields["error"] = str(
+                        dispatch.get("error") or
+                        dispatch.get("failReason") or
+                        "Worker continuation did not complete")[:1000]
+                elif dispatch_status in (
+                        "queued", "starting", "running", "waiting_approval"):
+                    fields["replyStatus"] = "pending"
+        if status == "failed":
+            fields["deliveryStatus"] = "failed"
+            fields["replyStatus"] = "failed"
+            fields["error"] = str(
+                row.get("error") or row.get("deliveryError") or
+                "review delivery failed")[:1000]
+        elif status == "cancelled":
+            fields["replyStatus"] = ""
+        elif status == "queued":
+            fields["replyStatus"] = "pending"
+            fields["error"] = ""
+        elif status == "delivered" and not delivered_to:
+            if str((comment or {}).get("targetType") or "") == "coordinator":
+                created_at = str((comment or {}).get("createdAt") or "")
+                reply_text = ""
+                try:
+                    messages = ORCHESTRATION.list_messages(
+                        orchestration_run_id)
+                    for message in reversed(messages):
+                        if (message.get("type") in ("coordinator", "assistant") and
+                                str(message.get("createdAt") or "") > created_at and
+                                str(message.get("body") or "").strip()):
+                            reply_text = str(message.get("body") or "").strip()
+                            break
+                except Exception:
+                    reply_text = ""
+                if reply_text:
+                    fields["replyStatus"] = "replied"
+                    fields["replySummary"] = reply_text[:600]
+                    fields["error"] = ""
+                else:
+                    fields["replyStatus"] = "pending"
+    return fields
+
+
+def _decorate_review_comments(run_id, comments, queue_rows=None):
+    out = []
+    if not ORCHESTRATION:
+        return [dict(comment) for comment in (comments or [])
+                if isinstance(comment, dict)]
+    for raw in (comments or []):
+        if not isinstance(raw, dict):
+            continue
+        comment = dict(raw)
+        fields = _review_comment_receipt(comment, queue_rows=queue_rows)
+        changed = any(comment.get(key) != value
+                      for key, value in fields.items())
+        if fields and changed and run_id and comment.get("id"):
+            try:
+                comment = CODE_WORKSPACES.update_comment(
+                    run_id, comment["id"], fields)
+            except Exception:
+                comment.update(fields)
+        elif changed:
+            comment.update(fields)
+        out.append(comment)
+    return out
+
+
+def _decorate_code_run_comments(run):
+    if not isinstance(run, dict) or not ORCHESTRATION:
+        return run
+    run = dict(run)
+    run["reviewComments"] = _decorate_review_comments(
+        run.get("id") or "", run.get("reviewComments") or [])
+    return run
+
+
+def _review_line_content(run, comment):
+    content = str(comment.get("lineContent") or "")
+    if content:
+        return content[:4000]
+    if comment.get("side") == "old":
+        return ""
+    worktree = Path(str((run or {}).get("worktree") or ""))
+    rel = str(comment.get("file") or "")
+    if not rel or not worktree.is_dir():
+        return ""
+    target = (worktree / rel).resolve()
+    try:
+        target.relative_to(worktree.resolve())
+    except (OSError, ValueError):
+        return ""
+    try:
+        lines = target.read_text("utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    start = max(1, int(comment.get("line") or 1))
+    end = max(start, int(comment.get("lineEnd") or start))
+    selected = []
+    for number in range(start, min(end, start + 199) + 1):
+        if number <= len(lines):
+            selected.append("%d | %s" % (number, lines[number - 1]))
+    return "\n".join(selected)[:4000]
+
+
+def _review_feedback_text(run, comment):
+    line = int(comment.get("line") or 0)
+    line_end = int(comment.get("lineEnd") or line)
+    location = "%s:%s" % (comment.get("file") or "", line)
+    if line_end and line_end != line:
+        location += "-%s" % line_end
+    scope_labels = {
+        "turn": "本轮改动",
+        "uncommitted": "未提交",
+        "branch": "分支",
+        "commit": "Commit",
+    }
+    scope_label = scope_labels.get(
+        str(comment.get("scope") or "turn"), str(comment.get("scope") or ""))
+    if comment.get("commit"):
+        scope_label += " " + str(comment.get("commit") or "")[:12]
+    line_content = _review_line_content(run, comment)
+    parts = [
+        "行内审阅评论",
+        "Code Run: " + str((run or {}).get("id") or ""),
+        "审阅范围: " + scope_label,
+        "文件: " + str(comment.get("file") or ""),
+        "行号: " + (
+            "%s-%s" % (line, line_end) if line_end != line else str(line)),
+        "侧: " + ("删除前 (old)" if comment.get("side") == "old"
+                 else "当前/新增 (new)"),
+    ]
+    if line_content:
+        parts.extend(["所选行内容:", "\n".join(
+            "  " + row for row in line_content.splitlines()[:200])])
+    parts.extend([
+        "评论上下文:",
+        str(comment.get("body") or ""),
+        "请根据以上行内评论修改当前 worktree；完成后说明改动与验证。",
+    ])
+    return "\n".join(parts)[:10000]
+
+
+def _review_orchestration_run_id(run, body):
+    body = body if isinstance(body, dict) else {}
+    explicit = _text(
+        body.get("orchestrationRunId") or body.get("runId"), 80)
+    if explicit:
+        return explicit
+    dispatch_id = _text(body.get("dispatchId"), 80)
+    if dispatch_id and ORCHESTRATION:
+        dispatch = ORCHESTRATION._dispatch(dispatch_id)
+        if dispatch and dispatch.get("runId"):
+            return str(dispatch.get("runId") or "")
+    if ORCHESTRATION and run:
+        for dispatch in ORCHESTRATION._all_dispatches():
+            if dispatch.get("codeRunId") == run.get("id"):
+                return str(dispatch.get("runId") or "")
+    return ""
+
+
+def _review_delivery_target(orchestration_run_id, body):
+    body = body if isinstance(body, dict) else {}
+    dispatch_id = _text(body.get("dispatchId"), 80)
+    target = _text(body.get("target"), 80)
+    if target == "worker":
+        target = dispatch_id
+    if not target:
+        target = dispatch_id or "coordinator"
+    if target == "coordinator":
+        return "coordinator", "coordinator", ""
+    if not ORCHESTRATION:
+        raise code_workspace_module.CodeWorkspaceError(
+            "orchestration is not available",
+            "no_orchestration", 503)
+    dispatch = ORCHESTRATION._dispatch(target)
+    if not dispatch or dispatch.get("runId") != orchestration_run_id:
+        raise code_workspace_module.CodeWorkspaceError(
+            "target dispatch not found in this orchestration run",
+            "target_not_found", 404)
+    return target, "worker", str(dispatch.get("id") or "")
+
+
+def _review_delivery_receipt(comment, payload, code):
+    message = (
+        (payload or {}).get("message") or
+        (payload or {}).get("queueMessage") or {})
+    status = str(
+        message.get("status") or (payload or {}).get("status") or "")
+    if code >= 400:
+        status = "failed"
+    elif status not in ("queued", "delivering", "delivered", "failed",
+                        "cancelled"):
+        status = ("delivered" if (payload or {}).get("action") in
+                  ("followup", "steered", "immediate", "interrupted")
+                  else "queued")
+    return {
+        "deliveryStatus": status,
+        "messageId": str(message.get("id") or ""),
+        "deliveryAction": str(
+            (payload or {}).get("action") or
+            message.get("deliveryAction") or ""),
+        "deliveredToDispatchId": str(
+            ((payload or {}).get("dispatch") or {}).get("id") or
+            message.get("deliveredToDispatchId") or ""),
+        "error": str(
+            (payload or {}).get("error") or
+            message.get("error") or "")[:1000],
+        "sentAt": now_iso() if code < 400 else "",
+    }
+
+
+def _deliver_review_comment(run, comment, body=None, base_url=""):
+    """Send a persisted inline comment to a Worker or coordinator."""
+    body = body if isinstance(body, dict) else {}
+    comment_id = str(comment.get("id") or "")
+    if not CODE_WORKSPACES or not comment_id:
+        raise code_workspace_module.CodeWorkspaceError(
+            "review comment is unavailable", "bad_comment", 400)
+    orchestration_run_id = _review_orchestration_run_id(run, body)
+    if not orchestration_run_id or not ORCHESTRATION or not \
+            ORCHESTRATION._run(orchestration_run_id):
+        error = "orchestration run not found for this Worker"
+        updated = CODE_WORKSPACES.update_comment(
+            run["id"], comment_id,
+            {"deliveryStatus": "failed", "replyStatus": "failed",
+             "error": error})
+        return 409, {
+            "error": error, "code": "orchestration_run_not_found",
+            "comment": updated,
+            "run": CODE_WORKSPACES.get_run(run["id"]),
+        }
+    try:
+        target, target_type, dispatch_id = _review_delivery_target(
+            orchestration_run_id, body)
+    except code_workspace_module.CodeWorkspaceError as exc:
+        updated = CODE_WORKSPACES.update_comment(
+            run["id"], comment_id,
+            {"deliveryStatus": "failed", "replyStatus": "failed",
+             "error": str(exc)})
+        return exc.status, {
+            "error": str(exc), "code": exc.code,
+            "comment": updated, "run": CODE_WORKSPACES.get_run(run["id"]),
+        }
+    mode = _text(body.get("mode"), 20).lower() or "immediate"
+    if mode not in ("queue", "immediate", "interrupt"):
+        updated = CODE_WORKSPACES.update_comment(
+            run["id"], comment_id,
+            {"deliveryStatus": "failed", "replyStatus": "failed",
+             "error": "mode must be queue, immediate or interrupt"})
+        return 400, {
+            "error": "mode must be queue, immediate or interrupt",
+            "code": "bad_mode", "comment": updated,
+            "run": CODE_WORKSPACES.get_run(run["id"]),
+        }
+    attempt = int(comment.get("attempts") or 0) + 1
+    request_id = _text(body.get("requestId"), 160) or (
+        "review-%s-%s" % (comment_id, attempt))
+    feedback = _review_feedback_text(run, comment)
+    queue_body = {
+        "target": target,
+        "mode": mode,
+        "text": feedback,
+        "requestId": request_id,
+        "createdBy": "user",
+    }
+    if dispatch_id:
+        queue_body["dispatchId"] = dispatch_id
+    try:
+        code, payload = _send_orchestration_message(
+            orchestration_run_id, queue_body, base_url, created_by="user")
+    except Exception as exc:
+        code = 502
+        payload = {
+            "ok": False,
+            "error": str(exc)[:1000] or "review delivery failed",
+            "code": "review_delivery_failed",
+        }
+    receipt = _review_delivery_receipt(comment, payload, code)
+    receipt.update({
+        "orchestrationRunId": orchestration_run_id,
+        "dispatchId": dispatch_id,
+        "target": target,
+        "targetType": target_type,
+        "mode": mode,
+        "attempts": attempt,
+        "replyStatus": "failed" if code >= 400 else "pending",
+    })
+    try:
+        updated = CODE_WORKSPACES.update_comment(
+            run["id"], comment_id, receipt)
+    except Exception:
+        updated = dict(comment)
+        updated.update(receipt)
+    decorated = _decorate_review_comments(run["id"], [updated])
+    updated = decorated[0] if decorated else updated
+    refreshed_run = _decorate_code_run_comments(
+        CODE_WORKSPACES.get_run(run["id"]))
+    result = {
+        "ok": code < 400,
+        "comment": updated,
+        "run": refreshed_run,
+        "delivery": {
+            "action": str((payload or {}).get("action") or receipt.get("deliveryAction") or ""),
+            "status": updated.get("deliveryStatus") or receipt.get("deliveryStatus") or "",
+            "target": target,
+            "targetType": target_type,
+            "mode": mode,
+            "messageId": updated.get("messageId") or receipt.get("messageId") or "",
+            "deliveredToDispatchId": updated.get("deliveredToDispatchId") or "",
+            "dispatch": (payload or {}).get("dispatch") or None,
+            "task": (payload or {}).get("task") or None,
+            "replayed": bool((payload or {}).get("replayed") or
+                             (payload or {}).get("idempotent")),
+            "note": str((payload or {}).get("note") or ""),
+        },
+    }
+    if code >= 400:
+        result["error"] = str(
+            (payload or {}).get("error") or
+            (payload or {}).get("message") or "review delivery failed")
+        result["code"] = str(
+            (payload or {}).get("code") or "review_delivery_failed")
+    return code, result
+
+
 def _orchestration_secret_values(run_id):
     run = ORCHESTRATION._run(run_id) if ORCHESTRATION else None
     values = [str((run or {}).get("coordinatorToken") or "")]
@@ -10996,7 +11385,42 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 parts = path.split("/")
                 if len(parts) == 4 and parts[2] == "runs":
-                    self.send_json({"run": CODE_WORKSPACES.get_run(parts[3])})
+                    self.send_json({
+                        "run": _decorate_code_run_comments(
+                            CODE_WORKSPACES.get_run(parts[3]))
+                    })
+                    return
+                if (len(parts) == 5 and parts[2] == "runs" and
+                        parts[4] == "diff"):
+                    payload = CODE_WORKSPACES.get_diff(
+                        parts[3],
+                        scope=(qs.get("scope") or qs.get("range") or
+                               ["turn"])[0],
+                        commit=(qs.get("commit") or
+                                qs.get("commitSha") or [""])[0],
+                        ignore_whitespace=(
+                            qs.get("ignoreWhitespace") or
+                            qs.get("hideWhitespace") or ["0"])[0],
+                        limit=(qs.get("limit") or ["50"])[0])
+                    payload["reviewComments"] = _decorate_review_comments(
+                        parts[3], payload.get("reviewComments") or [])
+                    self.send_json(payload)
+                    return
+                if (len(parts) == 5 and parts[2] == "runs" and
+                        parts[4] == "commits"):
+                    listing = CODE_WORKSPACES.list_commits(
+                        parts[3], limit=(qs.get("limit") or ["50"])[0])
+                    self.send_json({"ok": True, **listing})
+                    return
+                if (len(parts) == 5 and parts[2] == "runs" and
+                        parts[4] == "comments"):
+                    comments = CODE_WORKSPACES.list_comments(parts[3])
+                    comments = _decorate_review_comments(
+                        parts[3], comments)
+                    self.send_json({
+                        "ok": True, "runId": parts[3],
+                        "comments": comments,
+                    })
                     return
                 if (len(parts) == 5 and parts[2] == "runs" and
                         parts[4] == "terminal"):
@@ -11072,6 +11496,54 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 return
             parts = [part for part in path.split("/") if part]
+            if (len(parts) == 6 and parts[1] == "runs" and
+                    parts[3] == "workers" and parts[5] in ("diff", "commits")):
+                if not CODE_WORKSPACES:
+                    self.send_json({
+                        "error": "Code Workspace is not available",
+                        "code": "no_code_workspace"}, 503)
+                    return
+                dispatch = ORCHESTRATION._dispatch(parts[4])
+                if not dispatch or dispatch.get("runId") != parts[2]:
+                    self.send_json({
+                        "error": "dispatch not found", "code": "not_found"},
+                        404)
+                    return
+                code_run_id = str(dispatch.get("codeRunId") or "")
+                if not code_run_id:
+                    self.send_json({
+                        "error": "worker has no code run yet",
+                        "code": "run_pending"}, 409)
+                    return
+                try:
+                    if parts[5] == "diff":
+                        payload = CODE_WORKSPACES.get_diff(
+                            code_run_id,
+                            scope=(qs.get("scope") or qs.get("range") or
+                                   ["turn"])[0],
+                            commit=(qs.get("commit") or
+                                    qs.get("commitSha") or [""])[0],
+                            ignore_whitespace=(
+                                qs.get("ignoreWhitespace") or
+                                qs.get("hideWhitespace") or ["0"])[0],
+                            limit=(qs.get("limit") or ["50"])[0])
+                        payload["reviewComments"] = _decorate_review_comments(
+                            code_run_id, payload.get("reviewComments") or [])
+                    else:
+                        listing = CODE_WORKSPACES.list_commits(
+                            code_run_id,
+                            limit=(qs.get("limit") or ["50"])[0])
+                        payload = {"ok": True, **listing}
+                    payload.update({
+                        "dispatchId": dispatch.get("id") or "",
+                        "taskId": dispatch.get("taskId") or "",
+                        "codeRunId": code_run_id,
+                    })
+                    self.send_json(payload)
+                except code_workspace_module.CodeWorkspaceError as exc:
+                    self.send_json({
+                        "error": str(exc), "code": exc.code}, exc.status)
+                return
             if len(parts) == 3 and parts[1] == "runs":
                 include_diff = str((qs.get("diff") or [""])[0]).lower() in (
                     "1", "true", "yes")
@@ -11767,7 +12239,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/":
                 self.send_json({
                     "service": "agent-office-bridge",
-                    "endpoints": ["/health", "/update/check", "/update/status", "/update/apply", "/update/rollback", "/update/manual/token", "/update/manual", "/execution/capabilities", "/missions", "/missions/overview", "/missions/agents", "/missions/<id>", "/missions/<id>/discuss", "/missions/<id>/autorun", "/missions/<id>/autorun/stop", "/missions/<id>/budget", "/missions/<id>/tasks/<taskId>/run", "/missions/<id>/tasks/<taskId>/verify", "/missions/<id>/tasks/<taskId>/run-tests", "/missions/<id>/evidence", "/missions/<id>/evidence/bundle", "/missions/<id>/evidence/verify", "/mission-tasks", "/mission-tasks/<id>", "/conversations", "/conversations/search", "/conversations/<id>/messages", "/conversations/<id>/messages/<messageId>", "/conversations/<id>/messages/<messageId>/react", "/approvals", "/approvals/<id>/resolve", "/files", "/files/<id>", "/files/<id>/raw", "/files/<id>/vision", "/missions/stream", "/mcp", "/company", "/rooms", "/messages", "/stream", "/agents", "/providers", "/assignments", "/assignments/<id>", "/events?since=N", "/pair/code", "/pairs", "/pair/<code>/claim", "/providers/<id>/configure", "/providers/<id>/connect", "/providers/<id>/test", "/providers/<id>/run", "/agents/<id>/signing-key", "/runs/<id>/merge", "/runs/<id>/kill", "/code/workspaces", "/code/runs", "/code/runs/<id>", "/code/runs/<id>/commit", "/code/runs/<id>/push", "/code/runs/<id>/pr", "/code/runs/<id>/stop", "/demo/start", "/demo/stop"],
+                    "endpoints": ["/health", "/update/check", "/update/status", "/update/apply", "/update/rollback", "/update/manual/token", "/update/manual", "/execution/capabilities", "/missions", "/missions/overview", "/missions/agents", "/missions/<id>", "/missions/<id>/discuss", "/missions/<id>/autorun", "/missions/<id>/autorun/stop", "/missions/<id>/budget", "/missions/<id>/tasks/<taskId>/run", "/missions/<id>/tasks/<taskId>/verify", "/missions/<id>/tasks/<taskId>/run-tests", "/missions/<id>/evidence", "/missions/<id>/evidence/bundle", "/missions/<id>/evidence/verify", "/mission-tasks", "/mission-tasks/<id>", "/conversations", "/conversations/search", "/conversations/<id>/messages", "/conversations/<id>/messages/<messageId>", "/conversations/<id>/messages/<messageId>/react", "/approvals", "/approvals/<id>/resolve", "/files", "/files/<id>", "/files/<id>/raw", "/files/<id>/vision", "/missions/stream", "/mcp", "/company", "/rooms", "/messages", "/stream", "/agents", "/providers", "/assignments", "/assignments/<id>", "/events?since=N", "/pair/code", "/pairs", "/pair/<code>/claim", "/providers/<id>/configure", "/providers/<id>/connect", "/providers/<id>/test", "/providers/<id>/run", "/agents/<id>/signing-key", "/runs/<id>/merge", "/runs/<id>/kill", "/code/workspaces", "/code/runs", "/code/runs/<id>", "/code/runs/<id>/diff", "/code/runs/<id>/commits", "/code/runs/<id>/comments", "/code/runs/<id>/comments/<commentId>/send", "/code/runs/<id>/commit", "/code/runs/<id>/push", "/code/runs/<id>/pr", "/code/runs/<id>/stop", "/orchestration/runs/<id>/workers/<dispatchId>/diff", "/orchestration/runs/<id>/workers/<dispatchId>/commits", "/demo/start", "/demo/stop"],
                 })
                 return
         self.send_json({"error": "not found"}, 404)
@@ -11923,11 +12395,38 @@ class Handler(BaseHTTPRequestHandler):
                                 "code": "no_code_workspace"}, 503)
                 return
             parts = path.split("/")
-            if len(parts) != 5:
-                self.send_json({"error": "not found"}, 404)
-                return
-            run_id, action = parts[3], parts[4]
             try:
+                if (len(parts) == 7 and parts[2] == "runs" and
+                        parts[4] == "comments" and parts[6] == "send"):
+                    run_id = parts[3]
+                    comment_id = parts[5]
+                    run = CODE_WORKSPACES.get_run(run_id)
+                    comment = CODE_WORKSPACES.get_comment(run_id, comment_id)
+                    if not comment:
+                        self.send_json({
+                            "error": "comment not found",
+                            "code": "not_found"}, 404)
+                        return
+                    if comment.get("deliveryStatus") in (
+                            "queued", "delivering", "delivered") or \
+                            comment.get("replyStatus") == "replied":
+                        decorated = _decorate_review_comments(
+                            run_id, [comment])
+                        self.send_json({
+                            "ok": True, "replayed": True,
+                            "comment": decorated[0] if decorated else comment,
+                            "run": _decorate_code_run_comments(run),
+                            "delivery": {"replayed": True},
+                        }, 200)
+                        return
+                    status, payload = _deliver_review_comment(
+                        run, comment, body, self.base_url())
+                    self.send_json(payload, status)
+                    return
+                if len(parts) != 5:
+                    self.send_json({"error": "not found"}, 404)
+                    return
+                run_id, action = parts[3], parts[4]
                 run = CODE_WORKSPACES.get_run(run_id)
                 if action == "merge-to-base":
                     status, payload = merge_code_run_to_base(run_id)
@@ -11968,8 +12467,46 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"ok": True, **result})
                     return
                 if action == "comments":
-                    result = CODE_WORKSPACES.add_comment(run_id, body)
-                    self.send_json({"ok": True, "run": result}, 201)
+                    record = CODE_WORKSPACES.add_comment_record(run_id, body)
+                    comment = record["comment"]
+                    send_requested = str(body.get("send") or "").strip().lower() in (
+                        "1", "true", "yes", "on")
+                    if send_requested:
+                        if record.get("replayed"):
+                            if comment.get("deliveryStatus") in (
+                                    "draft", "failed"):
+                                self.send_json({
+                                    "ok": False,
+                                    "replayed": True,
+                                    "error": comment.get("error") or
+                                    "review delivery previously failed",
+                                    "code": "review_delivery_failed",
+                                    "comment": comment,
+                                    "run": _decorate_code_run_comments(
+                                        record["run"]),
+                                }, 409)
+                                return
+                            decorated = _decorate_review_comments(
+                                run_id, [comment])
+                            self.send_json({
+                                "ok": True, "replayed": True,
+                                "comment": decorated[0] if decorated else comment,
+                                "run": _decorate_code_run_comments(
+                                    record["run"]),
+                                "delivery": {"replayed": True},
+                            }, 200)
+                            return
+                        status, payload = _deliver_review_comment(
+                            run, comment, body, self.base_url())
+                        payload["replayed"] = bool(record.get("replayed"))
+                        self.send_json(payload, status)
+                        return
+                    decorated = _decorate_review_comments(run_id, [comment])
+                    self.send_json({
+                        "ok": True,
+                        "run": _decorate_code_run_comments(record["run"]),
+                        "comment": decorated[0] if decorated else comment,
+                    }, 201)
                     return
                 if action == "continue":
                     try:

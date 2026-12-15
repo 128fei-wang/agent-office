@@ -17,6 +17,7 @@ All paths are local. No repository content is sent anywhere by this module.
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import os
@@ -178,6 +179,100 @@ def _text(value, limit=2000):
     return str(value or "").strip()[:limit]
 
 
+def _flag(value):
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+DIFF_SCOPES = ("turn", "uncommitted", "branch", "commit")
+DIFF_SCOPE_ALIASES = {
+    "turn": "turn",
+    "current": "turn",
+    "worker": "turn",
+    "session": "turn",
+    "本轮改动": "turn",
+    "uncommitted": "uncommitted",
+    "working": "uncommitted",
+    "working-tree": "uncommitted",
+    "dirty": "uncommitted",
+    "未提交": "uncommitted",
+    "branch": "branch",
+    "base": "branch",
+    "分支": "branch",
+    "commit": "commit",
+    "commits": "commits",
+    "log": "commits",
+}
+COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+REVIEW_TARGET_TYPES = ("worker", "coordinator")
+
+
+def _normalize_diff_scope(value):
+    raw = str(value or "turn").strip().lower()
+    scope = DIFF_SCOPE_ALIASES.get(raw)
+    if not scope:
+        raise CodeWorkspaceError(
+            "scope must be one of: turn, uncommitted, branch, commits, commit",
+            "bad_diff_scope", 400)
+    return scope
+
+
+def _safe_commit_sha(value):
+    sha = _text(value, 80)
+    if not COMMIT_SHA_RE.fullmatch(sha):
+        raise CodeWorkspaceError(
+            "commit must be a hexadecimal Git commit SHA",
+            "bad_commit", 400)
+    return sha
+
+
+def _diff_stats(diff):
+    """Return per-file and aggregate stats for a unified diff."""
+    files = []
+    current = None
+    for line in str(diff or "").splitlines():
+        if line.startswith("diff --git "):
+            current = {"path": "", "additions": 0, "deletions": 0}
+            files.append(current)
+            rest = line[len("diff --git "):].strip()
+            match = re.match(r'^"a/(.*?)" "b/(.*?)"$', rest)
+            if not match:
+                match = re.match(r"^a/(.+?) b/(.+)$", rest)
+            if match:
+                current["path"] = match.group(2) or match.group(1)
+            elif " b/" in rest:
+                current["path"] = rest.split(" b/", 1)[1]
+            continue
+        if current is None:
+            continue
+        if line.startswith("+++ "):
+            path = line[4:].strip()
+            if path.startswith("b/"):
+                path = path[2:]
+            if path and path != "/dev/null":
+                current["path"] = path.strip('"')
+            continue
+        if line.startswith(("--- ", "@@ ", "index ", "new file ", "deleted file ",
+                            "similarity ", "rename ", "Binary files ")):
+            continue
+        if line.startswith("+"):
+            current["additions"] += 1
+        elif line.startswith("-"):
+            current["deletions"] += 1
+    additions = sum(row["additions"] for row in files)
+    deletions = sum(row["deletions"] for row in files)
+    text = ("%d files changed, +%d -%d" % (len(files), additions, deletions)
+            if files else "")
+    return {
+        "files": files,
+        "filesChanged": len(files),
+        "additions": additions,
+        "deletions": deletions,
+        "text": text,
+    }
+
+
 def _safe_ref(value):
     ref = _text(value, 200)
     if not ref:
@@ -285,9 +380,19 @@ def _compose_prompt(prompt, feedback="", comments=None, limit=12000):
         body = str(comment.get("body") or "")
         if not body:
             continue
-        notes.append("- %s:%s (%s): %s" % (
-            _text(comment.get("file"), 300), comment.get("line") or 0,
-            "old" if comment.get("side") == "old" else "new", body))
+        start = comment.get("line") if isinstance(comment.get("line"), int) else 0
+        end = (comment.get("lineEnd")
+               if isinstance(comment.get("lineEnd"), int) else start)
+        location = "%s:%s" % (_text(comment.get("file"), 300), start)
+        if end and end != start:
+            location += "-%s" % end
+        note = "- %s (%s): %s" % (
+            location, "old" if comment.get("side") == "old" else "new", body)
+        line_content = str(comment.get("lineContent") or "")
+        if line_content:
+            note += "\n  所选代码：\n" + "\n".join(
+                "  " + row for row in line_content.splitlines()[:40])
+        notes.append(note)
     tail = ""
     if feedback:
         tail += "\n\nReview feedback:\n" + feedback
@@ -1688,6 +1793,304 @@ class CodeWorkspaceStore:
                 return True
         return False
 
+    # ------------------------------------------------------- diff review data
+
+    @staticmethod
+    def _git_diff_text(worktree, args, ignore_whitespace=False):
+        cmd = ["git", "-C", str(worktree), "diff", "--no-ext-diff",
+               "--no-color"]
+        if ignore_whitespace:
+            cmd.append("--ignore-all-space")
+        cmd.extend(args)
+        result = subprocess.run(cmd, capture_output=True, text=True,
+                                timeout=45)
+        return result.stdout if result.returncode in (0, 1) else ""
+
+    def _untracked_diff(self, worktree):
+        listed = self._git(
+            worktree, "ls-files", "--others", "--exclude-standard", "-z")
+        if listed.returncode != 0 or not listed.stdout:
+            return ""
+        chunks = []
+        count = 0
+        for rel in [row for row in listed.stdout.split("\x00") if row][:100]:
+            if count >= 50:
+                break
+            path = Path(worktree) / rel
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                continue
+            if len(raw) > 1000000 or b"\x00" in raw:
+                continue
+            try:
+                content = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            body = "".join(
+                line + "\n" for line in difflib.unified_diff(
+                    [], content.splitlines(), fromfile="/dev/null",
+                    tofile="b/" + rel, lineterm=""))
+            if body:
+                chunks.append(
+                    "diff --git a/%s b/%s\nnew file mode 100644\n%s" % (
+                        rel, rel, body))
+                count += 1
+        return "".join(chunks)
+
+    def _head_sha(self, worktree):
+        head = self._git(worktree, "rev-parse", "HEAD")
+        return head.stdout.strip() if head.returncode == 0 else ""
+
+    def _commit_patch(self, worktree, sha, ignore_whitespace=False):
+        parents = self._git(worktree, "rev-list", "--parents", "-n", "1", sha)
+        if parents.returncode != 0 or not parents.stdout.strip():
+            raise CodeWorkspaceError("commit not found", "commit_not_found", 404)
+        parts = parents.stdout.strip().split()
+        parent = parts[1] if len(parts) > 1 else ""
+        if parent:
+            return self._git_diff_text(
+                worktree, [parent, sha, "--"], ignore_whitespace)
+        cmd = ["git", "-C", str(worktree), "show", "--no-ext-diff",
+               "--no-color", "--format=", "--patch"]
+        if ignore_whitespace:
+            cmd.append("--ignore-all-space")
+        cmd.extend([sha, "--"])
+        result = subprocess.run(cmd, capture_output=True, text=True,
+                                timeout=45)
+        return result.stdout if result.returncode == 0 else ""
+
+    def _commit_meta(self, worktree, sha):
+        shown = self._git(
+            worktree, "show", "-s", "--format=%H%x00%h%x00%s%x00%an%x00%aI",
+            sha)
+        if shown.returncode != 0 or not shown.stdout.strip():
+            raise CodeWorkspaceError("commit not found", "commit_not_found", 404)
+        values = shown.stdout.strip().split("\x00")
+        if len(values) < 5:
+            raise CodeWorkspaceError("commit metadata unavailable",
+                                     "commit_not_found", 404)
+        numstat = self._git(
+            worktree, "diff-tree", "--root", "--no-commit-id", "--numstat",
+            "-r", sha)
+        files = []
+        additions = deletions = 0
+        for line in (numstat.stdout or "").splitlines():
+            cells = line.split("\t", 2)
+            if len(cells) != 3:
+                continue
+            adds = int(cells[0]) if cells[0].isdigit() else 0
+            dels = int(cells[1]) if cells[1].isdigit() else 0
+            additions += adds
+            deletions += dels
+            files.append({
+                "path": cells[2], "additions": adds, "deletions": dels,
+            })
+        return {
+            "sha": values[0],
+            "shortSha": values[1],
+            "subject": values[2],
+            "author": values[3],
+            "date": values[4],
+            "files": files,
+            "additions": additions,
+            "deletions": deletions,
+        }
+
+    def list_commits(self, run_id, limit=50):
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError("run not found", "not_found", 404)
+            folder_mode = (
+                run.get("projectMode") == "folder" or
+                run.get("worktreeMode") == "folder")
+            if folder_mode:
+                return {"runId": run_id, "commits": [],
+                        "baseCommit": "", "head": "",
+                        "reason": "folder projects do not have Git commits"}
+            worktree = Path(run.get("worktree") or "")
+            if not worktree.is_dir():
+                raise CodeWorkspaceError(
+                    "worktree is missing", "worktree_missing", 409)
+            head = self._head_sha(worktree)
+            base = str(run.get("baseCommit") or "").strip()
+            revision = ""
+            if base:
+                ancestor = self._git(
+                    worktree, "merge-base", "--is-ancestor", base, head)
+                if ancestor.returncode == 0:
+                    revision = "%s..%s" % (base, head)
+            try:
+                limit = max(1, min(100, int(limit or 50)))
+            except (TypeError, ValueError):
+                limit = 50
+            cmd = ["git", "-C", str(worktree), "log", "--no-merges",
+                   "--format=%H%x00%h%x00%s%x00%an%x00%aI", "-n",
+                   str(limit), revision or head, "--"]
+            logged = subprocess.run(cmd, capture_output=True, text=True,
+                                    timeout=30)
+            commits = []
+            if logged.returncode == 0:
+                for line in (logged.stdout or "").splitlines():
+                    values = line.split("\x00")
+                    if len(values) < 5:
+                        continue
+                    sha = values[0]
+                    if revision and base and sha == base:
+                        continue
+                    try:
+                        meta = self._commit_meta(worktree, sha)
+                    except CodeWorkspaceError:
+                        continue
+                    commits.append(meta)
+            return {
+                "runId": run_id,
+                "commits": commits,
+                "baseCommit": base,
+                "head": head,
+                "revision": revision,
+            }
+
+    def get_diff(self, run_id, scope="turn", commit="",
+                 ignore_whitespace=False, limit=50):
+        scope = _normalize_diff_scope(scope)
+        ignore_whitespace = _flag(ignore_whitespace)
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError("run not found", "not_found", 404)
+            changed = self._reconcile(run)
+            if changed:
+                self._save()
+            public = self._public_run(run)
+            folder_mode = (
+                run.get("projectMode") == "folder" or
+                run.get("worktreeMode") == "folder")
+            if folder_mode:
+                captured = ""
+                if run.get("runnerRunId"):
+                    captured = self._evidence(run["runnerRunId"], "diff")
+                diff = captured if scope == "turn" else ""
+                stats = _diff_stats(diff)
+                return {
+                    "ok": True, "runId": run_id, "scope": scope,
+                    "scopeLabel": {
+                        "turn": "本轮改动", "uncommitted": "未提交",
+                        "branch": "分支", "commit": "Commit",
+                        "commits": "Commits",
+                    }[scope],
+                    "branch": public.get("branch") or "",
+                    "baseBranch": public.get("baseBranch") or "",
+                    "baseCommit": public.get("baseCommit") or "",
+                    "head": "",
+                    "diff": diff[:300000],
+                    "diffStat": stats["text"],
+                    "stats": stats,
+                    "truncated": len(diff) > 300000,
+                    "ignoreWhitespace": ignore_whitespace,
+                    "commits": [],
+                    "commit": None,
+                    "reviewComments": list(public.get("reviewComments") or []),
+                    "combined": False,
+                    "note": "folder 项目按运行快照展示本轮改动",
+                }
+            worktree = Path(run.get("worktree") or "")
+            if not worktree.is_dir():
+                if (scope == "turn" and run.get("runnerRunId")):
+                    diff = self._evidence(run["runnerRunId"], "diff")
+                    stats = _diff_stats(diff)
+                    return {
+                        "ok": True, "runId": run_id, "scope": scope,
+                        "scopeLabel": "本轮改动",
+                        "branch": public.get("branch") or "",
+                        "baseBranch": public.get("baseBranch") or "",
+                        "baseCommit": public.get("baseCommit") or "",
+                        "head": "",
+                        "diff": diff[:300000],
+                        "diffStat": stats["text"],
+                        "stats": stats,
+                        "truncated": len(diff) > 300000,
+                        "ignoreWhitespace": ignore_whitespace,
+                        "commits": [], "commit": None,
+                        "reviewComments": list(public.get("reviewComments") or []),
+                        "combined": False,
+                        "note": "worktree 已不可用，展示 runner 采集的本轮 diff",
+                    }
+                raise CodeWorkspaceError(
+                    "worktree is missing", "worktree_missing", 409)
+            head = self._head_sha(worktree)
+            base = str(run.get("baseCommit") or "").strip()
+            commits = []
+            commit_meta = None
+            combined = False
+            if scope == "commits":
+                listing = self.list_commits(run_id, limit=limit)
+                commits = listing.get("commits") or []
+                diff = ""
+            elif scope == "commit":
+                resolved = _safe_commit_sha(commit)
+                verified = self._git(
+                    worktree, "rev-parse", "--verify", resolved + "^{commit}")
+                if verified.returncode != 0:
+                    raise CodeWorkspaceError(
+                        "commit not found", "commit_not_found", 404)
+                sha = verified.stdout.strip()
+                ancestor = self._git(
+                    worktree, "merge-base", "--is-ancestor", sha, head or sha)
+                if ancestor.returncode != 0:
+                    raise CodeWorkspaceError(
+                        "commit is not reachable from the worker branch",
+                        "commit_not_found", 404)
+                commit_meta = self._commit_meta(worktree, sha)
+                diff = self._commit_patch(worktree, sha, ignore_whitespace)
+            elif scope == "uncommitted":
+                tracked = self._git_diff_text(
+                    worktree, ["HEAD", "--"], ignore_whitespace)
+                untracked = self._untracked_diff(worktree)
+                diff = tracked + untracked
+                combined = bool(tracked and untracked)
+            elif scope == "branch":
+                if base and head:
+                    ancestor = self._git(
+                        worktree, "merge-base", "--is-ancestor", base, head)
+                    if ancestor.returncode == 0:
+                        diff = self._git_diff_text(
+                            worktree, [base, head, "--"], ignore_whitespace)
+                    else:
+                        diff = ""
+                else:
+                    diff = ""
+            else:
+                base_rev = base or head
+                tracked = self._git_diff_text(
+                    worktree, [base_rev, "--"], ignore_whitespace) if base_rev else ""
+                untracked = self._untracked_diff(worktree)
+                diff = tracked + untracked
+                combined = bool(tracked and untracked)
+            stats = _diff_stats(diff)
+            return {
+                "ok": True, "runId": run_id, "scope": scope,
+                "scopeLabel": {
+                    "turn": "本轮改动", "uncommitted": "未提交",
+                    "branch": "分支", "commit": "Commit",
+                    "commits": "Commits",
+                }[scope],
+                "branch": public.get("branch") or "",
+                "baseBranch": public.get("baseBranch") or "",
+                "baseCommit": base,
+                "head": head,
+                "diff": diff[:300000],
+                "diffStat": stats["text"],
+                "stats": stats,
+                "truncated": len(diff) > 300000,
+                "ignoreWhitespace": ignore_whitespace,
+                "commits": commits,
+                "commit": commit_meta,
+                "reviewComments": list(public.get("reviewComments") or []),
+                "combined": combined,
+            }
+
     def get_run(self, run_id):
         with self.lock:
             run = self._find_run(run_id)
@@ -1740,6 +2143,67 @@ class CodeWorkspaceStore:
             return value if isinstance(value, dict) else {}
         except ValueError:
             return {}
+
+    @staticmethod
+    def _public_comment(comment):
+        comment = comment if isinstance(comment, dict) else {}
+        try:
+            line = max(0, int(comment.get("line") or 0))
+        except (TypeError, ValueError):
+            line = 0
+        try:
+            line_end = max(line, int(comment.get("lineEnd") or line))
+        except (TypeError, ValueError):
+            line_end = line
+        mode = _text(comment.get("mode"), 20).lower()
+        if mode not in ("queue", "immediate", "interrupt"):
+            mode = "immediate"
+        delivery_status = _text(comment.get("deliveryStatus"), 24).lower()
+        if delivery_status not in (
+                "draft", "sending", "queued", "delivering", "delivered",
+                "failed", "cancelled"):
+            delivery_status = "draft"
+        reply_status = _text(comment.get("replyStatus"), 24).lower()
+        if reply_status not in ("", "pending", "replied", "failed"):
+            reply_status = ""
+        target_type = _text(comment.get("targetType"), 20).lower()
+        if target_type not in REVIEW_TARGET_TYPES:
+            target_type = "worker"
+        try:
+            attempts = max(0, int(comment.get("attempts") or 0))
+        except (TypeError, ValueError):
+            attempts = 0
+        return {
+            "id": _text(comment.get("id"), 80),
+            "file": _text(comment.get("file"), 500),
+            "line": line,
+            "lineEnd": line_end,
+            "side": "old" if comment.get("side") == "old" else "new",
+            "body": _text(comment.get("body"), 2000),
+            "lineContent": str(comment.get("lineContent") or "")[:4000],
+            "scope": _text(comment.get("scope"), 20) or "turn",
+            "commit": _text(comment.get("commit"), 80),
+            "createdAt": _text(comment.get("createdAt"), 80),
+            "updatedAt": _text(comment.get("updatedAt"), 80),
+            "orchestrationRunId": _text(
+                comment.get("orchestrationRunId"), 80),
+            "dispatchId": _text(comment.get("dispatchId"), 80),
+            "target": _text(comment.get("target"), 80) or "coordinator",
+            "targetType": target_type,
+            "mode": mode,
+            "requestId": _text(comment.get("requestId"), 160),
+            "deliveryStatus": delivery_status,
+            "messageId": _text(comment.get("messageId"), 80),
+            "deliveryAction": _text(comment.get("deliveryAction"), 80),
+            "deliveredToDispatchId": _text(
+                comment.get("deliveredToDispatchId"), 80),
+            "replyStatus": reply_status,
+            "replySummary": _text(comment.get("replySummary"), 600),
+            "error": _text(comment.get("error") or
+                           comment.get("deliveryError"), 1000),
+            "sentAt": _text(comment.get("sentAt"), 80),
+            "attempts": attempts,
+        }
 
     def _public_run(self, run):
         project_mode = (
@@ -1866,14 +2330,7 @@ class CodeWorkspaceStore:
             "continuedBy": run.get("continuedBy") or "",
             "continuedAt": run.get("continuedAt") or "",
             "reviewComments": [
-                {
-                    "id": comment.get("id") or "",
-                    "file": comment.get("file") or "",
-                    "line": comment.get("line") if isinstance(comment.get("line"), int) else 0,
-                    "side": "old" if comment.get("side") == "old" else "new",
-                    "body": comment.get("body") or "",
-                    "createdAt": comment.get("createdAt") or "",
-                }
+                self._public_comment(comment)
                 for comment in (run.get("reviewComments") or [])
                 if isinstance(comment, dict)
             ],
@@ -2074,8 +2531,8 @@ class CodeWorkspaceStore:
                     "checkpoint": snapshot.get("checkpointCommit") or "",
                     "handoff": handoff.compact(portable)}
 
-    def add_comment(self, run_id, body=None):
-        """Attach a line-anchored review comment to a Code Workspace run."""
+    def add_comment_record(self, run_id, body=None):
+        """Attach a line-anchored review comment and return delivery metadata."""
         body = body if isinstance(body, dict) else {}
         file_name = _text(body.get("file"), 500)
         if (not file_name or file_name.startswith(("/", "\\"))
@@ -2088,12 +2545,64 @@ class CodeWorkspaceStore:
             line = int(body.get("line"))
         except (TypeError, ValueError):
             line = -1
+        require_selection = (
+            _flag(body.get("send")) or _flag(body.get("requireSelection")) or
+            "lineEnd" in body)
+        if line == 0 and require_selection:
+            raise CodeWorkspaceError(
+                "select at least one diff line", "empty_selection", 400)
         if line < 0 or line > 1000000:
             raise CodeWorkspaceError("comment line is invalid", "bad_comment", 400)
+        try:
+            line_end = int(body.get("lineEnd") if body.get("lineEnd") is not None
+                           else line)
+        except (TypeError, ValueError):
+            line_end = -1
+        if line_end < line or line_end - line > 1000 or line_end > 1000000:
+            raise CodeWorkspaceError(
+                "comment line range is invalid", "bad_comment", 400)
         text = _text(body.get("body"), 2000)
         if not text:
             raise CodeWorkspaceError("comment body is required", "bad_comment", 400)
         side = "old" if str(body.get("side") or "") == "old" else "new"
+        line_content = str(body.get("lineContent") or "")[:4000]
+        raw_scope = _text(body.get("scope"), 20).lower()
+        if not raw_scope:
+            scope = "turn"
+        elif raw_scope == "commits":
+            scope = "commit"
+        else:
+            scope = _normalize_diff_scope(raw_scope)
+            if scope == "commits":
+                scope = "commit"
+        commit = _safe_commit_sha(body.get("commit")) if body.get("commit") else ""
+        target = _text(body.get("target"), 80)
+        target_type = _text(body.get("targetType"), 20).lower()
+        if not target:
+            target = _text(body.get("dispatchId"), 80)
+        if target == "worker":
+            target = _text(body.get("dispatchId"), 80)
+        if not target:
+            target = "coordinator"
+        if target == "coordinator" or target_type == "coordinator":
+            target = "coordinator"
+            target_type = "coordinator"
+        else:
+            target_type = "worker"
+        mode = _text(body.get("mode"), 20).lower()
+        if not mode:
+            mode = "immediate"
+        if mode not in ("queue", "immediate", "interrupt"):
+            raise CodeWorkspaceError(
+                "comment mode must be queue, immediate or interrupt",
+                "bad_mode", 400)
+        request_id = _text(
+            body.get("requestId") or body.get("idempotencyKey"), 160)
+        delivery_status = _text(body.get("deliveryStatus"), 24).lower()
+        if delivery_status not in (
+                "draft", "sending", "queued", "delivering", "delivered",
+                "failed", "cancelled"):
+            delivery_status = "draft"
         with self.lock:
             run = self._find_run(run_id)
             if not run:
@@ -2102,19 +2611,125 @@ class CodeWorkspaceStore:
             if not isinstance(comments, list):
                 comments = []
                 run["reviewComments"] = comments
+            if request_id:
+                existing = next(
+                    (comment for comment in comments
+                     if isinstance(comment, dict) and
+                     comment.get("requestId") == request_id), None)
+                if existing:
+                    return {
+                        "comment": self._public_comment(existing),
+                        "run": self._public_run(run),
+                        "replayed": True,
+                    }
             if len(comments) >= 100:
                 raise CodeWorkspaceError("too many review comments", "too_many_comments", 409)
-            comments.append({
+            now = _now()
+            comment = {
                 "id": "rc-" + uuid.uuid4().hex[:10],
                 "file": file_name,
                 "line": line,
+                "lineEnd": line_end,
                 "side": side,
                 "body": text,
-                "createdAt": _now(),
-            })
-            run["updatedAt"] = _now()
+                "lineContent": line_content,
+                "scope": scope,
+                "commit": commit,
+                "createdAt": now,
+                "updatedAt": now,
+                "orchestrationRunId": _text(
+                    body.get("orchestrationRunId") or body.get("runId"), 80),
+                "dispatchId": _text(body.get("dispatchId"), 80),
+                "target": target,
+                "targetType": target_type,
+                "mode": mode,
+                "requestId": request_id,
+                "deliveryStatus": delivery_status,
+                "messageId": "",
+                "deliveryAction": "",
+                "deliveredToDispatchId": "",
+                "replyStatus": "",
+                "replySummary": "",
+                "error": "",
+                "sentAt": "",
+                "attempts": 0,
+            }
+            comments.append(comment)
+            run["updatedAt"] = now
             self._save()
-            return self._public_run(run)
+            return {
+                "comment": self._public_comment(comment),
+                "run": self._public_run(run),
+                "replayed": False,
+            }
+
+    def add_comment(self, run_id, body=None):
+        """Backward-compatible add-comment API returning the public run."""
+        return self.add_comment_record(run_id, body)["run"]
+
+    def get_comment(self, run_id, comment_id):
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError("run not found", "not_found", 404)
+            comment = next(
+                (row for row in (run.get("reviewComments") or [])
+                 if isinstance(row, dict) and row.get("id") == comment_id),
+                None)
+            return self._public_comment(comment) if comment else None
+
+    def list_comments(self, run_id):
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError("run not found", "not_found", 404)
+            return [
+                self._public_comment(comment)
+                for comment in (run.get("reviewComments") or [])
+                if isinstance(comment, dict)
+            ]
+
+    def update_comment(self, run_id, comment_id, fields=None):
+        allowed = {
+            "deliveryStatus", "messageId", "deliveryAction",
+            "deliveredToDispatchId", "replyStatus", "replySummary",
+            "error", "sentAt", "orchestrationRunId", "dispatchId",
+            "target", "targetType", "mode", "attempts", "updatedAt",
+        }
+        fields = fields if isinstance(fields, dict) else {}
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError("run not found", "not_found", 404)
+            comment = next(
+                (row for row in (run.get("reviewComments") or [])
+                 if isinstance(row, dict) and row.get("id") == comment_id),
+                None)
+            if not comment:
+                raise CodeWorkspaceError("comment not found", "not_found", 404)
+            changed = False
+            for key, value in fields.items():
+                if key not in allowed:
+                    continue
+                if key == "attempts":
+                    try:
+                        value = max(0, int(value))
+                    except (TypeError, ValueError):
+                        continue
+                elif key in ("replySummary",):
+                    value = _text(value, 600)
+                elif key == "error":
+                    value = _text(value, 1000)
+                else:
+                    value = _text(value, 160 if key != "mode" else 20)
+                if comment.get(key) != value:
+                    comment[key] = value
+                    changed = True
+            if changed:
+                comment["updatedAt"] = _now()
+                run["updatedAt"] = _now()
+                self._save()
+            return self._public_comment(comment)
 
     def delete_comment(self, run_id, comment_id):
         with self.lock:

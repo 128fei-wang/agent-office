@@ -709,6 +709,355 @@
       padding: 0 10px 7px; color: var(--sess-text-2);
       font-size: 10.5px; overflow-wrap: anywhere;
     }
+    #sessMobileRightToggle,
+    #sessMobileRightClose { display: none; }
+    .sess-right-backdrop {
+      position: fixed; inset: 0; z-index: 74; border: 0; padding: 0;
+      background: rgba(20, 22, 28, .32);
+    }
+    .er-diff-pane {
+      flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column;
+      background: var(--sess-panel); overflow: hidden;
+    }
+    .er-diff-pane[hidden] { display: none !important; }
+    .sess-right.er-changes-active #sessFiles,
+    .sess-right.er-changes-active #sessFilePreview { display: none !important; }
+    .er-diff-worker-strip {
+      flex: none; display: flex; gap: 5px; overflow-x: auto; padding: 7px 8px 5px;
+      border-bottom: 1px solid var(--sess-border-soft); background: var(--sess-code-bg);
+    }
+    .er-dw-item {
+      flex: none; display: flex; align-items: stretch; max-width: 168px;
+      border: 1px solid var(--sess-border); border-radius: 7px;
+      background: var(--sess-panel); overflow: hidden;
+    }
+    .er-dw-item.is-selected {
+      border-color: rgba(10, 132, 255, .46);
+      box-shadow: 0 0 0 2px rgba(10, 132, 255, .1);
+    }
+    .er-dw-main {
+      min-width: 0; display: flex; flex-direction: column; align-items: flex-start;
+      gap: 1px; padding: 5px 7px; border: 0; background: transparent;
+      text-align: left; color: var(--sess-text);
+    }
+    .er-dw-main b {
+      max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font-size: 10.5px; font-weight: 650;
+    }
+    .er-dw-main span {
+      max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      color: var(--sess-muted); font-size: 9.5px;
+    }
+    .er-dw-push {
+      flex: none; width: 25px; border: 0; border-left: 1px solid var(--sess-border-soft);
+      background: transparent; color: var(--sess-blue); font-size: 12px;
+    }
+    .er-dw-push:hover { background: var(--sess-blue-soft); }
+    .er-diff-controls {
+      flex: none; display: flex; flex-direction: column; gap: 6px;
+      padding: 7px 8px; border-bottom: 1px solid var(--sess-border-soft);
+      background: var(--sess-panel);
+    }
+    .er-diff-scope-tabs {
+      display: flex; align-items: center; gap: 2px; padding: 2px;
+      border: 1px solid var(--sess-border); border-radius: 8px;
+      background: var(--sess-code-bg); min-width: 0;
+    }
+    .er-diff-scope-tabs button {
+      flex: 1 1 0; min-width: 0; height: 24px; padding: 0 4px;
+      border: 0; border-radius: 6px; background: transparent;
+      color: var(--sess-muted); font-size: 10px; font-weight: 600;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .er-diff-scope-tabs button[aria-selected="true"] {
+      background: var(--sess-panel); color: var(--sess-text);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
+    }
+    .er-diff-tools {
+      display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0;
+    }
+    .er-diff-find {
+      flex: 1 1 150px; min-width: 0; display: flex; align-items: center;
+      border: 1px solid var(--sess-border); border-radius: 7px;
+      background: var(--sess-bg); overflow: hidden;
+    }
+    .er-diff-find input {
+      flex: 1; min-width: 0; height: 26px; padding: 0 7px;
+      border: 0; outline: 0; background: transparent; color: var(--sess-text);
+      font-size: 10.5px;
+    }
+    .er-diff-find input:focus { box-shadow: inset 0 0 0 2px rgba(10, 132, 255, .15); }
+    .er-diff-find-count {
+      flex: none; min-width: 38px; padding: 0 4px; text-align: right;
+      color: var(--sess-muted); font: 9.5px var(--sess-mono); white-space: nowrap;
+    }
+    .er-diff-find-count[data-find-state="none"] {
+      color: var(--sess-red); font-family: var(--sess-sans); font-weight: 600;
+    }
+    .er-diff-find button {
+      flex: none; width: 22px; height: 26px; border: 0;
+      border-left: 1px solid var(--sess-border-soft);
+      background: transparent; color: var(--sess-muted); font-size: 10px;
+    }
+    .er-diff-find button:hover:not(:disabled) { color: var(--sess-blue); }
+    .er-diff-find button:disabled { opacity: .35; cursor: default; }
+    .er-diff-ws {
+      flex: none; display: inline-flex; align-items: center; gap: 4px;
+      color: var(--sess-text-2); font-size: 10px; white-space: nowrap;
+      cursor: pointer;
+    }
+    .er-diff-ws input { margin: 0; accent-color: var(--sess-blue); }
+    .er-diff-comment-open,
+    .er-diff-mini-btn,
+    .er-comment-btn {
+      flex: none; height: 27px; padding: 0 8px; border-radius: 7px;
+      border: 1px solid var(--sess-border); background: var(--sess-bg);
+      color: var(--sess-blue); font-size: 10.5px; font-weight: 650;
+    }
+    .er-diff-comment-open:hover,
+    .er-diff-mini-btn:hover,
+    .er-comment-btn:hover:not(:disabled) {
+      border-color: var(--sess-blue); background: var(--sess-blue-soft);
+    }
+    .er-diff-mini-btn { height: 24px; padding: 0 7px; font-size: 10px; }
+    .er-diff-status {
+      flex: none; padding: 5px 9px; border-bottom: 1px solid var(--sess-border-soft);
+      color: var(--sess-text-2); background: var(--sess-blue-soft);
+      font-size: 10.5px; line-height: 1.45; overflow-wrap: anywhere;
+    }
+    .er-diff-status.is-error {
+      background: rgba(217, 54, 54, .08); color: var(--sess-red);
+    }
+    .er-diff-status.is-loading { color: var(--sess-blue); font-weight: 600; }
+    .er-diff-body {
+      flex: 1 1 auto; min-height: 110px; overflow: auto;
+      background: var(--sess-panel);
+    }
+    .er-diff-empty {
+      padding: 20px 12px; color: var(--sess-muted); font-size: 11.5px;
+      text-align: center; line-height: 1.55;
+    }
+    .er-diff-commit-head {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      padding: 7px 9px; border-bottom: 1px solid var(--sess-border-soft);
+      background: var(--sess-code-bg);
+    }
+    .er-diff-commit-head code {
+      color: var(--sess-blue); font: 10px var(--sess-mono);
+    }
+    .er-diff-commit-head span {
+      min-width: 0; color: var(--sess-text-2); font-size: 10.5px;
+      overflow-wrap: anywhere;
+    }
+    .er-diff-commit-list { display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+    .er-diff-commit-item {
+      width: 100%; display: flex; flex-direction: column; align-items: flex-start;
+      gap: 3px; padding: 8px 9px; border: 1px solid var(--sess-border);
+      border-radius: 8px; background: var(--sess-bg); text-align: left;
+    }
+    .er-diff-commit-item:hover { border-color: var(--sess-blue); background: var(--sess-blue-soft); }
+    .er-diff-commit-item b { font-size: 11px; font-weight: 650; overflow-wrap: anywhere; }
+    .er-diff-commit-item span { color: var(--sess-muted); font-size: 9.5px; }
+    .er-diff-commit-item code { color: var(--sess-blue); font: 9.5px var(--sess-mono); }
+    .er-diff-file { border-bottom: 1px solid var(--sess-border); }
+    .er-diff-file-head {
+      position: sticky; top: 0; z-index: 2; display: flex; align-items: center;
+      gap: 8px; padding: 6px 8px; background: var(--sess-code-bg);
+      border-bottom: 1px solid var(--sess-border-soft);
+    }
+    .er-diff-file-head b {
+      flex: 1; min-width: 0; color: var(--sess-text); font: 600 10.5px var(--sess-mono);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .er-diff-file-head span {
+      flex: none; color: var(--sess-muted); font: 9.5px var(--sess-mono);
+    }
+    .er-diff-hunk {
+      padding: 3px 8px; background: var(--sess-blue-soft); color: var(--sess-blue);
+      font: 9.5px/1.45 var(--sess-mono); overflow: hidden; text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .er-diff-row {
+      display: grid;
+      grid-template-columns: 28px 28px 12px minmax(0, 1fr);
+      align-items: stretch; min-width: max-content; width: 100%;
+      border: 0; padding: 0; margin: 0; background: transparent;
+      color: var(--sess-text-2); text-align: left; cursor: text;
+      font: 10px/1.55 var(--sess-mono);
+    }
+    .er-diff-row:hover { background: rgba(10, 132, 255, .055); }
+    .er-diff-row:focus-visible { outline: 2px solid rgba(10, 132, 255, .55); outline-offset: -2px; }
+    .er-diff-row.type-add { background: rgba(31, 157, 85, .075); }
+    .er-diff-row.type-del { background: rgba(217, 54, 54, .075); }
+    .er-diff-row.is-selected {
+      background: rgba(10, 132, 255, .16);
+      box-shadow: inset 2px 0 0 var(--sess-blue);
+    }
+    .er-diff-row.is-comment-target {
+      background: rgba(180, 83, 9, .14);
+      box-shadow: inset 2px 0 0 var(--sess-amber);
+    }
+    .er-diff-no {
+      padding: 0 4px; text-align: right; color: var(--sess-muted);
+      user-select: none; border-right: 1px solid var(--sess-border-soft);
+    }
+    .er-diff-sign {
+      text-align: center; user-select: none; color: var(--sess-muted);
+    }
+    .er-diff-row.type-add .er-diff-sign,
+    .er-diff-row.type-add .er-diff-code { color: var(--sess-green); }
+    .er-diff-row.type-del .er-diff-sign,
+    .er-diff-row.type-del .er-diff-code { color: var(--sess-red); }
+    .er-diff-code {
+      padding: 0 8px 0 3px; white-space: pre; min-width: 0;
+      color: var(--sess-text-2);
+    }
+    .er-diff-hit {
+      padding: 0 1px; border-radius: 2px;
+      background: rgba(255, 196, 0, .38); color: inherit;
+    }
+    .er-diff-hit.is-current {
+      background: #ffb81c; color: #1d1d1f;
+      box-shadow: 0 0 0 1px rgba(180, 83, 9, .45);
+    }
+    .er-diff-annotation {
+      margin: 4px 7px 7px 40px; padding: 7px 8px;
+      border-left: 3px solid var(--sess-blue); border-radius: 6px;
+      background: var(--sess-blue-soft); min-width: 0;
+    }
+    .er-annotation-head,
+    .er-review-chip-head {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0;
+    }
+    .er-annotation-text,
+    .er-review-body {
+      color: var(--sess-text); font-size: 11px; line-height: 1.5;
+      white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    .er-annotation-text { margin-top: 3px; }
+    .er-review-status {
+      display: inline-flex; align-items: center; min-height: 19px; padding: 0 6px;
+      border-radius: 5px; border: 1px solid var(--sess-border);
+      background: var(--sess-panel); color: var(--sess-muted);
+      font-size: 9.5px; font-weight: 700; white-space: nowrap;
+    }
+    .er-review-status.is-sending,
+    .er-review-status.is-queued,
+    .er-review-status.is-delivering {
+      color: var(--sess-amber); background: var(--sess-amber-bg);
+      border-color: rgba(180, 83, 9, .28);
+    }
+    .er-review-status.is-delivered,
+    .er-review-status.is-replied {
+      color: var(--sess-green); background: rgba(31, 157, 85, .1);
+      border-color: rgba(31, 157, 85, .25);
+    }
+    .er-review-status.is-failed {
+      color: var(--sess-red); background: rgba(217, 54, 54, .09);
+      border-color: rgba(217, 54, 54, .25);
+    }
+    .er-review-meta {
+      margin-top: 4px; color: var(--sess-muted); font-size: 9.5px;
+      line-height: 1.45; overflow-wrap: anywhere;
+    }
+    .er-review-reply {
+      margin-top: 4px; padding: 5px 6px; border-radius: 5px;
+      background: var(--sess-panel); border: 1px solid var(--sess-border-soft);
+      color: var(--sess-text-2); font-size: 10px; line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+    .er-review-error {
+      margin-top: 4px; padding: 5px 6px; border-radius: 5px;
+      background: rgba(217, 54, 54, .08); color: var(--sess-red);
+      font-size: 10px; line-height: 1.45; overflow-wrap: anywhere;
+    }
+    .er-review-chip {
+      min-width: 0; padding: 7px 8px; border: 1px solid var(--sess-border);
+      border-radius: 7px; background: var(--sess-bg);
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .er-review-chip + .er-review-chip { margin-top: 6px; }
+    .er-review-chip.is-replied { border-color: rgba(31, 157, 85, .3); }
+    .er-review-chip.is-failed { border-color: rgba(217, 54, 54, .32); }
+    .er-review-loc {
+      padding: 0; border: 0; background: transparent; color: var(--sess-blue);
+      font: 650 10px var(--sess-mono); text-align: left; overflow-wrap: anywhere;
+    }
+    .er-review-log {
+      flex: none; max-height: 190px; overflow: auto; padding: 7px 8px 9px;
+      border-top: 1px solid var(--sess-border); background: var(--sess-code-bg);
+    }
+    .er-review-log-head {
+      display: flex; align-items: center; gap: 5px; margin-bottom: 6px;
+      color: var(--sess-muted); font-size: 10px; font-weight: 650;
+    }
+    .er-comment-composer {
+      flex: none; padding: 8px 8px 9px; border-top: 1px solid var(--sess-border);
+      background: var(--sess-panel); display: flex; flex-direction: column; gap: 6px;
+      max-height: 43vh; overflow: auto;
+    }
+    .er-comment-composer[aria-busy="true"] { background: var(--sess-code-bg); }
+    .er-comment-composer-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    }
+    .er-comment-composer-head b { font-size: 11px; }
+    .er-comment-anchor {
+      color: var(--sess-blue); font: 10px var(--sess-mono);
+      overflow-wrap: anywhere;
+    }
+    .er-comment-snippet {
+      margin: 0; padding: 6px 7px; max-height: 94px; overflow: auto;
+      border: 1px solid var(--sess-border-soft); border-radius: 6px;
+      background: var(--sess-code-bg); color: var(--sess-text-2);
+      font: 10px/1.45 var(--sess-mono); white-space: pre; overflow-wrap: normal;
+    }
+    .er-comment-composer textarea {
+      width: 100%; min-height: 62px; resize: vertical; padding: 7px 8px;
+      border: 1px solid var(--sess-border); border-radius: 7px;
+      background: var(--sess-bg); color: var(--sess-text);
+      font-size: 11.5px; line-height: 1.45; outline: 0;
+    }
+    .er-comment-composer textarea:focus {
+      border-color: var(--sess-blue); box-shadow: 0 0 0 3px rgba(10, 132, 255, .1);
+    }
+    .er-comment-send-row {
+      display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0;
+    }
+    .er-comment-send-row select {
+      min-width: 0; max-width: 130px; height: 27px; padding: 0 20px 0 7px;
+      border: 1px solid var(--sess-border); border-radius: 7px;
+      background: var(--sess-bg); color: var(--sess-text-2); font-size: 10px;
+    }
+    .er-comment-send {
+      margin-left: auto; height: 28px; padding: 0 11px; border: 0; border-radius: 7px;
+      background: var(--sess-blue); color: #fff; font-size: 10.5px; font-weight: 650;
+    }
+    .er-comment-send:disabled { opacity: .6; cursor: default; }
+    .er-comment-send[aria-busy="true"] { opacity: .76; cursor: wait; }
+    .er-comment-error,
+    .er-comment-notice {
+      margin: 0; padding: 5px 7px; border-radius: 6px;
+      font-size: 10.5px; line-height: 1.45; overflow-wrap: anywhere;
+    }
+    .er-comment-error {
+      background: rgba(217, 54, 54, .09); color: var(--sess-red);
+      border: 1px solid rgba(217, 54, 54, .22);
+    }
+    .er-comment-notice {
+      background: var(--sess-blue-soft); color: var(--sess-text-2);
+      border: 1px solid rgba(10, 132, 255, .2);
+    }
+    @media (max-width: 920px) {
+      #sessMobileRightToggle { display: inline-flex; }
+      #sessMobileRightClose { display: inline-flex; }
+      .sess-right {
+        display: flex; position: fixed; top: 0; right: 0; bottom: 0;
+        width: min(390px, 100vw); z-index: 75;
+        transform: translateX(105%);
+        box-shadow: -18px 0 50px rgba(0, 0, 0, .2);
+      }
+      .sess-right.is-mobile-open { transform: translateX(0); }
+    }
     @media (max-width: 680px) {
       #sessRunRouting { display: none; }
       .er-route-grid { grid-template-columns: 1fr; }
@@ -724,6 +1073,13 @@
       .er-history-search button { width: 100%; }
       .er-task-result-row { grid-template-columns: 1fr; gap: 2px; }
       .er-history-offset { margin-left: 0; }
+      .er-diff-row { grid-template-columns: 24px 24px 10px minmax(0, 1fr); font-size: 9.5px; }
+      .er-diff-code { padding-right: 5px; }
+      .er-diff-annotation { margin-left: 32px; }
+      .er-diff-find { flex-basis: 120px; }
+      .er-comment-send-row select { max-width: 112px; }
+      .er-comment-composer { max-height: 48vh; }
+      .er-review-log { max-height: 160px; }
     }
   </style>
 </head>
@@ -738,6 +1094,9 @@
       </div>
       <div class="sess-tabs" id="sessTabs" role="tablist" aria-label="当前会话"></div>
       <div class="sess-top-actions">
+        <button type="button" class="sess-icon-btn" id="sessMobileRightToggle"
+                title="文件与 Changes" aria-label="打开文件与 Changes"
+                aria-expanded="false">▤</button>
         <button type="button" class="sess-icon-btn" id="sessRefresh" title="刷新" aria-label="刷新">↻</button>
         <a class="sess-top-link" href="workbench.html" id="sessOpenWorkbench" title="Workbench">Workbench</a>
         <a class="sess-top-link" href="index.html" title="办公室">办公室</a>
@@ -849,6 +1208,8 @@
         <div class="sess-right-head">
           <b>资源管理器</b>
           <div class="sess-right-actions">
+            <button type="button" class="sess-icon-btn" id="sessMobileRightClose"
+                    title="关闭文件与 Changes" aria-label="关闭文件与 Changes">×</button>
             <button type="button" class="sess-icon-btn" id="sessFileRefresh" title="刷新文件" aria-label="刷新文件">↻</button>
           </div>
         </div>
@@ -870,6 +1231,7 @@
           </div>
           <pre id="sessFilePreviewBody"></pre>
         </div>
+        <div class="er-diff-pane" id="sessDiffPane" aria-label="Diff 审阅" hidden></div>
         <div class="sess-right-foot">
           <span id="sessFilesWorkerLabel">worktree 文件</span>
           <span class="sess-right-ic">⌕</span><span class="sess-right-ic">⛁</span><span class="sess-right-ic">⋯</span>
@@ -877,6 +1239,8 @@
       </aside>
     </div>
   </div>
+  <button type="button" class="sess-right-backdrop" id="sessMobileRightBackdrop"
+          aria-label="关闭右侧面板" hidden></button>
   <div class="sess-modal" id="sessNewModal" hidden>
     <div class="sess-modal-backdrop" data-sess-modal-close></div>
     <section class="sess-modal-card" role="dialog" aria-modal="true" aria-labelledby="sessNewTitle">
@@ -5213,5 +5577,1471 @@
   })();
   </script>
   <script src="src/session.js"></script>
+  <script id="sessDiffUiScript">
+  /* P2-7 UI enhancement: turn-level diff scopes, inline review comments, whitespace and find. */
+  (function () {
+    "use strict";
+
+    const $ = function (id) { return document.getElementById(id); };
+    const S = window.__agentOfficeSessionUi || (window.__agentOfficeSessionUi = {
+      transcript: null, codeRuns: {}
+    });
+    if (!S.codeRuns) S.codeRuns = {};
+
+    const SCOPE_LABELS = {
+      turn: "本轮改动",
+      uncommitted: "未提交",
+      branch: "分支",
+      commits: "Commits"
+    };
+    const WORKER_STATUS = {
+      queued: "排队", starting: "启动", running: "运行中",
+      completed: "已完成", failed: "失败", stopped: "已停止",
+      superseded: "已取代", waiting_approval: "待验收"
+    };
+    const MODE_LABELS = {
+      queue: "排队", immediate: "立即", interrupt: "打断"
+    };
+    const D = {
+      active: false,
+      lastRunId: "",
+      lastSig: "",
+      workerId: "",
+      scope: "turn",
+      commit: "",
+      ignoreWhitespace: false,
+      query: "",
+      matches: [],
+      matchesByRow: {},
+      matchIndex: 0,
+      diff: null,
+      diffKey: "",
+      diffLoading: false,
+      diffError: "",
+      diffToken: 0,
+      fetchingKey: "",
+      fetchPromise: null,
+      commitsCache: {},
+      commentsByRun: {},
+      selection: null,
+      composerOpen: false,
+      draft: "",
+      target: "worker",
+      mode: "immediate",
+      submitting: false,
+      pendingComment: null,
+      retryCommentId: "",
+      retryBody: "",
+      lastSubmitKey: "",
+      lastRequestId: "",
+      submitError: "",
+      submitNotice: "",
+      focusComposer: false,
+      jumpCommentId: "",
+      mobileOpen: false
+    };
+    window.__agentOfficeDiffUi = D;
+
+    function esc(value) {
+      return String(value == null ? "" : value)
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+
+    function text(value) {
+      return String(value == null ? "" : value).trim();
+    }
+
+    function currentRunId() {
+      const tr = S.transcript;
+      if (tr && tr.run && tr.run.id) return text(tr.run.id);
+      try {
+        const fromUrl = new URLSearchParams(window.location.search).get("run");
+        if (fromUrl) return fromUrl;
+      } catch (err) {}
+      const active = document.querySelector("#sessRuns .sess-run.active[data-run]");
+      return active ? text(active.getAttribute("data-run")) : "";
+    }
+
+    function currentTranscript() {
+      const tr = S.transcript;
+      const runId = currentRunId();
+      if (tr && tr.run && (!runId || text(tr.run.id) === runId)) return tr;
+      return null;
+    }
+
+    function availableWorkers(tr) {
+      return ((tr && tr.workers) || []).filter(function (worker) {
+        return worker && worker.codeRunId;
+      });
+    }
+
+    function selectedWorker() {
+      const workers = availableWorkers(currentTranscript());
+      if (!workers.length) return null;
+      return workers.find(function (worker) {
+        return worker.codeRunId === D.workerId;
+      }) || workers[0];
+    }
+
+    function scopeOf(comment) {
+      const scope = text(comment && comment.scope) || "turn";
+      return scope === "commits" ? "commit" : scope;
+    }
+
+    function sameScope(comment, scope, commit) {
+      if (scopeOf(comment) !== scope) return false;
+      if (scope !== "commit") return true;
+      const left = text(comment.commit);
+      const right = text(commit);
+      return !left || !right || left === right ||
+        left.indexOf(right) === 0 || right.indexOf(left) === 0;
+    }
+
+    function statusInfo(comment) {
+      const delivery = text(comment && comment.deliveryStatus) || "draft";
+      const reply = text(comment && comment.replyStatus);
+      if (delivery === "failed" || reply === "failed") {
+        return { key: "failed", label: "投递失败" };
+      }
+      if (reply === "replied") return { key: "replied", label: "已回复" };
+      if (delivery === "sending") return { key: "sending", label: "发送中…" };
+      if (delivery === "queued") return { key: "queued", label: "排队中" };
+      if (delivery === "delivering") return { key: "delivering", label: "投递中" };
+      if (delivery === "delivered") {
+        if (comment.targetType !== "coordinator" && reply === "pending") {
+          return { key: "delivered", label: "已投递 · 处理中" };
+        }
+        return { key: "delivered", label: "已投递" };
+      }
+      if (delivery === "cancelled") return { key: "cancelled", label: "已取消" };
+      return { key: "draft", label: "未发送" };
+    }
+
+    function applyLiveReceipt(raw) {
+      const comment = Object.assign({}, raw || {});
+      const tr = currentTranscript();
+      if (!tr || (!comment.messageId && !comment.requestId)) return comment;
+      const rows = (tr.queue || tr.messageQueue || []);
+      let row = comment.messageId
+        ? rows.find(function (item) { return item.id === comment.messageId; })
+        : null;
+      if (!row && comment.requestId) {
+        row = rows.find(function (item) {
+          return item.requestId === comment.requestId;
+        });
+      }
+      if (!row) return comment;
+      if (row.status) comment.deliveryStatus = row.status;
+      if (row.id) comment.messageId = row.id;
+      if (row.deliveryAction) comment.deliveryAction = row.deliveryAction;
+      if (row.error && row.status === "failed") comment.error = row.error;
+      const deliveredTo = text(row.deliveredToDispatchId);
+      if (!deliveredTo) {
+        if (row.status === "queued") comment.replyStatus = "pending";
+        return comment;
+      }
+      comment.deliveredToDispatchId = deliveredTo;
+      const worker = ((tr.workers || [])).find(function (item) {
+        return item.id === deliveredTo;
+      });
+      if (!worker) return comment;
+      if (worker.status === "completed") {
+        comment.replyStatus = "replied";
+        let summary = text(worker.summary);
+        if (!summary && Array.isArray(worker.events)) {
+          summary = worker.events.filter(function (event) {
+            return event && event.kind === "text";
+          }).map(function (event) { return text(event.text); })
+            .filter(Boolean).join("\n");
+        }
+        comment.replySummary = (summary || "Worker 已完成续作处理").slice(0, 600);
+        comment.error = "";
+      } else if (worker.status === "failed" || worker.status === "stopped") {
+        comment.replyStatus = "failed";
+        comment.error = text(worker.error) || "Worker 续作未完成";
+      } else {
+        comment.replyStatus = "pending";
+      }
+      return comment;
+    }
+
+    function commentsFor(runId) {
+      const merged = {};
+      function merge(list) {
+        (list || []).forEach(function (comment) {
+          if (!comment || !comment.id) return;
+          const previous = merged[comment.id];
+          if (!previous) {
+            merged[comment.id] = Object.assign({}, comment);
+            return;
+          }
+          const incomingStamp = String(comment.updatedAt || comment.createdAt || "");
+          const previousStamp = String(previous.updatedAt || previous.createdAt || "");
+          merged[comment.id] = incomingStamp >= previousStamp
+            ? Object.assign({}, previous, comment)
+            : Object.assign({}, comment, previous);
+        });
+      }
+      const codeRun = S.codeRuns && S.codeRuns[runId];
+      if (codeRun && Array.isArray(codeRun.reviewComments)) {
+        merge(codeRun.reviewComments);
+      }
+      merge(D.commentsByRun[runId] || []);
+      if (D.pendingComment && D.pendingComment.codeRunId === runId) {
+        merged[D.pendingComment.id] = D.pendingComment;
+      }
+      return Object.keys(merged).map(function (id) {
+        return applyLiveReceipt(merged[id]);
+      }).sort(function (a, b) {
+        return String(a.createdAt || "").localeCompare(String(b.createdAt || ""));
+      });
+    }
+
+    function upsertComment(runId, comment) {
+      if (!runId || !comment || !comment.id) return;
+      const rows = (D.commentsByRun[runId] || []).slice();
+      const index = rows.findIndex(function (row) { return row.id === comment.id; });
+      if (index >= 0) rows[index] = Object.assign({}, rows[index], comment);
+      else rows.push(Object.assign({}, comment));
+      D.commentsByRun[runId] = rows;
+    }
+
+    function receiptMeta(comment) {
+      const bits = [];
+      if (comment.targetType === "coordinator") bits.push("发给 协调者");
+      else bits.push("发给 Worker");
+      if (comment.mode) bits.push("方式 " + (MODE_LABELS[comment.mode] || comment.mode));
+      if (comment.deliveryAction) bits.push("回执 " + comment.deliveryAction);
+      if (comment.deliveredToDispatchId) {
+        bits.push("dispatch " + comment.deliveredToDispatchId);
+      }
+      if (comment.messageId) bits.push("消息 " + comment.messageId);
+      return bits.join(" · ");
+    }
+
+    function commentCardHTML(comment, inline) {
+      const info = statusInfo(comment);
+      const start = Number(comment.line || 0);
+      const end = Number(comment.lineEnd || start);
+      const location = text(comment.file) + ":" + start +
+        (end && end !== start ? "-" + end : "");
+      const locationTag = inline
+        ? '<code class="er-review-loc">' + esc(location) + '</code>'
+        : '<button type="button" class="er-review-loc" data-er-jump-comment="' +
+          esc(comment.id) + '" title="定位到评论行">' + esc(location) + '</button>';
+      const retry = info.key === "failed" && comment.id &&
+        String(comment.id).indexOf("pending-") !== 0
+        ? '<button type="button" class="er-diff-mini-btn" data-er-comment-retry="' +
+          esc(comment.id) + '">重试</button>' : "";
+      const reply = comment.replyStatus === "replied" && comment.replySummary
+        ? '<div class="er-review-reply">回复：' + esc(comment.replySummary) + '</div>'
+        : "";
+      const error = comment.error
+        ? '<div class="er-review-error">' + esc(comment.error) + '</div>' : "";
+      return '<div class="er-review-chip is-' + esc(info.key) +
+        '" data-er-comment-chip="' + esc(comment.id) +
+        '" data-comment-status="' + esc(info.key) + '">' +
+        '<div class="er-review-chip-head">' + locationTag +
+        '<span class="er-review-status is-' + esc(info.key) + '">' +
+        esc(info.label) + '</span>' + retry + '</div>' +
+        '<div class="er-review-body">' + esc(comment.body || "") + '</div>' +
+        '<div class="er-review-meta">' + esc(receiptMeta(comment)) + '</div>' +
+        reply + error + '</div>';
+    }
+
+    function cleanDiffPath(raw) {
+      let value = text(raw);
+      if (value.charAt(0) === '"' && value.charAt(value.length - 1) === '"') {
+        try { value = JSON.parse(value); } catch (err) {}
+      }
+      if (value.indexOf("b/") === 0) value = value.slice(2);
+      if (value.indexOf("a/") === 0) value = value.slice(2);
+      return value;
+    }
+
+    function parseDiff(raw) {
+      const lines = String(raw || "").replace(/\r\n/g, "\n").split("\n");
+      const files = [];
+      let file = null;
+      let hunk = null;
+      let oldNo = 0;
+      let newNo = 0;
+      let rowIndex = 0;
+
+      function ensureFile(path) {
+        if (!file || (path && file.path && file.path !== path)) {
+          file = {
+            path: path || "", additions: 0, deletions: 0,
+            hunks: [], rows: []
+          };
+          files.push(file);
+          hunk = null;
+        }
+        return file;
+      }
+
+      function pushRow(type, oldNumber, newNumber, content) {
+        if (!file) return;
+        const row = {
+          index: rowIndex++,
+          type: type,
+          oldNum: oldNumber,
+          newNum: newNumber,
+          line: type === "del" ? oldNumber : (newNumber || oldNumber || 0),
+          side: type === "del" ? "old" : "new",
+          text: content,
+          file: file.path
+        };
+        file.rows.push(row);
+        if (hunk) hunk.rows.push(row);
+        if (type === "add") file.additions += 1;
+        if (type === "del") file.deletions += 1;
+      }
+
+      lines.forEach(function (line) {
+        if (line.indexOf("diff --git ") === 0) {
+          const rest = line.slice("diff --git ".length);
+          const at = rest.indexOf(" b/");
+          ensureFile(at >= 0 ? cleanDiffPath(rest.slice(at + 1)) : "");
+          return;
+        }
+        if (line.indexOf("+++ ") === 0) {
+          const path = cleanDiffPath(line.slice(4));
+          if (path && path !== "/dev/null") {
+            ensureFile(path);
+            file.path = path;
+            file.rows.forEach(function (row) { row.file = path; });
+          }
+          return;
+        }
+        if (line.indexOf("--- ") === 0) return;
+        if (line.indexOf("@@ ") === 0) {
+          if (!file) ensureFile("");
+          const match = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+          oldNo = match ? Number(match[1]) : 1;
+          newNo = match ? Number(match[2]) : 1;
+          hunk = { header: line, rows: [] };
+          file.hunks.push(hunk);
+          return;
+        }
+        if (!hunk || !file) return;
+        if (line.indexOf("\\ No newline") === 0) return;
+        if (line.charAt(0) === "+" && line.indexOf("+++") !== 0) {
+          pushRow("add", null, newNo, line.slice(1));
+          newNo += 1;
+          return;
+        }
+        if (line.charAt(0) === "-" && line.indexOf("---") !== 0) {
+          pushRow("del", oldNo, null, line.slice(1));
+          oldNo += 1;
+          return;
+        }
+        if (line.charAt(0) === " ") {
+          pushRow("ctx", oldNo, newNo, line.slice(1));
+          oldNo += 1;
+          newNo += 1;
+        }
+      });
+      return files;
+    }
+
+    function allRows() {
+      const rows = [];
+      const files = (D.diff && D.diff.parsed) || [];
+      files.forEach(function (file) {
+        (file.rows || []).forEach(function (row) { rows.push(row); });
+      });
+      return rows;
+    }
+
+    function rowByIndex(index) {
+      return allRows().find(function (row) { return row.index === index; }) || null;
+    }
+
+    function recomputeMatches() {
+      D.matches = [];
+      D.matchesByRow = {};
+      const needle = D.query.trim().toLowerCase();
+      if (!needle) return;
+      allRows().some(function (row) {
+        const haystack = String(row.text || "").toLowerCase();
+        let offset = 0;
+        while (offset <= haystack.length) {
+          const found = haystack.indexOf(needle, offset);
+          if (found < 0) break;
+          const match = {
+            index: D.matches.length,
+            rowIndex: row.index,
+            start: found,
+            end: found + needle.length
+          };
+          D.matches.push(match);
+          if (!D.matchesByRow[row.index]) D.matchesByRow[row.index] = [];
+          D.matchesByRow[row.index].push(match);
+          if (D.matches.length >= 1000) return true;
+          offset = found + Math.max(1, needle.length);
+        }
+        return false;
+      });
+      if (D.matchIndex >= D.matches.length) D.matchIndex = 0;
+    }
+
+    function codeHTMLForRow(row) {
+      const value = String(row.text || "");
+      const hits = D.matchesByRow[row.index] || [];
+      if (!hits.length) return esc(value);
+      let out = "";
+      let cursor = 0;
+      hits.forEach(function (match) {
+        out += esc(value.slice(cursor, match.start));
+        out += '<mark class="er-diff-hit' +
+          (match.index === D.matchIndex ? " is-current" : "") +
+          '" data-er-diff-hit="' + match.index + '">' +
+          esc(value.slice(match.start, match.end)) + '</mark>';
+        cursor = match.end;
+      });
+      out += esc(value.slice(cursor));
+      return out;
+    }
+
+    function updateFindDom(scrollCurrent) {
+      const pane = $("sessDiffPane");
+      if (!pane) return;
+      const countEl = $("erDiffFindCount");
+      const prev = pane.querySelector("[data-er-diff-find-prev]");
+      const next = pane.querySelector("[data-er-diff-find-next]");
+      const hasQuery = !!D.query.trim();
+      if (countEl) {
+        if (!hasQuery) {
+          countEl.textContent = "";
+          countEl.removeAttribute("data-find-state");
+        } else if (!D.matches.length) {
+          countEl.textContent = "无结果";
+          countEl.setAttribute("data-find-state", "none");
+        } else {
+          countEl.textContent = (D.matchIndex + 1) + "/" + D.matches.length;
+          countEl.setAttribute("data-find-state", "found");
+        }
+      }
+      if (prev) prev.disabled = !D.matches.length;
+      if (next) next.disabled = !D.matches.length;
+      const rows = allRows();
+      pane.querySelectorAll("[data-er-diff-row]").forEach(function (node) {
+        const index = Number(node.getAttribute("data-er-diff-row"));
+        const row = rows.find(function (item) { return item.index === index; });
+        const code = node.querySelector(".er-diff-code");
+        if (row && code) code.innerHTML = codeHTMLForRow(row);
+        node.classList.toggle(
+          "is-find-current",
+          D.matches.length > 0 && D.matches[D.matchIndex] &&
+          D.matches[D.matchIndex].rowIndex === index);
+      });
+      if (scrollCurrent && D.matches.length) {
+        const current = D.matches[D.matchIndex];
+        const node = pane.querySelector(
+          '[data-er-diff-row="' + current.rowIndex + '"]');
+        if (node) node.scrollIntoView({ block: "center", inline: "nearest" });
+      }
+    }
+
+    function moveMatch(delta) {
+      if (!D.matches.length) return;
+      D.matchIndex = (D.matchIndex + delta + D.matches.length) % D.matches.length;
+      updateFindDom(true);
+    }
+
+    function buildSelection(anchorIndex, endIndex) {
+      const rows = allRows();
+      let low = Math.min(anchorIndex, endIndex);
+      let high = Math.max(anchorIndex, endIndex);
+      let slice = rows.filter(function (row) {
+        return row.index >= low && row.index <= high;
+      });
+      if (!slice.length) return null;
+      const file = slice[0].file;
+      slice = slice.filter(function (row) { return row.file === file; });
+      if (!slice.length) return null;
+      const oldOnly = slice.every(function (row) {
+        return row.type === "del" && row.oldNum != null;
+      });
+      const side = oldOnly ? "old" : "new";
+      let numbered = slice.filter(function (row) {
+        return side === "old" ? row.oldNum != null : row.newNum != null;
+      });
+      if (!numbered.length) {
+        numbered = slice.filter(function (row) { return row.oldNum != null; });
+      }
+      const first = numbered[0] || slice[0];
+      const last = numbered[numbered.length - 1] || first;
+      let line = side === "old" ? Number(first.oldNum || 1)
+        : Number(first.newNum || first.oldNum || 1);
+      let lineEnd = side === "old" ? Number(last.oldNum || line)
+        : Number(last.newNum || last.oldNum || line);
+      if (lineEnd < line) lineEnd = line;
+      const lineContent = slice.slice(0, 200).map(function (row) {
+        const number = side === "old" ? row.oldNum : (row.newNum || row.oldNum);
+        return (number ? number + " | " : "") + String(row.text || "");
+      }).join("\n").slice(0, 4000);
+      return {
+        runId: D.workerId,
+        file: file,
+        side: side,
+        line: line,
+        lineEnd: lineEnd,
+        lineContent: lineContent,
+        anchorIndex: anchorIndex,
+        endIndex: endIndex,
+        indices: slice.map(function (row) { return row.index; })
+      };
+    }
+
+    function selectRow(row, extend) {
+      if (!row || D.submitting) return;
+      if (!D.selection && !D.draft) {
+        D.target = "worker";
+        D.mode = "immediate";
+      }
+      let anchor = row.index;
+      if (extend && D.selection && D.selection.runId === D.workerId &&
+          D.selection.file === row.file && rowByIndex(D.selection.anchorIndex)) {
+        anchor = D.selection.anchorIndex;
+      }
+      D.selection = buildSelection(anchor, row.index);
+      D.composerOpen = true;
+      D.submitError = "";
+      D.submitNotice = "";
+      D.focusComposer = true;
+      renderPane();
+    }
+
+    function inlineCommentsFor(file, row, comments, rendered) {
+      return comments.filter(function (comment) {
+        if (!comment || rendered[comment.id]) return false;
+        if (comment.file !== file.path) return false;
+        if (!sameScope(comment, D.scope, D.commit)) return false;
+        if (String(comment.id || "").indexOf("pending-") === 0) return false;
+        const end = Number(comment.lineEnd || comment.line || 0);
+        if (!end) return false;
+        const anchor = comment.side === "old" ? row.oldNum : row.newNum;
+        if (anchor !== end) return false;
+        rendered[comment.id] = true;
+        return true;
+      });
+    }
+
+    function filesHTML(comments) {
+      const files = (D.diff && D.diff.parsed) || [];
+      if (!files.length) {
+        return '<div class="er-diff-empty">当前范围没有差异。</div>';
+      }
+      const renderedInline = {};
+      const selected = {};
+      if (D.selection) {
+        (D.selection.indices || []).forEach(function (index) { selected[index] = true; });
+      }
+      return files.map(function (file) {
+        const stat = (D.diff.stats && D.diff.stats.files || []).find(function (row) {
+          return row.path === file.path;
+        });
+        const additions = stat ? Number(stat.additions || 0) : file.additions;
+        const deletions = stat ? Number(stat.deletions || 0) : file.deletions;
+        let html = '<section class="er-diff-file" data-er-diff-file-block="' +
+          esc(file.path) + '"><div class="er-diff-file-head"><b title="' +
+          esc(file.path) + '">' + esc(file.path || "(unknown file)") +
+          '</b><span>+' + additions + ' -' + deletions + '</span></div>';
+        if (!file.hunks.length) {
+          html += '<div class="er-diff-empty">二进制或无文本行差异。</div>';
+        }
+        file.hunks.forEach(function (hunk) {
+          html += '<div class="er-diff-hunk" title="' + esc(hunk.header) + '">' +
+            esc(hunk.header) + '</div>';
+          hunk.rows.forEach(function (row) {
+            const label = row.type === "add" ? "+" : (row.type === "del" ? "-" : " ");
+            html += '<div class="er-diff-row type-' + esc(row.type) +
+              (selected[row.index] ? " is-selected" : "") +
+              '" role="option" tabindex="0" aria-selected="' +
+              (selected[row.index] ? "true" : "false") +
+              '" data-er-diff-row="' + row.index + '" data-er-diff-file="' +
+              esc(file.path) + '" data-er-diff-side="' + esc(row.side) +
+              '" data-er-diff-line="' + row.line + '">' +
+              '<span class="er-diff-no">' +
+              (row.oldNum == null ? "" : row.oldNum) + '</span>' +
+              '<span class="er-diff-no">' +
+              (row.newNum == null ? "" : row.newNum) + '</span>' +
+              '<span class="er-diff-sign">' + label + '</span>' +
+              '<span class="er-diff-code">' + codeHTMLForRow(row) + '</span>' +
+              '</div>';
+            inlineCommentsFor(file, row, comments, renderedInline).forEach(function (comment) {
+              html += '<div class="er-diff-annotation">' +
+                commentCardHTML(comment, true) + '</div>';
+            });
+          });
+        });
+        html += '</section>';
+        return html;
+      }).join("");
+    }
+
+    function commitsHTML() {
+      const commits = (D.diff && D.diff.commits) || [];
+      if (!commits.length) {
+        return '<div class="er-diff-empty">当前分支没有可查看的 commits。</div>';
+      }
+      return '<div class="er-diff-commit-list">' + commits.map(function (commit) {
+        return '<button type="button" class="er-diff-commit-item" data-er-diff-commit="' +
+          esc(commit.sha) + '"><b>' + esc(commit.subject || "(no subject)") +
+          '</b><span><code>' + esc(commit.shortSha || String(commit.sha || "").slice(0, 7)) +
+          '</code> · ' + esc(commit.author || "") + ' · ' +
+          esc(commit.date || "") + ' · +' + Number(commit.additions || 0) +
+          ' -' + Number(commit.deletions || 0) + '</span></button>';
+      }).join("") + '</div>';
+    }
+
+    function commitHeadHTML() {
+      const commit = D.diff && D.diff.commit;
+      if (!commit) return "";
+      return '<div class="er-diff-commit-head">' +
+        '<button type="button" class="er-diff-mini-btn" data-er-diff-back-commits>← commits</button>' +
+        '<code>' + esc(commit.shortSha || String(commit.sha || "").slice(0, 7)) +
+        '</code><span>' + esc(commit.subject || "") + '</span></div>';
+    }
+
+    function commentsLogHTML(comments) {
+      if (!comments.length) return "";
+      return '<div class="er-review-log" id="erReviewLog"><div class="er-review-log-head">' +
+        '审阅评论 · ' + comments.length + '</div>' +
+        comments.map(function (comment) {
+          return commentCardHTML(comment, false);
+        }).join("") + '</div>';
+    }
+
+    function composerHTML() {
+      if (!D.composerOpen && !D.selection) return "";
+      const worker = selectedWorker();
+      const workerLabel = worker ? (worker.agentName || worker.id || "Worker") : "Worker";
+      const selection = D.selection;
+      const anchor = selection
+        ? selection.file + ":" + selection.line +
+          (selection.lineEnd !== selection.line ? "-" + selection.lineEnd : "") +
+          " · " + (selection.side === "old" ? "old" : "new")
+        : "未选择代码行";
+      const snippet = selection && selection.lineContent
+        ? '<pre class="er-comment-snippet">' + esc(selection.lineContent) + '</pre>' : "";
+      const target = D.target === "coordinator" ? "coordinator" : "worker";
+      const mode = MODE_LABELS[D.mode] ? D.mode : "immediate";
+      return '<div class="er-comment-composer" id="erCommentComposer" aria-busy="' +
+        (D.submitting ? "true" : "false") + '">' +
+        '<div class="er-comment-composer-head"><b>行内评论</b>' +
+        '<button type="button" class="er-diff-mini-btn" data-er-comment-cancel title="收起评论">×</button></div>' +
+        '<div class="er-comment-anchor">' + esc(anchor) + '</div>' + snippet +
+        '<textarea id="erCommentBody" maxlength="2000" placeholder="写下修改意见…" aria-label="行内评论内容">' +
+        esc(D.draft || "") + '</textarea>' +
+        '<div class="er-comment-send-row">' +
+        '<select id="erCommentTarget" aria-label="评论发送对象">' +
+        '<option value="worker"' + (target === "worker" ? " selected" : "") +
+        '>Worker · ' + esc(workerLabel) + '</option>' +
+        '<option value="coordinator"' + (target === "coordinator" ? " selected" : "") +
+        '>协调者</option></select>' +
+        '<select id="erCommentMode" aria-label="评论投递方式">' +
+        '<option value="queue"' + (mode === "queue" ? " selected" : "") + '>排队</option>' +
+        '<option value="immediate"' + (mode === "immediate" ? " selected" : "") + '>立即</option>' +
+        '<option value="interrupt"' + (mode === "interrupt" ? " selected" : "") + '>打断</option>' +
+        '</select>' +
+        '<button type="button" class="er-comment-send" data-er-comment-send aria-busy="' +
+        (D.submitting ? "true" : "false") + '"' + (D.submitting ? " disabled" : "") + '>' +
+        (D.submitting ? "发送中…" : (D.retryCommentId ? "重试发送" : "发送评论")) +
+        '</button></div>' +
+        (D.submitError ? '<p class="er-comment-error" role="alert">' +
+          esc(D.submitError) + '</p>' : "") +
+        (D.submitNotice ? '<p class="er-comment-notice" role="status">' +
+          esc(D.submitNotice) + '</p>' : "") +
+        '</div>';
+    }
+
+    function workerStripHTML(workers, worker) {
+      return '<div class="er-diff-worker-strip" role="listbox" aria-label="Worker diff">' +
+        workers.map(function (item) {
+          const selected = worker && item.codeRunId === worker.codeRunId;
+          const codeRun = S.codeRuns[item.codeRunId] || {};
+          const branch = codeRun.pushedBranch || codeRun.branch || item.branch || "";
+          return '<div class="er-dw-item' + (selected ? " is-selected" : "") + '">' +
+            '<button type="button" class="er-dw-main" role="option" aria-selected="' +
+            (selected ? "true" : "false") + '" data-er-diff-worker="' +
+            esc(item.codeRunId) + '" title="' + esc(item.agentName || item.id || "Worker") + '">' +
+            '<b>' + esc(item.agentName || item.id || "Worker") + '</b>' +
+            '<span>' + esc(WORKER_STATUS[item.status] || item.status || "") +
+            (item.diffStat ? " · " + esc(item.diffStat) : "") + '</span></button>' +
+            '<button type="button" class="er-dw-push" data-er-push-run="' +
+            esc(item.codeRunId) + '" data-er-push-branch="' + esc(branch) +
+            '" title="推送分支" aria-label="推送 ' +
+            esc(item.agentName || item.codeRunId) + '">⇧</button></div>';
+        }).join("") + '</div>';
+    }
+
+    function controlsHTML() {
+      const scopes = [
+        ["turn", "本轮改动"], ["uncommitted", "未提交"],
+        ["branch", "分支"], ["commits", "Commits"]
+      ];
+      const selectedScope = D.scope === "commit" ? "commits" : D.scope;
+      const count = !D.query.trim() ? "" : (!D.matches.length ? "无结果" :
+        ((D.matchIndex + 1) + "/" + D.matches.length));
+      return '<div class="er-diff-controls">' +
+        '<div class="er-diff-scope-tabs" role="tablist" aria-label="Diff 范围">' +
+        scopes.map(function (row) {
+          return '<button type="button" role="tab" data-er-diff-scope="' + row[0] +
+            '" aria-selected="' + (selectedScope === row[0] ? "true" : "false") +
+            '">' + row[1] + '</button>';
+        }).join("") + '</div>' +
+        '<div class="er-diff-tools">' +
+        '<div class="er-diff-find"><input id="erDiffFind" type="search" autocomplete="off" ' +
+        'spellcheck="false" value="' + esc(D.query) +
+        '" placeholder="查找 diff" aria-label="在 diff 中查找" />' +
+        '<span class="er-diff-find-count" id="erDiffFindCount">' +
+        esc(count) + '</span>' +
+        '<button type="button" data-er-diff-find-prev title="上一个匹配" aria-label="上一个匹配"' +
+        (D.matches.length ? "" : " disabled") + '>↑</button>' +
+        '<button type="button" data-er-diff-find-next title="下一个匹配" aria-label="下一个匹配"' +
+        (D.matches.length ? "" : " disabled") + '>↓</button></div>' +
+        '<label class="er-diff-ws" title="隐藏纯空白差异"><input type="checkbox" ' +
+        'id="erDiffWhitespace" data-er-diff-whitespace' +
+        (D.ignoreWhitespace ? " checked" : "") + ' /><span>隐藏空白</span></label>' +
+        '<button type="button" class="er-diff-comment-open" data-er-comment-open ' +
+        'title="评论所选代码行">＋批注</button>' +
+        '</div></div>';
+    }
+
+    function preserveScroll() {
+      const body = document.querySelector("#sessDiffPane .er-diff-body");
+      return body ? body.scrollTop : 0;
+    }
+
+    function restoreScroll(top) {
+      const body = document.querySelector("#sessDiffPane .er-diff-body");
+      if (body && top) body.scrollTop = top;
+    }
+
+    function renderPane() {
+      const pane = $("sessDiffPane");
+      if (!pane) return;
+      if (!D.active && pane.hidden) return;
+      const scrollTop = preserveScroll();
+      const tr = currentTranscript();
+      const workers = availableWorkers(tr);
+      if (!workers.length) {
+        pane.innerHTML = '<div class="er-diff-empty">当前会话还没有 Worker 改动。</div>';
+        return;
+      }
+      if (!D.workerId || !workers.some(function (worker) {
+        return worker.codeRunId === D.workerId;
+      })) {
+        D.workerId = workers[0].codeRunId;
+      }
+      const worker = selectedWorker();
+      const comments = commentsFor(D.workerId);
+      recomputeMatches();
+      const workerHTML = workerStripHTML(workers, worker);
+      const controls = controlsHTML();
+      let status = "";
+      if (D.diffLoading) {
+        status += '<div class="er-diff-status is-loading" role="status" aria-busy="true">' +
+          '正在更新 diff…</div>';
+      }
+      if (D.diffError) {
+        status += '<div class="er-diff-status is-error" role="alert">' +
+          esc(D.diffError) +
+          ' <button type="button" class="er-diff-mini-btn" data-er-diff-retry>重试</button></div>';
+      } else if (D.submitNotice && !D.submitError) {
+        status += '<div class="er-diff-status" role="status">' +
+          esc(D.submitNotice) + '</div>';
+      }
+      let body = "";
+      if (D.scope === "commits") {
+        body = commitsHTML();
+      } else if (D.scope === "commit") {
+        body = commitHeadHTML() + filesHTML(comments);
+      } else if (D.diff) {
+        body = filesHTML(comments);
+      } else if (!D.diffError) {
+        body = '<div class="er-diff-empty">正在读取 diff…</div>';
+      } else {
+        body = '<div class="er-diff-empty">无法读取当前 diff。</div>';
+      }
+      if (D.diff && D.diff.truncated) {
+        body += '<div class="er-diff-status">diff 较长，已截断显示前 300000 字符。</div>';
+      }
+      pane.innerHTML = workerHTML + controls + status +
+        '<div class="er-diff-body">' + body + '</div>' +
+        commentsLogHTML(comments) + composerHTML();
+      restoreScroll(scrollTop);
+      updateFindDom(false);
+      if (D.focusComposer) {
+        D.focusComposer = false;
+        const area = $("erCommentBody");
+        if (area) area.focus({ preventScroll: true });
+      }
+    }
+
+    function diffQuery(worker) {
+      let key = worker.codeRunId + "|" + D.scope + "|" +
+        (D.scope === "commit" ? D.commit : "") + "|" +
+        (D.ignoreWhitespace ? "1" : "0");
+      const query = [];
+      if (D.scope === "commit") {
+        query.push("scope=commit");
+        query.push("commit=" + encodeURIComponent(D.commit));
+      } else {
+        query.push("scope=" + encodeURIComponent(D.scope));
+      }
+      if (D.ignoreWhitespace) query.push("ignoreWhitespace=1");
+      return { key: key, url: "/code/runs/" + encodeURIComponent(worker.codeRunId) +
+        "/diff?" + query.join("&") };
+    }
+
+    function mergeServerComments(runId, list) {
+      if (!Array.isArray(list)) return;
+      const rows = (D.commentsByRun[runId] || []).slice();
+      list.forEach(function (comment) {
+        if (!comment || !comment.id) return;
+        const index = rows.findIndex(function (row) { return row.id === comment.id; });
+        if (index >= 0) rows[index] = Object.assign({}, rows[index], comment);
+        else rows.push(comment);
+      });
+      D.commentsByRun[runId] = rows;
+    }
+
+    function loadDiff(force) {
+      const worker = selectedWorker();
+      if (!worker) return Promise.resolve(null);
+      const target = diffQuery(worker);
+      if (D.scope === "commit" && !D.commit) return Promise.resolve(null);
+      if (!force && D.diff && D.diffKey === target.key) {
+        return Promise.resolve(D.diff);
+      }
+      if (!force && D.fetchingKey === target.key && D.fetchPromise) {
+        return D.fetchPromise;
+      }
+      const token = ++D.diffToken;
+      D.fetchingKey = target.key;
+      D.diffLoading = true;
+      D.diffError = "";
+      renderPane();
+      const request = fetch(target.url, { cache: "no-store" })
+        .then(function (res) {
+          return res.json().catch(function () { return {}; })
+            .then(function (data) {
+              if (!res.ok) {
+                const error = new Error(data.error || ("HTTP " + res.status));
+                error.code = data.code || "";
+                error.data = data;
+                throw error;
+              }
+              return data;
+            });
+        }).then(function (data) {
+          if (token !== D.diffToken) return null;
+          D.diffLoading = false;
+          D.fetchingKey = "";
+          D.fetchPromise = null;
+          const current = selectedWorker();
+          if (!current || current.codeRunId !== worker.codeRunId) return null;
+          D.diff = data;
+          D.diff.parsed = parseDiff(data.diff || "");
+          D.diffKey = target.key;
+          D.diffError = "";
+          if (data.scope === "commits" && Array.isArray(data.commits)) {
+            D.commitsCache[worker.codeRunId] = data.commits;
+          }
+          mergeServerComments(worker.codeRunId, data.reviewComments || []);
+          recomputeMatches();
+          D.lastSig = signature();
+          renderPane();
+          if (D.jumpCommentId) {
+            const jumpId = D.jumpCommentId;
+            D.jumpCommentId = "";
+            window.setTimeout(function () {
+              scrollToCommentTarget(jumpId);
+            }, 0);
+          }
+          return data;
+        }).catch(function (err) {
+          if (token !== D.diffToken) return null;
+          D.diffLoading = false;
+          D.fetchingKey = "";
+          D.fetchPromise = null;
+          D.diffError = err && err.code
+            ? err.code + " · " + (err.message || err)
+            : (err && err.message) || String(err);
+          renderPane();
+          return null;
+        });
+      D.fetchPromise = request;
+      return request;
+    }
+
+    function isPaneEditing() {
+      const pane = $("sessDiffPane");
+      const active = document.activeElement;
+      if (!pane || !active || !pane.contains(active)) return false;
+      return active.tagName === "TEXTAREA" || active.tagName === "INPUT" ||
+        active.tagName === "SELECT";
+    }
+
+    function signature() {
+      const tr = currentTranscript();
+      const runId = currentRunId();
+      const worker = selectedWorker();
+      const receipt = ((tr && (tr.queue || tr.messageQueue)) || []).map(function (row) {
+        return [row.id, row.status, row.deliveryAction,
+                row.deliveredToDispatchId, row.error];
+      });
+      const workerState = ((tr && tr.workers) || []).map(function (row) {
+        return [row.id, row.status, row.summary, row.error, row.diffStat];
+      });
+      const codeRun = worker ? (S.codeRuns[worker.codeRunId] || {}) : {};
+      return JSON.stringify([
+        runId, worker && worker.codeRunId, worker && worker.status,
+        D.scope, D.commit, D.ignoreWhitespace ? 1 : 0, D.diffKey,
+        D.diff && D.diff.reviewComments ? D.diff.reviewComments.length : 0,
+        codeRun.reviewComments || [], receipt, workerState
+      ]);
+    }
+
+    function sync(force) {
+      const pane = $("sessDiffPane");
+      const right = document.querySelector(".sess-right");
+      if (!pane) return;
+      const activeTab = document.querySelector('.sess-right-tabs [data-rtab].active');
+      const isChanges = !!(activeTab &&
+        activeTab.getAttribute("data-rtab") === "changes");
+      D.active = isChanges;
+      if (right) right.classList.toggle("er-changes-active", isChanges);
+      pane.hidden = !isChanges;
+      if (!isChanges) return;
+      const tr = currentTranscript();
+      const runId = currentRunId();
+      if (runId && runId !== D.lastRunId) {
+        D.lastRunId = runId;
+        D.workerId = "";
+        D.scope = "turn";
+        D.commit = "";
+        D.diff = null;
+        D.diffKey = "";
+        D.diffError = "";
+        D.selection = null;
+        D.composerOpen = false;
+        D.draft = "";
+        D.retryCommentId = "";
+        D.retryBody = "";
+        D.submitError = "";
+        D.submitNotice = "";
+        D.lastSig = "";
+        force = true;
+      }
+      const workers = availableWorkers(tr);
+      if (!workers.length) {
+        if (force || D.lastSig !== "empty") {
+          D.lastSig = "empty";
+          D.workerId = "";
+          D.diff = null;
+          renderPane();
+        }
+        return;
+      }
+      if (!D.workerId || !workers.some(function (worker) {
+        return worker.codeRunId === D.workerId;
+      })) {
+        D.workerId = workers[0].codeRunId;
+        D.diff = null;
+        D.diffKey = "";
+        D.selection = null;
+        D.composerOpen = false;
+        force = true;
+      }
+      const worker = selectedWorker();
+      const target = diffQuery(worker);
+      if ((!D.diff || D.diffKey !== target.key) &&
+          D.fetchingKey !== target.key) {
+        loadDiff(force);
+      }
+      const sig = signature();
+      if (force || (sig !== D.lastSig && !isPaneEditing())) {
+        D.lastSig = sig;
+        renderPane();
+        if (D.jumpCommentId && D.diff && !D.diffLoading) {
+          const targetId = D.jumpCommentId;
+          D.jumpCommentId = "";
+          scrollToCommentTarget(targetId);
+        }
+      }
+    }
+
+    function scheduleSync(force) {
+      window.setTimeout(function () { sync(!!force); }, 0);
+    }
+
+    function formatError(err) {
+      const data = (err && err.data) || {};
+      const code = text(data.code);
+      const message = text(data.error || (err && err.message) || "发送失败");
+      if (code && message.indexOf(code) < 0) return code + " · " + message;
+      return message;
+    }
+
+    function deliveryNotice(data) {
+      const comment = (data && data.comment) || data || {};
+      const info = statusInfo(comment);
+      return "评论已提交 · " + info.label;
+    }
+
+    async function submitComment() {
+      if (D.submitting) return;
+      const worker = selectedWorker();
+      if (!worker) {
+        D.submitError = "当前没有可发送评论的 Worker";
+        renderPane();
+        return;
+      }
+      const area = $("erCommentBody");
+      if (area) D.draft = area.value;
+      const body = text(D.draft);
+      if (!D.selection) {
+        D.composerOpen = true;
+        D.submitError = "请先在 diff 中选择要评论的代码行";
+        renderPane();
+        return;
+      }
+      if (!body) {
+        D.composerOpen = true;
+        D.submitError = "评论内容不能为空";
+        renderPane();
+        return;
+      }
+      const runId = currentRunId();
+      if (!runId) {
+        D.submitError = "当前没有可用的协调会话";
+        renderPane();
+        return;
+      }
+      if (D.retryCommentId && D.retryBody && body !== D.retryBody) {
+        D.retryCommentId = "";
+        D.retryBody = "";
+      }
+      const targetType = D.target === "coordinator" ? "coordinator" : "worker";
+      const target = targetType === "coordinator" ? "coordinator" : worker.id;
+      const mode = MODE_LABELS[D.mode] ? D.mode : "immediate";
+      const selection = D.selection;
+      const submitKey = [
+        worker.codeRunId, selection.file, selection.line, selection.lineEnd,
+        selection.side, body, target, mode, D.scope, D.commit
+      ].join("|");
+      const retrying = !!D.retryCommentId;
+      const requestId = !retrying && D.lastSubmitKey === submitKey && D.lastRequestId
+        ? D.lastRequestId
+        : "review-req-" + Date.now().toString(36) + "-" +
+          Math.random().toString(36).slice(2, 8);
+      D.lastSubmitKey = submitKey;
+      D.lastRequestId = requestId;
+      const payload = {
+        file: selection.file,
+        line: selection.line,
+        lineEnd: selection.lineEnd,
+        side: selection.side,
+        body: body,
+        lineContent: selection.lineContent,
+        scope: D.scope === "commits" ? "commit" : D.scope,
+        commit: D.scope === "commit" ? D.commit : "",
+        orchestrationRunId: runId,
+        dispatchId: targetType === "coordinator" ? "" : worker.id,
+        target: target,
+        targetType: targetType,
+        mode: mode,
+        requestId: requestId,
+        send: true
+      };
+      const commentId = D.retryCommentId;
+      D.submitting = true;
+      D.submitError = "";
+      D.submitNotice = "";
+      D.composerOpen = true;
+      D.pendingComment = {
+        id: "pending-" + requestId,
+        codeRunId: worker.codeRunId,
+        file: selection.file,
+        line: selection.line,
+        lineEnd: selection.lineEnd,
+        side: selection.side,
+        lineContent: selection.lineContent,
+        body: body,
+        scope: payload.scope,
+        commit: payload.commit,
+        target: target,
+        targetType: targetType,
+        mode: mode,
+        requestId: requestId,
+        deliveryStatus: "sending",
+        createdAt: new Date().toISOString()
+      };
+      renderPane();
+      let path = "/code/runs/" + encodeURIComponent(worker.codeRunId) + "/comments";
+      let requestPayload = payload;
+      if (retrying && commentId) {
+        path += "/" + encodeURIComponent(commentId) + "/send";
+        requestPayload = {
+          orchestrationRunId: runId,
+          dispatchId: payload.dispatchId,
+          target: target,
+          targetType: targetType,
+          mode: mode,
+          requestId: requestId
+        };
+      }
+      try {
+        const res = await fetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(requestPayload)
+        });
+        let data = {};
+        try { data = await res.json(); } catch (err) {}
+        if (data.comment) upsertComment(worker.codeRunId, data.comment);
+        if (data.run) {
+          S.codeRuns[worker.codeRunId] = Object.assign(
+            {}, S.codeRuns[worker.codeRunId] || {}, data.run);
+        }
+        if (!res.ok || data.ok === false) {
+          const error = new Error(data.error || ("发送失败 (" + res.status + ")"));
+          error.code = data.code || "";
+          error.status = res.status;
+          error.data = data;
+          throw error;
+        }
+        D.submitting = false;
+        D.pendingComment = null;
+        D.draft = "";
+        D.retryCommentId = "";
+        D.retryBody = "";
+        D.submitError = "";
+        D.submitNotice = deliveryNotice(data);
+        D.selection = null;
+        D.composerOpen = false;
+        D.lastSubmitKey = "";
+        D.lastRequestId = "";
+        renderPane();
+      } catch (err) {
+        D.submitting = false;
+        D.pendingComment = null;
+        const data = (err && err.data) || {};
+        if (data.comment) {
+          upsertComment(worker.codeRunId, data.comment);
+          D.retryCommentId = data.comment.id || "";
+          D.retryBody = body;
+          D.lastSubmitKey = "";
+          D.lastRequestId = "";
+        }
+        D.submitError = formatError(err);
+        D.composerOpen = true;
+        renderPane();
+      }
+    }
+
+    function retryComment(commentId) {
+      if (D.submitting) return;
+      const comment = commentsFor(D.workerId).find(function (row) {
+        return row.id === commentId;
+      });
+      if (!comment) return;
+      const info = statusInfo(comment);
+      if (["queued", "delivering", "delivered", "replied"].indexOf(info.key) >= 0) {
+        return;
+      }
+      D.selection = {
+        runId: D.workerId,
+        file: comment.file,
+        side: comment.side || "new",
+        line: Number(comment.line || 1),
+        lineEnd: Number(comment.lineEnd || comment.line || 1),
+        lineContent: comment.lineContent || "",
+        anchorIndex: -1,
+        endIndex: -1,
+        indices: []
+      };
+      D.draft = comment.body || "";
+      D.target = comment.targetType === "coordinator" ? "coordinator" : "worker";
+      D.mode = MODE_LABELS[comment.mode] ? comment.mode : "immediate";
+      D.retryCommentId = comment.id;
+      D.retryBody = comment.body || "";
+      D.composerOpen = true;
+      D.submitError = "";
+      D.submitNotice = "";
+      submitComment();
+    }
+
+    function scrollToCommentTarget(commentId) {
+      const comment = commentsFor(D.workerId).find(function (row) {
+        return row.id === commentId;
+      });
+      const pane = $("sessDiffPane");
+      if (!pane) return;
+      if (comment) {
+        const end = Number(comment.lineEnd || comment.line || 0);
+        const row = allRows().find(function (item) {
+          if (item.file !== comment.file) return false;
+          const number = comment.side === "old" ? item.oldNum : item.newNum;
+          return number === end;
+        });
+        if (row) {
+          const node = pane.querySelector('[data-er-diff-row="' + row.index + '"]');
+          if (node) {
+            node.scrollIntoView({ block: "center", inline: "nearest" });
+            node.classList.add("is-comment-target");
+            window.setTimeout(function () {
+              node.classList.remove("is-comment-target");
+            }, 1000);
+            return;
+          }
+        }
+      }
+      const chip = pane.querySelector('[data-er-comment-chip="' + commentId + '"]');
+      if (chip) chip.scrollIntoView({ block: "center" });
+    }
+
+    function jumpToComment(commentId) {
+      const comment = commentsFor(D.workerId).find(function (row) {
+        return row.id === commentId;
+      });
+      if (!comment) return;
+      const scope = scopeOf(comment);
+      if (scope !== D.scope || (scope === "commit" &&
+          text(comment.commit) && text(comment.commit) !== text(D.commit))) {
+        D.scope = scope;
+        D.commit = scope === "commit" ? text(comment.commit) : "";
+        D.diff = null;
+        D.diffKey = "";
+        D.selection = null;
+        D.composerOpen = false;
+        D.jumpCommentId = commentId;
+        loadDiff(true);
+        return;
+      }
+      scrollToCommentTarget(commentId);
+    }
+
+    function setMobileOpen(open) {
+      D.mobileOpen = !!open;
+      const right = document.querySelector(".sess-right");
+      const backdrop = $("sessMobileRightBackdrop");
+      const button = $("sessMobileRightToggle");
+      if (right) right.classList.toggle("is-mobile-open", D.mobileOpen);
+      if (backdrop) backdrop.hidden = !D.mobileOpen;
+      if (button) button.setAttribute("aria-expanded", D.mobileOpen ? "true" : "false");
+    }
+
+    document.addEventListener("click", function (event) {
+      const target = event.target;
+      if (!target || !target.closest) return;
+      if (target.closest("#sessMobileRightToggle")) {
+        setMobileOpen(!D.mobileOpen);
+        return;
+      }
+      if (target.closest("#sessMobileRightClose") ||
+          target.closest("#sessMobileRightBackdrop")) {
+        setMobileOpen(false);
+        return;
+      }
+      if (target.closest("[data-rtab]")) {
+        scheduleSync(true);
+        return;
+      }
+      const workerBtn = target.closest("[data-er-diff-worker]");
+      if (workerBtn) {
+        const workerId = workerBtn.getAttribute("data-er-diff-worker") || "";
+        if (workerId && workerId !== D.workerId) {
+          D.workerId = workerId;
+          D.diff = null;
+          D.diffKey = "";
+          D.selection = null;
+          D.composerOpen = false;
+          D.diffError = "";
+          D.submitError = "";
+          D.submitNotice = "";
+          loadDiff(true);
+        }
+        return;
+      }
+      const scopeBtn = target.closest("[data-er-diff-scope]");
+      if (scopeBtn) {
+        const scope = scopeBtn.getAttribute("data-er-diff-scope") || "turn";
+        if (scope !== D.scope || (scope !== "commit" && D.commit)) {
+          D.scope = scope;
+          D.commit = "";
+          D.diff = null;
+          D.diffKey = "";
+          D.selection = null;
+          D.composerOpen = false;
+          D.submitError = "";
+          D.submitNotice = "";
+          loadDiff(true);
+        }
+        return;
+      }
+      const commitBtn = target.closest("[data-er-diff-commit]");
+      if (commitBtn) {
+        D.scope = "commit";
+        D.commit = commitBtn.getAttribute("data-er-diff-commit") || "";
+        D.diff = null;
+        D.diffKey = "";
+        D.selection = null;
+        D.composerOpen = false;
+        D.submitError = "";
+        D.submitNotice = "";
+        loadDiff(true);
+        return;
+      }
+      if (target.closest("[data-er-diff-back-commits]")) {
+        D.scope = "commits";
+        D.commit = "";
+        D.diff = null;
+        D.diffKey = "";
+        D.selection = null;
+        D.composerOpen = false;
+        loadDiff(true);
+        return;
+      }
+      const row = target.closest("[data-er-diff-row]");
+      if (row) {
+        selectRow(rowByIndex(Number(row.getAttribute("data-er-diff-row"))),
+          event.shiftKey);
+        return;
+      }
+      if (target.closest("[data-er-diff-find-prev]")) {
+        moveMatch(-1);
+        return;
+      }
+      if (target.closest("[data-er-diff-find-next]")) {
+        moveMatch(1);
+        return;
+      }
+      if (target.closest("[data-er-diff-retry]")) {
+        loadDiff(true);
+        return;
+      }
+      if (target.closest("[data-er-comment-open]")) {
+        D.composerOpen = true;
+        D.submitError = D.selection ? "" : "请先在 diff 中选择要评论的代码行";
+        D.submitNotice = "";
+        D.focusComposer = true;
+        renderPane();
+        return;
+      }
+      if (target.closest("[data-er-comment-cancel]")) {
+        if (D.submitting) return;
+        D.composerOpen = false;
+        D.selection = null;
+        D.draft = "";
+        D.submitError = "";
+        D.retryCommentId = "";
+        D.retryBody = "";
+        D.lastSubmitKey = "";
+        D.lastRequestId = "";
+        renderPane();
+        return;
+      }
+      if (target.closest("[data-er-comment-send]")) {
+        submitComment();
+        return;
+      }
+      const retry = target.closest("[data-er-comment-retry]");
+      if (retry) {
+        retryComment(retry.getAttribute("data-er-comment-retry") || "");
+        return;
+      }
+      const jump = target.closest("[data-er-jump-comment]");
+      if (jump) {
+        jumpToComment(jump.getAttribute("data-er-jump-comment") || "");
+      }
+    }, false);
+
+    document.addEventListener("input", function (event) {
+      const target = event.target;
+      if (!target) return;
+      if (target.id === "erDiffFind") {
+        D.query = target.value || "";
+        D.matchIndex = 0;
+        recomputeMatches();
+        updateFindDom(true);
+        return;
+      }
+      if (target.id === "erCommentBody") {
+        D.draft = target.value || "";
+      }
+    }, false);
+
+    document.addEventListener("change", function (event) {
+      const target = event.target;
+      if (!target) return;
+      if (target.matches("[data-er-diff-whitespace]")) {
+        D.ignoreWhitespace = !!target.checked;
+        D.selection = null;
+        D.composerOpen = false;
+        D.submitError = "";
+        D.diff = null;
+        D.diffKey = "";
+        loadDiff(true);
+        return;
+      }
+      if (target.id === "erCommentTarget") {
+        D.target = target.value === "coordinator" ? "coordinator" : "worker";
+        return;
+      }
+      if (target.id === "erCommentMode") {
+        D.mode = MODE_LABELS[target.value] ? target.value : "immediate";
+      }
+    }, false);
+
+    document.addEventListener("keydown", function (event) {
+      const target = event.target;
+      if (!target) return;
+      if (event.key === "Escape") {
+        if (D.mobileOpen) {
+          setMobileOpen(false);
+          return;
+        }
+        if (target.id === "erDiffFind" && D.query) {
+          D.query = "";
+          target.value = "";
+          recomputeMatches();
+          updateFindDom(false);
+          return;
+        }
+      }
+      if (target.id === "erDiffFind" && event.key === "Enter") {
+        event.preventDefault();
+        moveMatch(event.shiftKey ? -1 : 1);
+        return;
+      }
+      if (target.matches && target.matches("[data-er-diff-row]") &&
+          (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        selectRow(rowByIndex(Number(target.getAttribute("data-er-diff-row"))),
+          event.shiftKey);
+        return;
+      }
+      if (target.id === "erCommentBody" && event.key === "Enter" &&
+          (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        submitComment();
+      }
+    }, false);
+
+    window.addEventListener("resize", function () {
+      if (window.innerWidth > 920 && D.mobileOpen) setMobileOpen(false);
+    });
+
+    window.setInterval(function () { sync(false); }, 350);
+    scheduleSync(true);
+  })();
+  </script>
 </body>
 </html>

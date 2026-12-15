@@ -4110,6 +4110,229 @@ else:
             capture_output=True, text=True)
         self.assertEqual(refs.returncode, 0, refs.stderr)
 
+    def test_worker_diff_scopes_inline_review_followup_and_duplicate_guard(self):
+        repo = self.make_code_repo(
+            "p27-diff", {"app.py": "value = 1\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "P2-7 Diff Review",
+        })
+        self.assertEqual(status, 201, workspace)
+        worker_cmd = (
+            "if printf '%s' \"$AGENT_OFFICE_PROMPT\" | grep -q '行内审阅评论'; "
+            "then printf 'feedback_received = true\\n' >> app.py; "
+            "else printf 'value = 2\\n' > app.py; git add app.py; "
+            "git -c user.name=Worker -c user.email=worker@example.test "
+            "commit -qm 'worker commit'; printf 'flag = True\\n' >> app.py; fi"
+        )
+        status, created = self.request("/orchestration/runs", "POST", {
+            "objective": "P2-7 turn diff and inline review feedback",
+            "workspaceId": workspace["workspace"]["id"],
+            "workerCmd": worker_cmd,
+            "agentName": "review-shell",
+            "concurrency": 2,
+        })
+        self.assertEqual(status, 201, created)
+        orch_run_id = created["run"]["id"]
+        status, task = self.request(
+            "/orchestration/runs/%s/tasks" % orch_run_id, "POST", {
+                "title": "Reviewable worker change",
+                "spec": "Create the initial app.py change.",
+            })
+        self.assertEqual(status, 201, task)
+        task_id = task["task"]["id"]
+        status, dispatched = self.request(
+            "/orchestration/tasks/%s/dispatch" % task_id, "POST", {
+                "agentCmd": worker_cmd,
+                "agentName": "review-shell",
+            })
+        self.assertEqual(status, 201, dispatched)
+        dispatch_id = dispatched["dispatch"]["id"]
+        first, snap = self.wait_orchestration_dispatch(
+            orch_run_id, dispatch_id, timeout=30)
+        self.assertEqual(first["status"], "completed", first)
+        code_run_id = first.get("codeRunId")
+        self.assertTrue(code_run_id)
+        status, code_data = self.request("/code/runs/" + code_run_id)
+        self.assertEqual(status, 200, code_data)
+        worktree = Path(code_data["run"]["worktree"])
+        app_path = worktree / "app.py"
+        app_path.write_text("value  =  2\nflag = True\n", encoding="utf-8")
+
+        status, turn = self.request(
+            "/code/runs/%s/diff?scope=turn" % code_run_id)
+        self.assertEqual(status, 200, turn)
+        self.assertIn("diff --git a/app.py b/app.py", turn.get("diff") or "")
+        self.assertIn("flag = True", turn.get("diff") or "")
+        self.assertIn("worker commit", [
+            row.get("subject") for row in
+            (self.request("/code/runs/%s/commits" % code_run_id)[1]
+             .get("commits") or [])
+        ])
+
+        status, uncommitted = self.request(
+            "/code/runs/%s/diff?scope=uncommitted" % code_run_id)
+        self.assertEqual(status, 200, uncommitted)
+        self.assertIn("+flag = True", uncommitted.get("diff") or "")
+        self.assertIn("+value  =  2", uncommitted.get("diff") or "")
+        status, hidden = self.request(
+            "/code/runs/%s/diff?scope=uncommitted&ignoreWhitespace=1" %
+            code_run_id)
+        self.assertEqual(status, 200, hidden)
+        self.assertIn("+flag = True", hidden.get("diff") or "")
+        self.assertNotIn("+value  =  2", hidden.get("diff") or "")
+        self.assertTrue(hidden.get("ignoreWhitespace"))
+
+        status, branch = self.request(
+            "/code/runs/%s/diff?scope=branch" % code_run_id)
+        self.assertEqual(status, 200, branch)
+        self.assertIn("+value = 2", branch.get("diff") or "")
+        self.assertNotIn("flag = True", branch.get("diff") or "")
+        status, commits = self.request(
+            "/code/runs/%s/commits" % code_run_id)
+        self.assertEqual(status, 200, commits)
+        self.assertEqual(len(commits.get("commits") or []), 1)
+        commit_sha = commits["commits"][0]["sha"]
+        status, commit_diff = self.request(
+            "/code/runs/%s/diff?scope=commit&commit=%s" %
+            (code_run_id, commit_sha))
+        self.assertEqual(status, 200, commit_diff)
+        self.assertIn("+value = 2", commit_diff.get("diff") or "")
+        self.assertNotIn("+flag = True", commit_diff.get("diff") or "")
+
+        status, worker_diff = self.request(
+            "/orchestration/runs/%s/workers/%s/diff?scope=branch" %
+            (orch_run_id, dispatch_id))
+        self.assertEqual(status, 200, worker_diff)
+        self.assertEqual(worker_diff.get("dispatchId"), dispatch_id)
+        self.assertEqual(worker_diff.get("taskId"), task_id)
+        self.assertEqual(worker_diff.get("codeRunId"), code_run_id)
+        self.assertIn("+value = 2", worker_diff.get("diff") or "")
+
+        review_body = {
+            "file": "app.py", "line": 1, "lineEnd": 2, "side": "new",
+            "body": "请保留反馈并补充测试。",
+            "lineContent": "1 | value  =  2\n2 | flag = True",
+            "scope": "uncommitted", "send": True,
+            "orchestrationRunId": orch_run_id,
+            "dispatchId": dispatch_id, "target": dispatch_id,
+            "targetType": "worker", "mode": "immediate",
+            "requestId": "p27-review-request-1",
+        }
+        status, reviewed = self.request(
+            "/code/runs/%s/comments" % code_run_id, "POST", review_body)
+        self.assertEqual(status, 201, reviewed)
+        comment = reviewed["comment"]
+        self.assertEqual(comment["deliveryStatus"], "delivered")
+        self.assertEqual(comment["deliveryAction"], "followup")
+        self.assertEqual(comment["line"], 1)
+        self.assertEqual(comment["lineEnd"], 2)
+        follow_dispatch = comment.get("deliveredToDispatchId") or (
+            (reviewed.get("delivery") or {}).get("dispatch") or {}).get("id")
+        self.assertTrue(follow_dispatch)
+        self.assertNotEqual(follow_dispatch, dispatch_id)
+
+        follow, snap = self.wait_orchestration_dispatch(
+            orch_run_id, follow_dispatch, timeout=30)
+        self.assertEqual(follow["status"], "completed", follow)
+        status, comments = self.request(
+            "/code/runs/%s/comments" % code_run_id)
+        self.assertEqual(status, 200, comments)
+        saved = comments["comments"][0]
+        self.assertEqual(saved["replyStatus"], "replied")
+        self.assertTrue(saved.get("replySummary"))
+        self.assertEqual(saved["body"], review_body["body"])
+        self.assertEqual(saved["file"], "app.py")
+        self.assertIn("flag = True", saved["lineContent"])
+
+        status, queue = self.request(
+            "/orchestration/runs/%s/queue" % orch_run_id)
+        self.assertEqual(status, 200, queue)
+        message = next(
+            row for row in queue["queue"]
+            if row["id"] == saved["messageId"])
+        self.assertIn("app.py", message["text"])
+        self.assertIn("1-2", message["text"])
+        self.assertIn("flag = True", message["text"])
+        self.assertIn(review_body["body"], message["text"])
+
+        status, follow_code = self.request(
+            "/code/runs/%s" % follow.get("codeRunId"))
+        self.assertEqual(status, 200, follow_code)
+        follow_prompt = follow_code["run"].get("prompt") or ""
+        self.assertIn("app.py", follow_prompt)
+        self.assertIn("flag = True", follow_prompt)
+        self.assertIn(review_body["body"], follow_prompt)
+        self.assertIn(
+            "feedback_received = true",
+            (Path(follow_code["run"]["worktree"]) / "app.py").read_text(
+                "utf-8"))
+
+        comment_count = len(comments["comments"])
+        queue_count = len(queue["queue"])
+        status, replay = self.request(
+            "/code/runs/%s/comments" % code_run_id, "POST", review_body)
+        self.assertEqual(status, 200, replay)
+        self.assertTrue(replay.get("replayed"))
+        self.assertEqual(replay["comment"]["id"], saved["id"])
+        _, after_comments = self.request(
+            "/code/runs/%s/comments" % code_run_id)
+        self.assertEqual(len(after_comments["comments"]), comment_count)
+        _, after_queue = self.request(
+            "/orchestration/runs/%s/queue" % orch_run_id)
+        self.assertEqual(len(after_queue["queue"]), queue_count)
+
+        status, empty = self.request(
+            "/code/runs/%s/comments" % code_run_id, "POST", {
+                "file": "app.py", "line": 0, "lineEnd": 0,
+                "body": "must reject empty selection", "send": True,
+                "orchestrationRunId": orch_run_id,
+                "target": dispatch_id, "requestId": "p27-empty-selection",
+            })
+        self.assertEqual(status, 400, empty)
+        self.assertEqual(empty.get("code"), "empty_selection")
+        _, unchanged = self.request(
+            "/code/runs/%s/comments" % code_run_id)
+        self.assertEqual(len(unchanged["comments"]), comment_count)
+
+        status, failed_target = self.request(
+            "/code/runs/%s/comments" % code_run_id, "POST", {
+                "file": "app.py", "line": 1, "lineEnd": 1,
+                "body": "重试反馈：补充边界测试。",
+                "lineContent": "1 | value  =  2",
+                "scope": "uncommitted", "send": True,
+                "orchestrationRunId": orch_run_id,
+                "target": "disp-missing", "dispatchId": "disp-missing",
+                "targetType": "worker", "mode": "immediate",
+                "requestId": "p27-review-bad-target",
+            })
+        self.assertEqual(status, 404, failed_target)
+        self.assertEqual(failed_target.get("code"), "target_not_found")
+        failed_comment = failed_target["comment"]
+        self.assertEqual(failed_comment["deliveryStatus"], "failed")
+        self.assertEqual(failed_comment["replyStatus"], "failed")
+        self.assertIn("target dispatch", failed_comment.get("error") or "")
+
+        status, retried = self.request(
+            "/code/runs/%s/comments/%s/send" %
+            (code_run_id, failed_comment["id"]), "POST", {
+                "orchestrationRunId": orch_run_id,
+                "target": dispatch_id, "dispatchId": dispatch_id,
+                "mode": "immediate", "requestId": "p27-review-retry-send",
+            })
+        self.assertEqual(status, 201, retried)
+        self.assertEqual(retried["comment"]["deliveryStatus"], "delivered")
+        retry_follow_id = retried["comment"].get("deliveredToDispatchId")
+        self.assertTrue(retry_follow_id)
+        retry_follow, _ = self.wait_orchestration_dispatch(
+            orch_run_id, retry_follow_id, timeout=30)
+        self.assertEqual(retry_follow["status"], "completed", retry_follow)
+        _, retry_comments = self.request(
+            "/code/runs/%s/comments" % code_run_id)
+        retried_saved = next(
+            row for row in retry_comments["comments"]
+            if row["id"] == failed_comment["id"])
+        self.assertEqual(retried_saved["replyStatus"], "replied")
+
     @unittest.skipUnless(sys.platform != "win32", "POSIX PTY only")
     def test_code_run_interactive_terminal(self):
         repo = Path(self.tmp.name) / ("code-term-" + uuid.uuid4().hex[:8])

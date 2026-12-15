@@ -587,6 +587,111 @@ class CodeWorkspacePlacementTest(unittest.TestCase):
             child["handoff"]["estimatedTokens"],
             child["handoff"]["budgetTokens"])
 
+    def test_turn_diff_scopes_commits_whitespace_and_review_comments(self):
+        run = self.start(prompt="P2-7 diff scopes")
+        worktree = Path(run["worktree"])
+        (worktree / "README.md").write_text(
+            "base\nCOMMITTED_ONLY_MARKER = 1\n", encoding="utf-8")
+        (worktree / "new.txt").write_text("new file\n", encoding="utf-8")
+        (worktree / "spacing.txt").write_text("alpha = 1\n", encoding="utf-8")
+        self.git("add", "-A", cwd=worktree)
+        self.git("commit", "-qm", "worker commit", cwd=worktree)
+        commit_sha = self.git(
+            "rev-parse", "HEAD", cwd=worktree).stdout.strip()
+
+        (worktree / "README.md").write_text(
+            "base\nCOMMITTED_ONLY_MARKER = 1\nUNCOMMITTED_ONLY_MARKER = true\n",
+            encoding="utf-8")
+        (worktree / "untracked.txt").write_text(
+            "untracked line\n", encoding="utf-8")
+        (worktree / "spacing.txt").write_text(
+            "alpha  =  1\n", encoding="utf-8")
+
+        turn = self.store.get_diff(run["id"], scope="turn")
+        self.assertIn("COMMITTED_ONLY_MARKER = 1", turn["diff"])
+        self.assertIn("UNCOMMITTED_ONLY_MARKER = true", turn["diff"])
+        self.assertIn("untracked.txt", turn["diff"])
+        self.assertTrue(turn["truncated"] is False)
+        self.assertIn("files changed", turn["diffStat"])
+
+        uncommitted = self.store.get_diff(run["id"], scope="uncommitted")
+        self.assertIn("UNCOMMITTED_ONLY_MARKER = true", uncommitted["diff"])
+        self.assertIn("untracked.txt", uncommitted["diff"])
+        self.assertIn("diff --git a/spacing.txt b/spacing.txt",
+                      uncommitted["diff"])
+        self.assertNotIn("diff --git a/new.txt b/new.txt",
+                         uncommitted["diff"])
+
+        hidden_ws = self.store.get_diff(
+            run["id"], scope="uncommitted", ignore_whitespace=True)
+        self.assertIn("UNCOMMITTED_ONLY_MARKER = true", hidden_ws["diff"])
+        self.assertNotIn("diff --git a/spacing.txt b/spacing.txt",
+                         hidden_ws["diff"])
+
+        branch = self.store.get_diff(run["id"], scope="branch")
+        self.assertIn("COMMITTED_ONLY_MARKER = 1", branch["diff"])
+        self.assertIn("new.txt", branch["diff"])
+        self.assertNotIn("UNCOMMITTED_ONLY_MARKER", branch["diff"])
+        self.assertNotIn("untracked.txt", branch["diff"])
+
+        listing = self.store.get_diff(run["id"], scope="commits")
+        self.assertEqual(listing["scope"], "commits")
+        self.assertEqual(len(listing["commits"]), 1)
+        self.assertEqual(listing["commits"][0]["sha"], commit_sha)
+        self.assertEqual(listing["commits"][0]["subject"], "worker commit")
+        self.assertEqual(listing["commits"][0]["additions"], 3)
+
+        commit_diff = self.store.get_diff(
+            run["id"], scope="commit", commit=commit_sha[:7])
+        self.assertIn("COMMITTED_ONLY_MARKER = 1", commit_diff["diff"])
+        self.assertNotIn("+UNCOMMITTED_ONLY_MARKER",
+                         commit_diff["diff"])
+        self.assertEqual(commit_diff["commit"]["sha"], commit_sha)
+
+        with self.assertRaises(code_workspace.CodeWorkspaceError) as bad_scope:
+            self.store.get_diff(run["id"], scope="bogus")
+        self.assertEqual(bad_scope.exception.code, "bad_diff_scope")
+        with self.assertRaises(code_workspace.CodeWorkspaceError) as bad_commit:
+            self.store.get_diff(run["id"], scope="commit", commit="--help")
+        self.assertEqual(bad_commit.exception.code, "bad_commit")
+
+        body = {
+            "file": "README.md", "line": 2, "lineEnd": 3, "side": "new",
+            "body": "Please cover the null and empty-name cases.",
+            "lineContent": "2 | committed = 1\n3 | uncommitted = true",
+            "scope": "uncommitted", "requestId": "review-req-test",
+            "target": "disp-worker", "targetType": "worker",
+            "mode": "immediate", "send": True,
+            "orchestrationRunId": "run-orch-test",
+        }
+        record = self.store.add_comment_record(run["id"], body)
+        self.assertFalse(record["replayed"])
+        comment = record["comment"]
+        self.assertEqual(comment["line"], 2)
+        self.assertEqual(comment["lineEnd"], 3)
+        self.assertEqual(comment["scope"], "uncommitted")
+        self.assertEqual(comment["deliveryStatus"], "draft")
+        replay = self.store.add_comment_record(run["id"], body)
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["comment"]["id"], comment["id"])
+
+        updated = self.store.update_comment(run["id"], comment["id"], {
+            "deliveryStatus": "queued", "messageId": "qmsg-review",
+            "replyStatus": "pending", "deliveryAction": "queued",
+        })
+        self.assertEqual(updated["deliveryStatus"], "queued")
+        self.assertEqual(updated["messageId"], "qmsg-review")
+        self.assertEqual(
+            self.store.get_run(run["id"])["reviewComments"][0]["lineContent"],
+            body["lineContent"])
+
+        with self.assertRaises(code_workspace.CodeWorkspaceError) as empty:
+            self.store.add_comment_record(run["id"], {
+                "file": "README.md", "line": 0, "lineEnd": 0,
+                "body": "no selection", "send": True,
+            })
+        self.assertEqual(empty.exception.code, "empty_selection")
+
 
 if __name__ == "__main__":
     unittest.main()
