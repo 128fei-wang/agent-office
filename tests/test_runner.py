@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Evidence-gate parsing for CLI runner test output (RUNNER_DESIGN §12 B2)."""
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import agentdb  # noqa: E402
 import runner  # noqa: E402
 
 
@@ -71,6 +74,28 @@ class ExpectedPathsTest(unittest.TestCase):
 
     def test_empty_policy_allows_everything(self):
         self.assertEqual(runner.in_expected_paths(["anything"], []), (True, []))
+
+
+class RunnerHeartbeatTest(unittest.TestCase):
+    def test_heartbeat_thread_keeps_long_runs_alive_across_bridge_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            conn = agentdb.connect(agentdb.default_db_path(state_dir))
+            agentdb.init_schema(conn)
+            run_id = agentdb.create_run(
+                conn, task_id="task-hb", worktree_path=tmp, base_commit="base")
+            conn.execute(
+                "UPDATE runs SET heartbeat_at=? WHERE id=?",
+                ("2020-01-01T00:00:00Z", run_id))
+            conn.commit()
+            stop, thread = runner.start_heartbeat(state_dir, run_id, 0.1)
+            time.sleep(0.45)
+            stop.set()
+            thread.join(timeout=2)
+            row = agentdb.get_run(conn, run_id)
+            self.assertNotEqual(row["heartbeat_at"], "2020-01-01T00:00:00Z")
+            self.assertTrue(row["heartbeat_at"].startswith("20"))
+            conn.close()
 
 
 if __name__ == "__main__":

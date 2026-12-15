@@ -296,6 +296,49 @@ def in_expected_paths(paths, expected):
     return not out_of_scope, out_of_scope
 
 
+def start_heartbeat(state_dir, run_id, interval=None):
+    """Keep the run heartbeat fresh while the runner is alive.
+
+    Without this, a long-running agent has a heartbeat only from spawn time;
+    a bridge restart after 60 seconds would mark the still-running run as
+    orphaned. Returns (stop_event, thread).
+    """
+    import threading
+    if interval is None:
+        try:
+            interval = float(os.environ.get("AO_RUNNER_HEARTBEAT_SEC") or 10)
+        except (TypeError, ValueError):
+            interval = 10.0
+    interval = max(0.2, min(60.0, interval))
+    stop = threading.Event()
+
+    def _loop():
+        try:
+            hb_conn = agentdb.connect(agentdb.default_db_path(state_dir))
+        except Exception:
+            return
+        try:
+            while not stop.wait(interval):
+                try:
+                    agentdb.heartbeat(hb_conn, run_id)
+                    hb_conn.commit()
+                except Exception:
+                    try:
+                        hb_conn.rollback()
+                    except Exception:
+                        pass
+        finally:
+            try:
+                hb_conn.close()
+            except Exception:
+                pass
+
+    thread = threading.Thread(target=_loop, name="ao-runner-heartbeat",
+                              daemon=True)
+    thread.start()
+    return stop, thread
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description="Phase 1 task runner")
     parser.add_argument("--task-id", required=True)
@@ -390,6 +433,7 @@ def main(argv):
             return 0
 
     agentdb.set_run_status(conn, run_id, "running")
+    hb_stop, hb_thread = start_heartbeat(state_dir, run_id)
 
     # git 薄包装 (RUNNER_DESIGN §3): 给 Agent 的 PATH 前置一个 `git` shim，
     # 拦 push / reset --hard / update-ref，并把每次调用 100% 留痕到
@@ -482,6 +526,8 @@ def main(argv):
         status, review_reason = "waiting_approval", "out_of_scope_diff"
     else:
         status = "waiting_approval"
+
+    hb_stop.set()
 
     # ------------------------------------------------------------------ write
     agentdb.add_run_evidence(conn, run_id, "exit",
