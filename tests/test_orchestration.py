@@ -1025,6 +1025,173 @@ class OrchestrationStoreTest(unittest.TestCase):
             self.assertEqual(row["parentDispatchId"], "")
             self.assertEqual(row["depth"], 0)
 
+    def test_model_effort_setup_and_base_branch_validate_and_persist(self):
+        run = self.store.create_run({
+            "objective": "runtime options",
+            "workspaceId": "ws-1",
+            "agentCmd": "printf worker",
+            "providerId": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "effort": "high",
+            "baseBranch": "release/1.0",
+            "setupCommand": "printf setup-ok",
+            "setupMode": "run",
+        })
+        self.assertEqual(run["model"], "claude-sonnet-4-5")
+        self.assertEqual(run["effort"], "high")
+        self.assertEqual(run["providerId"], "anthropic")
+        self.assertEqual(run["baseBranch"], "release/1.0")
+        self.assertEqual(run["setupCommand"], "printf setup-ok")
+        self.assertEqual(run["setupMode"], "run")
+
+        for payload, code in (
+                ({"model": "bad model;rm"}, "bad_model"),
+                ({"effort": "impossible"}, "bad_effort"),
+                ({"providerId": "bad provider!"}, "bad_provider"),
+                ({"baseBranch": "bad..branch"}, "bad_base_branch"),
+                ({"setupMode": "sometimes"}, "bad_setup_mode")):
+            with self.assertRaises(orchestration.OrchestrationError) as raised:
+                self.store.update_run(run["id"], payload)
+            self.assertEqual(raised.exception.code, code)
+
+        task = self.store.add_task(run["id"], {
+            "title": "Override", "model": "gpt-5-codex",
+            "effort": "xhigh", "providerId": "openai",
+        })
+        self.assertEqual(task["model"], "gpt-5-codex")
+        self.assertEqual(task["effort"], "xhigh")
+        dispatch = self.store.create_dispatch(task["id"], {
+            "model": "claude-opus-4-1", "effort": "max",
+            "worktreeMode": "new-top-level",
+        })
+        self.assertEqual(dispatch["model"], "claude-opus-4-1")
+        self.assertEqual(dispatch["effort"], "max")
+        self.assertEqual(dispatch["providerId"], "openai")
+        self.assertEqual(dispatch["baseBranch"], "release/1.0")
+        self.assertEqual(dispatch["setupCommand"], "printf setup-ok")
+        self.assertEqual(dispatch["setupMode"], "run")
+        self.assertEqual(dispatch["setupKey"], dispatch["id"])
+        self.assertEqual(dispatch["setupStatus"], "pending")
+        self.assertFalse(dispatch["modelApplied"])
+        self.assertFalse(dispatch["effortApplied"])
+        self.assertEqual(dispatch["worktreeMode"], "new-top-level")
+        self.assertEqual(dispatch["parentWorktree"], "")
+
+        # Failed dispatch retry keeps options and the setup marker key so the
+        # bridge/code workspace cannot execute the setup hook a second time.
+        self.store.settle_dispatch(dispatch["id"], "failed", {"id": "cr-opt"})
+        retry = self.store.retry_dispatch(dispatch["id"])
+        self.assertEqual(retry["model"], "claude-opus-4-1")
+        self.assertEqual(retry["effort"], "max")
+        self.assertEqual(retry["baseBranch"], "release/1.0")
+        self.assertEqual(retry["setupCommand"], "printf setup-ok")
+        self.assertEqual(retry["setupKey"], dispatch["setupKey"])
+        self.assertEqual(retry["retryOf"], dispatch["id"])
+
+        # Legacy records without these fields remain safe to read.
+        legacy_run = self.make_run()
+        legacy_task = self.store.add_task(legacy_run["id"], {"title": "Legacy"})
+        legacy_dispatch = self.store.create_dispatch(legacy_task["id"])
+        for record in (
+                self.store._run(legacy_run["id"]),
+                self.store._task(legacy_task["id"]),
+                self.store._dispatch(legacy_dispatch["id"])):
+            for key in ("model", "effort", "providerId", "provider",
+                        "baseBranch", "setupCommand", "setupMode",
+                        "setupKey", "setupStatus", "worktreeMode"):
+                record.pop(key, None)
+        public_run = self.store.public_run(self.store._run(legacy_run["id"]))
+        public_dispatch = self.store.public_dispatch(
+            self.store._dispatch(legacy_dispatch["id"]))
+        self.assertEqual(public_run["model"], "")
+        self.assertEqual(public_run["effort"], "")
+        self.assertEqual(public_run["setupMode"], "run")
+        self.assertEqual(public_dispatch["model"], "")
+        self.assertEqual(public_dispatch["effort"], "")
+        self.assertFalse(public_dispatch["modelApplied"])
+        self.assertFalse(public_dispatch["effortApplied"])
+        self.assertEqual(public_dispatch["setupStatus"], "not_configured")
+        self.assertEqual(public_dispatch["worktreeMode"], "new-top-level")
+
+    def test_child_reuse_and_keep_open_placement_records_lineage(self):
+        run = self.store.create_run({
+            "objective": "placement", "workspaceId": "ws-1",
+            "agentCmd": "printf worker", "model": "gpt-5-codex",
+            "effort": "high", "setupCommand": "prepare-once",
+        })
+        parent_task = self.store.add_task(run["id"], {"title": "Parent"})
+        parent = self.store.create_dispatch(parent_task["id"])
+        attached = self.store.attach_code_run(parent["id"], {
+            "id": "cr-parent", "worktree": "/tmp/parent-worktree",
+            "branch": "ao/parent", "worktreeMode": "new-top-level",
+            "model": "gpt-5-codex", "effort": "high",
+            "modelApplied": True, "effortApplied": True,
+            "setupStatus": "succeeded", "setupExecuted": True,
+        })
+        self.assertEqual(attached["worktree"], "/tmp/parent-worktree")
+        self.assertTrue(attached["modelApplied"])
+        self.assertTrue(attached["setupExecuted"])
+
+        child_task, child = self.store.spawn_child(parent["id"], {
+            "title": "Child", "model": "claude-sonnet-4-5",
+            "effort": "max",
+        })
+        self.assertEqual(child_task["parentDispatchId"], parent["id"])
+        self.assertEqual(child["parentDispatchId"], parent["id"])
+        self.assertEqual(child["parentWorktree"], "/tmp/parent-worktree")
+        self.assertEqual(child["worktreeMode"], "new-child")
+        self.assertEqual(child["model"], "claude-sonnet-4-5")
+        self.assertEqual(child["effort"], "max")
+        self.assertEqual(child["setupCommand"], "prepare-once")
+        self.assertNotEqual(child["setupKey"], parent["setupKey"])
+
+        reuse_task = self.store.add_task(run["id"], {"title": "Reuse"})
+        reuse = self.store.create_dispatch(reuse_task["id"], {
+            "worktreeMode": "reuse",
+            "reuseFromDispatchId": parent["id"],
+        })
+        self.assertEqual(reuse["worktreeMode"], "reuse")
+        self.assertEqual(reuse["reuseFromDispatchId"], parent["id"])
+        self.assertEqual(reuse["setupKey"], parent["setupKey"])
+        self.assertEqual(reuse["parentWorktree"], "")
+
+        bad_task = self.store.add_task(run["id"], {"title": "Bad placement"})
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.create_dispatch(bad_task["id"], {
+                "worktreeMode": "reuse"})
+        self.assertEqual(raised.exception.code, "bad_worktree_mode")
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.create_dispatch(bad_task["id"], {
+                "worktreeMode": "new-child"})
+        self.assertEqual(raised.exception.code, "parent_required")
+
+        # Keep-open continuation creates a new worktree from a checkpoint but
+        # preserves the original setup key so setup evidence is reused.
+        self.store.settle_dispatch(parent["id"], "completed", {
+            "id": "cr-parent", "worktree": "/tmp/parent-worktree",
+            "branch": "ao/parent", "claim": {"summary": "done"},
+        })
+        message = self.store.enqueue_message(run["id"], {
+            "target": parent["id"], "mode": "queue", "text": "continue",
+        })
+        prepared = self.store.queue_worker_continuation(
+            parent["id"], message["id"], {
+                "base": "/tmp/checkpoint",
+                "dispatch": {
+                    "agentCmd": "printf worker",
+                    "base": "/tmp/checkpoint",
+                    "keepOpen": True,
+                },
+            })
+        follow = prepared["dispatch"]
+        self.assertEqual(follow["setupKey"], parent["setupKey"])
+        self.assertEqual(follow["model"], "gpt-5-codex")
+        self.assertEqual(follow["effort"], "high")
+        self.assertEqual(follow["continuedFromDispatchId"], parent["id"])
+        self.assertEqual(follow["continuedFromWorktree"],
+                         "/tmp/parent-worktree")
+        self.assertEqual(follow["parentWorktree"], "/tmp/parent-worktree")
+
 
 if __name__ == "__main__":
     unittest.main()

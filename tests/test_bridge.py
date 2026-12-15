@@ -380,6 +380,39 @@ class BridgeTest(unittest.TestCase):
         self.assertTrue(Path(run["worktree"]).is_dir())
         return run
 
+    def make_repo_with_release_branch(self, name):
+        repo = self.make_code_repo(name, {"README.md": "base\n"})
+        current = subprocess.run(
+            ["git", "-C", str(repo), "symbolic-ref", "--short", "HEAD"],
+            capture_output=True, text=True, check=True).stdout.strip()
+        subprocess.run(
+            ["git", "-C", str(repo), "checkout", "-qb", "release"],
+            check=True, capture_output=True, text=True)
+        (repo / "release.txt").write_text("release branch\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "commit", "-qm", "release"],
+            check=True, capture_output=True, text=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "checkout", "-q", current], check=True)
+        return repo
+
+    def wait_orchestration_dispatch(self, run_id, dispatch_id, timeout=30):
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            status, snap = self.request(
+                "/orchestration/runs/%s?diff=1" % run_id)
+            self.assertEqual(status, 200, snap)
+            last = next(
+                (row for row in snap.get("dispatches") or []
+                 if row.get("id") == dispatch_id), None)
+            if last and last.get("status") in (
+                    "completed", "failed", "stopped", "superseded"):
+                return last, snap
+            time.sleep(0.15)
+        self.fail("dispatch did not settle: %r" % (last,))
+
     def test_health(self):
         status, data = self.request("/health")
         self.assertEqual(status, 200)
@@ -413,6 +446,23 @@ class BridgeTest(unittest.TestCase):
                 capture_output=True, text=True, timeout=10)
             self.assertEqual(help_result.returncode, 0, help_result.stderr)
             self.assertIn("usage:", help_result.stdout)
+        dispatch_help = subprocess.run(
+            [sys.executable, "-I", str(cli), "dispatch", "--help"],
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(dispatch_help.returncode, 0, dispatch_help.stderr)
+        for needle in ("--model", "--effort", "--provider",
+                       "--base-branch", "--setup-command", "--setup-mode",
+                       "--worktree-mode", "--worktree", "--branch",
+                       "--reuse-worktree", "--reuse-from-dispatch",
+                       "--reuse-from-code-run", "--parent-dispatch"):
+            self.assertIn(needle, dispatch_help.stdout)
+        task_help = subprocess.run(
+            [sys.executable, "-I", str(cli), "task-add", "--help"],
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(task_help.returncode, 0, task_help.stderr)
+        for needle in ("--model", "--effort", "--base-branch",
+                       "--setup-command", "--setup-mode"):
+            self.assertIn(needle, task_help.stdout)
 
     def test_local_system_tools_are_browser_only(self):
         status, _ = self.anon_request("/system/local-agents")
@@ -4209,6 +4259,301 @@ else:
         self.assertEqual(status, 400)
         self.assertIn("unknown agentId", data["error"])
 
+    def test_orchctl_runtime_options_setup_and_keep_open_contract(self):
+        repo = self.make_repo_with_release_branch("orch-runtime-options")
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Runtime Options",
+        })
+        self.assertEqual(status, 201, workspace)
+        tmp = Path(self.tmp.name)
+        cli = str(ROOT / "scripts" / "orchctl.py")
+        fake_dir = tmp / ("fake-claude-runtime-" + uuid.uuid4().hex[:8])
+        fake_dir.mkdir()
+        fake_claude = fake_dir / "claude"
+        fake_claude.write_text(
+            "#!/bin/sh\n"
+            ": > runtime-proof.txt\n"
+            "for arg in \"$@\"; do printf 'arg=%s\\n' \"$arg\" >> runtime-proof.txt; done\n",
+            "utf-8")
+        fake_claude.chmod(0o755)
+        worker_cmd = (
+            shlex.quote(str(fake_claude)) +
+            ' -p "$AGENT_OFFICE_PROMPT" --restricted '
+            '--tools "Bash,Read,Edit,Write,Glob,Grep" --allowedTools "Bash" '
+            "--permission-mode acceptEdits --permission-prompts none "
+            "--output-format text --no-session-persistence"
+        )
+        setup_counter = tmp / ("runtime-setup-" + uuid.uuid4().hex[:8])
+        setup_cmd = (
+            "printf x >> %s; printf setup > setup-proof.txt" %
+            shlex.quote(str(setup_counter)))
+        coordinator = tmp / (
+            "coord-runtime-" + uuid.uuid4().hex[:8] + ".py")
+        coordinator.write_text(r'''import json, subprocess, sys
+CLI = __CLI__
+SETUP = __SETUP__
+def cli(*args):
+    p = subprocess.run([sys.executable, CLI, *args],
+                       capture_output=True, text=True)
+    if p.returncode != 0:
+        raise SystemExit(p.stderr or p.stdout)
+    return json.loads(p.stdout) if p.stdout.strip() else {}
+
+tasks = cli("task-list").get("tasks", [])
+if not tasks:
+    task = cli("task-add", "--title", "Runtime worker",
+               "--spec", "write runtime proof",
+               "--model", "claude-task-model",
+               "--effort", "medium")["task"]
+    if task.get("model") != "claude-task-model" or task.get("effort") != "medium":
+        raise SystemExit("task runtime options lost: " + json.dumps(task))
+    started = cli("dispatch", "--task", task["id"],
+                  "--model", "claude-sonnet-4-5", "--effort", "high",
+                  "--base-branch", "release",
+                  "--setup-command", SETUP)["dispatch"]
+    if started.get("model") != "claude-sonnet-4-5" or started.get("effort") != "high":
+        raise SystemExit("dispatch runtime options lost: " + json.dumps(started))
+    if started.get("baseBranch") != "release" or started.get("setupCommand") != SETUP:
+        raise SystemExit("dispatch placement lost: " + json.dumps(started))
+    cli("say", "--text", "runtime worker dispatched")
+elif len(tasks) == 1 and tasks[0].get("status") == "review":
+    rows = cli("worker-list").get("dispatches", [])
+    if not rows:
+        raise SystemExit("worker-list empty")
+    row = rows[0]
+    if (row.get("model") != "claude-sonnet-4-5" or
+            row.get("effort") != "high" or
+            not row.get("modelApplied") or not row.get("effortApplied")):
+        raise SystemExit("worker-list runtime options lost: " + json.dumps(row))
+    if row.get("setupStatus") != "succeeded" or not row.get("setupExecuted"):
+        raise SystemExit("worker-list setup evidence missing: " + json.dumps(row))
+    shown = cli("worker-show", "--dispatch", row["id"])
+    disp = shown.get("dispatch") or {}
+    if disp.get("model") != "claude-sonnet-4-5" or disp.get("effort") != "high":
+        raise SystemExit("worker-show runtime options lost: " + json.dumps(disp))
+    if disp.get("baseBranch") != "release" or disp.get("setupStatus") != "succeeded":
+        raise SystemExit("worker-show placement lost: " + json.dumps(disp))
+    sent = cli("send", "--dispatch", row["id"], "--text", "follow up once")
+    if sent.get("action") != "followup":
+        raise SystemExit("follow-up not started: " + json.dumps(sent))
+    cli("say", "--text", "runtime followup started")
+else:
+    for task in cli("task-list").get("tasks", []):
+        if task.get("status") == "review":
+            cli("accept", "--task", task["id"])
+    left = cli("task-list").get("tasks", [])
+    if left and all(task.get("status") == "done" for task in left):
+        cli("finish", "--summary", "runtime options verified")
+'''.replace("__CLI__", repr(cli)).replace("__SETUP__", repr(setup_cmd)),
+            "utf-8")
+        status, run = self.request("/orchestration/runs", "POST", {
+            "objective": "runtime options, setup hook and keep-open",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "%s \"%s\"" % (sys.executable, coordinator),
+            "coordinatorAgent": "fake",
+            "workerCmd": worker_cmd,
+            "agentName": "claude-runtime",
+            "concurrency": 1,
+        })
+        self.assertEqual(status, 201, run)
+        run_id = run["run"]["id"]
+        deadline = time.time() + 60
+        snap = None
+        while time.time() < deadline:
+            _, snap = self.request(
+                "/orchestration/runs/%s?diff=1" % run_id, timeout=30)
+            if snap["run"].get("status") == "done" or snap["run"].get("coordinatorError"):
+                break
+            time.sleep(0.2)
+        self.assertEqual(snap["run"].get("status"), "done", snap["run"])
+        self.assertEqual(snap["run"].get("coordinatorError"), "")
+        self.assertEqual([task["status"] for task in snap["tasks"]],
+                         ["done", "done"])
+        dispatches = snap["dispatches"]
+        self.assertEqual(len(dispatches), 2, dispatches)
+        first, follow = dispatches
+        self.assertEqual(first["status"], "completed")
+        self.assertEqual(first["model"], "claude-sonnet-4-5")
+        self.assertEqual(first["effort"], "high")
+        self.assertTrue(first["modelApplied"])
+        self.assertTrue(first["effortApplied"])
+        self.assertEqual(first["baseBranch"], "release")
+        self.assertEqual(first["setupStatus"], "succeeded")
+        self.assertTrue(first["setupExecuted"])
+        self.assertFalse(first["setupReused"])
+        self.assertEqual(follow["status"], "completed")
+        self.assertEqual(follow["continuedFromDispatchId"], first["id"])
+        self.assertTrue(follow["keepOpen"])
+        self.assertEqual(follow["model"], "claude-sonnet-4-5")
+        self.assertEqual(follow["effort"], "high")
+        self.assertTrue(follow["modelApplied"])
+        self.assertEqual(follow["setupKey"], first["setupKey"])
+        self.assertEqual(follow["setupStatus"], "succeeded")
+        self.assertFalse(follow["setupExecuted"])
+        self.assertTrue(follow["setupReused"])
+        self.assertEqual(setup_counter.read_text("utf-8"), "x")
+
+        first_tree = Path(first["worktree"])
+        self.assertTrue((first_tree / "release.txt").is_file())
+        proof = (first_tree / "runtime-proof.txt").read_text("utf-8")
+        for expected in ("arg=--model", "arg=claude-sonnet-4-5",
+                         "arg=--effort", "arg=high"):
+            self.assertIn(expected, proof)
+        status, code_data = self.request("/code/runs/%s" % first["codeRunId"])
+        self.assertEqual(status, 200, code_data)
+        code_run = code_data["run"]
+        self.assertEqual(code_run["model"], "claude-sonnet-4-5")
+        self.assertEqual(code_run["effort"], "high")
+        self.assertTrue(code_run["modelApplied"])
+        self.assertTrue(code_run["effortApplied"])
+        self.assertEqual(code_run["setupStatus"], "succeeded")
+        self.assertTrue(code_run["setupExecuted"])
+
+    def test_worktree_reuse_child_and_start_failure_stage_routing(self):
+        repo = self.make_repo_with_release_branch("orch-placement-routes")
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Placement Routes",
+        })
+        self.assertEqual(status, 201, workspace)
+        status, run = self.request("/orchestration/runs", "POST", {
+            "objective": "worktree placement and explicit failure stages",
+            "workspaceId": workspace["workspace"]["id"],
+            "workerCmd": "printf ok > result.txt",
+            "agentName": "placement-shell",
+            "concurrency": 3,
+        })
+        self.assertEqual(status, 201, run)
+        run_id = run["run"]["id"]
+
+        status, bad_task = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST",
+            {"title": "Missing base branch"})
+        self.assertEqual(status, 201, bad_task)
+        status, error = self.request(
+            "/orchestration/tasks/%s/dispatch" % bad_task["task"]["id"],
+            "POST", {"baseBranch": "missing-branch"})
+        self.assertEqual(status, 502, error)
+        self.assertEqual(error.get("code"), "base_branch_not_found")
+        self.assertEqual(error.get("failedStage"), "base_branch")
+        status, snap = self.request("/orchestration/runs/%s?diff=1" % run_id)
+        bad_dispatch = next(
+            row for row in snap["dispatches"]
+            if row["taskId"] == bad_task["task"]["id"])
+        self.assertEqual(bad_dispatch["status"], "failed")
+        self.assertEqual(bad_dispatch["failedStage"], "base_branch")
+
+        fail_counter = Path(self.tmp.name) / (
+            "placement-setup-fail-" + uuid.uuid4().hex[:8])
+        failing_setup = (
+            "printf y >> %s; echo setup-boom >&2; exit 9" %
+            shlex.quote(str(fail_counter)))
+        status, fail_task = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST",
+            {"title": "Setup failure"})
+        self.assertEqual(status, 201, fail_task)
+        status, error = self.request(
+            "/orchestration/tasks/%s/dispatch" % fail_task["task"]["id"],
+            "POST", {"setupCommand": failing_setup})
+        self.assertEqual(status, 502, error)
+        self.assertEqual(error.get("code"), "setup_failed")
+        self.assertEqual(error.get("failedStage"), "worktree_setup")
+        self.assertEqual(
+            (error.get("details") or {}).get("setupExitCode"), 9)
+        status, snap = self.request("/orchestration/runs/%s?diff=1" % run_id)
+        failed_setup_dispatch = next(
+            row for row in snap["dispatches"]
+            if row["taskId"] == fail_task["task"]["id"])
+        self.assertEqual(failed_setup_dispatch["status"], "failed")
+        self.assertEqual(failed_setup_dispatch["failedStage"], "worktree_setup")
+        self.assertTrue(failed_setup_dispatch.get("codeRunId"))
+        status, code_data = self.request(
+            "/code/runs/%s" % failed_setup_dispatch["codeRunId"])
+        self.assertEqual(status, 200, code_data)
+        failed_run = code_data["run"]
+        self.assertEqual(failed_run["setupStatus"], "failed")
+        self.assertEqual(failed_run["failReason"], "worktree_setup_failed")
+        self.assertIn("setup-boom", failed_run["setupOutput"])
+        status, retry_error = self.request(
+            "/orchestration/dispatches/%s/retry" % failed_setup_dispatch["id"],
+            "POST", {})
+        self.assertEqual(status, 502, retry_error)
+        self.assertEqual(retry_error.get("code"), "setup_failed")
+        self.assertEqual(retry_error.get("failedStage"), "worktree_setup")
+        self.assertEqual(fail_counter.read_text("utf-8"), "y")
+
+        ok_counter = Path(self.tmp.name) / (
+            "placement-setup-ok-" + uuid.uuid4().hex[:8])
+        ok_setup = (
+            "printf x >> %s; printf setup > setup-proof.txt" %
+            shlex.quote(str(ok_counter)))
+        status, ok_task = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST",
+            {"title": "Base branch and setup"})
+        self.assertEqual(status, 201, ok_task)
+        status, started = self.request(
+            "/orchestration/tasks/%s/dispatch" % ok_task["task"]["id"],
+            "POST", {"baseBranch": "release", "setupCommand": ok_setup})
+        self.assertEqual(status, 201, started)
+        first = started["dispatch"]
+        self.assertEqual(first["status"], "running")
+        self.assertTrue(first["setupExecuted"])
+        self.assertEqual(first["setupStatus"], "succeeded")
+        self.assertEqual(first["baseBranch"], "release")
+        self.assertTrue((Path(first["worktree"]) / "release.txt").is_file())
+        self.assertEqual(ok_counter.read_text("utf-8"), "x")
+        first_done, _ = self.wait_orchestration_dispatch(run_id, first["id"])
+        self.assertEqual(first_done["status"], "completed")
+        self.assertTrue(first_done["setupExecuted"])
+
+        status, reuse_task = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST",
+            {"title": "Reuse existing worktree"})
+        self.assertEqual(status, 201, reuse_task)
+        status, reused = self.request(
+            "/orchestration/tasks/%s/dispatch" % reuse_task["task"]["id"],
+            "POST", {"worktreeMode": "reuse", "worktree": first["worktree"]})
+        self.assertEqual(status, 201, reused)
+        reused_dispatch = reused["dispatch"]
+        self.assertTrue(reused_dispatch["worktreeReused"])
+        self.assertEqual(
+            Path(reused_dispatch["worktree"]).resolve(),
+            Path(first["worktree"]).resolve())
+        self.assertEqual(reused_dispatch["branch"], first["branch"])
+        reused_done, _ = self.wait_orchestration_dispatch(
+            run_id, reused_dispatch["id"])
+        self.assertEqual(reused_done["status"], "completed")
+        self.assertEqual(ok_counter.read_text("utf-8"), "x")
+
+        status, child_task = self.request(
+            "/orchestration/runs/%s/tasks" % run_id, "POST",
+            {"title": "Derived child worktree"})
+        self.assertEqual(status, 201, child_task)
+        status, child = self.request(
+            "/orchestration/tasks/%s/dispatch" % child_task["task"]["id"],
+            "POST", {
+                "parentDispatchId": first_done["id"],
+                "agentCmd": "printf child > child.txt",
+            })
+        self.assertEqual(status, 201, child)
+        child_dispatch = child["dispatch"]
+        self.assertEqual(child_dispatch["parentDispatchId"], first_done["id"])
+        self.assertEqual(child_dispatch["worktreeMode"], "new-child")
+        self.assertEqual(
+            Path(child_dispatch["parentWorktree"]).resolve(),
+            Path(first["worktree"]).resolve())
+        self.assertEqual(
+            Path(child_dispatch["worktree"]).parent,
+            Path(first["worktree"]).resolve() / ".agent-office" / "children")
+        self.assertTrue(
+            (Path(child_dispatch["worktree"]) / "result.txt").is_file())
+        child_done, _ = self.wait_orchestration_dispatch(
+            run_id, child_dispatch["id"])
+        self.assertEqual(child_done["status"], "completed")
+        # Child is a new worktree, so the inherited worker-level setup hook is
+        # allowed to run once there (unlike retry/continuation).
+        self.assertTrue(child_done["setupExecuted"])
+        self.assertEqual(ok_counter.read_text("utf-8"), "xx")
+
 
 class MessageQueueRecoveryTest(unittest.TestCase):
     def test_coordinator_queue_restart_immediate_and_interrupt(self):
@@ -4614,7 +4959,6 @@ class CoordinatorRecoveryTest(unittest.TestCase):
                     pass
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -47,6 +47,13 @@ def main():
     p.add_argument("--spec-file", default="",
                    help="read the task spec from a file, or - for stdin")
     p.add_argument("--deps", default="")
+    p.add_argument("--model", default="")
+    p.add_argument("--effort", default="")
+    p.add_argument("--provider", "--provider-id", dest="provider_id", default="")
+    p.add_argument("--base-branch", default="")
+    p.add_argument("--setup-command", default="")
+    p.add_argument("--setup-mode", default="",
+                   choices=("", "run", "inherit", "skip"))
 
     p = sub.add_parser("task-cancel")
     p.add_argument("--task", required=True)
@@ -87,6 +94,24 @@ def main():
     p.add_argument("--agent-cmd", default="")
     p.add_argument("--permission-mode", default="",
                    choices=("supervised", "auto-edits", "auto", "full"))
+    p.add_argument("--model", default="")
+    p.add_argument("--effort", default="")
+    p.add_argument("--provider", "--provider-id", dest="provider_id", default="")
+    p.add_argument("--base", default="")
+    p.add_argument("--base-branch", default="")
+    p.add_argument("--setup-command", default="")
+    p.add_argument("--setup-mode", default="",
+                   choices=("", "run", "inherit", "skip"))
+    p.add_argument("--worktree-mode", default="",
+                   choices=("", "new-top-level", "new-child", "reuse"))
+    p.add_argument("--worktree", "--worktree-path", dest="worktree", default="")
+    p.add_argument("--branch", default="")
+    p.add_argument("--reuse-worktree", action="store_true")
+    p.add_argument("--reuse-from-dispatch", default="")
+    p.add_argument("--reuse-from-code-run", default="")
+    p.add_argument("--parent-dispatch", default="")
+    p.add_argument("--parent-worktree", default="")
+    p.add_argument("--test-command", default="")
 
     p = sub.add_parser("accept")
     p.add_argument("--task", required=True)
@@ -173,6 +198,14 @@ def main():
         else:
             deps = [x.strip() for x in raw_deps.split(",") if x.strip()]
         payload = {"title": args.title, "spec": spec, "deps": deps}
+        for arg, key in (
+                ("model", "model"), ("effort", "effort"),
+                ("provider_id", "providerId"),
+                ("base_branch", "baseBranch"),
+                ("setup_command", "setupCommand"),
+                ("setup_mode", "setupMode")):
+            if getattr(args, arg):
+                payload[key] = getattr(args, arg)
         action = "task-add"
     elif cmd == "task-cancel":
         payload, action = {"taskId": args.task, "reason": args.reason}, "task-cancel"
@@ -211,8 +244,24 @@ def main():
     elif cmd == "dispatch":
         payload = {"taskId": args.task, "agentName": args.agent_name,
                    "agentCmd": args.agent_cmd}
-        if args.permission_mode:
-            payload["permissionMode"] = args.permission_mode
+        for arg, key in (
+                ("permission_mode", "permissionMode"),
+                ("model", "model"), ("effort", "effort"),
+                ("provider_id", "providerId"),
+                ("base", "base"), ("base_branch", "baseBranch"),
+                ("setup_command", "setupCommand"),
+                ("setup_mode", "setupMode"),
+                ("worktree_mode", "worktreeMode"),
+                ("worktree", "worktree"), ("branch", "branch"),
+                ("reuse_from_dispatch", "reuseFromDispatchId"),
+                ("reuse_from_code_run", "reuseFromCodeRunId"),
+                ("parent_dispatch", "parentDispatchId"),
+                ("parent_worktree", "parentWorktree"),
+                ("test_command", "testCommand")):
+            if getattr(args, arg):
+                payload[key] = getattr(args, arg)
+        if args.reuse_worktree:
+            payload["reuseWorktree"] = True
         action = "dispatch"
     elif cmd == "accept":
         payload = {"taskId": args.task, "dispatchId": args.dispatch}

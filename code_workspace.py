@@ -17,11 +17,13 @@ All paths are local. No repository content is sent anywhere by this module.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -39,14 +41,22 @@ except Exception:  # local agent detection is optional
 
 
 class CodeWorkspaceError(RuntimeError):
-    def __init__(self, message, code="bad_request", status=400):
+    def __init__(self, message, code="bad_request", status=400,
+                 details=None, stage=""):
         super().__init__(message)
         self.code = code
         self.status = status
+        self.details = details if isinstance(details, dict) else {}
+        self.stage = str(stage or "")
 
 
 PERMISSION_MODES = ("supervised", "auto-edits", "auto", "full")
 DEFAULT_PERMISSION_MODE = "auto-edits"
+SETUP_MODES = ("run", "inherit", "skip")
+WORKTREE_MODES = ("new-top-level", "new-child", "reuse")
+MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
+EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
+CHILD_WORKTREE_DIR = ".agent-office/children"
 
 
 def _validate_permission_mode(value):
@@ -86,6 +96,47 @@ def _safe_remote(value):
     if not re.fullmatch(r"[A-Za-z0-9._-]+", remote):
         raise CodeWorkspaceError("remote name is invalid", "bad_remote", 400)
     return remote
+
+
+def _safe_branch_name(value):
+    branch = _text(value, 200)
+    if not branch:
+        return ""
+    if (branch.startswith(("-", "/", ".")) or
+            branch.endswith(("/", ".", ".lock")) or ".." in branch or
+            "//" in branch or "@{" in branch or branch in ("HEAD", "@") or
+            not re.fullmatch(r"[A-Za-z0-9._/-]+", branch) or
+            any(part in ("", ".", "..") for part in branch.split("/"))):
+        raise CodeWorkspaceError(
+            "baseBranch is not a valid Git branch name",
+            "bad_base_branch", 400, stage="base_branch")
+    return branch
+
+
+def _validate_model(value):
+    model = _text(value, 200)
+    if not model:
+        return ""
+    if not MODEL_RE.fullmatch(model):
+        raise CodeWorkspaceError(
+            "model must use letters, digits and ._:/@+- only (max 200 chars)",
+            "bad_model", 400, stage="agent_options")
+    return model
+
+
+def _validate_effort(value):
+    effort = _text(value, 20).lower()
+    if not effort:
+        return ""
+    if effort not in EFFORT_LEVELS:
+        raise CodeWorkspaceError(
+            "effort must be one of: " + ", ".join(EFFORT_LEVELS),
+            "bad_effort", 400, stage="agent_options")
+    return effort
+
+
+def _text_sha256(value):
+    return hashlib.sha256(str(value or "").encode("utf-8")).hexdigest()
 
 
 def _compose_prompt(prompt, feedback="", comments=None, limit=12000):
@@ -142,14 +193,16 @@ class CodeWorkspaceStore:
             if isinstance(raw, dict):
                 workspaces = raw.get("workspaces")
                 runs = raw.get("runs")
+                setup_runs = raw.get("setupRuns")
                 return {
                     "version": 1,
                     "workspaces": workspaces if isinstance(workspaces, list) else [],
                     "runs": runs if isinstance(runs, list) else [],
+                    "setupRuns": setup_runs if isinstance(setup_runs, dict) else {},
                 }
         except (OSError, ValueError):
             pass
-        return {"version": 1, "workspaces": [], "runs": []}
+        return {"version": 1, "workspaces": [], "runs": [], "setupRuns": {}}
 
     def _save(self):
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -223,6 +276,275 @@ class CodeWorkspaceStore:
         if result.returncode != 0:
             raise CodeWorkspaceError("base ref not found: " + ref, "bad_base", 409)
         return result.stdout.strip()
+
+    def _resolve_base_branch(self, repo, branch):
+        branch = _safe_branch_name(branch)
+        if not branch:
+            return "", ""
+        checked = self._git(repo, "check-ref-format", "--branch", branch)
+        if checked.returncode != 0:
+            raise CodeWorkspaceError(
+                "baseBranch is not a valid Git branch name",
+                "bad_base_branch", 400, stage="base_branch")
+        if branch.startswith("refs/heads/"):
+            candidates = [(branch, branch[len("refs/heads/"):])]
+        elif branch.startswith("refs/remotes/"):
+            candidates = [(branch, branch[len("refs/remotes/"):])]
+        else:
+            candidates = [
+                ("refs/heads/" + branch, branch),
+                ("refs/remotes/" + branch, branch),
+            ]
+        for ref, canonical in candidates:
+            resolved = self._git(
+                repo, "rev-parse", "--verify", ref + "^{commit}")
+            if resolved.returncode == 0 and resolved.stdout.strip():
+                return resolved.stdout.strip(), canonical
+        raise CodeWorkspaceError(
+            "baseBranch not found: " + branch,
+            "base_branch_not_found", 404, stage="base_branch")
+
+    def _worktree_entries(self, repo):
+        listed = self._git(repo, "worktree", "list", "--porcelain")
+        if listed.returncode != 0:
+            raise CodeWorkspaceError(
+                "could not list worktrees: " +
+                (listed.stderr or listed.stdout or "git worktree failed")[:300],
+                "worktree_list_failed", 500, stage="worktree")
+        entries = []
+        current = {}
+        lines = listed.stdout.splitlines() + [""]
+        for line in lines:
+            if not line.strip():
+                if current.get("path"):
+                    raw_path = Path(current["path"]).expanduser()
+                    try:
+                        resolved = raw_path.resolve()
+                    except OSError:
+                        resolved = raw_path
+                    branch_ref = current.get("branch") or ""
+                    branch = branch_ref[len("refs/heads/"):] \
+                        if branch_ref.startswith("refs/heads/") else ""
+                    entries.append({
+                        "path": resolved,
+                        "branchRef": branch_ref,
+                        "branch": branch,
+                        "detached": bool(current.get("detached")),
+                    })
+                current = {}
+                continue
+            if line.startswith("worktree "):
+                current["path"] = line[len("worktree "):].strip()
+            elif line.startswith("branch "):
+                current["branch"] = line[len("branch "):].strip()
+            elif line.strip() == "detached":
+                current["detached"] = True
+        return entries
+
+    def _find_worktree_for_branch(self, repo, branch):
+        wanted = _text(branch, 200)
+        if wanted.startswith("refs/heads/"):
+            wanted = wanted[len("refs/heads/"):]
+        if not wanted:
+            return None
+        return next((entry for entry in self._worktree_entries(repo)
+                     if entry.get("branch") == wanted), None)
+
+    def _validate_existing_worktree(self, repo, raw_path):
+        if not _text(raw_path, 500):
+            raise CodeWorkspaceError(
+                "worktree path is required for reuse",
+                "worktree_not_found", 404, stage="worktree_reuse")
+        path = Path(str(raw_path)).expanduser()
+        if not path.is_absolute():
+            raise CodeWorkspaceError(
+                "worktree path must be absolute",
+                "bad_worktree", 400, stage="worktree_reuse")
+        try:
+            path = path.resolve()
+        except OSError:
+            pass
+        if path == repo.resolve():
+            raise CodeWorkspaceError(
+                "cannot reuse the main repository working tree as a worker worktree",
+                "worktree_is_main", 409, stage="worktree_reuse")
+        if not path.is_dir():
+            raise CodeWorkspaceError(
+                "worktree does not exist: " + str(path),
+                "worktree_not_found", 404, stage="worktree_reuse")
+        listed = next((entry for entry in self._worktree_entries(repo)
+                       if entry.get("path") == path), None)
+        if not listed:
+            raise CodeWorkspaceError(
+                "path is not a registered Git worktree of this repository",
+                "worktree_not_registered", 409, stage="worktree_reuse")
+        top = self._git(path, "rev-parse", "--show-toplevel")
+        if top.returncode != 0 or not top.stdout.strip() or \
+                Path(top.stdout.strip()).resolve() != path:
+            raise CodeWorkspaceError(
+                "worktree is not a valid Git working tree",
+                "worktree_invalid", 409, stage="worktree_reuse")
+        branch = self._git(path, "symbolic-ref", "--short", "-q", "HEAD")
+        return path, (branch.stdout.strip() if branch.returncode == 0 else "")
+
+    def _active_run_for_worktree(self, worktree):
+        wanted = Path(str(worktree)).resolve()
+        for row in self.data["runs"]:
+            if row.get("status") not in ("starting", "running", "queued"):
+                continue
+            candidate = row.get("worktree") or ""
+            if not candidate:
+                continue
+            try:
+                if Path(candidate).resolve() == wanted:
+                    return row
+            except OSError:
+                continue
+        return None
+
+    def _previous_run_for_worktree(self, worktree):
+        wanted = Path(str(worktree)).resolve()
+        for row in reversed(self.data["runs"]):
+            candidate = row.get("worktree") or ""
+            if not candidate:
+                continue
+            try:
+                if Path(candidate).resolve() == wanted:
+                    return row
+            except OSError:
+                continue
+        return None
+
+    def _ensure_parent_child_exclude(self, parent_worktree):
+        """Ignore the nested child-worktree namespace inside the parent.
+
+        A linked worktree created under the parent directory would otherwise
+        show up as untracked content in the parent's diff. The exclude lives
+        in Git's common metadata (never tracked) and only mentions the
+        Agent Office namespace.
+        """
+        common = self._git(
+            parent_worktree, "rev-parse", "--path-format=absolute",
+            "--git-common-dir")
+        if common.returncode != 0 or not common.stdout.strip():
+            common = self._git(parent_worktree, "rev-parse", "--git-common-dir")
+        if common.returncode != 0 or not common.stdout.strip():
+            raise CodeWorkspaceError(
+                "could not resolve parent worktree Git metadata",
+                "worktree_child_failed", 500, stage="worktree_child")
+        common_dir = Path(common.stdout.strip()).expanduser()
+        if not common_dir.is_absolute():
+            common_dir = (Path(parent_worktree) / common_dir).resolve()
+        exclude = common_dir / "info" / "exclude"
+        try:
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            existing = exclude.read_text("utf-8") if exclude.exists() else ""
+            lines = [line.strip() for line in existing.splitlines()]
+            if ".agent-office/" not in lines:
+                suffix = "" if not existing or existing.endswith("\n") else "\n"
+                exclude.write_text(
+                    existing + suffix + ".agent-office/\n", encoding="utf-8")
+        except OSError as exc:
+            raise CodeWorkspaceError(
+                "could not prepare nested worktree exclude: " + str(exc)[:200],
+                "worktree_child_failed", 500, stage="worktree_child")
+
+    def _runtime_options(self, agent_cmd, model, effort, executor):
+        model = _validate_model(model)
+        effort = _validate_effort(effort)
+        apply = getattr(local_agents, "apply_model_effort", None) if local_agents else None
+        if callable(apply):
+            try:
+                result = apply(agent_cmd, model=model, effort=effort,
+                               executor=executor)
+            except ValueError as exc:
+                code = "bad_model" if "model" in str(exc).lower() else "bad_effort"
+                raise CodeWorkspaceError(
+                    str(exc), code, 400, stage="agent_options")
+            command = str(result.pop("command", agent_cmd))
+            result["model"] = model
+            result["effort"] = effort
+            return command, result
+        return agent_cmd, {
+            "supported": False,
+            "model": model,
+            "effort": effort,
+            "modelApplied": False,
+            "effortApplied": False,
+            "ignored": {key: value for key, value in (
+                ("model", model), ("effort", effort)) if value},
+            "reason": ("local agent helper is unavailable; runtime options "
+                       "were not applied") if (model or effort) else "",
+        }
+
+    def _run_setup_command(self, command, worktree, env, log_path, timeout):
+        started_at = _now()
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.Popen(
+            ["/bin/sh", "-c", command], cwd=str(worktree), env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            start_new_session=True)
+        timed_out = False
+        try:
+            raw, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            raw, _ = proc.communicate()
+        output = (raw or b"").decode("utf-8", "replace")
+        try:
+            log_path.write_text(output, encoding="utf-8")
+        except OSError:
+            pass
+        exit_code = None if timed_out else proc.returncode
+        return {
+            "exitCode": exit_code,
+            "timedOut": timed_out,
+            "output": output,
+            "log": str(log_path),
+            "startedAt": started_at,
+            "endedAt": _now(),
+        }
+
+    def _setup_failure(self, marker, message="", status=502):
+        output = _text(marker.get("output"), 20000)
+        exit_code = marker.get("exitCode")
+        timed_out = bool(marker.get("timedOut"))
+        if not message:
+            if timed_out:
+                message = "worktree setup hook timed out"
+            elif exit_code not in (None, 0):
+                tail = " ".join(output.strip().splitlines()[-3:])[-400:]
+                message = "worktree setup hook failed (exit %s)" % exit_code
+                if tail:
+                    message += ": " + tail
+            else:
+                message = marker.get("error") or "worktree setup hook failed"
+        details = {
+            "codeRunId": _text(marker.get("runId"), 80),
+            "worktree": _text(marker.get("worktree"), 500),
+            "branch": _text(marker.get("branch"), 200),
+            "baseBranch": _text(marker.get("baseBranch"), 200),
+            "setupKey": _text(marker.get("key"), 160),
+            "setupCommand": _text(marker.get("command"), 4000),
+            "setupMode": "run",
+            "setupStatus": "failed",
+            "setupExecuted": bool(marker.get("executed")),
+            "setupReused": False,
+            "setupExitCode": exit_code,
+            "setupOutput": output,
+            "setupError": _text(message, 2000),
+            "setupLog": _text(marker.get("log"), 500),
+        }
+        return CodeWorkspaceError(
+            message, "setup_failed", status, details=details,
+            stage="worktree_setup")
 
     # ------------------------------------------------------------- workspaces
 
@@ -302,6 +624,22 @@ class CodeWorkspaceStore:
         permission_mode = (
             _validate_permission_mode(body.get("permissionMode"))
             if "permissionMode" in body else DEFAULT_PERMISSION_MODE)
+        model = _validate_model(body.get("model"))
+        effort = _validate_effort(body.get("effort"))
+        need_setup = False
+        setup_run_key = ""
+        setup_log_path = None
+        setup_timeout = 300
+        setup_key = ""
+        setup_command = ""
+        setup_mode = "run"
+        setup_reused = False
+        setup_reused_from = ""
+        runtime = {}
+        env = {}
+        worktree = None
+        repo = None
+        run = None
         with self.lock:
             workspace = self._find_workspace(workspace_id)
             if not workspace:
@@ -310,7 +648,8 @@ class CodeWorkspaceStore:
             if not repo.is_dir():
                 raise CodeWorkspaceError("workspace repository is missing", "bad_path", 409)
             executor = "native" if str(body.get("executor") or "") == "native" else "cli"
-            provider_id = _text(body.get("providerId") or "nvidia", 40)
+            provider_id = _text(
+                body.get("providerId") or body.get("provider") or "nvidia", 80)
             agent_cmd = _text(body.get("agentCmd"), 4000)
             if executor == "native":
                 native = Path(__file__).resolve().parent / "native_coder.py"
@@ -325,29 +664,286 @@ class CodeWorkspaceStore:
                 rewrite = getattr(local_agents, "permission_command", None)
                 if callable(rewrite):
                     agent_cmd = rewrite(agent_cmd, permission_mode)
+            agent_cmd, runtime = self._runtime_options(
+                agent_cmd, model, effort, executor)
+            ignored = runtime.get("ignored")
+            if not isinstance(ignored, dict):
+                ignored = {}
             prompt = _text(body.get("prompt"), 12000)
             test_command = _text(body.get("testCommand"), 600)
             permission = "auto" if str(body.get("permission") or "") == "auto" else "review"
-            base_commit = self._resolve_base(repo, body.get("base") or workspace.get("base"))
             timeout = body.get("timeout")
             try:
                 timeout = max(30, min(3600, float(timeout or 1200)))
             except (TypeError, ValueError):
                 timeout = 1200
+            base_branch = _safe_branch_name(
+                body.get("baseBranch") or body.get("base_branch"))
+            setup_command = _text(body.get("setupCommand"), 4000)
+            setup_mode = (_text(
+                body.get("setupMode") if "setupMode" in body
+                else body.get("setup"), 20).lower() or "run")
+            if setup_mode not in SETUP_MODES:
+                raise CodeWorkspaceError(
+                    "setupMode must be one of: " + ", ".join(SETUP_MODES),
+                    "bad_setup_mode", 400, stage="worktree_setup")
+            try:
+                setup_timeout = max(1, min(1800, float(
+                    body.get("setupTimeout") or 300)))
+            except (TypeError, ValueError):
+                setup_timeout = 300
+            requested_worktree_mode = _text(
+                body.get("worktreeMode") or body.get("placement"), 40).lower()
+            if requested_worktree_mode and \
+                    requested_worktree_mode not in WORKTREE_MODES:
+                raise CodeWorkspaceError(
+                    "worktreeMode must be one of: " + ", ".join(WORKTREE_MODES),
+                    "bad_worktree_mode", 400, stage="worktree")
+            requested_worktree = _text(
+                body.get("worktree") or body.get("worktreePath") or
+                body.get("reuseWorktreePath"), 500)
+            reuse_branch = _text(body.get("branch"), 200)
+            reuse_from_code_run_id = _text(
+                body.get("reuseFromCodeRunId"), 80)
+            reuse_requested = bool(
+                body.get("reuseWorktree") or requested_worktree or reuse_branch or
+                reuse_from_code_run_id) or requested_worktree_mode == "reuse"
+            parent_worktree_raw = _text(body.get("parentWorktree"), 500)
+            parent_code_run_id = _text(body.get("parentCodeRunId"), 80)
+            child_requested = bool(
+                requested_worktree_mode == "new-child" or parent_worktree_raw or
+                (parent_code_run_id and not reuse_requested))
+            if reuse_requested and child_requested:
+                raise CodeWorkspaceError(
+                    "worktree reuse and child placement are mutually exclusive",
+                    "bad_placement", 400, stage="worktree")
             run_key = "cr-" + uuid.uuid4().hex[:10]
+            setup_key = _text(body.get("setupKey"), 160) or run_key
+            setup_sha = _text_sha256(setup_command)
+            marker = None
+            if setup_command and setup_mode != "skip":
+                marker = self.data.setdefault("setupRuns", {}).get(setup_key)
+                if isinstance(marker, dict):
+                    if (_text(marker.get("commandSha"), 64) and
+                            marker.get("commandSha") != setup_sha):
+                        raise CodeWorkspaceError(
+                            "setupCommand differs for existing setupKey: " +
+                            setup_key,
+                            "setup_command_mismatch", 409,
+                            details={
+                                "setupKey": setup_key,
+                                "setupCommand": _text(marker.get("command"), 4000),
+                                "setupStatus": marker.get("status") or "failed",
+                                "setupError": "setupCommand differs from the first execution",
+                            },
+                            stage="worktree_setup")
+                    if marker.get("status") == "failed":
+                        raise self._setup_failure(marker)
+                    if marker.get("status") == "running":
+                        if int(marker.get("ownerPid") or 0) != os.getpid():
+                            marker["status"] = "failed"
+                            marker["error"] = (
+                                "worktree setup was interrupted before completion")
+                            marker["endedAt"] = _now()
+                            self._save()
+                            raise self._setup_failure(marker)
+                        raise CodeWorkspaceError(
+                            "worktree setup is already running for setupKey: " +
+                            setup_key,
+                            "setup_in_progress", 409,
+                            details={
+                                "setupKey": setup_key,
+                                "setupStatus": "running",
+                                "setupCommand": setup_command,
+                            },
+                            stage="worktree_setup")
+                    if marker.get("status") == "succeeded":
+                        setup_reused = True
+                        setup_reused_from = _text(marker.get("runId"), 80)
+            setup_status = (
+                "skipped" if setup_mode == "skip" else
+                ("not_configured" if not setup_command else
+                 ("succeeded" if setup_reused else "pending")))
+
+            base_commit = ""
             branch = "ao/" + run_key
-            worktree = self.root / "worktrees" / run_key
+            worktree_reused = False
+            worktree_mode = "new-top-level"
+            parent_worktree = ""
             log_path = self.root / "logs" / (run_key + ".log")
             agent_log = self.root / "logs" / (run_key + "-agent.log")
-            worktree.parent.mkdir(parents=True, exist_ok=True)
+            setup_log_path = self.root / "logs" / (run_key + "-setup.log")
             log_path.parent.mkdir(parents=True, exist_ok=True)
-            created = self._git(repo, "worktree", "add", "-b", branch, str(worktree),
-                                base_commit, timeout=60)
-            if created.returncode != 0:
-                raise CodeWorkspaceError(
-                    "could not create worktree: " +
-                    (created.stderr or created.stdout or "git worktree failed")[:400],
-                    "worktree_failed", 409)
+
+            if reuse_requested:
+                worktree_mode = "reuse"
+                if base_branch:
+                    raise CodeWorkspaceError(
+                        "baseBranch cannot be combined with worktree reuse",
+                        "bad_placement", 400, stage="worktree_reuse")
+                selected_path = requested_worktree
+                if not selected_path and reuse_from_code_run_id:
+                    previous = self._find_run(reuse_from_code_run_id)
+                    if previous:
+                        selected_path = previous.get("worktree") or ""
+                    else:
+                        raise CodeWorkspaceError(
+                            "reuseFromCodeRunId not found: " +
+                            reuse_from_code_run_id,
+                            "worktree_not_found", 404, stage="worktree_reuse")
+                create_on_existing_branch = False
+                if not selected_path and reuse_branch:
+                    found = self._find_worktree_for_branch(repo, reuse_branch)
+                    if found:
+                        selected_path = str(found["path"])
+                    else:
+                        try:
+                            branch_commit, canonical = self._resolve_base_branch(
+                                repo, reuse_branch)
+                        except CodeWorkspaceError as exc:
+                            if exc.code == "base_branch_not_found":
+                                raise CodeWorkspaceError(
+                                    "reuse branch not found: " + reuse_branch,
+                                    "worktree_branch_not_found", 404,
+                                    stage="worktree_reuse")
+                            raise
+                        reuse_branch = canonical
+                        base_commit = branch_commit
+                        create_on_existing_branch = True
+                if selected_path:
+                    wt_path, wt_branch = self._validate_existing_worktree(
+                        repo, selected_path)
+                    active = self._active_run_for_worktree(wt_path)
+                    if active:
+                        raise CodeWorkspaceError(
+                            "worktree is already used by active run: " +
+                            str(active.get("id") or ""),
+                            "worktree_busy", 409, stage="worktree_reuse")
+                    worktree = wt_path
+                    branch = wt_branch
+                    worktree_reused = True
+                    if body.get("base"):
+                        base_commit = self._resolve_base(repo, body.get("base"))
+                    else:
+                        previous = self._previous_run_for_worktree(wt_path)
+                        previous_base = str(
+                            (previous or {}).get("baseCommit") or "").strip()
+                        if previous_base:
+                            base_commit = previous_base
+                        else:
+                            head = self._git(wt_path, "rev-parse", "HEAD")
+                            if head.returncode != 0 or not head.stdout.strip():
+                                raise CodeWorkspaceError(
+                                    "could not resolve reused worktree HEAD",
+                                    "worktree_invalid", 409,
+                                    stage="worktree_reuse")
+                            base_commit = head.stdout.strip()
+                    if setup_command and setup_mode != "skip" and not setup_reused:
+                        setup_status = "reused_worktree"
+                elif create_on_existing_branch:
+                    worktree_mode = "new-top-level"
+                    worktree = self.root / "worktrees" / run_key
+                    worktree.parent.mkdir(parents=True, exist_ok=True)
+                    created = self._git(
+                        repo, "worktree", "add", str(worktree),
+                        reuse_branch, timeout=60)
+                    if created.returncode != 0:
+                        raise CodeWorkspaceError(
+                            "could not create worktree on branch " +
+                            reuse_branch + ": " +
+                            (created.stderr or created.stdout or
+                             "git worktree failed")[:400],
+                            "worktree_failed", 409, stage="worktree_create")
+                    branch = reuse_branch
+                else:
+                    raise CodeWorkspaceError(
+                        "could not resolve an existing worktree or branch",
+                        "worktree_not_found", 404, stage="worktree_reuse")
+            elif child_requested:
+                worktree_mode = "new-child"
+                if parent_worktree_raw:
+                    try:
+                        parent_path, _ = self._validate_existing_worktree(
+                            repo, parent_worktree_raw)
+                    except CodeWorkspaceError as exc:
+                        raise CodeWorkspaceError(
+                            "parent worktree is unavailable: " + str(exc)[:300],
+                            "parent_worktree_missing", 409,
+                            stage="worktree_child")
+                    parent_worktree = str(parent_path)
+                elif parent_code_run_id:
+                    parent_run = self._find_run(parent_code_run_id)
+                    if not parent_run:
+                        raise CodeWorkspaceError(
+                            "parent code run not found: " + parent_code_run_id,
+                            "parent_not_found", 404, stage="worktree_child")
+                    try:
+                        parent_path, _ = self._validate_existing_worktree(
+                            repo, parent_run.get("worktree") or "")
+                    except CodeWorkspaceError as exc:
+                        raise CodeWorkspaceError(
+                            "parent worktree is unavailable: " + str(exc)[:300],
+                            "parent_worktree_missing", 409,
+                            stage="worktree_child")
+                    parent_worktree = str(parent_path)
+                else:
+                    raise CodeWorkspaceError(
+                        "new-child requires parentWorktree or parentCodeRunId",
+                        "parent_required", 400, stage="worktree_child")
+                self._ensure_parent_child_exclude(parent_path)
+                worktree = parent_path / CHILD_WORKTREE_DIR / run_key
+                branch = "ao/" + run_key
+                if body.get("base"):
+                    base_commit = self._resolve_base(repo, body.get("base"))
+                else:
+                    if parent_code_run_id:
+                        try:
+                            snapshot = self.snapshot(parent_code_run_id)
+                            base_commit = str(
+                                snapshot.get("checkpointCommit") or "")
+                        except CodeWorkspaceError as exc:
+                            if exc.code != "no_changes":
+                                raise CodeWorkspaceError(
+                                    "could not snapshot parent worktree: " +
+                                    str(exc)[:300],
+                                    "worktree_child_failed", 409,
+                                    stage="worktree_child")
+                    if not base_commit:
+                        head = self._git(parent_path, "rev-parse", "HEAD")
+                        if head.returncode != 0 or not head.stdout.strip():
+                            raise CodeWorkspaceError(
+                                "could not resolve parent worktree HEAD",
+                                "worktree_child_failed", 409,
+                                stage="worktree_child")
+                        base_commit = head.stdout.strip()
+                worktree.parent.mkdir(parents=True, exist_ok=True)
+                created = self._git(
+                    repo, "worktree", "add", "-b", branch, str(worktree),
+                    base_commit, timeout=60)
+                if created.returncode != 0:
+                    raise CodeWorkspaceError(
+                        "could not create child worktree: " +
+                        (created.stderr or created.stdout or
+                         "git worktree failed")[:400],
+                        "worktree_failed", 409, stage="worktree_child")
+            else:
+                if base_branch:
+                    base_commit, base_branch = self._resolve_base_branch(
+                        repo, base_branch)
+                else:
+                    base_commit = self._resolve_base(
+                        repo, body.get("base") or workspace.get("base"))
+                worktree = self.root / "worktrees" / run_key
+                worktree.parent.mkdir(parents=True, exist_ok=True)
+                created = self._git(
+                    repo, "worktree", "add", "-b", branch, str(worktree),
+                    base_commit, timeout=60)
+                if created.returncode != 0:
+                    raise CodeWorkspaceError(
+                        "could not create worktree: " +
+                        (created.stderr or created.stdout or
+                         "git worktree failed")[:400],
+                        "worktree_failed", 409, stage="worktree_create")
             runner_task = "code-" + run_key
             command = [
                 sys.executable, str(self.runner_path),
@@ -382,13 +978,40 @@ class CodeWorkspaceStore:
                 "agentCmd": agent_cmd,
                 "testCommand": test_command,
                 "executor": executor,
-                "providerId": provider_id if executor == "native" else "",
+                "providerId": provider_id,
+                "provider": provider_id,
+                "model": model,
+                "effort": effort,
+                "modelApplied": bool(runtime.get("modelApplied")),
+                "effortApplied": bool(runtime.get("effortApplied")),
+                "ignoredModel": _text(ignored.get("model"), 200),
+                "ignoredEffort": _text(ignored.get("effort"), 20),
+                "runtimeOptions": runtime,
+                "modelNote": _text(runtime.get("reason"), 500),
                 "permission": permission,
                 "permissionMode": permission_mode,
+                "baseBranch": base_branch,
+                "worktreeMode": worktree_mode,
+                "worktreeReused": worktree_reused,
+                "parentWorktree": parent_worktree,
+                "parentDispatchId": _text(body.get("parentDispatchId"), 80),
                 "missionId": _text(body.get("missionId"), 80),
                 "taskId": _text(body.get("taskId"), 80),
-                "parentRunId": _text(body.get("parentRunId"), 80),
+                "parentRunId": (_text(body.get("parentRunId"), 80) or
+                                parent_code_run_id),
                 "feedback": _text(body.get("feedback"), 6000),
+                "setupCommand": setup_command,
+                "setupMode": setup_mode,
+                "setupKey": setup_key,
+                "setupStatus": setup_status,
+                "setupExecuted": False,
+                "setupReused": setup_reused,
+                "setupReusedFromRunId": setup_reused_from,
+                "setupExitCode": None,
+                "setupOutput": "",
+                "setupError": "",
+                "setupLog": str(setup_log_path) if setup_command else "",
+                "setupEvidence": marker if setup_reused else {},
                 "timeout": timeout,
                 "pid": 0,
                 "log": str(log_path),
@@ -408,8 +1031,13 @@ class CodeWorkspaceStore:
                 "autoCommittedAt": "",
                 "autoError": "",
             }
+            if setup_reused and isinstance(marker, dict):
+                run["setupExitCode"] = marker.get("exitCode")
+                run["setupOutput"] = _text(marker.get("output"), 20000)
+                run["setupLog"] = _text(marker.get("log"), 500)
+                run["setupStartedAt"] = marker.get("startedAt") or ""
+                run["setupEndedAt"] = marker.get("endedAt") or ""
             self.data["runs"].append(run)
-            self._save()
             env = os.environ.copy()
             if local_agents:
                 # Finder/app launches often have a minimal PATH; make npm-
@@ -418,6 +1046,8 @@ class CodeWorkspaceStore:
             env["BRIDGE_STATE_DIR"] = str(self.state_dir)
             env["AGENT_OFFICE_PROMPT"] = prompt
             env["AGENT_OFFICE_WORKSPACE"] = str(repo)
+            env["AGENT_OFFICE_WORKTREE"] = str(worktree)
+            env["AGENT_OFFICE_RUN_ID"] = run_key
             env["AGENT_OFFICE_PERMISSION_MODE"] = permission_mode
             if test_command:
                 env["AGENT_OFFICE_TEST_COMMAND"] = test_command
@@ -427,6 +1057,85 @@ class CodeWorkspaceStore:
                     key = str(key)
                     if re.match(r"^AGENT_OFFICE_[A-Z0-9_]+$", key):
                         env[key] = str(value)[:4000]
+            need_setup = bool(
+                not worktree_reused and setup_command and
+                setup_mode != "skip" and not setup_reused)
+            if need_setup:
+                now = _now()
+                marker = {
+                    "key": setup_key,
+                    "workspaceId": workspace_id,
+                    "runId": run_key,
+                    "command": setup_command,
+                    "commandSha": setup_sha,
+                    "status": "running",
+                    "ownerPid": os.getpid(),
+                    "exitCode": None,
+                    "output": "",
+                    "error": "",
+                    "timedOut": False,
+                    "startedAt": now,
+                    "endedAt": "",
+                    "worktree": str(worktree),
+                    "branch": branch,
+                    "baseBranch": base_branch,
+                    "log": str(setup_log_path),
+                    "executed": True,
+                }
+                self.data.setdefault("setupRuns", {})[setup_key] = marker
+                run["setupStatus"] = "running"
+                run["setupExecuted"] = True
+                run["setupStartedAt"] = now
+                setup_run_key = run_key
+            self._save()
+
+        if need_setup:
+            result = self._run_setup_command(
+                setup_command, worktree, env, setup_log_path, setup_timeout)
+            with self.lock:
+                run = self._find_run(setup_run_key)
+                marker = self.data.setdefault("setupRuns", {}).get(setup_key)
+                if not run or not marker:
+                    raise CodeWorkspaceError(
+                        "worktree setup state disappeared",
+                        "setup_state_missing", 500, stage="worktree_setup")
+                output_tail = _text(result.get("output"), 20000)
+                failed = result.get("timedOut") or result.get("exitCode") != 0
+                error_text = ""
+                if result.get("timedOut"):
+                    error_text = "worktree setup hook timed out after %ss" % setup_timeout
+                elif failed:
+                    error_text = "worktree setup hook exited with code %s" % (
+                        result.get("exitCode"),)
+                marker.update({
+                    "status": "failed" if failed else "succeeded",
+                    "exitCode": result.get("exitCode"),
+                    "output": output_tail,
+                    "error": error_text,
+                    "timedOut": bool(result.get("timedOut")),
+                    "endedAt": result.get("endedAt") or _now(),
+                })
+                run["setupStatus"] = "failed" if failed else "succeeded"
+                run["setupExitCode"] = result.get("exitCode")
+                run["setupOutput"] = output_tail
+                run["setupError"] = error_text
+                run["setupLog"] = str(setup_log_path)
+                run["setupEndedAt"] = marker.get("endedAt") or ""
+                if failed:
+                    run["status"] = "failed"
+                    run["failReason"] = "worktree_setup_failed"
+                    run["endedAt"] = _now()
+                    self._save()
+                    raise self._setup_failure(marker)
+                self._save()
+
+        with self.lock:
+            run = self._find_run(run_key)
+            if not run:
+                raise CodeWorkspaceError(
+                    "run state disappeared before launch",
+                    "run_missing", 500, stage="worker_start")
+            worktree = Path(run.get("worktree") or "")
             try:
                 with open(log_path, "wb") as log:
                     proc = subprocess.Popen(
@@ -439,12 +1148,15 @@ class CodeWorkspaceStore:
                 run["failReason"] = "runner_start_failed"
                 run["autoError"] = str(exc)[:300]
                 self._save()
-                try:
-                    self._git(repo, "worktree", "remove", "--force", str(worktree))
-                except Exception:
-                    pass
+                if not worktree_reused:
+                    try:
+                        self._git(repo, "worktree", "remove", "--force",
+                                  str(worktree))
+                    except Exception:
+                        pass
                 raise CodeWorkspaceError(
-                    "could not start runner: " + str(exc)[:300], "runner_start_failed", 500)
+                    "could not start runner: " + str(exc)[:300],
+                    "runner_start_failed", 500, stage="worker_start")
             public = self._public_run(run)
             if permission == "auto" and auto_callback:
                 threading.Thread(
@@ -575,12 +1287,42 @@ class CodeWorkspaceStore:
             "testCommand": run.get("testCommand") or "",
             "executor": run.get("executor") or "cli",
             "providerId": run.get("providerId") or "",
+            "provider": run.get("provider") or run.get("providerId") or "",
+            "model": run.get("model") or "",
+            "effort": run.get("effort") or "",
+            "modelApplied": bool(run.get("modelApplied")),
+            "effortApplied": bool(run.get("effortApplied")),
+            "ignoredModel": run.get("ignoredModel") or "",
+            "ignoredEffort": run.get("ignoredEffort") or "",
+            "runtimeOptions": (
+                dict(run.get("runtimeOptions"))
+                if isinstance(run.get("runtimeOptions"), dict) else {}),
+            "modelNote": run.get("modelNote") or "",
             "permission": run.get("permission") or "review",
             "permissionMode": _effective_permission_mode(run),
+            "baseBranch": run.get("baseBranch") or "",
+            "worktreeMode": run.get("worktreeMode") or "new-top-level",
+            "worktreeReused": bool(run.get("worktreeReused")),
+            "parentWorktree": run.get("parentWorktree") or "",
+            "parentDispatchId": run.get("parentDispatchId") or "",
             "missionId": run.get("missionId") or "",
             "taskId": run.get("taskId") or "",
             "parentRunId": run.get("parentRunId") or "",
             "feedback": run.get("feedback") or "",
+            "setupCommand": run.get("setupCommand") or "",
+            "setupMode": run.get("setupMode") or "run",
+            "setupKey": run.get("setupKey") or "",
+            "setupStatus": run.get("setupStatus") or "not_configured",
+            "setupExecuted": bool(run.get("setupExecuted")),
+            "setupReused": bool(run.get("setupReused")),
+            "setupReusedFromRunId": run.get("setupReusedFromRunId") or "",
+            "setupExitCode": run.get("setupExitCode"),
+            "setupOutput": run.get("setupOutput") or "",
+            "setupError": run.get("setupError") or "",
+            "setupLog": run.get("setupLog") or "",
+            "setupStartedAt": run.get("setupStartedAt") or "",
+            "setupEndedAt": run.get("setupEndedAt") or "",
+            "pid": int(run.get("pid") or 0),
             "createdAt": run.get("createdAt") or "",
             "startedAt": run.get("startedAt") or "",
             "endedAt": run.get("endedAt") or "",
@@ -729,16 +1471,23 @@ class CodeWorkspaceStore:
                 "base": snapshot.get("checkpointCommit") or snapshot.get("checkpointRef"),
                 "executor": parent.get("executor") or "cli",
                 "providerId": parent.get("providerId") or "",
+                "model": parent.get("model") or "",
+                "effort": parent.get("effort") or "",
                 "agentCmd": parent.get("agentCmd") or "",
                 "testCommand": parent.get("testCommand") or "",
                 "permission": parent.get("permission") or "review",
                 "permissionMode": permission_mode,
+                "setupCommand": parent.get("setupCommand") or "",
+                "setupMode": parent.get("setupMode") or "run",
+                "setupKey": parent.get("setupKey") or "",
                 "missionId": parent.get("missionId") or "",
                 "taskId": parent.get("taskId") or "",
             }
             new_body.update({key: value for key, value in body.items()
                              if key in ("executor", "providerId", "agentCmd",
-                                        "testCommand", "permission") and value})
+                                        "testCommand", "permission", "model",
+                                        "effort", "setupCommand", "setupMode",
+                                        "setupKey") and value})
             created = self.start_run(workspace["id"], new_body,
                                      auto_callback=auto_callback)
             parent["continuedBy"] = created.get("id")

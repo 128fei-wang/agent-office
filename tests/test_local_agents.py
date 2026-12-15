@@ -178,6 +178,100 @@ class LocalAgentsTest(unittest.TestCase):
             "--sandbox=danger-full-access",
             local_agents.permission_command(codex_equals, "full"))
 
+    def test_model_effort_reach_builtin_claude_and_codex_commands(self):
+        original_search = local_agents._search_path
+        original_version = local_agents._version
+        try:
+            local_agents._search_path = lambda binary: "/tmp/bin/" + binary
+            local_agents._version = lambda path: (True, "1.2.3", "")
+            agents = local_agents.detect(force=True)
+        finally:
+            local_agents._search_path = original_search
+            local_agents._version = original_version
+        claude = next(agent for agent in agents if agent["id"] == "claude")
+        codex = next(agent for agent in agents if agent["id"] == "codex")
+
+        claude_result = local_agents.apply_model_effort(
+            claude["command"], model="claude-sonnet-4-5", effort="high")
+        self.assertTrue(claude_result["supported"])
+        self.assertTrue(claude_result["modelApplied"])
+        self.assertTrue(claude_result["effortApplied"])
+        self.assertEqual(claude_result["ignored"], {})
+        self.assertIn("--model claude-sonnet-4-5", claude_result["command"])
+        self.assertIn("--effort high", claude_result["command"])
+        self.assertIn('"$AGENT_OFFICE_PROMPT"', claude_result["command"])
+        self.assertEqual(
+            local_agents.apply_model_effort(
+                claude_result["command"],
+                model="claude-sonnet-4-5", effort="high")["command"],
+            claude_result["command"])
+
+        codex_result = local_agents.apply_model_effort(
+            codex["command"], model="gpt-5-codex", effort="xhigh")
+        self.assertTrue(codex_result["supported"])
+        self.assertTrue(codex_result["modelApplied"])
+        self.assertTrue(codex_result["effortApplied"])
+        self.assertEqual(codex_result["ignored"], {})
+        self.assertIn("codex exec", codex_result["command"])
+        self.assertIn("--model gpt-5-codex", codex_result["command"])
+        self.assertIn(
+            """-c 'model_reasoning_effort="xhigh"'""",
+            codex_result["command"])
+        self.assertEqual(
+            local_agents.apply_model_effort(
+                codex_result["command"],
+                model="gpt-5-codex", effort="xhigh")["command"],
+            codex_result["command"])
+
+        # Permission rewriting must preserve the runtime options that were
+        # actually inserted into the command.
+        claude_permission = local_agents.permission_command(
+            claude_result["command"], "supervised")
+        self.assertIn("--model claude-sonnet-4-5", claude_permission)
+        self.assertIn("--effort high", claude_permission)
+        self.assertIn("--permission-mode manual", claude_permission)
+        codex_permission = local_agents.permission_command(
+            codex_result["command"], "full")
+        self.assertIn("--model gpt-5-codex", codex_permission)
+        self.assertIn('model_reasoning_effort="xhigh"', codex_permission)
+        self.assertIn("--sandbox danger-full-access", codex_permission)
+
+    def test_model_effort_records_ignored_options_and_rejects_invalid_values(self):
+        custom = "python3 /tmp/worker.py --model existing-model"
+        result = local_agents.apply_model_effort(
+            custom, model="gpt-5", effort="high")
+        self.assertFalse(result["supported"])
+        self.assertFalse(result["modelApplied"])
+        self.assertFalse(result["effortApplied"])
+        self.assertEqual(result["command"], custom)
+        self.assertEqual(result["ignored"],
+                         {"model": "gpt-5", "effort": "high"})
+        self.assertIn("ignored", result["reason"])
+
+        native = local_agents.apply_model_effort(
+            "native", model="gpt-5", effort="high", executor="native")
+        self.assertFalse(native["modelApplied"])
+        self.assertFalse(native["effortApplied"])
+        self.assertIn("native", native["reason"])
+
+        claude_cmd = (
+            "claude -p \"$AGENT_OFFICE_PROMPT\" --permission-mode acceptEdits "
+            "--output-format text"
+        )
+        minimal = local_agents.apply_model_effort(
+            claude_cmd, model="sonnet", effort="minimal")
+        self.assertTrue(minimal["modelApplied"])
+        self.assertFalse(minimal["effortApplied"])
+        self.assertNotIn("--effort", minimal["command"])
+        self.assertEqual(minimal["ignored"].get("effort"), "minimal")
+        self.assertIn("Claude Code effort", minimal["reason"])
+
+        with self.assertRaises(ValueError):
+            local_agents.apply_model_effort(claude_cmd, model="bad model;rm")
+        with self.assertRaises(ValueError):
+            local_agents.apply_model_effort(
+                claude_cmd, effort="impossible")
+
     def test_detect_skips_missing_binaries(self):
         original = local_agents._search_path
         try:

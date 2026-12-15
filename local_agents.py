@@ -79,6 +79,10 @@ _CANDIDATES = [
 
 PERMISSION_MODES = ("supervised", "auto-edits", "auto", "full")
 DEFAULT_PERMISSION_MODE = "auto-edits"
+MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+CODEX_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
+EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
 _CLAUDE_PERMISSION_MODES = {
     "supervised": "manual",
     "auto-edits": "acceptEdits",
@@ -159,6 +163,137 @@ def _ensure_flag_value(command: str, flag: str, value: str) -> str:
 def _remove_flag(command: str, flag: str) -> str:
     return re.sub(
         r"\s+" + re.escape(flag) + r"(?=\s|$)", "", command, count=1)
+
+
+def validate_model(value) -> str:
+    """Return a shell-safe model name, or an empty string when omitted."""
+    model = str(value or "").strip()
+    if not model:
+        return ""
+    if not MODEL_RE.fullmatch(model):
+        raise ValueError(
+            "model must use letters, digits and ._:/@+- only (max 200 chars)")
+    return model
+
+
+def validate_effort(value) -> str:
+    """Return a normalized effort level, or an empty string when omitted."""
+    effort = str(value or "").strip().lower()
+    if not effort:
+        return ""
+    if effort not in EFFORT_LEVELS:
+        raise ValueError(
+            "effort must be one of: " + ", ".join(EFFORT_LEVELS))
+    return effort
+
+
+def _set_worker_option(command: str, flag: str, value: str,
+                       anchor: str) -> str:
+    """Set one value-bearing option idempotently.
+
+    Built-in commands are user-independent templates, so this function keeps
+    shell expansion of ``$AGENT_OFFICE_PROMPT`` intact instead of round-tripping
+    through shlex.join (which would escape the variable).
+    """
+    quoted = shlex.quote(value)
+    existing = re.compile(
+        r"(\s+)" + re.escape(flag) +
+        r"(?:(?:\s+|=)(?:\"[^\"]*\"|'[^']*'|\S+))?")
+    if existing.search(command):
+        return existing.sub(
+            lambda match: match.group(1) + flag + " " + quoted,
+            command, count=1)
+    return re.sub(
+        anchor, lambda match: match.group(0) + flag + " " + quoted + " ",
+        command, count=1)
+
+
+def _remove_codex_effort(command: str) -> str:
+    patterns = (
+        r"\s+(?:-c|--config)\s+'model_reasoning_effort=\"[^\"]*\"'",
+        r'\s+(?:-c|--config)\s+"model_reasoning_effort=[^"]*"',
+        r"\s+(?:-c|--config)\s+model_reasoning_effort=\S+",
+    )
+    out = command
+    for pattern in patterns:
+        out = re.sub(pattern, "", out, count=1)
+    return out
+
+
+def apply_model_effort(command: str, model="", effort="", executor="cli") -> dict:
+    """Apply model/effort to built-in Claude/Codex worker commands.
+
+    Returns a structured record of what was actually applied and what was
+    ignored. Custom commands and native executors never pretend a requested
+    model/effort reached the agent.
+    """
+    raw = command if isinstance(command, str) else str(command or "")
+    model = validate_model(model)
+    effort = validate_effort(effort)
+    out = {
+        "command": raw,
+        "supported": False,
+        "model": model,
+        "effort": effort,
+        "modelApplied": False,
+        "effortApplied": False,
+        "ignored": {},
+        "reason": "",
+    }
+    if not model and not effort:
+        return out
+    if str(executor or "cli").lower() == "native":
+        out["ignored"] = {key: value for key, value in (
+            ("model", model), ("effort", effort)) if value}
+        out["reason"] = (
+            "native executor reads provider configuration and does not accept "
+            "per-run model/effort flags")
+        return out
+    kind = _builtin_worker_kind(raw)
+    out["supported"] = bool(kind)
+    if not kind:
+        out["ignored"] = {key: value for key, value in (
+            ("model", model), ("effort", effort)) if value}
+        out["reason"] = (
+            "agent command does not declare built-in Claude/Codex model/effort "
+            "support; request ignored")
+        return out
+
+    first_token = r"^(?:\"[^\"]*\"|'[^']*'|\S+)(\s+)"
+    if kind == "claude":
+        if model:
+            raw = _set_worker_option(raw, "--model", model, first_token)
+            out["modelApplied"] = True
+        if effort:
+            if effort in CLAUDE_EFFORTS:
+                raw = _set_worker_option(raw, "--effort", effort, first_token)
+                out["effortApplied"] = True
+            else:
+                out["ignored"]["effort"] = effort
+                out["reason"] = (
+                    "Claude Code effort supports: " + ", ".join(CLAUDE_EFFORTS))
+    elif kind == "codex":
+        if model:
+            anchor = (
+                r"^(?:\"[^\"]*\"|'[^']*'|\S+)(\s+)exec(\s+)")
+            raw = _set_worker_option(raw, "--model", model, anchor)
+            out["modelApplied"] = True
+        if effort:
+            if effort in CODEX_EFFORTS:
+                raw = _remove_codex_effort(raw)
+                config = shlex.quote(
+                    'model_reasoning_effort="%s"' % effort)
+                raw = re.sub(
+                    r"^(?:\"[^\"]*\"|'[^']*'|\S+)(\s+)exec(\s+)",
+                    lambda match: match.group(0) + "-c " + config + " ",
+                    raw, count=1)
+                out["effortApplied"] = True
+            else:
+                out["ignored"]["effort"] = effort
+                out["reason"] = (
+                    "Codex effort supports: " + ", ".join(CODEX_EFFORTS))
+    out["command"] = raw
+    return out
 
 
 def _apply_restricted(command: str, enabled: bool) -> str:

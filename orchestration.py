@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import tempfile
 import threading
@@ -37,6 +38,9 @@ DEFAULT_GATE_KIND = "question"
 MESSAGE_MODES = ("queue", "immediate", "interrupt")
 MESSAGE_STATUSES = ("queued", "delivering", "delivered", "cancelled", "failed")
 MESSAGE_ACTIVE_STATUSES = ("queued", "delivering")
+EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
+SETUP_MODES = ("run", "inherit", "skip")
+WORKTREE_MODES = ("new-top-level", "new-child", "reuse")
 
 
 class OrchestrationError(RuntimeError):
@@ -99,6 +103,94 @@ def _validate_message_status(value):
             "status must be one of: " + ", ".join(MESSAGE_STATUSES),
             "bad_status", 400)
     return status
+
+
+def _validate_model(value):
+    model = _text(value, 200)
+    if not model:
+        return ""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}", model):
+        raise OrchestrationError(
+            "model must use letters, digits and ._:/@+- only (max 200 chars)",
+            "bad_model", 400)
+    return model
+
+
+def _validate_effort(value):
+    effort = _text(value, 20).lower()
+    if not effort:
+        return ""
+    if effort not in EFFORT_LEVELS:
+        raise OrchestrationError(
+            "effort must be one of: " + ", ".join(EFFORT_LEVELS),
+            "bad_effort", 400)
+    return effort
+
+
+def _validate_provider_id(value):
+    provider = _text(value, 80)
+    if not provider:
+        return ""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", provider):
+        raise OrchestrationError(
+            "providerId must use letters, digits, dot, underscore or hyphen",
+            "bad_provider", 400)
+    return provider
+
+
+def _provider_from_body(body, default=""):
+    raw = body.get("providerId")
+    if not _text(raw, 80):
+        raw = body.get("provider")
+    return _validate_provider_id(raw) or default
+
+
+def _validate_base_branch(value):
+    branch = _text(value, 200)
+    if not branch:
+        return ""
+    bad = (
+        branch.startswith(("-", "/", ".")) or branch.endswith(("/", ".", ".lock"))
+        or ".." in branch or "//" in branch or "@{" in branch
+        or branch in ("HEAD", "@")
+        or not re.fullmatch(r"[A-Za-z0-9._/-]+", branch)
+        or any(part in ("", ".", "..") for part in branch.split("/"))
+    )
+    if bad:
+        raise OrchestrationError(
+            "baseBranch is not a valid Git branch name",
+            "bad_base_branch", 400)
+    return branch
+
+
+def _validate_setup_mode(value, default="run"):
+    mode = _text(value, 20).lower()
+    if not mode:
+        return default
+    if mode not in SETUP_MODES:
+        raise OrchestrationError(
+            "setupMode must be one of: " + ", ".join(SETUP_MODES),
+            "bad_setup_mode", 400)
+    return mode
+
+
+def _validate_worktree_mode(value):
+    mode = _text(value, 40).lower()
+    if not mode:
+        return ""
+    if mode not in WORKTREE_MODES:
+        raise OrchestrationError(
+            "worktreeMode must be one of: " + ", ".join(WORKTREE_MODES),
+            "bad_worktree_mode", 400)
+    return mode
+
+
+def _first_text(*values):
+    for value in values:
+        text = _text(value, 4000)
+        if text:
+            return text
+    return ""
 
 
 def _effective_permission_mode(record):
@@ -222,6 +314,14 @@ class OrchestrationStore:
         permission_mode = (
             _validate_permission_mode(body.get("permissionMode"))
             if "permissionMode" in body else DEFAULT_PERMISSION_MODE)
+        provider_id = _provider_from_body(body, "nvidia")
+        model = _validate_model(body.get("model"))
+        effort = _validate_effort(body.get("effort"))
+        base_branch = _validate_base_branch(
+            body.get("baseBranch") or body.get("base_branch"))
+        setup_command = _text(body.get("setupCommand"), 4000)
+        setup_mode = _validate_setup_mode(
+            body.get("setupMode") or body.get("setup"), "run")
         with self.lock:
             run = {
                 "id": _mid("run"),
@@ -244,7 +344,13 @@ class OrchestrationStore:
                 "raceCmd": _text(body.get("raceCmd"), 4000),
                 "agentName": _text(body.get("agentName"), 80) or "worker",
                 "executor": "native" if body.get("executor") == "native" else "cli",
-                "providerId": _text(body.get("providerId"), 80) or "nvidia",
+                "providerId": provider_id,
+                "provider": provider_id,
+                "model": model,
+                "effort": effort,
+                "baseBranch": base_branch,
+                "setupCommand": setup_command,
+                "setupMode": setup_mode,
                 "testCommand": _text(body.get("testCommand"), 600),
                 "base": _text(body.get("base"), 120),
                 "allowedPaths": _list(body.get("allowedPaths")),
@@ -290,6 +396,24 @@ class OrchestrationStore:
                 run["allowedPaths"] = _list(body.get("allowedPaths"))
             if "allowedTools" in body:
                 run["allowedTools"] = _list(body.get("allowedTools"))
+            if "providerId" in body or "provider" in body:
+                provider = _provider_from_body(body, run.get("providerId") or "nvidia")
+                run["providerId"] = provider
+                run["provider"] = provider
+            if "model" in body:
+                run["model"] = _validate_model(body.get("model"))
+            if "effort" in body:
+                run["effort"] = _validate_effort(body.get("effort"))
+            if "baseBranch" in body or "base_branch" in body:
+                run["baseBranch"] = _validate_base_branch(
+                    body.get("baseBranch") if "baseBranch" in body
+                    else body.get("base_branch"))
+            if "setupCommand" in body:
+                run["setupCommand"] = _text(body.get("setupCommand"), 4000)
+            if "setupMode" in body or "setup" in body:
+                run["setupMode"] = _validate_setup_mode(
+                    body.get("setupMode") if "setupMode" in body
+                    else body.get("setup"), "run")
             if "timeout" in body:
                 try:
                     run["timeout"] = max(30, min(3600, int(body.get("timeout"))))
@@ -317,11 +441,20 @@ class OrchestrationStore:
 
     # ---------------------------------------------------------------- tasks
     def add_task(self, run_id, body):
+        body = body or {}
         title = _text(body.get("title"), 300)
         spec = _text(body.get("spec"), 8000)
         if not title:
             raise OrchestrationError("task title is required", "title_required")
         deps = _list(body.get("deps"))
+        model = _validate_model(body.get("model"))
+        effort = _validate_effort(body.get("effort"))
+        provider_id = _provider_from_body(body)
+        base_branch = _validate_base_branch(
+            body.get("baseBranch") or body.get("base_branch"))
+        setup_command = _text(body.get("setupCommand"), 4000)
+        setup_mode = _validate_setup_mode(
+            body.get("setupMode") or body.get("setup"), "")
         with self.lock:
             run = self._run(run_id)
             if not run:
@@ -344,6 +477,12 @@ class OrchestrationStore:
                 "winnerDispatchId": "",
                 "parentDispatchId": _text(body.get("parentDispatchId"), 80),
                 "depth": int(body.get("depth") or 0),
+                "model": model,
+                "effort": effort,
+                "providerId": provider_id,
+                "baseBranch": base_branch,
+                "setupCommand": setup_command,
+                "setupMode": setup_mode,
                 "gateOpen": False,
                 "order": len([t for t in self.data["tasks"] if t["runId"] == run_id]),
                 "createdAt": _now(),
@@ -463,6 +602,14 @@ class OrchestrationStore:
                 body.get("continuationOfDispatchId"), 80),
             "contextSummary": _text(body.get("contextSummary"), 2000),
             "sourceMessageId": _text(body.get("sourceMessageId"), 80),
+            "model": _validate_model(body.get("model")),
+            "effort": _validate_effort(body.get("effort")),
+            "providerId": _provider_from_body(body),
+            "baseBranch": _validate_base_branch(
+                body.get("baseBranch") or body.get("base_branch")),
+            "setupCommand": _text(body.get("setupCommand"), 4000),
+            "setupMode": _validate_setup_mode(
+                body.get("setupMode") or body.get("setup"), ""),
             "order": len([t for t in self.data["tasks"]
                           if t["runId"] == run["id"]]),
             "createdAt": now, "updatedAt": now,
@@ -546,13 +693,119 @@ class OrchestrationStore:
             raise OrchestrationError("nested worker depth limit is 2",
                                      "depth_limit", 409)
         permission_mode = _resolve_dispatch_permission_mode(run, parent, body)
+        continued_from_id = _text(body.get("continuedFromDispatchId"), 80)
+        retry_of_id = _text(body.get("retryOf"), 80)
+        continued_old = (self._dispatch(continued_from_id)
+                         if continued_from_id else None)
+        retry_old = self._dispatch(retry_of_id) if retry_of_id else None
+        reuse_from_id = _text(body.get("reuseFromDispatchId"), 80)
+        reuse_from_dispatch = (self._dispatch(reuse_from_id)
+                               if reuse_from_id else None)
+
+        requested_worktree = _text(
+            body.get("worktree") or body.get("worktreePath") or
+            body.get("reuseWorktreePath"), 500)
+        reuse_branch = _text(body.get("branch"), 200)
+        reuse_flag = bool(body.get("reuseWorktree"))
+        reuse_selector = bool(
+            requested_worktree or reuse_branch or reuse_from_id or
+            body.get("reuseFromCodeRunId") or
+            (reuse_flag and (continued_from_id or parent_id)))
+        requested_mode = _validate_worktree_mode(
+            body.get("worktreeMode") or body.get("placement"))
+        if requested_mode:
+            worktree_mode = requested_mode
+        elif reuse_selector or reuse_flag:
+            worktree_mode = "reuse"
+        elif parent and not body.get("keepOpen"):
+            worktree_mode = "new-child"
+        else:
+            worktree_mode = "new-top-level"
+        if worktree_mode == "reuse" and not reuse_selector:
+            raise OrchestrationError(
+                "reuse worktree requires worktree, branch, reuseFromDispatchId, "
+                "reuseFromCodeRunId, or reuseWorktree on a child/continuation",
+                "bad_worktree_mode", 400)
+        if worktree_mode == "new-child" and not (parent_id or body.get("parentWorktree")):
+            raise OrchestrationError(
+                "new-child worktree requires parentDispatchId or parentWorktree",
+                "parent_required", 400)
+
+        # Resolution order is request > task > parent/continuation > run.
+        # Worker-level options on a retry/continuation must preserve the
+        # original attempt rather than silently reverting to the Run default.
+        upstream = parent or continued_old or retry_old or {}
+
+        def pick(key, validator=lambda value: value, default=""):
+            for source in (body, task, upstream):
+                if isinstance(source, dict) and key in source:
+                    value = source.get(key)
+                    if value is not None and str(value).strip() != "":
+                        return validator(value)
+            if isinstance(run, dict) and key in run:
+                value = run.get(key)
+                if value is not None and str(value).strip() != "":
+                    return validator(value)
+            return default
+
+        model = pick("model", _validate_model)
+        effort = pick("effort", _validate_effort)
+        provider_id = _provider_from_body(body)
+        if not provider_id:
+            provider_id = _text(
+                (task or {}).get("providerId") or
+                (upstream or {}).get("providerId") or
+                run.get("providerId") or "nvidia", 80)
+        provider_id = _validate_provider_id(provider_id) or "nvidia"
+
+        base_branch = _text(
+            body.get("baseBranch") or body.get("base_branch") or
+            (task or {}).get("baseBranch") or "", 200)
+        if not base_branch and worktree_mode != "new-child":
+            base_branch = _text((upstream or {}).get("baseBranch") or
+                                run.get("baseBranch") or "", 200)
+        base_branch = _validate_base_branch(base_branch)
+
+        setup_command = _first_text(
+            body.get("setupCommand"), (task or {}).get("setupCommand"),
+            (upstream or {}).get("setupCommand"), run.get("setupCommand"))
+        setup_mode_raw = (
+            body.get("setupMode") if "setupMode" in body
+            else body.get("setup") if "setup" in body
+            else (task or {}).get("setupMode") or
+            (upstream or {}).get("setupMode") or
+            run.get("setupMode"))
+        setup_mode = _validate_setup_mode(setup_mode_raw, "run")
+
+        dispatch_id = _mid("disp")
+        setup_source = None
+        if retry_old or continued_old:
+            setup_source = retry_old or continued_old
+        elif worktree_mode == "reuse":
+            setup_source = reuse_from_dispatch or parent
+        setup_key = (_text(body.get("setupKey"), 160) or
+                     _text((setup_source or {}).get("setupKey"), 160) or
+                     dispatch_id)
+        parent_worktree = _text(
+            body.get("parentWorktree") or
+            (parent or {}).get("worktree") or
+            (continued_old or {}).get("worktree") or "", 500)
         dispatch = {
-            "id": _mid("disp"),
+            "id": dispatch_id,
             "runId": run["id"],
             "taskId": task_id,
             "parentDispatchId": parent_id,
+            "parentWorktree": parent_worktree,
             "depth": depth,
             "permissionMode": permission_mode,
+            "model": model,
+            "effort": effort,
+            "modelApplied": False,
+            "effortApplied": False,
+            "runtimeOptions": {},
+            "modelNote": "",
+            "providerId": provider_id,
+            "provider": provider_id,
             "expectedPaths": _list(body.get("expectedPaths")) or
                              list(run.get("allowedPaths") or []),
             "allowedTools": _list(body.get("allowedTools")) or
@@ -562,9 +815,29 @@ class OrchestrationStore:
             "agentName": _text(body.get("agentName"), 80) or run["agentName"],
             "agentCmd": _text(body.get("agentCmd"), 4000) or run["agentCmd"],
             "executor": body.get("executor") or run["executor"],
-            "providerId": _text(body.get("providerId"), 80) or run["providerId"],
             "testCommand": _text(body.get("testCommand"), 600) or run["testCommand"],
             "base": _text(body.get("base"), 200) or run["base"],
+            "baseBranch": base_branch,
+            "setupCommand": setup_command,
+            "setupMode": setup_mode,
+            "setupKey": setup_key,
+            "setupStatus": (
+                "skipped" if setup_mode == "skip" else
+                ("pending" if setup_command else "not_configured")),
+            "setupExecuted": False,
+            "setupReused": False,
+            "setupReusedFromRunId": "",
+            "setupExitCode": None,
+            "setupOutput": "",
+            "setupError": "",
+            "setupLog": "",
+            "worktreeMode": worktree_mode,
+            "worktreeReused": False,
+            "requestedWorktree": requested_worktree,
+            "reuseBranch": reuse_branch,
+            "reuseWorktree": reuse_flag,
+            "reuseFromDispatchId": reuse_from_id,
+            "reuseFromCodeRunId": _text(body.get("reuseFromCodeRunId"), 80),
             "status": "queued",
             "codeRunId": "",
             "runnerRunId": "",
@@ -586,11 +859,11 @@ class OrchestrationStore:
             "retryOf": _text(body.get("retryOf"), 80),
             "startFailures": max(0, int(body.get("startFailures") or 0)),
             "failedStage": "",
+            "errorDetails": {},
             "residualResources": list(body.get("residualResources") or []),
             "circuitBroken": False,
             "keepOpen": bool(body.get("keepOpen")),
-            "continuedFromDispatchId": _text(
-                body.get("continuedFromDispatchId"), 80),
+            "continuedFromDispatchId": continued_from_id,
             "continuedFromCodeRunId": _text(
                 body.get("continuedFromCodeRunId"), 80),
             "continuedFromWorktree": _text(
@@ -614,12 +887,27 @@ class OrchestrationStore:
             dispatch["runnerRunId"] = str(code_run.get("runnerRunId") or "")
             dispatch["worktree"] = str(code_run.get("worktree") or "")
             dispatch["branch"] = str(code_run.get("branch") or "")
+            for key in (
+                    "providerId", "provider", "model", "effort",
+                    "modelApplied", "effortApplied", "runtimeOptions",
+                    "modelNote", "baseBranch", "setupCommand", "setupMode",
+                    "setupKey", "setupStatus", "setupExecuted", "setupReused",
+                    "setupReusedFromRunId", "setupExitCode", "setupOutput",
+                    "setupError", "setupLog", "worktreeMode", "worktreeReused",
+                    "parentWorktree", "parentRunId", "parentDispatchId"):
+                if key in code_run:
+                    dispatch[key] = code_run.get(key)
+            if code_run.get("model"):
+                dispatch["model"] = code_run.get("model")
+            if code_run.get("effort"):
+                dispatch["effort"] = code_run.get("effort")
             dispatch["status"] = "running"
             dispatch["startedAt"] = dispatch.get("startedAt") or _now()
             self._save()
             return self.public_dispatch(dispatch)
 
-    def fail_dispatch(self, dispatch_id, error, stage="worker_start", residual=None):
+    def fail_dispatch(self, dispatch_id, error, stage="worker_start", residual=None,
+                      details=None):
         """Fail a Dispatch that could not start.
 
         Consecutive start failures in one retry chain are counted; three in a
@@ -638,6 +926,20 @@ class OrchestrationStore:
             dispatch["error"] = _text(error, 2000)
             dispatch["failedStage"] = _text(stage, 80) or "worker_start"
             dispatch["residualResources"] = _list(residual)
+            if isinstance(details, dict):
+                dispatch["errorDetails"] = dict(details)
+                for key in (
+                        "codeRunId", "runnerRunId", "worktree", "branch",
+                        "baseBranch", "providerId", "provider", "model",
+                        "effort", "modelApplied", "effortApplied",
+                        "runtimeOptions", "modelNote", "setupCommand",
+                        "setupMode", "setupKey", "setupStatus",
+                        "setupExecuted", "setupReused", "setupReusedFromRunId",
+                        "setupExitCode", "setupOutput", "setupError",
+                        "setupLog", "worktreeMode", "worktreeReused",
+                        "parentWorktree", "parentDispatchId"):
+                    if key in details:
+                        dispatch[key] = details.get(key)
             dispatch["endedAt"] = _now()
             count = int(dispatch.get("startFailures") or 0) + 1
             dispatch["startFailures"] = count
@@ -773,10 +1075,28 @@ class OrchestrationStore:
                 old["status"] = "superseded"
             task["status"] = "pending"
             self._save()
+        reuse_flag = bool(old.get("reuseWorktree"))
+        retry_worktree = old.get("requestedWorktree") or (
+            old.get("worktree") if reuse_flag or old.get("worktreeMode") == "reuse"
+            else "")
         return self.create_dispatch(task["id"], {
             "agentName": old.get("agentName"), "agentCmd": old.get("agentCmd"),
             "executor": old.get("executor"), "providerId": old.get("providerId"),
             "permissionMode": _effective_permission_mode(old),
+            "model": old.get("model") or "",
+            "effort": old.get("effort") or "",
+            "baseBranch": old.get("baseBranch") or "",
+            "setupCommand": old.get("setupCommand") or "",
+            "setupMode": old.get("setupMode") or "run",
+            "setupKey": old.get("setupKey") or "",
+            "worktreeMode": old.get("worktreeMode") or "new-top-level",
+            "parentDispatchId": old.get("parentDispatchId") or "",
+            "parentWorktree": old.get("parentWorktree") or "",
+            "worktree": retry_worktree or "",
+            "branch": old.get("reuseBranch") or "",
+            "reuseWorktree": reuse_flag,
+            "reuseFromDispatchId": old.get("reuseFromDispatchId") or "",
+            "reuseFromCodeRunId": old.get("reuseFromCodeRunId") or "",
             "testCommand": old.get("testCommand"), "base": old.get("base"),
             "expectedPaths": old.get("expectedPaths") or [],
             "allowedTools": old.get("allowedTools") or [],
@@ -944,13 +1264,24 @@ class OrchestrationStore:
             self._save()
             dispatch = self.create_dispatch(task["id"], {
                 "parentDispatchId": parent_dispatch_id,
+                "parentWorktree": parent.get("worktree") or "",
                 "agentName": body.get("agentName") or parent.get("agentName"),
                 "agentCmd": body.get("agentCmd") or parent.get("agentCmd"),
                 "executor": parent.get("executor"),
-                "providerId": parent.get("providerId"),
+                "providerId": body.get("providerId") or parent.get("providerId"),
+                "model": body.get("model") if body.get("model") is not None
+                         else parent.get("model"),
+                "effort": body.get("effort") if body.get("effort") is not None
+                          else parent.get("effort"),
+                "setupCommand": (
+                    body.get("setupCommand")
+                    if body.get("setupCommand") is not None
+                    else parent.get("setupCommand")),
+                "setupMode": body.get("setupMode") or parent.get("setupMode"),
                 "expectedPaths": body.get("expectedPaths") or parent.get("expectedPaths"),
                 "permissionMode": permission_mode,
                 "timeout": body.get("timeout") or parent.get("timeout"),
+                "testCommand": body.get("testCommand") or parent.get("testCommand"),
             })
         return task, dispatch
 
@@ -1708,8 +2039,9 @@ class OrchestrationStore:
             dispatch_body = dict(body.get("dispatch") or {})
             for key in (
                     "agentName", "agentCmd", "executor", "providerId",
-                    "permissionMode", "expectedPaths", "allowedTools",
-                    "timeout", "testCommand"):
+                    "model", "effort", "permissionMode", "expectedPaths",
+                    "allowedTools", "timeout", "testCommand", "setupCommand",
+                    "setupMode", "setupKey"):
                 if not dispatch_body.get(key) and old_dispatch.get(key) is not None:
                     dispatch_body[key] = old_dispatch.get(key)
             dispatch_body["base"] = (
@@ -1964,6 +2296,15 @@ class OrchestrationStore:
             queue_rows = []
         out["messageQueue"] = [self._public_queue_message(row) for row in queue_rows]
         out["permissionMode"] = _effective_permission_mode(run)
+        out["model"] = _text(out.get("model"), 200)
+        out["effort"] = _text(out.get("effort"), 20)
+        out["providerId"] = _text(out.get("providerId"), 80) or "nvidia"
+        out["provider"] = out["providerId"]
+        out["baseBranch"] = _text(out.get("baseBranch"), 200)
+        out["setupCommand"] = _text(out.get("setupCommand"), 4000)
+        out["setupMode"] = (
+            out.get("setupMode")
+            if out.get("setupMode") in SETUP_MODES else "run")
         out.pop("coordinatorToken", None)
         out.pop("coordinatorRequests", None)
         out["coordinatorQueue"] = len(out.get("coordinatorEvents") or [])
@@ -1996,6 +2337,45 @@ class OrchestrationStore:
             return None
         out = dict(dispatch)
         out["permissionMode"] = _effective_permission_mode(dispatch)
+        out["model"] = _text(out.get("model"), 200)
+        out["effort"] = _text(out.get("effort"), 20)
+        out["modelApplied"] = bool(out.get("modelApplied"))
+        out["effortApplied"] = bool(out.get("effortApplied"))
+        out["runtimeOptions"] = (
+            dict(out.get("runtimeOptions"))
+            if isinstance(out.get("runtimeOptions"), dict) else {})
+        out["modelNote"] = _text(out.get("modelNote"), 500)
+        out["providerId"] = _text(out.get("providerId"), 80) or "nvidia"
+        out["provider"] = _text(out.get("provider"), 80) or out["providerId"]
+        out["baseBranch"] = _text(out.get("baseBranch"), 200)
+        out["worktreeMode"] = (
+            out.get("worktreeMode")
+            if out.get("worktreeMode") in WORKTREE_MODES
+            else "new-top-level")
+        out["worktreeReused"] = bool(out.get("worktreeReused"))
+        out["requestedWorktree"] = _text(out.get("requestedWorktree"), 500)
+        out["reuseWorktree"] = bool(out.get("reuseWorktree"))
+        out["reuseFromDispatchId"] = _text(out.get("reuseFromDispatchId"), 80)
+        out["reuseFromCodeRunId"] = _text(out.get("reuseFromCodeRunId"), 80)
+        out["parentWorktree"] = _text(out.get("parentWorktree"), 500)
+        out["setupCommand"] = _text(out.get("setupCommand"), 4000)
+        out["setupMode"] = (
+            out.get("setupMode")
+            if out.get("setupMode") in SETUP_MODES else "run")
+        out["setupKey"] = _text(out.get("setupKey"), 160)
+        out["setupStatus"] = _text(out.get("setupStatus"), 40) or (
+            "not_configured" if not out["setupCommand"] else "pending")
+        out["setupExecuted"] = bool(out.get("setupExecuted"))
+        out["setupReused"] = bool(out.get("setupReused"))
+        out["setupReusedFromRunId"] = _text(
+            out.get("setupReusedFromRunId"), 80)
+        out["setupExitCode"] = out.get("setupExitCode")
+        out["setupOutput"] = _text(out.get("setupOutput"), 20000)
+        out["setupError"] = _text(out.get("setupError"), 2000)
+        out["setupLog"] = _text(out.get("setupLog"), 500)
+        out["errorDetails"] = (
+            dict(out.get("errorDetails"))
+            if isinstance(out.get("errorDetails"), dict) else {})
         out["keepOpen"] = bool(out.get("keepOpen"))
         out["continuedFromDispatchId"] = _text(
             out.get("continuedFromDispatchId"), 80)

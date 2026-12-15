@@ -2346,6 +2346,108 @@ def accept_orchestration_task(task_id, dispatch_id="", body=None):
                  "mergedToBase": merged_to_base, "baseMerge": base_merge}
 
 
+ORCH_DISPATCH_PAYLOAD_KEYS = (
+    "agentCmd", "agentName", "executor", "providerId", "provider",
+    "model", "effort", "permissionMode", "base", "baseBranch",
+    "setupCommand", "setupMode", "setupKey", "worktreeMode",
+    "worktree", "worktreePath", "reuseWorktreePath", "branch",
+    "reuseWorktree", "reuseFromDispatchId", "reuseFromCodeRunId",
+    "parentDispatchId", "parentWorktree", "testCommand", "expectedPaths",
+    "allowedTools", "timeout", "keepOpen",
+)
+
+
+def _dispatch_payload_from_body(body):
+    """Copy only supported dispatch fields from a request body."""
+    body = body if isinstance(body, dict) else {}
+    payload = {}
+    for key in ORCH_DISPATCH_PAYLOAD_KEYS:
+        if key not in body:
+            continue
+        value = body.get(key)
+        if value is None or value == "":
+            continue
+        payload[key] = value
+    return payload
+
+
+def _orchestration_start_failure_stage(exc):
+    stage = str(getattr(exc, "stage", "") or "")
+    if stage:
+        return stage
+    code = str(getattr(exc, "code", "") or "")
+    return {
+        "setup_failed": "worktree_setup",
+        "setup_in_progress": "worktree_setup",
+        "setup_command_mismatch": "worktree_setup",
+        "bad_setup_mode": "worktree_setup",
+        "bad_base_branch": "base_branch",
+        "base_branch_not_found": "base_branch",
+        "worktree_busy": "worktree_reuse",
+        "worktree_not_found": "worktree_reuse",
+        "worktree_not_registered": "worktree_reuse",
+        "worktree_is_main": "worktree_reuse",
+        "worktree_failed": "worktree_create",
+        "parent_not_found": "worktree_child",
+        "parent_required": "worktree_child",
+        "parent_worktree_missing": "worktree_child",
+        "bad_model": "agent_options",
+        "bad_effort": "agent_options",
+    }.get(code, "worker_start")
+
+
+def _record_orchestration_start_failure(dispatch, exc):
+    """Persist a structured start failure without double-counting retries."""
+    current = ORCHESTRATION._dispatch(dispatch["id"]) or dispatch
+    cached = getattr(exc, "orchestration_failure", None)
+    if isinstance(cached, dict) and current.get("status") in (
+            "failed", "completed", "stopped", "superseded"):
+        return current, dict(cached)
+    details = getattr(exc, "details", None)
+    details = dict(details) if isinstance(details, dict) else {}
+    code = str(getattr(exc, "code", "") or "worker_start_failed")
+    details.setdefault("code", code)
+    stage = _orchestration_start_failure_stage(exc)
+    residual = []
+    if details.get("worktree"):
+        residual.append("worktree:" + str(details.get("worktree"))[:500])
+    if details.get("codeRunId"):
+        residual.append("codeRun:" + str(details.get("codeRunId"))[:80])
+    error = str(exc)[:2000] or "worker start failed"
+    failed = ORCHESTRATION.fail_dispatch(
+        dispatch["id"], error, stage=stage, residual=residual,
+        details=details or None)
+    payload = {
+        "error": error[:500],
+        "code": code,
+        "failedStage": stage,
+    }
+    if details:
+        payload["details"] = details
+    try:
+        exc.orchestration_failure = payload
+    except Exception:
+        pass
+    return failed or current, payload
+
+
+def _orchestration_parent_worktree(dispatch):
+    parent_id = str((dispatch or {}).get("parentDispatchId") or "")
+    parent = ORCHESTRATION._dispatch(parent_id) if parent_id else None
+    worktree = str((dispatch or {}).get("parentWorktree") or "")
+    code_run_id = ""
+    if parent:
+        worktree = worktree or str(parent.get("worktree") or "")
+        code_run_id = str(parent.get("codeRunId") or "")
+        if not worktree and code_run_id and CODE_WORKSPACES:
+            try:
+                worktree = str(
+                    CODE_WORKSPACES.get_run(code_run_id).get("worktree") or "")
+            except Exception:
+                worktree = ""
+    return worktree, code_run_id
+
+
 def _start_orchestration_worker(dispatch, base_url=""):
     if not ORCHESTRATION or not CODE_WORKSPACES:
         raise ValueError("orchestration or code workspace is not available")
@@ -2356,16 +2458,104 @@ def _start_orchestration_worker(dispatch, base_url=""):
         raise ValueError("orchestration run or task not found")
     if run.get("executor") == "cli" and not dispatch.get("agentCmd"):
         raise ValueError("worker command is required for CLI workers")
+    worktree_mode = str(
+        private.get("worktreeMode") or "").strip().lower()
+    if worktree_mode not in ("new-top-level", "new-child", "reuse"):
+        if (private.get("reuseWorktree") or private.get("requestedWorktree") or
+                private.get("reuseBranch") or
+                private.get("reuseFromDispatchId") or
+                private.get("reuseFromCodeRunId")):
+            worktree_mode = "reuse"
+        elif private.get("parentDispatchId"):
+            worktree_mode = "new-child"
+        else:
+            worktree_mode = "new-top-level"
+    model = (private.get("model") or task.get("model") or
+             run.get("model") or "")
+    effort = (private.get("effort") or task.get("effort") or
+              run.get("effort") or "")
+    provider_id = (
+        private.get("providerId") or run.get("providerId") or "nvidia")
+    setup_command = (
+        private.get("setupCommand") or task.get("setupCommand") or
+        run.get("setupCommand") or "")
+    setup_mode = (
+        private.get("setupMode") or task.get("setupMode") or
+        run.get("setupMode") or "run")
+    setup_key = str(private.get("setupKey") or private.get("id") or "")
+    parent_worktree, parent_code_run_id = _orchestration_parent_worktree(private)
+    placement = {}
+    if worktree_mode == "reuse":
+        requested_worktree = str(private.get("requestedWorktree") or "")
+        reuse_from_code_run_id = str(private.get("reuseFromCodeRunId") or "")
+        reuse_from_dispatch_id = str(private.get("reuseFromDispatchId") or "")
+        if (not reuse_from_dispatch_id and private.get("reuseWorktree") and
+                private.get("continuedFromDispatchId")):
+            reuse_from_dispatch_id = str(
+                private.get("continuedFromDispatchId") or "")
+        if reuse_from_dispatch_id and not (
+                requested_worktree or reuse_from_code_run_id):
+            source_dispatch = ORCHESTRATION._dispatch(reuse_from_dispatch_id)
+            if source_dispatch:
+                if source_dispatch.get("codeRunId"):
+                    reuse_from_code_run_id = str(
+                        source_dispatch.get("codeRunId") or "")
+                elif source_dispatch.get("worktree"):
+                    requested_worktree = str(
+                        source_dispatch.get("worktree") or "")
+        if not (requested_worktree or reuse_from_code_run_id or
+                private.get("reuseBranch")):
+            if private.get("continuedFromWorktree"):
+                requested_worktree = str(
+                    private.get("continuedFromWorktree") or "")
+        placement.update({
+            "worktreeMode": "reuse",
+            "worktree": requested_worktree,
+            "reuseFromCodeRunId": reuse_from_code_run_id,
+            "branch": str(private.get("reuseBranch") or ""),
+            "reuseWorktree": True,
+        })
+    elif worktree_mode == "new-child":
+        placement.update({
+            "worktreeMode": "new-child",
+            "parentWorktree": parent_worktree,
+            "parentCodeRunId": parent_code_run_id,
+            "parentDispatchId": str(private.get("parentDispatchId") or ""),
+        })
+    base_branch = str(private.get("baseBranch") or run.get("baseBranch") or "")
+    # Keep-open/checkpoint and child worktrees use their parent state as the
+    # base; a branch selector only applies to independent new worktrees.
+    if (worktree_mode in ("reuse", "new-child") or private.get("keepOpen") or
+            private.get("continuedFromDispatchId")):
+        base_branch = ""
+    base = str(private.get("base") or run.get("base") or "")
+    # A task that depends on accepted work starts from that accepted head.
+    # This also makes follow-up tasks layer on the previous Worker commit even
+    # when the Run itself was created from an explicit base branch.
+    if (not base and not private.get("keepOpen") and
+            not private.get("continuedFromDispatchId") and
+            not private.get("parentDispatchId") and
+            worktree_mode != "reuse"):
+        dep_base = _orchestration_dep_base(run, task)
+        if dep_base:
+            base = dep_base
+            base_branch = ""
     body = {
         "prompt": _orchestration_prompt(run, task, dispatch),
         "agentCmd": dispatch.get("agentCmd") or "",
         "executor": dispatch.get("executor") or run.get("executor") or "cli",
-        "providerId": dispatch.get("providerId") or run.get("providerId") or "nvidia",
+        "providerId": provider_id,
+        "provider": provider_id,
+        "model": model,
+        "effort": effort,
+        "baseBranch": base_branch,
+        "setupCommand": setup_command,
+        "setupMode": setup_mode,
+        "setupKey": setup_key,
         "permission": "review",
         "permissionMode": orchestration_module._effective_permission_mode(private),
         "testCommand": dispatch.get("testCommand") or run.get("testCommand") or "",
-        "base": (dispatch.get("base") or run.get("base") or
-                 _orchestration_dep_base(run, task)),
+        "base": base,
         # Keep-open continuations intentionally touch files already changed by
         # their parent run. The runner's in-flight path reservation would treat
         # that parent (still awaiting review) as a concurrent conflict, so the
@@ -2373,6 +2563,8 @@ def _start_orchestration_worker(dispatch, base_url=""):
         "expectedPaths": [] if dispatch.get("keepOpen") else (
             dispatch.get("expectedPaths") or run.get("allowedPaths") or []),
         "timeout": dispatch.get("timeout") or run.get("timeout") or 1200,
+        "parentRunId": parent_code_run_id or str(
+            private.get("continuedFromCodeRunId") or ""),
         "env": {
             "AGENT_OFFICE_BRIDGE_URL": base_url or BRIDGE_BASE_URL,
             "AGENT_OFFICE_ORCH_DISPATCH": dispatch["id"],
@@ -2381,7 +2573,12 @@ def _start_orchestration_worker(dispatch, base_url=""):
             "AGENT_OFFICE_ORCH_TOKEN": str(private.get("token") or ""),
         },
     }
-    code_run = CODE_WORKSPACES.start_run(run["workspaceId"], body)
+    body.update(placement)
+    try:
+        code_run = CODE_WORKSPACES.start_run(run["workspaceId"], body)
+    except Exception as exc:
+        _record_orchestration_start_failure(private, exc)
+        raise
     ORCHESTRATION.attach_code_run(dispatch["id"], code_run)
     ORCHESTRATION.add_message(run["id"], {
         "taskId": task["id"], "dispatchId": dispatch["id"],
@@ -2596,20 +2793,30 @@ def _send_to_worker(run_id, body, base_url):
         payload = {
             "agentName": dispatch.get("agentName"),
             "agentCmd": dispatch.get("agentCmd"),
+            "executor": dispatch.get("executor"),
+            "providerId": dispatch.get("providerId"),
+            "model": dispatch.get("model") or "",
+            "effort": dispatch.get("effort") or "",
             "permissionMode": orchestration_module._effective_permission_mode(dispatch),
             "expectedPaths": dispatch.get("expectedPaths") or [],
             "allowedTools": dispatch.get("allowedTools") or [],
             "timeout": dispatch.get("timeout"),
             "base": dispatch.get("base") or "",
+            "baseBranch": dispatch.get("baseBranch") or "",
+            "setupCommand": dispatch.get("setupCommand") or "",
+            "setupMode": dispatch.get("setupMode") or "run",
+            "setupKey": dispatch.get("setupKey") or "",
         }
         try:
             new_dispatch = ORCHESTRATION.create_dispatch(task["id"], payload)
             _start_orchestration_worker(new_dispatch, base_url)
         except Exception as exc:
             if 'new_dispatch' in locals():
-                ORCHESTRATION.fail_dispatch(new_dispatch["id"], str(exc)[:500],
-                                            stage="worker_start")
-            return 502, {"error": str(exc)[:500], "code": "worker_start_failed"}
+                _, failure = _record_orchestration_start_failure(
+                    new_dispatch, exc)
+                return 502, failure
+            return 502, {"error": str(exc)[:500],
+                         "code": "worker_start_failed"}
         live = ORCHESTRATION._dispatch(new_dispatch["id"]) or new_dispatch
         ORCHESTRATION.add_message(run_id, {
             "taskId": task["id"], "dispatchId": live["id"],
@@ -2646,14 +2853,27 @@ def _send_to_worker(run_id, body, base_url):
             "title": ("Follow-up: " + task["title"])[:300],
             "spec": spec,
             "parentDispatchId": dispatch["id"],
+            "model": dispatch.get("model") or "",
+            "effort": dispatch.get("effort") or "",
+            "providerId": dispatch.get("providerId") or "",
+            "setupCommand": dispatch.get("setupCommand") or "",
+            "setupMode": dispatch.get("setupMode") or "run",
         })
         payload = {
             "agentName": dispatch.get("agentName"),
             "agentCmd": dispatch.get("agentCmd"),
+            "executor": dispatch.get("executor"),
+            "providerId": dispatch.get("providerId"),
+            "model": dispatch.get("model") or "",
+            "effort": dispatch.get("effort") or "",
             "permissionMode": orchestration_module._effective_permission_mode(dispatch),
             "expectedPaths": dispatch.get("expectedPaths") or [],
             "allowedTools": dispatch.get("allowedTools") or [],
             "timeout": dispatch.get("timeout"),
+            "baseBranch": dispatch.get("baseBranch") or "",
+            "setupCommand": dispatch.get("setupCommand") or "",
+            "setupMode": dispatch.get("setupMode") or "run",
+            "setupKey": dispatch.get("setupKey") or "",
         }
         new_dispatch = ORCHESTRATION.create_dispatch(follow["id"], payload)
         _start_orchestration_worker(new_dispatch, base_url)
@@ -2661,8 +2881,9 @@ def _send_to_worker(run_id, body, base_url):
         return exc.status, {"error": str(exc), "code": exc.code}
     except Exception as exc:
         if 'new_dispatch' in locals():
-            ORCHESTRATION.fail_dispatch(new_dispatch["id"], str(exc)[:500],
-                                        stage="worker_start")
+            _, failure = _record_orchestration_start_failure(
+                new_dispatch, exc)
+            return 502, failure
         return 502, {"error": str(exc)[:500], "code": "worker_start_failed"}
     live = ORCHESTRATION._dispatch(new_dispatch["id"]) or new_dispatch
     ORCHESTRATION.add_message(run_id, {
@@ -2793,17 +3014,27 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
             "continuationOfDispatchId": dispatch["id"],
             "contextSummary": context_summary,
             "sourceMessageId": message["id"],
+            "model": dispatch.get("model") or run.get("model") or "",
+            "effort": dispatch.get("effort") or run.get("effort") or "",
+            "providerId": dispatch.get("providerId") or run.get("providerId") or "",
+            "setupCommand": dispatch.get("setupCommand") or run.get("setupCommand") or "",
+            "setupMode": dispatch.get("setupMode") or "run",
         },
         "dispatch": {
             "agentName": dispatch.get("agentName") or run.get("agentName") or "worker",
             "agentCmd": dispatch.get("agentCmd") or run.get("agentCmd") or "",
             "executor": dispatch.get("executor") or run.get("executor") or "cli",
             "providerId": dispatch.get("providerId") or run.get("providerId") or "",
+            "model": dispatch.get("model") or run.get("model") or "",
+            "effort": dispatch.get("effort") or run.get("effort") or "",
             "permissionMode": orchestration_module._effective_permission_mode(dispatch),
             "expectedPaths": dispatch.get("expectedPaths") or [],
             "allowedTools": dispatch.get("allowedTools") or [],
             "timeout": dispatch.get("timeout") or run.get("timeout") or 1200,
             "testCommand": dispatch.get("testCommand") or run.get("testCommand") or "",
+            "setupCommand": dispatch.get("setupCommand") or run.get("setupCommand") or "",
+            "setupMode": dispatch.get("setupMode") or "run",
+            "setupKey": dispatch.get("setupKey") or dispatch["id"],
             "base": base,
             "keepOpen": True,
             "continuedFromDispatchId": dispatch["id"],
@@ -2825,12 +3056,14 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
     try:
         _start_orchestration_worker(new_dispatch, target_url)
     except Exception as exc:
-        error_text = str(exc)[:500]
-        ORCHESTRATION.fail_dispatch(
-            new_dispatch["id"], error_text, stage="worker_start")
+        _, failure = _record_orchestration_start_failure(
+            new_dispatch, exc)
+        error_text = failure.get("error") or str(exc)[:500]
         failed = ORCHESTRATION.fail_queue_message(
             run_id, message["id"], error_text)
-        return {"error": error_text, "code": "worker_start_failed",
+        return {"error": error_text,
+                "code": failure.get("code") or "worker_start_failed",
+                "failedStage": failure.get("failedStage") or "worker_start",
                 "status": 502, "message": failed,
                 "dispatch": ORCHESTRATION.public_dispatch(
                     ORCHESTRATION._dispatch(new_dispatch["id"]))}
@@ -2872,9 +3105,9 @@ def _resume_worker_queue_deliveries(run_id, base_url=""):
                 _start_orchestration_worker(
                     dispatch, base_url or BRIDGE_BASE_URL or "http://127.0.0.1:8787")
             except Exception as exc:
-                error_text = str(exc)[:500]
-                ORCHESTRATION.fail_dispatch(
-                    dispatch["id"], error_text, stage="worker_start")
+                _, failure = _record_orchestration_start_failure(
+                    dispatch, exc)
+                error_text = failure.get("error") or str(exc)[:500]
                 try:
                     ORCHESTRATION.fail_queue_message(
                         run_id, message["id"], error_text)
@@ -3364,7 +3597,15 @@ def _orchestration_tick():
                 _start_orchestration_worker(dispatch)
             except Exception as exc:
                 if dispatch:
-                    ORCHESTRATION.fail_dispatch(dispatch["id"], str(exc)[:500])
+                    _, failure = _record_orchestration_start_failure(
+                        dispatch, exc)
+                    ORCHESTRATION.add_message(run["id"], {
+                        "taskId": task["id"], "dispatchId": dispatch["id"],
+                        "type": "failure",
+                        "subject": "Worker start failed",
+                        "body": (failure.get("failedStage") or "worker_start") +
+                                ": " + str(failure.get("error") or exc)[:800],
+                    })
                 else:
                     ORCHESTRATION.add_message(run["id"], {
                         "taskId": task["id"], "type": "failure",
@@ -3530,7 +3771,10 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "  python3 " + cli + " task-add --title \"标题\" --spec \"规格与验收\"\n"
         "    （规格较长或含引号/换行时，先写到一个临时文件，再用 --spec-file /tmp/spec.txt）\n"
         "  python3 " + cli + " task-cancel --task <taskId> --reason \"原因\"\n"
-        "  python3 " + cli + " dispatch --task <taskId> [--permission-mode supervised|auto-edits|auto|full]\n"
+        "  python3 " + cli + " dispatch --task <taskId> [--permission-mode supervised|auto-edits|auto|full]"
+        " [--model <name> --effort low|medium|high|xhigh|max]"
+        " [--base-branch <branch> --setup-command <cmd>]"
+        " [--worktree-mode new-top-level|new-child|reuse] [--reuse-from-dispatch <id>]\n"
         "  python3 " + cli + " accept --task <taskId>\n"
         "  python3 " + cli + " retry --task <taskId>\n"
         "  python3 " + cli + " stop --dispatch <dispatchId>\n"
@@ -7733,9 +7977,9 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     _start_orchestration_worker(child, self.base_url())
                 except Exception as exc:
-                    ORCHESTRATION.fail_dispatch(child["id"], str(exc)[:500])
-                    self.send_json({"error": str(exc)[:500],
-                                    "code": "worker_start_failed"}, 502)
+                    _, failure = _record_orchestration_start_failure(
+                        child, exc)
+                    self.send_json(failure, 502)
                     return
                 _schedule_coordinator_wake(dispatch.get("runId") or "", "worker_spawn")
                 self.send_json({"ok": True, "task": ORCHESTRATION.public_task(task),
@@ -7802,11 +8046,18 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             if action == "task-add":
-                task = ORCHESTRATION.add_task(run_id, {
+                task_payload = {
                     "title": body.get("title") or "",
                     "spec": body.get("spec") or "",
                     "deps": body.get("deps") or [],
-                })
+                }
+                for key in (
+                        "model", "effort", "providerId", "provider",
+                        "baseBranch", "setupCommand", "setupMode",
+                        "parentDispatchId"):
+                    if key in body:
+                        task_payload[key] = body.get(key)
+                task = ORCHESTRATION.add_task(run_id, task_payload)
                 reply(201, {"task": task})
                 return
             if action == "task-list":
@@ -7997,23 +8248,14 @@ class Handler(BaseHTTPRequestHandler):
                         "activeDispatches": [d["id"] for d in active_rows],
                     }, 409)
                     return
-                payload = {}
-                if body.get("agentCmd"):
-                    payload["agentCmd"] = str(body.get("agentCmd"))[:4000]
-                if body.get("agentName"):
-                    payload["agentName"] = str(body.get("agentName"))[:80]
-                if body.get("expectedPaths"):
-                    payload["expectedPaths"] = body.get("expectedPaths")
-                if "permissionMode" in body:
-                    payload["permissionMode"] = body.get("permissionMode")
+                payload = _dispatch_payload_from_body(body)
                 dispatch = ORCHESTRATION.create_dispatch(task_id, payload)
                 try:
                     _start_orchestration_worker(dispatch, self.base_url())
                 except Exception as exc:
-                    ORCHESTRATION.fail_dispatch(dispatch["id"], str(exc)[:500],
-                                                stage="worker_start")
-                    reply(502, {"error": str(exc)[:500],
-                                "code": "worker_start_failed"})
+                    _, failure = _record_orchestration_start_failure(
+                        dispatch, exc)
+                    reply(502, failure)
                     return
                 live = ORCHESTRATION._dispatch(dispatch["id"]) or dispatch
                 reply(201, {"dispatch": ORCHESTRATION.public_dispatch(live)})
@@ -8054,10 +8296,9 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     _start_orchestration_worker(new_dispatch, self.base_url())
                 except Exception as exc:
-                    ORCHESTRATION.fail_dispatch(new_dispatch["id"], str(exc)[:500],
-                                                stage="worker_start")
-                    reply(502, {"error": str(exc)[:500],
-                                "code": "worker_start_failed"})
+                    _, failure = _record_orchestration_start_failure(
+                        new_dispatch, exc)
+                    reply(502, failure)
                     return
                 live = ORCHESTRATION._dispatch(new_dispatch["id"]) or new_dispatch
                 reply(201, {"dispatch": ORCHESTRATION.public_dispatch(live)})
@@ -8080,6 +8321,8 @@ class Handler(BaseHTTPRequestHandler):
                 for d in ORCHESTRATION._all_dispatches():
                     if d.get("runId") != run_id:
                         continue
+                    public = ORCHESTRATION.public_dispatch(
+                        d, include_diff=False)
                     rows.append({
                         "id": d.get("id"), "taskId": d.get("taskId"),
                         "agentName": d.get("agentName"), "status": d.get("status"),
@@ -8089,6 +8332,29 @@ class Handler(BaseHTTPRequestHandler):
                         "circuitBroken": bool(d.get("circuitBroken")),
                         "failedStage": d.get("failedStage") or "",
                         "branch": d.get("branch") or "",
+                        "worktree": d.get("worktree") or "",
+                        "worktreeMode": public.get("worktreeMode") or "new-top-level",
+                        "worktreeReused": bool(public.get("worktreeReused")),
+                        "parentDispatchId": public.get("parentDispatchId") or "",
+                        "parentWorktree": public.get("parentWorktree") or "",
+                        "model": public.get("model") or "",
+                        "effort": public.get("effort") or "",
+                        "modelApplied": bool(public.get("modelApplied")),
+                        "effortApplied": bool(public.get("effortApplied")),
+                        "runtimeOptions": public.get("runtimeOptions") or {},
+                        "modelNote": public.get("modelNote") or "",
+                        "providerId": public.get("providerId") or "",
+                        "baseBranch": public.get("baseBranch") or "",
+                        "setupCommand": public.get("setupCommand") or "",
+                        "setupMode": public.get("setupMode") or "run",
+                        "setupKey": public.get("setupKey") or "",
+                        "setupStatus": public.get("setupStatus") or "not_configured",
+                        "setupExecuted": bool(public.get("setupExecuted")),
+                        "setupReused": bool(public.get("setupReused")),
+                        "setupReusedFromRunId": public.get("setupReusedFromRunId") or "",
+                        "setupExitCode": public.get("setupExitCode"),
+                        "setupError": public.get("setupError") or "",
+                        "setupLog": public.get("setupLog") or "",
                         "error": (d.get("error") or "")[:400],
                         "liveness": _dispatch_liveness(d),
                         "observation": _worker_observation(d),
@@ -8113,6 +8379,27 @@ class Handler(BaseHTTPRequestHandler):
                             "branch": code_run.get("branch"),
                             "worktree": code_run.get("worktree"),
                             "pid": code_run.get("pid"),
+                            "model": code_run.get("model") or "",
+                            "effort": code_run.get("effort") or "",
+                            "modelApplied": bool(code_run.get("modelApplied")),
+                            "effortApplied": bool(code_run.get("effortApplied")),
+                            "runtimeOptions": code_run.get("runtimeOptions") or {},
+                            "modelNote": code_run.get("modelNote") or "",
+                            "baseBranch": code_run.get("baseBranch") or "",
+                            "worktreeMode": code_run.get("worktreeMode") or "",
+                            "worktreeReused": bool(code_run.get("worktreeReused")),
+                            "parentWorktree": code_run.get("parentWorktree") or "",
+                            "setupCommand": code_run.get("setupCommand") or "",
+                            "setupMode": code_run.get("setupMode") or "run",
+                            "setupKey": code_run.get("setupKey") or "",
+                            "setupStatus": code_run.get("setupStatus") or "not_configured",
+                            "setupExecuted": bool(code_run.get("setupExecuted")),
+                            "setupReused": bool(code_run.get("setupReused")),
+                            "setupReusedFromRunId": code_run.get("setupReusedFromRunId") or "",
+                            "setupExitCode": code_run.get("setupExitCode"),
+                            "setupOutput": code_run.get("setupOutput") or "",
+                            "setupError": code_run.get("setupError") or "",
+                            "setupLog": code_run.get("setupLog") or "",
                             "diffStat": code_run.get("diffStat") or "",
                             "failReason": code_run.get("failReason") or "",
                             "reviewReason": code_run.get("reviewReason") or "",
@@ -8325,11 +8612,15 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         code_run = _start_orchestration_worker(dispatch, self.base_url())
                     except Exception as exc:
-                        ORCHESTRATION.fail_dispatch(dispatch["id"], str(exc)[:500])
-                        self.send_json({"error": str(exc)[:500],
-                                        "code": "worker_start_failed"}, 502)
+                        _, failure = _record_orchestration_start_failure(
+                            dispatch, exc)
+                        self.send_json(failure, 502)
                         return
-                    self.send_json({"dispatch": dispatch, "codeRun": code_run}, 201)
+                    live = ORCHESTRATION._dispatch(dispatch["id"]) or dispatch
+                    self.send_json({
+                        "dispatch": ORCHESTRATION.public_dispatch(live),
+                        "codeRun": code_run,
+                    }, 201)
                     return
                 if action == "race":
                     workers = body.get("workers")
@@ -8342,16 +8633,17 @@ class Handler(BaseHTTPRequestHandler):
                     started = []
                     for worker in workers[:3]:
                         payload = dict(worker or {})
-                        if ("permissionMode" not in payload and
-                                "permissionMode" in body):
-                            payload["permissionMode"] = body.get("permissionMode")
+                        for key in ORCH_DISPATCH_PAYLOAD_KEYS:
+                            if key not in payload and key in body:
+                                payload[key] = body.get(key)
                         payload["race"] = True
                         dispatch = ORCHESTRATION.create_dispatch(task_id, payload)
                         try:
                             _start_orchestration_worker(dispatch, self.base_url())
                         except Exception as exc:
-                            ORCHESTRATION.fail_dispatch(dispatch["id"], str(exc)[:500])
-                        started.append(dispatch)
+                            _record_orchestration_start_failure(dispatch, exc)
+                        live = ORCHESTRATION._dispatch(dispatch["id"]) or dispatch
+                        started.append(ORCHESTRATION.public_dispatch(live))
                     task = ORCHESTRATION._task(task_id)
                     self.send_json({"task": ORCHESTRATION.public_task(task),
                                     "dispatches": started}, 201)
@@ -8405,10 +8697,9 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         _start_orchestration_worker(new_dispatch, self.base_url())
                     except Exception as exc:
-                        ORCHESTRATION.fail_dispatch(new_dispatch["id"], str(exc)[:500],
-                                                    stage="worker_start")
-                        self.send_json({"error": str(exc)[:500],
-                                        "code": "worker_start_failed"}, 502)
+                        _, failure = _record_orchestration_start_failure(
+                            new_dispatch, exc)
+                        self.send_json(failure, 502)
                         return
                     live = ORCHESTRATION._dispatch(new_dispatch["id"]) or new_dispatch
                     self.send_json({"dispatch": ORCHESTRATION.public_dispatch(live)}, 201)
@@ -9670,7 +9961,12 @@ class Handler(BaseHTTPRequestHandler):
                 run = CODE_WORKSPACES.start_run(
                     body.get("workspaceId"), body, auto_callback=_code_auto_merge)
             except code_workspace_module.CodeWorkspaceError as exc:
-                self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+                payload = {"error": str(exc), "code": exc.code}
+                if getattr(exc, "stage", ""):
+                    payload["failedStage"] = exc.stage
+                if getattr(exc, "details", None):
+                    payload["details"] = exc.details
+                self.send_json(payload, exc.status)
                 return
             if task_id:
                 try:
