@@ -202,8 +202,88 @@ POST /orchestration/runs/<id>/messages
 - 每个 dispatch 保留最近 100 条工具记录，Workbench 可展开。
 - 这是合作式契约 + 审计，不是 OS 级拦截；文件范围仍由 runner 硬门禁。
 
+## 远程/配对主机与 Dispatch 中继（P3-1a 后端/CLI）
+
+### 默认关闭与显式开启
+
+- 配对服务端默认关闭。只有本地浏览器会话或持有有效 coordinator token 的 `orchctl host config --enable ...` 才能开启；关闭后 `/remote/*` 配对、会话兑换与中继端点返回 `remote_disabled`。
+- 主机模型统一：`/hosts` 与 `orchctl host list` 始终包含内置 `local` 主机，再列出已配对/注册的远程主机。`host show --host <id|environment>` 返回主机详情及该主机的项目 setup。
+- transport 是可配置适配层：
+  - `lan` / `tailscale` 使用 `endpoint` HTTP(S) URL；非 loopback 的明文 HTTP 只允许私有 LAN 或 Tailscale 地址，其余场景要求 HTTPS。
+  - `ssh` 使用 `transportConfig.command` 配置的命令/参数列表；桥接把请求 JSON（含 bearer token）从 stdin 传入，token 不出现在 argv，不硬编码真实主机或 tailnet。
+- LAN/Tailscale 暴露桥接时设置 `BRIDGE_ALLOW_REMOTE=1`；普通非 scoped API 仍要求 `BRIDGE_TOKEN`，`/remote/*` 通过配对码、poll secret 或 scoped session token 单独鉴权。
+
+### 配对与权限
+
+```bash
+orchctl --token "$AO_ORCH_TOKEN" host config --enable \
+  --name "Build Mac" --environment build --transport lan \
+  --endpoint "http://192.0.2.10:8787"
+orchctl --token "$AO_ORCH_TOKEN" host pairing-code \
+  --scope read,supervised --transport lan \
+  --endpoint "http://192.0.2.10:8787"
+
+# 另一台机器的本地桥接提交配对码/QR 载荷
+orchctl --token "$LOCAL_ORCH_TOKEN" host pair \
+  --uri "agent-office://pair?..." --name "Laptop" --scope supervised
+orchctl --token "$LOCAL_ORCH_TOKEN" host pair-status --id <pairingId>
+
+# 服务端审批/撤销设备
+orchctl --token "$SERVER_ORCH_TOKEN" host devices
+orchctl --token "$SERVER_ORCH_TOKEN" host approve \
+  --device <deviceId> --scope supervised
+orchctl --token "$SERVER_ORCH_TOKEN" host revoke \
+  --device <deviceId> --reason "lost laptop"
+```
+
+- `pairing-code` 返回一次性码与 `qrPayload`（`agent-office://pair?...`）；码只存哈希，默认 300 秒有效（可配置 1–3600 秒），首次 claim 即消费，重复使用/过期/未知分别返回 `pairing_code_used` / `pairing_code_expired` / `pairing_code_invalid`。
+- 设备状态机为 `pending → approved → revoked`。claim 后未审批兑换会话返回 `device_pending`；审批后兑换 30 天（2592000 秒）session token，服务端只存哈希；撤销立即吊销该设备全部会话。
+- scope 顺序为 `read < supervised < full`，服务端逐请求校验：
+  - `read`：主机信息、会话信息和 relay 任务状态/结果/事件；
+  - `supervised`：发起/停止远程 Worker、查询；
+  - `full`：在 `read`/`supervised` 之外可读取远程维护状态（`GET /remote/admin/status`）；配对码签发、设备审批/撤销与 enable 开关仍由本机浏览器/coordinator token 控制，不因远程 token 扩大权限。
+  - 越权返回 `403 remote_scope_denied`，无效/过期/撤销会话分别返回 `remote_unauthorized` / `remote_session_expired` / `remote_session_revoked`。
+- 配对码、poll secret、session token、认证头不会写入日志、公开主机/设备响应、错误消息或 orchestration transcript；桥接递归脱敏已知凭据与 `ao_pair_*` / `ao_sess_*` / `ao_poll_*` / `Bearer ...` 形态字符串。
+
+### 主机放置与项目 setup
+
+```bash
+orchctl task-add --title "改接口" --spec "..."
+orchctl dispatch --task <taskId> --on build
+# --environment build 与 --on build 等价；缺省仍在本机执行
+
+orchctl host show --host build
+orchctl project setups --project <workspaceId>
+orchctl project setup --project <workspaceId> --on build \
+  --mode run --command "npm ci" --path "/srv/repo"
+```
+
+- 放置优先级：本次请求的 `--on` / `--environment` > 父/重试/续作 dispatch > Run 默认 > `local`。缺省本机路径完全兼容。
+- 未知主机返回 `host_not_found`；离线/配置关闭返回 `remote_host_offline` / `remote_disabled`；网络不可达返回 `remote_host_unreachable`；认证或授权失败返回对应 `remote_*` 错误。任何失败都不会静默回退本机。
+- 项目 setup 按 `(projectId, hostId)` 保存，在目标主机创建 worktree 后执行；`host show` 的 `setups[].lastRun` 记录 dispatch、状态、是否真实执行、退出码与安全截断输出。dispatch 上保留 `environment`、`hostId`、`transport`、`hostSetupApplied`、`setupStatus`、`setupExecuted` 等字段。
+
+### 远程 Dispatch 中继与失败语义
+
+- `POST /remote/relay/start` 在中继主机创建隔离的 relay Run/Task/Dispatch，并复用现有 Code Workspace + runner 启动真实 Worker；客户端桥接按 `remoteJobId` 轮询 `GET /remote/relay/<jobId>`，把状态、diff、测试、setup/readiness、事件与结果映射回本地 Dispatch。`POST /remote/relay/<jobId>/stop` 返回远端停止证明。
+- 远程失败保留结构化字段：`code`、`failedStage`、`retryable`、`automaticRetry`、`retryPolicy` 与安全 `details`。例如：
+  - 不可达：`code=remote_host_unreachable`, `failedStage=remote_transport`, `retryable=true`, `automaticRetry=false`（仅显式重试）；
+  - 越权/撤销：`code=remote_scope_denied|remote_session_revoked`, `failedStage=remote_auth`, `retryable=false`；
+  - 远端项目路径无效：`code=remote_project_invalid`, `failedStage=remote_project`, `automaticRetry=false`；
+  - 远端 Worker 运行失败：`code=remote_worker_failed`, `failedStage=remote_worker`，不增加启动失败熔断计数。
+- 启动失败仍沿用三次熔断链；远程失败不会自动计入成功，也不会把运行重试到本机。远程中断/撤销后的新请求必须重新配对或恢复主机，不能把旧失败当作成功。
+
+### 当前限制（未伪装完成）
+
+- 本任务不包含 `work.html` UI；主机/设备视图后续单独做。
+- 远程 Worker 的 `/ask` / `/approval` gate 目前留在中继主机，尚未转发到发起端协调者；跨机人工审批属于后续任务。
+- 跨主机验收只记录任务完成与远端结果，不自动把远端分支合回本机；多机负载均衡/迁移属于 P4。
+- 远程 `new-child` worktree 尚未支持，会返回 `remote_worktree_unsupported`；远程 `reuse` 需目标主机存在对应 worktree/branch。
+
+自动化验证位于 `tests/test_remote_hosts.py`：确定性单测覆盖二维码载荷、单次消费/过期、设备审批/撤销、30 天会话、scope、递归脱敏、SSH 命令适配器与主机解析；双桥接 loopback E2E 覆盖真实远程 Worker、主机 setup、成功/运行失败/启动失败/停止证明、只读越权、离线、撤销与日志/transcript 不泄密。所有测试只使用临时 state，不触碰真实 `~/.agent-office`。
+
 ## 还没做
 
-- 远程/SSH/手机、Slack/Linear/GitHub bot。
+- 远程主机控制面 UI、远程 gate 转发、跨机验收合并、移动审批推送、多 Run、资源生命周期与 PR/工作流（P3-2 之后）。
+- 外部 Agent MCP / Host CLI 与完整 OAuth（P4）。
 
 这些没有伪装成已完成。

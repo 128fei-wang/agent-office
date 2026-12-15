@@ -54,6 +54,25 @@ READINESS_STATUSES = ("not_configured", "pending", "running", "ready",
 DEFAULT_READINESS_TIMEOUT = 30.0
 DEFAULT_HANDOFF_TOKEN_BUDGET = handoff.DEFAULT_TOKEN_BUDGET
 
+REMOTE_SYNC_FIELDS = (
+    "providerId", "provider", "model", "effort", "modelApplied",
+    "effortApplied", "runtimeOptions", "modelNote", "providerApplied",
+    "providerAgent", "selectionDelivery", "providerSwitched",
+    "requestedProviderId", "requestedModel", "requestedEffort",
+    "previousProviderId", "setupCommand", "setupMode", "setupKey",
+    "setupStatus", "setupExecuted", "setupReused",
+    "setupReusedFromRunId", "setupExitCode", "setupOutput", "setupError",
+    "setupLog", "readinessCommand", "readinessTimeout", "readinessStatus",
+    "readinessReady", "readinessProbed", "readinessExitCode",
+    "readinessOutput", "readinessError", "readinessLog",
+    "readinessStartedAt", "readinessEndedAt", "branch", "worktree",
+    "remoteHostId", "remoteJobId", "remoteRunId", "remoteTaskId",
+    "remoteCodeRunId", "remoteStatus", "remoteEvents", "remoteCodeRun",
+    "remoteOutputTail", "remoteLiveness", "remoteFailure", "failedStage",
+    "errorDetails", "summary", "error", "diff", "diffStat", "tests",
+    "outcome",
+)
+
 
 class OrchestrationError(RuntimeError):
     def __init__(self, message, code="bad_request", status=400):
@@ -261,6 +280,36 @@ def _source_from_body(body):
     return _text(raw, 160)
 
 
+def _host_identifier(body):
+    body = body if isinstance(body, dict) else {}
+    raw = (body.get("hostId") or body.get("on") or body.get("host") or
+           body.get("targetHost") or "")
+    return _text(raw, 160)
+
+
+def _placement_from_body(body, environment="", host_id="", transport="",
+                         default_local=True):
+    body = body if isinstance(body, dict) else {}
+    item_host = _host_identifier(body)
+    item_env = _text(
+        body.get("environment") or body.get("env"), 160)
+    resolved_host = item_host or item_env or _text(host_id, 160)
+    resolved_env = item_env or _text(environment, 160) or resolved_host
+    if not resolved_host:
+        resolved_host = "local"
+    if not resolved_env:
+        resolved_env = "local"
+    resolved_transport = _text(
+        body.get("transport") or transport, 32).lower()
+    if not resolved_transport:
+        resolved_transport = "local" if resolved_host == "local" else ""
+    return {
+        "hostId": resolved_host,
+        "environment": resolved_env,
+        "transport": resolved_transport,
+    }
+
+
 def _parent_from_body(body):
     if not isinstance(body, dict):
         return ""
@@ -288,6 +337,7 @@ def _fill_defaults(record, defaults):
 def _run_defaults():
     return {
         "objective": "", "workspaceId": "",
+        "environment": "local", "hostId": "local", "transport": "local",
         "permissionMode": DEFAULT_PERMISSION_MODE, "mode": "board",
         "coordinatorCmd": "", "coordinatorAgent": "coordinator",
         "coordinatorProviderId": "", "coordinatorProvider": "",
@@ -335,6 +385,8 @@ def _dispatch_defaults():
     return {
         "runId": "", "taskId": "", "parentDispatchId": "",
         "parentWorktree": "", "depth": 0,
+        "environment": "local", "hostId": "local", "transport": "local",
+        "hostSetupApplied": False, "setupExplicit": False,
         "permissionMode": DEFAULT_PERMISSION_MODE, "status": "queued",
         "agentName": "worker", "agentCmd": "", "model": "", "effort": "",
         "providerId": "nvidia", "provider": "nvidia", "source": "",
@@ -346,6 +398,10 @@ def _dispatch_defaults():
         "reuseFromDispatchId": "", "reuseFromCodeRunId": "",
         "cascadeStopped": False, "stoppedByDispatchId": "",
         "stopReason": "", "stopProof": {}, "cascadeIncomplete": False,
+        "remoteHostId": "", "remoteJobId": "", "remoteRunId": "",
+        "remoteTaskId": "", "remoteCodeRunId": "", "remoteStatus": "",
+        "remoteEvents": [], "remoteCodeRun": {}, "remoteOutputTail": "",
+        "remoteLiveness": {}, "remoteFailure": {},
     }
 
 
@@ -701,12 +757,16 @@ class OrchestrationStore:
         readiness_timeout = _validate_readiness_timeout(
             body.get("readinessTimeout", body.get("readyTimeout")))
         source = _source_from_body(body)
+        placement = _placement_from_body(body)
         with self.lock:
             now = _now()
             run = {
                 "id": _mid("run"),
                 "objective": objective,
                 "workspaceId": workspace_id,
+                "environment": placement["environment"],
+                "hostId": placement["hostId"],
+                "transport": placement["transport"],
                 "permissionMode": permission_mode,
                 "mode": "coordinator" if coordinator_cmd else "board",
                 "coordinatorCmd": coordinator_cmd,
@@ -803,6 +863,14 @@ class OrchestrationStore:
                 run["maxWorkers"] = run["concurrency"]
             if "agentName" in body:
                 run["agentName"] = _text(body.get("agentName"), 80) or "worker"
+            if any(key in body for key in (
+                    "environment", "env", "hostId", "on", "host",
+                    "targetHost")):
+                placement = _placement_from_body(
+                    body, environment=run.get("environment") or "",
+                    host_id=run.get("hostId") or "",
+                    transport=run.get("transport") or "")
+                run.update(placement)
             if "agentCmd" in body:
                 run["agentCmd"] = _text(body.get("agentCmd"), 4000)
             if "coordinatorCmd" in body:
@@ -1388,6 +1456,15 @@ class OrchestrationStore:
         # Worker-level options on a retry/continuation must preserve the
         # original attempt rather than silently reverting to the Run default.
         upstream = parent or continued_old or retry_old or {}
+        placement = _placement_from_body(
+            body,
+            environment=(_text((upstream or {}).get("environment"), 160) or
+                         _text(run.get("environment"), 160) or "local"),
+            host_id=(_text((upstream or {}).get("hostId"), 160) or
+                     _text(run.get("hostId"), 160) or "local"),
+            transport=(_text((upstream or {}).get("transport"), 32) or
+                       _text(run.get("transport"), 32)),
+        )
 
         def pick(key, validator=lambda value: value, default=""):
             for source in (body, task, upstream):
@@ -1503,6 +1580,14 @@ class OrchestrationStore:
             "taskId": task_id,
             "source": source,
             "from": source,
+            "environment": placement["environment"],
+            "hostId": placement["hostId"],
+            "transport": placement["transport"],
+            "hostSetupApplied": bool(body.get("hostSetupApplied")),
+            "setupExplicit": bool(
+                body.get("setupExplicit") or
+                any(key in body for key in (
+                    "setupCommand", "setupMode", "setup"))),
             "removed": False,
             "removedAt": "",
             "removedBy": "",
@@ -1696,6 +1781,155 @@ class OrchestrationStore:
             self._save()
             return self.public_dispatch(dispatch)
 
+    def configure_dispatch_host(self, dispatch_id, host_id="local",
+                                environment="", transport="",
+                                setup=None):
+        """Persist resolved placement and apply a host-scoped setup override."""
+        with self.lock:
+            dispatch = self._dispatch(dispatch_id)
+            if not dispatch:
+                raise OrchestrationError("dispatch not found", "not_found", 404)
+            resolved_host = _text(host_id, 160) or "local"
+            dispatch["hostId"] = resolved_host
+            dispatch["environment"] = (
+                _text(environment, 160) or resolved_host)
+            dispatch["transport"] = (
+                _text(transport, 32).lower() or
+                ("local" if resolved_host == "local" else ""))
+            if isinstance(setup, dict) and not dispatch.get("setupExplicit"):
+                command = _text(
+                    setup.get("command") or setup.get("setupCommand"), 4000)
+                mode = _text(
+                    setup.get("mode") or setup.get("setupMode"), 20).lower()
+                if mode not in SETUP_MODES:
+                    mode = "run"
+                dispatch["setupCommand"] = command
+                dispatch["setupMode"] = mode
+                dispatch["setupStatus"] = (
+                    "skipped" if mode == "skip" else
+                    ("pending" if command else "not_configured"))
+                dispatch["hostSetupApplied"] = True
+            dispatch["updatedAt"] = _now()
+            self._save()
+            return self.public_dispatch(dispatch)
+
+    def _copy_remote_fields_locked(self, dispatch, remote):
+        remote = remote if isinstance(remote, dict) else {}
+        for key in REMOTE_SYNC_FIELDS:
+            if key not in remote:
+                continue
+            value = remote.get(key)
+            if key == "remoteEvents":
+                dispatch[key] = list(value or [])[-200:]
+            elif key == "remoteCodeRun":
+                dispatch[key] = (
+                    dict(value) if isinstance(value, dict) else {})
+            elif key in ("setupOutput", "readinessOutput"):
+                dispatch[key] = _text(value, 20000)
+            elif key in ("setupError", "readinessError"):
+                dispatch[key] = _text(value, 2000)
+            elif key in ("diff",):
+                dispatch[key] = str(value or "")[:240000]
+            elif key in ("tests",):
+                dispatch[key] = str(value or "")[:40000]
+            elif key in ("summary", "remoteOutputTail"):
+                dispatch[key] = str(value or "")[:12000]
+            elif key == "error":
+                dispatch[key] = _text(value, 2000)
+            elif key in ("errorDetails", "remoteFailure", "runtimeOptions",
+                         "remoteLiveness"):
+                dispatch[key] = (
+                    dict(value) if isinstance(value, dict) else {})
+            else:
+                dispatch[key] = value
+
+    def attach_remote_run(self, dispatch_id, remote):
+        """Record that a Dispatch is running on a paired host relay."""
+        with self.lock:
+            dispatch = self._dispatch(dispatch_id)
+            if not dispatch:
+                raise OrchestrationError("dispatch not found", "not_found", 404)
+            remote = remote if isinstance(remote, dict) else {}
+            dispatch["remoteHostId"] = _text(
+                remote.get("remoteHostId") or dispatch.get("hostId"), 160)
+            dispatch["remoteJobId"] = _text(remote.get("remoteJobId"), 160)
+            dispatch["remoteRunId"] = _text(remote.get("remoteRunId"), 160)
+            dispatch["remoteTaskId"] = _text(remote.get("remoteTaskId"), 160)
+            dispatch["remoteStatus"] = _text(
+                remote.get("status") or "running", 40)
+            self._copy_remote_fields_locked(dispatch, remote)
+            if dispatch.get("status") in DISPATCH_ACTIVE:
+                dispatch["status"] = "running"
+                dispatch["startedAt"] = dispatch.get("startedAt") or _now()
+            dispatch["failedStage"] = ""
+            self._save()
+            return self.public_dispatch(dispatch)
+
+    def sync_remote_dispatch(self, dispatch_id, remote):
+        """Merge a relay status/result snapshot without settling the attempt."""
+        with self.lock:
+            dispatch = self._dispatch(dispatch_id)
+            if not dispatch:
+                return None
+            if dispatch.get("status") in DISPATCH_TERMINAL:
+                return self.public_dispatch(dispatch)
+            remote = remote if isinstance(remote, dict) else {}
+            self._copy_remote_fields_locked(dispatch, remote)
+            remote_status = _text(
+                remote.get("remoteStatus") or remote.get("status"), 40)
+            if remote_status:
+                dispatch["remoteStatus"] = remote_status
+            if (dispatch.get("status") in ("queued", "starting") and
+                    remote_status in ("queued", "starting", "running")):
+                dispatch["status"] = "running"
+                dispatch["startedAt"] = dispatch.get("startedAt") or _now()
+            self._save()
+            return self.public_dispatch(dispatch)
+
+    def mark_remote_failure(self, dispatch_id, error, code,
+                            stage="remote_poll", retryable=False,
+                            automatic_retry=False, details=None):
+        """Fail a running remote attempt without counting it as a start retry."""
+        with self.lock:
+            dispatch = self._dispatch(dispatch_id)
+            if not dispatch:
+                return None
+            if dispatch.get("status") in DISPATCH_TERMINAL:
+                return self.public_dispatch(dispatch)
+            now = _now()
+            info = dict(details or {}) if isinstance(details, dict) else {}
+            info.update({
+                "code": _text(code, 80) or "remote_error",
+                "failedStage": _text(stage, 80) or "remote_poll",
+                "retryable": bool(retryable),
+                "automaticRetry": bool(automatic_retry),
+                "retryPolicy": "manual_only" if retryable else "never",
+            })
+            dispatch["status"] = "failed"
+            dispatch["error"] = _text(error, 2000)
+            dispatch["failedStage"] = _text(stage, 80) or "remote_poll"
+            dispatch["errorDetails"] = info
+            dispatch["remoteFailure"] = dict(info)
+            dispatch["remoteStatus"] = "unreachable"
+            dispatch["outcome"] = "failed"
+            dispatch["endedAt"] = now
+            task = self._task(dispatch["taskId"])
+            if task:
+                others = [
+                    item for item in self.data["dispatches"]
+                    if item.get("taskId") == task["id"] and
+                    item.get("id") != dispatch_id and
+                    item.get("status") in DISPATCH_ACTIVE]
+                if not others:
+                    task["status"] = "failed"
+                    task["error"] = dispatch["error"]
+                task["updatedAt"] = now
+            self._message(
+                dispatch["runId"], dispatch["taskId"], dispatch["id"],
+                "failure", "Remote dispatch failed", dispatch["error"])
+            self._save()
+            return self.public_dispatch(dispatch)
+
     def fail_dispatch(self, dispatch_id, error, stage="worker_start", residual=None,
                       details=None):
         """Fail a Dispatch that could not start.
@@ -1783,6 +2017,13 @@ class OrchestrationStore:
             dispatch["summary"] = str((code_run.get("claim") or {}).get("summary") or "")[:3000]
             dispatch["error"] = str(code_run.get("failReason") or
                                     code_run.get("reviewReason") or "")[:2000]
+            if code_run.get("failedStage"):
+                dispatch["failedStage"] = _text(
+                    code_run.get("failedStage"), 80)
+            if isinstance(code_run.get("errorDetails"), dict):
+                dispatch["errorDetails"] = dict(code_run["errorDetails"])
+            if isinstance(code_run.get("remoteFailure"), dict):
+                dispatch["remoteFailure"] = dict(code_run["remoteFailure"])
             dispatch["outcome"] = status
             if status == "stopped":
                 info = stop_info if isinstance(stop_info, dict) else {}
@@ -1937,6 +2178,11 @@ class OrchestrationStore:
             if old.get("handoffTokenBudget") is not None
             else run.get("handoffTokenBudget"),
             DEFAULT_HANDOFF_TOKEN_BUDGET)
+        placement = _placement_from_body(
+            body,
+            environment=old.get("environment") or "local",
+            host_id=old.get("hostId") or "local",
+            transport=old.get("transport") or "")
         payload = {
             "agentName": old.get("agentName"), "agentCmd": old.get("agentCmd"),
             "executor": old.get("executor"), "providerId": provider_id,
@@ -1954,6 +2200,10 @@ class OrchestrationStore:
             "projectWorktree": (
                 old.get("worktree") if old.get("projectMode") == "folder"
                 else ""),
+            "environment": placement["environment"],
+            "hostId": placement["hostId"],
+            "transport": placement["transport"],
+            "hostSetupApplied": bool(old.get("hostSetupApplied")),
             "worktreeMode": old.get("worktreeMode") or "new-top-level",
             "parentDispatchId": old.get("parentDispatchId") or "",
             "parentWorktree": old.get("parentWorktree") or "",
@@ -1990,6 +2240,7 @@ class OrchestrationStore:
                 "agentName", "agentCmd", "executor", "baseBranch", "setupCommand",
                 "setupMode", "setupKey", "readinessCommand", "readinessTimeout",
                 "projectMode", "projectWorktree", "worktreeMode",
+                "environment", "hostId", "transport", "hostSetupApplied",
                 "parentDispatchId", "parentWorktree", "worktree", "branch",
                 "reuseWorktree", "reuseFromDispatchId", "reuseFromCodeRunId",
                 "testCommand", "base", "expectedPaths", "allowedTools",
@@ -3312,6 +3563,11 @@ class OrchestrationStore:
             out.get("source") or out.get("from") or
             out.get("createdBy"), 160)
         out["from"] = out["source"]
+        out["environment"] = _text(out.get("environment"), 160) or "local"
+        out["hostId"] = _text(out.get("hostId"), 160) or "local"
+        out["transport"] = (
+            _text(out.get("transport"), 32) or
+            ("local" if out["hostId"] == "local" else ""))
         out["removed"] = bool(out.get("removed") or out.get("archived"))
         out["archived"] = bool(out.get("archived") or out["removed"])
         out["removedAt"] = _text(out.get("removedAt"), 80)
@@ -3397,6 +3653,13 @@ class OrchestrationStore:
             out.get("createdBy"), 160)
         out["source"] = source
         out["from"] = source
+        out["environment"] = _text(out.get("environment"), 160) or "local"
+        out["hostId"] = _text(out.get("hostId"), 160) or "local"
+        out["transport"] = (
+            _text(out.get("transport"), 32) or
+            ("local" if out["hostId"] == "local" else ""))
+        out["hostSetupApplied"] = bool(out.get("hostSetupApplied"))
+        out["setupExplicit"] = bool(out.get("setupExplicit"))
         out["removed"] = bool(out.get("removed") or out.get("removedAt"))
         out["removedAt"] = _text(out.get("removedAt"), 80)
         out["removedBy"] = _text(out.get("removedBy"), 160)
@@ -3552,6 +3815,29 @@ class OrchestrationStore:
         except OrchestrationError:
             out["handoffTokenBudget"] = DEFAULT_HANDOFF_TOKEN_BUDGET
         out["newInstruction"] = _verbatim(out.get("newInstruction"))
+        for key in (
+                "remoteHostId", "remoteJobId", "remoteRunId",
+                "remoteTaskId", "remoteCodeRunId", "remoteStatus"):
+            out[key] = _text(out.get(key), 160)
+        out["remoteEvents"] = list(out.get("remoteEvents") or [])[-200:]
+        remote_code = out.get("remoteCodeRun")
+        remote_code = dict(remote_code) if isinstance(
+            remote_code, dict) else {}
+        for credential_key in (
+                "token", "sessionToken", "pollToken", "authorization",
+                "apiKey"):
+            remote_code.pop(credential_key, None)
+        out["remoteCodeRun"] = remote_code
+        out["remoteOutputTail"] = str(
+            out.get("remoteOutputTail") or "")[-12000:]
+        remote_liveness = out.get("remoteLiveness")
+        out["remoteLiveness"] = (
+            dict(remote_liveness)
+            if isinstance(remote_liveness, dict) else {})
+        remote_failure = out.get("remoteFailure")
+        out["remoteFailure"] = (
+            dict(remote_failure)
+            if isinstance(remote_failure, dict) else {})
         handoff_row = (
             self._handoff_row(out["handoffId"])
             if out["handoffId"] else None)

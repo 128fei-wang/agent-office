@@ -1837,6 +1837,119 @@ class OrchestrationStoreTest(unittest.TestCase):
         self.assertEqual(message["providerId"], "claude")
         self.assertEqual(message["handoffTokenBudget"], 512)
 
+    def test_host_placement_defaults_inheritance_and_retry(self):
+        local_run = self.store.create_run({
+            "objective": "local default",
+            "workspaceId": "ws-1",
+            "agentCmd": "printf worker",
+        })
+        local_task = self.store.add_task(local_run["id"], {"title": "Local"})
+        local = self.store.create_dispatch(local_task["id"])
+        self.assertEqual(local["environment"], "local")
+        self.assertEqual(local["hostId"], "local")
+        self.assertEqual(local["transport"], "local")
+
+        remote_run = self.store.create_run({
+            "objective": "remote default",
+            "workspaceId": "ws-1",
+            "agentCmd": "printf worker",
+            "environment": "build",
+            "hostId": "host-build",
+            "transport": "lan",
+        })
+        first_task = self.store.add_task(
+            remote_run["id"], {"title": "Inherits build host"})
+        inherited = self.store.create_dispatch(first_task["id"])
+        self.assertEqual(inherited["environment"], "build")
+        self.assertEqual(inherited["hostId"], "host-build")
+        self.assertEqual(inherited["transport"], "lan")
+        self.store.settle_dispatch(inherited["id"], "failed", {"id": "cr-x"})
+        retried = self.store.retry_dispatch(inherited["id"], {
+            "environment": "staging",
+            "on": "host-staging",
+            "transport": "tailscale",
+        })
+        self.assertEqual(retried["environment"], "staging")
+        self.assertEqual(retried["hostId"], "host-staging")
+        self.assertEqual(retried["transport"], "tailscale")
+        self.assertEqual(retried["retryOf"], inherited["id"])
+
+        second_task = self.store.add_task(
+            remote_run["id"], {"title": "Explicit placement override"})
+        explicit = self.store.create_dispatch(second_task["id"], {
+            "environment": "test",
+            "hostId": "host-test",
+            "transport": "lan",
+        })
+        self.assertEqual(explicit["environment"], "test")
+        self.assertEqual(explicit["hostId"], "host-test")
+
+    def test_host_project_setup_and_remote_sync_metadata(self):
+        run = self.store.create_run({
+            "objective": "remote sync",
+            "workspaceId": "ws-remote",
+            "agentCmd": "printf worker",
+            "environment": "build",
+            "hostId": "host-build",
+            "transport": "lan",
+        })
+        task = self.store.add_task(run["id"], {"title": "Remote"})
+        dispatch = self.store.create_dispatch(task["id"])
+        configured = self.store.configure_dispatch_host(
+            dispatch["id"], "host-build", "build", "lan",
+            {"command": "printf setup", "mode": "run"})
+        self.assertTrue(configured["hostSetupApplied"])
+        self.assertEqual(configured["setupCommand"], "printf setup")
+        self.assertEqual(configured["setupStatus"], "pending")
+
+        explicit_task = self.store.add_task(run["id"], {
+            "title": "Explicit setup",
+        })
+        explicit = self.store.create_dispatch(explicit_task["id"], {
+            "setupCommand": "printf explicit",
+            "setupMode": "run",
+        })
+        kept = self.store.configure_dispatch_host(
+            explicit["id"], "host-build", "build", "lan",
+            {"command": "printf host-setup", "mode": "run"})
+        self.assertFalse(kept["hostSetupApplied"])
+        self.assertEqual(kept["setupCommand"], "printf explicit")
+
+        attached = self.store.attach_remote_run(dispatch["id"], {
+            "remoteHostId": "host-build",
+            "remoteJobId": "disp-remote-job",
+            "remoteRunId": "run-remote",
+            "remoteTaskId": "otask-remote",
+            "status": "running",
+        })
+        self.assertEqual(attached["status"], "running")
+        self.assertEqual(attached["remoteJobId"], "disp-remote-job")
+        synced = self.store.sync_remote_dispatch(dispatch["id"], {
+            "remoteStatus": "running",
+            "remoteCodeRunId": "cr-remote",
+            "remoteEvents": [{"kind": "text", "text": "remote output"}],
+            "remoteOutputTail": "remote output",
+            "setupStatus": "succeeded",
+            "setupExecuted": True,
+        })
+        self.assertEqual(synced["remoteCodeRunId"], "cr-remote")
+        self.assertEqual(synced["setupStatus"], "succeeded")
+        self.assertTrue(synced["setupExecuted"])
+        self.assertEqual(synced["remoteEvents"][0]["text"], "remote output")
+        self.assertNotIn("token", synced)
+
+        failed = self.store.mark_remote_failure(
+            dispatch["id"], "remote unreachable", code="remote_host_unreachable",
+            stage="remote_transport", retryable=True,
+            automatic_retry=False)
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["failedStage"], "remote_transport")
+        self.assertEqual(failed["errorDetails"]["code"],
+                         "remote_host_unreachable")
+        self.assertTrue(failed["errorDetails"]["retryable"])
+        self.assertFalse(failed["errorDetails"]["automaticRetry"])
+        self.assertEqual(failed["errorDetails"]["retryPolicy"], "manual_only")
+
 
 if __name__ == "__main__":
     unittest.main()

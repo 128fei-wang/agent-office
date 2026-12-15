@@ -38,6 +38,10 @@ def call(url, run_id, token, action, payload):
 def _add_dispatch_options(p):
     p.add_argument("--agent-name", default="")
     p.add_argument("--agent-cmd", default="")
+    p.add_argument("--environment", "--env", dest="environment", default="",
+                   help="target host environment/name; equivalent to --on")
+    p.add_argument("--on", "--host", dest="on", default="",
+                   help="target paired host id/name/environment; defaults to local")
     p.add_argument("--permission-mode", default="",
                    choices=("supervised", "auto-edits", "auto", "full"),
                    help="worker permission mode; it must be present in the "
@@ -116,6 +120,10 @@ def _optional_dispatch_fields(args):
             ("parent_dispatch", "parentDispatchId"),
             ("parent_worktree", "parentWorktree"),
             ("test_command", "testCommand")):
+        value = getattr(args, arg, "")
+        if value:
+            payload[key] = value
+    for arg, key in (("environment", "environment"), ("on", "on")):
         value = getattr(args, arg, "")
         if value:
             payload[key] = value
@@ -291,6 +299,90 @@ def main():
     p.add_argument("--project-mode", choices=("git", "folder"), default="git")
     _add_source_option(p)
 
+    p = sub.add_parser(
+        "host", help="pair, inspect and configure local/remote execution hosts")
+    host_sub = p.add_subparsers(dest="host_command", required=True)
+    h = host_sub.add_parser("list", help="list local and paired hosts")
+    _add_source_option(h)
+    h = host_sub.add_parser("show", help="show one host and its project setups")
+    h.add_argument("--host", "--on", "--environment", dest="host", required=True)
+    _add_source_option(h)
+    h = host_sub.add_parser(
+        "config", help="enable/disable the pairing server or configure transports")
+    h.add_argument("--enable", action="store_true")
+    h.add_argument("--disable", action="store_true")
+    h.add_argument("--name", default="")
+    h.add_argument("--environment", default="")
+    h.add_argument("--transport",
+                   choices=("lan", "tailscale", "ssh"), default="")
+    h.add_argument("--endpoint", default="")
+    h.add_argument("--ssh-command", default="",
+                   help="command argv/string; token is passed on stdin, never argv")
+    h.add_argument("--timeout", type=float, default=None)
+    _add_source_option(h)
+    h = host_sub.add_parser(
+        "pairing-code", help="issue a single-use pairing code and QR payload")
+    h.add_argument("--scope", "--scopes", dest="scopes", default="",
+                   help="comma-separated allowed scopes: read,supervised,full")
+    h.add_argument("--ttl", "--expires-in", dest="ttl", type=float, default=None)
+    h.add_argument("--transport",
+                   choices=("lan", "tailscale", "ssh"), default="")
+    h.add_argument("--endpoint", default="")
+    h.add_argument("--ssh-command", default="")
+    _add_source_option(h)
+    h = host_sub.add_parser(
+        "pair", help="claim a pairing code/QR payload and request device approval")
+    h.add_argument("--uri", "--qr-payload", "--pairing-uri", dest="uri",
+                   default="")
+    h.add_argument("--code", default="")
+    h.add_argument("--host-id", default="")
+    h.add_argument("--host-name", default="")
+    h.add_argument("--endpoint", default="")
+    h.add_argument("--transport",
+                   choices=("lan", "tailscale", "ssh"), default="")
+    h.add_argument("--ssh-command", default="")
+    h.add_argument("--name", default="", help="local device name")
+    h.add_argument("--scope", default="supervised",
+                   choices=("read", "supervised", "full"))
+    _add_source_option(h)
+    h = host_sub.add_parser(
+        "pair-status", help="poll approval and exchange the 30-day session")
+    h.add_argument("--id", "--pairing", dest="pairing_id", required=True)
+    _add_source_option(h)
+    h = host_sub.add_parser("devices", help="list pending/approved/revoked devices")
+    _add_source_option(h)
+    h = host_sub.add_parser("approve", help="approve a pending paired device")
+    h.add_argument("--device", required=True)
+    h.add_argument("--scope", default="",
+                   choices=("", "read", "supervised", "full"))
+    _add_source_option(h)
+    h = host_sub.add_parser("revoke", help="revoke a device and its sessions")
+    h.add_argument("--device", required=True)
+    h.add_argument("--reason", default="")
+    _add_source_option(h)
+    h = host_sub.add_parser("remove", help="forget a paired remote host locally")
+    h.add_argument("--host", required=True)
+    _add_source_option(h)
+
+    p = sub.add_parser(
+        "project", help="configure per-host project setup commands")
+    project_sub = p.add_subparsers(dest="project_command", required=True)
+    pr = project_sub.add_parser("setups", help="list host-specific project setups")
+    pr.add_argument("--project", default="")
+    pr.add_argument("--host", default="")
+    _add_source_option(pr)
+    pr = project_sub.add_parser("setup", help="set a host-specific project setup")
+    pr.add_argument("--project", required=True)
+    pr.add_argument("--host", "--on", "--environment", dest="host",
+                    required=True)
+    pr.add_argument("--command", "--setup-command", dest="setup_command",
+                    required=True)
+    pr.add_argument("--mode", "--setup-mode", dest="mode", default="run",
+                    choices=("run", "inherit", "skip"))
+    pr.add_argument("--path", default="",
+                    help="project path on the target host (defaults to local path)")
+    _add_source_option(pr)
+
     p = sub.add_parser("accept")
     p.add_argument("--task", required=True)
     p.add_argument("--dispatch", default="")
@@ -400,6 +492,22 @@ def main():
     cmd = args.command
     if cmd == "run":
         cmd = "run-" + args.run_command
+    elif cmd == "host":
+        cmd = "host-" + {
+            "list": "list",
+            "show": "show",
+            "config": "config",
+            "pair": "pair",
+            "pair-status": "pair-status",
+            "pairing-code": "pairing-code",
+            "devices": "device-list",
+            "approve": "device-approve",
+            "revoke": "device-revoke",
+            "remove": "remove",
+        }[args.host_command]
+    elif cmd == "project":
+        cmd = "project-setup-" + (
+            "list" if args.project_command == "setups" else "set")
     explicit_run = args.run or ""
     target_run = (getattr(args, "run_id", "") or
                   getattr(args, "target_run", "") or "")
@@ -407,8 +515,12 @@ def main():
         target_run = explicit_run
     if cmd == "run-show" and not target_run:
         target_run = explicit_run or _resolve_current_run(args)
-    if cmd in ("run-list", "run-current", "run-use",
-               "run-show", "run-remove"):
+    if cmd in (
+            "run-list", "run-current", "run-use", "run-show", "run-remove",
+            "host-list", "host-show", "host-config", "host-pair",
+            "host-pair-status", "host-pairing-code", "host-device-list",
+            "host-device-approve", "host-device-revoke", "host-remove",
+            "project-setup-list", "project-setup-set"):
         scope_run = explicit_run or "_"
     else:
         scope_run = explicit_run
@@ -419,7 +531,92 @@ def main():
     if cmd in ("run-use", "run-show", "run-remove") and not target_run:
         raise SystemExit("run id is required (positional or --id)")
 
-    if cmd == "task-add":
+    if cmd.startswith("host-"):
+        action = cmd
+        if cmd == "host-list":
+            payload = {}
+        elif cmd == "host-show":
+            payload = {"hostId": args.host}
+        elif cmd == "host-config":
+            payload = {}
+            if args.enable and args.disable:
+                raise SystemExit("--enable and --disable are mutually exclusive")
+            if args.enable:
+                payload["enabled"] = True
+            elif args.disable:
+                payload["enabled"] = False
+            if args.name:
+                payload["name"] = args.name
+            if args.environment:
+                payload["environment"] = args.environment
+            if args.transport:
+                payload["transport"] = args.transport
+            if args.endpoint:
+                payload["endpoint"] = args.endpoint
+            if args.ssh_command:
+                payload["command"] = args.ssh_command
+            if args.timeout is not None:
+                payload["timeout"] = args.timeout
+        elif cmd == "host-pairing-code":
+            payload = {}
+            if args.scopes:
+                payload["allowedScopes"] = [
+                    item.strip() for item in args.scopes.split(",")
+                    if item.strip()]
+            if args.ttl is not None:
+                payload["expiresIn"] = args.ttl
+            if args.transport:
+                payload["transport"] = args.transport
+            if args.endpoint:
+                payload["endpoint"] = args.endpoint
+            if args.ssh_command:
+                payload["command"] = args.ssh_command
+        elif cmd == "host-pair":
+            payload = {
+                "requestedScope": args.scope,
+                "deviceName": args.name,
+            }
+            if args.uri:
+                payload["qrPayload"] = args.uri
+            else:
+                if not args.code:
+                    raise SystemExit("--uri or --code is required")
+                payload.update({
+                    "code": args.code,
+                    "hostId": args.host_id,
+                    "hostName": args.host_name,
+                    "transport": args.transport or "lan",
+                    "endpoint": args.endpoint,
+                })
+                if args.ssh_command:
+                    payload["command"] = args.ssh_command
+        elif cmd == "host-pair-status":
+            payload = {"pairingId": args.pairing_id}
+        elif cmd == "host-device-list":
+            payload = {}
+        elif cmd == "host-device-approve":
+            payload = {"deviceId": args.device}
+            if args.scope:
+                payload["scope"] = args.scope
+        elif cmd == "host-device-revoke":
+            payload = {"deviceId": args.device, "reason": args.reason}
+        elif cmd == "host-remove":
+            payload = {"hostId": args.host}
+        else:
+            raise SystemExit("unsupported host command: " + cmd)
+    elif cmd in ("project-setup-list", "project-setup-set"):
+        action = cmd
+        if cmd == "project-setup-list":
+            payload = {"projectId": args.project, "hostId": args.host}
+        else:
+            payload = {
+                "projectId": args.project,
+                "hostId": args.host,
+                "command": args.setup_command,
+                "mode": args.mode,
+                "path": args.path,
+            }
+    elif cmd == "task-add":
         spec = args.spec
         if args.spec_file:
             try:

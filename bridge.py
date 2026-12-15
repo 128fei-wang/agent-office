@@ -124,6 +124,10 @@ try:
 except Exception:  # Orchestration is optional on older installations
     orchestration_module = None
 try:
+    import remote_hosts as remote_hosts_module
+except Exception:  # Remote host pairing is optional on older installations
+    remote_hosts_module = None
+try:
     import terminal as terminal_module
 except Exception:  # interactive PTY is optional on older installations / Windows
     terminal_module = None
@@ -296,6 +300,17 @@ if orchestration_module:
             STATE_DIR / "orchestration.json")
     except Exception as exc:
         print("Orchestration disabled: " + str(exc)[:300], file=sys.stderr)
+HOSTS = None
+if remote_hosts_module:
+    try:
+        HOSTS = remote_hosts_module.HostStore(
+            STATE_DIR / "remote-hosts.json",
+            default_enabled=(os.environ.get("AGENT_OFFICE_REMOTE_ENABLED") == "1"),
+            host_name=os.environ.get("AGENT_OFFICE_REMOTE_HOST_NAME") or "",
+            host_id=os.environ.get("AGENT_OFFICE_REMOTE_HOST_ID") or "")
+    except Exception as exc:
+        print("Remote hosts disabled: " +
+              remote_hosts_module.redact_text(str(exc))[:300], file=sys.stderr)
 TERMINALS = terminal_module.TerminalManager() if terminal_module else None
 
 
@@ -512,7 +527,9 @@ def host_allowed(host_header: str) -> bool:
         return False
     if host in ALLOWED_HOSTS:
         return True
-    return bool(ALLOW_REMOTE and BRIDGE_TOKEN)
+    remote_surface = bool(
+        HOSTS and HOSTS.server_public().get("enabled"))
+    return bool(ALLOW_REMOTE and (BRIDGE_TOKEN or remote_surface))
 
 
 def origin_allowed(origin: str) -> bool:
@@ -2267,8 +2284,8 @@ def _orchestration_history_records(run_id, full=False):
             "at": row.get("createdAt") or "",
         })
     token_values = [run.get("coordinatorToken") or ""]
-    token_values.extend(
-        row.get("token") or "" for row in raw_dispatches)
+    token_values.extend(row.get("token") or "" for row in raw_dispatches)
+    token_values.extend(_all_remote_secret_values())
     return _redact_secrets(records, token_values)
 
 
@@ -2769,6 +2786,16 @@ def _deliver_review_comment(run, comment, body=None, base_url=""):
     return code, result
 
 
+def _all_remote_secret_values():
+    if not HOSTS or not remote_hosts_module:
+        return []
+    try:
+        values = HOSTS.secret_values() + HOSTS.server_secret_values()
+    except Exception:
+        values = []
+    return [str(value) for value in values if value and len(str(value)) >= 8]
+
+
 def _orchestration_secret_values(run_id):
     run = ORCHESTRATION._run(run_id) if ORCHESTRATION else None
     values = [str((run or {}).get("coordinatorToken") or "")]
@@ -2777,6 +2804,7 @@ def _orchestration_secret_values(run_id):
             str(row.get("token") or "")
             for row in ORCHESTRATION._all_dispatches()
             if row.get("runId") == run_id)
+    values.extend(_all_remote_secret_values())
     return [value for value in values if value]
 
 
@@ -3044,6 +3072,10 @@ def _retry_orchestration_dispatch(dispatch_id, body=None):
         raise orchestration_module.OrchestrationError(
             "retry chain is circuit broken; reopen the task explicitly",
             "circuit_broken", 409)
+    _prepare_host_placement(
+        body, run=run, task=task,
+        default_host=(_text(old.get("hostId"), 160) or
+                      _text(old.get("environment"), 160) or "local"))
     selection = _transition_selection(old, run, task, body)
     instruction = ""
     for key in ("newInstruction", "instruction", "feedback", "text"):
@@ -3073,6 +3105,7 @@ def _retry_orchestration_dispatch(dispatch_id, body=None):
             "agentName", "executor", "baseBranch", "setupCommand",
             "setupMode", "setupKey", "readinessCommand", "readinessTimeout",
             "projectMode", "projectWorktree", "worktreeMode",
+            "environment", "hostId", "transport", "hostSetupApplied",
             "parentDispatchId", "parentWorktree", "worktree", "branch",
             "reuseWorktree", "reuseFromDispatchId", "reuseFromCodeRunId",
             "testCommand", "base", "expectedPaths", "allowedTools", "timeout",
@@ -3639,8 +3672,12 @@ ORCH_DISPATCH_PAYLOAD_KEYS = (
     "parentDispatchId", "parentWorktree", "testCommand", "expectedPaths",
     "allowedTools", "timeout", "keepOpen", "handoffId", "handoffReason",
     "newInstruction", "handoffTokenBudget", "providerSwitched",
-    "previousProviderId", "source", "from",
+    "previousProviderId", "source", "from", "environment", "env", "on",
+    "host", "hostId", "targetHost", "transport", "hostSetupApplied",
 )
+HOST_PLACEMENT_PAYLOAD_KEYS = (
+    "environment", "env", "on", "host", "hostId", "targetHost",
+    "transport")
 
 
 def _validate_provider_fields(body, *fields):
@@ -3648,6 +3685,173 @@ def _validate_provider_fields(body, *fields):
     for field in fields:
         if field in body and str(body.get(field) or "").strip():
             _validate_runtime_provider(body.get(field))
+
+
+def _remote_as_orchestration_error(exc):
+    if not orchestration_module:
+        return exc
+    error = orchestration_module.OrchestrationError(
+        str(exc), getattr(exc, "code", "remote_error"),
+        int(getattr(exc, "status", 400) or 400))
+    error.stage = str(getattr(exc, "stage", "") or "remote")
+    error.details = dict(getattr(exc, "details", {}) or {})
+    error.retryable = bool(getattr(exc, "retryable", False))
+    error.automatic_retry = bool(
+        getattr(exc, "automatic_retry", False))
+    return error
+
+
+def _orchestration_error_payload(exc):
+    payload = {
+        "error": str(exc),
+        "code": getattr(exc, "code", "orchestration_error"),
+    }
+    stage = str(getattr(exc, "stage", "") or "")
+    if stage:
+        payload["failedStage"] = stage
+    details = getattr(exc, "details", None)
+    if isinstance(details, dict) and details:
+        payload["details"] = dict(details)
+    if hasattr(exc, "retryable"):
+        payload["retryable"] = bool(getattr(exc, "retryable"))
+    if hasattr(exc, "automatic_retry"):
+        payload["automaticRetry"] = bool(
+            getattr(exc, "automatic_retry"))
+        payload["retryPolicy"] = (
+            "manual_only" if payload["retryable"] else "never")
+    return payload
+
+
+def _resolve_host_connection(identifier="", required_scope="supervised",
+                             probe=True):
+    if not HOSTS:
+        ident = str(identifier or "").strip()
+        if ident and ident.lower() not in (
+                "local", "local:default", "this", "self", "localhost"):
+            if orchestration_module:
+                raise orchestration_module.OrchestrationError(
+                    "remote host support is not available",
+                    "remote_unavailable", 503)
+            raise ValueError("remote host support is not available")
+        return {
+            "id": "local", "name": "This machine",
+            "environment": "local", "transport": "local",
+            "endpoint": "local://bridge", "scope": "full",
+            "isLocal": True,
+        }
+    try:
+        return HOSTS.resolve_host(
+            identifier, required_scope=required_scope, probe=bool(probe))
+    except remote_hosts_module.RemoteHostError as exc:
+        error = _remote_as_orchestration_error(exc)
+        if identifier:
+            error.details.setdefault("host", str(identifier))
+        raise error
+
+
+def _prepare_host_placement(body, run=None, task=None, default_host="",
+                            required_scope="supervised"):
+    """Normalize and validate ``--on``/``--environment`` before mutation."""
+    body = body if isinstance(body, dict) else {}
+    run = run if isinstance(run, dict) else {}
+    task = task if isinstance(task, dict) else {}
+    direct = _text(
+        body.get("hostId") or body.get("on") or body.get("host") or
+        body.get("targetHost"), 160)
+    environment = _text(
+        body.get("environment") or body.get("env"), 160)
+    if direct and environment and not _same_host_selector(
+            direct, environment):
+        # One may be a host id and the other its environment label.  Resolve
+        # both and compare canonical ids before deciding there is a conflict.
+        left = _resolve_host_connection(
+            direct, required_scope=required_scope, probe=False)
+        right = _resolve_host_connection(
+            environment, required_scope=required_scope, probe=False)
+        if left.get("id") != right.get("id"):
+            raise orchestration_module.OrchestrationError(
+                "--on/--hostId and --environment select different hosts",
+                "conflicting_host_placement", 400)
+    selector = (
+        direct or environment or _text(default_host, 160) or
+        _text(run.get("hostId"), 160) or
+        _text(run.get("environment"), 160) or
+        _text(task.get("hostId"), 160) or "local")
+    if selector.lower() in ("local", "local:default"):
+        selector = "local"
+    connection = _resolve_host_connection(
+        selector, required_scope=required_scope,
+        probe=selector != "local")
+    body["hostId"] = connection.get("id") or "local"
+    body["environment"] = (
+        connection.get("environment") or
+        ("local" if body["hostId"] == "local" else body["hostId"]))
+    body["transport"] = (
+        connection.get("transport") or
+        ("local" if body["hostId"] == "local" else ""))
+    return connection
+
+
+def _same_host_selector(left, right):
+    left = _text(left, 160).lower()
+    right = _text(right, 160).lower()
+    if left == right:
+        return True
+    if not HOSTS:
+        return left in ("local", "local:default") and right in (
+            "local", "local:default")
+    try:
+        a = HOSTS.resolve_host(left, required_scope="read", probe=False)
+        b = HOSTS.resolve_host(right, required_scope="read", probe=False)
+        return a.get("id") == b.get("id")
+    except Exception:
+        return False
+
+
+def _host_setup_for_run(host_id, run):
+    if not HOSTS or not isinstance(run, dict):
+        return None
+    project_id = _text(run.get("workspaceId"), 160)
+    if not project_id:
+        return None
+    try:
+        setup = HOSTS.project_setup(project_id, _text(host_id, 160) or "local")
+    except Exception:
+        return None
+    if not setup or not setup.get("enabled", True):
+        return None
+    if not setup.get("command") and setup.get("mode") != "skip":
+        return None
+    return setup
+
+
+def _configure_dispatch_placement(dispatch, run):
+    """Resolve placement at start time and persist host-scoped project setup."""
+    private = ORCHESTRATION._dispatch(dispatch["id"]) or dispatch
+    if not HOSTS:
+        return private
+    identifier = (
+        _text(private.get("hostId"), 160) or
+        _text(private.get("environment"), 160) or
+        _text(run.get("hostId"), 160) or
+        _text(run.get("environment"), 160) or "local")
+    try:
+        connection = HOSTS.resolve_host(
+            identifier, required_scope="supervised",
+            probe=identifier.lower() not in ("local", "local:default"))
+    except remote_hosts_module.RemoteHostError as exc:
+        raise _remote_as_orchestration_error(exc)
+    setup = _host_setup_for_run(connection.get("id") or "local", run)
+    ORCHESTRATION.configure_dispatch_host(
+        private["id"],
+        host_id=connection.get("id") or "local",
+        environment=(connection.get("environment") or
+                     ("local" if connection.get("id") == "local"
+                      else connection.get("id") or "")),
+        transport=(connection.get("transport") or
+                   ("local" if connection.get("id") == "local" else "")),
+        setup=setup)
+    return ORCHESTRATION._dispatch(private["id"]) or private
 
 
 def _dispatch_payload_from_body(body):
@@ -3765,6 +3969,9 @@ def _start_group_response(run_id, body, base_url=""):
             })
             continue
         payload = dict(shared)
+        if any(key in specific for key in HOST_PLACEMENT_PAYLOAD_KEYS):
+            for key in HOST_PLACEMENT_PAYLOAD_KEYS:
+                payload.pop(key, None)
         for key in ORCH_DISPATCH_PAYLOAD_KEYS:
             if key in specific:
                 value = specific.get(key)
@@ -3778,14 +3985,20 @@ def _start_group_response(run_id, body, base_url=""):
         try:
             _validate_provider_fields(payload, "providerId", "provider")
             _validate_dispatch_selection(run, task, payload)
+            _prepare_host_placement(
+                payload, run=run, task=task,
+                default_host=_text(shared.get("hostId") or
+                                   shared.get("environment"), 160))
             dispatch = ORCHESTRATION.create_dispatch(
                 task_id, payload, slot_limit=limit, queue_for_slot=True)
         except orchestration_module.OrchestrationError as exc:
             failed += 1
-            results.append({
+            rejected = _orchestration_error_payload(exc)
+            rejected.update({
                 "taskId": task_id, "ok": False, "status": "rejected",
-                "code": exc.code, "error": str(exc)[:500],
             })
+            rejected["error"] = rejected["error"][:500]
+            results.append(rejected)
             continue
         if dispatch.get("queuedForSlot"):
             queued += 1
@@ -3882,14 +4095,22 @@ def _record_orchestration_start_failure(dispatch, exc):
     details = getattr(exc, "details", None)
     details = dict(details) if isinstance(details, dict) else {}
     code = str(getattr(exc, "code", "") or "worker_start_failed")
+    retryable = bool(getattr(exc, "retryable", False))
+    automatic_retry = bool(getattr(exc, "automatic_retry", False))
     details.setdefault("code", code)
     stage = _orchestration_start_failure_stage(exc)
+    details.setdefault("failedStage", stage)
+    details.setdefault("retryable", retryable)
+    details.setdefault("automaticRetry", automatic_retry)
+    details.setdefault(
+        "retryPolicy", "manual_only" if retryable else "never")
     residual = []
     if details.get("worktree"):
         residual.append("worktree:" + str(details.get("worktree"))[:500])
     if details.get("codeRunId"):
         residual.append("codeRun:" + str(details.get("codeRunId"))[:80])
-    error = str(exc)[:2000] or "worker start failed"
+    error = _redact_secrets(
+        str(exc)[:2000], _all_remote_secret_values()) or "worker start failed"
     failed = ORCHESTRATION.fail_dispatch(
         dispatch["id"], error, stage=stage, residual=residual,
         details=details or None)
@@ -3897,6 +4118,9 @@ def _record_orchestration_start_failure(dispatch, exc):
         "error": error[:500],
         "code": code,
         "failedStage": stage,
+        "retryable": retryable,
+        "automaticRetry": automatic_retry,
+        "retryPolicy": details.get("retryPolicy") or "never",
     }
     if details:
         payload["details"] = details
@@ -3924,14 +4148,627 @@ def _orchestration_parent_worktree(dispatch):
     return worktree, code_run_id
 
 
+def _relay_code_run_public(code_run):
+    code_run = code_run or {}
+    return {
+        "id": code_run.get("id") or "",
+        "status": code_run.get("status") or "",
+        "runnerRunId": code_run.get("runnerRunId") or "",
+        "branch": code_run.get("branch") or "",
+        "worktree": code_run.get("worktree") or "",
+        "model": code_run.get("model") or "",
+        "effort": code_run.get("effort") or "",
+        "modelApplied": bool(code_run.get("modelApplied")),
+        "effortApplied": bool(code_run.get("effortApplied")),
+        "runtimeOptions": code_run.get("runtimeOptions") or {},
+        "modelNote": code_run.get("modelNote") or "",
+        "projectMode": code_run.get("projectMode") or "git",
+        "baseBranch": code_run.get("baseBranch") or "",
+        "worktreeMode": code_run.get("worktreeMode") or "",
+        "worktreeReused": bool(code_run.get("worktreeReused")),
+        "setupCommand": code_run.get("setupCommand") or "",
+        "setupMode": code_run.get("setupMode") or "run",
+        "setupKey": code_run.get("setupKey") or "",
+        "setupStatus": code_run.get("setupStatus") or "not_configured",
+        "setupExecuted": bool(code_run.get("setupExecuted")),
+        "setupReused": bool(code_run.get("setupReused")),
+        "setupReusedFromRunId":
+            code_run.get("setupReusedFromRunId") or "",
+        "setupExitCode": code_run.get("setupExitCode"),
+        "setupOutput": code_run.get("setupOutput") or "",
+        "setupError": code_run.get("setupError") or "",
+        "setupLog": code_run.get("setupLog") or "",
+        "readinessCommand": code_run.get("readinessCommand") or "",
+        "readinessTimeout": code_run.get("readinessTimeout"),
+        "readinessStatus":
+            code_run.get("readinessStatus") or "not_configured",
+        "readinessReady": bool(code_run.get("readinessReady")),
+        "readinessProbed": bool(code_run.get("readinessProbed")),
+        "readinessExitCode": code_run.get("readinessExitCode"),
+        "readinessOutput": code_run.get("readinessOutput") or "",
+        "readinessError": code_run.get("readinessError") or "",
+        "readinessLog": code_run.get("readinessLog") or "",
+        "diffStat": code_run.get("diffStat") or "",
+        "failReason": code_run.get("failReason") or "",
+        "reviewReason": code_run.get("reviewReason") or "",
+    }
+
+
+def _remote_relay_start_handler(body, base_url):
+    """Paired-host side of Dispatch relay: create and launch a real Worker."""
+    if not (HOSTS and ORCHESTRATION and CODE_WORKSPACES):
+        return 503, {
+            "error": "remote relay runtime is not available",
+            "code": "remote_relay_unavailable",
+            "failedStage": "remote_worker_start",
+            "retryable": False,
+            "automaticRetry": False,
+        }
+    body = body if isinstance(body, dict) else {}
+    external_id = _text(body.get("externalDispatchId"), 120)
+    project_path = _text(body.get("projectPath"), 1000)
+    if not external_id:
+        return 400, {
+            "error": "externalDispatchId is required",
+            "code": "remote_dispatch_required",
+            "failedStage": "remote_worker_start",
+        }
+    if not project_path or not os.path.isabs(project_path):
+        return 400, {
+            "error": "remote projectPath must be an absolute path",
+            "code": "remote_project_invalid",
+            "failedStage": "remote_project",
+            "retryable": False,
+            "automaticRetry": False,
+        }
+    project_mode = (
+        "folder" if str(body.get("projectMode") or "").lower() == "folder"
+        else "git")
+    try:
+        workspace = CODE_WORKSPACES.add_workspace(
+            project_path,
+            name=_text(body.get("projectName"), 80),
+            project_mode=project_mode)
+    except Exception as exc:
+        code = str(getattr(exc, "code", "") or "remote_project_invalid")
+        return int(getattr(exc, "status", 400) or 400), {
+            "error": _redact_secrets(
+                "remote project is unavailable: " + str(exc)[:500],
+                _all_remote_secret_values()),
+            "code": "remote_project_invalid",
+            "failedStage": "remote_project",
+            "remoteCode": code,
+            "retryable": False,
+            "automaticRetry": False,
+        }
+    objective = _text(
+        body.get("objective"), 4000
+    ) or ("Remote worker " + external_id)
+    run_body = {
+        "objective": objective,
+        "workspaceId": workspace.get("id") or "",
+        "workerCmd": _text(body.get("agentCmd"), 4000),
+        "agentName": _text(body.get("agentName"), 80) or "worker",
+        "executor": body.get("executor") or "cli",
+        "providerId": body.get("providerId") or "nvidia",
+        "model": body.get("model") or "",
+        "effort": body.get("effort") or "",
+        "permissionMode": body.get("permissionMode") or "auto-edits",
+        "base": body.get("base") or "",
+        "baseBranch": body.get("baseBranch") or "",
+        "setupCommand": body.get("setupCommand") or "",
+        "setupMode": body.get("setupMode") or "run",
+        "readinessCommand": body.get("readinessCommand") or "",
+        "readinessTimeout": body.get("readinessTimeout"),
+        "testCommand": body.get("testCommand") or "",
+        "allowedPaths": body.get("expectedPaths") or [],
+        "allowedTools": body.get("allowedTools") or [],
+        "timeout": body.get("timeout") or 2400,
+        "concurrency": 4,
+        "auto": False,
+    }
+    try:
+        run = ORCHESTRATION.create_run(run_body)
+        task = ORCHESTRATION.add_task(run["id"], {
+            "title": _text(body.get("taskTitle"), 300) or
+                     ("Remote worker " + external_id),
+            "spec": _text(body.get("taskSpec"), 12000),
+        })
+    except Exception as exc:
+        return int(getattr(exc, "status", 400) or 400), {
+            "error": _redact_secrets(str(exc)[:500], _all_remote_secret_values()),
+            "code": "remote_worker_start_failed",
+            "failedStage": "remote_worker_start",
+            "retryable": False,
+            "automaticRetry": False,
+        }
+    payload = {}
+    for key in (
+            "agentCmd", "agentName", "executor", "providerId", "provider",
+            "model", "effort", "permissionMode", "base", "baseBranch",
+            "setupCommand", "setupMode", "setupKey", "worktreeMode",
+            "readinessCommand", "readinessTimeout", "testCommand",
+            "expectedPaths", "allowedTools", "timeout", "keepOpen",
+            "newInstruction", "handoffId", "handoffReason",
+            "handoffTokenBudget", "contextSummary"):
+        if key in body and body.get(key) not in (None, ""):
+            payload[key] = body.get(key)
+    if project_mode == "folder":
+        payload["projectMode"] = "folder"
+        payload["worktreeMode"] = "folder"
+        payload["projectWorktree"] = project_path
+    elif payload.get("worktreeMode") == "folder":
+        payload.pop("worktreeMode", None)
+    if (payload.get("worktreeMode") == "new-child" and
+            not payload.get("parentWorktree")):
+        return 409, {
+            "error": "remote new-child worktree needs an explicit host worktree",
+            "code": "remote_worktree_unsupported",
+            "failedStage": "remote_worktree_child",
+            "retryable": False,
+            "automaticRetry": False,
+            "runId": run["id"],
+            "taskId": task["id"],
+        }
+    try:
+        dispatch = ORCHESTRATION.create_dispatch(task["id"], payload)
+    except Exception as exc:
+        return int(getattr(exc, "status", 400) or 400), {
+            "error": _redact_secrets(str(exc)[:500], _all_remote_secret_values()),
+            "code": "remote_worker_start_failed",
+            "failedStage": "remote_worker_start",
+            "remoteCode": str(getattr(exc, "code", "") or ""),
+            "retryable": False,
+            "automaticRetry": False,
+            "runId": run["id"],
+            "taskId": task["id"],
+        }
+    HOSTS.register_relay_job(dispatch["id"], {
+        "externalDispatchId": external_id,
+        "runId": run["id"],
+        "taskId": task["id"],
+        "projectPath": project_path,
+        "projectMode": project_mode,
+    })
+    try:
+        _start_orchestration_worker(dispatch, base_url)
+    except Exception as exc:
+        _, failure = _record_orchestration_start_failure(dispatch, exc)
+        original_stage = failure.get("failedStage") or "worker_start"
+        return 502, {
+            "error": failure.get("error") or "remote worker failed to start",
+            "code": "remote_worker_start_failed",
+            "failedStage": "remote_" + original_stage,
+            "remoteCode": failure.get("code") or "worker_start_failed",
+            "remoteFailure": failure,
+            "retryable": False,
+            "automaticRetry": False,
+            "retryPolicy": "never",
+            "jobId": dispatch["id"],
+            "runId": run["id"],
+            "taskId": task["id"],
+        }
+    live = ORCHESTRATION._dispatch(dispatch["id"]) or dispatch
+    return 201, {
+        "ok": True,
+        "jobId": live["id"],
+        "externalDispatchId": external_id,
+        "runId": run["id"],
+        "taskId": task["id"],
+        "status": "running",
+        "dispatch": ORCHESTRATION.public_dispatch(
+            live, include_diff=False),
+    }
+
+
+def _remote_relay_status_handler(job_id):
+    if not (HOSTS and ORCHESTRATION):
+        return 503, {
+            "error": "remote relay runtime is not available",
+            "code": "remote_relay_unavailable",
+        }
+    job = HOSTS.get_relay_job(job_id)
+    dispatch = ORCHESTRATION._dispatch(job_id)
+    if not job or not dispatch:
+        return 404, {
+            "error": "remote relay job not found",
+            "code": "relay_job_not_found",
+        }
+    if (dispatch.get("status") in orchestration_module.DISPATCH_ACTIVE and
+            dispatch.get("codeRunId")):
+        _orchestration_settle(dispatch)
+        dispatch = ORCHESTRATION._dispatch(job_id) or dispatch
+    code_run = None
+    code_run_id = str(dispatch.get("codeRunId") or "")
+    if code_run_id and CODE_WORKSPACES:
+        try:
+            code_run = _relay_code_run_public(
+                CODE_WORKSPACES.get_run(code_run_id))
+        except Exception:
+            code_run = None
+    events = _worker_events(dispatch)
+    output_tail = _worker_log_text(dispatch)[-4000:]
+    liveness = _dispatch_liveness(dispatch)
+    status = str(dispatch.get("status") or "queued")
+    public_dispatch = ORCHESTRATION.public_dispatch(
+        dispatch, include_diff=True)
+    failure = {}
+    if status == "failed":
+        details = dict(dispatch.get("errorDetails") or {})
+        failure = {
+            "code": _text(
+                details.get("code") or
+                dispatch.get("failedStage") or "remote_worker_failed", 80),
+            "failedStage": _text(
+                dispatch.get("failedStage") or "remote_worker", 80),
+            "error": _text(
+                dispatch.get("error") or details.get("error") or
+                "remote worker failed", 2000),
+            "retryable": bool(details.get("retryable", False)),
+            "automaticRetry": False,
+            "retryPolicy": details.get("retryPolicy") or "never",
+        }
+    payload = {
+        "ok": True,
+        "jobId": job_id,
+        "externalDispatchId": job.get("externalDispatchId") or "",
+        "runId": job.get("runId") or "",
+        "taskId": job.get("taskId") or "",
+        "status": status,
+        "dispatch": public_dispatch,
+        "codeRun": code_run,
+        "events": events[-200:],
+        "outputTail": output_tail,
+        "liveness": liveness,
+        "result": {
+            "outcome": public_dispatch.get("outcome") or status,
+            "summary": public_dispatch.get("summary") or
+                       public_dispatch.get("workerSummary") or "",
+            "diffStat": public_dispatch.get("diffStat") or "",
+            "branch": public_dispatch.get("branch") or "",
+        },
+        "failure": failure,
+    }
+    secrets_list = _all_remote_secret_values()
+    secrets_list.extend(HOSTS.server_secret_values())
+    if dispatch.get("token"):
+        secrets_list.append(str(dispatch.get("token")))
+    return 200, _redact_secrets(payload, secrets_list)
+
+
+def _remote_relay_stop_handler(job_id):
+    if not (HOSTS and ORCHESTRATION):
+        return 503, {
+            "error": "remote relay runtime is not available",
+            "code": "remote_relay_unavailable",
+        }
+    if not HOSTS.get_relay_job(job_id) or not ORCHESTRATION._dispatch(job_id):
+        return 404, {
+            "error": "remote relay job not found",
+            "code": "relay_job_not_found",
+        }
+    result = _stop_dispatch_verified(job_id)
+    result = _redact_secrets(
+        result, _all_remote_secret_values() +
+        list(HOSTS.server_secret_values()))
+    if result.get("error"):
+        return 502, result
+    return 200, result
+
+
+def _start_remote_orchestration_worker(private, run, task, base_url=""):
+    private = private if isinstance(private, dict) else {}
+    if not (HOSTS and CODE_WORKSPACES):
+        raise orchestration_module.OrchestrationError(
+            "remote relay runtime is not available",
+            "remote_unavailable", 503)
+    host_id = _text(private.get("hostId"), 160)
+    try:
+        host = HOSTS.resolve_host(
+            host_id, required_scope="supervised", probe=True)
+    except remote_hosts_module.RemoteHostError as exc:
+        error = _remote_as_orchestration_error(exc)
+        error.details.setdefault("hostId", host_id)
+        raise error
+    if host.get("id") == "local":
+        raise orchestration_module.OrchestrationError(
+            "host resolved to local unexpectedly", "host_placement_error", 500)
+    workspace = {}
+    try:
+        workspace = CODE_WORKSPACES.get_workspace(
+            run.get("workspaceId") or "") or {}
+    except Exception:
+        workspace = {}
+    setup_row = _host_setup_for_run(host_id, run) or {}
+    project_path = _text(
+        setup_row.get("path") or workspace.get("path"), 1000)
+    project_mode = (
+        "folder" if workspace.get("projectMode") == "folder" else "git")
+    worktree_mode = _text(private.get("worktreeMode"), 40)
+    if project_mode == "folder":
+        worktree_mode = "folder"
+    elif worktree_mode == "folder":
+        raise orchestration_module.OrchestrationError(
+            "worktreeMode folder requires a folder project",
+            "bad_worktree_mode", 409)
+    elif worktree_mode == "new-child":
+        raise orchestration_module.OrchestrationError(
+            "new-child worktrees are not supported across hosts yet",
+            "remote_worktree_unsupported", 409)
+    payload = {
+        "externalDispatchId": private.get("id") or "",
+        "sourceHostId": "local",
+        "objective": run.get("objective") or "",
+        "taskTitle": task.get("title") or "",
+        "taskSpec": task.get("spec") or "",
+        "projectPath": project_path,
+        "projectName": workspace.get("name") or "",
+        "projectMode": project_mode,
+        "agentCmd": private.get("agentCmd") or run.get("agentCmd") or "",
+        "agentName": private.get("agentName") or run.get("agentName") or "worker",
+        "executor": private.get("executor") or run.get("executor") or "cli",
+        "providerId": private.get("providerId") or run.get("providerId") or
+                      "nvidia",
+        "model": private.get("model") or run.get("model") or "",
+        "effort": private.get("effort") or run.get("effort") or "",
+        "permissionMode":
+            orchestration_module._effective_permission_mode(private),
+        "base": private.get("base") or run.get("base") or "",
+        "baseBranch": private.get("baseBranch") or run.get("baseBranch") or "",
+        "setupCommand": private.get("setupCommand") or
+                        run.get("setupCommand") or "",
+        "setupMode": private.get("setupMode") or run.get("setupMode") or "run",
+        "setupKey": private.get("setupKey") or private.get("id") or "",
+        "worktreeMode": worktree_mode,
+        "worktree": private.get("requestedWorktree") or "",
+        "branch": private.get("reuseBranch") or "",
+        "readinessCommand": private.get("readinessCommand") or
+                            run.get("readinessCommand") or "",
+        "readinessTimeout": private.get("readinessTimeout") or
+                            run.get("readinessTimeout") or
+                            orchestration_module.DEFAULT_READINESS_TIMEOUT,
+        "testCommand": private.get("testCommand") or
+                       run.get("testCommand") or "",
+        "expectedPaths": private.get("expectedPaths") or [],
+        "allowedTools": private.get("allowedTools") or [],
+        "timeout": private.get("timeout") or run.get("timeout") or 2400,
+        "keepOpen": bool(private.get("keepOpen")),
+        "newInstruction": private.get("newInstruction") or "",
+        "handoffId": private.get("handoffId") or "",
+        "handoffReason": private.get("handoffReason") or "",
+        "handoffTokenBudget": private.get("handoffTokenBudget") or
+                              run.get("handoffTokenBudget") or 16000,
+        "contextSummary": private.get("contextSummary") or "",
+    }
+    try:
+        started = HOSTS.host_request(
+            host_id, "POST", "/remote/relay/start", payload,
+            required_scope="supervised")
+    except remote_hosts_module.RemoteHostError as exc:
+        error = _remote_as_orchestration_error(exc)
+        error.details.setdefault("hostId", host_id)
+        error.details.setdefault(
+            "environment", host.get("environment") or "")
+        remote_failure = error.details.get("remoteFailure")
+        remote_details = (
+            remote_failure.get("details")
+            if isinstance(remote_failure, dict) else None)
+        if isinstance(remote_details, dict):
+            for key, value in remote_details.items():
+                error.details.setdefault(key, value)
+        setup_row = _host_setup_for_run(host_id, run)
+        if setup_row:
+            HOSTS.record_project_setup_run(
+                host_id, run.get("workspaceId") or "", {
+                    "dispatchId": private["id"],
+                    "status": (
+                        (remote_details or {}).get("setupStatus") or
+                        ("failed" if str(error.code).startswith("remote_")
+                         else "not_configured")),
+                    "executed": bool(
+                        (remote_details or {}).get("setupExecuted")),
+                    "exitCode": (remote_details or {}).get("setupExitCode"),
+                    "output": (remote_details or {}).get("setupOutput") or "",
+                    "error": str(error),
+                })
+        raise error
+    job_id = _text(started.get("jobId"), 160)
+    if not job_id:
+        raise orchestration_module.OrchestrationError(
+            "remote host did not return a relay job id",
+            "remote_bad_response", 502)
+    ORCHESTRATION.attach_remote_run(private["id"], {
+        "remoteHostId": host_id,
+        "remoteJobId": job_id,
+        "remoteRunId": _text(started.get("runId"), 160),
+        "remoteTaskId": _text(started.get("taskId"), 160),
+        "status": "running",
+    })
+    if setup_row:
+        HOSTS.record_project_setup_run(host_id, run.get("workspaceId") or "", {
+            "dispatchId": private["id"],
+            "runId": _text(started.get("runId"), 160),
+            "status": "running",
+            "executed": False,
+        })
+    ORCHESTRATION.add_message(run["id"], {
+        "taskId": task["id"], "dispatchId": private["id"],
+        "type": "note", "subject": "Remote worker started",
+        "body": "%s · %s · %s" % (
+            private.get("agentName") or "worker",
+            host.get("name") or host_id, job_id),
+    })
+    return {
+        "id": "",
+        "remoteJobId": job_id,
+        "remoteRunId": _text(started.get("runId"), 160),
+        "remoteHostId": host_id,
+    }
+
+
+def _poll_remote_dispatch(dispatch, base_url=""):
+    if not (HOSTS and ORCHESTRATION):
+        return False
+    private = ORCHESTRATION._dispatch(dispatch.get("id") or "") or dispatch
+    remote_host_id = _text(private.get("remoteHostId"), 160)
+    job_id = _text(private.get("remoteJobId"), 160)
+    if not remote_host_id or not job_id:
+        return False
+    try:
+        response = HOSTS.host_request(
+            remote_host_id, "GET",
+            "/remote/relay/%s" % job_id, required_scope="read")
+    except remote_hosts_module.RemoteHostError as exc:
+        ORCHESTRATION.mark_remote_failure(
+            private["id"], str(exc), code=exc.code,
+            stage=exc.stage or "remote_poll",
+            retryable=bool(exc.retryable),
+            automatic_retry=False,
+            details=dict(exc.details or {}))
+        run = ORCHESTRATION._run(private.get("runId") or "")
+        if run and run.get("mode") == "coordinator":
+            _schedule_coordinator_wake(run["id"], "worker_failed")
+        return True
+    except Exception as exc:
+        code = str(getattr(exc, "code", "") or "remote_poll_failed")
+        ORCHESTRATION.mark_remote_failure(
+            private["id"], _redact_secrets(str(exc), _all_remote_secret_values()),
+            code=code, stage=str(getattr(exc, "stage", "") or "remote_poll"),
+            retryable=bool(getattr(exc, "retryable", False)),
+            automatic_retry=False)
+        return True
+
+    remote_dispatch = response.get("dispatch") or {}
+    remote_code = response.get("codeRun") or {}
+    events = response.get("events") or []
+    liveness = response.get("liveness") or {}
+    remote_status = _text(
+        response.get("status") or remote_dispatch.get("status") or
+        "running", 40)
+    failure = response.get("failure") or {}
+    if not isinstance(failure, dict):
+        failure = {}
+    sync = {
+        "remoteHostId": remote_host_id,
+        "remoteJobId": job_id,
+        "remoteRunId": _text(
+            response.get("runId") or remote_dispatch.get("runId"), 160),
+        "remoteTaskId": _text(
+            response.get("taskId") or remote_dispatch.get("taskId"), 160),
+        "remoteCodeRunId": _text(
+            remote_code.get("id") or remote_dispatch.get("codeRunId"), 160),
+        "remoteStatus": remote_status,
+        "remoteEvents": events[-200:],
+        "remoteCodeRun": _relay_code_run_public(remote_code),
+        "remoteOutputTail": _text(response.get("outputTail"), 12000),
+        "remoteLiveness": liveness,
+        "branch": remote_dispatch.get("branch") or "",
+        "worktree": remote_dispatch.get("worktree") or "",
+        "diff": remote_dispatch.get("diff") or "",
+        "diffStat": remote_dispatch.get("diffStat") or "",
+        "tests": remote_dispatch.get("tests") or "",
+        "summary": remote_dispatch.get("summary") or
+                   (response.get("result") or {}).get("summary") or "",
+        "error": remote_dispatch.get("error") or failure.get("error") or "",
+        "outcome": remote_dispatch.get("outcome") or "",
+    }
+    for key in (
+            "providerId", "provider", "model", "effort", "modelApplied",
+            "effortApplied", "runtimeOptions", "modelNote", "providerApplied",
+            "providerAgent", "selectionDelivery", "providerSwitched",
+            "requestedProviderId", "requestedModel", "requestedEffort",
+            "previousProviderId", "setupCommand", "setupMode", "setupKey",
+            "setupStatus", "setupExecuted", "setupReused",
+            "setupReusedFromRunId", "setupExitCode", "setupOutput",
+            "setupError", "setupLog", "readinessCommand", "readinessTimeout",
+            "readinessStatus", "readinessReady", "readinessProbed",
+            "readinessExitCode", "readinessOutput", "readinessError",
+            "readinessLog", "readinessStartedAt", "readinessEndedAt"):
+        if key in remote_dispatch:
+            sync[key] = remote_dispatch.get(key)
+        elif key in remote_code:
+            sync[key] = remote_code.get(key)
+    ORCHESTRATION.sync_remote_dispatch(private["id"], sync)
+    if remote_status in ("queued", "starting", "running"):
+        return True
+    status_map = {
+        "completed": "completed",
+        "failed": "failed",
+        "stopped": "stopped",
+        "superseded": "failed",
+    }
+    mapped_status = status_map.get(remote_status, "failed")
+    if remote_status == "failed" and isinstance(failure, dict):
+        sync["remoteFailure"] = failure
+        sync["failedStage"] = failure.get("failedStage") or "remote_worker"
+        sync["errorDetails"] = failure
+        ORCHESTRATION.sync_remote_dispatch(private["id"], sync)
+    mapped_code_run = {
+        "id": "",
+        "runnerRunId": remote_code.get("runnerRunId") or "",
+        "worktree": remote_dispatch.get("worktree") or "",
+        "branch": remote_dispatch.get("branch") or "",
+        "diff": remote_dispatch.get("diff") or "",
+        "diffStat": remote_dispatch.get("diffStat") or "",
+        "testOutput": remote_dispatch.get("tests") or "",
+        "claim": {"summary": sync.get("summary") or ""},
+        "failReason": sync.get("error") or "",
+        "failedStage": sync.get("failedStage") or "",
+        "errorDetails": sync.get("errorDetails") or {},
+        "remoteFailure": sync.get("remoteFailure") or {},
+    }
+    stop_info = None
+    if mapped_status == "stopped":
+        proof = {
+            "confirmed": True,
+            "reason": "remote_stop_confirmed",
+            "remoteJobId": job_id,
+            "liveness": liveness,
+        }
+        stop_info = {
+            "reason": "stop_requested",
+            "proof": proof,
+            "cascadeStopped": False,
+        }
+    settled = ORCHESTRATION.settle_dispatch(
+        private["id"], mapped_status, mapped_code_run,
+        stop_info=stop_info)
+    run = ORCHESTRATION._run(private.get("runId") or "")
+    if run:
+        setup_row = _host_setup_for_run(remote_host_id, run)
+        if setup_row:
+            HOSTS.record_project_setup_run(
+                remote_host_id, run.get("workspaceId") or "", {
+                    "dispatchId": private["id"],
+                    "runId": sync.get("remoteRunId") or "",
+                    "status": sync.get("setupStatus") or "not_configured",
+                    "executed": bool(sync.get("setupExecuted")),
+                    "reused": bool(sync.get("setupReused")),
+                    "exitCode": sync.get("setupExitCode"),
+                    "output": sync.get("setupOutput") or "",
+                    "error": sync.get("setupError") or "",
+                    "endedAt": (settled or {}).get("endedAt") or "",
+                })
+        if run.get("mode") == "coordinator" and settled:
+            _schedule_coordinator_wake(
+                run["id"], "worker_" + str(settled.get("status") or "done"))
+    return True
+
+
 def _start_orchestration_worker(dispatch, base_url=""):
-    if not ORCHESTRATION or not CODE_WORKSPACES:
-        raise ValueError("orchestration or code workspace is not available")
+    if not ORCHESTRATION:
+        raise ValueError("orchestration is not available")
     private = ORCHESTRATION._dispatch(dispatch["id"]) or dispatch
     run = ORCHESTRATION._run(dispatch["runId"])
     task = ORCHESTRATION._task(dispatch["taskId"])
     if not run or not task:
         raise ValueError("orchestration run or task not found")
+    private = _configure_dispatch_placement(private, run)
+    if (_text(private.get("hostId"), 160) or "local") != "local":
+        return _start_remote_orchestration_worker(
+            private, run, task, base_url)
+    if not CODE_WORKSPACES:
+        raise ValueError("orchestration or code workspace is not available")
     if run.get("executor") == "cli" and not dispatch.get("agentCmd"):
         raise ValueError("worker command is required for CLI workers")
     workspace = {}
@@ -4095,9 +4932,32 @@ def _start_orchestration_worker(dispatch, base_url=""):
                     pass
             details.setdefault("projectMode", "folder")
             details.setdefault("worktreeMode", "folder")
+        if HOSTS:
+            details = getattr(exc, "details", None)
+            details = details if isinstance(details, dict) else {}
+            HOSTS.record_project_setup_run("local", run.get("workspaceId") or "", {
+                "dispatchId": private["id"],
+                "runId": private["id"],
+                "status": details.get("setupStatus") or "failed",
+                "executed": bool(details.get("setupExecuted", True)),
+                "exitCode": details.get("setupExitCode"),
+                "output": details.get("setupOutput") or "",
+                "error": details.get("setupError") or str(exc)[:1000],
+            })
         _record_orchestration_start_failure(private, exc)
         raise
     ORCHESTRATION.attach_code_run(dispatch["id"], code_run)
+    if HOSTS:
+        HOSTS.record_project_setup_run("local", run.get("workspaceId") or "", {
+            "dispatchId": private["id"],
+            "runId": code_run.get("id") or private["id"],
+            "status": code_run.get("setupStatus") or "not_configured",
+            "executed": bool(code_run.get("setupExecuted")),
+            "reused": bool(code_run.get("setupReused")),
+            "exitCode": code_run.get("setupExitCode"),
+            "output": code_run.get("setupOutput") or "",
+            "error": code_run.get("setupError") or "",
+        })
     ORCHESTRATION.add_message(run["id"], {
         "taskId": task["id"], "dispatchId": dispatch["id"],
         "type": "note", "subject": "Worker started",
@@ -4129,7 +4989,9 @@ def _fail_code_run_on_disk(code_run, reason):
         agentdb.add_event(conn, "orchestration", "bridge", "run", runner_run_id,
                           {"status": "failed", "fail_reason": reason or "orchestration_failed"})
     except Exception as exc:
-        print("orchestration code-run settle failed: " + str(exc)[:300], file=sys.stderr)
+        print("orchestration code-run settle failed: " +
+              _redact_secrets(str(exc), _all_remote_secret_values())[:300],
+              file=sys.stderr)
     finally:
         if conn is not None:
             try:
@@ -4171,6 +5033,16 @@ def _runner_run_row(runner_run_id):
 
 
 def _dispatch_liveness(dispatch):
+    remote_liveness = (dispatch or {}).get("remoteLiveness")
+    if isinstance(remote_liveness, dict) and remote_liveness.get("state"):
+        return dict(remote_liveness)
+    if (dispatch or {}).get("remoteJobId"):
+        if (dispatch or {}).get("status") in (
+                "completed", "failed", "stopped", "superseded"):
+            return {"state": "exited", "proof": "remote_relay_terminal",
+                    "remoteJobId": dispatch.get("remoteJobId") or ""}
+        return {"state": "unverifiable", "proof": "remote_relay_pending",
+                "remoteJobId": dispatch.get("remoteJobId") or ""}
     code_run_id = str((dispatch or {}).get("codeRunId") or "")
     if not code_run_id or not CODE_WORKSPACES:
         if (dispatch or {}).get("status") in ("completed", "failed", "stopped"):
@@ -4199,6 +5071,8 @@ def _dispatch_liveness(dispatch):
 
 def _worker_log_text(dispatch):
     """Read the live worker log (file if present, else code-run tail)."""
+    if dispatch and dispatch.get("remoteOutputTail"):
+        return str(dispatch.get("remoteOutputTail") or "")
     if not dispatch or not dispatch.get("codeRunId") or not CODE_WORKSPACES:
         return ""
     try:
@@ -4222,6 +5096,9 @@ def _worker_log_text(dispatch):
 
 
 def _worker_events(dispatch):
+    remote_events = (dispatch or {}).get("remoteEvents")
+    if isinstance(remote_events, list) and remote_events:
+        return list(remote_events)
     if not log_events:
         return []
     return log_events.parse_agent_log_events(_worker_log_text(dispatch))
@@ -4332,6 +5209,12 @@ def _worker_detail_payload(dispatch):
                            code_run.get("agentOutput") or "")[-4000:]
         except Exception:
             pass
+    if not output_tail:
+        if dispatch.get("remoteOutputTail"):
+            output_tail = str(dispatch.get("remoteOutputTail") or "")[-4000:]
+    if code_info is None and isinstance(dispatch.get("remoteCodeRun"), dict):
+        code_info = dict(dispatch.get("remoteCodeRun") or {})
+        code_info["remote"] = True
     if not output_tail:
         output_tail = _worker_log_text(dispatch)[-4000:]
     events = _worker_events(dispatch)
@@ -4716,6 +5599,10 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
             "handoffTokenBudget": recorded.get("budgetTokens"),
             "expectedPaths": dispatch.get("expectedPaths") or [],
             "allowedTools": dispatch.get("allowedTools") or [],
+            "environment": dispatch.get("environment") or "local",
+            "hostId": dispatch.get("hostId") or "local",
+            "transport": dispatch.get("transport") or "",
+            "hostSetupApplied": bool(dispatch.get("hostSetupApplied")),
             "timeout": dispatch.get("timeout") or run.get("timeout") or 2400,
             "testCommand": dispatch.get("testCommand") or run.get("testCommand") or "",
             "setupCommand": dispatch.get("setupCommand") or run.get("setupCommand") or "",
@@ -5110,6 +5997,49 @@ def _stop_code_run_proof(code_run_id):
             "detail": str((payload or {}).get("error") or "")[:200]}
 
 
+def _stop_worker_proof(dispatch):
+    """Return a stop proof for either a local code run or a remote relay job."""
+    dispatch = dispatch or {}
+    if dispatch.get("remoteJobId") and HOSTS:
+        host_id = _text(dispatch.get("remoteHostId"), 160)
+        job_id = _text(dispatch.get("remoteJobId"), 160)
+        try:
+            result = HOSTS.host_request(
+                host_id, "POST", "/remote/relay/%s/stop" % job_id,
+                payload={}, required_scope="supervised")
+        except remote_hosts_module.RemoteHostError as exc:
+            return {
+                "confirmed": False,
+                "reason": exc.code,
+                "code": exc.code,
+                "detail": str(exc)[:300],
+                "remoteJobId": job_id,
+                "remoteHostId": host_id,
+            }
+        remote_proof = result.get("stopProof")
+        remote_proof = dict(remote_proof) if isinstance(
+            remote_proof, dict) else {}
+        if result.get("error") or not remote_proof.get("confirmed"):
+            return {
+                "confirmed": False,
+                "reason": result.get("code") or remote_proof.get(
+                    "reason") or "stop_unknown",
+                "code": result.get("code") or "stop_unknown",
+                "detail": str(result.get("error") or "")[:300],
+                "remoteJobId": job_id,
+                "remoteHostId": host_id,
+                "remoteProof": remote_proof,
+            }
+        remote_proof.update({
+            "confirmed": True,
+            "remote": True,
+            "remoteJobId": job_id,
+            "remoteHostId": host_id,
+        })
+        return remote_proof
+    return _stop_code_run_proof(dispatch.get("codeRunId"))
+
+
 def _stop_dispatch_verified(dispatch_id):
     dispatch = ORCHESTRATION._dispatch(dispatch_id)
     if not dispatch:
@@ -5134,7 +6064,7 @@ def _stop_dispatch_verified(dispatch_id):
                     child, include_diff=False),
             })
             continue
-        child_proof = _stop_code_run_proof(child.get("codeRunId"))
+        child_proof = _stop_worker_proof(child)
         if not child_proof.get("confirmed"):
             failure = {
                 "dispatchId": child["id"],
@@ -5184,11 +6114,11 @@ def _stop_dispatch_verified(dispatch_id):
                 "failedChildren": failed_children,
             })
         return result
-    proof = _stop_code_run_proof(dispatch.get("codeRunId"))
+    proof = _stop_worker_proof(dispatch)
     if not proof.get("confirmed"):
         return {
-            "error": "could not prove worker stopped",
-            "code": "stop_unknown",
+            "error": proof.get("detail") or "could not prove worker stopped",
+            "code": proof.get("code") or "stop_unknown",
             "dispatch": ORCHESTRATION.public_dispatch(dispatch),
             "stopProof": proof,
             "cascade": cascade,
@@ -5223,6 +6153,8 @@ def _parse_agent_log_events(text):
 
 def _redact_secrets(value, secrets_list):
     """Recursively scrub known run/dispatch tokens from transcript payloads."""
+    if remote_hosts_module:
+        return remote_hosts_module.redact_secrets(value, secrets_list)
     secrets_sorted = sorted({str(x) for x in secrets_list if x}, key=len, reverse=True)
     if not secrets_sorted:
         return value
@@ -5346,7 +6278,9 @@ def _orchestration_tick():
             continue
         base_url = BRIDGE_BASE_URL or "http://127.0.0.1:8787"
         for dispatch in list(ORCHESTRATION.active_dispatches(run["id"])):
-            if dispatch.get("codeRunId"):
+            if dispatch.get("remoteJobId"):
+                _poll_remote_dispatch(dispatch, base_url)
+            elif dispatch.get("codeRunId"):
                 _orchestration_settle(dispatch)
         _drain_queued_dispatches(run, base_url)
         _resume_worker_queue_deliveries(run["id"], base_url)
@@ -5364,7 +6298,9 @@ def _orchestration_tick():
                     _deliver_worker_queue_once(
                         run["id"], dispatch["id"], base_url=base_url)
             except Exception as exc:
-                print("queued worker delivery failed: " + str(exc)[:300],
+                print("queued worker delivery failed: " +
+                      _redact_secrets(
+                          str(exc), _all_remote_secret_values())[:300],
                       file=sys.stderr)
         if run.get("mode") == "coordinator":
             continue
@@ -5428,7 +6364,10 @@ def _orchestration_loop():
         try:
             _orchestration_tick()
         except Exception as exc:
-            print("orchestration tick failed: " + str(exc)[:300], file=sys.stderr)
+            print("orchestration tick failed: " +
+                  _redact_secrets(
+                      str(exc), _all_remote_secret_values())[:300],
+                  file=sys.stderr)
 
 
 _COORDINATOR_ACTIVE = set()
@@ -5627,6 +6566,7 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "  python3 " + cli + " task-cancel --task <taskId> --reason \"原因\"\n"
         "  python3 " + cli + " dispatch --task <taskId> [--permission-mode supervised|auto-edits|auto|full]"
         " [--model <name> --effort low|medium|high|xhigh|max]"
+        " [--on <hostId|environment> | --environment <environment>]"
         " [--base-branch <branch> --setup-command <cmd>]"
         " [--worktree-mode new-top-level|new-child|reuse] [--reuse-from-dispatch <id>]"
         " [--readiness-command <cmd> --readiness-timeout <秒>]\n"
@@ -5634,6 +6574,9 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "    （批量启动 2–4 个 worker；服务端并发默认上限 4，超限项按 queuePosition 排队）\n"
         "  python3 " + cli + " agent-list [--agent <id>] [--refresh]\n"
         "  python3 " + cli + " workspace-list\n"
+        "  python3 " + cli + " host list\n"
+        "  python3 " + cli + " host show --host <hostId|environment>\n"
+        "  python3 " + cli + " project setups [--project <workspaceId>]\n"
         "  python3 " + cli + " accept --task <taskId>\n"
         "  python3 " + cli + " retry --task <taskId>"
         " [--provider <id> --model <name> --effort <level>] [--instruction 文本]\n"
@@ -5665,6 +6608,9 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "2. 每次只派必要的任务；并发默认上限 4。单个 dispatch 超限会 409 拒绝，"
         "需要同时启动 2–4 个时用 start-group，超限项会入队（queuedForSlot/queuePosition），不要静默丢任务；"
         "readiness 失败会标记 readinessStatus/failedStage=readiness。\n"
+        "   需要指定机器时用 dispatch --on <hostId|environment>（或 --environment）；"
+        "未指定保持本机。未知、未授权或离线主机会明确失败，绝不回退本机；"
+        "不要把失败 dispatch 当作已在本机运行。\n"
         "3. 先 task-list 看现有任务。同一件事不要重复建任务；用 task-add 创建任务（依赖用 task-list 里的 task id），"
         "然后立刻 dispatch 或 start-group，派完就结束本轮，不要 sleep 等待 worker。"
         "worker 完成/失败/提问后系统会再次唤醒你。\n"
@@ -5843,6 +6789,8 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
             nonlocal raw_len
             try:
                 for line in iter(proc.stdout.readline, ""):
+                    line = _redact_secrets(
+                        line, _all_remote_secret_values())
                     if raw_len < 600000:
                         raw_chunks.append(line)
                         raw_len += len(line)
@@ -5916,7 +6864,8 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
         with _coordinator_thread_path(run_id).open("a", encoding="utf-8") as handle:
             handle.write("\n== %s · reason=%s · %.1fs%s ==\n%s\n" % (
                 _now_iso(), reason, elapsed, (" · ERROR: " + error) if error else "",
-                final_text or ""))
+                _redact_secrets(
+                    final_text or "", _all_remote_secret_values())))
     except Exception:
         pass
     current = ORCHESTRATION._run(run_id)
@@ -9464,16 +10413,20 @@ class Handler(BaseHTTPRequestHandler):
         client = str((self.client_address or ("",))[0] or "")
         remote_authed = False
         if BRIDGE_TOKEN and client not in LOOPBACK_HOSTS:
-            supplied = (self.headers.get("Authorization") or "").strip()
-            if supplied.lower().startswith("bearer "):
-                supplied = supplied[7:].strip()
-            if not supplied:
-                supplied = (self.headers.get("X-Agent-Office-Token") or "").strip()
-            if not hmac.compare_digest(supplied, BRIDGE_TOKEN):
-                self.send_json({"error": "missing or invalid bridge token",
-                                "code": "unauthorized"}, 401)
-                return False
-            remote_authed = True
+            path = urlparse(self.path).path
+            scoped_surface = path.startswith("/remote/")
+            if not scoped_surface:
+                supplied = (self.headers.get("Authorization") or "").strip()
+                if supplied.lower().startswith("bearer "):
+                    supplied = supplied[7:].strip()
+                if not supplied:
+                    supplied = (
+                        self.headers.get("X-Agent-Office-Token") or "").strip()
+                if not hmac.compare_digest(supplied, BRIDGE_TOKEN):
+                    self.send_json({"error": "missing or invalid bridge token",
+                                    "code": "unauthorized"}, 401)
+                    return False
+                remote_authed = True
         self.allowed_origin = origin
         # A browser is no longer recognised by the mere presence of an Origin
         # header (a client-controllable field). It must present the session
@@ -9906,6 +10859,283 @@ class Handler(BaseHTTPRequestHandler):
             "message": "no answer before wait timeout; gate is still open",
         }
 
+    def _remote_host_token(self):
+        supplied = (self.headers.get("Authorization") or "").strip()
+        if supplied.lower().startswith("bearer "):
+            supplied = supplied[7:].strip()
+        if not supplied:
+            supplied = (self.headers.get("X-Agent-Office-Host-Token") or "").strip()
+        return supplied
+
+    def _send_remote_error(self, exc):
+        payload = exc.public()
+        self.send_json(
+            _redact_secrets(payload, _all_remote_secret_values()),
+            int(getattr(exc, "status", 400) or 400))
+
+    def _require_remote_browser(self, write=False):
+        if self.browser:
+            return True
+        self.send_json({
+            "error": "browser session required",
+            "code": "forbidden" if write else "unauthorized",
+        }, 403 if write else 401)
+        return False
+
+    def handle_remote_get(self, path, qs=None):
+        if not HOSTS:
+            self.send_json({
+                "error": "remote host support is not available",
+                "code": "remote_unavailable",
+            }, 503)
+            return
+        qs = qs or {}
+        try:
+            if path == "/remote/host":
+                token = self._remote_host_token()
+                session = HOSTS.authenticate_session(token, "read")
+                server = HOSTS.server_public()
+                transports = server.get("transports") or []
+                primary = transports[0] if transports else {}
+                payload = {
+                    "ok": True,
+                    "host": {
+                        "id": server.get("hostId") or "",
+                        "name": server.get("name") or "",
+                        "environment": server.get("environment") or "",
+                        "transport": primary.get("kind") or "",
+                        "endpoint": primary.get("endpoint") or "",
+                        "status": "online",
+                    },
+                    "server": server,
+                    "scope": session.get("scope") or "read",
+                }
+                self.send_json(payload)
+                return
+            if path == "/remote/session":
+                session = HOSTS.authenticate_session(
+                    self._remote_host_token(), "read")
+                self.send_json({"ok": True, "session": session})
+                return
+            if path == "/remote/admin/status":
+                session = HOSTS.authenticate_session(
+                    self._remote_host_token(), "full")
+                payload = HOSTS.admin_status()
+                payload.update({"ok": True, "session": session})
+                self.send_json(payload)
+                return
+            if (path.startswith("/remote/relay/") and
+                    path.count("/") == 3):
+                job_id = unquote(path.split("/")[3])
+                token = self._remote_host_token()
+                HOSTS.authenticate_session(token, "read")
+                status, payload = _remote_relay_status_handler(job_id)
+                self.send_json(payload, status)
+                return
+            if path.startswith("/remote/"):
+                if not self._require_remote_browser(write=False):
+                    return
+                if path == "/remote/config":
+                    self.send_json({
+                        "ok": True,
+                        "server": HOSTS.server_public(),
+                        "pendingPairings": HOSTS.list_pending_pairings(),
+                    })
+                    return
+                if path == "/remote/devices":
+                    self.send_json({
+                        "ok": True, "devices": HOSTS.list_devices(),
+                    })
+                    return
+                self.send_json({"error": "not found"}, 404)
+                return
+            if path == "/hosts":
+                if not self._require_remote_browser(write=False):
+                    return
+                self.send_json({
+                    "ok": True,
+                    "hosts": HOSTS.list_hosts(),
+                    "remoteServer": HOSTS.server_public(),
+                    "pendingPairings": HOSTS.list_pending_pairings(),
+                })
+                return
+            if path.startswith("/hosts/") and path.count("/") == 2:
+                if not self._require_remote_browser(write=False):
+                    return
+                identifier = unquote(path.split("/")[2])
+                self.send_json({
+                    "ok": True, "host": HOSTS.host_detail(identifier),
+                })
+                return
+            if (path.startswith("/projects/") and path.endswith("/setups")
+                    and path.count("/") == 3):
+                if not self._require_remote_browser(write=False):
+                    return
+                project_id = unquote(path.split("/")[2])
+                self.send_json({
+                    "ok": True,
+                    "projectId": project_id,
+                    "setups": HOSTS.list_project_setups(
+                        project_id=project_id),
+                })
+                return
+            self.send_json({"error": "not found"}, 404)
+        except remote_hosts_module.RemoteHostError as exc:
+            self._send_remote_error(exc)
+        except orchestration_module.OrchestrationError as exc:
+            self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+
+    def handle_remote_post(self, path, body):
+        if not HOSTS:
+            self.send_json({
+                "error": "remote host support is not available",
+                "code": "remote_unavailable",
+            }, 503)
+            return
+        body = body if isinstance(body, dict) else {}
+        try:
+            # Credential-authenticated pairing endpoints intentionally bypass
+            # the browser-session check; the one-time code/poll secret is the
+            # credential.
+            if path == "/remote/pair/claim":
+                result = HOSTS.claim_pairing_code(body)
+                self.send_json(result)
+                return
+            if path == "/remote/session/status":
+                result = HOSTS.claim_status(body)
+                self.send_json(result)
+                return
+            if path == "/remote/session/exchange":
+                result = HOSTS.exchange_session(body)
+                self.send_json(result)
+                return
+            if path == "/remote/relay/start":
+                token = self._remote_host_token()
+                HOSTS.authenticate_session(token, "supervised")
+                status, payload = _remote_relay_start_handler(
+                    body, self.base_url())
+                self.send_json(payload, status)
+                return
+            if (path.startswith("/remote/relay/") and
+                    path.endswith("/stop") and path.count("/") == 4):
+                token = self._remote_host_token()
+                HOSTS.authenticate_session(token, "supervised")
+                job_id = unquote(path.split("/")[3])
+                status, payload = _remote_relay_stop_handler(job_id)
+                self.send_json(payload, status)
+                return
+
+            if not self._require_remote_browser(write=True):
+                return
+            if path == "/remote/config":
+                server = HOSTS.configure_server(
+                    body, default_endpoint=self.base_url())
+                self.send_json({"ok": True, "server": server})
+                return
+            if path == "/remote/pairing-codes":
+                result = HOSTS.issue_pairing_code(
+                    body, default_endpoint=self.base_url())
+                self.send_json(result)
+                return
+            parts = [part for part in path.split("/") if part]
+            if (len(parts) == 4 and parts[0] == "remote" and
+                    parts[1] == "devices" and
+                    parts[3] in ("approve", "revoke", "reject")):
+                device_id = unquote(parts[2])
+                if parts[3] == "approve":
+                    device = HOSTS.approve_device(device_id, body)
+                else:
+                    device = HOSTS.revoke_device(
+                        device_id, body.get("reason") or "")
+                self.send_json({"ok": True, "device": device})
+                return
+            if path == "/hosts":
+                host = HOSTS.register_host(body)
+                self.send_json({"ok": True, "host": host}, 201)
+                return
+            if path == "/hosts/pair":
+                pairing = HOSTS.begin_pairing(body)
+                self.send_json({
+                    "ok": True, "status": pairing.get("status") or "pending",
+                    "pairing": pairing,
+                }, 202)
+                return
+            if path == "/hosts/pair-status":
+                pairing_id = _text(
+                    body.get("pairingId") or body.get("id") or
+                    body.get("deviceId"), 160)
+                result = HOSTS.refresh_pairing(pairing_id)
+                self.send_json({
+                    "ok": True,
+                    "status": result.get("status") or "pending",
+                    "pairing": result if result.get("status") != "approved"
+                    else None,
+                    "host": result.get("host") if
+                    result.get("status") == "approved" else None,
+                })
+                return
+            if (len(parts) == 3 and parts[0] == "projects" and
+                    parts[2] == "setups"):
+                project_id = unquote(parts[1])
+                setup = HOSTS.set_project_setup(project_id, body)
+                self.send_json({"ok": True, "setup": setup}, 201)
+                return
+            self.send_json({"error": "not found"}, 404)
+        except remote_hosts_module.RemoteHostError as exc:
+            self._send_remote_error(exc)
+        except orchestration_module.OrchestrationError as exc:
+            self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+
+    def handle_remote_patch(self, path, body):
+        if not HOSTS:
+            self.send_json({
+                "error": "remote host support is not available",
+                "code": "remote_unavailable",
+            }, 503)
+            return
+        if not self._require_remote_browser(write=True):
+            return
+        try:
+            parts = [part for part in path.split("/") if part]
+            if len(parts) == 2 and parts[0] == "hosts":
+                host = HOSTS.update_host(unquote(parts[1]), body or {})
+                self.send_json({"ok": True, "host": host})
+                return
+            self.send_json({"error": "not found"}, 404)
+        except remote_hosts_module.RemoteHostError as exc:
+            self._send_remote_error(exc)
+
+    def handle_remote_delete(self, path):
+        if not HOSTS:
+            self.send_json({
+                "error": "remote host support is not available",
+                "code": "remote_unavailable",
+            }, 503)
+            return
+        if not self._require_remote_browser(write=True):
+            return
+        try:
+            parts = [part for part in path.split("/") if part]
+            if len(parts) == 2 and parts[0] == "hosts":
+                removed = HOSTS.remove_host(unquote(parts[1]))
+                if not removed:
+                    self.send_json({
+                        "error": "host not found",
+                        "code": "host_not_found",
+                    }, 404)
+                    return
+                self.send_json({"ok": True})
+                return
+            if (len(parts) == 4 and parts[0] == "projects" and
+                    parts[2] == "setups"):
+                removed = HOSTS.delete_project_setup(
+                    unquote(parts[1]), unquote(parts[3]))
+                self.send_json({"ok": bool(removed)}, 200 if removed else 404)
+                return
+            self.send_json({"error": "not found"}, 404)
+        except remote_hosts_module.RemoteHostError as exc:
+            self._send_remote_error(exc)
+
     def handle_orchestration_worker(self, path, body):
         if not ORCHESTRATION:
             self.send_json({"error": "orchestration is not available",
@@ -9975,8 +11205,16 @@ class Handler(BaseHTTPRequestHandler):
                 payload["kind"] = gate.get("kind") or "approval"
                 self.send_json(payload, status)
                 return
+        except remote_hosts_module.RemoteHostError as exc:
+            self._send_remote_error(exc)
+            return
         except orchestration_module.OrchestrationError as exc:
-            self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+            payload = {"error": str(exc), "code": exc.code}
+            if getattr(exc, "stage", ""):
+                payload["failedStage"] = exc.stage
+            if getattr(exc, "details", None):
+                payload["details"] = dict(exc.details)
+            self.send_json(payload, exc.status)
             return
         self.send_json({"error": "not found"}, 404)
 
@@ -10016,7 +11254,11 @@ class Handler(BaseHTTPRequestHandler):
             caller_keys.append("from:" + audit_source)
         run = ORCHESTRATION._run(run_id) if run_id else None
         management_actions = (
-            "run-list", "run-current", "run-use", "run-show", "run-remove")
+            "run-list", "run-current", "run-use", "run-show", "run-remove",
+            "host-list", "host-show", "host-config", "host-pair",
+            "host-pair-status", "host-pairing-code", "host-device-list",
+            "host-device-approve", "host-device-revoke", "host-remove",
+            "project-setup-list", "project-setup-set")
         if action not in management_actions:
             if not run:
                 self.send_json({"error": "run not found",
@@ -10058,6 +11300,120 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(payload, int(code))
 
         try:
+            if action in (
+                    "host-list", "host-show", "host-config", "host-pair",
+                    "host-pair-status", "host-pairing-code",
+                    "host-device-list", "host-device-approve",
+                    "host-device-revoke", "host-remove",
+                    "project-setup-list",
+                    "project-setup-set"):
+                if not HOSTS:
+                    self.send_json({
+                        "error": "remote host support is not available",
+                        "code": "remote_unavailable",
+                    }, 503)
+                    return
+                if action == "host-list":
+                    reply(200, {
+                        "ok": True,
+                        "hosts": HOSTS.list_hosts(),
+                        "remoteServer": HOSTS.server_public(),
+                        "pendingPairings": HOSTS.list_pending_pairings(),
+                    })
+                    return
+                if action == "host-show":
+                    identifier = _text(
+                        body.get("hostId") or body.get("host") or
+                        body.get("on") or body.get("environment") or
+                        body.get("id"), 160)
+                    reply(200, {
+                        "ok": True, "host": HOSTS.host_detail(identifier),
+                    })
+                    return
+                if action == "host-config":
+                    reply(200, {
+                        "ok": True,
+                        "server": HOSTS.configure_server(
+                            body, default_endpoint=self.base_url()),
+                    })
+                    return
+                if action == "host-pair":
+                    pairing = HOSTS.begin_pairing(body)
+                    reply(202, {
+                        "ok": True,
+                        "status": pairing.get("status") or "pending",
+                        "pairing": pairing,
+                    })
+                    return
+                if action == "host-pair-status":
+                    pairing_id = _text(
+                        body.get("pairingId") or body.get("id") or
+                        body.get("deviceId"), 160)
+                    result = HOSTS.refresh_pairing(pairing_id)
+                    reply(200, {
+                        "ok": True,
+                        "status": result.get("status") or "pending",
+                        "pairing": result if result.get("status") !=
+                        "approved" else None,
+                        "host": result.get("host") if
+                        result.get("status") == "approved" else None,
+                    })
+                    return
+                if action == "host-pairing-code":
+                    result = HOSTS.issue_pairing_code(
+                        body, default_endpoint=self.base_url())
+                    # Never persist or idempotency-cache a one-time code.
+                    self.send_json(result)
+                    return
+                if action == "host-device-list":
+                    reply(200, {
+                        "ok": True, "devices": HOSTS.list_devices(),
+                    })
+                    return
+                if action == "host-device-approve":
+                    device_id = _text(
+                        body.get("deviceId") or body.get("device"), 160)
+                    device = HOSTS.approve_device(device_id, body)
+                    reply(200, {"ok": True, "device": device})
+                    return
+                if action == "host-device-revoke":
+                    device_id = _text(
+                        body.get("deviceId") or body.get("device"), 160)
+                    device = HOSTS.revoke_device(
+                        device_id, body.get("reason") or "")
+                    reply(200, {"ok": True, "device": device})
+                    return
+                if action == "host-remove":
+                    host_id = _text(
+                        body.get("hostId") or body.get("host") or
+                        body.get("on"), 160)
+                    if not HOSTS.remove_host(host_id):
+                        reply(404, {
+                            "error": "host not found",
+                            "code": "host_not_found",
+                        })
+                        return
+                    reply(200, {"ok": True})
+                    return
+                if action == "project-setup-list":
+                    reply(200, {
+                        "ok": True,
+                        "setups": HOSTS.list_project_setups(
+                            project_id=_text(
+                                body.get("projectId") or body.get("project"),
+                                160),
+                            host_id=_text(
+                                body.get("hostId") or body.get("host") or
+                                body.get("on") or body.get("environment"),
+                                160)),
+                    })
+                    return
+                project_id = _text(
+                    body.get("projectId") or body.get("project") or
+                    body.get("workspaceId"), 160)
+                setup = HOSTS.set_project_setup(project_id, body)
+                reply(201, {"ok": True, "setup": setup})
+                return
             if action == "run-list":
                 include_removed = bool(body.get("removed"))
                 rows = ORCHESTRATION.list_runs(
@@ -10302,11 +11658,14 @@ class Handler(BaseHTTPRequestHandler):
                 reply(code, payload)
                 return
             if action == "state":
-                self.send_json(ORCHESTRATION.snapshot(run_id, include_diff=False))
+                self.send_json(_redact_secrets(
+                    ORCHESTRATION.snapshot(run_id, include_diff=False),
+                    _orchestration_secret_values(run_id)))
                 return
             if action == "inbox":
                 snap = ORCHESTRATION.snapshot(run_id, include_diff=True)
-                self.send_json(snap)
+                self.send_json(_redact_secrets(
+                    snap, _orchestration_secret_values(run_id)))
                 return
             if action in ("handoff-list", "handoff-show", "history-search"):
                 if action == "handoff-list":
@@ -10329,11 +11688,7 @@ class Handler(BaseHTTPRequestHandler):
                             "error": "handoff not found",
                             "code": "not_found"}, 404)
                         return
-                    secrets_list = [run.get("coordinatorToken") or ""]
-                    secrets_list.extend(
-                        d.get("token") or ""
-                        for d in ORCHESTRATION._all_dispatches()
-                        if d.get("runId") == run_id)
+                    secrets_list = _orchestration_secret_values(run_id)
                     self.send_json(_redact_secrets({
                         "ok": True,
                         "handoff": ORCHESTRATION.public_handoff(
@@ -10359,11 +11714,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({
                         "error": str(exc), "code": exc.code}, exc.status)
                     return
-                secrets_list = [run.get("coordinatorToken") or ""]
-                secrets_list.extend(
-                    d.get("token") or ""
-                    for d in ORCHESTRATION._all_dispatches()
-                    if d.get("runId") == run_id)
+                secrets_list = _orchestration_secret_values(run_id)
                 self.send_json(_redact_secrets(result, secrets_list))
                 return
             if action == "gate-create":
@@ -10496,12 +11847,14 @@ class Handler(BaseHTTPRequestHandler):
                     limit = 4
                 payload = _dispatch_payload_from_body(body)
                 try:
+                    _prepare_host_placement(
+                        payload, run=run, task=owner_task)
                     _validate_dispatch_selection(run, owner_task, payload)
                     dispatch = ORCHESTRATION.create_dispatch(
                         task_id, payload, slot_limit=limit,
                         queue_for_slot=False)
                 except orchestration_module.OrchestrationError as exc:
-                    error_payload = {"error": str(exc), "code": exc.code}
+                    error_payload = _orchestration_error_payload(exc)
                     if exc.code == "concurrency_limit":
                         error_payload["activeDispatches"] = [
                             d["id"] for d in
@@ -10729,6 +12082,7 @@ class Handler(BaseHTTPRequestHandler):
                 _validate_provider_fields(body, "providerId", "provider")
                 _validate_worker_creation_selection(body)
                 body = _prepare_coordinator_body(body)
+                _prepare_host_placement(body)
                 run = ORCHESTRATION.create_run(body)
                 if run.get("mode") == "coordinator" and run.get("coordinatorCmd"):
                     _start_coordinator(run["id"], "run_started")
@@ -10886,6 +12240,8 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         _validate_provider_fields(
                             body, "providerId", "provider")
+                        _prepare_host_placement(
+                            body, run=owner_run, task=owner_task)
                         _validate_dispatch_selection(
                             owner_run, owner_task, body)
                         limit = max(1, min(4, int(
@@ -10894,7 +12250,7 @@ class Handler(BaseHTTPRequestHandler):
                             task_id, body, slot_limit=limit,
                             queue_for_slot=False)
                     except orchestration_module.OrchestrationError as exc:
-                        payload = {"error": str(exc), "code": exc.code}
+                        payload = _orchestration_error_payload(exc)
                         if exc.code == "concurrency_limit":
                             payload["activeDispatches"] = [
                                 row["id"] for row in
@@ -10931,16 +12287,34 @@ class Handler(BaseHTTPRequestHandler):
                     started = []
                     for worker in workers[:3]:
                         payload = dict(worker or {})
+                        worker_has_placement = any(
+                            key in payload for key in
+                            HOST_PLACEMENT_PAYLOAD_KEYS)
                         for key in ORCH_DISPATCH_PAYLOAD_KEYS:
                             if key not in payload and key in body:
+                                if (worker_has_placement and key in
+                                        HOST_PLACEMENT_PAYLOAD_KEYS):
+                                    continue
                                 payload[key] = body.get(key)
                         payload["race"] = True
-                        _validate_provider_fields(
-                            payload, "providerId", "provider")
-                        if owner_task and owner_run:
-                            _validate_dispatch_selection(
-                                owner_run, owner_task, payload)
-                        dispatch = ORCHESTRATION.create_dispatch(task_id, payload)
+                        try:
+                            _validate_provider_fields(
+                                payload, "providerId", "provider")
+                            if owner_task and owner_run:
+                                _prepare_host_placement(
+                                    payload, run=owner_run, task=owner_task)
+                                _validate_dispatch_selection(
+                                    owner_run, owner_task, payload)
+                            dispatch = ORCHESTRATION.create_dispatch(
+                                task_id, payload)
+                        except orchestration_module.OrchestrationError as exc:
+                            error_payload = _orchestration_error_payload(exc)
+                            error_payload.update({
+                                "taskId": task_id, "ok": False,
+                                "status": "rejected",
+                            })
+                            started.append(error_payload)
+                            continue
                         try:
                             _start_orchestration_worker(dispatch, self.base_url())
                         except Exception as exc:
@@ -11007,8 +12381,16 @@ class Handler(BaseHTTPRequestHandler):
                     live = ORCHESTRATION._dispatch(new_dispatch["id"]) or new_dispatch
                     self.send_json({"dispatch": ORCHESTRATION.public_dispatch(live)}, 201)
                     return
+        except remote_hosts_module.RemoteHostError as exc:
+            self._send_remote_error(exc)
+            return
         except orchestration_module.OrchestrationError as exc:
-            self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+            payload = {"error": str(exc), "code": exc.code}
+            if getattr(exc, "stage", ""):
+                payload["failedStage"] = exc.stage
+            if getattr(exc, "details", None):
+                payload["details"] = dict(exc.details)
+            self.send_json(payload, exc.status)
             return
         self.send_json({"error": "not found"}, 404)
 
@@ -11397,6 +12779,9 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
+        if (path.startswith(("/remote/", "/hosts", "/projects/"))):
+            self.handle_remote_get(path, qs)
+            return
         if path == "/stream":
             if not self.browser:
                 self.send_json({"error": "browser session required",
@@ -11688,9 +13073,11 @@ class Handler(BaseHTTPRequestHandler):
                     (qs.get("removed") or [""])[0]).lower() in (
                         "1", "true", "yes")
                 try:
-                    self.send_json(ORCHESTRATION.snapshot(
-                        parts[2], include_diff=include_diff,
-                        include_removed=include_removed))
+                    self.send_json(_redact_secrets(
+                        ORCHESTRATION.snapshot(
+                            parts[2], include_diff=include_diff,
+                            include_removed=include_removed),
+                        _orchestration_secret_values(parts[2])))
                 except orchestration_module.OrchestrationError as exc:
                     self.send_json({"error": str(exc), "code": exc.code}, exc.status)
                 return
@@ -11837,6 +13224,12 @@ class Handler(BaseHTTPRequestHandler):
                             "cascadeIncomplete":
                                 bool(public.get("cascadeIncomplete")),
                             "codeRunId": public.get("codeRunId") or "",
+                            "environment": public.get("environment") or "local",
+                            "hostId": public.get("hostId") or "local",
+                            "transport": public.get("transport") or "",
+                            "remoteHostId": public.get("remoteHostId") or "",
+                            "remoteJobId": public.get("remoteJobId") or "",
+                            "remoteStatus": public.get("remoteStatus") or "",
                             "branch": public.get("branch") or "",
                             "diffStat": public.get("diffStat") or "",
                             "error": public.get("error") or "",
@@ -11868,8 +13261,22 @@ class Handler(BaseHTTPRequestHandler):
                                                (code_run.get("agentOutput") or ""))[-20000:]
                             except Exception:
                                 pass
-                        item["events"] = (_parse_agent_log_events(item.get("log") or "")
-                                              if log_events else [])
+                        if (public.get("remoteCodeRun") or {}).get("status"):
+                            item["codeRunStatus"] = str(
+                                (public.get("remoteCodeRun") or {}).get(
+                                    "status") or "")
+                        if not item["worktree"] and public.get("worktree"):
+                            item["worktree"] = public.get("worktree") or ""
+                        if not item["log"] and public.get("remoteOutputTail"):
+                            item["log"] = str(
+                                public.get("remoteOutputTail") or "")[-20000:]
+                        remote_events = public.get("remoteEvents") or []
+                        if isinstance(remote_events, list) and remote_events:
+                            item["events"] = list(remote_events)
+                        else:
+                            item["events"] = (
+                                _parse_agent_log_events(item.get("log") or "")
+                                if log_events else [])
                         item["liveness"] = _dispatch_liveness(d)
                         item["observation"] = _worker_observation(
                             d, item["events"])
@@ -11892,10 +13299,7 @@ class Handler(BaseHTTPRequestHandler):
                         "messageQueue": snap.get("queue") or [],
                         "handoffs": snap.get("handoffs") or [],
                     }
-                    secrets_list = [run.get("coordinatorToken") or ""]
-                    secrets_list.extend(
-                        d.get("token") or "" for d in ORCHESTRATION._all_dispatches()
-                        if d.get("runId") == parts[2])
+                    secrets_list = _orchestration_secret_values(parts[2])
                     self.send_json(_redact_secrets(transcript_payload, secrets_list))
                 except orchestration_module.OrchestrationError as exc:
                     self.send_json({"error": str(exc), "code": exc.code}, exc.status)
@@ -12418,6 +13822,9 @@ class Handler(BaseHTTPRequestHandler):
             body = self.read_json()
         except Exception as exc:
             self.send_json({"error": str(exc)}, 400)
+            return
+        if path.startswith(("/remote/", "/hosts", "/projects/")):
+            self.handle_remote_post(path, body)
             return
         if path.startswith("/orchestration/coordinator/"):
             self.handle_orchestration_coordinator(path, body)
@@ -13217,6 +14624,9 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             self.send_json({"error": str(exc)}, 400)
             return
+        if path.startswith(("/hosts", "/remote/", "/projects/")):
+            self.handle_remote_patch(path, body)
+            return
         if path.startswith("/orchestration/runs/"):
             if not ORCHESTRATION:
                 self.send_json({"error": "orchestration is not available",
@@ -13231,6 +14641,10 @@ class Handler(BaseHTTPRequestHandler):
                     current = ORCHESTRATION._run(run_id)
                     if current:
                         _validate_dispatch_selection(current, {}, body)
+                        if any(key in body for key in (
+                                "environment", "env", "hostId", "on",
+                                "host", "targetHost")):
+                            _prepare_host_placement(body, run=current)
                     patch = _prepare_coordinator_body(body, current)
                     updated = ORCHESTRATION.update_run(run_id, patch)
                     self.send_json({"ok": True, "run": updated})
@@ -13342,6 +14756,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if path.startswith(("/hosts", "/remote/", "/projects/")):
+            self.handle_remote_delete(path)
+            return
         if path.startswith("/orchestration/runs/"):
             if not ORCHESTRATION:
                 self.send_json({"error": "orchestration is not available",
