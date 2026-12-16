@@ -126,10 +126,10 @@ CLI 退出码：
 
 支持 bridge 实际接受的两种形状：直接以 provider id 为键的对象，或 `{"providers": {...}}`。检查：
 
-- JSON 可解析、顶层与 provider 条目为对象；`baseUrl` 为 http(s) URL；`model`/`name` 若存在则为字符串。
+- JSON 可解析、顶层与 provider 条目为对象；`baseUrl` 为空/省略是合法的（运行时由 bridge 回退内置目录或环境端点），非空时必须是 http(s) URL；`model`/`name` 若存在则为字符串。
 - 文件权限必须为 `0600`（不符告警）；所在目录权限建议 `0700`（宽于建议告警）。
 - 只输出 provider 数量、脱敏 id/名称与 `scheme://host[:port]`；不输出 API key、原始 baseUrl 路径/查询/userinfo。
-- `apiKey` 为空或明显占位值只告警，且绝不打印值。
+- `apiKey` 为空或明显占位值计入 `placeholderKeyCount`，绝不打印值；仅当所有 provider 都没有可用 key 时告警。
 
 ### 本机 Agent
 
