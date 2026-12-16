@@ -142,4 +142,71 @@ describe('WorkspaceHeader', () => {
     expect(screen.queryByRole('button', { name: '主机、配对与放置' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '打开审查面板' })).not.toBeInTheDocument();
   });
+
+  it('links to the root Workbench entry with stable accessible metadata', () => {
+    render(<WorkspaceHeader {...makeProps()} />);
+
+    const link = screen.getByRole('link', { name: '打开 Workbench' });
+    expect(link).toHaveAttribute('href', '/workbench.html');
+    expect(link).toHaveAttribute('title', '打开 Workbench');
+    expect(link).toHaveClass('ao-header-button', 'ao-header-workbench');
+    expect(link).toHaveTextContent('Workbench');
+  });
+
+  it('shows pause and resume controls based on run scheduling state', () => {
+    const onTogglePause = vi.fn();
+    const { rerender } = render(<WorkspaceHeader {...makeProps({ onTogglePause })} />);
+
+    const pause = screen.getByRole('button', { name: '暂停调度' });
+    fireEvent.click(pause);
+    expect(onTogglePause).toHaveBeenCalledTimes(1);
+
+    rerender(<WorkspaceHeader {...makeProps({ run: { ...run, auto: false }, onTogglePause })} />);
+    const resume = screen.getByRole('button', { name: '继续调度' });
+    fireEvent.click(resume);
+    expect(onTogglePause).toHaveBeenCalledTimes(2);
+
+    rerender(
+      <WorkspaceHeader
+        {...makeProps({ run: { ...run, status: 'paused', auto: true }, onTogglePause })}
+      />
+    );
+    expect(screen.getByRole('button', { name: '继续调度' })).toBeInTheDocument();
+
+    rerender(<WorkspaceHeader {...makeProps({ run: null, onTogglePause })} />);
+    expect(screen.queryByRole('button', { name: /调度/ })).not.toBeInTheDocument();
+  });
+
+  it('disables the schedule toggle and blocks duplicate clicks while busy', () => {
+    const onTogglePause = vi.fn();
+    render(<WorkspaceHeader {...makeProps({ onTogglePause, pauseBusy: true })} />);
+
+    const button = screen.getByRole('button', { name: '处理中…' });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('aria-busy', 'true');
+    expect(button).toHaveTextContent('处理中…');
+    fireEvent.click(button);
+    expect(onTogglePause).not.toHaveBeenCalled();
+  });
+
+  it('shows a capped mailbox unread badge and preserves the stable accessible name', () => {
+    const props = makeProps({ onOpenMailbox: vi.fn(), unreadCount: 5 });
+    const { rerender } = render(<WorkspaceHeader {...props} />);
+
+    const mailbox = screen.getByRole('button', { name: '邮箱、线程与多 Run' });
+    expect(mailbox).toHaveAttribute('title', '邮箱、线程与多 Run · 5 条未读');
+    expect(screen.getByTestId('mailbox-unread-badge')).toHaveTextContent('5');
+
+    rerender(<WorkspaceHeader {...props} unreadCount={135} />);
+    expect(screen.getByRole('button', { name: '邮箱、线程与多 Run' })).toHaveAttribute(
+      'title',
+      '邮箱、线程与多 Run · 135 条未读'
+    );
+    expect(screen.getByTestId('mailbox-unread-badge')).toHaveTextContent('99+');
+
+    rerender(<WorkspaceHeader {...props} unreadCount={0} />);
+    const idleMailbox = screen.getByRole('button', { name: '邮箱、线程与多 Run' });
+    expect(idleMailbox).toHaveAttribute('title', '邮箱、线程与多 Run');
+    expect(screen.queryByTestId('mailbox-unread-badge')).not.toBeInTheDocument();
+  });
 });

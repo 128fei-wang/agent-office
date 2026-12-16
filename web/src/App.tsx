@@ -27,6 +27,9 @@ export default function App() {
   const composerNotice = useWorkspaceStore((s) => s.composerNotice);
   const creating = useWorkspaceStore((s) => s.creating);
   const createError = useWorkspaceStore((s) => s.createError);
+  const unreadCount = useWorkspaceStore((s) => s.unreadCount);
+  const switchingPause = useWorkspaceStore((s) => s.switchingPause);
+  const pausingRunId = useWorkspaceStore((s) => s.pausingRunId);
 
   const init = useWorkspaceStore((s) => s.init);
   const refreshAll = useWorkspaceStore((s) => s.refreshAll);
@@ -35,6 +38,7 @@ export default function App() {
   const sendMessage = useWorkspaceStore((s) => s.sendMessage);
   const resolveGate = useWorkspaceStore((s) => s.resolveGate);
   const createRun = useWorkspaceStore((s) => s.createRun);
+  const toggleRunPaused = useWorkspaceStore((s) => s.toggleRunPaused);
   const clearCreateError = useWorkspaceStore((s) => s.clearCreateError);
 
   const [newRunOpen, setNewRunOpen] = useState(false);
@@ -108,6 +112,15 @@ export default function App() {
           onOpenMailbox={() => setMailboxOpen(true)}
           onOpenRemote={() => setRemoteOpen(true)}
           onOpenInspector={() => setInspectorOpen(true)}
+          unreadCount={unreadCount}
+          pauseBusy={switchingPause && pausingRunId === selectedRun?.id}
+          onTogglePause={
+            selectedRun
+              ? () => {
+                  void toggleRunPaused(selectedRun.id);
+                }
+              : undefined
+          }
         />
         <div className="ao-content">
           <section className="ao-center" aria-label="会话与执行流">

@@ -1,10 +1,31 @@
-import { useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import type { DeliveryMode, Transcript, Worker } from '../../api/types';
+import { api } from '../../api/client';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { errorMessage, excerpt, permissionLabel, statusLabel } from '../../utils/format';
 import './threads.css';
 
 const MAX_FALLBACK_LOG_CHARS = 6000;
+const ACTIVE_WORKER_STATUSES = new Set(['queued', 'starting', 'running', 'dispatched']);
+
+const PROOF_FIELDS: ReadonlyArray<{ key: string; label: string }> = [
+  { key: 'confirmed', label: 'confirmed' },
+  { key: 'signaled', label: 'signaled' },
+  { key: 'reason', label: 'reason' },
+  { key: 'signalSequence', label: 'signalSequence' },
+  { key: 'signals', label: 'signals' },
+  { key: 'signal', label: 'signal' },
+  { key: 'already_settled', label: 'already_settled' },
+  { key: 'alreadySettled', label: 'alreadySettled' },
+  { key: 'alreadyGone', label: 'alreadyGone' },
+  { key: 'runnerStatus', label: 'runnerStatus' },
+  { key: 'remote', label: 'remote' },
+  { key: 'remoteHostId', label: 'remoteHostId' },
+  { key: 'remoteJobId', label: 'remoteJobId' },
+  { key: 'remoteProof', label: 'remoteProof' },
+  { key: 'code', label: 'code' },
+  { key: 'detail', label: 'detail' }
+];
 
 const MODE_OPTIONS: Array<{ value: DeliveryMode; label: string; hint: string }> = [
   { value: 'queue', label: '排队', hint: '当前轮结束后按序继续' },
@@ -17,6 +38,20 @@ const MODE_NOTICES: Record<DeliveryMode, string> = {
   immediate: '已投递',
   interrupt: '已投递并打断'
 };
+
+interface StopFailedChild {
+  dispatchId: string;
+  code: string;
+  status: string;
+  proof: Record<string, unknown> | null;
+}
+
+interface StopFeedback {
+  tone: 'success' | 'error';
+  message: string;
+  proof?: Record<string, unknown>;
+  failedChildren?: StopFailedChild[];
+}
 
 export interface ChildThreadPanelProps {
   worker: Worker;
@@ -68,6 +103,135 @@ function fallbackLog(log?: string): { text: string; truncated: boolean } {
   };
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+function textValue(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function formatProofValue(value: unknown): string {
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => String(item ?? ''))
+      .filter(Boolean)
+      .join(' → ');
+  }
+  if (value && typeof value === 'object') {
+    try {
+      const encoded = JSON.stringify(value);
+      return encoded.length > 320 ? `${encoded.slice(0, 320)}…` : encoded;
+    } catch {
+      return '';
+    }
+  }
+  return String(value ?? '');
+}
+
+function proofEntries(proof: Record<string, unknown>): Array<{ key: string; value: string }> {
+  const entries: Array<{ key: string; value: string }> = [];
+  for (const field of PROOF_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(proof, field.key)) continue;
+    const raw = proof[field.key];
+    if (raw === undefined || raw === null || raw === '') continue;
+    const value = formatProofValue(raw);
+    if (value) entries.push({ key: field.label, value });
+  }
+  return entries;
+}
+
+function parseFailedChildren(value: unknown): StopFailedChild[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((entry) => {
+      const row = asRecord(entry);
+      if (!row) return null;
+      return {
+        dispatchId: textValue(row.dispatchId) || textValue(row.id),
+        code: textValue(row.code),
+        status: textValue(row.status),
+        proof: asRecord(row.stopProof)
+      };
+    })
+    .filter((row): row is StopFailedChild => Boolean(row));
+}
+
+function stopFailureMessage(err: unknown): StopFeedback {
+  const payload = asRecord((err as { payload?: unknown } | null)?.payload) || {};
+  const proof = asRecord(payload.stopProof) || undefined;
+  const failedChildren = parseFailedChildren(payload.failedChildren);
+  const code = textValue(payload.code) || textValue((err as { code?: unknown } | null)?.code);
+  const detail = textValue(payload.error) || textValue(payload.message) || errorMessage(err);
+  return {
+    tone: 'error',
+    message: code ? `停止未确认（${code}）：${detail}` : `停止失败：${detail}`,
+    proof,
+    failedChildren
+  };
+}
+
+function stopSuccessMessage(proof: Record<string, unknown>): string {
+  const reason = textValue(proof.reason);
+  if (reason === 'already_settled') return '已确认子线程已结束（already_settled）';
+  if (reason === 'no_code_run' || reason === 'no_runner') {
+    return '已停止子线程（无本地运行进程）';
+  }
+  if (reason === 'already_exited' || reason === 'already_not_running') {
+    return '已停止子线程（进程已退出）';
+  }
+  if (proof.signaled === true) {
+    const sequence = formatProofValue(proof.signalSequence ?? proof.signals ?? proof.signal ?? '');
+    return sequence
+      ? `已停止子线程并验证进程退出（信号 ${sequence}）`
+      : '已停止子线程并验证进程退出（已发送停止信号）';
+  }
+  return '已停止子线程并验证进程退出';
+}
+
+function StopProofDetails({
+  proof,
+  testId,
+  contextLabel
+}: {
+  proof: Record<string, unknown>;
+  testId: string;
+  contextLabel?: string;
+}) {
+  const entries = proofEntries(proof);
+  if (!entries.length) return null;
+  const confirmed = typeof proof.confirmed === 'boolean' ? proof.confirmed : null;
+  const defaultLabel =
+    confirmed === true
+      ? '停止证明 · 已确认'
+      : confirmed === false
+        ? '停止证明 · 未确认'
+        : '停止证明';
+  const label = contextLabel
+    ? `${contextLabel} · ${confirmed === true ? '已确认' : confirmed === false ? '未确认' : '摘要'}`
+    : defaultLabel;
+  return (
+    <div
+      className={`ao-thread-proof${confirmed === false ? ' is-unconfirmed' : ''}`}
+      data-testid={testId}
+      data-confirmed={confirmed === null ? undefined : String(confirmed)}
+    >
+      <strong>{label}</strong>
+      <dl className="ao-thread-proof-list">
+        {entries.map((entry) => (
+          <div key={entry.key}>
+            <dt>{entry.key}</dt>
+            <dd>
+              <code>{entry.value}</code>
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
 export function ChildThreadPanel({
   worker,
   workers,
@@ -101,13 +265,44 @@ export function ChildThreadPanel({
   const events = Array.isArray(currentWorker.events) ? currentWorker.events : [];
   const summary = String(currentWorker.summary || currentWorker.workerSummary || '').trim();
   const log = fallbackLog(currentWorker.log);
+  const workerName = String(currentWorker.agentName || 'Worker').trim() || 'Worker';
+  const normalizedStatus = String(currentWorker.status || '')
+    .trim()
+    .toLowerCase();
+  const canStop = ACTIVE_WORKER_STATUSES.has(normalizedStatus);
+  const stoppedByDispatchId = String(currentWorker.stoppedByDispatchId || '').trim();
+  const existingProof = asRecord(currentWorker.stopProof);
+  const hasExistingProof = Boolean(existingProof && Object.keys(existingProof).length);
+  const workerError = String(currentWorker.error || '').trim();
 
   const [text, setText] = useState('');
   const [mode, setMode] = useState<DeliveryMode>('immediate');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [confirmingStop, setConfirmingStop] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [stopFeedback, setStopFeedback] = useState<StopFeedback | null>(null);
+  const [stopConfirmedLocally, setStopConfirmedLocally] = useState(false);
   const sendingRef = useRef(false);
+  const stoppingRef = useRef(false);
+  const localStopSuccess = stopFeedback?.tone === 'success';
+  const showStopInfo =
+    Boolean(stoppedByDispatchId) ||
+    Boolean(currentWorker.cascadeStopped) ||
+    (hasExistingProof && !localStopSuccess) ||
+    Boolean(currentWorker.cascadeIncomplete) ||
+    Boolean(currentWorker.stopReason) ||
+    (normalizedStatus === 'stopped' && !localStopSuccess) ||
+    Boolean(workerError);
+
+  useEffect(() => {
+    stoppingRef.current = false;
+    setConfirmingStop(false);
+    setStopping(false);
+    setStopFeedback(null);
+    setStopConfirmedLocally(false);
+  }, [currentWorker.id]);
 
   async function submitFollowUp(): Promise<void> {
     const trimmed = text.trim();
@@ -137,6 +332,59 @@ export function ChildThreadPanel({
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     void submitFollowUp();
+  }
+
+  function refreshThreadTranscript(): void {
+    try {
+      const store = useWorkspaceStore.getState();
+      const refresh = store?.refreshTranscript;
+      if (typeof refresh === 'function') {
+        void Promise.resolve(refresh(true)).catch(() => undefined);
+      }
+    } catch {
+      // The stop response already carries the verified state.
+    }
+  }
+
+  async function confirmStop(): Promise<void> {
+    if (stoppingRef.current || !canStop) return;
+    stoppingRef.current = true;
+    setStopping(true);
+    setStopFeedback(null);
+    try {
+      const result = await api.stopDispatch(currentWorker.id);
+      const proof = asRecord(result?.stopProof) || undefined;
+      const failedChildren = parseFailedChildren(result?.failedChildren);
+      const responseCode = textValue(result?.code);
+      const responseError = textValue(result?.error);
+      if (responseError || responseCode || failedChildren.length || proof?.confirmed !== true) {
+        setStopFeedback({
+          tone: 'error',
+          message:
+            responseError || responseCode
+              ? responseCode && responseError
+                ? `停止未确认（${responseCode}）：${responseError}`
+                : `停止未确认：${responseError || responseCode}`
+              : '停止未确认：响应未提供已确认的停止证明',
+          proof,
+          failedChildren
+        });
+      } else {
+        setStopFeedback({
+          tone: 'success',
+          message: stopSuccessMessage(proof),
+          proof
+        });
+        setStopConfirmedLocally(true);
+        setConfirmingStop(false);
+        refreshThreadTranscript();
+      }
+    } catch (err) {
+      setStopFeedback(stopFailureMessage(err));
+    } finally {
+      stoppingRef.current = false;
+      setStopping(false);
+    }
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLElement>): void {
@@ -193,6 +441,126 @@ export function ChildThreadPanel({
           </div>
         </div>
       </header>
+
+      {canStop && !stopConfirmedLocally ? (
+        <div className="ao-thread-stop-controls">
+          {confirmingStop ? (
+            <div className="ao-thread-stop-confirm" role="group" aria-label="确认停止子线程">
+              <span className="ao-thread-stop-prompt">
+                确认停止 {workerName}？将终止当前轮及其子线程。
+              </span>
+              <button
+                type="button"
+                className="ao-thread-stop-confirm-button"
+                data-testid="confirm-stop-thread"
+                aria-label={
+                  stopping ? '停止中…' : `确认停止子线程：${workerName}（${currentWorker.id}）`
+                }
+                aria-busy={stopping || undefined}
+                disabled={stopping}
+                onClick={() => {
+                  void confirmStop();
+                }}
+              >
+                {stopping ? '停止中…' : '确认停止'}
+              </button>
+              <button
+                type="button"
+                className="ao-thread-stop-cancel"
+                data-testid="cancel-stop-thread"
+                disabled={stopping}
+                onClick={() => setConfirmingStop(false)}
+              >
+                取消
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="ao-thread-stop"
+              data-testid="stop-thread-button"
+              aria-label={`停止此子线程：${workerName}（${currentWorker.id}）`}
+              title="停止当前子线程并校验退出证明"
+              onClick={() => {
+                setStopFeedback(null);
+                setConfirmingStop(true);
+              }}
+            >
+              停止此子线程
+            </button>
+          )}
+        </div>
+      ) : null}
+
+      {stopFeedback ? (
+        <div
+          className={`ao-thread-stop-feedback is-${stopFeedback.tone}`}
+          role={stopFeedback.tone === 'error' ? 'alert' : 'status'}
+          data-testid="stop-thread-feedback"
+        >
+          <p>{stopFeedback.message}</p>
+          {stopFeedback.proof ? (
+            <StopProofDetails
+              proof={stopFeedback.proof}
+              testId={stopFeedback.tone === 'error' ? 'stop-error-proof' : 'stop-proof'}
+              contextLabel={stopFeedback.tone === 'error' ? '当前子线程停止证明' : undefined}
+            />
+          ) : null}
+          {stopFeedback.failedChildren?.length ? (
+            <div className="ao-thread-failed-children">
+              <strong>未确认子线程</strong>
+              <ul>
+                {stopFeedback.failedChildren.map((child, index) => (
+                  <li key={`${child.dispatchId || 'failed-child'}-${index}`}>
+                    <div className="ao-thread-failed-child-head">
+                      <code>{child.dispatchId || '未提供 ID'}</code>
+                      {child.status ? <span>状态 {child.status}</span> : null}
+                      {child.code ? <code>{child.code}</code> : null}
+                    </div>
+                    {child.proof ? (
+                      <StopProofDetails
+                        proof={child.proof}
+                        testId={`failed-child-proof-${index}`}
+                      />
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {showStopInfo ? (
+        <div className="ao-thread-stop-info" data-testid="thread-stop-info">
+          {stoppedByDispatchId ? (
+            <p>
+              {currentWorker.cascadeStopped ? '由父线程级联停止' : '由其他线程停止'} · 来源{' '}
+              <code>{stoppedByDispatchId}</code>
+            </p>
+          ) : currentWorker.cascadeStopped ? (
+            <p>随父线程级联停止</p>
+          ) : normalizedStatus === 'stopped' && !localStopSuccess ? (
+            <p>子线程已停止</p>
+          ) : null}
+          {currentWorker.stopReason ? (
+            <p>
+              停止原因 <code>{String(currentWorker.stopReason)}</code>
+            </p>
+          ) : null}
+          {currentWorker.cascadeIncomplete ? (
+            <p className="ao-thread-stop-warning">级联停止未完全确认，请检查子线程状态。</p>
+          ) : null}
+          {existingProof && !localStopSuccess ? (
+            <StopProofDetails proof={existingProof} testId="thread-stop-proof" />
+          ) : null}
+          {workerError ? (
+            <p className="ao-thread-worker-error" role="alert">
+              {workerError}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="ao-thread-lineage">
         <span className="ao-thread-chip is-accent">子 Worker</span>

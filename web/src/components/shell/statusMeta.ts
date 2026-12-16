@@ -11,6 +11,11 @@ export function displayRunTitle(run: RunSummary | null): string {
   return title || '未命名运行';
 }
 
+export function isRunSchedulingPaused(run: RunSummary | null | undefined): boolean {
+  if (!run) return false;
+  return run.status === 'paused' || run.auto === false;
+}
+
 export function runStatusTone(run: RunSummary | null): StatusTone {
   if (!run) return 'idle';
 

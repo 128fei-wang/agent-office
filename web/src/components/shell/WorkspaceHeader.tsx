@@ -6,7 +6,7 @@ import {
   permissionLabel,
   statusLabel
 } from '../../utils/format';
-import { displayRunTitle, runStatusText, runStatusTone } from './statusMeta';
+import { displayRunTitle, isRunSchedulingPaused, runStatusText, runStatusTone } from './statusMeta';
 import './shell.css';
 
 function buildRouteSummary(run: NonNullable<HeaderProps['run']>): string {
@@ -76,20 +76,63 @@ function HostIcon() {
   );
 }
 
+function WorkbenchIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M9 2.5h4.5V7" />
+      <path d="m13.2 2.8-6 6" />
+      <path d="M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3" />
+    </svg>
+  );
+}
+
+function PauseIcon() {
+  return (
+    <svg className="ao-header-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <rect x="4" y="3" width="2.8" height="10" rx="0.8" />
+      <rect x="9.2" y="3" width="2.8" height="10" rx="0.8" />
+    </svg>
+  );
+}
+
+function PlayIcon() {
+  return (
+    <svg className="ao-header-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <path d="M5 3.2c0-.7.8-1.1 1.4-.7l6.7 4.1c.6.4.6 1.2 0 1.6l-6.7 4.1c-.6.4-1.4 0-1.4-.7V3.2Z" />
+    </svg>
+  );
+}
+
 export function WorkspaceHeader(props: HeaderProps) {
   const {
     run,
     loading,
+    pauseBusy = false,
+    unreadCount = 0,
     onToggleSidebar,
     onNewRun,
     onRefresh,
     onOpenMailbox,
     onOpenRemote,
-    onOpenInspector
+    onOpenInspector,
+    onTogglePause
   } = props;
   const title = displayRunTitle(run);
   const tone = runStatusTone(run);
   const runStatus = runStatusText(run);
+  const paused = isRunSchedulingPaused(run);
+  const normalizedUnread = Math.max(0, Math.floor(Number(unreadCount) || 0));
+  const unreadLabel = normalizedUnread > 0 ? `${normalizedUnread} 条未读` : '';
+  const pauseLabel = pauseBusy ? '处理中…' : paused ? '继续调度' : '暂停调度';
   const coordinatorStatus = run?.coordinatorStatus
     ? coordinatorStatusLabel(run.coordinatorStatus)
     : '';
@@ -153,6 +196,15 @@ export function WorkspaceHeader(props: HeaderProps) {
       </div>
 
       <div className="ao-header-actions">
+        <a
+          className="ao-header-button ao-header-workbench"
+          href="/workbench.html"
+          title="打开 Workbench"
+          aria-label="打开 Workbench"
+        >
+          <WorkbenchIcon />
+          <span className="ao-header-button-label">Workbench</span>
+        </a>
         {onOpenInspector ? (
           <button
             className="ao-header-button ao-header-inspector-toggle"
@@ -167,14 +219,23 @@ export function WorkspaceHeader(props: HeaderProps) {
         ) : null}
         {onOpenMailbox ? (
           <button
-            className="ao-header-button ao-header-utility"
+            className="ao-header-button ao-header-utility ao-header-mailbox"
             type="button"
             onClick={onOpenMailbox}
             aria-label="邮箱、线程与多 Run"
-            title="邮箱、线程与多 Run"
+            title={unreadLabel ? `邮箱、线程与多 Run · ${unreadLabel}` : '邮箱、线程与多 Run'}
           >
             <MailIcon />
             <span className="ao-header-button-label">邮箱</span>
+            {normalizedUnread > 0 ? (
+              <span
+                className="ao-header-unread"
+                data-testid="mailbox-unread-badge"
+                aria-hidden="true"
+              >
+                {normalizedUnread > 99 ? '99+' : normalizedUnread}
+              </span>
+            ) : null}
           </button>
         ) : null}
         {onOpenRemote ? (
@@ -187,6 +248,26 @@ export function WorkspaceHeader(props: HeaderProps) {
           >
             <HostIcon />
             <span className="ao-header-button-label">主机</span>
+          </button>
+        ) : null}
+        {run && onTogglePause ? (
+          <button
+            className={`ao-header-button ao-header-pause${paused ? ' is-paused' : ''}`}
+            type="button"
+            onClick={onTogglePause}
+            disabled={pauseBusy}
+            aria-busy={pauseBusy || undefined}
+            aria-label={pauseLabel}
+            title={pauseBusy ? '正在切换调度状态' : paused ? '继续协调者调度' : '暂停协调者调度'}
+          >
+            {pauseBusy ? (
+              <span className="ao-spinner" aria-hidden="true" />
+            ) : paused ? (
+              <PlayIcon />
+            ) : (
+              <PauseIcon />
+            )}
+            <span className="ao-header-button-label">{pauseLabel}</span>
           </button>
         ) : null}
         <button

@@ -115,6 +115,236 @@
   color: var(--ao-accent);
 }
 
+.ao-thread-stop-controls {
+  min-width: 0;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.ao-thread-stop,
+.ao-thread-stop-confirm-button,
+.ao-thread-stop-cancel {
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--ao-space-1) var(--ao-space-3);
+  border-radius: var(--ao-radius-sm);
+  font-size: var(--ao-text-xs);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.ao-thread-stop {
+  border: 1px solid var(--ao-danger);
+  background: var(--ao-danger-soft);
+  color: var(--ao-danger);
+}
+
+.ao-thread-stop:hover:not(:disabled) {
+  background: var(--ao-danger);
+  color: var(--ao-surface);
+}
+
+.ao-thread-stop-confirm {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ao-space-2);
+  padding: var(--ao-space-2) var(--ao-space-3);
+  border: 1px solid var(--ao-danger);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-danger-soft);
+}
+
+.ao-thread-stop-prompt {
+  min-width: 0;
+  flex: 1 1 180px;
+  color: var(--ao-text);
+  font-size: var(--ao-text-xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ao-thread-stop-confirm-button {
+  flex: none;
+  border: 1px solid var(--ao-danger);
+  background: var(--ao-danger);
+  color: var(--ao-surface);
+}
+
+.ao-thread-stop-confirm-button:hover:not(:disabled) {
+  border-color: var(--ao-text);
+  background: var(--ao-text);
+  color: var(--ao-bg);
+}
+
+.ao-thread-stop-cancel {
+  flex: none;
+  border: 1px solid var(--ao-border);
+  background: var(--ao-surface);
+  color: var(--ao-text-2);
+}
+
+.ao-thread-stop-cancel:hover:not(:disabled) {
+  background: var(--ao-hover);
+  color: var(--ao-text);
+}
+
+.ao-thread-stop-feedback {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-2);
+  padding: var(--ao-space-2) var(--ao-space-3);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  font-size: var(--ao-text-xs);
+  line-height: 1.5;
+}
+
+.ao-thread-stop-feedback > p {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ao-thread-stop-feedback.is-success {
+  background: var(--ao-success-soft);
+  color: var(--ao-success);
+}
+
+.ao-thread-stop-feedback.is-error {
+  background: var(--ao-danger-soft);
+  color: var(--ao-danger);
+}
+
+.ao-thread-stop-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-2);
+  padding: var(--ao-space-2) var(--ao-space-3);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface-muted);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-xs);
+  line-height: 1.5;
+}
+
+.ao-thread-stop-info p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ao-thread-stop-info code {
+  color: var(--ao-text-2);
+  font-family: var(--ao-font-mono);
+  font-size: var(--ao-text-xs);
+  overflow-wrap: anywhere;
+}
+
+.ao-thread-stop-warning,
+.ao-thread-worker-error {
+  color: var(--ao-danger);
+  font-weight: 600;
+}
+
+.ao-thread-proof {
+  min-width: 0;
+  padding: var(--ao-space-2);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  color: var(--ao-text-2);
+}
+
+.ao-thread-proof > strong {
+  display: block;
+  margin-bottom: var(--ao-space-1);
+  color: var(--ao-success);
+  font-size: var(--ao-text-xs);
+}
+
+.ao-thread-proof.is-unconfirmed > strong {
+  color: var(--ao-danger);
+}
+
+.ao-thread-proof-list {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--ao-space-1) var(--ao-space-2);
+  margin: 0;
+}
+
+.ao-thread-proof-list > div {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--ao-space-1);
+}
+
+.ao-thread-proof-list dt {
+  flex: none;
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+}
+
+.ao-thread-proof-list dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ao-thread-proof-list code {
+  color: var(--ao-text-2);
+  font-family: var(--ao-font-mono);
+  font-size: var(--ao-text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ao-thread-failed-children {
+  min-width: 0;
+  color: var(--ao-danger);
+  font-size: var(--ao-text-xs);
+}
+
+.ao-thread-failed-children > strong {
+  display: block;
+  margin-bottom: var(--ao-space-1);
+}
+
+.ao-thread-failed-children ul {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ao-thread-failed-children li {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-1);
+}
+
+.ao-thread-failed-child-head {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--ao-space-2);
+  overflow-wrap: anywhere;
+}
+
 .ao-thread-lineage {
   color: var(--ao-muted);
   font-size: var(--ao-text-xs);
@@ -378,6 +608,27 @@
 @media (max-width: 640px) {
   .ao-thread-panel {
     padding: var(--ao-space-3);
+  }
+
+  .ao-thread-close,
+  .ao-thread-mode {
+    min-height: 40px;
+  }
+
+  .ao-thread-stop,
+  .ao-thread-stop-confirm-button,
+  .ao-thread-stop-cancel,
+  .ao-thread-send {
+    min-height: 44px;
+  }
+
+  .ao-thread-stop-controls .ao-thread-stop {
+    width: 100%;
+  }
+
+  .ao-thread-stop-confirm-button,
+  .ao-thread-stop-cancel {
+    flex: 1 1 120px;
   }
 
   .ao-thread-followup-foot {

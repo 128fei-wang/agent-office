@@ -1,7 +1,15 @@
 import { create } from 'zustand';
 import { api, type CreateRunPayload, type SendMessagePayload } from '../api/client';
-import type { AgentOption, ProviderInfo, RunSummary, Transcript, Workspace } from '../api/types';
+import type {
+  AgentOption,
+  MessagePriority,
+  ProviderInfo,
+  RunSummary,
+  Transcript,
+  Workspace
+} from '../api/types';
 import type { ComposerSendInput, CreateRunInput } from '../components/contracts';
+import { isRunSchedulingPaused } from '../components/shell/statusMeta';
 import { createRequestId, errorMessage, statusLabel } from '../utils/format';
 
 export interface WorkspaceState {
@@ -20,17 +28,25 @@ export interface WorkspaceState {
   composerNotice: string;
   creating: boolean;
   createError: string;
+  unreadCount: number;
+  switchingPause: boolean;
+  pausingRunId: string;
   lastUpdatedAt: number;
   init: () => Promise<void>;
   refreshRuns: () => Promise<void>;
   refreshTranscript: (force?: boolean) => Promise<void>;
+  refreshUnread: () => Promise<void>;
   refreshAll: () => Promise<void>;
   selectRun: (runId: string) => Promise<void>;
+  toggleRunPaused: (runId: string) => Promise<void>;
   sendMessage: (input: ComposerSendInput) => Promise<void>;
   resolveGate: (gateId: string, resolution: string) => Promise<void>;
   createRun: (input: CreateRunInput) => Promise<RunSummary>;
   clearCreateError: () => void;
 }
+
+const MESSAGE_PRIORITIES = new Set<MessagePriority>(['low', 'normal', 'high', 'urgent']);
+let unreadRequestSeq = 0;
 
 function readInitialRunId(): string {
   try {
@@ -82,12 +98,36 @@ function buildCreateRunPayload(input: CreateRunInput): CreateRunPayload {
   return payload;
 }
 
-function buildSendPayload(input: ComposerSendInput): SendMessagePayload {
+function normalizeMessagePriority(value: unknown): MessagePriority {
+  const normalized = String(value || '')
+    .trim()
+    .toLowerCase() as MessagePriority;
+  return MESSAGE_PRIORITIES.has(normalized) ? normalized : 'normal';
+}
+
+function normalizeUnreadCount(value: unknown): number {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 0;
+  return Math.floor(numeric);
+}
+
+function runAdvertisesUnread(run: RunSummary | null | undefined): boolean {
+  return Boolean(run && Object.prototype.hasOwnProperty.call(run, 'unreadCount'));
+}
+
+function hasUnreadCapability(state: WorkspaceState, runId: string): boolean {
+  const transcriptRun = state.transcript?.run?.id === runId ? state.transcript.run : null;
+  if (runAdvertisesUnread(transcriptRun)) return true;
+  return runAdvertisesUnread(state.runs.find((row) => row.id === runId));
+}
+
+export function buildSendPayload(input: ComposerSendInput): SendMessagePayload {
   const target = (input.target || 'coordinator').trim() || 'coordinator';
   const payload: SendMessagePayload = {
     text: input.text,
     target,
     mode: input.mode || 'immediate',
+    priority: normalizeMessagePriority(input.priority),
     requestId: createRequestId('web')
   };
   if (target !== 'coordinator') payload.dispatchId = target;
@@ -127,13 +167,19 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   composerNotice: '',
   creating: false,
   createError: '',
+  unreadCount: 0,
+  switchingPause: false,
+  pausingRunId: '',
   lastUpdatedAt: 0,
 
   init: async () => {
+    unreadRequestSeq += 1;
+    set({ unreadCount: 0 });
     await get().refreshRuns();
     const state = get();
     if (!state.selectedRunId && state.runs.length) {
-      set({ selectedRunId: state.runs[0].id });
+      unreadRequestSeq += 1;
+      set({ selectedRunId: state.runs[0].id, unreadCount: 0 });
       writeRunId(state.runs[0].id);
     }
     if (!state.metaLoaded) {
@@ -149,7 +195,19 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
         metaLoaded: true
       });
     }
-    if (get().selectedRunId) await get().refreshTranscript(true);
+    if (get().selectedRunId) {
+      const runId = get().selectedRunId;
+      let startedUnread = false;
+      if (hasUnreadCapability(get(), runId)) {
+        startedUnread = true;
+        void get().refreshUnread();
+      }
+      await get().refreshTranscript(true);
+      if (!startedUnread && hasUnreadCapability(get(), runId)) {
+        // Older/mock bridges omit unreadCount from run summaries and may not expose /mailbox.
+        void get().refreshUnread();
+      }
+    }
   },
 
   refreshRuns: async () => {
@@ -182,8 +240,29 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     }
   },
 
+  refreshUnread: async () => {
+    const runId = get().selectedRunId;
+    if (!runId) {
+      if (get().unreadCount !== 0) set({ unreadCount: 0 });
+      return;
+    }
+    const seq = ++unreadRequestSeq;
+    try {
+      const data = await api.getMailbox(runId);
+      if (seq !== unreadRequestSeq || get().selectedRunId !== runId) return;
+      set({ unreadCount: normalizeUnreadCount(data?.unreadCount) });
+    } catch {
+      // Unread badges are best effort and must not replace the workspace error state.
+    }
+  },
+
   refreshAll: async () => {
-    await Promise.all([get().refreshRuns(), get().refreshTranscript()]);
+    const state = get();
+    const tasks: Array<Promise<void>> = [state.refreshRuns(), state.refreshTranscript()];
+    if (state.selectedRunId && hasUnreadCapability(state, state.selectedRunId)) {
+      tasks.push(state.refreshUnread());
+    }
+    await Promise.all(tasks);
   },
 
   selectRun: async (runId: string) => {
@@ -195,9 +274,55 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       set({ error: `切换运行失败：${errorMessage(err)}` });
       return;
     }
+    unreadRequestSeq += 1;
     writeRunId(runId);
-    set({ selectedRunId: runId, transcript: null, error: '' });
+    set({ selectedRunId: runId, transcript: null, error: '', unreadCount: 0 });
+    let startedUnread = false;
+    if (hasUnreadCapability(get(), runId)) {
+      startedUnread = true;
+      void get().refreshUnread();
+    }
     await get().refreshTranscript(true);
+    if (!startedUnread && hasUnreadCapability(get(), runId)) {
+      void get().refreshUnread();
+    }
+  },
+
+  toggleRunPaused: async (runId: string) => {
+    if (!runId || get().switchingPause) return;
+    const state = get();
+    const current =
+      (state.transcript?.run?.id === runId ? state.transcript.run : null) ||
+      state.runs.find((row) => row.id === runId) ||
+      null;
+    if (!current) return;
+    const shouldResume = isRunSchedulingPaused(current);
+    set({ switchingPause: true, pausingRunId: runId, error: '' });
+    let succeeded = false;
+    try {
+      const data = shouldResume ? await api.startRun(runId) : await api.pauseRun(runId);
+      const updated = data?.run;
+      if (updated?.id) {
+        set((latest) => ({
+          runs: latest.runs.map((row) => (row.id === updated.id ? { ...row, ...updated } : row)),
+          transcript:
+            latest.transcript?.run?.id === updated.id
+              ? { ...latest.transcript, run: { ...latest.transcript.run, ...updated } }
+              : latest.transcript,
+          error: ''
+        }));
+      }
+      succeeded = true;
+    } catch (err) {
+      set({
+        error: `${shouldResume ? '继续调度' : '暂停调度'}失败：${errorMessage(err)}`
+      });
+    } finally {
+      set({ switchingPause: false, pausingRunId: '' });
+    }
+    if (succeeded) {
+      void Promise.all([get().refreshTranscript(true), get().refreshRuns()]);
+    }
   },
 
   sendMessage: async (input: ComposerSendInput) => {
@@ -231,14 +356,24 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       const data = await api.createRun(buildCreateRunPayload(input));
       const run = data.run;
       await api.useRun(run.id).catch(() => undefined);
+      unreadRequestSeq += 1;
       set((state) => ({
         runs: [run, ...state.runs.filter((row) => row.id !== run.id)],
         selectedRunId: run.id,
         transcript: null,
-        error: ''
+        error: '',
+        unreadCount: 0
       }));
       writeRunId(run.id);
+      let startedUnread = false;
+      if (hasUnreadCapability(get(), run.id)) {
+        startedUnread = true;
+        void get().refreshUnread();
+      }
       await Promise.all([get().refreshRuns(), get().refreshTranscript(true)]);
+      if (!startedUnread && hasUnreadCapability(get(), run.id)) {
+        void get().refreshUnread();
+      }
       return run;
     } catch (err) {
       set({ createError: errorMessage(err) });

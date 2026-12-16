@@ -84,7 +84,8 @@ describe('Composer', () => {
       expect(onSend).toHaveBeenNthCalledWith(1, {
         text: '整理下一步计划',
         target: 'coordinator',
-        mode: 'queue'
+        mode: 'queue',
+        priority: 'normal'
       });
     });
     await waitFor(() => expect(input).toHaveValue(''));
@@ -99,7 +100,8 @@ describe('Composer', () => {
       expect(onSend).toHaveBeenNthCalledWith(2, {
         text: '停止并改用方案 B',
         target: 'dispatch-abcdef123456',
-        mode: 'interrupt'
+        mode: 'interrupt',
+        priority: 'normal'
       });
     });
   });
@@ -126,6 +128,7 @@ describe('Composer', () => {
         text: '用新模型继续',
         target: 'coordinator',
         mode: 'immediate',
+        priority: 'normal',
         providerId: 'openai',
         model: 'gpt-5.1',
         effort: 'xhigh'
@@ -196,6 +199,7 @@ describe('Composer', () => {
     expect(sendButton).toHaveAttribute('aria-busy', 'true');
     expect(input).toBeDisabled();
     expect(screen.getByTestId('composer-target')).toBeDisabled();
+    expect(screen.getByTestId('composer-priority')).toBeDisabled();
 
     await act(async () => {
       resolveSend?.();
@@ -216,6 +220,7 @@ describe('Composer', () => {
     expect(sendButton).toHaveAttribute('aria-busy', 'true');
     expect(screen.getByTestId('composer-input')).toBeDisabled();
     expect(screen.getByTestId('composer-target')).toBeDisabled();
+    expect(screen.getByTestId('composer-priority')).toBeDisabled();
     expect(screen.getByTestId('composer-provider')).toBeDisabled();
     expect(screen.getByTestId('composer-model')).toBeDisabled();
     expect(screen.getByTestId('composer-effort')).toBeDisabled();
@@ -237,7 +242,12 @@ describe('Composer', () => {
     fireEvent.keyDown(input, { key: 'Enter', metaKey: true });
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
     expect(onSend).toHaveBeenLastCalledWith(
-      expect.objectContaining({ text: 'Mac 快捷键发送', target: 'coordinator', mode: 'immediate' })
+      expect.objectContaining({
+        text: 'Mac 快捷键发送',
+        target: 'coordinator',
+        mode: 'immediate',
+        priority: 'normal'
+      })
     );
   });
 
@@ -257,8 +267,86 @@ describe('Composer', () => {
       expect(onSend).toHaveBeenCalledWith({
         text: '回到协调者',
         target: 'coordinator',
-        mode: 'immediate'
+        mode: 'immediate',
+        priority: 'normal'
       });
     });
+  });
+
+  it('默认选择普通优先级并把 normal 放进发送 payload', async () => {
+    const { onSend } = setup();
+    const priority = screen.getByTestId('composer-priority') as HTMLSelectElement;
+
+    expect(priority).toHaveValue('normal');
+    expect(Array.from(priority.options).map((option) => option.textContent)).toEqual([
+      '低',
+      '普通',
+      '高',
+      '紧急'
+    ]);
+
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '默认优先级' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalledWith({
+        text: '默认优先级',
+        target: 'coordinator',
+        mode: 'immediate',
+        priority: 'normal'
+      });
+    });
+  });
+
+  it('选择紧急优先级后传递 urgent，并在发送中禁用、成功后保持选择', async () => {
+    let resolveSend: (() => void) | undefined;
+    const onSend = vi.fn(
+      (_input: ComposerSendInput) =>
+        new Promise<void>((resolve) => {
+          resolveSend = resolve;
+        })
+    );
+    setup({ onSend });
+    const priority = screen.getByTestId('composer-priority') as HTMLSelectElement;
+    const input = screen.getByTestId('composer-input');
+
+    fireEvent.change(priority, { target: { value: 'urgent' } });
+    fireEvent.change(input, { target: { value: '立即处理' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    expect(onSend).toHaveBeenCalledWith({
+      text: '立即处理',
+      target: 'coordinator',
+      mode: 'immediate',
+      priority: 'urgent'
+    });
+    expect(priority).toBeDisabled();
+    expect(priority).toHaveValue('urgent');
+
+    await act(async () => {
+      resolveSend?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByTestId('composer-send')).toHaveTextContent('发送'));
+    expect(priority).toBeEnabled();
+    expect(priority).toHaveValue('urgent');
+  });
+
+  it('发送失败后保留优先级选择以便重试', async () => {
+    const onSend = vi
+      .fn(async (_input: ComposerSendInput) => undefined)
+      .mockRejectedValueOnce(new Error('发送失败'));
+    setup({ onSend });
+    const priority = screen.getByTestId('composer-priority') as HTMLSelectElement;
+    const input = screen.getByTestId('composer-input');
+
+    fireEvent.change(priority, { target: { value: 'urgent' } });
+    fireEvent.change(input, { target: { value: '需要重试的紧急消息' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => expect(screen.getByTestId('composer-send')).toHaveTextContent('发送'));
+    expect(priority).toHaveValue('urgent');
+    expect(priority).toBeEnabled();
+    expect(input).toHaveValue('需要重试的紧急消息');
   });
 });
