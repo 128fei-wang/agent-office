@@ -38,6 +38,10 @@ def call(url, run_id, token, action, payload):
 def _add_dispatch_options(p):
     p.add_argument("--agent-name", default="")
     p.add_argument("--agent-cmd", default="")
+    p.add_argument("--environment", "--env", dest="environment", default="",
+                   help="target host environment/name; equivalent to --on")
+    p.add_argument("--on", "--host", dest="on", default="",
+                   help="target paired host id/name/environment; defaults to local")
     p.add_argument("--permission-mode", default="",
                    choices=("supervised", "auto-edits", "auto", "full"),
                    help="worker permission mode; it must be present in the "
@@ -65,6 +69,12 @@ def _add_dispatch_options(p):
     p.add_argument("--reuse-from-code-run", default="")
     p.add_argument("--parent-dispatch", default="")
     p.add_argument("--parent-worktree", default="")
+    p.add_argument("--keep-open", action="store_true",
+                   help="retain the worker and suppress automatic release")
+    p.add_argument("--auto-release-at", default="",
+                   help="absolute ISO-8601 auto-release time")
+    p.add_argument("--auto-release-seconds", type=int, default=None,
+                   help="auto-release delay after terminal state; 0 disables")
     p.add_argument("--test-command", default="")
 
 
@@ -72,6 +82,32 @@ def _add_source_option(p):
     p.add_argument(
         "--from", "--source", dest="source", default=argparse.SUPPRESS,
         help="caller handle or audit source recorded with this request")
+
+
+def _add_mailbox_filters(p):
+    p.add_argument("--thread", "--thread-id", dest="thread_id", default="",
+                   help="filter messages by thread id")
+    p.add_argument("--unread", action="store_true",
+                   help="only return unread mailbox messages")
+    p.add_argument("--target", default="",
+                   help="filter by coordinator or dispatch id")
+    p.add_argument(
+        "--priority", default="",
+        choices=("", "low", "normal", "high", "urgent"),
+        help="filter or send with a priority")
+
+
+def _mailbox_filters(args):
+    payload = {
+        "threadId": getattr(args, "thread_id", ""),
+        "target": getattr(args, "target", ""),
+        "priority": getattr(args, "priority", ""),
+    }
+    if getattr(args, "unread", False):
+        payload["unread"] = True
+    if getattr(args, "status", ""):
+        payload["status"] = args.status
+    return payload
 
 
 def _add_run_target(p, removed=False):
@@ -115,7 +151,12 @@ def _optional_dispatch_fields(args):
             ("reuse_from_code_run", "reuseFromCodeRunId"),
             ("parent_dispatch", "parentDispatchId"),
             ("parent_worktree", "parentWorktree"),
+            ("auto_release_at", "autoReleaseAt"),
             ("test_command", "testCommand")):
+        value = getattr(args, arg, "")
+        if value:
+            payload[key] = value
+    for arg, key in (("environment", "environment"), ("on", "on")):
         value = getattr(args, arg, "")
         if value:
             payload[key] = value
@@ -123,8 +164,12 @@ def _optional_dispatch_fields(args):
         payload["readinessTimeout"] = args.readiness_timeout
     if getattr(args, "handoff_token_budget", None) is not None:
         payload["handoffTokenBudget"] = args.handoff_token_budget
+    if getattr(args, "auto_release_seconds", None) is not None:
+        payload["autoReleaseSeconds"] = args.auto_release_seconds
     if getattr(args, "reuse_worktree", False):
         payload["reuseWorktree"] = True
+    if getattr(args, "keep_open", False):
+        payload["keepOpen"] = True
     return payload
 
 
@@ -141,6 +186,14 @@ def _parse_task_ids(raw):
             raise SystemExit("--tasks JSON must be an array")
         return [str(item).strip() for item in parsed if str(item).strip()]
     return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def _looks_like_route(value):
+    text = str(value or "").strip()
+    lowered = text.lower()
+    return bool(
+        text.startswith("@") or lowered in ("all", "idle") or
+        lowered.startswith(("agent:", "worktree:")))
 
 
 def main():
@@ -174,6 +227,10 @@ def main():
     p.add_argument("--handoff-token-budget", type=int, default=None)
     p.add_argument("--parent", default="",
                    help="parent task id in the same run")
+    p.add_argument("--auto-release-at", default=None,
+                   help="task default absolute auto-release time")
+    p.add_argument("--auto-release-seconds", type=int, default=None,
+                   help="task default release delay after terminal state")
     _add_source_option(p)
 
     p = sub.add_parser("task-cancel")
@@ -192,6 +249,9 @@ def main():
     p.add_argument("--result", default=None)
     p.add_argument("--note", default=None)
     p.add_argument("--dispatch", default="")
+    p.add_argument("--auto-release-at", default=None)
+    p.add_argument("--auto-release-seconds", type=int, default=None)
+    p.add_argument("--no-auto-release", action="store_true")
     _add_source_option(p)
 
     p = sub.add_parser("request-show")
@@ -234,10 +294,37 @@ def main():
     p.add_argument("--coordinator-model", default="")
     p.add_argument("--coordinator-effort", default="")
     p.add_argument("--handoff-token-budget", type=int, default=None)
+    p.add_argument("--auto-release-at", default=None)
+    p.add_argument("--auto-release-seconds", type=int, default=None)
+    p.add_argument("--no-auto-release", action="store_true")
     _add_source_option(p)
     p = sub.add_parser("state")
     _add_source_option(p)
     p = sub.add_parser("inbox")
+    _add_mailbox_filters(p)
+    p.add_argument("--status", default="",
+                   choices=("", "queued", "delivering", "delivered",
+                            "cancelled", "failed"))
+    _add_source_option(p)
+
+    p = sub.add_parser("mailbox",
+                       help="query the persisted Run mailbox by thread/unread")
+    _add_mailbox_filters(p)
+    p.add_argument("--status", default="",
+                   choices=("", "queued", "delivering", "delivered",
+                            "cancelled", "failed"))
+    _add_source_option(p)
+
+    p = sub.add_parser("mark-read",
+                       help="mark one message, a thread, or the whole mailbox read")
+    p.add_argument("message_id", nargs="?", default="",
+                   help="message id (same as --message)")
+    p.add_argument("--message", "--id", dest="message", default="",
+                   help="mark one message read")
+    p.add_argument("--thread", "--thread-id", dest="thread", default="",
+                   help="mark every message in a thread read")
+    p.add_argument("--all", action="store_true",
+                   help="mark every message in this Run read")
     _add_source_option(p)
 
     p = sub.add_parser("gate-create")
@@ -291,6 +378,90 @@ def main():
     p.add_argument("--project-mode", choices=("git", "folder"), default="git")
     _add_source_option(p)
 
+    p = sub.add_parser(
+        "host", help="pair, inspect and configure local/remote execution hosts")
+    host_sub = p.add_subparsers(dest="host_command", required=True)
+    h = host_sub.add_parser("list", help="list local and paired hosts")
+    _add_source_option(h)
+    h = host_sub.add_parser("show", help="show one host and its project setups")
+    h.add_argument("--host", "--on", "--environment", dest="host", required=True)
+    _add_source_option(h)
+    h = host_sub.add_parser(
+        "config", help="enable/disable the pairing server or configure transports")
+    h.add_argument("--enable", action="store_true")
+    h.add_argument("--disable", action="store_true")
+    h.add_argument("--name", default="")
+    h.add_argument("--environment", default="")
+    h.add_argument("--transport",
+                   choices=("lan", "tailscale", "ssh"), default="")
+    h.add_argument("--endpoint", default="")
+    h.add_argument("--ssh-command", default="",
+                   help="command argv/string; token is passed on stdin, never argv")
+    h.add_argument("--timeout", type=float, default=None)
+    _add_source_option(h)
+    h = host_sub.add_parser(
+        "pairing-code", help="issue a single-use pairing code and QR payload")
+    h.add_argument("--scope", "--scopes", dest="scopes", default="",
+                   help="comma-separated allowed scopes: read,supervised,full")
+    h.add_argument("--ttl", "--expires-in", dest="ttl", type=float, default=None)
+    h.add_argument("--transport",
+                   choices=("lan", "tailscale", "ssh"), default="")
+    h.add_argument("--endpoint", default="")
+    h.add_argument("--ssh-command", default="")
+    _add_source_option(h)
+    h = host_sub.add_parser(
+        "pair", help="claim a pairing code/QR payload and request device approval")
+    h.add_argument("--uri", "--qr-payload", "--pairing-uri", dest="uri",
+                   default="")
+    h.add_argument("--code", default="")
+    h.add_argument("--host-id", default="")
+    h.add_argument("--host-name", default="")
+    h.add_argument("--endpoint", default="")
+    h.add_argument("--transport",
+                   choices=("lan", "tailscale", "ssh"), default="")
+    h.add_argument("--ssh-command", default="")
+    h.add_argument("--name", default="", help="local device name")
+    h.add_argument("--scope", default="supervised",
+                   choices=("read", "supervised", "full"))
+    _add_source_option(h)
+    h = host_sub.add_parser(
+        "pair-status", help="poll approval and exchange the 30-day session")
+    h.add_argument("--id", "--pairing", dest="pairing_id", required=True)
+    _add_source_option(h)
+    h = host_sub.add_parser("devices", help="list pending/approved/revoked devices")
+    _add_source_option(h)
+    h = host_sub.add_parser("approve", help="approve a pending paired device")
+    h.add_argument("--device", required=True)
+    h.add_argument("--scope", default="",
+                   choices=("", "read", "supervised", "full"))
+    _add_source_option(h)
+    h = host_sub.add_parser("revoke", help="revoke a device and its sessions")
+    h.add_argument("--device", required=True)
+    h.add_argument("--reason", default="")
+    _add_source_option(h)
+    h = host_sub.add_parser("remove", help="forget a paired remote host locally")
+    h.add_argument("--host", required=True)
+    _add_source_option(h)
+
+    p = sub.add_parser(
+        "project", help="configure per-host project setup commands")
+    project_sub = p.add_subparsers(dest="project_command", required=True)
+    pr = project_sub.add_parser("setups", help="list host-specific project setups")
+    pr.add_argument("--project", default="")
+    pr.add_argument("--host", default="")
+    _add_source_option(pr)
+    pr = project_sub.add_parser("setup", help="set a host-specific project setup")
+    pr.add_argument("--project", required=True)
+    pr.add_argument("--host", "--on", "--environment", dest="host",
+                    required=True)
+    pr.add_argument("--command", "--setup-command", dest="setup_command",
+                    required=True)
+    pr.add_argument("--mode", "--setup-mode", dest="mode", default="run",
+                    choices=("run", "inherit", "skip"))
+    pr.add_argument("--path", default="",
+                    help="project path on the target host (defaults to local path)")
+    _add_source_option(pr)
+
     p = sub.add_parser("accept")
     p.add_argument("--task", required=True)
     p.add_argument("--dispatch", default="")
@@ -306,7 +477,41 @@ def main():
     p.add_argument("--dispatch", required=True)
     _add_source_option(p)
 
-    p = sub.add_parser("worker-list")
+    p = sub.add_parser("worker-release", aliases=["release"],
+                       help="release a settled worker and safely clean its worktree")
+    p.add_argument("--dispatch", required=True)
+    p.add_argument("--reason", default="")
+    _add_source_option(p)
+
+    p = sub.add_parser("worker-abandon", aliases=["abandon"],
+                       help="fence a worker without claiming its process stopped")
+    p.add_argument("--dispatch", required=True)
+    p.add_argument("--reason", default="")
+    _add_source_option(p)
+
+    p = sub.add_parser("worker-keep-open", aliases=["keep-open"],
+                       help="enable/disable keep-open and adjust auto release")
+    p.add_argument("--dispatch", required=True)
+    p.add_argument("--off", action="store_true",
+                   help="disable keep-open and allow auto release")
+    p.add_argument("--auto-release-at", default=None)
+    p.add_argument("--auto-release-seconds", type=int, default=None)
+    _add_source_option(p)
+
+    p = sub.add_parser("worker-list",
+                       help="list workers, resources and helper manifests")
+    p.add_argument("--include-remote", action="store_true",
+                   help="include paired-host dispatches (default: true)")
+    p.add_argument("--state", default="",
+                   choices=("", "active", "reclaimable", "retained",
+                            "release_unknown", "release_failed", "released"))
+    _add_source_option(p)
+
+    p = sub.add_parser("resources", help="alias for worker-list resource ledger")
+    p.add_argument("--include-remote", action="store_true")
+    p.add_argument("--state", default="",
+                   choices=("", "active", "reclaimable", "retained",
+                            "release_unknown", "release_failed", "released"))
     _add_source_option(p)
 
     p = sub.add_parser("worker-show")
@@ -323,7 +528,11 @@ def main():
     p.add_argument("--dispatch", "--to", dest="dispatch", default="",
                    help="worker dispatch id, or use --target coordinator")
     p.add_argument("--target", default="",
-                   help="coordinator or a dispatch id (defaults to --dispatch)")
+                   help="coordinator, dispatch id, or @all/@idle/@agent:<name>/"
+                        "@worktree:<branch-or-path>")
+    p.add_argument("--route", default="",
+                   help="@all, @idle, @agent:<name>, @worktree:<branch-or-path>, "
+                        "or a route JSON object")
     p.add_argument("--text", "--body", dest="text", required=True)
     p.add_argument("--mode", choices=("queue", "immediate", "interrupt"),
                    default="",
@@ -332,6 +541,14 @@ def main():
                         "boundary; interrupt stops and redispatches")
     p.add_argument("--interrupt", action="store_true",
                    help="legacy alias for --mode interrupt")
+    p.add_argument("--priority", default="",
+                   choices=("", "low", "normal", "high", "urgent"),
+                   help="message priority; higher priority is delivered first")
+    p.add_argument("--thread", "--thread-id", dest="thread_id", default="",
+                   help="attach the message to an existing thread id")
+    p.add_argument("--parent", "--parent-message",
+                   dest="parent_message", default="",
+                   help="reply to a message; inherits its thread when needed")
     p.add_argument("--provider", "--provider-id", dest="provider_id", default="")
     p.add_argument("--model", default="")
     p.add_argument("--effort", default="")
@@ -342,6 +559,13 @@ def main():
                        help="list persisted queue messages for the run")
     p.add_argument("--target", default="",
                    help="coordinator or dispatch id")
+    p.add_argument("--thread", "--thread-id", dest="thread_id", default="",
+                   help="filter messages by thread id")
+    p.add_argument("--unread", action="store_true",
+                   help="only return unread messages")
+    p.add_argument("--priority", default="",
+                   choices=("", "low", "normal", "high", "urgent"),
+                   help="filter by message priority")
     p.add_argument("--status", default="",
                    choices=("", "queued", "delivering", "delivered",
                             "cancelled", "failed"))
@@ -400,6 +624,22 @@ def main():
     cmd = args.command
     if cmd == "run":
         cmd = "run-" + args.run_command
+    elif cmd == "host":
+        cmd = "host-" + {
+            "list": "list",
+            "show": "show",
+            "config": "config",
+            "pair": "pair",
+            "pair-status": "pair-status",
+            "pairing-code": "pairing-code",
+            "devices": "device-list",
+            "approve": "device-approve",
+            "revoke": "device-revoke",
+            "remove": "remove",
+        }[args.host_command]
+    elif cmd == "project":
+        cmd = "project-setup-" + (
+            "list" if args.project_command == "setups" else "set")
     explicit_run = args.run or ""
     target_run = (getattr(args, "run_id", "") or
                   getattr(args, "target_run", "") or "")
@@ -407,8 +647,12 @@ def main():
         target_run = explicit_run
     if cmd == "run-show" and not target_run:
         target_run = explicit_run or _resolve_current_run(args)
-    if cmd in ("run-list", "run-current", "run-use",
-               "run-show", "run-remove"):
+    if cmd in (
+            "run-list", "run-current", "run-use", "run-show", "run-remove",
+            "host-list", "host-show", "host-config", "host-pair",
+            "host-pair-status", "host-pairing-code", "host-device-list",
+            "host-device-approve", "host-device-revoke", "host-remove",
+            "project-setup-list", "project-setup-set"):
         scope_run = explicit_run or "_"
     else:
         scope_run = explicit_run
@@ -419,7 +663,92 @@ def main():
     if cmd in ("run-use", "run-show", "run-remove") and not target_run:
         raise SystemExit("run id is required (positional or --id)")
 
-    if cmd == "task-add":
+    if cmd.startswith("host-"):
+        action = cmd
+        if cmd == "host-list":
+            payload = {}
+        elif cmd == "host-show":
+            payload = {"hostId": args.host}
+        elif cmd == "host-config":
+            payload = {}
+            if args.enable and args.disable:
+                raise SystemExit("--enable and --disable are mutually exclusive")
+            if args.enable:
+                payload["enabled"] = True
+            elif args.disable:
+                payload["enabled"] = False
+            if args.name:
+                payload["name"] = args.name
+            if args.environment:
+                payload["environment"] = args.environment
+            if args.transport:
+                payload["transport"] = args.transport
+            if args.endpoint:
+                payload["endpoint"] = args.endpoint
+            if args.ssh_command:
+                payload["command"] = args.ssh_command
+            if args.timeout is not None:
+                payload["timeout"] = args.timeout
+        elif cmd == "host-pairing-code":
+            payload = {}
+            if args.scopes:
+                payload["allowedScopes"] = [
+                    item.strip() for item in args.scopes.split(",")
+                    if item.strip()]
+            if args.ttl is not None:
+                payload["expiresIn"] = args.ttl
+            if args.transport:
+                payload["transport"] = args.transport
+            if args.endpoint:
+                payload["endpoint"] = args.endpoint
+            if args.ssh_command:
+                payload["command"] = args.ssh_command
+        elif cmd == "host-pair":
+            payload = {
+                "requestedScope": args.scope,
+                "deviceName": args.name,
+            }
+            if args.uri:
+                payload["qrPayload"] = args.uri
+            else:
+                if not args.code:
+                    raise SystemExit("--uri or --code is required")
+                payload.update({
+                    "code": args.code,
+                    "hostId": args.host_id,
+                    "hostName": args.host_name,
+                    "transport": args.transport or "lan",
+                    "endpoint": args.endpoint,
+                })
+                if args.ssh_command:
+                    payload["command"] = args.ssh_command
+        elif cmd == "host-pair-status":
+            payload = {"pairingId": args.pairing_id}
+        elif cmd == "host-device-list":
+            payload = {}
+        elif cmd == "host-device-approve":
+            payload = {"deviceId": args.device}
+            if args.scope:
+                payload["scope"] = args.scope
+        elif cmd == "host-device-revoke":
+            payload = {"deviceId": args.device, "reason": args.reason}
+        elif cmd == "host-remove":
+            payload = {"hostId": args.host}
+        else:
+            raise SystemExit("unsupported host command: " + cmd)
+    elif cmd in ("project-setup-list", "project-setup-set"):
+        action = cmd
+        if cmd == "project-setup-list":
+            payload = {"projectId": args.project, "hostId": args.host}
+        else:
+            payload = {
+                "projectId": args.project,
+                "hostId": args.host,
+                "command": args.setup_command,
+                "mode": args.mode,
+                "path": args.path,
+            }
+    elif cmd == "task-add":
         spec = args.spec
         if args.spec_file:
             try:
@@ -451,6 +780,10 @@ def main():
             payload["readinessTimeout"] = args.readiness_timeout
         if getattr(args, "handoff_token_budget", None) is not None:
             payload["handoffTokenBudget"] = args.handoff_token_budget
+        if args.auto_release_at is not None:
+            payload["autoReleaseAt"] = args.auto_release_at
+        if args.auto_release_seconds is not None:
+            payload["autoReleaseSeconds"] = args.auto_release_seconds
         action = "task-add"
     elif cmd == "task-cancel":
         payload, action = {"taskId": args.task, "reason": args.reason}, "task-cancel"
@@ -467,6 +800,12 @@ def main():
             payload["note"] = args.note
         if args.dispatch:
             payload["dispatchId"] = args.dispatch
+        if args.auto_release_at is not None:
+            payload["autoReleaseAt"] = args.auto_release_at
+        if args.auto_release_seconds is not None:
+            payload["autoReleaseSeconds"] = args.auto_release_seconds
+        if args.no_auto_release:
+            payload["autoReleaseSeconds"] = 0
         action = "task-update"
     elif cmd == "request-show":
         payload = {"requestId": args.request_id_query or getattr(args, "request_id", "")}
@@ -497,11 +836,35 @@ def main():
                 payload[key] = getattr(args, arg)
         if args.handoff_token_budget is not None:
             payload["handoffTokenBudget"] = args.handoff_token_budget
+        if args.auto_release_at is not None:
+            payload["autoReleaseAt"] = args.auto_release_at
+        if args.auto_release_seconds is not None:
+            payload["autoReleaseSeconds"] = args.auto_release_seconds
+        if args.no_auto_release:
+            payload["autoReleaseSeconds"] = 0
         action = "run-update"
     elif cmd == "state":
         payload, action = {}, "state"
     elif cmd == "inbox":
-        payload, action = {}, "inbox"
+        payload, action = _mailbox_filters(args), "inbox"
+    elif cmd == "mailbox":
+        payload, action = _mailbox_filters(args), "mailbox"
+    elif cmd == "mark-read":
+        message_id = args.message or args.message_id
+        selectors = sum([
+            int(bool(message_id)), int(bool(args.thread)), int(bool(args.all))])
+        if selectors != 1:
+            raise SystemExit(
+                "mark-read requires exactly one of --message <id>, "
+                "--thread <threadId>, or --all")
+        payload = {}
+        if message_id:
+            payload["messageId"] = message_id
+        elif args.thread:
+            payload["threadId"] = args.thread
+        else:
+            payload["all"] = True
+        action = "mark-read"
     elif cmd == "gate-create":
         payload = {"taskId": args.task, "question": args.question,
                    "options": [x.strip() for x in args.options.split(",") if x.strip()]}
@@ -572,8 +935,32 @@ def main():
         action = "retry"
     elif cmd == "stop":
         payload, action = {"dispatchId": args.dispatch}, "stop"
-    elif cmd == "worker-list":
-        payload, action = {}, "worker-list"
+    elif cmd in ("worker-release", "release"):
+        payload = {"dispatchId": args.dispatch, "reason": args.reason}
+        action = "worker-release"
+    elif cmd in ("worker-abandon", "abandon"):
+        payload = {"dispatchId": args.dispatch, "reason": args.reason}
+        action = "worker-abandon"
+    elif cmd in ("worker-keep-open", "keep-open"):
+        payload = {
+            "dispatchId": args.dispatch,
+            "keepOpen": not bool(args.off),
+        }
+        if args.auto_release_at is not None:
+            payload["autoReleaseAt"] = args.auto_release_at
+        if args.auto_release_seconds is not None:
+            payload["autoReleaseSeconds"] = args.auto_release_seconds
+        action = "worker-keep-open"
+    elif cmd in ("worker-list", "resources"):
+        payload = {
+            "includeRemote": True if args.include_remote else None,
+            "state": args.state,
+        }
+        if payload["includeRemote"] is None:
+            payload.pop("includeRemote")
+        if not payload["state"]:
+            payload.pop("state")
+        action = "worker-list" if cmd == "worker-list" else "resource-list"
     elif cmd == "worker-show":
         payload, action = {"dispatchId": args.dispatch}, "worker-show"
     elif cmd == "worker-read":
@@ -581,13 +968,40 @@ def main():
                    "limit": args.limit}
         action = "worker-read"
     elif cmd == "send":
+        if args.route and (args.target or args.dispatch):
+            raise SystemExit(
+                "--route cannot be combined with --target or --dispatch")
+        route = args.route
+        if route.strip().startswith("{"):
+            try:
+                route = json.loads(route)
+            except ValueError as exc:
+                raise SystemExit("--route JSON must be valid: %s" % exc)
+            if not isinstance(route, dict):
+                raise SystemExit("--route JSON must be an object")
         target = args.target or args.dispatch
-        if not target:
-            raise SystemExit("--dispatch or --target is required")
+        dispatch_id = args.dispatch
+        if (not args.route and not args.target and target and
+                _looks_like_route(target)):
+            target = target.strip()
+            dispatch_id = ""
+        if not target and not dispatch_id and not route:
+            raise SystemExit("--dispatch, --target, or --route is required")
         mode = args.mode or ("interrupt" if args.interrupt else "immediate")
-        payload = {"target": target, "dispatchId": args.dispatch,
-                   "text": args.text, "mode": mode,
+        payload = {"text": args.text, "mode": mode,
                    "interrupt": bool(args.interrupt)}
+        if target:
+            payload["target"] = target
+        if dispatch_id:
+            payload["dispatchId"] = dispatch_id
+        if route:
+            payload["route"] = route
+        if args.priority:
+            payload["priority"] = args.priority
+        if args.thread_id:
+            payload["threadId"] = args.thread_id
+        if args.parent_message:
+            payload["parentMessageId"] = args.parent_message
         if args.provider_id:
             payload["providerId"] = args.provider_id
         if args.model:
@@ -598,7 +1012,12 @@ def main():
             payload["handoffTokenBudget"] = args.handoff_token_budget
         action = "send"
     elif cmd == "queue-list":
-        payload = {"target": args.target, "status": args.status}
+        payload = {
+            "target": args.target, "status": args.status,
+            "threadId": args.thread_id, "priority": args.priority,
+        }
+        if args.unread:
+            payload["unread"] = True
         action = "queue-list"
     elif cmd == "queue-edit":
         payload = {"messageId": args.message, "text": args.text}

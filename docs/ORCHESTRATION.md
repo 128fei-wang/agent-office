@@ -21,10 +21,13 @@
 
 ### `orchctl.py` 命令
 
-- 读取：`task-list`、`state`、`inbox`、`gate-list`、`worker-list`、`worker-show --dispatch <dispatchId>`。
+- 读取：`task-list`、`state`、`inbox [--thread <id>] [--unread]`、`mailbox [--thread <id>] [--unread] [--priority ...]`、`gate-list`、`worker-list`、`worker-show --dispatch <dispatchId>`。
+- 多 Run：`run-list [--removed]`、`run-current`、`run-use <runId>`、`run-show <runId> [--removed]`、`run-remove <runId>`（也支持 `run list/current/use/show/remove`）；当前选择按协调者 token/handle 持久化，重启后保持。
+- 邮箱：`mark-read --message <id> | --thread <threadId> | --all`；`queue-list` 支持 `--thread`、`--unread`、`--priority` 筛选。
 - 任务：`task-add`、`task-cancel --task <taskId> --reason "原因"`、`dispatch --task <taskId>`、`accept --task <taskId>`、`retry --task <taskId>`。
 - 决策门：`gate-create --task <taskId> --question "问题" [--options 选项1,选项2]`、`gate-list`、`gate-resolve --gate <gateId> --resolution "回答"`。
-- Worker 控制：`stop --dispatch <dispatchId>`、`worker-list`、`worker-show --dispatch <dispatchId>`。
+- Worker 控制：`stop --dispatch <dispatchId>`、`worker-release`（别名 `release`）`--dispatch <id>`、`worker-abandon`（别名 `abandon`）`--dispatch <id>`、`worker-keep-open`（别名 `keep-open`）`--dispatch <id> [--off]`、`worker-list`、`worker-show --dispatch <dispatchId>`。
+- 资源账本：`worker-list [--state <state>] [--include-remote]`（等价别名 `resources`）返回每个 Worker 的资源条目、worktree 实际检查、helper/子 dispatch 清单和一致性校验。
 - 对话与结束：`say --text "给用户的话"`、`finish --summary "最终总结"`。
 - `task-add` 支持 `--spec` 或 `--spec-file <path|->`（`-` 从 stdin 读取，覆盖 `--spec`）。`--deps` 同时支持 JSON 数组（如 `'["otask-a","otask-b"]'`）和逗号分隔的任务 ID，并校验依赖存在于同一 Run。
 - `state` 返回 Run / Task / Dispatch / Message / Gate 快照，但不带 diff 和 tests；`inbox` 带 diff / tests，供验收前检查。
@@ -33,20 +36,32 @@
 
 ### 协调者 HTTP 接口
 
-基础路径为 `POST /orchestration/coordinator/<runId>/<action>`，需要该 Run 的 `X-Orchestration-Token`；token 只注入给协调者，公开 API 不暴露：
+基础路径为 `POST /orchestration/coordinator/<runId>/<action>`，需要该 Run 的 `X-Orchestration-Token`（或已持久绑定的协调者 handle）；token 只注入给协调者，公开 API 不暴露：
 
 ```text
+run-list     {removed?}             # 含 currentRunId
+run-current  {}
+run-use      {runId}
+run-show     {runId, removed?}
 task-add     {title, spec, deps?}
 task-list    {}
 state        {}
-inbox        {}
+inbox        {threadId?, unread?, target?, priority?, status?}
+mailbox      {threadId?, unread?, target?, priority?, status?}
+mark-read    {messageId} | {threadId} | {all: true}
+send         {target|route, text, mode?, priority?, threadId?, parentMessageId?}
+queue-list   {target?, status?, threadId?, unread?, priority?}
 task-cancel  {taskId, reason?}
 dispatch     {taskId, agentName?, agentCmd?}
 accept       {taskId, dispatchId?}   # 返回 task, mergeCommit, mergedToBase, baseMerge
 retry        {taskId}
 stop         {dispatchId}
-worker-list  {}
+worker-list  {includeRemote?, state?}
+resource-list {includeRemote?, state?}
 worker-show  {dispatchId}
+worker-release  {dispatchId, reason?}
+worker-abandon  {dispatchId, reason?}
+worker-keep-open {dispatchId, keepOpen?, autoReleaseAt?, autoReleaseSeconds?}
 gate-create  {taskId, question, options?}
 gate-list    {}
 gate-resolve {gateId, resolution}
@@ -105,6 +120,16 @@ finish       {summary}
 - `stop` 使用停止证明：先级联处理子 helper，再验证目标 code run / runner 是否已退出或成功收到停止信号。证明成立才把 dispatch 置为 `stopped` 并返回 `stopProof`；无法证明时返回 HTTP 502、`code: "stop_unknown"` 和 `stopProof`（`confirmed: false`，`reason` 如 `stop_unknown`、`kill_failed` 或 `code_run_missing`），不会把目标 dispatch 谎报为 `stopped`。
 - `worker-list` 列出本 Run 每个 dispatch 的 `status`、`attempt`、`retryOf`、`startFailures`、`circuitBroken`、`failedStage`、`branch`、`error` 和 `liveness`。
 - `worker-show` 返回公开 dispatch 详情（含 `failedStage`、`residualResources`、diff、tests、最近 30 条 `toolCalls` 与总 `toolCount`）、`liveness`、关联 `codeRun` 信息及最多 4000 字符的 `outputTail`。`liveness.state` 为 `live` / `exited` / `unverifiable`，并附带 `proof`（如 `pid_alive`、`pid_gone`、`runner_terminal`、`no_pid`）。
+
+### 资源生命周期与自动释放
+
+- 默认策略在 dispatch 进入终态后等待 120 秒。优先级为 dispatch 请求 > task 配置 > 重试/续作来源的秒数 > Run 默认；Run、task、dispatch 都支持 `autoReleaseSeconds`（0 关闭）与绝对时间 `autoReleaseAt`（ISO-8601 或 Unix 秒）。`keepOpen: true` 保留 Worker 并阻止自动释放，关闭后按已记录的 `autoReleaseAt` 继续。
+- `worker-release` 只接受已结算且已证明退出（`liveness.state == "exited"`）的 dispatch；活动 Worker 返回 `409 worker_active`，无法证明退出返回 `502 release_unknown`。重复调用幂等返回 `already: true`。
+- 释放总是保留未提交或未合并改动。`CodeWorkspaceStore` 通过真实 `git status`、提交祖先关系、共享路径/分支、进程状态检查 worktree；仅当无脏改动、无未合并提交、无共享引用且目录已登记时才执行非强制的 `git worktree remove`。否则保留 worktree，并在账本的 `worktree.state`、`worktree.retainReasons`、`worktree.retainReason` 中明确记录原因。
+- helper 子树不会在仍被引用时被误删：父 worktree 下存在未释放的嵌套 helper worktree 时保留父目录并标记 `nested_helper_worktrees`；helper 释放后再次调用 `worker-release` 会安全重试残留 worktree 清理。
+- `worker-abandon` 只设置 `abandoned/fenced`，停止把消息路由到该 Worker，不杀进程也不声称进程已停止（返回 `processStopClaimed: false`）。它不删除 worktree；显式 `worker-release` 仍负责释放。
+- `worker-list` 的 `resources` 条目包含 `state`（`active` / `reclaimable` / `retained` / `release_unknown` / `release_failed` / `released`）、`autoReleaseAt`、`keepOpen`、`releasedAt`、`releaseState`、`releaseProof`、`worktree` 实际状态、`liveness`、`helpers`、`issues` 与 `consistent`。响应顶层的 `reconciliation` 报告账本问题与 AO 自有 worktree 目录中的未登记孤儿目录；只报告，不自动删除。
+- 远端 dispatch 保留 `remoteHostId`、`remoteJobId`、`remoteRunId`、`remoteCodeRunId` 等元数据；本地不会猜测远端目录并删除，账本以 `remote_worktree_unmanaged` 明确标记远端 worktree 未做本地清理。浏览器可用 `GET /orchestration/runs/<runId>/resources` 查询同一账本。
 
 真实本机回归：Claude Code 协调者 + Codex Worker 在临时仓库 26 秒内完成“加 divide() 与单测”任务，Worker diffStat `2 files changed, +13 -0`、3 个 unittest 通过，协调者检查并验收，`merge-to-base` 后主分支测试通过。
 
@@ -202,8 +227,165 @@ POST /orchestration/runs/<id>/messages
 - 每个 dispatch 保留最近 100 条工具记录，Workbench 可展开。
 - 这是合作式契约 + 审计，不是 OS 级拦截；文件范围仍由 runner 硬门禁。
 
+## 远程/配对主机与 Dispatch 中继（P3-1a 后端/CLI）
+
+### 默认关闭与显式开启
+
+- 配对服务端默认关闭。只有本地浏览器会话或持有有效 coordinator token 的 `orchctl host config --enable ...` 才能开启；关闭后 `/remote/*` 配对、会话兑换与中继端点返回 `remote_disabled`。
+- 主机模型统一：`/hosts` 与 `orchctl host list` 始终包含内置 `local` 主机，再列出已配对/注册的远程主机。`host show --host <id|environment>` 返回主机详情及该主机的项目 setup。
+- transport 是可配置适配层：
+  - `lan` / `tailscale` 使用 `endpoint` HTTP(S) URL；非 loopback 的明文 HTTP 只允许私有 LAN 或 Tailscale 地址，其余场景要求 HTTPS。
+  - `ssh` 使用 `transportConfig.command` 配置的命令/参数列表；桥接把请求 JSON（含 bearer token）从 stdin 传入，token 不出现在 argv，不硬编码真实主机或 tailnet。
+- LAN/Tailscale 暴露桥接时设置 `BRIDGE_ALLOW_REMOTE=1`；普通非 scoped API 仍要求 `BRIDGE_TOKEN`，`/remote/*` 通过配对码、poll secret 或 scoped session token 单独鉴权。
+
+### 配对与权限
+
+```bash
+orchctl --token "$AO_ORCH_TOKEN" host config --enable \
+  --name "Build Mac" --environment build --transport lan \
+  --endpoint "http://192.0.2.10:8787"
+orchctl --token "$AO_ORCH_TOKEN" host pairing-code \
+  --scope read,supervised --transport lan \
+  --endpoint "http://192.0.2.10:8787"
+
+# 另一台机器的本地桥接提交配对码/QR 载荷
+orchctl --token "$LOCAL_ORCH_TOKEN" host pair \
+  --uri "agent-office://pair?..." --name "Laptop" --scope supervised
+orchctl --token "$LOCAL_ORCH_TOKEN" host pair-status --id <pairingId>
+
+# 服务端审批/撤销设备
+orchctl --token "$SERVER_ORCH_TOKEN" host devices
+orchctl --token "$SERVER_ORCH_TOKEN" host approve \
+  --device <deviceId> --scope supervised
+orchctl --token "$SERVER_ORCH_TOKEN" host revoke \
+  --device <deviceId> --reason "lost laptop"
+```
+
+- `pairing-code` 返回一次性码与 `qrPayload`（`agent-office://pair?...`）；码只存哈希，默认 300 秒有效（可配置 1–3600 秒），首次 claim 即消费，重复使用/过期/未知分别返回 `pairing_code_used` / `pairing_code_expired` / `pairing_code_invalid`。
+- 设备状态机为 `pending → approved → revoked`。claim 后未审批兑换会话返回 `device_pending`；审批后兑换 30 天（2592000 秒）session token，服务端只存哈希；撤销立即吊销该设备全部会话。
+- scope 顺序为 `read < supervised < full`，服务端逐请求校验：
+  - `read`：主机信息、会话信息和 relay 任务状态/结果/事件；
+  - `supervised`：发起/停止远程 Worker、查询；
+  - `full`：在 `read`/`supervised` 之外可读取远程维护状态（`GET /remote/admin/status`）；配对码签发、设备审批/撤销与 enable 开关仍由本机浏览器/coordinator token 控制，不因远程 token 扩大权限。
+  - 越权返回 `403 remote_scope_denied`，无效/过期/撤销会话分别返回 `remote_unauthorized` / `remote_session_expired` / `remote_session_revoked`。
+- 配对码、poll secret、session token、认证头不会写入日志、公开主机/设备响应、错误消息或 orchestration transcript；桥接递归脱敏已知凭据与 `ao_pair_*` / `ao_sess_*` / `ao_poll_*` / `Bearer ...` 形态字符串。
+
+### 主机放置与项目 setup
+
+```bash
+orchctl task-add --title "改接口" --spec "..."
+orchctl dispatch --task <taskId> --on build
+# --environment build 与 --on build 等价；缺省仍在本机执行
+
+orchctl host show --host build
+orchctl project setups --project <workspaceId>
+orchctl project setup --project <workspaceId> --on build \
+  --mode run --command "npm ci" --path "/srv/repo"
+```
+
+- 放置优先级：本次请求的 `--on` / `--environment` > 父/重试/续作 dispatch > Run 默认 > `local`。缺省本机路径完全兼容。
+- 未知主机返回 `host_not_found`；离线/配置关闭返回 `remote_host_offline` / `remote_disabled`；网络不可达返回 `remote_host_unreachable`；认证或授权失败返回对应 `remote_*` 错误。任何失败都不会静默回退本机。
+- 项目 setup 按 `(projectId, hostId)` 保存，在目标主机创建 worktree 后执行；`host show` 的 `setups[].lastRun` 记录 dispatch、状态、是否真实执行、退出码与安全截断输出。dispatch 上保留 `environment`、`hostId`、`transport`、`hostSetupApplied`、`setupStatus`、`setupExecuted` 等字段。
+
+### 远程 Dispatch 中继与失败语义
+
+- `POST /remote/relay/start` 在中继主机创建隔离的 relay Run/Task/Dispatch，并复用现有 Code Workspace + runner 启动真实 Worker；客户端桥接按 `remoteJobId` 轮询 `GET /remote/relay/<jobId>`，把状态、diff、测试、setup/readiness、事件与结果映射回本地 Dispatch。`POST /remote/relay/<jobId>/stop` 返回远端停止证明。
+- 远程失败保留结构化字段：`code`、`failedStage`、`retryable`、`automaticRetry`、`retryPolicy` 与安全 `details`。例如：
+  - 不可达：`code=remote_host_unreachable`, `failedStage=remote_transport`, `retryable=true`, `automaticRetry=false`（仅显式重试）；
+  - 越权/撤销：`code=remote_scope_denied|remote_session_revoked`, `failedStage=remote_auth`, `retryable=false`；
+  - 远端项目路径无效：`code=remote_project_invalid`, `failedStage=remote_project`, `automaticRetry=false`；
+  - 远端 Worker 运行失败：`code=remote_worker_failed`, `failedStage=remote_worker`，不增加启动失败熔断计数。
+- 启动失败仍沿用三次熔断链；远程失败不会自动计入成功，也不会把运行重试到本机。远程中断/撤销后的新请求必须重新配对或恢复主机，不能把旧失败当作成功。
+
+### 当前限制（未伪装完成）
+
+- 本任务不包含 `work.html` UI；主机/设备视图后续单独做。
+- 远程 Worker 的 `/ask` / `/approval` gate 目前留在中继主机，尚未转发到发起端协调者；跨机人工审批属于后续任务。
+- 跨主机验收只记录任务完成与远端结果，不自动把远端分支合回本机；多机负载均衡/迁移属于 P4。
+- 远程 `new-child` worktree 尚未支持，会返回 `remote_worktree_unsupported`；远程 `reuse` 需目标主机存在对应 worktree/branch。
+
+自动化验证位于 `tests/test_remote_hosts.py`：确定性单测覆盖二维码载荷、单次消费/过期、设备审批/撤销、30 天会话、scope、递归脱敏、SSH 命令适配器与主机解析；双桥接 loopback E2E 覆盖真实远程 Worker、主机 setup、成功/运行失败/启动失败/停止证明、只读越权、离线、撤销与日志/transcript 不泄密。所有测试只使用临时 state，不触碰真实 `~/.agent-office`。
+
+## 多 Run、路由群发与线程邮箱（P3-2a 后端/CLI）
+
+### 一协调者多 Run
+
+- 一个协调者 token/handle 可以通过 `orchctl run-use <runId>` 切换默认 Run；绑定写入 `orchestration.json` 的 `coordinatorBindings`，桥接重启后 `run-current`、`run-list` 的 `currentRunId` 和无 `--run` 的后续命令继续使用同一选择。
+- `run-list` 只列活动 Run，`--removed` 包含归档历史；`run-show --removed` 可查看被移除 Run 的 Task/Dispatch 历史。切换不存在 Run 返回 `404 not_found`，切换已归档/已移除 Run 返回 `404 run_removed`，不会静默保留旧绑定。
+- Run 仍是消息隔离边界：队列存在各自 Run 的 `messageQueue` 中，flat `messages`、coordinator event、mailbox/query、parent 回复和已读状态都按 `runId` 过滤；跨 Run 的 `parentMessageId` 返回 `404 parent_not_found`，不会串线或泄漏目标内容。
+- 同一协调者仍可显式传 `--run <runId>` 操作另一个 Run；未绑定的其他 Run 仍由现有 token/handle 鉴权拒绝。
+
+### 路由与群发
+
+`orchctl send` 的 `--target`/`--to` 或 API `target`/`to` 支持以下选择器；也可用显式 `route` 字段（字符串或等价的 `{kind, value}` / `{kind, agent|branch|path}` 对象）：
+
+| 选择器 | 匹配规则 |
+|---|---|
+| `@all` | 当前 Run 内所有存活/活动 Worker；只包含非终态（`queued`、`starting`、`running`、`idle`、`waiting*` 等），排除 `completed`、`failed`、`stopped`、`superseded` 及带 `released`/`archived` 标记的 Worker |
+| `@idle` | 当前 Run 内当前空闲或等待输入的存活 Worker：队列中未启动、显式 `idle`/`waiting*`、开放 gate / `waitingOnHuman`、或远端 `waiting_approval` |
+| `@agent:<name>` | 当前 Run 内 `agentName` 匹配的存活 Worker（名称大小写不敏感） |
+| `@worktree:<branch-or-path>` | 当前 Run 内 `branch`（可带/不带 `refs/heads/`）或规范化 `worktree` 路径匹配的存活 Worker |
+
+- 匹配按 dispatch 创建顺序确定性排列；并发多 Worker 群发时，`messages`、`deliveries`、queue `order` 都使用同一顺序。每个目标得到独立的持久化 queue message；同一批广播共享 `broadcastId`，并默认共享一个线程。
+- 无匹配目标返回 `404 route_no_match`（`details.route` 给出选择器、匹配数和排除的终态目标），非法选择器返回 `400 bad_route`，绝不返回静默成功。
+- 广播响应包含 `route`、`broadcastId`、`messages`、`queueMessages`、`deliveries`、`count` 与整体 `status`。单目标兼容保留顶层 `message`/`queueMessage`/`target`/`mode`；多目标每个 delivery 都带目标、messageId、状态和实际投递结果。
+- 路由批次支持原 `requestId` 幂等：同批重放返回原消息集合与 `replayed/idempotent`，不会重复入队或重复投递。
+
+### 优先级、线程与未读
+
+- 消息优先级为 `low < normal < high < urgent`，默认 `normal`；支持在 `send`、队列/mailbox 过滤中使用。`list_queue`/`mailbox` 按优先级从高到低、同优先级按 `order` FIFO 排序；实际投递在同一优先级内再优先 `interrupt`/`immediate`，最后按创建顺序。
+- `threadId` 将消息显式归入线程；省略时新消息生成独立线程。`parentMessageId` 必须指向同一 Run 内的消息，回复自动继承父消息的 `threadId`；同时给出不匹配的 `threadId` 返回 `409 thread_mismatch`。
+- 每条队列消息持久化 `read`、`readAt`、`readBy`。`mark-read` 支持单选（`messageId`）、线程（`threadId`）和全部（`all: true`/`--all`），重复标记幂等；mailbox 返回总数与过滤后的未读数以及按线程汇总的 `threads`。
+- P2-4 的持久队列状态机（`queued → delivering → delivered`，以及 `cancelled`/`failed`）、编辑/取消/send-now、keep-open 续作和重启恢复完全保留；新字段只是扩展，不改变已有队列接口。
+
+### API 与 CLI
+
+```bash
+# 切换并确认默认 Run；重启后仍保持
+orchctl run-list
+orchctl run-use run-xxxxxxxx
+orchctl run-current
+
+# 群发与路由
+orchctl send --target @all --mode queue --priority high --thread release-1 --text "..."
+orchctl send --route @idle --priority urgent --text "..."
+orchctl send --target @agent:reviewer --text "..."
+orchctl send --target @worktree:ao/branch-or-path --text "..."
+
+# 线程/优先级/未读查询与已读
+orchctl mailbox --thread release-1 --unread
+orchctl queue-list --priority high --thread release-1
+orchctl mark-read --message <messageId>
+orchctl mark-read --thread release-1
+orchctl mark-read --all
+```
+
+浏览器会话视图也可用 REST 查询：
+
+```text
+GET  /orchestration/runs/current
+POST /orchestration/runs/<runId>/use                {source?}
+GET  /orchestration/runs/<runId>/mailbox?threadId=&unread=1&priority=&target=&status=
+GET  /orchestration/runs/<runId>/inbox?threadId=&unread=1
+GET  /orchestration/runs/<runId>/queue?threadId=&unread=1&priority=
+POST /orchestration/runs/<runId>/mark-read          {messageId|threadId|all}
+POST /orchestration/runs/<runId>/mailbox/mark-read  {messageId|threadId|all}
+POST /orchestration/runs/<runId>/send               {target|route, text, priority?, threadId?, parentMessageId?}
+```
+
+协调者 token 接口等价提供 `mailbox`、`inbox`、`mark-read`、扩展后的 `queue-list` 与 `send`；所有公开响应继续脱敏，不返回 coordinator/dispatch token。
+
+浏览器会话的 `run/current` 与 `run/<id>/use` 是既有 `current_run`/`bind_run` 的轻量代理：绑定按浏览器会话 token 的哈希 handle 持久化，重启后保持；不存在返回 `404 not_found`，已移除返回 `404 run_removed`，未绑定时返回 `404 no_current_run`。这两个入口不改变协调者 token 行为或存储格式。
+
+`inbox` 无筛选时保持原有快照结构并附带 `mailbox`/`unreadCount`/`threads`；传入 `threadId`、`unread`、`priority`、`target` 或 `status` 时，`mailbox`、`queue` 与 `messages` 返回同一份筛选后的邮箱消息，原系统通知留在 `notifications`/`filteredNotifications`。
+
+自动化验证：`tests/test_orchestration.py` 覆盖多 Run 绑定持久化与跨 Run 隔离、全部路由匹配与终态排除、确定性顺序、幂等重放、优先级排序、线程继承与冲突、已读持久化重载及 P2-4 队列兼容；`tests/test_bridge.py` 的真实临时 `BRIDGE_STATE_DIR` E2E 覆盖并发 Worker 路由、CLI、mailbox/未读标记、跨 Run 不串线，以及独立桥接重启后 `run-use`/已读状态保持。所有测试不触碰真实 `~/.agent-office`。
+
 ## 还没做
 
-- 远程/SSH/手机、Slack/Linear/GitHub bot。
+- 多 Run/线程/邮箱的 `work.html` UI（P3-2b）已在本分支实现并附真实浏览器回归与截图，待协调者验收；后端仅新增上述浏览器会话 `run/current` 与 `run/<id>/use` 轻量代理，存储格式与协调者 token 契约未变。
+- 远程主机控制面 UI、远程 gate 转发、跨机验收合并、移动审批推送、资源生命周期与 PR/工作流。
+- `@worktree` 当前只在同一 Run 内按 branch/path 匹配存活 Worker；跨其他协调者/跨机路由未伪装为完成。
+- 外部 Agent MCP / Host CLI 与完整 OAuth（P4）。
 
 这些没有伪装成已完成。

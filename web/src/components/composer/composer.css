@@ -1,0 +1,397 @@
+.ao-composer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-2);
+  min-width: 0;
+  padding: var(--ao-space-3) var(--ao-space-4) var(--ao-space-4);
+  border-top: 1px solid var(--ao-border);
+  background: var(--ao-toolbar-bg);
+  color: var(--ao-text);
+  letter-spacing: 0;
+}
+
+.ao-composer-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-2);
+  min-width: 0;
+}
+
+.ao-composer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--ao-space-2);
+  min-width: 0;
+}
+
+.ao-composer-field,
+.ao-composer-mode-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-1);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ao-composer-field > span,
+.ao-composer-mode-field > legend {
+  padding: 0;
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.ao-composer-target {
+  flex: 0 1 220px;
+}
+
+.ao-composer-priority {
+  flex: 0 1 112px;
+}
+
+.ao-composer-priority select,
+.ao-composer-target select {
+  width: 100%;
+}
+
+.ao-composer select,
+.ao-composer input,
+.ao-composer textarea {
+  min-width: 0;
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  color: var(--ao-text);
+  font-size: var(--ao-text-base);
+}
+
+.ao-composer select,
+.ao-composer input {
+  min-height: 34px;
+  padding: 0 var(--ao-space-2);
+}
+
+.ao-composer select:disabled,
+.ao-composer input:disabled,
+.ao-composer textarea:disabled {
+  background: var(--ao-surface-muted);
+  color: var(--ao-muted);
+}
+
+.ao-composer select:focus-visible,
+.ao-composer input:focus-visible,
+.ao-composer textarea:focus-visible {
+  border-color: var(--ao-accent-border);
+}
+
+.ao-composer-modes {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--ao-space-1);
+  padding: 3px;
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface-muted);
+}
+
+.ao-composer-mode {
+  min-width: 46px;
+  min-height: 26px;
+  padding: 0 var(--ao-space-2);
+  border: 0;
+  border-radius: calc(var(--ao-radius-sm) - 2px);
+  background: transparent;
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-sm);
+  font-weight: 600;
+}
+
+.ao-composer-mode:hover:not(:disabled) {
+  color: var(--ao-text);
+}
+
+.ao-composer-mode[aria-pressed='true'] {
+  background: var(--ao-surface);
+  color: var(--ao-accent);
+  box-shadow: var(--ao-shadow-sm);
+}
+
+.ao-composer-mode[data-testid='composer-mode-interrupt'][aria-pressed='true'] {
+  color: var(--ao-danger);
+}
+
+.ao-composer-route-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ao-space-2);
+  min-height: 34px;
+  margin-left: auto;
+  padding: 0 var(--ao-space-2);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-sm);
+  font-weight: 600;
+}
+
+.ao-composer-route-toggle:hover:not(:disabled) {
+  background: var(--ao-hover);
+  color: var(--ao-text);
+}
+
+.ao-composer-route-toggle span:last-child {
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+  font-weight: 500;
+}
+
+.ao-composer-mode-hint {
+  min-width: 0;
+  color: var(--ao-muted);
+  font-size: var(--ao-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ao-composer-routing {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.25fr) minmax(0, 0.75fr) minmax(0, 1.2fr);
+  align-items: end;
+  gap: var(--ao-space-2);
+  min-width: 0;
+  padding: var(--ao-space-2);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface-muted);
+}
+
+.ao-composer-routing[hidden] {
+  display: none;
+}
+
+.ao-composer-model input {
+  width: 100%;
+}
+
+.ao-composer-effective {
+  align-self: center;
+  min-width: 0;
+  margin: 0;
+  padding: var(--ao-space-2);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ao-composer-reply-context {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ao-space-1) var(--ao-space-2);
+  min-width: 0;
+  padding: var(--ao-space-2);
+  border: 1px solid var(--ao-accent-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-accent-soft);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-xs);
+  line-height: 1.45;
+}
+
+.ao-composer-reply-label {
+  flex: 0 0 auto;
+  color: var(--ao-accent);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ao-composer-reply-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ao-composer-reply-detail code {
+  color: var(--ao-text);
+  font-family: var(--ao-font-mono);
+  font-size: inherit;
+  overflow-wrap: anywhere;
+}
+
+.ao-composer-reply-sep {
+  color: var(--ao-muted);
+}
+
+.ao-composer-clear-context {
+  flex: 0 0 auto;
+  min-height: 28px;
+  margin-left: auto;
+  padding: 0 var(--ao-space-2);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-xs);
+  font-weight: 600;
+}
+
+.ao-composer-clear-context:hover:not(:disabled) {
+  border-color: var(--ao-accent-border);
+  color: var(--ao-text);
+}
+
+.ao-composer-clear-context:disabled {
+  background: var(--ao-surface-muted);
+  color: var(--ao-muted);
+}
+
+.ao-composer-input-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--ao-space-2);
+  min-width: 0;
+}
+
+.ao-composer textarea {
+  width: 100%;
+  min-height: 56px;
+  max-height: 160px;
+  padding: var(--ao-space-2) var(--ao-space-3);
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.ao-composer textarea::placeholder,
+.ao-composer input::placeholder {
+  color: var(--ao-faint);
+}
+
+.ao-composer-send {
+  min-width: 78px;
+  min-height: 36px;
+  padding: 0 var(--ao-space-3);
+  border: 1px solid var(--ao-accent);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-accent);
+  color: var(--ao-surface);
+  font-size: var(--ao-text-base);
+  font-weight: 600;
+}
+
+.ao-composer-send:hover:not(:disabled) {
+  border-color: var(--ao-accent-hover);
+  background: var(--ao-accent-hover);
+}
+
+.ao-composer-feedback {
+  margin: 0;
+  padding: var(--ao-space-2) var(--ao-space-3);
+  border-radius: var(--ao-radius-sm);
+  font-size: var(--ao-text-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ao-composer-error {
+  background: var(--ao-danger-soft);
+  color: var(--ao-danger);
+}
+
+.ao-composer-notice {
+  background: var(--ao-success-soft);
+  color: var(--ao-success);
+}
+
+@media (max-width: 1180px) {
+  .ao-composer-routing {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ao-composer-effective {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 720px) {
+  .ao-composer {
+    padding: var(--ao-space-3);
+  }
+
+  .ao-composer-target {
+    flex: 1 1 180px;
+  }
+
+  .ao-composer-route-toggle {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .ao-composer {
+    padding: var(--ao-space-2) var(--ao-space-3) var(--ao-space-3);
+  }
+
+  .ao-composer-target {
+    flex-basis: 100%;
+  }
+
+  .ao-composer-target select {
+    width: 100%;
+  }
+
+  .ao-composer-priority {
+    flex: 1 1 120px;
+  }
+
+  .ao-composer-route-toggle {
+    margin-left: auto;
+  }
+
+  .ao-composer-routing {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ao-composer-effective {
+    grid-column: auto;
+  }
+
+  .ao-composer-send {
+    min-width: 72px;
+  }
+}
+
+@media (max-width: 640px) {
+  .ao-composer select,
+  .ao-composer input {
+    min-height: 44px;
+  }
+
+  .ao-composer-mode {
+    min-width: 48px;
+    min-height: 44px;
+  }
+
+  .ao-composer-route-toggle,
+  .ao-composer-clear-context {
+    min-height: 44px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ao-composer-clear-context {
+    flex: 0 1 auto;
+    max-width: 100%;
+    padding: 0 var(--ao-space-3);
+  }
+
+  .ao-composer-send {
+    min-height: 44px;
+  }
+}

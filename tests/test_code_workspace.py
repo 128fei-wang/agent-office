@@ -259,6 +259,117 @@ class CodeWorkspacePlacementTest(unittest.TestCase):
         self.assertTrue(by_branch["worktreeReused"])
         self.assertEqual(by_branch["worktree"], str(parent_resolved))
 
+    def test_worktree_inspection_and_safe_release_guards_unmerged_work(self):
+        clean = self.start()
+        self.retire(clean)
+        clean_info = self.store.inspect_worktree(clean["id"])
+        self.assertTrue(clean_info["exists"])
+        self.assertTrue(clean_info["registered"])
+        self.assertFalse(clean_info["dirty"])
+        self.assertFalse(clean_info["unmerged"])
+        self.assertTrue(clean_info["safeToRelease"])
+        released = self.store.release_run_worktree(
+            clean["id"], reason="test_cleanup", released_by="tester")
+        self.assertTrue(released["ok"])
+        self.assertTrue(released["released"])
+        self.assertFalse(Path(clean["worktree"]).exists())
+        repeat = self.store.release_run_worktree(
+            clean["id"], reason="repeat", released_by="tester")
+        self.assertTrue(repeat["ok"])
+        self.assertTrue(repeat["already"])
+        self.assertEqual(
+            self.store.get_run(clean["id"])["worktreeState"], "released")
+        reloaded = code_workspace.CodeWorkspaceStore(
+            self.state, runner_path=self.fake_runner)
+        persisted_clean = reloaded.get_run(clean["id"])
+        self.assertEqual(persisted_clean["worktreeState"], "released")
+        self.assertTrue(persisted_clean["worktreeReleasedAt"])
+
+        dirty = self.start()
+        self.retire(dirty)
+        dirty_tree = Path(dirty["worktree"])
+        (dirty_tree / "notes.txt").write_text("keep me\n", encoding="utf-8")
+        dirty_info = self.store.inspect_worktree(dirty["id"])
+        self.assertTrue(dirty_info["dirty"])
+        self.assertTrue(dirty_info["uncommitted"])
+        self.assertFalse(dirty_info["safeToRelease"])
+        self.assertIn("uncommitted_changes", dirty_info["retainReasons"])
+        retained = self.store.release_run_worktree(
+            dirty["id"], reason="test_cleanup", released_by="tester")
+        self.assertTrue(retained["ok"])
+        self.assertFalse(retained["released"])
+        self.assertTrue(retained["retained"])
+        self.assertEqual(retained["reason"], "uncommitted_changes")
+        self.assertTrue(dirty_tree.is_dir())
+        self.assertTrue((dirty_tree / "notes.txt").is_file())
+        self.assertEqual(
+            self.store.get_run(dirty["id"])["worktreeState"], "retained")
+
+        (dirty_tree / "notes.txt").unlink()
+        cleaned_after_resolution = self.store.release_run_worktree(
+            dirty["id"], reason="retry_cleanup", released_by="tester")
+        self.assertTrue(cleaned_after_resolution["released"])
+        self.assertFalse(dirty_tree.exists())
+
+        unmerged = self.start()
+        self.retire(unmerged)
+        unmerged_tree = Path(unmerged["worktree"])
+        (unmerged_tree / "committed.txt").write_text(
+            "committed but not merged\n", encoding="utf-8")
+        self.git("add", "-A", cwd=unmerged_tree)
+        self.git("commit", "-qm", "worker commit", cwd=unmerged_tree)
+        unmerged_info = self.store.inspect_worktree(unmerged["id"])
+        self.assertFalse(unmerged_info["dirty"])
+        self.assertTrue(unmerged_info["unmerged"])
+        self.assertFalse(unmerged_info["merged"])
+        self.assertIn("unmerged_changes", unmerged_info["retainReasons"])
+        unmerged_release = self.store.release_run_worktree(
+            unmerged["id"], reason="test_cleanup", released_by="tester")
+        self.assertFalse(unmerged_release["released"])
+        self.assertTrue(unmerged_release["retained"])
+        self.assertEqual(unmerged_release["reason"], "unmerged_changes")
+        self.assertTrue(unmerged_tree.is_dir())
+        self.assertEqual(
+            self.git("rev-parse", "HEAD", cwd=unmerged_tree).stdout.strip(),
+            unmerged_info["head"])
+
+        shared = self.start()
+        self.retire(shared)
+        reused = self.start(
+            worktreeMode="reuse", worktree=shared["worktree"])
+        self.retire(reused)
+        shared_info = self.store.inspect_worktree(shared["id"])
+        self.assertIn("shared_worktree", shared_info["retainReasons"])
+        self.assertTrue(shared_info["sharedRefs"])
+        shared_release = self.store.release_run_worktree(
+            shared["id"], reason="test_cleanup", released_by="tester")
+        self.assertFalse(shared_release["released"])
+        self.assertIn("shared_worktree", shared_release["reasons"])
+        self.assertTrue(Path(shared["worktree"]).is_dir())
+
+        failing = self.start()
+        self.retire(failing)
+        original_git = self.store._git
+
+        def fail_remove(cwd, *args, timeout=30):
+            if tuple(args[:2]) == ("worktree", "remove"):
+                return subprocess.CompletedProcess(
+                    ["git"], 1, "", "simulated worktree remove failure")
+            return original_git(cwd, *args, timeout=timeout)
+
+        with mock.patch.object(self.store, "_git", side_effect=fail_remove):
+            failed_release = self.store.release_run_worktree(
+                failing["id"], reason="test_cleanup", released_by="tester")
+        self.assertFalse(failed_release["ok"])
+        self.assertFalse(failed_release["released"])
+        self.assertEqual(failed_release["state"], "release_failed")
+        self.assertEqual(failed_release["reason"], "remove_failed")
+        self.assertIn("simulated", failed_release["error"])
+        self.assertTrue(Path(failing["worktree"]).is_dir())
+        failed_run = self.store.get_run(failing["id"])
+        self.assertEqual(failed_run["worktreeState"], "retained")
+        self.assertEqual(failed_run["worktreeRetainReason"], "remove_failed")
+
         with self.assertRaises(code_workspace.CodeWorkspaceError) as main_tree:
             self.start(worktreeMode="reuse", worktree=str(self.repo))
         self.assertEqual(main_tree.exception.code, "worktree_is_main")

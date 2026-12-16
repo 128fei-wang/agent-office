@@ -124,6 +124,14 @@ try:
 except Exception:  # Orchestration is optional on older installations
     orchestration_module = None
 try:
+    import session_host as session_host_module
+except Exception:  # Standalone process host is optional on older installations
+    session_host_module = None
+try:
+    import remote_hosts as remote_hosts_module
+except Exception:  # Remote host pairing is optional on older installations
+    remote_hosts_module = None
+try:
     import terminal as terminal_module
 except Exception:  # interactive PTY is optional on older installations / Windows
     terminal_module = None
@@ -296,6 +304,17 @@ if orchestration_module:
             STATE_DIR / "orchestration.json")
     except Exception as exc:
         print("Orchestration disabled: " + str(exc)[:300], file=sys.stderr)
+HOSTS = None
+if remote_hosts_module:
+    try:
+        HOSTS = remote_hosts_module.HostStore(
+            STATE_DIR / "remote-hosts.json",
+            default_enabled=(os.environ.get("AGENT_OFFICE_REMOTE_ENABLED") == "1"),
+            host_name=os.environ.get("AGENT_OFFICE_REMOTE_HOST_NAME") or "",
+            host_id=os.environ.get("AGENT_OFFICE_REMOTE_HOST_ID") or "")
+    except Exception as exc:
+        print("Remote hosts disabled: " +
+              remote_hosts_module.redact_text(str(exc))[:300], file=sys.stderr)
 TERMINALS = terminal_module.TerminalManager() if terminal_module else None
 
 
@@ -512,7 +531,9 @@ def host_allowed(host_header: str) -> bool:
         return False
     if host in ALLOWED_HOSTS:
         return True
-    return bool(ALLOW_REMOTE and BRIDGE_TOKEN)
+    remote_surface = bool(
+        HOSTS and HOSTS.server_public().get("enabled"))
+    return bool(ALLOW_REMOTE and (BRIDGE_TOKEN or remote_surface))
 
 
 def origin_allowed(origin: str) -> bool:
@@ -2267,8 +2288,8 @@ def _orchestration_history_records(run_id, full=False):
             "at": row.get("createdAt") or "",
         })
     token_values = [run.get("coordinatorToken") or ""]
-    token_values.extend(
-        row.get("token") or "" for row in raw_dispatches)
+    token_values.extend(row.get("token") or "" for row in raw_dispatches)
+    token_values.extend(_all_remote_secret_values())
     return _redact_secrets(records, token_values)
 
 
@@ -2769,6 +2790,16 @@ def _deliver_review_comment(run, comment, body=None, base_url=""):
     return code, result
 
 
+def _all_remote_secret_values():
+    if not HOSTS or not remote_hosts_module:
+        return []
+    try:
+        values = HOSTS.secret_values() + HOSTS.server_secret_values()
+    except Exception:
+        values = []
+    return [str(value) for value in values if value and len(str(value)) >= 8]
+
+
 def _orchestration_secret_values(run_id):
     run = ORCHESTRATION._run(run_id) if ORCHESTRATION else None
     values = [str((run or {}).get("coordinatorToken") or "")]
@@ -2777,6 +2808,7 @@ def _orchestration_secret_values(run_id):
             str(row.get("token") or "")
             for row in ORCHESTRATION._all_dispatches()
             if row.get("runId") == run_id)
+    values.extend(_all_remote_secret_values())
     return [value for value in values if value]
 
 
@@ -2951,6 +2983,24 @@ def _validate_message_selection(run, body):
     if not any(key in body for key in (
             "providerId", "provider", "model", "effort", "permissionMode")):
         return
+    route = orchestration_module.parse_message_route(body)
+    if route:
+        resolved = ORCHESTRATION.resolve_message_route(
+            run["id"], route, require_match=True)
+        normalized_provider = ""
+        for target in resolved.get("targets") or []:
+            dispatch = ORCHESTRATION._dispatch(target.get("id") or "")
+            task = ORCHESTRATION._task(
+                (dispatch or {}).get("taskId") or "")
+            if not dispatch or not task:
+                raise orchestration_module.OrchestrationError(
+                    "task not found", "not_found", 404)
+            selection = _transition_selection(dispatch, run, task, body)
+            normalized_provider = selection.get("providerId") or ""
+        if any(key in body for key in ("providerId", "provider")):
+            body["providerId"] = normalized_provider
+        body.pop("provider", None)
+        return
     target, target_type, dispatch = ORCHESTRATION._queue_target(run, body)
     if target_type == "worker":
         task = ORCHESTRATION._task((dispatch or {}).get("taskId") or "")
@@ -3044,6 +3094,10 @@ def _retry_orchestration_dispatch(dispatch_id, body=None):
         raise orchestration_module.OrchestrationError(
             "retry chain is circuit broken; reopen the task explicitly",
             "circuit_broken", 409)
+    _prepare_host_placement(
+        body, run=run, task=task,
+        default_host=(_text(old.get("hostId"), 160) or
+                      _text(old.get("environment"), 160) or "local"))
     selection = _transition_selection(old, run, task, body)
     instruction = ""
     for key in ("newInstruction", "instruction", "feedback", "text"):
@@ -3073,6 +3127,7 @@ def _retry_orchestration_dispatch(dispatch_id, body=None):
             "agentName", "executor", "baseBranch", "setupCommand",
             "setupMode", "setupKey", "readinessCommand", "readinessTimeout",
             "projectMode", "projectWorktree", "worktreeMode",
+            "environment", "hostId", "transport", "hostSetupApplied",
             "parentDispatchId", "parentWorktree", "worktree", "branch",
             "reuseWorktree", "reuseFromDispatchId", "reuseFromCodeRunId",
             "testCommand", "base", "expectedPaths", "allowedTools", "timeout",
@@ -3639,8 +3694,13 @@ ORCH_DISPATCH_PAYLOAD_KEYS = (
     "parentDispatchId", "parentWorktree", "testCommand", "expectedPaths",
     "allowedTools", "timeout", "keepOpen", "handoffId", "handoffReason",
     "newInstruction", "handoffTokenBudget", "providerSwitched",
-    "previousProviderId", "source", "from",
+    "autoReleaseAt", "autoReleaseSeconds",
+    "previousProviderId", "source", "from", "environment", "env", "on",
+    "host", "hostId", "targetHost", "transport", "hostSetupApplied",
 )
+HOST_PLACEMENT_PAYLOAD_KEYS = (
+    "environment", "env", "on", "host", "hostId", "targetHost",
+    "transport")
 
 
 def _validate_provider_fields(body, *fields):
@@ -3648,6 +3708,173 @@ def _validate_provider_fields(body, *fields):
     for field in fields:
         if field in body and str(body.get(field) or "").strip():
             _validate_runtime_provider(body.get(field))
+
+
+def _remote_as_orchestration_error(exc):
+    if not orchestration_module:
+        return exc
+    error = orchestration_module.OrchestrationError(
+        str(exc), getattr(exc, "code", "remote_error"),
+        int(getattr(exc, "status", 400) or 400))
+    error.stage = str(getattr(exc, "stage", "") or "remote")
+    error.details = dict(getattr(exc, "details", {}) or {})
+    error.retryable = bool(getattr(exc, "retryable", False))
+    error.automatic_retry = bool(
+        getattr(exc, "automatic_retry", False))
+    return error
+
+
+def _orchestration_error_payload(exc):
+    payload = {
+        "error": str(exc),
+        "code": getattr(exc, "code", "orchestration_error"),
+    }
+    stage = str(getattr(exc, "stage", "") or "")
+    if stage:
+        payload["failedStage"] = stage
+    details = getattr(exc, "details", None)
+    if isinstance(details, dict) and details:
+        payload["details"] = dict(details)
+    if hasattr(exc, "retryable"):
+        payload["retryable"] = bool(getattr(exc, "retryable"))
+    if hasattr(exc, "automatic_retry"):
+        payload["automaticRetry"] = bool(
+            getattr(exc, "automatic_retry"))
+        payload["retryPolicy"] = (
+            "manual_only" if payload["retryable"] else "never")
+    return payload
+
+
+def _resolve_host_connection(identifier="", required_scope="supervised",
+                             probe=True):
+    if not HOSTS:
+        ident = str(identifier or "").strip()
+        if ident and ident.lower() not in (
+                "local", "local:default", "this", "self", "localhost"):
+            if orchestration_module:
+                raise orchestration_module.OrchestrationError(
+                    "remote host support is not available",
+                    "remote_unavailable", 503)
+            raise ValueError("remote host support is not available")
+        return {
+            "id": "local", "name": "This machine",
+            "environment": "local", "transport": "local",
+            "endpoint": "local://bridge", "scope": "full",
+            "isLocal": True,
+        }
+    try:
+        return HOSTS.resolve_host(
+            identifier, required_scope=required_scope, probe=bool(probe))
+    except remote_hosts_module.RemoteHostError as exc:
+        error = _remote_as_orchestration_error(exc)
+        if identifier:
+            error.details.setdefault("host", str(identifier))
+        raise error
+
+
+def _prepare_host_placement(body, run=None, task=None, default_host="",
+                            required_scope="supervised"):
+    """Normalize and validate ``--on``/``--environment`` before mutation."""
+    body = body if isinstance(body, dict) else {}
+    run = run if isinstance(run, dict) else {}
+    task = task if isinstance(task, dict) else {}
+    direct = _text(
+        body.get("hostId") or body.get("on") or body.get("host") or
+        body.get("targetHost"), 160)
+    environment = _text(
+        body.get("environment") or body.get("env"), 160)
+    if direct and environment and not _same_host_selector(
+            direct, environment):
+        # One may be a host id and the other its environment label.  Resolve
+        # both and compare canonical ids before deciding there is a conflict.
+        left = _resolve_host_connection(
+            direct, required_scope=required_scope, probe=False)
+        right = _resolve_host_connection(
+            environment, required_scope=required_scope, probe=False)
+        if left.get("id") != right.get("id"):
+            raise orchestration_module.OrchestrationError(
+                "--on/--hostId and --environment select different hosts",
+                "conflicting_host_placement", 400)
+    selector = (
+        direct or environment or _text(default_host, 160) or
+        _text(run.get("hostId"), 160) or
+        _text(run.get("environment"), 160) or
+        _text(task.get("hostId"), 160) or "local")
+    if selector.lower() in ("local", "local:default"):
+        selector = "local"
+    connection = _resolve_host_connection(
+        selector, required_scope=required_scope,
+        probe=selector != "local")
+    body["hostId"] = connection.get("id") or "local"
+    body["environment"] = (
+        connection.get("environment") or
+        ("local" if body["hostId"] == "local" else body["hostId"]))
+    body["transport"] = (
+        connection.get("transport") or
+        ("local" if body["hostId"] == "local" else ""))
+    return connection
+
+
+def _same_host_selector(left, right):
+    left = _text(left, 160).lower()
+    right = _text(right, 160).lower()
+    if left == right:
+        return True
+    if not HOSTS:
+        return left in ("local", "local:default") and right in (
+            "local", "local:default")
+    try:
+        a = HOSTS.resolve_host(left, required_scope="read", probe=False)
+        b = HOSTS.resolve_host(right, required_scope="read", probe=False)
+        return a.get("id") == b.get("id")
+    except Exception:
+        return False
+
+
+def _host_setup_for_run(host_id, run):
+    if not HOSTS or not isinstance(run, dict):
+        return None
+    project_id = _text(run.get("workspaceId"), 160)
+    if not project_id:
+        return None
+    try:
+        setup = HOSTS.project_setup(project_id, _text(host_id, 160) or "local")
+    except Exception:
+        return None
+    if not setup or not setup.get("enabled", True):
+        return None
+    if not setup.get("command") and setup.get("mode") != "skip":
+        return None
+    return setup
+
+
+def _configure_dispatch_placement(dispatch, run):
+    """Resolve placement at start time and persist host-scoped project setup."""
+    private = ORCHESTRATION._dispatch(dispatch["id"]) or dispatch
+    if not HOSTS:
+        return private
+    identifier = (
+        _text(private.get("hostId"), 160) or
+        _text(private.get("environment"), 160) or
+        _text(run.get("hostId"), 160) or
+        _text(run.get("environment"), 160) or "local")
+    try:
+        connection = HOSTS.resolve_host(
+            identifier, required_scope="supervised",
+            probe=identifier.lower() not in ("local", "local:default"))
+    except remote_hosts_module.RemoteHostError as exc:
+        raise _remote_as_orchestration_error(exc)
+    setup = _host_setup_for_run(connection.get("id") or "local", run)
+    ORCHESTRATION.configure_dispatch_host(
+        private["id"],
+        host_id=connection.get("id") or "local",
+        environment=(connection.get("environment") or
+                     ("local" if connection.get("id") == "local"
+                      else connection.get("id") or "")),
+        transport=(connection.get("transport") or
+                   ("local" if connection.get("id") == "local" else "")),
+        setup=setup)
+    return ORCHESTRATION._dispatch(private["id"]) or private
 
 
 def _dispatch_payload_from_body(body):
@@ -3765,6 +3992,9 @@ def _start_group_response(run_id, body, base_url=""):
             })
             continue
         payload = dict(shared)
+        if any(key in specific for key in HOST_PLACEMENT_PAYLOAD_KEYS):
+            for key in HOST_PLACEMENT_PAYLOAD_KEYS:
+                payload.pop(key, None)
         for key in ORCH_DISPATCH_PAYLOAD_KEYS:
             if key in specific:
                 value = specific.get(key)
@@ -3778,14 +4008,20 @@ def _start_group_response(run_id, body, base_url=""):
         try:
             _validate_provider_fields(payload, "providerId", "provider")
             _validate_dispatch_selection(run, task, payload)
+            _prepare_host_placement(
+                payload, run=run, task=task,
+                default_host=_text(shared.get("hostId") or
+                                   shared.get("environment"), 160))
             dispatch = ORCHESTRATION.create_dispatch(
                 task_id, payload, slot_limit=limit, queue_for_slot=True)
         except orchestration_module.OrchestrationError as exc:
             failed += 1
-            results.append({
+            rejected = _orchestration_error_payload(exc)
+            rejected.update({
                 "taskId": task_id, "ok": False, "status": "rejected",
-                "code": exc.code, "error": str(exc)[:500],
             })
+            rejected["error"] = rejected["error"][:500]
+            results.append(rejected)
             continue
         if dispatch.get("queuedForSlot"):
             queued += 1
@@ -3882,14 +4118,22 @@ def _record_orchestration_start_failure(dispatch, exc):
     details = getattr(exc, "details", None)
     details = dict(details) if isinstance(details, dict) else {}
     code = str(getattr(exc, "code", "") or "worker_start_failed")
+    retryable = bool(getattr(exc, "retryable", False))
+    automatic_retry = bool(getattr(exc, "automatic_retry", False))
     details.setdefault("code", code)
     stage = _orchestration_start_failure_stage(exc)
+    details.setdefault("failedStage", stage)
+    details.setdefault("retryable", retryable)
+    details.setdefault("automaticRetry", automatic_retry)
+    details.setdefault(
+        "retryPolicy", "manual_only" if retryable else "never")
     residual = []
     if details.get("worktree"):
         residual.append("worktree:" + str(details.get("worktree"))[:500])
     if details.get("codeRunId"):
         residual.append("codeRun:" + str(details.get("codeRunId"))[:80])
-    error = str(exc)[:2000] or "worker start failed"
+    error = _redact_secrets(
+        str(exc)[:2000], _all_remote_secret_values()) or "worker start failed"
     failed = ORCHESTRATION.fail_dispatch(
         dispatch["id"], error, stage=stage, residual=residual,
         details=details or None)
@@ -3897,6 +4141,9 @@ def _record_orchestration_start_failure(dispatch, exc):
         "error": error[:500],
         "code": code,
         "failedStage": stage,
+        "retryable": retryable,
+        "automaticRetry": automatic_retry,
+        "retryPolicy": details.get("retryPolicy") or "never",
     }
     if details:
         payload["details"] = details
@@ -3924,14 +4171,640 @@ def _orchestration_parent_worktree(dispatch):
     return worktree, code_run_id
 
 
+def _relay_code_run_public(code_run):
+    code_run = code_run or {}
+    return {
+        "id": code_run.get("id") or "",
+        "status": code_run.get("status") or "",
+        "runnerRunId": code_run.get("runnerRunId") or "",
+        "branch": code_run.get("branch") or "",
+        "worktree": code_run.get("worktree") or "",
+        "model": code_run.get("model") or "",
+        "effort": code_run.get("effort") or "",
+        "modelApplied": bool(code_run.get("modelApplied")),
+        "effortApplied": bool(code_run.get("effortApplied")),
+        "runtimeOptions": code_run.get("runtimeOptions") or {},
+        "modelNote": code_run.get("modelNote") or "",
+        "projectMode": code_run.get("projectMode") or "git",
+        "baseBranch": code_run.get("baseBranch") or "",
+        "worktreeMode": code_run.get("worktreeMode") or "",
+        "worktreeReused": bool(code_run.get("worktreeReused")),
+        "setupCommand": code_run.get("setupCommand") or "",
+        "setupMode": code_run.get("setupMode") or "run",
+        "setupKey": code_run.get("setupKey") or "",
+        "setupStatus": code_run.get("setupStatus") or "not_configured",
+        "setupExecuted": bool(code_run.get("setupExecuted")),
+        "setupReused": bool(code_run.get("setupReused")),
+        "setupReusedFromRunId":
+            code_run.get("setupReusedFromRunId") or "",
+        "setupExitCode": code_run.get("setupExitCode"),
+        "setupOutput": code_run.get("setupOutput") or "",
+        "setupError": code_run.get("setupError") or "",
+        "setupLog": code_run.get("setupLog") or "",
+        "readinessCommand": code_run.get("readinessCommand") or "",
+        "readinessTimeout": code_run.get("readinessTimeout"),
+        "readinessStatus":
+            code_run.get("readinessStatus") or "not_configured",
+        "readinessReady": bool(code_run.get("readinessReady")),
+        "readinessProbed": bool(code_run.get("readinessProbed")),
+        "readinessExitCode": code_run.get("readinessExitCode"),
+        "readinessOutput": code_run.get("readinessOutput") or "",
+        "readinessError": code_run.get("readinessError") or "",
+        "readinessLog": code_run.get("readinessLog") or "",
+        "diffStat": code_run.get("diffStat") or "",
+        "failReason": code_run.get("failReason") or "",
+        "reviewReason": code_run.get("reviewReason") or "",
+    }
+
+
+def _remote_relay_start_handler(body, base_url):
+    """Paired-host side of Dispatch relay: create and launch a real Worker."""
+    if not (HOSTS and ORCHESTRATION and CODE_WORKSPACES):
+        return 503, {
+            "error": "remote relay runtime is not available",
+            "code": "remote_relay_unavailable",
+            "failedStage": "remote_worker_start",
+            "retryable": False,
+            "automaticRetry": False,
+        }
+    body = body if isinstance(body, dict) else {}
+    external_id = _text(body.get("externalDispatchId"), 120)
+    project_path = _text(body.get("projectPath"), 1000)
+    if not external_id:
+        return 400, {
+            "error": "externalDispatchId is required",
+            "code": "remote_dispatch_required",
+            "failedStage": "remote_worker_start",
+        }
+    if not project_path or not os.path.isabs(project_path):
+        return 400, {
+            "error": "remote projectPath must be an absolute path",
+            "code": "remote_project_invalid",
+            "failedStage": "remote_project",
+            "retryable": False,
+            "automaticRetry": False,
+        }
+    project_mode = (
+        "folder" if str(body.get("projectMode") or "").lower() == "folder"
+        else "git")
+    try:
+        workspace = CODE_WORKSPACES.add_workspace(
+            project_path,
+            name=_text(body.get("projectName"), 80),
+            project_mode=project_mode)
+    except Exception as exc:
+        code = str(getattr(exc, "code", "") or "remote_project_invalid")
+        return int(getattr(exc, "status", 400) or 400), {
+            "error": _redact_secrets(
+                "remote project is unavailable: " + str(exc)[:500],
+                _all_remote_secret_values()),
+            "code": "remote_project_invalid",
+            "failedStage": "remote_project",
+            "remoteCode": code,
+            "retryable": False,
+            "automaticRetry": False,
+        }
+    objective = _text(
+        body.get("objective"), 4000
+    ) or ("Remote worker " + external_id)
+    run_body = {
+        "objective": objective,
+        "workspaceId": workspace.get("id") or "",
+        "workerCmd": _text(body.get("agentCmd"), 4000),
+        "agentName": _text(body.get("agentName"), 80) or "worker",
+        "executor": body.get("executor") or "cli",
+        "providerId": body.get("providerId") or "nvidia",
+        "model": body.get("model") or "",
+        "effort": body.get("effort") or "",
+        "permissionMode": body.get("permissionMode") or "auto-edits",
+        "base": body.get("base") or "",
+        "baseBranch": body.get("baseBranch") or "",
+        "setupCommand": body.get("setupCommand") or "",
+        "setupMode": body.get("setupMode") or "run",
+        "readinessCommand": body.get("readinessCommand") or "",
+        "readinessTimeout": body.get("readinessTimeout"),
+        "testCommand": body.get("testCommand") or "",
+        "allowedPaths": body.get("expectedPaths") or [],
+        "allowedTools": body.get("allowedTools") or [],
+        "timeout": body.get("timeout") or 2400,
+        "concurrency": 4,
+        "autoReleaseSeconds": body.get("autoReleaseSeconds"),
+        "autoReleaseAt": body.get("autoReleaseAt") or "",
+        "auto": False,
+    }
+    try:
+        run = ORCHESTRATION.create_run(run_body)
+        task = ORCHESTRATION.add_task(run["id"], {
+            "title": _text(body.get("taskTitle"), 300) or
+                     ("Remote worker " + external_id),
+            "spec": _text(body.get("taskSpec"), 12000),
+            "autoReleaseSeconds": body.get("autoReleaseSeconds"),
+            "autoReleaseAt": body.get("autoReleaseAt") or "",
+        })
+    except Exception as exc:
+        return int(getattr(exc, "status", 400) or 400), {
+            "error": _redact_secrets(str(exc)[:500], _all_remote_secret_values()),
+            "code": "remote_worker_start_failed",
+            "failedStage": "remote_worker_start",
+            "retryable": False,
+            "automaticRetry": False,
+        }
+    payload = {}
+    for key in (
+            "agentCmd", "agentName", "executor", "providerId", "provider",
+            "model", "effort", "permissionMode", "base", "baseBranch",
+            "setupCommand", "setupMode", "setupKey", "worktreeMode",
+            "readinessCommand", "readinessTimeout", "testCommand",
+            "expectedPaths", "allowedTools", "timeout", "keepOpen",
+            "autoReleaseAt", "autoReleaseSeconds",
+            "newInstruction", "handoffId", "handoffReason",
+            "handoffTokenBudget", "contextSummary"):
+        if key in body and body.get(key) not in (None, ""):
+            payload[key] = body.get(key)
+    if project_mode == "folder":
+        payload["projectMode"] = "folder"
+        payload["worktreeMode"] = "folder"
+        payload["projectWorktree"] = project_path
+    elif payload.get("worktreeMode") == "folder":
+        payload.pop("worktreeMode", None)
+    if (payload.get("worktreeMode") == "new-child" and
+            not payload.get("parentWorktree")):
+        return 409, {
+            "error": "remote new-child worktree needs an explicit host worktree",
+            "code": "remote_worktree_unsupported",
+            "failedStage": "remote_worktree_child",
+            "retryable": False,
+            "automaticRetry": False,
+            "runId": run["id"],
+            "taskId": task["id"],
+        }
+    try:
+        dispatch = ORCHESTRATION.create_dispatch(task["id"], payload)
+    except Exception as exc:
+        return int(getattr(exc, "status", 400) or 400), {
+            "error": _redact_secrets(str(exc)[:500], _all_remote_secret_values()),
+            "code": "remote_worker_start_failed",
+            "failedStage": "remote_worker_start",
+            "remoteCode": str(getattr(exc, "code", "") or ""),
+            "retryable": False,
+            "automaticRetry": False,
+            "runId": run["id"],
+            "taskId": task["id"],
+        }
+    HOSTS.register_relay_job(dispatch["id"], {
+        "externalDispatchId": external_id,
+        "runId": run["id"],
+        "taskId": task["id"],
+        "projectPath": project_path,
+        "projectMode": project_mode,
+    })
+    try:
+        _start_orchestration_worker(dispatch, base_url)
+    except Exception as exc:
+        _, failure = _record_orchestration_start_failure(dispatch, exc)
+        original_stage = failure.get("failedStage") or "worker_start"
+        return 502, {
+            "error": failure.get("error") or "remote worker failed to start",
+            "code": "remote_worker_start_failed",
+            "failedStage": "remote_" + original_stage,
+            "remoteCode": failure.get("code") or "worker_start_failed",
+            "remoteFailure": failure,
+            "retryable": False,
+            "automaticRetry": False,
+            "retryPolicy": "never",
+            "jobId": dispatch["id"],
+            "runId": run["id"],
+            "taskId": task["id"],
+        }
+    live = ORCHESTRATION._dispatch(dispatch["id"]) or dispatch
+    return 201, {
+        "ok": True,
+        "jobId": live["id"],
+        "externalDispatchId": external_id,
+        "runId": run["id"],
+        "taskId": task["id"],
+        "status": "running",
+        "dispatch": ORCHESTRATION.public_dispatch(
+            live, include_diff=False),
+    }
+
+
+def _remote_relay_status_handler(job_id):
+    if not (HOSTS and ORCHESTRATION):
+        return 503, {
+            "error": "remote relay runtime is not available",
+            "code": "remote_relay_unavailable",
+        }
+    job = HOSTS.get_relay_job(job_id)
+    dispatch = ORCHESTRATION._dispatch(job_id)
+    if not job or not dispatch:
+        return 404, {
+            "error": "remote relay job not found",
+            "code": "relay_job_not_found",
+        }
+    if (dispatch.get("status") in orchestration_module.DISPATCH_ACTIVE and
+            dispatch.get("codeRunId")):
+        _orchestration_settle(dispatch)
+        dispatch = ORCHESTRATION._dispatch(job_id) or dispatch
+    code_run = None
+    code_run_id = str(dispatch.get("codeRunId") or "")
+    if code_run_id and CODE_WORKSPACES:
+        try:
+            code_run = _relay_code_run_public(
+                CODE_WORKSPACES.get_run(code_run_id))
+        except Exception:
+            code_run = None
+    events = _worker_events(dispatch)
+    output_tail = _worker_log_text(dispatch)[-4000:]
+    liveness = _dispatch_liveness(dispatch)
+    status = str(dispatch.get("status") or "queued")
+    public_dispatch = ORCHESTRATION.public_dispatch(
+        dispatch, include_diff=True)
+    failure = {}
+    if status == "failed":
+        details = dict(dispatch.get("errorDetails") or {})
+        failure = {
+            "code": _text(
+                details.get("code") or
+                dispatch.get("failedStage") or "remote_worker_failed", 80),
+            "failedStage": _text(
+                dispatch.get("failedStage") or "remote_worker", 80),
+            "error": _text(
+                dispatch.get("error") or details.get("error") or
+                "remote worker failed", 2000),
+            "retryable": bool(details.get("retryable", False)),
+            "automaticRetry": False,
+            "retryPolicy": details.get("retryPolicy") or "never",
+        }
+    payload = {
+        "ok": True,
+        "jobId": job_id,
+        "externalDispatchId": job.get("externalDispatchId") or "",
+        "runId": job.get("runId") or "",
+        "taskId": job.get("taskId") or "",
+        "status": status,
+        "dispatch": public_dispatch,
+        "codeRun": code_run,
+        "events": events[-200:],
+        "outputTail": output_tail,
+        "liveness": liveness,
+        "result": {
+            "outcome": public_dispatch.get("outcome") or status,
+            "summary": public_dispatch.get("summary") or
+                       public_dispatch.get("workerSummary") or "",
+            "diffStat": public_dispatch.get("diffStat") or "",
+            "branch": public_dispatch.get("branch") or "",
+        },
+        "failure": failure,
+    }
+    secrets_list = _all_remote_secret_values()
+    secrets_list.extend(HOSTS.server_secret_values())
+    if dispatch.get("token"):
+        secrets_list.append(str(dispatch.get("token")))
+    return 200, _redact_secrets(payload, secrets_list)
+
+
+def _remote_relay_stop_handler(job_id):
+    if not (HOSTS and ORCHESTRATION):
+        return 503, {
+            "error": "remote relay runtime is not available",
+            "code": "remote_relay_unavailable",
+        }
+    if not HOSTS.get_relay_job(job_id) or not ORCHESTRATION._dispatch(job_id):
+        return 404, {
+            "error": "remote relay job not found",
+            "code": "relay_job_not_found",
+        }
+    result = _stop_dispatch_verified(job_id)
+    result = _redact_secrets(
+        result, _all_remote_secret_values() +
+        list(HOSTS.server_secret_values()))
+    if result.get("error"):
+        return 502, result
+    return 200, result
+
+
+def _start_remote_orchestration_worker(private, run, task, base_url=""):
+    private = private if isinstance(private, dict) else {}
+    if not (HOSTS and CODE_WORKSPACES):
+        raise orchestration_module.OrchestrationError(
+            "remote relay runtime is not available",
+            "remote_unavailable", 503)
+    host_id = _text(private.get("hostId"), 160)
+    try:
+        host = HOSTS.resolve_host(
+            host_id, required_scope="supervised", probe=True)
+    except remote_hosts_module.RemoteHostError as exc:
+        error = _remote_as_orchestration_error(exc)
+        error.details.setdefault("hostId", host_id)
+        raise error
+    if host.get("id") == "local":
+        raise orchestration_module.OrchestrationError(
+            "host resolved to local unexpectedly", "host_placement_error", 500)
+    workspace = {}
+    try:
+        workspace = CODE_WORKSPACES.get_workspace(
+            run.get("workspaceId") or "") or {}
+    except Exception:
+        workspace = {}
+    setup_row = _host_setup_for_run(host_id, run) or {}
+    project_path = _text(
+        setup_row.get("path") or workspace.get("path"), 1000)
+    project_mode = (
+        "folder" if workspace.get("projectMode") == "folder" else "git")
+    worktree_mode = _text(private.get("worktreeMode"), 40)
+    if project_mode == "folder":
+        worktree_mode = "folder"
+    elif worktree_mode == "folder":
+        raise orchestration_module.OrchestrationError(
+            "worktreeMode folder requires a folder project",
+            "bad_worktree_mode", 409)
+    elif worktree_mode == "new-child":
+        raise orchestration_module.OrchestrationError(
+            "new-child worktrees are not supported across hosts yet",
+            "remote_worktree_unsupported", 409)
+    payload = {
+        "externalDispatchId": private.get("id") or "",
+        "sourceHostId": "local",
+        "objective": run.get("objective") or "",
+        "taskTitle": task.get("title") or "",
+        "taskSpec": task.get("spec") or "",
+        "projectPath": project_path,
+        "projectName": workspace.get("name") or "",
+        "projectMode": project_mode,
+        "agentCmd": private.get("agentCmd") or run.get("agentCmd") or "",
+        "agentName": private.get("agentName") or run.get("agentName") or "worker",
+        "executor": private.get("executor") or run.get("executor") or "cli",
+        "providerId": private.get("providerId") or run.get("providerId") or
+                      "nvidia",
+        "model": private.get("model") or run.get("model") or "",
+        "effort": private.get("effort") or run.get("effort") or "",
+        "permissionMode":
+            orchestration_module._effective_permission_mode(private),
+        "base": private.get("base") or run.get("base") or "",
+        "baseBranch": private.get("baseBranch") or run.get("baseBranch") or "",
+        "setupCommand": private.get("setupCommand") or
+                        run.get("setupCommand") or "",
+        "setupMode": private.get("setupMode") or run.get("setupMode") or "run",
+        "setupKey": private.get("setupKey") or private.get("id") or "",
+        "worktreeMode": worktree_mode,
+        "worktree": private.get("requestedWorktree") or "",
+        "branch": private.get("reuseBranch") or "",
+        "readinessCommand": private.get("readinessCommand") or
+                            run.get("readinessCommand") or "",
+        "readinessTimeout": private.get("readinessTimeout") or
+                            run.get("readinessTimeout") or
+                            orchestration_module.DEFAULT_READINESS_TIMEOUT,
+        "testCommand": private.get("testCommand") or
+                       run.get("testCommand") or "",
+        "expectedPaths": private.get("expectedPaths") or [],
+        "allowedTools": private.get("allowedTools") or [],
+        "timeout": private.get("timeout") or run.get("timeout") or 2400,
+        "keepOpen": bool(private.get("keepOpen")),
+        "autoReleaseAt": private.get("autoReleaseAt") or "",
+        "autoReleaseSeconds": private.get("autoReleaseSeconds"),
+        "newInstruction": private.get("newInstruction") or "",
+        "handoffId": private.get("handoffId") or "",
+        "handoffReason": private.get("handoffReason") or "",
+        "handoffTokenBudget": private.get("handoffTokenBudget") or
+                              run.get("handoffTokenBudget") or 16000,
+        "contextSummary": private.get("contextSummary") or "",
+    }
+    try:
+        started = HOSTS.host_request(
+            host_id, "POST", "/remote/relay/start", payload,
+            required_scope="supervised")
+    except remote_hosts_module.RemoteHostError as exc:
+        error = _remote_as_orchestration_error(exc)
+        error.details.setdefault("hostId", host_id)
+        error.details.setdefault(
+            "environment", host.get("environment") or "")
+        remote_failure = error.details.get("remoteFailure")
+        remote_details = (
+            remote_failure.get("details")
+            if isinstance(remote_failure, dict) else None)
+        if isinstance(remote_details, dict):
+            for key, value in remote_details.items():
+                error.details.setdefault(key, value)
+        setup_row = _host_setup_for_run(host_id, run)
+        if setup_row:
+            HOSTS.record_project_setup_run(
+                host_id, run.get("workspaceId") or "", {
+                    "dispatchId": private["id"],
+                    "status": (
+                        (remote_details or {}).get("setupStatus") or
+                        ("failed" if str(error.code).startswith("remote_")
+                         else "not_configured")),
+                    "executed": bool(
+                        (remote_details or {}).get("setupExecuted")),
+                    "exitCode": (remote_details or {}).get("setupExitCode"),
+                    "output": (remote_details or {}).get("setupOutput") or "",
+                    "error": str(error),
+                })
+        raise error
+    job_id = _text(started.get("jobId"), 160)
+    if not job_id:
+        raise orchestration_module.OrchestrationError(
+            "remote host did not return a relay job id",
+            "remote_bad_response", 502)
+    ORCHESTRATION.attach_remote_run(private["id"], {
+        "remoteHostId": host_id,
+        "remoteJobId": job_id,
+        "remoteRunId": _text(started.get("runId"), 160),
+        "remoteTaskId": _text(started.get("taskId"), 160),
+        "status": "running",
+    })
+    if setup_row:
+        HOSTS.record_project_setup_run(host_id, run.get("workspaceId") or "", {
+            "dispatchId": private["id"],
+            "runId": _text(started.get("runId"), 160),
+            "status": "running",
+            "executed": False,
+        })
+    ORCHESTRATION.add_message(run["id"], {
+        "taskId": task["id"], "dispatchId": private["id"],
+        "type": "note", "subject": "Remote worker started",
+        "body": "%s · %s · %s" % (
+            private.get("agentName") or "worker",
+            host.get("name") or host_id, job_id),
+    })
+    return {
+        "id": "",
+        "remoteJobId": job_id,
+        "remoteRunId": _text(started.get("runId"), 160),
+        "remoteHostId": host_id,
+    }
+
+
+def _poll_remote_dispatch(dispatch, base_url=""):
+    if not (HOSTS and ORCHESTRATION):
+        return False
+    private = ORCHESTRATION._dispatch(dispatch.get("id") or "") or dispatch
+    remote_host_id = _text(private.get("remoteHostId"), 160)
+    job_id = _text(private.get("remoteJobId"), 160)
+    if not remote_host_id or not job_id:
+        return False
+    try:
+        response = HOSTS.host_request(
+            remote_host_id, "GET",
+            "/remote/relay/%s" % job_id, required_scope="read")
+    except remote_hosts_module.RemoteHostError as exc:
+        ORCHESTRATION.mark_remote_failure(
+            private["id"], str(exc), code=exc.code,
+            stage=exc.stage or "remote_poll",
+            retryable=bool(exc.retryable),
+            automatic_retry=False,
+            details=dict(exc.details or {}))
+        run = ORCHESTRATION._run(private.get("runId") or "")
+        if run and run.get("mode") == "coordinator":
+            _schedule_coordinator_wake(run["id"], "worker_failed")
+        return True
+    except Exception as exc:
+        code = str(getattr(exc, "code", "") or "remote_poll_failed")
+        ORCHESTRATION.mark_remote_failure(
+            private["id"], _redact_secrets(str(exc), _all_remote_secret_values()),
+            code=code, stage=str(getattr(exc, "stage", "") or "remote_poll"),
+            retryable=bool(getattr(exc, "retryable", False)),
+            automatic_retry=False)
+        return True
+
+    remote_dispatch = response.get("dispatch") or {}
+    remote_code = response.get("codeRun") or {}
+    events = response.get("events") or []
+    liveness = response.get("liveness") or {}
+    remote_status = _text(
+        response.get("status") or remote_dispatch.get("status") or
+        "running", 40)
+    failure = response.get("failure") or {}
+    if not isinstance(failure, dict):
+        failure = {}
+    sync = {
+        "remoteHostId": remote_host_id,
+        "remoteJobId": job_id,
+        "remoteRunId": _text(
+            response.get("runId") or remote_dispatch.get("runId"), 160),
+        "remoteTaskId": _text(
+            response.get("taskId") or remote_dispatch.get("taskId"), 160),
+        "remoteCodeRunId": _text(
+            remote_code.get("id") or remote_dispatch.get("codeRunId"), 160),
+        "remoteStatus": remote_status,
+        "remoteEvents": events[-200:],
+        "remoteCodeRun": _relay_code_run_public(remote_code),
+        "remoteOutputTail": _text(response.get("outputTail"), 12000),
+        "remoteLiveness": liveness,
+        "branch": remote_dispatch.get("branch") or "",
+        "worktree": remote_dispatch.get("worktree") or "",
+        "diff": remote_dispatch.get("diff") or "",
+        "diffStat": remote_dispatch.get("diffStat") or "",
+        "tests": remote_dispatch.get("tests") or "",
+        "summary": remote_dispatch.get("summary") or
+                   (response.get("result") or {}).get("summary") or "",
+        "error": remote_dispatch.get("error") or failure.get("error") or "",
+        "outcome": remote_dispatch.get("outcome") or "",
+    }
+    if "autoReleaseAt" in remote_dispatch:
+        sync["autoReleaseAt"] = remote_dispatch.get("autoReleaseAt") or ""
+    if "autoReleaseSeconds" in remote_dispatch:
+        sync["autoReleaseSeconds"] = remote_dispatch.get("autoReleaseSeconds")
+    if "keepOpen" in remote_dispatch:
+        sync["keepOpen"] = bool(remote_dispatch.get("keepOpen"))
+    for key in (
+            "providerId", "provider", "model", "effort", "modelApplied",
+            "effortApplied", "runtimeOptions", "modelNote", "providerApplied",
+            "providerAgent", "selectionDelivery", "providerSwitched",
+            "requestedProviderId", "requestedModel", "requestedEffort",
+            "previousProviderId", "setupCommand", "setupMode", "setupKey",
+            "setupStatus", "setupExecuted", "setupReused",
+            "setupReusedFromRunId", "setupExitCode", "setupOutput",
+            "setupError", "setupLog", "readinessCommand", "readinessTimeout",
+            "readinessStatus", "readinessReady", "readinessProbed",
+            "readinessExitCode", "readinessOutput", "readinessError",
+            "readinessLog", "readinessStartedAt", "readinessEndedAt"):
+        if key in remote_dispatch:
+            sync[key] = remote_dispatch.get(key)
+        elif key in remote_code:
+            sync[key] = remote_code.get(key)
+    ORCHESTRATION.sync_remote_dispatch(private["id"], sync)
+    if remote_status in ("queued", "starting", "running"):
+        return True
+    status_map = {
+        "completed": "completed",
+        "failed": "failed",
+        "stopped": "stopped",
+        "superseded": "failed",
+    }
+    mapped_status = status_map.get(remote_status, "failed")
+    if remote_status == "failed" and isinstance(failure, dict):
+        sync["remoteFailure"] = failure
+        sync["failedStage"] = failure.get("failedStage") or "remote_worker"
+        sync["errorDetails"] = failure
+        ORCHESTRATION.sync_remote_dispatch(private["id"], sync)
+    mapped_code_run = {
+        "id": "",
+        "runnerRunId": remote_code.get("runnerRunId") or "",
+        "worktree": remote_dispatch.get("worktree") or "",
+        "branch": remote_dispatch.get("branch") or "",
+        "diff": remote_dispatch.get("diff") or "",
+        "diffStat": remote_dispatch.get("diffStat") or "",
+        "testOutput": remote_dispatch.get("tests") or "",
+        "claim": {"summary": sync.get("summary") or ""},
+        "failReason": sync.get("error") or "",
+        "failedStage": sync.get("failedStage") or "",
+        "errorDetails": sync.get("errorDetails") or {},
+        "remoteFailure": sync.get("remoteFailure") or {},
+    }
+    stop_info = None
+    if mapped_status == "stopped":
+        proof = {
+            "confirmed": True,
+            "reason": "remote_stop_confirmed",
+            "remoteJobId": job_id,
+            "liveness": liveness,
+        }
+        stop_info = {
+            "reason": "stop_requested",
+            "proof": proof,
+            "cascadeStopped": False,
+        }
+    settled = ORCHESTRATION.settle_dispatch(
+        private["id"], mapped_status, mapped_code_run,
+        stop_info=stop_info)
+    run = ORCHESTRATION._run(private.get("runId") or "")
+    if run:
+        setup_row = _host_setup_for_run(remote_host_id, run)
+        if setup_row:
+            HOSTS.record_project_setup_run(
+                remote_host_id, run.get("workspaceId") or "", {
+                    "dispatchId": private["id"],
+                    "runId": sync.get("remoteRunId") or "",
+                    "status": sync.get("setupStatus") or "not_configured",
+                    "executed": bool(sync.get("setupExecuted")),
+                    "reused": bool(sync.get("setupReused")),
+                    "exitCode": sync.get("setupExitCode"),
+                    "output": sync.get("setupOutput") or "",
+                    "error": sync.get("setupError") or "",
+                    "endedAt": (settled or {}).get("endedAt") or "",
+                })
+        if run.get("mode") == "coordinator" and settled:
+            _schedule_coordinator_wake(
+                run["id"], "worker_" + str(settled.get("status") or "done"))
+    return True
+
+
 def _start_orchestration_worker(dispatch, base_url=""):
-    if not ORCHESTRATION or not CODE_WORKSPACES:
-        raise ValueError("orchestration or code workspace is not available")
+    if not ORCHESTRATION:
+        raise ValueError("orchestration is not available")
     private = ORCHESTRATION._dispatch(dispatch["id"]) or dispatch
     run = ORCHESTRATION._run(dispatch["runId"])
     task = ORCHESTRATION._task(dispatch["taskId"])
     if not run or not task:
         raise ValueError("orchestration run or task not found")
+    private = _configure_dispatch_placement(private, run)
+    if (_text(private.get("hostId"), 160) or "local") != "local":
+        return _start_remote_orchestration_worker(
+            private, run, task, base_url)
+    if not CODE_WORKSPACES:
+        raise ValueError("orchestration or code workspace is not available")
     if run.get("executor") == "cli" and not dispatch.get("agentCmd"):
         raise ValueError("worker command is required for CLI workers")
     workspace = {}
@@ -4071,6 +4944,9 @@ def _start_orchestration_worker(dispatch, base_url=""):
         "expectedPaths": [] if dispatch.get("keepOpen") else (
             dispatch.get("expectedPaths") or run.get("allowedPaths") or []),
         "timeout": dispatch.get("timeout") or run.get("timeout") or 2400,
+        "keepOpen": bool(dispatch.get("keepOpen")),
+        "autoReleaseAt": dispatch.get("autoReleaseAt") or "",
+        "autoReleaseSeconds": dispatch.get("autoReleaseSeconds"),
         "parentRunId": parent_code_run_id or str(
             private.get("continuedFromCodeRunId") or ""),
         "env": {
@@ -4095,9 +4971,32 @@ def _start_orchestration_worker(dispatch, base_url=""):
                     pass
             details.setdefault("projectMode", "folder")
             details.setdefault("worktreeMode", "folder")
+        if HOSTS:
+            details = getattr(exc, "details", None)
+            details = details if isinstance(details, dict) else {}
+            HOSTS.record_project_setup_run("local", run.get("workspaceId") or "", {
+                "dispatchId": private["id"],
+                "runId": private["id"],
+                "status": details.get("setupStatus") or "failed",
+                "executed": bool(details.get("setupExecuted", True)),
+                "exitCode": details.get("setupExitCode"),
+                "output": details.get("setupOutput") or "",
+                "error": details.get("setupError") or str(exc)[:1000],
+            })
         _record_orchestration_start_failure(private, exc)
         raise
     ORCHESTRATION.attach_code_run(dispatch["id"], code_run)
+    if HOSTS:
+        HOSTS.record_project_setup_run("local", run.get("workspaceId") or "", {
+            "dispatchId": private["id"],
+            "runId": code_run.get("id") or private["id"],
+            "status": code_run.get("setupStatus") or "not_configured",
+            "executed": bool(code_run.get("setupExecuted")),
+            "reused": bool(code_run.get("setupReused")),
+            "exitCode": code_run.get("setupExitCode"),
+            "output": code_run.get("setupOutput") or "",
+            "error": code_run.get("setupError") or "",
+        })
     ORCHESTRATION.add_message(run["id"], {
         "taskId": task["id"], "dispatchId": dispatch["id"],
         "type": "note", "subject": "Worker started",
@@ -4129,7 +5028,9 @@ def _fail_code_run_on_disk(code_run, reason):
         agentdb.add_event(conn, "orchestration", "bridge", "run", runner_run_id,
                           {"status": "failed", "fail_reason": reason or "orchestration_failed"})
     except Exception as exc:
-        print("orchestration code-run settle failed: " + str(exc)[:300], file=sys.stderr)
+        print("orchestration code-run settle failed: " +
+              _redact_secrets(str(exc), _all_remote_secret_values())[:300],
+              file=sys.stderr)
     finally:
         if conn is not None:
             try:
@@ -4171,6 +5072,16 @@ def _runner_run_row(runner_run_id):
 
 
 def _dispatch_liveness(dispatch):
+    remote_liveness = (dispatch or {}).get("remoteLiveness")
+    if isinstance(remote_liveness, dict) and remote_liveness.get("state"):
+        return dict(remote_liveness)
+    if (dispatch or {}).get("remoteJobId"):
+        if (dispatch or {}).get("status") in (
+                "completed", "failed", "stopped", "superseded"):
+            return {"state": "exited", "proof": "remote_relay_terminal",
+                    "remoteJobId": dispatch.get("remoteJobId") or ""}
+        return {"state": "unverifiable", "proof": "remote_relay_pending",
+                "remoteJobId": dispatch.get("remoteJobId") or ""}
     code_run_id = str((dispatch or {}).get("codeRunId") or "")
     if not code_run_id or not CODE_WORKSPACES:
         if (dispatch or {}).get("status") in ("completed", "failed", "stopped"):
@@ -4180,25 +5091,55 @@ def _dispatch_liveness(dispatch):
         code_run = CODE_WORKSPACES.get_run(code_run_id)
     except Exception:
         return {"state": "unverifiable", "proof": "code_run_missing"}
-    status = str(code_run.get("status") or "")
-    if status in ("queued", "starting", "running"):
-        pid = int(code_run.get("pid") or 0)
-        if pid:
-            try:
-                os.kill(pid, 0)
-                return {"state": "live", "proof": "pid_alive", "pid": pid}
-            except ProcessLookupError:
-                return {"state": "exited", "proof": "pid_gone", "pid": pid}
-            except PermissionError:
-                return {"state": "unverifiable", "proof": "pid_unreadable", "pid": pid}
-        return {"state": "unverifiable", "proof": "no_pid"}
-    if status in ("done", "waiting_approval", "committed", "failed", "stopped"):
-        return {"state": "exited", "proof": "runner_terminal", "runnerStatus": status}
-    return {"state": "unverifiable", "proof": "unknown_status", "runnerStatus": status}
+    try:
+        live = CODE_WORKSPACES.process_liveness(code_run_id)
+    except Exception:
+        return {"state": "unverifiable", "proof": "process_probe_failed"}
+    status = str(live.get("status") or code_run.get("status") or "")
+    state = str(live.get("state") or "unverifiable")
+    pid = int(live.get("pid") or 0)
+    if state == "live":
+        return {
+            "state": "live",
+            "proof": live.get("proof") or "process_identity",
+            "pid": pid,
+            "pidAlive": bool(live.get("pidAlive")),
+            "identityMatches": live.get("identityMatches"),
+            "runnerStatus": status,
+            "agentGroup": live.get("agentGroup") or {},
+        }
+    if state == "exited":
+        proof = ("runner_terminal"
+                 if status in ("done", "waiting_approval", "committed",
+                               "failed", "stopped")
+                 else live.get("proof") or "pid_gone")
+        return {
+            "state": "exited",
+            "proof": proof,
+            "pid": pid,
+            "pidAlive": bool(live.get("pidAlive")),
+            "runnerStatus": status,
+            "agentGroup": live.get("agentGroup") or {},
+        }
+    if status in ("done", "waiting_approval", "committed", "failed", "stopped") \
+            and not int(code_run.get("pid") or 0) \
+            and not (live.get("agentGroup") or {}).get("pgid"):
+        return {"state": "exited", "proof": "runner_terminal",
+                "runnerStatus": status}
+    return {
+        "state": "unverifiable",
+        "proof": live.get("proof") or "pid_identity_unreadable",
+        "pid": pid,
+        "pidAlive": bool(live.get("pidAlive")),
+        "runnerStatus": status,
+        "agentGroup": live.get("agentGroup") or {},
+    }
 
 
 def _worker_log_text(dispatch):
     """Read the live worker log (file if present, else code-run tail)."""
+    if dispatch and dispatch.get("remoteOutputTail"):
+        return str(dispatch.get("remoteOutputTail") or "")
     if not dispatch or not dispatch.get("codeRunId") or not CODE_WORKSPACES:
         return ""
     try:
@@ -4222,6 +5163,9 @@ def _worker_log_text(dispatch):
 
 
 def _worker_events(dispatch):
+    remote_events = (dispatch or {}).get("remoteEvents")
+    if isinstance(remote_events, list) and remote_events:
+        return list(remote_events)
     if not log_events:
         return []
     return log_events.parse_agent_log_events(_worker_log_text(dispatch))
@@ -4274,6 +5218,852 @@ def _worker_observation(dispatch, events=None):
         return {"waitingOnHuman": True, "source": "log",
                 "reason": cleaned[line_start:line_end][:200]}
     return {"waitingOnHuman": False, "source": "", "reason": ""}
+
+
+def _resource_path(value):
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        return Path(raw).expanduser().resolve()
+    except OSError:
+        return Path(raw).expanduser()
+
+
+def _path_within(child, parent):
+    child_path = _resource_path(child)
+    parent_path = _resource_path(parent)
+    if not child_path or not parent_path or child_path == parent_path:
+        return False
+    try:
+        return parent_path in child_path.parents
+    except OSError:
+        return False
+
+
+def _dispatch_worktree_view(dispatch, cache=None):
+    """Build the actual worktree ledger entry for one dispatch."""
+    cache = cache if isinstance(cache, dict) else {}
+    worktree_cache = cache.setdefault("worktree", {})
+    dispatch = dispatch or {}
+    dispatch_id = str(dispatch.get("id") or "")
+    code_run_id = str(dispatch.get("codeRunId") or "")
+    remote = bool(
+        dispatch.get("remoteJobId") or
+        (dispatch.get("remoteHostId") and
+         str(dispatch.get("hostId") or "local") != "local"))
+    base_path = (
+        str(dispatch.get("worktree") or "") or
+        str(dispatch.get("requestedWorktree") or "") or
+        str(dispatch.get("projectWorktree") or ""))
+    branch = (
+        str(dispatch.get("branch") or "") or
+        str(dispatch.get("reuseBranch") or ""))
+    view = {
+        "path": base_path,
+        "branch": branch,
+        "mode": dispatch.get("worktreeMode") or "new-top-level",
+        "projectMode": dispatch.get("projectMode") or "git",
+        "reused": bool(
+            dispatch.get("worktreeReused") or
+            dispatch.get("worktreeMode") == "reuse"),
+        "exists": False,
+        "registered": False,
+        "state": "not_created",
+        "dirty": False,
+        "uncommitted": False,
+        "unmerged": False,
+        "merged": False,
+        "ahead": None,
+        "mergeTarget": "",
+        "safeToRelease": False,
+        "retainReason": "",
+        "retainReasons": [],
+        "retainDetail": "",
+        "checkedAt": "",
+        "released": False,
+        "releasedAt": dispatch.get("worktreeReleasedAt") or "",
+        "codeRunId": code_run_id,
+        "error": "",
+        "sharedRefs": [],
+    }
+    if remote:
+        view.update({
+            "state": "remote",
+            "retainReason": "remote_worktree_unmanaged",
+            "retainReasons": ["remote_worktree_unmanaged"],
+            "retainDetail": (
+                "worktree is managed on the paired host; local cleanup is not attempted"),
+            "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "remote": True,
+        })
+        return view
+    if code_run_id and CODE_WORKSPACES:
+        inspect_key = "run:" + code_run_id
+        cached = worktree_cache.get(inspect_key)
+        if cached is None:
+            try:
+                cached = CODE_WORKSPACES.inspect_worktree(code_run_id)
+            except Exception as exc:
+                cached = {
+                    "error": str(exc)[:500],
+                    "code": getattr(exc, "code", "") or "inspect_failed",
+                }
+            worktree_cache[inspect_key] = cached
+        if cached.get("error") and not cached.get("path"):
+            view.update({
+                "state": "unknown",
+                "retainReason": "code_run_missing",
+                "retainReasons": ["code_run_missing"],
+                "retainDetail": str(cached.get("error") or "")[:500],
+                "checkedAt": time.strftime(
+                    "%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "error": str(cached.get("error") or "")[:500],
+            })
+            if base_path:
+                view["exists"] = bool(_resource_path(base_path) and
+                                      _resource_path(base_path).is_dir())
+            return view
+        actual_state = cached.get("state") or "present"
+        stored_released = bool(
+            dispatch.get("worktreeReleasedAt") or
+            dispatch.get("worktreeState") == "released")
+        released = bool(
+            actual_state == "released" or
+            (stored_released and not cached.get("exists")))
+        reasons = list(cached.get("retainReasons") or [])
+        stored_retain = _text(dispatch.get("worktreeRetainReason"), 80)
+        inspection_reasons = {
+            "uncommitted_changes", "unmerged_changes", "process_alive",
+            "active_run", "worktree_missing", "worktree_unregistered",
+            "inspect_error", "workspace_error",
+        }
+        if (stored_retain and not released and
+                stored_retain not in inspection_reasons and
+                stored_retain not in reasons):
+            reasons.append(stored_retain)
+        if released:
+            reasons = []
+        view.update({
+            "path": str(cached.get("path") or base_path),
+            "branch": str(cached.get("branch") or branch),
+            "mode": cached.get("worktreeMode") or view["mode"],
+            "projectMode": cached.get("projectMode") or view["projectMode"],
+            "reused": bool(cached.get("worktreeReused") or view["reused"]),
+            "exists": bool(cached.get("exists")),
+            "registered": bool(cached.get("registered")),
+            "state": "released" if released else actual_state,
+            "dirty": bool(cached.get("dirty")),
+            "uncommitted": bool(cached.get("uncommitted")),
+            "unmerged": bool(cached.get("unmerged")),
+            "merged": bool(cached.get("merged")),
+            "ahead": cached.get("ahead"),
+            "mergeTarget": cached.get("mergeTarget") or "",
+            "safeToRelease": (
+                bool(cached.get("safeToRelease")) and not reasons),
+            "retainReason": reasons[0] if reasons else "",
+            "retainReasons": reasons,
+            "retainDetail": str(
+                cached.get("retainDetail") or
+                dispatch.get("worktreeRetainDetail") or "")[:1000],
+            "checkedAt": cached.get("checkedAt") or "",
+            "released": released,
+            "releasedAt": (
+                dispatch.get("worktreeReleasedAt") or
+                (cached.get("checkedAt") if actual_state == "released" else "")),
+            "codeRunId": code_run_id,
+            "error": cached.get("error") or "",
+            "sharedRefs": list(cached.get("sharedRefs") or []),
+        })
+        if view["projectMode"] == "folder":
+            view["state"] = "folder"
+            view["released"] = False
+            if "folder_project" not in view["retainReasons"]:
+                view["retainReasons"].append("folder_project")
+            view["retainReason"] = view["retainReasons"][0]
+            view["safeToRelease"] = False
+        return view
+    if (dispatch.get("projectMode") == "folder" or
+            dispatch.get("worktreeMode") == "folder"):
+        path = _resource_path(base_path)
+        view.update({
+            "exists": bool(path and path.is_dir()),
+            "state": "folder",
+            "retainReason": "folder_project",
+            "retainReasons": ["folder_project"],
+            "retainDetail": "folder projects run in place",
+            "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        })
+        return view
+    if code_run_id and not CODE_WORKSPACES:
+        view.update({
+            "state": "unknown",
+            "retainReason": "code_workspace_unavailable",
+            "retainReasons": ["code_workspace_unavailable"],
+            "retainDetail": "Code Workspace store is unavailable",
+        })
+        return view
+    path = _resource_path(base_path)
+    if path:
+        exists = path.is_dir()
+        view.update({
+            "path": str(path),
+            "exists": exists,
+            "state": "present" if exists else (
+                "released" if dispatch.get("worktreeReleasedAt") else "missing"),
+            "released": bool(
+                dispatch.get("worktreeReleasedAt") and not exists),
+            "retainReasons": [] if dispatch.get("worktreeReleasedAt") else (
+                ["untracked_worktree"] if exists else ["worktree_missing"]),
+        })
+        if view["retainReasons"]:
+            view["retainReason"] = view["retainReasons"][0]
+            view["safeToRelease"] = False
+    else:
+        view["safeToRelease"] = True
+    return view
+
+
+def _dispatch_resource_runtime_state(dispatch, liveness, worktree):
+    status = _text((dispatch or {}).get("status"), 40).lower()
+    terminal = status in orchestration_module.DISPATCH_TERMINAL
+    released = bool(dispatch.get("releasedAt") or dispatch.get("released"))
+    liveness_state = _text((liveness or {}).get("state"), 40).lower()
+    if released:
+        return "released"
+    if not terminal:
+        return "active"
+    if liveness_state == "live":
+        return "active"
+    if liveness_state != "exited":
+        return "release_unknown"
+    if dispatch.get("releaseState") == "release_failed":
+        return "release_failed"
+    if (dispatch.get("keepOpen") or dispatch.get("abandoned") or
+            worktree.get("retainReasons")):
+        return "retained"
+    seconds = dispatch.get("autoReleaseSeconds")
+    try:
+        seconds_value = int(seconds or 0)
+    except (TypeError, ValueError):
+        seconds_value = 0
+    enabled = bool(dispatch.get("autoReleaseAt")) or seconds_value > 0
+    return "reclaimable" if enabled else "retained"
+
+
+def _helper_manifest_row(dispatch, parent_dispatch_id, cache=None,
+                         direct=False):
+    liveness = _dispatch_liveness(dispatch)
+    worktree = _dispatch_worktree_view(dispatch, cache)
+    released = bool(
+        dispatch.get("releasedAt") or dispatch.get("released"))
+    resource_state = _dispatch_resource_runtime_state(
+        dispatch, liveness, worktree)
+    return {
+        "id": dispatch.get("id") or "",
+        "taskId": dispatch.get("taskId") or "",
+        "parentDispatchId": dispatch.get("parentDispatchId") or "",
+        "direct": bool(direct),
+        "depth": int(dispatch.get("depth") or 0),
+        "agentName": dispatch.get("agentName") or "",
+        "status": dispatch.get("status") or "",
+        "liveness": liveness,
+        "resourceState": resource_state,
+        "released": released,
+        "releasedAt": dispatch.get("releasedAt") or "",
+        "abandoned": bool(dispatch.get("abandoned")),
+        "fenced": bool(dispatch.get("fenced") or dispatch.get("abandoned")),
+        "branch": worktree.get("branch") or "",
+        "worktree": worktree.get("path") or "",
+        "worktreeState": worktree.get("state") or "",
+        "cascadeStopped": bool(dispatch.get("cascadeStopped")),
+        "stoppedByDispatchId": dispatch.get("stoppedByDispatchId") or "",
+        "stopReason": dispatch.get("stopReason") or "",
+        "stopProof": dict(dispatch.get("stopProof") or {}),
+    }
+
+
+def _dispatch_resource_view(dispatch, cache=None):
+    """Return one dispatch's resource ledger entry and helper manifest."""
+    dispatch = dispatch or {}
+    cache = cache if isinstance(cache, dict) else {}
+    liveness = _dispatch_liveness(dispatch)
+    worktree = _dispatch_worktree_view(dispatch, cache)
+    status = _text(dispatch.get("status"), 40).lower()
+    terminal = status in orchestration_module.DISPATCH_TERMINAL
+    released = bool(dispatch.get("releasedAt") or dispatch.get("released"))
+    state = _dispatch_resource_runtime_state(dispatch, liveness, worktree)
+    helpers = []
+    for child in sorted(
+            ORCHESTRATION.descendants(dispatch.get("id") or ""),
+            key=lambda row: (
+                int(row.get("depth") or 0), row.get("id") or "")):
+        direct = child.get("parentDispatchId") == dispatch.get("id")
+        helpers.append(_helper_manifest_row(
+            child, dispatch.get("id") or "", cache, direct=direct))
+    retain_reason = ""
+    if released:
+        retain_reason = worktree.get("retainReason") or ""
+    else:
+        if dispatch.get("keepOpen") and terminal:
+            retain_reason = "keep_open"
+        elif dispatch.get("abandoned"):
+            retain_reason = "abandoned"
+        elif worktree.get("retainReason"):
+            retain_reason = worktree.get("retainReason") or ""
+        elif dispatch.get("releaseRetainReason"):
+            retain_reason = dispatch.get("releaseRetainReason") or ""
+    issues = []
+    if released and liveness.get("state") == "live":
+        issues.append("released_process_alive")
+    if terminal and liveness.get("state") == "live":
+        issues.append("terminal_process_alive")
+    if (dispatch.get("worktreeReleasedAt") and worktree.get("exists")):
+        issues.append("released_worktree_present")
+    actual_path = _resource_path(worktree.get("path"))
+    recorded_path = _resource_path(dispatch.get("worktree"))
+    if (actual_path and recorded_path and actual_path != recorded_path and
+            worktree.get("exists")):
+        issues.append("worktree_path_mismatch")
+    recorded_branch = _text(dispatch.get("branch"), 200)
+    actual_branch = _text(worktree.get("branch"), 200)
+    if (recorded_branch and actual_branch and
+            recorded_branch != actual_branch and worktree.get("exists")):
+        issues.append("branch_mismatch")
+    if (dispatch.get("codeRunId") and
+            worktree.get("retainReason") == "code_run_missing"):
+        issues.append("code_run_missing")
+    elif (dispatch.get("codeRunId") and CODE_WORKSPACES and
+            not dispatch.get("worktreeReleasedAt") and
+            worktree.get("state") == "missing"):
+        issues.append("worktree_missing")
+    if (worktree.get("exists") and
+            worktree.get("projectMode") != "folder" and
+            worktree.get("registered") is False and
+            worktree.get("state") != "released" and
+            not worktree.get("error")):
+        issues.append("worktree_unregistered")
+    if dispatch.get("releaseState") == "released" and not released:
+        issues.append("released_state_mismatch")
+    if dispatch.get("worktreeState") == "released" and worktree.get("exists"):
+        if "released_worktree_present" not in issues:
+            issues.append("released_worktree_present")
+    issues = list(dict.fromkeys(issues))
+    seconds = dispatch.get("autoReleaseSeconds")
+    return {
+        "dispatchId": dispatch.get("id") or "",
+        "taskId": dispatch.get("taskId") or "",
+        "agentName": dispatch.get("agentName") or "",
+        "status": dispatch.get("status") or "",
+        "state": state,
+        "terminal": terminal,
+        "keepOpen": bool(dispatch.get("keepOpen")),
+        "autoReleaseAt": dispatch.get("autoReleaseAt") or "",
+        "autoReleaseSeconds": seconds,
+        "autoReleaseSource": dispatch.get("autoReleaseSource") or "",
+        "releaseState": dispatch.get("releaseState") or "",
+        "releaseRetainReason": dispatch.get("releaseRetainReason") or "",
+        "retainReason": retain_reason,
+        "released": released,
+        "releasedAt": dispatch.get("releasedAt") or "",
+        "releaseMode": dispatch.get("releaseMode") or "",
+        "releaseReason": dispatch.get("releaseReason") or "",
+        "releaseProof": dict(dispatch.get("releaseProof") or {}),
+        "autoReleaseAttemptedAt":
+            dispatch.get("autoReleaseAttemptedAt") or "",
+        "autoReleaseRetryAt": dispatch.get("autoReleaseRetryAt") or "",
+        "autoReleaseError": dispatch.get("autoReleaseError") or "",
+        "abandoned": bool(dispatch.get("abandoned")),
+        "abandonedAt": dispatch.get("abandonedAt") or "",
+        "abandonedBy": dispatch.get("abandonedBy") or "",
+        "abandonReason": dispatch.get("abandonReason") or "",
+        "fenced": bool(dispatch.get("fenced") or dispatch.get("abandoned")),
+        "liveness": liveness,
+        "runtime": {
+            "state": liveness.get("state") or "",
+            "proof": liveness.get("proof") or "",
+            "processAlive": liveness.get("state") == "live",
+            "codeRunId": dispatch.get("codeRunId") or "",
+            "runnerRunId": dispatch.get("runnerRunId") or "",
+            "remoteHostId": dispatch.get("remoteHostId") or "",
+            "remoteJobId": dispatch.get("remoteJobId") or "",
+            "remoteRunId": dispatch.get("remoteRunId") or "",
+            "remoteStatus": dispatch.get("remoteStatus") or "",
+        },
+        "remoteHostId": dispatch.get("remoteHostId") or "",
+        "remoteJobId": dispatch.get("remoteJobId") or "",
+        "remoteRunId": dispatch.get("remoteRunId") or "",
+        "remoteCodeRunId": dispatch.get("remoteCodeRunId") or "",
+        "remoteStatus": dispatch.get("remoteStatus") or "",
+        "worktree": worktree,
+        "helpers": helpers,
+        "helperCount": len(helpers),
+        "lifecycle": {
+            "settled": terminal,
+            "ended": terminal and liveness.get("state") == "exited",
+            "destroyed": released and liveness.get("state") == "exited",
+            "released": released,
+            "fenced": bool(
+                dispatch.get("fenced") or dispatch.get("abandoned")),
+        },
+        "issues": issues,
+        "consistent": not issues,
+    }
+
+
+def _resource_ledger_payload(run_id="", include_remote=True, state_filter=""):
+    cache = {}
+    resources = []
+    for dispatch in ORCHESTRATION._all_dispatches():
+        if run_id and dispatch.get("runId") != run_id:
+            continue
+        is_remote = bool(
+            dispatch.get("remoteJobId") or
+            (dispatch.get("remoteHostId") and
+             str(dispatch.get("hostId") or "local") != "local"))
+        if is_remote and include_remote is False:
+            continue
+        resource = _dispatch_resource_view(dispatch, cache)
+        if state_filter and resource.get("state") != state_filter:
+            continue
+        resources.append(resource)
+    counts = {}
+    for resource in resources:
+        state = resource.get("state") or "unknown"
+        counts[state] = counts.get(state, 0) + 1
+    issues = []
+    for resource in resources:
+        for issue in resource.get("issues") or []:
+            issues.append({
+                "dispatchId": resource.get("dispatchId") or "",
+                "issue": issue,
+            })
+    orphan_directories = []
+    if CODE_WORKSPACES:
+        try:
+            orphan_directories = (
+                CODE_WORKSPACES.list_orphan_worktree_directories())
+        except Exception:
+            orphan_directories = []
+    helpers_by_id = {}
+    for resource in resources:
+        for helper in resource.get("helpers") or []:
+            helper_id = helper.get("id") or ""
+            if helper_id and helper_id not in helpers_by_id:
+                helpers_by_id[helper_id] = helper
+    return {
+        "resources": resources,
+        "summary": {
+            "total": len(resources),
+            "byState": counts,
+            "inconsistent": sum(
+                1 for item in resources if not item.get("consistent")),
+        },
+        "reconciliation": {
+            "checkedAt": time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "issues": issues,
+            "orphanDirectories": orphan_directories,
+            "consistent": not issues and not orphan_directories,
+        },
+        "helpers": list(helpers_by_id.values()),
+    }
+
+
+def _worktree_release_summary(result):
+    result = result if isinstance(result, dict) else {}
+    inspection = (
+        result.get("inspection")
+        if isinstance(result.get("inspection"), dict) else {})
+    released = bool(result.get("released"))
+    reasons = list(result.get("reasons") or [])
+    if not reasons and not released and result.get("reason"):
+        reasons.append(str(result.get("reason")))
+    state = result.get("state") or (
+        "released" if released else "retained")
+    return {
+        "ok": bool(result.get("ok", True)),
+        "released": released,
+        "already": bool(result.get("already")),
+        "retained": bool(result.get("retained", not released)),
+        "state": state,
+        "reason": result.get("reason") or "",
+        "reasons": reasons,
+        "detail": _text(
+            result.get("detail") or inspection.get("retainDetail"), 1000),
+        "path": result.get("path") or inspection.get("path") or "",
+        "branch": result.get("branch") or inspection.get("branch") or "",
+        "exists": bool(inspection.get("exists", result.get("exists", False))),
+        "registered": bool(inspection.get(
+            "registered", result.get("registered", False))),
+        "dirty": bool(inspection.get("dirty", result.get("dirty", False))),
+        "uncommitted": bool(inspection.get(
+            "uncommitted", result.get("dirty", False))),
+        "unmerged": bool(inspection.get(
+            "unmerged", result.get("unmerged", False))),
+        "code": result.get("code") or "",
+        "error": result.get("error") or "",
+    }
+
+
+def _release_dispatch_worktree(dispatch, helpers, reason, actor):
+    """Attempt one safe worktree cleanup and return a truthful summary."""
+    dispatch = dispatch or {}
+    code_run_id = str(dispatch.get("codeRunId") or "")
+    remote = bool(
+        dispatch.get("remoteJobId") or
+        (dispatch.get("remoteHostId") and
+         str(dispatch.get("hostId") or "local") != "local"))
+    if remote:
+        return _worktree_release_summary({
+            "ok": True,
+            "released": False,
+            "retained": True,
+            "state": "remote",
+            "reason": "remote_worktree_unmanaged",
+            "detail": (
+                "remote worktree is managed by the paired host; "
+                "local cleanup was not attempted"),
+            "path": dispatch.get("worktree") or "",
+            "branch": dispatch.get("branch") or "",
+        })
+    if (dispatch.get("projectMode") == "folder" or
+            dispatch.get("worktreeMode") == "folder"):
+        return _worktree_release_summary({
+            "ok": True,
+            "released": False,
+            "retained": True,
+            "state": "folder",
+            "reason": "folder_project",
+            "detail": "folder projects run in place and are never deleted",
+            "path": dispatch.get("worktree") or "",
+            "branch": dispatch.get("branch") or "",
+        })
+    if code_run_id and CODE_WORKSPACES:
+        extra = []
+        parent_path = dispatch.get("worktree") or ""
+        if not parent_path:
+            try:
+                info = CODE_WORKSPACES.inspect_worktree(code_run_id)
+                parent_path = info.get("path") or ""
+            except Exception:
+                parent_path = ""
+        for helper in helpers or []:
+            helper_released = bool(
+                helper.get("releasedAt") or helper.get("released"))
+            if helper_released:
+                continue
+            helper_terminal = (
+                helper.get("status") in orchestration_module.DISPATCH_TERMINAL)
+            if not helper_terminal:
+                if "active_helpers" not in extra:
+                    extra.append("active_helpers")
+            helper_path = helper.get("worktree") or ""
+            if parent_path and _path_within(helper_path, parent_path):
+                if "nested_helper_worktrees" not in extra:
+                    extra.append("nested_helper_worktrees")
+            if (helper.get("continuedFromDispatchId") == dispatch.get("id") or
+                    helper.get("reuseFromDispatchId") == dispatch.get("id")):
+                if "helper_dependency" not in extra:
+                    extra.append("helper_dependency")
+        dispatch_path = _resource_path(dispatch.get("worktree"))
+        dispatch_branch = _text(dispatch.get("branch"), 200)
+        for other in ORCHESTRATION._all_dispatches():
+            if (other.get("id") == dispatch.get("id") or
+                    other.get("releasedAt") or other.get("released")):
+                continue
+            same_path = bool(
+                dispatch_path and
+                _resource_path(other.get("worktree")) == dispatch_path)
+            same_branch = bool(
+                dispatch_branch and
+                _text(other.get("branch"), 200) == dispatch_branch)
+            if same_path or same_branch:
+                if "shared_worktree" not in extra:
+                    extra.append("shared_worktree")
+                break
+        try:
+            result = CODE_WORKSPACES.release_run_worktree(
+                code_run_id, reason=reason, released_by=actor,
+                extra_retain_reasons=extra)
+        except Exception as exc:
+            return _worktree_release_summary({
+                "ok": False,
+                "released": False,
+                "retained": True,
+                "state": "release_failed",
+                "reason": getattr(exc, "code", "") or "worktree_release_failed",
+                "code": getattr(exc, "code", "") or "worktree_release_failed",
+                "error": _redact_secrets(
+                    str(exc), _all_remote_secret_values())[:500],
+                "path": dispatch.get("worktree") or "",
+                "branch": dispatch.get("branch") or "",
+            })
+        return _worktree_release_summary(result)
+    if dispatch.get("worktree"):
+        path = _resource_path(dispatch.get("worktree"))
+        if path and path.is_dir():
+            return _worktree_release_summary({
+                "ok": True,
+                "released": False,
+                "retained": True,
+                "state": "retained",
+                "reason": "untracked_worktree",
+                "detail": (
+                    "dispatch has a worktree path without a registered code run; "
+                    "directory was not removed"),
+                "path": str(path),
+                "branch": dispatch.get("branch") or "",
+                "exists": True,
+            })
+    return _worktree_release_summary({
+        "ok": True,
+        "released": False,
+        "retained": False,
+        "state": "not_created",
+        "reason": "no_worktree",
+        "path": "",
+        "branch": dispatch.get("branch") or "",
+    })
+
+
+def _release_orchestration_dispatch(dispatch_id, mode="manual", reason="",
+                                    actor=""):
+    dispatch = ORCHESTRATION._dispatch(dispatch_id)
+    if not dispatch:
+        return 404, {"error": "dispatch not found", "code": "not_found"}
+    already_released = bool(
+        dispatch.get("releasedAt") or dispatch.get("released"))
+    if already_released:
+        liveness = _dispatch_liveness(dispatch)
+        if liveness.get("state") == "live":
+            return 409, {
+                "error": "released dispatch still has a live process",
+                "code": "released_process_alive",
+                "already": True,
+                "liveness": liveness,
+                "dispatch": ORCHESTRATION.public_dispatch(dispatch),
+                "resource": _dispatch_resource_view(dispatch),
+            }
+        retry_worktree = bool(
+            dispatch.get("codeRunId") and
+            dispatch.get("worktreeState") == "retained" and
+            dispatch.get("projectMode") != "folder" and
+            dispatch.get("worktreeMode") != "folder" and
+            not dispatch.get("remoteJobId") and CODE_WORKSPACES)
+        if not retry_worktree:
+            resource = _dispatch_resource_view(dispatch)
+            worktree_meta = resource.get("worktree") or {}
+            return 200, {
+                "ok": True,
+                "released": True,
+                "runtimeReleased": True,
+                "worktreeReleased": bool(worktree_meta.get("released")),
+                "retained": bool(
+                    not worktree_meta.get("released") and
+                    worktree_meta.get("retainReasons")),
+                "retainReason": worktree_meta.get("retainReason") or "",
+                "already": True,
+                "dispatch": ORCHESTRATION.public_dispatch(dispatch),
+                "resource": resource,
+                "helpers": resource.get("helpers") or [],
+            }
+        helpers = ORCHESTRATION.descendants(dispatch_id)
+        result = _release_dispatch_worktree(
+            dispatch, helpers, reason or "release_retry", actor)
+        if not result.get("ok"):
+            ORCHESTRATION.mark_dispatch_release_failed(
+                dispatch_id, result.get("error") or
+                "worktree cleanup failed",
+                code=result.get("code") or "worktree_release_failed",
+                retry_after_epoch=time.time() + 60)
+            return 502, {
+                "error": result.get("error") or
+                         "worktree cleanup failed",
+                "code": result.get("code") or
+                        "worktree_release_failed",
+                "already": True,
+                "released": True,
+                "runtimeReleased": True,
+                "worktreeReleased": False,
+                "retained": True,
+                "retainReason": result.get("reason") or "",
+                "worktree": result,
+                "dispatch": ORCHESTRATION.public_dispatch(
+                    ORCHESTRATION._dispatch(dispatch_id)),
+                "resource": _dispatch_resource_view(
+                    ORCHESTRATION._dispatch(dispatch_id)),
+            }
+        updated = ORCHESTRATION.record_dispatch_worktree_attempt(
+            dispatch_id, result)
+        resource = _dispatch_resource_view(
+            ORCHESTRATION._dispatch(dispatch_id))
+        return 200, {
+            "ok": True,
+            "released": True,
+            "runtimeReleased": True,
+            "worktreeReleased": bool(result.get("released")),
+            "retained": bool(result.get("retained")),
+            "retainReason": result.get("reason") or "",
+            "already": True,
+            "worktreeRetried": True,
+            "worktree": result,
+            "dispatch": updated,
+            "resource": resource,
+            "helpers": resource.get("helpers") or [],
+        }
+    status = _text(dispatch.get("status"), 40).lower()
+    allowed_statuses = (
+        orchestration_module.AUTO_RELEASE_STATUSES
+        if mode == "auto" else
+        orchestration_module.DISPATCH_TERMINAL)
+    if status not in allowed_statuses:
+        return 409, {
+            "error": "only a settled terminal worker can be released",
+            "code": "worker_active" if status not in (
+                orchestration_module.DISPATCH_TERMINAL) else
+                "release_not_eligible",
+            "dispatch": ORCHESTRATION.public_dispatch(dispatch),
+            "liveness": _dispatch_liveness(dispatch),
+        }
+    liveness = _dispatch_liveness(dispatch)
+    if liveness.get("state") != "exited":
+        code = "worker_active" if liveness.get("state") == "live" else (
+            "release_unknown")
+        return (409 if code == "worker_active" else 502), {
+            "error": (
+                "worker process is still live" if code == "worker_active"
+                else "could not prove the worker process has exited"),
+            "code": code,
+            "dispatch": ORCHESTRATION.public_dispatch(dispatch),
+            "liveness": liveness,
+            "resource": _dispatch_resource_view(dispatch),
+        }
+    helpers = ORCHESTRATION.descendants(dispatch_id)
+    worktree_result = _release_dispatch_worktree(
+        dispatch, helpers, reason or (
+            "auto_release" if mode == "auto" else "release_requested"),
+        actor or ("auto-release" if mode == "auto" else "coordinator"))
+    if not worktree_result.get("ok"):
+        error_text = worktree_result.get("error") or (
+            "worktree cleanup failed")
+        ORCHESTRATION.mark_dispatch_release_failed(
+            dispatch_id, error_text,
+            code=worktree_result.get("code") or "worktree_release_failed",
+            retry_after_epoch=time.time() + 60)
+        return 502, {
+            "error": error_text,
+            "code": worktree_result.get("code") or
+                    "worktree_release_failed",
+            "released": False,
+            "runtimeReleased": False,
+            "worktreeReleased": False,
+            "worktree": worktree_result,
+            "dispatch": ORCHESTRATION.public_dispatch(
+                ORCHESTRATION._dispatch(dispatch_id)),
+            "resource": _dispatch_resource_view(
+                ORCHESTRATION._dispatch(dispatch_id)),
+        }
+    proof = {
+        "confirmed": True,
+        "mode": "auto" if mode == "auto" else "manual",
+        "reason": reason or (
+            "auto_release" if mode == "auto" else "release_requested"),
+        "liveness": liveness,
+        "worktreeReleased": bool(worktree_result.get("released")),
+        "worktreeReason": worktree_result.get("reason") or "",
+    }
+    settled, already = ORCHESTRATION.mark_dispatch_released(
+        dispatch_id, mode=mode, reason=reason or "",
+        actor=actor or ("auto-release" if mode == "auto" else "coordinator"),
+        proof=proof, worktree=worktree_result)
+    live = ORCHESTRATION._dispatch(dispatch_id) or dispatch
+    resource = _dispatch_resource_view(live)
+    return 200, {
+        "ok": True,
+        "released": True,
+        "runtimeReleased": True,
+        "worktreeReleased": bool(worktree_result.get("released")),
+        "retained": bool(worktree_result.get("retained")),
+        "retainReason": worktree_result.get("reason") or "",
+        "already": already,
+        "proof": proof,
+        "worktree": worktree_result,
+        "dispatch": settled,
+        "resource": resource,
+        "helpers": resource.get("helpers") or [],
+    }
+
+
+def _abandon_orchestration_dispatch(dispatch_id, reason="", actor=""):
+    try:
+        dispatch, already = ORCHESTRATION.abandon_dispatch(
+            dispatch_id, reason=reason, actor=actor)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, {"error": str(exc), "code": exc.code}
+    liveness = _dispatch_liveness(dispatch)
+    resource = _dispatch_resource_view(
+        ORCHESTRATION._dispatch(dispatch_id))
+    return 200, {
+        "ok": True,
+        "abandoned": True,
+        "already": already,
+        "fenced": True,
+        "processStopped": liveness.get("state") == "exited",
+        "processStopClaimed": False,
+        "liveness": liveness,
+        "proof": {
+            "confirmed": False,
+            "reason": "abandon_does_not_assert_process_exit",
+            "liveness": liveness,
+        },
+        "worktreeReleased": False,
+        "dispatch": dispatch,
+        "resource": resource,
+        "helpers": resource.get("helpers") or [],
+    }
+
+
+def _configure_orchestration_lifecycle(dispatch_id, body, actor=""):
+    try:
+        dispatch = ORCHESTRATION.configure_dispatch_lifecycle(
+            dispatch_id, body, actor=actor)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, {"error": str(exc), "code": exc.code}
+    live = ORCHESTRATION._dispatch(dispatch_id) or dispatch
+    resource = _dispatch_resource_view(live)
+    return 200, {
+        "ok": True,
+        "dispatch": dispatch,
+        "resource": resource,
+        "helpers": resource.get("helpers") or [],
+    }
+
+
+def _orchestration_release_tick(now_epoch=None):
+    if not ORCHESTRATION:
+        return []
+    results = []
+    for candidate in ORCHESTRATION.due_auto_release_candidates(now_epoch):
+        dispatch_id = candidate.get("id") or ""
+        if not dispatch_id:
+            continue
+        status, payload = _release_orchestration_dispatch(
+            dispatch_id, mode="auto", reason="auto_release",
+            actor="auto-release")
+        results.append({
+            "dispatchId": dispatch_id,
+            "status": status,
+            "payload": payload,
+        })
+        if status >= 400:
+            print("auto release failed for %s: %s" % (
+                dispatch_id,
+                _redact_secrets(
+                    str(payload.get("error") or payload.get("code") or ""),
+                    _all_remote_secret_values())[:300]),
+                file=sys.stderr)
+    return results
 
 
 def _worker_detail_payload(dispatch):
@@ -4333,8 +6123,15 @@ def _worker_detail_payload(dispatch):
         except Exception:
             pass
     if not output_tail:
+        if dispatch.get("remoteOutputTail"):
+            output_tail = str(dispatch.get("remoteOutputTail") or "")[-4000:]
+    if code_info is None and isinstance(dispatch.get("remoteCodeRun"), dict):
+        code_info = dict(dispatch.get("remoteCodeRun") or {})
+        code_info["remote"] = True
+    if not output_tail:
         output_tail = _worker_log_text(dispatch)[-4000:]
     events = _worker_events(dispatch)
+    resource = _dispatch_resource_view(dispatch)
     return {
         "dispatch": ORCHESTRATION.public_dispatch(dispatch, include_diff=True),
         "liveness": _dispatch_liveness(dispatch),
@@ -4342,6 +6139,8 @@ def _worker_detail_payload(dispatch):
         "events": events,
         "codeRun": code_info,
         "outputTail": output_tail,
+        "resource": resource,
+        "helpers": resource.get("helpers") or [],
     }
 
 
@@ -4356,6 +6155,12 @@ def _send_to_worker(run_id, body, base_url):
     dispatch = ORCHESTRATION._dispatch(dispatch_id)
     if not dispatch or dispatch.get("runId") != run_id:
         return 404, {"error": "dispatch not found in this run", "code": "not_found"}
+    if dispatch.get("abandoned") or dispatch.get("fenced"):
+        return 409, {
+            "error": "dispatch is abandoned and fenced from new work",
+            "code": "dispatch_abandoned",
+            "dispatch": ORCHESTRATION.public_dispatch(dispatch),
+        }
     if not text.strip():
         return 400, {"error": "text is required", "code": "text_required"}
     task = ORCHESTRATION._task(dispatch["taskId"])
@@ -4608,7 +6413,13 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
     if not run or not dispatch or dispatch.get("runId") != run_id:
         return {"error": "target dispatch not found", "code": "target_not_found",
                 "status": 404}
-    if dispatch.get("status") in orchestration_module.DISPATCH_ACTIVE:
+    if dispatch.get("abandoned") or dispatch.get("fenced"):
+        return {
+            "error": "dispatch is abandoned and fenced from queued work",
+            "code": "dispatch_abandoned",
+            "status": 409,
+        }
+    if ORCHESTRATION.dispatch_is_live(target_dispatch_id):
         return {"waiting": True}
     if dispatch.get("status") == "superseded":
         pending = ORCHESTRATION.pending_queue_messages(
@@ -4716,6 +6527,10 @@ def _deliver_worker_queue_once(run_id, target_dispatch_id, base_url="",
             "handoffTokenBudget": recorded.get("budgetTokens"),
             "expectedPaths": dispatch.get("expectedPaths") or [],
             "allowedTools": dispatch.get("allowedTools") or [],
+            "environment": dispatch.get("environment") or "local",
+            "hostId": dispatch.get("hostId") or "local",
+            "transport": dispatch.get("transport") or "",
+            "hostSetupApplied": bool(dispatch.get("hostSetupApplied")),
             "timeout": dispatch.get("timeout") or run.get("timeout") or 2400,
             "testCommand": dispatch.get("testCommand") or run.get("testCommand") or "",
             "setupCommand": dispatch.get("setupCommand") or run.get("setupCommand") or "",
@@ -4834,39 +6649,8 @@ def _resume_worker_queue_deliveries(run_id, base_url=""):
                 pass
 
 
-def _send_orchestration_message(run_id, body, base_url="", created_by="user"):
-    """Unified queue/immediate/interrupt send used by browser and CLI."""
-    body = dict(body or {})
-    run = ORCHESTRATION._run(run_id)
-    if not run:
-        return 404, {"error": "run not found", "code": "not_found"}
-    if "mode" not in body and "deliveryMode" not in body:
-        body["mode"] = "interrupt" if body.get("interrupt") else "immediate"
-    if not body.get("createdBy"):
-        body["createdBy"] = created_by
-    try:
-        _validate_provider_fields(body, "providerId", "provider")
-        _validate_message_selection(run, body)
-    except orchestration_module.OrchestrationError as exc:
-        return exc.status, {"error": str(exc), "code": exc.code}
-    try:
-        message = ORCHESTRATION.enqueue_message(run_id, body)
-    except orchestration_module.OrchestrationError as exc:
-        return exc.status, {"error": str(exc), "code": exc.code}
-    if message.get("replayed"):
-        if (message.get("target") == "coordinator" and
-                message.get("status") == "queued"):
-            if run.get("status") == "done":
-                ORCHESTRATION.set_coordinator(
-                    run_id, auto=True, status="running")
-            _spawn_coordinator_thread(run_id)
-        status = 200
-        return status, {
-            "ok": True, "action": "replayed", "idempotent": True,
-            "message": message, "queueMessage": message,
-            "target": message.get("target"), "mode": message.get("mode"),
-            "status": message.get("status"),
-        }
+def _deliver_enqueued_message(run_id, run, message, base_url=""):
+    """Deliver one persisted queue message through the P2-4 state machine."""
     target = message.get("target") or "coordinator"
     mode = message.get("mode") or "immediate"
     message_id = message["id"]
@@ -4877,7 +6661,9 @@ def _send_orchestration_message(run_id, body, base_url="", created_by="user"):
         interrupted = False
         if mode == "interrupt":
             proof = _interrupt_coordinator_turn(run_id)
-            interrupted = bool((proof or {}).get("signaled"))
+            interrupted = bool(
+                (proof or {}).get("confirmed") and
+                (proof or {}).get("signaled"))
             try:
                 message = ORCHESTRATION.annotate_queue_message(
                     run_id, message_id, {"interruptProof": proof})
@@ -4938,7 +6724,7 @@ def _send_orchestration_message(run_id, body, base_url="", created_by="user"):
             "target": target, "mode": mode, "status": "delivered",
         })
         return code, payload
-    if dispatch.get("status") in orchestration_module.DISPATCH_ACTIVE:
+    if ORCHESTRATION.dispatch_is_live(target):
         return 202, {
             "ok": True, "action": "queued", "delivered": False,
             "deferred": True, "message": message, "queueMessage": message,
@@ -4986,16 +6772,299 @@ def _send_orchestration_message(run_id, body, base_url="", created_by="user"):
     }
 
 
-def _queue_list_response(run_id, target="", status=""):
+def _send_routed_orchestration_messages(run_id, run, body, route,
+                                        base_url="", created_by="user"):
+    try:
+        _validate_provider_fields(body, "providerId", "provider")
+        _validate_message_selection(run, body)
+        batch = ORCHESTRATION.enqueue_routed_messages(run_id, body)
+    except orchestration_module.OrchestrationError as exc:
+        payload = _orchestration_error_payload(exc)
+        if isinstance(exc.details, dict) and exc.details.get("route"):
+            payload["route"] = dict(exc.details["route"])
+        return exc.status, payload
+    route_info = dict(batch.get("route") or {})
+    route_info["selector"] = route_info.get("selector") or route.get("selector") or ""
+    messages = list(batch.get("messages") or [])
+    deliveries = []
+    if batch.get("replayed"):
+        for message in messages:
+            deliveries.append({
+                "target": message.get("target"),
+                "dispatchId": (
+                    message.get("target")
+                    if message.get("targetType") == "worker" else ""),
+                "messageId": message.get("id"),
+                "message": message,
+                "status": message.get("status"),
+                "mode": message.get("mode"),
+                "replayed": True,
+            })
+        payload = {
+            "ok": True,
+            "action": "replayed",
+            "idempotent": True,
+            "runId": run_id,
+            "route": route_info,
+            "broadcastId": batch.get("broadcastId") or "",
+            "messages": messages,
+            "queueMessages": messages,
+            "deliveries": deliveries,
+            "count": len(messages),
+            "status": "replayed",
+        }
+        if len(messages) == 1:
+            payload.update({
+                "message": messages[0],
+                "queueMessage": messages[0],
+                "target": messages[0].get("target"),
+                "mode": messages[0].get("mode"),
+            })
+        payload["unreadCount"] = ORCHESTRATION.unread_counts(
+            run_id).get("unreadCount", 0)
+        return 200, payload
+    for message in messages:
+        code, result = _deliver_enqueued_message(
+            run_id, run, message, base_url=base_url)
+        current = (
+            result.get("message") or
+            ORCHESTRATION.get_queue_message(run_id, message["id"]))
+        delivery = {
+            "target": message.get("target"),
+            "dispatchId": (
+                message.get("target")
+                if message.get("targetType") == "worker" else ""),
+            "messageId": message.get("id"),
+            "message": current,
+            "status": current.get("status"),
+            "mode": message.get("mode"),
+            "httpStatus": int(code),
+            "ok": code < 400,
+            "action": result.get("action") or "",
+            "deferred": bool(result.get("deferred")),
+            "deliveryBoundary": (
+                result.get("deliveryBoundary") or
+                current.get("deliveryBoundary") or ""),
+        }
+        for key in (
+                "task", "dispatch", "error", "failedStage", "code",
+                "activeDispatches"):
+            if key in result and result.get(key) not in (None, ""):
+                delivery[key] = result.get(key)
+        deliveries.append(delivery)
+    messages = [
+        ORCHESTRATION.get_queue_message(run_id, message["id"]) or message
+        for message in messages]
+    successes = [row for row in deliveries if row.get("ok")]
+    failures = [row for row in deliveries if not row.get("ok")]
+    if not successes:
+        first = failures[0] if failures else {}
+        payload = {
+            "ok": False,
+            "error": first.get("error") or "routed delivery failed",
+            "code": first.get("code") or "worker_delivery_failed",
+            "runId": run_id,
+            "route": route_info,
+            "broadcastId": batch.get("broadcastId") or "",
+            "messages": messages,
+            "queueMessages": messages,
+            "deliveries": deliveries,
+            "count": len(messages),
+        }
+        return int(first.get("httpStatus") or 502), payload
+    statuses = {row.get("status") or "" for row in deliveries}
+    if len(messages) == 1:
+        first = deliveries[0]
+        payload = dict(first)
+        payload.update({
+            "ok": True,
+            "runId": run_id,
+            "route": route_info,
+            "messages": messages,
+            "queueMessages": messages,
+            "deliveries": deliveries,
+            "count": 1,
+            "message": first.get("message"),
+            "queueMessage": first.get("message"),
+            "target": first.get("target"),
+            "mode": first.get("mode"),
+        })
+    else:
+        all_queued = statuses == {"queued"}
+        payload = {
+            "ok": True,
+            "action": "broadcast_queued" if all_queued else "broadcast_routed",
+            "runId": run_id,
+            "route": route_info,
+            "broadcastId": batch.get("broadcastId") or "",
+            "messages": messages,
+            "queueMessages": messages,
+            "deliveries": deliveries,
+            "count": len(messages),
+            "status": next(iter(statuses)) if len(statuses) == 1 else "mixed",
+            "delivered": all(
+                row.get("status") == "delivered" for row in deliveries),
+        }
+    if failures:
+        payload["partialFailures"] = len(failures)
+    payload["unreadCount"] = ORCHESTRATION.unread_counts(
+        run_id).get("unreadCount", 0)
+    success_codes = [int(row.get("httpStatus") or 200) for row in deliveries
+                     if row.get("ok")]
+    if len(messages) > 1:
+        status = 202 if 202 in success_codes else (
+            201 if 201 in success_codes else
+            (success_codes[0] if success_codes else 200))
+    else:
+        status = 201 if 201 in success_codes else (
+            202 if 202 in success_codes else
+            (success_codes[0] if success_codes else 200))
+    return status, payload
+
+
+def _send_orchestration_message(run_id, body, base_url="", created_by="user"):
+    """Unified queue/immediate/interrupt send used by browser and CLI."""
+    body = dict(body or {})
+    run = ORCHESTRATION._run(run_id)
+    if not run:
+        return 404, {"error": "run not found", "code": "not_found"}
+    if "target" not in body and body.get("to") not in (None, ""):
+        body["target"] = body.get("to")
+    if "mode" not in body and "deliveryMode" not in body:
+        body["mode"] = "interrupt" if body.get("interrupt") else "immediate"
+    if not body.get("createdBy"):
+        body["createdBy"] = created_by
+    try:
+        route = orchestration_module.parse_message_route(body)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, _orchestration_error_payload(exc)
+    if route:
+        return _send_routed_orchestration_messages(
+            run_id, run, body, route, base_url=base_url,
+            created_by=created_by)
+    try:
+        _validate_provider_fields(body, "providerId", "provider")
+        _validate_message_selection(run, body)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, _orchestration_error_payload(exc)
+    try:
+        message = ORCHESTRATION.enqueue_message(run_id, body)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, _orchestration_error_payload(exc)
+    if message.get("replayed"):
+        if (message.get("target") == "coordinator" and
+                message.get("status") == "queued"):
+            if run.get("status") == "done":
+                ORCHESTRATION.set_coordinator(
+                    run_id, auto=True, status="running")
+            _spawn_coordinator_thread(run_id)
+        return 200, {
+            "ok": True, "action": "replayed", "idempotent": True,
+            "message": message, "queueMessage": message,
+            "target": message.get("target"), "mode": message.get("mode"),
+            "status": message.get("status"),
+        }
+    return _deliver_enqueued_message(
+        run_id, run, message, base_url=base_url)
+
+
+def _queue_list_response(run_id, target="", status="", thread_id="",
+                         unread=None, priority=""):
     run = ORCHESTRATION._run(run_id)
     if not run:
         return 404, {"error": "run not found", "code": "not_found"}
     try:
-        queue = ORCHESTRATION.list_queue(run_id, target=target, status=status)
+        queue = ORCHESTRATION.list_queue(
+            run_id, target=target, status=status, thread_id=thread_id,
+            unread=unread, priority=priority)
+        counts = ORCHESTRATION.unread_counts(
+            run_id, thread_id=thread_id)
     except orchestration_module.OrchestrationError as exc:
-        return exc.status, {"error": str(exc), "code": exc.code}
-    return 200, {"ok": True, "runId": run_id, "queue": queue,
-                 "count": len(queue)}
+        return exc.status, _orchestration_error_payload(exc)
+    return 200, {
+        "ok": True,
+        "runId": run_id,
+        "queue": queue,
+        "count": len(queue),
+        "unreadCount": counts.get("unreadCount", 0),
+        "filters": {
+            "target": str(target or ""),
+            "status": str(status or ""),
+            "threadId": str(thread_id or ""),
+            "unread": unread,
+            "priority": str(priority or ""),
+        },
+    }
+
+
+def _query_unread_filter(qs):
+    if "unread" in qs:
+        return (qs.get("unread") or [""])[0]
+    if "unreadOnly" in qs:
+        return (qs.get("unreadOnly") or [""])[0]
+    return None
+
+
+def _mailbox_response(run_id, target="", status="", thread_id="",
+                      unread=None, priority=""):
+    try:
+        payload = ORCHESTRATION.list_mailbox(
+            run_id, target=target, status=status, thread_id=thread_id,
+            unread=unread, priority=priority)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, _orchestration_error_payload(exc)
+    return 200, payload
+
+
+def _mark_read_response(run_id, body, actor=""):
+    body = body if isinstance(body, dict) else {}
+    scope = _text(body.get("scope") or body.get("mode"), 40).lower()
+    try:
+        payload = ORCHESTRATION.mark_messages_read(
+            run_id,
+            message_id=str(
+                body.get("messageId") or body.get("id") or
+                body.get("message") or ""),
+            thread_id=str(
+                body.get("threadId") or body.get("thread") or ""),
+            all_messages=bool(
+                body.get("all") or body.get("allMessages") or
+                scope == "all"),
+            read=body.get("read", True) is not False,
+            actor=actor or _audit_source(body) or "user")
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, _orchestration_error_payload(exc)
+    return 200, payload
+
+
+def _inbox_response(run_id, thread_id="", unread=None, target="",
+                    priority="", status=""):
+    try:
+        snapshot = ORCHESTRATION.snapshot(run_id, include_diff=True)
+        mailbox = ORCHESTRATION.list_mailbox(
+            run_id, target=target, status=status, thread_id=thread_id,
+            unread=unread, priority=priority)
+    except orchestration_module.OrchestrationError as exc:
+        return exc.status, _orchestration_error_payload(exc)
+    snapshot["mailbox"] = mailbox["messages"]
+    snapshot["unreadCount"] = mailbox["unreadCount"]
+    snapshot["filteredUnreadCount"] = mailbox["filteredUnreadCount"]
+    snapshot["threads"] = mailbox["threads"]
+    snapshot["mailboxFilters"] = mailbox["filters"]
+    has_filter = bool(
+        str(thread_id or "").strip() or
+        unread is not None or str(target or "").strip() or
+        str(priority or "").strip() or str(status or "").strip())
+    if has_filter:
+        snapshot["notifications"] = snapshot.get("messages") or []
+        snapshot["queue"] = mailbox["messages"]
+        snapshot["messages"] = mailbox["messages"]
+        try:
+            snapshot["filteredNotifications"] = ORCHESTRATION.list_messages(
+                run_id, thread_id=thread_id, unread=unread)
+        except orchestration_module.OrchestrationError as exc:
+            return exc.status, _orchestration_error_payload(exc)
+    return 200, snapshot
 
 
 def _queue_action_response(run_id, message_id, action, body, base_url=""):
@@ -5039,7 +7108,7 @@ def _queue_action_response(run_id, message_id, action, body, base_url=""):
     if not dispatch or dispatch.get("runId") != run_id:
         return 404, {"error": "target dispatch not found",
                      "code": "target_not_found"}
-    if dispatch.get("status") in orchestration_module.DISPATCH_ACTIVE:
+    if ORCHESTRATION.dispatch_is_live(target):
         return 202, {
             "ok": True, "action": "send_now_deferred", "delivered": False,
             "deferred": True, "message": message, "queueMessage": message,
@@ -5084,6 +7153,290 @@ def _queue_action_response(run_id, message_id, action, body, base_url=""):
     }
 
 
+def _positive_pid(value):
+    if isinstance(value, bool):
+        return 0
+    try:
+        number = int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+    return number if number > 0 else 0
+
+
+def _signal_verified_group(pgid, expected_start, poll_code_run_id=""):
+    """SIGKILL one verified process group and poll until it is gone."""
+    pgid = _positive_pid(pgid)
+    if not pgid or code_workspace_module is None:
+        return {"ok": True, "sent": False, "reason": "no_pgid",
+                "group": {"pgid": pgid, "alive": False, "verified": True,
+                          "state": "missing", "proof": "no_pgid"}}
+    info = code_workspace_module.group_liveness(pgid, expected_start)
+    if not info.get("alive") or info.get("state") in ("missing", "reused"):
+        return {"ok": True, "sent": False,
+                "reason": info.get("proof") or "already_gone", "group": info}
+    if not info.get("verified") or info.get("state") != "alive":
+        return {"ok": False, "sent": False,
+                "reason": info.get("proof") or "group_identity_unverified",
+                "group": info}
+    if pgid in (os.getpid(), os.getpgrp()):
+        return {"ok": False, "sent": False, "reason": "refuse_own_group",
+                "group": info}
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        current = code_workspace_module.group_liveness(pgid, expected_start)
+        return {"ok": True, "sent": False, "reason": "already_gone",
+                "group": current}
+    except OSError as exc:
+        return {"ok": False, "sent": False,
+                "reason": "signal_failed: " + str(exc)[:80], "group": info}
+    deadline = time.monotonic() + 2.5
+    while True:
+        if poll_code_run_id and CODE_WORKSPACES:
+            try:
+                CODE_WORKSPACES.process_liveness(
+                    poll_code_run_id, reconcile=False)
+            except Exception:
+                pass
+        current = code_workspace_module.group_liveness(pgid, expected_start)
+        if not current.get("alive") or current.get("state") in ("missing", "reused"):
+            return {"ok": True, "sent": True, "reason": "signaled",
+                    "group": current}
+        if time.monotonic() >= deadline:
+            return {"ok": False, "sent": True, "reason": "group_still_alive",
+                    "group": current}
+        time.sleep(0.05)
+
+
+def _wait_runner_exit(code_run_id, runner_pid, runner_start, timeout=0.0):
+    runner_pid = _positive_pid(runner_pid)
+    if not runner_pid:
+        return {"pid": 0, "state": "exited", "alive": False,
+                "proof": "no_pid", "identityMatches": None}
+    deadline = time.monotonic() + max(0.0, float(timeout or 0.0))
+    while True:
+        info = {}
+        if code_run_id and CODE_WORKSPACES:
+            try:
+                info = (CODE_WORKSPACES.process_liveness(
+                    code_run_id, reconcile=False).get("runner") or {})
+            except Exception:
+                info = {}
+        if not info and code_workspace_module is not None:
+            info = code_workspace_module.pid_liveness(
+                runner_pid, runner_start)
+        if info.get("state") == "exited" or time.monotonic() >= deadline:
+            return info
+        time.sleep(0.05)
+
+
+def _code_run_terminal_stop_proof(code_run):
+    """Verify both runner and recorded agent group are gone for a settled run."""
+    code_run = code_run or {}
+    code_run_id = str(code_run.get("id") or "")
+    status = str(code_run.get("status") or "")
+    live = {}
+    if code_run_id and CODE_WORKSPACES:
+        try:
+            live = CODE_WORKSPACES.process_liveness(
+                code_run_id, reconcile=False)
+        except Exception:
+            live = {}
+    runner = live.get("runner") or {}
+    agent_group = live.get("agentGroup") or {}
+    runner_pid = _positive_pid(code_run.get("pid"))
+    if not runner and code_workspace_module is not None:
+        runner = code_workspace_module.pid_liveness(
+            runner_pid, code_run.get("pidIdentity") or "",
+            code_run.get("pidGroup") or 0)
+    runner_state = str(runner.get("state") or "")
+    if not runner_pid and not runner_state:
+        runner_state = "exited"
+    runner_alive = bool(runner_pid and runner_state != "exited")
+    group_alive = bool(agent_group.get("alive"))
+    group_unreadable = str(agent_group.get("state") or "") == "unreadable"
+    confirmed = (not runner_alive and not group_unreadable and not group_alive)
+    reason = "already_exited"
+    if runner_pid and runner_state == "unverifiable":
+        reason = runner.get("proof") or "runner_identity_unverified"
+    elif runner_alive:
+        reason = "runner_process_alive"
+    elif group_alive:
+        reason = agent_group.get("proof") or "process_group_alive"
+    elif group_unreadable:
+        reason = agent_group.get("proof") or "process_group_unreadable"
+    return {
+        "confirmed": confirmed,
+        "reason": reason,
+        "signaled": False,
+        "runnerStatus": status,
+        "runnerPid": runner_pid,
+        "runnerAlive": runner_alive,
+        "runnerVerifiedGone": not runner_alive,
+        "runnerProof": runner.get("proof") or "",
+        "agentPgid": _positive_pid(agent_group.get("pgid")),
+        "agentGroupState": agent_group.get("state") or "missing",
+        "groupAlive": group_alive,
+        "groupVerifiedGone": not group_alive and not group_unreadable,
+        "checkedAt": agentdb.now_iso() if agentdb else "",
+    }
+
+
+def _stop_code_run_without_runner(code_run):
+    """Stop an active code run before its runner row id is reconciled."""
+    code_run = code_run or {}
+    code_run_id = str(code_run.get("id") or "")
+    if not code_run_id or not CODE_WORKSPACES:
+        return {"confirmed": False, "reason": "code_run_missing",
+                "signaled": False}
+    runner_pid = _positive_pid(code_run.get("pid"))
+    runner_start = str(code_run.get("pidIdentity") or "")
+    runner_pgid = _positive_pid(code_run.get("pidGroup"))
+    live = CODE_WORKSPACES.process_liveness(code_run_id, reconcile=False)
+    runner = live.get("runner") or {}
+    if runner.get("state") == "exited":
+        refreshed = CODE_WORKSPACES.get_run(code_run_id)
+        if refreshed.get("runnerRunId"):
+            return _code_run_terminal_stop_proof(refreshed)
+        return {
+            "confirmed": True,
+            "reason": "already_exited",
+            "signaled": False,
+            "runnerPid": runner_pid,
+            "runnerAlive": False,
+            "runnerVerifiedGone": True,
+            "agentPgid": 0,
+            "groupAlive": False,
+            "groupVerifiedGone": True,
+            "checkedAt": agentdb.now_iso() if agentdb else "",
+        }
+    if not runner_pid or runner.get("state") != "live" \
+            or runner.get("identityMatches") is not True:
+        return {
+            "confirmed": False,
+            "reason": runner.get("proof") or "runner_not_started",
+            "signaled": False,
+            "runnerPid": runner_pid,
+            "runnerAlive": runner.get("state") == "live",
+            "runnerProof": runner.get("proof") or "",
+        }
+    if runner_pgid != runner_pid:
+        return {
+            "confirmed": False,
+            "reason": "runner_group_unverified",
+            "signaled": False,
+            "runnerPid": runner_pid,
+            "runnerAlive": True,
+            "runnerProof": runner.get("proof") or "",
+        }
+    result = _signal_verified_group(
+        runner_pgid, runner_start, poll_code_run_id=code_run_id)
+    signal_sequence = ["SIGKILL"] if result.get("sent") else []
+    if not result.get("ok"):
+        return {
+            "confirmed": False,
+            "reason": result.get("reason") or "runner_group_unverified",
+            "signaled": bool(result.get("sent")),
+            "runnerPid": runner_pid,
+            "runnerAlive": True,
+            "runnerProof": runner.get("proof") or "",
+        }
+    final_runner = _wait_runner_exit(
+        code_run_id, runner_pid, runner_start, 2.0)
+    if final_runner.get("state") != "exited":
+        return {
+            "confirmed": False,
+            "reason": final_runner.get("proof") or "runner_still_alive",
+            "signaled": bool(result.get("sent")),
+            "runnerPid": runner_pid,
+            "runnerAlive": True,
+            "runnerProof": final_runner.get("proof") or "",
+        }
+
+    # Reconcile once more: the runner may have created its run row and spawned
+    # an agent between the first lookup and the SIGKILL.
+    refreshed = CODE_WORKSPACES.get_run(code_run_id)
+    runner_id = str(refreshed.get("runnerRunId") or "")
+    agent_pgid = 0
+    group_info = {
+        "pgid": 0, "alive": False, "verified": True,
+        "state": "missing", "proof": "no_runner_run",
+    }
+    if runner_id:
+        after = CODE_WORKSPACES.process_liveness(
+            code_run_id, reconcile=False)
+        group_info = after.get("agentGroup") or group_info
+        agent_pgid = _positive_pid(group_info.get("pgid"))
+        if group_info.get("alive"):
+            agent_result = _signal_verified_group(
+                agent_pgid, group_info.get("expectedStart") or "")
+            if agent_result.get("sent"):
+                signal_sequence.append("SIGKILL")
+            if not agent_result.get("ok"):
+                return {
+                    "confirmed": False,
+                    "reason": (agent_result.get("reason") or
+                               "agent_group_unverified"),
+                    "signaled": bool(signal_sequence),
+                    "signalSequence": signal_sequence,
+                    "runnerPid": runner_pid,
+                    "runnerAlive": False,
+                    "runnerVerifiedGone": True,
+                    "agentPgid": agent_pgid,
+                    "groupAlive": True,
+                    "groupVerifiedGone": False,
+                }
+            group_info = agent_result.get("group") or group_info
+        if group_info.get("alive"):
+            return {
+                "confirmed": False,
+                "reason": group_info.get("proof") or "agent_group_alive",
+                "signaled": bool(signal_sequence),
+                "signalSequence": signal_sequence,
+                "runnerPid": runner_pid,
+                "runnerAlive": False,
+                "runnerVerifiedGone": True,
+                "agentPgid": agent_pgid,
+                "groupAlive": True,
+                "groupVerifiedGone": False,
+            }
+        if agentdb:
+            conn = None
+            try:
+                conn = agentdb.connect(agentdb.default_db_path(STATE_DIR))
+                agentdb.set_run_status(
+                    conn, runner_id, "failed", fail_reason="killed")
+                agentdb.add_event(
+                    conn, "kill", "browser", "run", runner_id,
+                    {"status": "failed", "fail_reason": "killed",
+                     "runner_pid": runner_pid,
+                     "agent_pgid": agent_pgid,
+                     "signaled": bool(signal_sequence)})
+            finally:
+                if conn is not None:
+                    conn.close()
+            try:
+                CODE_WORKSPACES.get_run(code_run_id)
+            except Exception:
+                pass
+    return {
+        "confirmed": True,
+        "reason": "signaled" if signal_sequence else "already_gone",
+        "signaled": bool(signal_sequence),
+        "signalSequence": signal_sequence,
+        "runnerPid": runner_pid,
+        "runnerPgid": runner_pgid,
+        "runnerAlive": False,
+        "runnerVerifiedGone": True,
+        "runnerGroupVerifiedGone": True,
+        "agentPgid": agent_pgid,
+        "agentGroup": group_info,
+        "groupAlive": False,
+        "groupVerifiedGone": True,
+        "checkedAt": agentdb.now_iso() if agentdb else "",
+    }
+
+
 def _stop_code_run_proof(code_run_id):
     if not code_run_id or not CODE_WORKSPACES:
         return {"confirmed": True, "reason": "no_code_run", "signaled": False}
@@ -5093,24 +7446,103 @@ def _stop_code_run_proof(code_run_id):
         return {"confirmed": False, "reason": "code_run_missing: " + str(exc)[:120],
                 "signaled": False}
     runner_id = str(code_run.get("runnerRunId") or "")
-    if not runner_id:
-        return {"confirmed": True, "reason": "no_runner", "signaled": False}
     status = str(code_run.get("status") or "")
     if status in ("done", "waiting_approval", "committed", "failed", "stopped"):
-        return {"confirmed": True, "reason": "already_exited",
-                "runnerStatus": status, "signaled": False}
+        return _code_run_terminal_stop_proof(code_run)
+    if not runner_id:
+        return _stop_code_run_without_runner(code_run)
     code, payload = kill_run(runner_id)
+    if code == 200:
+        proof = (payload or {}).get("stopProof")
+        if isinstance(proof, dict) and proof.get("confirmed"):
+            return proof
+        return {"confirmed": False, "reason": "stop_unknown", "signaled": False}
     if code == 409:
-        return {"confirmed": True, "reason": "already_not_running", "signaled": False}
-    if code == 200 and payload.get("signaled"):
-        return {"confirmed": True, "reason": "signaled", "signaled": True}
-    return {"confirmed": False,
-            "reason": "stop_unknown" if code == 200 else "kill_failed",
-            "signaled": bool((payload or {}).get("signaled")),
-            "detail": str((payload or {}).get("error") or "")[:200]}
+        try:
+            refreshed = CODE_WORKSPACES.get_run(code_run_id)
+        except Exception as exc:
+            return {"confirmed": False,
+                    "reason": "code_run_missing: " + str(exc)[:120],
+                    "signaled": False}
+        return _code_run_terminal_stop_proof(refreshed)
+    proof = (payload or {}).get("stopProof")
+    if isinstance(proof, dict):
+        return proof
+    return {
+        "confirmed": False,
+        "reason": "stop_unknown" if code == 200 else "kill_failed",
+        "signaled": bool((payload or {}).get("signaled")),
+        "detail": str((payload or {}).get("error") or "")[:200],
+    }
+
+
+def _stop_worker_proof(dispatch):
+    """Return a stop proof for either a local code run or a remote relay job."""
+    dispatch = dispatch or {}
+    if dispatch.get("remoteJobId") and HOSTS:
+        host_id = _text(dispatch.get("remoteHostId"), 160)
+        job_id = _text(dispatch.get("remoteJobId"), 160)
+        try:
+            result = HOSTS.host_request(
+                host_id, "POST", "/remote/relay/%s/stop" % job_id,
+                payload={}, required_scope="supervised")
+        except remote_hosts_module.RemoteHostError as exc:
+            return {
+                "confirmed": False,
+                "reason": exc.code,
+                "code": exc.code,
+                "detail": str(exc)[:300],
+                "remoteJobId": job_id,
+                "remoteHostId": host_id,
+            }
+        remote_proof = result.get("stopProof")
+        remote_proof = dict(remote_proof) if isinstance(
+            remote_proof, dict) else {}
+        if result.get("error") or not remote_proof.get("confirmed"):
+            return {
+                "confirmed": False,
+                "reason": result.get("code") or remote_proof.get(
+                    "reason") or "stop_unknown",
+                "code": result.get("code") or "stop_unknown",
+                "detail": str(result.get("error") or "")[:300],
+                "remoteJobId": job_id,
+                "remoteHostId": host_id,
+                "remoteProof": remote_proof,
+            }
+        remote_proof.update({
+            "confirmed": True,
+            "remote": True,
+            "remoteJobId": job_id,
+            "remoteHostId": host_id,
+        })
+        return remote_proof
+    return _stop_code_run_proof(dispatch.get("codeRunId"))
+
+
+_STOPPING_DISPATCHES = set()
+_STOPPING_DISPATCHES_LOCK = threading.Lock()
 
 
 def _stop_dispatch_verified(dispatch_id):
+    """Guard stop settlement from racing the orchestration tick."""
+    targets = {dispatch_id}
+    if ORCHESTRATION:
+        try:
+            targets.update(
+                row["id"] for row in ORCHESTRATION.descendants(dispatch_id)
+                if row.get("id"))
+        except Exception:
+            pass
+    with _STOPPING_DISPATCHES_LOCK:
+        _STOPPING_DISPATCHES.update(targets)
+    try:
+        return _stop_dispatch_verified_inner(dispatch_id)
+    finally:
+        with _STOPPING_DISPATCHES_LOCK:
+            _STOPPING_DISPATCHES.difference_update(targets)
+
+
+def _stop_dispatch_verified_inner(dispatch_id):
     dispatch = ORCHESTRATION._dispatch(dispatch_id)
     if not dispatch:
         raise orchestration_module.OrchestrationError(
@@ -5134,7 +7566,7 @@ def _stop_dispatch_verified(dispatch_id):
                     child, include_diff=False),
             })
             continue
-        child_proof = _stop_code_run_proof(child.get("codeRunId"))
+        child_proof = _stop_worker_proof(child)
         if not child_proof.get("confirmed"):
             failure = {
                 "dispatchId": child["id"],
@@ -5184,11 +7616,11 @@ def _stop_dispatch_verified(dispatch_id):
                 "failedChildren": failed_children,
             })
         return result
-    proof = _stop_code_run_proof(dispatch.get("codeRunId"))
+    proof = _stop_worker_proof(dispatch)
     if not proof.get("confirmed"):
         return {
-            "error": "could not prove worker stopped",
-            "code": "stop_unknown",
+            "error": proof.get("detail") or "could not prove worker stopped",
+            "code": proof.get("code") or "stop_unknown",
             "dispatch": ORCHESTRATION.public_dispatch(dispatch),
             "stopProof": proof,
             "cascade": cascade,
@@ -5223,6 +7655,8 @@ def _parse_agent_log_events(text):
 
 def _redact_secrets(value, secrets_list):
     """Recursively scrub known run/dispatch tokens from transcript payloads."""
+    if remote_hosts_module:
+        return remote_hosts_module.redact_secrets(value, secrets_list)
     secrets_sorted = sorted({str(x) for x in secrets_list if x}, key=len, reverse=True)
     if not secrets_sorted:
         return value
@@ -5299,6 +7733,10 @@ def _out_of_scope_paths(diff, expected):
 def _orchestration_settle(dispatch):
     if not ORCHESTRATION or not CODE_WORKSPACES:
         return
+    dispatch_id = str((dispatch or {}).get("id") or "")
+    with _STOPPING_DISPATCHES_LOCK:
+        if dispatch_id in _STOPPING_DISPATCHES:
+            return
     code_run_id = dispatch.get("codeRunId") or ""
     if not code_run_id:
         return
@@ -5338,7 +7776,10 @@ def _orchestration_settle(dispatch):
 
 
 def _orchestration_tick():
-    if not ORCHESTRATION or not CODE_WORKSPACES:
+    if not ORCHESTRATION:
+        return
+    if not CODE_WORKSPACES:
+        _orchestration_release_tick()
         return
     for run_summary in ORCHESTRATION.list_runs():
         run = ORCHESTRATION._run(run_summary["id"])
@@ -5346,7 +7787,9 @@ def _orchestration_tick():
             continue
         base_url = BRIDGE_BASE_URL or "http://127.0.0.1:8787"
         for dispatch in list(ORCHESTRATION.active_dispatches(run["id"])):
-            if dispatch.get("codeRunId"):
+            if dispatch.get("remoteJobId"):
+                _poll_remote_dispatch(dispatch, base_url)
+            elif dispatch.get("codeRunId"):
                 _orchestration_settle(dispatch)
         _drain_queued_dispatches(run, base_url)
         _resume_worker_queue_deliveries(run["id"], base_url)
@@ -5364,7 +7807,9 @@ def _orchestration_tick():
                     _deliver_worker_queue_once(
                         run["id"], dispatch["id"], base_url=base_url)
             except Exception as exc:
-                print("queued worker delivery failed: " + str(exc)[:300],
+                print("queued worker delivery failed: " +
+                      _redact_secrets(
+                          str(exc), _all_remote_secret_values())[:300],
                       file=sys.stderr)
         if run.get("mode") == "coordinator":
             continue
@@ -5400,6 +7845,7 @@ def _orchestration_tick():
                         "body": str(exc)[:1000],
                     })
                 break
+    _orchestration_release_tick()
 
 
 def _drain_queued_dispatches(run, base_url=""):
@@ -5428,7 +7874,10 @@ def _orchestration_loop():
         try:
             _orchestration_tick()
         except Exception as exc:
-            print("orchestration tick failed: " + str(exc)[:300], file=sys.stderr)
+            print("orchestration tick failed: " +
+                  _redact_secrets(
+                      str(exc), _all_remote_secret_values())[:300],
+                  file=sys.stderr)
 
 
 _COORDINATOR_ACTIVE = set()
@@ -5436,7 +7885,37 @@ _COORDINATOR_LOCK = threading.Lock()
 _COORDINATOR_PROC_LOCK = threading.Lock()
 _COORDINATOR_PROCS = {}
 _COORDINATOR_INTERRUPTED = set()
-_COORDINATOR_TIMEOUT = max(30, min(300, int(os.environ.get("AO_COORDINATOR_TIMEOUT") or 120)))
+_COORDINATOR_OUTPUT_LIMIT = 600000
+_COORDINATOR_SESSION_WAIT_SECONDS = 0.5
+_COORDINATOR_SESSION_IDLE_EXIT_SECONDS = 5.0
+
+
+def _coordinator_timeout_from_env():
+    raw = str(os.environ.get("AO_COORDINATOR_TIMEOUT") or "").strip()
+    if not raw:
+        return 120
+    try:
+        return max(1, min(300, int(raw)))
+    except (TypeError, ValueError):
+        return 120
+
+
+def _coordinator_idle_exit_from_env():
+    raw = str(
+        os.environ.get("AO_SESSION_HOST_IDLE_EXIT") or "").strip()
+    if not raw:
+        return 5.0
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 5.0
+    if value <= 0:
+        return 0.0
+    return min(300.0, max(1.0, value))
+
+
+_COORDINATOR_TIMEOUT = _coordinator_timeout_from_env()
+_COORDINATOR_SESSION_IDLE_EXIT_SECONDS = _coordinator_idle_exit_from_env()
 
 
 def _coordinator_cli_path():
@@ -5588,6 +8067,8 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
             "\n".join(
                 "- " + str(row.get("id") or "") +
                 " · mode=" + str(row.get("mode") or "") +
+                " · priority=" + str(row.get("priority") or "normal") +
+                " · thread=" + str(row.get("threadId") or "") +
                 " · createdBy=" + str(row.get("createdBy") or "") +
                 "：\n  " + str(row.get("text") or "").replace("\n", "\n  ")
                 for row in delivered) + "\n\n"
@@ -5614,11 +8095,15 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "  python3 " + cli + " task-list [--ready] [--brief]\n"
         "  python3 " + cli + " task-update --task <taskId> [--status pending|ready|failed|blocked] [--result 文本] [--note 备注]\n"
         "  python3 " + cli + " request-show --id <requestId>\n"
+        "  python3 " + cli + " run-list [--removed]\n"
         "  python3 " + cli + " run-current\n"
+        "  python3 " + cli + " run-use <runId>\n"
         "  python3 " + cli + " run-update [--provider <id> --model <name> --effort <level>]"
         " [--coordinator-provider <id> --coordinator-model <name> --coordinator-effort <level>]\n"
         "  python3 " + cli + " state\n"
-        "  python3 " + cli + " inbox\n"
+        "  python3 " + cli + " inbox [--thread <threadId>] [--unread]\n"
+        "  python3 " + cli + " mailbox [--thread <threadId>] [--unread] [--priority low|normal|high|urgent]\n"
+        "  python3 " + cli + " mark-read (--message <id> | --thread <threadId> | --all)\n"
         "  python3 " + cli + " task-add --title \"标题\" --spec \"规格与验收\""
         " [--model <name> --effort low|medium|high|xhigh|max]"
         " [--base-branch <branch> --setup-command <cmd>]"
@@ -5627,6 +8112,7 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "  python3 " + cli + " task-cancel --task <taskId> --reason \"原因\"\n"
         "  python3 " + cli + " dispatch --task <taskId> [--permission-mode supervised|auto-edits|auto|full]"
         " [--model <name> --effort low|medium|high|xhigh|max]"
+        " [--on <hostId|environment> | --environment <environment>]"
         " [--base-branch <branch> --setup-command <cmd>]"
         " [--worktree-mode new-top-level|new-child|reuse] [--reuse-from-dispatch <id>]"
         " [--readiness-command <cmd> --readiness-timeout <秒>]\n"
@@ -5634,6 +8120,9 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "    （批量启动 2–4 个 worker；服务端并发默认上限 4，超限项按 queuePosition 排队）\n"
         "  python3 " + cli + " agent-list [--agent <id>] [--refresh]\n"
         "  python3 " + cli + " workspace-list\n"
+        "  python3 " + cli + " host list\n"
+        "  python3 " + cli + " host show --host <hostId|environment>\n"
+        "  python3 " + cli + " project setups [--project <workspaceId>]\n"
         "  python3 " + cli + " accept --task <taskId>\n"
         "  python3 " + cli + " retry --task <taskId>"
         " [--provider <id> --model <name> --effort <level>] [--instruction 文本]\n"
@@ -5643,10 +8132,14 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "  python3 " + cli + " worker-read --dispatch <dispatchId> [--cursor 0] [--limit 40]\n"
         "  python3 " + cli + " send --dispatch <dispatchId> --text \"补充指令\""
         " [--mode queue|immediate|interrupt]"
+        " [--priority low|normal|high|urgent] [--thread <threadId>] [--parent <messageId>]"
         " [--provider <id> --model <name> --effort <level>]\n"
+        "  python3 " + cli + " send --target @all|@idle|@agent:<name>|@worktree:<branch-or-path> --text \"...\""
+        " [--route <selector>] [--mode ...] [--priority ...]\n"
         "    （兼容旧参数 --interrupt；queue/immediate 对运行中 Worker 会等待当前轮次结束，"
         "immediate 也不能无打断注入，结果会如实显示等待状态；interrupt 会先证明停止再重派。）\n"
-        "  python3 " + cli + " queue-list [--target coordinator|<dispatchId>] [--status queued|delivering|delivered|cancelled|failed]\n"
+        "  python3 " + cli + " queue-list [--target coordinator|<dispatchId>] [--status queued|delivering|delivered|cancelled|failed]"
+        " [--thread <threadId>] [--unread] [--priority ...]\n"
         "  python3 " + cli + " queue-edit --message <messageId> --text \"修正后的内容\"\n"
         "  python3 " + cli + " queue-cancel --message <messageId> [--reason \"原因\"]\n"
         "  python3 " + cli + " queue-send-now --message <messageId>\n"
@@ -5665,6 +8158,9 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         "2. 每次只派必要的任务；并发默认上限 4。单个 dispatch 超限会 409 拒绝，"
         "需要同时启动 2–4 个时用 start-group，超限项会入队（queuedForSlot/queuePosition），不要静默丢任务；"
         "readiness 失败会标记 readinessStatus/failedStage=readiness。\n"
+        "   需要指定机器时用 dispatch --on <hostId|environment>（或 --environment）；"
+        "未指定保持本机。未知、未授权或离线主机会明确失败，绝不回退本机；"
+        "不要把失败 dispatch 当作已在本机运行。\n"
         "3. 先 task-list 看现有任务。同一件事不要重复建任务；用 task-add 创建任务（依赖用 task-list 里的 task id），"
         "然后立刻 dispatch 或 start-group，派完就结束本轮，不要 sleep 等待 worker。"
         "worker 完成/失败/提问后系统会再次唤醒你。\n"
@@ -5699,6 +8195,403 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
             thread + "\n\n") if thread else "")
         + "当前状态（JSON）：\n" + _coordinator_state_text(run["id"]) + "\n"
     )
+
+
+def _coordinator_session_state_dir():
+    return Path(STATE_DIR) / "session-host"
+
+
+def _coordinator_log_path(run_id):
+    return Path(STATE_DIR) / "orchestration-coordinator" / (run_id + ".log")
+
+
+def _coordinator_log_header(started_at, reason, secrets=None):
+    stamp = str(started_at or _now_iso())
+    label = str(reason or "wake")
+    if secrets:
+        stamp = _redact_secrets(stamp, secrets)
+        label = _redact_secrets(label, secrets)
+    return "== %s · %s ==" % (stamp, label)
+
+
+def _coordinator_reset_log(log_path, header, body=""):
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("w", encoding="utf-8") as handle:
+            handle.write(header + "\n")
+            if body:
+                handle.write(body)
+            handle.flush()
+    except Exception:
+        pass
+
+
+def _coordinator_append_log(log_path, text):
+    if not text:
+        return
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+    except Exception:
+        pass
+
+
+def _coordinator_read_log(log_path):
+    try:
+        raw = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "", ""
+    if raw.startswith("== ") and "\n" in raw:
+        first, body = raw.split("\n", 1)
+        if first.endswith(" =="):
+            return first, body
+    return "", raw
+
+
+def _coordinator_reconcile_log(log_path, header, safe_body):
+    existing_header, body = _coordinator_read_log(log_path)
+    actual_header = existing_header or header
+    if body and safe_body.startswith(body):
+        delta = safe_body[len(body):]
+        if delta:
+            _coordinator_append_log(log_path, delta)
+    elif body != safe_body or not log_path.exists():
+        _coordinator_reset_log(log_path, actual_header, safe_body)
+    return actual_header
+
+
+def _coordinator_append_raw(raw_chunks, raw_len, text):
+    if not text or raw_len >= _COORDINATOR_OUTPUT_LIMIT:
+        return raw_len
+    piece = text[:max(0, _COORDINATOR_OUTPUT_LIMIT - raw_len)]
+    if piece:
+        raw_chunks.append(piece)
+        raw_len += len(piece)
+    return raw_len
+
+
+def _coordinator_stream_redact(pending, chunk, secrets, final=False):
+    combined = pending + chunk
+    if final:
+        return _redact_secrets(combined, secrets), ""
+    hold = 0
+    for secret in secrets:
+        secret = str(secret or "")
+        if not secret:
+            continue
+        limit = min(len(secret), len(combined))
+        for size in range(limit, 0, -1):
+            if combined.endswith(secret[:size]):
+                hold = max(hold, size)
+                break
+    if hold <= 0:
+        return _redact_secrets(combined, secrets), ""
+    split = max(0, len(combined) - hold)
+    if split <= 0:
+        return "", combined
+    return _redact_secrets(combined[:split], secrets), combined[split:]
+
+
+def _coordinator_read_all_session_log(session_id, state_dir):
+    cursor = 0
+    chunks = []
+    session = {}
+    for _ in range(128):
+        result = session_host_module.read_session_log(
+            session_id,
+            cursor=cursor,
+            max_bytes=65536,
+            state_dir=state_dir,
+            autostart=False,
+        )
+        session = result.get("session") or session
+        chunk = str(result.get("chunk") or "")
+        if chunk:
+            chunks.append(chunk)
+        next_cursor = max(cursor, int(result.get("nextCursor") or cursor))
+        if result.get("eof"):
+            cursor = next_cursor
+            break
+        if next_cursor == cursor:
+            break
+        cursor = next_cursor
+    return "".join(chunks), cursor, session
+
+
+def _coordinator_register_active(run_id, session_id, request_id=""):
+    with _COORDINATOR_PROC_LOCK:
+        existing = _COORDINATOR_PROCS.get(run_id)
+        if (isinstance(existing, dict) and
+                existing.get("sessionId") == str(session_id or "")):
+            if request_id and not existing.get("requestId"):
+                existing["requestId"] = str(request_id)
+            return
+        _COORDINATOR_PROCS[run_id] = {
+            "sessionId": str(session_id or ""),
+            "requestId": str(request_id or ""),
+            "registeredAt": _now_iso(),
+            "stopping": False,
+        }
+
+
+def _coordinator_unregister_active(run_id, session_id=""):
+    with _COORDINATOR_PROC_LOCK:
+        entry = _COORDINATOR_PROCS.get(run_id)
+        if not isinstance(entry, dict):
+            if not session_id and entry is not None:
+                _COORDINATOR_PROCS.pop(run_id, None)
+            return
+        if not session_id or entry.get("sessionId") == session_id:
+            _COORDINATOR_PROCS.pop(run_id, None)
+        if session_id:
+            _COORDINATOR_INTERRUPTED.discard((run_id, session_id))
+
+
+def _coordinator_follow_session(
+        run_id, session_id, log_path, header, secrets,
+        initial_session=None, rebuild=False):
+    if session_host_module is None:
+        return (initial_session, "", 0,
+                "coordinator session host unavailable")
+    state_dir = _coordinator_session_state_dir()
+    raw_chunks = []
+    raw_len = 0
+    pending = ""
+    cursor = 0
+    last_session = dict(initial_session or {})
+    if rebuild:
+        try:
+            full_raw, cursor, full_session = \
+                _coordinator_read_all_session_log(session_id, state_dir)
+            safe_full = _redact_secrets(full_raw, secrets)
+            _coordinator_reconcile_log(log_path, header, safe_full)
+            raw_len = _coordinator_append_raw(
+                raw_chunks, raw_len, safe_full)
+            last_session = full_session or last_session
+        except session_host_module.SessionHostError:
+            pass
+    deadline = time.monotonic() + max(
+        5.0, float(_COORDINATOR_TIMEOUT) + 15.0)
+    while True:
+        try:
+            result = session_host_module.read_session_log(
+                session_id,
+                cursor=cursor,
+                max_bytes=65536,
+                state_dir=state_dir,
+                autostart=False,
+            )
+            session = result.get("session") or last_session
+            last_session = dict(session or {})
+            chunk = str(result.get("chunk") or "")
+            if chunk:
+                safe, pending = _coordinator_stream_redact(
+                    pending, chunk, secrets)
+                if safe:
+                    _coordinator_append_log(log_path, safe)
+                    raw_len = _coordinator_append_raw(
+                        raw_chunks, raw_len, safe)
+                cursor = int(result.get("nextCursor") or cursor)
+            if session.get("status") in session_host_module.TERMINAL_STATUSES:
+                if not result.get("eof") and cursor < int(
+                        result.get("totalBytes") or 0):
+                    continue
+                try:
+                    full_raw, cursor, full_session = \
+                        _coordinator_read_all_session_log(
+                            session_id, state_dir)
+                    safe_full = _redact_secrets(full_raw, secrets)
+                    _coordinator_reconcile_log(
+                        log_path, header, safe_full)
+                    output = safe_full[:_COORDINATOR_OUTPUT_LIMIT]
+                    if full_session:
+                        last_session = full_session
+                except session_host_module.SessionHostError:
+                    if pending:
+                        safe = _redact_secrets(pending, secrets)
+                        _coordinator_append_log(log_path, safe)
+                        raw_len = _coordinator_append_raw(
+                            raw_chunks, raw_len, safe)
+                        pending = ""
+                    output = "".join(raw_chunks)[:_COORDINATOR_OUTPUT_LIMIT]
+                return last_session, output, cursor, ""
+        except session_host_module.SessionHostError as exc:
+            if exc.code == "not_found":
+                return (last_session or None,
+                        "".join(raw_chunks)[:_COORDINATOR_OUTPUT_LIMIT],
+                        cursor, "coordinator exited with unknown code")
+            if exc.code == "daemon_unavailable":
+                try:
+                    session_host_module.ensure_daemon(
+                        state_dir=state_dir,
+                        autostart=True,
+                        idle_exit_seconds=(
+                            _COORDINATOR_SESSION_IDLE_EXIT_SECONDS),
+                    )
+                except Exception:
+                    pass
+            if time.monotonic() < deadline:
+                time.sleep(0.1)
+                continue
+            detail = _redact_secrets(str(exc), secrets)[:400]
+            return (last_session or None,
+                    "".join(raw_chunks)[:_COORDINATOR_OUTPUT_LIMIT],
+                    cursor, "coordinator session unavailable: " + detail)
+        if time.monotonic() >= deadline:
+            try:
+                stopped = session_host_module.stop_session(
+                    session_id,
+                    reason="timeout",
+                    grace_seconds=1.0,
+                    state_dir=state_dir,
+                    autostart=False,
+                )
+                last_session = dict(stopped or last_session)
+            except Exception:
+                pass
+            return (last_session or None,
+                    "".join(raw_chunks)[:_COORDINATOR_OUTPUT_LIMIT],
+                    cursor, "coordinator timed out")
+        try:
+            waited = session_host_module.wait_session(
+                session_id,
+                timeout_seconds=_COORDINATOR_SESSION_WAIT_SECONDS,
+                state_dir=state_dir,
+                autostart=False,
+            )
+            if waited:
+                last_session = dict(waited)
+        except session_host_module.SessionHostError as exc:
+            if exc.code == "not_found":
+                return (last_session or None,
+                        "".join(raw_chunks)[:_COORDINATOR_OUTPUT_LIMIT],
+                        cursor, "coordinator exited with unknown code")
+            if time.monotonic() >= deadline:
+                detail = _redact_secrets(str(exc), secrets)[:400]
+                return (last_session or None,
+                        "".join(raw_chunks)[:_COORDINATOR_OUTPUT_LIMIT],
+                        cursor, "coordinator session unavailable: " + detail)
+            time.sleep(0.1)
+
+
+def _coordinator_session_outcome(run_id, session_id, session):
+    session = session if isinstance(session, dict) else {}
+    proof = session.get("stopProof") if isinstance(
+        session.get("stopProof"), dict) else {}
+    session_reason = str(
+        session.get("reason") or "").strip().lower()
+    proof_reason = str(proof.get("reason") or "").strip().lower()
+    timed_out = bool(
+        session.get("timedOut") or proof.get("timedOut") or
+        session_reason == "timeout" or proof_reason == "timeout")
+    with _COORDINATOR_PROC_LOCK:
+        interrupted = (run_id, session_id) in _COORDINATOR_INTERRUPTED
+    if "coordinator_interrupt" in (session_reason, proof_reason):
+        interrupted = True
+    if interrupted:
+        return ""
+    if timed_out:
+        return "coordinator timed out"
+    status = str(session.get("status") or "")
+    exit_code = session.get("exitCode")
+    if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+        if exit_code == 0 and status in ("exited", "stopped", "released"):
+            return ""
+        if exit_code != 0:
+            return "coordinator exited with code %s" % exit_code
+    if status == "exited_unknown" or exit_code is None:
+        return "coordinator exited with unknown code"
+    return "coordinator exited with unknown code"
+
+
+def _coordinator_finalize_turn(
+        run_id, reason, started_at, session_id, session, output,
+        error, secrets, cursor=0, message_id="", settle_message=False):
+    output = _redact_secrets(
+        str(output or ""), secrets)[:_COORDINATOR_OUTPUT_LIMIT]
+    error = _redact_secrets(str(error or ""), secrets)[:1000]
+    header = _coordinator_log_header(started_at, reason, secrets)
+    log_path = _coordinator_log_path(run_id)
+    existing_header, existing_body = _coordinator_read_log(log_path)
+    if existing_header:
+        header = existing_header
+    elif not existing_body:
+        _coordinator_reset_log(log_path, header)
+    if error:
+        _coordinator_append_log(log_path, "\nERROR: " + error + "\n")
+    parsed = (log_events.parse_coordinator_output(output)
+              if log_events else {"events": [], "text": output})
+    parsed_text = str(parsed.get("text") or "").strip()
+    if parsed_text:
+        final_text = parsed_text
+    elif parsed.get("is_stream"):
+        tool_count = sum(
+            1 for ev in (parsed.get("events") or [])
+            if isinstance(ev, dict) and ev.get("kind") == "tool")
+        final_text = "（本轮无文字回复%s）" % (
+            ("；执行了 %d 个工具调用" % tool_count) if tool_count else "")
+    else:
+        final_text = str(output or "").strip()
+    elapsed = 0.0
+    try:
+        started_epoch = datetime.datetime.strptime(
+            str(started_at or ""), "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=datetime.timezone.utc).timestamp()
+        elapsed = max(0.0, time.time() - started_epoch)
+    except (TypeError, ValueError):
+        pass
+    try:
+        with _coordinator_thread_path(run_id).open(
+                "a", encoding="utf-8") as handle:
+            handle.write("\n== %s · reason=%s · %.1fs%s ==\n%s\n" % (
+                _now_iso(),
+                _redact_secrets(str(reason or "wake"), secrets),
+                elapsed,
+                (" · ERROR: " + error) if error else "",
+                _redact_secrets(final_text or "", secrets)))
+    except Exception:
+        pass
+    if settle_message and message_id:
+        try:
+            if error:
+                ORCHESTRATION.fail_queue_message(
+                    run_id, message_id, error)
+            else:
+                ORCHESTRATION.complete_queue_delivery(
+                    run_id, message_id, action="coordinator_turn")
+        except orchestration_module.OrchestrationError:
+            pass
+    current = ORCHESTRATION._run(run_id)
+    turns = int((current or {}).get("coordinatorTurns") or 0) + 1
+    session = session if isinstance(session, dict) else {}
+    proof = session.get("stopProof") if isinstance(
+        session.get("stopProof"), dict) else {}
+    status = str(
+        session.get("status") or
+        ("exited_unknown" if session_id else "start_failed"))
+    exit_code = session.get("exitCode")
+    if isinstance(exit_code, bool) or not isinstance(exit_code, int):
+        exit_code = None
+    timed_out = bool(
+        session.get("timedOut") or proof.get("timedOut"))
+    ended_at = str(session.get("endedAt") or "")
+    ORCHESTRATION.set_coordinator(
+        run_id,
+        coordinatorStatus="idle",
+        coordinatorError=error,
+        coordinatorTurns=turns,
+        coordinatorSessionId=session_id or str(session.get("id") or ""),
+        coordinatorSessionActive=False,
+        coordinatorSessionStatus=status,
+        coordinatorSessionExitCode=exit_code,
+        coordinatorSessionTimedOut=timed_out,
+        coordinatorSessionEndedAt=ended_at,
+        coordinatorSessionLogCursor=max(0, int(cursor or 0)),
+    )
+    _coordinator_unregister_active(run_id, session_id)
+    return error
 
 
 def _run_coordinator_turn(run_id, reason, delivered_messages=None):
@@ -5780,9 +8673,11 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
             })
             run = ORCHESTRATION._run(run_id) or updated
         except orchestration_module.OrchestrationError as exc:
+            detail = _redact_secrets(
+                str(exc), _orchestration_secret_values(run_id))[:1000]
             ORCHESTRATION.set_coordinator(
                 run_id, coordinatorStatus="idle",
-                coordinatorError=str(exc)[:1000])
+                coordinatorError=detail)
             return
     prompt = _coordinator_prompt(
         run, reason, base_url, delivered_messages=delivered_messages)
@@ -5793,9 +8688,7 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
     except Exception:
         workspace = None
     cwd = workspace if workspace and Path(workspace).is_dir() else str(STATE_DIR)
-    log_dir = Path(STATE_DIR) / "orchestration-coordinator"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    log_path = log_dir / (run_id + ".log")
+    log_path = _coordinator_log_path(run_id)
     env = os.environ.copy()
     if local_agents:
         try:
@@ -5816,158 +8709,300 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
     env["AGENT_OFFICE_COORDINATOR_PROVIDER"] = env["AGENT_OFFICE_PROVIDER_ID"]
     env["AGENT_OFFICE_COORDINATOR_MODEL"] = env["AGENT_OFFICE_MODEL"]
     env["AGENT_OFFICE_COORDINATOR_EFFORT"] = env["AGENT_OFFICE_EFFORT"]
-    ORCHESTRATION.set_coordinator(run_id, coordinatorStatus="working",
-                                  coordinatorError="")
-    started = time.time()
-    raw_chunks = []
-    raw_len = 0
+    secrets = _orchestration_secret_values(run_id)
+    started_at = _now_iso()
+    reason_text = str(reason or "wake")
+    header = _coordinator_log_header(started_at, reason_text, secrets)
+    _coordinator_reset_log(log_path, header)
+    request_id = "coordinator:%s:%s" % (run_id, uuid.uuid4().hex)
+    delivered_message_id = ""
+    for row in delivered_messages or []:
+        if isinstance(row, dict) and row.get("id"):
+            delivered_message_id = str(row.get("id") or "")
+            break
+    ORCHESTRATION.set_coordinator(
+        run_id,
+        coordinatorStatus="working",
+        coordinatorError="",
+        coordinatorSessionId="",
+        coordinatorSessionStartedAt=started_at,
+        coordinatorSessionEndedAt="",
+        coordinatorSessionReason=reason_text,
+        coordinatorSessionMessageId=delivered_message_id,
+        coordinatorSessionRequestId=request_id,
+        coordinatorSessionStatus="starting",
+        coordinatorSessionExitCode=None,
+        coordinatorSessionTimedOut=False,
+        coordinatorSessionActive=True,
+        coordinatorSessionLogCursor=0,
+    )
+    session = None
+    session_id = ""
+    output = ""
+    cursor = 0
     error = ""
-    log_handle = None
-    try:
-        log_handle = open(log_path, "w", encoding="utf-8")
-        log_handle.write("== %s · %s ==\n" % (_now_iso(), reason))
-        log_handle.flush()
-    except Exception:
-        log_handle = None
-    proc = None
-    try:
-        coordinator_command = str(
-            runtime.get("command") or run.get("coordinatorCmd") or "")
-        proc = subprocess.Popen(coordinator_command, shell=True, cwd=cwd, env=env,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, bufsize=1, start_new_session=True)
-        with _COORDINATOR_PROC_LOCK:
-            _COORDINATOR_PROCS[run_id] = proc
-
-        def _read_output():
-            nonlocal raw_len
-            try:
-                for line in iter(proc.stdout.readline, ""):
-                    if raw_len < 600000:
-                        raw_chunks.append(line)
-                        raw_len += len(line)
-                    if log_handle is not None:
-                        try:
-                            log_handle.write(line)
-                            log_handle.flush()
-                        except Exception:
-                            pass
-            except Exception:
-                pass
-
-        reader = threading.Thread(target=_read_output,
-                                  name="ao-coord-out-" + run_id, daemon=True)
-        reader.start()
-        try:
-            proc.wait(timeout=_COORDINATOR_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except Exception:
-                proc.kill()
-            try:
-                proc.wait(timeout=5)
-            except Exception:
-                pass
-            error = "coordinator timed out"
-        reader.join(timeout=5)
-        interrupted = False
-        if proc is not None:
-            key = (run_id, proc.pid)
-            with _COORDINATOR_PROC_LOCK:
-                interrupted = key in _COORDINATOR_INTERRUPTED
-                _COORDINATOR_INTERRUPTED.discard(key)
-                if _COORDINATOR_PROCS.get(run_id) is proc:
-                    _COORDINATOR_PROCS.pop(run_id, None)
-        if interrupted:
-            error = ""
-        if not interrupted and proc.returncode not in (0, None) and not error:
-            error = "coordinator exited with code %s" % proc.returncode
-    except Exception as exc:
-        error = "coordinator failed to start: " + str(exc)[:300]
-    finally:
-        if proc is not None:
-            with _COORDINATOR_PROC_LOCK:
-                if _COORDINATOR_PROCS.get(run_id) is proc:
-                    _COORDINATOR_PROCS.pop(run_id, None)
-    if log_handle is not None:
-        try:
-            if error:
-                log_handle.write("\nERROR: " + error + "\n")
-            log_handle.close()
-        except Exception:
-            pass
-        log_handle = None
-    output = "".join(raw_chunks)
-    parsed = (log_events.parse_coordinator_output(output)
-              if log_events else {"events": [], "text": output})
-    parsed_text = str(parsed.get("text") or "").strip()
-    if parsed_text:
-        final_text = parsed_text
-    elif parsed.get("is_stream"):
-        tool_count = sum(1 for ev in (parsed.get("events") or [])
-                         if isinstance(ev, dict) and ev.get("kind") == "tool")
-        final_text = "（本轮无文字回复%s）" % (
-            ("；执行了 %d 个工具调用" % tool_count) if tool_count else "")
+    if session_host_module is None:
+        error = "coordinator failed to start: session host is unavailable"
     else:
-        final_text = str(output or "").strip()
-    elapsed = time.time() - started
-    try:
-        with _coordinator_thread_path(run_id).open("a", encoding="utf-8") as handle:
-            handle.write("\n== %s · reason=%s · %.1fs%s ==\n%s\n" % (
-                _now_iso(), reason, elapsed, (" · ERROR: " + error) if error else "",
-                final_text or ""))
-    except Exception:
-        pass
-    current = ORCHESTRATION._run(run_id)
-    turns = int((current or {}).get("coordinatorTurns") or 0) + 1
-    ORCHESTRATION.set_coordinator(run_id, coordinatorStatus="idle",
-                                  coordinatorError=error[:1000],
-                                  coordinatorTurns=turns)
+        try:
+            coordinator_command = str(
+                runtime.get("command") or run.get("coordinatorCmd") or "")
+            session = session_host_module.start_session(
+                command=coordinator_command,
+                cwd=cwd,
+                env=env,
+                label="coordinator:" + run_id,
+                request_id=request_id,
+                timeout=_COORDINATOR_TIMEOUT,
+                state_dir=_coordinator_session_state_dir(),
+                idle_exit_seconds=_COORDINATOR_SESSION_IDLE_EXIT_SECONDS,
+            )
+            session_id = str(session.get("id") or "")
+        except Exception as exc:
+            detail = _redact_secrets(str(exc), secrets)[:300]
+            error = "coordinator failed to start: " + detail
+        else:
+            ORCHESTRATION.set_coordinator(
+                run_id,
+                coordinatorSessionId=session_id,
+                coordinatorSessionStartedAt=(
+                    str(session.get("startedAt") or started_at)),
+                coordinatorSessionStatus=str(
+                    session.get("status") or "starting"),
+                coordinatorSessionActive=True,
+            )
+            _coordinator_register_active(run_id, session_id, request_id)
+            session, output, cursor, follow_error = \
+                _coordinator_follow_session(
+                    run_id,
+                    session_id,
+                    log_path,
+                    header,
+                    secrets,
+                    initial_session=session,
+                    rebuild=False,
+                )
+            if follow_error:
+                error = follow_error
+            else:
+                error = _coordinator_session_outcome(
+                    run_id, session_id, session)
+    _coordinator_finalize_turn(
+        run_id,
+        reason_text,
+        started_at,
+        session_id,
+        session,
+        output,
+        error,
+        secrets,
+        cursor=cursor,
+        message_id=delivered_message_id,
+        settle_message=bool(delivered_message_id),
+    )
 
 
 def _interrupt_coordinator_turn(run_id):
-    """Stop the active coordinator turn (if any) before its immediate event."""
+    """Stop the active coordinator session and report only a verified proof."""
     with _COORDINATOR_PROC_LOCK:
-        proc = _COORDINATOR_PROCS.get(run_id)
-        if not proc or proc.poll() is not None:
+        entry = _COORDINATOR_PROCS.get(run_id)
+        if not isinstance(entry, dict) or not entry.get("sessionId"):
             return {"confirmed": True, "signaled": False,
                     "reason": "no_active_turn"}
-        key = (run_id, proc.pid)
-        _COORDINATOR_INTERRUPTED.add(key)
-    signaled = False
+        if entry.get("stopping"):
+            return {
+                "confirmed": False,
+                "signaled": True,
+                "reason": "stop_unknown",
+                "detail": "stop already in progress",
+                "sessionId": entry.get("sessionId") or "",
+            }
+        session_id = str(entry.get("sessionId") or "")
+        entry["stopping"] = True
+    if session_host_module is None:
+        with _COORDINATOR_PROC_LOCK:
+            entry["stopping"] = False
+        return {
+            "confirmed": False,
+            "signaled": False,
+            "reason": "stop_unknown",
+            "detail": "session host is unavailable",
+            "sessionId": session_id,
+        }
+    state_dir = _coordinator_session_state_dir()
+    secrets = _orchestration_secret_values(run_id)
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
-        signaled = True
-    except ProcessLookupError:
-        pass
+        current = session_host_module.get_session(
+            session_id, state_dir=state_dir, autostart=False)
+        if current.get("status") in session_host_module.TERMINAL_STATUSES:
+            with _COORDINATOR_PROC_LOCK:
+                entry["stopping"] = False
+            return {"confirmed": True, "signaled": False,
+                    "reason": "no_active_turn", "sessionId": session_id}
+        stopped = session_host_module.stop_session(
+            session_id,
+            reason="coordinator_interrupt",
+            grace_seconds=1.0,
+            state_dir=state_dir,
+            autostart=False,
+        )
+        proof = stopped.get("stopProof") if isinstance(
+            stopped.get("stopProof"), dict) else {}
+        confirmed = bool(
+            proof.get("confirmed") is True and
+            stopped.get("status") == "stopped")
+        with _COORDINATOR_PROC_LOCK:
+            entry["stopping"] = False
+            if confirmed:
+                entry["interrupted"] = True
+                current_entry = _COORDINATOR_PROCS.get(run_id)
+                if (isinstance(current_entry, dict) and
+                        current_entry.get("sessionId") == session_id):
+                    _COORDINATOR_INTERRUPTED.add((run_id, session_id))
+        if confirmed:
+            return {
+                "confirmed": True,
+                "signaled": True,
+                "reason": "signaled",
+                "pid": stopped.get("pid"),
+                "sessionId": session_id,
+                "stopProof": proof,
+            }
+        return {
+            "confirmed": False,
+            "signaled": bool(proof.get("signaled")),
+            "reason": "stop_unknown",
+            "detail": "stop proof was missing or unconfirmed",
+            "sessionId": session_id,
+            "stopProof": proof,
+        }
+    except session_host_module.SessionHostError as exc:
+        proof = (
+            exc.payload.get("stopProof")
+            if isinstance(exc.payload, dict) else None)
+        with _COORDINATOR_PROC_LOCK:
+            entry["stopping"] = False
+        return {
+            "confirmed": False,
+            "signaled": bool(
+                isinstance(proof, dict) and proof.get("signaled")),
+            "reason": "stop_unknown",
+            "detail": _redact_secrets(str(exc), secrets)[:300],
+            "sessionId": session_id,
+            "stopProof": proof if isinstance(proof, dict) else {},
+        }
     except Exception as exc:
         with _COORDINATOR_PROC_LOCK:
-            _COORDINATOR_INTERRUPTED.discard(key)
-        return {"confirmed": False, "signaled": False,
-                "reason": "interrupt_failed", "detail": str(exc)[:200]}
-    deadline = time.time() + 1.5
-    while proc.poll() is None and time.time() < deadline:
-        time.sleep(0.05)
-    if proc.poll() is None:
+            entry["stopping"] = False
+        return {
+            "confirmed": False,
+            "signaled": False,
+            "reason": "stop_unknown",
+            "detail": _redact_secrets(str(exc), secrets)[:300],
+            "sessionId": session_id,
+        }
+
+
+def _coordinator_resume_session(run_id, session_id):
+    run = ORCHESTRATION._run(run_id)
+    if not run:
+        return
+    reason_text = str(run.get("coordinatorSessionReason") or "recovered")
+    started_at = str(run.get("coordinatorSessionStartedAt") or _now_iso())
+    message_id = str(run.get("coordinatorSessionMessageId") or "")
+    secrets = _orchestration_secret_values(run_id)
+    log_path = _coordinator_log_path(run_id)
+    existing_header, _ = _coordinator_read_log(log_path)
+    header = existing_header or _coordinator_log_header(
+        started_at, reason_text, secrets)
+    if message_id:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-            signaled = True
+            current_message = ORCHESTRATION.get_queue_message(
+                run_id, message_id)
+            if (current_message and
+                    current_message.get("status") == "queued"):
+                events = ORCHESTRATION.pending_coordinator_events(run_id)
+                remaining = [
+                    event for event in events
+                    if event.get("messageId") != message_id]
+                if len(remaining) != len(events):
+                    ORCHESTRATION.set_coordinator(
+                        run_id,
+                        coordinatorEvents=remaining,
+                        coordinatorPending=(
+                            remaining[0].get("reason") if remaining else ""),
+                    )
+                ORCHESTRATION.begin_queue_delivery(
+                    run_id, message_id)
+        except orchestration_module.OrchestrationError:
+            pass
+    initial_session = None
+    try:
+        initial_session = session_host_module.get_session(
+            session_id,
+            state_dir=_coordinator_session_state_dir(),
+            autostart=False,
+        )
+    except Exception:
+        initial_session = None
+    _coordinator_register_active(
+        run_id,
+        session_id,
+        str(run.get("coordinatorSessionRequestId") or ""),
+    )
+    session, output, cursor, follow_error = _coordinator_follow_session(
+        run_id,
+        session_id,
+        log_path,
+        header,
+        secrets,
+        initial_session=initial_session,
+        rebuild=True,
+    )
+    if follow_error:
+        error = follow_error
+        recover_signaled_turn = False
+    else:
+        error = _coordinator_session_outcome(
+            run_id, session_id, session)
+        proof = session.get("stopProof") if isinstance(
+            session.get("stopProof"), dict) else {}
+        exit_code = session.get("exitCode")
+        recover_signaled_turn = bool(
+            not follow_error and
+            run.get("auto") and
+            run.get("status") not in ("paused", "done") and
+            not proof.get("confirmed") and
+            isinstance(exit_code, int) and
+            not isinstance(exit_code, bool) and
+            exit_code < 0 and
+            not ORCHESTRATION.pending_coordinator_events(run_id))
+        if recover_signaled_turn:
+            # Compatibility for the legacy restart test: an externally
+            # signaled orphan has no stop proof and no pending wake, so let
+            # the durable coordinator loop recover it instead of stranding
+            # the run on a negative signal pseudo-exit code.
+            if error.startswith("coordinator exited with code -"):
+                error = ""
+    _coordinator_finalize_turn(
+        run_id,
+        reason_text,
+        started_at,
+        session_id,
+        session,
+        output,
+        error,
+        secrets,
+        cursor=cursor,
+        message_id=message_id,
+        settle_message=True,
+    )
+    if recover_signaled_turn:
+        try:
+            ORCHESTRATION.enqueue_coordinator_event(
+                run_id, "recovered")
         except Exception:
-            try:
-                proc.kill()
-                signaled = True
-            except Exception:
-                pass
-        deadline = time.time() + 2.0
-        while proc.poll() is None and time.time() < deadline:
-            time.sleep(0.05)
-    if proc.poll() is None:
-        return {"confirmed": False, "signaled": signaled,
-                "reason": "stop_unknown", "pid": proc.pid}
-    return {"confirmed": True, "signaled": signaled,
-            "reason": "signaled" if signaled else "already_exited",
-            "pid": proc.pid, "returnCode": proc.returncode}
+            pass
 
 
 def _coordinator_claim_thread(run_id):
@@ -5990,6 +9025,17 @@ def _coordinator_claim_thread(run_id):
         return True
 
 
+def _coordinator_claim_resume_thread(run_id):
+    with _COORDINATOR_LOCK:
+        if run_id in _COORDINATOR_ACTIVE:
+            return False
+        run = ORCHESTRATION._run(run_id)
+        if not run or run.get("mode") != "coordinator":
+            return False
+        _COORDINATOR_ACTIVE.add(run_id)
+        return True
+
+
 def _spawn_coordinator_thread(run_id):
     if not _coordinator_claim_thread(run_id):
         return False
@@ -6000,8 +9046,10 @@ def _spawn_coordinator_thread(run_id):
     return True
 
 
-def _coordinator_loop(run_id):
+def _coordinator_loop(run_id, resume_session_id=""):
     try:
+        if resume_session_id:
+            _coordinator_resume_session(run_id, resume_session_id)
         while True:
             run = ORCHESTRATION._run(run_id)
             if not run or run.get("mode") != "coordinator":
@@ -6038,10 +9086,14 @@ def _coordinator_loop(run_id):
                 except orchestration_module.OrchestrationError:
                     pass
     except Exception as exc:
-        print("coordinator loop failed: " + str(exc)[:300], file=sys.stderr)
+        detail = _redact_secrets(
+            str(exc), _orchestration_secret_values(run_id))[:300]
+        print("coordinator loop failed: " + detail, file=sys.stderr)
         try:
-            ORCHESTRATION.set_coordinator(run_id, coordinatorStatus="idle",
-                                          coordinatorError=str(exc)[:500])
+            ORCHESTRATION.set_coordinator(
+                run_id, coordinatorStatus="idle",
+                coordinatorSessionActive=False,
+                coordinatorError=detail[:500])
         except Exception:
             pass
     finally:
@@ -6076,8 +9128,7 @@ def _start_coordinator(run_id, reason="run_started"):
 
 
 def _recover_coordinators():
-    """Clear stale turn status after a bridge restart and resume queued/running
-    coordinator runs from their durable event queue."""
+    """Reattach live/terminal host sessions, otherwise use legacy recovery."""
     if not ORCHESTRATION:
         return
     try:
@@ -6094,21 +9145,104 @@ def _recover_coordinators():
             continue
         status = run.get("status")
         coord_status = run.get("coordinatorStatus")
+        session_id = str(run.get("coordinatorSessionId") or "")
+        request_id = str(run.get("coordinatorSessionRequestId") or "")
+        needs_reattach = bool(
+            coord_status in ("working", "waking") or
+            run.get("coordinatorSessionActive"))
+        session = None
+        if needs_reattach and session_host_module is not None:
+            try:
+                if session_id:
+                    session = session_host_module.get_session(
+                        session_id,
+                        state_dir=_coordinator_session_state_dir(),
+                        autostart=False,
+                    )
+                elif request_id:
+                    listing = session_host_module.list_sessions(
+                        state_dir=_coordinator_session_state_dir(),
+                        include_released=True,
+                        autostart=False,
+                    )
+                    session = next(
+                        (row for row in (listing.get("sessions") or [])
+                         if row.get("requestId") == request_id),
+                        None,
+                    )
+            except session_host_module.SessionHostError:
+                session = None
+        if isinstance(session, dict) and session.get("id"):
+            session_id = str(session.get("id") or "")
+            ORCHESTRATION.set_coordinator(
+                run["id"],
+                coordinatorSessionId=session_id,
+                coordinatorSessionStartedAt=str(
+                    session.get("startedAt") or
+                    run.get("coordinatorSessionStartedAt") or ""),
+                coordinatorSessionStatus=str(
+                    session.get("status") or ""),
+                coordinatorSessionActive=bool(
+                    session.get("status") in session_host_module.ACTIVE_STATUSES),
+            )
+            if session.get("status") in session_host_module.ACTIVE_STATUSES:
+                _coordinator_register_active(
+                    run["id"], session_id, request_id)
+            if _coordinator_claim_resume_thread(run["id"]):
+                thread = threading.Thread(
+                    target=_coordinator_loop,
+                    args=(run["id"],),
+                    kwargs={"resume_session_id": session_id},
+                    name="ao-coordinator-resume-" + run["id"],
+                    daemon=True,
+                )
+                thread.start()
+            continue
         if status in ("paused", "done"):
             if coord_status in ("working", "waking"):
-                ORCHESTRATION.set_coordinator(run["id"], coordinatorStatus="idle")
+                ORCHESTRATION.set_coordinator(
+                    run["id"], coordinatorStatus="idle",
+                    coordinatorSessionActive=False)
             continue
         if not run.get("auto"):
             continue
-        interrupted = coord_status in ("working", "waking")
+        interrupted = bool(
+            coord_status in ("working", "waking") or
+            run.get("coordinatorSessionActive"))
         if interrupted:
             ORCHESTRATION.set_coordinator(
                 run["id"], coordinatorStatus="idle",
+                coordinatorSessionActive=False,
                 coordinatorError="recovered after bridge restart")
         if interrupted or ORCHESTRATION.pending_coordinator_events(run["id"]):
             if not ORCHESTRATION.pending_coordinator_events(run["id"]):
                 ORCHESTRATION.enqueue_coordinator_event(run["id"], "recovered")
             _spawn_coordinator_thread(run["id"])
+
+
+def _shutdown_coordinator_session_host_if_idle():
+    """Stop an idle session-host daemon without touching active coordinators."""
+    if session_host_module is None:
+        return
+    state_dir = _coordinator_session_state_dir()
+    try:
+        listing = session_host_module.list_sessions(
+            state_dir=state_dir,
+            include_released=True,
+            autostart=False,
+        )
+    except Exception:
+        return
+    for session in listing.get("sessions") or []:
+        liveness = session.get("liveness") if isinstance(
+            session.get("liveness"), dict) else {}
+        if (session.get("status") in session_host_module.ACTIVE_STATUSES or
+                liveness.get("groupAlive")):
+            return
+    try:
+        session_host_module.shutdown_daemon(state_dir=state_dir)
+    except Exception:
+        pass
 
 
 def _now_iso():
@@ -9043,8 +12177,12 @@ def _code_auto_merge(runner_run_id):
 
 
 def kill_run(run_id):
-    """Kill an in-flight run (browser-side write): SIGKILL the recorded agent
-    process group, then mark the run failed(killed) and log a kill event."""
+    """SIGKILL an in-flight worker and report a verified exit proof.
+
+    The runner owns its own process group and the agent owns a separate group.
+    A stop only claims success after both groups have been identified by their
+    recorded process-start identities and observed gone.
+    """
     if not agentdb:
         return 503, {"error": "run database is not available", "code": "no_db"}
     db_path = agentdb.default_db_path(STATE_DIR)
@@ -9059,25 +12197,263 @@ def kill_run(run_id):
         if run["status"] not in ("queued", "running"):
             return 409, {"error": "run is not in flight (status=%s)" % run["status"],
                          "code": "not_running"}
-        try:
-            pgid = int(run.get("session_pgid") or 0)
-        except (TypeError, ValueError):
-            pgid = 0
-        signaled = False
-        # Never signal our own process group: a stale/reused pgid must not take
-        # the bridge down with the run it is trying to stop.
-        if pgid > 0 and pgid not in (os.getpid(), os.getpgrp()):
+        code_run = None
+        code_run_id = ""
+        if CODE_WORKSPACES:
             try:
-                os.killpg(pgid, signal.SIGKILL)
-                signaled = True
-            except (ProcessLookupError, PermissionError, OSError):
-                signaled = False
+                code_run = CODE_WORKSPACES.find_by_runner_run(run_id)
+                code_run_id = str((code_run or {}).get("id") or "")
+            except Exception:
+                code_run = None
+        live = {}
+        if code_run_id and CODE_WORKSPACES:
+            try:
+                live = CODE_WORKSPACES.process_liveness(
+                    code_run_id, reconcile=False)
+            except Exception:
+                live = {}
+        runner = live.get("runner") or {}
+        agent_group = live.get("agentGroup") or {}
+        runner_pid = _positive_pid(
+            runner.get("pid") or (code_run or {}).get("pid"))
+        runner_start = str(
+            runner.get("expectedStart") or
+            (code_run or {}).get("pidIdentity") or "")
+        runner_pgid = _positive_pid(
+            (code_run or {}).get("pidGroup") or runner.get("pgid"))
+        agent_pgid = _positive_pid(
+            agent_group.get("pgid") or run.get("session_pgid"))
+        agent_start = str(
+            agent_group.get("expectedStart") or
+            agent_group.get("observedStart") or "")
+        if code_workspace_module and \
+                (not agent_start or not runner_pid or not runner_start):
+            event = code_workspace_module.agent_spawn_event(
+                conn, run_id, agent_pgid)
+            if event:
+                agent_pgid = agent_pgid or _positive_pid(
+                    event.get("session_pgid"))
+                agent_start = agent_start or str(event.get("proc_start") or "")
+                runner_pid = runner_pid or _positive_pid(
+                    event.get("runner_pid"))
+                runner_start = runner_start or str(
+                    event.get("runner_proc_start") or "")
+        if not code_run:
+            # Standalone runner processes may share a shell group; only their
+            # verified PID is safe to signal.
+            runner_pgid = 0
+
+        problems = []
+        signal_sequence = []
+        agent_signaled = False
+        runner_signaled = False
+        agent_ok = True
+
+        if agent_pgid:
+            result = _signal_verified_group(agent_pgid, agent_start)
+            agent_signaled = bool(result.get("sent"))
+            if agent_signaled:
+                signal_sequence.append("SIGKILL")
+            agent_ok = bool(result.get("ok"))
+            if not agent_ok:
+                problems.append(result.get("reason") or "agent_group_unverified")
+
+        # Give the runner a short window to collect exit evidence after its
+        # agent group dies, then stop the runner if it is still alive.
+        if agent_ok and agent_signaled and runner_pid:
+            _wait_runner_exit(code_run_id, runner_pid, runner_start, 1.5)
+
+        if agent_ok and not agent_pgid:
+            fresh = agentdb.get_run(conn, run_id) or run
+            fresh_pgid = _positive_pid(fresh.get("session_pgid"))
+            if fresh_pgid:
+                agent_pgid = fresh_pgid
+                event = (code_workspace_module.agent_spawn_event(
+                    conn, run_id, agent_pgid)
+                    if code_workspace_module else {})
+                agent_start = str(event.get("proc_start") or "")
+                result = _signal_verified_group(agent_pgid, agent_start)
+                agent_signaled = bool(result.get("sent"))
+                if agent_signaled:
+                    signal_sequence.append("SIGKILL")
+                agent_ok = bool(result.get("ok"))
+                if not agent_ok:
+                    problems.append(
+                        result.get("reason") or "agent_group_unverified")
+                elif agent_signaled and runner_pid:
+                    _wait_runner_exit(
+                        code_run_id, runner_pid, runner_start, 1.5)
+
+        if agent_ok:
+            runner_info = (_wait_runner_exit(
+                code_run_id, runner_pid, runner_start, 0.0)
+                if runner_pid else {})
+            if not runner_pid:
+                problems.append("runner_identity_missing")
+            elif runner_info.get("state") == "exited":
+                pass
+            elif runner_info.get("state") != "live":
+                problems.append(
+                    runner_info.get("proof") or "runner_identity_unverified")
+            elif code_run and runner_pgid == runner_pid:
+                result = _signal_verified_group(
+                    runner_pgid, runner_start,
+                    poll_code_run_id=code_run_id)
+                runner_signaled = bool(result.get("sent"))
+                if runner_signaled:
+                    signal_sequence.append("SIGKILL")
+                if not result.get("ok"):
+                    problems.append(
+                        result.get("reason") or "runner_group_unverified")
+                else:
+                    final = _wait_runner_exit(
+                        code_run_id, runner_pid, runner_start, 2.0)
+                    if final.get("state") != "exited":
+                        problems.append(
+                            final.get("proof") or "runner_still_alive")
+            elif not code_run:
+                if runner_info.get("identityMatches") is not True:
+                    problems.append(
+                        runner_info.get("proof") or
+                        "runner_identity_unverified")
+                elif runner_pid in (os.getpid(), os.getpgrp()):
+                    problems.append("refuse_own_pid")
+                else:
+                    try:
+                        os.kill(runner_pid, signal.SIGKILL)
+                        runner_signaled = True
+                        signal_sequence.append("SIGKILL")
+                    except ProcessLookupError:
+                        pass
+                    except OSError as exc:
+                        problems.append(
+                            "runner_signal_failed: " + str(exc)[:80])
+                    if not problems:
+                        final = _wait_runner_exit(
+                            "", runner_pid, runner_start, 3.0)
+                        if final.get("state") != "exited":
+                            problems.append(
+                                final.get("proof") or "runner_still_alive")
+            else:
+                problems.append("runner_group_unverified")
+
+        # Close the tiny race where the runner spawned its agent just before
+        # being stopped.
+        final_row = agentdb.get_run(conn, run_id) or run
+        fresh_pgid = _positive_pid(final_row.get("session_pgid"))
+        if agent_ok and fresh_pgid and fresh_pgid != agent_pgid:
+            agent_pgid = fresh_pgid
+            event = (code_workspace_module.agent_spawn_event(
+                conn, run_id, agent_pgid)
+                if code_workspace_module else {})
+            agent_start = str(event.get("proc_start") or "")
+            result = _signal_verified_group(agent_pgid, agent_start)
+            agent_signaled = bool(result.get("sent")) or agent_signaled
+            if result.get("sent"):
+                signal_sequence.append("SIGKILL")
+            if not result.get("ok"):
+                problems.append(
+                    result.get("reason") or "agent_group_unverified")
+
+        final_runner = (_wait_runner_exit(
+            code_run_id, runner_pid, runner_start, 0.0)
+            if runner_pid else {"state": "exited", "proof": "no_pid"})
+        if runner_pid and final_runner.get("state") != "exited":
+            problems.append(final_runner.get("proof") or "runner_still_alive")
+
+        runner_group = {
+            "alive": False, "verified": True,
+            "state": "missing", "proof": "not_dedicated_group",
+        }
+        if code_run and runner_pgid == runner_pid and runner_pgid:
+            runner_group = code_workspace_module.group_liveness(
+                runner_pgid, runner_start)
+            if runner_group.get("alive"):
+                problems.append(
+                    runner_group.get("proof") or "runner_group_alive")
+
+        agent_final = (
+            code_workspace_module.group_liveness(agent_pgid, agent_start)
+            if agent_pgid else {
+                "alive": False, "verified": True,
+                "state": "missing", "proof": "no_pgid",
+            })
+        if agent_final.get("alive"):
+            problems.append(agent_final.get("proof") or "agent_group_alive")
+
+        problems = list(dict.fromkeys(p for p in problems if p))
+        checked_at = agentdb.now_iso()
+        if problems:
+            proof = {
+                "confirmed": False,
+                "reason": problems[0],
+                "problems": problems,
+                "signaled": bool(agent_signaled or runner_signaled),
+                "agentSignaled": agent_signaled,
+                "runnerSignaled": runner_signaled,
+                "signalSequence": signal_sequence,
+                "agentPgid": agent_pgid,
+                "runnerPid": runner_pid,
+                "runnerPgid": runner_pgid,
+                "runnerAlive": bool(
+                    runner_pid and final_runner.get("state") != "exited"),
+                "runnerVerifiedGone": bool(
+                    not runner_pid or final_runner.get("state") == "exited"),
+                "agentGroup": agent_final,
+                "groupAlive": bool(agent_final.get("alive")),
+                "groupVerifiedGone": not bool(agent_final.get("alive")),
+                "runnerGroup": runner_group,
+                "checkedAt": checked_at,
+            }
+            return 502, {
+                "ok": False,
+                "error": "could not verify worker process-exit",
+                "code": "stop_unverified",
+                "runId": run_id,
+                "signaled": bool(agent_signaled or runner_signaled),
+                "stopProof": proof,
+            }
+
         agentdb.set_run_status(conn, run_id, "failed", fail_reason="killed")
+        proof = {
+            "confirmed": True,
+            "reason": ("signaled" if (agent_signaled or runner_signaled)
+                       else "already_gone"),
+            "signaled": bool(agent_signaled or runner_signaled),
+            "agentSignaled": agent_signaled,
+            "runnerSignaled": runner_signaled,
+            "signalSequence": signal_sequence,
+            "agentPgid": agent_pgid,
+            "runnerPid": runner_pid,
+            "runnerPgid": runner_pgid,
+            "runnerAlive": False,
+            "runnerVerifiedGone": True,
+            "agentGroup": agent_final,
+            "groupAlive": False,
+            "groupVerifiedGone": True,
+            "runnerGroup": runner_group,
+            "runnerGroupVerifiedGone": not bool(runner_group.get("alive")),
+            "checkedAt": checked_at,
+        }
         agentdb.add_event(conn, "kill", "browser", "run", run_id,
                           {"status": "failed", "fail_reason": "killed",
-                           "pgid": pgid, "signaled": signaled})
-        return 200, {"ok": True, "runId": run_id, "status": "failed",
-                     "failReason": "killed", "signaled": signaled}
+                           "agent_pgid": agent_pgid,
+                           "runner_pid": runner_pid,
+                           "signaled": bool(agent_signaled or runner_signaled),
+                           "stop_proof": proof})
+        if code_run_id and CODE_WORKSPACES:
+            try:
+                CODE_WORKSPACES.get_run(code_run_id)
+            except Exception:
+                pass
+        return 200, {
+            "ok": True,
+            "runId": run_id,
+            "status": "failed",
+            "failReason": "killed",
+            "signaled": bool(agent_signaled or runner_signaled),
+            "stopProof": proof,
+        }
     except Exception as exc:
         print("kill run failed: " + str(exc)[:300], file=sys.stderr)
         return 500, {"error": "could not stop run: " + str(exc)[:300],
@@ -9464,16 +12840,20 @@ class Handler(BaseHTTPRequestHandler):
         client = str((self.client_address or ("",))[0] or "")
         remote_authed = False
         if BRIDGE_TOKEN and client not in LOOPBACK_HOSTS:
-            supplied = (self.headers.get("Authorization") or "").strip()
-            if supplied.lower().startswith("bearer "):
-                supplied = supplied[7:].strip()
-            if not supplied:
-                supplied = (self.headers.get("X-Agent-Office-Token") or "").strip()
-            if not hmac.compare_digest(supplied, BRIDGE_TOKEN):
-                self.send_json({"error": "missing or invalid bridge token",
-                                "code": "unauthorized"}, 401)
-                return False
-            remote_authed = True
+            path = urlparse(self.path).path
+            scoped_surface = path.startswith("/remote/")
+            if not scoped_surface:
+                supplied = (self.headers.get("Authorization") or "").strip()
+                if supplied.lower().startswith("bearer "):
+                    supplied = supplied[7:].strip()
+                if not supplied:
+                    supplied = (
+                        self.headers.get("X-Agent-Office-Token") or "").strip()
+                if not hmac.compare_digest(supplied, BRIDGE_TOKEN):
+                    self.send_json({"error": "missing or invalid bridge token",
+                                    "code": "unauthorized"}, 401)
+                    return False
+                remote_authed = True
         self.allowed_origin = origin
         # A browser is no longer recognised by the mere presence of an Origin
         # header (a client-controllable field). It must present the session
@@ -9554,6 +12934,33 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"error": "write access is browser-only; agents use /mcp",
                         "code": "forbidden"}, 403)
         return False
+
+    def _browser_run_binding_handles(self):
+        """Stable browser-session handles for persisted current-Run binding."""
+        session = (self.headers.get("X-Agent-Office-Session") or "").strip()
+        if not session:
+            try:
+                session = (
+                    parse_qs(urlparse(self.path).query).get("session") or
+                    [""])[0].strip()
+            except ValueError:
+                session = ""
+        if session:
+            digest = hashlib.sha256(
+                session.encode("utf-8")).hexdigest()[:24]
+            return ["browser:session:" + digest]
+        supplied = (self.headers.get("Authorization") or "").strip()
+        if supplied.lower().startswith("bearer "):
+            supplied = supplied[7:].strip()
+        if not supplied:
+            supplied = (
+                self.headers.get("X-Agent-Office-Token") or "").strip()
+        if supplied and BRIDGE_TOKEN and hmac.compare_digest(
+                supplied, BRIDGE_TOKEN):
+            digest = hashlib.sha256(
+                supplied.encode("utf-8")).hexdigest()[:24]
+            return ["browser:bridge:" + digest]
+        return ["browser:local"]
 
     def cors(self):
         if self.allowed_origin:
@@ -9906,6 +13313,283 @@ class Handler(BaseHTTPRequestHandler):
             "message": "no answer before wait timeout; gate is still open",
         }
 
+    def _remote_host_token(self):
+        supplied = (self.headers.get("Authorization") or "").strip()
+        if supplied.lower().startswith("bearer "):
+            supplied = supplied[7:].strip()
+        if not supplied:
+            supplied = (self.headers.get("X-Agent-Office-Host-Token") or "").strip()
+        return supplied
+
+    def _send_remote_error(self, exc):
+        payload = exc.public()
+        self.send_json(
+            _redact_secrets(payload, _all_remote_secret_values()),
+            int(getattr(exc, "status", 400) or 400))
+
+    def _require_remote_browser(self, write=False):
+        if self.browser:
+            return True
+        self.send_json({
+            "error": "browser session required",
+            "code": "forbidden" if write else "unauthorized",
+        }, 403 if write else 401)
+        return False
+
+    def handle_remote_get(self, path, qs=None):
+        if not HOSTS:
+            self.send_json({
+                "error": "remote host support is not available",
+                "code": "remote_unavailable",
+            }, 503)
+            return
+        qs = qs or {}
+        try:
+            if path == "/remote/host":
+                token = self._remote_host_token()
+                session = HOSTS.authenticate_session(token, "read")
+                server = HOSTS.server_public()
+                transports = server.get("transports") or []
+                primary = transports[0] if transports else {}
+                payload = {
+                    "ok": True,
+                    "host": {
+                        "id": server.get("hostId") or "",
+                        "name": server.get("name") or "",
+                        "environment": server.get("environment") or "",
+                        "transport": primary.get("kind") or "",
+                        "endpoint": primary.get("endpoint") or "",
+                        "status": "online",
+                    },
+                    "server": server,
+                    "scope": session.get("scope") or "read",
+                }
+                self.send_json(payload)
+                return
+            if path == "/remote/session":
+                session = HOSTS.authenticate_session(
+                    self._remote_host_token(), "read")
+                self.send_json({"ok": True, "session": session})
+                return
+            if path == "/remote/admin/status":
+                session = HOSTS.authenticate_session(
+                    self._remote_host_token(), "full")
+                payload = HOSTS.admin_status()
+                payload.update({"ok": True, "session": session})
+                self.send_json(payload)
+                return
+            if (path.startswith("/remote/relay/") and
+                    path.count("/") == 3):
+                job_id = unquote(path.split("/")[3])
+                token = self._remote_host_token()
+                HOSTS.authenticate_session(token, "read")
+                status, payload = _remote_relay_status_handler(job_id)
+                self.send_json(payload, status)
+                return
+            if path.startswith("/remote/"):
+                if not self._require_remote_browser(write=False):
+                    return
+                if path == "/remote/config":
+                    self.send_json({
+                        "ok": True,
+                        "server": HOSTS.server_public(),
+                        "pendingPairings": HOSTS.list_pending_pairings(),
+                    })
+                    return
+                if path == "/remote/devices":
+                    self.send_json({
+                        "ok": True, "devices": HOSTS.list_devices(),
+                    })
+                    return
+                self.send_json({"error": "not found"}, 404)
+                return
+            if path == "/hosts":
+                if not self._require_remote_browser(write=False):
+                    return
+                self.send_json({
+                    "ok": True,
+                    "hosts": HOSTS.list_hosts(),
+                    "remoteServer": HOSTS.server_public(),
+                    "pendingPairings": HOSTS.list_pending_pairings(),
+                })
+                return
+            if path.startswith("/hosts/") and path.count("/") == 2:
+                if not self._require_remote_browser(write=False):
+                    return
+                identifier = unquote(path.split("/")[2])
+                self.send_json({
+                    "ok": True, "host": HOSTS.host_detail(identifier),
+                })
+                return
+            if (path.startswith("/projects/") and path.endswith("/setups")
+                    and path.count("/") == 3):
+                if not self._require_remote_browser(write=False):
+                    return
+                project_id = unquote(path.split("/")[2])
+                self.send_json({
+                    "ok": True,
+                    "projectId": project_id,
+                    "setups": HOSTS.list_project_setups(
+                        project_id=project_id),
+                })
+                return
+            self.send_json({"error": "not found"}, 404)
+        except remote_hosts_module.RemoteHostError as exc:
+            self._send_remote_error(exc)
+        except orchestration_module.OrchestrationError as exc:
+            self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+
+    def handle_remote_post(self, path, body):
+        if not HOSTS:
+            self.send_json({
+                "error": "remote host support is not available",
+                "code": "remote_unavailable",
+            }, 503)
+            return
+        body = body if isinstance(body, dict) else {}
+        try:
+            # Credential-authenticated pairing endpoints intentionally bypass
+            # the browser-session check; the one-time code/poll secret is the
+            # credential.
+            if path == "/remote/pair/claim":
+                result = HOSTS.claim_pairing_code(body)
+                self.send_json(result)
+                return
+            if path == "/remote/session/status":
+                result = HOSTS.claim_status(body)
+                self.send_json(result)
+                return
+            if path == "/remote/session/exchange":
+                result = HOSTS.exchange_session(body)
+                self.send_json(result)
+                return
+            if path == "/remote/relay/start":
+                token = self._remote_host_token()
+                HOSTS.authenticate_session(token, "supervised")
+                status, payload = _remote_relay_start_handler(
+                    body, self.base_url())
+                self.send_json(payload, status)
+                return
+            if (path.startswith("/remote/relay/") and
+                    path.endswith("/stop") and path.count("/") == 4):
+                token = self._remote_host_token()
+                HOSTS.authenticate_session(token, "supervised")
+                job_id = unquote(path.split("/")[3])
+                status, payload = _remote_relay_stop_handler(job_id)
+                self.send_json(payload, status)
+                return
+
+            if not self._require_remote_browser(write=True):
+                return
+            if path == "/remote/config":
+                server = HOSTS.configure_server(
+                    body, default_endpoint=self.base_url())
+                self.send_json({"ok": True, "server": server})
+                return
+            if path == "/remote/pairing-codes":
+                result = HOSTS.issue_pairing_code(
+                    body, default_endpoint=self.base_url())
+                self.send_json(result)
+                return
+            parts = [part for part in path.split("/") if part]
+            if (len(parts) == 4 and parts[0] == "remote" and
+                    parts[1] == "devices" and
+                    parts[3] in ("approve", "revoke", "reject")):
+                device_id = unquote(parts[2])
+                if parts[3] == "approve":
+                    device = HOSTS.approve_device(device_id, body)
+                else:
+                    device = HOSTS.revoke_device(
+                        device_id, body.get("reason") or "")
+                self.send_json({"ok": True, "device": device})
+                return
+            if path == "/hosts":
+                host = HOSTS.register_host(body)
+                self.send_json({"ok": True, "host": host}, 201)
+                return
+            if path == "/hosts/pair":
+                pairing = HOSTS.begin_pairing(body)
+                self.send_json({
+                    "ok": True, "status": pairing.get("status") or "pending",
+                    "pairing": pairing,
+                }, 202)
+                return
+            if path == "/hosts/pair-status":
+                pairing_id = _text(
+                    body.get("pairingId") or body.get("id") or
+                    body.get("deviceId"), 160)
+                result = HOSTS.refresh_pairing(pairing_id)
+                self.send_json({
+                    "ok": True,
+                    "status": result.get("status") or "pending",
+                    "pairing": result if result.get("status") != "approved"
+                    else None,
+                    "host": result.get("host") if
+                    result.get("status") == "approved" else None,
+                })
+                return
+            if (len(parts) == 3 and parts[0] == "projects" and
+                    parts[2] == "setups"):
+                project_id = unquote(parts[1])
+                setup = HOSTS.set_project_setup(project_id, body)
+                self.send_json({"ok": True, "setup": setup}, 201)
+                return
+            self.send_json({"error": "not found"}, 404)
+        except remote_hosts_module.RemoteHostError as exc:
+            self._send_remote_error(exc)
+        except orchestration_module.OrchestrationError as exc:
+            self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+
+    def handle_remote_patch(self, path, body):
+        if not HOSTS:
+            self.send_json({
+                "error": "remote host support is not available",
+                "code": "remote_unavailable",
+            }, 503)
+            return
+        if not self._require_remote_browser(write=True):
+            return
+        try:
+            parts = [part for part in path.split("/") if part]
+            if len(parts) == 2 and parts[0] == "hosts":
+                host = HOSTS.update_host(unquote(parts[1]), body or {})
+                self.send_json({"ok": True, "host": host})
+                return
+            self.send_json({"error": "not found"}, 404)
+        except remote_hosts_module.RemoteHostError as exc:
+            self._send_remote_error(exc)
+
+    def handle_remote_delete(self, path):
+        if not HOSTS:
+            self.send_json({
+                "error": "remote host support is not available",
+                "code": "remote_unavailable",
+            }, 503)
+            return
+        if not self._require_remote_browser(write=True):
+            return
+        try:
+            parts = [part for part in path.split("/") if part]
+            if len(parts) == 2 and parts[0] == "hosts":
+                removed = HOSTS.remove_host(unquote(parts[1]))
+                if not removed:
+                    self.send_json({
+                        "error": "host not found",
+                        "code": "host_not_found",
+                    }, 404)
+                    return
+                self.send_json({"ok": True})
+                return
+            if (len(parts) == 4 and parts[0] == "projects" and
+                    parts[2] == "setups"):
+                removed = HOSTS.delete_project_setup(
+                    unquote(parts[1]), unquote(parts[3]))
+                self.send_json({"ok": bool(removed)}, 200 if removed else 404)
+                return
+            self.send_json({"error": "not found"}, 404)
+        except remote_hosts_module.RemoteHostError as exc:
+            self._send_remote_error(exc)
+
     def handle_orchestration_worker(self, path, body):
         if not ORCHESTRATION:
             self.send_json({"error": "orchestration is not available",
@@ -9975,8 +13659,16 @@ class Handler(BaseHTTPRequestHandler):
                 payload["kind"] = gate.get("kind") or "approval"
                 self.send_json(payload, status)
                 return
+        except remote_hosts_module.RemoteHostError as exc:
+            self._send_remote_error(exc)
+            return
         except orchestration_module.OrchestrationError as exc:
-            self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+            payload = {"error": str(exc), "code": exc.code}
+            if getattr(exc, "stage", ""):
+                payload["failedStage"] = exc.stage
+            if getattr(exc, "details", None):
+                payload["details"] = dict(exc.details)
+            self.send_json(payload, exc.status)
             return
         self.send_json({"error": "not found"}, 404)
 
@@ -10016,7 +13708,11 @@ class Handler(BaseHTTPRequestHandler):
             caller_keys.append("from:" + audit_source)
         run = ORCHESTRATION._run(run_id) if run_id else None
         management_actions = (
-            "run-list", "run-current", "run-use", "run-show", "run-remove")
+            "run-list", "run-current", "run-use", "run-show", "run-remove",
+            "host-list", "host-show", "host-config", "host-pair",
+            "host-pair-status", "host-pairing-code", "host-device-list",
+            "host-device-approve", "host-device-revoke", "host-remove",
+            "project-setup-list", "project-setup-set")
         if action not in management_actions:
             if not run:
                 self.send_json({"error": "run not found",
@@ -10058,6 +13754,120 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(payload, int(code))
 
         try:
+            if action in (
+                    "host-list", "host-show", "host-config", "host-pair",
+                    "host-pair-status", "host-pairing-code",
+                    "host-device-list", "host-device-approve",
+                    "host-device-revoke", "host-remove",
+                    "project-setup-list",
+                    "project-setup-set"):
+                if not HOSTS:
+                    self.send_json({
+                        "error": "remote host support is not available",
+                        "code": "remote_unavailable",
+                    }, 503)
+                    return
+                if action == "host-list":
+                    reply(200, {
+                        "ok": True,
+                        "hosts": HOSTS.list_hosts(),
+                        "remoteServer": HOSTS.server_public(),
+                        "pendingPairings": HOSTS.list_pending_pairings(),
+                    })
+                    return
+                if action == "host-show":
+                    identifier = _text(
+                        body.get("hostId") or body.get("host") or
+                        body.get("on") or body.get("environment") or
+                        body.get("id"), 160)
+                    reply(200, {
+                        "ok": True, "host": HOSTS.host_detail(identifier),
+                    })
+                    return
+                if action == "host-config":
+                    reply(200, {
+                        "ok": True,
+                        "server": HOSTS.configure_server(
+                            body, default_endpoint=self.base_url()),
+                    })
+                    return
+                if action == "host-pair":
+                    pairing = HOSTS.begin_pairing(body)
+                    reply(202, {
+                        "ok": True,
+                        "status": pairing.get("status") or "pending",
+                        "pairing": pairing,
+                    })
+                    return
+                if action == "host-pair-status":
+                    pairing_id = _text(
+                        body.get("pairingId") or body.get("id") or
+                        body.get("deviceId"), 160)
+                    result = HOSTS.refresh_pairing(pairing_id)
+                    reply(200, {
+                        "ok": True,
+                        "status": result.get("status") or "pending",
+                        "pairing": result if result.get("status") !=
+                        "approved" else None,
+                        "host": result.get("host") if
+                        result.get("status") == "approved" else None,
+                    })
+                    return
+                if action == "host-pairing-code":
+                    result = HOSTS.issue_pairing_code(
+                        body, default_endpoint=self.base_url())
+                    # Never persist or idempotency-cache a one-time code.
+                    self.send_json(result)
+                    return
+                if action == "host-device-list":
+                    reply(200, {
+                        "ok": True, "devices": HOSTS.list_devices(),
+                    })
+                    return
+                if action == "host-device-approve":
+                    device_id = _text(
+                        body.get("deviceId") or body.get("device"), 160)
+                    device = HOSTS.approve_device(device_id, body)
+                    reply(200, {"ok": True, "device": device})
+                    return
+                if action == "host-device-revoke":
+                    device_id = _text(
+                        body.get("deviceId") or body.get("device"), 160)
+                    device = HOSTS.revoke_device(
+                        device_id, body.get("reason") or "")
+                    reply(200, {"ok": True, "device": device})
+                    return
+                if action == "host-remove":
+                    host_id = _text(
+                        body.get("hostId") or body.get("host") or
+                        body.get("on"), 160)
+                    if not HOSTS.remove_host(host_id):
+                        reply(404, {
+                            "error": "host not found",
+                            "code": "host_not_found",
+                        })
+                        return
+                    reply(200, {"ok": True})
+                    return
+                if action == "project-setup-list":
+                    reply(200, {
+                        "ok": True,
+                        "setups": HOSTS.list_project_setups(
+                            project_id=_text(
+                                body.get("projectId") or body.get("project"),
+                                160),
+                            host_id=_text(
+                                body.get("hostId") or body.get("host") or
+                                body.get("on") or body.get("environment"),
+                                160)),
+                    })
+                    return
+                project_id = _text(
+                    body.get("projectId") or body.get("project") or
+                    body.get("workspaceId"), 160)
+                setup = HOSTS.set_project_setup(project_id, body)
+                reply(201, {"ok": True, "setup": setup})
+                return
             if action == "run-list":
                 include_removed = bool(body.get("removed"))
                 rows = ORCHESTRATION.list_runs(
@@ -10151,7 +13961,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not removed:
                     raise orchestration_module.OrchestrationError(
                         "run not found", "not_found", 404)
-                current = ORCHESTRATION.current_run(caller_keys)
+                fallback_id = (
+                    _text(token_run.get("id"), 80)
+                    if token_run and not token_run.get("removed") else "")
+                current = ORCHESTRATION.current_run(
+                    caller_keys, fallback_run_id=fallback_id)
                 reply(200, {"ok": True, "run": removed,
                             "currentRunId": (current or {}).get("id") or ""},
                       cache_run_id=_text(token_run.get("id"), 80))
@@ -10168,7 +13982,8 @@ class Handler(BaseHTTPRequestHandler):
                         "baseBranch", "setupCommand", "setupMode",
                         "readinessCommand", "readinessTimeout",
                         "parentDispatchId", "parentTaskId", "parentId",
-                        "parent", "source", "from"):
+                        "parent", "source", "from",
+                        "autoReleaseAt", "autoReleaseSeconds"):
                     if key in body:
                         task_payload[key] = body.get(key)
                 _validate_dispatch_selection(run, {}, task_payload)
@@ -10231,7 +14046,9 @@ class Handler(BaseHTTPRequestHandler):
                     reply(code, payload)
                     return
                 patch = {}
-                for key in ("status", "result", "note"):
+                for key in (
+                        "status", "result", "note",
+                        "autoReleaseAt", "autoReleaseSeconds"):
                     if key in body:
                         patch[key] = body[key]
                 if source:
@@ -10269,7 +14086,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if action == "send":
                 if ("mode" not in body and "deliveryMode" not in body and
-                        "target" not in body and "to" not in body):
+                        "target" not in body and "to" not in body and
+                        "route" not in body and "priority" not in body and
+                        "threadId" not in body and "thread" not in body and
+                        "parentMessageId" not in body):
                     code, payload = _send_to_worker(
                         run_id, body, self.base_url())
                 else:
@@ -10281,7 +14101,11 @@ class Handler(BaseHTTPRequestHandler):
             if action == "queue-list":
                 code, payload = _queue_list_response(
                     run_id, target=str(body.get("target") or ""),
-                    status=str(body.get("status") or ""))
+                    status=str(body.get("status") or ""),
+                    thread_id=str(
+                        body.get("threadId") or body.get("thread") or ""),
+                    unread=body.get("unread"),
+                    priority=str(body.get("priority") or ""))
                 reply(code, payload)
                 return
             if action in ("queue-edit", "queue-cancel", "queue-send-now"):
@@ -10302,11 +14126,40 @@ class Handler(BaseHTTPRequestHandler):
                 reply(code, payload)
                 return
             if action == "state":
-                self.send_json(ORCHESTRATION.snapshot(run_id, include_diff=False))
+                self.send_json(_redact_secrets(
+                    ORCHESTRATION.snapshot(run_id, include_diff=False),
+                    _orchestration_secret_values(run_id)))
+                return
+            if action == "mailbox":
+                code, payload = _mailbox_response(
+                    run_id,
+                    target=str(body.get("target") or ""),
+                    status=str(body.get("status") or ""),
+                    thread_id=str(
+                        body.get("threadId") or body.get("thread") or ""),
+                    unread=body.get("unread"),
+                    priority=str(body.get("priority") or ""))
+                reply(code, _redact_secrets(
+                    payload, _orchestration_secret_values(run_id)))
+                return
+            if action in ("mark-read", "mark_read"):
+                code, payload = _mark_read_response(
+                    run_id, body,
+                    actor=_audit_source(body) or explicit_handle or token_key)
+                reply(code, _redact_secrets(
+                    payload, _orchestration_secret_values(run_id)))
                 return
             if action == "inbox":
-                snap = ORCHESTRATION.snapshot(run_id, include_diff=True)
-                self.send_json(snap)
+                code, payload = _inbox_response(
+                    run_id,
+                    thread_id=str(
+                        body.get("threadId") or body.get("thread") or ""),
+                    unread=body.get("unread"),
+                    target=str(body.get("target") or ""),
+                    priority=str(body.get("priority") or ""),
+                    status=str(body.get("status") or ""))
+                self.send_json(_redact_secrets(
+                    payload, _orchestration_secret_values(run_id)), code)
                 return
             if action in ("handoff-list", "handoff-show", "history-search"):
                 if action == "handoff-list":
@@ -10329,11 +14182,7 @@ class Handler(BaseHTTPRequestHandler):
                             "error": "handoff not found",
                             "code": "not_found"}, 404)
                         return
-                    secrets_list = [run.get("coordinatorToken") or ""]
-                    secrets_list.extend(
-                        d.get("token") or ""
-                        for d in ORCHESTRATION._all_dispatches()
-                        if d.get("runId") == run_id)
+                    secrets_list = _orchestration_secret_values(run_id)
                     self.send_json(_redact_secrets({
                         "ok": True,
                         "handoff": ORCHESTRATION.public_handoff(
@@ -10359,11 +14208,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({
                         "error": str(exc), "code": exc.code}, exc.status)
                     return
-                secrets_list = [run.get("coordinatorToken") or ""]
-                secrets_list.extend(
-                    d.get("token") or ""
-                    for d in ORCHESTRATION._all_dispatches()
-                    if d.get("runId") == run_id)
+                secrets_list = _orchestration_secret_values(run_id)
                 self.send_json(_redact_secrets(result, secrets_list))
                 return
             if action == "gate-create":
@@ -10496,12 +14341,14 @@ class Handler(BaseHTTPRequestHandler):
                     limit = 4
                 payload = _dispatch_payload_from_body(body)
                 try:
+                    _prepare_host_placement(
+                        payload, run=run, task=owner_task)
                     _validate_dispatch_selection(run, owner_task, payload)
                     dispatch = ORCHESTRATION.create_dispatch(
                         task_id, payload, slot_limit=limit,
                         queue_for_slot=False)
                 except orchestration_module.OrchestrationError as exc:
-                    error_payload = {"error": str(exc), "code": exc.code}
+                    error_payload = _orchestration_error_payload(exc)
                     if exc.code == "concurrency_limit":
                         error_payload["activeDispatches"] = [
                             d["id"] for d in
@@ -10574,15 +14421,56 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     reply(200, result)
                 return
-            if action == "worker-list":
+            if action in ("worker-release", "release",
+                          "worker-abandon", "abandon",
+                          "worker-keep-open", "keep-open"):
+                dispatch_id = str(body.get("dispatchId") or "").strip()
+                owner_dispatch = ORCHESTRATION._dispatch(dispatch_id)
+                if not owner_dispatch or owner_dispatch.get("runId") != run_id:
+                    self.send_json({
+                        "error": "dispatch not found in this run",
+                        "code": "not_found"}, 404)
+                    return
+                actor = _audit_source(body) or "coordinator"
+                if action in ("worker-release", "release"):
+                    code, payload = _release_orchestration_dispatch(
+                        dispatch_id, mode="manual",
+                        reason=str(body.get("reason") or ""), actor=actor)
+                elif action in ("worker-abandon", "abandon"):
+                    code, payload = _abandon_orchestration_dispatch(
+                        dispatch_id,
+                        reason=str(body.get("reason") or ""), actor=actor)
+                else:
+                    patch = {}
+                    for key in (
+                            "keepOpen", "autoReleaseAt",
+                            "autoReleaseSeconds"):
+                        if key in body:
+                            patch[key] = body.get(key)
+                    if "keepOpen" not in patch and "off" in body:
+                        patch["keepOpen"] = not bool(body.get("off"))
+                    code, payload = _configure_orchestration_lifecycle(
+                        dispatch_id, patch, actor=actor)
+                reply(code, payload)
+                return
+            if action in ("worker-list", "resource-list"):
+                include_remote = body.get("includeRemote") is not False
+                state_filter = str(body.get("state") or "").strip().lower()
+                ledger = _resource_ledger_payload(
+                    run_id, include_remote=include_remote,
+                    state_filter=state_filter)
+                by_id = {
+                    resource.get("dispatchId"): resource
+                    for resource in ledger.get("resources") or []}
                 rows = []
                 for d in ORCHESTRATION._all_dispatches():
-                    if d.get("runId") != run_id:
+                    if d.get("runId") != run_id or d.get("id") not in by_id:
                         continue
                     public = ORCHESTRATION.public_dispatch(
                         d, include_diff=False)
                     events = _worker_events(d)
-                    rows.append({
+                    resource = by_id[d.get("id")]
+                    row = {
                         "id": d.get("id"), "taskId": d.get("taskId"),
                         "agentName": d.get("agentName"), "status": d.get("status"),
                         "attempt": d.get("attempt") or 1,
@@ -10649,8 +14537,31 @@ class Handler(BaseHTTPRequestHandler):
                             bool(public.get("cascadeIncomplete")),
                         "liveness": _dispatch_liveness(d),
                         "observation": _worker_observation(d, events),
-                    })
-                self.send_json({"dispatches": rows})
+                        "autoReleaseAt": public.get("autoReleaseAt") or "",
+                        "autoReleaseSeconds":
+                            public.get("autoReleaseSeconds"),
+                        "keepOpen": bool(public.get("keepOpen")),
+                        "releaseState": public.get("releaseState") or "",
+                        "releaseRetainReason":
+                            public.get("releaseRetainReason") or "",
+                        "releasedAt": public.get("releasedAt") or "",
+                        "releaseMode": public.get("releaseMode") or "",
+                        "releaseReason": public.get("releaseReason") or "",
+                        "worktreeState": public.get("worktreeState") or "",
+                        "worktreeReleasedAt":
+                            public.get("worktreeReleasedAt") or "",
+                        "worktreeRetainReason":
+                            public.get("worktreeRetainReason") or "",
+                        "abandoned": bool(public.get("abandoned")),
+                        "abandonedAt": public.get("abandonedAt") or "",
+                        "fenced": bool(public.get("fenced")),
+                        "resource": resource,
+                        "helpers": resource.get("helpers") or [],
+                    }
+                    rows.append(row)
+                payload = {"dispatches": rows}
+                payload.update(ledger)
+                self.send_json(payload)
                 return
             if action == "worker-show":
                 dispatch_id = str(body.get("dispatchId") or "").strip()
@@ -10729,6 +14640,7 @@ class Handler(BaseHTTPRequestHandler):
                 _validate_provider_fields(body, "providerId", "provider")
                 _validate_worker_creation_selection(body)
                 body = _prepare_coordinator_body(body)
+                _prepare_host_placement(body)
                 run = ORCHESTRATION.create_run(body)
                 if run.get("mode") == "coordinator" and run.get("coordinatorCmd"):
                     _start_coordinator(run["id"], "run_started")
@@ -10738,6 +14650,19 @@ class Handler(BaseHTTPRequestHandler):
             parts = [part for part in path.split("/") if part]
             if len(parts) >= 3 and parts[1] == "runs":
                 run_id = parts[2]
+                if len(parts) == 4 and parts[3] == "use":
+                    source = _audit_source(body) or "browser"
+                    used = ORCHESTRATION.bind_run(
+                        run_id,
+                        handles=self._browser_run_binding_handles(),
+                        source=source)
+                    self.send_json(_redact_secrets({
+                        "ok": True,
+                        "run": used,
+                        "currentRunId": used.get("id") or "",
+                        "from": source,
+                    }, _orchestration_secret_values(used.get("id") or "")))
+                    return
                 if len(parts) == 4 and parts[3] == "start-group":
                     code, payload = _start_group_response(
                         run_id, body, self.base_url())
@@ -10838,6 +14763,26 @@ class Handler(BaseHTTPRequestHandler):
                         run_id, body, self.base_url(), created_by="user")
                     self.send_json(payload, code)
                     return
+                if ((len(parts) == 4 and parts[3] in ("mark-read", "read")) or
+                        (len(parts) == 5 and parts[3] == "mailbox" and
+                         parts[4] == "mark-read") or
+                        (len(parts) == 5 and parts[3] == "messages" and
+                         parts[4] == "mark-read")):
+                    code, payload = _mark_read_response(
+                        run_id, body, actor=_audit_source(body) or "user")
+                    self.send_json(_redact_secrets(
+                        payload, _orchestration_secret_values(run_id)), code)
+                    return
+                if (len(parts) == 6 and parts[3] == "messages" and
+                        parts[5] == "read"):
+                    read_body = dict(body)
+                    read_body["messageId"] = parts[4]
+                    code, payload = _mark_read_response(
+                        run_id, read_body,
+                        actor=_audit_source(body) or "user")
+                    self.send_json(_redact_secrets(
+                        payload, _orchestration_secret_values(run_id)), code)
+                    return
                 if (len(parts) == 6 and parts[3] == "queue" and
                         parts[5] in ("send-now", "edit", "cancel")):
                     action = parts[5]
@@ -10857,7 +14802,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if len(parts) == 4 and parts[3] == "messages":
                     if any(key in body for key in (
-                            "target", "to", "mode", "deliveryMode")):
+                            "target", "to", "mode", "deliveryMode",
+                            "route", "routes")):
                         code, payload = _send_orchestration_message(
                             run_id, body, self.base_url(), created_by="user")
                         self.send_json(payload, code)
@@ -10886,6 +14832,8 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         _validate_provider_fields(
                             body, "providerId", "provider")
+                        _prepare_host_placement(
+                            body, run=owner_run, task=owner_task)
                         _validate_dispatch_selection(
                             owner_run, owner_task, body)
                         limit = max(1, min(4, int(
@@ -10894,7 +14842,7 @@ class Handler(BaseHTTPRequestHandler):
                             task_id, body, slot_limit=limit,
                             queue_for_slot=False)
                     except orchestration_module.OrchestrationError as exc:
-                        payload = {"error": str(exc), "code": exc.code}
+                        payload = _orchestration_error_payload(exc)
                         if exc.code == "concurrency_limit":
                             payload["activeDispatches"] = [
                                 row["id"] for row in
@@ -10931,16 +14879,34 @@ class Handler(BaseHTTPRequestHandler):
                     started = []
                     for worker in workers[:3]:
                         payload = dict(worker or {})
+                        worker_has_placement = any(
+                            key in payload for key in
+                            HOST_PLACEMENT_PAYLOAD_KEYS)
                         for key in ORCH_DISPATCH_PAYLOAD_KEYS:
                             if key not in payload and key in body:
+                                if (worker_has_placement and key in
+                                        HOST_PLACEMENT_PAYLOAD_KEYS):
+                                    continue
                                 payload[key] = body.get(key)
                         payload["race"] = True
-                        _validate_provider_fields(
-                            payload, "providerId", "provider")
-                        if owner_task and owner_run:
-                            _validate_dispatch_selection(
-                                owner_run, owner_task, payload)
-                        dispatch = ORCHESTRATION.create_dispatch(task_id, payload)
+                        try:
+                            _validate_provider_fields(
+                                payload, "providerId", "provider")
+                            if owner_task and owner_run:
+                                _prepare_host_placement(
+                                    payload, run=owner_run, task=owner_task)
+                                _validate_dispatch_selection(
+                                    owner_run, owner_task, payload)
+                            dispatch = ORCHESTRATION.create_dispatch(
+                                task_id, payload)
+                        except orchestration_module.OrchestrationError as exc:
+                            error_payload = _orchestration_error_payload(exc)
+                            error_payload.update({
+                                "taskId": task_id, "ok": False,
+                                "status": "rejected",
+                            })
+                            started.append(error_payload)
+                            continue
                         try:
                             _start_orchestration_worker(dispatch, self.base_url())
                         except Exception as exc:
@@ -10994,6 +14960,31 @@ class Handler(BaseHTTPRequestHandler):
                         _schedule_coordinator_wake(run_row["id"], "worker_stopped")
                     self.send_json(result)
                     return
+                if action in ("release", "abandon", "keep-open"):
+                    actor = _audit_source(body) or "user"
+                    if action == "release":
+                        code, payload = _release_orchestration_dispatch(
+                            dispatch_id, mode="manual",
+                            reason=str(body.get("reason") or ""),
+                            actor=actor)
+                    elif action == "abandon":
+                        code, payload = _abandon_orchestration_dispatch(
+                            dispatch_id,
+                            reason=str(body.get("reason") or ""),
+                            actor=actor)
+                    else:
+                        patch = {}
+                        for key in (
+                                "keepOpen", "autoReleaseAt",
+                                "autoReleaseSeconds"):
+                            if key in body:
+                                patch[key] = body.get(key)
+                        if "keepOpen" not in patch and "off" in body:
+                            patch["keepOpen"] = not bool(body.get("off"))
+                        code, payload = _configure_orchestration_lifecycle(
+                            dispatch_id, patch, actor=actor)
+                    self.send_json(payload, code)
+                    return
                 if action == "retry":
                     new_dispatch = _retry_orchestration_dispatch(
                         dispatch_id, body)
@@ -11007,8 +14998,16 @@ class Handler(BaseHTTPRequestHandler):
                     live = ORCHESTRATION._dispatch(new_dispatch["id"]) or new_dispatch
                     self.send_json({"dispatch": ORCHESTRATION.public_dispatch(live)}, 201)
                     return
+        except remote_hosts_module.RemoteHostError as exc:
+            self._send_remote_error(exc)
+            return
         except orchestration_module.OrchestrationError as exc:
-            self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+            payload = {"error": str(exc), "code": exc.code}
+            if getattr(exc, "stage", ""):
+                payload["failedStage"] = exc.stage
+            if getattr(exc, "details", None):
+                payload["details"] = dict(exc.details)
+            self.send_json(payload, exc.status)
             return
         self.send_json({"error": "not found"}, 404)
 
@@ -11397,6 +15396,9 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
+        if (path.startswith(("/remote/", "/hosts", "/projects/"))):
+            self.handle_remote_get(path, qs)
+            return
         if path == "/stream":
             if not self.browser:
                 self.send_json({"error": "browser session required",
@@ -11607,6 +15609,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "orchestration is not available",
                                 "code": "no_orchestration"}, 503)
                 return
+            if path == "/orchestration/runs/current":
+                current = ORCHESTRATION.current_run(
+                    self._browser_run_binding_handles())
+                if not current:
+                    self.send_json({
+                        "error": "no current run is bound to this browser session",
+                        "code": "no_current_run",
+                    }, 404)
+                    return
+                self.send_json(_redact_secrets({
+                    "ok": True,
+                    "run": current,
+                    "currentRunId": current.get("id") or "",
+                }, _orchestration_secret_values(current.get("id") or "")))
+                return
             if path == "/orchestration/runs":
                 include_removed = str(
                     (qs.get("removed") or [""])[0]).lower() in (
@@ -11688,9 +15705,11 @@ class Handler(BaseHTTPRequestHandler):
                     (qs.get("removed") or [""])[0]).lower() in (
                         "1", "true", "yes")
                 try:
-                    self.send_json(ORCHESTRATION.snapshot(
-                        parts[2], include_diff=include_diff,
-                        include_removed=include_removed))
+                    self.send_json(_redact_secrets(
+                        ORCHESTRATION.snapshot(
+                            parts[2], include_diff=include_diff,
+                            include_removed=include_removed),
+                        _orchestration_secret_values(parts[2])))
                 except orchestration_module.OrchestrationError as exc:
                     self.send_json({"error": str(exc), "code": exc.code}, exc.status)
                 return
@@ -11699,8 +15718,38 @@ class Handler(BaseHTTPRequestHandler):
                 code, payload = _queue_list_response(
                     parts[2],
                     target=(qs.get("target") or [""])[0],
-                    status=(qs.get("status") or [""])[0])
-                self.send_json(payload, code)
+                    status=(qs.get("status") or [""])[0],
+                    thread_id=(
+                        qs.get("threadId") or qs.get("thread") or [""])[0],
+                    unread=_query_unread_filter(qs),
+                    priority=(qs.get("priority") or [""])[0])
+                self.send_json(_redact_secrets(
+                    payload, _orchestration_secret_values(parts[2])), code)
+                return
+            if (len(parts) == 4 and parts[1] == "runs" and
+                    parts[3] in ("mailbox", "inbox")):
+                if parts[3] == "mailbox":
+                    code, payload = _mailbox_response(
+                        parts[2],
+                        target=(qs.get("target") or [""])[0],
+                        status=(qs.get("status") or [""])[0],
+                        thread_id=(
+                            qs.get("threadId") or qs.get("thread") or
+                            [""])[0],
+                        unread=_query_unread_filter(qs),
+                        priority=(qs.get("priority") or [""])[0])
+                else:
+                    code, payload = _inbox_response(
+                        parts[2],
+                        thread_id=(
+                            qs.get("threadId") or qs.get("thread") or
+                            [""])[0],
+                        unread=_query_unread_filter(qs),
+                        target=(qs.get("target") or [""])[0],
+                        priority=(qs.get("priority") or [""])[0],
+                        status=(qs.get("status") or [""])[0])
+                self.send_json(_redact_secrets(
+                    payload, _orchestration_secret_values(parts[2])), code)
                 return
             if (len(parts) == 4 and parts[1] == "runs" and
                     parts[3] == "handoffs"):
@@ -11733,6 +15782,26 @@ class Handler(BaseHTTPRequestHandler):
                         "handoff": ORCHESTRATION.public_handoff(
                             row, include_text=True),
                     }
+                    self.send_json(_redact_secrets(
+                        payload, _orchestration_secret_values(parts[2])))
+                except orchestration_module.OrchestrationError as exc:
+                    self.send_json({
+                        "error": str(exc), "code": exc.code}, exc.status)
+                return
+            if (len(parts) == 4 and parts[1] == "runs" and
+                    parts[3] == "resources"):
+                try:
+                    if not ORCHESTRATION._run(parts[2]):
+                        self.send_json({
+                            "error": "run not found", "code": "not_found"}, 404)
+                        return
+                    include_remote = str(
+                        (qs.get("includeRemote") or ["1"])[0]).lower() not in (
+                            "0", "false", "no", "off")
+                    payload = _resource_ledger_payload(
+                        parts[2], include_remote=include_remote,
+                        state_filter=(qs.get("state") or [""])[0])
+                    payload.update({"ok": True, "runId": parts[2]})
                     self.send_json(_redact_secrets(
                         payload, _orchestration_secret_values(parts[2])))
                 except orchestration_module.OrchestrationError as exc:
@@ -11837,6 +15906,12 @@ class Handler(BaseHTTPRequestHandler):
                             "cascadeIncomplete":
                                 bool(public.get("cascadeIncomplete")),
                             "codeRunId": public.get("codeRunId") or "",
+                            "environment": public.get("environment") or "local",
+                            "hostId": public.get("hostId") or "local",
+                            "transport": public.get("transport") or "",
+                            "remoteHostId": public.get("remoteHostId") or "",
+                            "remoteJobId": public.get("remoteJobId") or "",
+                            "remoteStatus": public.get("remoteStatus") or "",
                             "branch": public.get("branch") or "",
                             "diffStat": public.get("diffStat") or "",
                             "error": public.get("error") or "",
@@ -11868,8 +15943,22 @@ class Handler(BaseHTTPRequestHandler):
                                                (code_run.get("agentOutput") or ""))[-20000:]
                             except Exception:
                                 pass
-                        item["events"] = (_parse_agent_log_events(item.get("log") or "")
-                                              if log_events else [])
+                        if (public.get("remoteCodeRun") or {}).get("status"):
+                            item["codeRunStatus"] = str(
+                                (public.get("remoteCodeRun") or {}).get(
+                                    "status") or "")
+                        if not item["worktree"] and public.get("worktree"):
+                            item["worktree"] = public.get("worktree") or ""
+                        if not item["log"] and public.get("remoteOutputTail"):
+                            item["log"] = str(
+                                public.get("remoteOutputTail") or "")[-20000:]
+                        remote_events = public.get("remoteEvents") or []
+                        if isinstance(remote_events, list) and remote_events:
+                            item["events"] = list(remote_events)
+                        else:
+                            item["events"] = (
+                                _parse_agent_log_events(item.get("log") or "")
+                                if log_events else [])
                         item["liveness"] = _dispatch_liveness(d)
                         item["observation"] = _worker_observation(
                             d, item["events"])
@@ -11892,10 +15981,7 @@ class Handler(BaseHTTPRequestHandler):
                         "messageQueue": snap.get("queue") or [],
                         "handoffs": snap.get("handoffs") or [],
                     }
-                    secrets_list = [run.get("coordinatorToken") or ""]
-                    secrets_list.extend(
-                        d.get("token") or "" for d in ORCHESTRATION._all_dispatches()
-                        if d.get("runId") == parts[2])
+                    secrets_list = _orchestration_secret_values(parts[2])
                     self.send_json(_redact_secrets(transcript_payload, secrets_list))
                 except orchestration_module.OrchestrationError as exc:
                     self.send_json({"error": str(exc), "code": exc.code}, exc.status)
@@ -12418,6 +16504,9 @@ class Handler(BaseHTTPRequestHandler):
             body = self.read_json()
         except Exception as exc:
             self.send_json({"error": str(exc)}, 400)
+            return
+        if path.startswith(("/remote/", "/hosts", "/projects/")):
+            self.handle_remote_post(path, body)
             return
         if path.startswith("/orchestration/coordinator/"):
             self.handle_orchestration_coordinator(path, body)
@@ -13217,6 +17306,9 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             self.send_json({"error": str(exc)}, 400)
             return
+        if path.startswith(("/hosts", "/remote/", "/projects/")):
+            self.handle_remote_patch(path, body)
+            return
         if path.startswith("/orchestration/runs/"):
             if not ORCHESTRATION:
                 self.send_json({"error": "orchestration is not available",
@@ -13231,6 +17323,10 @@ class Handler(BaseHTTPRequestHandler):
                     current = ORCHESTRATION._run(run_id)
                     if current:
                         _validate_dispatch_selection(current, {}, body)
+                        if any(key in body for key in (
+                                "environment", "env", "hostId", "on",
+                                "host", "targetHost")):
+                            _prepare_host_placement(body, run=current)
                     patch = _prepare_coordinator_body(body, current)
                     updated = ORCHESTRATION.update_run(run_id, patch)
                     self.send_json({"ok": True, "run": updated})
@@ -13342,6 +17438,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if path.startswith(("/hosts", "/remote/", "/projects/")):
+            self.handle_remote_delete(path)
+            return
         if path.startswith("/orchestration/runs/"):
             if not ORCHESTRATION:
                 self.send_json({"error": "orchestration is not available",
@@ -13876,6 +17975,13 @@ def main():
     orphaned = recover_orphaned_runs()
     if orphaned:
         print("Recovered %d orphaned run(s) from a previous bridge/runner exit." % orphaned)
+    if CODE_WORKSPACES:
+        try:
+            if CODE_WORKSPACES.recover_runs():
+                print("Reconciled active Code Workspace runs from disk.")
+        except Exception as exc:
+            print("code workspace recovery failed: " + str(exc)[:300],
+                  file=sys.stderr)
     if STATE.get("demo"):
         start_demo()
     scheme = "https" if BRIDGE_TLS_CERT else "http"
@@ -13898,19 +18004,36 @@ def main():
     print("  GET  /events?since=N")
     print("  POST /demo/start  |  POST /demo/stop")
     threading.Thread(target=_mission_scheduler_loop, daemon=True).start()
-    threading.Thread(target=_orchestration_loop, daemon=True).start()
     try:
         _recover_coordinators()
     except Exception as exc:
         print("coordinator recovery failed: " + str(exc)[:300], file=sys.stderr)
+    threading.Thread(target=_orchestration_loop, daemon=True).start()
+    previous_handlers = {}
+
+    def request_shutdown(_signum, _frame):
+        raise KeyboardInterrupt
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            previous_handlers[sig] = signal.signal(
+                sig, request_shutdown)
+        except (ValueError, OSError):
+            pass
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        for sig, handler in previous_handlers.items():
+            try:
+                signal.signal(sig, handler)
+            except (ValueError, OSError):
+                pass
         if TERMINALS:
             TERMINALS.stop_all()
         server.server_close()
+        _shutdown_coordinator_session_host_if_idle()
 
 
 if __name__ == "__main__":

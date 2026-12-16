@@ -5,11 +5,14 @@ import html
 import json
 import os
 import re
+import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -1879,6 +1882,157 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
         except ValueError:
             return {}
 
+    def _mailbox_rows(self, run_id):
+        state = self._state()
+        if isinstance(state.get("mailboxes"), dict) and run_id in state["mailboxes"]:
+            rows = state["mailboxes"].get(run_id) or []
+        elif isinstance(state.get("run_payloads"), dict) and run_id in state["run_payloads"]:
+            rows = state["run_payloads"][run_id].get("queue") or []
+        else:
+            rows = state.get("queue") or []
+            if len(state.get("runs") or []) > 1:
+                rows = [row for row in rows if row.get("runId") == run_id]
+        for row in rows:
+            row.setdefault("runId", run_id)
+            row.setdefault("priority", "normal")
+            row.setdefault("threadId", row.get("id") or "thread")
+            row.setdefault("parentMessageId", "")
+            row.setdefault("read", False)
+            row.setdefault("readAt", "")
+            row.setdefault("readBy", "")
+            row.setdefault("mode", "queue")
+            row.setdefault("status", "queued")
+            row.setdefault("targetLabel", row.get("target") or "coordinator")
+            row["unread"] = not bool(row.get("read"))
+        return rows
+
+    @staticmethod
+    def _thread_summaries(rows):
+        groups = {}
+        for row in rows:
+            thread_id = str(row.get("threadId") or row.get("id") or "")
+            group = groups.setdefault(thread_id, {
+                "threadId": thread_id, "count": 0, "unreadCount": 0,
+                "latestAt": "", "targets": [], "priorities": [],
+            })
+            group["count"] += 1
+            if not row.get("read"):
+                group["unreadCount"] += 1
+            created = str(row.get("createdAt") or row.get("updatedAt") or "")
+            if created > group["latestAt"]:
+                group["latestAt"] = created
+            target = str(row.get("target") or "")
+            if target and target not in group["targets"]:
+                group["targets"].append(target)
+            priority = str(row.get("priority") or "normal")
+            if priority not in group["priorities"]:
+                group["priorities"].append(priority)
+        return sorted(
+            groups.values(),
+            key=lambda item: (item["latestAt"], item["threadId"]),
+            reverse=True,
+        )
+
+    def _mailbox_payload(self, run_id, query):
+        rows = list(self._mailbox_rows(run_id))
+        total_unread = len([row for row in rows if not row.get("read")])
+        thread_id = (query.get("threadId") or query.get("thread") or [""])[0]
+        priority = (query.get("priority") or [""])[0]
+        unread_filter = None
+        raw_unread = None
+        if "unread" in query:
+            raw_unread = (query.get("unread") or [""])[0]
+        if raw_unread is not None:
+            unread_filter = str(raw_unread).lower() not in (
+                "0", "false", "no", "off", "")
+        filtered = rows
+        if thread_id:
+            filtered = [row for row in filtered
+                        if str(row.get("threadId") or row.get("id")) == thread_id]
+        if unread_filter is not None:
+            filtered = [row for row in filtered
+                        if (not bool(row.get("read"))) == unread_filter]
+        if priority:
+            filtered = [row for row in filtered
+                        if str(row.get("priority") or "normal") == priority]
+        rank = {"urgent": 4, "high": 3, "normal": 2, "low": 1}
+        filtered.sort(key=lambda row: (
+            -rank.get(str(row.get("priority") or "normal"), 2),
+            int(row.get("order") or 0),
+            str(row.get("createdAt") or ""),
+            str(row.get("id") or ""),
+        ))
+        has_filter = bool(thread_id or priority or unread_filter is not None)
+        thread_rows = filtered if has_filter else rows
+        return {
+            "ok": True,
+            "runId": run_id,
+            "messages": [copy.deepcopy(row) for row in filtered],
+            "count": len(filtered),
+            "unreadCount": total_unread,
+            "filteredUnreadCount": len([
+                row for row in filtered if not row.get("read")]),
+            "filters": {
+                "threadId": thread_id,
+                "priority": priority,
+                "unread": unread_filter,
+            },
+            "threads": self._thread_summaries(thread_rows),
+        }
+
+    def _mark_read_payload(self, run_id, body):
+        rows = self._mailbox_rows(run_id)
+        message_id = str(
+            body.get("messageId") or body.get("id") or
+            body.get("message") or "")
+        thread_id = str(
+            body.get("threadId") or body.get("thread") or "")
+        mark_all = bool(
+            body.get("all") or body.get("allMessages") or
+            str(body.get("scope") or "").lower() == "all")
+        if message_id:
+            selected = [row for row in rows if row.get("id") == message_id]
+        elif thread_id:
+            selected = [row for row in rows
+                        if str(row.get("threadId") or row.get("id")) == thread_id]
+        elif mark_all:
+            selected = list(rows)
+        else:
+            return 400, {
+                "error": "pass exactly one of messageId, threadId, or all",
+                "code": "bad_read_selector",
+            }
+        if not selected:
+            return 404, {
+                "error": "message not found in this run",
+                "code": "message_not_found",
+            }
+        changed = []
+        for row in selected:
+            if not row.get("read"):
+                row["read"] = True
+                row["readAt"] = "2026-12-15T04:30:00Z"
+                row["readBy"] = "user"
+                row["unread"] = False
+                changed.append(row.get("id") or "")
+        return 200, {
+            "ok": True,
+            "runId": run_id,
+            "action": "mark_read",
+            "read": True,
+            "selector": (
+                {"type": "message", "messageId": message_id}
+                if message_id else
+                {"type": "thread", "threadId": thread_id}
+                if thread_id else {"type": "all"}),
+            "matched": len(selected),
+            "updated": len(changed),
+            "messageIds": changed,
+            "messages": [copy.deepcopy(row) for row in selected],
+            "unreadCount": len([row for row in rows if not row.get("read")]),
+            "threads": self._thread_summaries(rows),
+        }
+
     def _transcript(self, run_id):
         state = self._state()
         run = next((row for row in state["runs"] if row["id"] == run_id), None)
@@ -1952,10 +2106,34 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
                     for key, value in (
                         state.get("review_comments") or {}).items()
                 },
+                "current_run_id": state.get("current_run_id") or "",
+                "run_use_calls": list(state.get("run_use_calls") or []),
+                "mailbox_calls": list(state.get("mailbox_calls") or []),
+                "mark_read_calls": list(state.get("mark_read_calls") or []),
             })
             return
         if path == "/code/workspaces":
             self._json({"workspaces": [{"id": "ws-1", "name": "Demo Project", "path": "/tmp/demo"}]})
+            return
+        if path == "/orchestration/runs/current":
+            state = self._state()
+            runs = [row for row in state.get("runs") or []
+                    if not row.get("removed")]
+            current_id = state.get("current_run_id") or (
+                runs[0]["id"] if runs else "")
+            current = next(
+                (row for row in runs if row["id"] == current_id), None)
+            if not current:
+                self._json({
+                    "error": "no current run is bound to this browser session",
+                    "code": "no_current_run",
+                }, 404)
+                return
+            self._json({
+                "ok": True,
+                "run": copy.deepcopy(current),
+                "currentRunId": current["id"],
+            })
             return
         if path == "/orchestration/runs":
             self._json({"runs": self._state()["runs"]})
@@ -1975,6 +2153,27 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
         if path.startswith("/orchestration/runs/") and path.endswith("/transcript"):
             run_id = path.split("/")[3]
             self._json(self._transcript(run_id))
+            return
+        if (path.startswith("/orchestration/runs/") and
+                path.endswith("/mailbox")):
+            run_id = path.split("/")[3]
+            query = parse_qs(urlparse(self.path).query)
+            state = self._state()
+            state.setdefault("mailbox_calls", []).append({
+                "runId": run_id,
+                "threadId": (query.get("threadId") or [""])[0],
+                "unread": (query.get("unread") or [""])[0],
+                "priority": (query.get("priority") or [""])[0],
+            })
+            self._json(self._mailbox_payload(run_id, query))
+            return
+        if (path.startswith("/orchestration/runs/") and
+                path.endswith("/queue")):
+            run_id = path.split("/")[3]
+            query = parse_qs(urlparse(self.path).query)
+            payload = self._mailbox_payload(run_id, query)
+            payload["queue"] = payload["messages"]
+            self._json(payload)
             return
         if (path.startswith("/orchestration/runs/") and
                 "/workers/" in path):
@@ -2069,6 +2268,78 @@ class SessionUiMockHandler(SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         body = self._body()
         state = self._state()
+        parts = [part for part in path.split("/") if part]
+        if (len(parts) == 4 and parts[0] == "orchestration" and
+                parts[1] == "runs" and parts[3] == "use"):
+            run_id = parts[2]
+            state.setdefault("run_use_calls", []).append({
+                "runId": run_id, "body": copy.deepcopy(body),
+            })
+            time.sleep(0.12)
+            fail_once = state.setdefault("run_use_fail_once", {})
+            if fail_once.get(run_id):
+                fail_once[run_id] = int(fail_once[run_id]) - 1
+                self._json({
+                    "error": "切换队列暂时繁忙，请稍后重试",
+                    "code": "bridge_busy",
+                }, 503)
+                return
+            run = next(
+                (row for row in state.get("runs") or []
+                 if row.get("id") == run_id), None)
+            if run_id in (state.get("missing_runs") or []):
+                run = None
+            if not run:
+                self._json({
+                    "error": "run not found", "code": "not_found",
+                }, 404)
+                return
+            if run.get("removed") or run_id in (state.get("removed_runs") or []):
+                self._json({
+                    "error": "run has been removed; use --removed to inspect history",
+                    "code": "run_removed",
+                }, 404)
+                return
+            state["current_run_id"] = run_id
+            self._json({
+                "ok": True,
+                "run": copy.deepcopy(run),
+                "currentRunId": run_id,
+                "from": body.get("source") or "work.html",
+            })
+            return
+        if (len(parts) in (4, 5) and parts[0] == "orchestration" and
+                parts[1] == "runs" and
+                (parts[3] == "mark-read" or
+                 (len(parts) == 5 and parts[3] == "mailbox" and
+                  parts[4] == "mark-read"))):
+            run_id = parts[2]
+            state.setdefault("mark_read_calls", []).append({
+                "runId": run_id, "body": copy.deepcopy(body),
+            })
+            time.sleep(0.12)
+            message_id = str(
+                body.get("messageId") or body.get("id") or
+                body.get("message") or "")
+            thread_id = str(
+                body.get("threadId") or body.get("thread") or "")
+            if message_id:
+                fail_key = run_id + ":message:" + message_id
+            elif thread_id:
+                fail_key = run_id + ":thread:" + thread_id
+            else:
+                fail_key = run_id + ":all"
+            fail_once = state.setdefault("mark_read_fail_once", {})
+            if fail_once.get(fail_key):
+                fail_once[fail_key] = int(fail_once[fail_key]) - 1
+                self._json({
+                    "error": "邮箱暂时无法保存已读状态，请重试",
+                    "code": "mail_busy",
+                }, 503)
+                return
+            code, payload = self._mark_read_payload(run_id, body)
+            self._json(payload, code)
+            return
         if path == "/orchestration/runs":
             state["create_calls"].append(body)
             attempt = state.get("create_attempts", 0) + 1
@@ -3436,6 +3707,2606 @@ def browser_fixture_state():
     }
 
 
+def remote_hosts_driver_html():
+    return r'''<!doctype html>
+<html><head><meta charset="utf-8"><title>AO remote hosts browser check</title>
+<style>
+body{margin:14px;background:#111;color:#ddd;font:12px/1.5 ui-monospace,Menlo,monospace}
+iframe{position:fixed;left:-5000px;top:0;width:1440px;height:1000px;border:0}
+pre{white-space:pre-wrap}
+</style></head>
+<body data-result="running"><pre id="out">running...</pre><iframe id="f"></iframe>
+<script>
+(function () {
+  "use strict";
+  const frame = document.getElementById("f");
+  const out = document.getElementById("out");
+  const lines = [];
+  const consoleLines = [];
+  let failed = 0;
+  function check(name, ok, detail) {
+    lines.push((ok ? "PASS" : "FAIL") + "  " + name + (detail ? "  " + detail : ""));
+    if (!ok) failed += 1;
+    render();
+  }
+  function render() {
+    out.textContent = lines.join("\n") + "\n\n" +
+      (failed ? "FAILED: " + failed : "ALL CHECKS PASS");
+    document.body.dataset.result = failed ? "fail" : "pass";
+    document.title = failed ? "FAIL" : "PASS";
+  }
+  function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  async function waitFor(label, test, timeout) {
+    const end = Date.now() + (timeout || 8000);
+    let last = null;
+    while (Date.now() < end) {
+      try { const value = test(); if (value) return value; } catch (err) { last = err; }
+      await wait(30);
+    }
+    throw new Error("timeout " + label + (last ? " :: " + last.message : ""));
+  }
+  function doc() { return frame.contentWindow.document; }
+  function q(selector) { return doc().querySelector(selector); }
+  function qa(selector) { return Array.from(doc().querySelectorAll(selector)); }
+  function click(target) {
+    const el = typeof target === "string" ? q(target) : target;
+    if (!el) throw new Error("missing click target: " + target);
+    el.click();
+    return el;
+  }
+  function setValue(el, value, eventName) {
+    if (!el) throw new Error("missing input");
+    el.value = value;
+    el.dispatchEvent(new frame.contentWindow.Event(eventName || "input", { bubbles: true }));
+    el.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
+  }
+  function storageText() {
+    const parts = [];
+    try {
+      for (let i = 0; i < frame.contentWindow.localStorage.length; i += 1) {
+        const key = frame.contentWindow.localStorage.key(i);
+        parts.push(key + "=" + frame.contentWindow.localStorage.getItem(key));
+      }
+    } catch (err) {}
+    return parts.join("\n");
+  }
+  async function state() {
+    const response = await fetch("/__state");
+    return response.json();
+  }
+  async function run() {
+    await waitFor("remote session loaded", function () {
+      return q("#sessRemoteToggle") &&
+        q("#sessNewHost option[value='host-build']") &&
+        q('[data-worker="disp-remote-failed"] .er-remote-detail') &&
+        q('[data-worker="disp-remote-running"] [data-er-stop-dispatch]');
+    }, 15000);
+
+    const remoteOk = q('[data-worker="disp-remote-ok"] .sess-worker');
+    check("remote completed worker shows remote host badge and detail",
+      !!remoteOk.querySelector(".er-remote-badge") &&
+      /远程 · build/.test(remoteOk.querySelector(".er-remote-badge").textContent) &&
+      /host-build/.test(remoteOk.textContent) &&
+      /lan/.test(remoteOk.textContent) &&
+      /succeeded/.test(remoteOk.textContent) &&
+      /远程执行已完成/.test(remoteOk.textContent) &&
+      /未在本机落盘/.test(remoteOk.textContent),
+      remoteOk.textContent.slice(0, 220));
+
+    const failedCard = q('[data-worker="disp-remote-failed"] .sess-worker');
+    check("remote failure card shows structured failure and never claims local completion",
+      !/本机 · local/.test(failedCard.textContent) &&
+      /remote_worker_failed/.test(failedCard.textContent) &&
+      /failedStage：remote_worker/.test(failedCard.textContent) &&
+      /retryPolicy：never/.test(failedCard.textContent) &&
+      /automaticRetry：false/.test(failedCard.textContent) &&
+      /remote command exited with code 9/.test(failedCard.textContent) &&
+      !/已完成/.test(failedCard.textContent),
+      failedCard.textContent.slice(0, 260));
+
+    click("#sessRemoteToggle");
+    check("host panel opens with immediate loading state",
+      !q("#sessRemoteModal").hidden &&
+      q("#erRemoteRefresh").disabled &&
+      /读取中/.test(q("#erRemoteRefresh").textContent) &&
+      q("#erRemoteRefresh").getAttribute("aria-busy") === "true");
+    await waitFor("host data loaded", function () {
+      return qa(".er-host-row").length >= 4 &&
+        /Build Mac/.test(q("#erHostsList").textContent) &&
+        !q("#erRemoteRefresh").disabled;
+    }, 6000);
+    const hostText = q("#erHostsList").textContent;
+    check("host list shows local and paired hosts with environment, transport, scope, status and last seen",
+      /This machine/.test(hostText) && /Build Mac/.test(hostText) &&
+      /environment build/.test(hostText) && /transport lan/.test(hostText) &&
+      /scope supervised/.test(hostText) && /在线/.test(hostText) &&
+      /Edge Box/.test(hostText) && /离线/.test(hostText) &&
+      /最后在线/.test(hostText) && /remote_host_unreachable/.test(hostText));
+    const buildRow = q('[data-er-host-row="host-build"]');
+    check("paired host exposes enable state and remove control",
+      buildRow.getAttribute("data-host-enabled") === "true" &&
+      !!buildRow.querySelector("[data-er-host-toggle]") &&
+      !!buildRow.querySelector("[data-er-host-remove]"));
+
+    setValue(q("#erServerName"), "Pairing UI Host", "input");
+    setValue(q("#erServerEnvironment"), "ui-env", "input");
+    click("#erServerEnabled");
+    click("#erServerSave");
+    check("server config save shows immediate busy state",
+      q("#erServerSave").disabled &&
+      /保存中/.test(q("#erServerSave").textContent) &&
+      q("#erServerSave").getAttribute("aria-busy") === "true");
+    await waitFor("server config failure surfaced", function () {
+      return !q("#erServerError").hidden &&
+        /remote_transport_config/.test(q("#erServerError").textContent);
+    }, 5000);
+    check("server config failure is readable and offers retry",
+      /远程传输配置不完整/.test(q("#erServerError").textContent) &&
+      /重试保存/.test(q("#erServerSave").textContent) &&
+      !q("#erServerSave").disabled);
+    check("credential-shaped error text is redacted before display",
+      /\[已脱敏\]/.test(q("#erServerError").textContent) &&
+      q("#erServerError").textContent.indexOf(
+        "ao_pair_error_secret_1234567890") < 0);
+    click("#erServerSave");
+    check("server config retry re-enters busy state",
+      q("#erServerSave").disabled &&
+      q("#erServerSave").getAttribute("aria-busy") === "true");
+    await waitFor("server config saved", function () {
+      return /已开启/.test(q("#erServerState").textContent) &&
+        !q("#erServerNotice").hidden &&
+        /保存/.test(q("#erServerNotice").textContent);
+    }, 5000);
+    let snap = await state();
+    check("server config retry sends real name, environment and enable fields once",
+      snap.config_calls.length === 2 &&
+      snap.config_calls[1].enabled === true &&
+      snap.config_calls[1].name === "Pairing UI Host" &&
+      snap.config_calls[1].environment === "ui-env");
+
+    click('[data-er-remote-tab="pairing"]');
+    await waitFor("pairing tab visible", function () {
+      return !q("#erRemotePanelPairing").hidden &&
+        !!q("#erPairingGenerate");
+    }, 3000);
+    click("#erPairingGenerate");
+    check("pairing code generation shows immediate busy state",
+      q("#erPairingGenerate").disabled &&
+      /生成中/.test(q("#erPairingGenerate").textContent) &&
+      q("#erPairingGenerate").getAttribute("aria-busy") === "true" &&
+      /正在生成/.test(q("#erPairingIssue").textContent));
+    const codeOne = "ao_pair_ui_one_1234567890";
+    await waitFor("first pairing code shown", function () {
+      return q("[data-er-pairing-code]") &&
+        q("[data-er-pairing-code]").textContent === codeOne &&
+        q("[data-er-pairing-payload]") &&
+        /剩余 \d\d:\d\d/.test(q("#erPairingCountdown").textContent);
+    }, 5000);
+    check("pairing code and QR payload render with countdown and explicit one-time warning",
+      q("[data-er-pairing-payload]").textContent.indexOf("agent-office://pair?") === 0 &&
+      q("[data-er-pairing-payload]").textContent.indexOf(codeOne) >= 0 &&
+      /仅本次显示/.test(q("#erPairingIssue").textContent) &&
+      /首次 claim 后立即失效/.test(q("#erPairingIssue").textContent));
+    const inMemory = JSON.stringify(
+      frame.contentWindow.__agentOfficeSessionUi.remoteUi || {});
+    check("pairing code is not persisted to localStorage or UI state object",
+      storageText().indexOf(codeOne) < 0 &&
+      inMemory.indexOf(codeOne) < 0 &&
+      consoleLines.join("\n").indexOf(codeOne) < 0);
+
+    await waitFor("pairing code expires and is masked", function () {
+      return q("[data-er-pairing-masked]") &&
+        /过期并已脱敏/.test(q("#erPairingIssue").textContent);
+    }, 6000);
+    check("expired pairing code is removed from DOM instead of remaining visible",
+      q("#erRemotePanelPairing").textContent.indexOf(codeOne) < 0 &&
+      /刷新生成/.test(q("#erPairingIssue").textContent));
+
+    click("#erPairingGenerate");
+    const codeTwo = "ao_pair_ui_two_1234567890";
+    await waitFor("refreshed pairing code shown", function () {
+      return q("[data-er-pairing-code]") &&
+        q("[data-er-pairing-code]").textContent === codeTwo &&
+        /刷新配对码/.test(q("#erPairingGenerate").textContent);
+    }, 5000);
+    check("refresh generates a new pairing code without reusing the old one",
+      q("[data-er-pairing-code]").textContent !== codeOne &&
+      q("[data-er-pairing-code]").textContent === codeTwo);
+    click("[data-er-secret-mask]");
+    await waitFor("secret masked", function () {
+      return !q("[data-er-pairing-code]") && !!q("[data-er-pairing-masked]");
+    }, 3000);
+    check("clearing a displayed secret masks both code and QR payload",
+      q("#erRemotePanelPairing").textContent.indexOf(codeTwo) < 0 &&
+      storageText().indexOf(codeTwo) < 0);
+
+    await waitFor("pending devices loaded", function () {
+      return qa('#erDevicesPending [data-device-status="pending"]').length === 2 &&
+        qa('#erDevicesApproved [data-device-status="approved"]').length === 2;
+    }, 3000);
+    const remoteUiJson = JSON.stringify(
+      frame.contentWindow.__agentOfficeSessionUi.remoteUi || {});
+    const visibleRemoteText = q("#sessRemoteModal").textContent;
+    const persisted = storageText() + "\n" + consoleLines.join("\n") +
+      "\n" + remoteUiJson;
+    check("host and device credential fields are stripped from UI state, DOM, storage and console",
+      visibleRemoteText.indexOf("ao_sess_ui_leak_test_1234567890") < 0 &&
+      visibleRemoteText.indexOf("ao_poll_ui_leak_test_1234567890") < 0 &&
+      persisted.indexOf("ao_sess_ui_leak_test_1234567890") < 0 &&
+      persisted.indexOf("ao_poll_ui_leak_test_1234567890") < 0);
+    let laptop = qa('#erDevicesPending [data-er-device-row]').find(function (row) {
+      return /Laptop/.test(row.textContent);
+    });
+    setValue(laptop.querySelector("[data-er-device-scope]"), "supervised", "change");
+    click(laptop.querySelector("[data-er-device-approve]"));
+    const laptopBusy = q('[data-er-device-row="device-pending-1"]');
+    check("device approval shows immediate busy and prevents duplicate submit",
+      laptopBusy.getAttribute("aria-busy") === "true" &&
+      laptopBusy.querySelector("[data-er-device-approve]").disabled &&
+      /批准中/.test(laptopBusy.querySelector("[data-er-device-approve]").textContent));
+    await waitFor("laptop approved", function () {
+      return !q('#erDevicesPending [data-er-device-row="device-pending-1"]') &&
+        /Laptop/.test(q("#erDevicesApproved").textContent);
+    }, 5000);
+    check("approved device moves to approved list with granted scope",
+      /Laptop/.test(q("#erDevicesApproved").textContent) &&
+      /supervised/.test(q("#erDevicesApproved").textContent));
+
+    const tablet = q('[data-er-device-row="device-pending-2"]');
+    click(tablet.querySelector("[data-er-device-reject]"));
+    const tabletBusy = q('[data-er-device-row="device-pending-2"]');
+    check("device rejection shows immediate busy state",
+      tabletBusy && tabletBusy.querySelector("[data-er-device-reject]").disabled &&
+      /拒绝中/.test(tabletBusy.querySelector("[data-er-device-reject]").textContent));
+    await waitFor("tablet rejected", function () {
+      return !q('#erDevicesPending [data-er-device-row="device-pending-2"]') &&
+        !q("#erDevicesRevokedWrap").hidden;
+    }, 5000);
+
+    const phone = q('[data-er-device-row="device-approved-2"]');
+    click(phone.querySelector("[data-er-device-revoke]"));
+    check("revoking device requires explicit second confirmation",
+      /确认撤销\/移除/.test(
+        q('[data-er-device-row="device-approved-2"]').textContent));
+    click(q('[data-er-device-row="device-approved-2"] [data-er-device-revoke]'));
+    const phoneBusy = q('[data-er-device-row="device-approved-2"]');
+    check("device revoke shows immediate busy state",
+      phoneBusy && phoneBusy.getAttribute("aria-busy") === "true" &&
+      /撤销中/.test(phoneBusy.textContent));
+    await waitFor("phone revoked", function () {
+      return !q('#erDevicesApproved [data-er-device-row="device-approved-2"]') &&
+        /Phone/.test(q("#erDevicesRevoked").textContent);
+    }, 5000);
+    snap = await state();
+    check("device actions hit approve, reject and revoke endpoints with real scope",
+      snap.device_calls.length === 3 &&
+      snap.device_calls[0].action === "approve" &&
+      snap.device_calls[0].body.scope === "supervised" &&
+      snap.device_calls[1].action === "reject" &&
+      snap.device_calls[2].action === "revoke");
+
+    click('[data-er-remote-tab="setups"]');
+    await waitFor("project setups loaded", function () {
+      return qa("#erSetupsList .er-setup-row").length === 3 &&
+        /npm ci/.test(q("#erSetupsList").textContent);
+    }, 5000);
+    const setupText = q("#erSetupsList").textContent;
+    check("project setups show host, command, mode, path and last execution state",
+      /Build Mac/.test(setupText) && /npm ci/.test(setupText) &&
+      /\/srv\/app/.test(setupText) && /succeeded/.test(setupText) &&
+      /exit 0/.test(setupText) && /installed 42 packages/.test(setupText) &&
+      /failed/.test(setupText) && /exit 7/.test(setupText) &&
+      /remote_worker_start_failed/.test(setupText) &&
+      /running/.test(setupText));
+    click('[data-er-setup-edit="host-build"]');
+    await waitFor("setup edit populated", function () {
+      return q("#erSetupCommand").value === "npm ci" &&
+        q("#erSetupPath").value === "/srv/app";
+    }, 3000);
+    setValue(q("#erSetupCommand"), "npm ci --prefer-offline", "input");
+    click("#erSetupSave");
+    check("setup save shows immediate busy state",
+      q("#erSetupSave").disabled &&
+      /保存中/.test(q("#erSetupSave").textContent) &&
+      q("#erSetupSave").getAttribute("aria-busy") === "true");
+    await waitFor("setup save failure surfaced", function () {
+      return !q("#erSetupError").hidden &&
+        /remote_scope_denied/.test(q("#erSetupError").textContent);
+    }, 5000);
+    check("setup failure keeps form values and offers retry",
+      q("#erSetupCommand").value === "npm ci --prefer-offline" &&
+      /重试保存/.test(q("#erSetupSave").textContent));
+    click("#erSetupSave");
+    await waitFor("setup edit saved", function () {
+      return !q("#erSetupNotice").hidden &&
+        /npm ci --prefer-offline/.test(q("#erSetupsList").textContent);
+    }, 5000);
+    click("#erSetupNew");
+    setValue(q("#erSetupHost"), "host-remove", "change");
+    setValue(q("#erSetupMode"), "run", "change");
+    setValue(q("#erSetupCommand"), "make prepare", "input");
+    setValue(q("#erSetupPath"), "/srv/lab", "input");
+    click("#erSetupSave");
+    await waitFor("new setup added", function () {
+      return /make prepare/.test(q("#erSetupsList").textContent) &&
+        qa("#erSetupsList .er-setup-row").length === 4;
+    }, 5000);
+    snap = await state();
+    const savedSetup = snap.setup_calls[snap.setup_calls.length - 1] || {};
+    check("setup add/edit posts hostId, command, mode and path",
+      snap.setup_calls.length >= 3 &&
+      savedSetup.hostId === "host-remove" &&
+      savedSetup.command === "make prepare" &&
+      savedSetup.mode === "run" &&
+      savedSetup.path === "/srv/lab");
+
+    click('[data-er-remote-tab="dispatch"]');
+    await waitFor("dispatch tasks loaded", function () {
+      return q('[data-er-dispatch-task-check="task-single"]') &&
+        q('[data-er-dispatch-task-check="task-batch-1"]') &&
+        q('[data-er-dispatch-task-check="task-batch-2"]');
+    }, 5000);
+    check("worker dispatch defaults to local host",
+      q("#erDispatchHost").value === "local" &&
+      /hostId: local/.test(q("#erDispatchHostHint").textContent));
+    setValue(q("#erDispatchHost"), "host-build", "change");
+    check("dispatch host selection exposes equivalent host and environment",
+      q("#erDispatchHost").value === "host-build" &&
+      /hostId: host-build/.test(q("#erDispatchHostHint").textContent) &&
+      /environment: build/.test(q("#erDispatchHostHint").textContent));
+    click('[data-er-dispatch-task-check="task-single"]');
+    click("#erDispatchSubmit");
+    check("single dispatch shows immediate busy state",
+      q("#erDispatchSubmit").disabled &&
+      /派发中/.test(q("#erDispatchSubmit").textContent) &&
+      q("#erDispatchSubmit").getAttribute("aria-busy") === "true");
+    await waitFor("remote dispatch failure surfaced", function () {
+      return !q("#erDispatchError").hidden &&
+        /remote_host_unreachable/.test(q("#erDispatchError").textContent);
+    }, 5000);
+    check("unreachable remote dispatch fails explicitly without local fallback success",
+      /未在本机回退执行/.test(q("#erDispatchError").textContent) &&
+      /重试派发/.test(q("#erDispatchSubmit").textContent) &&
+      q("#erDispatchNotice").hidden);
+    click("#erDispatchSubmit");
+    check("dispatch retry re-enters immediate busy state",
+      q("#erDispatchSubmit").disabled &&
+      q("#erDispatchSubmit").getAttribute("aria-busy") === "true");
+    await waitFor("remote dispatch succeeded", function () {
+      return !q("#erDispatchNotice").hidden &&
+        /已派发到 build（host-build）/.test(q("#erDispatchNotice").textContent);
+    }, 5000);
+    snap = await state();
+    check("single dispatch sends hostId/environment to task dispatch API",
+      snap.dispatch_calls.length === 2 &&
+      snap.dispatch_calls[0].hostId === "host-build" &&
+      snap.dispatch_calls[0].environment === "build" &&
+      snap.dispatch_calls[1].hostId === "host-build" &&
+      snap.dispatch_calls[1].environment === "build");
+
+    click('[data-er-dispatch-task-check="task-batch-1"]');
+    click('[data-er-dispatch-task-check="task-batch-2"]');
+    check("selecting multiple tasks switches action to batch dispatch",
+      !q("#erDispatchSubmit").disabled &&
+      /批量派发 2/.test(q("#erDispatchSubmit").textContent));
+    click("#erDispatchSubmit");
+    check("batch dispatch shows immediate batch busy state",
+      q("#erDispatchSubmit").disabled &&
+      /批量派发中/.test(q("#erDispatchSubmit").textContent) &&
+      q("#erDispatchSubmit").getAttribute("aria-busy") === "true");
+    await waitFor("batch dispatch accepted", function () {
+      return !q("#erDispatchNotice").hidden &&
+        /批量派发已接受 2\/2/.test(q("#erDispatchNotice").textContent);
+    }, 5000);
+    snap = await state();
+    check("batch dispatch uses start-group with shared hostId/environment",
+      snap.group_calls.length === 1 &&
+      snap.group_calls[0].hostId === "host-build" &&
+      snap.group_calls[0].environment === "build" &&
+      snap.group_calls[0].tasks.map(function (row) { return row.taskId; })
+        .join(",") === "task-batch-1,task-batch-2");
+
+    click('[data-er-remote-tab="hosts"]');
+    const edgeToggle = q('[data-er-host-toggle="host-edge"]');
+    click(edgeToggle);
+    check("host enable toggle shows immediate busy state",
+      q('[data-er-host-toggle="host-edge"]').disabled &&
+      /更新中/.test(q('[data-er-host-toggle="host-edge"]').textContent));
+    await waitFor("edge host disabled", function () {
+      return q('[data-er-host-row="host-edge"]').getAttribute("data-host-enabled") === "false" &&
+        /启用/.test(q('[data-er-host-toggle="host-edge"]').textContent);
+    }, 5000);
+    click('[data-er-host-remove="host-remove"]');
+    check("host removal requires second confirmation",
+      /确认移除/.test(q('[data-er-host-remove="host-remove"]').textContent));
+    click(q('[data-er-host-remove="host-remove"]'));
+    check("host removal shows immediate busy state",
+      q('[data-er-host-remove="host-remove"]').disabled &&
+      /移除中/.test(q('[data-er-host-remove="host-remove"]').textContent));
+    await waitFor("host removed", function () {
+      return !q('[data-er-host-row="host-remove"]');
+    }, 5000);
+
+    click("#sessRemoteModal [data-er-remote-close]");
+    await waitFor("host modal closed", function () {
+      return q("#sessRemoteModal").hidden;
+    }, 3000);
+    click('[data-worker="disp-remote-failed"] [data-er-thread-open="disp-remote-failed"]');
+    await waitFor("remote failure thread detail loaded", function () {
+      const detail = q("#sessThreadModal .er-remote-thread-detail");
+      return !q("#sessThreadModal").hidden && detail &&
+        /host-build/.test(detail.textContent) &&
+        /remote_worker_failed/.test(detail.textContent);
+    }, 6000);
+    check("worker detail timeline also shows remote placement and failure structure",
+      /host-build/.test(q("#sessThreadModal .er-remote-thread-detail").textContent) &&
+      /remote_worker_failed/.test(q("#sessThreadModal .er-remote-thread-detail").textContent) &&
+      /failedStage：remote_worker/.test(q("#sessThreadModal .er-remote-thread-detail").textContent));
+    click("#sessThreadModal [data-er-thread-close]");
+    await waitFor("thread modal closed", function () {
+      return q("#sessThreadModal").hidden;
+    }, 3000);
+    click('[data-worker="disp-remote-failed"] [data-er-retry-dispatch]');
+    await waitFor("retry host selector initialized", function () {
+      return !q("#sessRetryModal").hidden &&
+        q("#sessRetryHost").value === "host-build" &&
+        /hostId: host-build/.test(q("#sessRetryHostHint").textContent);
+    }, 5000);
+    check("retry form preserves the failed worker's remote host by default",
+      q("#sessRetryHost").value === "host-build" &&
+      /environment: build/.test(q("#sessRetryHostHint").textContent));
+    setValue(q("#sessRetryHost"), "local", "change");
+    check("retry form lets the user explicitly choose another target",
+      q("#sessRetryHost").value === "local" &&
+      /hostId: local/.test(q("#sessRetryHostHint").textContent));
+    click("#sessRetryConfirm");
+    check("retry with explicit placement shows immediate busy state",
+      q("#sessRetryConfirm").disabled &&
+      /重试中/.test(q("#sessRetryConfirm").textContent) &&
+      q("#sessRetryConfirm").getAttribute("aria-busy") === "true");
+    await waitFor("retry completed", function () {
+      return q("#sessRetryModal").hidden;
+    }, 5000);
+    snap = await state();
+    check("retry request includes explicit hostId/environment without silent fallback",
+      snap.retry_calls.length === 1 &&
+      snap.retry_calls[0].hostId === "local" &&
+      snap.retry_calls[0].environment === "local");
+
+    const stopButton = q('[data-er-stop-dispatch="disp-remote-running"]');
+    check("remote running worker uses the existing stop flow control",
+      !!stopButton && /停止/.test(stopButton.textContent));
+    click(stopButton);
+    check("remote stop shows immediate verification busy state",
+      q('[data-er-stop-dispatch="disp-remote-running"]').disabled &&
+      /停止中/.test(q('[data-er-stop-dispatch="disp-remote-running"]').textContent));
+    await waitFor("remote stop unconfirmed shown", function () {
+      const card = q('[data-worker="disp-remote-running"]');
+      return card && q('[data-worker="disp-remote-running"] [data-er-remote-stop="unconfirmed"]') &&
+        /停止未确认/.test(q('[data-worker="disp-remote-running"]').textContent);
+    }, 6000);
+    const unconfirmedCardText =
+      q('[data-worker="disp-remote-running"] .sess-worker').textContent;
+    const unconfirmedDetailText =
+      q('[data-worker="disp-remote-running"] [data-er-remote-stop]').textContent;
+    check("unconfirmed remote stop stays running and exposes the proof failure",
+      /运行中/.test(unconfirmedCardText) &&
+      /remote_stop_unconfirmed/.test(unconfirmedDetailText),
+      unconfirmedCardText + " | " + unconfirmedDetailText);
+    click(q('[data-er-stop-dispatch="disp-remote-running"]'));
+    await waitFor("remote stop confirmed", function () {
+      const detail = q('[data-worker="disp-remote-running"] [data-er-remote-stop="confirmed"]');
+      return detail && /remote_stop_confirmed/.test(detail.textContent) &&
+        /rjob-run/.test(detail.textContent) &&
+        /已停止/.test(q('[data-worker="disp-remote-running"] .sess-worker').textContent);
+    }, 7000);
+    snap = await state();
+    check("remote stop retry records verified remote proof",
+      snap.stop_calls.length === 2 &&
+      snap.stop_calls[0].dispatchId === "disp-remote-running" &&
+      snap.stop_calls[1].dispatchId === "disp-remote-running");
+    click("#sessNewRun");
+    await waitFor("new run modal with placement", function () {
+      return !q("#sessNewModal").hidden &&
+        q("#sessNewHost option[value='host-build']");
+    }, 4000);
+    q("#sessNewObjective").value = "验证新建运行的主机放置";
+    q("#sessNewObjective").dispatchEvent(
+      new frame.contentWindow.Event("input", { bubbles: true }));
+    setValue(q("#sessNewHost"), "host-build", "change");
+    click("#sessNewCreate");
+    await waitFor("new run created with placement", function () {
+      return q("#sessNewModal").hidden;
+    }, 5000);
+    snap = await state();
+    const createCall = snap.create_calls[snap.create_calls.length - 1] || {};
+    check("new run placement sends selected hostId and environment",
+      createCall.hostId === "host-build" &&
+      createCall.environment === "build");
+    check("1440px remote host and worker UI stays within viewport",
+      doc().documentElement.scrollWidth <= 1441);
+  }
+  frame.addEventListener("load", function () {
+    const childConsole = frame.contentWindow.console || {};
+    ["log", "info", "warn", "error"].forEach(function (name) {
+      if (!childConsole[name]) return;
+      const original = childConsole[name].bind(childConsole);
+      childConsole[name] = function () {
+        consoleLines.push(Array.prototype.map.call(arguments, String).join(" "));
+        original.apply(null, arguments);
+      };
+    });
+    setTimeout(function () {
+      run().catch(function (err) {
+        check("uncaught browser exception", false,
+          (err && err.stack) || String(err));
+      });
+    }, 80);
+  }, { once: true });
+  frame.src = "/work.html?run=run-ui";
+})();
+</script></body></html>'''
+
+
+def remote_hosts_mobile_driver_html():
+    return r'''<!doctype html>
+<html><head><meta charset="utf-8"><title>AO mobile remote hosts layout check</title>
+<style>
+body{margin:14px;background:#111;color:#ddd;font:12px/1.5 ui-monospace,Menlo,monospace}
+iframe{position:fixed;left:-5000px;top:0;width:390px;height:844px;border:0}
+pre{white-space:pre-wrap}
+</style></head>
+<body data-result="running"><pre id="out">running...</pre><iframe id="f"></iframe>
+<script>
+(function () {
+  "use strict";
+  const frame = document.getElementById("f");
+  const out = document.getElementById("out");
+  const lines = [];
+  let failed = 0;
+  function check(name, ok, detail) {
+    lines.push((ok ? "PASS" : "FAIL") + "  " + name + (detail ? "  " + detail : ""));
+    if (!ok) failed += 1;
+    render();
+  }
+  function render() {
+    out.textContent = lines.join("\n") + "\n\n" +
+      (failed ? "FAILED: " + failed : "ALL CHECKS PASS");
+    document.body.dataset.result = failed ? "fail" : "pass";
+    document.title = failed ? "FAIL" : "PASS";
+  }
+  function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  async function waitFor(label, test, timeout) {
+    const end = Date.now() + (timeout || 8000);
+    while (Date.now() < end) {
+      try { if (test()) return; } catch (err) {}
+      await wait(30);
+    }
+    throw new Error("timeout " + label);
+  }
+  function doc() { return frame.contentWindow.document; }
+  function q(selector) { return doc().querySelector(selector); }
+  function qa(selector) { return Array.from(doc().querySelectorAll(selector)); }
+  function visible(el) {
+    if (!el) return false;
+    const style = frame.contentWindow.getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    return style.display !== "none" && style.visibility !== "hidden" &&
+      rect.width > 0 && rect.height > 0;
+  }
+  async function run() {
+    await waitFor("mobile remote session loaded", function () {
+      return q("#sessRemoteToggle") &&
+        q('[data-worker="disp-remote-failed"] .er-remote-badge');
+    }, 15000);
+    check("390px workspace has no horizontal overflow with remote host control",
+      doc().documentElement.scrollWidth <= 391 &&
+      q("#sessRemoteToggle").getBoundingClientRect().right <= 391,
+      "scroll=" + doc().documentElement.scrollWidth);
+    const mobileFailure = q('[data-worker="disp-remote-failed"] .sess-worker');
+    check("390px remote failure card shows host badge and structured error",
+      mobileFailure &&
+      /远程 · build/.test(mobileFailure.textContent) &&
+      /remote_worker_failed/.test(mobileFailure.textContent) &&
+      mobileFailure.getBoundingClientRect().right <= 391,
+      mobileFailure ? mobileFailure.textContent.slice(0, 180) : "");
+
+    q("#sessRemoteToggle").click();
+    await waitFor("mobile host panel loaded", function () {
+      return !q("#sessRemoteModal").hidden &&
+        qa(".er-host-row").length >= 4;
+    }, 8000);
+    let modal = q(".er-remote-card-modal").getBoundingClientRect();
+    check("390px host modal fits inside viewport",
+      modal.left >= -1 && modal.right <= 391 &&
+      modal.top >= -1 && modal.bottom <= 845 &&
+      doc().documentElement.scrollWidth <= 391,
+      JSON.stringify({ left: modal.left, right: modal.right,
+                       top: modal.top, bottom: modal.bottom }));
+    let controls = qa(
+      "#sessRemoteModal button, #sessRemoteModal input, #sessRemoteModal select, #sessRemoteModal textarea")
+      .filter(visible);
+    let overflow = controls.filter(function (el) {
+      const rect = el.getBoundingClientRect();
+      return rect.left < -1 || rect.right > 391;
+    });
+    check("390px host tab controls stay inside viewport",
+      overflow.length === 0, "overflow=" + overflow.length);
+
+    const tabs = ["pairing", "setups", "dispatch"];
+    for (let i = 0; i < tabs.length; i += 1) {
+      const name = tabs[i];
+      q('[data-er-remote-tab="' + name + '"]').click();
+      await waitFor("mobile " + name + " tab visible", function () {
+        return !q('[data-er-remote-panel="' + name + '"]').hidden;
+      }, 4000);
+      await wait(80);
+      modal = q(".er-remote-card-modal").getBoundingClientRect();
+      controls = qa(
+        '#sessRemoteModal [data-er-remote-panel="' + name + '"] button, ' +
+        '#sessRemoteModal [data-er-remote-panel="' + name + '"] input, ' +
+        '#sessRemoteModal [data-er-remote-panel="' + name + '"] select, ' +
+        '#sessRemoteModal [data-er-remote-panel="' + name + '"] textarea')
+        .filter(visible);
+      overflow = controls.filter(function (el) {
+        const rect = el.getBoundingClientRect();
+        const style = frame.contentWindow.getComputedStyle(el);
+        return style.display !== "none" &&
+          (rect.left < -1 || rect.right > 391 || rect.right > modal.right + 1);
+      });
+      const body = q(".er-remote-body");
+      check("390px " + name + " panel fits without horizontal overflow",
+        overflow.length === 0 &&
+        modal.left >= -1 && modal.right <= 391 &&
+        doc().documentElement.scrollWidth <= 391 &&
+        body.scrollWidth <= body.clientWidth + 2,
+        "overflow=" + overflow.length +
+        " body=" + body.scrollWidth + "/" + body.clientWidth +
+        " scroll=" + doc().documentElement.scrollWidth);
+    }
+    q('[data-er-remote-tab="pairing"]').click();
+    await waitFor("mobile pairing panels shown", function () {
+      return !q("#erRemotePanelPairing").hidden &&
+        visible(q("#erPairingGenerate"));
+    }, 4000);
+    check("390px pairing and device sections remain readable and reachable",
+      /配对码/.test(q("#erRemotePanelPairing").textContent) &&
+      /设备审批/.test(q("#erRemotePanelPairing").textContent) &&
+      q("#erRemotePanelPairing").getBoundingClientRect().right <= 391);
+    q("#erPairingGenerate").click();
+    await waitFor("mobile pairing code generated", function () {
+      return q("[data-er-pairing-code]") &&
+        /剩余 \d\d:\d\d/.test(q("#erPairingCountdown").textContent);
+    }, 5000);
+    check("390px pairing code, countdown and mask action remain within viewport",
+      q("[data-er-pairing-code]").getBoundingClientRect().right <= 391 &&
+      q("[data-er-secret-mask]").getBoundingClientRect().right <= 391);
+    q("[data-er-secret-mask]").click();
+    await waitFor("mobile pairing secret masked", function () {
+      return !q("[data-er-pairing-code]") && !!q("[data-er-pairing-masked]");
+    }, 3000);
+    q('[data-er-remote-tab="setups"]').click();
+    await waitFor("mobile setups displayed", function () {
+      return qa("#erSetupsList .er-setup-row").length === 3 &&
+        /succeeded/.test(q("#erSetupsList").textContent);
+    }, 5000);
+    check("390px project setup list shows execution state without overflow",
+      /exit 0/.test(q("#erSetupsList").textContent) &&
+      /failed/.test(q("#erSetupsList").textContent) &&
+      q("#erSetupsList").getBoundingClientRect().right <= 391);
+    q('[data-er-remote-tab="dispatch"]').click();
+    await waitFor("mobile dispatch choices shown", function () {
+      return q('[data-er-dispatch-task-check="task-single"]') &&
+        q("#erDispatchHost option[value='host-build']");
+    }, 5000);
+    q("#erDispatchHost").value = "host-build";
+    q("#erDispatchHost").dispatchEvent(
+      new frame.contentWindow.Event("change", { bubbles: true }));
+    q('[data-er-dispatch-task-check="task-single"]').click();
+    check("390px dispatch host selection and action fit inside viewport",
+      /hostId: host-build/.test(q("#erDispatchHostHint").textContent) &&
+      /environment: build/.test(q("#erDispatchHostHint").textContent) &&
+      !q("#erDispatchSubmit").disabled &&
+      q("#erDispatchSubmit").getBoundingClientRect().right <= 391);
+    q("#sessRemoteModal [data-er-remote-close]").click();
+    check("mobile host panel exits cleanly",
+      q("#sessRemoteModal").hidden);
+  }
+  frame.addEventListener("load", function () {
+    setTimeout(function () {
+      run().catch(function (err) {
+        check("uncaught browser exception", false,
+          (err && err.stack) || String(err));
+      });
+    }, 80);
+  }, { once: true });
+  frame.src = "/work.html?run=run-ui";
+})();
+</script></body></html>'''
+
+
+def real_bridge_remote_ui_driver_html():
+    return r'''<!doctype html>
+<html><head><meta charset="utf-8"><title>AO real bridge remote UI check</title>
+<style>
+body{margin:14px;background:#111;color:#ddd;font:12px/1.5 ui-monospace,Menlo,monospace}
+iframe{position:fixed;left:-5000px;top:0;width:1440px;height:1000px;border:0}
+pre{white-space:pre-wrap}
+</style></head>
+<body data-result="running"><pre id="out">running...</pre><iframe id="f"></iframe>
+<script>
+(function () {
+  "use strict";
+  const frame = document.getElementById("f");
+  const out = document.getElementById("out");
+  const lines = [];
+  let failed = 0;
+  function check(name, ok, detail) {
+    lines.push((ok ? "PASS" : "FAIL") + "  " + name + (detail ? "  " + detail : ""));
+    if (!ok) failed += 1;
+    render();
+  }
+  function render() {
+    out.textContent = lines.join("\n") + "\n\n" +
+      (failed ? "FAILED: " + failed : "ALL CHECKS PASS");
+    document.body.dataset.result = failed ? "fail" : "pass";
+    document.title = failed ? "FAIL" : "PASS";
+  }
+  function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  async function waitFor(label, test, timeout) {
+    const end = Date.now() + (timeout || 10000);
+    let last = null;
+    while (Date.now() < end) {
+      try { const value = test(); if (value) return value; } catch (err) { last = err; }
+      await wait(40);
+    }
+    throw new Error("timeout " + label + (last ? " :: " + last.message : ""));
+  }
+  function doc() { return frame.contentWindow.document; }
+  function q(selector) { return doc().querySelector(selector); }
+  function qa(selector) { return Array.from(doc().querySelectorAll(selector)); }
+  function click(selector) {
+    const el = typeof selector === "string" ? q(selector) : selector;
+    if (!el) throw new Error("missing click target: " + selector);
+    el.click();
+    return el;
+  }
+  function setValue(el, value) {
+    if (!el) throw new Error("missing input");
+    el.value = value;
+    el.dispatchEvent(new frame.contentWindow.Event("input", { bubbles: true }));
+    el.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
+  }
+  function storageText() {
+    const parts = [];
+    for (let i = 0; i < frame.contentWindow.localStorage.length; i += 1) {
+      const key = frame.contentWindow.localStorage.key(i);
+      parts.push(key + "=" + frame.contentWindow.localStorage.getItem(key));
+    }
+    return parts.join("\n");
+  }
+  async function bridgeApi(path, options) {
+    const base = frame.contentWindow.localStorage.getItem("agent-office.bridge-url");
+    const token = frame.contentWindow.AGENT_OFFICE_SESSION;
+    const opts = options || {};
+    const response = await fetch(base + path, {
+      method: opts.method || "GET",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Agent-Office-Session": token
+      },
+      body: opts.body,
+      cache: "no-store"
+    });
+    let data = {};
+    try { data = await response.json(); } catch (err) {}
+    if (!response.ok) {
+      throw new Error((data.code || response.status) + " " + (data.error || ""));
+    }
+    return data;
+  }
+  async function run() {
+    await waitFor("real bridge session ready", function () {
+      return q("#sessRemoteToggle") &&
+        typeof frame.contentWindow.AGENT_OFFICE_SESSION === "string" &&
+        !!frame.contentWindow.localStorage.getItem("agent-office.bridge-url");
+    }, 15000);
+    const workspaceData = await bridgeApi("/code/workspaces", {
+      method: "POST",
+      body: JSON.stringify({
+        path: window.__TEST_REPO__,
+        name: "Real Bridge Project"
+      })
+    });
+    const workspaceId = workspaceData.workspace.id;
+
+    click("#sessRemoteToggle");
+    await waitFor("real hosts and config loaded", function () {
+      return !q("#sessRemoteModal").hidden &&
+        qa(".er-host-row").length >= 1 &&
+        /This machine/.test(q("#erHostsList").textContent) &&
+        !q("#erRemoteRefresh").disabled;
+    }, 10000);
+    check("real bridge returns the built-in local host through /hosts UI",
+      q('[data-er-host-row="local"]') &&
+      q('[data-er-host-row="local"]').getAttribute("data-host-status") === "online");
+
+    setValue(q("#erServerName"), "Real Bridge Host");
+    setValue(q("#erServerEnvironment"), "real-ui");
+    click("#erServerEnabled");
+    click("#erServerSave");
+    check("real /remote/config save shows immediate busy state",
+      q("#erServerSave").disabled &&
+      /保存中/.test(q("#erServerSave").textContent));
+    await waitFor("real pairing server enabled", function () {
+      return /已开启/.test(q("#erServerState").textContent) &&
+        !q("#erServerNotice").hidden;
+    }, 10000);
+
+    click('[data-er-remote-tab="pairing"]');
+    click("#erPairingGenerate");
+    check("real pairing code generation shows immediate busy state",
+      q("#erPairingGenerate").disabled &&
+      /生成中/.test(q("#erPairingGenerate").textContent));
+    await waitFor("real pairing code displayed", function () {
+      const code = q("[data-er-pairing-code]");
+      return code && /^ao_pair_/.test(code.textContent) &&
+        /剩余 \d\d:\d\d/.test(q("#erPairingCountdown").textContent);
+    }, 10000);
+    const code = q("[data-er-pairing-code]").textContent;
+    check("real pairing code is displayed with countdown but not persisted",
+      /^ao_pair_/.test(code) &&
+      storageText().indexOf(code) < 0 &&
+      JSON.stringify(frame.contentWindow.__agentOfficeSessionUi.remoteUi)
+        .indexOf(code) < 0);
+
+    const claim = await bridgeApi("/remote/pair/claim", {
+      method: "POST",
+      body: JSON.stringify({
+        code: code,
+        deviceName: "Real Bridge Laptop",
+        requestedScope: "supervised"
+      })
+    });
+    check("real bridge accepts one-time pairing code and creates pending device",
+      claim.status === "pending" && /^device-/.test(claim.deviceId || ""));
+    claim.pollToken = "";
+    click("[data-er-secret-mask]");
+    check("real pairing secret can be cleared immediately after use",
+      !q("[data-er-pairing-code]") && !!q("[data-er-pairing-masked]"));
+
+    click("#erDevicesRefresh");
+    await waitFor("real pending device visible", function () {
+      return /Real Bridge Laptop/.test(q("#erDevicesPending").textContent) &&
+        !!q('#erDevicesPending [data-er-device-row]');
+    }, 10000);
+    const pendingRow = q('#erDevicesPending [data-er-device-row]');
+    setValue(pendingRow.querySelector("[data-er-device-scope]"), "supervised");
+    click(pendingRow.querySelector("[data-er-device-approve]"));
+    await waitFor("real device approved through UI", function () {
+      return /Real Bridge Laptop/.test(q("#erDevicesApproved").textContent);
+    }, 10000);
+    check("real device approval persists pending to approved transition",
+      /Real Bridge Laptop/.test(q("#erDevicesApproved").textContent) &&
+      /supervised/.test(q("#erDevicesApproved").textContent));
+
+    click(q('#erDevicesApproved [data-er-device-row] [data-er-device-revoke]'));
+    click(q('#erDevicesApproved [data-er-device-row] [data-er-device-revoke]'));
+    await waitFor("real device revoked through UI", function () {
+      return !q("#erDevicesRevokedWrap").hidden &&
+        /Real Bridge Laptop/.test(q("#erDevicesRevoked").textContent);
+    }, 10000);
+    check("real device revoke removes approved access and records revoked status",
+      !/Real Bridge Laptop/.test(q("#erDevicesApproved").textContent) &&
+      /Real Bridge Laptop/.test(q("#erDevicesRevoked").textContent));
+
+    click('[data-er-remote-tab="setups"]');
+    await waitFor("real project loaded for setups", function () {
+      return q("#erSetupProject").value === workspaceId &&
+        !q("#erSetupsList").textContent.includes("正在读取");
+    }, 10000);
+    setValue(q("#erSetupHost"), "local");
+    setValue(q("#erSetupMode"), "run");
+    setValue(q("#erSetupCommand"), "printf real-setup");
+    setValue(q("#erSetupPath"), window.__TEST_REPO__);
+    click("#erSetupSave");
+    check("real project setup save shows immediate busy state",
+      q("#erSetupSave").disabled &&
+      /保存中/.test(q("#erSetupSave").textContent));
+    await waitFor("real project setup visible", function () {
+      return /printf real-setup/.test(q("#erSetupsList").textContent) &&
+        /Real Bridge Project|ws-/.test(q("#erSetupSummary").textContent);
+    }, 10000);
+    const setupData = await bridgeApi(
+      "/projects/" + encodeURIComponent(workspaceId) + "/setups");
+    check("real bridge persists project setup for project and host",
+      Array.isArray(setupData.setups) &&
+      setupData.setups.some(function (row) {
+        return row.hostId === "local" &&
+          row.command === "printf real-setup" &&
+          row.path === window.__TEST_REPO__;
+      }));
+
+    click("#sessRemoteModal [data-er-remote-close]");
+    check("closing real host panel clears pairing code from page state",
+      q("#sessRemoteModal").hidden &&
+      storageText().indexOf(code) < 0 &&
+      doc().body.textContent.indexOf(code) < 0);
+  }
+  frame.addEventListener("load", function () {
+    setTimeout(function () {
+      run().catch(function (err) {
+        check("uncaught browser exception", false,
+          (err && err.stack) || String(err));
+      });
+    }, 80);
+  }, { once: true });
+  frame.src = "/work.html";
+})();
+</script></body></html>'''
+
+
+class RealBridgeRemoteUiHandler(SimpleHTTPRequestHandler):
+    """Static work.html fixture wired to a real temporary bridge."""
+
+    bridge_base = ""
+    session_token = ""
+    repo_path = ""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(ROOT), **kwargs)
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _html(self, raw):
+        body = raw.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/__real_bridge_driver.html":
+            raw = real_bridge_remote_ui_driver_html()
+            inject = ("<script>window.__TEST_REPO__ = %s;</script>\n" %
+                      json.dumps(self.repo_path))
+            self._html(raw.replace("</head>", inject + "</head>", 1))
+            return
+        if path == "/work.html":
+            raw = read_work_html()
+            inject = (
+                "<script>try{localStorage.setItem("
+                "'agent-office.bridge-url', %s);}catch(e){} "
+                "window.AGENT_OFFICE_SESSION = %s;</script>\n" %
+                (json.dumps(self.bridge_base), json.dumps(self.session_token))
+            )
+            self._html(raw.replace("</head>", inject + "</head>", 1))
+            return
+        super().do_GET()
+
+
+def _free_local_port():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+    finally:
+        sock.close()
+
+
+def remote_hosts_fixture_state():
+    return {
+        "runs": [{
+            "id": "run-ui", "objective": "验证远程主机、配对审批与 Worker 放置",
+            "workspaceId": "ws-1", "permissionMode": "auto", "mode": "coordinator",
+            "coordinatorAgent": "Claude", "coordinatorStatus": "idle",
+            "coordinatorCmd": "fake-coord", "agentName": "worker", "auto": False,
+            "status": "running", "taskCount": 6, "doneCount": 0, "activeCount": 1,
+            "createdAt": "2026-12-15T04:00:00Z", "updatedAt": "2026-12-15T04:01:00Z",
+        }],
+        "messages": [
+            {"id": "m-remote", "type": "user", "subject": "用户",
+             "body": "把 Worker 放到远程主机并保留失败语义。",
+             "createdAt": "2026-12-15T04:00:01Z"},
+            {"id": "m-coord", "type": "coordinator", "subject": "协调者",
+             "body": "已读取主机列表，等待派发。",
+             "createdAt": "2026-12-15T04:00:02Z"},
+        ],
+        "gates": [],
+        "queue": [],
+        "tasks": [
+            {"id": "task-ok", "title": "远程构建已完成", "status": "done",
+             "deps": [], "gateOpen": False},
+            {"id": "task-failed", "title": "远程失败案例", "status": "failed",
+             "deps": [], "gateOpen": False},
+            {"id": "task-running", "title": "远程运行中案例", "status": "dispatched",
+             "deps": [], "gateOpen": False},
+            {"id": "task-single", "title": "单任务远程派发", "status": "pending",
+             "deps": [], "gateOpen": False},
+            {"id": "task-batch-1", "title": "批量任务一", "status": "ready",
+             "deps": [], "gateOpen": False},
+            {"id": "task-batch-2", "title": "批量任务二", "status": "ready",
+             "deps": [], "gateOpen": False},
+        ],
+        "workers": [
+            {
+                "id": "disp-remote-ok", "taskId": "task-ok",
+                "agentName": "Remote Build", "status": "completed",
+                "permissionMode": "auto-edits", "hostId": "host-build",
+                "environment": "build", "transport": "lan", "scope": "supervised",
+                "remoteJobId": "rjob-ok", "remoteRunId": "rrun-ok",
+                "setupStatus": "succeeded", "setupExecuted": True,
+                "hostSetupApplied": True, "codeRunId": "", "branch": "ao/remote-ok",
+                "diffStat": "+3 -1",
+                "events": [{"kind": "text", "text": "远程构建成功。"}],
+            },
+            {
+                "id": "disp-remote-failed", "taskId": "task-failed",
+                "agentName": "Remote Failure", "status": "failed",
+                "permissionMode": "auto-edits", "hostId": "host-build",
+                "environment": "build", "transport": "lan", "scope": "supervised",
+                "remoteJobId": "rjob-fail", "remoteRunId": "rrun-fail",
+                "setupStatus": "succeeded", "setupExecuted": True,
+                "hostSetupApplied": True, "codeRunId": "", "branch": "ao/remote-fail",
+                "failedStage": "remote_worker",
+                "error": "remote command exited with code 9",
+                "errorDetails": {
+                    "code": "remote_worker_failed",
+                    "failedStage": "remote_worker",
+                    "retryable": False, "automaticRetry": False,
+                    "retryPolicy": "never", "setupExitCode": 0,
+                },
+                "events": [{"kind": "text", "text": "远程失败输出。"}],
+            },
+            {
+                "id": "disp-remote-running", "taskId": "task-running",
+                "agentName": "Remote Stop", "status": "running",
+                "permissionMode": "auto-edits", "hostId": "host-build",
+                "environment": "build", "transport": "lan", "scope": "supervised",
+                "remoteJobId": "rjob-run", "remoteRunId": "rrun-run",
+                "setupStatus": "running", "setupExecuted": False,
+                "hostSetupApplied": True, "codeRunId": "", "branch": "ao/remote-run",
+                "events": [{"kind": "text", "text": "sleeping on remote"}],
+            },
+        ],
+        "code_runs": {},
+        "workspaces": [{
+            "id": "ws-1", "name": "Remote Demo", "path": "/tmp/remote-demo",
+        }],
+        "hosts": [
+            {
+                "id": "local", "name": "This machine", "environment": "local",
+                "kind": "local", "transport": "local", "endpoint": "local://bridge",
+                "status": "online", "scope": "full", "authorized": True,
+                "isLocal": True, "enabled": True, "lastSeenAt": "",
+                "lastCheckedAt": "", "lastError": "",
+            },
+            {
+                "id": "host-build", "name": "Build Mac", "environment": "build",
+                "kind": "paired", "transport": "lan", "endpoint": "http://127.0.0.1:8791",
+                "status": "online", "scope": "supervised", "authorized": True,
+                "isLocal": False, "enabled": True,
+                "sessionToken": "ao_sess_ui_leak_test_1234567890",
+                "lastSeenAt": "2026-12-15T04:00:45Z",
+                "lastCheckedAt": "2026-12-15T04:00:46Z", "lastError": "",
+            },
+            {
+                "id": "host-edge", "name": "Edge Box", "environment": "edge",
+                "kind": "paired", "transport": "tailscale",
+                "endpoint": "http://100.64.0.10:8787", "status": "offline",
+                "scope": "read", "authorized": True, "isLocal": False,
+                "enabled": True, "lastSeenAt": "2026-12-15T03:40:00Z",
+                "lastCheckedAt": "2026-12-15T04:00:50Z",
+                "lastError": "remote_host_unreachable",
+            },
+            {
+                "id": "host-remove", "name": "Lab Mini", "environment": "lab",
+                "kind": "paired", "transport": "tailscale",
+                "endpoint": "http://100.64.0.11:8787", "status": "online",
+                "scope": "supervised", "authorized": True, "isLocal": False,
+                "enabled": True, "lastSeenAt": "2026-12-15T03:59:00Z",
+                "lastCheckedAt": "2026-12-15T04:00:40Z", "lastError": "",
+            },
+        ],
+        "remote_server": {
+            "enabled": False, "hostId": "host-swift-ui", "name": "",
+            "environment": "", "transports": [], "pairingEnabled": False,
+            "createdAt": "2026-12-15T03:00:00Z", "updatedAt": "2026-12-15T03:00:00Z",
+        },
+        "devices": [
+            {
+                "id": "device-pending-1", "name": "Laptop", "status": "pending",
+                "requestedScope": "supervised",
+                "allowedScopes": ["read", "supervised", "full"],
+                "pollToken": "ao_poll_ui_leak_test_1234567890",
+                "grantedScope": "", "createdAt": "2026-12-15T04:01:00Z",
+                "updatedAt": "2026-12-15T04:01:00Z", "approvedAt": "",
+                "revokedAt": "", "claimExpiresAt": "2026-12-15T04:16:00Z",
+            },
+            {
+                "id": "device-pending-2", "name": "Tablet", "status": "pending",
+                "requestedScope": "read", "allowedScopes": ["read", "supervised"],
+                "grantedScope": "", "createdAt": "2026-12-15T04:01:10Z",
+                "updatedAt": "2026-12-15T04:01:10Z", "approvedAt": "",
+                "revokedAt": "", "claimExpiresAt": "2026-12-15T04:16:10Z",
+            },
+            {
+                "id": "device-approved-1", "name": "Studio Mac", "status": "approved",
+                "requestedScope": "full", "allowedScopes": ["read", "supervised", "full"],
+                "grantedScope": "full", "createdAt": "2026-12-15T03:30:00Z",
+                "updatedAt": "2026-12-15T03:30:05Z",
+                "approvedAt": "2026-12-15T03:30:05Z", "revokedAt": "",
+                "claimExpiresAt": "2026-12-15T03:45:00Z",
+            },
+            {
+                "id": "device-approved-2", "name": "Phone", "status": "approved",
+                "requestedScope": "read", "allowedScopes": ["read", "supervised"],
+                "grantedScope": "read", "createdAt": "2026-12-15T03:32:00Z",
+                "updatedAt": "2026-12-15T03:32:05Z",
+                "approvedAt": "2026-12-15T03:32:05Z", "revokedAt": "",
+                "claimExpiresAt": "2026-12-15T03:47:00Z",
+            },
+        ],
+        "setups": [
+            {
+                "projectId": "ws-1", "hostId": "host-build", "hostName": "Build Mac",
+                "environment": "build", "transport": "lan", "command": "npm ci",
+                "mode": "run", "path": "/srv/app", "enabled": True,
+                "lastRun": {
+                    "dispatchId": "disp-remote-ok", "status": "succeeded",
+                    "executed": True, "reused": False, "exitCode": 0,
+                    "error": "", "output": "installed 42 packages",
+                    "endedAt": "2026-12-15T04:00:40Z",
+                },
+            },
+            {
+                "projectId": "ws-1", "hostId": "host-edge", "hostName": "Edge Box",
+                "environment": "edge", "transport": "tailscale",
+                "command": "npm ci --omit=dev", "mode": "run",
+                "path": "/srv/edge", "enabled": True,
+                "lastRun": {
+                    "dispatchId": "disp-edge-fail", "status": "failed",
+                    "executed": True, "reused": False, "exitCode": 7,
+                    "code": "remote_worker_start_failed",
+                    "error": "setup command exited 7",
+                    "output": "setup failed at dependency step",
+                    "endedAt": "2026-12-15T04:00:30Z",
+                },
+            },
+            {
+                "projectId": "ws-1", "hostId": "local", "hostName": "This machine",
+                "environment": "local", "transport": "local",
+                "command": "python3 -m venv .venv", "mode": "inherit", "path": "",
+                "enabled": True,
+                "lastRun": {
+                    "dispatchId": "disp-local-run", "status": "running",
+                    "executed": False, "reused": False, "exitCode": None,
+                    "error": "", "output": "creating venv…",
+                    "endedAt": "2026-12-15T04:00:55Z",
+                },
+            },
+        ],
+        "config_calls": [],
+        "pairing_calls": [],
+        "device_calls": [],
+        "host_calls": [],
+        "setup_calls": [],
+        "dispatch_calls": [],
+        "group_calls": [],
+        "retry_calls": [],
+        "stop_calls": [],
+        "config_fail_once": True,
+        "setup_fail_once": True,
+        "dispatch_fail_once": True,
+        "stop_fail_once": True,
+        "pairing_attempt": 0,
+        "create_calls": [],
+    }
+
+
+class RemoteHostsMockHandler(SessionUiMockHandler):
+    """Real-browser fixture matching the P3-1a bridge routes and response fields."""
+
+    PAIR_CODES = (
+        "ao_pair_ui_one_1234567890",
+        "ao_pair_ui_two_1234567890",
+    )
+
+    def _transcript(self, run_id):
+        state = self._state()
+        run = next((row for row in state["runs"] if row["id"] == run_id), None)
+        return {
+            "run": copy.deepcopy(run),
+            "tasks": copy.deepcopy(state["tasks"]),
+            "messages": copy.deepcopy(state["messages"]),
+            "gates": copy.deepcopy(state["gates"]),
+            "workers": copy.deepcopy(state["workers"]),
+            "queue": copy.deepcopy(state["queue"]),
+            "messageQueue": copy.deepcopy(state["queue"]),
+            "coordinatorLog": "", "coordinatorThread": "",
+            "coordinatorEvents": [], "coordinatorText": "",
+        }
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        state = self._state()
+        if path == "/__remote_driver.html":
+            self._html(remote_hosts_driver_html())
+            return
+        if path == "/__remote_mobile_driver.html":
+            self._html(remote_hosts_mobile_driver_html())
+            return
+        if path == "/__state":
+            self._json({
+                "config_calls": copy.deepcopy(state["config_calls"]),
+                "pairing_calls": copy.deepcopy(state["pairing_calls"]),
+                "device_calls": copy.deepcopy(state["device_calls"]),
+                "host_calls": copy.deepcopy(state["host_calls"]),
+                "setup_calls": copy.deepcopy(state["setup_calls"]),
+                "dispatch_calls": copy.deepcopy(state["dispatch_calls"]),
+                "group_calls": copy.deepcopy(state["group_calls"]),
+                "retry_calls": copy.deepcopy(state["retry_calls"]),
+                "stop_calls": copy.deepcopy(state["stop_calls"]),
+                "create_calls": copy.deepcopy(state["create_calls"]),
+                "devices": copy.deepcopy(state["devices"]),
+                "hosts": copy.deepcopy(state["hosts"]),
+                "tasks": copy.deepcopy(state["tasks"]),
+            })
+            return
+        if path == "/hosts":
+            time.sleep(0.08)
+            self._json({
+                "ok": True, "hosts": copy.deepcopy(state["hosts"]),
+                "remoteServer": copy.deepcopy(state["remote_server"]),
+                "pendingPairings": [],
+            })
+            return
+        if path == "/remote/config":
+            time.sleep(0.08)
+            self._json({
+                "ok": True, "server": copy.deepcopy(state["remote_server"]),
+                "pendingPairings": [],
+            })
+            return
+        if path == "/remote/devices":
+            self._json({"ok": True, "devices": copy.deepcopy(state["devices"])})
+            return
+        if path == "/projects/ws-1/setups":
+            self._json({
+                "ok": True, "projectId": "ws-1",
+                "setups": copy.deepcopy(state["setups"]),
+            })
+            return
+        if path == "/code/workspaces":
+            self._json({"workspaces": copy.deepcopy(state["workspaces"])})
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        state = self._state()
+        handled = (
+            path in ("/remote/config", "/remote/pairing-codes",
+                     "/projects/ws-1/setups",
+                     "/orchestration/runs/run-ui/start-group") or
+            path.startswith("/remote/devices/") or
+            (path.startswith("/orchestration/tasks/") and
+             path.endswith("/dispatch")) or
+            (path.startswith("/orchestration/dispatches/") and
+             (path.endswith("/retry") or path.endswith("/stop")))
+        )
+        if not handled:
+            super().do_POST()
+            return
+        body = self._body()
+        if path == "/remote/config":
+            state["config_calls"].append(copy.deepcopy(body))
+            time.sleep(0.12)
+            if state["config_fail_once"]:
+                state["config_fail_once"] = False
+                self._json({
+                    "error": (
+                        "remote transport endpoint is not configured; "
+                        "token ao_pair_error_secret_1234567890 rejected"
+                    ),
+                    "code": "remote_transport_config",
+                }, 400)
+                return
+            server = dict(state["remote_server"])
+            server.update({
+                "enabled": bool(body.get("enabled")),
+                "name": body.get("name") or server.get("name") or "",
+                "environment": body.get("environment") or "",
+                "pairingEnabled": bool(body.get("enabled")),
+                "updatedAt": "2026-12-15T04:05:00Z",
+            })
+            if isinstance(body.get("transports"), list):
+                server["transports"] = copy.deepcopy(body["transports"])
+            elif body.get("transport"):
+                server["transports"] = [{
+                    "kind": body.get("transport"),
+                    "endpoint": body.get("endpoint") or "",
+                    "enabled": True, "configured": True,
+                }]
+            state["remote_server"] = server
+            self._json({"ok": True, "server": copy.deepcopy(server)})
+            return
+        if path == "/remote/pairing-codes":
+            state["pairing_calls"].append(copy.deepcopy(body))
+            time.sleep(0.12)
+            attempt = state["pairing_attempt"]
+            state["pairing_attempt"] = attempt + 1
+            code = self.PAIR_CODES[min(attempt, len(self.PAIR_CODES) - 1)]
+            expires = time.time() + (1.5 if attempt == 0 else 300)
+            expires_iso = time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime(expires))
+            self._json({
+                "ok": True,
+                "code": code,
+                "qrPayload": (
+                    "agent-office://pair?hostId=host-swift-ui&name=Pairing+UI+Host"
+                    "&environment=ui-env&transport=lan&endpoint=http%3A%2F%2F127.0.0.1"
+                    "&code=" + code + "&scopes=read%2Csupervised"
+                ),
+                "pairingUri": (
+                    "agent-office://pair?code=" + code +
+                    "&transport=lan&endpoint=http%3A%2F%2F127.0.0.1"
+                ),
+                "transport": "lan",
+                "endpoint": "http://127.0.0.1",
+                "scopes": body.get("allowedScopes") or ["read", "supervised"],
+                "expiresAt": expires_iso,
+                "host": {
+                    "id": "host-swift-ui", "name": "Pairing UI Host",
+                    "environment": "ui-env", "transport": "lan",
+                    "endpoint": "http://127.0.0.1",
+                },
+            })
+            return
+        if path.startswith("/remote/devices/"):
+            parts = [part for part in path.split("/") if part]
+            if len(parts) == 4 and parts[3] in ("approve", "reject", "revoke"):
+                device_id, action = parts[2], parts[3]
+                state["device_calls"].append({
+                    "id": device_id, "action": action,
+                    "body": copy.deepcopy(body),
+                })
+                time.sleep(0.12)
+                device = next((row for row in state["devices"]
+                               if row["id"] == device_id), None)
+                if not device:
+                    self._json({"error": "device not found",
+                                "code": "device_not_found"}, 404)
+                    return
+                if action == "approve":
+                    scope = body.get("scope") or device.get("requestedScope") or "read"
+                    allowed = device.get("allowedScopes") or []
+                    if scope not in allowed or (
+                            {"read": 0, "supervised": 1, "full": 2}.get(scope, -1) >
+                            {"read": 0, "supervised": 1, "full": 2}.get(
+                                device.get("requestedScope"), 0)):
+                        self._json({"error": "scope exceeds pairing request",
+                                    "code": "remote_scope_denied"}, 403)
+                        return
+                    device.update({
+                        "status": "approved", "grantedScope": scope,
+                        "approvedAt": "2026-12-15T04:06:00Z",
+                        "updatedAt": "2026-12-15T04:06:00Z",
+                    })
+                else:
+                    device.update({
+                        "status": "revoked", "revokedAt": "2026-12-15T04:07:00Z",
+                        "updatedAt": "2026-12-15T04:07:00Z",
+                    })
+                self._json({"ok": True, "device": copy.deepcopy(device)})
+                return
+        if path == "/projects/ws-1/setups":
+            state["setup_calls"].append(copy.deepcopy(body))
+            time.sleep(0.12)
+            if state["setup_fail_once"]:
+                state["setup_fail_once"] = False
+                self._json({
+                    "error": "host token scope 'read' cannot write setup",
+                    "code": "remote_scope_denied",
+                }, 403)
+                return
+            host_id = body.get("hostId") or "local"
+            host = next((row for row in state["hosts"]
+                         if row["id"] == host_id), {})
+            previous = next((row for row in state["setups"]
+                             if row["hostId"] == host_id), {})
+            setup = {
+                "projectId": "ws-1", "hostId": host_id,
+                "hostName": host.get("name") or host_id,
+                "environment": host.get("environment") or host_id,
+                "transport": host.get("transport") or "local",
+                "command": body.get("command") or "",
+                "mode": body.get("mode") or "run",
+                "path": body.get("path") or "",
+                "enabled": bool(body.get("enabled", True)),
+                "lastRun": copy.deepcopy(previous.get("lastRun") or {}),
+            }
+            existing = next((i for i, row in enumerate(state["setups"])
+                             if row["hostId"] == host_id), None)
+            if existing is None:
+                state["setups"].append(setup)
+            else:
+                state["setups"][existing] = setup
+            self._json({"ok": True, "setup": copy.deepcopy(setup)}, 201)
+            return
+        if (path.startswith("/orchestration/tasks/") and
+                path.endswith("/dispatch")):
+            task_id = path.split("/")[3]
+            state["dispatch_calls"].append(copy.deepcopy(body))
+            time.sleep(0.12)
+            if task_id == "task-single" and state["dispatch_fail_once"]:
+                state["dispatch_fail_once"] = False
+                self._json({
+                    "error": "remote host is unreachable",
+                    "code": "remote_host_unreachable",
+                    "failedStage": "remote_transport",
+                    "retryable": True, "automaticRetry": False,
+                    "retryPolicy": "manual_only",
+                }, 502)
+                return
+            host_id = body.get("hostId") or "local"
+            environment = body.get("environment") or host_id
+            task = next((row for row in state["tasks"]
+                         if row["id"] == task_id), None)
+            if task:
+                task["status"] = "dispatched"
+            dispatch = {
+                "id": "disp-new-single", "taskId": task_id,
+                "agentName": "worker", "status": "running",
+                "hostId": host_id, "environment": environment,
+                "transport": "local" if host_id == "local" else "lan",
+                "remoteJobId": "" if host_id == "local" else "rjob-new-single",
+                "setupStatus": "not_configured", "codeRunId": "",
+            }
+            self._json({"dispatch": dispatch}, 201)
+            return
+        if path == "/orchestration/runs/run-ui/start-group":
+            state["group_calls"].append(copy.deepcopy(body))
+            time.sleep(0.12)
+            items = body.get("tasks") or []
+            ids = [row.get("taskId") for row in items
+                   if isinstance(row, dict) and row.get("taskId")]
+            results = []
+            for task_id in ids:
+                task = next((row for row in state["tasks"]
+                             if row["id"] == task_id), None)
+                if task:
+                    task["status"] = "dispatched"
+                results.append({
+                    "taskId": task_id, "ok": True, "status": "running",
+                    "dispatch": {
+                        "id": "disp-batch-" + task_id, "taskId": task_id,
+                        "status": "running",
+                        "hostId": body.get("hostId") or "local",
+                        "environment": body.get("environment") or "local",
+                        "remoteJobId": "rjob-batch-" + task_id,
+                    },
+                })
+            self._json({
+                "ok": True, "runId": "run-ui", "concurrency": 4,
+                "requestedCount": len(ids), "acceptedCount": len(ids),
+                "startedCount": len(ids), "queuedCount": 0,
+                "failedCount": 0, "results": results,
+            }, 201)
+            return
+        if (path.startswith("/orchestration/dispatches/") and
+                path.endswith("/retry")):
+            dispatch_id = path.split("/")[3]
+            state["retry_calls"].append(copy.deepcopy(body))
+            time.sleep(0.12)
+            host_id = body.get("hostId") or "host-build"
+            dispatch = {
+                "id": "disp-remote-retried", "taskId": "task-failed",
+                "agentName": "Remote Retry", "status": "running",
+                "attempt": 2, "permissionMode": "auto-edits",
+                "providerId": body.get("providerId") or "",
+                "model": body.get("model") or "",
+                "effort": body.get("effort") or "",
+                "hostId": host_id,
+                "environment": body.get("environment") or host_id,
+                "transport": "local" if host_id == "local" else "lan",
+                "remoteJobId": "" if host_id == "local" else "rjob-retry",
+                "setupStatus": "not_configured", "codeRunId": "",
+                "branch": "ao/remote-retry",
+                "events": [{"kind": "text", "text": "retry started on " + host_id}],
+            }
+            self._json({"dispatch": dispatch}, 201)
+            return
+        if (path.startswith("/orchestration/dispatches/") and
+                path.endswith("/stop")):
+            dispatch_id = path.split("/")[3]
+            state["stop_calls"].append({"dispatchId": dispatch_id})
+            time.sleep(0.12)
+            worker = next((row for row in state["workers"]
+                           if row["id"] == dispatch_id), None)
+            if not worker:
+                self._json({"error": "dispatch not found",
+                            "code": "not_found"}, 404)
+                return
+            if dispatch_id == "disp-remote-running" and state["stop_fail_once"]:
+                state["stop_fail_once"] = False
+                failed = copy.deepcopy(worker)
+                proof = {"confirmed": False, "reason": "stop_unknown",
+                         "remoteJobId": "rjob-run"}
+                failed["stopProof"] = copy.deepcopy(proof)
+                self._json({
+                    "error": "remote stop proof unavailable",
+                    "code": "remote_stop_unconfirmed",
+                    "dispatch": failed, "stopProof": proof,
+                }, 502)
+                return
+            proof = {
+                "confirmed": True, "remote": True,
+                "reason": "remote_stop_confirmed",
+                "remoteJobId": worker.get("remoteJobId") or "",
+                "remoteHostId": worker.get("hostId") or "",
+            }
+            worker.update({
+                "status": "stopped", "stopReason": "stop_requested",
+                "stopProof": copy.deepcopy(proof),
+            })
+            self._json({
+                "dispatch": copy.deepcopy(worker),
+                "stopProof": copy.deepcopy(proof),
+                "cascade": [], "cascadeStopped": [],
+            })
+            return
+        self._json({"error": "not found"}, 404)
+
+    def do_PATCH(self):
+        path = urlparse(self.path).path
+        state = self._state()
+        parts = [part for part in path.split("/") if part]
+        if not (len(parts) == 2 and parts[0] == "hosts"):
+            super().do_PATCH()
+            return
+        body = self._body()
+        if len(parts) == 2 and parts[0] == "hosts":
+            host_id = parts[1]
+            state["host_calls"].append({
+                "method": "PATCH", "id": host_id,
+                "body": copy.deepcopy(body),
+            })
+            time.sleep(0.1)
+            host = next((row for row in state["hosts"]
+                         if row["id"] == host_id), None)
+            if not host:
+                self._json({"error": "host not found",
+                            "code": "host_not_found"}, 404)
+                return
+            if "enabled" in body:
+                host["enabled"] = bool(body.get("enabled"))
+            self._json({"ok": True, "host": copy.deepcopy(host)})
+            return
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        state = self._state()
+        parts = [part for part in path.split("/") if part]
+        if not ((len(parts) == 2 and parts[0] == "hosts") or
+                (len(parts) == 4 and parts[0] == "projects" and
+                 parts[2] == "setups")):
+            super().do_DELETE()
+            return
+        if len(parts) == 2 and parts[0] == "hosts":
+            host_id = parts[1]
+            state["host_calls"].append({"method": "DELETE", "id": host_id})
+            time.sleep(0.1)
+            before = len(state["hosts"])
+            state["hosts"] = [row for row in state["hosts"]
+                              if row["id"] != host_id]
+            if len(state["hosts"]) == before:
+                self._json({"error": "host not found",
+                            "code": "host_not_found"}, 404)
+                return
+            self._json({"ok": True})
+            return
+        if (len(parts) == 4 and parts[0] == "projects" and
+                parts[2] == "setups"):
+            host_id = parts[3]
+            state["setup_calls"].append({
+                "delete": True, "hostId": host_id,
+            })
+            state["setups"] = [row for row in state["setups"]
+                               if row["hostId"] != host_id]
+            self._json({"ok": True})
+            return
+
+
+def multi_run_mailbox_fixture_state():
+    return {
+        "runs": [
+            {
+                "id": "run-a", "objective": "Run A · 发布准备",
+                "workspaceId": "ws-1", "permissionMode": "auto",
+                "mode": "coordinator", "coordinatorAgent": "Claude",
+                "coordinatorStatus": "idle", "agentName": "codex",
+                "status": "running", "taskCount": 2, "doneCount": 0,
+                "activeCount": 1,
+                "createdAt": "2026-12-15T03:00:00Z",
+                "updatedAt": "2026-12-15T03:10:00Z",
+            },
+            {
+                "id": "run-b", "objective": "Run B · 群发与线程邮箱验收",
+                "workspaceId": "ws-1", "permissionMode": "auto-edits",
+                "mode": "coordinator", "coordinatorAgent": "Claude",
+                "coordinatorStatus": "working", "agentName": "reviewer",
+                "status": "running", "taskCount": 3, "doneCount": 1,
+                "activeCount": 2,
+                "createdAt": "2026-12-15T03:20:00Z",
+                "updatedAt": "2026-12-15T03:30:00Z",
+            },
+            {
+                "id": "run-stale", "objective": "缓存中的已移除 Run",
+                "workspaceId": "ws-1", "permissionMode": "auto-edits",
+                "mode": "coordinator", "coordinatorAgent": "Claude",
+                "coordinatorStatus": "idle", "agentName": "worker",
+                "status": "running", "taskCount": 1, "doneCount": 0,
+                "activeCount": 0,
+                "createdAt": "2026-12-15T02:00:00Z",
+                "updatedAt": "2026-12-15T02:10:00Z",
+            },
+            {
+                "id": "run-ghost", "objective": "不存在的缓存 Run",
+                "workspaceId": "ws-1", "permissionMode": "auto-edits",
+                "mode": "coordinator", "coordinatorAgent": "Claude",
+                "coordinatorStatus": "idle", "agentName": "worker",
+                "status": "running", "taskCount": 0, "doneCount": 0,
+                "activeCount": 0,
+                "createdAt": "2026-12-15T01:30:00Z",
+                "updatedAt": "2026-12-15T01:40:00Z",
+            },
+        ],
+        "current_run_id": "run-a",
+        "run_use_fail_once": {"run-b": 1},
+        "removed_runs": ["run-stale"],
+        "missing_runs": ["run-ghost"],
+        "run_workers": {
+            "run-a": [
+                {
+                    "id": "disp-a1", "taskId": "task-a1",
+                    "agentName": "codex", "permissionMode": "auto",
+                    "parentDispatchId": "", "depth": 0,
+                    "status": "running", "codeRunId": "",
+                    "branch": "ao/a", "worktree": "/tmp/run-a",
+                    "events": [{"kind": "text", "text": "Run A worker 运行中。"}],
+                }
+            ],
+            "run-b": [
+                {
+                    "id": "disp-b1", "taskId": "task-b1",
+                    "agentName": "reviewer", "permissionMode": "auto-edits",
+                    "parentDispatchId": "", "depth": 0,
+                    "status": "running", "codeRunId": "",
+                    "branch": "ao/release", "worktree": "/tmp/release",
+                    "events": [{"kind": "text", "text": "Reviewer 正在检查发布。"}],
+                },
+                {
+                    "id": "disp-b2", "taskId": "task-b2",
+                    "agentName": "builder", "permissionMode": "auto-edits",
+                    "parentDispatchId": "", "depth": 0,
+                    "status": "idle", "codeRunId": "",
+                    "branch": "ao/helper", "worktree": "/tmp/helper",
+                    "events": [{"kind": "text", "text": "Builder 空闲待命。"}],
+                },
+                {
+                    "id": "disp-b3", "taskId": "task-b3",
+                    "agentName": "reviewer", "permissionMode": "auto-edits",
+                    "parentDispatchId": "", "depth": 0,
+                    "status": "completed", "codeRunId": "",
+                    "branch": "ao/done", "worktree": "/tmp/done",
+                    "events": [{"kind": "text", "text": "旧轮次已完成。"}],
+                },
+            ],
+            "run-stale": [],
+            "run-ghost": [],
+        },
+        "mailboxes": {
+            "run-a": [
+                {
+                    "id": "ma1", "runId": "run-a", "target": "coordinator",
+                    "targetType": "coordinator", "targetLabel": "coordinator",
+                    "text": "Run A 待处理消息", "mode": "queue",
+                    "status": "queued", "priority": "normal",
+                    "threadId": "thr-a1", "parentMessageId": "",
+                    "read": False, "readAt": "", "readBy": "",
+                    "order": 1, "createdBy": "user",
+                    "createdAt": "2026-12-15T03:01:00Z",
+                    "updatedAt": "2026-12-15T03:01:00Z",
+                    "error": "",
+                },
+                {
+                    "id": "ma2", "runId": "run-a", "target": "disp-a1",
+                    "targetType": "worker", "targetLabel": "codex",
+                    "text": "Run A 已读回执", "mode": "immediate",
+                    "status": "delivered", "priority": "high",
+                    "threadId": "thr-a2", "parentMessageId": "",
+                    "read": True, "readAt": "2026-12-15T03:05:00Z",
+                    "readBy": "user", "order": 2, "createdBy": "coordinator",
+                    "deliveryAction": "followup",
+                    "deliveredToDispatchId": "disp-a1",
+                    "createdAt": "2026-12-15T03:02:00Z",
+                    "updatedAt": "2026-12-15T03:05:00Z",
+                    "error": "",
+                },
+            ],
+            "run-b": [
+                {
+                    "id": "mb1", "runId": "run-b", "target": "disp-b1",
+                    "targetType": "worker", "targetLabel": "reviewer",
+                    "text": "发布前检查回归", "mode": "queue",
+                    "status": "queued", "priority": "normal",
+                    "threadId": "release-1", "parentMessageId": "",
+                    "read": False, "readAt": "", "readBy": "",
+                    "order": 1, "createdBy": "user",
+                    "createdAt": "2026-12-15T04:01:00Z",
+                    "updatedAt": "2026-12-15T04:01:00Z",
+                    "error": "",
+                },
+                {
+                    "id": "mb2", "runId": "run-b", "target": "disp-b2",
+                    "targetType": "worker", "targetLabel": "builder",
+                    "text": "请复核移动端布局", "mode": "immediate",
+                    "status": "delivered", "priority": "high",
+                    "threadId": "release-1", "parentMessageId": "mb1",
+                    "read": False, "readAt": "", "readBy": "",
+                    "order": 2, "createdBy": "user",
+                    "deliveryAction": "followup",
+                    "deliveredToDispatchId": "disp-b2",
+                    "createdAt": "2026-12-15T04:02:00Z",
+                    "updatedAt": "2026-12-15T04:02:30Z",
+                    "error": "",
+                },
+                {
+                    "id": "mb3", "runId": "run-b", "target": "disp-b1",
+                    "targetType": "worker", "targetLabel": "reviewer",
+                    "text": "紧急修复失败回执", "mode": "interrupt",
+                    "status": "failed", "priority": "urgent",
+                    "threadId": "thr-b2", "parentMessageId": "",
+                    "read": False, "readAt": "", "readBy": "",
+                    "order": 3, "createdBy": "coordinator",
+                    "createdAt": "2026-12-15T04:03:00Z",
+                    "updatedAt": "2026-12-15T04:03:30Z",
+                    "error": "模拟投递失败",
+                },
+                {
+                    "id": "mb4", "runId": "run-b", "target": "coordinator",
+                    "targetType": "coordinator", "targetLabel": "coordinator",
+                    "text": "已读历史消息", "mode": "queue",
+                    "status": "delivered", "priority": "low",
+                    "threadId": "thr-b3", "parentMessageId": "",
+                    "read": True, "readAt": "2026-12-15T04:05:00Z",
+                    "readBy": "user", "order": 4, "createdBy": "user",
+                    "deliveryAction": "coordinator_turn",
+                    "deliveredToDispatchId": "",
+                    "createdAt": "2026-12-15T04:04:00Z",
+                    "updatedAt": "2026-12-15T04:05:00Z",
+                    "error": "",
+                },
+            ],
+            "run-stale": [],
+            "run-ghost": [],
+        },
+        "mark_read_fail_once": {"run-b:message:mb1": 1},
+        "run_use_calls": [],
+        "mailbox_calls": [],
+        "mark_read_calls": [],
+        "send_calls": [],
+        "message_seq": 10,
+        "resolve_attempts": {},
+        "push_calls": [],
+        "create_calls": [],
+        "queue": [],
+        "gates": [],
+        "workers": [],
+    }
+
+
+class MultiRunUiMockHandler(SessionUiMockHandler):
+    """Fixture with isolated Runs, mailbox state, route receipts and failure/retry paths."""
+
+    def _transcript(self, run_id):
+        state = self._state()
+        run = next((row for row in state["runs"] if row["id"] == run_id), None)
+        workers = copy.deepcopy(
+            (state.get("run_workers") or {}).get(run_id) or [])
+        tasks = [
+            {
+                "id": worker.get("taskId") or ("task-" + worker["id"]),
+                "title": "任务 " + (worker.get("agentName") or worker["id"]),
+                "status": ("completed" if worker.get("status") == "completed"
+                           else "running"),
+            }
+            for worker in workers
+        ]
+        queue_rows = copy.deepcopy(self._mailbox_rows(run_id))
+        return {
+            "run": copy.deepcopy(run),
+            "tasks": tasks,
+            "messages": [{
+                "id": "msg-" + run_id, "type": "user", "subject": "用户",
+                "body": (run or {}).get("objective") or "",
+                "createdAt": "2026-12-15T03:00:01Z",
+            }],
+            "gates": [],
+            "workers": workers,
+            "queue": queue_rows,
+            "messageQueue": copy.deepcopy(queue_rows),
+            "coordinatorLog": "", "coordinatorThread": "",
+            "coordinatorEvents": [], "coordinatorText": "",
+        }
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/__state":
+            self._json(self._state())
+            return
+        if path == "/__multirun_driver.html":
+            self._html(multirun_browser_driver_html())
+            return
+        super().do_GET()
+
+    def _send_multirun_message(self, run_id, body):
+        state = self._state()
+        state.setdefault("send_calls", []).append({
+            "runId": run_id, "body": copy.deepcopy(body),
+        })
+        time.sleep(0.16)
+        rows = state.setdefault("mailboxes", {}).setdefault(run_id, [])
+        workers = copy.deepcopy(
+            (state.get("run_workers") or {}).get(run_id) or [])
+        terminal = {"completed", "failed", "stopped", "superseded",
+                    "released", "archived"}
+        route_raw = body.get("route")
+        target_raw = str(body.get("target") or body.get("to") or "")
+        route_kind = ""
+        route_value = ""
+        selector = ""
+        explicit_route = route_raw is not None or target_raw.startswith("@")
+        if isinstance(route_raw, dict):
+            route_kind = str(route_raw.get("kind") or "").lower()
+            route_value = str(
+                route_raw.get("value") or route_raw.get("agent") or
+                route_raw.get("branch") or route_raw.get("path") or "")
+            selector = ("@" + route_kind + (":" + route_value if route_value else ""))
+        elif isinstance(route_raw, str):
+            selector = route_raw.strip()
+            if selector.startswith("@") or selector in ("all", "idle"):
+                cleaned = selector.lstrip("@")
+                parts = cleaned.split(":", 1)
+                route_kind = parts[0]
+                route_value = parts[1] if len(parts) > 1 else ""
+        elif target_raw.startswith("@"):
+            selector = target_raw
+            cleaned = selector.lstrip("@")
+            parts = cleaned.split(":", 1)
+            route_kind = parts[0]
+            route_value = parts[1] if len(parts) > 1 else ""
+
+        if explicit_route:
+            if route_kind in ("all",):
+                selector = "@all"
+                matched = [row for row in workers
+                           if row.get("status") not in terminal]
+            elif route_kind in ("idle",):
+                selector = "@idle"
+                matched = [row for row in workers
+                           if row.get("status") not in terminal and
+                           row.get("status") in ("idle", "queued", "waiting")]
+            elif route_kind == "agent":
+                if not route_value:
+                    self._json({
+                        "error": "@agent requires a worker name",
+                        "code": "bad_route",
+                    }, 400)
+                    return
+                selector = "@agent:" + route_value
+                matched = [
+                    row for row in workers
+                    if row.get("status") not in terminal and
+                    str(row.get("agentName") or "").lower() ==
+                    route_value.lower()
+                ]
+            elif route_kind == "worktree":
+                if not route_value:
+                    self._json({
+                        "error": "@worktree requires a branch or path",
+                        "code": "bad_route",
+                    }, 400)
+                    return
+                selector = "@worktree:" + route_value
+                matched = [
+                    row for row in workers
+                    if row.get("status") not in terminal and
+                    route_value in (
+                        str(row.get("branch") or ""),
+                        str(row.get("worktree") or ""),
+                    )
+                ]
+            else:
+                self._json({
+                    "error": "route must be @all, @idle, @agent:<name>, or @worktree:<branch-or-path>",
+                    "code": "bad_route",
+                }, 400)
+                return
+            if not matched:
+                self._json({
+                    "ok": False,
+                    "error": "no live worker matches " + selector,
+                    "code": "route_no_match",
+                    "route": {
+                        "kind": route_kind,
+                        "value": route_value,
+                        "selector": selector,
+                        "matched": 0,
+                        "targetIds": [],
+                        "excludedTargetIds": [
+                            row["id"] for row in workers
+                            if row.get("status") in terminal
+                        ],
+                    },
+                }, 404)
+                return
+            targets = [
+                {"id": row["id"], "type": "worker",
+                 "label": row.get("agentName") or row["id"]}
+                for row in matched
+            ]
+        else:
+            target = target_raw or str(body.get("dispatchId") or "coordinator")
+            if target == "coordinator":
+                targets = [{"id": "coordinator", "type": "coordinator",
+                            "label": "coordinator"}]
+            else:
+                worker = next((row for row in workers
+                               if row.get("id") == target), None)
+                if not worker:
+                    self._json({
+                        "error": "target dispatch not found",
+                        "code": "target_not_found",
+                    }, 404)
+                    return
+                targets = [{"id": target, "type": "worker",
+                            "label": worker.get("agentName") or target}]
+            selector = target
+
+        parent_id = str(body.get("parentMessageId") or "")
+        thread_id = str(body.get("threadId") or "")
+        if parent_id:
+            parent = next((row for row in rows
+                           if row.get("id") == parent_id), None)
+            if not parent:
+                self._json({
+                    "error": "parent message not found in this run",
+                    "code": "parent_not_found",
+                }, 404)
+                return
+            parent_thread = str(parent.get("threadId") or parent.get("id") or "")
+            if thread_id and parent_thread and thread_id != parent_thread:
+                self._json({
+                    "error": "threadId does not match the parent message thread",
+                    "code": "thread_mismatch",
+                }, 409)
+                return
+            if not thread_id:
+                thread_id = parent_thread
+        priority = str(body.get("priority") or "normal")
+        if priority not in ("low", "normal", "high", "urgent"):
+            self._json({"error": "bad priority", "code": "bad_priority"}, 400)
+            return
+        if not thread_id:
+            state["message_seq"] = int(state.get("message_seq") or 0) + 1
+            thread_id = "thr-sent-" + str(state["message_seq"])
+        mode = str(body.get("mode") or "immediate")
+        message_text = str(body.get("text") or body.get("body") or "")
+        order = max([int(row.get("order") or 0) for row in rows] or [0])
+        broadcast_id = ("bc-" + thread_id) if len(targets) > 1 else ""
+        messages = []
+        deliveries = []
+        for target in targets:
+            state["message_seq"] = int(state.get("message_seq") or 0) + 1
+            order += 1
+            message = {
+                "id": "qmsg-sent-" + str(state["message_seq"]),
+                "runId": run_id,
+                "target": target["id"],
+                "targetType": target["type"],
+                "targetLabel": target["label"],
+                "text": message_text,
+                "mode": mode,
+                "status": "queued" if mode == "queue" else "delivered",
+                "priority": priority,
+                "threadId": thread_id,
+                "parentMessageId": parent_id,
+                "read": False,
+                "readAt": "",
+                "readBy": "",
+                "broadcastId": broadcast_id,
+                "routeKind": route_kind,
+                "routeSelector": selector,
+                "order": order,
+                "createdAt": "2026-12-15T05:00:00Z",
+                "updatedAt": "2026-12-15T05:00:00Z",
+                "createdBy": "user",
+                "requestId": body.get("requestId") or "",
+                "deliveryAction": "queued" if mode == "queue" else "followup",
+                "deliveredToDispatchId": (
+                    target["id"] if mode != "queue" and
+                    target["type"] == "worker" else ""),
+                "error": "",
+                "deferredReason": (
+                    "等待当前轮次结束" if mode == "queue" else ""),
+            }
+            rows.append(message)
+            messages.append(copy.deepcopy(message))
+            deliveries.append({
+                "target": target["id"],
+                "dispatchId": (
+                    target["id"] if target["type"] == "worker" else ""),
+                "messageId": message["id"],
+                "message": copy.deepcopy(message),
+                "status": message["status"],
+                "mode": mode,
+                "httpStatus": 202,
+                "ok": True,
+                "action": "queued" if mode == "queue" else "followup",
+                "deferred": mode == "queue",
+            })
+        payload = {
+            "ok": True,
+            "action": ("broadcast_queued" if len(messages) > 1 and
+                       mode == "queue" else
+                       ("queued" if len(messages) == 1 and mode == "queue"
+                        else "broadcast_routed")),
+            "runId": run_id,
+            "route": {
+                "kind": route_kind,
+                "value": route_value,
+                "selector": selector,
+                "matched": len(messages),
+                "targetIds": [row["target"] for row in messages],
+            },
+            "broadcastId": broadcast_id,
+            "messages": messages,
+            "queueMessages": copy.deepcopy(messages),
+            "deliveries": deliveries,
+            "count": len(messages),
+            "status": ("queued" if all(row["status"] == "queued"
+                                       for row in messages) else
+                       ("delivered" if all(row["status"] == "delivered"
+                                           for row in messages)
+                        else "mixed")),
+            "delivered": all(row["status"] == "delivered" for row in messages),
+            "unreadCount": len([row for row in rows if not row.get("read")]),
+        }
+        if len(messages) == 1:
+            payload.update({
+                "message": copy.deepcopy(messages[0]),
+                "queueMessage": copy.deepcopy(messages[0]),
+                "target": messages[0]["target"],
+                "mode": mode,
+            })
+        self._json(payload, 202)
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        parts = [part for part in path.split("/") if part]
+        if (len(parts) == 4 and parts[0] == "orchestration" and
+                parts[1] == "runs" and parts[3] in ("messages", "send")):
+            body = self._body()
+            self._send_multirun_message(parts[2], body)
+            return
+        super().do_POST()
+
+
+def multirun_browser_driver_html():
+    return r'''<!doctype html>
+<html><head><meta charset="utf-8"><title>AO multi-Run mailbox browser check</title>
+<style>
+body{margin:14px;background:#111;color:#ddd;font:12px/1.5 ui-monospace,Menlo,monospace}
+iframe{position:fixed;left:-5000px;top:0;width:1440px;height:1000px;border:0}
+pre{white-space:pre-wrap}
+</style></head>
+<body data-result="running"><pre id="out">running...</pre><iframe id="f"></iframe>
+<script>
+(function () {
+  "use strict";
+  const frame = document.getElementById("f");
+  const out = document.getElementById("out");
+  const lines = [];
+  let failed = 0;
+  function check(name, ok, detail) {
+    lines.push((ok ? "PASS" : "FAIL") + "  " + name + (detail ? "  " + detail : ""));
+    if (!ok) failed += 1;
+    render();
+  }
+  function render() {
+    out.textContent = lines.join("\n") + "\n\n" +
+      (failed ? "FAILED: " + failed : "ALL CHECKS PASS");
+    document.body.dataset.result = failed ? "fail" : "pass";
+    document.title = failed ? "FAIL" : "PASS";
+  }
+  function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  async function waitFor(label, test, timeout) {
+    const end = Date.now() + (timeout || 8000);
+    let last = null;
+    while (Date.now() < end) {
+      try {
+        const value = test();
+        if (value) return value;
+      } catch (err) { last = err; }
+      await wait(30);
+    }
+    throw new Error("timeout " + label + (last ? " :: " + last.message : ""));
+  }
+  function doc() { return frame.contentWindow.document; }
+  function q(selector) { return doc().querySelector(selector); }
+  function qa(selector) { return Array.from(doc().querySelectorAll(selector)); }
+  function click(target) {
+    const el = typeof target === "string" ? q(target) : target;
+    if (!el) throw new Error("missing click target: " + target);
+    el.click();
+    return el;
+  }
+  function setValue(el, value, eventName) {
+    if (!el) throw new Error("missing input");
+    el.value = value;
+    el.dispatchEvent(new frame.contentWindow.Event(eventName || "input", { bubbles: true }));
+    if ((eventName || "input") !== "change") {
+      el.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
+    }
+  }
+  function setChecked(el, checked) {
+    if (!el) throw new Error("missing checkbox");
+    el.checked = !!checked;
+    el.dispatchEvent(new frame.contentWindow.Event("change", { bubbles: true }));
+  }
+  async function state() {
+    const response = await fetch("/__state");
+    return response.json();
+  }
+  function reloadFrame(path) {
+    return new Promise(function (resolve, reject) {
+      const timer = setTimeout(function () {
+        reject(new Error("timeout reloading " + path));
+      }, 14000);
+      frame.addEventListener("load", function () {
+        clearTimeout(timer);
+        setTimeout(resolve, 320);
+      }, { once: true });
+      frame.src = path;
+    });
+  }
+  async function run() {
+    await waitFor("multi-run workspace loaded", function () {
+      return q("#erRunCurrentId") && q("#erRunCurrentId").textContent === "run-a" &&
+        qa("#sessRuns .sess-run[data-run]").length >= 4 &&
+        q("#sessStream").textContent.indexOf("Run A · 发布准备") >= 0 &&
+        q('[data-er-queue-item="ma1"]') &&
+        !q('[data-er-queue-item="mb1"]') &&
+        q("#sessMessagePriority") && q("#sessMessageRouteKind") &&
+        q("#sessMessageThread") && q("#sessMessageParent");
+    }, 18000);
+    await waitFor("initial unread loaded", function () {
+      return q("#erRunCurrentUnread").textContent === "未读 1" &&
+        !q("#erRunCurrentUnread").hidden;
+    }, 8000);
+    const initialCurrent = q('.sess-run[data-run="run-a"] .sess-run-current-tag');
+    check("initial current Run comes from run/current and is marked in the Run list",
+      initialCurrent && initialCurrent.textContent === "当前" &&
+      q("#erRunCurrentId").textContent === "run-a" &&
+      /Run A/.test(q("#erRunCurrentTitle").textContent));
+    check("initial Run header badge exposes backend unread count",
+      q("#erMailboxUnreadBadge").textContent === "1");
+
+    click(q('.sess-run[data-run="run-b"]'));
+    const busyB = q('.sess-run[data-run="run-b"]');
+    check("Run switch shows immediate processing state",
+      busyB && busyB.disabled && busyB.getAttribute("aria-busy") === "true" &&
+      /切换中/.test(busyB.textContent));
+    await waitFor("Run switch failure", function () {
+      return !q("#erRunSwitchError").hidden &&
+        /bridge_busy/.test(q("#erRunSwitchError").textContent) &&
+        !q("#erRunSwitchRetry").hidden;
+    }, 5000);
+    check("failed Run switch reports server error and keeps previous current Run",
+      q("#erRunCurrentId").textContent === "run-a" &&
+      q('.sess-run[data-run="run-a"]').classList.contains("active") &&
+      /Run A/.test(q("#sessStream").textContent) &&
+      !q('[data-er-queue-item="mb1"]'));
+    click("#erRunSwitchRetry");
+    const retryB = q('.sess-run[data-run="run-b"]');
+    check("Run switch retry re-enters processing state immediately",
+      retryB && retryB.disabled && retryB.getAttribute("aria-busy") === "true");
+    await waitFor("Run switch success", function () {
+      return q("#erRunCurrentId").textContent === "run-b" &&
+        q('.sess-run[data-run="run-b"]').classList.contains("active") &&
+        frame.contentWindow.location.search.indexOf("run=run-b") >= 0 &&
+        q('[data-er-queue-item="mb1"]') &&
+        !q('[data-er-queue-item="ma1"]') &&
+        /Run B/.test(q("#sessStream").textContent);
+    }, 14000);
+    let snap = await state();
+    check("run-use persists current Run and isolates stream/queue after switch",
+      snap.current_run_id === "run-b" &&
+      snap.run_use_calls.length === 2 &&
+      snap.run_use_calls[1].runId === "run-b" &&
+      q('.sess-run[data-run="run-b"] .sess-run-current-tag'));
+
+    click(q('.sess-run[data-run="run-stale"]'));
+    const staleBusy = q('.sess-run[data-run="run-stale"]');
+    check("removed Run switch shows immediate processing state",
+      staleBusy && staleBusy.disabled && staleBusy.getAttribute("aria-busy") === "true");
+    await waitFor("removed Run error", function () {
+      return !q("#erRunSwitchError").hidden &&
+        /run_removed/.test(q("#erRunSwitchError").textContent) &&
+        /已移除/.test(q("#erRunSwitchError").textContent);
+    }, 5000);
+    check("removed Run failure is explicit and does not silently switch",
+      q("#erRunCurrentId").textContent === "run-b" &&
+      q('.sess-run[data-run="run-b"]').classList.contains("active"));
+    click(q('.sess-run[data-run="run-ghost"]'));
+    await waitFor("missing Run error", function () {
+      return !q("#erRunSwitchError").hidden &&
+        /not_found/.test(q("#erRunSwitchError").textContent) &&
+        /不存在/.test(q("#erRunSwitchError").textContent);
+    }, 5000);
+    check("nonexistent Run failure is explicit and keeps current Run",
+      q("#erRunCurrentId").textContent === "run-b" &&
+      q('.sess-run[data-run="run-b"]').classList.contains("active"));
+
+    click("#erMailboxToggle");
+    await waitFor("mailbox modal loaded", function () {
+      return !q("#sessMailboxModal").hidden &&
+        q("#erMailUnreadTotal").textContent === "3" &&
+        qa("[data-er-mail-message]").length === 4 &&
+        qa(".er-mail-thread-card").length === 3 &&
+        qa(".er-mail-run").length === 4;
+    }, 10000);
+    const mb1 = q('[data-er-mail-message="mb1"]');
+    const mb2 = q('[data-er-mail-message="mb2"]');
+    const mb3 = q('[data-er-mail-message="mb3"]');
+    const mb4 = q('[data-er-mail-message="mb4"]');
+    check("mailbox groups by thread with unread counts and queue state labels",
+      mb1 && /等待投递/.test(mb1.textContent) && /普通/.test(mb1.textContent) &&
+      /未读/.test(mb1.textContent) && /release-1/.test(mb1.textContent) &&
+      mb2 && /已投递/.test(mb2.textContent) && /高/.test(mb2.textContent) &&
+      /mb1/.test(mb2.textContent) &&
+      mb3 && /投递失败/.test(mb3.textContent) && /紧急/.test(mb3.textContent) &&
+      mb4 && mb4.getAttribute("data-mail-read") === "read");
+
+    setValue(q("#erMailFilterThread"), "release-1", "change");
+    check("mailbox filter immediately shows loading state",
+      q("#erMailBody").getAttribute("aria-busy") === "true" ||
+      /正在读取邮箱/.test(q("#erMailSummary").textContent));
+    await waitFor("mailbox thread filter applied", function () {
+      return qa("[data-er-mail-message]").length === 2 &&
+        q('[data-er-mail-message="mb1"]') && q('[data-er-mail-message="mb2"]');
+    }, 6000);
+    setChecked(q("#erMailFilterUnread"), true);
+    await waitFor("mailbox unread filter applied", function () {
+      return qa("[data-er-mail-message]").length === 2;
+    }, 6000);
+    setValue(q("#erMailFilterPriority"), "high", "change");
+    await waitFor("mailbox priority filter applied", function () {
+      return qa("[data-er-mail-message]").length === 1 &&
+        q('[data-er-mail-message="mb2"]');
+    }, 6000);
+    snap = await state();
+    const lastMailCall = snap.mailbox_calls[snap.mailbox_calls.length - 1];
+    check("mailbox filters send thread, unread and priority to the backend",
+      lastMailCall && lastMailCall.runId === "run-b" &&
+      lastMailCall.threadId === "release-1" &&
+      lastMailCall.unread === "1" &&
+      lastMailCall.priority === "high",
+      JSON.stringify(lastMailCall));
+    click("#erMailClearFilter");
+    await waitFor("mailbox filters cleared", function () {
+      return qa("[data-er-mail-message]").length === 4;
+    }, 6000);
+
+    click(q('[data-er-mail-read="mb1"]'));
+    check("single mark-read shows immediate busy state",
+      q('[data-er-mail-message="mb1"]').getAttribute("aria-busy") === "true" &&
+      /标记中/.test(q('[data-er-mail-message="mb1"]').textContent));
+    await waitFor("single mark-read failure visible", function () {
+      return !q("#erMailError").hidden &&
+        /mail_busy/.test(q("#erMailError").textContent) &&
+        !q("#erMailRetry").hidden &&
+        /重试已读/.test(q("#erMailRetry").textContent);
+    }, 6000);
+    check("failed mark-read keeps message unread and exposes retry",
+      q('[data-er-mail-message="mb1"]').getAttribute("data-mail-read") === "unread" &&
+      q("#erMailUnreadTotal").textContent === "3");
+    click("#erMailRetry");
+    check("mark-read retry immediately shows busy state",
+      q('[data-er-mail-message="mb1"]').getAttribute("aria-busy") === "true");
+    await waitFor("single mark-read success", function () {
+      return q('[data-er-mail-message="mb1"]').getAttribute("data-mail-read") === "read" &&
+        q("#erMailUnreadTotal").textContent === "2";
+    }, 8000);
+
+    click(q('[data-er-mail-thread-read="release-1"]'));
+    const threadBusy = q('[data-er-mail-thread-read="release-1"]');
+    check("thread mark-read shows immediate busy state",
+      threadBusy && threadBusy.disabled &&
+      threadBusy.getAttribute("aria-busy") === "true" &&
+      /标记中/.test(threadBusy.textContent));
+    await waitFor("thread mark-read success", function () {
+      return q("#erMailUnreadTotal").textContent === "1" &&
+        q('[data-er-mail-message="mb2"]').getAttribute("data-mail-read") === "read" &&
+        q('[data-er-mail-message="mb3"]').getAttribute("data-mail-read") === "unread";
+    }, 8000);
+
+    click("#erMailMarkAll");
+    const markAllBusy = q("#erMailMarkAll");
+    check("mark-all shows immediate busy state and disables duplicate clicks",
+      markAllBusy.disabled && markAllBusy.getAttribute("aria-busy") === "true" &&
+      /标记中/.test(markAllBusy.textContent));
+    click(markAllBusy);
+    await waitFor("mark-all success", function () {
+      return q("#erMailUnreadTotal").textContent === "0" &&
+        q('[data-er-mail-message="mb3"]').getAttribute("data-mail-read") === "read";
+    }, 9000);
+    await waitFor("unread badges cleared", function () {
+      return q("#erMailboxUnreadBadge").textContent === "0" &&
+        !q('.sess-run[data-run="run-b"] .er-run-unread');
+    }, 7000);
+    snap = await state();
+    const allCalls = snap.mark_read_calls.filter(function (call) {
+      return call.body && call.body.all === true;
+    });
+    check("mark-read calls cover single, thread and all without duplicate all writes",
+      allCalls.length === 1 &&
+      snap.mark_read_calls.some(function (call) {
+        return call.body && call.body.messageId === "mb1";
+      }) &&
+      snap.mark_read_calls.some(function (call) {
+        return call.body && call.body.threadId === "release-1";
+      }) &&
+      snap.mark_read_calls.filter(function (call) {
+        return call.body && call.body.messageId === "mb1";
+      }).length === 2);
+
+    click("#sessMailboxModal .sess-modal-x");
+    await waitFor("mailbox closed", function () { return q("#sessMailboxModal").hidden; }, 3000);
+    await reloadFrame("/work.html");
+    await waitFor("reload restores persisted current Run", function () {
+      return q("#erRunCurrentId") &&
+        q("#erRunCurrentId").textContent === "run-b" &&
+        q('.sess-run[data-run="run-b"]').classList.contains("active") &&
+        frame.contentWindow.location.search.indexOf("run=run-b") >= 0 &&
+        q('[data-er-queue-item="mb1"]');
+    }, 16000);
+    click("#erMailboxToggle");
+    await waitFor("reloaded mailbox restores read state", function () {
+      return !q("#sessMailboxModal").hidden &&
+        q("#erMailUnreadTotal").textContent === "0" &&
+        qa("[data-er-mail-message]").length === 4 &&
+        qa('[data-er-mail-message][data-mail-read="unread"]').length === 0;
+    }, 9000);
+    check("full page reload keeps backend current Run and persisted read state",
+      q("#erRunCurrentId").textContent === "run-b" &&
+      q("#erMailUnreadTotal").textContent === "0");
+    click("#sessMailboxModal .sess-modal-x");
+    await waitFor("mailbox closed after reload", function () { return q("#sessMailboxModal").hidden; }, 3000);
+
+    const targetValues = Array.from(q("#sessMessageTarget").options).map(function (option) {
+      return option.value;
+    });
+    check("composer exposes single target and broadcast route selectors",
+      targetValues.indexOf("coordinator") >= 0 &&
+      targetValues.indexOf("disp-b1") >= 0 &&
+      targetValues.indexOf("@all") >= 0 &&
+      targetValues.indexOf("@idle") >= 0 &&
+      targetValues.indexOf("@agent:reviewer") >= 0 &&
+      targetValues.indexOf("@worktree:ao/release") >= 0,
+      JSON.stringify(targetValues));
+
+    setValue(q("#sessMessageTarget"), "@all", "change");
+    click('[data-er-delivery-mode="queue"]');
+    setValue(q("#sessMessagePriority"), "high", "change");
+    setValue(q("#sessMessageThread"), "release-1", "input");
+    setValue(q("#sessMessageParent"), "mb1", "change");
+    setValue(q("#sessInput"), "群发验证：发布前复核", "input");
+    click("#sessSend");
+    check("routed send shows immediate processing state",
+      q("#sessSend").disabled && q("#sessSend").getAttribute("aria-busy") === "true" &&
+      /发送中/.test(q("#sessSend").textContent));
+    await waitFor("broadcast receipts rendered", function () {
+      return !q("#sessComposerReceipts").hidden &&
+        qa(".er-send-receipt").length === 2 &&
+        q('[data-receipt-target="disp-b1"]') &&
+        q('[data-receipt-target="disp-b2"]') &&
+        qa('.er-send-receipt[data-receipt-status="queued"]').length === 2 &&
+        !q("#sessSend").getAttribute("aria-busy");
+    }, 10000);
+    check("broadcast success shows per-target receipts and aggregate notice",
+      /已向 2 个目标投递/.test(q("#sessComposerNotice").textContent) &&
+      q("#sessInput").value === "");
+    snap = await state();
+    let lastSend = snap.send_calls[snap.send_calls.length - 1];
+    check("broadcast request carries target, priority, thread, parent and mode",
+      lastSend && lastSend.runId === "run-b" &&
+      lastSend.body.target === "@all" &&
+      lastSend.body.priority === "high" &&
+      lastSend.body.threadId === "release-1" &&
+      lastSend.body.parentMessageId === "mb1" &&
+      lastSend.body.mode === "queue" &&
+      lastSend.body.createdBy === "user" &&
+      /^web-/.test(lastSend.body.requestId || ""),
+      JSON.stringify(lastSend));
+    await waitFor("broadcast messages visible in queue", function () {
+      return qa("#sessStream .er-queue-item").length === 6;
+    }, 6000);
+
+    await waitFor("queue filter controls rendered", function () {
+      return q("#erQueueThreadFilter") && q("#erQueueUnreadFilter") &&
+        q("#erQueuePriorityFilter");
+    }, 5000);
+    setValue(q("#erQueueThreadFilter"), "release-1", "change");
+    await waitFor("queue thread filter applied", function () {
+      return qa("#sessStream .er-queue-item").length === 4 &&
+        !q('[data-er-queue-item="mb3"]') &&
+        q('[data-er-queue-item="mb1"]') &&
+        q('[data-er-queue-item="mb2"]');
+    }, 5000);
+    setChecked(q("#erQueueUnreadFilter"), true);
+    await waitFor("queue unread filter applied", function () {
+      return qa("#sessStream .er-queue-item").length === 2 &&
+        !q('[data-er-queue-item="mb1"]');
+    }, 5000);
+    setValue(q("#erQueuePriorityFilter"), "normal", "change");
+    await waitFor("queue priority filter empty state", function () {
+      return qa("#sessStream .er-queue-item").length === 0 &&
+        !!q(".er-queue-empty-filter");
+    }, 5000);
+    click("#erQueueClearFilter");
+    await waitFor("queue filters cleared", function () {
+      return qa("#sessStream .er-queue-item").length === 6;
+    }, 5000);
+    check("queue filters support thread, unread and priority with explicit empty state",
+      q("#erQueueThreadFilter").value === "" &&
+      !q("#erQueueUnreadFilter").checked &&
+      q("#erQueuePriorityFilter").value === "");
+
+    setValue(q("#sessMessageRouteKind"), "worktree", "change");
+    await waitFor("explicit route value visible", function () {
+      return !q("#erRouteValueWrap").hidden;
+    }, 3000);
+    setValue(q("#sessMessageRouteValue"), "ao/release", "input");
+    setValue(q("#sessMessagePriority"), "urgent", "change");
+    setValue(q("#sessMessageThread"), "thread-explicit", "input");
+    setValue(q("#sessMessageParent"), "", "change");
+    setValue(q("#sessInput"), "显式路由验证", "input");
+    click("#sessSend");
+    check("explicit route send shows immediate processing state",
+      q("#sessSend").disabled && q("#sessSend").getAttribute("aria-busy") === "true");
+    await waitFor("explicit route receipt", function () {
+      return !q("#sessComposerReceipts").hidden &&
+        qa(".er-send-receipt").length === 1 &&
+        q('[data-receipt-target="disp-b1"]') &&
+        !q("#sessSend").getAttribute("aria-busy");
+    }, 10000);
+    snap = await state();
+    lastSend = snap.send_calls[snap.send_calls.length - 1];
+    check("explicit route sends route object instead of target selector",
+      lastSend && lastSend.body.route &&
+      lastSend.body.route.kind === "worktree" &&
+      lastSend.body.route.value === "ao/release" &&
+      !lastSend.body.target &&
+      lastSend.body.priority === "urgent" &&
+      lastSend.body.threadId === "thread-explicit",
+      JSON.stringify(lastSend));
+
+    setValue(q("#sessMessageRouteKind"), "agent", "change");
+    setValue(q("#sessMessageRouteValue"), "missing", "input");
+    setValue(q("#sessMessageThread"), "thread-missing", "input");
+    setValue(q("#sessInput"), "无匹配测试", "input");
+    click("#sessSend");
+    check("route_no_match send shows immediate processing state",
+      q("#sessSend").disabled && q("#sessSend").getAttribute("aria-busy") === "true");
+    await waitFor("route_no_match error visible", function () {
+      return !q("#sessComposerError").hidden &&
+        /route_no_match/.test(q("#sessComposerError").textContent) &&
+        /@agent:missing/.test(q("#sessComposerError").textContent) &&
+        /没有匹配任何存活 Worker/.test(q("#sessComposerError").textContent);
+    }, 10000);
+    check("route_no_match error keeps retryable draft and does not create a queue row",
+      q("#sessInput").value === "无匹配测试" &&
+      !qa("#sessStream .er-queue-item").some(function (el) {
+        return /无匹配测试/.test(el.textContent);
+      }));
+
+    click("#erMailboxToggle");
+    await waitFor("mailbox reopened for modal Run switch", function () {
+      return !q("#sessMailboxModal").hidden &&
+        q("#erMailCurrentId").textContent === "run-b" &&
+        q('[data-er-run-use="run-a"]');
+    }, 9000);
+    click(q('[data-er-run-use="run-a"]'));
+    const modalSwitchBusy = q('[data-er-run-use="run-a"]');
+    check("modal Run switch shows immediate processing state",
+      modalSwitchBusy.disabled && modalSwitchBusy.getAttribute("aria-busy") === "true");
+    await waitFor("modal Run switch success", function () {
+      return q("#erMailCurrentId").textContent === "run-a" &&
+        qa("[data-er-mail-message]").length === 2 &&
+        q('[data-er-mail-message="ma1"]') &&
+        !q('[data-er-mail-message="mb1"]');
+    }, 10000);
+    click("#sessMailboxModal .sess-modal-x");
+    await waitFor("Run A stream after modal switch", function () {
+      return q("#erRunCurrentId").textContent === "run-a" &&
+        /Run A/.test(q("#sessStream").textContent) &&
+        q('[data-er-queue-item="ma1"]') &&
+        !q('[data-er-queue-item="mb1"]');
+    }, 10000);
+    snap = await state();
+    check("modal switch isolates mailbox, stream and queue by Run and persists",
+      snap.current_run_id === "run-a" &&
+      q("#erMailboxUnreadBadge").textContent === "1");
+
+    frame.style.width = "390px";
+    await wait(240);
+    const mobileWidth = doc().documentElement.clientWidth;
+    const overflowNodes = qa(
+      ".sess-app,.sess-main,.sess-composer,.er-composer-meta," +
+      ".er-composer-route-thread,.er-queue-filter"
+    ).filter(function (el) {
+      const rect = el.getBoundingClientRect();
+      return rect.left < -1 || rect.right > mobileWidth + 1;
+    });
+    check("390px multi-Run composer and queue controls do not overflow",
+      mobileWidth <= 391 &&
+      doc().documentElement.scrollWidth <= mobileWidth + 1 &&
+      overflowNodes.length === 0,
+      "client=" + mobileWidth + " scroll=" + doc().documentElement.scrollWidth +
+      " overflow=" + overflowNodes.length);
+    click("#erMailboxToggle");
+    await waitFor("mobile mailbox modal", function () {
+      return !q("#sessMailboxModal").hidden &&
+        q("#sessMailboxModal .er-mail-card") &&
+        qa(".er-mail-run").length >= 4 &&
+        q("#erMailFilterThread");
+    }, 7000);
+    const mobileCard = q("#sessMailboxModal .er-mail-card");
+    const cardRect = mobileCard.getBoundingClientRect();
+    check("390px mailbox modal, Run roster and filters fit without horizontal clipping",
+      cardRect.left >= -1 && cardRect.right <= mobileWidth + 1 &&
+      mobileCard.scrollWidth <= mobileCard.clientWidth + 1 &&
+      q("#sessMailboxModal .sess-modal-x").getBoundingClientRect().right <= mobileWidth + 1);
+    click("#sessMailboxModal .sess-modal-x");
+    frame.style.width = "1440px";
+    await wait(120);
+  }
+  frame.addEventListener("load", function () {
+    frame.contentWindow.addEventListener("error", function (event) {
+      lines.push("PAGE ERROR  " + (event.message || "unknown"));
+      failed += 1;
+      render();
+    });
+    setTimeout(function () {
+      run().catch(function (err) {
+        check("uncaught browser exception", false, (err && err.stack) || String(err));
+      });
+    }, 80);
+  }, { once: true });
+  frame.src = "/work.html?run=run-a";
+})();
+</script></body></html>'''
+
+
 def render_with_browser(url, wait_ms=12000):
     """Prefer crshot; fall back to the same bare headless shell with no-zygote."""
     if CRSHOT.exists():
@@ -3657,6 +6528,49 @@ class SessionUiTest(unittest.TestCase):
         self.assertRegex(html, r"@media \(max-width: 680px\)[\s\S]*?\.er-composer-meta")
         self.assertIn(".er-queue-actions .er-queue-btn", html)
 
+    def test_multirun_routing_mailbox_and_read_state_ui_contract(self):
+        html = read_work_html()
+        for needle in (
+            'id="erRunCurrent"', 'id="erRunCurrentTitle"',
+            'id="erRunCurrentId"', 'id="erRunCurrentUnread"',
+            'id="erRunSwitchError"', 'id="erRunSwitchRetry"',
+            'id="erMailboxToggle"', 'id="erMailboxUnreadBadge"',
+            'id="sessMailboxModal"', 'id="erMailRunList"',
+            'id="erMailRunError"', 'id="erMailRunRetry"',
+            'id="erMailUnreadTotal"', 'id="erMailFilterThread"',
+            'id="erMailFilterPriority"', 'id="erMailFilterUnread"',
+            'id="erMailClearFilter"', 'id="erMailMarkAll"',
+            'id="erMailError"', 'id="erMailNotice"', 'id="erMailBody"',
+            'id="sessMessagePriority"', 'id="sessMessageRouteKind"',
+            'id="sessMessageRouteValue"', 'id="sessMessageThread"',
+            'id="sessMessageParent"', 'id="sessComposerReceipts"',
+            'id="erQueueThreadFilter"', 'id="erQueuePriorityFilter"',
+            'id="erQueueUnreadFilter"', 'id="erQueueClearFilter"',
+            'id="sessMultiRunMailboxUiScript"',
+            "/orchestration/runs/current",
+            '"/use"', '"/mailbox"', '"/mark-read"',
+            '"/use", {', 'method: "POST"',
+            "@all", "@idle", "@agent:", "@worktree:",
+            "low", "normal", "high", "urgent",
+            "route_no_match", "parentMessageId", "threadId", "priority",
+            "data-er-mail-message", "data-er-mail-thread-read",
+            "data-er-mail-read", "data-er-send-receipt",
+            "当前 Run 保持不变", "已移除", "不存在或已删除",
+            "全部已读", "整线程已读", "全部线程", "仅未读",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, html)
+        start = html.index('<script id="sessMultiRunMailboxUiScript">')
+        script = html[start:]
+        self.assertNotIn("localStorage.setItem", script)
+        self.assertNotIn("sessionStorage.setItem", script)
+        self.assertIn('"/orchestration/runs/current"', script)
+        self.assertIn('"/use"', script)
+        self.assertIn('"/mark-read"', script)
+        self.assertIn('"/mailbox" + suffix', script)
+        self.assertIn("P.readBusy", script)
+        self.assertIn("route_no_match", html)
+
     def test_provider_model_routing_and_effective_runtime_contract(self):
         html = read_work_html()
         for needle in (
@@ -3877,6 +6791,254 @@ class SessionUiTest(unittest.TestCase):
         report = html.unescape(match.group(1))
         self.assertIn('data-result="pass"', dom, report)
         self.assertIn("ALL CHECKS PASS", report, report)
+
+    def test_real_browser_multirun_routing_mailbox_and_read_state_flow(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), MultiRunUiMockHandler)
+        server.ui_state = multi_run_mailbox_fixture_state()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = (
+                "http://127.0.0.1:%d/__multirun_driver.html" %
+                server.server_address[1])
+            dom = render_with_browser(url, wait_ms=48000)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+        if not dom.strip():
+            self.skipTest("headless browser unavailable in this environment")
+        match = re.search(r'<pre id="out">(.*?)</pre>', dom, re.S)
+        self.assertIsNotNone(match, "browser driver output missing")
+        report = html.unescape(match.group(1))
+        self.assertIn('data-result="pass"', dom, report)
+        self.assertIn("ALL CHECKS PASS", report, report)
+
+
+class RemoteHostsSessionUiTest(unittest.TestCase):
+    def test_remote_hosts_ui_contract(self):
+        html = read_work_html()
+        for needle in (
+            'id="sessRemoteToggle"', 'id="sessRemoteModal"',
+            'id="erRemoteTabHosts"', 'id="erRemoteTabPairing"',
+            'id="erRemoteTabSetups"', 'id="erRemoteTabDispatch"',
+            'id="sessNewHost"', 'id="sessRetryHost"',
+            'id="erHostsList"', 'id="erServerEnabled"',
+            'id="erPairingGenerate"', 'id="erPairingIssue"',
+            'id="erDevicesPending"', 'id="erDevicesApproved"',
+            'id="erSetupsList"', 'id="erSetupForm"',
+            'id="erDispatchHost"', 'id="erDispatchTasks"',
+            'id="erDispatchSubmit"', 'data-er-secret-mask',
+            'data-er-pairing-code', 'data-er-pairing-payload',
+            'data-er-device-approve', 'data-er-device-reject',
+            'data-er-device-revoke', 'data-er-host-toggle',
+            'data-er-host-remove',
+            '/hosts', '/remote/config', '/remote/pairing-codes',
+            '/remote/devices/', '/projects/', '/setups',
+            '/start-group', '/dispatch', '/retry',
+            'hostId', 'environment', 'remoteJobId', 'setupStatus',
+            'failedStage', 'errorDetails', 'retryPolicy', 'automaticRetry',
+            'stopProof', 'data-er-remote-stop',
+            'data-er-remote-error', 'data-er-remote-detail',
+            'secretIssue', 'wipeSecretIssue', 'cleanPublic',
+            '@media (max-width: 760px)', 'er-remote-card-modal',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, html)
+        script_start = html.index('<script id="sessRemoteHostsUiScript">')
+        remote_script = html[script_start:]
+        for code in (
+            "host_not_found", "remote_host_unreachable",
+            "remote_scope_denied", "remote_session_revoked",
+            "remote_project_invalid", "remote_worker_start_failed",
+            "remote_worker_failed", "pairing_code_expired",
+            "pairing_code_used", "pairing_code_invalid",
+            "remote_disabled", "remote_host_offline",
+        ):
+            with self.subTest(code=code):
+                self.assertIn(code + ":", remote_script)
+        self.assertNotIn("localStorage.setItem", remote_script)
+        self.assertNotIn("sessionStorage", remote_script)
+        self.assertNotIn("console.", remote_script)
+        self.assertIn(
+            'textContent = secretIssue.code', remote_script)
+        self.assertIn(
+            'textContent = secretIssue.qrPayload', remote_script)
+        self.assertIn(
+            'payload.hostId = placement.hostId', remote_script)
+        self.assertIn(
+            'payload.environment = placement.environment', remote_script)
+        self.assertIn(
+            'tasks: selected.map(function (taskId) { return { taskId: taskId }; })',
+            remote_script)
+        self.assertIn('hostId: placement.hostId', remote_script)
+        self.assertIn('environment: placement.environment', remote_script)
+        self.assertIn('默认沿用原主机，避免远程失败静默改跑本机', remote_script)
+        self.assertIn('未在本机回退执行', remote_script)
+        self.assertIn('远程执行已完成；结果未静默改写到本机', remote_script)
+        self.assertIn('停止已确认', remote_script)
+        self.assertIn('停止未确认', remote_script)
+
+    def _run_driver(self, driver_path, state, wait_ms):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), RemoteHostsMockHandler)
+        server.ui_state = state
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = "http://127.0.0.1:%d%s" % (
+                server.server_address[1], driver_path)
+            dom = render_with_browser(url, wait_ms=wait_ms)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+        if not dom.strip():
+            self.skipTest("headless browser unavailable in this environment")
+        match = re.search(r'<pre id="out">(.*?)</pre>', dom, re.S)
+        self.assertIsNotNone(match, "browser driver output missing")
+        report = html.unescape(match.group(1))
+        self.assertIn('data-result="pass"', dom, report)
+        self.assertIn("ALL CHECKS PASS", report, report)
+
+    def test_real_browser_remote_hosts_pairing_setup_dispatch_flow(self):
+        self._run_driver(
+            "/__remote_driver.html",
+            remote_hosts_fixture_state(),
+            wait_ms=36000,
+        )
+
+    def test_real_browser_mobile_remote_hosts_layout(self):
+        self._run_driver(
+            "/__remote_mobile_driver.html",
+            remote_hosts_fixture_state(),
+            wait_ms=24000,
+        )
+
+    def test_real_bridge_remote_hosts_pairing_and_setup_ui(self):
+        bridge_proc = None
+        ui_server = None
+        tmp_obj = tempfile.TemporaryDirectory(prefix="ao-real-remote-ui-")
+        self.addCleanup(tmp_obj.cleanup)
+        root = Path(tmp_obj.name)
+        state = root / "state"
+        state.mkdir()
+        (state / "providers.json").write_text("{}", encoding="utf-8")
+        repo = root / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "config", "user.email",
+             "ui@example.test"], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "config", "user.name",
+             "Remote UI Test"], check=True)
+        (repo / "README.md").write_text("base\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "commit", "-qm", "base"], check=True)
+
+        bridge_port = _free_local_port()
+        bridge_base = "http://127.0.0.1:%d" % bridge_port
+        bridge_log = root / "bridge.log"
+        log_handle = bridge_log.open("wb")
+        env = dict(os.environ)
+        env.update({
+            "BRIDGE_STATE_DIR": str(state),
+            "BRIDGE_STATE": str(state / "bridge-state.json"),
+            "BRIDGE_PROVIDERS": str(state / "providers.json"),
+            "AGENT_OFFICE_REMOTE_ENABLED": "0",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        })
+        bridge_proc = subprocess.Popen(
+            [sys.executable, "-I", str(ROOT / "bridge.py"),
+             "--port", str(bridge_port)],
+            cwd=str(root), env=env, stdout=log_handle,
+            stderr=subprocess.STDOUT,
+        )
+
+        def stop_temporary_bridge():
+            if bridge_proc.poll() is None:
+                bridge_proc.terminate()
+                try:
+                    bridge_proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    bridge_proc.kill()
+                    bridge_proc.wait(timeout=5)
+            if not log_handle.closed:
+                log_handle.close()
+
+        self.addCleanup(stop_temporary_bridge)
+        ready = False
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if bridge_proc.poll() is not None:
+                break
+            try:
+                with urllib.request.urlopen(
+                        bridge_base + "/health", timeout=2) as response:
+                    if response.status == 200:
+                        ready = True
+                        break
+            except Exception:
+                pass
+            time.sleep(0.1)
+        if not ready:
+            log_handle.flush()
+            detail = bridge_log.read_text("utf-8", "replace")[-2000:]
+            bridge_proc.kill()
+            bridge_proc.wait(timeout=5)
+            log_handle.close()
+            self.fail("temporary bridge did not start:\n" + detail)
+        token = (state / "browser-session.token").read_text(
+            encoding="utf-8").strip()
+        self.assertTrue(token)
+
+        class Handler(RealBridgeRemoteUiHandler):
+            pass
+
+        Handler.bridge_base = bridge_base
+        Handler.session_token = token
+        Handler.repo_path = str(repo)
+        for ui_port in (5173, 5174):
+            try:
+                ui_server = ThreadingHTTPServer(("127.0.0.1", ui_port), Handler)
+                break
+            except OSError:
+                ui_server = None
+        if ui_server is None:
+            self.skipTest("ports 5173/5174 unavailable for real-bridge UI test")
+        ui_thread = threading.Thread(target=ui_server.serve_forever, daemon=True)
+        ui_thread.start()
+        try:
+            url = "http://127.0.0.1:%d/__real_bridge_driver.html" % (
+                ui_server.server_address[1])
+            dom = render_with_browser(url, wait_ms=36000)
+        finally:
+            ui_server.shutdown()
+            ui_server.server_close()
+            ui_thread.join(timeout=3)
+            if bridge_proc.poll() is None:
+                bridge_proc.terminate()
+                try:
+                    bridge_proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    bridge_proc.kill()
+                    bridge_proc.wait(timeout=5)
+            log_handle.close()
+        if not dom.strip():
+            self.skipTest("headless browser unavailable in this environment")
+        match = re.search(r'<pre id="out">(.*?)</pre>', dom, re.S)
+        self.assertIsNotNone(match, "browser driver output missing")
+        report = html.unescape(match.group(1))
+        self.assertIn('data-result="pass"', dom, report)
+        self.assertIn("ALL CHECKS PASS", report, report)
+        remote_state = state / "remote-hosts.json"
+        if remote_state.exists():
+            persisted = remote_state.read_text("utf-8")
+            self.assertNotRegex(
+                persisted, r"ao_pair_[A-Za-z0-9_-]{8,}",
+                "pairing code must only be persisted as a hash")
+            self.assertIn("codeHash", persisted)
 
 
 if __name__ == "__main__":

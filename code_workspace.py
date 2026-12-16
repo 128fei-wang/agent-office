@@ -31,6 +31,7 @@ import tempfile
 import threading
 import time
 import uuid
+import ctypes
 from pathlib import Path
 
 import agentdb
@@ -40,6 +41,14 @@ try:
     import local_agents
 except Exception:  # local agent detection is optional
     local_agents = None
+
+try:
+    # Reuse the platform process-start reader already maintained for
+    # session_host. Worker execution still stays on runner.py's own process
+    # model; this only gives PID-reuse-safe liveness checks.
+    import session_host as _session_host
+except Exception:  # pragma: no cover - process identity degrades conservatively
+    _session_host = None
 
 
 class CodeWorkspaceError(RuntimeError):
@@ -183,6 +192,245 @@ def _flag(value):
     if isinstance(value, bool):
         return value
     return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _positive_pid(value):
+    if isinstance(value, bool):
+        return 0
+    try:
+        number = int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+    return number if number > 0 else 0
+
+
+def process_start_identity(pid):
+    """Return a platform-native process start identity for a live PID."""
+    pid = _positive_pid(pid)
+    if not pid or _session_host is None:
+        return ""
+    reader = getattr(_session_host, "_proc_start", None)
+    if not callable(reader):
+        return ""
+    try:
+        return str(reader(pid) or "")
+    except Exception:
+        return ""
+
+
+def _exited_without_identity(pid, errno_value=0):
+    """Detect a zombie/exiting PID that still accepts signal 0."""
+    if sys.platform == "darwin" and errno_value == 3:  # ESRCH from libproc
+        return True, "pid_exited_unreaped"
+    if sys.platform.startswith("linux"):
+        try:
+            raw = Path("/proc/%d/stat" % pid).read_text(
+                encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            return True, "pid_gone"
+        except OSError:
+            return False, ""
+        fields = raw.rsplit(")", 1)[-1].split()
+        if fields and fields[0] in ("Z", "X", "x"):
+            return True, "pid_zombie"
+    return False, ""
+
+
+def pid_liveness(pid, expected_start="", expected_pgid=0):
+    """Observe a PID without confusing a reused PID with the original runner.
+
+    ``state`` is one of ``live``, ``exited`` or ``unverifiable``. ``alive``
+    reflects whether the *recorded* process is still present; a reused PID is
+    reported as exited even though an unrelated process now owns the number.
+    """
+    pid = _positive_pid(pid)
+    expected_start = str(expected_start or "")
+    expected_pgid = _positive_pid(expected_pgid)
+    result = {
+        "pid": pid,
+        "pgid": expected_pgid,
+        "pidAlive": False,
+        "alive": False,
+        "verified": False,
+        "identityMatches": None,
+        "currentPgid": 0,
+        "expectedStart": expected_start,
+        "observedStart": "",
+        "state": "unverifiable",
+        "proof": "no_pid",
+    }
+    if not pid:
+        return result
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        result.update({"state": "exited", "proof": "pid_gone", "verified": True})
+        return result
+    except PermissionError:
+        result.update({"pidAlive": True, "proof": "pid_unreadable"})
+        return result
+    except OSError as exc:
+        if getattr(exc, "errno", None) == 3:  # ESRCH
+            result.update({"state": "exited", "proof": "pid_gone", "verified": True})
+        else:
+            result.update({"pidAlive": True, "proof": "pid_unknown"})
+        return result
+
+    result["pidAlive"] = True
+    identity_errno = 0
+    if sys.platform == "darwin" and _session_host is not None:
+        try:
+            ctypes.set_errno(0)
+        except Exception:
+            identity_errno = 0
+    observed = process_start_identity(pid)
+    if sys.platform == "darwin" and _session_host is not None:
+        try:
+            identity_errno = ctypes.get_errno()
+        except Exception:
+            identity_errno = 0
+    result["observedStart"] = observed
+    try:
+        result["currentPgid"] = os.getpgid(pid)
+    except ProcessLookupError:
+        result.update({"pidAlive": False, "state": "exited",
+                       "proof": "pid_gone", "verified": True})
+        return result
+    except OSError:
+        pass
+
+    if expected_start:
+        if not observed:
+            exited, proof = _exited_without_identity(pid, identity_errno)
+            if exited:
+                result.update({
+                    "alive": False,
+                    "state": "exited",
+                    "proof": proof,
+                    "verified": True,
+                    "identityMatches": True,
+                })
+                return result
+            result.update({"alive": True, "proof": "pid_identity_unreadable"})
+            return result
+        if observed != expected_start:
+            result.update({
+                "state": "exited",
+                "proof": "pid_reused",
+                "verified": True,
+                "identityMatches": False,
+            })
+            return result
+        result["identityMatches"] = True
+    if expected_pgid and result["currentPgid"] and \
+            result["currentPgid"] != expected_pgid:
+        result.update({
+            "alive": True,
+            "verified": bool(expected_start),
+            "state": "live",
+            "proof": "process_identity_pgid_mismatch",
+        })
+        return result
+    if not expected_start:
+        result.update({
+            "alive": True,
+            "proof": "pid_identity_missing",
+        })
+        return result
+    result.update({
+        "state": "live",
+        "proof": "process_identity",
+        "alive": True,
+        "verified": True,
+    })
+    return result
+
+
+def group_liveness(pgid, expected_start=""):
+    """Observe a process group, distinguishing a reused pgid from our group."""
+    pgid = _positive_pid(pgid)
+    expected_start = str(expected_start or "")
+    result = {
+        "pgid": pgid,
+        "alive": False,
+        "verified": bool(not pgid),
+        "state": "missing",
+        "proof": "no_pgid",
+        "expectedStart": expected_start,
+        "observedStart": "",
+    }
+    if not pgid:
+        return result
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        result.update({"verified": True, "proof": "group_gone"})
+        return result
+    except PermissionError:
+        result.update({"alive": True, "proof": "group_unreadable",
+                       "state": "unreadable"})
+        return result
+    except OSError as exc:
+        if getattr(exc, "errno", None) == 3:  # ESRCH
+            result.update({"verified": True, "proof": "group_gone"})
+        else:
+            result.update({"alive": True, "proof": "group_unknown",
+                           "state": "unreadable"})
+        return result
+
+    result["alive"] = True
+    result["state"] = "alive"
+    if not expected_start:
+        result.update({"proof": "group_identity_missing"})
+        return result
+    observed = process_start_identity(pgid)
+    result["observedStart"] = observed
+    if not observed:
+        # The original group leader may have exited while descendants remain;
+        # without identity evidence we refuse to claim ownership.
+        result.update({"proof": "group_identity_unreadable"})
+        return result
+    if observed != expected_start:
+        result.update({
+            "alive": False,
+            "verified": True,
+            "state": "reused",
+            "proof": "group_pid_reused",
+        })
+        return result
+    result.update({"verified": True, "proof": "process_identity"})
+    return result
+
+
+def agent_spawn_event(conn, runner_run_id, pgid=0):
+    """Return the runner-recorded agent start identity for a run."""
+    runner_run_id = str(runner_run_id or "")
+    if not conn or not runner_run_id:
+        return {}
+    wanted = _positive_pid(pgid)
+    try:
+        rows = conn.execute(
+            "SELECT payload FROM events WHERE type='run' "
+            "AND resource_type='run' AND resource_id=? "
+            "ORDER BY created_at DESC, id DESC LIMIT 80",
+            (runner_run_id,),
+        ).fetchall()
+    except Exception:
+        return {}
+    for row in rows:
+        try:
+            payload = json.loads(row["payload"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        if payload.get("event") not in ("agent_spawned", "agent_spawn"):
+            continue
+        recorded = _positive_pid(payload.get("session_pgid"))
+        if wanted and recorded and recorded != wanted:
+            continue
+        return payload
+    return {}
 
 
 DIFF_SCOPES = ("turn", "uncommitted", "branch", "commit")
@@ -418,6 +666,7 @@ class CodeWorkspaceStore:
             Path(__file__).resolve().parent / "runner.py")
         self.lock = threading.RLock()
         self._save_version = 0
+        self._runner_procs = {}
         self.data = self._load()
 
     # ---------------------------------------------------------------- storage
@@ -1433,6 +1682,9 @@ class CodeWorkspaceStore:
                 "branch": branch,
                 "worktree": str(worktree),
                 "baseCommit": base_commit,
+                "autoReleaseAt": _text(body.get("autoReleaseAt"), 80),
+                "autoReleaseSeconds": body.get("autoReleaseSeconds"),
+                "keepOpen": bool(body.get("keepOpen")),
                 "runnerTaskId": runner_task,
                 "runnerRunId": "",
                 "status": "starting",
@@ -1509,6 +1761,8 @@ class CodeWorkspaceStore:
                 "failedStage": "",
                 "timeout": timeout,
                 "pid": 0,
+                "pidStart": "",
+                "pidPgid": 0,
                 "log": str(log_path),
                 "agentLog": str(agent_log),
                 "createdAt": _now(),
@@ -1525,6 +1779,13 @@ class CodeWorkspaceStore:
                 "failReason": "",
                 "autoCommittedAt": "",
                 "autoError": "",
+                "worktreeState": (
+                    "folder" if project_mode == "folder" else "present"),
+                "worktreeReleasedAt": "",
+                "worktreeReleasedBy": "",
+                "worktreeRetainReason": "",
+                "worktreeRetainDetail": "",
+                "worktreeCheckedAt": "",
             }
             if setup_reused and isinstance(marker, dict):
                 run["setupExitCode"] = marker.get("exitCode")
@@ -1707,6 +1968,12 @@ class CodeWorkspaceStore:
                         command, cwd=str(worktree), env=env, stdout=log,
                         stderr=subprocess.STDOUT, start_new_session=True)
                 run["pid"] = proc.pid
+                run["pidStart"] = process_start_identity(proc.pid)
+                try:
+                    run["pidPgid"] = os.getpgid(proc.pid)
+                except OSError:
+                    run["pidPgid"] = proc.pid
+                self._runner_procs[run_key] = proc
                 self._save()
             except Exception as exc:
                 run["status"] = "failed"
@@ -1730,6 +1997,127 @@ class CodeWorkspaceStore:
                     name="ao-code-auto-" + run_key, daemon=True).start()
             return public
 
+    def _poll_runner(self, run):
+        key = str((run or {}).get("id") or "")
+        proc = self._runner_procs.get(key)
+        if proc is None:
+            return None
+        code = proc.poll()
+        if code is not None:
+            self._runner_procs.pop(key, None)
+        return code
+
+    def _runner_liveness(self, run):
+        self._poll_runner(run)
+        return pid_liveness(
+            (run or {}).get("pid"),
+            (run or {}).get("pidStart") or "",
+            (run or {}).get("pidPgid") or 0,
+        )
+
+    def process_liveness(self, run_id, reconcile=True):
+        """Return PID/group liveness for a code run without PID-reuse guesses."""
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError("run not found", "not_found", 404)
+            changed = self._reconcile(run) if reconcile else False
+            if changed:
+                self._save()
+            self._poll_runner(run)
+            snapshot = dict(run)
+
+        runner = pid_liveness(
+            snapshot.get("pid"),
+            snapshot.get("pidStart") or "",
+            snapshot.get("pidPgid") or 0,
+        )
+        agent_info = {
+            "pgid": 0,
+            "alive": False,
+            "verified": True,
+            "state": "missing",
+            "proof": "no_runner_run",
+            "expectedStart": "",
+            "observedStart": "",
+        }
+        runner_run_id = str(snapshot.get("runnerRunId") or "")
+        db_path = agentdb.default_db_path(self.state_dir)
+        if runner_run_id and Path(db_path).exists():
+            conn = None
+            try:
+                conn = agentdb.connect(db_path)
+                row = conn.execute(
+                    "SELECT session_pgid FROM runs WHERE id=?",
+                    (runner_run_id,),
+                ).fetchone()
+                if row:
+                    pgid = _positive_pid(row["session_pgid"])
+                    event = agent_spawn_event(conn, runner_run_id, pgid)
+                    agent_info = group_liveness(
+                        pgid, event.get("proc_start") or "")
+            except Exception:
+                pass
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+        status = str(snapshot.get("status") or "")
+        terminal = status in (
+            "done", "waiting_approval", "committed", "failed", "stopped")
+        if runner.get("state") == "live":
+            state, proof = "live", runner.get("proof") or "process_identity"
+            pid = runner.get("pid") or 0
+        elif agent_info.get("alive"):
+            state = "live" if agent_info.get("verified") else "unverifiable"
+            proof = ("agent_group_alive" if agent_info.get("verified")
+                     else agent_info.get("proof") or "agent_group_unverified")
+            pid = agent_info.get("pgid") or 0
+        elif runner.get("state") == "unverifiable":
+            state = "unverifiable"
+            proof = runner.get("proof") or "pid_identity_unreadable"
+            pid = runner.get("pid") or 0
+        elif agent_info.get("state") == "unreadable":
+            state, proof = "unverifiable", agent_info.get("proof") or "group_unreadable"
+            pid = agent_info.get("pgid") or 0
+        elif terminal and not runner.get("pid") and not agent_info.get("pgid"):
+            state, proof, pid = "exited", "runner_terminal", 0
+        else:
+            state, proof = "exited", "processes_exited"
+            pid = runner.get("pid") or agent_info.get("pgid") or 0
+
+        return {
+            "runId": run_id,
+            "status": status,
+            "state": state,
+            "proof": proof,
+            "pid": pid,
+            "pgid": runner.get("pgid") or 0,
+            "pidAlive": bool(runner.get("pidAlive")) or bool(agent_info.get("alive")),
+            "identityMatches": runner.get("identityMatches"),
+            "runner": runner,
+            "agentGroup": agent_info,
+            "checkedAt": _now(),
+        }
+
+    def recover_runs(self):
+        """Reconcile persisted active code runs on bridge startup."""
+        with self.lock:
+            changed = False
+            for run in list(self.data.get("runs") or []):
+                if run.get("status") not in ("starting", "queued", "running"):
+                    continue
+                try:
+                    changed = self._reconcile(run) or changed
+                except Exception:
+                    pass
+            if changed:
+                self._save()
+            return changed
+
     def _reconcile(self, run):
         if not run.get("runnerTaskId"):
             return False
@@ -1742,10 +2130,34 @@ class CodeWorkspaceStore:
             row = conn.execute(
                 "SELECT * FROM runs WHERE task_id=? ORDER BY started_at DESC, id DESC LIMIT 1",
                 (run["runnerTaskId"],)).fetchone()
+            if not row:
+                return self._mark_if_runner_gone(run)
+            row = dict(row)
+            if row["status"] in ("queued", "running"):
+                liveness = self._runner_liveness(run)
+                if liveness.get("state") == "exited":
+                    # Re-read before changing state: the runner may have
+                    # committed its terminal evidence immediately before exit.
+                    fresh = conn.execute(
+                        "SELECT * FROM runs WHERE id=?", (row["id"],)).fetchone()
+                    if fresh:
+                        fresh = dict(fresh)
+                        if fresh["status"] in ("queued", "running"):
+                            agentdb.set_run_status(
+                                conn, fresh["id"], "failed",
+                                fail_reason="orphaned",
+                                blocked_note=(
+                                    "runner exited before recording a terminal status"))
+                            agentdb.add_event(
+                                conn, "run", "", "run", fresh["id"],
+                                {"status": "failed",
+                                 "fail_reason": "orphaned",
+                                 "source": "code_workspace_reconcile",
+                                 "proof": liveness.get("proof") or ""})
+                            fresh = agentdb.get_run(conn, fresh["id"]) or fresh
+                        row = fresh
         finally:
             conn.close()
-        if not row:
-            return self._mark_if_runner_gone(run)
         changed = False
         folder_mode = (
             run.get("projectMode") == "folder" or
@@ -1782,16 +2194,499 @@ class CodeWorkspaceStore:
     def _mark_if_runner_gone(self, run):
         if run.get("status") not in ("starting", "queued", "running"):
             return False
-        pid = int(run.get("pid") or 0)
-        if pid:
-            try:
-                os.kill(pid, 0)
-            except OSError:
-                run["status"] = "failed"
-                run["failReason"] = "runner_exited_without_run"
-                run["endedAt"] = _now()
-                return True
+        liveness = self._runner_liveness(run)
+        if liveness.get("state") == "exited":
+            run["status"] = "failed"
+            run["failReason"] = "runner_exited_without_run"
+            run["endedAt"] = _now()
+            return True
         return False
+
+    # -------------------------------------------------- worktree lifecycle
+
+    @staticmethod
+    def _resolved_path(value):
+        raw = str(value or "").strip()
+        if not raw:
+            return None
+        try:
+            return Path(raw).expanduser().resolve()
+        except OSError:
+            return Path(raw).expanduser()
+
+    @staticmethod
+    def _pid_alive(pid):
+        try:
+            pid = int(pid or 0)
+        except (TypeError, ValueError):
+            return False, "unverifiable"
+        if pid <= 0:
+            return False, "no_pid"
+        try:
+            os.kill(pid, 0)
+            return True, "pid_alive"
+        except ProcessLookupError:
+            return False, "pid_gone"
+        except PermissionError:
+            return True, "pid_unreadable"
+        except OSError:
+            return False, "pid_unknown"
+
+    def _workspace_repo_for_run(self, run):
+        workspace = self._find_workspace(
+            str((run or {}).get("workspaceId") or ""))
+        if not workspace:
+            return None, ""
+        raw = str(workspace.get("path") or "")
+        repo = Path(raw).expanduser() if raw else None
+        if not repo or not repo.is_dir():
+            return None, "workspace_missing"
+        try:
+            return repo.resolve(), ""
+        except OSError:
+            return repo, ""
+
+    def _worktree_registered(self, repo, path):
+        if not repo or not path:
+            return False, "missing_repo"
+        try:
+            entries = self._worktree_entries(repo)
+        except CodeWorkspaceError as exc:
+            return False, str(exc)
+        wanted = self._resolved_path(path)
+        return any(
+            entry.get("path") == wanted for entry in entries), ""
+
+    def _merge_target_ref(self, repo, run):
+        base_branch = _safe_branch_name(
+            (run or {}).get("baseBranch") or "")
+        if base_branch:
+            try:
+                _, canonical = self._resolve_base_branch(repo, base_branch)
+                return "refs/heads/" + canonical, canonical
+            except CodeWorkspaceError:
+                # Fall back to the project's current branch below.
+                pass
+        current = self._git(repo, "symbolic-ref", "--short", "-q", "HEAD")
+        branch = (current.stdout or "").strip() if current.returncode == 0 else ""
+        if branch:
+            return "refs/heads/" + branch, branch
+        return "HEAD", "HEAD"
+
+    def _inspect_worktree_locked(self, run):
+        """Compare persisted run metadata with the actual worktree and Git."""
+        now = _now()
+        project_mode = (
+            run.get("projectMode")
+            if run.get("projectMode") in PROJECT_MODES else "git")
+        if run.get("worktreeMode") == "folder":
+            project_mode = "folder"
+        raw_path = str(run.get("worktree") or "")
+        path = self._resolved_path(raw_path)
+        repo, repo_error = self._workspace_repo_for_run(run)
+        exists = bool(path and path.is_dir())
+        registered = False
+        registry_error = ""
+        if path and repo and project_mode != "folder":
+            registered, registry_error = self._worktree_registered(repo, path)
+        branch = _text(run.get("branch"), 200)
+        head = ""
+        base = str(run.get("baseCommit") or "").strip()
+        merge_target_ref = ""
+        merge_target_branch = ""
+        ahead = None
+        merged = False
+        unmerged = False
+        dirty = False
+        uncommitted_paths = []
+        status_error = ""
+        active_state = str(run.get("status") or "")
+        already_released = bool(
+            run.get("worktreeReleasedAt") or
+            run.get("worktreeState") == "released")
+        process_liveness = self._runner_liveness(run)
+        process_alive = bool(process_liveness.get("alive"))
+        process_proof = process_liveness.get("proof") or "pid_unknown"
+        if active_state not in ("starting", "queued", "running"):
+            process_alive = False
+            process_proof = "runner_terminal"
+        if exists and project_mode != "folder":
+            status = self._git(
+                path, "status", "--porcelain", "--untracked-files=normal")
+            if status.returncode != 0:
+                status_error = (
+                    status.stderr or status.stdout or "git status failed"
+                )[:300]
+            else:
+                uncommitted_paths = [
+                    line for line in (status.stdout or "").splitlines()
+                    if line.strip()
+                ][:100]
+                dirty = bool(uncommitted_paths)
+            symbolic = self._git(
+                path, "symbolic-ref", "--short", "-q", "HEAD")
+            if symbolic.returncode == 0 and symbolic.stdout.strip():
+                branch = symbolic.stdout.strip()
+            resolved_head = self._git(path, "rev-parse", "HEAD")
+            if resolved_head.returncode == 0:
+                head = resolved_head.stdout.strip()
+        elif exists and project_mode == "folder":
+            folder_status = self._git(
+                path, "status", "--porcelain", "--untracked-files=normal")
+            if folder_status.returncode == 0:
+                uncommitted_paths = [
+                    line for line in (folder_status.stdout or "").splitlines()
+                    if line.strip()
+                ][:100]
+                dirty = bool(uncommitted_paths)
+            else:
+                dirty = False
+
+        if repo and project_mode != "folder":
+            merge_target_ref, merge_target_branch = self._merge_target_ref(
+                repo, run)
+            if run.get("baseMergedAt"):
+                merged = True
+            elif head and base and head == base:
+                merged = True
+            elif head and merge_target_ref:
+                contained = self._git(
+                    repo, "merge-base", "--is-ancestor", head,
+                    merge_target_ref)
+                merged = contained.returncode == 0
+            if head and base:
+                counted = self._git(
+                    path, "rev-list", "--count", base + ".." + head)
+                if counted.returncode == 0:
+                    try:
+                        ahead = int((counted.stdout or "0").strip())
+                    except ValueError:
+                        ahead = None
+            unmerged = bool(
+                head and not merged and (not base or head != base))
+
+        shared_refs = []
+        self_path = path.resolve() if path and path.exists() else path
+        for other in self.data.get("runs") or []:
+            if other is run:
+                continue
+            if (other.get("worktreeReleasedAt") or
+                    other.get("worktreeState") == "released"):
+                continue
+            other_path = self._resolved_path(other.get("worktree"))
+            same_path = bool(
+                self_path and other_path and self_path == other_path)
+            same_branch = bool(
+                branch and _text(other.get("branch"), 200) == branch)
+            if same_path or same_branch:
+                shared_refs.append({
+                    "runId": other.get("id") or "",
+                    "path": str(other_path or ""),
+                    "branch": _text(other.get("branch"), 200),
+                })
+        reused = bool(
+            run.get("worktreeReused") or
+            run.get("worktreeMode") == "reuse")
+        if reused and not shared_refs:
+            shared_refs.append({
+                "runId": "",
+                "path": str(path or ""),
+                "branch": branch,
+                "reason": "reused_worktree",
+            })
+
+        reasons = []
+        details = []
+
+        def retain(reason, detail=""):
+            if reason and reason not in reasons:
+                reasons.append(reason)
+            if detail:
+                details.append(str(detail)[:300])
+
+        if project_mode == "folder":
+            retain("folder_project", "folder projects run in place")
+        if not exists and not already_released:
+            retain("worktree_missing", "worktree directory is missing")
+        if exists and project_mode != "folder" and not registered:
+            retain(
+                "worktree_unregistered",
+                registry_error or "directory is not a registered Git worktree")
+        if repo_error:
+            retain("workspace_error", repo_error)
+        if registry_error and not registry_error.startswith("workspace"):
+            retain("inspect_error", registry_error)
+        if status_error:
+            retain("inspect_error", status_error)
+        if dirty:
+            retain(
+                "uncommitted_changes",
+                "%d uncommitted path(s)" % len(uncommitted_paths))
+        if unmerged:
+            retain(
+                "unmerged_changes",
+                "HEAD is not contained in " +
+                (merge_target_branch or merge_target_ref or "base"))
+        if shared_refs:
+            retain(
+                "shared_worktree",
+                "%d shared reference(s)" % len(shared_refs))
+        if process_alive:
+            retain("process_alive", process_proof)
+        if (active_state in ("starting", "queued", "running") and
+                process_liveness.get("state") != "exited"):
+            retain("active_run", process_proof or active_state)
+
+        if project_mode == "folder":
+            state = "folder"
+        elif exists:
+            state = "retained" if reasons else "present"
+        elif already_released:
+            state = "released"
+        else:
+            state = "missing"
+
+        return {
+            "runId": run.get("id") or "",
+            "path": str(path or ""),
+            "branch": branch,
+            "projectMode": project_mode,
+            "worktreeMode": run.get("worktreeMode") or "",
+            "worktreeReused": reused,
+            "exists": exists,
+            "registered": registered,
+            "state": state,
+            "head": head,
+            "baseCommit": base,
+            "ahead": ahead,
+            "merged": merged,
+            "mergeTarget": merge_target_branch or merge_target_ref,
+            "dirty": dirty,
+            "uncommitted": dirty,
+            "uncommittedPaths": uncommitted_paths,
+            "unmerged": unmerged,
+            "sharedRefs": shared_refs,
+            "processAlive": process_alive,
+            "processProof": process_proof,
+            "activeRunState": active_state,
+            "safeToRelease": not reasons,
+            "retainReasons": reasons,
+            "retainDetail": "; ".join(details)[:1000],
+            "retainReason": reasons[0] if reasons else "",
+            "checkedAt": now,
+            "error": "; ".join(details)[:1000] if status_error else "",
+        }
+
+    def inspect_worktree(self, run_id):
+        """Read-only view of the actual worktree for one Code Workspace run."""
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError(
+                    "run not found", "not_found", 404)
+            changed = self._reconcile(run)
+            if changed:
+                self._save()
+            return self._inspect_worktree_locked(run)
+
+    def release_run_worktree(self, run_id, reason="released",
+                             released_by="", extra_retain_reasons=None):
+        """Remove a worktree only after proving it is safe to discard."""
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError(
+                    "run not found", "not_found", 404)
+            changed = self._reconcile(run)
+            inspection = self._inspect_worktree_locked(run)
+            if (run.get("worktreeReleasedAt") and
+                    not inspection.get("exists") and
+                    not inspection.get("registered")):
+                if changed:
+                    self._save()
+                return {
+                    "ok": True,
+                    "released": True,
+                    "already": True,
+                    "retained": False,
+                    "state": "released",
+                    "reason": reason,
+                    "inspection": inspection,
+                    "path": inspection.get("path") or "",
+                    "branch": inspection.get("branch") or "",
+                }
+            extra = [
+                _text(item, 80) for item in (extra_retain_reasons or [])
+                if _text(item, 80)
+            ]
+            reasons = list(inspection.get("retainReasons") or [])
+            for item in extra:
+                if item not in reasons:
+                    reasons.append(item)
+            project_mode = inspection.get("projectMode") or "git"
+            if reasons:
+                state = "folder" if project_mode == "folder" else "retained"
+                run["worktreeState"] = state
+                run["worktreeRetainReason"] = reasons[0]
+                run["worktreeRetainDetail"] = (
+                    inspection.get("retainDetail") or
+                    ", ".join(reasons))[:1000]
+                run["worktreeCheckedAt"] = inspection.get("checkedAt") or _now()
+                run["updatedAt"] = _now()
+                self._save()
+                return {
+                    "ok": True,
+                    "released": False,
+                    "already": False,
+                    "retained": True,
+                    "state": state,
+                    "reason": reasons[0],
+                    "reasons": reasons,
+                    "detail": run["worktreeRetainDetail"],
+                    "inspection": inspection,
+                    "path": inspection.get("path") or "",
+                    "branch": inspection.get("branch") or "",
+                }
+            if not inspection.get("exists"):
+                run["worktreeState"] = "released"
+                run["worktreeReleasedAt"] = _now()
+                run["worktreeReleasedBy"] = _text(released_by, 160) or "system"
+                run["worktreeRetainReason"] = ""
+                run["worktreeRetainDetail"] = ""
+                run["worktreeCheckedAt"] = _now()
+                run["updatedAt"] = _now()
+                self._save()
+                return {
+                    "ok": True,
+                    "released": True,
+                    "already": True,
+                    "retained": False,
+                    "state": "released",
+                    "reason": reason,
+                    "inspection": inspection,
+                    "path": inspection.get("path") or "",
+                    "branch": inspection.get("branch") or "",
+                }
+            repo, repo_error = self._workspace_repo_for_run(run)
+            path = self._resolved_path(run.get("worktree") or "")
+            if not repo or repo_error or not path:
+                return {
+                    "ok": False,
+                    "released": False,
+                    "retained": True,
+                    "state": "release_failed",
+                    "reason": repo_error or "workspace_missing",
+                    "code": "worktree_release_failed",
+                    "error": repo_error or "workspace is unavailable",
+                    "inspection": inspection,
+                    "path": str(path or ""),
+                    "branch": inspection.get("branch") or "",
+                }
+            removed = self._git(
+                repo, "worktree", "remove", str(path), timeout=60)
+            if removed.returncode != 0:
+                error_text = (
+                    removed.stderr or removed.stdout or
+                    "git worktree remove failed")[:500]
+                run["worktreeState"] = "retained"
+                run["worktreeRetainReason"] = "remove_failed"
+                run["worktreeRetainDetail"] = error_text
+                run["worktreeCheckedAt"] = _now()
+                run["updatedAt"] = _now()
+                self._save()
+                return {
+                    "ok": False,
+                    "released": False,
+                    "retained": True,
+                    "state": "release_failed",
+                    "reason": "remove_failed",
+                    "code": "worktree_remove_failed",
+                    "error": error_text,
+                    "inspection": inspection,
+                    "path": str(path),
+                    "branch": inspection.get("branch") or "",
+                }
+            exists_after = path.is_dir()
+            registered_after, registry_error = self._worktree_registered(
+                repo, path)
+            if exists_after or registered_after:
+                error_text = (
+                    "worktree remains after git remove" +
+                    (": " + registry_error if registry_error else ""))
+                run["worktreeState"] = "retained"
+                run["worktreeRetainReason"] = "remove_unverified"
+                run["worktreeRetainDetail"] = error_text
+                run["worktreeCheckedAt"] = _now()
+                run["updatedAt"] = _now()
+                self._save()
+                return {
+                    "ok": False,
+                    "released": False,
+                    "retained": True,
+                    "state": "release_failed",
+                    "reason": "remove_unverified",
+                    "code": "worktree_remove_unverified",
+                    "error": error_text,
+                    "inspection": inspection,
+                    "path": str(path),
+                    "branch": inspection.get("branch") or "",
+                }
+            now = _now()
+            run["worktreeState"] = "released"
+            run["worktreeReleasedAt"] = now
+            run["worktreeReleasedBy"] = _text(released_by, 160) or "system"
+            run["worktreeRetainReason"] = ""
+            run["worktreeRetainDetail"] = ""
+            run["worktreeCheckedAt"] = now
+            run["updatedAt"] = now
+            self._save()
+            return {
+                "ok": True,
+                "released": True,
+                "already": False,
+                "retained": False,
+                "state": "released",
+                "reason": reason,
+                "inspection": inspection,
+                "path": str(path),
+                "branch": inspection.get("branch") or "",
+            }
+
+    def list_orphan_worktree_directories(self):
+        """List AO-owned worktree directories that no run record references."""
+        with self.lock:
+            referenced = set()
+            roots = [self.root / "worktrees"]
+            for run in self.data.get("runs") or []:
+                path = self._resolved_path(run.get("worktree") or "")
+                if path:
+                    referenced.add(path)
+                    if path.is_dir():
+                        roots.append(path / ".agent-office" / "children")
+            orphans = []
+            seen = set()
+            for root in roots:
+                try:
+                    entries = sorted(root.iterdir(), key=lambda p: p.name) \
+                        if root.is_dir() else []
+                except OSError:
+                    continue
+                for entry in entries:
+                    if entry.is_symlink() or not entry.is_dir():
+                        continue
+                    resolved = self._resolved_path(entry)
+                    if not resolved or resolved in seen:
+                        continue
+                    seen.add(resolved)
+                    if resolved in referenced:
+                        continue
+                    orphans.append({
+                        "path": str(resolved),
+                        "name": entry.name,
+                        "root": str(self._resolved_path(root)),
+                        "reason": "unregistered_in_code_workspace_store",
+                    })
+            return orphans
 
     # ------------------------------------------------------- diff review data
 
@@ -2231,6 +3126,16 @@ class CodeWorkspaceStore:
             "branch": run.get("branch"),
             "worktree": run.get("worktree"),
             "baseCommit": run.get("baseCommit"),
+            "autoReleaseAt": run.get("autoReleaseAt") or "",
+            "autoReleaseSeconds": run.get("autoReleaseSeconds"),
+            "keepOpen": bool(run.get("keepOpen")),
+            "worktreeState": run.get("worktreeState") or (
+                "folder" if project_mode == "folder" else "present"),
+            "worktreeReleasedAt": run.get("worktreeReleasedAt") or "",
+            "worktreeReleasedBy": run.get("worktreeReleasedBy") or "",
+            "worktreeRetainReason": run.get("worktreeRetainReason") or "",
+            "worktreeRetainDetail": run.get("worktreeRetainDetail") or "",
+            "worktreeCheckedAt": run.get("worktreeCheckedAt") or "",
             "runnerRunId": run.get("runnerRunId") or "",
             "status": run.get("status") or "starting",
             "prompt": run.get("prompt") or "",
@@ -2304,6 +3209,8 @@ class CodeWorkspaceStore:
             "readinessEndedAt": run.get("readinessEndedAt") or "",
             "failedStage": run.get("failedStage") or "",
             "pid": int(run.get("pid") or 0),
+            "pidIdentity": run.get("pidStart") or "",
+            "pidGroup": int(run.get("pidPgid") or 0),
             "createdAt": run.get("createdAt") or "",
             "startedAt": run.get("startedAt") or "",
             "endedAt": run.get("endedAt") or "",
@@ -2338,6 +3245,15 @@ class CodeWorkspaceStore:
 
     def find_by_runner_run(self, runner_run_id):
         with self.lock:
+            changed = False
+            for run in self.data["runs"]:
+                if run.get("status") in ("starting", "queued", "running"):
+                    try:
+                        changed = self._reconcile(run) or changed
+                    except Exception:
+                        pass
+            if changed:
+                self._save()
             for run in self.data["runs"]:
                 if run.get("runnerRunId") == runner_run_id:
                     return self._public_run(run)

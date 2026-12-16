@@ -1,0 +1,613 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import type { MessagePriority, Transcript } from '../../api/types';
+import type { ComposerProps, ComposerSendInput } from '../contracts';
+import { Composer } from './Composer';
+
+vi.mock('../../store/workspaceStore', () => ({
+  useWorkspaceStore: (
+    selector: (state: {
+      providers: Array<{ id: string; name?: string; models?: string[] }>;
+    }) => unknown
+  ) =>
+    selector({
+      providers: [
+        { id: 'openai', name: 'OpenAI', models: ['gpt-5', 'gpt-5.1'] },
+        { id: 'anthropic', name: 'Anthropic' }
+      ]
+    })
+}));
+
+function makeTranscript(overrides: Partial<Transcript> = {}): Transcript {
+  return {
+    run: {
+      id: 'run-1',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4',
+      effort: 'high'
+    },
+    workers: [
+      {
+        id: 'dispatch-abcdef123456',
+        agentName: 'codex',
+        status: 'running',
+        providerId: 'openai',
+        model: 'gpt-5',
+        effort: 'medium'
+      }
+    ],
+    dispatches: [
+      {
+        id: 'dispatch-fedcba654321',
+        agentName: 'gemini',
+        status: 'queued'
+      }
+    ],
+    ...overrides
+  };
+}
+
+function setup(overrides: Partial<ComposerProps> = {}) {
+  const onSend = vi.fn(async (_input: ComposerSendInput) => undefined);
+  const props: ComposerProps = {
+    transcript: makeTranscript(),
+    sending: false,
+    error: '',
+    notice: '',
+    onSend,
+    ...overrides
+  };
+  const view = render(<Composer {...props} />);
+  return { ...view, props, onSend };
+}
+
+describe('Composer', () => {
+  it('默认发送给协调者，支持切换到 Worker 并传递目标与投递模式', async () => {
+    const { onSend } = setup();
+
+    const targetSelect = screen.getByTestId('composer-target') as HTMLSelectElement;
+    expect(targetSelect).toHaveValue('coordinator');
+    const optionLabels = Array.from(targetSelect.options).map((option) => option.textContent);
+    expect(optionLabels.join(' ')).toContain('codex');
+    expect(optionLabels.join(' ')).toContain('running');
+    expect(optionLabels.join(' ')).toContain('123456');
+    expect(optionLabels.join(' ')).toContain('gemini');
+    expect(optionLabels.join(' ')).toContain('654321');
+
+    fireEvent.click(screen.getByRole('button', { name: '排队' }));
+    expect(screen.getByText(/等待协调者当前轮结束/)).toBeInTheDocument();
+
+    const input = screen.getByTestId('composer-input');
+    fireEvent.change(input, { target: { value: '整理下一步计划' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => {
+      expect(onSend).toHaveBeenNthCalledWith(1, {
+        text: '整理下一步计划',
+        target: 'coordinator',
+        mode: 'queue',
+        priority: 'normal'
+      });
+    });
+    await waitFor(() => expect(input).toHaveValue(''));
+
+    fireEvent.change(targetSelect, { target: { value: 'dispatch-abcdef123456' } });
+    fireEvent.click(screen.getByRole('button', { name: '打断' }));
+    expect(screen.getByText(/先证明停止 Worker 当前轮/)).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: '停止并改用方案 B' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => {
+      expect(onSend).toHaveBeenNthCalledWith(2, {
+        text: '停止并改用方案 B',
+        target: 'dispatch-abcdef123456',
+        mode: 'interrupt',
+        priority: 'normal'
+      });
+    });
+  });
+
+  it('展示当前生效路由，并把非空覆盖字段传入 payload', async () => {
+    const { onSend } = setup();
+
+    expect(screen.getByTestId('composer-effective-route')).toHaveTextContent('anthropic');
+    expect(screen.getByTestId('composer-effective-route')).toHaveTextContent('claude-sonnet-4');
+    expect(screen.getByTestId('composer-effective-route')).toHaveTextContent('high');
+
+    const provider = screen.getByLabelText('Provider');
+    expect(within(provider).getByRole('option', { name: '不改（沿用当前）' })).toBeInTheDocument();
+    expect(within(provider).getByRole('option', { name: 'OpenAI · openai' })).toBeInTheDocument();
+
+    fireEvent.change(provider, { target: { value: 'openai' } });
+    fireEvent.change(screen.getByLabelText('模型'), { target: { value: '  gpt-5.1  ' } });
+    fireEvent.change(screen.getByLabelText('Effort'), { target: { value: 'xhigh' } });
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '用新模型继续' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalledWith({
+        text: '用新模型继续',
+        target: 'coordinator',
+        mode: 'immediate',
+        priority: 'normal',
+        providerId: 'openai',
+        model: 'gpt-5.1',
+        effort: 'xhigh'
+      });
+    });
+  });
+
+  it('路由覆盖区可以折叠和展开', () => {
+    setup();
+    const toggle = screen.getByTestId('composer-route-toggle');
+    const routing = screen.getByTestId('composer-routing');
+
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(routing).not.toHaveAttribute('hidden');
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(routing).toHaveAttribute('hidden');
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(routing).not.toHaveAttribute('hidden');
+  });
+
+  it('发送失败时保留草稿并展示 error / notice 状态', async () => {
+    const onSend = vi.fn(async (_input: ComposerSendInput) => {
+      throw new Error('bridge unavailable');
+    });
+    const { props, rerender } = setup({ onSend });
+    const input = screen.getByTestId('composer-input');
+
+    fireEvent.change(input, { target: { value: '这条草稿不能丢' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      expect(screen.getByTestId('composer-send')).toHaveTextContent('发送');
+    });
+
+    rerender(<Composer {...props} error="发送失败，请重试" />);
+    expect(screen.getByRole('alert')).toHaveTextContent('发送失败，请重试');
+    expect(input).toHaveValue('这条草稿不能丢');
+
+    rerender(<Composer {...props} notice="已投递" />);
+    expect(screen.getByTestId('composer-notice')).toHaveTextContent('已投递');
+    expect(screen.getByTestId('composer-notice')).toHaveAttribute('role', 'status');
+  });
+
+  it('提交后立即进入发送中并阻止重复提交，完成后清空草稿', async () => {
+    let resolveSend: (() => void) | undefined;
+    const onSend = vi.fn(
+      (_input: ComposerSendInput) =>
+        new Promise<void>((resolve) => {
+          resolveSend = resolve;
+        })
+    );
+    setup({ onSend });
+    const input = screen.getByTestId('composer-input');
+    const sendButton = screen.getByTestId('composer-send');
+
+    fireEvent.change(input, { target: { value: '只提交一次' } });
+    fireEvent.click(sendButton);
+    fireEvent.click(sendButton);
+    fireEvent.submit(screen.getByTestId('composer'));
+
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(sendButton).toBeDisabled();
+    expect(sendButton).toHaveTextContent('发送中…');
+    expect(sendButton).toHaveAttribute('aria-busy', 'true');
+    expect(input).toBeDisabled();
+    expect(screen.getByTestId('composer-target')).toBeDisabled();
+    expect(screen.getByTestId('composer-priority')).toBeDisabled();
+
+    await act(async () => {
+      resolveSend?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(sendButton).toHaveTextContent('发送'));
+    await waitFor(() => expect(input).toHaveValue(''));
+    expect(sendButton).toBeDisabled();
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('props.sending 为 true 时禁用输入与发送，并显示发送中状态', () => {
+    setup({ sending: true });
+
+    const sendButton = screen.getByTestId('composer-send');
+    expect(sendButton).toBeDisabled();
+    expect(sendButton).toHaveTextContent('发送中…');
+    expect(sendButton).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByTestId('composer-input')).toBeDisabled();
+    expect(screen.getByTestId('composer-target')).toBeDisabled();
+    expect(screen.getByTestId('composer-priority')).toBeDisabled();
+    expect(screen.getByTestId('composer-provider')).toBeDisabled();
+    expect(screen.getByTestId('composer-model')).toBeDisabled();
+    expect(screen.getByTestId('composer-effort')).toBeDisabled();
+  });
+
+  it('支持 Ctrl+Enter 与 Cmd+Enter 发送，普通 Enter 不发送', async () => {
+    const { onSend } = setup();
+    const input = screen.getByTestId('composer-input');
+
+    fireEvent.change(input, { target: { value: '快捷键发送' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSend).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(input).toHaveValue(''));
+
+    fireEvent.change(input, { target: { value: 'Mac 快捷键发送' } });
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    expect(onSend).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        text: 'Mac 快捷键发送',
+        target: 'coordinator',
+        mode: 'immediate',
+        priority: 'normal'
+      })
+    );
+  });
+
+  it('选中的 Worker 从 transcript 消失时回退到协调者', async () => {
+    const { props, rerender, onSend } = setup();
+    const targetSelect = screen.getByTestId('composer-target');
+
+    fireEvent.change(targetSelect, { target: { value: 'dispatch-abcdef123456' } });
+    expect(targetSelect).toHaveValue('dispatch-abcdef123456');
+
+    rerender(<Composer {...props} transcript={makeTranscript({ workers: [], dispatches: [] })} />);
+    await waitFor(() => expect(screen.getByTestId('composer-target')).toHaveValue('coordinator'));
+
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '回到协调者' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalledWith({
+        text: '回到协调者',
+        target: 'coordinator',
+        mode: 'immediate',
+        priority: 'normal'
+      });
+    });
+  });
+
+  it('默认选择普通优先级并把 normal 放进发送 payload', async () => {
+    const { onSend } = setup();
+    const priority = screen.getByTestId('composer-priority') as HTMLSelectElement;
+
+    expect(priority).toHaveValue('normal');
+    expect(Array.from(priority.options).map((option) => option.textContent)).toEqual([
+      '低',
+      '普通',
+      '高',
+      '紧急'
+    ]);
+
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '默认优先级' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalledWith({
+        text: '默认优先级',
+        target: 'coordinator',
+        mode: 'immediate',
+        priority: 'normal'
+      });
+    });
+  });
+
+  it('选择紧急优先级后传递 urgent，并在发送中禁用、成功后保持选择', async () => {
+    let resolveSend: (() => void) | undefined;
+    const onSend = vi.fn(
+      (_input: ComposerSendInput) =>
+        new Promise<void>((resolve) => {
+          resolveSend = resolve;
+        })
+    );
+    setup({ onSend });
+    const priority = screen.getByTestId('composer-priority') as HTMLSelectElement;
+    const input = screen.getByTestId('composer-input');
+
+    fireEvent.change(priority, { target: { value: 'urgent' } });
+    fireEvent.change(input, { target: { value: '立即处理' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    expect(onSend).toHaveBeenCalledWith({
+      text: '立即处理',
+      target: 'coordinator',
+      mode: 'immediate',
+      priority: 'urgent'
+    });
+    expect(priority).toBeDisabled();
+    expect(priority).toHaveValue('urgent');
+
+    await act(async () => {
+      resolveSend?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByTestId('composer-send')).toHaveTextContent('发送'));
+    expect(priority).toBeEnabled();
+    expect(priority).toHaveValue('urgent');
+  });
+
+  it('发送失败后保留优先级选择以便重试', async () => {
+    const onSend = vi
+      .fn(async (_input: ComposerSendInput) => undefined)
+      .mockRejectedValueOnce(new Error('发送失败'));
+    setup({ onSend });
+    const priority = screen.getByTestId('composer-priority') as HTMLSelectElement;
+    const input = screen.getByTestId('composer-input');
+
+    fireEvent.change(priority, { target: { value: 'urgent' } });
+    fireEvent.change(input, { target: { value: '需要重试的紧急消息' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => expect(screen.getByTestId('composer-send')).toHaveTextContent('发送'));
+    expect(priority).toHaveValue('urgent');
+    expect(priority).toBeEnabled();
+    expect(input).toHaveValue('需要重试的紧急消息');
+  });
+
+  it('应用 prefill 的文本、优先级、目标与回复上下文', async () => {
+    const { props, rerender } = setup();
+    const input = screen.getByTestId('composer-input');
+    const threadId = 'thread-reply-context-1234567890';
+    const parentMessageId = 'message-parent-context-9876543210';
+
+    fireEvent.change(input, { target: { value: '旧草稿' } });
+    rerender(
+      <Composer
+        {...props}
+        prefill={{
+          nonce: 1,
+          text: '同意这个方案',
+          priority: 'high',
+          target: 'dispatch-abcdef123456',
+          threadId,
+          parentMessageId
+        }}
+      />
+    );
+
+    await waitFor(() => expect(input).toHaveValue('同意这个方案'));
+    expect(screen.getByTestId('composer-priority')).toHaveValue('high');
+    expect(screen.getByTestId('composer-target')).toHaveValue('dispatch-abcdef123456');
+
+    const context = screen.getByTestId('composer-reply-context');
+    expect(context).toHaveAttribute('role', 'group');
+    expect(context).toHaveTextContent('回复消息');
+    expect(context).toHaveTextContent('线程');
+    expect(screen.getByTestId('composer-reply-parent')).toHaveAttribute('title', parentMessageId);
+    expect(screen.getByTestId('composer-reply-parent').textContent).toContain('…');
+    expect(screen.getByTestId('composer-reply-parent').textContent).not.toBe(parentMessageId);
+    expect(screen.getByTestId('composer-reply-thread')).toHaveAttribute('title', threadId);
+    expect(screen.getByTestId('composer-reply-thread').textContent).toContain('…');
+  });
+
+  it('空 prefill.text 保留草稿，非法目标与优先级不覆盖当前选择', async () => {
+    const { props, rerender } = setup();
+    const input = screen.getByTestId('composer-input');
+    const target = screen.getByTestId('composer-target');
+    const priority = screen.getByTestId('composer-priority');
+
+    fireEvent.change(input, { target: { value: '已有草稿' } });
+    fireEvent.change(target, { target: { value: 'dispatch-abcdef123456' } });
+    fireEvent.change(priority, { target: { value: 'low' } });
+
+    rerender(
+      <Composer
+        {...props}
+        prefill={{
+          nonce: 2,
+          text: '   ',
+          target: 'missing-dispatch',
+          priority: 'bogus' as MessagePriority,
+          threadId: 'thr-1',
+          parentMessageId: 'qmsg-1'
+        }}
+      />
+    );
+
+    await waitFor(() => expect(screen.getByTestId('composer-reply-context')).toBeInTheDocument());
+    expect(input).toHaveValue('已有草稿');
+    expect(target).toHaveValue('dispatch-abcdef123456');
+    expect(priority).toHaveValue('low');
+  });
+
+  it('prefill nonce 变化时应用新预填，不因同 nonce 重渲染覆盖用户编辑', async () => {
+    const { props, rerender } = setup();
+    const input = screen.getByTestId('composer-input');
+    const firstPrefill = {
+      nonce: 10,
+      text: '第一次预填',
+      threadId: 'thr-one',
+      parentMessageId: 'parent-one'
+    };
+
+    rerender(<Composer {...props} prefill={firstPrefill} />);
+    await waitFor(() => expect(input).toHaveValue('第一次预填'));
+
+    fireEvent.change(input, { target: { value: '用户继续编辑' } });
+    rerender(<Composer {...props} prefill={{ ...firstPrefill }} />);
+    expect(input).toHaveValue('用户继续编辑');
+    expect(screen.getByTestId('composer-reply-parent')).toHaveAttribute('title', 'parent-one');
+
+    rerender(
+      <Composer
+        {...props}
+        prefill={{
+          ...firstPrefill,
+          nonce: 11,
+          text: '第二次预填',
+          threadId: 'thr-two',
+          parentMessageId: 'parent-two'
+        }}
+      />
+    );
+    await waitFor(() => expect(input).toHaveValue('第二次预填'));
+    expect(screen.getByTestId('composer-reply-thread')).toHaveAttribute('title', 'thr-two');
+    expect(screen.getByTestId('composer-reply-parent')).toHaveAttribute('title', 'parent-two');
+  });
+
+  it('手动切换目标、优先级与模式后发送仍携带 threadId 和 parentMessageId', async () => {
+    const { onSend } = setup({
+      prefill: {
+        nonce: 1,
+        text: '按这个方向继续',
+        threadId: 'thr-reply',
+        parentMessageId: 'qmsg-parent'
+      }
+    });
+    await waitFor(() => expect(screen.getByTestId('composer-reply-context')).toBeInTheDocument());
+
+    fireEvent.change(screen.getByTestId('composer-target'), {
+      target: { value: 'dispatch-abcdef123456' }
+    });
+    fireEvent.change(screen.getByTestId('composer-priority'), { target: { value: 'urgent' } });
+    fireEvent.click(screen.getByRole('button', { name: '排队' }));
+    expect(screen.getByTestId('composer-reply-context')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalledWith({
+        text: '按这个方向继续',
+        target: 'dispatch-abcdef123456',
+        mode: 'queue',
+        priority: 'urgent',
+        threadId: 'thr-reply',
+        parentMessageId: 'qmsg-parent'
+      });
+    });
+  });
+
+  it('清除回复上下文后保留输入、通知父组件并从发送 payload 移除上下文字段', async () => {
+    const onClearPrefill = vi.fn();
+    const { onSend } = setup({
+      prefill: {
+        nonce: 1,
+        text: '继续处理',
+        threadId: 'thr-clear',
+        parentMessageId: 'qmsg-clear'
+      },
+      onClearPrefill
+    });
+    await waitFor(() => expect(screen.getByTestId('composer-reply-context')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: '清除回复上下文' }));
+
+    expect(screen.queryByTestId('composer-reply-context')).not.toBeInTheDocument();
+    expect(onClearPrefill).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('composer-input')).toHaveValue('继续处理');
+    expect(screen.getByTestId('composer-input')).toHaveFocus();
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalledWith({
+        text: '继续处理',
+        target: 'coordinator',
+        mode: 'immediate',
+        priority: 'normal'
+      });
+    });
+    expect(onSend.mock.calls[0][0]).not.toHaveProperty('threadId');
+    expect(onSend.mock.calls[0][0]).not.toHaveProperty('parentMessageId');
+  });
+
+  it('发送成功后清除回复上下文并调用 onClearPrefill，保留优先级', async () => {
+    const onClearPrefill = vi.fn();
+    const { onSend } = setup({
+      prefill: {
+        nonce: 1,
+        text: '成功回复',
+        priority: 'high',
+        threadId: 'thr-success',
+        parentMessageId: 'qmsg-success'
+      },
+      onClearPrefill
+    });
+    await waitFor(() => expect(screen.getByTestId('composer-reply-context')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => expect(onClearPrefill).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.queryByTestId('composer-reply-context')).not.toBeInTheDocument()
+    );
+    expect(screen.getByTestId('composer-input')).toHaveValue('');
+    expect(screen.getByTestId('composer-priority')).toHaveValue('high');
+    expect(onSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        threadId: 'thr-success',
+        parentMessageId: 'qmsg-success'
+      })
+    );
+  });
+
+  it('发送失败保留回复上下文、草稿与优先级，且不调用 onClearPrefill', async () => {
+    const onSend = vi
+      .fn(async (_input: ComposerSendInput) => undefined)
+      .mockRejectedValueOnce(new Error('发送失败'));
+    const onClearPrefill = vi.fn();
+    setup({
+      onSend,
+      onClearPrefill,
+      prefill: {
+        nonce: 1,
+        text: '失败后重试',
+        priority: 'urgent',
+        target: 'dispatch-abcdef123456',
+        threadId: 'thr-fail',
+        parentMessageId: 'qmsg-fail'
+      }
+    });
+    await waitFor(() => expect(screen.getByTestId('composer-reply-context')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => expect(screen.getByTestId('composer-send')).toHaveTextContent('发送'));
+    expect(screen.getByTestId('composer-reply-context')).toBeInTheDocument();
+    expect(screen.getByTestId('composer-input')).toHaveValue('失败后重试');
+    expect(screen.getByTestId('composer-priority')).toHaveValue('urgent');
+    expect(screen.getByTestId('composer-target')).toHaveValue('dispatch-abcdef123456');
+    expect(onClearPrefill).not.toHaveBeenCalled();
+  });
+
+  it('切换 Run 后清除回复上下文，避免旧线程带入新运行', async () => {
+    const { props, rerender } = setup({
+      prefill: {
+        nonce: 1,
+        text: '旧运行回复',
+        threadId: 'thr-old',
+        parentMessageId: 'qmsg-old'
+      }
+    });
+    await waitFor(() => expect(screen.getByTestId('composer-reply-context')).toBeInTheDocument());
+
+    rerender(<Composer {...props} transcript={makeTranscript({ run: { id: 'run-2' } })} />);
+
+    await waitFor(() =>
+      expect(screen.queryByTestId('composer-reply-context')).not.toBeInTheDocument()
+    );
+    expect(screen.getByTestId('composer-priority')).toHaveValue('normal');
+  });
+
+  it('父组件清空 prefill 后同步移除回复上下文', async () => {
+    const { props, rerender } = setup({
+      prefill: {
+        nonce: 1,
+        threadId: 'thr-parent-clear',
+        parentMessageId: 'qmsg-parent-clear'
+      }
+    });
+    await waitFor(() => expect(screen.getByTestId('composer-reply-context')).toBeInTheDocument());
+
+    rerender(<Composer {...props} prefill={null} />);
+
+    await waitFor(() =>
+      expect(screen.queryByTestId('composer-reply-context')).not.toBeInTheDocument()
+    );
+  });
+});

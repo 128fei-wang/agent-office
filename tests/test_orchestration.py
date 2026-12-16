@@ -1116,6 +1116,10 @@ class OrchestrationStoreTest(unittest.TestCase):
         })
         other_task = self.store.add_task(other["id"], {"title": "Other"})
         other_dispatch = self.store.create_dispatch(other_task["id"])
+        other_dispatch = self.store.attach_code_run(other_dispatch["id"], {
+            "id": "cr-other-run", "branch": "ao/reviewer",
+            "worktree": "/tmp/reviewer",
+        })
         other_task_2 = self.store.add_task(run["id"], {"title": "Cross-run"})
         with self.assertRaises(orchestration.OrchestrationError) as raised:
             self.store.create_dispatch(other_task_2["id"], {
@@ -1836,6 +1840,694 @@ class OrchestrationStoreTest(unittest.TestCase):
         self.assertEqual(message["text"], instruction)
         self.assertEqual(message["providerId"], "claude")
         self.assertEqual(message["handoffTokenBudget"], 512)
+
+    def test_host_placement_defaults_inheritance_and_retry(self):
+        local_run = self.store.create_run({
+            "objective": "local default",
+            "workspaceId": "ws-1",
+            "agentCmd": "printf worker",
+        })
+        local_task = self.store.add_task(local_run["id"], {"title": "Local"})
+        local = self.store.create_dispatch(local_task["id"])
+        self.assertEqual(local["environment"], "local")
+        self.assertEqual(local["hostId"], "local")
+        self.assertEqual(local["transport"], "local")
+
+        remote_run = self.store.create_run({
+            "objective": "remote default",
+            "workspaceId": "ws-1",
+            "agentCmd": "printf worker",
+            "environment": "build",
+            "hostId": "host-build",
+            "transport": "lan",
+        })
+        first_task = self.store.add_task(
+            remote_run["id"], {"title": "Inherits build host"})
+        inherited = self.store.create_dispatch(first_task["id"])
+        self.assertEqual(inherited["environment"], "build")
+        self.assertEqual(inherited["hostId"], "host-build")
+        self.assertEqual(inherited["transport"], "lan")
+        self.store.settle_dispatch(inherited["id"], "failed", {"id": "cr-x"})
+        retried = self.store.retry_dispatch(inherited["id"], {
+            "environment": "staging",
+            "on": "host-staging",
+            "transport": "tailscale",
+        })
+        self.assertEqual(retried["environment"], "staging")
+        self.assertEqual(retried["hostId"], "host-staging")
+        self.assertEqual(retried["transport"], "tailscale")
+        self.assertEqual(retried["retryOf"], inherited["id"])
+
+        second_task = self.store.add_task(
+            remote_run["id"], {"title": "Explicit placement override"})
+        explicit = self.store.create_dispatch(second_task["id"], {
+            "environment": "test",
+            "hostId": "host-test",
+            "transport": "lan",
+        })
+        self.assertEqual(explicit["environment"], "test")
+        self.assertEqual(explicit["hostId"], "host-test")
+
+    def test_host_project_setup_and_remote_sync_metadata(self):
+        run = self.store.create_run({
+            "objective": "remote sync",
+            "workspaceId": "ws-remote",
+            "agentCmd": "printf worker",
+            "environment": "build",
+            "hostId": "host-build",
+            "transport": "lan",
+        })
+        task = self.store.add_task(run["id"], {"title": "Remote"})
+        dispatch = self.store.create_dispatch(task["id"])
+        configured = self.store.configure_dispatch_host(
+            dispatch["id"], "host-build", "build", "lan",
+            {"command": "printf setup", "mode": "run"})
+        self.assertTrue(configured["hostSetupApplied"])
+        self.assertEqual(configured["setupCommand"], "printf setup")
+        self.assertEqual(configured["setupStatus"], "pending")
+
+        explicit_task = self.store.add_task(run["id"], {
+            "title": "Explicit setup",
+        })
+        explicit = self.store.create_dispatch(explicit_task["id"], {
+            "setupCommand": "printf explicit",
+            "setupMode": "run",
+        })
+        kept = self.store.configure_dispatch_host(
+            explicit["id"], "host-build", "build", "lan",
+            {"command": "printf host-setup", "mode": "run"})
+        self.assertFalse(kept["hostSetupApplied"])
+        self.assertEqual(kept["setupCommand"], "printf explicit")
+
+        attached = self.store.attach_remote_run(dispatch["id"], {
+            "remoteHostId": "host-build",
+            "remoteJobId": "disp-remote-job",
+            "remoteRunId": "run-remote",
+            "remoteTaskId": "otask-remote",
+            "status": "running",
+        })
+        self.assertEqual(attached["status"], "running")
+        self.assertEqual(attached["remoteJobId"], "disp-remote-job")
+        synced = self.store.sync_remote_dispatch(dispatch["id"], {
+            "remoteStatus": "running",
+            "remoteCodeRunId": "cr-remote",
+            "remoteEvents": [{"kind": "text", "text": "remote output"}],
+            "remoteOutputTail": "remote output",
+            "setupStatus": "succeeded",
+            "setupExecuted": True,
+        })
+        self.assertEqual(synced["remoteCodeRunId"], "cr-remote")
+        self.assertEqual(synced["setupStatus"], "succeeded")
+        self.assertTrue(synced["setupExecuted"])
+        self.assertEqual(synced["remoteEvents"][0]["text"], "remote output")
+        self.assertNotIn("token", synced)
+
+        failed = self.store.mark_remote_failure(
+            dispatch["id"], "remote unreachable", code="remote_host_unreachable",
+            stage="remote_transport", retryable=True,
+            automatic_retry=False)
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["failedStage"], "remote_transport")
+        self.assertEqual(failed["errorDetails"]["code"],
+                         "remote_host_unreachable")
+        self.assertTrue(failed["errorDetails"]["retryable"])
+        self.assertFalse(failed["errorDetails"]["automaticRetry"])
+        self.assertEqual(failed["errorDetails"]["retryPolicy"], "manual_only")
+
+    def test_multirun_binding_persistence_and_message_isolation(self):
+        first = self.store.create_run({
+            "objective": "First run", "workspaceId": "ws-1",
+            "coordinatorCmd": "true", "agentCmd": "printf worker",
+        })
+        second = self.store.create_run({
+            "objective": "Second run", "workspaceId": "ws-1",
+            "coordinatorCmd": "true", "agentCmd": "printf worker",
+        })
+        self.store.bind_run(first["id"], ["token:multi"], "planner")
+        self.store.bind_run(second["id"], ["token:multi"], "planner")
+        reloaded = orchestration.OrchestrationStore(self.store.path)
+        self.assertEqual(
+            reloaded.current_run(["token:multi"])["id"], second["id"])
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            reloaded.bind_run("run-missing", ["token:multi"])
+        self.assertEqual(raised.exception.code, "not_found")
+
+        msg_a = reloaded.enqueue_message(first["id"], {
+            "target": "coordinator", "text": "only first",
+            "mode": "queue", "priority": "high",
+        })
+        msg_b = reloaded.enqueue_message(second["id"], {
+            "target": "coordinator", "text": "only second",
+            "mode": "queue", "priority": "urgent",
+        })
+        note_a = reloaded.add_message(first["id"], {
+            "type": "note", "subject": "A", "body": "alpha",
+        })
+        note_b = reloaded.add_message(second["id"], {
+            "type": "note", "subject": "B", "body": "beta",
+        })
+        self.assertEqual(
+            [row["id"] for row in reloaded.list_queue(first["id"])],
+            [msg_a["id"]])
+        self.assertEqual(
+            [row["id"] for row in reloaded.list_queue(second["id"])],
+            [msg_b["id"]])
+        first_messages = reloaded.list_messages(first["id"])
+        second_messages = reloaded.list_messages(second["id"])
+        self.assertIn(note_a["id"], [row["id"] for row in first_messages])
+        self.assertNotIn(note_b["id"], [row["id"] for row in first_messages])
+        self.assertIn(note_b["id"], [row["id"] for row in second_messages])
+        self.assertNotIn(note_a["id"], [row["id"] for row in second_messages])
+        self.assertTrue(all(
+            row["runId"] == first["id"] for row in first_messages))
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            reloaded.enqueue_message(second["id"], {
+                "target": "coordinator", "text": "cross-run reply",
+                "parentMessageId": msg_a["id"], "mode": "queue",
+            })
+        self.assertEqual(raised.exception.code, "parent_not_found")
+
+        marked = reloaded.mark_messages_read(
+            first["id"], all_messages=True, actor="planner")
+        self.assertEqual(marked["unreadCount"], 0)
+        self.assertEqual(
+            reloaded.unread_counts(second["id"])["unreadCount"], 1)
+        self.assertEqual(
+            reloaded.get_queue_message(second["id"], msg_b["id"])["read"],
+            False)
+        self.assertEqual(
+            reloaded.snapshot(first["id"])["queue"][0]["id"], msg_a["id"])
+        self.assertNotIn(
+            msg_b["id"],
+            [row["id"] for row in reloaded.snapshot(first["id"])["queue"]])
+
+        reloaded.remove_run(second["id"], "planner")
+        active = reloaded.list_runs()
+        self.assertNotIn(second["id"], [row["id"] for row in active])
+        self.assertIsNone(reloaded.current_run(["token:multi"]))
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            reloaded.bind_run(second["id"], ["token:multi"])
+        self.assertEqual(
+            (raised.exception.code, raised.exception.status),
+            ("run_removed", 404))
+        archived = reloaded.list_runs(include_removed=True)
+        self.assertIn(second["id"], [row["id"] for row in archived])
+
+    def test_routed_broadcasts_targets_are_live_scoped_and_deterministic(self):
+        other = self.store.create_run({
+            "objective": "Other run", "workspaceId": "ws-1",
+            "agentCmd": "printf other", "agentName": "reviewer",
+        })
+        other_task = self.store.add_task(other["id"], {"title": "Other"})
+        other_dispatch = self.store.create_dispatch(other_task["id"])
+
+        run = self.store.create_run({
+            "objective": "Routed run", "workspaceId": "ws-1",
+            "agentCmd": "printf worker", "agentName": "worker",
+            "concurrency": 4,
+        })
+
+        def dispatch(title, agent, branch="", worktree=""):
+            task = self.store.add_task(run["id"], {"title": title})
+            row = self.store.create_dispatch(
+                task["id"], {"agentName": agent})
+            if branch or worktree:
+                self.store.attach_code_run(row["id"], {
+                    "id": "cr-" + row["id"], "branch": branch,
+                    "worktree": worktree,
+                })
+            return task, self.store.public_dispatch(
+                self.store._dispatch(row["id"]))
+
+        _, running = dispatch(
+            "running", "reviewer", "ao/reviewer", "/tmp/reviewer")
+        idle_task, idle = dispatch("idle", "reviewer")
+        self.store.attach_code_run(idle["id"], {
+            "id": "cr-idle", "branch": "ao/idle",
+            "worktree": "/tmp/idle",
+        })
+        self.store.create_gate(idle_task["id"], {"question": "Need input?"})
+        _, other_agent = dispatch(
+            "other", "builder", "ao/builder", "/tmp/builder")
+        _, completed = dispatch(
+            "completed", "reviewer", "ao/reviewer", "/tmp/reviewer")
+        self.store.settle_dispatch(completed["id"], "completed", {
+            "id": "cr-completed", "diff": "x", "claim": {"summary": "done"},
+        })
+        _, failed = dispatch("failed", "reviewer", "ao/failed", "/tmp/failed")
+        self.store.settle_dispatch(failed["id"], "failed", {
+            "id": "cr-failed", "error": "boom",
+        })
+        _, stopped = dispatch("stopped", "reviewer", "ao/stopped", "/tmp/stopped")
+        self.store.settle_dispatch(stopped["id"], "stopped", {
+            "id": "cr-stopped", "error": "stopped",
+        })
+        _, released = dispatch(
+            "released", "reviewer", "ao/released", "/tmp/released")
+        raw_released = self.store._dispatch(released["id"])
+        raw_released["released"] = True
+        raw_released["releasedAt"] = "2026-12-15T00:00:00Z"
+        self.store._save()
+
+        expected_live = [running["id"], idle["id"], other_agent["id"]]
+        all_route = self.store.resolve_message_route(run["id"], "@all")
+        self.assertEqual(all_route["targetIds"], expected_live)
+        self.assertEqual(
+            set(all_route["excludedTargetIds"]),
+            {completed["id"], failed["id"], stopped["id"], released["id"]})
+
+        idle_route = self.store.resolve_message_route(run["id"], "@idle")
+        self.assertEqual(idle_route["targetIds"], [idle["id"]])
+        agent_route = self.store.resolve_message_route(
+            run["id"], "@agent:reviewer")
+        self.assertEqual(
+            agent_route["targetIds"], [running["id"], idle["id"]])
+        branch_route = self.store.resolve_message_route(
+            run["id"], "@worktree:ao/reviewer")
+        self.assertEqual(branch_route["targetIds"], [running["id"]])
+        path_route = self.store.resolve_message_route(
+            run["id"], {"kind": "worktree", "path": "/tmp/reviewer/"})
+        self.assertEqual(path_route["targetIds"], [running["id"]])
+        explicit_agent = self.store.resolve_message_route(
+            run["id"], {"kind": "agent", "name": "reviewer"})
+        self.assertEqual(
+            explicit_agent["targetIds"], [running["id"], idle["id"]])
+        self.assertNotIn(
+            other_dispatch["id"], agent_route["targetIds"])
+        self.assertNotIn(
+            other_dispatch["id"], branch_route["targetIds"])
+        self.assertNotIn(
+            other_dispatch["id"], all_route["targetIds"])
+
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.resolve_message_route(
+                run["id"], "@agent:missing", require_match=True)
+        self.assertEqual(raised.exception.code, "route_no_match")
+        self.assertEqual(raised.exception.status, 404)
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.resolve_message_route(run["id"], "@nobody")
+        self.assertEqual(raised.exception.code, "bad_route")
+
+        batch = self.store.enqueue_routed_messages(run["id"], {
+            "route": "@agent:reviewer", "text": "fan out",
+            "mode": "queue", "priority": "high",
+            "requestId": "routed-replay",
+        })
+        self.assertEqual(
+            [row["target"] for row in batch["messages"]],
+            [running["id"], idle["id"]])
+        self.assertEqual(
+            [row["order"] for row in batch["messages"]], [1, 2])
+        self.assertTrue(batch["broadcastId"])
+        self.assertTrue(all(
+            row["priority"] == "high" and
+            row["threadId"] == batch["messages"][0]["threadId"]
+            for row in batch["messages"]))
+        replay = self.store.enqueue_routed_messages(run["id"], {
+            "route": "@agent:reviewer", "text": "fan out",
+            "mode": "queue", "priority": "high",
+            "requestId": "routed-replay",
+        })
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(
+            [row["id"] for row in replay["messages"]],
+            [row["id"] for row in batch["messages"]])
+        self.assertEqual(len(self.store.list_queue(run["id"])), 2)
+
+        everyone = self.store.enqueue_routed_messages(run["id"], {
+            "target": "@all", "text": "live only", "mode": "queue",
+        })
+        self.assertEqual(
+            [row["target"] for row in everyone["messages"]], expected_live)
+        queued_targets = {
+            row["target"] for row in self.store.list_queue(run["id"])}
+        self.assertNotIn(completed["id"], queued_targets)
+        self.assertNotIn(failed["id"], queued_targets)
+        self.assertNotIn(stopped["id"], queued_targets)
+        self.assertNotIn(released["id"], queued_targets)
+        self.assertNotIn(other_dispatch["id"], queued_targets)
+
+    def test_priority_thread_unread_and_queue_compatibility(self):
+        run = self.store.create_run({
+            "objective": "Priority mailbox", "workspaceId": "ws-1",
+            "coordinatorCmd": "true", "agentCmd": "printf worker",
+        })
+        low = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "text": "low", "mode": "queue",
+            "priority": "low",
+        })
+        normal = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "text": "normal", "mode": "queue",
+            "priority": "normal",
+        })
+        high = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "text": "high", "mode": "queue",
+            "priority": "high",
+        })
+        urgent = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "text": "urgent", "mode": "queue",
+            "priority": "urgent",
+        })
+        urgent_two = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "text": "urgent two", "mode": "queue",
+            "priority": "urgent",
+        })
+        ordered = self.store.list_queue(run["id"], target="coordinator")
+        self.assertEqual(
+            [row["id"] for row in ordered],
+            [urgent["id"], urgent_two["id"], high["id"],
+             normal["id"], low["id"]])
+        self.assertEqual(
+            [row["id"] for row in self.store.pending_queue_messages(
+                run["id"], priority=True)],
+            [row["id"] for row in ordered])
+        self.assertEqual(
+            [event.get("messageId")
+             for event in self.store.pending_coordinator_events(run["id"])],
+            [row["id"] for row in ordered])
+
+        reply = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "text": "reply",
+            "parentMessageId": low["id"], "mode": "queue",
+        })
+        self.assertEqual(reply["threadId"], low["threadId"])
+        self.assertEqual(reply["parentMessageId"], low["id"])
+        explicit = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "text": "thread root",
+            "threadId": "thread-custom", "mode": "queue",
+        })
+        child = self.store.enqueue_message(run["id"], {
+            "target": "coordinator", "text": "thread child",
+            "parentMessageId": explicit["id"], "mode": "queue",
+        })
+        self.assertEqual(child["threadId"], "thread-custom")
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.enqueue_message(run["id"], {
+                "target": "coordinator", "text": "wrong thread",
+                "parentMessageId": explicit["id"],
+                "threadId": "thread-other", "mode": "queue",
+            })
+        self.assertEqual(raised.exception.code, "thread_mismatch")
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.enqueue_message(run["id"], {
+                "target": "coordinator", "text": "bad priority",
+                "priority": "critical", "mode": "queue",
+            })
+        self.assertEqual(raised.exception.code, "bad_priority")
+
+        before = self.store.unread_counts(run["id"])
+        self.assertEqual(before["unreadCount"], 8)
+        mailbox = self.store.list_mailbox(
+            run["id"], thread_id="thread-custom")
+        self.assertEqual(
+            [row["id"] for row in mailbox["messages"]],
+            [explicit["id"], child["id"]])
+        marked_one = self.store.mark_messages_read(
+            run["id"], message_id=low["id"], actor="planner")
+        self.assertEqual(marked_one["updated"], 1)
+        self.assertEqual(marked_one["unreadCount"], 7)
+        marked_thread = self.store.mark_messages_read(
+            run["id"], thread_id="thread-custom", actor="planner")
+        self.assertEqual(marked_thread["updated"], 2)
+        self.assertEqual(marked_thread["unreadCount"], 5)
+        marked_all = self.store.mark_messages_read(
+            run["id"], all_messages=True, actor="planner")
+        self.assertEqual(marked_all["unreadCount"], 0)
+        # Five queued mailbox messages and the legacy "Run created" note.
+        self.assertEqual(len(marked_all["messageIds"]), 6)
+
+        reloaded = orchestration.OrchestrationStore(self.store.path)
+        rows = reloaded.list_queue(run["id"], target="coordinator")
+        self.assertEqual(
+            [row["priority"] for row in rows],
+            ["urgent", "urgent", "high", "normal", "normal", "normal",
+             "normal", "low"])
+        self.assertTrue(all(row["read"] and row["readAt"] for row in rows))
+        self.assertEqual(reloaded.unread_counts(run["id"])["unreadCount"], 0)
+        delivered = reloaded.begin_queue_delivery(run["id"], urgent["id"])
+        self.assertEqual(delivered["status"], "delivering")
+        finished = reloaded.complete_queue_delivery(
+            run["id"], urgent["id"], action="coordinator_turn")
+        self.assertEqual(finished["status"], "delivered")
+
+    def test_auto_release_schedule_keep_open_due_and_continuation_guard(self):
+        run = self.store.create_run({
+            "objective": "auto release", "workspaceId": "ws-1",
+            "agentCmd": "printf worker", "autoReleaseSeconds": 60,
+        })
+        task = self.store.add_task(run["id"], {
+            "title": "Task policy",
+            "autoReleaseSeconds": 5,
+        })
+        dispatch = self.store.create_dispatch(task["id"])
+        self.assertEqual(dispatch["autoReleaseSeconds"], 5)
+        self.assertEqual(dispatch["autoReleaseSource"],
+                         "task:autoReleaseSeconds")
+        self.assertEqual(dispatch["autoReleaseAt"], "")
+        self.assertEqual(
+            self.store.due_auto_release_candidates(now_epoch=10 ** 12), [])
+
+        settled = self.store.settle_dispatch(dispatch["id"], "completed", {
+            "id": "cr-release", "worktree": "/tmp/release",
+            "branch": "ao/release", "claim": {"summary": "done"},
+        })
+        self.assertEqual(settled["releaseState"], "scheduled")
+        self.assertTrue(settled["autoReleaseAt"])
+        due = orchestration._parse_utc_timestamp(
+            settled["autoReleaseAt"]).timestamp()
+        self.assertEqual(
+            self.store.due_auto_release_candidates(now_epoch=due - 1), [])
+        due_rows = self.store.due_auto_release_candidates(now_epoch=due + 1)
+        self.assertEqual([row["id"] for row in due_rows], [dispatch["id"]])
+
+        kept = self.store.configure_dispatch_lifecycle(
+            dispatch["id"], {"keepOpen": True}, actor="tester")
+        self.assertTrue(kept["keepOpen"])
+        self.assertEqual(kept["releaseState"], "retained")
+        self.assertEqual(kept["releaseRetainReason"], "keep_open")
+        self.assertEqual(kept["autoReleaseAt"], settled["autoReleaseAt"])
+        self.assertEqual(
+            self.store.due_auto_release_candidates(now_epoch=due + 3600), [])
+
+        resumed = self.store.configure_dispatch_lifecycle(
+            dispatch["id"], {"keepOpen": False}, actor="tester")
+        self.assertFalse(resumed["keepOpen"])
+        self.assertEqual(resumed["releaseState"], "scheduled")
+        self.assertEqual(
+            [row["id"] for row in self.store.due_auto_release_candidates(
+                now_epoch=due + 1)],
+            [dispatch["id"]])
+
+        released, already = self.store.mark_dispatch_released(
+            dispatch["id"], mode="manual", reason="cleanup",
+            actor="tester", proof={"confirmed": True},
+            worktree={
+                "state": "retained", "released": False,
+                "reason": "uncommitted_changes",
+            })
+        self.assertFalse(already)
+        self.assertTrue(released["released"])
+        self.assertEqual(released["releaseState"], "released")
+        self.assertEqual(released["worktreeState"], "retained")
+        self.assertEqual(released["worktreeRetainReason"],
+                         "uncommitted_changes")
+        self.assertTrue(released["lifecycle"]["destroyed"])
+        again, already_again = self.store.mark_dispatch_released(
+            dispatch["id"], mode="auto", reason="different")
+        self.assertTrue(already_again)
+        self.assertEqual(again["releasedAt"], released["releasedAt"])
+        self.assertEqual(again["releaseMode"], "manual")
+        self.assertEqual(
+            self.store.due_auto_release_candidates(now_epoch=due + 3600), [])
+
+        zero_task = self.store.add_task(run["id"], {
+            "title": "Disabled auto release", "autoReleaseSeconds": 0,
+        })
+        zero = self.store.create_dispatch(zero_task["id"])
+        zero = self.store.settle_dispatch(zero["id"], "failed", {})
+        self.assertEqual(zero["autoReleaseAt"], "")
+        self.assertEqual(zero["releaseState"], "retained")
+        self.assertEqual(zero["releaseRetainReason"],
+                         "auto_release_disabled")
+
+        absolute_task = self.store.add_task(run["id"], {
+            "title": "Absolute override",
+        })
+        absolute = self.store.create_dispatch(absolute_task["id"], {
+            "autoReleaseAt": "2000-01-01T00:00:00Z",
+        })
+        absolute = self.store.settle_dispatch(absolute["id"], "completed", {
+            "id": "cr-absolute",
+        })
+        self.assertEqual(absolute["autoReleaseAt"],
+                         "2000-01-01T00:00:00Z")
+        self.assertEqual(absolute["autoReleaseSource"],
+                         "dispatch:autoReleaseAt")
+        self.store.mark_dispatch_released(
+            absolute["id"], mode="auto", reason="due_absolute",
+            proof={"confirmed": True},
+            worktree={"state": "not_created", "released": False,
+                      "reason": "no_worktree"})
+
+        first_task = self.store.add_task(run["id"], {"title": "Continued"})
+        first = self.store.create_dispatch(first_task["id"], {
+            "autoReleaseSeconds": 1,
+        })
+        self.store.attach_code_run(first["id"], {
+            "id": "cr-first", "worktree": "/tmp/first",
+            "branch": "ao/first",
+        })
+        self.store.settle_dispatch(first["id"], "completed", {
+            "id": "cr-first", "worktree": "/tmp/first",
+            "branch": "ao/first",
+        })
+        follow_task = self.store.add_task(run["id"], {
+            "title": "Continuation",
+        })
+        self.store.create_dispatch(follow_task["id"], {
+            "continuedFromDispatchId": first["id"],
+            "autoReleaseSeconds": 1,
+        })
+        guarded = self.store.public_dispatch(
+            self.store._dispatch(first["id"]))
+        self.assertEqual(guarded["autoReleaseSeconds"], 0)
+        self.assertEqual(guarded["autoReleaseAt"], "")
+        self.assertEqual(guarded["releaseState"], "retained")
+        self.assertEqual(guarded["releaseRetainReason"], "continued")
+
+        retry_task = self.store.add_task(run["id"], {"title": "Retry cleanup"})
+        retry_dispatch = self.store.create_dispatch(retry_task["id"], {
+            "autoReleaseSeconds": 1,
+        })
+        retry_dispatch = self.store.settle_dispatch(
+            retry_dispatch["id"], "completed", {"id": "cr-retry"})
+        retry_due = orchestration._parse_utc_timestamp(
+            retry_dispatch["autoReleaseAt"]).timestamp()
+        failed_release = self.store.mark_dispatch_release_failed(
+            retry_dispatch["id"], "simulated remove failure",
+            code="worktree_remove_failed",
+            retry_after_epoch=retry_due + 60)
+        self.assertEqual(failed_release["releaseState"], "release_failed")
+        self.assertEqual(failed_release["autoReleaseError"],
+                         "simulated remove failure")
+        self.assertTrue(failed_release["autoReleaseRetryAt"])
+        self.assertEqual(
+            self.store.due_auto_release_candidates(
+                now_epoch=retry_due + 1), [])
+        self.assertEqual(
+            [row["id"] for row in self.store.due_auto_release_candidates(
+                now_epoch=retry_due + 61)],
+            [retry_dispatch["id"]])
+
+        reloaded = orchestration.OrchestrationStore(self.store.path)
+        persisted = reloaded.public_dispatch(
+            reloaded._dispatch(dispatch["id"]))
+        self.assertEqual(persisted["releasedAt"], released["releasedAt"])
+        self.assertEqual(persisted["releaseReason"], "cleanup")
+        self.assertEqual(persisted["worktreeRetainReason"],
+                         "uncommitted_changes")
+        self.assertEqual(persisted["autoReleaseAt"],
+                         settled["autoReleaseAt"])
+
+    def test_abandon_release_and_remote_metadata_persist_across_reload(self):
+        run = self.store.create_run({
+            "objective": "remote lifecycle", "workspaceId": "ws-1",
+            "agentCmd": "printf worker",
+        })
+        task = self.store.add_task(run["id"], {"title": "Remote"})
+        dispatch = self.store.create_dispatch(task["id"], {
+            "autoReleaseSeconds": 30,
+            "environment": "gpu-box",
+            "hostId": "host-1",
+            "on": "gpu-box",
+        })
+        self.store.attach_remote_run(dispatch["id"], {
+            "remoteHostId": "host-1", "remoteJobId": "job-1",
+            "remoteRunId": "remote-run-1", "remoteTaskId": "remote-task-1",
+            "status": "running",
+        })
+        self.store.sync_remote_dispatch(dispatch["id"], {
+            "remoteCodeRunId": "remote-cr-1",
+            "remoteCodeRun": {"id": "remote-cr-1", "status": "running"},
+            "remoteStatus": "running",
+        })
+        settled = self.store.settle_dispatch(
+            dispatch["id"], "completed", {
+                "id": "", "remoteCodeRunId": "remote-cr-1",
+                "worktree": "/remote/worktree", "branch": "ao/remote",
+                "remoteCodeRun": {"id": "remote-cr-1", "status": "done"},
+            })
+        self.assertEqual(settled["remoteHostId"], "host-1")
+        self.assertEqual(settled["remoteJobId"], "job-1")
+        self.assertEqual(settled["remoteRunId"], "remote-run-1")
+        self.assertEqual(settled["releaseState"], "scheduled")
+
+        configured = self.store.configure_dispatch_lifecycle(
+            dispatch["id"], {
+                "keepOpen": True,
+                "autoReleaseAt": "2030-01-01T00:00:00Z",
+            }, actor="operator")
+        self.assertEqual(configured["autoReleaseAt"],
+                         "2030-01-01T00:00:00Z")
+        self.assertEqual(configured["remoteJobId"], "job-1")
+        abandoned, first_abandon = self.store.abandon_dispatch(
+            dispatch["id"], reason="handoff", actor="operator")
+        self.assertFalse(first_abandon)
+        self.assertTrue(abandoned["abandoned"])
+        self.assertTrue(abandoned["fenced"])
+        self.assertEqual(abandoned["status"], "completed")
+        self.assertEqual(abandoned["releasedAt"], "")
+        abandoned_again, second_abandon = self.store.abandon_dispatch(
+            dispatch["id"], reason="ignored")
+        self.assertTrue(second_abandon)
+        self.assertEqual(abandoned_again["abandonReason"], "handoff")
+
+        released, already = self.store.mark_dispatch_released(
+            dispatch["id"], mode="auto", reason="auto_release",
+            actor="auto-release", proof={
+                "confirmed": True, "liveness": {"state": "exited"},
+            }, worktree={
+                "state": "remote", "released": False,
+                "reason": "remote_worktree_unmanaged",
+            })
+        self.assertFalse(already)
+        self.assertEqual(released["remoteHostId"], "host-1")
+        self.assertEqual(released["remoteJobId"], "job-1")
+        self.assertEqual(released["remoteCodeRunId"], "remote-cr-1")
+        self.assertEqual(released["worktreeState"], "remote")
+        self.assertEqual(released["worktreeRetainReason"],
+                         "remote_worktree_unmanaged")
+
+        reloaded = orchestration.OrchestrationStore(self.store.path)
+        persisted = reloaded.public_dispatch(
+            reloaded._dispatch(dispatch["id"]))
+        self.assertEqual(persisted["remoteHostId"], "host-1")
+        self.assertEqual(persisted["remoteJobId"], "job-1")
+        self.assertEqual(persisted["autoReleaseAt"],
+                         "2030-01-01T00:00:00Z")
+        self.assertTrue(persisted["keepOpen"])
+        self.assertTrue(persisted["abandoned"])
+        self.assertTrue(persisted["released"])
+        self.assertEqual(persisted["worktreeState"], "remote")
+
+        bad_task = self.store.add_task(run["id"], {"title": "Bad policy"})
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.create_dispatch(bad_task["id"], {
+                "autoReleaseSeconds": -1,
+            })
+        self.assertEqual(raised.exception.code, "bad_auto_release_seconds")
+        with self.assertRaises(orchestration.OrchestrationError) as raised:
+            self.store.create_dispatch(bad_task["id"], {
+                "autoReleaseAt": "not-a-time",
+            })
+        self.assertEqual(raised.exception.code, "bad_auto_release_at")
+        updated = self.store.update_task(bad_task["id"], {
+            "autoReleaseSeconds": 9,
+            "autoReleaseAt": "2031-02-03T04:05:06Z",
+        })
+        self.assertEqual(updated["autoReleaseSeconds"], 9)
+        self.assertEqual(updated["autoReleaseAt"],
+                         "2031-02-03T04:05:06Z")
 
 
 if __name__ == "__main__":

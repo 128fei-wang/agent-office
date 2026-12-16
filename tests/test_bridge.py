@@ -453,8 +453,8 @@ class BridgeTest(unittest.TestCase):
         for command in ("send", "queue-list", "queue-edit",
                         "queue-cancel", "queue-send-now", "start-group",
                         "agent-list", "workspace-list", "workspace-add",
-                        "run-update", "handoff-list", "handoff-show",
-                        "history-search"):
+                        "run-update", "mailbox", "mark-read", "inbox",
+                        "handoff-list", "handoff-show", "history-search"):
             self.assertIn(command, root.stdout)
         send_help = subprocess.run(
             [sys.executable, "-I", str(cli), "send", "--help"],
@@ -463,7 +463,8 @@ class BridgeTest(unittest.TestCase):
         for needle in ("--mode {queue,immediate,interrupt}",
                        "--interrupt", "--target", "legacy alias",
                        "--provider", "--model", "--effort",
-                       "--handoff-token-budget"):
+                       "--handoff-token-budget", "--route", "--priority",
+                       "--thread", "--parent"):
             self.assertIn(needle, send_help.stdout)
         for command in ("queue-list", "queue-edit",
                         "queue-cancel", "queue-send-now"):
@@ -495,7 +496,9 @@ class BridgeTest(unittest.TestCase):
                        "--worktree-mode", "--worktree", "--branch",
                        "--reuse-worktree", "--reuse-from-dispatch",
                        "--reuse-from-code-run", "--parent-dispatch",
-                       "--readiness-command", "--readiness-timeout"):
+                       "--readiness-command", "--readiness-timeout",
+                       "--keep-open", "--auto-release-at",
+                       "--auto-release-seconds"):
             self.assertIn(needle, dispatch_help.stdout)
         group_help = subprocess.run(
             [sys.executable, "-I", str(cli), "start-group", "--help"],
@@ -511,8 +514,18 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(task_help.returncode, 0, task_help.stderr)
         for needle in ("--model", "--effort", "--base-branch",
                        "--setup-command", "--setup-mode",
-                       "--readiness-command", "--readiness-timeout"):
+                       "--readiness-command", "--readiness-timeout",
+                       "--auto-release-at", "--auto-release-seconds"):
             self.assertIn(needle, task_help.stdout)
+        for command in ("worker-release", "release",
+                        "worker-abandon", "abandon",
+                        "worker-keep-open", "keep-open",
+                        "worker-list", "resources"):
+            help_result = subprocess.run(
+                [sys.executable, "-I", str(cli), command, "--help"],
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(help_result.returncode, 0, help_result.stderr)
+            self.assertIn("usage:", help_result.stdout)
 
     def test_orchctl_parent_run_history_removed_and_from_audit(self):
         cli = str(ROOT / "scripts" / "orchctl.py")
@@ -1451,6 +1464,435 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(snap["dispatches"][0]["status"], "stopped")
         self.assertTrue(any("stopped proof=" in (m.get("body") or "")
                             for m in snap["messages"]))
+
+    def wait_resource_row(self, run_id, dispatch_id, predicate, timeout=15):
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            status, data = self.coordinator_request(run_id, "worker-list", {})
+            self.assertEqual(status, 200, data)
+            last = next(
+                (row for row in data.get("dispatches") or []
+                 if row.get("id") == dispatch_id), None)
+            if last and predicate(last, data):
+                return last, data
+            time.sleep(0.25)
+        self.fail("resource condition not reached: %r" % (last,))
+
+    def test_orchestration_resource_auto_release_keep_open_and_dirty_guard(self):
+        repo = self.make_code_repo("orch-resource-auto", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Resource Auto",
+        })
+        self.assertEqual(status, 201, workspace)
+        status, created = self.request("/orchestration/runs", "POST", {
+            "objective": "resource auto release lifecycle",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "true",
+            "coordinatorAgent": "fake",
+            "workerCmd": "true",
+            "agentName": "lifecycle-worker",
+            "permissionMode": "auto",
+            "concurrency": 4,
+            "autoReleaseSeconds": 1,
+        })
+        self.assertEqual(status, 201, created)
+        run_id = created["run"]["id"]
+        token = self.coordinator_token(run_id)
+        cli = str(ROOT / "scripts" / "orchctl.py")
+
+        def cli_json(*args):
+            proc = subprocess.run(
+                [sys.executable, "-I", cli, "--url", self.base,
+                 "--run", run_id, "--token", token, *args],
+                capture_output=True, text=True, timeout=20)
+            self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+            return json.loads(proc.stdout) if proc.stdout.strip() else {}
+
+        try:
+            # A clean terminal worker is reclaimed after its due time.
+            status, task = self.coordinator_request(run_id, "task-add", {
+                "title": "Clean auto release",
+                "spec": "no changes",
+                "autoReleaseSeconds": 1,
+            })
+            self.assertEqual(status, 201, task)
+            status, started = self.coordinator_request(run_id, "dispatch", {
+                "taskId": task["task"]["id"],
+                "agentCmd": "true",
+                "autoReleaseSeconds": 1,
+            })
+            self.assertEqual(status, 201, started)
+            clean_id = started["dispatch"]["id"]
+            self.wait_orchestration_dispatch(run_id, clean_id)
+            clean_row, _ = self.wait_resource_row(
+                run_id, clean_id,
+                lambda row, data: bool(row.get("releasedAt")))
+            self.assertTrue(clean_row.get("autoReleaseAt"))
+            self.assertTrue(clean_row.get("releasedAt"))
+            self.assertEqual(clean_row["resource"]["state"], "released")
+            self.assertEqual(clean_row["resource"]["worktree"]["state"],
+                             "released")
+            self.assertTrue(clean_row["resource"]["worktree"]["released"])
+            self.assertFalse(Path(clean_row["worktree"]).exists())
+            self.assertTrue(clean_row["resource"]["consistent"],
+                            clean_row["resource"])
+
+            released_again = cli_json(
+                "worker-release", "--dispatch", clean_id)
+            self.assertTrue(released_again.get("already"))
+            self.assertTrue(released_again.get("worktreeReleased"))
+            resources = cli_json("resources", "--state", "released")
+            self.assertTrue(any(
+                row.get("dispatchId") == clean_id
+                for row in resources.get("resources") or []))
+            status, browser_resources = self.request(
+                "/orchestration/runs/%s/resources?state=released" % run_id)
+            self.assertEqual(status, 200, browser_resources)
+            self.assertTrue(any(
+                row.get("dispatchId") == clean_id
+                for row in browser_resources.get("resources") or []))
+
+            # keep-open blocks auto release until explicitly turned off.
+            status, task = self.coordinator_request(run_id, "task-add", {
+                "title": "Keep open",
+                "spec": "keep the worktree",
+                "autoReleaseSeconds": 1,
+            })
+            self.assertEqual(status, 201, task)
+            status, started = self.coordinator_request(run_id, "dispatch", {
+                "taskId": task["task"]["id"],
+                "agentCmd": "true",
+                "keepOpen": True,
+                "autoReleaseSeconds": 1,
+            })
+            self.assertEqual(status, 201, started)
+            kept_id = started["dispatch"]["id"]
+            self.wait_orchestration_dispatch(run_id, kept_id)
+            time.sleep(2.2)
+            kept_row, _ = self.wait_resource_row(
+                run_id, kept_id,
+                lambda row, data: row.get("resource", {}).get("state") ==
+                "retained")
+            self.assertTrue(kept_row["keepOpen"])
+            self.assertTrue(kept_row["autoReleaseAt"])
+            self.assertFalse(kept_row.get("releasedAt"))
+            self.assertEqual(kept_row["resource"]["retainReason"], "keep_open")
+            self.assertTrue(Path(kept_row["worktree"]).is_dir())
+            reopened = cli_json(
+                "worker-keep-open", "--dispatch", kept_id, "--off")
+            self.assertFalse(reopened["dispatch"]["keepOpen"])
+            kept_released, _ = self.wait_resource_row(
+                run_id, kept_id,
+                lambda row, data: bool(row.get("releasedAt")))
+            self.assertFalse(Path(kept_released["worktree"]).exists())
+
+            # A running worker is never released even if its timestamp is past.
+            status, task = self.coordinator_request(run_id, "task-add", {
+                "title": "Still running",
+                "spec": "sleep",
+            })
+            self.assertEqual(status, 201, task)
+            status, started = self.coordinator_request(run_id, "dispatch", {
+                "taskId": task["task"]["id"],
+                "agentCmd": "python3 -c 'import time; time.sleep(30)'",
+                "autoReleaseAt": "2000-01-01T00:00:00Z",
+            })
+            self.assertEqual(status, 201, started)
+            live_id = started["dispatch"]["id"]
+            live_row, _ = self.wait_resource_row(
+                run_id, live_id,
+                lambda row, data: row.get("liveness", {}).get("state") ==
+                "live")
+            self.assertEqual(live_row["resource"]["state"], "active")
+            self.assertFalse(live_row.get("releasedAt"))
+            time.sleep(1.2)
+            status, refused = self.coordinator_request(
+                run_id, "worker-release", {"dispatchId": live_id})
+            self.assertEqual(status, 409, refused)
+            self.assertEqual(refused.get("code"), "worker_active")
+            status, stopped = self.coordinator_request(
+                run_id, "stop", {"dispatchId": live_id})
+            self.assertEqual(status, 200, stopped)
+            self.wait_orchestration_dispatch(run_id, live_id)
+            live_released, _ = self.wait_resource_row(
+                run_id, live_id,
+                lambda row, data: bool(row.get("releasedAt")))
+            self.assertFalse(Path(live_released["worktree"]).exists())
+
+            # Dirty work releases the runtime but keeps the worktree and reason.
+            status, task = self.coordinator_request(run_id, "task-add", {
+                "title": "Dirty worktree",
+                "spec": "write an uncommitted file",
+            })
+            self.assertEqual(status, 201, task)
+            status, started = self.coordinator_request(run_id, "dispatch", {
+                "taskId": task["task"]["id"],
+                "agentCmd": "printf keep-me > dirty.txt",
+                "autoReleaseSeconds": 1,
+            })
+            self.assertEqual(status, 201, started)
+            dirty_id = started["dispatch"]["id"]
+            self.wait_orchestration_dispatch(run_id, dirty_id)
+            dirty_row, _ = self.wait_resource_row(
+                run_id, dirty_id,
+                lambda row, data: bool(row.get("releasedAt")))
+            self.assertTrue(Path(dirty_row["worktree"]).is_dir())
+            self.assertTrue((Path(dirty_row["worktree"]) / "dirty.txt").is_file())
+            self.assertTrue(dirty_row["resource"]["worktree"]["exists"])
+            self.assertFalse(dirty_row["resource"]["worktree"]["released"])
+            self.assertIn(
+                "uncommitted_changes",
+                dirty_row["resource"]["worktree"]["retainReasons"])
+            self.assertEqual(dirty_row["worktreeState"], "retained")
+            self.assertEqual(dirty_row["worktreeRetainReason"],
+                             "uncommitted_changes")
+            self.assertTrue(dirty_row["resource"]["consistent"],
+                            dirty_row["resource"])
+        finally:
+            try:
+                self.request("/orchestration/runs/%s" % run_id, "DELETE")
+            except Exception:
+                pass
+
+    def test_orchestration_helper_abandon_release_ledger_and_idempotency(self):
+        repo = self.make_code_repo("orch-resource-ledger",
+                                   {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "Resource Ledger",
+        })
+        self.assertEqual(status, 201, workspace)
+        status, created = self.request("/orchestration/runs", "POST", {
+            "objective": "helper ledger and manual lifecycle",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "true",
+            "coordinatorAgent": "fake",
+            "workerCmd": "true",
+            "agentName": "ledger-worker",
+            "permissionMode": "auto",
+            "concurrency": 4,
+            "autoReleaseSeconds": 0,
+        })
+        self.assertEqual(status, 201, created)
+        run_id = created["run"]["id"]
+        token = self.coordinator_token(run_id)
+        cli = str(ROOT / "scripts" / "orchctl.py")
+
+        def cli_json(*args, expect=0):
+            proc = subprocess.run(
+                [sys.executable, "-I", cli, "--url", self.base,
+                 "--run", run_id, "--token", token, *args],
+                capture_output=True, text=True, timeout=20)
+            self.assertEqual(proc.returncode, expect, proc.stderr or proc.stdout)
+            return json.loads(proc.stdout) if proc.stdout.strip() else {}
+
+        try:
+            status, parent_task = self.coordinator_request(
+                run_id, "task-add", {
+                    "title": "Parent worker", "spec": "parent",
+                    "autoReleaseSeconds": 0,
+                })
+            self.assertEqual(status, 201, parent_task)
+            status, parent_start = self.coordinator_request(
+                run_id, "dispatch", {
+                    "taskId": parent_task["task"]["id"],
+                    "agentCmd": "true",
+                    "autoReleaseSeconds": 0,
+                })
+            self.assertEqual(status, 201, parent_start)
+            parent_id = parent_start["dispatch"]["id"]
+            self.wait_orchestration_dispatch(run_id, parent_id)
+            _, parent_rows = self.coordinator_request(
+                run_id, "worker-list", {})
+            parent_row = next(
+                row for row in parent_rows["dispatches"]
+                if row["id"] == parent_id)
+            parent_path = Path(parent_row["worktree"])
+            self.assertTrue(parent_path.is_dir())
+
+            status, child_task = self.coordinator_request(
+                run_id, "task-add", {
+                    "title": "Helper worker", "spec": "helper",
+                    "autoReleaseSeconds": 0,
+                })
+            self.assertEqual(status, 201, child_task)
+            status, child_start = self.coordinator_request(
+                run_id, "dispatch", {
+                    "taskId": child_task["task"]["id"],
+                    "parentDispatchId": parent_id,
+                    "parentWorktree": str(parent_path),
+                    "agentCmd": "true",
+                    "autoReleaseSeconds": 0,
+                })
+            self.assertEqual(status, 201, child_start)
+            child_id = child_start["dispatch"]["id"]
+            self.wait_orchestration_dispatch(run_id, child_id)
+
+            _, listed = self.coordinator_request(run_id, "worker-list", {})
+            parent_row = next(
+                row for row in listed["dispatches"]
+                if row["id"] == parent_id)
+            child_row = next(
+                row for row in listed["dispatches"]
+                if row["id"] == child_id)
+            self.assertEqual(child_row["parentDispatchId"], parent_id)
+            self.assertEqual(child_row["resource"]["helpers"], [])
+            helper_ids = [row["id"] for row in parent_row["helpers"]]
+            self.assertEqual(helper_ids, [child_id])
+            self.assertTrue(parent_row["helpers"][0]["direct"])
+            self.assertEqual(parent_row["helpers"][0]["depth"], 1)
+            self.assertEqual(
+                parent_row["helpers"][0]["parentDispatchId"], parent_id)
+            child_path = Path(child_row["worktree"])
+            self.assertTrue(child_path.is_dir())
+            self.assertEqual(child_path.parent,
+                             (parent_path / ".agent-office" / "children").resolve())
+
+            first_abandon = cli_json(
+                "worker-abandon", "--dispatch", parent_id,
+                "--reason", "operator handed off")
+            self.assertTrue(first_abandon["abandoned"])
+            self.assertFalse(first_abandon["already"])
+            self.assertTrue(first_abandon["fenced"])
+            self.assertFalse(first_abandon["processStopClaimed"])
+            self.assertFalse(first_abandon["worktreeReleased"])
+            self.assertEqual(first_abandon["dispatch"]["status"],
+                             parent_row["status"])
+            self.assertTrue(parent_path.is_dir())
+            status, second_abandon = self.request(
+                "/orchestration/dispatches/%s/abandon" % parent_id,
+                "POST", {"reason": "repeat"})
+            self.assertEqual(status, 200, second_abandon)
+            self.assertTrue(second_abandon["already"])
+            self.assertEqual(second_abandon["dispatch"]["abandonReason"],
+                             "operator handed off")
+
+            parent_release = cli_json(
+                "worker-release", "--dispatch", parent_id,
+                "--reason", "manual release")
+            self.assertTrue(parent_release["released"])
+            self.assertFalse(parent_release["worktreeReleased"])
+            self.assertTrue(parent_release["retained"])
+            self.assertIn("nested_helper_worktrees",
+                          parent_release["worktree"]["reasons"])
+            self.assertTrue(parent_path.is_dir())
+            self.assertTrue(child_path.is_dir())
+
+            child_release = cli_json(
+                "worker-release", "--dispatch", child_id,
+                "--reason", "release helper")
+            self.assertTrue(child_release["released"])
+            self.assertTrue(child_release["worktreeReleased"])
+            self.assertFalse(child_path.exists())
+            self.assertTrue(parent_path.is_dir())
+            child_again = cli_json(
+                "worker-release", "--dispatch", child_id)
+            self.assertTrue(child_again["already"])
+            self.assertTrue(child_again["worktreeReleased"])
+
+            parent_retry = cli_json(
+                "worker-release", "--dispatch", parent_id)
+            self.assertTrue(parent_retry["already"])
+            self.assertTrue(parent_retry.get("worktreeRetried"))
+            self.assertTrue(parent_retry["worktreeReleased"])
+            self.assertFalse(parent_path.exists())
+
+            _, final = self.coordinator_request(run_id, "worker-list", {})
+            final_by_id = {
+                row["id"]: row for row in final["dispatches"]}
+            for dispatch_id in (parent_id, child_id):
+                resource = final_by_id[dispatch_id]["resource"]
+                self.assertTrue(resource["released"])
+                self.assertEqual(resource["worktree"]["state"], "released")
+                self.assertTrue(resource["consistent"], resource)
+            self.assertFalse(any(
+                issue.get("dispatchId") in (parent_id, child_id)
+                for issue in final["reconciliation"]["issues"]))
+            self.assertFalse(any(
+                parent_id in (item.get("path") or "") or
+                child_id in (item.get("path") or "")
+                for item in final["reconciliation"]["orphanDirectories"]))
+        finally:
+            try:
+                self.request("/orchestration/runs/%s" % run_id, "DELETE")
+            except Exception:
+                pass
+
+    def test_remote_dispatch_resource_metadata_and_release_ledger(self):
+        work = Path(self.tmp.name) / (
+            "remote-resource-" + uuid.uuid4().hex[:8])
+        work.mkdir()
+        script = work / "check.py"
+        script.write_text("""import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import bridge
+import orchestration
+
+store = orchestration.OrchestrationStore(
+    os.path.join(sys.argv[2], "orchestration.json"))
+bridge.ORCHESTRATION = store
+bridge.CODE_WORKSPACES = None
+run = store.create_run({
+    "objective": "remote lifecycle", "workspaceId": "ws-1",
+    "workerCmd": "printf worker", "autoReleaseSeconds": 3,
+})
+task = store.add_task(run["id"], {"title": "Remote worker"})
+dispatch = store.create_dispatch(task["id"], {
+    "environment": "gpu-box", "hostId": "host-1", "on": "gpu-box",
+    "autoReleaseSeconds": 3,
+})
+store.attach_remote_run(dispatch["id"], {
+    "remoteHostId": "host-1", "remoteJobId": "job-1",
+    "remoteRunId": "remote-run-1", "remoteTaskId": "remote-task-1",
+    "status": "running",
+})
+store.sync_remote_dispatch(dispatch["id"], {
+    "remoteCodeRunId": "remote-cr-1",
+    "remoteCodeRun": {"id": "remote-cr-1", "status": "done"},
+    "remoteStatus": "running",
+})
+store.settle_dispatch(dispatch["id"], "completed", {
+    "id": "", "worktree": "/remote/worktree", "branch": "ao/remote",
+})
+resource = bridge._dispatch_resource_view(store._dispatch(dispatch["id"]))
+assert resource["remoteHostId"] == "host-1", resource
+assert resource["remoteJobId"] == "job-1", resource
+assert resource["remoteRunId"] == "remote-run-1", resource
+assert resource["remoteCodeRunId"] == "remote-cr-1", resource
+assert resource["worktree"]["state"] == "remote", resource
+assert "remote_worktree_unmanaged" in resource["worktree"]["retainReasons"], resource
+
+code, payload = bridge._release_orchestration_dispatch(
+    dispatch["id"], mode="manual", reason="remote done", actor="tester")
+assert code == 200, payload
+assert payload["released"] is True, payload
+assert payload["runtimeReleased"] is True, payload
+assert payload["worktreeReleased"] is False, payload
+assert payload["retained"] is True, payload
+assert payload["retainReason"] == "remote_worktree_unmanaged", payload
+live = store.public_dispatch(store._dispatch(dispatch["id"]))
+assert live["remoteHostId"] == "host-1", live
+assert live["remoteJobId"] == "job-1", live
+assert live["remoteRunId"] == "remote-run-1", live
+assert live["remoteCodeRunId"] == "remote-cr-1", live
+assert live["worktreeState"] == "remote", live
+reloaded = orchestration.OrchestrationStore(
+    os.path.join(sys.argv[2], "orchestration.json"))
+persisted = reloaded.public_dispatch(reloaded._dispatch(dispatch["id"]))
+assert persisted["released"] is True, persisted
+assert persisted["remoteJobId"] == "job-1", persisted
+assert persisted["worktreeState"] == "remote", persisted
+print("OK")
+""", "utf-8")
+        env = os.environ.copy()
+        env["BRIDGE_STATE_DIR"] = str(work / "state")
+        env["BRIDGE_STATE"] = str(work / "state" / "bridge-state.json")
+        (work / "state").mkdir()
+        proc = subprocess.run(
+            [sys.executable, "-I", str(script), str(ROOT), str(work / "state")],
+            cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        self.assertIn("OK", proc.stdout)
 
     def test_orchestration_coordinator_followup_and_worker_read(self):
         repo = self.make_code_repo("orch-followup", {"README.md": "base\n"})
@@ -6406,6 +6848,349 @@ else:
             "model_effort_unsupported")
         self.request("/orchestration/runs/%s" % run_id, "DELETE")
 
+    def test_multirun_routes_priority_thread_mailbox_and_cli_e2e(self):
+        repo = self.make_code_repo(
+            "p32-routing", {"README.md": "base\n"})
+        status, workspace = self.request("/code/workspaces", "POST", {
+            "path": str(repo), "name": "P3-2a Routing",
+        })
+        self.assertEqual(status, 201, workspace)
+        worker = Path(self.tmp.name) / (
+            "p32-worker-" + uuid.uuid4().hex[:8] + ".py")
+        worker.write_text(
+            "import os, pathlib, time\n"
+            "prompt = os.environ.get('AGENT_OFFICE_PROMPT', '')\n"
+            "if 'P32-FAST' in prompt:\n"
+            "    print('P32-FAST-DONE', flush=True)\n"
+            "    pathlib.Path('fast-marker.txt').write_text('P32-FAST-DONE\\n')\n"
+            "    time.sleep(0.05)\n"
+            "else:\n"
+            "    print('P32-LONG-STARTED', flush=True)\n"
+            "    time.sleep(12)\n",
+            "utf-8")
+        worker_cmd = "%s %s" % (
+            shlex.quote(sys.executable), shlex.quote(str(worker)))
+        status, created = self.request("/orchestration/runs", "POST", {
+            "objective": "P3-2a routing E2E",
+            "workspaceId": workspace["workspace"]["id"],
+            "coordinatorCmd": "true",
+            "coordinatorAgent": "p32-noop",
+            "workerCmd": worker_cmd,
+            "agentName": "p32-reviewer",
+            "concurrency": 1,
+        })
+        self.assertEqual(status, 201, created)
+        run_id = created["run"]["id"]
+
+        def add_task(title, spec=""):
+            code, payload = self.request(
+                "/orchestration/runs/%s/tasks" % run_id, "POST",
+                {"title": title, "spec": spec or title})
+            self.assertEqual(code, 201, payload)
+            return payload["task"]
+
+        def snapshot():
+            code, payload = self.request("/orchestration/runs/%s" % run_id)
+            self.assertEqual(code, 200, payload)
+            return payload
+
+        fast_task = add_task("P32-FAST terminal")
+        status, fast_started = self.request(
+            "/orchestration/tasks/%s/dispatch" % fast_task["id"], "POST", {})
+        self.assertEqual(status, 201, fast_started)
+        terminal_dispatch = fast_started["dispatch"]["id"]
+        terminal, _ = self.wait_orchestration_dispatch(
+            run_id, terminal_dispatch, timeout=30)
+        self.assertEqual(terminal["status"], "completed", terminal)
+        self.assertEqual(terminal["agentName"], "p32-reviewer")
+
+        long_a = add_task("P32-LONG-A")
+        long_b = add_task("P32-LONG-B")
+        status, grouped = self.request(
+            "/orchestration/runs/%s/start-group" % run_id, "POST",
+            {"tasks": [long_a["id"], long_b["id"]]})
+        self.assertEqual(status, 201, grouped)
+        self.assertEqual(grouped.get("startedCount"), 1, grouped)
+        self.assertEqual(grouped.get("queuedCount"), 1, grouped)
+        first_id = grouped["results"][0]["dispatch"]["id"]
+        second_id = grouped["results"][1]["dispatch"]["id"]
+        deadline = time.time() + 30
+        first_branch = ""
+        current = {}
+        while time.time() < deadline:
+            current = {
+                row["id"]: row for row in snapshot().get("dispatches") or []}
+            first = current.get(first_id) or {}
+            second = current.get(second_id) or {}
+            if (first.get("status") in ("starting", "running") and
+                    first.get("branch") and
+                    second.get("status") == "queued"):
+                first_branch = first["branch"]
+                break
+            time.sleep(0.15)
+        self.assertTrue(first_branch, current)
+
+        def send(body):
+            return self.request(
+                "/orchestration/runs/%s/send" % run_id, "POST", body)
+
+        status, broadcast = send({
+            "target": "@all", "text": "all live workers",
+            "mode": "queue", "priority": "normal",
+            "threadId": "p32-all",
+        })
+        self.assertEqual(status, 202, broadcast)
+        self.assertEqual(broadcast["route"]["selector"], "@all")
+        self.assertEqual(
+            broadcast["route"]["targetIds"], [first_id, second_id])
+        self.assertEqual(
+            [row["target"] for row in broadcast["messages"]],
+            [first_id, second_id])
+        self.assertIn(
+            terminal_dispatch, broadcast["route"]["excludedTargetIds"])
+        self.assertNotIn(
+            terminal_dispatch,
+            [row["target"] for row in broadcast["messages"]])
+        self.assertTrue(all(
+            "token" not in row for row in broadcast["messages"]))
+        self.assertTrue(all(
+            "token" not in row for row in broadcast["route"]["targets"]))
+
+        status, idle = send({
+            "target": "@idle", "text": "idle worker",
+            "mode": "queue", "threadId": "p32-idle",
+        })
+        self.assertEqual(status, 202, idle)
+        self.assertEqual(idle["route"]["targetIds"], [second_id])
+
+        status, agent_send = send({
+            "target": "@agent:p32-reviewer",
+            "text": "agent route idempotent",
+            "mode": "queue", "priority": "high",
+            "threadId": "p32-agent",
+            "requestId": "p32-agent-idempotent",
+        })
+        self.assertEqual(status, 202, agent_send)
+        self.assertEqual(
+            agent_send["route"]["targetIds"], [first_id, second_id])
+        status, agent_replay = send({
+            "target": "@agent:p32-reviewer",
+            "text": "agent route idempotent",
+            "mode": "queue", "priority": "high",
+            "threadId": "p32-agent",
+            "requestId": "p32-agent-idempotent",
+        })
+        self.assertEqual(status, 200, agent_replay)
+        self.assertTrue(agent_replay.get("idempotent"))
+        self.assertEqual(
+            [row["id"] for row in agent_replay["messages"]],
+            [row["id"] for row in agent_send["messages"]])
+
+        status, worktree_send = send({
+            "target": "@worktree:" + first_branch,
+            "text": "worktree branch match",
+            "mode": "queue", "threadId": "p32-worktree",
+        })
+        self.assertEqual(status, 202, worktree_send)
+        self.assertEqual(
+            worktree_send["route"]["targetIds"], [first_id])
+        status, explicit_route = send({
+            "route": {"kind": "worktree", "branch": first_branch},
+            "text": "explicit worktree route",
+            "mode": "queue", "threadId": "p32-explicit",
+        })
+        self.assertEqual(status, 202, explicit_route)
+        self.assertEqual(
+            explicit_route["route"]["targetIds"], [first_id])
+
+        status, missing = send({
+            "target": "@agent:nobody",
+            "text": "must not silently succeed", "mode": "queue",
+        })
+        self.assertEqual(status, 404, missing)
+        self.assertEqual(missing.get("code"), "route_no_match")
+        status, invalid = send({
+            "target": "@bogus", "text": "bad route", "mode": "queue",
+        })
+        self.assertEqual(status, 400, invalid)
+        self.assertEqual(invalid.get("code"), "bad_route")
+
+        for priority_text in ("low", "urgent", "high", "normal"):
+            status, queued = send({
+                "target": first_id,
+                "text": "priority-" + priority_text,
+                "mode": "queue", "priority": priority_text,
+                "threadId": "p32-priority",
+            })
+            self.assertEqual(status, 202, queued)
+        status, priority_list = self.request(
+            "/orchestration/runs/%s/queue?target=%s&threadId=p32-priority"
+            % (run_id, first_id))
+        self.assertEqual(status, 200, priority_list)
+        self.assertEqual(
+            [row["priority"] for row in priority_list["queue"]],
+            ["urgent", "high", "normal", "low"])
+
+        status, parent = send({
+            "target": first_id, "text": "thread parent",
+            "mode": "queue", "priority": "normal",
+        })
+        self.assertEqual(status, 202, parent)
+        parent_message = parent["message"]
+        parent_thread = parent_message["threadId"]
+        self.assertTrue(parent_thread)
+        status, reply = send({
+            "target": first_id, "text": "thread reply",
+            "mode": "queue", "parentMessageId": parent_message["id"],
+        })
+        self.assertEqual(status, 202, reply)
+        self.assertEqual(reply["message"]["threadId"], parent_thread)
+        self.assertEqual(
+            reply["message"]["parentMessageId"], parent_message["id"])
+        status, thread_mailbox = self.request(
+            "/orchestration/runs/%s/mailbox?threadId=%s&unread=1"
+            % (run_id, parent_thread))
+        self.assertEqual(status, 200, thread_mailbox)
+        self.assertEqual(thread_mailbox["count"], 2)
+        self.assertEqual(thread_mailbox["filteredUnreadCount"], 2)
+        self.assertEqual(
+            [row["id"] for row in thread_mailbox["messages"]],
+            [parent_message["id"], reply["message"]["id"]])
+
+        before_unread = thread_mailbox["unreadCount"]
+        status, read_one = self.request(
+            "/orchestration/runs/%s/mark-read" % run_id, "POST",
+            {"messageId": parent_message["id"]})
+        self.assertEqual(status, 200, read_one)
+        self.assertEqual(read_one["updated"], 1)
+        self.assertEqual(read_one["unreadCount"], before_unread - 1)
+        status, read_replay = self.request(
+            "/orchestration/runs/%s/mark-read" % run_id, "POST",
+            {"messageId": parent_message["id"]})
+        self.assertEqual(status, 200, read_replay)
+        self.assertEqual(read_replay["updated"], 0)
+        status, unread_reply = self.request(
+            "/orchestration/runs/%s/mailbox?threadId=%s&unread=1"
+            % (run_id, parent_thread))
+        self.assertEqual(status, 200, unread_reply)
+        self.assertEqual(unread_reply["count"], 1)
+        self.assertEqual(
+            unread_reply["messages"][0]["id"], reply["message"]["id"])
+        status, read_thread = self.request(
+            "/orchestration/runs/%s/mark-read" % run_id, "POST",
+            {"threadId": parent_thread})
+        self.assertEqual(status, 200, read_thread)
+        self.assertEqual(read_thread["updated"], 1)
+        status, read_mailbox = self.request(
+            "/orchestration/runs/%s/mailbox?threadId=%s"
+            % (run_id, parent_thread))
+        self.assertEqual(status, 200, read_mailbox)
+        self.assertTrue(all(row["read"] for row in read_mailbox["messages"]))
+
+        token = self.coordinator_token(run_id)
+        cli = str(ROOT / "scripts" / "orchctl.py")
+
+        def cli_json(*args, run_scope=run_id):
+            command = [
+                sys.executable, "-I", cli, "--url", self.base,
+                "--token", token,
+            ]
+            if run_scope:
+                command.extend(["--run", run_scope])
+            command.extend(args)
+            proc = subprocess.run(
+                command, capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+            self.assertNotIn(token, proc.stdout)
+            return json.loads(proc.stdout)
+
+        cli_send = cli_json(
+            "send", "--target", "@agent:p32-reviewer",
+            "--mode", "queue", "--priority", "high",
+            "--thread", "p32-cli", "--text", "cli routed message")
+        self.assertEqual(cli_send["count"], 2)
+        self.assertEqual(
+            [row["target"] for row in cli_send["messages"]],
+            [first_id, second_id])
+        self.assertTrue(all(
+            row["threadId"] == "p32-cli" for row in cli_send["messages"]))
+        cli_to = cli_json(
+            "send", "--to", "@idle", "--mode", "queue",
+            "--thread", "p32-cli-idle", "--text", "cli idle route")
+        self.assertEqual(
+            cli_to["route"]["targetIds"], [second_id])
+        cli_explicit = cli_json(
+            "send", "--route", '{"kind":"all"}', "--mode", "queue",
+            "--thread", "p32-cli-all", "--text", "cli explicit route")
+        self.assertEqual(
+            cli_explicit["route"]["targetIds"], [first_id, second_id])
+        cli_queue = cli_json(
+            "queue-list", "--thread", "p32-cli",
+            "--priority", "high", "--unread")
+        self.assertEqual(cli_queue["count"], 2)
+        cli_inbox = cli_json(
+            "inbox", "--thread", "p32-cli", "--unread")
+        self.assertEqual(
+            [row["id"] for row in cli_inbox["queue"]],
+            [row["id"] for row in cli_send["messages"]])
+        self.assertEqual(
+            [row["id"] for row in cli_inbox["messages"]],
+            [row["id"] for row in cli_send["messages"]])
+        self.assertEqual(cli_inbox["filteredUnreadCount"], 2)
+        cli_read = cli_json("mark-read", "--thread", "p32-cli")
+        self.assertEqual(cli_read["updated"], 2)
+        cli_mailbox = cli_json(
+            "mailbox", "--thread", "p32-cli", "--unread")
+        self.assertEqual(cli_mailbox["count"], 0)
+
+        status, other_run = self.request("/orchestration/runs", "POST", {
+            "objective": "P3-2a isolated run",
+            "workspaceId": workspace["workspace"]["id"],
+            "workerCmd": "printf other",
+            "agentName": "p32-other",
+        })
+        self.assertEqual(status, 201, other_run)
+        other_id = other_run["run"]["id"]
+        status, isolated = self.request(
+            "/orchestration/runs/%s/send" % other_id, "POST", {
+                "target": "coordinator", "text": "only in run B",
+                "mode": "queue", "priority": "urgent",
+                "threadId": "p32-run-b",
+            })
+        self.assertEqual(status, 202, isolated)
+        status, cross_query = self.request(
+            "/orchestration/runs/%s/mailbox?threadId=p32-run-b" % run_id)
+        self.assertEqual(status, 200, cross_query)
+        self.assertEqual(cross_query["count"], 0)
+        status, own_query = self.request(
+            "/orchestration/runs/%s/mailbox?threadId=p32-run-b" % other_id)
+        self.assertEqual(status, 200, own_query)
+        self.assertEqual(own_query["count"], 1)
+        self.assertEqual(own_query["unreadCount"], 1)
+        status, _ = self.request(
+            "/orchestration/runs/%s/mark-read" % run_id, "POST", {"all": True})
+        self.assertEqual(status, 200)
+        status, other_still_unread = self.request(
+            "/orchestration/runs/%s/mailbox?unread=1" % other_id)
+        self.assertEqual(status, 200, other_still_unread)
+        self.assertEqual(other_still_unread["unreadCount"], 1)
+        self.assertEqual(other_still_unread["count"], 1)
+        self.request("/orchestration/runs/%s" % other_id, "DELETE")
+
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            active = [
+                row for row in snapshot().get("dispatches") or []
+                if row.get("status") in ("queued", "starting", "running")]
+            if not active:
+                break
+            for row in active:
+                self.request(
+                    "/orchestration/dispatches/%s/stop" % row["id"],
+                    "POST", {})
+            time.sleep(0.2)
+        self.request("/orchestration/runs/%s" % run_id, "DELETE")
+
 
 class MessageQueueRecoveryTest(unittest.TestCase):
     def test_coordinator_queue_restart_immediate_and_interrupt(self):
@@ -6811,6 +7596,235 @@ class CoordinatorRecoveryTest(unittest.TestCase):
                     pass
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class MultiRunMailboxBridgeTest(unittest.TestCase):
+    def test_run_use_and_mailbox_persist_across_bridge_restart(self):
+        tmp = Path(tempfile.mkdtemp(prefix="ao-multirun-mailbox-"))
+        state = tmp / "state"
+        state.mkdir()
+        session = secrets.token_hex(32)
+        (state / "browser-session.token").write_text(session + "\n")
+        (state / "browser-session.token").chmod(0o600)
+        (state / "providers.json").write_text("{}")
+        port = free_port()
+        base = "http://127.0.0.1:%d" % port
+        cli = str(ROOT / "scripts" / "orchctl.py")
+        env = dict(os.environ)
+        env.update({
+            "BRIDGE_STATE_DIR": str(state),
+            "BRIDGE_STATE": str(state / "bridge-state.json"),
+            "BRIDGE_PROVIDERS": str(state / "providers.json"),
+            "AGENT_OFFICE_BRIDGE_URL": base,
+        })
+        cli_env = {
+            key: value for key, value in env.items()
+            if not key.startswith(("AO_ORCH_", "AGENT_OFFICE_ORCH_"))
+        }
+
+        def request(path, method="GET", body=None, timeout=15):
+            data = None if body is None else json.dumps(body).encode("utf-8")
+            req = urllib.request.Request(
+                base + path, data=data, method=method,
+                headers={"Content-Type": "application/json",
+                         "Origin": "http://127.0.0.1:5173",
+                         "X-Agent-Office-Session": session})
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as res:
+                    raw = res.read().decode("utf-8")
+                    return res.status, (
+                        json.loads(raw) if raw.startswith(("{", "[")) else raw)
+            except urllib.error.HTTPError as exc:
+                raw = exc.read().decode("utf-8")
+                return exc.code, (
+                    json.loads(raw) if raw.startswith(("{", "[")) else raw)
+
+        def start_bridge():
+            proc = subprocess.Popen(
+                [sys.executable, "-I", str(BRIDGE), "--port", str(port)],
+                cwd=str(tmp), env=env, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+            deadline = time.time() + 30
+            while time.time() < deadline:
+                try:
+                    status, _ = request("/health")
+                    if status == 200:
+                        return proc
+                except Exception:
+                    pass
+                time.sleep(0.1)
+            proc.kill()
+            raise AssertionError("bridge did not start")
+
+        def run_cli(token, *args, expect_ok=True):
+            proc = subprocess.run(
+                [sys.executable, "-I", cli, "--url", base,
+                 "--token", token, *args],
+                capture_output=True, text=True, timeout=30, env=cli_env)
+            if expect_ok:
+                if proc.returncode != 0:
+                    raise AssertionError(proc.stderr or proc.stdout)
+                if token in proc.stdout or token in proc.stderr:
+                    raise AssertionError("coordinator token leaked in CLI output")
+                return json.loads(proc.stdout)
+            return proc
+
+        proc = None
+        proc2 = None
+        try:
+            proc = start_bridge()
+            status, run_a_payload = request(
+                "/orchestration/runs", "POST", {
+                    "objective": "Restart binding A",
+                    "workspaceId": "ws-restart",
+                    "coordinatorCmd": "true",
+                    "coordinatorAgent": "noop",
+                    "workerCmd": "true",
+                })
+            self.assertEqual(status, 201, run_a_payload)
+            run_a = run_a_payload["run"]["id"]
+            status, run_b_payload = request(
+                "/orchestration/runs", "POST", {
+                    "objective": "Restart binding B",
+                    "workspaceId": "ws-restart",
+                    "coordinatorCmd": "true",
+                    "coordinatorAgent": "noop",
+                    "workerCmd": "true",
+                })
+            self.assertEqual(status, 201, run_b_payload)
+            run_b = run_b_payload["run"]["id"]
+            status, browser_initial = request(
+                "/orchestration/runs/current")
+            self.assertEqual(status, 404, browser_initial)
+            self.assertEqual(
+                browser_initial.get("code"), "no_current_run")
+            status, browser_used = request(
+                "/orchestration/runs/%s/use" % run_b, "POST", {
+                    "source": "work.html-test",
+                })
+            self.assertEqual(status, 200, browser_used)
+            self.assertEqual(browser_used["currentRunId"], run_b)
+            self.assertEqual(browser_used["run"]["id"], run_b)
+            self.assertEqual(browser_used["from"], "work.html-test")
+            self.assertNotIn(
+                "coordinatorToken", json.dumps(browser_used))
+            status, browser_current = request(
+                "/orchestration/runs/current")
+            self.assertEqual(status, 200, browser_current)
+            self.assertEqual(browser_current["currentRunId"], run_b)
+            state_path = state / "orchestration.json"
+            deadline = time.time() + 5
+            token_a = ""
+            while time.time() < deadline and not token_a:
+                try:
+                    raw = json.loads(state_path.read_text("utf-8"))
+                    row = next(
+                        item for item in raw["runs"] if item["id"] == run_a)
+                    token_a = row.get("coordinatorToken") or ""
+                except (OSError, ValueError, StopIteration):
+                    pass
+                if not token_a:
+                    time.sleep(0.05)
+            self.assertTrue(token_a)
+
+            switched = run_cli(token_a, "run", "use", run_b)
+            self.assertEqual(switched["currentRunId"], run_b)
+            current = run_cli(token_a, "run", "current")
+            self.assertEqual(current["run"]["id"], run_b)
+            sent = run_cli(
+                token_a, "send", "--target", "coordinator",
+                "--mode", "queue", "--priority", "urgent",
+                "--thread", "persist-thread",
+                "--text", "persisted multirun mailbox message")
+            self.assertEqual(sent["message"]["runId"], run_b)
+            self.assertEqual(sent["message"]["threadId"], "persist-thread")
+            self.assertEqual(sent["message"]["priority"], "urgent")
+            message_id = sent["message"]["id"]
+            mailbox_before = run_cli(
+                token_a, "mailbox", "--thread", "persist-thread",
+                "--unread")
+            self.assertEqual(mailbox_before["count"], 1)
+            self.assertEqual(mailbox_before["messages"][0]["id"], message_id)
+            read = run_cli(
+                token_a, "mark-read", "--thread", "persist-thread")
+            self.assertEqual(read["updated"], 1)
+            self.assertEqual(read["unreadCount"], 0)
+
+            proc.terminate()
+            proc.wait(timeout=5)
+            proc = None
+            proc2 = start_bridge()
+            current_after = run_cli(token_a, "run", "current")
+            self.assertEqual(current_after["run"]["id"], run_b)
+            status, browser_current_after = request(
+                "/orchestration/runs/current")
+            self.assertEqual(status, 200, browser_current_after)
+            self.assertEqual(browser_current_after["currentRunId"], run_b)
+            listing = run_cli(token_a, "run", "list")
+            self.assertEqual(listing["currentRunId"], run_b)
+            self.assertIn(run_a, [row["id"] for row in listing["runs"]])
+            self.assertIn(run_b, [row["id"] for row in listing["runs"]])
+            mailbox_after = run_cli(
+                token_a, "mailbox", "--thread", "persist-thread")
+            self.assertEqual(mailbox_after["count"], 1)
+            persisted = mailbox_after["messages"][0]
+            self.assertEqual(persisted["id"], message_id)
+            self.assertEqual(persisted["priority"], "urgent")
+            self.assertTrue(persisted["read"])
+            self.assertTrue(persisted["readAt"])
+            self.assertEqual(mailbox_after["unreadCount"], 0)
+
+            status, bridge_mailbox = request(
+                "/orchestration/runs/%s/mailbox?threadId=persist-thread"
+                % run_b)
+            self.assertEqual(status, 200, bridge_mailbox)
+            self.assertEqual(bridge_mailbox["count"], 1)
+            self.assertNotIn(token_a, json.dumps(bridge_mailbox))
+            status, other_mailbox = request(
+                "/orchestration/runs/%s/mailbox?threadId=persist-thread"
+                % run_a)
+            self.assertEqual(status, 200, other_mailbox)
+            self.assertEqual(other_mailbox["count"], 0)
+
+            missing = run_cli(
+                token_a, "run-use", "run-missing", expect_ok=False)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("not_found", missing.stderr + missing.stdout)
+            removed = run_cli(token_a, "run-remove", run_b)
+            self.assertTrue(removed["run"]["removed"])
+            self.assertEqual(removed["currentRunId"], run_a)
+            fallback = run_cli(token_a, "run-current")
+            self.assertEqual(fallback["run"]["id"], run_a)
+            denied = run_cli(
+                token_a, "run-use", run_b, expect_ok=False)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertIn("run_removed", denied.stderr + denied.stdout)
+            status, browser_removed_current = request(
+                "/orchestration/runs/current")
+            self.assertEqual(status, 404, browser_removed_current)
+            self.assertEqual(
+                browser_removed_current.get("code"), "no_current_run")
+            status, browser_removed_use = request(
+                "/orchestration/runs/%s/use" % run_b, "POST", {})
+            self.assertEqual(status, 404, browser_removed_use)
+            self.assertEqual(
+                browser_removed_use.get("code"), "run_removed")
+            status, browser_missing_use = request(
+                "/orchestration/runs/run-missing/use", "POST", {})
+            self.assertEqual(status, 404, browser_missing_use)
+            self.assertEqual(
+                browser_missing_use.get("code"), "not_found")
+        finally:
+            for running in (proc, proc2):
+                if running is not None:
+                    running.terminate()
+                    try:
+                        running.wait(timeout=5)
+                    except Exception:
+                        running.kill()
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,304 @@
+import type {
+  AgentOption,
+  CommitEntry,
+  DiffResponse,
+  FilePreview,
+  FileTree,
+  Gate,
+  HistoryResponse,
+  MailboxResponse,
+  MessagePriority,
+  ProviderInfo,
+  RemoteDevice,
+  RemoteHost,
+  ReviewComment,
+  RunSummary,
+  Transcript,
+  Workspace
+} from './types';
+
+const BRIDGE_KEY = 'agent-office.bridge-url';
+
+export function bridgeBase(): string {
+  let stored = '';
+  try {
+    stored = window.localStorage.getItem(BRIDGE_KEY) || '';
+  } catch {
+    stored = '';
+  }
+  return (stored || 'http://127.0.0.1:8787').replace(/\/+$/, '');
+}
+
+export function sessionHeaders(extra?: HeadersInit): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(extra as Record<string, string> | undefined)
+  };
+  if (typeof window !== 'undefined' && window.AGENT_OFFICE_SESSION) {
+    headers['X-Agent-Office-Session'] = window.AGENT_OFFICE_SESSION;
+  }
+  return headers;
+}
+
+export class ApiError extends Error {
+  code: string;
+  status: number;
+  payload: unknown;
+
+  constructor(message: string, status: number, code: string, payload: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.payload = payload;
+  }
+}
+
+export interface RequestOptions {
+  method?: string;
+  body?: unknown;
+  timeoutMs?: number;
+  headers?: HeadersInit;
+}
+
+export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const controller = new AbortController();
+  const timeoutMs = options.timeoutMs ?? 15000;
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(bridgeBase() + path, {
+      method: options.method || 'GET',
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      headers: sessionHeaders(options.headers),
+      cache: 'no-store',
+      signal: controller.signal
+    });
+    let payload: unknown = {};
+    try {
+      payload = await res.json();
+    } catch {
+      payload = {};
+    }
+    if (!res.ok) {
+      const data = (payload || {}) as Record<string, unknown>;
+      const code = String(data.code || '');
+      const message = String(data.error || data.message || `HTTP ${res.status}`);
+      throw new ApiError(
+        code ? `${code} (${res.status})：${message}` : message,
+        res.status,
+        code,
+        payload
+      );
+    }
+    return payload as T;
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError('请求超时', 0, 'timeout', {});
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export interface CreateRunPayload {
+  objective: string;
+  workspaceId: string;
+  [key: string]: unknown;
+}
+
+export interface SendMessagePayload {
+  text: string;
+  target?: string;
+  mode?: string;
+  threadId?: string;
+  parentMessageId?: string;
+  providerId?: string;
+  model?: string;
+  effort?: string;
+  priority?: MessagePriority;
+  requestId?: string;
+  [key: string]: unknown;
+}
+
+export const api = {
+  listRuns: () => request<{ runs: RunSummary[] }>('/orchestration/runs'),
+  getTranscript: (runId: string) =>
+    request<Transcript>(`/orchestration/runs/${encodeURIComponent(runId)}/transcript`),
+  getRunSnapshot: (runId: string) =>
+    request<Transcript>(`/orchestration/runs/${encodeURIComponent(runId)}?diff=0`),
+  createRun: (body: CreateRunPayload) =>
+    request<{ run: RunSummary }>('/orchestration/runs', { method: 'POST', body }),
+  pauseRun: (runId: string) =>
+    request<{ run: RunSummary }>(`/orchestration/runs/${encodeURIComponent(runId)}/pause`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 12000
+    }),
+  startRun: (runId: string) =>
+    request<{ run: RunSummary }>(`/orchestration/runs/${encodeURIComponent(runId)}/start`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 12000
+    }),
+  sendMessage: (runId: string, body: SendMessagePayload) =>
+    request<Record<string, unknown>>(`/orchestration/runs/${encodeURIComponent(runId)}/messages`, {
+      method: 'POST',
+      body: { type: 'user', subject: '用户', ...body },
+      timeoutMs: 20000
+    }),
+  resolveGate: (gateId: string, resolution: string) =>
+    request<{ ok?: boolean; gate?: Gate }>(
+      `/orchestration/gates/${encodeURIComponent(gateId)}/resolve`,
+      {
+        method: 'POST',
+        body: { resolution }
+      }
+    ),
+  listWorkspaces: () =>
+    request<{ workspaces: Workspace[] }>('/code/workspaces', { timeoutMs: 10000 }),
+  listLocalAgents: () =>
+    request<{ agents: AgentOption[] }>('/system/local-agents', { timeoutMs: 10000 }),
+  listProviders: () => request<{ providers: ProviderInfo[] }>('/providers', { timeoutMs: 10000 }),
+  listRunFiles: (codeRunId: string, path = '') =>
+    request<{ tree: FileTree }>(
+      `/code/runs/${encodeURIComponent(codeRunId)}/files?path=${encodeURIComponent(path)}`
+    ),
+  readRunFile: (codeRunId: string, path: string) =>
+    request<{ file: FilePreview }>(
+      `/code/runs/${encodeURIComponent(codeRunId)}/file?path=${encodeURIComponent(path)}`
+    ),
+  getRunDiff: (
+    codeRunId: string,
+    params: { scope?: string; commit?: string; ignoreWhitespace?: boolean } = {}
+  ) => {
+    const query = new URLSearchParams();
+    if (params.scope) query.set('scope', params.scope);
+    if (params.commit) query.set('commit', params.commit);
+    if (params.ignoreWhitespace) query.set('ignoreWhitespace', '1');
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<DiffResponse>(`/code/runs/${encodeURIComponent(codeRunId)}/diff${suffix}`);
+  },
+  listRunCommits: (codeRunId: string) =>
+    request<{ commits: CommitEntry[] }>(`/code/runs/${encodeURIComponent(codeRunId)}/commits`),
+  listComments: (codeRunId: string) =>
+    request<{ comments: ReviewComment[] }>(`/code/runs/${encodeURIComponent(codeRunId)}/comments`),
+  addComment: (codeRunId: string, body: Record<string, unknown>) =>
+    request<{ comment: ReviewComment; delivery?: Record<string, unknown> }>(
+      `/code/runs/${encodeURIComponent(codeRunId)}/comments`,
+      { method: 'POST', body }
+    ),
+  pushRun: (codeRunId: string, body: { remote?: string; confirm: true }) =>
+    request<Record<string, unknown>>(`/code/runs/${encodeURIComponent(codeRunId)}/push`, {
+      method: 'POST',
+      body
+    }),
+  stopDispatch: (dispatchId: string) =>
+    request<Record<string, unknown>>(
+      `/orchestration/dispatches/${encodeURIComponent(dispatchId)}/stop`,
+      { method: 'POST', body: {}, timeoutMs: 30000 }
+    ),
+  retryDispatch: (dispatchId: string, body: Record<string, unknown> = {}) =>
+    request<Record<string, unknown>>(
+      `/orchestration/dispatches/${encodeURIComponent(dispatchId)}/retry`,
+      { method: 'POST', body }
+    ),
+  listRemoteHosts: () => request<{ hosts: RemoteHost[] }>('/remote/hosts', { timeoutMs: 10000 }),
+  editQueueMessage: (runId: string, messageId: string, text: string) =>
+    request<Record<string, unknown>>(
+      `/orchestration/runs/${encodeURIComponent(runId)}/queue/${encodeURIComponent(messageId)}`,
+      { method: 'PATCH', body: { text } }
+    ),
+  cancelQueueMessage: (runId: string, messageId: string) =>
+    request<Record<string, unknown>>(
+      `/orchestration/runs/${encodeURIComponent(runId)}/queue/${encodeURIComponent(messageId)}`,
+      { method: 'DELETE' }
+    ),
+  sendQueueMessageNow: (runId: string, messageId: string) =>
+    request<Record<string, unknown>>(
+      `/orchestration/runs/${encodeURIComponent(runId)}/queue/${encodeURIComponent(messageId)}/send-now`,
+      { method: 'POST', body: {} }
+    ),
+  getRunHistory: (
+    runId: string,
+    params: {
+      handoffId?: string;
+      query?: string;
+      recordId?: string;
+      offset?: number;
+      cursor?: number;
+      limit?: number;
+      maxChars?: number;
+    } = {}
+  ) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
+    });
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<HistoryResponse>(
+      `/orchestration/runs/${encodeURIComponent(runId)}/history${suffix}`
+    );
+  },
+  getMailbox: (
+    runId: string,
+    params: { threadId?: string; unread?: boolean; priority?: string } = {}
+  ) => {
+    const query = new URLSearchParams();
+    if (params.threadId) query.set('threadId', params.threadId);
+    if (params.unread) query.set('unread', '1');
+    if (params.priority) query.set('priority', params.priority);
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<MailboxResponse>(
+      `/orchestration/runs/${encodeURIComponent(runId)}/mailbox${suffix}`
+    );
+  },
+  markRunRead: (runId: string, body: Record<string, unknown>) =>
+    request<Record<string, unknown>>(`/orchestration/runs/${encodeURIComponent(runId)}/mark-read`, {
+      method: 'POST',
+      body
+    }),
+  useRun: (runId: string) =>
+    request<Record<string, unknown>>(`/orchestration/runs/${encodeURIComponent(runId)}/use`, {
+      method: 'POST',
+      body: {}
+    }),
+  getCurrentRun: () => request<{ run?: RunSummary }>('/orchestration/runs/current'),
+  getRemoteConfig: () =>
+    request<{
+      ok?: boolean;
+      server?: Record<string, unknown>;
+      pendingPairings?: unknown[];
+    }>('/remote/config', { timeoutMs: 12000 }),
+  saveRemoteConfig: (body: Record<string, unknown>) =>
+    request<{ ok?: boolean; server?: Record<string, unknown> }>('/remote/config', {
+      method: 'POST',
+      body
+    }),
+  createPairingCode: (body: Record<string, unknown>) =>
+    request<Record<string, unknown>>('/remote/pairing-codes', { method: 'POST', body }),
+  getRemoteDevices: () =>
+    request<{ ok?: boolean; devices: RemoteDevice[] }>('/remote/devices', { timeoutMs: 12000 }),
+  deviceAction: (
+    deviceId: string,
+    action: 'approve' | 'reject' | 'revoke',
+    body: Record<string, unknown>
+  ) =>
+    request<{ ok?: boolean; device?: RemoteDevice }>(
+      `/remote/devices/${encodeURIComponent(deviceId)}/${action}`,
+      { method: 'POST', body }
+    ),
+  getHosts: () =>
+    request<{
+      ok?: boolean;
+      hosts?: Array<Record<string, unknown>>;
+      remoteServer?: Record<string, unknown>;
+      pendingPairings?: unknown[];
+    }>('/hosts', { timeoutMs: 12000 }),
+  listProjectSetups: (projectId: string) =>
+    request<{ ok?: boolean; projectId?: string; setups?: Array<Record<string, unknown>> }>(
+      `/projects/${encodeURIComponent(projectId)}/setups`,
+      { timeoutMs: 12000 }
+    )
+};

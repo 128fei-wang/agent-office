@@ -1,0 +1,98 @@
+import type { PermissionMode } from '../api/types';
+
+export const STATUS_LABEL: Record<string, string> = {
+  running: '运行中',
+  ready: '待命',
+  paused: '已暂停',
+  done: '已完成',
+  failed: '失败',
+  queued: '排队中',
+  starting: '启动中',
+  dispatched: '已派发',
+  review: '待验收',
+  completed: '已完成',
+  stopped: '已停止',
+  pending: '待办',
+  blocked: '已阻塞',
+  racing: '对比中'
+};
+
+export const COORDINATOR_STATUS_LABEL: Record<string, string> = {
+  working: '工作中…',
+  waking: '唤醒中…',
+  idle: '待命',
+  paused: '已暂停',
+  done: '已完成'
+};
+
+export const PERMISSION_LABELS: Record<string, string> = {
+  supervised: 'Supervised',
+  'auto-edits': 'Auto-accept edits',
+  auto: 'Auto',
+  full: 'Full access'
+};
+
+export const PERMISSION_HINTS: Record<string, string> = {
+  supervised: 'Worker 改动工作区前需要审批。',
+  'auto-edits': 'Worker 可直接修改当前 worktree 内文件。',
+  auto: 'Worker 按命令自带权限自主执行。',
+  full: '放宽沙箱与限制，请确认任务范围。'
+};
+
+export function statusLabel(status?: string): string {
+  if (!status) return '未知';
+  return STATUS_LABEL[status] || status;
+}
+
+export function coordinatorStatusLabel(status?: string): string {
+  if (!status) return '待命';
+  return COORDINATOR_STATUS_LABEL[status] || status;
+}
+
+export function normalizePermissionMode(mode?: string): PermissionMode {
+  if (mode === 'supervised' || mode === 'auto-edits' || mode === 'auto' || mode === 'full') {
+    return mode;
+  }
+  return 'auto-edits';
+}
+
+export function permissionLabel(mode?: string): string {
+  return PERMISSION_LABELS[normalizePermissionMode(mode)];
+}
+
+export function formatTime(iso?: string): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return iso;
+  try {
+    return new Date(ts).toLocaleString('zh-CN', { hour12: false });
+  } catch {
+    return iso;
+  }
+}
+
+export function formatBytes(size?: number): string {
+  const value = Number(size || 0);
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)}K`;
+  return `${(value / 1024 / 1024).toFixed(1)}M`;
+}
+
+export function errorMessage(err: unknown): string {
+  if (err && typeof err === 'object' && 'message' in err) {
+    return String((err as { message?: unknown }).message || err);
+  }
+  return String(err || '未知错误');
+}
+
+export function excerpt(value: unknown, max = 80): string {
+  const text = String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (text.length <= max) return text;
+  return `${text.slice(0, max)}…`;
+}
+
+export function createRequestId(prefix = 'web'): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}

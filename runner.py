@@ -41,6 +41,23 @@ if str(ROOT) not in sys.path:
 
 import agentdb  # noqa: E402
 
+try:
+    import session_host as _session_host
+except Exception:  # pragma: no cover - identity recording is best effort
+    _session_host = None
+
+
+def _process_start_identity(pid):
+    if not pid or _session_host is None:
+        return ""
+    reader = getattr(_session_host, "_proc_start", None)
+    if not callable(reader):
+        return ""
+    try:
+        return str(reader(pid) or "")
+    except Exception:
+        return ""
+
 
 # Custom test commands outside this set are rejected (RUNNER_DESIGN §12 B2).
 _ALLOWED_TEST_HINTS = (
@@ -452,10 +469,21 @@ def main(argv):
         def _on_spawn(proc):
             # Record liveness + the agent's process-group id so the bridge can
             # kill this run while it is still in flight (RUNNER_DESIGN §9).
+            # The spawn event persists PID start identities so a reused PID
+            # can never be mistaken for this runner's agent after a restart.
+            agent_start = _process_start_identity(proc.pid)
+            runner_pid = os.getpid()
+            runner_start = _process_start_identity(runner_pid)
             agentdb.heartbeat(conn, run_id)
             conn.execute("UPDATE runs SET session_pgid=? WHERE id=?",
                          (proc.pid, run_id))
-            conn.commit()
+            agentdb.add_event(
+                conn, "run", args.agent_id, "run", run_id,
+                {"event": "agent_spawned",
+                 "session_pgid": proc.pid,
+                 "proc_start": agent_start,
+                 "runner_pid": runner_pid,
+                 "runner_proc_start": runner_start})
         exit_code, agent_out, timed_out = _shell(
             args.agent_cmd, worktree, args.timeout,
             env={"AGENT_OFFICE_RUN_TOKEN": token,

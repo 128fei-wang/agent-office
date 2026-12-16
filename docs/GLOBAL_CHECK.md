@@ -71,4 +71,7 @@ bash scripts/deep-check.sh
 3. 跑完整 Python 套件和全部 45 个逻辑自检页，**重复 3 轮**，每轮重置 bridge 状态。
 4. 每轮结束打印 Python 与浏览器的通过数；任一轮失败返回 1。
 
-最近一次本机结果（2026-12-15，1.72.0）：3/3 轮通过，每轮 449 个 Python 测试（1 个按环境跳过）、45/45 浏览器页面。
+最近一次本机结果（2026-12-16，1.73.0）：`ROUNDS=3 bash scripts/release-gate.sh` **PASS（3/3 轮）**。
+- S1 仓库/语法/必需文件检查通过；S2–S4 全量 Python 测试 524 项 OK（隔离轮次中 2 项按环境跳过）；S2 隔离 bridge 基本功能检查通过；S5 `sync-local.sh` 安装副本基本流程通过；S6 全量 3/3 轮：每轮 524 项 Python 测试 OK（2 项环境跳过）、45/45 浏览器自检页通过（约 100s/轮）；S7 无密钥样式字符串；S8 健康检查 `version=1.73.0` 正常；S9 交付验收通过。
+- 前端独立检查：`bash scripts/check-web.sh` 全绿：typecheck、lint、build、Vitest 28 个测试文件/259 项，mock E2E、真实 bridge 基础/写入/控制面/黄金流程 5 套浏览器 E2E 全部通过。
+- 默认入口部署实测：`AgentOffice.app` 内置副本重启后 `/` 为 React 工作台（v1.73.0，真实本地 bridge 10 个运行、2 个分组、无横向溢出、无控制台错误）；`/index.html` 保持旧应用兼容；`/classic/`、`/work.html`、`/workbench.html` 回退入口均 200。

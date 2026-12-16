@@ -1,0 +1,133 @@
+# Agent Office Workspace (React + TypeScript + Vite + pnpm + Zustand)
+
+规范入口 `work.html` 的下一代主工作区。迁移期间保留旧 `work.html`/`src/session.js` 作为兼容回退；新应用稳定并通过 golden 测试后接管入口（不删除旧文件）。
+
+## 命令（Node 24 + pnpm 12）
+
+```bash
+export PATH="$HOME/.local/node-v24.22.3-darwin-arm64/bin:$PATH"
+pnpm install
+pnpm dev        # http://127.0.0.1:5174（dev 自动注入本机 browser-session token）
+pnpm typecheck  # tsc --noEmit
+pnpm test       # vitest run
+pnpm lint       # eslint .
+pnpm build      # tsc --noEmit && vite build → dist/
+pnpm test:e2e   # 浏览器集成冒烟（playwright-core + 本机 Chromium）
+```
+
+## 本地集成与真实 bridge E2E
+
+新 React 工作区目前作为**试验入口**挂在 `/workspace/`，不会替换旧入口。`/`、`/index.html`、`/work.html` 等旧页面仍按原行为由 `serve.py` 提供；待功能 parity 完成后再切换默认入口。
+
+### 构建与访问
+
+```bash
+cd web
+pnpm build
+cd ..
+python3 serve.py 5173
+```
+
+打开 `http://127.0.0.1:5173/workspace/`（访问 `/workspace` 会跳转到 `/workspace/`）。`serve.py` 从 `web/dist/index.html` 提供构建产物，只公开 `web/dist/assets/` 与 `web/dist` 顶层的安全静态文件；未构建时会返回中文提示页，提示先运行 `pnpm build`。构建目录 `web/dist` 不提交。
+
+### 环境变量
+
+| 变量                      | 用途                                                                                                                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `BRIDGE_STATE_DIR`        | bridge 与 `serve.py` 共用的状态目录；`serve.py` 从 `<目录>/browser-session.token` 读取并注入 `window.AGENT_OFFICE_SESSION`。测试只使用临时目录，不触碰真实 `~/.agent-office`。 |
+| `AGENT_OFFICE_BRIDGE_URL` | 注入 `localStorage['agent-office.bridge-url']` 的 bridge 地址，例如 `http://127.0.0.1:8790`；与 bridge 实际监听地址一致即可。                                                  |
+| `CHROME_BIN`              | 可选，指定 Playwright E2E 使用的 Chromium/chrome-headless-shell 可执行文件；未设置时脚本会探测 `$HOME/.local/lib/chrome-headless-shell-*` 与系统 Chromium/Chrome。             |
+| `AO_SKIP_WEB_BUILD=1`     | 可选，真实 bridge 脚本复用已有的 `web/dist`，跳过重复的 `pnpm build`；目录不存在时会明确失败。                                                                                 |
+
+### 一键检查
+
+```bash
+bash scripts/check-web.sh
+```
+
+脚本在 `web/` 下依次执行 `typecheck`、`test`、`lint`、`build`；检测到可用浏览器后按顺序运行 mock E2E、真实 bridge E2E、真实 bridge 写操作 E2E、真实 bridge 控制面 E2E 与真实 bridge 黄金流程 E2E。五个浏览器脚本串行运行，避免争用 `5173/5174` 与临时状态。没有 Node/pnpm 或没有浏览器时会打印明确的 `SKIP` 项与本轮所做/未做的摘要，不会把未运行的检查伪装成通过；命令本身失败则返回非 0。
+
+### 浏览器 E2E
+
+```bash
+# web/ 下：原有 mock bridge E2E（桌面 1440 + 移动 390）
+pnpm test:e2e
+
+# web/ 下：真实 bridge 可写 E2E
+node tests/e2e/real-bridge.mjs
+
+# web/ 下：真实 bridge 写操作 E2E（队列 / Retry / 邮箱 / 远程配置）
+node tests/e2e/real-bridge-writes.mjs
+
+# web/ 下：真实 bridge 控制面 E2E（暂停继续 / 停止子线程 / 真实 Push / 审阅评论）
+node tests/e2e/real-bridge-controls.mjs
+
+# web/ 下：真实 bridge 黄金流程 E2E（邮箱回复 / Markdown / 侧栏 / 390px）
+node tests/e2e/real-bridge-golden.mjs
+```
+
+四个真实 bridge 脚本共用 `tests/e2e/real-bridge-harness.mjs` 的隔离、进程启动/清理、临时仓库、bridge HTTP 等待与浏览器 helper。它们都只在系统临时目录创建 git 仓库、临时 `HOME`、临时 `BRIDGE_STATE_DIR` 与空的临时 providers 文件，使用随机 bridge 端口、随机 session token 和临时 `PATH` 中的假 `claude`/`codex`，不调用外部模型，不读取或输出真实 `~/.agent-office`、真实 providers、真实密钥或真实 bridge。脚本实际启动 `python3 bridge.py` 与 `serve.py`，测试结束统一停止子进程并清理临时状态目录。
+
+`real-bridge.mjs` 验证：
+
+- `/workspace/` 注入 session token、bridge URL 与版本号，页面加载真实运行数据；
+- 通过 UI 新建运行，真实 `POST /orchestration/runs` 返回 201，左侧与顶栏出现该运行；
+- 假 Worker 通过真实 bridge 发起 approval gate，UI `GateCard` 读取并批准，bridge 状态变为 `resolved`；
+- Inspector 读取真实 code run 的 worktree 文件和 turn diff；
+- UI 通过真实 `POST /messages` 发送用户消息，消息进入真实持久化队列并在会话流可见；
+- 刷新页面后运行、已解决 Gate、消息、文件与 diff 仍在。
+
+`real-bridge-writes.mjs` 在同一隔离模型下额外验证真实写入与可见终态：
+
+- **队列管理**：暂停协调者后经 UI Composer 以“排队”投递消息，保持 `queued`；UI 编辑并保存后校验 `PATCH .../queue/<id>` 200、bridge 中 `text` 更新且 UI 显示新文本；恢复后点“立即发送”校验 `POST .../send-now` 2xx、消息变为 `delivered` 且协调者会话流出现回应；另建 queued 消息，经二次确认取消，校验 `DELETE .../queue/<id>` 200、状态 `cancelled` 且不再提供编辑/立即发送/取消。
+- **Retry / 换模型**：使用内置形态的假 `codex` 命令首次非零退出，使 Worker 与任务进入真实 `failed` 终态；UI 的失败 Worker 卡片出现“重试 / 换模型…”，打开 `RetryDialog`，填写 `newInstruction` 与 `model: gpt-5.1` 并提交；校验 `POST /orchestration/dispatches/<id>/retry` 返回 201，新 dispatch 的 `id` 不同，带 `retryOf`、`handoffId`、`handoffReason: retry`、`newInstruction` 与 `model: gpt-5.1`，同时验证 Handoff 详情和 UI 新 Worker 卡片。空 providers 不影响该 model，后端只校验模型格式并让内置形态命令应用该模型。
+- **邮箱与多 Run**：打开真实 `/mailbox` 并校验未读 >0 与 UI 未读标记；单条“标记为已读”校验 `POST .../mark-read` 200、消息 `read: true`、`unreadCount` 减少、UI 徽标更新；再点“全部标为已读”校验 selector 为 `all`、未读归零且按钮禁用。随后在“多 Run 管理”点击另一 Run，校验真实 `POST .../use` 2xx、`GET /orchestration/runs/current` 返回目标 Run、弹窗关闭且主界面切换，再切回并再次校验当前绑定。
+- **远程配置、配对与设备**：在“Worker 放置”通过 UI 启用配对服务、填写主机名/环境/LAN loopback endpoint 并保存，校验 `POST /remote/config` 200 且 `GET /remote/config` 持久化；在“配对与设备”经 UI 生成一次性配对码，校验 `POST /remote/pairing-codes` 200、配对码/载荷/倒计时可见。测试从设备侧调用真实 `POST /remote/pair/claim` 构造 pending 设备，再经 UI 刷新并完成批准、撤销与拒绝，分别校验真实 `POST /remote/devices/<id>/approve|revoke|reject` 2xx、`GET /remote/devices` 状态变化和 UI 终态。
+- **项目 Setup**：通过 UI 打开“项目 Setup”，校验真实 `GET /projects/<workspaceId>/setups` 200 与空态；再用真实 `POST /projects/<workspaceId>/setups` 写入一条临时 Setup 作为读取前置条件，UI 刷新后校验 GET 200 并显示命令、mode 与启用状态。当前 UI 对该 Tab 仅支持读取，不支持保存 Setup。
+
+`real-bridge-controls.mjs` 在同一隔离模型下验证控制面真实写入链，全部由真实页面点击触发并同时核对 bridge 持久化状态与用户可见结果：
+
+- **暂停 / 继续调度**：假协调者在 `run_started` 写下可见消息后退出。通过顶栏“暂停调度”按钮触发真实 `POST /orchestration/runs/<id>/pause`，校验请求挂起期间按钮立即进入禁用与 `aria-busy` 处理中态；响应 200 后 bridge 持久化 `status: paused`、`auto: false`，按钮变为“继续调度”，且暂停期间假协调者不再被唤醒。点击“继续调度”触发 `POST .../start`，校验响应与 bridge 均恢复 `running` / `auto: true`，按钮恢复“暂停调度”，协调者收到 `user_resume` 并再次产出可见消息。
+- **停止真实子线程**：假协调者在 `run_started` 通过 `orchctl` 创建并派发父 Worker 与 `parentDispatchId` 子 Worker；两者使用内置形态的假 `codex` 命令长期运行，各自记录主进程、子进程与进程组 ID。UI 打开子 Worker 的 `ChildThreadPanel`，先验证取消二次确认不会发送 stop 请求，再点击确认停止。脚本校验真实 `POST /orchestration/dispatches/<childId>/stop` 200、bridge transcript 中 `status: stopped` 与 `stopProof.confirmed: true`、父 Worker 仍在运行、UI 显示“已停止”和已确认 proof，并轮询 `process.kill(..., 0)` 证明子 Worker 主进程、子进程与整个进程组均已退出。测试随后通过真实 bridge 停止父 Worker 做清理。
+- **真实 Push 与二次确认**：临时 Git 仓库配置 `origin` 指向临时裸远端，假 Worker 修改 `w16-push.txt` 后正常退出，脚本通过真实 `/commit` 构造已提交前置条件。UI Inspector 的 Changes 页签切到 Commits 并读取真实 commit diff 后打开 `PushConfirm`；先点“取消”，断言没有 `POST /code/runs/<id>/push` 且裸远端无目标分支。随后临时把 `origin` 指向不存在的临时路径，点击确认得到真实 409 与 UI 失败提示，再恢复临时裸远端并重试：校验请求挂起时立即出现“推送中…”与禁用态，最终 `POST .../push` 返回 200、UI 显示 `pushConfirmedAt`、bridge 持久化 `pushedBranch`/`pushedRemote`，并用 `git --git-dir` 验证裸远端 refs 指向该提交且提交树包含 `w16-push.txt`。
+- **审阅评论投递**：在真实分支 diff 中点击新增行，填写评论并点击“发送评论”；校验处理中态、`POST /code/runs/<id>/comments` 201、bridge comments 持久化、对应 orchestration queue 已投递，且假 Worker 收到评论后创建跟进 code run、执行修改并回写 `replyStatus: replied`。重新加载 Inspector 后 UI 评论卡片也显示“已投递”和“已回复”。
+
+控制面脚本在最终汇总中仍要求页面无未捕获异常、无其他控制台错误；唯一例外是通过临时破坏再恢复 `origin` 主动验证 Push 失败/重试时，Chromium 为那次真实 409 自动记录的网络错误。脚本只在该动作窗口内确认并剔除这一条预期 409，其余控制台错误继续严格失败。
+
+`real-bridge-golden.mjs` 使用两个临时 Git 工作区与两个真实 Run，验证新用户黄金流程及其可观察结果：
+
+- **邮箱回复上下文**：通过真实 Composer 发出含未读状态的队列消息，再打开邮箱并点击该消息的回复按钮；校验弹窗关闭、`composer-reply-context` 可见且 `title`/data 与消息 `threadId`、`parentMessageId` 一致。发送回复时断言 `POST /orchestration/runs/<id>/messages` 请求体带有相同 `threadId`/`parentMessageId`、响应 2xx、bridge queue 与 transcript 持久化一致、UI 队列可见，并在成功后清除上下文。请求挂起时验证“发送中…”、禁用与 `aria-busy`，同时派发重复 submit 校验只产生一条真实消息。随后再次打开邮箱回复并点击清除上下文，发送另一条消息，校验请求体不含 `threadId`/`parentMessageId`，bridge 为该消息生成新线程且 `parentMessageId` 为空。
+- **Markdown 安全渲染**：临时假协调者通过 `orchctl say` 经真实 bridge 写入含粗体、行内代码、安全链接、危险 `javascript:` 链接、`<script>` 文本、`js` fenced code block 与超长代码行的消息。校验 transcript 原文与 UI 的 `markdown-message`、`markdown-code-block`、`markdown-code-language`、`.ao-markdown-paragraph`、`strong`、行内 `code` 一致；安全链接带 `rel="noopener noreferrer"` 与 `_blank`，危险链接不生成 `href`，脚本只显示为文本且 `window.__xss` 未定义、页面无注入 `script`。最后断言桌面与 390px 下页面无未捕获异常/控制台错误，390px 时代码块在内部横向滚动且 `documentElement.scrollWidth`、`body.scrollWidth` 均不超过视口。
+- **侧栏分组、未读、当前 Run、版本与入口**：创建两个不同 workspace 的临时 Run，校验 `sidebar-group` 按真实 `workspaceId` 分组且运行条目在正确组内、当前 bridge Run 卡片与 `GET /orchestration/runs/current` 一致、`sidebar-version` 与注入的 `window.AGENT_OFFICE_VERSION` 一致、Workbench 链接 `href="/workbench.html"`。另向一个初始无未读的 Run 写入真实消息，等待 store 1.5s 轮询后 `sidebar-unread-badge` 出现，并与 bridge runs/mailbox 未读数对齐。
+- **390px 新流程**：在 390×844 下打开邮箱并对未读消息点击回复，确认弹窗与上下文均在视口内、Markdown 代码块仍可见、Composer 输入与发送按钮可点击；真实发送一次带 `threadId`/`parentMessageId` 的回复，核对请求体、响应与 bridge 队列，并确认发送完成后页面仍无横向溢出。
+
+黄金流程脚本同样要求整个过程无未捕获页面异常和未过滤的控制台错误；处理中态只通过 Playwright 暂停后原样放行真实请求观察，不改写请求或响应。截图写入系统临时目录并打印绝对路径，不写入仓库。
+
+测试中所有用户写动作都由真实页面点击触发并监听实际 bridge 响应；只有构造隐藏前置条件或清理临时资源时直接调用真实 bridge API，包括创建临时工作区/运行/任务与派发 Worker、提交临时 code run 作为 Push 前置条件、暂停或恢复协调者、设备侧 `claim`、项目 Setup 写入，以及结束前停止父 Worker。为稳定验证点击后的处理中态，脚本会在关键请求发出时临时用 Playwright 挂起浏览器网络请求，断言按钮禁用/`aria-busy`/处理中文本后再原样 `continue()` 到真实 bridge；不 mock 或改写任何请求、响应或状态。
+
+当前已观察到一个不阻断写入链路的 UI 行为：邮箱弹窗切换 Run 时，`MailboxModal` 自己调用一次 `useRun`，弹窗关闭后 `App` 又调用 store `selectRun` 再次绑定同一 Run，因此一次切换会发出两次幂等 `POST /orchestration/runs/<id>/use`。脚本验证最终绑定与主界面切换，并在输出中如实记录额外绑定写入数量。
+
+覆盖限制：远程配对 TTL 在 UI 中是固定选项 `select`（60–3600 秒），没有可输入非法值的控件，因此脚本验证倒计时递减，不等待 60 秒到期清除；Retry 的失败态通过 RetryDialog 的非法 Handoff 预算校验覆盖，服务端 400/409 组合由既有组件单测覆盖，不在真实 E2E 中刻意制造持久状态污染。当前工作树尚未合并后续工作区名称解析，黄金流程的侧栏分组以 bridge 实际返回的 `workspaceId` 为分组键，不锁定未实现的工作区展示名；邮箱多 Run 切换等原有写入链仍由 `real-bridge-writes.mjs` 覆盖。
+
+截图由四个真实 bridge 脚本输出到系统临时目录并打印绝对路径，不写入仓库。真实 bridge 脚本启动的静态入口必须使用 `5173` 或 `5174` 端口，因为现有 `bridge.py` 的浏览器 Origin 白名单只允许这两个端口；两个端口都被占用时脚本会明确报错退出。若找不到 Chromium/chrome-headless-shell，脚本会打印 `SKIP` 原因并以 0 退出。沙箱环境中应优先使用 `~/.local/lib/chrome-headless-shell-*`；需要图形化 Chromium 时应按本机沙箱规则提升权限。
+
+## 目录与所有权（并行开发约定）
+
+| 路径                                                                                                                    | 所有权                      | 说明                                                              |
+| ----------------------------------------------------------------------------------------------------------------------- | --------------------------- | ----------------------------------------------------------------- |
+| `src/App.tsx`, `src/main.tsx`, `src/styles/*`, `src/api/*`, `src/store/*`, `src/utils/*`, `src/components/contracts.ts` | 脚手架/集成                 | 并行任务不要直接修改；需要接口变更先提出                          |
+| `src/components/shell/*`, `src/components/sidebar/*`                                                                    | feature/workspace-shell     | 布局壳、顶栏、状态栏、运行侧栏、移动抽屉、新运行入口触发          |
+| `src/components/stream/*`, `src/components/gates/*`, `src/components/threads/*`                                         | feature/workspace-stream    | 会话流、工具块、Gate 卡片、子线程时间线                           |
+| `src/components/composer/*`, `src/components/newrun/*`                                                                  | feature/workspace-composer  | Composer（队列/Steer/路由/权限）与新建运行弹窗                    |
+| `src/components/inspector/*`, `src/components/review/*`, `src/components/remote/*`, `tests/e2e/*`                       | feature/workspace-inspector | 文件树/预览、Changes/Diff/审阅评论、Push 确认、远程主机、E2E 冒烟 |
+
+- 每个组件只编辑自己的目录；测试放在所属目录的 `*.test.tsx`。
+- 共享数据来自 `useWorkspaceStore`（`src/store/workspaceStore.ts`）与 `api`（`src/api/client.ts`）；props 契约在 `src/components/contracts.ts`。
+- 视觉用 `src/styles/tokens.css` 的 CSS 变量，不硬编码新颜色/字号；所有用户可见文案用中文，组件可访问（aria/role/label）。
+- 禁止新增 `window.fetch` 包装、禁止向组件注入全局脚本；所有状态在 React/Zustand 中。
+
+## API / 鉴权
+
+- Bridge 默认 `http://127.0.0.1:8787`（可用 `localStorage['agent-office.bridge-url']` 覆盖）；允许 Origin 端口 5173/5174。
+- 浏览器会话 token：serve.py 注入 `window.AGENT_OFFICE_SESSION`；Vite dev 从 `~/.agent-office/browser-session.token` 读取并注入（仅本地 dev）。
+- 主要端点见 `src/api/client.ts`；错误以 `ApiError` 抛出（含 `code`/`status`）。
