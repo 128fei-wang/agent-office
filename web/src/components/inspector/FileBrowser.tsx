@@ -72,6 +72,10 @@ export function FileBrowser({ codeRunId }: FileBrowserProps) {
   const requestEpochRef = useRef(0);
   const directoryTokensRef = useRef<Record<string, number>>({});
   const previewTokenRef = useRef(0);
+  const backButtonRef = useRef<HTMLButtonElement>(null);
+  const treeRowRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const restoreTreeFocusRef = useRef('');
+  const previewFocusPathRef = useRef('');
 
   const loadDirectory = useCallback(
     async (path: string): Promise<void> => {
@@ -142,11 +146,26 @@ export function FileBrowser({ codeRunId }: FileBrowserProps) {
     setExpandedPaths(new Set());
     setWorktree('');
     setPreview({ status: 'idle' });
+    restoreTreeFocusRef.current = '';
+    previewFocusPathRef.current = '';
     if (codeRunId) void loadDirectory('');
     return () => {
       if (requestEpochRef.current === epoch) requestEpochRef.current += 1;
     };
   }, [codeRunId, loadDirectory]);
+
+  useEffect(() => {
+    if (preview.status === 'idle') {
+      const restorePath = restoreTreeFocusRef.current;
+      restoreTreeFocusRef.current = '';
+      previewFocusPathRef.current = '';
+      if (restorePath) treeRowRefs.current[restorePath]?.focus();
+      return;
+    }
+    if (previewFocusPathRef.current === preview.path) return;
+    previewFocusPathRef.current = preview.path;
+    backButtonRef.current?.focus();
+  }, [preview]);
 
   const readFile = useCallback(
     async (path: string): Promise<void> => {
@@ -186,6 +205,7 @@ export function FileBrowser({ codeRunId }: FileBrowserProps) {
   }
 
   function backToTree(): void {
+    if (preview.status !== 'idle') restoreTreeFocusRef.current = preview.path;
     previewTokenRef.current += 1;
     setPreview({ status: 'idle' });
   }
@@ -201,11 +221,16 @@ export function FileBrowser({ codeRunId }: FileBrowserProps) {
       return (
         <div className="ao-tree-node" key={entry.path}>
           <button
+            ref={(node) => {
+              if (node) treeRowRefs.current[entry.path] = node;
+              else delete treeRowRefs.current[entry.path];
+            }}
             type="button"
             className={`ao-tree-row${entry.hidden ? ' is-hidden' : ''}`}
             style={rowStyle}
             aria-label={entry.name}
             aria-expanded={isDirectory ? isExpanded : undefined}
+            title={entry.path}
             onClick={() => {
               if (isDirectory) toggleDirectory(entry);
               else void readFile(entry.path);
@@ -275,9 +300,14 @@ export function FileBrowser({ codeRunId }: FileBrowserProps) {
         : baseName(preview.path);
     return (
       <div className="ao-file-browser" data-testid="file-browser">
-        <div className="ao-file-preview" data-testid="file-preview">
+        <div
+          className="ao-file-preview"
+          data-testid="file-preview"
+          aria-busy={preview.status === 'loading' || undefined}
+        >
           <header className="ao-file-preview__head">
             <button
+              ref={backButtonRef}
               type="button"
               className="ao-btn ao-btn--small"
               onClick={backToTree}
@@ -308,7 +338,10 @@ export function FileBrowser({ codeRunId }: FileBrowserProps) {
               <button
                 type="button"
                 className="ao-btn ao-btn--small"
-                onClick={() => void readFile(preview.path)}
+                onClick={() => {
+                  backButtonRef.current?.focus();
+                  void readFile(preview.path);
+                }}
               >
                 重试
               </button>

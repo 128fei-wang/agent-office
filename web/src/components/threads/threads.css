@@ -31,6 +31,10 @@
   align-items: flex-start;
 }
 
+.ao-thread-title-row > div {
+  min-width: 0;
+}
+
 .ao-thread-eyebrow {
   margin: 0 0 var(--ao-space-1);
   color: var(--ao-muted);
@@ -612,7 +616,7 @@
 
   .ao-thread-close,
   .ao-thread-mode {
-    min-height: 40px;
+    min-height: 44px;
   }
 
   .ao-thread-stop,
@@ -620,6 +624,21 @@
   .ao-thread-stop-cancel,
   .ao-thread-send {
     min-height: 44px;
+  }
+
+  .ao-thread-tool summary,
+  .ao-thread-log summary {
+    min-height: 44px;
+  }
+
+  .ao-thread-parent a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
+  .ao-thread-event-meta {
+    white-space: normal;
   }
 
   .ao-thread-stop-controls .ao-thread-stop {

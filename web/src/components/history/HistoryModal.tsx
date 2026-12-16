@@ -756,6 +756,7 @@ export function HistoryModal({
           type="button"
           className="ao-history-close"
           aria-label="关闭历史回读弹窗"
+          title="关闭历史回读弹窗"
           onClick={onClose}
         >
           ×

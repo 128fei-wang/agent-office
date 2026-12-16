@@ -179,6 +179,7 @@ describe('RemoteHostsModal', () => {
       'aria-label',
       '关闭主机与配对面板'
     );
+    expect(screen.getByTestId('remote-hosts-close')).toHaveAttribute('title', '关闭主机与配对面板');
     expect(screen.getByTestId('remote-hosts-close')).toHaveFocus();
 
     await waitFor(() => expect(apiMocks.getHosts).toHaveBeenCalledTimes(1));

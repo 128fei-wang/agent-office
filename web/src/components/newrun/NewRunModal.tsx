@@ -654,6 +654,7 @@ export function NewRunModal(props: NewRunModalProps) {
           type="button"
           className="ao-newrun-close"
           aria-label="关闭"
+          title="关闭新建运行弹窗"
           data-testid="new-run-close"
           disabled={busy}
           onClick={() => {

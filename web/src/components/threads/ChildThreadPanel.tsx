@@ -286,6 +286,14 @@ export function ChildThreadPanel({
   const [stopConfirmedLocally, setStopConfirmedLocally] = useState(false);
   const sendingRef = useRef(false);
   const stoppingRef = useRef(false);
+  const panelRef = useRef<HTMLElement>(null);
+  const stopButtonRef = useRef<HTMLButtonElement>(null);
+  const cancelStopButtonRef = useRef<HTMLButtonElement>(null);
+  const confirmStopButtonRef = useRef<HTMLButtonElement>(null);
+  const wasConfirmingStopRef = useRef(false);
+  const restoreStopFocusRef = useRef(false);
+  const focusConfirmAfterFailureRef = useRef(false);
+  const focusPanelAfterSuccessRef = useRef(false);
   const localStopSuccess = stopFeedback?.tone === 'success';
   const showStopInfo =
     Boolean(stoppedByDispatchId) ||
@@ -302,7 +310,38 @@ export function ChildThreadPanel({
     setStopping(false);
     setStopFeedback(null);
     setStopConfirmedLocally(false);
+    wasConfirmingStopRef.current = false;
+    restoreStopFocusRef.current = false;
+    focusConfirmAfterFailureRef.current = false;
+    focusPanelAfterSuccessRef.current = false;
   }, [currentWorker.id]);
+
+  useEffect(() => {
+    const wasConfirming = wasConfirmingStopRef.current;
+    wasConfirmingStopRef.current = confirmingStop;
+
+    if (confirmingStop && !wasConfirming) {
+      cancelStopButtonRef.current?.focus();
+      return;
+    }
+    if (!confirmingStop && wasConfirming && restoreStopFocusRef.current) {
+      restoreStopFocusRef.current = false;
+      stopButtonRef.current?.focus();
+    }
+  }, [confirmingStop]);
+
+  useEffect(() => {
+    if (stopping) return;
+    if (confirmingStop && focusConfirmAfterFailureRef.current) {
+      focusConfirmAfterFailureRef.current = false;
+      confirmStopButtonRef.current?.focus();
+      return;
+    }
+    if (stopFeedback?.tone === 'success' && focusPanelAfterSuccessRef.current) {
+      focusPanelAfterSuccessRef.current = false;
+      panelRef.current?.focus();
+    }
+  }, [confirmingStop, stopFeedback, stopping]);
 
   async function submitFollowUp(): Promise<void> {
     const trimmed = text.trim();
@@ -369,6 +408,7 @@ export function ChildThreadPanel({
           proof,
           failedChildren
         });
+        focusConfirmAfterFailureRef.current = true;
       } else {
         setStopFeedback({
           tone: 'success',
@@ -376,22 +416,40 @@ export function ChildThreadPanel({
           proof
         });
         setStopConfirmedLocally(true);
+        restoreStopFocusRef.current = false;
+        focusPanelAfterSuccessRef.current = true;
         setConfirmingStop(false);
         refreshThreadTranscript();
       }
     } catch (err) {
       setStopFeedback(stopFailureMessage(err));
+      focusConfirmAfterFailureRef.current = true;
     } finally {
       stoppingRef.current = false;
       setStopping(false);
     }
   }
 
+  function cancelStopConfirmation(): void {
+    if (stoppingRef.current) return;
+    restoreStopFocusRef.current = true;
+    setConfirmingStop(false);
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLElement>): void {
-    if (event.key === 'Escape' && onClose) {
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
+    if (event.defaultPrevented) return;
+    if (event.key === 'Escape') {
+      if (confirmingStop) {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelStopConfirmation();
+        return;
+      }
+      if (onClose) {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
       return;
     }
     if (
@@ -408,11 +466,14 @@ export function ChildThreadPanel({
 
   return (
     <section
+      ref={panelRef}
       id={id || generatedId}
       className="ao-thread-panel"
       data-testid="child-thread-panel"
       data-worker-id={currentWorker.id}
       aria-labelledby={headingId}
+      aria-busy={sending || stopping || undefined}
+      tabIndex={-1}
       onKeyDown={handleKeyDown}
     >
       <header className="ao-thread-head">
@@ -450,6 +511,7 @@ export function ChildThreadPanel({
                 确认停止 {workerName}？将终止当前轮及其子线程。
               </span>
               <button
+                ref={confirmStopButtonRef}
                 type="button"
                 className="ao-thread-stop-confirm-button"
                 data-testid="confirm-stop-thread"
@@ -465,17 +527,19 @@ export function ChildThreadPanel({
                 {stopping ? '停止中…' : '确认停止'}
               </button>
               <button
+                ref={cancelStopButtonRef}
                 type="button"
                 className="ao-thread-stop-cancel"
                 data-testid="cancel-stop-thread"
                 disabled={stopping}
-                onClick={() => setConfirmingStop(false)}
+                onClick={cancelStopConfirmation}
               >
                 取消
               </button>
             </div>
           ) : (
             <button
+              ref={stopButtonRef}
               type="button"
               className="ao-thread-stop"
               data-testid="stop-thread-button"

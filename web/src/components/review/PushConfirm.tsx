@@ -119,6 +119,7 @@ export function PushConfirm({ open, codeRunId, branch = '', onClose }: PushConfi
           type="button"
           className="ao-icon-btn"
           aria-label="关闭推送确认"
+          title="关闭推送确认"
           onClick={close}
           disabled={busy}
         >

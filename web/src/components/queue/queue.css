@@ -279,6 +279,12 @@
   overflow-wrap: anywhere;
 }
 
+.ao-queue-item-meta > span,
+.ao-queue-item-meta > time {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .ao-queue-detail,
 .ao-queue-feedback {
   margin: 0;
@@ -404,5 +410,18 @@
 
   .ao-queue-filter {
     flex-basis: calc(50% - var(--ao-space-1));
+  }
+
+  .ao-queue-toggle,
+  .ao-queue-filter select,
+  .ao-queue-unread,
+  .ao-queue-clear-filter,
+  .ao-queue-button {
+    min-height: 44px;
+  }
+
+  .ao-queue-button {
+    flex: 1 1 auto;
+    white-space: normal;
   }
 }

@@ -60,6 +60,10 @@ describe('NewRunModal', () => {
     const dialog = screen.getByRole('dialog', { name: '新建运行' });
     expect(dialog).toHaveAttribute('aria-modal', 'true');
     expect(dialog).toHaveAttribute('data-testid', 'new-run-modal');
+    expect(screen.getByRole('button', { name: '关闭' })).toHaveAttribute(
+      'title',
+      '关闭新建运行弹窗'
+    );
     expect(screen.getByLabelText('目标')).toHaveFocus();
 
     const workspace = screen.getByLabelText('项目');

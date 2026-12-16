@@ -375,15 +375,19 @@
 
   .ao-composer-mode {
     min-width: 48px;
-    min-height: 40px;
+    min-height: 44px;
   }
 
-  .ao-composer-route-toggle {
-    min-height: 40px;
+  .ao-composer-route-toggle,
+  .ao-composer-clear-context {
+    min-height: 44px;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .ao-composer-clear-context {
-    min-height: 40px;
+    flex: 0 1 auto;
+    max-width: 100%;
     padding: 0 var(--ao-space-3);
   }
 

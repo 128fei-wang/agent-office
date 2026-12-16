@@ -510,6 +510,7 @@ describe('MailboxModal', () => {
     await waitForInitialMailbox();
 
     const runButton = screen.getByTestId('mailbox-run-run-2');
+    expect(runButton).toHaveAttribute('title');
     fireEvent.click(runButton);
     fireEvent.click(runButton);
 

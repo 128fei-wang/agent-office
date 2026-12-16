@@ -21,6 +21,8 @@ interface QueueFeedback {
   text: string;
 }
 
+type QueueFocusTarget = 'edit' | 'cancel' | 'dismiss' | 'confirm' | 'send' | 'row';
+
 interface TargetOption {
   id: string;
   label: string;
@@ -165,6 +167,15 @@ function deliveryActionLabel(value: string): string {
   return value;
 }
 
+function setRefEntry<T extends HTMLElement>(
+  store: Record<string, T | null>,
+  id: string,
+  node: T | null
+): void {
+  if (node) store[id] = node;
+  else delete store[id];
+}
+
 export function QueuePanel({ transcript }: QueuePanelProps) {
   const sourceRows = useMemo(() => selectQueueRows(transcript), [transcript]);
   const runId = normalizeText(transcript?.run?.id);
@@ -185,6 +196,15 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
   const busyRef = useRef(new Map<string, QueueAction>());
   const editInputRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
   const focusEditIdRef = useRef('');
+  const editButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const cancelButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const dismissCancelRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const confirmCancelRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const sendButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const rowRefs = useRef<Record<string, HTMLElement | null>>({});
+  const [focusRequest, setFocusRequest] = useState<{ id: string; target: QueueFocusTarget } | null>(
+    null
+  );
   runIdRef.current = runId;
 
   useEffect(() => {
@@ -207,6 +227,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
     setBusyById({});
     setFeedbackById({});
     focusEditIdRef.current = '';
+    setFocusRequest(null);
   }, [runId]);
 
   useEffect(() => {
@@ -223,6 +244,23 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
       // Selection APIs are best effort for non-text inputs in test environments.
     }
   }, [editDrafts, busyById]);
+
+  useEffect(() => {
+    if (!focusRequest) return;
+    const { id, target } = focusRequest;
+    let element: HTMLElement | null = null;
+    if (target === 'edit') element = editButtonRefs.current[id] || null;
+    else if (target === 'cancel') element = cancelButtonRefs.current[id] || null;
+    else if (target === 'dismiss') element = dismissCancelRefs.current[id] || null;
+    else if (target === 'confirm') element = confirmCancelRefs.current[id] || null;
+    else if (target === 'send') element = sendButtonRefs.current[id] || null;
+    else element = rowRefs.current[id] || null;
+
+    if (!element) return;
+    if ('disabled' in element && (element as HTMLButtonElement).disabled) return;
+    element.focus();
+    setFocusRequest(null);
+  }, [busyById, confirmCancel, editDrafts, focusRequest]);
 
   const rows = useMemo(() => {
     return sourceRows.map((row) =>
@@ -361,6 +399,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
       return next;
     });
     clearFeedback(id);
+    setFocusRequest({ id, target: 'edit' });
   }
 
   async function saveEdit(row: QueueMessage) {
@@ -381,6 +420,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
 
     const requestRunId = runIdRef.current;
     if (!requestRunId || !acquireBusy(id, 'edit')) return;
+    let saved = false;
     try {
       const data = await api.editQueueMessage(requestRunId, id, trimmed);
       if (!mountedRef.current || runIdRef.current !== requestRunId) return;
@@ -392,6 +432,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
         return next;
       });
       setFeedback(id, 'status', '已保存修改');
+      saved = true;
       refreshQueueContext();
     } catch (err) {
       if (!mountedRef.current || runIdRef.current !== requestRunId) return;
@@ -399,6 +440,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
       setFeedback(id, 'error', errorMessage(err));
     } finally {
       releaseBusy(id);
+      if (mountedRef.current && saved) setFocusRequest({ id, target: 'edit' });
     }
   }
 
@@ -407,11 +449,13 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
     if (!id || normalizedStatus(row) !== 'queued' || busyRef.current.has(id)) return;
     clearFeedback(id);
     setConfirmCancel((previous) => ({ ...previous, [id]: true }));
+    setFocusRequest({ id, target: 'dismiss' });
   }
 
   function dismissCancel(id: string) {
     if (busyRef.current.has(id)) return;
     setConfirmCancel((previous) => ({ ...previous, [id]: false }));
+    setFocusRequest({ id, target: 'cancel' });
   }
 
   async function confirmCancelMessage(row: QueueMessage) {
@@ -419,6 +463,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
     if (!id || normalizedStatus(row) !== 'queued' || busyRef.current.has(id)) return;
     const requestRunId = runIdRef.current;
     if (!requestRunId || !acquireBusy(id, 'cancel')) return;
+    let cancelled = false;
     try {
       const data = await api.cancelQueueMessage(requestRunId, id);
       if (!mountedRef.current || runIdRef.current !== requestRunId) return;
@@ -431,12 +476,16 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
         return next;
       });
       setFeedback(id, 'status', '已取消消息');
+      cancelled = true;
       refreshQueueContext();
     } catch (err) {
       if (!mountedRef.current || runIdRef.current !== requestRunId) return;
       setFeedback(id, 'error', errorMessage(err));
     } finally {
       releaseBusy(id);
+      if (mountedRef.current && runIdRef.current === requestRunId) {
+        setFocusRequest({ id, target: cancelled ? 'row' : 'confirm' });
+      }
     }
   }
 
@@ -445,6 +494,8 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
     if (!id || normalizedStatus(row) !== 'queued' || busyRef.current.has(id)) return;
     const requestRunId = runIdRef.current;
     if (!requestRunId || !acquireBusy(id, 'send-now')) return;
+    let delivered = false;
+    let succeeded = false;
     try {
       const data = await api.sendQueueMessageNow(requestRunId, id);
       if (!mountedRef.current || runIdRef.current !== requestRunId) return;
@@ -453,7 +504,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
         : isRecord(data.queueMessage)
           ? data.queueMessage
           : {};
-      const delivered =
+      delivered =
         data.delivered === true ||
         (!hasOwn(data, 'delivered') && normalizeText(returned.status) === 'delivered');
       const note = normalizeText(data.note);
@@ -468,12 +519,19 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
             : '已投递'
           : `已请求立即发送${note ? ` · ${note}` : ' · 等待当前轮次结束'}`
       );
+      succeeded = true;
       refreshQueueContext();
     } catch (err) {
       if (!mountedRef.current || runIdRef.current !== requestRunId) return;
       setFeedback(id, 'error', errorMessage(err));
     } finally {
       releaseBusy(id);
+      if (mountedRef.current && runIdRef.current === requestRunId) {
+        setFocusRequest({
+          id,
+          target: !succeeded ? 'send' : delivered ? 'row' : 'send'
+        });
+      }
     }
   }
 
@@ -481,6 +539,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
     if (event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       cancelEdit(row.id);
       return;
     }
@@ -675,6 +734,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
               return (
                 <article
                   key={key}
+                  ref={id ? (node) => setRefEntry(rowRefs.current, id, node) : undefined}
                   className={`ao-queue-item is-${status}`}
                   data-testid="queue-item"
                   data-queue-id={id}
@@ -684,6 +744,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
                   data-queue-priority={priority}
                   data-queue-order={orderNumber > 0 ? orderNumber : ''}
                   aria-busy={itemBusy ? true : undefined}
+                  tabIndex={id ? -1 : undefined}
                 >
                   <header className="ao-queue-item-head">
                     <span className="ao-queue-order">#{orderLabel}</span>
@@ -816,8 +877,20 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
 
                   {queued && id && !editing ? (
                     confirming ? (
-                      <div className="ao-queue-actions">
+                      <div
+                        className="ao-queue-actions"
+                        role="group"
+                        aria-label={`确认取消第 ${orderLabel} 条发给${targetLabel}的消息`}
+                        onKeyDown={(event) => {
+                          if (event.key !== 'Escape') return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          if (itemBusy) return;
+                          dismissCancel(id);
+                        }}
+                      >
                         <button
+                          ref={(node) => setRefEntry(confirmCancelRefs.current, id, node)}
                           type="button"
                           className="ao-queue-button is-danger"
                           disabled={itemBusy}
@@ -828,6 +901,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
                           {busyAction === 'cancel' ? '取消中…' : '确认取消'}
                         </button>
                         <button
+                          ref={(node) => setRefEntry(dismissCancelRefs.current, id, node)}
                           type="button"
                           className="ao-queue-button"
                           disabled={itemBusy}
@@ -840,6 +914,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
                     ) : (
                       <div className="ao-queue-actions">
                         <button
+                          ref={(node) => setRefEntry(editButtonRefs.current, id, node)}
                           type="button"
                           className="ao-queue-button"
                           disabled={itemBusy}
@@ -849,6 +924,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
                           编辑
                         </button>
                         <button
+                          ref={(node) => setRefEntry(cancelButtonRefs.current, id, node)}
                           type="button"
                           className="ao-queue-button is-danger"
                           disabled={itemBusy}
@@ -858,6 +934,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
                           取消
                         </button>
                         <button
+                          ref={(node) => setRefEntry(sendButtonRefs.current, id, node)}
                           type="button"
                           className="ao-queue-button is-primary"
                           disabled={itemBusy}

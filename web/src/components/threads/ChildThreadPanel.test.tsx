@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Transcript, Worker } from '../../api/types';
 import { ChildThreadPanel } from './ChildThreadPanel';
@@ -240,7 +240,7 @@ describe('ChildThreadPanel', () => {
     ).toBeInTheDocument();
   });
 
-  it('requires a second confirmation and supports cancel without calling the API', () => {
+  it('requires a second confirmation and supports cancel without calling the API', async () => {
     const child: Worker = {
       id: 'child-confirm',
       agentName: '子 Worker',
@@ -253,11 +253,45 @@ describe('ChildThreadPanel', () => {
     fireEvent.click(screen.getByTestId('stop-thread-button'));
     expect(stopDispatchMock).not.toHaveBeenCalled();
     expect(screen.getByTestId('confirm-stop-thread')).toHaveTextContent('确认停止');
+    const cancel = screen.getByTestId('cancel-stop-thread');
+    await waitFor(() => expect(cancel).toHaveFocus());
 
-    fireEvent.click(screen.getByTestId('cancel-stop-thread'));
+    fireEvent.click(cancel);
     expect(screen.queryByTestId('confirm-stop-thread')).not.toBeInTheDocument();
     expect(screen.getByTestId('stop-thread-button')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('stop-thread-button')).toHaveFocus());
     expect(stopDispatchMock).not.toHaveBeenCalled();
+  });
+
+  it('Escape 先取消停止确认并把焦点还给停止按钮，不吞后续面板关闭', async () => {
+    const onClose = vi.fn();
+    const child: Worker = {
+      id: 'child-escape-confirm',
+      agentName: '子 Worker',
+      status: 'running'
+    };
+    render(
+      <ChildThreadPanel
+        worker={child}
+        workers={[child]}
+        transcript={makeTranscript([child])}
+        onClose={onClose}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('stop-thread-button'));
+    const cancel = screen.getByTestId('cancel-stop-thread');
+    await waitFor(() => expect(cancel).toHaveFocus());
+
+    const event = createEvent.keyDown(cancel, { key: 'Escape' });
+    fireEvent(cancel, event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(screen.queryByTestId('confirm-stop-thread')).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByTestId('stop-thread-button')).toHaveFocus());
+
+    fireEvent.keyDown(screen.getByTestId('child-thread-panel'), { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('disables duplicate stops while busy, shows verified proof, and refreshes transcript', async () => {
@@ -310,6 +344,7 @@ describe('ChildThreadPanel', () => {
     );
     const proof = screen.getByTestId('stop-proof');
     expect(proof).toHaveAttribute('data-confirmed', 'true');
+    await waitFor(() => expect(screen.getByTestId('child-thread-panel')).toHaveFocus());
     const proofValue = (label: string) =>
       within(proof).getByText(label, { selector: 'dt' }).nextElementSibling;
     expect(proofValue('confirmed')).toHaveTextContent('true');

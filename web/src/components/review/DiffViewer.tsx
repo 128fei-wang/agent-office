@@ -132,8 +132,10 @@ export function DiffViewer({
     file: DiffFile,
     row: DiffRow
   ): void {
+    if (event.defaultPrevented) return;
     if (event.key !== 'Enter' && event.key !== ' ') return;
     event.preventDefault();
+    event.stopPropagation();
     selectRow(file, row, event.shiftKey);
   }
 

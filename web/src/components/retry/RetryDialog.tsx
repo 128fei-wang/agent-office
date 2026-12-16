@@ -194,6 +194,7 @@ export function RetryDialog({
           type="button"
           className="ao-retry-close"
           aria-label="关闭重试弹窗"
+          title="关闭重试弹窗"
           disabled={busy}
           onClick={() => {
             if (!busy) onClose();
