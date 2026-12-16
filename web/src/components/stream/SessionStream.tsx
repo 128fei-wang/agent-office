@@ -1,4 +1,11 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent
+} from 'react';
 import type {
   CoordinatorEvent,
   Gate,
@@ -22,12 +29,26 @@ import { HistoryModal } from '../history/HistoryModal';
 import { RetryDialog } from '../retry/RetryDialog';
 import { ChildThreadPanel } from '../threads/ChildThreadPanel';
 import { MarkdownMessage } from './MarkdownMessage';
+import { TaskDag } from './TaskDag';
+import {
+  buildStopProofEvidence,
+  collectErrorDetails,
+  failedStageLabel,
+  readCircuitBrokenInfo,
+  readResidualResources,
+  redactSensitiveText,
+  resolveFailedStage,
+  stopReasonLabel,
+  type EvidenceValue
+} from './workerDetails';
 import './stream.css';
 
 const MAX_COORDINATOR_EVENTS = 80;
 const MAX_WORKER_LOG_CHARS = 8000;
 const ACTIVE_WORKER_STATUSES = new Set(['queued', 'starting', 'running', 'dispatched']);
 const TASK_RETRY_BLOCKED_STATUSES = new Set(['done', 'dispatched', 'racing']);
+
+type TaskView = 'list' | 'graph';
 
 interface RetryTarget {
   dispatch: Worker;
@@ -394,6 +415,50 @@ function TaskCard({ task }: TaskCardProps) {
   );
 }
 
+function EvidenceValueText({ entry }: { entry: EvidenceValue }) {
+  if (!entry.truncated) return <code>{entry.value}</code>;
+  return (
+    <details className="ao-evidence-value" data-evidence-key={entry.key}>
+      <summary title={entry.fullValue}>{entry.value}</summary>
+      <pre>{entry.fullValue}</pre>
+    </details>
+  );
+}
+
+function WorkerEvidenceList({ entries }: { entries: EvidenceValue[] }) {
+  return (
+    <dl className="ao-worker-evidence-list">
+      {entries.map((entry) => (
+        <div key={entry.key}>
+          <dt>{entry.label}</dt>
+          <dd>
+            <EvidenceValueText entry={entry} />
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function WorkerErrorAlert({ value }: { value: unknown }) {
+  const raw = redactSensitiveText(value).trim();
+  if (!raw) return null;
+  const long = raw.length > 360 || raw.split(/\r?\n/).length > 5;
+  return (
+    <div className="ao-worker-error-wrap">
+      <p className="ao-worker-error" role="alert" data-testid="worker-error">
+        {long ? `${raw.slice(0, 360)}…` : raw}
+      </p>
+      {long ? (
+        <details className="ao-worker-error-more" data-testid="worker-error-full">
+          <summary>查看完整错误</summary>
+          <pre>{raw}</pre>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
 interface WorkerCardProps {
   worker: Worker;
   task?: Task;
@@ -441,7 +506,29 @@ function WorkerCard({
   const effort = String(worker.effort || '').trim();
   const permissionMode = String(worker.permissionMode || '').trim();
   const status = String(worker.status || 'unknown');
-  const cascadeNote = worker.cascadeStopped || worker.stoppedByDispatchId;
+  const statusKey = status.toLowerCase();
+  const isStopped = statusKey === 'stopped';
+  const failedStageRaw = resolveFailedStage(worker);
+  const workerErrorText = redactSensitiveText(worker.error).trim();
+  const errorDetails = collectErrorDetails(worker.errorDetails).filter((entry) => {
+    if (entry.key === 'failedStage') return false;
+    if (entry.key === 'error' && workerErrorText) return false;
+    return true;
+  });
+  const errorDetailsPreview = errorDetails
+    .slice(0, 2)
+    .map((entry) => `${entry.label} ${excerpt(entry.value, 48)}`)
+    .join(' · ');
+  const stopProof = buildStopProofEvidence(worker.stopProof, worker.stopReason);
+  const stopReason = normalizeText(worker.stopReason);
+  const cascadeIncomplete = worker.cascadeIncomplete === true;
+  const hasCascadeInfo = Boolean(
+    worker.cascadeStopped || worker.stoppedByDispatchId || cascadeIncomplete
+  );
+  const circuit = readCircuitBrokenInfo(worker, task);
+  const residualResources = readResidualResources(worker.residualResources);
+  const isFailed =
+    !isStopped && (statusKey === 'failed' || Boolean(workerErrorText) || Boolean(failedStageRaw));
   const retryable = canRetryWorker(worker, task);
 
   return (
@@ -449,8 +536,8 @@ function WorkerCard({
       <article
         id={`worker-${worker.id}`}
         className={`ao-worker-card ${waitInfo ? 'is-waiting' : ''} ${
-          worker.error ? 'is-failed' : ''
-        } ${worker.cascadeStopped ? 'is-cascade-stopped' : ''}`}
+          isFailed ? 'is-failed' : ''
+        } ${isStopped ? 'is-stopped' : ''} ${worker.cascadeStopped ? 'is-cascade-stopped' : ''}`}
         data-testid="worker-card"
         data-worker-id={worker.id}
       >
@@ -539,24 +626,208 @@ function WorkerCard({
           </div>
         ) : null}
 
-        {worker.error ? (
-          <p className="ao-worker-error" role="alert">
-            {worker.error}
-          </p>
+        {failedStageRaw || errorDetails.length || workerErrorText ? (
+          <div className="ao-worker-failure" data-testid="worker-failure">
+            {failedStageRaw ? (
+              <div className="ao-worker-failure-head">
+                <span
+                  className="ao-stream-chip is-danger"
+                  data-testid="worker-failed-stage"
+                  title={failedStageRaw}
+                >
+                  失败阶段：{failedStageLabel(failedStageRaw)}
+                </span>
+              </div>
+            ) : null}
+            <WorkerErrorAlert value={worker.error} />
+            {errorDetails.length ? (
+              <details className="ao-worker-evidence" data-testid="worker-error-details">
+                <summary>
+                  错误详情
+                  {errorDetailsPreview
+                    ? ` · ${errorDetailsPreview}`
+                    : ` · ${errorDetails.length} 项`}
+                </summary>
+                <WorkerEvidenceList entries={errorDetails} />
+              </details>
+            ) : null}
+          </div>
         ) : null}
 
         {summary ? <MarkdownMessage text={summary} className="ao-worker-summary" /> : null}
 
-        {cascadeNote ? (
-          <p className="ao-worker-cascade" role="status">
-            <strong>{worker.cascadeStopped ? '随父级停止' : '已停止'}</strong>
-            {worker.stoppedByDispatchId ? (
-              <span>
-                {' '}
-                · 来源 <code>{worker.stoppedByDispatchId}</code>
-              </span>
+        {stopProof.present ? (
+          <section
+            className={`ao-worker-proof${
+              stopProof.confirmed === false
+                ? ' is-unconfirmed'
+                : stopProof.confirmed === true
+                  ? ' is-confirmed'
+                  : ''
+            }`}
+            data-testid="worker-stop-proof"
+            data-confirmed={stopProof.confirmed === null ? undefined : String(stopProof.confirmed)}
+            aria-label="停止证明"
+          >
+            <div className="ao-worker-proof-summary">
+              <strong>{stopProof.headline}</strong>
+              <span>{stopProof.summary}</span>
+            </div>
+            <details className="ao-worker-evidence">
+              <summary>查看停止证明详情</summary>
+              <WorkerEvidenceList entries={stopProof.entries} />
+            </details>
+          </section>
+        ) : null}
+
+        {hasCascadeInfo ? (
+          <details
+            className={`ao-worker-cascade${cascadeIncomplete ? ' is-incomplete' : ''}`}
+            data-testid="worker-cascade"
+          >
+            <summary>
+              <strong>{worker.cascadeStopped ? '随父级停止' : '已停止'}</strong>
+              {cascadeIncomplete ? (
+                <span className="ao-stream-chip is-danger">部分子线程未确认</span>
+              ) : null}
+              {worker.stoppedByDispatchId ? (
+                <span>
+                  {' '}
+                  · 来源 <code>{worker.stoppedByDispatchId}</code>
+                </span>
+              ) : null}
+            </summary>
+            <dl className="ao-worker-evidence-list">
+              {worker.cascadeStopped ? (
+                <div>
+                  <dt>级联停止</dt>
+                  <dd>
+                    <code>是</code>
+                  </dd>
+                </div>
+              ) : null}
+              {stopReason ? (
+                <div>
+                  <dt>停止原因</dt>
+                  <dd>
+                    <code>
+                      {stopReasonLabel(stopReason)} · {stopReason}
+                    </code>
+                  </dd>
+                </div>
+              ) : null}
+              {worker.stoppedByDispatchId ? (
+                <div>
+                  <dt>停止来源</dt>
+                  <dd>
+                    <code>{worker.stoppedByDispatchId}</code>
+                  </dd>
+                </div>
+              ) : null}
+              {cascadeIncomplete ? (
+                <div>
+                  <dt>级联完整性</dt>
+                  <dd>
+                    <code>部分子线程停止未确认</code>
+                  </dd>
+                </div>
+              ) : null}
+            </dl>
+          </details>
+        ) : null}
+
+        {circuit.broken ? (
+          <details className="ao-worker-circuit" data-testid="worker-circuit-broken">
+            <summary>
+              <strong>重试熔断</strong> · 连续启动失败，后续重试已阻止
+            </summary>
+            <dl className="ao-worker-evidence-list">
+              <div>
+                <dt>熔断状态</dt>
+                <dd>
+                  <code>已触发</code>
+                </dd>
+              </div>
+              {circuit.startFailures ? (
+                <div>
+                  <dt>连续失败</dt>
+                  <dd>
+                    <code>{circuit.startFailures} 次</code>
+                  </dd>
+                </div>
+              ) : null}
+              {circuit.attempt ? (
+                <div>
+                  <dt>尝试次数</dt>
+                  <dd>
+                    <code>{circuit.attempt}</code>
+                  </dd>
+                </div>
+              ) : null}
+              {circuit.retryPolicy ? (
+                <div>
+                  <dt>重试策略</dt>
+                  <dd>
+                    <code>{circuit.retryPolicy}</code>
+                  </dd>
+                </div>
+              ) : null}
+              {circuit.retryable ? (
+                <div>
+                  <dt>可重试</dt>
+                  <dd>
+                    <code>{circuit.retryable}</code>
+                  </dd>
+                </div>
+              ) : null}
+              {circuit.automaticRetry ? (
+                <div>
+                  <dt>自动重试</dt>
+                  <dd>
+                    <code>{circuit.automaticRetry}</code>
+                  </dd>
+                </div>
+              ) : null}
+            </dl>
+          </details>
+        ) : null}
+
+        {residualResources.total ? (
+          <section
+            className="ao-worker-residual"
+            data-testid="worker-residual-resources"
+            aria-label="残留资源"
+          >
+            <div className="ao-worker-residual-head">
+              <strong>残留资源</strong>
+              <span>{residualResources.total} 项</span>
+            </div>
+            <ul className="ao-worker-residual-list">
+              {residualResources.entries.slice(0, 2).map((entry) => (
+                <li key={entry.id} title={entry.fullValue}>
+                  <code>{entry.value}</code>
+                </li>
+              ))}
+            </ul>
+            {residualResources.total > 2 ||
+            residualResources.entries.some((entry) => entry.truncated) ? (
+              <details className="ao-worker-residual-more" data-testid="worker-residual-details">
+                <summary>查看完整残留信息</summary>
+                <ul className="ao-worker-residual-list">
+                  {residualResources.entries.map((entry) => (
+                    <li key={`all-${entry.id}`} title={entry.fullValue}>
+                      <code>{entry.fullValue}</code>
+                    </li>
+                  ))}
+                </ul>
+                {residualResources.total > residualResources.entries.length ? (
+                  <p className="ao-worker-log-note">
+                    另有 {residualResources.total - residualResources.entries.length} 项未展开。
+                  </p>
+                ) : null}
+              </details>
             ) : null}
-          </p>
+          </section>
         ) : null}
 
         {childWorkers.length ? (
@@ -643,11 +914,19 @@ export function SessionStream(props: SessionStreamProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [retryTarget, setRetryTarget] = useState<RetryTarget | null>(null);
   const [retryNotice, setRetryNotice] = useState('');
+  const [taskView, setTaskView] = useState<TaskView>('list');
+  const [selectedTaskId, setSelectedTaskId] = useState('');
+  const taskListTabRef = useRef<HTMLButtonElement | null>(null);
+  const taskGraphTabRef = useRef<HTMLButtonElement | null>(null);
   const historyReturnFocusRef = useRef<HTMLElement | null>(null);
   const retryReturnFocusRef = useRef<HTMLElement | null>(null);
   const runIdentityRef = useRef(normalizeText(transcript?.run?.id));
 
   const workers = useMemo(() => (transcript ? mergeWorkers(transcript) : []), [transcript]);
+  const tasks = useMemo(
+    () => (Array.isArray(transcript?.tasks) ? transcript.tasks : []),
+    [transcript?.tasks]
+  );
   const handoffs = useMemo(
     () => (transcript ? collectTranscriptHandoffs(transcript) : []),
     [transcript]
@@ -659,11 +938,11 @@ export function SessionStream(props: SessionStreamProps) {
   const preferredHandoffId = useMemo(() => initialHistoryHandoffId(handoffs), [handoffs]);
   const taskById = useMemo(() => {
     const map = new Map<string, Task>();
-    for (const task of transcript?.tasks || []) {
+    for (const task of tasks) {
       if (task?.id) map.set(task.id, task);
     }
     return map;
-  }, [transcript?.tasks]);
+  }, [tasks]);
 
   const runIdentity = normalizeText(transcript?.run?.id);
   useEffect(() => {
@@ -672,7 +951,13 @@ export function SessionStream(props: SessionStreamProps) {
     setHistoryOpen(false);
     setRetryTarget(null);
     setRetryNotice('');
+    setTaskView('list');
+    setSelectedTaskId('');
   }, [runIdentity]);
+
+  useEffect(() => {
+    if (selectedTaskId && !taskById.has(selectedTaskId)) setSelectedTaskId('');
+  }, [selectedTaskId, taskById]);
 
   const sortedGates = useMemo(() => {
     return (transcript?.gates || [])
@@ -715,7 +1000,7 @@ export function SessionStream(props: SessionStreamProps) {
   const hasCoordinatorContent = coordinatorEvents.length > 0 || Boolean(coordinatorFallback);
   const hasContent =
     sortedGates.length > 0 ||
-    (transcript?.tasks?.length || 0) > 0 ||
+    tasks.length > 0 ||
     sortedMessages.length > 0 ||
     hasCoordinatorContent ||
     workers.length > 0;
@@ -725,7 +1010,7 @@ export function SessionStream(props: SessionStreamProps) {
     if (error) {
       return (
         <div className="ao-stream" data-testid="session-stream">
-          <div className="ao-stream-state is-error" role="status">
+          <div className="ao-stream-state is-error">
             <strong>会话读取失败</strong>
             <p role="alert">{error}</p>
             <button
@@ -791,6 +1076,28 @@ export function SessionStream(props: SessionStreamProps) {
     refreshTranscriptAfterAction();
   }
 
+  function handleTaskViewKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
+    if (
+      event.key !== 'ArrowLeft' &&
+      event.key !== 'ArrowRight' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const nextView: TaskView =
+      event.key === 'Home'
+        ? 'list'
+        : event.key === 'End'
+          ? 'graph'
+          : taskView === 'list'
+            ? 'graph'
+            : 'list';
+    setTaskView(nextView);
+    (nextView === 'list' ? taskListTabRef : taskGraphTabRef).current?.focus();
+  }
+
   return (
     <div className="ao-stream" data-testid="session-stream" aria-busy={loading ? true : undefined}>
       <div className="ao-stream-toolbar" data-testid="stream-toolbar">
@@ -853,17 +1160,78 @@ export function SessionStream(props: SessionStreamProps) {
         </section>
       ) : null}
 
-      {transcript.tasks?.length ? (
+      {tasks.length ? (
         <section className="ao-stream-section" aria-labelledby="ao-tasks-heading">
           <div className="ao-stream-section-head">
             <h2 id="ao-tasks-heading">任务</h2>
-            <span>{transcript.tasks.length} 项</span>
+            <span>{tasks.length} 项</span>
+            <div
+              className="ao-task-view-tabs"
+              role="tablist"
+              aria-label="任务视图"
+              data-testid="task-view-tablist"
+            >
+              <button
+                ref={taskListTabRef}
+                id="ao-task-tab-list"
+                type="button"
+                role="tab"
+                className="ao-task-view-tab"
+                data-testid="task-view-list-tab"
+                aria-selected={taskView === 'list'}
+                aria-controls="ao-task-panel-list"
+                tabIndex={taskView === 'list' ? 0 : -1}
+                onClick={() => setTaskView('list')}
+                onKeyDown={handleTaskViewKeyDown}
+              >
+                任务列表
+              </button>
+              <button
+                ref={taskGraphTabRef}
+                id="ao-task-tab-graph"
+                type="button"
+                role="tab"
+                className="ao-task-view-tab"
+                data-testid="task-view-graph-tab"
+                aria-selected={taskView === 'graph'}
+                aria-controls="ao-task-panel-graph"
+                tabIndex={taskView === 'graph' ? 0 : -1}
+                onClick={() => setTaskView('graph')}
+                onKeyDown={handleTaskViewKeyDown}
+              >
+                依赖图
+              </button>
+            </div>
           </div>
-          <div className="ao-task-list">
-            {transcript.tasks.map((task, index) => (
-              <TaskCard key={task.id || `task-${index}`} task={task} />
-            ))}
-          </div>
+          {taskView === 'list' ? (
+            <div
+              id="ao-task-panel-list"
+              className="ao-task-panel"
+              role="tabpanel"
+              aria-labelledby="ao-task-tab-list"
+              data-testid="task-list-view"
+            >
+              <div className="ao-task-list">
+                {tasks.map((task, index) => (
+                  <TaskCard key={task.id || `task-${index}`} task={task} />
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div
+              id="ao-task-panel-graph"
+              className="ao-task-panel"
+              role="tabpanel"
+              aria-labelledby="ao-task-tab-graph"
+              data-testid="task-dag-view"
+            >
+              <TaskDag
+                tasks={tasks}
+                selectedTaskId={selectedTaskId}
+                onSelectTask={setSelectedTaskId}
+              />
+            </div>
+          )}
         </section>
       ) : null}
 
@@ -972,8 +1340,17 @@ export function SessionStream(props: SessionStreamProps) {
       ) : null}
 
       {!hasContent ? (
-        <div className="ao-stream-state" role="status">
-          <p>当前运行还没有会话内容。</p>
+        <div className="ao-stream-state" data-testid="stream-empty">
+          <p role="status">当前运行还没有会话内容。</p>
+          <button
+            type="button"
+            className="ao-stream-retry"
+            disabled={loading}
+            aria-busy={loading ? true : undefined}
+            onClick={onRetry}
+          >
+            {loading ? '正在刷新…' : '刷新会话'}
+          </button>
         </div>
       ) : null}
 
