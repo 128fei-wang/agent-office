@@ -1,7 +1,8 @@
-import { useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react';
+import { memo, useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react';
 import type { Task } from '../../api/types';
 import { excerpt, statusLabel } from '../../utils/format';
 import { MarkdownMessage } from './MarkdownMessage';
+import { structurallyEqual } from './memoCompare';
 import {
   buildTaskGraph,
   taskStatusTone,
@@ -37,6 +38,7 @@ export interface TaskDagProps {
   tasks: readonly Task[] | null | undefined;
   selectedTaskId?: string | null;
   onSelectTask?: (taskId: string) => void;
+  totalTaskCount?: number;
 }
 
 function layoutGraph(graph: TaskGraph): DagLayout {
@@ -130,7 +132,7 @@ function taskText(value: unknown): string {
   return String(value ?? '').trim();
 }
 
-export function TaskDag({ tasks, selectedTaskId, onSelectTask }: TaskDagProps) {
+function TaskDagComponent({ tasks, selectedTaskId, onSelectTask, totalTaskCount }: TaskDagProps) {
   const markerId = `ao-dag-arrow-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const [internalSelectedId, setInternalSelectedId] = useState('');
   const controlled = selectedTaskId !== undefined;
@@ -166,17 +168,25 @@ export function TaskDag({ tasks, selectedTaskId, onSelectTask }: TaskDagProps) {
   const selectedSpec = selectedNode ? taskText(selectedNode.task.spec) : '';
   const selectedResult = selectedNode ? taskText(selectedNode.task.result) : '';
   const selectedNote = selectedNode ? taskText(selectedNode.task.note) : '';
+  const visibleTaskCount = graph.nodes.length;
+  const truncatedTaskCount = Math.max(0, Number(totalTaskCount || 0) - visibleTaskCount);
 
   return (
     <div className="ao-task-dag" data-testid="task-dag">
-      {graph.cycles.length || graph.missingDependencies.length ? (
+      {graph.cycles.length || graph.missingDependencies.length || truncatedTaskCount ? (
         <div className="ao-task-dag-notes">
+          {truncatedTaskCount ? (
+            <p className="ao-task-dag-note" data-testid="task-dag-truncated-note">
+              依赖图仅绘制前 {visibleTaskCount} / 共 {totalTaskCount}{' '}
+              项任务，其余任务与依赖边未展开。
+            </p>
+          ) : null}
           {graph.cycles.length ? (
             <p className="ao-task-dag-note is-cycle" data-testid="task-dag-cycle-note">
               检测到 {graph.cycles.length} 处依赖环，环内任务已同层展示。
             </p>
           ) : null}
-          {graph.missingDependencies.length ? (
+          {!truncatedTaskCount && graph.missingDependencies.length ? (
             <p className="ao-task-dag-note is-missing" data-testid="task-dag-missing-note">
               有 {graph.missingDependencies.length} 项依赖未出现在当前任务中。
             </p>
@@ -432,3 +442,14 @@ export function TaskDag({ tasks, selectedTaskId, onSelectTask }: TaskDagProps) {
     </div>
   );
 }
+
+function taskDagPropsEqual(previous: TaskDagProps, next: TaskDagProps): boolean {
+  return (
+    previous.selectedTaskId === next.selectedTaskId &&
+    previous.onSelectTask === next.onSelectTask &&
+    previous.totalTaskCount === next.totalTaskCount &&
+    structurallyEqual(previous.tasks, next.tasks)
+  );
+}
+
+export const TaskDag = memo(TaskDagComponent, taskDagPropsEqual);
