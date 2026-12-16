@@ -6,7 +6,7 @@
 
 **产品文档：** [English](README.en.md) · [快速开始](#快速开始) · [使用指南](docs/GUIDE.md) · [外部 Agent 配对](docs/PAIRING.md) · [模型 API](docs/PROVIDERS.md) · [代码工作区](docs/CODE_WORKSPACE.md) · [多 Agent 编排](docs/ORCHESTRATION.md) · [任务工作台](docs/MISSIONS.md) · [一人公司](docs/COMPANY_OS.md) · [Workbench](docs/WORKBENCH.md) · [MCP](docs/MCP.md) · [交付验证](docs/VERIFICATION.md) · [Roadmap](docs/ROADMAP.md)
 
-**实现与验证：** [架构](docs/ARCHITECTURE.md) · [默认入口切换](docs/ENTRY_SWITCH.md) · [Session Host](docs/SESSION_HOST.md) · [Agent 会话](docs/AGENT_SESSIONS.md) · [项目配置](docs/PROJECT_CONFIG.md) · [检查点](docs/CHECKPOINTS.md) · [Run Goals](docs/RUN_GOALS.md) · [数据验证](docs/DATA_VALIDATION.md) · [Run 事件流](docs/EVENT_STREAM.md) · [多仓 Task Folder](docs/MULTI_REPO.md) · [Web Parity 审计](docs/WEB_PARITY_AUDIT.md)
+**实现与验证：** [架构](docs/ARCHITECTURE.md) · [默认入口切换](docs/ENTRY_SWITCH.md) · [Session Host](docs/SESSION_HOST.md) · [Agent 会话](docs/AGENT_SESSIONS.md) · [项目配置](docs/PROJECT_CONFIG.md) · [检查点](docs/CHECKPOINTS.md) · [Run Goals](docs/RUN_GOALS.md) · [数据验证](docs/DATA_VALIDATION.md) · [Run 事件流](docs/EVENT_STREAM.md) · [多仓 Task Folder](docs/MULTI_REPO.md) · [PR 看护](docs/PR_WATCH.md) · [Web Parity 审计](docs/WEB_PARITY_AUDIT.md)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![React 18 + TypeScript](https://img.shields.io/badge/React_18-TypeScript-149eca.svg)
@@ -109,7 +109,7 @@ pnpm dev
 - **Goal 完成标准**：可在 Inspector 的目标页设置完成标准、验证命令和最大自动继续次数；支持验证命令返回 0，或无验证命令时由协调者最终回复的独立 `GOAL_MET` 行判定。未满足时按上限自动继续，支持暂停、继续和清除，并在 bridge 重启后恢复状态。
 - **检查点与安全恢复**：Inspector 的检查点页可创建、恢复和删除检查点。快照保存在私有 Git 引用中；恢复前若工作树有差异，会先自动创建 safety 检查点，活动 Run 返回 `run_busy`，共享 worktree 返回 `worktree_shared`。
 - **Composer 离线草稿**：按 Run 在浏览器 localStorage 保存草稿；断网时阻止发送并显示提示，保留可编辑草稿，重连后只提示恢复，不会自动发送。草稿留在当前浏览器 origin，不跨设备同步。
-- **审阅闭环**：Changes 面板可审核通过并提交、经二次确认 Push，以及填写标题、正文、base 和 draft 后创建 PR。成功后保留可安全打开的 http(s) PR 链接；失败保留表单并显示可重试错误。
+- **审阅闭环**：Changes 面板可审核通过并提交、经二次确认 Push，以及填写标题、正文、base 和 draft 后创建 PR。成功后保留可安全打开的 http(s) PR 链接；失败保留表单并显示可重试错误。PR 创建后可在审阅面板开启 PR 看护：轮询本机 `gh pr view` 的失败检查、合并冲突、要求修改与新增评论数量，需要处理时给协调者入队提醒并唤醒；不会自动 push 或合并 PR。
 - **Run 归档与移除**：可从桌面和移动端“更多”菜单移除当前 Run；活跃中的协调者或 Worker 会被阻止，确认移除后切换到下一个 Run 或清空选中状态。
 - **系统健康面板**：读取需要浏览器会话的 `GET /data/health`，展示真实数据验证与数据源验证结果；报告经白名单投影和脱敏，支持刷新、错误和空态。
 - **主题、响应式与可访问性**：支持跟随系统、浅色和深色主题，并提供 390px 移动端、350–1440 多宽度响应式回归。界面包含跳到主要内容 skip link、焦点管理、`aria-current`、`prefers-reduced-motion` 降级、模态框焦点陷阱和显式 `aria-busy` 状态。
@@ -228,7 +228,7 @@ ROUNDS=3 CHROME_BIN=/path/to/chromium bash scripts/release-gate.sh
 python3 scripts/verify-data.py --state-dir ~/.agent-office --json
 ```
 
-- `scripts/check-web.sh` 执行 typecheck、Vitest、lint、build、mock E2E，以及 **8 个真实 bridge 浏览器 E2E 脚本**：基础、写入、控制面、黄金流程、路由/群发、审阅闭环、新功能（Quick Open / Needs You / Goals / Checkpoints / SSE / 系统健康）和多仓 Task Folder。连同 mock 共 9 套浏览器 E2E。缺少 Node/pnpm 或浏览器时它会明确 SKIP；要作为发布证据必须实际跑过、不能把 SKIP 当通过。1.76.0 的发布记录为 49 个前端测试文件、547 项 Vitest。
+- `scripts/check-web.sh` 执行 typecheck、Vitest、lint、build、mock E2E，以及 **8 个真实 bridge 浏览器 E2E 脚本**：基础、写入、控制面、黄金流程、路由/群发、审阅闭环、新功能（Quick Open / Needs You / Goals / Checkpoints / SSE / 系统健康）和多仓 Task Folder。连同 mock 共 9 套浏览器 E2E。缺少 Node/pnpm 或浏览器时它会明确 SKIP；要作为发布证据必须实际跑过、不能把 SKIP 当通过。1.76.0 的发布记录为 49 个前端测试文件、547 项 Vitest；1.77.0 为 50 个测试文件、588 项。
 - `python3 -m unittest discover -s tests` 运行 Python 单元与集成测试，包含真实 bridge 进程、临时 Git 仓库、session_host、resume、workers 恢复、检查点、Goals、数据健康和 SSE 测试；测试默认使用隔离 state。
 - `bash scripts/check.sh` 检查仓库必需文件、Python 语法和现有 JS 语法；它不是完整浏览器回归。
 - `bash scripts/global-check.sh` 是一条命令的全局检查入口：仓库必需文件与语法、全部 Python 测试和旧版浏览器自检页（含星环等）；有 Chromium 时执行浏览器部分，也可用 `--no-browser` 跳过。详细说明与历史记录见 [docs/GLOBAL_CHECK.md](docs/GLOBAL_CHECK.md)。
@@ -281,7 +281,7 @@ agent-office/
 - **检查点只绑定单个最新 worktree**：不会打包并行 dispatch 的多个 worktree，也不支持跨仓恢复；忽略文件不进入快照，只暂存且与工作树不同的差异不会单独保存。恢复要求 Run 空闲且 worktree 未被其他活动 Run 共享。
 - **SSE 只通知状态变化**：`/orchestration/runs/<id>/stream` 需要浏览器会话，只发送 `ready` / `update` / `end`，不携带消息、任务、文件或密钥，也不做历史补发；默认 25 秒后发送 `end` 由客户端重连，轮询回退保留。新版 Run 流强制执行浏览器会话鉴权，与旧群聊/公司的 `/stream` 是不同链路，不能混为一谈。
 - **Agent resume 范围有限**：Claude 与 Codex 协调者已启用持久 resume，但真实模型 smoke 是最小验证，尚未覆盖长期多轮、所有模型/provider 或复杂工作区；Worker 仍为一次性会话。PTY 和 `workbench.html` 终端尚未接入 session_host，session_host 当前面向 macOS/Linux POSIX。
-- **审阅闭环不等于 PR 看护**：可以审核、提交、Push 和创建 PR，但没有 CI/评论/冲突轮询后自动唤醒 Worker，也没有自动合并或 PR rollup。
+- **PR 看护边界**：可轮询本机已登录 `gh` 能访问的 GitHub/企业 GitHub PR 的失败检查、合并冲突、要求修改与新增评论数量并提醒协调者；不解析评论或检查日志正文、不提供 Webhook、不直接修改代码、不自动 push/merge，也没有 PR rollup。
 - **Durable Workflows 未完成**：已有队列、重试、Handoff、Goal、检查点和 Run 恢复，但标准库持久工作流、定时/Webhook/PR 触发、人工 Ask 节点和完整工作流运行列表尚未交付。
 - **远程与移动端未完成闭环**：React 提供响应式 390px 布局、Remote/Pairing/Devices/Project setups 和本地离线草稿；但没有移动推送、端到端加密（E2EE）、跨设备离线队列同步，也没有完整的远程 Worker 派发、迁移和多机 federation。Worker 放置页当前用于配对服务配置和目标能力参考，不执行实际派发。
 - **第三方集成有限**：已有本地 MCP 服务，但 GitHub/Linear/Jira 原生任务集成、Webhook 自动化、深度 MCP 宿主/插件生态和外部身份公钥验证尚未完成。本机 HMAC 证据不等同外部身份签名。
