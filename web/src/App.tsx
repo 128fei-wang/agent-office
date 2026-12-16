@@ -103,6 +103,7 @@ export default function App() {
       <div className="ao-sidebar-slot">
         <WorkspaceSidebar
           runs={runs}
+          workspaces={workspaces}
           selectedRunId={selectedRunId}
           currentBridgeRunId={currentBridgeRunId}
           loading={loadingRuns}

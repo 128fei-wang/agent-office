@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RunSummary, Transcript } from '../../api/types';
 import type { HeaderProps } from '../contracts';
@@ -208,5 +208,121 @@ describe('WorkspaceHeader', () => {
     const idleMailbox = screen.getByRole('button', { name: '邮箱、线程与多 Run' });
     expect(idleMailbox).toHaveAttribute('title', '邮箱、线程与多 Run');
     expect(screen.queryByTestId('mailbox-unread-badge')).not.toBeInTheDocument();
+  });
+
+  it('keeps primary actions direct and exposes secondary actions in the overflow menu', () => {
+    const props = makeProps({
+      onOpenMailbox: vi.fn(),
+      onOpenRemote: vi.fn(),
+      onOpenInspector: vi.fn()
+    });
+    render(<WorkspaceHeader {...props} />);
+
+    const trigger = screen.getByRole('button', { name: '更多操作' });
+    expect(trigger).toHaveAttribute('aria-haspopup', 'menu');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('menu', { name: '更多操作' })).not.toBeInTheDocument();
+
+    expect(screen.getByRole('button', { name: '打开审查面板' })).not.toHaveClass(
+      'ao-header-overflow-direct'
+    );
+    expect(screen.getByRole('button', { name: '邮箱、线程与多 Run' })).not.toHaveClass(
+      'ao-header-overflow-direct'
+    );
+    expect(screen.getByRole('link', { name: '打开 Workbench' })).toHaveClass(
+      'ao-header-overflow-direct'
+    );
+    expect(screen.getByRole('button', { name: '主机、配对与放置' })).toHaveClass(
+      'ao-header-overflow-direct'
+    );
+    expect(screen.getByRole('button', { name: '刷新' })).toHaveClass('ao-header-overflow-direct');
+
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+
+    const menu = screen.getByRole('menu', { name: '更多操作' });
+    expect(within(menu).getByRole('menuitem', { name: '打开 Workbench' })).toHaveAttribute(
+      'href',
+      '/workbench.html'
+    );
+    expect(within(menu).getByRole('menuitem', { name: '主机、配对与放置' })).toBeInTheDocument();
+    expect(within(menu).getByRole('menuitem', { name: '刷新' })).toBeInTheDocument();
+    expect(within(menu).queryByRole('menuitem', { name: '打开审查面板' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '关闭更多操作菜单' }));
+    expect(screen.queryByRole('menu', { name: '更多操作' })).not.toBeInTheDocument();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).toHaveFocus();
+  });
+
+  it('supports arrow navigation, Escape dismissal and focus restoration in the overflow menu', async () => {
+    render(<WorkspaceHeader {...makeProps({ onOpenRemote: vi.fn() })} />);
+
+    const trigger = screen.getByRole('button', { name: '更多操作' });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+
+    const menu = await screen.findByRole('menu', { name: '更多操作' });
+    const workbench = within(menu).getByRole('menuitem', { name: '打开 Workbench' });
+    const remote = within(menu).getByRole('menuitem', { name: '主机、配对与放置' });
+    const refresh = within(menu).getByRole('menuitem', { name: '刷新' });
+    await waitFor(() => expect(workbench).toHaveFocus());
+
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    expect(remote).toHaveFocus();
+    fireEvent.keyDown(menu, { key: 'End' });
+    expect(refresh).toHaveFocus();
+    fireEvent.keyDown(menu, { key: 'Home' });
+    expect(workbench).toHaveFocus();
+    fireEvent.keyDown(menu, { key: 'ArrowUp' });
+    expect(refresh).toHaveFocus();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('menu', { name: '更多操作' })).not.toBeInTheDocument();
+  });
+
+  it('runs overflow actions once, closes the menu, and disables refresh while loading', () => {
+    const props = makeProps({ onOpenRemote: vi.fn() });
+    const { rerender } = render(<WorkspaceHeader {...props} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    fireEvent.click(
+      within(screen.getByRole('menu', { name: '更多操作' })).getByRole('menuitem', {
+        name: '主机、配对与放置'
+      })
+    );
+    expect(props.onOpenRemote).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('menu', { name: '更多操作' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '更多操作' })).toHaveFocus();
+
+    rerender(
+      <WorkspaceHeader
+        {...makeProps({
+          loading: true,
+          onOpenRemote: props.onOpenRemote,
+          onRefresh: props.onRefresh
+        })}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    const refresh = within(screen.getByRole('menu', { name: '更多操作' })).getByRole('menuitem', {
+      name: '刷新中…'
+    });
+    expect(refresh).toBeDisabled();
+    expect(refresh).toHaveAttribute('aria-busy', 'true');
+    fireEvent.click(refresh);
+    expect(props.onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('keeps the full permission accessible name while showing a short narrow-screen label', () => {
+    render(<WorkspaceHeader {...makeProps()} />);
+
+    const pill = screen.getByLabelText('权限模式：Full access');
+    expect(pill).toHaveClass('is-full');
+    expect(pill.getAttribute('title')).toContain(PERMISSION_HINTS.full);
+    expect(within(pill).getByText('Full access')).toHaveClass('ao-perm-pill-full', 'is-full');
+    expect(within(pill).getByText('全权')).toHaveClass('ao-perm-pill-short');
   });
 });

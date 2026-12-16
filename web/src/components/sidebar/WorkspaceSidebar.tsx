@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { RunSummary } from '../../api/types';
+import type { RunSummary, Workspace } from '../../api/types';
 import { api } from '../../api/client';
 import type { SidebarProps } from '../contracts';
 import {
@@ -13,6 +13,7 @@ import './sidebar.css';
 
 export interface WorkspaceSidebarProps extends SidebarProps {
   currentBridgeRunId?: string;
+  workspaces?: Workspace[];
 }
 
 interface RunGroup {
@@ -26,8 +27,30 @@ interface CurrentRunResponse {
   currentRunId?: string;
 }
 
-function workspaceGroupLabel(run: RunSummary): string {
-  return String(run.workspaceName || '').trim() || String(run.workspaceId || '').trim() || '未分组';
+function workspaceIdForRun(run: RunSummary): string {
+  return String(run.workspaceId || '').trim();
+}
+
+function buildWorkspaceNameMap(workspaces: Workspace[] | undefined): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const workspace of workspaces ?? []) {
+    const id = String(workspace.id || '').trim();
+    if (!id) continue;
+    const name = String(workspace.name || '').trim();
+    names.set(id, name || id);
+  }
+  return names;
+}
+
+function workspaceDisplayName(run: RunSummary, workspaceNames: Map<string, string>): string {
+  const workspaceId = workspaceIdForRun(run);
+  const mappedName = workspaceId ? workspaceNames.get(workspaceId) : '';
+  return mappedName || String(run.workspaceName || '').trim() || workspaceId || '未分组';
+}
+
+function workspaceGroupKey(run: RunSummary, label: string, isolateByWorkspaceId: boolean): string {
+  if (!isolateByWorkspaceId) return label;
+  return workspaceIdForRun(run) || label;
 }
 
 function normalizeUnreadCount(value: unknown): number {
@@ -51,13 +74,13 @@ function readWindowVersion(): string {
   return formatVersion(host.AGENT_OFFICE_VERSION);
 }
 
-function searchableRun(run: RunSummary): string {
+function searchableRun(run: RunSummary, workspaceNames: Map<string, string>): string {
   return [
     run.objective ?? '',
     run.id ?? '',
     run.workspaceName ?? '',
     run.workspaceId ?? '',
-    workspaceGroupLabel(run),
+    workspaceDisplayName(run, workspaceNames),
     run.coordinatorAgent ?? '',
     run.status ?? '',
     statusLabel(run.status),
@@ -71,6 +94,7 @@ function searchableRun(run: RunSummary): string {
 export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
   const {
     runs,
+    workspaces,
     selectedRunId,
     loading,
     onSelectRun,
@@ -90,27 +114,30 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
   const currentRunRequestRef = useRef(0);
   runsRef.current = runs;
 
+  const workspaceNames = useMemo(() => buildWorkspaceNameMap(workspaces), [workspaces]);
+
   const filteredRuns = useMemo(() => {
     const needle = query.trim().toLowerCase();
     if (!needle) return runs;
-    return runs.filter((run) => searchableRun(run).includes(needle));
-  }, [query, runs]);
+    return runs.filter((run) => searchableRun(run, workspaceNames).includes(needle));
+  }, [query, runs, workspaceNames]);
 
   const groups = useMemo<RunGroup[]>(() => {
     const byKey = new Map<string, RunGroup>();
     const ordered: RunGroup[] = [];
     for (const run of filteredRuns) {
-      const label = workspaceGroupLabel(run);
-      let group = byKey.get(label);
+      const label = workspaceDisplayName(run, workspaceNames);
+      const key = workspaceGroupKey(run, label, workspaces !== undefined);
+      let group = byKey.get(key);
       if (!group) {
-        group = { key: label, label, runs: [] };
-        byKey.set(label, group);
+        group = { key, label, runs: [] };
+        byKey.set(key, group);
         ordered.push(group);
       }
       group.runs.push(run);
     }
     return ordered;
-  }, [filteredRuns]);
+  }, [filteredRuns, workspaceNames, workspaces]);
 
   useEffect(() => {
     if (currentBridgeRunId !== undefined) return;
@@ -138,7 +165,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
         const matchedRun = currentId
           ? (runsRef.current.find((run) => run.id === currentId) ?? null)
           : null;
-        const next = responseRun || matchedRun || (currentId ? { id: currentId } : null);
+        const next = responseRun || matchedRun || null;
         const previous = bridgeRunRef.current;
         if (
           previous?.id === next?.id &&
@@ -240,16 +267,20 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
     currentBridgeRunId !== undefined
       ? currentBridgeRunId.trim()
         ? runs.find((run) => run.id === currentBridgeRunId) ||
-          (bridgeRun?.id === currentBridgeRunId ? bridgeRun : null) || {
-            id: currentBridgeRunId
-          }
+          (bridgeRun?.id === currentBridgeRunId ? bridgeRun : null)
         : null
       : bridgeRun;
   const currentId = String(displayedBridgeRun?.id || '').trim();
+  const currentWorkspace = displayedBridgeRun
+    ? workspaceDisplayName(displayedBridgeRun, workspaceNames)
+    : '';
+  const showCurrentWorkspace = Boolean(
+    displayedBridgeRun && currentWorkspace && currentWorkspace !== currentId
+  );
   const currentSelected = Boolean(currentId && currentId === selectedRunId);
   const currentExists = Boolean(currentId && runs.some((run) => run.id === currentId));
   const canSwitchCurrent = Boolean(currentId && !currentSelected && currentExists);
-  const currentTitle = displayedBridgeRun ? displayRunTitle(displayedBridgeRun) : '当前 bridge Run';
+  const currentTitle = displayRunTitle(displayedBridgeRun || null);
   const currentStatus = displayedBridgeRun ? runStatusText(displayedBridgeRun) : '';
   const currentTone = runStatusTone(displayedBridgeRun || null);
   const version = readWindowVersion();
@@ -324,7 +355,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
               disabled={!canSwitchCurrent}
               title={
                 canSwitchCurrent
-                  ? `切换到 ${currentTitle}（${currentId}）`
+                  ? `切换到 ${currentWorkspace} · ${currentTitle}（${currentId}）`
                   : currentSelected
                     ? '当前已选中此 bridge Run'
                     : '此 bridge Run 不在当前列表中'
@@ -340,6 +371,18 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
                 </span>
                 <span className="ao-sidebar-current-title">{currentTitle}</span>
                 <span className="ao-sidebar-current-meta">
+                  {showCurrentWorkspace ? (
+                    <>
+                      <span
+                        className="ao-sidebar-current-workspace"
+                        data-testid="sidebar-current-workspace"
+                        title={currentWorkspace}
+                      >
+                        {currentWorkspace}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                    </>
+                  ) : null}
                   <code>{currentId}</code>
                   {currentStatus ? (
                     <>
@@ -421,6 +464,11 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
               {groups.map((group, groupIndex) => {
                 const collapsed = !hasQuery && collapsedGroups.has(group.key);
                 const listId = `ao-sidebar-group-list-${groupIndex}`;
+                const groupKeySuffix = group.key !== group.label ? `（${group.key}）` : '';
+                const groupActionTitle = `${collapsed ? '展开' : '收起'} ${group.label}${
+                  groupKeySuffix
+                }`;
+                const groupListLabel = `${group.label}${groupKeySuffix}运行列表`;
                 return (
                   <section
                     className="ao-sidebar-group"
@@ -433,7 +481,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
                       type="button"
                       aria-expanded={!collapsed}
                       aria-controls={listId}
-                      title={collapsed ? `展开 ${group.label}` : `收起 ${group.label}`}
+                      title={groupActionTitle}
                       onClick={() => toggleGroup(group.key)}
                     >
                       <span
@@ -447,11 +495,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
                     </button>
 
                     {!collapsed ? (
-                      <ul
-                        className="ao-run-list"
-                        id={listId}
-                        aria-label={`${group.label} 运行列表`}
-                      >
+                      <ul className="ao-run-list" id={listId} aria-label={groupListLabel}>
                         {group.runs.map((run) => {
                           const selected = run.id === selectedRunId;
                           const tone = runStatusTone(run);
@@ -541,11 +585,18 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
           )}
         </div>
 
-        {version ? (
-          <footer className="ao-sidebar-footer">
-            <span data-testid="sidebar-version">{version}</span>
-          </footer>
-        ) : null}
+        <footer className="ao-sidebar-footer">
+          {version ? <span data-testid="sidebar-version">{version}</span> : null}
+          <a
+            className="ao-sidebar-classic"
+            href="/work.html"
+            title="打开经典工作台（旧入口回退）"
+            aria-label="打开经典版工作台"
+            data-testid="sidebar-classic-link"
+          >
+            经典版
+          </a>
+        </footer>
       </aside>
     </>
   );

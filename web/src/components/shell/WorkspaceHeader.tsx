@@ -1,3 +1,11 @@
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent
+} from 'react';
 import type { HeaderProps } from '../contracts';
 import {
   coordinatorStatusLabel,
@@ -8,6 +16,13 @@ import {
 } from '../../utils/format';
 import { displayRunTitle, isRunSchedulingPaused, runStatusText, runStatusTone } from './statusMeta';
 import './shell.css';
+
+const PERMISSION_SHORT_LABELS: Record<string, string> = {
+  supervised: '审批',
+  'auto-edits': '编辑',
+  auto: '自动',
+  full: '全权'
+};
 
 function buildRouteSummary(run: NonNullable<HeaderProps['run']>): string {
   const routeParts = [run.providerId, run.model, run.effort]
@@ -112,6 +127,16 @@ function PlayIcon() {
   );
 }
 
+function MoreIcon() {
+  return (
+    <svg className="ao-header-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <circle cx="3.25" cy="8" r="1.25" />
+      <circle cx="8" cy="8" r="1.25" />
+      <circle cx="12.75" cy="8" r="1.25" />
+    </svg>
+  );
+}
+
 export function WorkspaceHeader(props: HeaderProps) {
   const {
     run,
@@ -126,6 +151,12 @@ export function WorkspaceHeader(props: HeaderProps) {
     onOpenInspector,
     onTogglePause
   } = props;
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreButtonRef = useRef<HTMLButtonElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const moreOverflowRef = useRef<HTMLDivElement>(null);
+  const pendingMenuFocusRef = useRef<'first' | 'last' | null>(null);
+  const moreMenuId = useId();
   const title = displayRunTitle(run);
   const tone = runStatusTone(run);
   const runStatus = runStatusText(run);
@@ -138,6 +169,7 @@ export function WorkspaceHeader(props: HeaderProps) {
     : '';
   const permissionMode = normalizePermissionMode(run?.permissionMode);
   const permission = run ? permissionLabel(run.permissionMode) : '';
+  const permissionShort = run ? PERMISSION_SHORT_LABELS[permissionMode] || permission : '';
   const permissionTitle = `权限模式：${permission}。${PERMISSION_HINTS[permissionMode]}`;
   const routeSummary = run ? buildRouteSummary(run) : '';
   const statusTitle = run
@@ -150,6 +182,95 @@ export function WorkspaceHeader(props: HeaderProps) {
         .filter(Boolean)
         .join(' · ')
     : 'Agent Office 工作区';
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    function handleDocumentKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setMoreOpen(false);
+      moreButtonRef.current?.focus();
+    }
+    document.addEventListener('keydown', handleDocumentKeyDown);
+    return () => document.removeEventListener('keydown', handleDocumentKeyDown);
+  }, [moreOpen]);
+
+  useEffect(() => {
+    if (!moreOpen || !pendingMenuFocusRef.current) return;
+    const items = Array.from(
+      moreMenuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? []
+    );
+    const index = pendingMenuFocusRef.current === 'last' ? items.length - 1 : 0;
+    pendingMenuFocusRef.current = null;
+    if (index >= 0) items[index]?.focus();
+  }, [moreOpen]);
+
+  function focusMenuEdge(edge: 'first' | 'last') {
+    const items = Array.from(
+      moreMenuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? []
+    );
+    const item = edge === 'last' ? items[items.length - 1] : items[0];
+    item?.focus();
+  }
+
+  function openMoreMenu(edge: 'first' | 'last' = 'first') {
+    if (moreOpen) {
+      focusMenuEdge(edge);
+      pendingMenuFocusRef.current = null;
+      return;
+    }
+    pendingMenuFocusRef.current = edge;
+    setMoreOpen(true);
+  }
+
+  function closeMoreMenu(restoreFocus = true) {
+    setMoreOpen(false);
+    if (restoreFocus) moreButtonRef.current?.focus();
+  }
+
+  function runMoreAction(action: () => void) {
+    closeMoreMenu(true);
+    action();
+  }
+
+  function handleMoreButtonKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      openMoreMenu(event.key === 'ArrowUp' ? 'last' : 'first');
+      return;
+    }
+    if (event.key === 'Escape' && moreOpen) {
+      event.preventDefault();
+      closeMoreMenu(true);
+    }
+  }
+
+  function handleMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')
+    );
+    if (!items.length) return;
+    event.preventDefault();
+    const activeIndex = items.findIndex((item) => item === document.activeElement);
+    let nextIndex = 0;
+    if (event.key === 'End') nextIndex = items.length - 1;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'ArrowUp') {
+      nextIndex = activeIndex <= 0 ? items.length - 1 : activeIndex - 1;
+    } else {
+      nextIndex = activeIndex < 0 || activeIndex === items.length - 1 ? 0 : activeIndex + 1;
+    }
+    items[nextIndex]?.focus();
+  }
+
+  function handleOverflowBlur(event: ReactFocusEvent<HTMLDivElement>) {
+    if (!moreOpen) return;
+    const next = event.relatedTarget;
+    if (!(next instanceof Node) || !moreOverflowRef.current?.contains(next)) {
+      setMoreOpen(false);
+    }
+  }
 
   return (
     <header className="ao-header" data-testid="workspace-header">
@@ -183,7 +304,15 @@ export function WorkspaceHeader(props: HeaderProps) {
                 title={permissionTitle}
                 aria-label={`权限模式：${permission}`}
               >
-                {permission}
+                <span
+                  className={`ao-perm-pill-full${permissionMode === 'full' ? ' is-full' : ''}`}
+                  title={permissionTitle}
+                >
+                  {permission}
+                </span>
+                <span className="ao-perm-pill-short" aria-hidden="true">
+                  {permissionShort}
+                </span>
               </span>
               <span className="ao-header-route" title={routeSummary}>
                 {routeSummary}
@@ -197,7 +326,7 @@ export function WorkspaceHeader(props: HeaderProps) {
 
       <div className="ao-header-actions">
         <a
-          className="ao-header-button ao-header-workbench"
+          className="ao-header-button ao-header-workbench ao-header-overflow-direct"
           href="/workbench.html"
           title="打开 Workbench"
           aria-label="打开 Workbench"
@@ -240,7 +369,7 @@ export function WorkspaceHeader(props: HeaderProps) {
         ) : null}
         {onOpenRemote ? (
           <button
-            className="ao-header-button ao-header-utility"
+            className="ao-header-button ao-header-utility ao-header-remote ao-header-overflow-direct"
             type="button"
             onClick={onOpenRemote}
             aria-label="主机、配对与放置"
@@ -271,7 +400,7 @@ export function WorkspaceHeader(props: HeaderProps) {
           </button>
         ) : null}
         <button
-          className="ao-header-button ao-header-refresh"
+          className="ao-header-button ao-header-refresh ao-header-overflow-direct"
           type="button"
           onClick={onRefresh}
           disabled={loading}
@@ -288,6 +417,89 @@ export function WorkspaceHeader(props: HeaderProps) {
           )}
           <span className="ao-header-button-label">{loading ? '刷新中…' : '刷新'}</span>
         </button>
+        <div ref={moreOverflowRef} className="ao-header-overflow" onBlur={handleOverflowBlur}>
+          <button
+            ref={moreButtonRef}
+            className="ao-header-button ao-header-more"
+            type="button"
+            onClick={() => {
+              if (moreOpen) closeMoreMenu(true);
+              else openMoreMenu('first');
+            }}
+            onKeyDown={handleMoreButtonKeyDown}
+            aria-label="更多操作"
+            title="更多操作"
+            aria-haspopup="menu"
+            aria-expanded={moreOpen}
+            aria-controls={moreOpen ? moreMenuId : undefined}
+          >
+            <MoreIcon />
+          </button>
+          {moreOpen ? (
+            <>
+              <button
+                className="ao-header-menu-backdrop"
+                type="button"
+                aria-label="关闭更多操作菜单"
+                title="关闭更多操作菜单"
+                tabIndex={-1}
+                onClick={() => closeMoreMenu(true)}
+              />
+              <div
+                ref={moreMenuRef}
+                id={moreMenuId}
+                className="ao-header-menu"
+                role="menu"
+                aria-label="更多操作"
+                onKeyDown={handleMenuKeyDown}
+              >
+                <a
+                  className="ao-header-menu-item"
+                  href="/workbench.html"
+                  role="menuitem"
+                  aria-label="打开 Workbench"
+                  title="打开 Workbench"
+                  onClick={() => setMoreOpen(false)}
+                >
+                  <WorkbenchIcon />
+                  <span>Workbench</span>
+                </a>
+                {onOpenRemote ? (
+                  <button
+                    className="ao-header-menu-item"
+                    type="button"
+                    role="menuitem"
+                    aria-label="主机、配对与放置"
+                    title="主机、配对与放置"
+                    onClick={() => runMoreAction(onOpenRemote)}
+                  >
+                    <HostIcon />
+                    <span>主机、配对与放置</span>
+                  </button>
+                ) : null}
+                <button
+                  className="ao-header-menu-item"
+                  type="button"
+                  role="menuitem"
+                  disabled={loading}
+                  aria-busy={loading || undefined}
+                  aria-label={loading ? '刷新中…' : '刷新'}
+                  title={loading ? '正在刷新运行与会话' : '刷新运行与会话'}
+                  onClick={() => runMoreAction(onRefresh)}
+                >
+                  {loading ? (
+                    <span className="ao-spinner" aria-hidden="true" />
+                  ) : (
+                    <span className="ao-header-glyph" aria-hidden="true">
+                      ↻
+                    </span>
+                  )}
+                  <span>{loading ? '刷新中…' : '刷新'}</span>
+                </button>
+              </div>
+            </>
+          ) : null}
+        </div>
         <button
           className="ao-header-button ao-header-new"
           type="button"

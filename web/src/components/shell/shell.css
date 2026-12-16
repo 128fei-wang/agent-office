@@ -89,6 +89,9 @@
 }
 
 .ao-header-status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--ao-text-2);
   font-weight: 600;
 }
@@ -163,6 +166,16 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.ao-perm-pill-full {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ao-perm-pill-short {
+  display: none;
 }
 
 .ao-perm-pill.is-full {
@@ -249,6 +262,70 @@
   border-color: var(--ao-text-2);
   background: var(--ao-text-2);
   color: var(--ao-bg);
+}
+
+.ao-header-overflow {
+  position: relative;
+  display: none;
+}
+
+.ao-header-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  width: 100vw;
+  height: 100vh;
+  padding: 0;
+  border: 0;
+  background: var(--ao-backdrop);
+  cursor: default;
+}
+
+.ao-header-menu {
+  position: absolute;
+  top: calc(100% + var(--ao-space-2));
+  right: 0;
+  z-index: 2;
+  width: min(220px, calc(100vw - var(--ao-space-4)));
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-1);
+  padding: var(--ao-space-2);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-surface-raised);
+  box-shadow: var(--ao-shadow-md);
+}
+
+.ao-header-menu-item {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: var(--ao-space-2);
+  padding: 0 var(--ao-space-3);
+  border: 0;
+  border-radius: var(--ao-radius-sm);
+  background: transparent;
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-sm);
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: left;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.ao-header-menu-item:hover:not(:disabled) {
+  background: var(--ao-hover);
+  color: var(--ao-text);
+}
+
+.ao-header-menu-item .ao-header-glyph {
+  width: 16px;
 }
 
 .ao-header-icon {
@@ -497,7 +574,16 @@
   }
 
   .ao-perm-pill {
-    max-width: 112px;
+    max-width: none;
+    padding: 2px var(--ao-space-1);
+  }
+
+  .ao-perm-pill-full {
+    display: none;
+  }
+
+  .ao-perm-pill-short {
+    display: inline;
   }
 
   .ao-header-actions {
@@ -510,10 +596,19 @@
     padding: 0 var(--ao-space-2);
   }
 
+  .ao-header-overflow-direct {
+    display: none;
+  }
+
+  .ao-header-overflow {
+    display: inline-flex;
+  }
+
   .ao-header-utility,
   .ao-header-inspector-toggle,
   .ao-header-workbench,
-  .ao-header-pause {
+  .ao-header-pause,
+  .ao-header-more {
     width: 40px;
     padding: 0;
   }

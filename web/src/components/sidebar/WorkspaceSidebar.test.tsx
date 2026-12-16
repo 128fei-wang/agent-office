@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RunSummary } from '../../api/types';
+import type { RunSummary, Workspace } from '../../api/types';
 import { WorkspaceSidebar, type WorkspaceSidebarProps } from './WorkspaceSidebar';
 
 const { getCurrentRunMock } = vi.hoisted(() => ({
@@ -429,5 +429,223 @@ describe('WorkspaceSidebar', () => {
     expect(groupToggle).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(screen.getByRole('button', { name: '关闭导航' }));
     expect(props.onCloseMobile).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses workspace names for groups, the current run and search', () => {
+    const mappedRuns: RunSummary[] = [
+      {
+        id: 'run-alpha-1',
+        objective: 'Alpha 工作 1',
+        status: 'running',
+        workspaceId: 'ws-alpha',
+        workspaceName: '旧名称'
+      },
+      {
+        id: 'run-alpha-2',
+        objective: 'Alpha 工作 2',
+        status: 'done',
+        workspaceId: 'ws-alpha'
+      },
+      {
+        id: 'run-beta',
+        objective: 'Beta 工作',
+        status: 'done',
+        workspaceId: 'ws-beta'
+      }
+    ];
+    const workspaceOptions: Workspace[] = [
+      { id: 'ws-alpha', name: '真实项目 Alpha' },
+      { id: 'ws-beta', name: '真实项目 Beta' }
+    ];
+
+    render(
+      <WorkspaceSidebar
+        {...makeProps({
+          runs: mappedRuns,
+          workspaces: workspaceOptions,
+          selectedRunId: 'run-alpha-1',
+          currentBridgeRunId: 'run-beta'
+        })}
+      />
+    );
+
+    const groups = screen.getAllByTestId('sidebar-group');
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toHaveAttribute('data-group-key', 'ws-alpha');
+    expect(groups[0]).toHaveTextContent('真实项目 Alpha');
+    expect(groups[0]).toHaveTextContent('2');
+    expect(groups[0]).not.toHaveTextContent('旧名称');
+    expect(groups[1]).toHaveAttribute('data-group-key', 'ws-beta');
+    expect(groups[1]).toHaveTextContent('真实项目 Beta');
+
+    const current = screen.getByTestId('sidebar-current-run');
+    expect(current).toHaveTextContent('Beta 工作');
+    expect(current).toHaveTextContent('run-beta');
+    expect(within(current).getByTestId('sidebar-current-workspace')).toHaveTextContent(
+      '真实项目 Beta'
+    );
+
+    fireEvent.change(screen.getByLabelText('搜索运行'), {
+      target: { value: '真实项目 Beta' }
+    });
+    const filteredGroups = screen.getAllByTestId('sidebar-group');
+    expect(filteredGroups).toHaveLength(1);
+    expect(filteredGroups[0]).toHaveAttribute('data-group-key', 'ws-beta');
+    expect(within(filteredGroups[0]).getByText('Beta 工作')).toBeInTheDocument();
+    expect(screen.queryByText('Alpha 工作 1')).not.toBeInTheDocument();
+  });
+
+  it('keeps same-named workspaces separate by workspace id', () => {
+    const duplicateNameRuns: RunSummary[] = [
+      { id: 'run-one', objective: '项目一工作', status: 'running', workspaceId: 'ws-one' },
+      { id: 'run-two', objective: '项目二工作', status: 'done', workspaceId: 'ws-two' }
+    ];
+    const duplicateNameWorkspaces: Workspace[] = [
+      { id: 'ws-one', name: '同名项目' },
+      { id: 'ws-two', name: '同名项目' }
+    ];
+
+    render(
+      <WorkspaceSidebar
+        {...makeProps({ runs: duplicateNameRuns, workspaces: duplicateNameWorkspaces })}
+      />
+    );
+
+    const groups = screen.getAllByTestId('sidebar-group');
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toHaveAttribute('data-group-key', 'ws-one');
+    expect(groups[1]).toHaveAttribute('data-group-key', 'ws-two');
+    expect(within(groups[0]).getByText('同名项目')).toBeInTheDocument();
+    expect(within(groups[1]).getByText('同名项目')).toBeInTheDocument();
+    expect(within(groups[0]).getByText('项目一工作')).toBeInTheDocument();
+    expect(within(groups[1]).getByText('项目二工作')).toBeInTheDocument();
+  });
+
+  it('falls back to workspace id and ungrouped when no workspace name exists', () => {
+    const fallbackRuns: RunSummary[] = [
+      { id: 'run-raw', objective: '只有工作区 ID', status: 'running', workspaceId: 'ws-raw' },
+      { id: 'run-none', objective: '无工作区信息', status: 'done' }
+    ];
+
+    render(<WorkspaceSidebar {...makeProps({ runs: fallbackRuns, workspaces: [] })} />);
+
+    const groups = screen.getAllByTestId('sidebar-group');
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toHaveAttribute('data-group-key', 'ws-raw');
+    expect(within(groups[0]).getByText('ws-raw')).toBeInTheDocument();
+    expect(groups[1]).toHaveAttribute('data-group-key', '未分组');
+    expect(within(groups[1]).getByText('未分组')).toBeInTheDocument();
+  });
+
+  it('waits for an injected bridge run summary instead of showing an unresolved placeholder', () => {
+    const { rerender } = render(
+      <WorkspaceSidebar
+        {...makeProps({
+          runs: [],
+          loading: true,
+          currentBridgeRunId: 'run-later'
+        })}
+      />
+    );
+
+    expect(screen.queryByTestId('sidebar-current-run')).not.toBeInTheDocument();
+    expect(screen.queryByText('run-later')).not.toBeInTheDocument();
+
+    rerender(
+      <WorkspaceSidebar
+        {...makeProps({
+          runs: [
+            {
+              id: 'run-later',
+              objective: '稍后加载的运行',
+              status: 'running',
+              workspaceId: 'ws-later'
+            }
+          ],
+          workspaces: [{ id: 'ws-later', name: '稍后项目' }],
+          loading: false,
+          selectedRunId: 'run-later',
+          currentBridgeRunId: 'run-later'
+        })}
+      />
+    );
+
+    const current = screen.getByTestId('sidebar-current-run');
+    expect(current).toHaveTextContent('稍后加载的运行');
+    expect(within(current).getByTestId('sidebar-current-workspace')).toHaveTextContent('稍后项目');
+    const currentButton = within(current).getByRole('button');
+    expect(currentButton).toBeDisabled();
+    expect(currentButton).toHaveAttribute('data-current-selected', 'true');
+  });
+
+  it('keeps search and collapsed groups when switching the selected run', () => {
+    const statefulRuns: RunSummary[] = [
+      {
+        id: 'stateful-a',
+        objective: '保留搜索 Alpha',
+        status: 'running',
+        workspaceId: 'ws-state'
+      },
+      {
+        id: 'stateful-b',
+        objective: '切换运行 Beta',
+        status: 'done',
+        workspaceId: 'ws-state'
+      }
+    ];
+    const workspaceOptions: Workspace[] = [{ id: 'ws-state', name: '状态项目' }];
+    const { rerender } = render(
+      <WorkspaceSidebar
+        {...makeProps({
+          runs: statefulRuns,
+          workspaces: workspaceOptions,
+          selectedRunId: 'stateful-a'
+        })}
+      />
+    );
+
+    const groupToggle = screen.getByRole('button', { name: /状态项目/ });
+    fireEvent.click(groupToggle);
+    expect(groupToggle).toHaveAttribute('aria-expanded', 'false');
+
+    const search = screen.getByLabelText('搜索运行');
+    fireEvent.change(search, { target: { value: '切换运行' } });
+    expect(screen.getByText('切换运行 Beta')).toBeInTheDocument();
+
+    rerender(
+      <WorkspaceSidebar
+        {...makeProps({
+          runs: statefulRuns,
+          workspaces: workspaceOptions,
+          selectedRunId: 'stateful-b'
+        })}
+      />
+    );
+    expect(search).toHaveValue('切换运行');
+    expect(screen.getByText('切换运行 Beta')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '清除搜索' }));
+    expect(screen.getByRole('button', { name: /状态项目/ })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
+  });
+
+  it('links to the classic workbench fallback beside the version information', () => {
+    window.AGENT_OFFICE_VERSION = '1.72.0';
+    const { rerender } = render(<WorkspaceSidebar {...makeProps()} />);
+
+    const link = screen.getByTestId('sidebar-classic-link');
+    expect(link.tagName).toBe('A');
+    expect(link).toHaveAttribute('href', '/work.html');
+    expect(link).toHaveAttribute('title', '打开经典工作台（旧入口回退）');
+    expect(link).toHaveAttribute('aria-label', '打开经典版工作台');
+    expect(link).toHaveTextContent('经典版');
+    expect(screen.getByTestId('sidebar-version')).toHaveTextContent('v1.72.0');
+
+    delete window.AGENT_OFFICE_VERSION;
+    rerender(<WorkspaceSidebar {...makeProps()} />);
+    expect(screen.queryByTestId('sidebar-version')).not.toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-classic-link')).toBeInTheDocument();
   });
 });
