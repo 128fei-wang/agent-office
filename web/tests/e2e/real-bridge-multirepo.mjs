@@ -104,6 +104,10 @@ async function holdBridgeRequest(page, bridgeBase, method, matcher, label, actio
     if (actionPromise) await actionPromise.catch(() => undefined);
     throw error;
   } finally {
+    // Give follow-up UI requests (e.g. the list refresh issued in the same
+    // tick as the held response) a moment to pass through before removing the
+    // route; unroute() during that window can drop the follow-up fetch.
+    await delay(80);
     await page.unroute(urlMatcher, handler).catch(() => undefined);
   }
 }
@@ -1651,12 +1655,13 @@ async function main() {
 
     await modal.getByTestId('multi-repo-delete-project').click();
     await waitForVisibleText(deletePanel, '释放后再次打开删除确认');
-    const postDeleteProjectsPromise = waitForBridgeResponse(
-      page,
-      bridge.baseUrl,
+    // Verify the follow-up list refresh via observed requests + direct API below.
+    // Playwright waitForResponse can miss a GET that races with unroute() after
+    // the held DELETE completes, even though the browser received the response.
+    const projectsListGetsBeforeDelete = countRequests(
+      observedRequests,
       'GET',
-      '/multi-repo/projects',
-      30_000
+      '/multi-repo/projects'
     );
     const deleteReleasedResponse = await triggerBridgeRequest(
       page,
@@ -1681,9 +1686,6 @@ async function main() {
       deleteTotalBeforeCancel + 1,
       '删除已释放项目请求计数异常'
     );
-    const postDeleteProjectsResponse = await postDeleteProjectsPromise;
-    assertResponseOk(postDeleteProjectsResponse, '删除后刷新多仓项目列表', 200);
-
     const deletedNotice = modal.getByTestId('multi-repo-project-deleted');
     await waitForVisibleText(deletedNotice, '删除项目成功提示');
     assert.equal(await deletedNotice.getAttribute('role'), 'status');
@@ -1693,6 +1695,21 @@ async function main() {
     assert.equal(await modal.getByTestId('multi-repo-project-item').count(), 0);
     assert.equal(await modal.getByTestId('multi-repo-project-detail').count(), 0);
     await waitForProjectEmpty(page);
+    {
+      const refreshDeadline = Date.now() + 5000;
+      while (
+        countRequests(observedRequests, 'GET', '/multi-repo/projects') <=
+          projectsListGetsBeforeDelete &&
+        Date.now() < refreshDeadline
+      ) {
+        await delay(25);
+      }
+    }
+    assert.ok(
+      countRequests(observedRequests, 'GET', '/multi-repo/projects') > projectsListGetsBeforeDelete,
+      '删除项目后未观察到 GET /multi-repo/projects 列表刷新请求：' +
+        JSON.stringify(observedRequests.slice(-10))
+    );
 
     const projectsAfterDelete = assertBridgeOk(
       await bridgeRequest(bridge.baseUrl, sessionToken, '/multi-repo/projects'),
