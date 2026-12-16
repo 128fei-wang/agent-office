@@ -22,7 +22,15 @@ vi.mock('../../api/client', () => ({
     listRunCommits: vi.fn(),
     listComments: vi.fn(),
     addComment: vi.fn(),
-    pushRun: vi.fn()
+    pushRun: vi.fn(),
+    getRunGoal: vi.fn(),
+    listCheckpoints: vi.fn(),
+    setRunGoal: vi.fn(),
+    pauseRunGoal: vi.fn(),
+    clearRunGoal: vi.fn(),
+    createCheckpoint: vi.fn(),
+    restoreCheckpoint: vi.fn(),
+    deleteCheckpoint: vi.fn()
   }
 }));
 
@@ -213,6 +221,12 @@ beforeEach(() => {
       pushedBranch: 'feat/one'
     }
   });
+  vi.mocked(api.getRunGoal).mockResolvedValue({ runId: 'orch-1', goal: null });
+  vi.mocked(api.listCheckpoints).mockResolvedValue({
+    runId: 'orch-1',
+    checkpoints: [],
+    limits: { max: 30, labelMax: 120 }
+  });
 });
 
 afterEach(() => {
@@ -220,7 +234,7 @@ afterEach(() => {
 });
 
 describe('Inspector', () => {
-  it('没有带 codeRunId 的 Worker 时显示清晰空态', () => {
+  it('没有带 codeRunId 的 Worker 时显示清晰空态', async () => {
     const { rerender } = render(<Inspector transcript={null} />);
 
     expect(screen.getByTestId('inspector')).toBeInTheDocument();
@@ -232,28 +246,133 @@ describe('Inspector', () => {
 
     expect(screen.getByText('Worker 启动后显示 worktree 文件')).toBeInTheDocument();
     expect(api.getRunDiff).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('tab', { name: '目标' }));
+    expect(screen.getByTestId('goal-panel')).toBeInTheDocument();
+    expect(api.getRunGoal).toHaveBeenCalledWith('orch-1');
+    await waitFor(() => expect(screen.getByTestId('goal-refresh')).toBeEnabled());
   });
 
   it('Inspector 页签支持方向键、Home 与 End 切换并维持单一 Tab 停靠点', () => {
     render(<Inspector transcript={null} />);
     const filesTab = screen.getByRole('tab', { name: '文件' });
     const changesTab = screen.getByRole('tab', { name: 'Changes' });
+    const goalTab = screen.getByRole('tab', { name: '目标' });
+    const checkpointsTab = screen.getByRole('tab', { name: '检查点' });
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      '文件',
+      'Changes',
+      '目标',
+      '检查点'
+    ]);
 
     expect(filesTab).toHaveAttribute('tabindex', '0');
     expect(changesTab).toHaveAttribute('tabindex', '-1');
+    expect(goalTab).toHaveAttribute('tabindex', '-1');
+    expect(checkpointsTab).toHaveAttribute('tabindex', '-1');
 
     filesTab.focus();
     fireEvent.keyDown(filesTab, { key: 'ArrowRight' });
     expect(changesTab).toHaveFocus();
     expect(changesTab).toHaveAttribute('aria-selected', 'true');
 
-    fireEvent.keyDown(changesTab, { key: 'Home' });
+    fireEvent.keyDown(changesTab, { key: 'ArrowRight' });
+    expect(goalTab).toHaveFocus();
+    expect(goalTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(goalTab, { key: 'ArrowRight' });
+    expect(checkpointsTab).toHaveFocus();
+    expect(checkpointsTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(checkpointsTab, { key: 'Home' });
     expect(filesTab).toHaveFocus();
     expect(filesTab).toHaveAttribute('aria-selected', 'true');
 
     fireEvent.keyDown(filesTab, { key: 'End' });
-    expect(changesTab).toHaveFocus();
-    expect(changesTab).toHaveAttribute('aria-selected', 'true');
+    expect(checkpointsTab).toHaveFocus();
+    expect(checkpointsTab).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('无选中 run 时目标与检查点显示空态，不发起无谓请求', () => {
+    render(<Inspector transcript={null} />);
+
+    fireEvent.click(screen.getByRole('tab', { name: '目标' }));
+    expect(screen.getByTestId('inspector-empty')).toHaveTextContent('选择运行后查看目标');
+    expect(api.getRunGoal).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('tab', { name: '检查点' }));
+    expect(screen.getByTestId('inspector-empty')).toHaveTextContent('选择运行后查看检查点');
+    expect(api.listCheckpoints).not.toHaveBeenCalled();
+  });
+
+  it('目标与检查点仅在页签激活时加载，切换 run 后重置面板数据', async () => {
+    const oldGoal = {
+      criteria: '旧运行目标',
+      verifyCommand: '',
+      maxIterations: 5,
+      iterations: 0,
+      status: 'active',
+      lastCheck: null,
+      history: [],
+      createdAt: '2026-12-16T09:00:00Z',
+      updatedAt: '2026-12-16T09:00:00Z'
+    };
+    const newGoal = { ...oldGoal, criteria: '新运行目标' };
+    vi.mocked(api.getRunGoal).mockImplementation(async (runId) => ({
+      runId,
+      goal: runId === 'orch-2' ? newGoal : oldGoal
+    }));
+    vi.mocked(api.listCheckpoints).mockImplementation(async (runId) => ({
+      runId,
+      checkpoints:
+        runId === 'orch-1'
+          ? [
+              {
+                id: 'cp-old',
+                runId,
+                label: '旧运行检查点',
+                kind: 'manual',
+                createdAt: '2026-12-16T09:00:00Z',
+                head: '1111111111111111111111111111111111111111',
+                commit: '2222222222222222222222222222222222222222',
+                branch: 'feature/old'
+              }
+            ]
+          : [],
+      limits: { max: 30, labelMax: 120 }
+    }));
+    const first = {
+      ...makeTranscript([], []),
+      run: { ...run, id: 'orch-1', goal: oldGoal }
+    };
+    const { rerender } = render(<Inspector transcript={first} />);
+    expect(api.getRunGoal).not.toHaveBeenCalled();
+    expect(api.listCheckpoints).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('tab', { name: '目标' }));
+    expect(await screen.findByTestId('goal-panel')).toHaveTextContent('旧运行目标');
+    await waitFor(() => expect(api.getRunGoal).toHaveBeenCalledWith('orch-1'));
+
+    fireEvent.click(screen.getByRole('tab', { name: '检查点' }));
+    expect(await screen.findByText('旧运行检查点')).toBeInTheDocument();
+    expect(api.listCheckpoints).toHaveBeenCalledWith('orch-1');
+
+    rerender(
+      <Inspector
+        transcript={{
+          ...makeTranscript([], []),
+          run: { ...run, id: 'orch-2', goal: newGoal }
+        }}
+      />
+    );
+    expect(await screen.findByTestId('checkpoints-empty')).toBeInTheDocument();
+    expect(api.listCheckpoints).toHaveBeenCalledWith('orch-2');
+    expect(screen.queryByText('旧运行检查点')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: '目标' }));
+    expect(await screen.findByText('新运行目标')).toBeInTheDocument();
+    await waitFor(() => expect(api.getRunGoal).toHaveBeenCalledWith('orch-2'));
+    expect(screen.queryByText('旧运行目标')).not.toBeInTheDocument();
   });
 
   it('多 Worker 切换会加载新 codeRunId，并忽略旧 Worker 的过期响应', async () => {

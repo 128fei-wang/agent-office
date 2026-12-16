@@ -4,6 +4,40 @@ export type DeliveryMode = 'queue' | 'immediate' | 'interrupt';
 
 export type MessagePriority = 'low' | 'normal' | 'high' | 'urgent';
 
+export type GoalStatus = 'active' | 'met' | 'max_reached' | 'paused' | 'cleared';
+
+export interface GoalCheck {
+  at: string;
+  met: boolean;
+  source: 'command' | 'coordinator' | string;
+  exitCode: number | null;
+  summary: string;
+  iteration?: number;
+}
+
+export interface RunGoal {
+  criteria: string;
+  verifyCommand: string;
+  maxIterations: number;
+  iterations: number;
+  status: GoalStatus | string;
+  lastCheck: GoalCheck | null;
+  history: GoalCheck[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GoalResponse {
+  runId?: string;
+  goal: RunGoal | null;
+}
+
+export interface SetRunGoalPayload {
+  criteria: string;
+  verifyCommand?: string;
+  maxIterations?: number;
+}
+
 export interface RunSummary {
   id: string;
   objective?: string;
@@ -24,6 +58,7 @@ export interface RunSummary {
   providerId?: string;
   model?: string;
   effort?: string;
+  goal?: RunGoal | null;
   [key: string]: unknown;
 }
 
@@ -318,4 +353,60 @@ export interface MailboxResponse {
   unreadCount?: number;
   filteredUnreadCount?: number;
   [key: string]: unknown;
+}
+
+export interface CheckpointFile {
+  path: string;
+  status: string;
+}
+
+export interface RunCheckpoint {
+  id: string;
+  runId: string;
+  label: string;
+  kind: 'manual' | 'safety' | string;
+  createdAt: string;
+  head: string;
+  commit: string;
+  branch: string;
+  ref?: string;
+  fileCount?: number;
+  files?: CheckpointFile[];
+  restoredAt?: string;
+}
+
+export interface CheckpointLimits {
+  max: number;
+  labelMax: number;
+}
+
+export interface CheckpointAuditEntry {
+  at: string;
+  action: string;
+  runId: string;
+  checkpointId: string;
+  kind: string;
+  source: string;
+  safetyCheckpointId?: string;
+}
+
+export interface CheckpointsResponse {
+  runId: string;
+  checkpoints: RunCheckpoint[];
+  limits: CheckpointLimits;
+  audit?: CheckpointAuditEntry[];
+}
+
+export interface CreateCheckpointResponse {
+  checkpoint: RunCheckpoint;
+}
+
+export interface RestoreCheckpointResponse {
+  restored: RunCheckpoint;
+  safetyCheckpoint: RunCheckpoint | null;
+  head: string;
+}
+
+export interface DeleteCheckpointResponse {
+  deleted: boolean;
 }

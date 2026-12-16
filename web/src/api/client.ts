@@ -1,18 +1,24 @@
 import type {
   AgentOption,
+  CheckpointsResponse,
   CommitEntry,
+  CreateCheckpointResponse,
+  DeleteCheckpointResponse,
   DiffResponse,
   FilePreview,
   FileTree,
   Gate,
+  GoalResponse,
   HistoryResponse,
   MailboxResponse,
   MessagePriority,
   ProviderInfo,
   RemoteDevice,
   RemoteHost,
+  RestoreCheckpointResponse,
   ReviewComment,
   RunSummary,
+  SetRunGoalPayload,
   Transcript,
   Workspace
 } from './types';
@@ -266,6 +272,46 @@ export const api = {
       body: {}
     }),
   getCurrentRun: () => request<{ run?: RunSummary }>('/orchestration/runs/current'),
+  getRunGoal: (runId: string) =>
+    request<GoalResponse>(`/orchestration/runs/${encodeURIComponent(runId)}/goal`),
+  setRunGoal: (runId: string, body: SetRunGoalPayload) =>
+    request<GoalResponse>(`/orchestration/runs/${encodeURIComponent(runId)}/goal`, {
+      method: 'POST',
+      body
+    }),
+  pauseRunGoal: (runId: string, paused: boolean) =>
+    request<GoalResponse>(`/orchestration/runs/${encodeURIComponent(runId)}/goal/pause`, {
+      method: 'POST',
+      body: { paused }
+    }),
+  clearRunGoal: (runId: string) =>
+    request<GoalResponse>(`/orchestration/runs/${encodeURIComponent(runId)}/goal`, {
+      method: 'DELETE'
+    }),
+  listCheckpoints: (runId: string) =>
+    request<CheckpointsResponse>(`/orchestration/runs/${encodeURIComponent(runId)}/checkpoints`),
+  createCheckpoint: (runId: string, label?: string) => {
+    const body: { label?: string } = {};
+    if (label !== undefined) body.label = label;
+    return request<CreateCheckpointResponse>(
+      `/orchestration/runs/${encodeURIComponent(runId)}/checkpoints`,
+      { method: 'POST', body }
+    );
+  },
+  restoreCheckpoint: (runId: string, checkpointId: string) =>
+    request<RestoreCheckpointResponse>(
+      `/orchestration/runs/${encodeURIComponent(runId)}/checkpoints/${encodeURIComponent(
+        checkpointId
+      )}/restore`,
+      { method: 'POST', body: {} }
+    ),
+  deleteCheckpoint: (runId: string, checkpointId: string) =>
+    request<DeleteCheckpointResponse>(
+      `/orchestration/runs/${encodeURIComponent(runId)}/checkpoints/${encodeURIComponent(
+        checkpointId
+      )}`,
+      { method: 'DELETE' }
+    ),
   getRemoteConfig: () =>
     request<{
       ok?: boolean;

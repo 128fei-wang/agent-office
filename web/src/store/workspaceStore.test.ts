@@ -13,7 +13,13 @@ const mocks = vi.hoisted(() => ({
   createRun: vi.fn(),
   pauseRun: vi.fn(),
   startRun: vi.fn(),
-  getMailbox: vi.fn()
+  getMailbox: vi.fn(),
+  setRunGoal: vi.fn(),
+  pauseRunGoal: vi.fn(),
+  clearRunGoal: vi.fn(),
+  createCheckpoint: vi.fn(),
+  restoreCheckpoint: vi.fn(),
+  deleteCheckpoint: vi.fn()
 }));
 
 vi.mock('../api/client', () => ({
@@ -29,7 +35,13 @@ vi.mock('../api/client', () => ({
     createRun: mocks.createRun,
     pauseRun: mocks.pauseRun,
     startRun: mocks.startRun,
-    getMailbox: mocks.getMailbox
+    getMailbox: mocks.getMailbox,
+    setRunGoal: mocks.setRunGoal,
+    pauseRunGoal: mocks.pauseRunGoal,
+    clearRunGoal: mocks.clearRunGoal,
+    createCheckpoint: mocks.createCheckpoint,
+    restoreCheckpoint: mocks.restoreCheckpoint,
+    deleteCheckpoint: mocks.deleteCheckpoint
   }
 }));
 
@@ -706,5 +718,192 @@ describe('workspaceStore refresh loading and concurrency', () => {
     expect(mocks.getTranscript).toHaveBeenCalledTimes(1);
     expect(useWorkspaceStore.getState().transcript?.run.id).toBe('run-a');
     expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+  });
+});
+
+describe('workspaceStore goals', () => {
+  const activeGoal = {
+    criteria: '完成目标',
+    verifyCommand: 'pnpm test',
+    maxIterations: 5,
+    iterations: 0,
+    status: 'active',
+    lastCheck: null,
+    history: [],
+    createdAt: '2026-12-16T09:00:00Z',
+    updatedAt: '2026-12-16T09:00:00Z'
+  };
+
+  it('setRunGoal 成功后立即同步 runs 与 transcript，且不等待 transcript 刷新', async () => {
+    const updated = { ...activeGoal, criteria: '新的完成标准', updatedAt: '2026-12-16T09:01:00Z' };
+    useWorkspaceStore.setState({
+      runs: [runFor()],
+      transcript: { run: { ...runFor(), goal: null } }
+    });
+    mocks.setRunGoal.mockResolvedValue({ goal: updated });
+
+    const result = await useWorkspaceStore.getState().setRunGoal('run-a', {
+      criteria: '新的完成标准',
+      verifyCommand: 'pnpm test',
+      maxIterations: 5
+    });
+
+    expect(mocks.setRunGoal).toHaveBeenCalledWith('run-a', {
+      criteria: '新的完成标准',
+      verifyCommand: 'pnpm test',
+      maxIterations: 5
+    });
+    expect(result).toEqual(updated);
+    expect(useWorkspaceStore.getState().transcript?.run.goal).toEqual(updated);
+    expect(useWorkspaceStore.getState().runs[0].goal).toEqual(updated);
+    expect(mocks.getTranscript).not.toHaveBeenCalled();
+  });
+
+  it('setRunGoal 失败时拒绝并保留旧状态', async () => {
+    const previous = { ...activeGoal, criteria: '旧目标' };
+    useWorkspaceStore.setState({
+      runs: [runFor({ goal: previous })],
+      transcript: { run: { ...runFor(), goal: previous } }
+    });
+    const failure = apiFailure(
+      { error: 'criteria must not be empty', code: 'bad_goal_criteria' },
+      400
+    );
+    mocks.setRunGoal.mockRejectedValue(failure);
+
+    await expect(
+      useWorkspaceStore.getState().setRunGoal('run-a', { criteria: '', maxIterations: 5 })
+    ).rejects.toBe(failure);
+    expect(useWorkspaceStore.getState().transcript?.run.goal).toEqual(previous);
+    expect(useWorkspaceStore.getState().runs[0].goal).toEqual(previous);
+  });
+
+  it('toggleRunGoalPause 按当前状态推导暂停与继续，并同步返回状态', async () => {
+    useWorkspaceStore.setState({
+      runs: [runFor({ goal: activeGoal })],
+      transcript: { run: { ...runFor(), goal: activeGoal } }
+    });
+    const paused = { ...activeGoal, status: 'paused' };
+    mocks.pauseRunGoal.mockResolvedValueOnce({ goal: paused });
+
+    await useWorkspaceStore.getState().toggleRunGoalPause('run-a');
+    expect(mocks.pauseRunGoal).toHaveBeenCalledWith('run-a', true);
+    expect(useWorkspaceStore.getState().transcript?.run.goal?.status).toBe('paused');
+
+    mocks.pauseRunGoal.mockResolvedValueOnce({ goal: activeGoal });
+    await useWorkspaceStore.getState().toggleRunGoalPause('run-a');
+    expect(mocks.pauseRunGoal).toHaveBeenLastCalledWith('run-a', false);
+    expect(useWorkspaceStore.getState().transcript?.run.goal?.status).toBe('active');
+  });
+
+  it('toggleRunGoalPause 失败时不修改状态并拒绝', async () => {
+    useWorkspaceStore.setState({
+      runs: [runFor({ goal: activeGoal })],
+      transcript: { run: { ...runFor(), goal: activeGoal } }
+    });
+    mocks.pauseRunGoal.mockRejectedValue(
+      apiFailure({ error: 'goal is already terminal', code: 'goal_terminal' }, 409)
+    );
+
+    await expect(useWorkspaceStore.getState().toggleRunGoalPause('run-a', true)).rejects.toThrow(
+      'goal is already terminal'
+    );
+    expect(useWorkspaceStore.getState().transcript?.run.goal?.status).toBe('active');
+  });
+
+  it('clearRunGoal 成功后更新为 cleared 状态', async () => {
+    const cleared = { ...activeGoal, status: 'cleared' };
+    useWorkspaceStore.setState({
+      runs: [runFor({ goal: activeGoal })],
+      transcript: { run: { ...runFor(), goal: activeGoal } }
+    });
+    mocks.clearRunGoal.mockResolvedValue({ goal: cleared });
+
+    await expect(useWorkspaceStore.getState().clearRunGoal('run-a')).resolves.toEqual(cleared);
+    expect(useWorkspaceStore.getState().transcript?.run.goal?.status).toBe('cleared');
+    expect(useWorkspaceStore.getState().runs[0].goal?.status).toBe('cleared');
+  });
+});
+
+describe('workspaceStore checkpoints', () => {
+  const checkpoint = {
+    id: 'cp-1',
+    runId: 'run-a',
+    label: '基线',
+    kind: 'manual',
+    createdAt: '2026-12-16T09:00:00Z',
+    head: '1111111111111111111111111111111111111111',
+    commit: '2222222222222222222222222222222222222222',
+    branch: 'feature/checkpoints',
+    fileCount: 2
+  };
+
+  it('createRunCheckpoint trim 标签、返回结果，空标签省略参数；失败时拒绝', async () => {
+    mocks.createCheckpoint.mockResolvedValueOnce({ checkpoint });
+    await expect(
+      useWorkspaceStore.getState().createRunCheckpoint('run-a', '  基线  ')
+    ).resolves.toEqual(checkpoint);
+    expect(mocks.createCheckpoint).toHaveBeenCalledWith('run-a', '基线');
+
+    mocks.createCheckpoint.mockResolvedValueOnce({ checkpoint });
+    await useWorkspaceStore.getState().createRunCheckpoint('run-a', '   ');
+    expect(mocks.createCheckpoint).toHaveBeenLastCalledWith('run-a');
+
+    const failure = new Error('run_busy (409)：busy');
+    mocks.createCheckpoint.mockRejectedValueOnce(failure);
+    await expect(useWorkspaceStore.getState().createRunCheckpoint('run-a')).rejects.toBe(failure);
+  });
+
+  it('restoreRunCheckpoint 非阻塞返回，并在后台刷新 transcript', async () => {
+    const safetyCheckpoint = {
+      ...checkpoint,
+      id: 'cp-safety',
+      label: '恢复前自动保存',
+      kind: 'safety'
+    };
+    const response = {
+      restored: { ...checkpoint, restoredAt: '2026-12-16T10:00:00Z' },
+      safetyCheckpoint,
+      head: checkpoint.head
+    };
+    mocks.restoreCheckpoint.mockResolvedValue(response);
+    const transcriptPending = deferred<Transcript>();
+    mocks.getTranscript.mockReturnValue(transcriptPending.promise);
+    useWorkspaceStore.setState({ transcript: null, loadingTranscript: false });
+
+    await expect(
+      useWorkspaceStore.getState().restoreRunCheckpoint('run-a', 'cp-1')
+    ).resolves.toEqual(response);
+    expect(mocks.restoreCheckpoint).toHaveBeenCalledWith('run-a', 'cp-1');
+    expect(mocks.getTranscript).toHaveBeenCalledWith('run-a');
+    expect(useWorkspaceStore.getState().transcript).toBeNull();
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+
+    transcriptPending.resolve(transcriptFor('run-a'));
+    await vi.waitFor(() => expect(useWorkspaceStore.getState().transcript?.run.id).toBe('run-a'));
+  });
+
+  it('restoreRunCheckpoint 失败时不刷新 transcript 并拒绝', async () => {
+    const failure = apiFailure({ error: 'worktree is shared', code: 'worktree_shared' }, 409);
+    mocks.restoreCheckpoint.mockRejectedValue(failure);
+
+    await expect(useWorkspaceStore.getState().restoreRunCheckpoint('run-a', 'cp-1')).rejects.toBe(
+      failure
+    );
+    expect(mocks.getTranscript).not.toHaveBeenCalled();
+  });
+
+  it('deleteRunCheckpoint 透传结果与错误', async () => {
+    mocks.deleteCheckpoint.mockResolvedValue({ deleted: true });
+    await expect(
+      useWorkspaceStore.getState().deleteRunCheckpoint('run-a', 'cp-1')
+    ).resolves.toEqual({ deleted: true });
+    expect(mocks.deleteCheckpoint).toHaveBeenCalledWith('run-a', 'cp-1');
+
+    const failure = new Error('not_found (404)：missing');
+    mocks.deleteCheckpoint.mockRejectedValueOnce(failure);
+    await expect(useWorkspaceStore.getState().deleteRunCheckpoint('run-a', 'missing')).rejects.toBe(
+      failure
+    );
   });
 });

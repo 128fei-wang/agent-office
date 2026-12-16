@@ -2,9 +2,14 @@ import { create } from 'zustand';
 import { api, type CreateRunPayload, type SendMessagePayload } from '../api/client';
 import type {
   AgentOption,
+  DeleteCheckpointResponse,
   MessagePriority,
   ProviderInfo,
+  RestoreCheckpointResponse,
+  RunCheckpoint,
+  RunGoal,
   RunSummary,
+  SetRunGoalPayload,
   Transcript,
   Workspace
 } from '../api/types';
@@ -47,6 +52,12 @@ export interface WorkspaceState {
   sendMessage: (input: ComposerSendInput) => Promise<void>;
   resolveGate: (gateId: string, resolution: string) => Promise<void>;
   createRun: (input: CreateRunInput) => Promise<RunSummary>;
+  setRunGoal: (runId: string, body: SetRunGoalPayload) => Promise<RunGoal>;
+  toggleRunGoalPause: (runId: string, paused?: boolean) => Promise<RunGoal>;
+  clearRunGoal: (runId: string) => Promise<RunGoal | null>;
+  createRunCheckpoint: (runId: string, label?: string) => Promise<RunCheckpoint>;
+  restoreRunCheckpoint: (runId: string, checkpointId: string) => Promise<RestoreCheckpointResponse>;
+  deleteRunCheckpoint: (runId: string, checkpointId: string) => Promise<DeleteCheckpointResponse>;
   clearCreateError: () => void;
 }
 
@@ -148,6 +159,20 @@ function hasUnreadCapability(state: WorkspaceState, runId: string): boolean {
   const transcriptRun = state.transcript?.run?.id === runId ? state.transcript.run : null;
   if (runAdvertisesUnread(transcriptRun)) return true;
   return runAdvertisesUnread(state.runs.find((row) => row.id === runId));
+}
+
+function applyRunGoal(
+  state: WorkspaceState,
+  runId: string,
+  goal: RunGoal | null
+): Pick<WorkspaceState, 'runs' | 'transcript'> {
+  return {
+    runs: state.runs.map((row) => (row.id === runId ? { ...row, goal } : row)),
+    transcript:
+      state.transcript?.run?.id === runId
+        ? { ...state.transcript, run: { ...state.transcript.run, goal } }
+        : state.transcript
+  };
 }
 
 export function buildSendPayload(input: ComposerSendInput): SendMessagePayload {
@@ -507,7 +532,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     const runId = get().selectedRunId;
     if (!runId) return;
     if (!force && get().loadingTranscript) return;
-    const visible = force || !silent;
+    const visible = !silent;
     const seq = ++transcriptRequestSeq;
     if (visible) {
       transcriptVisibleLoadingSeq = seq;
@@ -694,6 +719,58 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     } finally {
       set({ creating: false });
     }
+  },
+
+  setRunGoal: async (runId: string, body: SetRunGoalPayload) => {
+    const data = await api.setRunGoal(runId, body);
+    const goal = data.goal;
+    if (!goal) throw new Error('服务端未返回目标');
+    set((state) => applyRunGoal(state, runId, goal));
+    return goal;
+  },
+
+  toggleRunGoalPause: async (runId: string, paused?: boolean) => {
+    const state = get();
+    const current =
+      (state.transcript?.run?.id === runId ? state.transcript.run.goal : null) ||
+      state.runs.find((row) => row.id === runId)?.goal ||
+      null;
+    let nextPaused = paused;
+    if (typeof nextPaused !== 'boolean') {
+      if (!current) throw new Error('尚未设置目标');
+      if (current.status !== 'active' && current.status !== 'paused') {
+        throw new Error('目标已进入终态，无法暂停或继续');
+      }
+      nextPaused = current.status === 'active';
+    }
+    const data = await api.pauseRunGoal(runId, nextPaused);
+    if (!data.goal) throw new Error('服务端未返回目标');
+    set((latest) => applyRunGoal(latest, runId, data.goal));
+    return data.goal;
+  },
+
+  clearRunGoal: async (runId: string) => {
+    const data = await api.clearRunGoal(runId);
+    set((state) => applyRunGoal(state, runId, data.goal));
+    return data.goal;
+  },
+
+  createRunCheckpoint: async (runId: string, label?: string) => {
+    const normalized = typeof label === 'string' ? label.trim() : '';
+    const data = normalized
+      ? await api.createCheckpoint(runId, normalized)
+      : await api.createCheckpoint(runId);
+    return data.checkpoint;
+  },
+
+  restoreRunCheckpoint: async (runId: string, checkpointId: string) => {
+    const data = await api.restoreCheckpoint(runId, checkpointId);
+    void get().refreshTranscript(true, true);
+    return data;
+  },
+
+  deleteRunCheckpoint: async (runId: string, checkpointId: string) => {
+    return api.deleteCheckpoint(runId, checkpointId);
   },
 
   clearCreateError: () => set({ createError: '' })
