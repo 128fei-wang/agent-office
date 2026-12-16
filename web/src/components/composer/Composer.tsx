@@ -9,6 +9,7 @@ import {
 } from 'react';
 import type { DeliveryMode, Dispatch, MessagePriority, Worker } from '../../api/types';
 import { useWorkspaceStore } from '../../store/workspaceStore';
+import { statusLabel } from '../../utils/format';
 import type { ComposerProps, ComposerSendInput } from '../contracts';
 import './composer.css';
 
@@ -76,7 +77,7 @@ function normalizeContextId(value: unknown): string {
 }
 
 function targetLabel(target: TargetOption): string {
-  return `Worker · ${target.agentName} · ${target.status} · ${shortId(target.id)}`;
+  return `Worker · ${target.agentName} · ${statusLabel(target.status)} · ${shortId(target.id)}`;
 }
 
 function resolveRouteSelection(
@@ -370,7 +371,12 @@ export function Composer(props: ComposerProps) {
             >
               <option value="coordinator">协调者</option>
               {targets.map((option) => (
-                <option key={option.id} value={option.id} title={option.id}>
+                <option
+                  key={option.id}
+                  value={option.id}
+                  title={option.id}
+                  data-status={option.status}
+                >
                   {targetLabel(option)}
                 </option>
               ))}

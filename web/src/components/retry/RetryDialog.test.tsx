@@ -200,6 +200,15 @@ describe('RetryDialog', () => {
     });
   });
 
+  it('将 superseded 展示为中文并保留原始状态元数据', () => {
+    render(<RetryDialog {...makeProps({ dispatch: makeDispatch({ status: 'superseded' }) })} />);
+
+    const status = screen.getByTestId('retry-dialog').querySelector('[data-status="superseded"]');
+    expect(status).toHaveTextContent('已被取代');
+    expect(status).toHaveAttribute('title', 'superseded');
+    expect(status).not.toHaveTextContent('superseded');
+  });
+
   it('打开时聚焦，Escape、遮罩、关闭与取消按钮均可关闭，关闭后归还焦点', () => {
     const trigger = document.createElement('button');
     trigger.type = 'button';

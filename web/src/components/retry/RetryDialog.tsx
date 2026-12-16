@@ -209,7 +209,11 @@ export function RetryDialog({
           <section className="ao-retry-summary" aria-label="Dispatch 摘要">
             <div className="ao-retry-summary-head">
               <h3>{taskTitle || '重试 Worker'}</h3>
-              <span className={`ao-retry-status is-${currentStatus}`}>
+              <span
+                className={`ao-retry-status is-${currentStatus}`}
+                data-status={currentStatus}
+                title={currentStatus}
+              >
                 {statusLabel(currentStatus)}
               </span>
             </div>

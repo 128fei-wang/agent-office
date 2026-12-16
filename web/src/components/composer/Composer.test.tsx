@@ -40,7 +40,7 @@ function makeTranscript(overrides: Partial<Transcript> = {}): Transcript {
       {
         id: 'dispatch-fedcba654321',
         agentName: 'gemini',
-        status: 'queued'
+        status: 'superseded'
       }
     ],
     ...overrides
@@ -69,10 +69,17 @@ describe('Composer', () => {
     expect(targetSelect).toHaveValue('coordinator');
     const optionLabels = Array.from(targetSelect.options).map((option) => option.textContent);
     expect(optionLabels.join(' ')).toContain('codex');
-    expect(optionLabels.join(' ')).toContain('running');
+    expect(optionLabels.join(' ')).toContain('运行中');
+    expect(optionLabels.join(' ')).not.toContain('running');
     expect(optionLabels.join(' ')).toContain('123456');
     expect(optionLabels.join(' ')).toContain('gemini');
+    expect(optionLabels.join(' ')).toContain('已被取代');
+    expect(optionLabels.join(' ')).not.toContain('superseded');
     expect(optionLabels.join(' ')).toContain('654321');
+    const supersededOption = Array.from(targetSelect.options).find(
+      (option) => option.value === 'dispatch-fedcba654321'
+    );
+    expect(supersededOption).toHaveAttribute('data-status', 'superseded');
 
     fireEvent.click(screen.getByRole('button', { name: '排队' }));
     expect(screen.getByText(/等待协调者当前轮结束/)).toBeInTheDocument();

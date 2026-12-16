@@ -1604,6 +1604,70 @@
   color: var(--ao-accent-hover);
 }
 
+.ao-markdown-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: var(--ao-space-2) 0;
+  border-radius: var(--ao-radius-sm);
+}
+
+.ao-md-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: var(--ao-space-2) 0;
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.ao-md-table-wrap:last-child {
+  margin-bottom: 0;
+}
+
+.ao-md-table-wrap:focus-visible {
+  outline: 2px solid var(--ao-accent);
+  outline-offset: 2px;
+}
+
+.ao-md-table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  color: var(--ao-text-2);
+}
+
+.ao-md-table th,
+.ao-md-table td {
+  min-width: 88px;
+  max-width: 360px;
+  padding: var(--ao-space-1) var(--ao-space-2);
+  border-bottom: 1px solid var(--ao-border-soft);
+  border-left: 1px solid var(--ao-border-soft);
+  text-align: left;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ao-md-table th:first-child,
+.ao-md-table td:first-child {
+  border-left: 0;
+}
+
+.ao-md-table thead th {
+  background: var(--ao-surface-muted);
+  color: var(--ao-text);
+  font-weight: 650;
+}
+
+.ao-md-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
 .ao-markdown-list {
   margin: 0 0 var(--ao-space-2);
   padding-left: var(--ao-space-5);
@@ -1740,5 +1804,11 @@
 
   .ao-markdown-code-scroll {
     padding: var(--ao-space-2);
+  }
+
+  .ao-md-table th,
+  .ao-md-table td {
+    min-width: 80px;
+    padding: var(--ao-space-1);
   }
 }

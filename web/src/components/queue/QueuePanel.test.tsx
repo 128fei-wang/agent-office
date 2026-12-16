@@ -140,7 +140,7 @@ describe('QueuePanel', () => {
     const coordinatorItem = items[1];
     expect(coordinatorItem).toHaveTextContent('#2');
     expect(coordinatorItem).toHaveTextContent('排队投递');
-    expect(coordinatorItem).toHaveTextContent('待投递');
+    expect(coordinatorItem).toHaveTextContent('排队中');
     expect(coordinatorItem).toHaveTextContent('紧急 · urgent');
     expect(coordinatorItem).toHaveTextContent('目标 协调者');
     expect(coordinatorItem).toHaveTextContent('请求路由：Provider anthropic');

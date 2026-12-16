@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarkdownMessage } from './MarkdownMessage';
@@ -61,6 +62,88 @@ describe('MarkdownMessage', () => {
     );
     expect(container.querySelector('.ao-markdown-code-block')).toHaveClass(
       'ao-markdown-code-block'
+    );
+  });
+
+  it('renders aligned GFM tables inside a horizontally scrollable wrapper', () => {
+    const { container } = render(
+      <MarkdownMessage
+        text={[
+          '| 名称 | 说明 |',
+          '| :--- | ---: |',
+          '| **Alpha** | [`docs`](https://example.com) |',
+          '| 缺少列 |'
+        ].join('\n')}
+      />
+    );
+
+    const wrapper = container.querySelector('.ao-md-table-wrap');
+    expect(wrapper).not.toBeNull();
+    expect(wrapper).toHaveAttribute('tabindex', '0');
+    expect(wrapper).toHaveAttribute('aria-label', 'Markdown 表格');
+    const table = screen.getByRole('table');
+    const headers = table.querySelectorAll('thead th');
+    expect(headers).toHaveLength(2);
+    expect(headers[0]).toHaveTextContent('名称');
+    expect(headers[0]).toHaveStyle({ textAlign: 'left' });
+    expect(headers[1]).toHaveStyle({ textAlign: 'right' });
+    expect(screen.getByText('Alpha').tagName).toBe('STRONG');
+    const link = screen.getByRole('link', { name: 'docs' });
+    expect(link).toHaveAttribute('href', 'https://example.com');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    const bodyRows = table.querySelectorAll('tbody tr');
+    expect(bodyRows).toHaveLength(2);
+    expect(bodyRows[1].querySelectorAll('td')).toHaveLength(2);
+    expect(bodyRows[1].querySelectorAll('td')[1].textContent).toBe('');
+  });
+
+  it('renders safe images lazily without a referrer and escapes alt/title text', () => {
+    const { container } = render(
+      <MarkdownMessage
+        text={'![安全 <img src=x onerror="alert(1)">](https://cdn.example.com/a.png "说明 <b>")'}
+      />
+    );
+
+    const image = screen.getByRole('img', { name: '安全 <img src=x onerror="alert(1)">' });
+    expect(image).toHaveClass('ao-markdown-image');
+    expect(image).toHaveAttribute('src', 'https://cdn.example.com/a.png');
+    expect(image).toHaveAttribute('alt', '安全 <img src=x onerror="alert(1)">');
+    expect(image).toHaveAttribute('title', '说明 <b>');
+    expect(image).toHaveAttribute('loading', 'lazy');
+    expect(image).toHaveAttribute('referrerpolicy', 'no-referrer');
+    expect(container.querySelector('b')).toBeNull();
+    expect(container.querySelectorAll('img')).toHaveLength(1);
+  });
+
+  it('degrades unsafe image protocols to plain text without img or clickable links', () => {
+    const { container } = render(
+      <MarkdownMessage
+        text={[
+          '![js](javascript:alert(1))',
+          '![data](data:image/png;base64,AA)',
+          '![file](file:///tmp/a.png)',
+          '![relative](../secret.png)'
+        ].join(' ')}
+      />
+    );
+
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelectorAll('a')).toHaveLength(0);
+    expect(container).toHaveTextContent('![js](javascript:alert(1))');
+    expect(container).toHaveTextContent('![data](data:image/png;base64,AA)');
+    expect(container).toHaveTextContent('![file](file:///tmp/a.png)');
+    expect(container).toHaveTextContent('![relative](../secret.png)');
+  });
+
+  it('does not parse markdown tables inside fenced code blocks', () => {
+    const { container } = render(
+      <MarkdownMessage text={'```md\n| a | b |\n| --- | --- |\n| 1 | 2 |\n```'} />
+    );
+
+    expect(container.querySelector('table')).toBeNull();
+    expect(container.querySelector('.ao-md-table-wrap')).toBeNull();
+    expect(screen.getByTestId('markdown-code-block')).toHaveTextContent(
+      '| a | b | | --- | --- | | 1 | 2 |'
     );
   });
 
@@ -136,5 +219,15 @@ describe('MarkdownMessage', () => {
     expect(container.querySelectorAll('ul.ao-markdown-list > li')).toHaveLength(2);
     expect(container.querySelector('hr.ao-markdown-hr')).not.toBeNull();
     expect(container.textContent).toContain(longText);
+  });
+
+  it('uses a React renderer without dangerouslySetInnerHTML and constrains media on narrow pages', () => {
+    const source = readFileSync('src/components/stream/MarkdownMessage.tsx', 'utf8');
+    const css = readFileSync('src/components/stream/stream.css', 'utf8');
+
+    expect(source).not.toContain('dangerouslySetInnerHTML');
+    expect(css).toMatch(/\.ao-md-table-wrap\s*\{[^}]*max-width:\s*100%/);
+    expect(css).toMatch(/\.ao-md-table-wrap\s*\{[^}]*overflow-x:\s*auto/);
+    expect(css).toMatch(/\.ao-markdown-image\s*\{[^}]*max-width:\s*100%[^}]*height:\s*auto/);
   });
 });

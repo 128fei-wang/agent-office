@@ -640,7 +640,10 @@ describe('RemoteHostsModal', () => {
     expect(await within(panel).findByText('Office Mac')).toBeInTheDocument();
     expect(within(panel).getByText('mode run')).toBeInTheDocument();
     expect(within(panel).getByText('/srv/alpha')).toBeInTheDocument();
-    expect(within(panel).getByText(/成功（succeeded）/)).toBeInTheDocument();
+    const lastRun = within(panel).getByText('成功');
+    expect(lastRun).toHaveAttribute('data-status', 'succeeded');
+    expect(lastRun).toHaveAttribute('title', 'succeeded');
+    expect(panel.textContent).not.toContain('succeeded');
     expect(within(panel).getByLabelText('Setup 命令')).toHaveTextContent('[已脱敏]');
     expect(panel.textContent).not.toContain('ao_pair_TEST_ONLY_SETUP_123456');
 

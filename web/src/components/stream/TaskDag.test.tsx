@@ -55,7 +55,7 @@ describe('TaskDag', () => {
     expect(screen.getByText('第 1 层')).toBeInTheDocument();
     expect(screen.getByText('第 2 层')).toBeInTheDocument();
     expect(screen.getByText('第 3 层')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /实现，状态 待办，依赖 1 项/ })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: /实现，状态 等待中，依赖 1 项/ })).toHaveAttribute(
       'data-layer',
       '1'
     );

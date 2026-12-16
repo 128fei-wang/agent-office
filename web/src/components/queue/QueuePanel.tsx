@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import { api } from '../../api/client';
 import type { QueueMessage, Transcript } from '../../api/types';
 import { useWorkspaceStore } from '../../store/workspaceStore';
-import { errorMessage, formatTime } from '../../utils/format';
+import { errorMessage, formatTime, statusLabel as formatStatusLabel } from '../../utils/format';
 import type { QueuePanelProps } from '../contracts';
 import './queue.css';
 
@@ -45,14 +45,6 @@ const MODE_LABELS: Record<string, string> = {
   queue: '排队投递',
   immediate: '立即投递',
   interrupt: '打断重派'
-};
-
-const STATUS_LABELS: Record<string, string> = {
-  queued: '待投递',
-  delivering: '投递中',
-  delivered: '已投递',
-  cancelled: '已取消',
-  failed: '失败'
 };
 
 const PRIORITY_META: Record<string, { label: string; rank: number }> = {
@@ -617,7 +609,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
             >
               <option value="">全部状态</option>
               <option value="undelivered">仅未投递</option>
-              <option value="queued">待投递</option>
+              <option value="queued">排队中</option>
               <option value="delivering">投递中</option>
               <option value="delivered">已投递</option>
               <option value="cancelled">已取消</option>
@@ -696,7 +688,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
               const queued = status === 'queued';
               const mode = normalizeText(row.mode).toLowerCase() || 'queue';
               const modeLabel = MODE_LABELS[mode] || mode;
-              const statusLabel = STATUS_LABELS[status] || status || '未知';
+              const statusLabel = formatStatusLabel(status);
               const priority = normalizedPriority(row);
               const priorityMeta = PRIORITY_META[priority];
               const orderNumber = Number(row.order);
