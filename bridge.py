@@ -86,6 +86,10 @@ try:
     import log_events
 except Exception:  # older installs may not have the parser module
     log_events = None
+try:
+    import agent_sessions
+except Exception:  # persistent agent sessions are optional on older installs
+    agent_sessions = None
 
 PB = None
 
@@ -8476,6 +8480,20 @@ def _coordinator_follow_session(
             time.sleep(0.1)
 
 
+def _coordinator_was_interrupted(run_id, session_id, session):
+    session = session if isinstance(session, dict) else {}
+    proof = session.get("stopProof") if isinstance(
+        session.get("stopProof"), dict) else {}
+    session_reason = str(
+        session.get("reason") or "").strip().lower()
+    proof_reason = str(proof.get("reason") or "").strip().lower()
+    with _COORDINATOR_PROC_LOCK:
+        interrupted = (run_id, session_id) in _COORDINATOR_INTERRUPTED
+    if "coordinator_interrupt" in (session_reason, proof_reason):
+        interrupted = True
+    return interrupted
+
+
 def _coordinator_session_outcome(run_id, session_id, session):
     session = session if isinstance(session, dict) else {}
     proof = session.get("stopProof") if isinstance(
@@ -8486,10 +8504,8 @@ def _coordinator_session_outcome(run_id, session_id, session):
     timed_out = bool(
         session.get("timedOut") or proof.get("timedOut") or
         session_reason == "timeout" or proof_reason == "timeout")
-    with _COORDINATOR_PROC_LOCK:
-        interrupted = (run_id, session_id) in _COORDINATOR_INTERRUPTED
-    if "coordinator_interrupt" in (session_reason, proof_reason):
-        interrupted = True
+    interrupted = _coordinator_was_interrupted(
+        run_id, session_id, session)
     if interrupted:
         return ""
     if timed_out:
@@ -8506,12 +8522,95 @@ def _coordinator_session_outcome(run_id, session_id, session):
     return "coordinator exited with unknown code"
 
 
+def _coordinator_agent_session_can_resume(
+        run, kind, provider_id, model, effort):
+    """Return a stored id only when it is safe and config still matches."""
+    if not agent_sessions or not run or not kind:
+        return ""
+    if not agent_sessions.resume_supported(kind):
+        return ""
+    stored_id = _text(run.get("coordinatorAgentSessionId"), 200)
+    if not agent_sessions.is_valid_session_id(stored_id):
+        return ""
+    stored_kind = _text(
+        run.get("coordinatorAgentSessionKind"), 20).lower()
+    stored_provider = _text(
+        run.get("coordinatorAgentSessionProviderId"), 80).lower()
+    stored_model = _text(
+        run.get("coordinatorAgentSessionModel"), 200)
+    stored_effort = _text(
+        run.get("coordinatorAgentSessionEffort"), 20).lower()
+    stored_updated = _text(
+        run.get("coordinatorAgentSessionUpdatedAt"), 80)
+    if stored_kind != _text(kind, 20).lower():
+        return ""
+    if stored_provider != _text(provider_id, 80).lower():
+        return ""
+    if stored_model != _text(model, 200):
+        return ""
+    if stored_effort != _text(effort, 20).lower():
+        return ""
+    # Legacy or partially populated records without provider/model metadata
+    # stay conservative unless a timestamp proves the metadata was captured.
+    if not (stored_provider or stored_model or stored_updated):
+        return ""
+    return stored_id
+
+
+def _coordinator_clear_agent_session(run_id):
+    if not ORCHESTRATION:
+        return
+    try:
+        ORCHESTRATION.set_coordinator(
+            run_id,
+            coordinatorAgentSessionId="",
+            coordinatorAgentSessionKind="",
+            coordinatorAgentSessionProviderId="",
+            coordinatorAgentSessionModel="",
+            coordinatorAgentSessionEffort="",
+            coordinatorAgentSessionUpdatedAt=_now_iso(),
+        )
+    except Exception:
+        pass
+
+
 def _coordinator_finalize_turn(
         run_id, reason, started_at, session_id, session, output,
-        error, secrets, cursor=0, message_id="", settle_message=False):
+        error, secrets, cursor=0, message_id="", settle_message=False,
+        agent_session_kind=None, agent_session_provider=None,
+        agent_session_model=None, agent_session_effort=None,
+        agent_session_resumed=None):
     output = _redact_secrets(
         str(output or ""), secrets)[:_COORDINATOR_OUTPUT_LIMIT]
     error = _redact_secrets(str(error or ""), secrets)[:1000]
+    run_now = ORCHESTRATION._run(run_id) or {}
+    if agent_session_kind is None:
+        agent_session_kind = (
+            agent_sessions.detect_kind(
+                run_now.get("coordinatorCmd") or "")
+            if agent_sessions else "")
+    if agent_session_provider is None:
+        agent_session_provider = (
+            run_now.get("coordinatorProviderId") or
+            run_now.get("coordinatorProvider") or "")
+    if agent_session_model is None:
+        agent_session_model = run_now.get("coordinatorModel") or ""
+    if agent_session_effort is None:
+        agent_session_effort = run_now.get("coordinatorEffort") or ""
+    if agent_session_resumed is None:
+        agent_session_resumed = bool(
+            run_now.get("coordinatorAgentSessionResumed"))
+    agent_session_kind = _text(agent_session_kind, 20).lower()
+    agent_session_provider = _text(agent_session_provider, 80).lower()
+    agent_session_model = _text(agent_session_model, 200)
+    agent_session_effort = _text(agent_session_effort, 20).lower()
+    agent_session_resumed = bool(agent_session_resumed)
+    interrupted = _coordinator_was_interrupted(
+        run_id, session_id, session)
+    invalid_resume = bool(
+        agent_sessions and agent_session_resumed and error and
+        agent_sessions.session_invalid_error(
+            agent_session_kind, output))
     header = _coordinator_log_header(started_at, reason, secrets)
     log_path = _coordinator_log_path(run_id)
     existing_header, existing_body = _coordinator_read_log(log_path)
@@ -8521,6 +8620,9 @@ def _coordinator_finalize_turn(
         _coordinator_reset_log(log_path, header)
     if error:
         _coordinator_append_log(log_path, "\nERROR: " + error + "\n")
+    if invalid_resume:
+        _coordinator_append_log(
+            log_path, "\n[agent-session] cleared=session_invalid\n")
     parsed = (log_events.parse_coordinator_output(output)
               if log_events else {"events": [], "text": output})
     parsed_text = str(parsed.get("text") or "").strip()
@@ -8563,6 +8665,45 @@ def _coordinator_finalize_turn(
                     run_id, message_id, action="coordinator_turn")
         except orchestration_module.OrchestrationError:
             pass
+    agent_updates = {}
+    if (agent_sessions and not interrupted and
+            agent_session_kind in ("claude", "codex")):
+        stored_id = _text(
+            run_now.get("coordinatorAgentSessionId"), 200)
+        captured = agent_sessions.extract_session_id(
+            agent_session_kind,
+            output,
+            old_session_id=stored_id if agent_session_resumed else "",
+        )
+        if invalid_resume:
+            agent_updates = {
+                "coordinatorAgentSessionId": "",
+                "coordinatorAgentSessionKind": "",
+                "coordinatorAgentSessionProviderId": "",
+                "coordinatorAgentSessionModel": "",
+                "coordinatorAgentSessionEffort": "",
+                "coordinatorAgentSessionUpdatedAt": _now_iso(),
+            }
+        elif agent_sessions.is_valid_session_id(captured):
+            agent_updates = {
+                "coordinatorAgentSessionId": captured,
+                "coordinatorAgentSessionKind": agent_session_kind,
+                "coordinatorAgentSessionProviderId": agent_session_provider,
+                "coordinatorAgentSessionModel": agent_session_model,
+                "coordinatorAgentSessionEffort": agent_session_effort,
+                "coordinatorAgentSessionUpdatedAt": _now_iso(),
+            }
+        elif not agent_session_resumed and not error:
+            # A fresh turn completed without emitting a structured session id.
+            # Do not leave an older provider/model's id eligible for resume.
+            agent_updates = {
+                "coordinatorAgentSessionId": "",
+                "coordinatorAgentSessionKind": agent_session_kind,
+                "coordinatorAgentSessionProviderId": agent_session_provider,
+                "coordinatorAgentSessionModel": agent_session_model,
+                "coordinatorAgentSessionEffort": agent_session_effort,
+                "coordinatorAgentSessionUpdatedAt": _now_iso(),
+            }
     current = ORCHESTRATION._run(run_id)
     turns = int((current or {}).get("coordinatorTurns") or 0) + 1
     session = session if isinstance(session, dict) else {}
@@ -8589,9 +8730,66 @@ def _coordinator_finalize_turn(
         coordinatorSessionTimedOut=timed_out,
         coordinatorSessionEndedAt=ended_at,
         coordinatorSessionLogCursor=max(0, int(cursor or 0)),
+        coordinatorAgentSessionResumed=agent_session_resumed,
+        **agent_updates,
     )
     _coordinator_unregister_active(run_id, session_id)
     return error
+
+
+def _coordinator_execute_turn_attempt(
+        run_id, coordinator_command, cwd, env, log_path, header, secrets,
+        request_id, started_at):
+    session = None
+    session_id = ""
+    output = ""
+    cursor = 0
+    error = ""
+    if session_host_module is None:
+        return (
+            session, session_id, output, cursor,
+            "coordinator failed to start: session host is unavailable")
+    try:
+        session = session_host_module.start_session(
+            command=coordinator_command,
+            cwd=cwd,
+            env=env,
+            label="coordinator:" + run_id,
+            request_id=request_id,
+            timeout=_COORDINATOR_TIMEOUT,
+            state_dir=_coordinator_session_state_dir(),
+            idle_exit_seconds=_COORDINATOR_SESSION_IDLE_EXIT_SECONDS,
+        )
+        session_id = str(session.get("id") or "")
+    except Exception as exc:
+        detail = _redact_secrets(str(exc), secrets)[:300]
+        error = "coordinator failed to start: " + detail
+        return session, session_id, output, cursor, error
+    ORCHESTRATION.set_coordinator(
+        run_id,
+        coordinatorSessionId=session_id,
+        coordinatorSessionStartedAt=(
+            str(session.get("startedAt") or started_at)),
+        coordinatorSessionStatus=str(
+            session.get("status") or "starting"),
+        coordinatorSessionActive=True,
+    )
+    _coordinator_register_active(run_id, session_id, request_id)
+    session, output, cursor, follow_error = _coordinator_follow_session(
+        run_id,
+        session_id,
+        log_path,
+        header,
+        secrets,
+        initial_session=session,
+        rebuild=False,
+    )
+    if follow_error:
+        error = follow_error
+    else:
+        error = _coordinator_session_outcome(
+            run_id, session_id, session)
+    return session, session_id, output, cursor, error
 
 
 def _run_coordinator_turn(run_id, reason, delivered_messages=None):
@@ -8679,6 +8877,37 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
                 run_id, coordinatorStatus="idle",
                 coordinatorError=detail)
             return
+    coordinator_command = str(
+        runtime.get("command") or run.get("coordinatorCmd") or "")
+    agent_session_kind = (
+        agent_sessions.detect_kind(coordinator_command)
+        if agent_sessions else "")
+    agent_session_provider = _text(
+        runtime.get("providerId") or
+        run.get("coordinatorProviderId") or
+        run.get("coordinatorProvider"), 80).lower()
+    agent_session_model = _text(
+        runtime.get("model")
+        if runtime.get("model") is not None
+        else run.get("coordinatorModel"), 200)
+    agent_session_effort = _text(
+        runtime.get("effort")
+        if runtime.get("effort") is not None
+        else run.get("coordinatorEffort"), 20).lower()
+    base_coordinator_command = coordinator_command
+    stored_agent_session_id = _coordinator_agent_session_can_resume(
+        run, agent_session_kind, agent_session_provider,
+        agent_session_model, agent_session_effort)
+    resume_command = ""
+    if stored_agent_session_id and agent_sessions:
+        resume_command = agent_sessions.build_resume_command(
+            agent_session_kind,
+            base_coordinator_command,
+            stored_agent_session_id,
+        )
+    resumed = bool(resume_command)
+    if resumed:
+        coordinator_command = resume_command
     prompt = _coordinator_prompt(
         run, reason, base_url, delivered_messages=delivered_messages)
     workspace = None
@@ -8735,58 +8964,57 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
         coordinatorSessionTimedOut=False,
         coordinatorSessionActive=True,
         coordinatorSessionLogCursor=0,
+        coordinatorAgentSessionResumed=resumed,
     )
-    session = None
-    session_id = ""
-    output = ""
-    cursor = 0
-    error = ""
-    if session_host_module is None:
-        error = "coordinator failed to start: session host is unavailable"
-    else:
-        try:
-            coordinator_command = str(
-                runtime.get("command") or run.get("coordinatorCmd") or "")
-            session = session_host_module.start_session(
-                command=coordinator_command,
-                cwd=cwd,
-                env=env,
-                label="coordinator:" + run_id,
-                request_id=request_id,
-                timeout=_COORDINATOR_TIMEOUT,
-                state_dir=_coordinator_session_state_dir(),
-                idle_exit_seconds=_COORDINATOR_SESSION_IDLE_EXIT_SECONDS,
-            )
-            session_id = str(session.get("id") or "")
-        except Exception as exc:
-            detail = _redact_secrets(str(exc), secrets)[:300]
-            error = "coordinator failed to start: " + detail
-        else:
-            ORCHESTRATION.set_coordinator(
+    session, session_id, output, cursor, error = \
+        _coordinator_execute_turn_attempt(
+            run_id,
+            coordinator_command,
+            cwd,
+            env,
+            log_path,
+            header,
+            secrets,
+            request_id,
+            started_at,
+        )
+    if (resumed and error and agent_sessions and
+            agent_sessions.session_invalid_error(
+                agent_session_kind, output)):
+        _coordinator_clear_agent_session(run_id)
+        request_id = request_id + ":fresh"
+        ORCHESTRATION.set_coordinator(
+            run_id,
+            coordinatorSessionId="",
+            coordinatorSessionRequestId=request_id,
+            coordinatorSessionStatus="starting",
+            coordinatorSessionExitCode=None,
+            coordinatorSessionTimedOut=False,
+            coordinatorSessionActive=True,
+            coordinatorAgentSessionResumed=False,
+        )
+        resumed = False
+        coordinator_command = base_coordinator_command
+        session, session_id, output, cursor, error = \
+            _coordinator_execute_turn_attempt(
                 run_id,
-                coordinatorSessionId=session_id,
-                coordinatorSessionStartedAt=(
-                    str(session.get("startedAt") or started_at)),
-                coordinatorSessionStatus=str(
-                    session.get("status") or "starting"),
-                coordinatorSessionActive=True,
+                coordinator_command,
+                cwd,
+                env,
+                log_path,
+                header,
+                secrets,
+                request_id,
+                started_at,
             )
-            _coordinator_register_active(run_id, session_id, request_id)
-            session, output, cursor, follow_error = \
-                _coordinator_follow_session(
-                    run_id,
-                    session_id,
-                    log_path,
-                    header,
-                    secrets,
-                    initial_session=session,
-                    rebuild=False,
-                )
-            if follow_error:
-                error = follow_error
-            else:
-                error = _coordinator_session_outcome(
-                    run_id, session_id, session)
+        _coordinator_append_log(
+            log_path,
+            "\n[agent-session] fallback=fresh reason=session_invalid\n",
+        )
+    _coordinator_append_log(
+        log_path,
+        "\n[agent-session] resumed=%s\n" % ("yes" if resumed else "no"),
+    )
     _coordinator_finalize_turn(
         run_id,
         reason_text,
@@ -8799,6 +9027,11 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
         cursor=cursor,
         message_id=delivered_message_id,
         settle_message=bool(delivered_message_id),
+        agent_session_kind=agent_session_kind,
+        agent_session_provider=agent_session_provider,
+        agent_session_model=agent_session_model,
+        agent_session_effort=agent_session_effort,
+        agent_session_resumed=resumed,
     )
 
 

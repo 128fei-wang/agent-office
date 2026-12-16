@@ -595,6 +595,13 @@ def _run_defaults():
         "coordinatorSessionTimedOut": False,
         "coordinatorSessionActive": False,
         "coordinatorSessionLogCursor": 0,
+        "coordinatorAgentSessionId": "",
+        "coordinatorAgentSessionKind": "",
+        "coordinatorAgentSessionProviderId": "",
+        "coordinatorAgentSessionModel": "",
+        "coordinatorAgentSessionEffort": "",
+        "coordinatorAgentSessionUpdatedAt": "",
+        "coordinatorAgentSessionResumed": False,
         "coordinatorPending": "", "coordinatorEvents": [],
         "coordinatorRequests": {}, "messageQueue": [], "messageQueueSeq": 0,
         "agentCmd": "", "raceCmd": "", "agentName": "worker",
@@ -1082,6 +1089,13 @@ class OrchestrationStore:
                 "coordinatorSessionTimedOut": False,
                 "coordinatorSessionActive": False,
                 "coordinatorSessionLogCursor": 0,
+                "coordinatorAgentSessionId": "",
+                "coordinatorAgentSessionKind": "",
+                "coordinatorAgentSessionProviderId": "",
+                "coordinatorAgentSessionModel": "",
+                "coordinatorAgentSessionEffort": "",
+                "coordinatorAgentSessionUpdatedAt": "",
+                "coordinatorAgentSessionResumed": False,
                 "coordinatorPending": "",
                 "coordinatorEvents": [],
                 "coordinatorRequests": {},
@@ -4741,7 +4755,14 @@ class OrchestrationStore:
                    "coordinatorSessionExitCode",
                    "coordinatorSessionTimedOut",
                    "coordinatorSessionActive",
-                   "coordinatorSessionLogCursor"}
+                   "coordinatorSessionLogCursor",
+                   "coordinatorAgentSessionId",
+                   "coordinatorAgentSessionKind",
+                   "coordinatorAgentSessionProviderId",
+                   "coordinatorAgentSessionModel",
+                   "coordinatorAgentSessionEffort",
+                   "coordinatorAgentSessionUpdatedAt",
+                   "coordinatorAgentSessionResumed"}
         with self.lock:
             run = self._run(run_id)
             if not run:
@@ -4776,6 +4797,20 @@ class OrchestrationStore:
                         value = max(0, int(value or 0))
                     except (TypeError, ValueError):
                         value = 0
+                elif key == "coordinatorAgentSessionId":
+                    value = _text(value, 200)
+                elif key == "coordinatorAgentSessionKind":
+                    value = _text(value, 20).lower()
+                elif key == "coordinatorAgentSessionProviderId":
+                    value = _text(value, 80).lower()
+                elif key == "coordinatorAgentSessionModel":
+                    value = _text(value, 200)
+                elif key == "coordinatorAgentSessionEffort":
+                    value = _text(value, 20).lower()
+                elif key == "coordinatorAgentSessionUpdatedAt":
+                    value = _text(value, 80)
+                elif key == "coordinatorAgentSessionResumed":
+                    value = bool(value)
                 run[key] = value
             run["updatedAt"] = _now()
             self._save()
@@ -4803,6 +4838,20 @@ class OrchestrationStore:
         out["coordinatorProvider"] = out["coordinatorProviderId"]
         out["coordinatorModel"] = _text(out.get("coordinatorModel"), 200)
         out["coordinatorEffort"] = _text(out.get("coordinatorEffort"), 20)
+        out["coordinatorAgentSessionId"] = _text(
+            out.get("coordinatorAgentSessionId"), 200)
+        out["coordinatorAgentSessionKind"] = _text(
+            out.get("coordinatorAgentSessionKind"), 20).lower()
+        out["coordinatorAgentSessionProviderId"] = _text(
+            out.get("coordinatorAgentSessionProviderId"), 80).lower()
+        out["coordinatorAgentSessionModel"] = _text(
+            out.get("coordinatorAgentSessionModel"), 200)
+        out["coordinatorAgentSessionEffort"] = _text(
+            out.get("coordinatorAgentSessionEffort"), 20).lower()
+        out["coordinatorAgentSessionUpdatedAt"] = _text(
+            out.get("coordinatorAgentSessionUpdatedAt"), 80)
+        out["coordinatorAgentSessionResumed"] = bool(
+            out.get("coordinatorAgentSessionResumed"))
         runtime = out.get("coordinatorRuntimeOptions")
         out["coordinatorRuntimeOptions"] = (
             dict(runtime) if isinstance(runtime, dict) else {})

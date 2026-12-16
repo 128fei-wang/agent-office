@@ -80,7 +80,7 @@ _CANDIDATES = [
         "coordinatorCommand": '{path} -p "$AGENT_OFFICE_PROMPT" --restricted '
                               '--tools "Bash" --allowedTools "Bash" '
                               "--permission-mode acceptEdits --permission-prompts none "
-                              "--output-format stream-json --verbose --no-session-persistence",
+                              "--output-format stream-json --verbose",
     },
     {
         "id": "codex",
