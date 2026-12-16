@@ -48,7 +48,7 @@
 | v1.71.5 | 入口修正：`work.html` 本身成为 Orca 式三栏会话工作区；旧看板移到 `board.html`；`session.html` 重定向；工作区内「新建运行」弹窗（目标/项目选择/协调者/Worker/命令/并发/测试/路径） | P2-4/UI 入口纪律、全部 UI 任务的前置 |
 | 未发版（目标 v1.72.0） | 99702f8 协调者对话提速（提示词边界、transcript 瘦身、轮询 1.2s、待命状态）；aed66a5 P2-6b 四档权限执行边界/审批上浮/push 确认；21efb40 P2-6c work.html 权限选择、gate 卡片与 push 确认 UI；3acdc3d accept 自动尝试合入 base 并返回 mergedToBase/baseMerge、线程摘要不再写入原始 stream-json；3e0df1f runner 长任务心跳；664d8ed P2-4 Queue/Steer 持久消息队列（排队/立即/打断、编辑/撤回/立即发送、keep-open 检查点续作、work.html 队列面板）；cb65a6b P2-3a model/effort 透传、setupCommand 一次执行、base-branch/已有/子 worktree 复用；7ed9c89 P2-3b readiness 探测、新本机 Agent 探测与 capabilities、start-group 批量启动与服务端队列、文件夹项目；dd8353e P2-3b 收尾（文件夹项目 accept 后 code_run 状态闭环、新 Agent 权限能力约束）；72c78fe P2-5a 跨 Provider/模型切换与 Portable Handoff 后端（16000 token 预算、新指令永不截断、省略历史回读检索、handoff.py）；33c714e P2-5b work.html Provider/模型选择、Handoff 卡片与省略历史回读/检索 UI；8a4725c 新建运行 provider 错误即时渲染修复；d882949 Worker 默认超时 20→40 分钟；27c8ad2 P2-2 收尾（task --parent、run list/current/use/show/remove --removed、--from 审计、旧数据幂等）；c1abdfd P2-7 Turn 级/未提交/分支/commits diff 切换、行内/行范围审阅评论回流与回执、隐藏空白/查找；b10d059 P2-8 子 Agent 子线程谱系/时间线、追问投递与回执、父级停止级联、子权限不超父级 | **P2 全部完成并发布 v1.72.0**；全仓 449 项 Python 测试通过（1 skipped）；真实复合任务与入口截图核对通过 |
 
-**当前阶段状态**：P1 全部完成（v1.71.0）；**P2 全部完成并发布 v1.72.0（2026-12-15，tag v1.72.0，已推送 main）**；**P3 进行中**：P3-1a 远程/配对 Worker 后端已合入（`2454350`，`remote_hosts.py` + scoped token + `--on` 中继），P3-1b work.html 远程主机/配对/设备审批/setup 与主机放置 UI 已合入（`a35886f`），全仓 468 项测试通过；当前主协调者正在运行 P3-2a（多 Run 群发/线程/邮箱后端与 CLI），后续 P3-3、P3-8、P3-4～P3-7 按 §5 自动推进；P4 未开始。
+**当前阶段状态**：P1 全部完成（v1.71.0）；**P2 全部完成并发布 v1.72.0（2026-12-15，tag v1.72.0，已推送 main）**；**P3 进行中**：P3-1a/P3-1b 远程/配对与主机放置、P3-2a/P3-2b 多 Run/群发/邮箱/UI、P3-3 资源生命周期已合入；P3-4～P3-7、P3-8 及 P4 未完成。**2026-12-16 重大修订**：基于 Orca 源码解剖的新执行主线见 [`docs/ORCA_ALIGNMENT_PLAN.md`](ORCA_ALIGNMENT_PLAN.md)，解剖见 [`docs/ORCA_ANATOMY.md`](ORCA_ANATOMY.md)，强制开发规则见 [`docs/DEVELOPMENT_RULES.md`](DEVELOPMENT_RULES.md) 与本文 §8.1；后续任务以新计划 Step 编号为准，原 P3/P4 任务映射见新计划 §5。
 
 ---
 
@@ -269,6 +269,35 @@
 9. **UI 证据硬性要求（新增）**：每个 UI 任务提交真实入口桌面截图 + 移动截图（真实运行数据），并与 Orca/参考截图并排核对；自动化测试必须锁定入口结构（例如 `work.html` 有 `sess-shell`、无旧 `work-columns`）和关键交互；没有这些证据只能写“进行中”。
 10. **不许自说“一样”**：没有并排截图和功能清单逐项对照前，禁止在汇报、CHANGELOG、ACCEPTANCE 中写“对齐/一样/完成”；只能写实际做了哪些、证据在哪、还差哪些。
 11. **先改计划再改代码**：任何方向调整或计划缺口先修订本文件（含版本映射和未完成项），再开工；每版必须能对应到任务 ID。
+
+### 8.1 项目开发规则（用户 2026-12-16 要求，强制）
+
+> 适用范围：Agent Office 所有后续开发、重构、测试与发布。完整适配版见 [`docs/DEVELOPMENT_RULES.md`](DEVELOPMENT_RULES.md)。以下是用户要求的规则原文模板与本项目落地口径：
+
+**项目概述**
+- 一句话说明用途、技术栈、目录结构（`src/组件`、`tests/测试` 等）。
+- Agent Office 当前实际栈：**零构建静态 HTML/CSS/原生 JavaScript（无 React/TS/Vite/pnpm 运行时）+ Python 3.9 标准库 bridge/runner/orchestration**；目录：`work.html`（规范入口）、`src/`（前端模块）、`bridge.py`/`orchestration.py`/`runner.py`/`code_workspace.py` 等（后端）、`scripts/`、`tests/`、`docs/`、`vendor/`、`dev-*.html`（自检页）。
+- 模板中的 **React 18 + TypeScript + Vite + pnpm + Zustand** 是迁移目标规范：仅在用户确认关键变更 K1 后启用；未确认前禁止擅自引入构建链。
+
+**开发环境**
+- 包管理器：当前无 npm/pnpm 依赖（零构建，Python 标准库）；若迁移则使用 **pnpm** 并提交锁文件。
+- 命令：当前启动 `./start.sh` 或 `python3 bridge.py --port 8787` + `python3 serve.py 5173`；检查 `bash scripts/check.sh`；单测 `python3 -m unittest discover -s tests`；浏览器集成 `CHROME_BIN=... python3 scripts/browser_suite.py --chrome "$CHROME_BIN" ...`；发布门禁 `ROUNDS=3 CHROME_BIN=... bash scripts/release-gate.sh`。迁移后对应 `pnpm dev / pnpm build / pnpm test / pnpm test:e2e`。
+- 环境变量：迁移后本地配置用 `.env.local`（不提交）；当前密钥只放 `~/.agent-office/providers.json`（0600）或环境注入，测试用临时 `BRIDGE_STATE_DIR`；禁止硬编码/打印/提交密钥。
+
+**代码规范**
+- 风格：迁移后 ESLint/Prettier（或 oxlint/oxfmt）+ TypeScript strict，**2 空格缩进、单引号、接口优先 `interface` 次之 `type`**；当前 Python 用 PEP 8 4 空格，JS 2 空格/单引号，统一过 `scripts/check.sh` 与 unittests。
+- 架构：**函数组件**、状态集中单一 store（迁移后 **Zustand**；当前模块级 store + 纯函数 action）、工具函数放 `utils/`（迁移后 `src/utils/`，当前 `src/`/`scripts/` 公共模块）；**禁止继续往 `work.html` 堆内联补丁脚本或 monkey-patch `window.fetch`**；后端按领域拆模块，不在 `bridge.py` 堆叠无关逻辑。
+- 命名：组件 **PascalCase**、函数 **camelCase**、常量 **UPPER_SNAKE_CASE**；Python 类 PascalCase、函数/变量 snake_case、常量 UPPER_SNAKE_CASE；JS/TS 文件 kebab-case，Python 模块 snake_case。
+
+**工作流程**
+- 分支：**`feature/xxx` → `dev` → `main`**；提交信息：**`feat: 登录页`**（Conventional Commits，如 `fix:`/`docs:`/`test:`/`refactor:`）；当前 `feat/mission-delivery` 为历史集成分支，迁移到 `dev` 属关键变更 K2，确认后执行；禁止直接向 `main` 提交功能代码。
+- 测试：**单元测试必须覆盖**新增/修复逻辑（解析器、状态机、安全/路径/持久化/并发/恢复）；**集成测试**用浏览器/真实 bridge（迁移后 `pnpm test:e2e`）；发布前 S1–S9 `ROUNDS=3` 门禁全绿；不以单测代替真实运行证据。
+- 安全：**禁止硬编码密钥，敏感信息用环境变量**或 0600 本机密钥文件；日志/transcript 递归脱敏；测试不碰真实用户数据；远程/配对访问必须 scoped、可撤销、有测试；不删除用户文件/未合并改动。
+
+**边界与沟通**
+- **禁止（未获授权）**：重构未授权代码、升级主版本（产品主版本或框架/运行时主版本）、删除文件、改技术栈/数据格式/权限边界/分支发布流程等关键变更。
+- **沟通**：中文回复；复杂任务**先出计划**（目标/范围/非目标/步骤/验收/风险）；**关键变更确认**（技术栈迁移、破坏性数据变更、入口/权限/安全边界、分支/发布变更、大范围重构）；问题带方案；不把技术测试丢给用户；部分完成如实标注。
+- 规则落地检查清单见 `docs/DEVELOPMENT_RULES.md` §6；每个任务/PR 必须自检后再汇报完成。
 
 ---
 
