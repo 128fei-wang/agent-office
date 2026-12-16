@@ -1,0 +1,101 @@
+import type {
+  AgentOption,
+  Gate,
+  PermissionMode,
+  ProviderInfo,
+  RunSummary,
+  Transcript,
+  Workspace
+} from '../api/types';
+
+export interface ComposerSendInput {
+  text: string;
+  target?: string;
+  mode?: 'queue' | 'immediate' | 'interrupt';
+  providerId?: string;
+  model?: string;
+  effort?: string;
+}
+
+export interface CreateRunInput {
+  objective: string;
+  workspaceId: string;
+  coordinatorAgent?: string;
+  coordinatorCmd?: string;
+  workerCmd?: string;
+  agentCmd?: string;
+  agentName?: string;
+  concurrency?: number;
+  permissionMode?: PermissionMode;
+  testCommand?: string;
+  allowedPaths?: string[];
+  coordinatorProviderId?: string;
+  coordinatorModel?: string;
+  coordinatorEffort?: string;
+  providerId?: string;
+  model?: string;
+  effort?: string;
+}
+
+export interface SidebarProps {
+  runs: RunSummary[];
+  selectedRunId: string;
+  loading: boolean;
+  onSelectRun: (runId: string) => void;
+  onNewRun: () => void;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
+}
+
+export interface HeaderProps {
+  run: RunSummary | null;
+  transcript: Transcript | null;
+  loading: boolean;
+  onToggleSidebar: () => void;
+  onNewRun: () => void;
+  onRefresh: () => void;
+}
+
+export interface StatusBarProps {
+  run: RunSummary | null;
+  transcript: Transcript | null;
+  error: string;
+}
+
+export interface SessionStreamProps {
+  transcript: Transcript | null;
+  loading: boolean;
+  error: string;
+  onRetry: () => void;
+  onResolveGate: (gateId: string, resolution: string) => Promise<void>;
+}
+
+export interface ComposerProps {
+  transcript: Transcript | null;
+  sending: boolean;
+  error: string;
+  notice: string;
+  onSend: (input: ComposerSendInput) => Promise<void>;
+}
+
+export interface InspectorProps {
+  transcript: Transcript | null;
+}
+
+export interface NewRunModalProps {
+  open: boolean;
+  workspaces: Workspace[];
+  agents: AgentOption[];
+  providers: ProviderInfo[];
+  creating: boolean;
+  error: string;
+  onClose: () => void;
+  onCreate: (input: CreateRunInput) => Promise<void>;
+}
+
+export interface GateCardProps {
+  gate: Gate;
+  busy?: boolean;
+  error?: string;
+  onResolve: (gateId: string, resolution: string) => Promise<void> | void;
+}

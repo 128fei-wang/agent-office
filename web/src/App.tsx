@@ -1,0 +1,140 @@
+import { useEffect, useState } from 'react';
+import { Composer } from './components/composer/Composer';
+import type { ComposerSendInput, CreateRunInput } from './components/contracts';
+import { Inspector } from './components/inspector/Inspector';
+import { NewRunModal } from './components/newrun/NewRunModal';
+import { SessionStream } from './components/stream/SessionStream';
+import { WorkspaceHeader } from './components/shell/WorkspaceHeader';
+import { StatusBar } from './components/shell/StatusBar';
+import { WorkspaceSidebar } from './components/sidebar/WorkspaceSidebar';
+import { useWorkspaceStore } from './store/workspaceStore';
+
+export default function App() {
+  const runs = useWorkspaceStore((s) => s.runs);
+  const selectedRunId = useWorkspaceStore((s) => s.selectedRunId);
+  const transcript = useWorkspaceStore((s) => s.transcript);
+  const workspaces = useWorkspaceStore((s) => s.workspaces);
+  const agents = useWorkspaceStore((s) => s.agents);
+  const providers = useWorkspaceStore((s) => s.providers);
+  const loadingRuns = useWorkspaceStore((s) => s.loadingRuns);
+  const loadingTranscript = useWorkspaceStore((s) => s.loadingTranscript);
+  const error = useWorkspaceStore((s) => s.error);
+  const sending = useWorkspaceStore((s) => s.sending);
+  const composerError = useWorkspaceStore((s) => s.composerError);
+  const composerNotice = useWorkspaceStore((s) => s.composerNotice);
+  const creating = useWorkspaceStore((s) => s.creating);
+  const createError = useWorkspaceStore((s) => s.createError);
+
+  const init = useWorkspaceStore((s) => s.init);
+  const refreshAll = useWorkspaceStore((s) => s.refreshAll);
+  const refreshTranscript = useWorkspaceStore((s) => s.refreshTranscript);
+  const selectRun = useWorkspaceStore((s) => s.selectRun);
+  const sendMessage = useWorkspaceStore((s) => s.sendMessage);
+  const resolveGate = useWorkspaceStore((s) => s.resolveGate);
+  const createRun = useWorkspaceStore((s) => s.createRun);
+  const clearCreateError = useWorkspaceStore((s) => s.clearCreateError);
+
+  const [newRunOpen, setNewRunOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  useEffect(() => {
+    void init();
+  }, [init]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') void refreshAll();
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [refreshAll]);
+
+  const selectedRun = transcript?.run ?? runs.find((row) => row.id === selectedRunId) ?? null;
+
+  function openNewRun() {
+    clearCreateError();
+    setNewRunOpen(true);
+  }
+
+  function closeNewRun() {
+    setNewRunOpen(false);
+    clearCreateError();
+  }
+
+  async function handleCreate(input: CreateRunInput) {
+    try {
+      await createRun(input);
+      setNewRunOpen(false);
+    } catch {
+      // createError in the store renders inside the modal.
+    }
+  }
+
+  async function handleSend(input: ComposerSendInput) {
+    await sendMessage(input);
+  }
+
+  return (
+    <div className="ao-app" data-testid="workspace-shell">
+      <div className="ao-sidebar-slot">
+        <WorkspaceSidebar
+          runs={runs}
+          selectedRunId={selectedRunId}
+          loading={loadingRuns}
+          onSelectRun={(runId) => {
+            setSidebarOpen(false);
+            void selectRun(runId);
+          }}
+          onNewRun={openNewRun}
+          mobileOpen={sidebarOpen}
+          onCloseMobile={() => setSidebarOpen(false)}
+        />
+      </div>
+      <main className="ao-main">
+        <WorkspaceHeader
+          run={selectedRun}
+          transcript={transcript}
+          loading={loadingTranscript}
+          onToggleSidebar={() => setSidebarOpen((open) => !open)}
+          onNewRun={openNewRun}
+          onRefresh={() => {
+            void refreshAll();
+          }}
+        />
+        <div className="ao-content">
+          <section className="ao-center" aria-label="会话与执行流">
+            <SessionStream
+              transcript={transcript}
+              loading={loadingTranscript}
+              error={error}
+              onRetry={() => {
+                void refreshTranscript(true);
+              }}
+              onResolveGate={resolveGate}
+            />
+            <Composer
+              transcript={transcript}
+              sending={sending}
+              error={composerError}
+              notice={composerNotice}
+              onSend={handleSend}
+            />
+          </section>
+          <div className="ao-inspector-slot">
+            <Inspector transcript={transcript} />
+          </div>
+        </div>
+        <StatusBar run={selectedRun} transcript={transcript} error={error} />
+      </main>
+      <NewRunModal
+        open={newRunOpen}
+        workspaces={workspaces}
+        agents={agents}
+        providers={providers}
+        creating={creating}
+        error={createError}
+        onClose={closeNewRun}
+        onCreate={handleCreate}
+      />
+    </div>
+  );
+}
