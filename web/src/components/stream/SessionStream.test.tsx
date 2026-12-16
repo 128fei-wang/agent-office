@@ -18,6 +18,13 @@ vi.mock('../../store/workspaceStore', () => ({
   }
 }));
 
+vi.mock('../../api/client', () => ({
+  api: {
+    getRunHistory: vi.fn(),
+    retryDispatch: vi.fn()
+  }
+}));
+
 function makeTranscript(overrides: Partial<Transcript> = {}): Transcript {
   return {
     run: { id: 'run-1', status: 'running', coordinatorAgent: '协调者' },
