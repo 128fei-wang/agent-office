@@ -367,5 +367,9 @@ export const api = {
       method: 'POST',
       body: payload,
       timeoutMs: 120000
+    }),
+  getDataHealth: () =>
+    request<{ ok?: boolean; report?: unknown; [key: string]: unknown }>('/data/health', {
+      timeoutMs: 45000
     })
 };

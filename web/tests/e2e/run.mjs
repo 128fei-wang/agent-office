@@ -550,6 +550,38 @@ function installBridgeMocks() {
       await fulfillJson(route, { runs: [] });
       return;
     }
+    if (pathname === '/data/health' && method === 'GET') {
+      await fulfillJson(route, {
+        ok: true,
+        report: {
+          generatedAt: '2026-12-16T10:00:00Z',
+          version: '1',
+          overall: 'ok',
+          data: {
+            status: 'ok',
+            checks: [
+              {
+                id: 'data.orchestration.file',
+                status: 'ok',
+                summary: 'mock orchestration 状态可读取'
+              }
+            ],
+            counts: { ok: 1, warn: 0, error: 0, skip: 0, total: 1 }
+          },
+          sources: {
+            status: 'ok',
+            checks: [
+              {
+                id: 'sources.providers.structure',
+                status: 'ok',
+                summary: 'mock provider 配置结构合法'
+              }
+            ]
+          }
+        }
+      });
+      return;
+    }
     if (pathname === '/system/local-agents' && method === 'GET') {
       await fulfillJson(route, {
         agents: [{ id: 'mock-agent', name: 'Mock Agent', version: '1.0.0' }]

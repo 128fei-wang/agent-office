@@ -193,6 +193,23 @@ function RemoveIcon() {
   );
 }
 
+function HealthIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M1.8 8h2.7l1.4-3.6 2.6 7.2L10.2 8h4" />
+    </svg>
+  );
+}
+
 export function WorkspaceHeader(props: HeaderProps) {
   const {
     run,
@@ -208,6 +225,7 @@ export function WorkspaceHeader(props: HeaderProps) {
     onOpenInspector,
     onOpenNeedsYou,
     onOpenCommandPalette,
+    onOpenHealth,
     onRemoveRun,
     onTogglePause
   } = props;
@@ -629,6 +647,23 @@ export function WorkspaceHeader(props: HeaderProps) {
                   )}
                   <span>{loading ? '刷新中…' : '刷新'}</span>
                 </button>
+                {onOpenHealth ? (
+                  <>
+                    <div className="ao-header-menu-separator" role="separator" />
+                    <button
+                      className="ao-header-menu-item"
+                      type="button"
+                      role="menuitem"
+                      aria-label="系统健康…"
+                      title="系统健康…"
+                      data-testid="open-health"
+                      onClick={() => runMoreAction(onOpenHealth)}
+                    >
+                      <HealthIcon />
+                      <span>系统健康…</span>
+                    </button>
+                  </>
+                ) : null}
                 {run && onRemoveRun ? (
                   <>
                     <div className="ao-header-menu-separator" role="separator" />

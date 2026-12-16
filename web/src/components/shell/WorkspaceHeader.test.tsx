@@ -446,4 +446,24 @@ describe('WorkspaceHeader', () => {
     );
     expect(onOpenNeedsYou).toHaveBeenCalledTimes(1);
   });
+
+  it('offers system health from the overflow menu when wired', () => {
+    const onOpenHealth = vi.fn();
+    render(<WorkspaceHeader {...makeProps({ onOpenHealth, onOpenRemote: vi.fn() })} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    const menu = screen.getByRole('menu', { name: '更多操作' });
+    const item = within(menu).getByRole('menuitem', { name: '系统健康…' });
+    expect(item).toHaveAttribute('data-testid', 'open-health');
+    fireEvent.click(item);
+    expect(onOpenHealth).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('menu', { name: '更多操作' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '更多操作' })).toHaveFocus();
+  });
+
+  it('omits the system health entry when no handler is provided', () => {
+    render(<WorkspaceHeader {...makeProps({ onOpenRemote: vi.fn() })} />);
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    expect(screen.queryByRole('menuitem', { name: '系统健康…' })).not.toBeInTheDocument();
+  });
 });

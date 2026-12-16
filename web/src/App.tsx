@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { api } from './api/client';
 import type { Transcript } from './api/types';
 import type { CommandAction } from './components/commandpalette/CommandPalette';
 import { CommandPalette } from './components/commandpalette/CommandPalette';
@@ -9,6 +10,8 @@ import type {
   CreateRunInput,
   MailboxReplyPrefill
 } from './components/contracts';
+import { HealthPanel } from './components/health/HealthPanel';
+import { normalizeHealthReport, type HealthReport } from './components/health/healthUtils';
 import { Inspector } from './components/inspector/Inspector';
 import { MailboxModal } from './components/mailbox/MailboxModal';
 import { NewRunModal } from './components/newrun/NewRunModal';
@@ -108,6 +111,11 @@ export default function App() {
   const [removeRunOpen, setRemoveRunOpen] = useState(false);
   const [removeRunTargetId, setRemoveRunTargetId] = useState('');
   const [removeRunError, setRemoveRunError] = useState('');
+  const [healthOpen, setHealthOpen] = useState(false);
+  const [healthLoading, setHealthLoading] = useState(false);
+  const [healthError, setHealthError] = useState('');
+  const [healthReport, setHealthReport] = useState<HealthReport | null>(null);
+  const healthRequestRef = useRef(0);
   const [composerPrefill, setComposerPrefill] = useState<ComposerPrefill | null>(null);
   const prefillNonceRef = useRef(0);
 
@@ -130,6 +138,7 @@ export default function App() {
   const needsYouCount = useMemo(() => countAttention(attention), [attention]);
   const modalOpen =
     removeRunOpen ||
+    healthOpen ||
     hasOpenPollingModal({
       newRunOpen,
       remoteOpen,
@@ -226,6 +235,39 @@ export default function App() {
     void refreshAll().finally(() => schedulerRef.current?.notify());
   }
 
+  async function loadHealth() {
+    const token = healthRequestRef.current + 1;
+    healthRequestRef.current = token;
+    setHealthLoading(true);
+    setHealthError('');
+    try {
+      const payload = await api.getDataHealth();
+      if (token !== healthRequestRef.current) return;
+      const normalized = normalizeHealthReport(payload);
+      if (!normalized) throw new Error('健康检查响应格式无法识别');
+      setHealthReport(normalized);
+    } catch (err) {
+      if (token !== healthRequestRef.current) return;
+      const detail = errorMessage(err).trim();
+      setHealthError(detail || '健康检查失败，请确认本机 bridge 正在运行');
+    } finally {
+      if (token === healthRequestRef.current) setHealthLoading(false);
+    }
+  }
+
+  function openHealth() {
+    setHealthError('');
+    setHealthOpen(true);
+    void loadHealth();
+  }
+
+  function closeHealth() {
+    healthRequestRef.current += 1;
+    setHealthOpen(false);
+    setHealthLoading(false);
+    setHealthError('');
+  }
+
   const commandActions: CommandAction[] = [
     {
       id: 'new-run',
@@ -268,6 +310,13 @@ export default function App() {
       keywords: ['host', 'remote', 'pair', 'device'],
       group: '操作',
       run: () => setRemoteOpen(true)
+    },
+    {
+      id: 'health',
+      label: '系统健康',
+      keywords: ['health', 'diagnose', 'system', '数据', '数据源'],
+      group: '操作',
+      run: openHealth
     },
     {
       id: 'workbench',
@@ -373,6 +422,7 @@ export default function App() {
           onOpenInspector={() => setInspectorOpen(true)}
           onOpenNeedsYou={() => setNeedsYouOpen(true)}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onOpenHealth={openHealth}
           onRemoveRun={selectedRun ? openRemoveRun : undefined}
           needsYouCount={needsYouCount}
           unreadCount={unreadCount}
@@ -494,6 +544,14 @@ export default function App() {
         error={removeRunError}
         onConfirm={handleRemoveRun}
         onClose={closeRemoveRun}
+      />
+      <HealthPanel
+        open={healthOpen}
+        loading={healthLoading}
+        error={healthError}
+        report={healthReport}
+        onRefresh={loadHealth}
+        onClose={closeHealth}
       />
     </div>
   );
