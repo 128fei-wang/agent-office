@@ -49,6 +49,14 @@
   flex: 0 1 220px;
 }
 
+.ao-composer-target.is-overridden > span {
+  color: var(--ao-faint);
+}
+
+.ao-composer-target.is-overridden select {
+  opacity: 0.72;
+}
+
 .ao-composer-priority {
   flex: 0 1 112px;
 }
@@ -171,6 +179,47 @@
 
 .ao-composer-routing[hidden] {
   display: none;
+}
+
+.ao-composer-route-picker {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--ao-space-2);
+  min-width: 0;
+}
+
+.ao-composer-route-field {
+  flex: 0 1 220px;
+}
+
+.ao-composer-route-value {
+  flex: 1 1 260px;
+}
+
+.ao-composer-route-field select,
+.ao-composer-route-value input {
+  width: 100%;
+}
+
+.ao-composer-route-value input[aria-invalid='true'] {
+  border-color: var(--ao-danger);
+}
+
+.ao-composer-route-hint {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 0;
+  padding: 0 var(--ao-space-1);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ao-composer-route-hint.is-error {
+  color: var(--ao-danger);
 }
 
 .ao-composer-model input {
@@ -356,6 +405,11 @@
 
   .ao-composer-routing {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ao-composer-route-field,
+  .ao-composer-route-value {
+    flex-basis: 100%;
   }
 
   .ao-composer-effective {

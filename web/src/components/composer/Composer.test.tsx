@@ -610,4 +610,282 @@ describe('Composer', () => {
       expect(screen.queryByTestId('composer-reply-context')).not.toBeInTheDocument()
     );
   });
+
+  it('选择 @all 时忽略单个目标发送 route，成功后重置路由并保留目标值', async () => {
+    const { onSend } = setup();
+    const routeSelect = screen.getByTestId('composer-route-select') as HTMLSelectElement;
+    const targetSelect = screen.getByTestId('composer-target') as HTMLSelectElement;
+
+    expect(Array.from(routeSelect.options).map((option) => option.textContent)).toEqual([
+      '默认（按“发送给”目标）',
+      '全部 Worker（群发）',
+      '空闲 Worker',
+      '指定 Agent 名称',
+      '指定 Worktree'
+    ]);
+
+    fireEvent.change(targetSelect, { target: { value: 'dispatch-abcdef123456' } });
+    fireEvent.change(routeSelect, { target: { value: '@all' } });
+    expect(targetSelect).toHaveValue('dispatch-abcdef123456');
+    expect(targetSelect).toBeDisabled();
+    expect(screen.getByTestId('composer-route-broadcast-hint')).toHaveTextContent(
+      '将按路由投递给多个 Worker（忽略单个发送目标）'
+    );
+
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '全体注意' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalledWith({
+        text: '全体注意',
+        route: '@all',
+        mode: 'immediate',
+        priority: 'normal'
+      });
+    });
+    expect(onSend.mock.calls[0][0]).not.toHaveProperty('target');
+
+    await waitFor(() => expect(routeSelect).toHaveValue(''));
+    expect(targetSelect).toBeEnabled();
+    expect(targetSelect).toHaveValue('dispatch-abcdef123456');
+    expect(screen.queryByTestId('composer-route-broadcast-hint')).not.toBeInTheDocument();
+    expect(screen.getByTestId('composer-input')).toHaveValue('');
+  });
+
+  it('选择 @idle 发送群发路由并保留优先级', async () => {
+    const { onSend } = setup();
+
+    fireEvent.change(screen.getByTestId('composer-priority'), { target: { value: 'high' } });
+    fireEvent.change(screen.getByTestId('composer-route-select'), {
+      target: { value: '@idle' }
+    });
+    expect(screen.getByTestId('composer-target')).toBeDisabled();
+    expect(screen.getByTestId('composer-route-broadcast-hint')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId('composer-input'), {
+      target: { value: '空闲 Worker 接手' }
+    });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalledWith({
+        text: '空闲 Worker 接手',
+        route: '@idle',
+        mode: 'immediate',
+        priority: 'high'
+      });
+    });
+    expect(onSend.mock.calls[0][0]).not.toHaveProperty('target');
+    await waitFor(() => expect(screen.getByTestId('composer-route-select')).toHaveValue(''));
+    expect(screen.getByTestId('composer-priority')).toHaveValue('high');
+  });
+
+  it('@agent 空白值阻止发送并显示 alert，填写后 trim 再拼接 route', async () => {
+    const { onSend } = setup();
+
+    fireEvent.change(screen.getByTestId('composer-route-select'), {
+      target: { value: '@agent' }
+    });
+    const agentInput = screen.getByTestId('composer-route-agent') as HTMLInputElement;
+    expect(agentInput).toHaveAttribute('placeholder', 'Worker agent 名称');
+    fireEvent.change(screen.getByTestId('composer-input'), {
+      target: { value: '指定 Agent 处理' }
+    });
+    fireEvent.change(agentInput, { target: { value: '   ' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    expect(onSend).not.toHaveBeenCalled();
+    expect(agentInput).toHaveFocus();
+    expect(agentInput).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByTestId('composer-route-error')).toHaveAttribute('role', 'alert');
+    expect(screen.getByTestId('composer-route-error')).toHaveTextContent(
+      '请填写目标 Agent 名称，不能为空'
+    );
+
+    fireEvent.change(agentInput, { target: { value: '  codex  ' } });
+    expect(screen.queryByTestId('composer-route-error')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalledWith({
+        text: '指定 Agent 处理',
+        route: '@agent:codex',
+        mode: 'immediate',
+        priority: 'normal'
+      });
+    });
+    expect(onSend.mock.calls[0][0]).not.toHaveProperty('target');
+  });
+
+  it('@worktree 支持分支或路径并 trim 后拼接 route', async () => {
+    const { onSend } = setup();
+
+    fireEvent.change(screen.getByTestId('composer-route-select'), {
+      target: { value: '@worktree' }
+    });
+    const worktreeInput = screen.getByTestId('composer-route-worktree') as HTMLInputElement;
+    expect(worktreeInput).toHaveAttribute('placeholder', '分支名或 worktree 路径');
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '按工作树投递' } });
+    fireEvent.change(worktreeInput, { target: { value: '   ' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(worktreeInput).toHaveFocus();
+    expect(screen.getByTestId('composer-route-error')).toHaveTextContent(
+      '请填写目标 Worktree，不能为空'
+    );
+
+    fireEvent.change(worktreeInput, { target: { value: '  feature/composer route  ' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalledWith({
+        text: '按工作树投递',
+        route: '@worktree:feature/composer route',
+        mode: 'immediate',
+        priority: 'normal'
+      });
+    });
+    expect(onSend.mock.calls[0][0]).not.toHaveProperty('target');
+  });
+
+  it('显式路由可与优先级、模式、模型覆盖和回复上下文组合发送', async () => {
+    const { onSend } = setup({
+      prefill: {
+        nonce: 1,
+        text: '沿线程群发',
+        target: 'dispatch-abcdef123456',
+        threadId: 'thr-route-combo',
+        parentMessageId: 'qmsg-route-combo'
+      }
+    });
+    await waitFor(() => expect(screen.getByTestId('composer-reply-context')).toBeInTheDocument());
+
+    fireEvent.change(screen.getByTestId('composer-route-select'), {
+      target: { value: '@worktree' }
+    });
+    fireEvent.change(screen.getByTestId('composer-route-worktree'), {
+      target: { value: 'feature/combo' }
+    });
+    fireEvent.change(screen.getByTestId('composer-priority'), { target: { value: 'urgent' } });
+    fireEvent.click(screen.getByRole('button', { name: '排队' }));
+    fireEvent.change(screen.getByTestId('composer-provider'), { target: { value: 'openai' } });
+    fireEvent.change(screen.getByTestId('composer-model'), { target: { value: '  gpt-5.1  ' } });
+    fireEvent.change(screen.getByTestId('composer-effort'), { target: { value: 'xhigh' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalledWith({
+        text: '沿线程群发',
+        route: '@worktree:feature/combo',
+        mode: 'queue',
+        priority: 'urgent',
+        threadId: 'thr-route-combo',
+        parentMessageId: 'qmsg-route-combo',
+        providerId: 'openai',
+        model: 'gpt-5.1',
+        effort: 'xhigh'
+      });
+    });
+    expect(onSend.mock.calls[0][0]).not.toHaveProperty('target');
+  });
+
+  it('发送失败保留路由、路由值、草稿、优先级与上下文，重试成功后重置', async () => {
+    const onSend = vi
+      .fn(async (_input: ComposerSendInput) => undefined)
+      .mockRejectedValueOnce(new Error('发送失败'));
+    const onClearPrefill = vi.fn();
+    setup({
+      onSend,
+      onClearPrefill,
+      prefill: {
+        nonce: 1,
+        text: '失败后继续使用路由',
+        target: 'dispatch-abcdef123456',
+        priority: 'urgent',
+        threadId: 'thr-route-fail',
+        parentMessageId: 'qmsg-route-fail'
+      }
+    });
+    await waitFor(() => expect(screen.getByTestId('composer-reply-context')).toBeInTheDocument());
+
+    const routeSelect = screen.getByTestId('composer-route-select') as HTMLSelectElement;
+    fireEvent.change(routeSelect, { target: { value: '@agent' } });
+    const agentInput = screen.getByTestId('composer-route-agent') as HTMLInputElement;
+    fireEvent.change(agentInput, { target: { value: '  codex  ' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId('composer-send')).toBeEnabled());
+    expect(routeSelect).toHaveValue('@agent');
+    expect(agentInput).toHaveValue('  codex  ');
+    expect(screen.getByTestId('composer-input')).toHaveValue('失败后继续使用路由');
+    expect(screen.getByTestId('composer-priority')).toHaveValue('urgent');
+    expect(screen.getByTestId('composer-reply-context')).toBeInTheDocument();
+    expect(onClearPrefill).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(routeSelect).toHaveValue(''));
+    expect(screen.queryByTestId('composer-route-agent')).not.toBeInTheDocument();
+    expect(screen.getByTestId('composer-input')).toHaveValue('');
+    expect(onClearPrefill).toHaveBeenCalledTimes(1);
+  });
+
+  it('切换 Run 重置投递路由、路由值输入与校验错误', async () => {
+    const { props, rerender } = setup();
+
+    fireEvent.change(screen.getByTestId('composer-route-select'), {
+      target: { value: '@agent' }
+    });
+    const agentInput = screen.getByTestId('composer-route-agent') as HTMLInputElement;
+    fireEvent.change(agentInput, { target: { value: 'codex' } });
+    fireEvent.change(agentInput, { target: { value: '   ' } });
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '旧运行消息' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(screen.getByTestId('composer-route-error')).toBeInTheDocument();
+
+    rerender(<Composer {...props} transcript={makeTranscript({ run: { id: 'run-2' } })} />);
+
+    await waitFor(() => expect(screen.getByTestId('composer-route-select')).toHaveValue(''));
+    expect(screen.queryByTestId('composer-route-agent')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('composer-route-error')).not.toBeInTheDocument();
+    expect(screen.getByTestId('composer-target')).toBeEnabled();
+
+    fireEvent.change(screen.getByTestId('composer-route-select'), {
+      target: { value: '@agent' }
+    });
+    expect(screen.getByTestId('composer-route-agent')).toHaveValue('');
+  });
+
+  it('发送中立即禁用投递路由与路由值输入', async () => {
+    let resolveSend: (() => void) | undefined;
+    const onSend = vi.fn(
+      (_input: ComposerSendInput) =>
+        new Promise<void>((resolve) => {
+          resolveSend = resolve;
+        })
+    );
+    setup({ onSend });
+
+    fireEvent.change(screen.getByTestId('composer-route-select'), {
+      target: { value: '@worktree' }
+    });
+    const worktreeInput = screen.getByTestId('composer-route-worktree') as HTMLInputElement;
+    fireEvent.change(worktreeInput, { target: { value: 'feature/busy' } });
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '发送中禁用路由' } });
+    fireEvent.click(screen.getByTestId('composer-send'));
+
+    expect(screen.getByTestId('composer-route-select')).toBeDisabled();
+    expect(worktreeInput).toBeDisabled();
+    expect(screen.getByTestId('composer-target')).toBeDisabled();
+    expect(screen.getByTestId('composer-send')).toBeDisabled();
+
+    await act(async () => {
+      resolveSend?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByTestId('composer-route-select')).toBeEnabled());
+    expect(screen.getByTestId('composer-route-select')).toHaveValue('');
+    expect(screen.queryByTestId('composer-route-worktree')).not.toBeInTheDocument();
+  });
 });
