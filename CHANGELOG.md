@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.77.1] - 2026-12-17
+
+### Accurate network-probe summary for data-source validation
+
+- **Fix**: `scripts/verify-data.py --check-network` (and the `/data/health` sources section) previously reported the reachable count as the unreachable count when any provider endpoint refused or timed out — for example “1/3 个端点 TCP 不可达” when 1 of 3 endpoints was reachable and 2 were not. The warning summary now reads “X/Y 个端点 TCP 可达，Z 个不可达” with the correct counts; the all-reachable wording is unchanged. Endpoint probing still only performs a ≤3s TCP connection and never sends keys or HTTP requests.
+- **Test**: new `test_network_check_summary_reports_reachable_and_unreachable_counts` covers mixed reachable/unreachable and all-reachable summaries; health-check tests 33/33 pass.
+- **Verification**: patch release re-verified with the full 08:00 checks (web checks, 3-round release gate, read-only data/data-source validation, installed-app read-only browser walkthrough); evidence recorded in `docs/GLOBAL_CHECK.md` / `docs/OVERNIGHT_20261216_REPORT.md`.
+
 ## [1.77.0] - 2026-12-16
 
 ### PR watch: poll PR checks/conflicts/comments and wake the coordinator
