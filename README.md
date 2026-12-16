@@ -231,6 +231,7 @@ python3 scripts/verify-data.py --state-dir ~/.agent-office --json
 - `scripts/check-web.sh` 执行 typecheck、Vitest、lint、build、mock E2E，以及 **8 个真实 bridge 浏览器 E2E 脚本**：基础、写入、控制面、黄金流程、路由/群发、审阅闭环、新功能（Quick Open / Needs You / Goals / Checkpoints / SSE / 系统健康）和多仓 Task Folder。连同 mock 共 9 套浏览器 E2E。缺少 Node/pnpm 或浏览器时它会明确 SKIP；要作为发布证据必须实际跑过、不能把 SKIP 当通过。1.76.0 的发布记录为 49 个前端测试文件、547 项 Vitest。
 - `python3 -m unittest discover -s tests` 运行 Python 单元与集成测试，包含真实 bridge 进程、临时 Git 仓库、session_host、resume、workers 恢复、检查点、Goals、数据健康和 SSE 测试；测试默认使用隔离 state。
 - `bash scripts/check.sh` 检查仓库必需文件、Python 语法和现有 JS 语法；它不是完整浏览器回归。
+- `bash scripts/global-check.sh` 是一条命令的全局检查入口：仓库必需文件与语法、全部 Python 测试和旧版浏览器自检页（含星环等）；有 Chromium 时执行浏览器部分，也可用 `--no-browser` 跳过。详细说明与历史记录见 [docs/GLOBAL_CHECK.md](docs/GLOBAL_CHECK.md)。
 - `scripts/release-gate.sh` 覆盖 S1–S9：仓库/文件边界、Python 测试、隔离 bridge 基本路径、评估、安装副本、全量回归、安全扫描、健康检查和最终交付。`ROUNDS=3` 会让 S6 的 deep-check 全量回归重复 3 轮；发布要求 S1–S9 全部通过。
 - `scripts/verify-data.py` 是只读命令；示例虽然指向 `~/.agent-office`，也不会修改真实 state。测试开发时仍应改用临时 `--state-dir`。
 
