@@ -138,6 +138,10 @@ try:
 except Exception:  # Run checkpoints are optional on older installations
     checkpoints_module = None
 try:
+    import multi_repo
+except Exception:  # Multi-repo Task Folders are optional on older installations
+    multi_repo = None
+try:
     import session_host as session_host_module
 except Exception:  # Standalone process host is optional on older installations
     session_host_module = None
@@ -310,6 +314,14 @@ if code_workspace_module:
         CODE_WORKSPACES = code_workspace_module.CodeWorkspaceStore(STATE_DIR)
     except Exception as exc:
         print("Code Workspace disabled: " + str(exc)[:300], file=sys.stderr)
+MULTI_REPOS = None
+if multi_repo:
+    try:
+        MULTI_REPOS = multi_repo.MultiRepoStore(
+            STATE_DIR, code_workspaces=CODE_WORKSPACES)
+    except Exception as exc:
+        print("Multi-repo disabled: " +
+              multi_repo.redact_text(str(exc), 300), file=sys.stderr)
 BRIDGE_BASE_URL = os.environ.get("AGENT_OFFICE_BRIDGE_URL") or "http://127.0.0.1:8787"
 ORCHESTRATION = None
 if orchestration_module:
@@ -14140,6 +14152,45 @@ class Handler(BaseHTTPRequestHandler):
                         "code": "forbidden"}, 403)
         return False
 
+    def handle_multi_repo(self, method, path, body=None):
+        if not self.browser:
+            self.send_json({
+                "error": "browser session required",
+                "code": "unauthorized",
+            }, 401)
+            return
+        if not MULTI_REPOS:
+            self.send_json({
+                "error": "multi-repo backend is not available",
+                "code": "no_multi_repo",
+            }, 503)
+            return
+        try:
+            if method == "GET":
+                status, payload = MULTI_REPOS.dispatch_get(path)
+            elif method == "POST":
+                status, payload = MULTI_REPOS.dispatch_post(path, body)
+            elif method == "DELETE":
+                status, payload = MULTI_REPOS.dispatch_delete(path)
+            else:
+                status, payload = 404, {
+                    "error": "not found", "code": "not_found"}
+        except multi_repo.MultiRepoError as exc:
+            payload = dict(exc.payload or {})
+            payload["error"] = str(exc)
+            payload["code"] = exc.code
+            if exc.details:
+                payload["details"] = exc.details
+            self.send_json(payload, exc.status)
+            return
+        except Exception:
+            self.send_json({
+                "error": "multi-repo operation failed",
+                "code": "multi_repo_failed",
+            }, 500)
+            return
+        self.send_json(payload, status)
+
     def _browser_run_binding_handles(self):
         """Stable browser-session handles for persisted current-Run binding."""
         session = (self.headers.get("X-Agent-Office-Session") or "").strip()
@@ -16736,6 +16787,9 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
+        if path == "/multi-repo" or path.startswith("/multi-repo/"):
+            self.handle_multi_repo("GET", path)
+            return
         if (path.startswith(("/remote/", "/hosts", "/projects/"))):
             self.handle_remote_get(path, qs)
             return
@@ -17940,6 +17994,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if path == "/multi-repo" or path.startswith("/multi-repo/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_multi_repo("POST", path, body)
+            return
         if path == "/update/manual":
             if not self._require_browser_write():
                 return
@@ -18882,10 +18953,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         if not self.request_gate():
             return
-        if not self._require_browser_write():
-            return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if path == "/multi-repo" or path.startswith("/multi-repo/"):
+            self.handle_multi_repo("DELETE", path)
+            return
+        if not self._require_browser_write():
+            return
         if path.startswith(("/hosts", "/remote/", "/projects/")):
             self.handle_remote_delete(path)
             return
