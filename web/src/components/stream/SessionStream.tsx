@@ -1,10 +1,14 @@
 import {
   Fragment,
+  memo,
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent
+  type KeyboardEvent as ReactKeyboardEvent,
+  type UIEvent as ReactUIEvent
 } from 'react';
 import type {
   CoordinatorEvent,
@@ -29,6 +33,7 @@ import { HistoryModal } from '../history/HistoryModal';
 import { RetryDialog } from '../retry/RetryDialog';
 import { ChildThreadPanel } from '../threads/ChildThreadPanel';
 import { MarkdownMessage } from './MarkdownMessage';
+import { structurallyEqual } from './memoCompare';
 import { TaskDag } from './TaskDag';
 import {
   buildStopProofEvidence,
@@ -46,7 +51,25 @@ import './stream.css';
 const MAX_COORDINATOR_EVENTS = 80;
 const MAX_WORKER_LOG_CHARS = 8000;
 const ACTIVE_WORKER_STATUSES = new Set(['queued', 'starting', 'running', 'dispatched']);
+const PRIORITY_WORKER_STATUSES = new Set([
+  ...ACTIVE_WORKER_STATUSES,
+  'waiting',
+  'waiting_human',
+  'waiting_approval',
+  'blocked'
+]);
 const TASK_RETRY_BLOCKED_STATUSES = new Set(['done', 'dispatched', 'racing']);
+const STREAM_BOTTOM_THRESHOLD_PX = 48;
+
+export const MESSAGE_PAGE_SIZE = 40;
+export const WORKER_PAGE_SIZE = 12;
+export const GATE_WINDOW_THRESHOLD = 50;
+export const GATE_RESOLVED_PAGE_SIZE = 20;
+export const TASK_DISPLAY_LIMIT = 100;
+
+const EMPTY_WORKERS: Worker[] = [];
+const EMPTY_TASKS: Task[] = [];
+const EMPTY_EVENTS: CoordinatorEvent[] = [];
 
 type TaskView = 'list' | 'graph';
 
@@ -236,21 +259,21 @@ function resolveMessageRole(message: Message): MessageRoleMeta {
   return { key: 'message', label: raw || '消息', tone: 'muted' };
 }
 
-function mergeWorkers(transcript: Transcript): Worker[] {
+function mergeWorkers(workers: Worker[] | undefined, dispatches: Worker[] | undefined): Worker[] {
   const dispatchesById = new Map<string, Worker>();
-  for (const dispatch of transcript.dispatches || []) {
+  for (const dispatch of dispatches || []) {
     if (dispatch?.id) dispatchesById.set(dispatch.id, dispatch);
   }
 
   const workerById = new Map<string, Worker>();
   const orderedIds: string[] = [];
-  for (const worker of transcript.workers || []) {
+  for (const worker of workers || []) {
     if (!worker?.id) continue;
     if (!workerById.has(worker.id)) orderedIds.push(worker.id);
     const base = dispatchesById.get(worker.id);
     workerById.set(worker.id, base ? { ...base, ...worker } : worker);
   }
-  for (const dispatch of transcript.dispatches || []) {
+  for (const dispatch of dispatches || []) {
     if (!dispatch?.id || workerById.has(dispatch.id)) continue;
     orderedIds.push(dispatch.id);
     workerById.set(dispatch.id, dispatch);
@@ -294,126 +317,157 @@ function truncateWorkerLog(log?: string): { text: string; truncated: boolean } {
   };
 }
 
-function EventList({ events }: { events: CoordinatorEvent[] }) {
-  return (
-    <div className="ao-event-list">
-      {events.map((event, index) => {
-        const key = event.id || `event-${index}`;
-        if (event.kind === 'tool') {
-          const command = String(event.command || '');
-          const status = String(event.status || '');
-          return (
-            <details key={key} className="ao-event-tool" data-event-kind="tool">
-              <summary className="ao-event-summary">
-                <span className="ao-stream-chip is-accent">工具</span>
-                <strong className="ao-event-name">{event.name || 'Tool'}</strong>
-                {command ? (
-                  <span className="ao-event-command-preview" title={command}>
-                    {excerpt(command, 96)}
-                  </span>
-                ) : null}
-                {status ? <span className="ao-event-status">{statusLabel(status)}</span> : null}
-                {event.duration ? (
-                  <span className="ao-event-duration">耗时 {event.duration}</span>
-                ) : null}
-              </summary>
-              <div className="ao-event-body">
-                <pre className="ao-event-output">{event.output || '（无工具输出）'}</pre>
-              </div>
-            </details>
-          );
-        }
+function isPriorityWorker(worker: Worker, waitInfo: WorkerWaitInfo | null): boolean {
+  const status = String(worker.status || '')
+    .trim()
+    .toLowerCase();
+  return PRIORITY_WORKER_STATUSES.has(status) || Boolean(waitInfo);
+}
 
-        if (event.kind === 'meta') {
-          const lines = Array.isArray(event.lines)
-            ? event.lines.map((line) => String(line)).filter(Boolean)
-            : [];
-          const metaText = lines.length ? lines.join('\n') : String(event.text || '');
-          if (!metaText) return null;
+// 活动/等待人类与已打开子线程/重试目标优先保留，再用最新 Worker 填满页容量。
+function selectVisibleWorkers(
+  workers: Worker[],
+  priorityIds: ReadonlySet<string>,
+  pinnedIds: ReadonlySet<string>,
+  capacity: number
+): Worker[] {
+  if (workers.length <= WORKER_PAGE_SIZE) return workers;
+  const selected = new Set<string>();
+  for (const worker of workers) {
+    if (priorityIds.has(worker.id) || pinnedIds.has(worker.id)) selected.add(worker.id);
+  }
+  for (let index = workers.length - 1; index >= 0 && selected.size < capacity; index -= 1) {
+    selected.add(workers[index].id);
+  }
+  return workers.filter((worker) => selected.has(worker.id));
+}
+
+const EventList = memo(
+  function EventList({ events }: { events: CoordinatorEvent[] }) {
+    return (
+      <div className="ao-event-list">
+        {events.map((event, index) => {
+          const key = event.id || `event-${index}`;
+          if (event.kind === 'tool') {
+            const command = String(event.command || '');
+            const status = String(event.status || '');
+            return (
+              <details key={key} className="ao-event-tool" data-event-kind="tool">
+                <summary className="ao-event-summary">
+                  <span className="ao-stream-chip is-accent">工具</span>
+                  <strong className="ao-event-name">{event.name || 'Tool'}</strong>
+                  {command ? (
+                    <span className="ao-event-command-preview" title={command}>
+                      {excerpt(command, 96)}
+                    </span>
+                  ) : null}
+                  {status ? <span className="ao-event-status">{statusLabel(status)}</span> : null}
+                  {event.duration ? (
+                    <span className="ao-event-duration">耗时 {event.duration}</span>
+                  ) : null}
+                </summary>
+                <div className="ao-event-body">
+                  <pre className="ao-event-output">{event.output || '（无工具输出）'}</pre>
+                </div>
+              </details>
+            );
+          }
+
+          if (event.kind === 'meta') {
+            const lines = Array.isArray(event.lines)
+              ? event.lines.map((line) => String(line)).filter(Boolean)
+              : [];
+            const metaText = lines.length ? lines.join('\n') : String(event.text || '');
+            if (!metaText) return null;
+            return (
+              <div key={key} className="ao-event-meta" data-event-kind="meta">
+                {metaText}
+              </div>
+            );
+          }
+
+          const body = String(event.text || '');
+          if (!body) return null;
           return (
-            <div key={key} className="ao-event-meta" data-event-kind="meta">
-              {metaText}
+            <div key={key} className="ao-event-text" data-event-kind="text">
+              <MarkdownMessage text={body} />
             </div>
           );
-        }
-
-        const body = String(event.text || '');
-        if (!body) return null;
-        return (
-          <div key={key} className="ao-event-text" data-event-kind="text">
-            <MarkdownMessage text={body} />
-          </div>
-        );
-      })}
-    </div>
-  );
-}
+        })}
+      </div>
+    );
+  },
+  (previous, next) => structurallyEqual(previous.events, next.events)
+);
 
 interface TaskCardProps {
   task: Task;
 }
 
-function TaskCard({ task }: TaskCardProps) {
-  const spec = String(task.spec || '').trim();
-  const specLong = spec.length > 160 || spec.split(/\r?\n/).length > 3;
-  const deps = Array.isArray(task.deps)
-    ? task.deps.map((dep) => String(dep || '').trim()).filter(Boolean)
-    : [];
-  const result = String(task.result || '').trim();
-  const note = String(task.note || '').trim();
-  const title = String(task.title || task.id || '未命名任务');
-  const status = String(task.status || 'pending');
+const TaskCard = memo(
+  function TaskCard({ task }: TaskCardProps) {
+    const spec = String(task.spec || '').trim();
+    const specLong = spec.length > 160 || spec.split(/\r?\n/).length > 3;
+    const deps = Array.isArray(task.deps)
+      ? task.deps.map((dep) => String(dep || '').trim()).filter(Boolean)
+      : [];
+    const result = String(task.result || '').trim();
+    const note = String(task.note || '').trim();
+    const title = String(task.title || task.id || '未命名任务');
+    const status = String(task.status || 'pending');
 
-  return (
-    <article
-      className={`ao-task-card ${task.gateOpen ? 'is-gate-open' : ''}`}
-      data-testid="task-card"
-      data-task-id={task.id}
-    >
-      <header className="ao-task-head">
-        <h3>{title}</h3>
-        <span className={`ao-task-status is-${status}`}>{statusLabel(status)}</span>
-        {task.gateOpen ? <span className="ao-stream-chip is-warning">待处理 Gate</span> : null}
-      </header>
+    return (
+      <article
+        className={`ao-task-card ${task.gateOpen ? 'is-gate-open' : ''}`}
+        data-testid="task-card"
+        data-task-id={task.id}
+      >
+        <header className="ao-task-head">
+          <h3>{title}</h3>
+          <span className={`ao-task-status is-${status}`}>{statusLabel(status)}</span>
+          {task.gateOpen ? <span className="ao-stream-chip is-warning">待处理 Gate</span> : null}
+        </header>
 
-      {spec ? (
-        <div className="ao-task-spec-wrap">
-          {specLong ? (
-            <>
-              <p className="ao-task-spec">{excerpt(spec, 160)}</p>
-              <details className="ao-task-spec-details">
-                <summary>查看完整规格</summary>
-                <MarkdownMessage text={spec} className="ao-task-spec-full" />
-              </details>
-            </>
-          ) : (
-            <MarkdownMessage text={spec} className="ao-task-spec" />
-          )}
-        </div>
-      ) : null}
+        {spec ? (
+          <div className="ao-task-spec-wrap">
+            {specLong ? (
+              <>
+                <p className="ao-task-spec">{excerpt(spec, 160)}</p>
+                <details className="ao-task-spec-details">
+                  <summary>查看完整规格</summary>
+                  <MarkdownMessage text={spec} className="ao-task-spec-full" />
+                </details>
+              </>
+            ) : (
+              <MarkdownMessage text={spec} className="ao-task-spec" />
+            )}
+          </div>
+        ) : null}
 
-      {deps.length ? (
-        <p className="ao-task-meta">
-          依赖 <code>{deps.join(' · ')}</code>
-        </p>
-      ) : null}
+        {deps.length ? (
+          <p className="ao-task-meta">
+            依赖 <code>{deps.join(' · ')}</code>
+          </p>
+        ) : null}
 
-      {result ? (
-        <div className="ao-task-result">
-          <span>结果</span>
-          <MarkdownMessage text={result} className="ao-task-result-markdown" />
-        </div>
-      ) : null}
+        {result ? (
+          <div className="ao-task-result">
+            <span>结果</span>
+            <MarkdownMessage text={result} className="ao-task-result-markdown" />
+          </div>
+        ) : null}
 
-      {note ? (
-        <div className="ao-task-result">
-          <span>备注</span>
-          <MarkdownMessage text={note} className="ao-task-result-markdown" />
-        </div>
-      ) : null}
-    </article>
-  );
-}
+        {note ? (
+          <div className="ao-task-result">
+            <span>备注</span>
+            <MarkdownMessage text={note} className="ao-task-result-markdown" />
+          </div>
+        ) : null}
+      </article>
+    );
+  },
+  (previous, next) => structurallyEqual(previous.task, next.task)
+);
 
 function EvidenceValueText({ entry }: { entry: EvidenceValue }) {
   if (!entry.truncated) return <code>{entry.value}</code>;
@@ -463,20 +517,20 @@ interface WorkerCardProps {
   worker: Worker;
   task?: Task;
   childWorkers: Worker[];
-  gates: Gate[];
+  waitInfo: WorkerWaitInfo | null;
   workers: Worker[];
   transcript: Transcript;
   threadOpen: boolean;
-  onToggleThread: () => void;
+  onToggleThread: (workerId: string) => void;
   onCloseThread: () => void;
   onRequestRetry: (worker: Worker, task: Task | undefined, trigger: HTMLButtonElement) => void;
 }
 
-function WorkerCard({
+const WorkerCard = memo(function WorkerCard({
   worker,
   task,
   childWorkers,
-  gates,
+  waitInfo,
   workers,
   transcript,
   threadOpen,
@@ -487,7 +541,6 @@ function WorkerCard({
   const parentId = String(worker.parentDispatchId || '').trim();
   const depth = Math.max(0, Number(worker.depth) || 0);
   const isChild = Boolean(parentId) || depth > 0;
-  const waitInfo = resolveWaitInfo(worker, gates);
   const events = Array.isArray(worker.events) ? worker.events : [];
   const log = truncateWorkerLog(worker.log);
   const summary = String(worker.summary || worker.workerSummary || '').trim();
@@ -886,7 +939,7 @@ function WorkerCard({
                 className="ao-worker-thread-button"
                 aria-expanded={threadOpen}
                 aria-controls={`thread-panel-${worker.id}`}
-                onClick={onToggleThread}
+                onClick={() => onToggleThread(worker.id)}
               >
                 {threadOpen ? '收起子线程' : '查看子线程'}
               </button>
@@ -906,7 +959,87 @@ function WorkerCard({
       ) : null}
     </Fragment>
   );
+}, workerCardPropsEqual);
+
+function childWorkerSummariesEqual(previous: Worker[], next: Worker[]): boolean {
+  if (previous === next) return true;
+  if (previous.length !== next.length) return false;
+  for (let index = 0; index < previous.length; index += 1) {
+    const left = previous[index];
+    const right = next[index];
+    if (
+      left.id !== right.id ||
+      left.agentName !== right.agentName ||
+      left.status !== right.status
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
+
+function workerCardPropsEqual(previous: WorkerCardProps, next: WorkerCardProps): boolean {
+  if (
+    previous.threadOpen !== next.threadOpen ||
+    previous.onToggleThread !== next.onToggleThread ||
+    previous.onCloseThread !== next.onCloseThread ||
+    previous.onRequestRetry !== next.onRequestRetry
+  ) {
+    return false;
+  }
+  if (!structurallyEqual(previous.waitInfo, next.waitInfo)) return false;
+  if (!structurallyEqual(previous.worker, next.worker)) return false;
+  if (!structurallyEqual(previous.task, next.task)) return false;
+  if (!childWorkerSummariesEqual(previous.childWorkers, next.childWorkers)) return false;
+  if (
+    previous.threadOpen &&
+    (previous.workers !== next.workers || previous.transcript !== next.transcript)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+const MessageCard = memo(
+  function MessageCard({ message }: { message: Message }) {
+    const role = resolveMessageRole(message);
+    const subject = String(message.subject || '').trim();
+    const body = String(message.body ?? message.text ?? '');
+    const createdAt = String(message.createdAt || '');
+    return (
+      <article
+        className={`ao-message is-${role.key}`}
+        data-testid="stream-message"
+        data-message-type={role.key}
+      >
+        <header className="ao-message-head">
+          <span className={`ao-stream-chip is-${role.tone}`}>{role.label}</span>
+          {subject ? <strong className="ao-message-subject">{subject}</strong> : null}
+          {createdAt ? (
+            <time className="ao-message-time" dateTime={createdAt}>
+              {formatTime(createdAt)}
+            </time>
+          ) : null}
+        </header>
+        {body ? (
+          <MarkdownMessage text={body} className="ao-message-body" />
+        ) : (
+          <p className="ao-message-empty">（无正文）</p>
+        )}
+      </article>
+    );
+  },
+  (previous, next) => structurallyEqual(previous.message, next.message)
+);
+
+const MemoGateCard = memo(
+  GateCard,
+  (previous, next) =>
+    previous.onResolve === next.onResolve &&
+    previous.busy === next.busy &&
+    previous.error === next.error &&
+    structurallyEqual(previous.gate, next.gate)
+);
 
 export function SessionStream(props: SessionStreamProps) {
   const { transcript, loading, error, onRetry, onResolveGate } = props;
@@ -916,15 +1049,62 @@ export function SessionStream(props: SessionStreamProps) {
   const [retryNotice, setRetryNotice] = useState('');
   const [taskView, setTaskView] = useState<TaskView>('list');
   const [selectedTaskId, setSelectedTaskId] = useState('');
+  const [messageWindowCount, setMessageWindowCount] = useState<number | null>(null);
+  const [workerPageCount, setWorkerPageCount] = useState(1);
+  const [gateResolvedPage, setGateResolvedPage] = useState(1);
+  const [pinnedWorkerIds, setPinnedWorkerIds] = useState<string[]>([]);
   const taskListTabRef = useRef<HTMLButtonElement | null>(null);
   const taskGraphTabRef = useRef<HTMLButtonElement | null>(null);
   const historyReturnFocusRef = useRef<HTMLElement | null>(null);
   const retryReturnFocusRef = useRef<HTMLElement | null>(null);
-  const runIdentityRef = useRef(normalizeText(transcript?.run?.id));
+  const streamRef = useRef<HTMLDivElement | null>(null);
+  const wasAtBottomRef = useRef(true);
+  const messageWindowRef = useRef<number | null>(null);
+  const messageScrollAnchorRef = useRef<{ top: number; height: number } | null>(null);
+  const previousMessageStateRef = useRef<{ runId: string; total: number } | null>(null);
+  const runIdentity = normalizeText(transcript?.run?.id);
+  const runIdentityRef = useRef(runIdentity);
 
-  const workers = useMemo(() => (transcript ? mergeWorkers(transcript) : []), [transcript]);
+  const pinWorker = useCallback((workerId: string) => {
+    if (!workerId) return;
+    setPinnedWorkerIds((current) =>
+      current.includes(workerId) ? current : [...current, workerId]
+    );
+  }, []);
+
+  const handleToggleThread = useCallback(
+    (workerId: string) => {
+      pinWorker(workerId);
+      setOpenThreadId((current) => (current === workerId ? null : workerId));
+    },
+    [pinWorker]
+  );
+
+  const handleCloseThread = useCallback(() => setOpenThreadId(null), []);
+
+  const openRetryDialog = useCallback(
+    (worker: Worker, task: Task | undefined, trigger: HTMLButtonElement) => {
+      retryReturnFocusRef.current = trigger;
+      pinWorker(worker.id);
+      const state = readWorkspaceState();
+      const providers = Array.isArray(state?.providers) ? state.providers : [];
+      setRetryNotice('');
+      setRetryTarget({ dispatch: worker, task, providers });
+    },
+    [pinWorker]
+  );
+
+  const transcriptWorkers = transcript?.workers;
+  const transcriptDispatches = transcript?.dispatches;
+  const workers = useMemo(
+    () =>
+      transcriptWorkers || transcriptDispatches
+        ? mergeWorkers(transcriptWorkers, transcriptDispatches)
+        : EMPTY_WORKERS,
+    [transcriptWorkers, transcriptDispatches]
+  );
   const tasks = useMemo(
-    () => (Array.isArray(transcript?.tasks) ? transcript.tasks : []),
+    () => (Array.isArray(transcript?.tasks) ? transcript.tasks : EMPTY_TASKS),
     [transcript?.tasks]
   );
   const handoffs = useMemo(
@@ -944,15 +1124,20 @@ export function SessionStream(props: SessionStreamProps) {
     return map;
   }, [tasks]);
 
-  const runIdentity = normalizeText(transcript?.run?.id);
   useEffect(() => {
     if (runIdentityRef.current === runIdentity) return;
     runIdentityRef.current = runIdentity;
+    setOpenThreadId(null);
     setHistoryOpen(false);
     setRetryTarget(null);
     setRetryNotice('');
     setTaskView('list');
     setSelectedTaskId('');
+    setPinnedWorkerIds([]);
+    setMessageWindowCount(null);
+    setWorkerPageCount(1);
+    setGateResolvedPage(1);
+    messageScrollAnchorRef.current = null;
   }, [runIdentity]);
 
   useEffect(() => {
@@ -975,6 +1160,26 @@ export function SessionStream(props: SessionStreamProps) {
       .map((row) => row.gate);
   }, [transcript?.gates]);
 
+  const openGates = useMemo(
+    () => sortedGates.filter((gate) => gate.status !== 'resolved'),
+    [sortedGates]
+  );
+  const resolvedGates = useMemo(
+    () => sortedGates.filter((gate) => gate.status === 'resolved'),
+    [sortedGates]
+  );
+  const gateWindowActive = sortedGates.length > GATE_WINDOW_THRESHOLD;
+  const visibleResolvedCount = gateWindowActive
+    ? Math.min(resolvedGates.length, Math.max(1, gateResolvedPage) * GATE_RESOLVED_PAGE_SIZE)
+    : resolvedGates.length;
+  const visibleResolvedGates =
+    resolvedGates.length > visibleResolvedCount
+      ? resolvedGates.slice(resolvedGates.length - visibleResolvedCount)
+      : resolvedGates;
+  const visibleGates = gateWindowActive ? [...openGates, ...visibleResolvedGates] : sortedGates;
+  const hiddenResolvedCount = resolvedGates.length - visibleResolvedGates.length;
+  const openGateCount = openGates.length;
+
   const sortedMessages = useMemo(() => {
     return (transcript?.messages || [])
       .map((message, index) => ({
@@ -989,9 +1194,122 @@ export function SessionStream(props: SessionStreamProps) {
       .map((row) => row.message);
   }, [transcript?.messages]);
 
+  const messageWindowActive = sortedMessages.length > MESSAGE_PAGE_SIZE;
+  const requestedMessageCount = messageWindowActive
+    ? Math.max(MESSAGE_PAGE_SIZE, messageWindowCount ?? MESSAGE_PAGE_SIZE)
+    : sortedMessages.length;
+  const effectiveMessageCount = Math.min(sortedMessages.length, requestedMessageCount);
+  const visibleMessageStart = Math.max(0, sortedMessages.length - effectiveMessageCount);
+  const visibleMessages = sortedMessages.slice(visibleMessageStart);
+  const hiddenMessageCount = sortedMessages.length - visibleMessages.length;
+  messageWindowRef.current = messageWindowCount;
+
+  const waitInfoById = useMemo(() => {
+    const map = new Map<string, WorkerWaitInfo | null>();
+    for (const worker of workers) {
+      map.set(worker.id, resolveWaitInfo(worker, sortedGates));
+    }
+    return map;
+  }, [workers, sortedGates]);
+
+  const priorityWorkerIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const worker of workers) {
+      if (isPriorityWorker(worker, waitInfoById.get(worker.id) ?? null)) ids.add(worker.id);
+    }
+    return ids;
+  }, [workers, waitInfoById]);
+
+  const pinnedWorkerSet = useMemo(() => {
+    const ids = new Set(pinnedWorkerIds);
+    if (openThreadId) ids.add(openThreadId);
+    if (retryTarget?.dispatch.id) ids.add(retryTarget.dispatch.id);
+    return ids;
+  }, [pinnedWorkerIds, openThreadId, retryTarget]);
+
+  const visibleWorkers = useMemo(
+    () =>
+      selectVisibleWorkers(
+        workers,
+        priorityWorkerIds,
+        pinnedWorkerSet,
+        workerPageCount * WORKER_PAGE_SIZE
+      ),
+    [workers, priorityWorkerIds, pinnedWorkerSet, workerPageCount]
+  );
+  const nextVisibleWorkers = useMemo(
+    () =>
+      selectVisibleWorkers(
+        workers,
+        priorityWorkerIds,
+        pinnedWorkerSet,
+        (workerPageCount + 1) * WORKER_PAGE_SIZE
+      ),
+    [workers, priorityWorkerIds, pinnedWorkerSet, workerPageCount]
+  );
+  const moreWorkerCount = Math.max(0, nextVisibleWorkers.length - visibleWorkers.length);
+  const hiddenWorkerCount = workers.length - visibleWorkers.length;
+  const workerWindowActive = workers.length > WORKER_PAGE_SIZE;
+
+  const childrenByParentId = useMemo(() => {
+    const map = new Map<string, Worker[]>();
+    for (const worker of workers) {
+      const parentId = String(worker.parentDispatchId || '');
+      if (!parentId) continue;
+      const existing = map.get(parentId);
+      if (existing) existing.push(worker);
+      else map.set(parentId, [worker]);
+    }
+    return map;
+  }, [workers]);
+
+  const visibleTasks = useMemo(
+    () => (tasks.length > TASK_DISPLAY_LIMIT ? tasks.slice(0, TASK_DISPLAY_LIMIT) : tasks),
+    [tasks]
+  );
+  const taskWindowActive = tasks.length > TASK_DISPLAY_LIMIT;
+
+  useLayoutEffect(() => {
+    const currentTotal = sortedMessages.length;
+    const previous = previousMessageStateRef.current;
+    previousMessageStateRef.current = { runId: runIdentity, total: currentTotal };
+    if (!previous || previous.runId !== runIdentity) return;
+
+    if (currentTotal > previous.total) {
+      const delta = currentTotal - previous.total;
+      // 用户已展开历史后，新消息只扩展已挂载数量，避免丢失已加载内容。
+      if (messageWindowRef.current !== null && messageWindowRef.current > MESSAGE_PAGE_SIZE) {
+        setMessageWindowCount((current) =>
+          current === null ? null : Math.min(currentTotal, current + delta)
+        );
+      }
+      if (wasAtBottomRef.current && streamRef.current) {
+        streamRef.current.scrollTop = streamRef.current.scrollHeight;
+      }
+      return;
+    }
+
+    if (currentTotal < previous.total && messageWindowRef.current !== null) {
+      setMessageWindowCount((current) => {
+        if (current === null || current <= currentTotal) return current;
+        return currentTotal > MESSAGE_PAGE_SIZE ? currentTotal : null;
+      });
+    }
+  }, [runIdentity, sortedMessages.length]);
+
+  useLayoutEffect(() => {
+    const anchor = messageScrollAnchorRef.current;
+    const scroller = streamRef.current;
+    if (!anchor || !scroller) return;
+    messageScrollAnchorRef.current = null;
+    const delta = scroller.scrollHeight - anchor.height;
+    if (delta > 0) scroller.scrollTop = anchor.top + delta;
+    wasAtBottomRef.current = false;
+  }, [visibleMessageStart]);
+
   const coordinatorEvents = Array.isArray(transcript?.coordinatorEvents)
     ? transcript.coordinatorEvents
-    : [];
+    : EMPTY_EVENTS;
   const coordinatorOmitted = Math.max(0, coordinatorEvents.length - MAX_COORDINATOR_EVENTS);
   const visibleCoordinatorEvents = coordinatorOmitted
     ? coordinatorEvents.slice(-MAX_COORDINATOR_EVENTS)
@@ -1004,7 +1322,6 @@ export function SessionStream(props: SessionStreamProps) {
     sortedMessages.length > 0 ||
     hasCoordinatorContent ||
     workers.length > 0;
-  const openGateCount = sortedGates.filter((gate) => gate.status !== 'resolved').length;
 
   if (!transcript) {
     if (error) {
@@ -1049,12 +1366,22 @@ export function SessionStream(props: SessionStreamProps) {
     );
   }
 
-  function openRetryDialog(worker: Worker, task: Task | undefined, trigger: HTMLButtonElement) {
-    retryReturnFocusRef.current = trigger;
-    const state = readWorkspaceState();
-    const providers = Array.isArray(state?.providers) ? state.providers : [];
-    setRetryNotice('');
-    setRetryTarget({ dispatch: worker, task, providers });
+  function showEarlierMessages() {
+    const scroller = streamRef.current;
+    if (scroller) {
+      messageScrollAnchorRef.current = {
+        top: scroller.scrollTop,
+        height: scroller.scrollHeight
+      };
+    }
+    const nextCount = Math.min(sortedMessages.length, visibleMessages.length + MESSAGE_PAGE_SIZE);
+    setMessageWindowCount(nextCount > MESSAGE_PAGE_SIZE ? nextCount : null);
+  }
+
+  function handleStreamScroll(event: ReactUIEvent<HTMLDivElement>) {
+    const node = event.currentTarget;
+    wasAtBottomRef.current =
+      node.scrollHeight - node.scrollTop - node.clientHeight <= STREAM_BOTTOM_THRESHOLD_PX;
   }
 
   function handleRetried(response: Record<string, unknown>) {
@@ -1099,7 +1426,13 @@ export function SessionStream(props: SessionStreamProps) {
   }
 
   return (
-    <div className="ao-stream" data-testid="session-stream" aria-busy={loading ? true : undefined}>
+    <div
+      ref={streamRef}
+      className="ao-stream"
+      data-testid="session-stream"
+      aria-busy={loading ? true : undefined}
+      onScroll={handleStreamScroll}
+    >
       <div className="ao-stream-toolbar" data-testid="stream-toolbar">
         <span className="ao-stream-toolbar-label">会话记录</span>
         <div className="ao-stream-toolbar-actions">
@@ -1152,9 +1485,33 @@ export function SessionStream(props: SessionStreamProps) {
               {openGateCount ? `${openGateCount} 项待处理` : `${sortedGates.length} 项已处理`}
             </span>
           </div>
-          <div className="ao-gate-stack" data-testid="gate-stack">
-            {sortedGates.map((gate, index) => (
-              <GateCard key={`${gate.id}-${index}`} gate={gate} onResolve={onResolveGate} />
+          {gateWindowActive && resolvedGates.length > GATE_RESOLVED_PAGE_SIZE ? (
+            <div className="ao-window-bar" data-testid="stream-gate-window">
+              <span className="ao-window-summary" role="status">
+                已显示最新 {visibleResolvedGates.length} / 共 {resolvedGates.length} 个已解决 Gate
+                {openGateCount ? ` · ${openGateCount} 项待处理全部显示` : ''}
+              </span>
+              {hiddenResolvedCount > 0 ? (
+                <button
+                  type="button"
+                  className="ao-window-more"
+                  data-testid="stream-more-gates"
+                  aria-controls="ao-gate-stack"
+                  aria-expanded={gateResolvedPage > 1}
+                  onClick={() => setGateResolvedPage((page) => page + 1)}
+                >
+                  显示更早的 {Math.min(GATE_RESOLVED_PAGE_SIZE, hiddenResolvedCount)} 个已解决 Gate
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          <div id="ao-gate-stack" className="ao-gate-stack" data-testid="gate-stack">
+            {visibleGates.map((gate) => (
+              <MemoGateCard
+                key={gate.id ? `gate-${gate.id}` : `gate-index-${sortedGates.indexOf(gate)}`}
+                gate={gate}
+                onResolve={onResolveGate}
+              />
             ))}
           </div>
         </section>
@@ -1203,6 +1560,13 @@ export function SessionStream(props: SessionStreamProps) {
               </button>
             </div>
           </div>
+          {taskWindowActive ? (
+            <div className="ao-window-bar" data-testid="stream-task-window">
+              <span className="ao-window-summary" role="status">
+                显示前 {visibleTasks.length} / 共 {tasks.length} 项
+              </span>
+            </div>
+          ) : null}
           {taskView === 'list' ? (
             <div
               id="ao-task-panel-list"
@@ -1212,7 +1576,7 @@ export function SessionStream(props: SessionStreamProps) {
               data-testid="task-list-view"
             >
               <div className="ao-task-list">
-                {tasks.map((task, index) => (
+                {visibleTasks.map((task, index) => (
                   <TaskCard key={task.id || `task-${index}`} task={task} />
                 ))}
               </div>
@@ -1226,9 +1590,10 @@ export function SessionStream(props: SessionStreamProps) {
               data-testid="task-dag-view"
             >
               <TaskDag
-                tasks={tasks}
+                tasks={visibleTasks}
                 selectedTaskId={selectedTaskId}
                 onSelectTask={setSelectedTaskId}
+                totalTaskCount={tasks.length}
               />
             </div>
           )}
@@ -1241,36 +1606,32 @@ export function SessionStream(props: SessionStreamProps) {
             <h2 id="ao-messages-heading">会话消息</h2>
             <span>{sortedMessages.length} 条</span>
           </div>
-          <div className="ao-message-list">
-            {sortedMessages.map((message, index) => {
-              const role = resolveMessageRole(message);
-              const subject = String(message.subject || '').trim();
-              const body = String(message.body ?? message.text ?? '');
-              const createdAt = String(message.createdAt || '');
-              return (
-                <article
-                  key={message.id || `message-${index}`}
-                  className={`ao-message is-${role.key}`}
-                  data-testid="stream-message"
-                  data-message-type={role.key}
+          {messageWindowActive ? (
+            <div className="ao-window-bar" data-testid="stream-message-window">
+              <span className="ao-window-summary" role="status">
+                已显示最新 {visibleMessages.length} / 共 {sortedMessages.length} 条
+              </span>
+              {hiddenMessageCount > 0 ? (
+                <button
+                  type="button"
+                  className="ao-window-more"
+                  data-testid="stream-more-messages"
+                  aria-controls="ao-message-list"
+                  aria-expanded={effectiveMessageCount > MESSAGE_PAGE_SIZE}
+                  onClick={showEarlierMessages}
                 >
-                  <header className="ao-message-head">
-                    <span className={`ao-stream-chip is-${role.tone}`}>{role.label}</span>
-                    {subject ? <strong className="ao-message-subject">{subject}</strong> : null}
-                    {createdAt ? (
-                      <time className="ao-message-time" dateTime={createdAt}>
-                        {formatTime(createdAt)}
-                      </time>
-                    ) : null}
-                  </header>
-                  {body ? (
-                    <MarkdownMessage text={body} className="ao-message-body" />
-                  ) : (
-                    <p className="ao-message-empty">（无正文）</p>
-                  )}
-                </article>
-              );
-            })}
+                  显示更早的 {Math.min(MESSAGE_PAGE_SIZE, hiddenMessageCount)} 条消息
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          <div id="ao-message-list" className="ao-message-list">
+            {visibleMessages.map((message, index) => (
+              <MessageCard
+                key={message.id || `message-${visibleMessageStart + index}`}
+                message={message}
+              />
+            ))}
           </div>
         </section>
       ) : null}
@@ -1317,21 +1678,38 @@ export function SessionStream(props: SessionStreamProps) {
             <h2 id="ao-workers-heading">Workers</h2>
             <span>{workers.length} 个</span>
           </div>
-          <div className="ao-worker-list">
-            {workers.map((worker) => (
+          {workerWindowActive ? (
+            <div className="ao-window-bar" data-testid="stream-worker-window">
+              <span className="ao-window-summary" role="status">
+                已显示最新 {visibleWorkers.length} / 共 {workers.length} 个 Worker
+              </span>
+              {hiddenWorkerCount > 0 && moreWorkerCount > 0 ? (
+                <button
+                  type="button"
+                  className="ao-window-more"
+                  data-testid="stream-more-workers"
+                  aria-controls="ao-worker-list"
+                  aria-expanded={workerPageCount > 1}
+                  onClick={() => setWorkerPageCount((page) => page + 1)}
+                >
+                  显示更早的 {moreWorkerCount} 个 Worker
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          <div id="ao-worker-list" className="ao-worker-list">
+            {visibleWorkers.map((worker) => (
               <WorkerCard
                 key={worker.id}
                 worker={worker}
                 task={worker.taskId ? taskById.get(worker.taskId) : undefined}
-                childWorkers={workers.filter((row) => row.parentDispatchId === worker.id)}
-                gates={sortedGates}
+                childWorkers={childrenByParentId.get(worker.id) || EMPTY_WORKERS}
+                waitInfo={waitInfoById.get(worker.id) ?? null}
                 workers={workers}
                 transcript={transcript}
                 threadOpen={openThreadId === worker.id}
-                onToggleThread={() =>
-                  setOpenThreadId((current) => (current === worker.id ? null : worker.id))
-                }
-                onCloseThread={() => setOpenThreadId(null)}
+                onToggleThread={handleToggleThread}
+                onCloseThread={handleCloseThread}
                 onRequestRetry={openRetryDialog}
               />
             ))}

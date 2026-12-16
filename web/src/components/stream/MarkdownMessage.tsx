@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   isSafeMarkdownHref,
   parseMarkdown,
@@ -212,7 +212,10 @@ function renderBlocks(blocks: MarkdownBlock[], keyPrefix = 'md'): ReactNode[] {
   return nodes;
 }
 
-export function MarkdownMessage({ text, className }: MarkdownMessageProps) {
+export const MarkdownMessage = memo(function MarkdownMessage({
+  text,
+  className
+}: MarkdownMessageProps) {
   const blocks = useMemo(() => parseMarkdown(text), [text]);
   const rootClass = className ? `ao-markdown ${className}` : 'ao-markdown';
 
@@ -221,4 +224,4 @@ export function MarkdownMessage({ text, className }: MarkdownMessageProps) {
       {renderBlocks(blocks)}
     </div>
   );
-}
+});
