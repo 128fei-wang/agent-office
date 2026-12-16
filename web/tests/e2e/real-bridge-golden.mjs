@@ -619,6 +619,39 @@ async function main() {
     assert.equal(await workbenchLink.getAttribute('href'), '/workbench.html');
     assert.equal(await workbenchLink.getAttribute('title'), '打开 Workbench');
 
+    const headerLayout = await page.evaluate(() => {
+      const header = document.querySelector('[data-testid="workspace-header"]');
+      const actions = header?.querySelector('.ao-header-actions');
+      const title = header?.querySelector('.ao-header-title');
+      if (!header || !actions || !title) return null;
+      const headerRect = header.getBoundingClientRect();
+      const actionsRect = actions.getBoundingClientRect();
+      const titleRect = title.getBoundingClientRect();
+      const visibleButtons = Array.from(actions.querySelectorAll('a,button')).filter(
+        (element) => element.getClientRects().length > 0
+      );
+      return {
+        actionsWidth: Math.round(actionsRect.width),
+        actionsLeft: Math.round(actionsRect.left),
+        actionsRight: Math.round(actionsRect.right),
+        headerRight: Math.round(headerRect.right),
+        titleRight: Math.round(titleRect.right),
+        visibleButtonCount: visibleButtons.length,
+        buttonsOutside: visibleButtons.filter(
+          (element) => element.getBoundingClientRect().right > headerRect.right + 1
+        ).length
+      };
+    });
+    assert.ok(
+      headerLayout &&
+        headerLayout.actionsWidth > 0 &&
+        headerLayout.actionsRight <= headerLayout.headerRight + 1 &&
+        headerLayout.buttonsOutside === 0 &&
+        headerLayout.actionsLeft >= headerLayout.titleRight - 1 &&
+        headerLayout.visibleButtonCount >= 5,
+      `顶栏操作区布局异常（溢出/重叠）：${JSON.stringify(headerLayout)}`
+    );
+
     await waitForVisibleText(
       sidebar.locator(`.ao-run-item[data-run-id="${replyRun.id}"]`),
       '侧栏邮箱回复 Run'

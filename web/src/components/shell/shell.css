@@ -30,6 +30,7 @@
 }
 
 .ao-header-nav {
+  grid-column: 1;
   width: 32px;
   height: 32px;
   padding: 0;
@@ -45,6 +46,7 @@
 }
 
 .ao-header-title {
+  grid-column: 2;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -186,6 +188,9 @@
 }
 
 .ao-header-actions {
+  grid-column: 3;
+  justify-self: end;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: var(--ao-space-2);
