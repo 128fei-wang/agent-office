@@ -1,29 +1,5 @@
-.ao-history-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: grid;
-  place-items: center;
-  min-width: 0;
-  padding: var(--ao-space-4);
-  background: var(--ao-backdrop);
-  overflow: hidden;
-}
-
-.ao-history-card {
+.ao-modal-dialog.ao-history-card {
   width: min(860px, 100%);
-  max-width: 100%;
-  max-height: calc(100dvh - 32px);
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid var(--ao-border);
-  border-radius: var(--ao-radius-lg);
-  background: var(--ao-surface-raised);
-  color: var(--ao-text);
-  box-shadow: var(--ao-shadow-lg);
-  letter-spacing: 0;
 }
 
 .ao-history-header {
@@ -472,17 +448,14 @@
 }
 
 @media (max-width: 640px) {
-  .ao-history-overlay {
-    padding: var(--ao-space-3);
-  }
-
-  .ao-history-card {
-    max-height: calc(100dvh - 24px);
-  }
-
   .ao-history-header,
   .ao-history-body {
     padding: var(--ao-space-4);
+  }
+
+  .ao-history-close {
+    width: 44px;
+    height: 44px;
   }
 
   .ao-history-handoff-filter,
@@ -498,8 +471,28 @@
     flex: 1 1 100%;
   }
 
+  .ao-history-handoff-filter select,
+  .ao-history-query input,
+  .ao-history-search-button,
+  .ao-history-button,
+  .ao-history-readback-button,
+  .ao-history-error button {
+    min-height: 44px;
+  }
+
+  .ao-history-handoff-copy summary,
+  .ao-history-long-preview summary {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+  }
+
   .ao-history-actions {
     padding: var(--ao-space-3) var(--ao-space-4);
+  }
+
+  .ao-history-actions .ao-history-button {
+    flex: 1 1 140px;
   }
 
   .ao-history-row-head .ao-history-readback-button {

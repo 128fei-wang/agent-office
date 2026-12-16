@@ -208,7 +208,7 @@ describe('NewRunModal', () => {
     fireEvent.click(screen.getByRole('heading', { name: '新建运行' }));
     expect(onClose).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByTestId('new-run-modal'));
+    fireEvent.click(screen.getByTestId('new-run-modal-overlay'));
     expect(onClose).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
@@ -234,7 +234,7 @@ describe('NewRunModal', () => {
     expect(screen.getByRole('button', { name: '取消' })).toBeDisabled();
     expect(screen.getByLabelText('目标')).toBeDisabled();
 
-    fireEvent.click(screen.getByTestId('new-run-modal'));
+    fireEvent.click(screen.getByTestId('new-run-modal-overlay'));
     fireEvent.keyDown(document, { key: 'Escape' });
     fireEvent.submit(screen.getByTestId('new-run-form'));
     expect(onClose).not.toHaveBeenCalled();

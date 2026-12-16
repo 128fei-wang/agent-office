@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type { PermissionMode } from '../../api/types';
 import type { CreateRunInput, NewRunModalProps } from '../contracts';
+import { Modal } from '../modal/Modal';
 import './newrun.css';
 
 const EFFORT_OPTIONS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -450,27 +451,6 @@ export function NewRunModal(props: NewRunModalProps) {
   }, [open, workspaces, agents]);
 
   useEffect(() => {
-    if (!open) return;
-    const previousFocus =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    objectiveRef.current?.focus();
-    return () => {
-      if (previousFocus?.isConnected) previousFocus.focus();
-    };
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    function handleKeyDown(event: globalThis.KeyboardEvent) {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      event.preventDefault();
-      if (!creating && !pendingRef.current) onClose();
-    }
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, creating, onClose]);
-
-  useEffect(() => {
     if (open && displayedServerError?.permissionRelated) {
       permissionRef.current?.focus();
     }
@@ -508,10 +488,6 @@ export function NewRunModal(props: NewRunModalProps) {
   ]
     .filter(Boolean)
     .join(' ');
-
-  function handleOverlayClick(event: MouseEvent<HTMLDivElement>) {
-    if (event.target === event.currentTarget && !busy) onClose();
-  }
 
   function handleCoordinatorChange(id: string) {
     const nextCoordinator = agents.find((agent) => agent.id === id) || null;
@@ -658,582 +634,582 @@ export function NewRunModal(props: NewRunModalProps) {
   }
 
   return (
-    <div
-      className="ao-newrun-overlay"
-      role="dialog"
-      aria-modal="true"
-      aria-label="新建运行"
-      data-testid="new-run-modal"
-      onClick={handleOverlayClick}
+    <Modal
+      open
+      onClose={onClose}
+      label="新建运行"
+      initialFocusRef={objectiveRef}
+      busy={busy}
+      overlayClassName="ao-newrun-overlay"
+      dialogClassName="ao-newrun-card ao-modal--lg"
+      overlayTestId="new-run-modal-overlay"
+      testId="new-run-modal"
     >
-      <section className="ao-newrun-card">
-        <header className="ao-newrun-header">
-          <div>
-            <h2>新建运行</h2>
-            <p>写下目标，选好项目、协调者与 Worker，创建后立即开始协作。</p>
-          </div>
-          <button
-            type="button"
-            className="ao-newrun-close"
-            aria-label="关闭"
-            data-testid="new-run-close"
-            disabled={busy}
-            onClick={() => {
-              if (!busy) onClose();
-            }}
-          >
-            ×
-          </button>
-        </header>
-
-        <form
-          className="ao-newrun-form"
-          data-testid="new-run-form"
-          noValidate
-          onSubmit={handleSubmit}
+      <header className="ao-newrun-header">
+        <div>
+          <h2>新建运行</h2>
+          <p>写下目标，选好项目、协调者与 Worker，创建后立即开始协作。</p>
+        </div>
+        <button
+          type="button"
+          className="ao-newrun-close"
+          aria-label="关闭"
+          data-testid="new-run-close"
+          disabled={busy}
+          onClick={() => {
+            if (!busy) onClose();
+          }}
         >
-          <div className="ao-newrun-body">
-            <div className="ao-newrun-field">
-              <label htmlFor={objectiveId}>
-                目标
-                <span className="ao-newrun-required" aria-hidden="true">
-                  *
-                </span>
-              </label>
-              <textarea
-                id={objectiveId}
-                ref={objectiveRef}
-                data-testid="new-run-objective"
-                aria-label="目标"
-                rows={4}
-                maxLength={4000}
-                required
-                aria-required="true"
-                aria-invalid={Boolean(errors.objective)}
-                aria-describedby={errors.objective ? `${objectiveId}-error` : undefined}
-                placeholder="例如：修掉登录页移动端溢出并补回归测试"
-                value={form.objective}
-                disabled={busy}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setForm((previous) => ({ ...previous, objective: value }));
-                  clearError('objective');
-                  dismissServerError();
-                }}
-              />
-              {errors.objective ? (
-                <p id={`${objectiveId}-error`} className="ao-newrun-field-error" role="alert">
-                  {errors.objective}
-                </p>
-              ) : null}
-            </div>
+          ×
+        </button>
+      </header>
 
+      <form
+        className="ao-newrun-form"
+        data-testid="new-run-form"
+        noValidate
+        onSubmit={handleSubmit}
+      >
+        <div className="ao-newrun-body">
+          <div className="ao-newrun-field">
+            <label htmlFor={objectiveId}>
+              目标
+              <span className="ao-newrun-required" aria-hidden="true">
+                *
+              </span>
+            </label>
+            <textarea
+              id={objectiveId}
+              ref={objectiveRef}
+              data-testid="new-run-objective"
+              aria-label="目标"
+              rows={4}
+              maxLength={4000}
+              required
+              aria-required="true"
+              aria-invalid={Boolean(errors.objective)}
+              aria-describedby={errors.objective ? `${objectiveId}-error` : undefined}
+              placeholder="例如：修掉登录页移动端溢出并补回归测试"
+              value={form.objective}
+              disabled={busy}
+              onChange={(event) => {
+                const value = event.target.value;
+                setForm((previous) => ({ ...previous, objective: value }));
+                clearError('objective');
+                dismissServerError();
+              }}
+            />
+            {errors.objective ? (
+              <p id={`${objectiveId}-error`} className="ao-newrun-field-error" role="alert">
+                {errors.objective}
+              </p>
+            ) : null}
+          </div>
+
+          <div className="ao-newrun-field">
+            <label htmlFor={workspaceId}>
+              项目
+              <span className="ao-newrun-required" aria-hidden="true">
+                *
+              </span>
+            </label>
+            <select
+              id={workspaceId}
+              ref={workspaceRef}
+              data-testid="new-run-workspace"
+              aria-label="项目"
+              required
+              aria-required="true"
+              aria-invalid={Boolean(errors.workspaceId)}
+              aria-describedby={errors.workspaceId ? `${workspaceId}-error` : undefined}
+              value={form.workspaceId}
+              disabled={busy}
+              onChange={(event) => {
+                const value = event.target.value;
+                setForm((previous) => ({ ...previous, workspaceId: value }));
+                clearError('workspaceId');
+                dismissServerError();
+              }}
+            >
+              {props.workspaces.length ? (
+                props.workspaces.map((workspace) => (
+                  <option key={workspace.id} value={workspace.id}>
+                    {workspaceOptionLabel(workspace)}
+                  </option>
+                ))
+              ) : (
+                <option value="">还没有代码工作区</option>
+              )}
+            </select>
+            {!props.workspaces.length ? (
+              <p className="ao-newrun-hint">还没有可用的项目工作区，请先添加项目。</p>
+            ) : null}
+            {errors.workspaceId ? (
+              <p id={`${workspaceId}-error`} className="ao-newrun-field-error" role="alert">
+                {errors.workspaceId}
+              </p>
+            ) : null}
+          </div>
+
+          <div className="ao-newrun-grid">
             <div className="ao-newrun-field">
-              <label htmlFor={workspaceId}>
-                项目
+              <label htmlFor={coordinatorId}>
+                协调者
                 <span className="ao-newrun-required" aria-hidden="true">
                   *
                 </span>
               </label>
               <select
-                id={workspaceId}
-                ref={workspaceRef}
-                data-testid="new-run-workspace"
-                aria-label="项目"
+                id={coordinatorId}
+                ref={coordinatorRef}
+                data-testid="new-run-coordinator"
+                aria-label="协调者"
                 required
                 aria-required="true"
-                aria-invalid={Boolean(errors.workspaceId)}
-                aria-describedby={errors.workspaceId ? `${workspaceId}-error` : undefined}
-                value={form.workspaceId}
+                aria-invalid={Boolean(errors.coordinator)}
+                aria-describedby={errors.coordinator ? `${coordinatorId}-error` : undefined}
+                value={form.coordinatorAgentId}
                 disabled={busy}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setForm((previous) => ({ ...previous, workspaceId: value }));
-                  clearError('workspaceId');
-                  dismissServerError();
-                }}
+                onChange={(event) => handleCoordinatorChange(event.target.value)}
               >
-                {props.workspaces.length ? (
-                  props.workspaces.map((workspace) => (
-                    <option key={workspace.id} value={workspace.id}>
-                      {workspaceOptionLabel(workspace)}
+                {props.agents.length ? (
+                  props.agents.map((agent) => (
+                    <option key={agent.id} value={agent.id}>
+                      {agentOptionLabel(agent)}
                     </option>
                   ))
                 ) : (
-                  <option value="">还没有代码工作区</option>
+                  <option value="">没有可用的本机 Agent</option>
                 )}
               </select>
-              {!props.workspaces.length ? (
-                <p className="ao-newrun-hint">还没有可用的项目工作区，请先添加项目。</p>
+              {!props.agents.length ? (
+                <p className="ao-newrun-hint">未检测到可用的本机 Agent。</p>
               ) : null}
-              {errors.workspaceId ? (
-                <p id={`${workspaceId}-error`} className="ao-newrun-field-error" role="alert">
-                  {errors.workspaceId}
+              {errors.coordinator ? (
+                <p id={`${coordinatorId}-error`} className="ao-newrun-field-error" role="alert">
+                  {errors.coordinator}
                 </p>
               ) : null}
-            </div>
-
-            <div className="ao-newrun-grid">
-              <div className="ao-newrun-field">
-                <label htmlFor={coordinatorId}>
-                  协调者
-                  <span className="ao-newrun-required" aria-hidden="true">
-                    *
-                  </span>
-                </label>
-                <select
-                  id={coordinatorId}
-                  ref={coordinatorRef}
-                  data-testid="new-run-coordinator"
-                  aria-label="协调者"
-                  required
-                  aria-required="true"
-                  aria-invalid={Boolean(errors.coordinator)}
-                  aria-describedby={errors.coordinator ? `${coordinatorId}-error` : undefined}
-                  value={form.coordinatorAgentId}
-                  disabled={busy}
-                  onChange={(event) => handleCoordinatorChange(event.target.value)}
-                >
-                  {props.agents.length ? (
-                    props.agents.map((agent) => (
-                      <option key={agent.id} value={agent.id}>
-                        {agentOptionLabel(agent)}
-                      </option>
-                    ))
-                  ) : (
-                    <option value="">没有可用的本机 Agent</option>
-                  )}
-                </select>
-                {!props.agents.length ? (
-                  <p className="ao-newrun-hint">未检测到可用的本机 Agent。</p>
-                ) : null}
-                {errors.coordinator ? (
-                  <p id={`${coordinatorId}-error`} className="ao-newrun-field-error" role="alert">
-                    {errors.coordinator}
-                  </p>
-                ) : null}
-              </div>
-
-              <div className="ao-newrun-field">
-                <label htmlFor={workerId}>Worker</label>
-                <select
-                  id={workerId}
-                  data-testid="new-run-worker"
-                  aria-label="Worker"
-                  value={form.workerAgentId}
-                  disabled={busy}
-                  onChange={(event) => handleWorkerChange(event.target.value)}
-                >
-                  {props.agents.length ? (
-                    props.agents.map((agent) => (
-                      <option key={agent.id} value={agent.id}>
-                        {agentOptionLabel(agent)}
-                      </option>
-                    ))
-                  ) : (
-                    <option value="">没有可用的本机 Agent</option>
-                  )}
-                </select>
-              </div>
             </div>
 
             <div className="ao-newrun-field">
-              <label htmlFor={workerCmdId}>
-                Worker 命令
-                <span className="ao-newrun-required" aria-hidden="true">
-                  *
-                </span>
-              </label>
-              <input
-                id={workerCmdId}
-                ref={workerCmdRef}
-                type="text"
-                data-testid="new-run-worker-command"
-                aria-label="Worker 命令"
-                value={form.workerCmd}
+              <label htmlFor={workerId}>Worker</label>
+              <select
+                id={workerId}
+                data-testid="new-run-worker"
+                aria-label="Worker"
+                value={form.workerAgentId}
                 disabled={busy}
-                autoComplete="off"
-                spellCheck={false}
-                required
-                aria-required="true"
-                aria-invalid={Boolean(errors.workerCmd)}
-                aria-describedby={errors.workerCmd ? `${workerCmdId}-error` : undefined}
-                placeholder='codex exec --sandbox workspace-write "$AGENT_OFFICE_PROMPT"'
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setForm((previous) => ({ ...previous, workerCmd: value }));
-                  clearError('workerCmd');
-                  clearError('permission');
-                  dismissServerError();
-                }}
-              />
-              {errors.workerCmd ? (
-                <p id={`${workerCmdId}-error`} className="ao-newrun-field-error" role="alert">
-                  {errors.workerCmd}
-                </p>
-              ) : null}
-            </div>
-
-            <div className="ao-newrun-grid">
-              <div className="ao-newrun-field">
-                <label htmlFor={concurrencyId}>并发数</label>
-                <select
-                  id={concurrencyId}
-                  data-testid="new-run-concurrency"
-                  aria-label="并发数"
-                  value={form.concurrency}
-                  disabled={busy}
-                  onChange={(event) => {
-                    const concurrency = Number(event.target.value);
-                    setForm((previous) => ({
-                      ...previous,
-                      concurrency: CONCURRENCY_OPTIONS.includes(
-                        concurrency as (typeof CONCURRENCY_OPTIONS)[number]
-                      )
-                        ? concurrency
-                        : 2
-                    }));
-                    dismissServerError();
-                  }}
-                >
-                  {CONCURRENCY_OPTIONS.map((count) => (
-                    <option key={count} value={count}>
-                      {count}
+                onChange={(event) => handleWorkerChange(event.target.value)}
+              >
+                {props.agents.length ? (
+                  props.agents.map((agent) => (
+                    <option key={agent.id} value={agent.id}>
+                      {agentOptionLabel(agent)}
                     </option>
-                  ))}
-                </select>
-              </div>
-
-              <div
-                className={`ao-newrun-field ao-newrun-permission-field${
-                  displayedServerError?.permissionRelated ? ' is-server-error' : ''
-                }`}
-              >
-                <label htmlFor={permissionId}>权限模式</label>
-                <select
-                  id={permissionId}
-                  ref={permissionRef}
-                  data-testid="new-run-permission"
-                  aria-label="权限模式"
-                  value={permissionValue}
-                  disabled={busy || workerCannotRun}
-                  aria-invalid={permissionAriaInvalid}
-                  aria-describedby={permissionDescribedBy}
-                  onChange={(event) => {
-                    const permissionMode = event.target.value as PermissionMode;
-                    if (!ALL_PERMISSION_MODES.includes(permissionMode)) return;
-                    if (workerModes !== null && !workerModes.includes(permissionMode)) return;
-                    setForm((previous) => ({ ...previous, permissionMode }));
-                    setPermissionNotice('');
-                    clearError('permission');
-                    dismissServerError();
-                  }}
-                >
-                  {workerCannotRun ? <option value="">未声明可用权限模式</option> : null}
-                  {PERMISSION_OPTIONS.map((option) => {
-                    const unsupported = workerModes !== null && !workerModes.includes(option.value);
-                    const label = unsupported ? `${option.label}（该 Agent 不支持）` : option.label;
-                    return (
-                      <option
-                        key={option.value}
-                        value={option.value}
-                        disabled={unsupported}
-                        aria-disabled={unsupported || undefined}
-                        title={
-                          unsupported
-                            ? `Worker ${agentDisplayName(workerAgent)} 不支持此模式；可选：${permissionModeList(
-                                workerModes || []
-                              )}`
-                            : undefined
-                        }
-                      >
-                        {label}
-                      </option>
-                    );
-                  })}
-                </select>
-                <p id={`${permissionId}-hint`} className="ao-newrun-hint">
-                  {permissionDescription}
-                </p>
-                {uniquePermissionMessages.length ? (
-                  <div
-                    id={permissionCapabilityId}
-                    className="ao-newrun-capability"
-                    role="status"
-                    aria-live="polite"
-                  >
-                    {uniquePermissionMessages.map((message) => (
-                      <p key={message}>{message}</p>
-                    ))}
-                  </div>
-                ) : null}
-                {errors.permission ? (
-                  <p id={`${permissionId}-error`} className="ao-newrun-field-error" role="alert">
-                    {errors.permission}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-
-            <div className="ao-newrun-grid">
-              <div className="ao-newrun-field">
-                <label htmlFor={testCommandId}>测试命令（可选）</label>
-                <input
-                  id={testCommandId}
-                  type="text"
-                  data-testid="new-run-test-command"
-                  aria-label="测试命令（可选）"
-                  value={form.testCommand}
-                  disabled={busy}
-                  autoComplete="off"
-                  placeholder="python3 -m unittest"
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    setForm((previous) => ({ ...previous, testCommand: value }));
-                    dismissServerError();
-                  }}
-                />
-              </div>
-
-              <div className="ao-newrun-field">
-                <label htmlFor={allowedPathsId}>允许路径（可选）</label>
-                <input
-                  id={allowedPathsId}
-                  type="text"
-                  data-testid="new-run-allowed-paths"
-                  aria-label="允许路径（可选）"
-                  value={form.allowedPathsText}
-                  disabled={busy}
-                  autoComplete="off"
-                  placeholder="src/**, tests/**"
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    setForm((previous) => ({ ...previous, allowedPathsText: value }));
-                    dismissServerError();
-                  }}
-                />
-              </div>
-            </div>
-
-            <div className="ao-newrun-advanced">
-              <button
-                type="button"
-                className="ao-newrun-advanced-toggle"
-                aria-expanded={advancedOpen}
-                aria-controls={advancedId}
-                data-testid="new-run-advanced-toggle"
-                disabled={busy}
-                onClick={() => setAdvancedOpen((open) => !open)}
-              >
-                <span>高级 / 路由设置</span>
-                <span className="ao-newrun-advanced-state">
-                  {advancedOpen ? '收起' : '可选 · 展开'}
-                </span>
-              </button>
-
-              <div
-                id={advancedId}
-                className="ao-newrun-advanced-panel"
-                data-testid="new-run-advanced-panel"
-                hidden={!advancedOpen}
-              >
-                <p className="ao-newrun-hint">
-                  留空沿用命令默认；填写的 Provider、模型与 Effort
-                  会原样交给服务端，不会被静默丢弃。
-                </p>
-
-                <fieldset className="ao-newrun-route-group">
-                  <legend>协调者路由</legend>
-                  <div className="ao-newrun-route-grid">
-                    <label className="ao-newrun-field">
-                      <span>协调者 Provider</span>
-                      <select
-                        aria-label="协调者 Provider"
-                        data-testid="new-run-coordinator-provider"
-                        value={form.coordinatorProviderId}
-                        disabled={busy}
-                        onChange={(event) => {
-                          const value = event.target.value;
-                          setForm((previous) => ({
-                            ...previous,
-                            coordinatorProviderId: value
-                          }));
-                          dismissServerError();
-                        }}
-                      >
-                        <option value="">不改（沿用命令默认）</option>
-                        {props.providers.map((provider) => (
-                          <option key={provider.id} value={provider.id}>
-                            {providerOptionLabel(provider)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="ao-newrun-field">
-                      <span>协调者模型</span>
-                      <input
-                        type="text"
-                        aria-label="协调者模型"
-                        data-testid="new-run-coordinator-model"
-                        value={form.coordinatorModel}
-                        maxLength={200}
-                        disabled={busy}
-                        autoComplete="off"
-                        spellCheck={false}
-                        placeholder="沿用命令默认"
-                        onChange={(event) => {
-                          const value = event.target.value;
-                          setForm((previous) => ({
-                            ...previous,
-                            coordinatorModel: value
-                          }));
-                          dismissServerError();
-                        }}
-                      />
-                    </label>
-                    <label className="ao-newrun-field">
-                      <span>协调者 Effort</span>
-                      <select
-                        aria-label="协调者 Effort"
-                        data-testid="new-run-coordinator-effort"
-                        value={form.coordinatorEffort}
-                        disabled={busy}
-                        onChange={(event) => {
-                          const value = event.target.value;
-                          setForm((previous) => ({
-                            ...previous,
-                            coordinatorEffort: value
-                          }));
-                          dismissServerError();
-                        }}
-                      >
-                        <option value="">默认</option>
-                        {EFFORT_OPTIONS.map((option) => (
-                          <option key={option} value={option}>
-                            {option}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                </fieldset>
-
-                <fieldset className="ao-newrun-route-group">
-                  <legend>Worker 路由</legend>
-                  <div className="ao-newrun-route-grid">
-                    <label className="ao-newrun-field">
-                      <span>Worker Provider</span>
-                      <select
-                        aria-label="Worker Provider"
-                        data-testid="new-run-worker-provider"
-                        value={form.providerId}
-                        disabled={busy}
-                        onChange={(event) => {
-                          const value = event.target.value;
-                          setForm((previous) => ({ ...previous, providerId: value }));
-                          dismissServerError();
-                        }}
-                      >
-                        <option value="">不改（沿用命令默认）</option>
-                        {props.providers.map((provider) => (
-                          <option key={provider.id} value={provider.id}>
-                            {providerOptionLabel(provider)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="ao-newrun-field">
-                      <span>Worker 模型</span>
-                      <input
-                        type="text"
-                        aria-label="Worker 模型"
-                        data-testid="new-run-worker-model"
-                        value={form.model}
-                        maxLength={200}
-                        disabled={busy}
-                        autoComplete="off"
-                        spellCheck={false}
-                        placeholder="沿用命令默认"
-                        onChange={(event) => {
-                          const value = event.target.value;
-                          setForm((previous) => ({ ...previous, model: value }));
-                          dismissServerError();
-                        }}
-                      />
-                    </label>
-                    <label className="ao-newrun-field">
-                      <span>Worker Effort</span>
-                      <select
-                        aria-label="Worker Effort"
-                        data-testid="new-run-worker-effort"
-                        value={form.effort}
-                        disabled={busy}
-                        onChange={(event) => {
-                          const value = event.target.value;
-                          setForm((previous) => ({ ...previous, effort: value }));
-                          dismissServerError();
-                        }}
-                      >
-                        <option value="">默认</option>
-                        {EFFORT_OPTIONS.map((option) => (
-                          <option key={option} value={option}>
-                            {option}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                </fieldset>
-              </div>
+                  ))
+                ) : (
+                  <option value="">没有可用的本机 Agent</option>
+                )}
+              </select>
             </div>
           </div>
 
-          <footer className="ao-newrun-footer">
-            {displayedServerError ? (
-              <p
-                id={serverErrorId}
-                className="ao-newrun-feedback"
-                role="alert"
-                data-testid="new-run-error"
-              >
-                {displayedServerError.message}
+          <div className="ao-newrun-field">
+            <label htmlFor={workerCmdId}>
+              Worker 命令
+              <span className="ao-newrun-required" aria-hidden="true">
+                *
+              </span>
+            </label>
+            <input
+              id={workerCmdId}
+              ref={workerCmdRef}
+              type="text"
+              data-testid="new-run-worker-command"
+              aria-label="Worker 命令"
+              value={form.workerCmd}
+              disabled={busy}
+              autoComplete="off"
+              spellCheck={false}
+              required
+              aria-required="true"
+              aria-invalid={Boolean(errors.workerCmd)}
+              aria-describedby={errors.workerCmd ? `${workerCmdId}-error` : undefined}
+              placeholder='codex exec --sandbox workspace-write "$AGENT_OFFICE_PROMPT"'
+              onChange={(event) => {
+                const value = event.target.value;
+                setForm((previous) => ({ ...previous, workerCmd: value }));
+                clearError('workerCmd');
+                clearError('permission');
+                dismissServerError();
+              }}
+            />
+            {errors.workerCmd ? (
+              <p id={`${workerCmdId}-error`} className="ao-newrun-field-error" role="alert">
+                {errors.workerCmd}
               </p>
             ) : null}
-            <div className="ao-newrun-actions">
-              <button
-                type="button"
-                className="ao-newrun-button ao-newrun-button-secondary"
-                data-testid="new-run-cancel"
+          </div>
+
+          <div className="ao-newrun-grid">
+            <div className="ao-newrun-field">
+              <label htmlFor={concurrencyId}>并发数</label>
+              <select
+                id={concurrencyId}
+                data-testid="new-run-concurrency"
+                aria-label="并发数"
+                value={form.concurrency}
                 disabled={busy}
-                onClick={() => {
-                  if (!busy) onClose();
+                onChange={(event) => {
+                  const concurrency = Number(event.target.value);
+                  setForm((previous) => ({
+                    ...previous,
+                    concurrency: CONCURRENCY_OPTIONS.includes(
+                      concurrency as (typeof CONCURRENCY_OPTIONS)[number]
+                    )
+                      ? concurrency
+                      : 2
+                  }));
+                  dismissServerError();
                 }}
               >
-                取消
-              </button>
-              <button
-                type="submit"
-                className="ao-newrun-button ao-newrun-button-primary"
-                data-testid="new-run-submit"
-                aria-busy={busy || undefined}
-                aria-describedby={
-                  workerCannotRun && uniquePermissionMessages.length
-                    ? permissionCapabilityId
-                    : undefined
-                }
-                disabled={busy || workerCannotRun}
-                title={
-                  workerCannotRun
-                    ? '当前 Worker Agent 未声明任何可用权限模式，无法创建运行。'
-                    : undefined
-                }
-              >
-                {busy ? '创建中…' : '创建运行'}
-              </button>
+                {CONCURRENCY_OPTIONS.map((count) => (
+                  <option key={count} value={count}>
+                    {count}
+                  </option>
+                ))}
+              </select>
             </div>
-          </footer>
-        </form>
-      </section>
-    </div>
+
+            <div
+              className={`ao-newrun-field ao-newrun-permission-field${
+                displayedServerError?.permissionRelated ? ' is-server-error' : ''
+              }`}
+            >
+              <label htmlFor={permissionId}>权限模式</label>
+              <select
+                id={permissionId}
+                ref={permissionRef}
+                data-testid="new-run-permission"
+                aria-label="权限模式"
+                value={permissionValue}
+                disabled={busy || workerCannotRun}
+                aria-invalid={permissionAriaInvalid}
+                aria-describedby={permissionDescribedBy}
+                onChange={(event) => {
+                  const permissionMode = event.target.value as PermissionMode;
+                  if (!ALL_PERMISSION_MODES.includes(permissionMode)) return;
+                  if (workerModes !== null && !workerModes.includes(permissionMode)) return;
+                  setForm((previous) => ({ ...previous, permissionMode }));
+                  setPermissionNotice('');
+                  clearError('permission');
+                  dismissServerError();
+                }}
+              >
+                {workerCannotRun ? <option value="">未声明可用权限模式</option> : null}
+                {PERMISSION_OPTIONS.map((option) => {
+                  const unsupported = workerModes !== null && !workerModes.includes(option.value);
+                  const label = unsupported ? `${option.label}（该 Agent 不支持）` : option.label;
+                  return (
+                    <option
+                      key={option.value}
+                      value={option.value}
+                      disabled={unsupported}
+                      aria-disabled={unsupported || undefined}
+                      title={
+                        unsupported
+                          ? `Worker ${agentDisplayName(workerAgent)} 不支持此模式；可选：${permissionModeList(
+                              workerModes || []
+                            )}`
+                          : undefined
+                      }
+                    >
+                      {label}
+                    </option>
+                  );
+                })}
+              </select>
+              <p id={`${permissionId}-hint`} className="ao-newrun-hint">
+                {permissionDescription}
+              </p>
+              {uniquePermissionMessages.length ? (
+                <div
+                  id={permissionCapabilityId}
+                  className="ao-newrun-capability"
+                  role="status"
+                  aria-live="polite"
+                >
+                  {uniquePermissionMessages.map((message) => (
+                    <p key={message}>{message}</p>
+                  ))}
+                </div>
+              ) : null}
+              {errors.permission ? (
+                <p id={`${permissionId}-error`} className="ao-newrun-field-error" role="alert">
+                  {errors.permission}
+                </p>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="ao-newrun-grid">
+            <div className="ao-newrun-field">
+              <label htmlFor={testCommandId}>测试命令（可选）</label>
+              <input
+                id={testCommandId}
+                type="text"
+                data-testid="new-run-test-command"
+                aria-label="测试命令（可选）"
+                value={form.testCommand}
+                disabled={busy}
+                autoComplete="off"
+                placeholder="python3 -m unittest"
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setForm((previous) => ({ ...previous, testCommand: value }));
+                  dismissServerError();
+                }}
+              />
+            </div>
+
+            <div className="ao-newrun-field">
+              <label htmlFor={allowedPathsId}>允许路径（可选）</label>
+              <input
+                id={allowedPathsId}
+                type="text"
+                data-testid="new-run-allowed-paths"
+                aria-label="允许路径（可选）"
+                value={form.allowedPathsText}
+                disabled={busy}
+                autoComplete="off"
+                placeholder="src/**, tests/**"
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setForm((previous) => ({ ...previous, allowedPathsText: value }));
+                  dismissServerError();
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="ao-newrun-advanced">
+            <button
+              type="button"
+              className="ao-newrun-advanced-toggle"
+              aria-expanded={advancedOpen}
+              aria-controls={advancedId}
+              data-testid="new-run-advanced-toggle"
+              disabled={busy}
+              onClick={() => setAdvancedOpen((open) => !open)}
+            >
+              <span>高级 / 路由设置</span>
+              <span className="ao-newrun-advanced-state">
+                {advancedOpen ? '收起' : '可选 · 展开'}
+              </span>
+            </button>
+
+            <div
+              id={advancedId}
+              className="ao-newrun-advanced-panel"
+              data-testid="new-run-advanced-panel"
+              hidden={!advancedOpen}
+            >
+              <p className="ao-newrun-hint">
+                留空沿用命令默认；填写的 Provider、模型与 Effort 会原样交给服务端，不会被静默丢弃。
+              </p>
+
+              <fieldset className="ao-newrun-route-group">
+                <legend>协调者路由</legend>
+                <div className="ao-newrun-route-grid">
+                  <label className="ao-newrun-field">
+                    <span>协调者 Provider</span>
+                    <select
+                      aria-label="协调者 Provider"
+                      data-testid="new-run-coordinator-provider"
+                      value={form.coordinatorProviderId}
+                      disabled={busy}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setForm((previous) => ({
+                          ...previous,
+                          coordinatorProviderId: value
+                        }));
+                        dismissServerError();
+                      }}
+                    >
+                      <option value="">不改（沿用命令默认）</option>
+                      {props.providers.map((provider) => (
+                        <option key={provider.id} value={provider.id}>
+                          {providerOptionLabel(provider)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="ao-newrun-field">
+                    <span>协调者模型</span>
+                    <input
+                      type="text"
+                      aria-label="协调者模型"
+                      data-testid="new-run-coordinator-model"
+                      value={form.coordinatorModel}
+                      maxLength={200}
+                      disabled={busy}
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder="沿用命令默认"
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setForm((previous) => ({
+                          ...previous,
+                          coordinatorModel: value
+                        }));
+                        dismissServerError();
+                      }}
+                    />
+                  </label>
+                  <label className="ao-newrun-field">
+                    <span>协调者 Effort</span>
+                    <select
+                      aria-label="协调者 Effort"
+                      data-testid="new-run-coordinator-effort"
+                      value={form.coordinatorEffort}
+                      disabled={busy}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setForm((previous) => ({
+                          ...previous,
+                          coordinatorEffort: value
+                        }));
+                        dismissServerError();
+                      }}
+                    >
+                      <option value="">默认</option>
+                      {EFFORT_OPTIONS.map((option) => (
+                        <option key={option} value={option}>
+                          {option}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </fieldset>
+
+              <fieldset className="ao-newrun-route-group">
+                <legend>Worker 路由</legend>
+                <div className="ao-newrun-route-grid">
+                  <label className="ao-newrun-field">
+                    <span>Worker Provider</span>
+                    <select
+                      aria-label="Worker Provider"
+                      data-testid="new-run-worker-provider"
+                      value={form.providerId}
+                      disabled={busy}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setForm((previous) => ({ ...previous, providerId: value }));
+                        dismissServerError();
+                      }}
+                    >
+                      <option value="">不改（沿用命令默认）</option>
+                      {props.providers.map((provider) => (
+                        <option key={provider.id} value={provider.id}>
+                          {providerOptionLabel(provider)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="ao-newrun-field">
+                    <span>Worker 模型</span>
+                    <input
+                      type="text"
+                      aria-label="Worker 模型"
+                      data-testid="new-run-worker-model"
+                      value={form.model}
+                      maxLength={200}
+                      disabled={busy}
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder="沿用命令默认"
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setForm((previous) => ({ ...previous, model: value }));
+                        dismissServerError();
+                      }}
+                    />
+                  </label>
+                  <label className="ao-newrun-field">
+                    <span>Worker Effort</span>
+                    <select
+                      aria-label="Worker Effort"
+                      data-testid="new-run-worker-effort"
+                      value={form.effort}
+                      disabled={busy}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setForm((previous) => ({ ...previous, effort: value }));
+                        dismissServerError();
+                      }}
+                    >
+                      <option value="">默认</option>
+                      {EFFORT_OPTIONS.map((option) => (
+                        <option key={option} value={option}>
+                          {option}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </fieldset>
+            </div>
+          </div>
+        </div>
+
+        <footer className="ao-newrun-footer">
+          {displayedServerError ? (
+            <p
+              id={serverErrorId}
+              className="ao-newrun-feedback"
+              role="alert"
+              data-testid="new-run-error"
+            >
+              {displayedServerError.message}
+            </p>
+          ) : null}
+          <div className="ao-newrun-actions">
+            <button
+              type="button"
+              className="ao-newrun-button ao-newrun-button-secondary"
+              data-testid="new-run-cancel"
+              disabled={busy}
+              onClick={() => {
+                if (!busy) onClose();
+              }}
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              className="ao-newrun-button ao-newrun-button-primary"
+              data-testid="new-run-submit"
+              aria-busy={busy || undefined}
+              aria-describedby={
+                workerCannotRun && uniquePermissionMessages.length
+                  ? permissionCapabilityId
+                  : undefined
+              }
+              disabled={busy || workerCannotRun}
+              title={
+                workerCannotRun
+                  ? '当前 Worker Agent 未声明任何可用权限模式，无法创建运行。'
+                  : undefined
+              }
+            >
+              {busy ? '创建中…' : '创建运行'}
+            </button>
+          </div>
+        </footer>
+      </form>
+    </Modal>
   );
 }

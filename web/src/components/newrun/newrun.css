@@ -1,29 +1,5 @@
-.ao-newrun-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: grid;
-  place-items: center;
-  min-width: 0;
-  padding: var(--ao-space-4);
-  background: var(--ao-backdrop);
-  overflow: hidden;
-}
-
-.ao-newrun-card {
-  display: flex;
-  flex-direction: column;
+.ao-modal-dialog.ao-newrun-card {
   width: min(760px, 100%);
-  max-width: 100%;
-  max-height: calc(100dvh - 32px);
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--ao-border);
-  border-radius: var(--ao-radius-lg);
-  background: var(--ao-surface-raised);
-  color: var(--ao-text);
-  box-shadow: var(--ao-shadow-lg);
-  letter-spacing: 0;
 }
 
 .ao-newrun-header {
@@ -44,6 +20,7 @@
   margin: 0;
   font-size: var(--ao-text-xl);
   line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 .ao-newrun-header p {
@@ -51,6 +28,7 @@
   color: var(--ao-muted);
   font-size: var(--ao-text-sm);
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .ao-newrun-close {
@@ -338,19 +316,24 @@
 }
 
 @media (max-width: 640px) {
-  .ao-newrun-overlay {
+  .ao-modal-overlay.ao-newrun-overlay {
     align-items: end;
-    padding: var(--ao-space-2);
+    padding: var(--ao-space-3);
   }
 
-  .ao-newrun-card {
+  .ao-modal-dialog.ao-newrun-card {
     width: 100%;
-    max-height: calc(100dvh - 16px);
+    max-height: calc(100dvh - 24px);
     border-radius: var(--ao-radius-md);
   }
 
   .ao-newrun-header {
     padding: var(--ao-space-4);
+  }
+
+  .ao-newrun-close {
+    width: 44px;
+    height: 44px;
   }
 
   .ao-newrun-body {
@@ -375,5 +358,14 @@
   .ao-newrun-button {
     width: 100%;
     min-width: 0;
+    min-height: 44px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ao-newrun-advanced-toggle,
+  .ao-newrun-field input,
+  .ao-newrun-field select {
+    min-height: 44px;
   }
 }

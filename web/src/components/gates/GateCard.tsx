@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { errorMessage, formatTime } from '../../utils/format';
 import type { GateCardProps } from '../contracts';
 import './gates.css';
@@ -51,6 +51,13 @@ export function GateCard({
   const [pendingResolution, setPendingResolution] = useState('');
   const [submittedResolution, setSubmittedResolution] = useState('');
   const inFlightRef = useRef(false);
+  const cardRef = useRef<HTMLElement>(null);
+  const draftInputRef = useRef<HTMLInputElement>(null);
+  const confirmButtonRef = useRef<HTMLButtonElement>(null);
+  const pendingTriggerRef = useRef<HTMLElement | null>(null);
+  const restorePendingFocusRef = useRef(false);
+  const wasPendingPushRef = useRef(false);
+  const wasBusyRef = useRef(false);
 
   const busy = Boolean(externalBusy || localBusy);
   const submitted = !resolved && Boolean(submittedResolution);
@@ -59,6 +66,34 @@ export function GateCard({
   const visibleError = localError || externalError;
   const pendingPush = kind === 'push' && Boolean(pendingResolution);
   const formLocked = busy || pendingPush || !interactive;
+
+  useEffect(() => {
+    const wasPendingPush = wasPendingPushRef.current;
+    const wasBusy = wasBusyRef.current;
+    wasPendingPushRef.current = pendingPush;
+    wasBusyRef.current = busy;
+
+    if (pendingPush && !wasPendingPush) {
+      confirmButtonRef.current?.focus();
+      return;
+    }
+
+    if (!pendingPush && wasPendingPush) {
+      if (restorePendingFocusRef.current) {
+        const trigger = pendingTriggerRef.current;
+        if (trigger?.isConnected) trigger.focus();
+        // 提交成功后原触发按钮已卸载，由卡片接管焦点而不是落到 body。
+        else cardRef.current?.focus();
+      }
+      restorePendingFocusRef.current = false;
+      pendingTriggerRef.current = null;
+      return;
+    }
+
+    if (pendingPush && wasBusy && !busy) {
+      confirmButtonRef.current?.focus();
+    }
+  }, [pendingPush, busy]);
 
   async function resolveGate(resolution: string): Promise<void> {
     const answer = resolution.trim();
@@ -69,6 +104,7 @@ export function GateCard({
     try {
       await Promise.resolve().then(() => onResolve(gate.id, answer));
       setSubmittedResolution(answer);
+      if (kind === 'push') restorePendingFocusRef.current = true;
       setPendingResolution('');
       setDraft('');
     } catch (err) {
@@ -79,11 +115,18 @@ export function GateCard({
     }
   }
 
-  function chooseResolution(resolution: string): void {
+  function chooseResolution(resolution: string, trigger?: HTMLElement | null): void {
     const answer = resolution.trim();
     if (!answer || busy || !interactive || pendingPush) return;
     setLocalError('');
     if (kind === 'push') {
+      const activeElement =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      pendingTriggerRef.current =
+        trigger ||
+        (activeElement && cardRef.current?.contains(activeElement) ? activeElement : null) ||
+        draftInputRef.current;
+      restorePendingFocusRef.current = false;
       setPendingResolution(answer);
       return;
     }
@@ -92,15 +135,27 @@ export function GateCard({
 
   function submitCustom(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
-    chooseResolution(draft);
+    const activeElement =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    chooseResolution(
+      draft,
+      activeElement && cardRef.current?.contains(activeElement)
+        ? activeElement
+        : draftInputRef.current
+    );
+  }
+
+  function cancelPendingPush(): void {
+    restorePendingFocusRef.current = true;
+    setPendingResolution('');
+    setLocalError('');
   }
 
   function handleCardKeyDown(event: KeyboardEvent<HTMLElement>): void {
     if (event.key === 'Escape' && pendingPush && !busy) {
       event.preventDefault();
       event.stopPropagation();
-      setPendingResolution('');
-      setLocalError('');
+      cancelPendingPush();
     }
   }
 
@@ -111,6 +166,7 @@ export function GateCard({
 
   return (
     <section
+      ref={cardRef}
       className={`ao-gate-card is-kind-${kind} ${completed ? 'is-resolved' : 'is-open'}`}
       data-testid="gate-card"
       data-gate-id={gate.id}
@@ -119,6 +175,7 @@ export function GateCard({
       role="group"
       aria-label={`${kindLabel} Gate`}
       aria-busy={busy ? true : undefined}
+      tabIndex={-1}
       onKeyDown={handleCardKeyDown}
     >
       <header className="ao-gate-head">
@@ -168,7 +225,7 @@ export function GateCard({
                   type="button"
                   className="ao-gate-option"
                   disabled={busy || pendingPush}
-                  onClick={() => chooseResolution(option)}
+                  onClick={(event) => chooseResolution(option, event.currentTarget)}
                 >
                   {option}
                 </button>
@@ -178,6 +235,7 @@ export function GateCard({
 
           <form className="ao-gate-custom" onSubmit={submitCustom}>
             <input
+              ref={draftInputRef}
               type="text"
               value={draft}
               onChange={(event) => {
@@ -187,7 +245,7 @@ export function GateCard({
               onKeyDown={(event) => {
                 if (event.key === 'Enter') {
                   event.preventDefault();
-                  chooseResolution(draft);
+                  chooseResolution(draft, event.currentTarget);
                 }
               }}
               disabled={formLocked}
@@ -213,14 +271,12 @@ export function GateCard({
                   type="button"
                   className="ao-gate-cancel"
                   disabled={busy}
-                  onClick={() => {
-                    setPendingResolution('');
-                    setLocalError('');
-                  }}
+                  onClick={cancelPendingPush}
                 >
                   取消
                 </button>
                 <button
+                  ref={confirmButtonRef}
                   type="button"
                   className="ao-gate-confirm-button"
                   disabled={busy}

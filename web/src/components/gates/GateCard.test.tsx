@@ -106,6 +106,38 @@ describe('GateCard', () => {
     expect(onResolve).toHaveBeenCalledWith('push-1', '批准');
   });
 
+  it('moves focus into the push confirmation and restores it after cancel or completion', async () => {
+    const onResolve = vi.fn().mockResolvedValue(undefined);
+    render(
+      <GateCard
+        gate={makeGate({
+          id: 'push-focus',
+          kind: 'push',
+          question: '确认推送到 origin/main？',
+          options: ['批准']
+        })}
+        onResolve={onResolve}
+      />
+    );
+
+    const approve = screen.getByRole('button', { name: '批准' });
+    fireEvent.click(approve);
+    const confirm = screen.getByRole('button', { name: '确认批准 push gate' });
+    await waitFor(() => expect(confirm).toHaveFocus());
+
+    fireEvent.keyDown(confirm, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(approve).toHaveFocus());
+    expect(screen.queryByRole('group', { name: '确认推送 Gate 决定' })).not.toBeInTheDocument();
+
+    fireEvent.click(approve);
+    const confirmAgain = screen.getByRole('button', { name: '确认批准 push gate' });
+    await waitFor(() => expect(confirmAgain).toHaveFocus());
+    fireEvent.click(confirmAgain);
+
+    expect(await screen.findByText('已提交结果')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('gate-card')).toHaveFocus());
+  });
+
   it('shows processing state, recovers from rejection, and allows retry without losing pending state', async () => {
     let rejectFirst!: (reason?: unknown) => void;
     const firstAttempt = new Promise<void>((_, reject) => {
