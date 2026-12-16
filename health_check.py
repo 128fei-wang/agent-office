@@ -13,8 +13,10 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import stat
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -30,11 +32,38 @@ except Exception:  # local capability detection is optional
 REPORT_VERSION = "1"
 MAX_JSON_BYTES = 64 * 1024 * 1024
 MAX_SCAN_BYTES = 5 * 1024 * 1024
+MAX_BRIDGE_STATE_BYTES = 50 * 1024 * 1024
+MAX_REMOTE_HOSTS_BYTES = 50 * 1024 * 1024
+MAX_EVIDENCE_JSON_BYTES = 50 * 1024 * 1024
+MAX_SQLITE_BYTES = 200 * 1024 * 1024
+SQLITE_COPY_CHUNK_BYTES = 1024 * 1024
+SQLITE_BUSY_TIMEOUT_MS = 5000
+SQLITE_CHECK_TIMEOUT_SECONDS = 10.0
 MAX_ISSUES = 100
 GIT_TIMEOUT_SECONDS = 3.0
 AGENT_VERSION_TIMEOUT_SECONDS = 2.5
 NETWORK_TIMEOUT_SECONDS = 3.0
 BRIDGE_TIMEOUT_SECONDS = 3.0
+
+SQLITE_DB_FILENAME = "agent-office.db"
+SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+SQLITE_JOURNAL_MODES = (
+    "delete", "truncate", "persist", "memory", "wal", "off",
+)
+REMOTE_HOST_FIELD_SHAPES = {
+    "version": "integer",
+    "server": "object",
+    "pairingCodes": "array",
+    "devices": "array",
+    "sessions": "array",
+    "hosts": "array",
+    "pendingPairings": "array",
+    "projectSetups": "object",
+    "relayJobs": "object",
+}
+JSON_TYPE_KEYS = (
+    "object", "array", "string", "number", "boolean", "null",
+)
 
 RUN_STATUSES = ("ready", "running", "paused", "done")
 TASK_STATUSES = (
@@ -118,10 +147,16 @@ _BROWSER_COUNT_KEYS = (
 _BROWSER_DETAIL_INT_KEYS = (
     "count", "availableCount", "usableKeyCount", "placeholderKeyCount",
     "scannedFiles", "skippedFiles", "secretCount", "orphanCount",
+    "sizeBytes", "sidecarCount", "tableCount", "rowCount", "keyCount",
+    "shapeIssueCount", "totalBytes", "presentCount", "jsonValidCount",
+    "missingCount", "invalidFileCount",
 )
 _BROWSER_DETAIL_MODE_KEYS = (
     "mode", "fileMode", "directoryMode", "stateDirMode",
 )
+_BROWSER_JSON_TYPE_KEYS = JSON_TYPE_KEYS
+_BROWSER_QUICK_CHECK_VALUES = ("ok", "failed", "skipped")
+_BROWSER_JOURNAL_MODES = SQLITE_JOURNAL_MODES + ("unknown",)
 _BROWSER_PATH_STOP = r"\r\n\"'<>|,;()，。；：！？（）【】、《》、"
 _BROWSER_QUOTED_PATH_RE = re.compile(
     r"""(?i)(["'])(?:(?:[a-z]:[\\/])|"""
@@ -266,33 +301,66 @@ def _provider_entries(raw):
     return raw, ""
 
 
-def _load_json_file(path, *, max_bytes=MAX_JSON_BYTES):
-    """Read JSON once; return (state, data, error_message)."""
+def _load_json_file_detailed(path, *, max_bytes=MAX_JSON_BYTES):
+    """Read bounded JSON once.
+
+    Return ``(status, data, error_message, size_bytes)`` where status is one
+    of ``ok``, ``missing``, ``oversized`` or ``error``.  File contents are
+    never echoed in error messages.
+    """
     try:
         info = path.stat()
     except FileNotFoundError:
-        return "missing", None, ""
+        return "missing", None, "", 0
     except OSError as exc:
         return "error", None, "无法读取 %s：%s" % (
-            path.name, type(exc).__name__)
+            path.name, type(exc).__name__), 0
+    size = max(0, int(info.st_size))
+    if not stat.S_ISREG(info.st_mode):
+        return "error", None, "%s 不是普通文件" % path.name, size
     if info.st_size > max_bytes:
-        return "error", None, "%s 超过安全读取上限（%d bytes）" % (
-            path.name, max_bytes)
+        return (
+            "oversized", None,
+            "%s 超过安全读取上限（%d bytes）" % (path.name, max_bytes),
+            size,
+        )
     try:
-        raw = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        return "error", None, "%s 不是有效 UTF-8 文本" % path.name
+        with path.open("rb") as handle:
+            raw_bytes = handle.read(max_bytes + 1)
     except OSError as exc:
         return "error", None, "无法读取 %s：%s" % (
-            path.name, type(exc).__name__)
+            path.name, type(exc).__name__), size
+    if len(raw_bytes) > max_bytes:
+        return (
+            "oversized", None,
+            "%s 超过安全读取上限（%d bytes）" % (path.name, max_bytes),
+            size,
+        )
     try:
-        return "ok", json.loads(raw), ""
+        raw = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return "error", None, "%s 不是有效 UTF-8 文本" % path.name, size
+    try:
+        return "ok", json.loads(raw), "", size
     except json.JSONDecodeError as exc:
-        return "error", None, "%s 第 %d 行第 %d 列 JSON 解析失败：%s" % (
-            path.name, exc.lineno, exc.colno, exc.msg)
+        return (
+            "error", None,
+            "%s 第 %d 行第 %d 列 JSON 解析失败：%s"
+            % (path.name, exc.lineno, exc.colno, exc.msg),
+            size,
+        )
     except (TypeError, ValueError, RecursionError) as exc:
         return "error", None, "%s JSON 解析失败：%s" % (
-            path.name, type(exc).__name__)
+            path.name, type(exc).__name__), size
+
+
+def _load_json_file(path, *, max_bytes=MAX_JSON_BYTES):
+    """Read JSON once; return (state, data, error_message)."""
+    status, data, error, _size = _load_json_file_detailed(
+        path, max_bytes=max_bytes)
+    if status == "oversized":
+        return "error", None, error
+    return status, data, error
 
 
 def _resolve_providers_path(state_dir, home_dir):
@@ -528,6 +596,25 @@ def _browser_mode(value):
     return ""
 
 
+def _browser_timestamp(value):
+    if not isinstance(value, str):
+        return ""
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value):
+        return value
+    return ""
+
+
+def _browser_json_type_counts(value):
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    for key in _BROWSER_JSON_TYPE_KEYS:
+        item = _browser_nonnegative_int(value.get(key))
+        if item is not None:
+            result[key] = item
+    return result
+
+
 def _browser_provider_rows(value, text_limit, secrets):
     if not isinstance(value, list):
         return None
@@ -612,9 +699,24 @@ def _browser_details(value, text_limit, secrets):
         item = _browser_mode(value.get(key))
         if item:
             out[key] = item
-    for key in ("ok", "available"):
+    for key in ("ok", "available", "oversized"):
         if isinstance(value.get(key), bool):
             out[key] = value[key]
+    quick_check = value.get("quickCheck")
+    if (isinstance(quick_check, str) and
+            quick_check in _BROWSER_QUICK_CHECK_VALUES):
+        out["quickCheck"] = quick_check
+    journal_mode = value.get("journalMode")
+    if (isinstance(journal_mode, str) and
+            journal_mode in _BROWSER_JOURNAL_MODES):
+        out["journalMode"] = journal_mode
+    top_level_types = _browser_json_type_counts(
+        value.get("topLevelTypes"))
+    if top_level_types:
+        out["topLevelTypes"] = top_level_types
+    latest_at = _browser_timestamp(value.get("latestAt"))
+    if latest_at:
+        out["latestAt"] = latest_at
     summary = _browser_scrub_text(
         value.get("summary"), min(text_limit, 200), secrets)
     if summary:
@@ -2238,7 +2340,8 @@ def _collect_leak_secrets(state_dir, home_dir, providers_data, providers_path):
         if value:
             secrets.add(value)
     remote_hosts_path = state_dir / "remote-hosts.json"
-    status, remote_data, _ = _load_json_file(remote_hosts_path)
+    status, remote_data, _ = _load_json_file(
+        remote_hosts_path, max_bytes=MAX_REMOTE_HOSTS_BYTES)
     if status == "ok" and isinstance(remote_data, dict):
         _collect_secret_strings(remote_data, secrets, in_providers=False)
 
@@ -2342,19 +2445,425 @@ def _scan_state_for_secrets(state_dir, secrets, excluded):
     }
 
 
+def _json_type_name(value):
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return ""
+
+
+def _top_level_type_counts(data):
+    counts = {key: 0 for key in JSON_TYPE_KEYS}
+    if not isinstance(data, dict):
+        return counts
+    for value in data.values():
+        key = _json_type_name(value)
+        if key in counts:
+            counts[key] += 1
+    return counts
+
+
+def _bridge_state_check(state_dir):
+    path = state_dir / "bridge-state.json"
+    status, data, error, size = _load_json_file_detailed(
+        path, max_bytes=MAX_BRIDGE_STATE_BYTES)
+    if status == "missing":
+        return _check(
+            "data.bridge-state", "skip",
+            "未发现 bridge-state.json（跳过，不计入错误）")
+    if status == "oversized":
+        return _check(
+            "data.bridge-state", "warn",
+            "bridge-state.json 超过安全读取上限（%d bytes），"
+            "跳过解析" % MAX_BRIDGE_STATE_BYTES,
+            {"sizeBytes": size, "oversized": True})
+    if status == "error":
+        return _check(
+            "data.bridge-state", "error", error, {"sizeBytes": size})
+    if not isinstance(data, dict):
+        return _check(
+            "data.bridge-state", "error",
+            "bridge-state.json 顶层必须是 JSON 对象",
+            {"sizeBytes": size})
+    key_count = len(data)
+    type_counts = _top_level_type_counts(data)
+    return _check(
+        "data.bridge-state", "ok",
+        "bridge-state.json 顶层对象可解析：%d 个键" % key_count,
+        {
+            "sizeBytes": size,
+            "keyCount": key_count,
+            "topLevelTypes": type_counts,
+        })
+
+
+def _remote_host_shape_issues(data):
+    issues = 0
+    for key, expected in REMOTE_HOST_FIELD_SHAPES.items():
+        if key not in data:
+            continue
+        value = data[key]
+        if expected == "integer":
+            matches = isinstance(value, int) and not isinstance(value, bool)
+        elif expected == "object":
+            matches = isinstance(value, dict)
+        elif expected == "array":
+            matches = isinstance(value, list)
+        else:
+            matches = False
+        if not matches:
+            issues += 1
+    return issues
+
+
+def _remote_hosts_check(state_dir):
+    path = state_dir / "remote-hosts.json"
+    status, data, error, size = _load_json_file_detailed(
+        path, max_bytes=MAX_REMOTE_HOSTS_BYTES)
+    if status == "missing":
+        return _check(
+            "data.remote-hosts", "skip",
+            "未发现 remote-hosts.json（跳过，不计入错误）")
+    if status == "oversized":
+        return _check(
+            "data.remote-hosts", "warn",
+            "remote-hosts.json 超过安全读取上限（%d bytes），"
+            "跳过解析" % MAX_REMOTE_HOSTS_BYTES,
+            {"sizeBytes": size, "oversized": True})
+    if status == "error":
+        return _check(
+            "data.remote-hosts", "error", error, {"sizeBytes": size})
+    if not isinstance(data, dict):
+        return _check(
+            "data.remote-hosts", "error",
+            "remote-hosts.json 顶层必须是 JSON 对象",
+            {"sizeBytes": size})
+    key_count = len(data)
+    type_counts = _top_level_type_counts(data)
+    shape_issues = _remote_host_shape_issues(data)
+    details = {
+        "sizeBytes": size,
+        "keyCount": key_count,
+        "topLevelTypes": type_counts,
+        "shapeIssueCount": shape_issues,
+    }
+    if shape_issues:
+        return _check(
+            "data.remote-hosts", "error",
+            "remote-hosts.json 有 %d 个已知字段不符合对象/数组结构" %
+            shape_issues,
+            details)
+    return _check(
+        "data.remote-hosts", "ok",
+        "remote-hosts.json 顶层对象及已知字段形状可解析："
+        "%d 个键" % key_count,
+        details)
+
+
+class _CopyLimitExceeded(Exception):
+    pass
+
+
+def _copy_file_limited(source, destination, max_bytes):
+    copied = 0
+    with source.open("rb") as src, destination.open("wb") as dst:
+        while True:
+            allowance = max(0, max_bytes - copied)
+            chunk = src.read(min(SQLITE_COPY_CHUNK_BYTES, allowance + 1))
+            if not chunk:
+                break
+            copied += len(chunk)
+            if copied > max_bytes:
+                raise _CopyLimitExceeded()
+            dst.write(chunk)
+    return copied
+
+
+def _sqlite_integrity_check(state_dir):
+    db_path = state_dir / SQLITE_DB_FILENAME
+    try:
+        db_info = db_path.stat()
+    except FileNotFoundError:
+        return _check(
+            "data.sqlite.integrity", "skip",
+            "未发现 agent-office.db（跳过，不计入错误）")
+    except OSError as exc:
+        return _check(
+            "data.sqlite.integrity", "error",
+            "无法读取 agent-office.db：%s" % type(exc).__name__,
+            {"quickCheck": "failed"})
+    db_size = max(0, int(db_info.st_size))
+    if not stat.S_ISREG(db_info.st_mode):
+        return _check(
+            "data.sqlite.integrity", "error",
+            "agent-office.db 不是普通文件",
+            {"sizeBytes": db_size, "quickCheck": "failed"})
+    source_files = [(db_path, db_info)]
+    for suffix in SQLITE_SIDECAR_SUFFIXES:
+        sidecar = db_path.with_name(db_path.name + suffix)
+        try:
+            sidecar_info = sidecar.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            return _check(
+                "data.sqlite.integrity", "error",
+                "无法读取 SQLite 伴随文件：%s" % type(exc).__name__,
+                {"sizeBytes": db_size, "quickCheck": "failed"})
+        if not stat.S_ISREG(sidecar_info.st_mode):
+            return _check(
+                "data.sqlite.integrity", "error",
+                "SQLite 伴随文件不是普通文件",
+                {"sizeBytes": db_size, "quickCheck": "failed"})
+        source_files.append((sidecar, sidecar_info))
+    sidecar_count = len(source_files) - 1
+    total_size = sum(
+        max(0, int(info.st_size)) for _path, info in source_files)
+    if db_size > MAX_SQLITE_BYTES or total_size > MAX_SQLITE_BYTES:
+        return _check(
+            "data.sqlite.integrity", "warn",
+            "SQLite 数据库及伴随文件超过安全上限（%d bytes），"
+            "跳过完整性校验" %
+            MAX_SQLITE_BYTES,
+            {
+                "sizeBytes": db_size,
+                "sidecarCount": sidecar_count,
+                "quickCheck": "skipped",
+                "oversized": True,
+            })
+    try:
+        temp_context = tempfile.TemporaryDirectory(
+            prefix="ao-health-sqlite-")
+    except OSError as exc:
+        return _check(
+            "data.sqlite.integrity", "error",
+            "SQLite 临时目录创建失败：%s" % type(exc).__name__,
+            {
+                "sizeBytes": db_size,
+                "sidecarCount": sidecar_count,
+                "quickCheck": "failed",
+            })
+    with temp_context as temp_dir:
+        temp_root = Path(temp_dir)
+        remaining = MAX_SQLITE_BYTES
+        for source, _info in source_files:
+            target = temp_root / source.name
+            try:
+                copied = _copy_file_limited(source, target, remaining)
+            except _CopyLimitExceeded:
+                return _check(
+                    "data.sqlite.integrity", "warn",
+                    "SQLite 数据库及伴随文件超过安全上限（%d bytes），"
+                    "跳过完整性校验" %
+                    MAX_SQLITE_BYTES,
+                    {
+                        "sizeBytes": db_size,
+                        "sidecarCount": sidecar_count,
+                        "quickCheck": "skipped",
+                        "oversized": True,
+                    })
+            except OSError as exc:
+                return _check(
+                    "data.sqlite.integrity", "error",
+                    "SQLite 临时只读副本创建失败：%s" %
+                    type(exc).__name__,
+                    {
+                        "sizeBytes": db_size,
+                        "sidecarCount": sidecar_count,
+                        "quickCheck": "failed",
+                    })
+            remaining -= copied
+        copy_path = temp_root / db_path.name
+        conn = None
+        timed_out = [False]
+        deadline = time.monotonic() + SQLITE_CHECK_TIMEOUT_SECONDS
+
+        def _progress():
+            if time.monotonic() > deadline:
+                timed_out[0] = True
+                return 1
+            return 0
+
+        try:
+            conn = sqlite3.connect(
+                str(copy_path),
+                timeout=float(SQLITE_BUSY_TIMEOUT_MS) / 1000.0)
+            conn.execute(
+                "PRAGMA busy_timeout = %d" % SQLITE_BUSY_TIMEOUT_MS)
+            conn.execute("PRAGMA query_only = ON")
+            conn.set_progress_handler(_progress, 10000)
+            quick_rows = conn.execute("PRAGMA quick_check").fetchall()
+            quick_values = [
+                str(row[0]).strip().lower() for row in quick_rows if row]
+            if len(quick_values) != 1 or quick_values[0] != "ok":
+                return _check(
+                    "data.sqlite.integrity", "error",
+                    "SQLite quick_check 未通过（结果已脱敏）",
+                    {
+                        "sizeBytes": db_size,
+                        "sidecarCount": sidecar_count,
+                        "quickCheck": "failed",
+                    })
+            try:
+                mode_row = conn.execute("PRAGMA journal_mode").fetchone()
+                journal_mode = (
+                    str(mode_row[0] or "").strip().lower()
+                    if mode_row else "")
+                if journal_mode not in SQLITE_JOURNAL_MODES:
+                    journal_mode = "unknown"
+            except sqlite3.Error:
+                journal_mode = "unknown"
+            table_rows = conn.execute(
+                "SELECT name FROM sqlite_master "
+                "WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+            table_names = [
+                row[0] for row in table_rows
+                if row and isinstance(row[0], str)
+            ]
+            row_count = 0
+            for table_name in table_names:
+                quoted = '"' + table_name.replace('"', '""') + '"'
+                count_row = conn.execute(
+                    "SELECT COUNT(*) FROM " + quoted).fetchone()
+                if count_row and count_row[0] is not None:
+                    row_count += max(0, int(count_row[0]))
+            return _check(
+                "data.sqlite.integrity", "ok",
+                "SQLite quick_check 通过：%d 张表，共 %d 行"
+                "（journal_mode=%s）" % (
+                    len(table_names), row_count, journal_mode),
+                {
+                    "sizeBytes": db_size,
+                    "sidecarCount": sidecar_count,
+                    "tableCount": len(table_names),
+                    "rowCount": row_count,
+                    "journalMode": journal_mode,
+                    "quickCheck": "ok",
+                })
+        except (sqlite3.Error, OSError) as exc:
+            if timed_out[0]:
+                return _check(
+                    "data.sqlite.integrity", "warn",
+                    "SQLite 校验超时（%d 秒），未完成完整性检查" %
+                    int(SQLITE_CHECK_TIMEOUT_SECONDS),
+                    {
+                        "sizeBytes": db_size,
+                        "sidecarCount": sidecar_count,
+                        "quickCheck": "skipped",
+                    })
+            return _check(
+                "data.sqlite.integrity", "error",
+                "SQLite 完整性校验失败：%s" % type(exc).__name__,
+                {
+                    "sizeBytes": db_size,
+                    "sidecarCount": sidecar_count,
+                    "quickCheck": "failed",
+                })
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+
+
+def _evidence_check(state_dir):
+    present = 0
+    json_valid = 0
+    missing = 0
+    invalid = 0
+    json_present = 0
+    for filename in ("evidence.json", "evidence.anchor"):
+        status, data, _error, _size = _load_json_file_detailed(
+            state_dir / filename, max_bytes=MAX_EVIDENCE_JSON_BYTES)
+        if status == "missing":
+            missing += 1
+            continue
+        json_present += 1
+        present += 1
+        if status == "ok" and isinstance(data, dict):
+            json_valid += 1
+        else:
+            invalid += 1
+    if json_present == 0:
+        return _check(
+            "data.evidence", "skip",
+            "未发现 evidence.json 与 evidence.anchor"
+            "（跳过，未校验签名）")
+    key_path = state_dir / "evidence.key"
+    try:
+        key_info = key_path.stat()
+    except FileNotFoundError:
+        missing += 1
+    except OSError:
+        invalid += 1
+    else:
+        present += 1
+        if not stat.S_ISREG(key_info.st_mode):
+            invalid += 1
+    details = {
+        "presentCount": present,
+        "jsonValidCount": json_valid,
+        "missingCount": missing,
+        "invalidFileCount": invalid,
+    }
+    if missing or invalid:
+        return _check(
+            "data.evidence", "warn",
+            "evidence 文件不完整或无法解析（%d 个缺失，%d 个无效；"
+            "仅结构检查，未校验签名）" %
+            (missing, invalid),
+            details)
+    return _check(
+        "data.evidence", "ok",
+        "evidence.json 与 evidence.anchor 可解析，evidence.key 存在"
+        "（仅结构检查，未校验签名）",
+        details)
+
+
 def _backup_check(state_dir):
     backup_dir = state_dir / "backups"
-    if not backup_dir.exists():
-        return _check(
-            "data.backups", "ok",
-            "未发现 backups/（信息性，不计入错误）",
-            {"directory": str(backup_dir), "count": 0, "latestAt": ""})
-    count = 0
-    latest = 0.0
     try:
-        for root, dirs, files in os.walk(str(backup_dir), followlinks=False):
-            dirs[:] = [name for name in dirs
-                       if not Path(root, name).is_symlink()]
+        dir_info = backup_dir.stat()
+    except FileNotFoundError:
+        return _check(
+            "data.backups", "skip",
+            "未发现 backups/（信息性，跳过）")
+    except OSError as exc:
+        return _check(
+            "data.backups", "warn",
+            "backups/ 无法读取：%s" % type(exc).__name__)
+    if not stat.S_ISDIR(dir_info.st_mode):
+        return _check(
+            "data.backups", "warn",
+            "backups 路径不是目录（信息性）")
+    count = 0
+    total_bytes = 0
+    latest = 0.0
+    read_errors = 0
+
+    def _on_walk_error(_exc):
+        nonlocal read_errors
+        read_errors += 1
+
+    try:
+        for root, dirs, files in os.walk(
+                str(backup_dir), followlinks=False,
+                onerror=_on_walk_error):
+            dirs[:] = [
+                name for name in dirs
+                if not (Path(root) / name).is_symlink()
+            ]
             for name in files:
                 path = Path(root) / name
                 if path.is_symlink():
@@ -2362,20 +2871,37 @@ def _backup_check(state_dir):
                 try:
                     info = path.stat()
                 except OSError:
+                    read_errors += 1
+                    continue
+                if not stat.S_ISREG(info.st_mode):
                     continue
                 count += 1
+                total_bytes += max(0, int(info.st_size))
                 latest = max(latest, info.st_mtime)
-    except OSError as exc:
+    except OSError:
+        read_errors += 1
+    latest_iso = _mtime_iso(latest) if count else ""
+    details = {
+        "count": count,
+        "totalBytes": total_bytes,
+        "latestAt": latest_iso,
+    }
+    if read_errors:
         return _check(
             "data.backups", "warn",
-            "backups/ 无法读取：%s" % type(exc).__name__,
-            {"directory": str(backup_dir)})
-    latest_iso = _mtime_iso(latest) if count else ""
+            "backups/ 部分内容无法读取（%d 处，信息性）" %
+            read_errors,
+            details)
+    if count:
+        return _check(
+            "data.backups", "ok",
+            "%d 个备份文件，共 %d bytes，最新 %s" % (
+                count, total_bytes, latest_iso),
+            details)
     return _check(
         "data.backups", "ok",
-        "%d 个备份文件%s" % (
-            count, "，最新 " + latest_iso if latest_iso else "（信息性）"),
-        {"directory": str(backup_dir), "count": count, "latestAt": latest_iso})
+        "backups/ 存在，但未发现备份文件（信息性）",
+        details)
 
 
 def _secret_permissions_check(state_dir):
@@ -3304,6 +3830,10 @@ def _make_report_data_checks(state_dir, home_dir):
                     "coordinator", "activity"):
             checks.append(orch_checks[key])
     checks.extend(code_checks)
+    checks.append(_sqlite_integrity_check(state_dir))
+    checks.append(_bridge_state_check(state_dir))
+    checks.append(_remote_hosts_check(state_dir))
+    checks.append(_evidence_check(state_dir))
 
     # Secrets and backups. Provider values are collected before scanning and
     # never placed in any check details.

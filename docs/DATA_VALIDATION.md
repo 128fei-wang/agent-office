@@ -1,6 +1,6 @@
 # 数据与数据源验证
 
-`health_check.py` 提供只读、可复用的数据验证与数据源验证能力，`scripts/verify-data.py` 是对应的命令行入口。入口面向日常排查、自动化测试与次日 08:00 全量验证，不会修改或创建 state 目录中的文件。
+`health_check.py` 提供只读、可复用的数据验证与数据源验证能力，`scripts/verify-data.py` 是对应的命令行入口。入口面向日常排查、自动化测试与次日 08:00 全量验证，不会修改或创建 state 目录中的文件。SQLite 检查只在系统临时目录中的副本上执行，不直接打开原数据库。
 
 ## 使用方式
 
@@ -39,7 +39,10 @@ python3 scripts/verify-data.py --help
 回归测试：
 
 ```bash
-python3 -m unittest tests.test_health_check -v
+python3 -m unittest \
+  tests.test_health_check \
+  tests.test_data_health_api \
+  tests.test_data_health_depth -v
 ```
 
 ## 报告与退出码
@@ -82,9 +85,13 @@ CLI 退出码：
 
 - `<state-dir>/orchestration.json`（真实 orchestration store 路径）
 - `<state-dir>/code-workspaces.json`（Code Workspace store）
+- `<state-dir>/agent-office.db` 及存在的 `-wal`、`-shm`、`-journal`（仅复制到临时目录后检查）
+- `<state-dir>/bridge-state.json`
+- `<state-dir>/remote-hosts.json`
+- `<state-dir>/evidence.json`、`evidence.anchor`、`evidence.key`（仅存在性与 JSON 解析）
 - `<state-dir>/browser-session.token`（只用于权限检查与泄露扫描，值不输出）
-- `<state-dir>/backups/`（信息性统计，不存在不报错）
-- state 目录下的 JSON/文本/日志片段（泄露扫描）
+- `<state-dir>/backups/`（信息性清单统计，不存在不报错）
+- state 目录下的 JSON/文本/日志片段（泄露扫描，二进制数据库跳过）
 
 检查包括：
 
@@ -106,13 +113,30 @@ CLI 退出码：
    - 活跃运行进程 PID 仅做只读身份检查（复用 `code_workspace.pid_liveness` 的安全逻辑），不发送信号、不杀进程；进程已退出、PID 复用或身份不可读时告警。
    - 孤儿 worktree 目录检测复刻 `CodeWorkspaceStore.list_orphan_worktree_directories()` 的只读逻辑，检测 `code/worktrees` 与各 worktree 下 `.agent-office/children` 中未被 state 引用的目录。
    - 活跃 run 共用同一 worktree 或分支时告警。
-4. **密钥泄露扫描**
+4. **SQLite 数据库完整性**
+   - `agent-office.db` 不存在时返回 `skip`。存在时先流式复制数据库及存在的 `-wal`、`-shm`、`-journal` 到 `tempfile.TemporaryDirectory()`（不位于 state 目录），再在临时副本上使用 `sqlite3` 连接、`PRAGMA query_only=ON`、5 秒 busy timeout 与最长 10 秒的查询进度超时执行 `PRAGMA quick_check`。
+   - 输出 `journal_mode`、应用表数量（排除 `sqlite_*` 内部表）、所有应用表总行数、数据库大小、伴随文件数量与安全检查结果；不输出表名、列名、行内容、SQL 或原始异常信息。
+   - 数据库及伴随文件总量超过 200 MiB 或校验超时返回 `warn` 并跳过；复制、打开、损坏或 `quick_check` 未通过返回 `error`。临时目录在正常返回和所有异常路径上都会清理。
+   - 只验证 SQLite 文件结构完整性，不验证业务行含义、事件链或证据链。
+5. **bridge-state.json**
+   - 不存在时返回 `skip`；超过 50 MiB 时返回 `warn` 并跳过解析；非法 UTF-8、JSON 损坏或顶层不是对象时返回 `error`。
+   - 正常时只报告 `sizeBytes`、顶层键数量与顶层值的类型计数（对象/数组/字符串/数字/布尔/null），不输出键名、值或业务内容，也不假定未知业务不变量。
+6. **remote-hosts.json**
+   - 不存在时返回 `skip`；超过 50 MiB 时返回 `warn`。JSON 损坏或顶层不是对象时返回 `error`。
+   - 按 `remote_hosts.py` 的真实持久化形状检查可选字段：`version` 为整数、`server` 为对象、`pairingCodes`/`devices`/`sessions`/`hosts`/`pendingPairings` 为数组、`projectSetups`/`relayJobs` 为对象。未知字段允许存在，空对象也合法，不要求特定业务内容。
+   - 已知字段类型不符时返回 `error`，只输出不符数量与顶层类型计数；不输出任何 token、URL、路径、主机详情、设备详情或密钥。
+7. **evidence 文件**
+   - 当 `evidence.json` 与 `evidence.anchor` 都不存在时返回 `skip`（bridge 启动时可能只预创建 `evidence.key`，不视为错误）。
+   - 存在任一 JSON 文件时，只检查 `evidence.json`、`evidence.anchor` 是否为可解析的 JSON 对象，以及 `evidence.key` 是否为普通文件。缺失、损坏、超限或无法读取返回 `warn`，不返回 `error`。
+   - 不读取或输出 `evidence.key` 内容，不验证 HMAC 签名、哈希链、序号、锚点一致性或证据业务含义。
+8. **密钥泄露扫描**
    - 仅收集 `providers.json`、`browser-session.token`、`remote-hosts.json` 中的明文密钥值及环境变量中的 token，用于在 state 文本/日志文件中做存在性匹配；值不进入报告。
    - 发现匹配时仅报告脱敏后的文件路径与数量，状态为 `error`。
    - 不扫描 `providers.json`、`browser-session.token`、`remote-hosts.json` 本身，避免把应保存密钥的配置误报为泄露；跳过二进制文件、符号链接和超过 5 MiB 的文件。
-5. **权限与备份**
+9. **权限与备份**
    - `browser-session.token` 非 `0600` 或 state 目录权限宽于 `0700` 时告警。
-   - `backups/` 只做文件数与最新时间统计，无备份不报错。
+   - `backups/` 不存在时返回 `skip`，不计入错误。存在时递归统计普通文件数量、总大小与最新修改时间（UTC），跳过符号链接；不读取备份内容，不输出文件名或路径。
+   - `backups/` 不可读、部分遍历失败或不是目录时返回 `warn`。清单只用于提示，不验证备份可恢复性。
 
 ## 数据源验证项
 
@@ -160,9 +184,11 @@ CLI 退出码：
 ## 安全与脱敏承诺
 
 - 工具本身对被检查的 state 目录、仓库和本机 Agent 完全只读；不创建文件、不写回 state、不修改或删除进程。
+- SQLite 只以只读方式复制到系统临时目录，原数据库及 `-wal`/`-shm`/`-journal` 不会被 `sqlite3` 打开写入、`chmod` 或改动 mtime；临时副本通过 `TemporaryDirectory` 在返回或异常时自动清理。
+- 深度 JSON 读取有显式字节上限（`bridge-state.json`、`remote-hosts.json`、`evidence.json`/`evidence.anchor` 为 50 MiB），超过上限时跳过解析并告警，不继续读取文件内容。
 - 不导入 `bridge.py`，避免其模块级初始化或恢复逻辑写入真实 state。
 - 报告与人类输出对已知密钥值、URL userinfo、查询串 token、Bearer/Authorization 形态做递归脱敏。
-- 默认不显示 `providers.json`、`orchestration.json` 或日志原文；异常信息只保留文件名/行列号/异常类型。
+- 默认不显示 `providers.json`、`orchestration.json` 或日志原文；异常信息只保留文件名/行列号/异常类型。新增 SQLite、bridge-state、remote-hosts、backups 与 evidence 检查不输出绝对 state 路径、表名、行内容、备份文件名、token、URL 或主机详情。
 - 测试仅使用 `tempfile`、假 HOME、假 PATH、临时 Git 仓库和 localhost 临时 HTTP server，不读取真实 `~/.agent-office`。
 
 ## 公开 API
@@ -190,8 +216,11 @@ print(health_check.render_human(report))
 
 ## 未覆盖与局限
 
-- 不验证 SQLite `agent-office.db` 的事件/证据链完整性，也不校验证据签名。
-- 不深入校验 `bridge-state.json`、`remote-hosts.json` 的全部业务不变量；它们只参与文本泄露扫描，远端 token 用于扫描后不输出。
+- SQLite 检查只做 `quick_check` 与物理表/行计数，不验证业务行含义、事件/证据链或外键业务一致性。
+- 在不持有 SQLite 写锁的前提下依次复制数据库与伴随文件；若 bridge 正在高频写入，副本可能对应非原子瞬时快照并出现误报，健康检查不会为此锁定或修改源文件。
+- `bridge-state.json` 与 `remote-hosts.json` 只做 JSON 解析、顶层类型或已知字段容器形状检查，不深入校验全部业务不变量；remote-hosts 中的 token/URL/路径/主机详情不进入报告。
+- `evidence.json`/`evidence.anchor` 只做存在性与 JSON 对象解析，不读取 `evidence.key` 内容，不验证 HMAC 签名、哈希链、锚点一致性或回执真实性。
+- `backups/` 只统计文件数量、总大小与最新时间，不读取备份内容，也不验证备份可恢复性。
 - 不验证 `missions.json`、`people.db` 或旧前端兼容状态。
 - 不执行真实模型、Agent prompt 或桥接写操作；本工具不是功能 E2E。
 - Git 分支占用检测依赖本机 `git` 与 3 秒短超时；仓库很大或网络文件系统很慢时可能跳过并给出告警，不会无限等待。
@@ -268,7 +297,7 @@ curl -s \
   provider 端点 TCP 可达性探测；每个端点最多等待 3 秒，不发送 HTTP 请求、`Authorization`
   或 API key。其他值按关闭处理。
 - 接口只读：不创建、修改或删除 state 文件，也不写入日志内容；Git 检查继续设置
-  `GIT_OPTIONAL_LOCKS=0` 与 `GIT_TERMINAL_PROMPT=0`。
+  `GIT_OPTIONAL_LOCKS=0` 与 `GIT_TERMINAL_PROMPT=0`；SQLite 复制检查同样只读源文件并在临时目录清理副本。
 - `check_network` 默认关闭，本地 Agent 检查复用 `local_agents` 的候选路径并只执行短超时
   `--version` 探测，不启动模型或修改配置。
 
@@ -279,10 +308,15 @@ curl -s \
 - 保留核心 `generatedAt`、`version`、`overall`、分段 `status`/`summary`/`counts`，
   以及每项的 `id`/`status`/`summary`；中文摘要会保留并清洗、截断。
 - `details` 只允许受控白名单字段：已知计数字段（如 `count`、`usableKeyCount`、
-  `placeholderKeyCount`、`scannedFiles`、`secretCount`）、权限模式、provider
+  `placeholderKeyCount`、`scannedFiles`、`secretCount`、`sizeBytes`、
+  `sidecarCount`、`tableCount`、`rowCount`、`keyCount`、`shapeIssueCount`、
+  `totalBytes`、`presentCount`、`jsonValidCount`、`missingCount`、
+  `invalidFileCount`）、SQLite `journalMode`/`quickCheck`/`oversized`、
+  `topLevelTypes` 固定类型计数、`latestAt` 固定 UTC 时间格式、权限模式、provider
   `id`/`name`、agent `id`/`name`/`version`/`available`、workspace
   `id`/`name`/状态与路径存在性布尔值、bridge `version`/`ok`。原始 `path`、`searched`、
-  `remotes`、`url`、`leaks`、`issues`、`warnings`、任意未知嵌套对象一律丢弃。
+  `remotes`、`url`、`leaks`、`issues`、`warnings`、表名、备份文件名、主机详情、
+  evidence 内容及任意未知嵌套对象一律丢弃。
 - 不返回绝对路径、home 路径、Windows 路径、`file://`、`~/.agent-office`、含 userinfo
   的 URL、原始 remote URL、用户名、state 日志内容/摘要、命令输出片段或 Git 错误原文。
 - 字符串会按启用值、Bearer/Authorization、`apiKey`/token/secret/password 赋值、常见
@@ -300,6 +334,6 @@ curl -s \
 适合 UI 展示与自动化断言；二者对 `overall`/分段状态与检查项的核心结论保持一致。
 
 该接口不执行 HTTP/TLS/认证或模型调用，`network=1` 仅验证 TCP 能否连接；也不深入验证
-SQLite 数据库、历史 transcript 或旧前端状态。泄露扫描只能发现提供的已知密钥值与文本
-文件中的副本，不能发现未知凭据或二进制内容中的密钥。检查项截断后，完整计数仍保留在
-`counts` 中；需要全部检查项时请使用本机 CLI。
+SQLite 业务行语义、历史 transcript 或旧前端状态，亦不验证 evidence 签名或备份可恢复性。
+泄露扫描只能发现提供的已知密钥值与文本文件中的副本，不能发现未知凭据或二进制内容中的
+密钥。检查项截断后，完整计数仍保留在 `counts` 中；需要全部检查项时请使用本机 CLI。
