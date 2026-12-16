@@ -620,7 +620,7 @@ async function main() {
     assert.equal(await workbenchLink.getAttribute('title'), '打开 Workbench');
 
     const headerLayout = await page.evaluate(() => {
-      const header = document.querySelector('[data-testid="workspace-header"]');
+      const header = globalThis.document.querySelector('[data-testid="workspace-header"]');
       const actions = header?.querySelector('.ao-header-actions');
       const title = header?.querySelector('.ao-header-title');
       if (!header || !actions || !title) return null;

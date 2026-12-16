@@ -88,9 +88,9 @@
   3. 真实 Push：临时裸远端；取消确认无 `POST /push`；确认后 `POST /code/runs/<id>/push=200`、`confirm:true`、裸仓收到新提交；另测真实 409 失败提示与重试；
   4. 审阅评论：选 diff 行提交，`POST /code/runs/<id>/comments=201`、`deliveryStatus=delivered` 与回执 UI 可见。
   四组全部通过，页面无未捕获异常/非预期控制台错误。
-- **Python 回归**：`python3 -m unittest discover -s tests` 524 项通过、1 项跳过；`bash scripts/check.sh` 通过；全量后无残留 `session_host.py` daemon。
+- **Python 回归**：`python3 -m unittest discover -s tests` 524 项测试 OK（1–2 项按环境跳过）；`bash scripts/check.sh` 通过；全量后无残留 `session_host.py` daemon。
   - `tests/test_session_host.py` 16 项：鉴权/权限、并发 ensure、读写/等待、幂等、SIGTERM→SIGKILL 停止证明、release 证明、daemon SIGKILL 后子进程继续运行与新 daemon 接管、daemon 宕机期间完成/超时、secret env 不落盘、PID 复用防护、日志截断、CLI。
   - `tests/test_worker_restart_recovery.py` 7 项：Worker 跨 bridge `SIGKILL` 继续运行并由新 bridge 对账一次、bridge 宕机期间完成不重跑、桥存活/重启后停止证明、runner 死亡立即判孤儿、复用 PID 不误判、独立 runner kill 证明、goroutine/进程组清理；修复了 `runnerRunId` 回写前停止的竞态。
   - `tests/test_coordinator_session_host.py` 7 项：协调者轮次经 session host 执行与脱敏、**bridge `SIGKILL` 后重启 warm reattach 只收尾一次**、消息 `delivering` 重绑不重复投递、打断使用 stopProof 后替换轮次、无 session 旧数据回退 `recovered`、非零退出/超时映射、PID 身份格式防混用回归；修复 `_LIBPROC` 并发初始化竞态与退出瞬间 `ps`/`darwin` 格式混用后，压力复跑 6/6 通过。
 - **后端 S2-1b/S2-1c 交付**：coordinator 轮次由 `session_host.py` 执行（run 持久化 `coordinatorSessionId`、warm reattach、打断/停止证明、无活跃会话 daemon 空闲退出可配 `AO_SESSION_HOST_IDLE_EXIT`）；Worker 执行仍采用 `runner.py` + 独立进程组 + SQLite 证据模型，新增启动时 `CODE_WORKSPACES.recover_runs()` 对账、PID 启动身份/僵尸/PID 复用校验与等待进程组实际退出的 worker 停止证明，bridge SIGKILL 后继续执行/接管已验证。**PTY/Workbench 终端（`terminal.py`）尚未接入会话宿主**；S2-2 结构化 Claude/Codex 持久 resume 与 S2-3 统一契约/事件推送未开始。
-- **未完成验证/边界**：真实模型（Claude/Codex）多轮 resume 与持久 session、PTY 重启接管、远程配对码 60 秒过期、Worker 放置派发、移动审批/推送/离线草稿、群发路由、显式 agent/worktree 路由、旧版会话 tab、独立 board 看板未完成；Markdown 不支持表格/图片/完整 CommonMark；新默认入口与 W17 worker 恢复通过单测/真实进程/E2E 验证，最终 S1–S9 发布门禁与安装副本验证记录在 `docs/GLOBAL_CHECK.md`。
+- **未完成验证/边界**：真实模型（Claude/Codex）多轮 resume 与持久 session、PTY 重启接管、远程配对码 60 秒过期、Worker 放置派发、移动审批/推送/离线草稿、群发路由、显式 agent/worktree 路由、旧版会话 tab、独立 board 看板未完成；Markdown 不支持表格/图片/完整 CommonMark；新默认入口与 W17 worker 恢复通过单测/真实进程/E2E 验证，S1–S9 发布门禁 3/3 轮通过、安装副本与本地默认入口已实测（`docs/GLOBAL_CHECK.md`）。
