@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.72.0 · 更新：2026-12-15
+> 版本：1.73.0 · 更新：2026-12-16
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,14 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.73.0 验收证据（2026-12-16）
+
+- **默认入口可用**：`/` 与 `/index.html` 提供构建后的 React 工作台（`web/dist`，资源经 `/workspace/assets/` 安全映射并注入 session/bridge/version）；`/work.html`、`/workbench.html`、`/classic/` 保留旧应用回退，`/workspace/` 保留兼容；未构建时 `/` 自动回退旧 index。
+- **前端模块与质量**：安全 Markdown（标题/代码块+复制/列表/引用/链接协议白名单/HTML 文本化）、任务依赖 DAG、Worker 失败阶段/停止证明、回复上下文（`threadId`/`parentMessageId`）、优先级、暂停/继续调度、子线程停止、统一 Modal（portal/焦点陷阱/滚动锁/焦点归还）、侧栏工作区分组/未读徽标/当前 bridge Run/版本、移动端 Inspector 抽屉与 40–44px 命中区。
+- **执行底座**：`session_host.py` 接入 coordinator 轮次（bridge `SIGKILL` 后 warm reattach、单次收尾、打断停止证明）；worker runner 在 bridge 崩溃/重启后继续运行并对账，PID 启动身份校验与停止证明；无残留 daemon。
+- **测试与门禁**：Python 524 项通过（1 项环境跳过）；前端 28 个测试文件、259 项 Vitest 通过；五套浏览器 E2E 通过（mock、真实 bridge 基础、写入、控制面、黄金流程）；S1–S9 release gate 与部署验证见 `docs/GLOBAL_CHECK.md`。
+- **已知边界**：PTY 待接入会话宿主；结构化 Claude/Codex 持久 resume（S2-2）未接入；远程配对码过期等待、Worker 放置派发、群发路由、移动审批/推送/离线、Step 3–7 完整对齐未完成。
 
 ## 1.72.0 验收证据（2026-12-15）
 
