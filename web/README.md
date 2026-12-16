@@ -45,7 +45,7 @@ python3 serve.py 5173
 bash scripts/check-web.sh
 ```
 
-脚本在 `web/` 下依次执行 `typecheck`、`test`、`lint`、`build`；检测到可用浏览器后按顺序运行 mock E2E、真实 bridge E2E、真实 bridge 写操作 E2E 与真实 bridge 控制面 E2E。四个浏览器脚本串行运行，避免争用 `5173/5174` 与临时状态。没有 Node/pnpm 或没有浏览器时会打印明确的 `SKIP` 项与本轮所做/未做的摘要，不会把未运行的检查伪装成通过；命令本身失败则返回非 0。
+脚本在 `web/` 下依次执行 `typecheck`、`test`、`lint`、`build`；检测到可用浏览器后按顺序运行 mock E2E、真实 bridge E2E、真实 bridge 写操作 E2E、真实 bridge 控制面 E2E 与真实 bridge 黄金流程 E2E。五个浏览器脚本串行运行，避免争用 `5173/5174` 与临时状态。没有 Node/pnpm 或没有浏览器时会打印明确的 `SKIP` 项与本轮所做/未做的摘要，不会把未运行的检查伪装成通过；命令本身失败则返回非 0。
 
 ### 浏览器 E2E
 
@@ -61,9 +61,12 @@ node tests/e2e/real-bridge-writes.mjs
 
 # web/ 下：真实 bridge 控制面 E2E（暂停继续 / 停止子线程 / 真实 Push / 审阅评论）
 node tests/e2e/real-bridge-controls.mjs
+
+# web/ 下：真实 bridge 黄金流程 E2E（邮箱回复 / Markdown / 侧栏 / 390px）
+node tests/e2e/real-bridge-golden.mjs
 ```
 
-三个真实 bridge 脚本共用 `tests/e2e/real-bridge-harness.mjs` 的隔离、进程启动/清理、临时仓库、bridge HTTP 等待与浏览器 helper。它们都只在系统临时目录创建 git 仓库、临时 `HOME`、临时 `BRIDGE_STATE_DIR` 与空的临时 providers 文件，使用随机 bridge 端口、随机 session token 和临时 `PATH` 中的假 `claude`/`codex`，不调用外部模型，不读取或输出真实 `~/.agent-office`、真实 providers、真实密钥或真实 bridge。脚本实际启动 `python3 bridge.py` 与 `serve.py`，测试结束统一停止子进程并清理临时状态目录。
+四个真实 bridge 脚本共用 `tests/e2e/real-bridge-harness.mjs` 的隔离、进程启动/清理、临时仓库、bridge HTTP 等待与浏览器 helper。它们都只在系统临时目录创建 git 仓库、临时 `HOME`、临时 `BRIDGE_STATE_DIR` 与空的临时 providers 文件，使用随机 bridge 端口、随机 session token 和临时 `PATH` 中的假 `claude`/`codex`，不调用外部模型，不读取或输出真实 `~/.agent-office`、真实 providers、真实密钥或真实 bridge。脚本实际启动 `python3 bridge.py` 与 `serve.py`，测试结束统一停止子进程并清理临时状态目录。
 
 `real-bridge.mjs` 验证：
 
@@ -91,13 +94,22 @@ node tests/e2e/real-bridge-controls.mjs
 
 控制面脚本在最终汇总中仍要求页面无未捕获异常、无其他控制台错误；唯一例外是通过临时破坏再恢复 `origin` 主动验证 Push 失败/重试时，Chromium 为那次真实 409 自动记录的网络错误。脚本只在该动作窗口内确认并剔除这一条预期 409，其余控制台错误继续严格失败。
 
+`real-bridge-golden.mjs` 使用两个临时 Git 工作区与两个真实 Run，验证新用户黄金流程及其可观察结果：
+
+- **邮箱回复上下文**：通过真实 Composer 发出含未读状态的队列消息，再打开邮箱并点击该消息的回复按钮；校验弹窗关闭、`composer-reply-context` 可见且 `title`/data 与消息 `threadId`、`parentMessageId` 一致。发送回复时断言 `POST /orchestration/runs/<id>/messages` 请求体带有相同 `threadId`/`parentMessageId`、响应 2xx、bridge queue 与 transcript 持久化一致、UI 队列可见，并在成功后清除上下文。请求挂起时验证“发送中…”、禁用与 `aria-busy`，同时派发重复 submit 校验只产生一条真实消息。随后再次打开邮箱回复并点击清除上下文，发送另一条消息，校验请求体不含 `threadId`/`parentMessageId`，bridge 为该消息生成新线程且 `parentMessageId` 为空。
+- **Markdown 安全渲染**：临时假协调者通过 `orchctl say` 经真实 bridge 写入含粗体、行内代码、安全链接、危险 `javascript:` 链接、`<script>` 文本、`js` fenced code block 与超长代码行的消息。校验 transcript 原文与 UI 的 `markdown-message`、`markdown-code-block`、`markdown-code-language`、`.ao-markdown-paragraph`、`strong`、行内 `code` 一致；安全链接带 `rel="noopener noreferrer"` 与 `_blank`，危险链接不生成 `href`，脚本只显示为文本且 `window.__xss` 未定义、页面无注入 `script`。最后断言桌面与 390px 下页面无未捕获异常/控制台错误，390px 时代码块在内部横向滚动且 `documentElement.scrollWidth`、`body.scrollWidth` 均不超过视口。
+- **侧栏分组、未读、当前 Run、版本与入口**：创建两个不同 workspace 的临时 Run，校验 `sidebar-group` 按真实 `workspaceId` 分组且运行条目在正确组内、当前 bridge Run 卡片与 `GET /orchestration/runs/current` 一致、`sidebar-version` 与注入的 `window.AGENT_OFFICE_VERSION` 一致、Workbench 链接 `href="/workbench.html"`。另向一个初始无未读的 Run 写入真实消息，等待 store 1.5s 轮询后 `sidebar-unread-badge` 出现，并与 bridge runs/mailbox 未读数对齐。
+- **390px 新流程**：在 390×844 下打开邮箱并对未读消息点击回复，确认弹窗与上下文均在视口内、Markdown 代码块仍可见、Composer 输入与发送按钮可点击；真实发送一次带 `threadId`/`parentMessageId` 的回复，核对请求体、响应与 bridge 队列，并确认发送完成后页面仍无横向溢出。
+
+黄金流程脚本同样要求整个过程无未捕获页面异常和未过滤的控制台错误；处理中态只通过 Playwright 暂停后原样放行真实请求观察，不改写请求或响应。截图写入系统临时目录并打印绝对路径，不写入仓库。
+
 测试中所有用户写动作都由真实页面点击触发并监听实际 bridge 响应；只有构造隐藏前置条件或清理临时资源时直接调用真实 bridge API，包括创建临时工作区/运行/任务与派发 Worker、提交临时 code run 作为 Push 前置条件、暂停或恢复协调者、设备侧 `claim`、项目 Setup 写入，以及结束前停止父 Worker。为稳定验证点击后的处理中态，脚本会在关键请求发出时临时用 Playwright 挂起浏览器网络请求，断言按钮禁用/`aria-busy`/处理中文本后再原样 `continue()` 到真实 bridge；不 mock 或改写任何请求、响应或状态。
 
 当前已观察到一个不阻断写入链路的 UI 行为：邮箱弹窗切换 Run 时，`MailboxModal` 自己调用一次 `useRun`，弹窗关闭后 `App` 又调用 store `selectRun` 再次绑定同一 Run，因此一次切换会发出两次幂等 `POST /orchestration/runs/<id>/use`。脚本验证最终绑定与主界面切换，并在输出中如实记录额外绑定写入数量。
 
-覆盖限制：远程配对 TTL 在 UI 中是固定选项 `select`（60–3600 秒），没有可输入非法值的控件，因此脚本验证倒计时递减，不等待 60 秒到期清除；Retry 的失败态通过 RetryDialog 的非法 Handoff 预算校验覆盖，服务端 400/409 组合由既有组件单测覆盖，不在真实 E2E 中刻意制造持久状态污染。
+覆盖限制：远程配对 TTL 在 UI 中是固定选项 `select`（60–3600 秒），没有可输入非法值的控件，因此脚本验证倒计时递减，不等待 60 秒到期清除；Retry 的失败态通过 RetryDialog 的非法 Handoff 预算校验覆盖，服务端 400/409 组合由既有组件单测覆盖，不在真实 E2E 中刻意制造持久状态污染。当前工作树尚未合并后续工作区名称解析，黄金流程的侧栏分组以 bridge 实际返回的 `workspaceId` 为分组键，不锁定未实现的工作区展示名；邮箱多 Run 切换等原有写入链仍由 `real-bridge-writes.mjs` 覆盖。
 
-截图由三个真实 bridge 脚本输出到系统临时目录并打印绝对路径，不写入仓库。真实 bridge 脚本启动的静态入口必须使用 `5173` 或 `5174` 端口，因为现有 `bridge.py` 的浏览器 Origin 白名单只允许这两个端口；两个端口都被占用时脚本会明确报错退出。若找不到 Chromium/chrome-headless-shell，脚本会打印 `SKIP` 原因并以 0 退出。沙箱环境中应优先使用 `~/.local/lib/chrome-headless-shell-*`；需要图形化 Chromium 时应按本机沙箱规则提升权限。
+截图由四个真实 bridge 脚本输出到系统临时目录并打印绝对路径，不写入仓库。真实 bridge 脚本启动的静态入口必须使用 `5173` 或 `5174` 端口，因为现有 `bridge.py` 的浏览器 Origin 白名单只允许这两个端口；两个端口都被占用时脚本会明确报错退出。若找不到 Chromium/chrome-headless-shell，脚本会打印 `SKIP` 原因并以 0 退出。沙箱环境中应优先使用 `~/.local/lib/chrome-headless-shell-*`；需要图形化 Chromium 时应按本机沙箱规则提升权限。
 
 ## 目录与所有权（并行开发约定）
 
