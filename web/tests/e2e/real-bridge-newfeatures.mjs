@@ -1404,7 +1404,7 @@ async function main() {
       '绑定 Needs You 动作 Run',
       200
     );
-    await openRun(page, serverUrl, actionRunId);
+    await openRun(page, serverUrl, bridge.baseUrl, actionRunId, 'Needs You 动作 Run');
     await page.waitForFunction(
       () => {
         const button = globalThis.document.querySelector('[data-testid="open-needsyou"]');
@@ -1685,7 +1685,7 @@ async function main() {
       '返回新功能主 Run',
       200
     );
-    await openRun(page, serverUrl, runId);
+    await openRun(page, serverUrl, bridge.baseUrl, runId, '动作后返回主 Run');
     await waitForCoordinatorIdle(bridge.baseUrl, sessionToken, runId, '动作 Run 后返回主 Run');
 
     globalThis.console.log('3/7 Goals 校验、命令评估、暂停/继续、max_reached 与清除');
