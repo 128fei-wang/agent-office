@@ -316,6 +316,60 @@ describe('WorkspaceHeader', () => {
     expect(props.onRefresh).not.toHaveBeenCalled();
   });
 
+  it('shows the remove-run menu item only for a selected run with a handler and invokes it once', () => {
+    const onRemoveRun = vi.fn();
+    const props = makeProps({ onRemoveRun });
+    const { rerender } = render(<WorkspaceHeader {...props} />);
+
+    const trigger = screen.getByRole('button', { name: '更多操作' });
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('menu', { name: '更多操作' });
+    const removeItem = within(menu).getByRole('menuitem', { name: '移除当前运行…' });
+    expect(removeItem).toHaveAttribute('data-testid', 'open-remove-run');
+    expect(removeItem).toHaveTextContent('移除当前运行…');
+    fireEvent.click(removeItem);
+
+    expect(onRemoveRun).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('menu', { name: '更多操作' })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+
+    rerender(<WorkspaceHeader {...makeProps({ onRemoveRun: undefined })} />);
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    expect(screen.queryByRole('menuitem', { name: '移除当前运行…' })).not.toBeInTheDocument();
+
+    rerender(<WorkspaceHeader {...makeProps({ run: null, onRemoveRun })} />);
+    const noRunTrigger = screen.getByRole('button', { name: '更多操作' });
+    if (noRunTrigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(noRunTrigger);
+    expect(screen.queryByRole('menuitem', { name: '移除当前运行…' })).not.toBeInTheDocument();
+  });
+
+  it('reaches the remove-run action with menu keyboard navigation', async () => {
+    const onRemoveRun = vi.fn();
+    render(<WorkspaceHeader {...makeProps({ onRemoveRun })} />);
+
+    const trigger = screen.getByRole('button', { name: '更多操作' });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    const menu = await screen.findByRole('menu', { name: '更多操作' });
+    const workbench = within(menu).getByRole('menuitem', { name: '打开 Workbench' });
+    const refresh = within(menu).getByRole('menuitem', { name: '刷新' });
+    const remove = within(menu).getByRole('menuitem', { name: '移除当前运行…' });
+    await waitFor(() => expect(workbench).toHaveFocus());
+
+    fireEvent.keyDown(menu, { key: 'End' });
+    expect(remove).toHaveFocus();
+    fireEvent.keyDown(menu, { key: 'ArrowUp' });
+    expect(refresh).toHaveFocus();
+    fireEvent.keyDown(menu, { key: 'Home' });
+    expect(workbench).toHaveFocus();
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    expect(remove).toHaveFocus();
+
+    fireEvent.click(remove);
+    expect(onRemoveRun).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the full permission accessible name while showing a short narrow-screen label', () => {
     render(<WorkspaceHeader {...makeProps()} />);
 

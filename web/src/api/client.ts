@@ -15,6 +15,7 @@ import type {
   ProviderInfo,
   RemoteDevice,
   RemoteHost,
+  RemoveRunResult,
   RestoreCheckpointResponse,
   ReviewComment,
   RunSummary,
@@ -131,6 +132,10 @@ export interface SendMessagePayload {
 
 export const api = {
   listRuns: () => request<{ runs: RunSummary[] }>('/orchestration/runs'),
+  removeRun: (runId: string) =>
+    request<RemoveRunResult>(`/orchestration/runs/${encodeURIComponent(runId)}`, {
+      method: 'DELETE'
+    }),
   getTranscript: (runId: string) =>
     request<Transcript>(`/orchestration/runs/${encodeURIComponent(runId)}/transcript?light=1`),
   getRunSnapshot: (runId: string) =>

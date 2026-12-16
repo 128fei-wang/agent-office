@@ -8,6 +8,7 @@ import type {
   RestoreCheckpointResponse,
   RunCheckpoint,
   RunGoal,
+  RemoveRunResult,
   RunSummary,
   SetRunGoalPayload,
   Transcript,
@@ -19,6 +20,10 @@ import { createRequestId, errorMessage, excerpt, statusLabel } from '../utils/fo
 
 export interface RefreshOptions {
   silent?: boolean;
+}
+
+export interface RemoveRunOutcome {
+  alreadyRemoved: boolean;
 }
 
 export interface WorkspaceState {
@@ -41,6 +46,7 @@ export interface WorkspaceState {
   currentBridgeRunId: string;
   switchingPause: boolean;
   pausingRunId: string;
+  removingRunId: string;
   lastUpdatedAt: number;
   init: () => Promise<void>;
   refreshRuns: (silent?: boolean) => Promise<void>;
@@ -48,6 +54,7 @@ export interface WorkspaceState {
   refreshUnread: () => Promise<void>;
   refreshAll: (options?: RefreshOptions) => Promise<void>;
   selectRun: (runId: string, alreadyBound?: boolean) => Promise<void>;
+  removeRun: (runId: string) => Promise<RemoveRunOutcome>;
   toggleRunPaused: (runId: string) => Promise<void>;
   sendMessage: (input: ComposerSendInput) => Promise<void>;
   resolveGate: (gateId: string, resolution: string) => Promise<void>;
@@ -68,6 +75,8 @@ let runsRequestSeq = 0;
 let transcriptRequestSeq = 0;
 let runsVisibleLoadingSeq = 0;
 let transcriptVisibleLoadingSeq = 0;
+let runSelectionSeq = 0;
+let removeRunInFlight: { runId: string; promise: Promise<RemoveRunOutcome> } | null = null;
 
 function readInitialRunId(): string {
   try {
@@ -105,6 +114,17 @@ function writeStoredCurrentRunId(runId: string): void {
   } catch {
     // Browser storage may be unavailable (private mode / jsdom tests).
   }
+}
+
+function isNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const value = err as { status?: unknown; code?: unknown; message?: unknown };
+  if (Number(value.status) === 404) return true;
+  const code = String(value.code || '')
+    .trim()
+    .toLowerCase();
+  if (code === 'not_found') return true;
+  return /^not_found\s*\(404\)/.test(String(value.message || '').trim());
 }
 
 function buildCreateRunPayload(input: CreateRunInput): CreateRunPayload {
@@ -458,6 +478,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   currentBridgeRunId: readStoredCurrentRunId(),
   switchingPause: false,
   pausingRunId: '',
+  removingRunId: '',
   lastUpdatedAt: 0,
 
   init: async () => {
@@ -585,6 +606,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
 
   selectRun: async (runId: string, alreadyBound = false) => {
     if (!runId || runId === get().selectedRunId) return;
+    runSelectionSeq += 1;
     if (!alreadyBound) {
       try {
         await api.useRun(runId);
@@ -612,6 +634,103 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     if (!startedUnread && hasUnreadCapability(get(), runId)) {
       void get().refreshUnread();
     }
+  },
+
+  removeRun: (runId: string) => {
+    const targetRunId = runId.trim();
+    if (!targetRunId) return Promise.reject(new Error('缺少运行 ID'));
+    if (removeRunInFlight) {
+      if (removeRunInFlight.runId === targetRunId) return removeRunInFlight.promise;
+      return Promise.reject(new Error('正在移除其他运行，请稍候'));
+    }
+
+    const selectionAtStart = runSelectionSeq;
+    set({ removingRunId: targetRunId });
+
+    const execute = async (): Promise<RemoveRunOutcome> => {
+      let alreadyRemoved = false;
+      let result: RemoveRunResult | undefined;
+      try {
+        result = await api.removeRun(targetRunId);
+        if (result?.ok === false) throw new Error('服务端未确认移除运行');
+      } catch (err) {
+        if (!isNotFoundError(err)) throw err;
+        alreadyRemoved = true;
+      }
+
+      const latest = get();
+      const remaining = latest.runs.filter((row) => row.id !== targetRunId);
+      const clearBridgeBinding = latest.currentBridgeRunId === targetRunId;
+      runsRequestSeq += 1;
+
+      if (latest.selectedRunId !== targetRunId) {
+        if (clearBridgeBinding) writeStoredCurrentRunId('');
+        set({
+          runs: remaining,
+          ...(clearBridgeBinding ? { currentBridgeRunId: '' } : {})
+        });
+        return { alreadyRemoved };
+      }
+
+      if (runSelectionSeq !== selectionAtStart) {
+        transcriptRequestSeq += 1;
+        unreadRequestSeq += 1;
+        writeRunId('');
+        if (clearBridgeBinding) {
+          writeStoredCurrentRunId('');
+        }
+        set({
+          runs: remaining,
+          selectedRunId: '',
+          transcript: null,
+          loadingTranscript: false,
+          unreadCount: 0,
+          ...(clearBridgeBinding ? { currentBridgeRunId: '' } : {})
+        });
+        return { alreadyRemoved };
+      }
+
+      transcriptRequestSeq += 1;
+      unreadRequestSeq += 1;
+      writeRunId('');
+      if (clearBridgeBinding) {
+        writeStoredCurrentRunId('');
+      }
+
+      const nextRun = remaining[0];
+      if (!nextRun) {
+        writeStoredCurrentRunId('');
+        set({
+          runs: [],
+          selectedRunId: '',
+          transcript: null,
+          loadingTranscript: false,
+          unreadCount: 0,
+          error: '',
+          currentBridgeRunId: ''
+        });
+        return { alreadyRemoved };
+      }
+
+      set({
+        runs: remaining,
+        selectedRunId: '',
+        transcript: null,
+        loadingTranscript: false,
+        unreadCount: 0,
+        error: '',
+        ...(clearBridgeBinding ? { currentBridgeRunId: '' } : {})
+      });
+      await get().selectRun(nextRun.id);
+      return { alreadyRemoved };
+    };
+
+    const promise = execute().finally(() => {
+      if (removeRunInFlight?.runId === targetRunId) removeRunInFlight = null;
+      if (get().removingRunId === targetRunId) set({ removingRunId: '' });
+    });
+    removeRunInFlight = { runId: targetRunId, promise };
+    return promise;
   },
 
   toggleRunPaused: async (runId: string) => {

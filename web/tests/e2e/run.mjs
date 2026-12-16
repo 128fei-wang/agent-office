@@ -34,7 +34,7 @@ const worker = {
   id: 'dispatch-e2e',
   runId: 'run-e2e',
   taskId: 'task-e2e',
-  status: 'running',
+  status: 'waiting_approval',
   agentName: 'Mock Worker',
   branch: 'feature/e2e-smoke',
   codeRunId: 'cr-e2e',
@@ -230,6 +230,8 @@ function installBridgeMocks() {
     comments: [],
     diffCalls: [],
     commentPosts: [],
+    deleteRunCalls: 0,
+    removed: false,
     goal: null,
     checkpointSeq: 0,
     checkpoints: [],
@@ -319,11 +321,34 @@ function installBridgeMocks() {
     const query = url.searchParams;
 
     if (pathname === '/orchestration/runs' && method === 'GET') {
-      await fulfillJson(route, { runs: [{ ...runSummary, goal: state.goal }] });
+      const includeRemoved = ['1', 'true', 'yes'].includes(
+        String(query.get('removed') || '').toLowerCase()
+      );
+      const archivedRun = {
+        ...runSummary,
+        goal: state.goal,
+        removed: true,
+        archived: true,
+        removedAt: '2026-12-16T02:04:00Z'
+      };
+      await fulfillJson(route, {
+        runs: state.removed
+          ? includeRemoved
+            ? [archivedRun]
+            : []
+          : [{ ...runSummary, goal: state.goal }],
+        removed: includeRemoved,
+        removedRuns: state.removed && includeRemoved ? [archivedRun] : []
+      });
       return;
     }
     if (pathname === '/orchestration/runs/current' && method === 'GET') {
-      await fulfillJson(route, { ok: true, run: runSummary, currentRunId: runSummary.id });
+      await fulfillJson(
+        route,
+        state.removed
+          ? { ok: true, currentRunId: '' }
+          : { ok: true, run: runSummary, currentRunId: runSummary.id }
+      );
       return;
     }
     if (pathname === '/orchestration/runs' && method === 'POST') {
@@ -347,6 +372,22 @@ function installBridgeMocks() {
     }
     if (pathname === '/orchestration/runs/run-e2e' && method === 'GET') {
       await fulfillJson(route, currentTranscript());
+      return;
+    }
+    if (pathname === '/orchestration/runs/run-e2e' && method === 'DELETE') {
+      state.deleteRunCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      state.removed = true;
+      await fulfillJson(route, {
+        ok: true,
+        run: {
+          ...runSummary,
+          goal: state.goal,
+          removed: true,
+          archived: true,
+          removedAt: '2026-12-16T02:04:00Z'
+        }
+      });
       return;
     }
     if (pathname === '/orchestration/runs/run-e2e/goal') {
@@ -822,6 +863,7 @@ async function runChecks(page, baseUrl, state, artifactDir) {
   const mobileScreenshot = path.join(artifactDir, 'mobile-390.png');
   const createPrScreenshot = path.join(artifactDir, 'create-pr-success.png');
   const mobileCreatePrScreenshot = path.join(artifactDir, 'create-pr-mobile-390.png');
+  const removeRunScreenshot = path.join(artifactDir, 'remove-run-dialog-390.png');
 
   await check('Inspector 文件树与预览', async () => {
     const inspector = page.getByTestId('inspector');
@@ -1238,6 +1280,94 @@ async function runChecks(page, baseUrl, state, artifactDir) {
 
   await page.screenshot({ path: mobileScreenshot, fullPage: true });
 
+  await check('移除当前运行弹窗、处理中态与空列表收敛', async () => {
+    const closeInspector = page
+      .getByTestId('inspector-slot')
+      .getByRole('button', { name: '关闭审查面板' })
+      .last();
+    if (await closeInspector.isVisible().catch(() => false)) {
+      await closeInspector.click();
+    }
+    const header = page.getByTestId('workspace-header');
+    await header.getByRole('button', { name: '更多操作' }).click();
+    const menu = page.getByRole('menu', { name: '更多操作' });
+    const removeItem = menu.getByRole('menuitem', { name: '移除当前运行…' });
+    await removeItem.waitFor({ state: 'visible', timeout: 5000 });
+    await removeItem.click();
+
+    let dialog = page.getByTestId('remove-run-dialog');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await dialog.getByRole('heading', { name: '移除运行' }).isVisible(), true);
+    assert.match((await dialog.textContent()) || '', /归档隐藏/);
+    assert.match((await dialog.textContent()) || '', /不会删除 worktree、分支或文件/);
+    assert.equal(await dialog.getByTestId('remove-run-active-warning').count(), 0);
+
+    const dialogMetrics = await dialog.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        viewportWidth: globalThis.window.innerWidth,
+        left: rect.left,
+        right: rect.right,
+        clientWidth: element.clientWidth,
+        scrollWidth: element.scrollWidth
+      };
+    });
+    assert.ok(
+      dialogMetrics.left >= -1 && dialogMetrics.right <= dialogMetrics.viewportWidth + 1,
+      `390px 移除运行弹窗超出视口：${JSON.stringify(dialogMetrics)}`
+    );
+    assert.ok(
+      dialogMetrics.scrollWidth <= dialogMetrics.clientWidth + 1,
+      `390px 移除运行弹窗内部横向溢出：${JSON.stringify(dialogMetrics)}`
+    );
+    await page.screenshot({ path: removeRunScreenshot, fullPage: false });
+
+    await dialog.getByTestId('remove-run-cancel').click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(state.deleteRunCalls, 0, '取消移除后不应发送 DELETE 请求');
+    assert.equal(await page.locator('[data-run-id="run-e2e"]').count(), 1);
+
+    await header.getByRole('button', { name: '更多操作' }).click();
+    await page
+      .getByRole('menu', { name: '更多操作' })
+      .getByRole('menuitem', { name: '移除当前运行…' })
+      .click();
+    dialog = page.getByTestId('remove-run-dialog');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+
+    const deleteResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        response.request().method() === 'DELETE' && url.pathname === '/orchestration/runs/run-e2e'
+      );
+    });
+    await dialog.getByTestId('remove-run-confirm').click();
+    const busy = dialog.getByRole('button', { name: '移除中…', exact: true });
+    await busy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await busy.isDisabled(), true, '移除处理中按钮未禁用');
+    assert.equal(await busy.getAttribute('aria-busy'), 'true');
+    assert.equal(
+      await dialog.getByTestId('remove-run-cancel').isDisabled(),
+      true,
+      '移除处理中取消按钮未禁用'
+    );
+    assert.equal((await deleteResponse).status(), 200);
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+
+    await page.locator('[data-run-id="run-e2e"]').waitFor({ state: 'detached', timeout: 5000 });
+    assert.equal(state.deleteRunCalls, 1);
+    assert.equal(
+      await page.getByTestId('workspace-header').getByRole('heading').textContent(),
+      'Agent Office'
+    );
+    assert.equal(await page.getByTestId('workspace-sidebar').getByText('还没有运行').count(), 1);
+    const documentMetrics = await page.evaluate(() => ({
+      innerWidth: globalThis.window.innerWidth,
+      scrollWidth: globalThis.document.documentElement.scrollWidth
+    }));
+    assert.ok(documentMetrics.scrollWidth <= documentMetrics.innerWidth + 1);
+  });
+
   await check('控制台无未捕获错误', async () => {
     const expectedConflict =
       'Failed to load resource: the server responded with a status of 409 (Conflict)';
@@ -1257,7 +1387,8 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     desktopScreenshot,
     mobileScreenshot,
     createPrScreenshot,
-    mobileCreatePrScreenshot
+    mobileCreatePrScreenshot,
+    removeRunScreenshot
   };
 }
 
@@ -1304,6 +1435,7 @@ async function main() {
     globalThis.console.log(`移动截图：${result.mobileScreenshot}`);
     globalThis.console.log(`创建 PR 截图：${result.createPrScreenshot}`);
     globalThis.console.log(`移动创建 PR 截图：${result.mobileCreatePrScreenshot}`);
+    globalThis.console.log(`移除运行弹窗截图：${result.removeRunScreenshot}`);
   } catch (error) {
     globalThis.console.error(
       `E2E 启动或断言失败：${error instanceof Error ? error.stack : String(error)}`

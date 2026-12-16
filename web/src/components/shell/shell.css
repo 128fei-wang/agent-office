@@ -295,7 +295,7 @@
 
 .ao-header-overflow {
   position: relative;
-  display: none;
+  display: inline-flex;
 }
 
 .ao-header-menu-backdrop {
@@ -351,6 +351,22 @@
 .ao-header-menu-item:hover:not(:disabled) {
   background: var(--ao-hover);
   color: var(--ao-text);
+}
+
+.ao-header-menu-item.is-danger {
+  color: var(--ao-danger);
+}
+
+.ao-header-menu-item.is-danger:hover:not(:disabled) {
+  background: var(--ao-danger-soft);
+  color: var(--ao-danger);
+}
+
+.ao-header-menu-separator {
+  height: 1px;
+  flex: none;
+  margin: var(--ao-space-1) 0;
+  background: var(--ao-border-soft);
 }
 
 .ao-header-menu-item .ao-header-glyph {
