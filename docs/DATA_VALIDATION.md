@@ -181,6 +181,7 @@ print(health_check.render_human(report))
 
 - `collect_report(state_dir, home=None, check_network=False, workspace_root=None) -> dict`
   - `workspace_root` 可选：额外检查一个或多个工作区路径（API 扩展，不改变 state 内登记项）。
+- `browser_report(report, max_checks=60, max_text=500) -> dict`：纯函数，将完整报告投影为浏览器可安全使用的脱敏结构，不读盘、不修改输入。
 - `render_human(report) -> str`
 - `collect_report_with_options(...)`：CLI 使用的扩展入口，支持 `skip_git`、`bridge_url`。
 - `verify_bridge_health(bridge_url)`：可选 bridge `/health` 单项检查。
@@ -197,3 +198,108 @@ print(health_check.render_human(report))
 - `--check-network` 只验证 TCP 可达性，不代表 TLS、认证、模型或业务接口真实可用。
 - PID 检查与进程运行之间存在天然竞态：检查瞬间退出可能产生 `warn`，不会改动任何进程状态。
 - 泄露扫描按已知密钥值和文本文件进行；无法发现未知凭据、加密内容或二进制数据库中的密钥副本。
+
+## 浏览器 API：GET /data/health
+
+bridge 提供只读接口 `GET /data/health`，供系统健康面板和自动化验证使用。它与
+`scripts/verify-data.py` 共用 `health_check.collect_report()` 的检查结果，但只返回经过
+`health_check.browser_report()` 白名单投影后的脱敏报告。
+
+### 鉴权与响应
+
+该接口要求浏览器会话，与 `/code/workspaces` 一致。浏览器使用
+`X-Agent-Office-Session` 请求头；`request_gate()` 也支持同一个
+`browser-session.token` 的 `session` 查询参数。不要用公共 `/health` 的匿名方式调用。
+
+```bash
+curl -s \
+  -H "Origin: http://127.0.0.1:5173" \
+  -H "X-Agent-Office-Session: <browser-session-token>" \
+  http://127.0.0.1:8787/data/health
+```
+
+- 无会话或错误会话：HTTP `401`，响应为
+  `{"error":"browser session required","code":"unauthorized"}`。
+- 检查执行成功但报告中有 `warn`/`error`：HTTP 仍为 `200`，`ok` 为 `true`；
+  UI 应以 `report.overall`、`report.data.status`、`report.sources.status` 判断健康度。
+- `health_check` 不可用或收集过程异常：HTTP `503`，扁平错误为
+  `{"error":"data health check is unavailable","code":"data_health_unavailable"}`，
+  不回传堆栈或本地路径。
+- 公共 `GET /health` 行为不变，仍无需浏览器会话。
+
+固定响应结构为 `{"ok": true, "report": {...}}`：
+
+```json
+{
+  "ok": true,
+  "report": {
+    "generatedAt": "2026-12-16T00:00:00Z",
+    "version": "1",
+    "overall": "ok",
+    "data": {
+      "status": "ok",
+      "checks": [
+        {
+          "id": "data.orchestration.file",
+          "status": "ok",
+          "summary": "orchestration.json JSON 可解析"
+        }
+      ],
+      "counts": {
+        "ok": 1, "warn": 0, "error": 0, "skip": 0, "total": 1
+      },
+      "summary": "共 1 项：1 通过，0 告警，0 错误，0 跳过"
+    },
+    "sources": {
+      "status": "ok",
+      "checks": [],
+      "counts": {
+        "ok": 0, "warn": 0, "error": 0, "skip": 0, "total": 0
+      },
+      "summary": "共 0 项：0 通过，0 告警，0 错误，0 跳过"
+    }
+  }
+}
+```
+
+### 查询参数与只读语义
+
+- 默认不联网。只有显式传入 `network=1` 或 `network=true`（不区分大小写）时，才运行
+  provider 端点 TCP 可达性探测；每个端点最多等待 3 秒，不发送 HTTP 请求、`Authorization`
+  或 API key。其他值按关闭处理。
+- 接口只读：不创建、修改或删除 state 文件，也不写入日志内容；Git 检查继续设置
+  `GIT_OPTIONAL_LOCKS=0` 与 `GIT_TERMINAL_PROMPT=0`。
+- `check_network` 默认关闭，本地 Agent 检查复用 `local_agents` 的候选路径并只执行短超时
+  `--version` 探测，不启动模型或修改配置。
+
+### 脱敏承诺
+
+`browser_report()` 采用“默认拒绝未知字段”的白名单投影：
+
+- 保留核心 `generatedAt`、`version`、`overall`、分段 `status`/`summary`/`counts`，
+  以及每项的 `id`/`status`/`summary`；中文摘要会保留并清洗、截断。
+- `details` 只允许受控白名单字段：已知计数字段（如 `count`、`usableKeyCount`、
+  `placeholderKeyCount`、`scannedFiles`、`secretCount`）、权限模式、provider
+  `id`/`name`、agent `id`/`name`/`version`/`available`、workspace
+  `id`/`name`/状态与路径存在性布尔值、bridge `version`/`ok`。原始 `path`、`searched`、
+  `remotes`、`url`、`leaks`、`issues`、`warnings`、任意未知嵌套对象一律丢弃。
+- 不返回绝对路径、home 路径、Windows 路径、`file://`、`~/.agent-office`、含 userinfo
+  的 URL、原始 remote URL、用户名、state 日志内容/摘要、命令输出片段或 Git 错误原文。
+- 字符串会按启用值、Bearer/Authorization、`apiKey`/token/secret/password 赋值、常见
+  token 形状与长 base64/hex 清洗为 `[redacted]`；HTTP(S) URL 最多保留
+  `scheme://host[:port]`，非 HTTP(S) URL 整体替换为 `[redacted-url]`，其余细节用白名单
+  过滤。
+- 每个分段最多返回 `max_checks` 项（默认 60）检查；超过时截断并追加
+  `<section>.checks.truncated` 说明（容量不足时写入该分段 `summary`）。文本默认截断到
+  500 字符。
+
+### 与 CLI 的关系与限制
+
+`scripts/verify-data.py` 面向本机排查，使用完整报告（包含路径、脱敏后的 remote 与
+原始检查详情），不应直接暴露给浏览器。`GET /data/health` 只返回脱敏投影，字段更少、
+适合 UI 展示与自动化断言；二者对 `overall`/分段状态与检查项的核心结论保持一致。
+
+该接口不执行 HTTP/TLS/认证或模型调用，`network=1` 仅验证 TCP 能否连接；也不深入验证
+SQLite 数据库、历史 transcript 或旧前端状态。泄露扫描只能发现提供的已知密钥值与文本
+文件中的副本，不能发现未知凭据或二进制内容中的密钥。检查项截断后，完整计数仍保留在
+`counts` 中；需要全部检查项时请使用本机 CLI。

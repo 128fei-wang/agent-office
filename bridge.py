@@ -88,6 +88,10 @@ try:
 except Exception:  # older installs may not have the parser module
     log_events = None
 try:
+    import health_check
+except Exception:  # data health checks are optional on older installations
+    health_check = None
+try:
     import agent_sessions
 except Exception:  # persistent agent sessions are optional on older installs
     agent_sessions = None
@@ -16608,6 +16612,36 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.send_json({"ok": True, **local_agents.summary(force=force)})
             return
+        if path == "/data/health":
+            if not self.browser:
+                self.send_json({"error": "browser session required",
+                                "code": "unauthorized"}, 401)
+                return
+            if not health_check:
+                self.send_json({
+                    "error": "data health check is unavailable",
+                    "code": "data_health_unavailable",
+                }, 503)
+                return
+            network = str(
+                (qs.get("network") or [""])[0] or "").strip().lower()
+            try:
+                report = health_check.collect_report(
+                    STATE_DIR,
+                    home=Path.home(),
+                    check_network=network in ("1", "true"),
+                )
+                safe_report = health_check.browser_report(report)
+                safe_report = _redact_secrets(
+                    safe_report, _all_remote_secret_values())
+            except Exception:
+                self.send_json({
+                    "error": "data health check is unavailable",
+                    "code": "data_health_unavailable",
+                }, 503)
+                return
+            self.send_json({"ok": True, "report": safe_report})
+            return
         if path == "/code/workspaces" or path == "/code/runs" or path.startswith("/code/runs/"):
             if not CODE_WORKSPACES:
                 self.send_json({"error": "Code Workspace is not available",
@@ -17663,7 +17697,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/":
                 self.send_json({
                     "service": "agent-office-bridge",
-                    "endpoints": ["/health", "/update/check", "/update/status", "/update/apply", "/update/rollback", "/update/manual/token", "/update/manual", "/execution/capabilities", "/missions", "/missions/overview", "/missions/agents", "/missions/<id>", "/missions/<id>/discuss", "/missions/<id>/autorun", "/missions/<id>/autorun/stop", "/missions/<id>/budget", "/missions/<id>/tasks/<taskId>/run", "/missions/<id>/tasks/<taskId>/verify", "/missions/<id>/tasks/<taskId>/run-tests", "/missions/<id>/evidence", "/missions/<id>/evidence/bundle", "/missions/<id>/evidence/verify", "/mission-tasks", "/mission-tasks/<id>", "/conversations", "/conversations/search", "/conversations/<id>/messages", "/conversations/<id>/messages/<messageId>", "/conversations/<id>/messages/<messageId>/react", "/approvals", "/approvals/<id>/resolve", "/files", "/files/<id>", "/files/<id>/raw", "/files/<id>/vision", "/missions/stream", "/mcp", "/company", "/rooms", "/messages", "/stream", "/agents", "/providers", "/assignments", "/assignments/<id>", "/events?since=N", "/pair/code", "/pairs", "/pair/<code>/claim", "/providers/<id>/configure", "/providers/<id>/connect", "/providers/<id>/test", "/providers/<id>/run", "/agents/<id>/signing-key", "/runs/<id>/merge", "/runs/<id>/kill", "/code/workspaces", "/code/runs", "/code/runs/<id>", "/code/runs/<id>/diff", "/code/runs/<id>/commits", "/code/runs/<id>/comments", "/code/runs/<id>/comments/<commentId>/send", "/code/runs/<id>/commit", "/code/runs/<id>/push", "/code/runs/<id>/pr", "/code/runs/<id>/stop", "/orchestration/runs/<id>/workers/<dispatchId>/diff", "/orchestration/runs/<id>/workers/<dispatchId>/commits", "/demo/start", "/demo/stop"],
+                    "endpoints": ["/health", "/data/health", "/update/check", "/update/status", "/update/apply", "/update/rollback", "/update/manual/token", "/update/manual", "/execution/capabilities", "/missions", "/missions/overview", "/missions/agents", "/missions/<id>", "/missions/<id>/discuss", "/missions/<id>/autorun", "/missions/<id>/autorun/stop", "/missions/<id>/budget", "/missions/<id>/tasks/<taskId>/run", "/missions/<id>/tasks/<taskId>/verify", "/missions/<id>/tasks/<taskId>/run-tests", "/missions/<id>/evidence", "/missions/<id>/evidence/bundle", "/missions/<id>/evidence/verify", "/mission-tasks", "/mission-tasks/<id>", "/conversations", "/conversations/search", "/conversations/<id>/messages", "/conversations/<id>/messages/<messageId>", "/conversations/<id>/messages/<messageId>/react", "/approvals", "/approvals/<id>/resolve", "/files", "/files/<id>", "/files/<id>/raw", "/files/<id>/vision", "/missions/stream", "/mcp", "/company", "/rooms", "/messages", "/stream", "/agents", "/providers", "/assignments", "/assignments/<id>", "/events?since=N", "/pair/code", "/pairs", "/pair/<code>/claim", "/providers/<id>/configure", "/providers/<id>/connect", "/providers/<id>/test", "/providers/<id>/run", "/agents/<id>/signing-key", "/runs/<id>/merge", "/runs/<id>/kill", "/code/workspaces", "/code/runs", "/code/runs/<id>", "/code/runs/<id>/diff", "/code/runs/<id>/commits", "/code/runs/<id>/comments", "/code/runs/<id>/comments/<commentId>/send", "/code/runs/<id>/commit", "/code/runs/<id>/push", "/code/runs/<id>/pr", "/code/runs/<id>/stop", "/orchestration/runs/<id>/workers/<dispatchId>/diff", "/orchestration/runs/<id>/workers/<dispatchId>/commits", "/demo/start", "/demo/stop"],
                 })
                 return
         self.send_json({"error": "not found"}, 404)
@@ -19214,6 +19248,7 @@ def main():
     print(f"Agent Office Bridge on {scheme}://{args.host}:{args.port}"
           + (" (token required)" if BRIDGE_TOKEN else " (loopback only)"))
     print("  GET  /health")
+    print("  GET  /data/health")
     print("  GET  /agents")
     print("  POST /agents")
     print("  POST /agents/<id>/heartbeat")
