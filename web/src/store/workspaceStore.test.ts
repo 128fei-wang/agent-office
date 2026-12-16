@@ -57,6 +57,16 @@ function apiFailure(payload: Record<string, unknown>, status = 502): Error {
   });
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
 beforeEach(() => {
   Object.values(mocks).forEach((mock) => mock.mockReset());
   window.history.replaceState(null, '', '/');
@@ -529,5 +539,172 @@ describe('workspaceStore.createRun unread reset', () => {
     expect(mocks.getMailbox).toHaveBeenCalledWith('run-new');
     expect(useWorkspaceStore.getState().unreadCount).toBe(0);
     expect(useWorkspaceStore.getState().error).toBe('');
+  });
+});
+
+describe('workspaceStore refresh loading and concurrency', () => {
+  it('keeps visible loading flags clear during a silent background refresh', async () => {
+    const runsPending = deferred<{ runs: RunSummary[] }>();
+    const transcriptPending = deferred<Transcript>();
+    mocks.listRuns.mockReturnValueOnce(runsPending.promise);
+    mocks.getTranscript.mockReturnValueOnce(transcriptPending.promise);
+    mocks.getMailbox.mockResolvedValue({ unreadCount: 0 });
+
+    const pending = useWorkspaceStore.getState().refreshAll({ silent: true });
+
+    expect(useWorkspaceStore.getState().loadingRuns).toBe(false);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+
+    runsPending.resolve({ runs: [runFor({ objective: '后台运行列表' })] });
+    transcriptPending.resolve({
+      run: { id: 'run-a', objective: '后台会话', unreadCount: 0 }
+    });
+    await pending;
+
+    expect(useWorkspaceStore.getState().loadingRuns).toBe(false);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+    expect(useWorkspaceStore.getState().runs[0].objective).toBe('后台运行列表');
+    expect(useWorkspaceStore.getState().transcript?.run.objective).toBe('后台会话');
+  });
+
+  it('sets visible loading immediately and clears it after success or failure', async () => {
+    const runsPending = deferred<{ runs: RunSummary[] }>();
+    const transcriptPending = deferred<Transcript>();
+    mocks.listRuns.mockReturnValueOnce(runsPending.promise);
+    mocks.getTranscript.mockReturnValueOnce(transcriptPending.promise);
+    mocks.getMailbox.mockResolvedValue({ unreadCount: 0 });
+
+    const pending = useWorkspaceStore.getState().refreshAll();
+
+    expect(useWorkspaceStore.getState().loadingRuns).toBe(true);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(true);
+
+    runsPending.resolve({ runs: [runFor({ objective: '手动刷新列表' })] });
+    transcriptPending.resolve({
+      run: { id: 'run-a', objective: '手动刷新会话', unreadCount: 0 }
+    });
+    await pending;
+
+    expect(useWorkspaceStore.getState().loadingRuns).toBe(false);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+    expect(useWorkspaceStore.getState().runs[0].objective).toBe('手动刷新列表');
+    expect(useWorkspaceStore.getState().transcript?.run.objective).toBe('手动刷新会话');
+
+    useWorkspaceStore.setState({ transcript: null, error: '' });
+    mocks.getTranscript.mockRejectedValueOnce(new Error('transcript down'));
+    await useWorkspaceStore.getState().refreshTranscript(true);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+    expect(useWorkspaceStore.getState().error).toBe('transcript down');
+  });
+
+  it('lets a newer manual refresh win when a silent refresh resolves later', async () => {
+    const backgroundRuns = deferred<{ runs: RunSummary[] }>();
+    const backgroundTranscript = deferred<Transcript>();
+    const manualRuns = deferred<{ runs: RunSummary[] }>();
+    const manualTranscript = deferred<Transcript>();
+    mocks.listRuns
+      .mockReturnValueOnce(backgroundRuns.promise)
+      .mockReturnValueOnce(manualRuns.promise);
+    mocks.getTranscript
+      .mockReturnValueOnce(backgroundTranscript.promise)
+      .mockReturnValueOnce(manualTranscript.promise);
+    mocks.getMailbox.mockResolvedValue({ unreadCount: 0 });
+
+    const background = useWorkspaceStore.getState().refreshAll({ silent: true });
+    expect(useWorkspaceStore.getState().loadingRuns).toBe(false);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+
+    const manual = useWorkspaceStore.getState().refreshAll();
+    expect(useWorkspaceStore.getState().loadingRuns).toBe(true);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(true);
+
+    manualRuns.resolve({ runs: [runFor({ objective: '最新列表' })] });
+    manualTranscript.resolve({
+      run: { id: 'run-a', objective: '最新会话', unreadCount: 0 }
+    });
+    await manual;
+    expect(useWorkspaceStore.getState().loadingRuns).toBe(false);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+    expect(useWorkspaceStore.getState().runs[0].objective).toBe('最新列表');
+    expect(useWorkspaceStore.getState().transcript?.run.objective).toBe('最新会话');
+
+    backgroundRuns.resolve({ runs: [runFor({ objective: '过期列表' })] });
+    backgroundTranscript.resolve({
+      run: { id: 'run-a', objective: '过期会话', unreadCount: 0 }
+    });
+    await background;
+
+    expect(useWorkspaceStore.getState().runs[0].objective).toBe('最新列表');
+    expect(useWorkspaceStore.getState().transcript?.run.objective).toBe('最新会话');
+    expect(useWorkspaceStore.getState().loadingRuns).toBe(false);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+  });
+
+  it('switches runs during an in-flight transcript refresh and ignores the old run response', async () => {
+    const oldTranscript = deferred<Transcript>();
+    const newTranscript = deferred<Transcript>();
+    mocks.getTranscript
+      .mockReturnValueOnce(oldTranscript.promise)
+      .mockReturnValueOnce(newTranscript.promise);
+    useWorkspaceStore.setState({ runs: [runFor({ id: 'run-b', unreadCount: 0 })] });
+
+    const oldRefresh = useWorkspaceStore.getState().refreshTranscript(true);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(true);
+
+    const switching = useWorkspaceStore.getState().selectRun('run-b', true);
+    expect(mocks.useRun).not.toHaveBeenCalled();
+    expect(mocks.getTranscript).toHaveBeenCalledWith('run-b');
+    expect(useWorkspaceStore.getState().selectedRunId).toBe('run-b');
+    expect(useWorkspaceStore.getState().transcript).toBeNull();
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(true);
+
+    oldTranscript.resolve(transcriptFor('run-a'));
+    await oldRefresh;
+    expect(useWorkspaceStore.getState().selectedRunId).toBe('run-b');
+    expect(useWorkspaceStore.getState().transcript).toBeNull();
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(true);
+
+    newTranscript.resolve(transcriptFor('run-b'));
+    await switching;
+    expect(useWorkspaceStore.getState().selectedRunId).toBe('run-b');
+    expect(useWorkspaceStore.getState().transcript?.run.id).toBe('run-b');
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+  });
+
+  it('marks initial transcript loading before metadata resolves', async () => {
+    useWorkspaceStore.setState({
+      runs: [],
+      selectedRunId: '',
+      transcript: null,
+      metaLoaded: false,
+      loadingRuns: false,
+      loadingTranscript: false
+    });
+    const workspaces = deferred<{ workspaces: never[] }>();
+    const agents = deferred<{ agents: never[] }>();
+    const providers = deferred<{ providers: never[] }>();
+    mocks.listRuns.mockResolvedValue({ runs: [runFor()] });
+    mocks.listWorkspaces.mockReturnValue(workspaces.promise);
+    mocks.listLocalAgents.mockReturnValue(agents.promise);
+    mocks.listProviders.mockReturnValue(providers.promise);
+    mocks.getTranscript.mockResolvedValue(transcriptFor('run-a'));
+    mocks.getMailbox.mockResolvedValue({ unreadCount: 0 });
+
+    const pending = useWorkspaceStore.getState().init();
+
+    await vi.waitFor(() => {
+      expect(mocks.listWorkspaces).toHaveBeenCalled();
+      expect(useWorkspaceStore.getState().loadingTranscript).toBe(true);
+    });
+    expect(mocks.getTranscript).not.toHaveBeenCalled();
+
+    workspaces.resolve({ workspaces: [] });
+    agents.resolve({ agents: [] });
+    providers.resolve({ providers: [] });
+    await pending;
+
+    expect(mocks.getTranscript).toHaveBeenCalledTimes(1);
+    expect(useWorkspaceStore.getState().transcript?.run.id).toBe('run-a');
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
   });
 });

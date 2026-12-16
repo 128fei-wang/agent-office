@@ -5075,7 +5075,7 @@ def _runner_run_row(runner_run_id):
         return None
 
 
-def _dispatch_liveness(dispatch):
+def _dispatch_liveness(dispatch, code_run=None):
     remote_liveness = (dispatch or {}).get("remoteLiveness")
     if isinstance(remote_liveness, dict) and remote_liveness.get("state"):
         return dict(remote_liveness)
@@ -5091,10 +5091,11 @@ def _dispatch_liveness(dispatch):
         if (dispatch or {}).get("status") in ("completed", "failed", "stopped"):
             return {"state": "exited", "proof": "no_code_run"}
         return {"state": "unverifiable", "proof": "no_code_run"}
-    try:
-        code_run = CODE_WORKSPACES.get_run(code_run_id)
-    except Exception:
-        return {"state": "unverifiable", "proof": "code_run_missing"}
+    if code_run is None:
+        try:
+            code_run = CODE_WORKSPACES.get_run(code_run_id)
+        except Exception:
+            return {"state": "unverifiable", "proof": "code_run_missing"}
     try:
         live = CODE_WORKSPACES.process_liveness(code_run_id)
     except Exception:
@@ -7684,6 +7685,394 @@ def _redact_secrets(value, secrets_list):
         return {key: _redact_secrets(item, secrets_sorted)
                 for key, item in value.items()}
     return value
+
+
+_TRANSCRIPT_CACHE_MAX_ENTRIES = 32
+_TRANSCRIPT_CACHE_MAX_BYTES = 64 * 1024 * 1024
+# Known sources are covered by the fingerprint and live-process probes. This
+# cap is only a defensive upper bound for an unforeseen external change; it is
+# intentionally above the 1.5s frontend poll cadence so steady polls still hit.
+_TRANSCRIPT_CACHE_MAX_AGE_SECONDS = 30.0
+_TRANSCRIPT_CACHE_HEADER = "X-Agent-Office-Transcript-Cache"
+_TRANSCRIPT_CACHE = {}
+_TRANSCRIPT_CACHE_LOCK = threading.Lock()
+
+
+def _transcript_int(value):
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _transcript_file_signature(path, include_mtime=True):
+    if not path:
+        return None
+    try:
+        info = Path(path).stat()
+    except OSError:
+        return None
+    if not include_mtime:
+        return ("stat", info.st_size, info.st_ino, info.st_dev)
+    return (info.st_mtime_ns, info.st_size, info.st_ino, info.st_dev)
+
+
+def _transcript_store_version(store):
+    try:
+        return int(getattr(store, "_save_version", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _transcript_store_path(store, attr, fallback):
+    value = getattr(store, attr, None) if store else None
+    return value or fallback
+
+
+def _with_optional_lock(lock, callback):
+    if lock is None:
+        return callback()
+    with lock:
+        return callback()
+
+
+def _transcript_orchestration_state(run_id):
+    if not ORCHESTRATION:
+        return (None, (), ())
+    lock = getattr(ORCHESTRATION, "lock", None)
+    data = getattr(ORCHESTRATION, "data", None)
+
+    def collect():
+        source = data if isinstance(data, dict) else {}
+        run = next(
+            (row for row in source.get("runs") or []
+             if isinstance(row, dict) and row.get("id") == run_id),
+            None)
+        summary = ()
+        if isinstance(run, dict):
+            summary = (
+                str(run.get("updatedAt") or ""),
+                str(run.get("status") or ""),
+                str(run.get("coordinatorStatus") or ""),
+            )
+        dispatches = []
+        for row in source.get("dispatches") or []:
+            if not isinstance(row, dict) or row.get("runId") != run_id:
+                continue
+            dispatches.append((
+                str(row.get("id") or ""),
+                str(row.get("codeRunId") or ""),
+                str(row.get("updatedAt") or ""),
+                str(row.get("status") or ""),
+            ))
+        dispatches.sort()
+        counts = []
+        for key in ("tasks", "dispatches", "messages", "gates", "handoffs"):
+            rows = source.get(key) or []
+            counts.append(sum(
+                1 for row in rows
+                if isinstance(row, dict) and row.get("runId") == run_id))
+        return summary, tuple(counts), tuple(dispatches)
+
+    return _with_optional_lock(lock, collect)
+
+
+def _transcript_code_workspace_state(code_run_ids):
+    if not CODE_WORKSPACES or not code_run_ids:
+        return (), ()
+    wanted = set(code_run_ids)
+    lock = getattr(CODE_WORKSPACES, "lock", None)
+    data = getattr(CODE_WORKSPACES, "data", None)
+
+    def collect():
+        source = data if isinstance(data, dict) else {}
+        rows = []
+        for row in source.get("runs") or []:
+            if not isinstance(row, dict) or row.get("id") not in wanted:
+                continue
+            log_path = str(row.get("agentLog") or "")
+            rows.append((
+                str(row.get("id") or ""),
+                str(row.get("updatedAt") or ""),
+                str(row.get("status") or ""),
+                str(row.get("runnerRunId") or ""),
+                str(row.get("worktree") or ""),
+                _transcript_int(row.get("pid")),
+                str(row.get("pidStart") or ""),
+                _transcript_int(row.get("pidPgid")),
+                log_path,
+            ))
+        rows.sort()
+        return tuple(rows), tuple(
+            (row[0], row[8]) for row in rows if row[8])
+
+    return _with_optional_lock(lock, collect)
+
+
+def _transcript_source_fingerprint(run_id):
+    state_dir = Path(STATE_DIR)
+    coord_dir = state_dir / "orchestration-coordinator"
+    orch_state = _transcript_orchestration_state(run_id)
+    dispatches = orch_state[2] if len(orch_state) > 2 else ()
+    code_run_ids = [row[1] for row in dispatches if len(row) > 1 and row[1]]
+    code_state, log_files = _transcript_code_workspace_state(code_run_ids)
+    db_path = (agentdb.default_db_path(STATE_DIR)
+               if agentdb else state_dir / "agent-office.db")
+    # SQLite touches the shm index mtime on every reader connection. The main
+    # DB and WAL carry committed data, so track shm presence/size/inode only.
+    db_files = tuple(
+        (suffix, _transcript_file_signature(
+            Path(str(db_path) + suffix),
+            include_mtime=(suffix != "-shm")))
+        for suffix in ("", "-wal", "-shm", "-journal"))
+    log_signatures = tuple(
+        (code_run_id, path, _transcript_file_signature(path))
+        for code_run_id, path in log_files)
+    orchestration_path = _transcript_store_path(
+        ORCHESTRATION, "path", state_dir / "orchestration.json")
+    code_workspaces_path = _transcript_store_path(
+        CODE_WORKSPACES, "file", state_dir / "code-workspaces.json")
+    remote_hosts_path = _transcript_store_path(
+        HOSTS, "path", state_dir / "remote-hosts.json")
+    return (
+        ("orchestration",
+         _transcript_store_version(ORCHESTRATION),
+         _transcript_file_signature(orchestration_path),
+         orch_state),
+        ("code_workspace",
+         _transcript_store_version(CODE_WORKSPACES),
+         _transcript_file_signature(code_workspaces_path),
+         code_state),
+        ("remote_hosts",
+         _transcript_store_version(HOSTS),
+         _transcript_file_signature(remote_hosts_path)),
+        ("database", db_files),
+        ("coordinator_log",
+         _transcript_file_signature(coord_dir / (run_id + ".log"))),
+        ("coordinator_thread",
+         _transcript_file_signature(coord_dir / (run_id + "-thread.md"))),
+        ("agent_logs", log_signatures),
+    )
+
+
+def _transcript_probe_signature(probe, kind):
+    probe = probe if isinstance(probe, dict) else {}
+    if kind == "pid":
+        return (
+            str(probe.get("state") or ""),
+            str(probe.get("proof") or ""),
+            bool(probe.get("pidAlive")),
+            bool(probe.get("alive")),
+            probe.get("identityMatches"),
+        )
+    return (
+        str(probe.get("state") or ""),
+        str(probe.get("proof") or ""),
+        bool(probe.get("alive")),
+        bool(probe.get("verified")),
+    )
+
+
+def _transcript_probe_process(kind, pid, expected_start, expected_pgid=0):
+    if not code_workspace_module:
+        return None
+    name = "pid_liveness" if kind == "pid" else "group_liveness"
+    probe_fn = getattr(code_workspace_module, name, None)
+    if not callable(probe_fn):
+        return None
+    try:
+        if kind == "pid":
+            probe = probe_fn(pid, expected_start, expected_pgid)
+        else:
+            probe = probe_fn(pid, expected_start)
+    except Exception:
+        return None
+    return probe if isinstance(probe, dict) else {}
+
+
+def _transcript_liveness_probes(code_runs, live_by_code_run):
+    probes = []
+    verifiable = True
+    seen_ids = set()
+    for code_run in code_runs:
+        code_run_id = str(code_run.get("id") or "")
+        if not code_run_id:
+            continue
+        seen_ids.add(code_run_id)
+        live = live_by_code_run.get(code_run_id)
+        if not isinstance(live, dict):
+            verifiable = False
+            continue
+        current_has_probe = False
+        pid = _transcript_int(code_run.get("pid"))
+        if pid > 0:
+            expected_start = str(
+                code_run.get("pidIdentity") or
+                code_run.get("pidStart") or "")
+            expected_pgid = _transcript_int(
+                code_run.get("pidGroup") or code_run.get("pidPgid"))
+            probe = _transcript_probe_process(
+                "pid", pid, expected_start, expected_pgid)
+            if probe is None:
+                verifiable = False
+            else:
+                probe_alive = str(probe.get("state") or "") == "live"
+                body_alive = (
+                    str(live.get("state") or "") == "live" and
+                    _transcript_int(live.get("pid")) == pid)
+                if probe_alive != body_alive:
+                    verifiable = False
+                probes.append((
+                    "pid", pid, expected_start, expected_pgid,
+                    _transcript_probe_signature(probe, "pid")))
+                current_has_probe = True
+        group = live.get("agentGroup")
+        if isinstance(group, dict):
+            pgid = _transcript_int(group.get("pgid"))
+            if pgid > 0:
+                expected_start = str(group.get("expectedStart") or "")
+                probe = _transcript_probe_process(
+                    "group", pgid, expected_start)
+                if probe is None:
+                    verifiable = False
+                else:
+                    probe_sig = _transcript_probe_signature(probe, "group")
+                    if _transcript_probe_signature(
+                            group, "group") != probe_sig:
+                        verifiable = False
+                    probes.append((
+                        "group", pgid, expected_start, probe_sig))
+                    current_has_probe = True
+        if (str(live.get("state") or "") == "live" and
+                not current_has_probe):
+            verifiable = False
+    if any(code_run_id not in seen_ids for code_run_id in live_by_code_run):
+        verifiable = False
+    return tuple(probes), verifiable
+
+
+def _transcript_probes_match(probes):
+    for item in probes or ():
+        kind = item[0]
+        if kind == "pid":
+            _, pid, expected_start, expected_pgid, expected_sig = item
+            probe = _transcript_probe_process(
+                "pid", pid, expected_start, expected_pgid)
+            if (probe is None or
+                    _transcript_probe_signature(probe, "pid") != expected_sig):
+                return False
+        elif kind == "group":
+            _, pgid, expected_start, expected_sig = item
+            probe = _transcript_probe_process(
+                "group", pgid, expected_start)
+            if (probe is None or
+                    _transcript_probe_signature(probe, "group") != expected_sig):
+                return False
+    return True
+
+
+def _transcript_cache_get(key, fingerprint):
+    now = time.monotonic()
+    with _TRANSCRIPT_CACHE_LOCK:
+        entry = _TRANSCRIPT_CACHE.get(key)
+        if not entry:
+            return None
+        if entry.get("fingerprint") != fingerprint:
+            _TRANSCRIPT_CACHE.pop(key, None)
+            return None
+        created_at = float(entry.get("created_at") or 0.0)
+        if now - created_at > _TRANSCRIPT_CACHE_MAX_AGE_SECONDS:
+            _TRANSCRIPT_CACHE.pop(key, None)
+            return None
+        _TRANSCRIPT_CACHE.pop(key, None)
+        _TRANSCRIPT_CACHE[key] = entry
+    if not _transcript_probes_match(entry.get("probes") or ()):
+        with _TRANSCRIPT_CACHE_LOCK:
+            if _TRANSCRIPT_CACHE.get(key) is entry:
+                _TRANSCRIPT_CACHE.pop(key, None)
+        return None
+    return entry.get("body")
+
+
+def _transcript_cache_put(key, fingerprint, probes, body):
+    if not body or len(body) > _TRANSCRIPT_CACHE_MAX_BYTES:
+        return
+    entry = {
+        "fingerprint": fingerprint,
+        "probes": probes,
+        "body": body,
+        "created_at": time.monotonic(),
+    }
+    with _TRANSCRIPT_CACHE_LOCK:
+        _TRANSCRIPT_CACHE.pop(key, None)
+        _TRANSCRIPT_CACHE[key] = entry
+        while len(_TRANSCRIPT_CACHE) > _TRANSCRIPT_CACHE_MAX_ENTRIES:
+            oldest = next(iter(_TRANSCRIPT_CACHE))
+            _TRANSCRIPT_CACHE.pop(oldest, None)
+        total = sum(
+            len(item.get("body") or b"")
+            for item in _TRANSCRIPT_CACHE.values())
+        while total > _TRANSCRIPT_CACHE_MAX_BYTES and \
+                len(_TRANSCRIPT_CACHE) > 1:
+            oldest = next(iter(_TRANSCRIPT_CACHE))
+            removed = _TRANSCRIPT_CACHE.pop(oldest, None)
+            total -= len((removed or {}).get("body") or b"")
+
+
+def _transcript_redact_secrets(value, secrets_list):
+    """Apply transcript redaction with the same rules without redundant scans.
+
+    ``remote_hosts.redact_text`` scans every string for credential and bearer
+    patterns. Large code diffs rarely contain either marker, so check for the
+    literal marker first, then run the exact same compiled regexes.
+    """
+    if not remote_hosts_module:
+        return _redact_secrets(value, secrets_list)
+    credential_re = getattr(remote_hosts_module, "_CREDENTIAL_RE", None)
+    bearer_re = getattr(remote_hosts_module, "_BEARER_RE", None)
+    if credential_re is None or bearer_re is None:
+        return _redact_secrets(value, secrets_list)
+    known = tuple(sorted(
+        {str(item) for item in (secrets_list or ()) if item},
+        key=len, reverse=True))
+
+    def redact_text(text):
+        out = str(text or "")
+        for secret in known:
+            out = out.replace(secret, "[redacted]")
+        if ("ao_pair_" in out or "ao_poll_" in out or
+                "ao_sess_" in out):
+            out = credential_re.sub("[redacted]", out)
+        if "bearer" in out.lower():
+            out = bearer_re.sub(
+                lambda match: match.group(1) + "[redacted]", out)
+        return out
+
+    def walk(item):
+        if isinstance(item, str):
+            return redact_text(item)
+        if isinstance(item, list):
+            return [walk(entry) for entry in item]
+        if isinstance(item, tuple):
+            return tuple(walk(entry) for entry in item)
+        if isinstance(item, dict):
+            return {
+                (redact_text(key) if isinstance(key, str) else key): walk(entry)
+                for key, entry in item.items()
+            }
+        return item
+
+    return walk(value)
+
+
+def _send_transcript_json(handler, body, cache_status):
+    handler.send_response(200)
+    handler.cors()
+    handler.send_header("Content-Type", "application/json; charset=utf-8")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.send_header(_TRANSCRIPT_CACHE_HEADER, cache_status)
+    handler.end_headers()
+    handler.wfile.write(body)
 
 
 def _diff_stat_text(diff):
@@ -16077,6 +16466,12 @@ class Handler(BaseHTTPRequestHandler):
                     if not run:
                         self.send_json({"error": "run not found", "code": "not_found"}, 404)
                         return
+                    cache_key = (parts[2], bool(include_diff))
+                    fingerprint = _transcript_source_fingerprint(parts[2])
+                    cached_body = _transcript_cache_get(cache_key, fingerprint)
+                    if cached_body is not None:
+                        _send_transcript_json(self, cached_body, "hit")
+                        return
                     snap = ORCHESTRATION.snapshot(parts[2], include_diff=False)
                     coord_dir = Path(STATE_DIR) / "orchestration-coordinator"
                     coord_raw = _read_tail_text(coord_dir / (parts[2] + ".log"), 300000)
@@ -16093,6 +16488,8 @@ class Handler(BaseHTTPRequestHandler):
                                 item_ev[key] = item_ev[key][:4000]
                         coord_events.append(item_ev)
                     workers = []
+                    transcript_code_runs = {}
+                    transcript_liveness = {}
                     for d in ORCHESTRATION._all_dispatches():
                         if d.get("runId") != parts[2]:
                             continue
@@ -16183,6 +16580,7 @@ class Handler(BaseHTTPRequestHandler):
                             "codeRunStatus": "",
                             "log": "",
                         }
+                        code_run = None
                         if item["codeRunId"] and CODE_WORKSPACES:
                             try:
                                 code_run = CODE_WORKSPACES.get_run(item["codeRunId"])
@@ -16208,13 +16606,18 @@ class Handler(BaseHTTPRequestHandler):
                             item["events"] = (
                                 _parse_agent_log_events(item.get("log") or "")
                                 if log_events else [])
-                        item["liveness"] = _dispatch_liveness(d)
+                        item["liveness"] = _dispatch_liveness(
+                            d, code_run=code_run)
                         item["observation"] = _worker_observation(
                             d, item["events"])
                         if item["events"]:
                             item["log"] = (item.get("log") or "")[-1500:]
                         else:
                             item["log"] = (item.get("log") or "")[-4000:]
+                        if item["codeRunId"]:
+                            transcript_liveness[item["codeRunId"]] = item["liveness"]
+                            if code_run is not None:
+                                transcript_code_runs[item["codeRunId"]] = code_run
                         workers.append(item)
                     transcript_payload = {
                         "run": snap["run"], "tasks": snap["tasks"],
@@ -16231,7 +16634,19 @@ class Handler(BaseHTTPRequestHandler):
                         "handoffs": snap.get("handoffs") or [],
                     }
                     secrets_list = _orchestration_secret_values(parts[2])
-                    self.send_json(_redact_secrets(transcript_payload, secrets_list))
+                    safe_payload = _transcript_redact_secrets(
+                        transcript_payload, secrets_list)
+                    body = json.dumps(
+                        safe_payload, ensure_ascii=False).encode("utf-8")
+                    post_fingerprint = _transcript_source_fingerprint(parts[2])
+                    if post_fingerprint == fingerprint:
+                        probes, verifiable = _transcript_liveness_probes(
+                            tuple(transcript_code_runs.values()),
+                            transcript_liveness)
+                        if verifiable:
+                            _transcript_cache_put(
+                                cache_key, post_fingerprint, probes, body)
+                    _send_transcript_json(self, body, "miss")
                 except orchestration_module.OrchestrationError as exc:
                     self.send_json({"error": str(exc), "code": exc.code}, exc.status)
                 return

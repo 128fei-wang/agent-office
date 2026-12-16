@@ -81,7 +81,7 @@ export default function App() {
 
   useEffect(() => {
     const scheduler = new PollScheduler({
-      refresh: () => refreshAll(),
+      refresh: () => refreshAll({ silent: true }),
       getContext: () => ({
         hidden: typeof document !== 'undefined' && document.visibilityState === 'hidden',
         modalOpen: modalOpenRef.current,
@@ -190,9 +190,7 @@ export default function App() {
           onToggleSidebar={() => setSidebarOpen((open) => !open)}
           onNewRun={openNewRun}
           onRefresh={() => {
-            const scheduler = schedulerRef.current;
-            if (scheduler) void scheduler.refreshNow();
-            else void refreshAll();
+            void refreshAll().finally(() => schedulerRef.current?.notify());
           }}
           onOpenMailbox={() => setMailboxOpen(true)}
           onOpenRemote={() => setRemoteOpen(true)}
