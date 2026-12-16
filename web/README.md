@@ -45,7 +45,7 @@ python3 serve.py 5173
 bash scripts/check-web.sh
 ```
 
-脚本在 `web/` 下依次执行 `typecheck`、`test`、`lint`、`build`；检测到可用浏览器后按顺序运行 mock E2E、真实 bridge E2E、真实 bridge 写操作 E2E、真实 bridge 控制面 E2E、真实 bridge 黄金流程 E2E、真实 bridge 路由/群发 E2E、真实 bridge 新功能 E2E 与真实 bridge 审阅闭环 E2E。八个浏览器脚本串行运行，避免争用 `5173/5174` 与临时状态。没有 Node/pnpm 或没有浏览器时会打印明确的 `SKIP` 项与本轮所做/未做的摘要，不会把未运行的检查伪装成通过；命令本身失败则返回非 0。
+脚本在 `web/` 下依次执行 `typecheck`、`test`、`lint`、`build`；检测到可用浏览器后按顺序运行 mock E2E、真实 bridge E2E、真实 bridge 写操作 E2E、真实 bridge 控制面 E2E、真实 bridge 黄金流程 E2E、真实 bridge 路由/群发 E2E、真实 bridge 新功能 E2E、真实 bridge 审阅闭环 E2E 与真实 bridge 多仓 Task Folder E2E。九个浏览器脚本串行运行，避免争用 `5173/5174` 与临时状态。没有 Node/pnpm 或没有浏览器时会打印明确的 `SKIP` 项与本轮所做/未做的摘要，不会把未运行的检查伪装成通过；命令本身失败则返回非 0。
 
 ### 浏览器 E2E
 
@@ -73,6 +73,9 @@ node tests/e2e/real-bridge-newfeatures.mjs
 
 # web/ 下：真实 bridge 审阅闭环 E2E（提交 / Push / 创建 PR / 错误重试 / 390px）
 node tests/e2e/real-bridge-review.mjs
+
+# web/ 下：真实 bridge 多仓 Task Folder E2E（扫描 / 项目 / worktree / 提交 / 释放保护 / 删除 / 390px）
+node tests/e2e/real-bridge-multirepo.mjs
 ```
 
 八个真实 bridge 脚本共用 `tests/e2e/real-bridge-harness.mjs` 的隔离、进程启动/清理、临时仓库、bridge HTTP 等待与浏览器 helper。它们都只在系统临时目录创建 git 仓库、临时 `HOME`、临时 `BRIDGE_STATE_DIR` 与空的临时 providers 文件，使用随机 bridge 端口、随机 session token 和临时 `PATH` 中的假 `claude`/`codex`，不调用外部模型，不读取或输出真实 `~/.agent-office`、真实 providers、真实密钥或真实 bridge。脚本实际启动 `python3 bridge.py` 与 `serve.py`，测试结束统一停止子进程并清理临时状态目录。
@@ -151,6 +154,16 @@ SSE E2E 不等待单连接 25s 超时后的 `end` 事件与客户端重连；超
 当前已观察到一个不阻断写入链路的 UI 行为：邮箱弹窗切换 Run 时，`MailboxModal` 自己调用一次 `useRun`，弹窗关闭后 `App` 又调用 store `selectRun` 再次绑定同一 Run，因此一次切换会发出两次幂等 `POST /orchestration/runs/<id>/use`。脚本验证最终绑定与主界面切换，并在输出中如实记录额外绑定写入数量。
 
 覆盖限制：远程配对 TTL 在 UI 中是固定选项 `select`（60–3600 秒），没有可输入非法值的控件，因此脚本验证倒计时递减，不等待 60 秒到期清除；Retry 的失败态通过 RetryDialog 的非法 Handoff 预算校验覆盖，服务端 400/409 组合由既有组件单测覆盖，不在真实 E2E 中刻意制造持久状态污染。当前工作树尚未合并后续工作区名称解析，黄金流程的侧栏分组以 bridge 实际返回的 `workspaceId` 为分组键，不锁定未实现的工作区展示名；邮箱多 Run 切换等原有写入链仍由 `real-bridge-writes.mjs` 覆盖。
+
+`real-bridge-multirepo.mjs` 在真实 Git 仓库、临时 `HOME`/state/providers 与真实 bridge + `serve.py` 下验证多仓项目与 Task Folder（S3-1）完整链路：
+
+- **扫描与项目**：从 Header“更多操作”打开多仓弹窗，扫描含两个 Git 仓库、共享目录、隐藏目录、`node_modules` 与普通文件的临时父目录；核对只发现 3 个有效成员、默认勾选规则、手动勾选目录成员，以及真实 `POST /multi-repo/projects` 201、`GET /multi-repo/projects` 与 UI 选中态。
+- **Task Folder**：通过 UI 创建唯一分支的真实 Task Folder，核对两个仓库的 linked worktree 路径/分支与 `git worktree list --porcelain`、`docs-shared` 符号链接及源文件、`GET /code/workspaces` 的 `projectMode="folder"` 工作区，以及 UI 成功提示和列表条目。
+- **Inspect 与批量提交**：在 worktree 修改已跟踪文件并新增未跟踪文件，验证刷新处理中态、成员 dirty 徽标与文件数；取消提交不发请求，确认后校验真实 `POST .../commit` 200、防重复、两个成员短 SHA、`docs-shared` 跳过、双仓真实提交日志/干净工作区与刷新后的 UI。
+- **删除与释放保护**：验证 active 项目删除返回 409 `project_has_active_task_folders`、脏工作树返回 409 `worktree_dirty`、未强制领先提交返回 409 `unmerged_commits`；勾选 force 后真实释放 200，核对 worktree/符号链接移除、分支与提交保留、用户残留文件保留及 UI 已释放终态。
+- **删除与 390px**：释放后删除项目 200 且源仓库、源目录与残留文件均不被删除；390×844 下再次扫描、查看项目与 released inspect，核对弹窗/列表/成员无横向溢出且关键按钮可点击，截图输出到系统临时目录。
+
+该脚本全程监听 `pageerror`、控制台错误与失败响应；只对删除 active 项目、脏工作树释放、未强制释放这 3 个精确窗口内、精确端点的预期 409 做白名单，其余错误全部失败。
 
 截图由八个真实 bridge 脚本输出到系统临时目录并打印绝对路径，不写入仓库。真实 bridge 脚本启动的静态入口必须使用 `5173` 或 `5174` 端口，因为现有 `bridge.py` 的浏览器 Origin 白名单只允许这两个端口；两个端口都被占用时脚本会明确报错退出。若找不到 Chromium/chrome-headless-shell，脚本会打印 `SKIP` 原因并以 0 退出。沙箱环境中应优先使用 `~/.local/lib/chrome-headless-shell-*`；需要图形化 Chromium 时应按本机沙箱规则提升权限。
 
