@@ -285,7 +285,7 @@ class ServeWebTest(unittest.TestCase):
                 self.assertNotIn(b"workspace-root", body)
 
     def test_legacy_entries_keep_injection_and_dev_behavior_stays_separate(self):
-        for path in ("/", "/index.html", "/?run=abc", "/index.html?run=abc"):
+        for path in ("/", "/?run=abc"):
             with self.subTest(path=path):
                 status, headers, body = self.request("GET", path)
                 self.assertEqual(status, 200)
@@ -308,6 +308,19 @@ class ServeWebTest(unittest.TestCase):
                     self.assertEqual(asset_status, 200, asset_path)
                     self.assertIn("no-store", asset_headers.get("cache-control", ""))
                     self.assertTrue(asset_body)
+
+        for path in ("/index.html", "/index.html?run=abc"):
+            with self.subTest(path=path):
+                status, headers, body = self.request("GET", path)
+                self.assertEqual(status, 200)
+                self.assertEqual(headers.get("content-type"), "text/html; charset=utf-8")
+                self.assertIn("no-store", headers.get("cache-control", ""))
+                text = body.decode("utf-8")
+                self.assertIn("legacy-index", text)
+                self.assertNotIn("workspace-root", text)
+                self.assertIn("window.AGENT_OFFICE_SESSION", text)
+                self.assertIn("window.AGENT_OFFICE_VERSION", text)
+                self.assertNotIn("window.fetch=function", text)
 
         status, headers, body = self.request("GET", "/work.html")
         self.assertEqual(status, 200)

@@ -6,8 +6,9 @@
 
 | 访问路径 | 行为 |
 | --- | --- |
-| `/`、`/index.html` | `web/dist/index.html` 存在时返回新 React 工作台；不存在时回退到旧 `index.html` |
-| `/classic/` | 返回旧 `index.html`，作为回退入口 |
+| `/` | `web/dist/index.html` 存在时返回新 React 工作台；不存在时回退到旧 `index.html` |
+| `/index.html` | 保留旧 `index.html`（兼容旧 `dev-*.html` 自检页、书签与回退入口） |
+| `/classic/` | 返回旧 `index.html`，作为显式回退入口 |
 | `/classic` | 302 跳转到 `/classic/` |
 | `/work.html` | 继续返回旧会话工作台 |
 | `/workbench.html`、`/starring.html`、`/board.html`、`/session.html`、`/team.html` | 保持旧页面入口和原注入行为 |
@@ -15,7 +16,7 @@
 
 新 React 工作台和旧回退入口都会注入 `window.AGENT_OFFICE_SESSION`、`window.AGENT_OFFICE_VERSION`，并把 `AGENT_OFFICE_BRIDGE_URL` 写入 `localStorage['agent-office.bridge-url']`，同时返回 `Cache-Control: no-store`。默认入口和旧页面不注入 `dev-*.html` 的 fetch 包装；只有显式启用 `AGENT_OFFICE_DEV=1` 的本地开发自检页使用该包装。
 
-`/` 与 `/index.html` 的 GET、HEAD 和 query string 行为一致。HEAD 返回与 GET 相同的 `Content-Type` 和 `Content-Length`，但不发送响应体。
+`/`、`/index.html`、`/classic/` 均支持 GET/HEAD 与 query string 透传；HEAD 返回与 GET 相同的 `Content-Type` 和 `Content-Length`，但不发送响应体。旧 `dev-*.html` 自检页和基本功能检查仍直接加载 `index.html`，因此 `/index.html` 保持旧应用；新默认入口为根路径 `/`（`start.sh` 与 AgentOffice.app 都打开 `/`）。
 
 ## 资源解析
 

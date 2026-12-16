@@ -62,7 +62,7 @@
 
 ## 1.73.0 验收证据（2026-12-16）
 
-- **默认入口可用**：`/` 与 `/index.html` 提供构建后的 React 工作台（`web/dist`，资源经 `/workspace/assets/` 安全映射并注入 session/bridge/version）；`/work.html`、`/workbench.html`、`/classic/` 保留旧应用回退，`/workspace/` 保留兼容；未构建时 `/` 自动回退旧 index。
+- **默认入口可用**：`/` 提供构建后的 React 工作台（`web/dist`，资源经 `/workspace/assets/` 安全映射并注入 session/bridge/version）；`/index.html`、`/work.html`、`/workbench.html`、`/classic/` 保留旧应用回退与旧自检页兼容，`/workspace/` 保留兼容；未构建时 `/` 自动回退旧 index。
 - **前端模块与质量**：安全 Markdown（标题/代码块+复制/列表/引用/链接协议白名单/HTML 文本化）、任务依赖 DAG、Worker 失败阶段/停止证明、回复上下文（`threadId`/`parentMessageId`）、优先级、暂停/继续调度、子线程停止、统一 Modal（portal/焦点陷阱/滚动锁/焦点归还）、侧栏工作区分组/未读徽标/当前 bridge Run/版本、移动端 Inspector 抽屉与 40–44px 命中区。
 - **执行底座**：`session_host.py` 接入 coordinator 轮次（bridge `SIGKILL` 后 warm reattach、单次收尾、打断停止证明）；worker runner 在 bridge 崩溃/重启后继续运行并对账，PID 启动身份校验与停止证明；无残留 daemon。
 - **测试与门禁**：Python 524 项通过（1 项环境跳过）；前端 28 个测试文件、259 项 Vitest 通过；五套浏览器 E2E 通过（mock、真实 bridge 基础、写入、控制面、黄金流程）；S1–S9 release gate 与部署验证见 `docs/GLOBAL_CHECK.md`。

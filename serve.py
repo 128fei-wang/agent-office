@@ -397,11 +397,13 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_error(404)
             return
         rel = unquote(urlparse(self.path).path).lstrip("/")
-        if rel in ("", "index.html"):
+        if rel == "":
             self._serve_default_index(head=head)
             return
-        if rel in ("starring.html", "workbench.html",
+        if rel in ("index.html", "starring.html", "workbench.html",
                    "work.html", "board.html", "session.html", "team.html"):
+            # Keep /index.html on the legacy app: old self-check pages and
+            # bookmarks load it directly, while / is the new React default.
             self._serve_html(rel, head=head, dev_fetch=False)
             return
         # Dev self-check pages talk to the bridge directly, so they need the
