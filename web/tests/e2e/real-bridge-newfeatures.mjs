@@ -405,13 +405,47 @@ async function findServePortWithWait(timeout = 8000) {
   return findServeOriginPort();
 }
 
-async function openRun(page, serverUrl, runId) {
+async function openRun(page, serverUrl, bridgeBase, runId, label = 'Run') {
+  const streamPath = `/orchestration/runs/${encodeURIComponent(runId)}/stream`;
+  const startedAt = Date.now();
+  let streamResponseAt = 0;
+  const streamResponsePromise = waitForBridgeResponse(
+    page,
+    bridgeBase,
+    'GET',
+    streamPath,
+    15_000
+  ).then((response) => {
+    streamResponseAt = Date.now();
+    return response;
+  });
+  streamResponsePromise.catch(() => undefined);
   await page.goto(`${serverUrl}?run=${encodeURIComponent(runId)}`, {
     waitUntil: 'domcontentloaded',
     timeout: 30_000
   });
   await waitForVisibleText(page.getByTestId('workspace-shell'), '工作区壳层');
   await waitForSelectedRun(page, runId);
+  const streamResponse = await streamResponsePromise;
+  assertResponseStatus(streamResponse, `${label} SSE 事件流`, 200);
+  const streamHeaders = await streamResponse.allHeaders();
+  const contentType = String(streamHeaders['content-type'] || '');
+  assert.match(
+    contentType,
+    /text\/event-stream/i,
+    `${label} SSE 响应 content-type 异常：${contentType || '(缺失)'}`
+  );
+  const elapsedMs = streamResponseAt - startedAt;
+  assert.ok(
+    elapsedMs >= 0 && elapsedMs <= 10_000,
+    `${label} 打开后 SSE 建立时机异常：${elapsedMs}ms`
+  );
+  return {
+    status: streamResponse.status(),
+    contentType,
+    elapsedMs,
+    streamPath
+  };
 }
 
 async function waitForCoordinatorIdle(bridgeBase, sessionToken, runId, label, timeout = 30_000) {
@@ -636,6 +670,7 @@ async function main() {
   let browser = null;
   let page = null;
   let failureScreenshot = '';
+  let sseEvidence = null;
   const screenshotPaths = [];
 
   globalThis.console.log(`新功能 E2E 截图目录：${artifactsDir}`);
@@ -716,6 +751,29 @@ async function main() {
     ).run;
     assert.ok(secondaryRun?.id && secondaryRun.id !== runId, '切换用 Run 创建失败');
 
+    const sseObjective = `W40_SSE_IDLE 空闲事件流 ${runTag}`;
+    const sseRun = (
+      await assertBridgeOk(
+        await bridgeRequest(bridge.baseUrl, sessionToken, '/orchestration/runs', {
+          method: 'POST',
+          body: {
+            objective: sseObjective,
+            workspaceId: workspace.id,
+            agentCmd: workerCmd,
+            agentName: 'w40-sse-idle-worker',
+            permissionMode: 'auto-edits',
+            concurrency: 1
+          }
+        }),
+        '创建 SSE 空闲验证 Run',
+        201
+      )
+    ).run;
+    assert.ok(
+      sseRun?.id && sseRun.id !== runId && sseRun.id !== secondaryRun.id,
+      'SSE 空闲验证 Run 创建失败'
+    );
+
     await assertBridgeOk(
       await bridgeRequest(
         bridge.baseUrl,
@@ -766,7 +824,10 @@ async function main() {
     observeBridgeRequests(page, bridge.baseUrl, observedRequests);
 
     globalThis.console.log('1/7 打开真实页面并验证 Quick Open 命令面板');
-    await openRun(page, serverUrl, runId);
+    const mainOpen = await openRun(page, serverUrl, bridge.baseUrl, runId, '主 Run');
+    globalThis.console.log(
+      `  主 Run SSE：GET ${mainOpen.streamPath} ${mainOpen.status}（${mainOpen.contentType}，打开后 ${mainOpen.elapsedMs} ms）`
+    );
     const injection = await page.evaluate(() => ({
       token: globalThis.window.AGENT_OFFICE_SESSION || '',
       bridgeUrl: globalThis.localStorage.getItem('agent-office.bridge-url') || ''
@@ -880,6 +941,133 @@ async function main() {
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
     await waitForVisibleText(page.getByTestId('workspace-shell'), '重载后的工作区壳层');
     await waitForSelectedRun(page, runId);
+
+    const idleOpen = await openRun(page, serverUrl, bridge.baseUrl, sseRun.id, 'SSE 空闲 Run');
+    const idleTranscriptPath = `/orchestration/runs/${encodeURIComponent(sseRun.id)}/transcript`;
+    const idleTranscript = await waitForBridgeJson(
+      bridge.baseUrl,
+      sessionToken,
+      idleTranscriptPath,
+      (payload) => {
+        const idleRun = payload.run;
+        if (idleRun?.coordinatorStatus !== 'idle') return null;
+        if (idleRun.coordinatorSessionActive) return null;
+        const activeWorkerStatuses = new Set(['queued', 'starting', 'running', 'dispatched']);
+        const activeWorkers = (payload.workers || []).filter((worker) =>
+          activeWorkerStatuses.has(String(worker?.status || '').toLowerCase())
+        );
+        return activeWorkers.length === 0 ? payload : null;
+      },
+      'SSE 空闲 Run 协调者 idle 且无活跃 Worker',
+      15_000
+    );
+    assert.equal(idleTranscript.run.auto, false, 'SSE 验证 Run 应保持自动调度关闭');
+    await waitForVisibleText(
+      page.getByTestId('stream-message').filter({ hasText: sseObjective }),
+      'SSE 空闲 Run 初始创建消息',
+      15_000
+    );
+
+    // 等一次真实的 4s 空闲轮询完成后再变更，下一笔 transcript 请求不可能是空闲轮询。
+    const idlePollResponse = await waitForBridgeResponse(
+      page,
+      bridge.baseUrl,
+      'GET',
+      idleTranscriptPath,
+      10_000
+    );
+    assertResponseStatus(idlePollResponse, 'SSE 空闲 Run 轮询基线', 200);
+    assert.equal(await idlePollResponse.finished(), null, 'SSE 空闲 Run 轮询响应未完整返回');
+    await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          globalThis.requestAnimationFrame(() => resolve(undefined));
+        })
+    );
+
+    const sseMutationText = `W40 SSE 空闲 Run 状态变更 ${runTag}`;
+    let transcriptRequestAt = 0;
+    const transcriptRequestPromise = page
+      .waitForRequest(
+        (request) => {
+          if (request.method() !== 'GET') return false;
+          try {
+            const parsed = new URL(request.url());
+            return parsed.origin === bridge.baseUrl && parsed.pathname === idleTranscriptPath;
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 5_000 }
+      )
+      .then((request) => {
+        transcriptRequestAt = Date.now();
+        return request;
+      });
+    transcriptRequestPromise.catch(() => undefined);
+    const transcriptResponsePromise = waitForBridgeResponse(
+      page,
+      bridge.baseUrl,
+      'GET',
+      idleTranscriptPath,
+      5_000
+    );
+    transcriptResponsePromise.catch(() => undefined);
+
+    const mutationResult = await bridgeRequest(
+      bridge.baseUrl,
+      sessionToken,
+      `/orchestration/runs/${encodeURIComponent(sseRun.id)}/messages`,
+      {
+        method: 'POST',
+        body: {
+          type: 'user',
+          subject: 'SSE 状态变更',
+          body: sseMutationText,
+          source: 'browser'
+        }
+      }
+    );
+    const mutationReturnedAt = Date.now();
+    await assertBridgeOk(mutationResult, 'SSE 空闲 Run 外部状态变更', 201);
+
+    await transcriptRequestPromise;
+    const transcriptLatencyMs = transcriptRequestAt - mutationReturnedAt;
+    assert.ok(
+      transcriptLatencyMs >= 0 && transcriptLatencyMs <= 1500,
+      `SSE 空闲 Run 状态变更后 ${transcriptLatencyMs} ms 才请求 transcript，超过 1500ms（空闲轮询为 4000ms）`
+    );
+    const transcriptResponse = await transcriptResponsePromise;
+    assertResponseStatus(transcriptResponse, 'SSE 触发 transcript 刷新', 200);
+    await waitForVisibleText(
+      page.getByTestId('stream-message').filter({ hasText: sseMutationText }),
+      'SSE 空闲 Run 状态变更消息',
+      10_000
+    );
+    const domLatencyMs = Date.now() - mutationReturnedAt;
+    assert.ok(
+      domLatencyMs >= 0 && domLatencyMs <= 1500,
+      `SSE 空闲 Run 状态变更后 ${domLatencyMs} ms 才在 DOM 可见，超过 1500ms`
+    );
+    assert.equal(
+      countRequests(observedRequests, 'GET', idleOpen.streamPath),
+      1,
+      'SSE 空闲 Run 页面生命周期内发生异常重连或重复建流'
+    );
+    const sseShot = path.join(artifactsDir, 'w40-sse-idle-refresh-1440.png');
+    await page.screenshot({ path: sseShot, fullPage: true });
+    screenshotPaths.push(sseShot);
+    sseEvidence = {
+      streamStatus: mainOpen.status,
+      streamContentType: mainOpen.contentType,
+      streamOpenedAfterMs: mainOpen.elapsedMs,
+      transcriptLatencyMs,
+      domLatencyMs
+    };
+    globalThis.console.log(
+      `  空闲 Run SSE：状态变更后 ${transcriptLatencyMs} ms 发出 transcript 请求，${domLatencyMs} ms DOM 可见`
+    );
+    await openRun(page, serverUrl, bridge.baseUrl, runId, '返回主 Run');
 
     globalThis.console.log('2/7 Needs You 回答、拒绝、轮询刷新与重复提交防护');
     const needsYouButton = page.getByTestId('open-needsyou');
@@ -2501,7 +2689,7 @@ async function main() {
 
     globalThis.console.log('7/7 真实新功能 E2E 汇总');
     globalThis.console.log(
-      '新功能真实 E2E 通过：Quick Open / Needs You / Goals / Checkpoints / 系统健康 / 390px'
+      '新功能真实 E2E 通过：Quick Open / Needs You / Goals / Checkpoints / SSE 事件流 / 系统健康 / 390px'
     );
     globalThis.console.log(
       '  - Quick Open：Control+K、Header 按钮、分组/搜索/无结果/ArrowDown/Enter、切换 Run、执行审查操作与 Escape'
@@ -2514,6 +2702,10 @@ async function main() {
     );
     globalThis.console.log(
       '  - Checkpoints：真实 worktree 快照不变性、run_busy 失败重试、A/B 恢复、safety 往返、审计与删除'
+    );
+    assert.ok(sseEvidence, 'SSE 事件流验证结果缺失');
+    globalThis.console.log(
+      `SSE 事件流：stream ${sseEvidence.streamStatus}（打开后 ${sseEvidence.streamOpenedAfterMs} ms 到达，${sseEvidence.streamContentType}），空闲 Run 状态变更后 ${sseEvidence.transcriptLatencyMs} ms 内刷新（DOM ${sseEvidence.domLatencyMs} ms 可见）`
     );
     globalThis.console.log(
       '  - 系统健康：Header 更多操作入口、真实 GET /data/health 200、数据/数据源分区与关键状态、脱敏、刷新处理中/防重复、关闭与 390px 无溢出'
