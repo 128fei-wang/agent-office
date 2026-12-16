@@ -104,9 +104,7 @@ function findChromium() {
       // 继续查找下一个可用浏览器。
     }
   }
-  throw new Error(
-    '未找到可执行的 Chromium。请设置 CHROME_BIN 或安装系统 Chromium/Google Chrome。'
-  );
+  throw new Error('未找到可执行的 Chromium。请设置 CHROME_BIN 或安装系统 Chromium/Google Chrome。');
 }
 
 function runBuild() {
@@ -177,9 +175,7 @@ async function startPreview(port) {
     await waitForHttp(url, child);
   } catch (error) {
     child.kill('SIGKILL');
-    throw new Error(
-      `${error instanceof Error ? error.message : String(error)}\n${logs.trim()}`
-    );
+    throw new Error(`${error instanceof Error ? error.message : String(error)}\n${logs.trim()}`);
   }
   return { child, url, logs: () => logs };
 }
@@ -587,7 +583,7 @@ async function runChecks(page, baseUrl, state, artifactDir) {
   await check('Inspector Changes 行内评论', async () => {
     const inspector = page.getByTestId('inspector');
     await inspector.getByRole('tab', { name: 'Changes' }).click();
-    await inspector.getByText("const newValue = 2;").waitFor({
+    await inspector.getByText('const newValue = 2;').waitFor({
       state: 'visible',
       timeout: 10_000
     });
@@ -635,10 +631,7 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     await confirmDialog.getByRole('button', { name: '确认推送' }).click();
     const success = page.getByTestId('push-success');
     await success.waitFor({ state: 'visible', timeout: 5000 });
-    assert.match(
-      (await success.textContent()) || '',
-      /pushConfirmedAt：2026-12-16T02:03:04Z/
-    );
+    assert.match((await success.textContent()) || '', /pushConfirmedAt：2026-12-16T02:03:04Z/);
     assert.equal(state.pushCalls, pushCallsBefore + 1);
     await confirmDialog.getByRole('button', { name: '取消' }).click();
     await confirmDialog.waitFor({ state: 'hidden', timeout: 5000 });
@@ -657,7 +650,9 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     .isVisible()
     .catch(() => false);
   await check('新建运行弹窗关闭按钮', async () => {
-    const modal = modalStillVisible ? page.getByTestId('new-run-modal') : await openNewRunModal(page);
+    const modal = modalStillVisible
+      ? page.getByTestId('new-run-modal')
+      : await openNewRunModal(page);
     const closeButton = modal.getByRole('button', { name: /关闭|取消/ }).first();
     await closeButton.click();
     await modal.waitFor({ state: 'hidden', timeout: 5000 });
@@ -665,12 +660,8 @@ async function runChecks(page, baseUrl, state, artifactDir) {
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.evaluate(async () => {
-    await new Promise((resolve) =>
-      globalThis.requestAnimationFrame(() => resolve(undefined))
-    );
-    await new Promise((resolve) =>
-      globalThis.requestAnimationFrame(() => resolve(undefined))
-    );
+    await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+    await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
   });
 
   await check('390px 视口无横向溢出', async () => {

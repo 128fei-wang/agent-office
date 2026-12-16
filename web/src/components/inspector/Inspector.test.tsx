@@ -1,26 +1,10 @@
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within
-} from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  DiffResponse,
-  FileTree,
-  ReviewComment,
-  Transcript,
-  Worker
-} from '../../api/types';
+import type { DiffResponse, FileTree, ReviewComment, Transcript, Worker } from '../../api/types';
 import { api } from '../../api/client';
 import { Inspector } from './Inspector';
 
-const requestIdMock = vi.hoisted(() =>
-  vi.fn((prefix = 'web') => `${prefix}-test-id`)
-);
+const requestIdMock = vi.hoisted(() => vi.fn((prefix = 'web') => `${prefix}-test-id`));
 
 vi.mock('../../utils/format', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../utils/format')>();
@@ -469,9 +453,7 @@ describe('Inspector', () => {
       tree: { entries: [], truncated: false }
     });
     render(<Inspector transcript={makeTranscript([workerOne])} />);
-    expect(await screen.findByTestId('file-tree-empty')).toHaveTextContent(
-      '当前 worktree 为空'
-    );
+    expect(await screen.findByTestId('file-tree-empty')).toHaveTextContent('当前 worktree 为空');
   });
 
   it('切换 scope 与隐藏空白时保留旧 diff，并展示空 diff 与 commit diff', async () => {
@@ -624,7 +606,9 @@ describe('Inspector', () => {
 
     fireEvent.click(within(alert).getByRole('button', { name: '重试' }));
     expect(await screen.findByText('const recovered = true;')).toBeInTheDocument();
-    expect(screen.queryByText('worktree_missing (409)：worktree is missing')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('worktree_missing (409)：worktree is missing')
+    ).not.toBeInTheDocument();
     expect(uncommittedAttempts).toBe(2);
   });
 
@@ -792,9 +776,9 @@ describe('Inspector', () => {
     fireEvent.click(screen.getByRole('button', { name: '发送评论' }));
     expect(await screen.findByTestId('comment-submit-notice')).toHaveTextContent('评论已提交');
     expect(api.addComment).toHaveBeenCalledTimes(2);
-    expect(
-      vi.mocked(api.addComment).mock.calls[0][1].requestId
-    ).toBe(vi.mocked(api.addComment).mock.calls[1][1].requestId);
+    expect(vi.mocked(api.addComment).mock.calls[0][1].requestId).toBe(
+      vi.mocked(api.addComment).mock.calls[1][1].requestId
+    );
     expect(requestIdMock).toHaveBeenCalledTimes(1);
   });
 

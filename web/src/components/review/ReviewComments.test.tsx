@@ -52,9 +52,7 @@ describe('ReviewComments', () => {
     expect(screen.getByTestId('review-comment-c-1')).toHaveTextContent('src/app.ts:2-3');
     expect(screen.getByTestId('review-comment-c-1')).toHaveTextContent('投递：已投递');
     expect(screen.getByTestId('review-comment-c-1')).toHaveTextContent('回复：已回复');
-    expect(screen.getByTestId('review-comment-c-1')).toHaveTextContent(
-      '回复：已补充两个边界用例'
-    );
+    expect(screen.getByTestId('review-comment-c-1')).toHaveTextContent('回复：已补充两个边界用例');
     expect(screen.getByTestId('review-comment-c-1')).toHaveTextContent('历史投递告警');
 
     const textarea = screen.getByLabelText('行内评论内容');

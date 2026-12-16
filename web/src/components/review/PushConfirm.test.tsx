@@ -30,14 +30,7 @@ afterEach(() => {
 describe('PushConfirm', () => {
   it('显示目标与警告，取消和 Esc 都不发推送请求', () => {
     const onClose = vi.fn();
-    render(
-      <PushConfirm
-        open
-        codeRunId="cr-1"
-        branch="feature/push-review"
-        onClose={onClose}
-      />
-    );
+    render(<PushConfirm open codeRunId="cr-1" branch="feature/push-review" onClose={onClose} />);
 
     const dialog = screen.getByRole('dialog', { name: '确认推送' });
     expect(dialog).toHaveTextContent('推送将发送提交到远端，需要明确确认');
@@ -56,14 +49,7 @@ describe('PushConfirm', () => {
   it('只有点击确认推送才调用 confirm:true，处理中防重复并展示 pushConfirmedAt', async () => {
     const pending = deferred<Record<string, unknown>>();
     vi.mocked(api.pushRun).mockReturnValueOnce(pending.promise);
-    render(
-      <PushConfirm
-        open
-        codeRunId="cr-1"
-        branch="feature/push-review"
-        onClose={vi.fn()}
-      />
-    );
+    render(<PushConfirm open codeRunId="cr-1" branch="feature/push-review" onClose={vi.fn()} />);
 
     expect(api.pushRun).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '确认推送' }));
@@ -101,14 +87,7 @@ describe('PushConfirm', () => {
       { code: 'push_confirmation_required', status: 409 }
     );
     vi.mocked(api.pushRun).mockRejectedValueOnce(error);
-    render(
-      <PushConfirm
-        open
-        codeRunId="cr-1"
-        branch="feature/push-review"
-        onClose={vi.fn()}
-      />
-    );
+    render(<PushConfirm open codeRunId="cr-1" branch="feature/push-review" onClose={vi.fn()} />);
 
     fireEvent.click(screen.getByRole('button', { name: '确认推送' }));
 

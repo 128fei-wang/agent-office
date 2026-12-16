@@ -96,10 +96,7 @@ export function FileBrowser({ codeRunId }: FileBrowserProps) {
 
       try {
         const data = await api.listRunFiles(codeRunId, path);
-        if (
-          epoch !== requestEpochRef.current ||
-          directoryTokensRef.current[path] !== token
-        ) {
+        if (epoch !== requestEpochRef.current || directoryTokensRef.current[path] !== token) {
           return;
         }
         const tree = data.tree;
@@ -115,10 +112,7 @@ export function FileBrowser({ codeRunId }: FileBrowserProps) {
         }));
         if (path === '') setWorktree(String(tree?.worktree || ''));
       } catch (err) {
-        if (
-          epoch !== requestEpochRef.current ||
-          directoryTokensRef.current[path] !== token
-        ) {
+        if (epoch !== requestEpochRef.current || directoryTokensRef.current[path] !== token) {
           return;
         }
         setDirectories((previous) => {
@@ -240,11 +234,7 @@ export function FileBrowser({ codeRunId }: FileBrowserProps) {
           </button>
 
           {isDirectory && isExpanded ? (
-            <div
-              className="ao-tree-children"
-              role="group"
-              aria-label={`${entry.name} 目录内容`}
-            >
+            <div className="ao-tree-children" role="group" aria-label={`${entry.name} 目录内容`}>
               {dirState?.loading && !dirState.loaded ? (
                 <div className="ao-tree-state" role="status">
                   正在加载目录…
@@ -270,9 +260,7 @@ export function FileBrowser({ codeRunId }: FileBrowserProps) {
 
               {dirState?.entries.length ? renderEntries(dirState.entries, depth + 1) : null}
 
-              {dirState?.truncated ? (
-                <div className="ao-tree-state">目录内容已截断。</div>
-              ) : null}
+              {dirState?.truncated ? <div className="ao-tree-state">目录内容已截断。</div> : null}
             </div>
           ) : null}
         </div>
@@ -282,7 +270,9 @@ export function FileBrowser({ codeRunId }: FileBrowserProps) {
 
   if (preview.status !== 'idle') {
     const previewName =
-      preview.status === 'ready' ? preview.file.name || baseName(preview.path) : baseName(preview.path);
+      preview.status === 'ready'
+        ? preview.file.name || baseName(preview.path)
+        : baseName(preview.path);
     return (
       <div className="ao-file-browser" data-testid="file-browser">
         <div className="ao-file-preview" data-testid="file-preview">
@@ -368,7 +358,7 @@ export function FileBrowser({ codeRunId }: FileBrowserProps) {
       </div>
 
       <div className="ao-file-browser__body">
-        {(!rootState || (rootState.loading && !rootState.loaded)) ? (
+        {!rootState || (rootState.loading && !rootState.loaded) ? (
           <div className="ao-inline-status" role="status">
             <span className="ao-spinner" aria-hidden="true" />
             正在加载文件…

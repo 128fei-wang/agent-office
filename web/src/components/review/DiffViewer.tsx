@@ -123,11 +123,7 @@ export function DiffViewer({
     });
   }
 
-  function handleRowClick(
-    event: MouseEvent<HTMLDivElement>,
-    file: DiffFile,
-    row: DiffRow
-  ): void {
+  function handleRowClick(event: MouseEvent<HTMLDivElement>, file: DiffFile, row: DiffRow): void {
     selectRow(file, row, event.shiftKey);
   }
 
@@ -227,14 +223,10 @@ export function DiffViewer({
                           }
                           tabIndex={interactive ? 0 : undefined}
                           onClick={
-                            interactive
-                              ? (event) => handleRowClick(event, file, row)
-                              : undefined
+                            interactive ? (event) => handleRowClick(event, file, row) : undefined
                           }
                           onKeyDown={
-                            interactive
-                              ? (event) => handleRowKeyDown(event, file, row)
-                              : undefined
+                            interactive ? (event) => handleRowKeyDown(event, file, row) : undefined
                           }
                         >
                           <span className="ao-diff-row__num" aria-hidden="true">

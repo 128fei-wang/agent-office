@@ -102,16 +102,12 @@ export function PushConfirm({ open, codeRunId, branch = '', onClose }: PushConfi
         throw new Error(asText(payload.error) || '服务端未确认推送成功');
       }
       const run = asRecord(payload.run);
-      const confirmedAt =
-        asText(run.pushConfirmedAt) || asText(payload.pushConfirmedAt);
+      const confirmedAt = asText(run.pushConfirmedAt) || asText(payload.pushConfirmedAt);
       const pushedAt = asText(run.pushedAt) || asText(payload.pushedAt);
       setReceipt({
         remote: asText(run.pushedRemote) || asText(payload.pushedRemote) || remote,
         branch:
-          asText(run.pushedBranch) ||
-          asText(run.branch) ||
-          asText(payload.pushedBranch) ||
-          branch,
+          asText(run.pushedBranch) || asText(run.branch) || asText(payload.pushedBranch) || branch,
         confirmedAt,
         pushedAt,
         output: asText(payload.output)

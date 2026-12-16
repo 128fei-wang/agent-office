@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent
-} from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { Transcript, Worker } from '../../api/types';
 import type { InspectorProps } from '../contracts';
 import { statusLabel } from '../../utils/format';
@@ -26,10 +20,7 @@ const TABS: Array<{ value: InspectorTab; label: string }> = [
 
 function buildWorkerOptions(transcript: Transcript | null): WorkerOption[] {
   if (!transcript) return [];
-  const candidates: Worker[] = [
-    ...(transcript.dispatches || []),
-    ...(transcript.workers || [])
-  ];
+  const candidates: Worker[] = [...(transcript.dispatches || []), ...(transcript.workers || [])];
   const byKey = new Map<string, WorkerOption>();
 
   for (const candidate of candidates) {
@@ -78,9 +69,7 @@ export function Inspector({ transcript }: InspectorProps) {
   }, [selectedWorkerKey, workerOptions]);
 
   const selectedOption =
-    workerOptions.find((option) => option.key === selectedWorkerKey) ||
-    workerOptions[0] ||
-    null;
+    workerOptions.find((option) => option.key === selectedWorkerKey) || workerOptions[0] || null;
   const selectedWorker = selectedOption?.worker || null;
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>): void {
@@ -108,9 +97,7 @@ export function Inspector({ transcript }: InspectorProps) {
         <div className="ao-inspector__title">
           <span>Inspector</span>
           {selectedWorker ? (
-            <span className="ao-badge ao-badge--neutral">
-              {statusLabel(selectedWorker.status)}
-            </span>
+            <span className="ao-badge ao-badge--neutral">{statusLabel(selectedWorker.status)}</span>
           ) : null}
         </div>
         <div className="ao-inspector__tabs" role="tablist" aria-label="Inspector 页签">

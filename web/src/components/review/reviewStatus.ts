@@ -25,7 +25,9 @@ const SCOPE_LABELS: Record<string, string> = {
 };
 
 export function normalizeDeliveryStatus(status?: string): string {
-  return String(status || '').trim().toLowerCase();
+  return String(status || '')
+    .trim()
+    .toLowerCase();
 }
 
 export function deliveryStatusLabel(status?: string): string {
@@ -43,7 +45,9 @@ export function deliveryStatusTone(status?: string): StatusTone {
 }
 
 export function normalizeReplyStatus(status?: string): string {
-  return String(status || '').trim().toLowerCase();
+  return String(status || '')
+    .trim()
+    .toLowerCase();
 }
 
 export function replyStatusLabel(status?: string): string {
@@ -60,6 +64,8 @@ export function replyStatusTone(status?: string): StatusTone {
 }
 
 export function reviewScopeLabel(scope?: string): string {
-  const key = String(scope || '').trim().toLowerCase();
+  const key = String(scope || '')
+    .trim()
+    .toLowerCase();
   return SCOPE_LABELS[key] || key;
 }

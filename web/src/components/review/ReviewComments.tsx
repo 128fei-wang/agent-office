@@ -136,10 +136,7 @@ export function ReviewComments({
                     <span>投递：{deliveryStatusLabel(delivery)}</span>
                   ) : null}
                   {comment.replyStatus ? (
-                    <span
-                      data-tone={replyStatusTone(reply)}
-                      data-reply-status={reply}
-                    >
+                    <span data-tone={replyStatusTone(reply)} data-reply-status={reply}>
                       回复：{replyStatusLabel(reply)}
                     </span>
                   ) : null}

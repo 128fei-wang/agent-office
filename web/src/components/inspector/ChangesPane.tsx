@@ -49,8 +49,9 @@ function fallbackComment(
   delivery: Record<string, unknown>
 ): ReviewComment {
   const deliveryStatus =
-    String(delivery.status || delivery.deliveryStatus || '').trim().toLowerCase() ||
-    'delivered';
+    String(delivery.status || delivery.deliveryStatus || '')
+      .trim()
+      .toLowerCase() || 'delivered';
   return {
     id: String(payload.requestId || `review-${Date.now()}`),
     file: String(payload.file || ''),
@@ -417,10 +418,8 @@ export function ChangesPane({ codeRunId, orchestrationRunId, worker }: ChangesPa
 
   const closePush = useCallback((): void => setPushOpen(false), []);
 
-  const diffStat =
-    typeof diffResponse?.diffStat === 'string' ? diffResponse.diffStat.trim() : '';
-  const diffBranch =
-    typeof diffResponse?.branch === 'string' ? diffResponse.branch.trim() : '';
+  const diffStat = typeof diffResponse?.diffStat === 'string' ? diffResponse.diffStat.trim() : '';
+  const diffBranch = typeof diffResponse?.branch === 'string' ? diffResponse.branch.trim() : '';
   const selectedCommitEntry = commits.find((commit) => commit.sha === selectedCommit) || null;
   const commitListVisible = scope === 'commits' && !selectedCommit;
 
@@ -523,9 +522,7 @@ export function ChangesPane({ codeRunId, orchestrationRunId, worker }: ChangesPa
                 onClick={() => chooseCommit(sha)}
                 data-testid={`commit-${sha}`}
               >
-                <span className="ao-commit-item__subject">
-                  {commit.subject || '(无提交说明)'}
-                </span>
+                <span className="ao-commit-item__subject">{commit.subject || '(无提交说明)'}</span>
                 <span className="ao-commit-item__meta">
                   <code>{String(commit.shortSha || shortSha(sha))}</code>
                   {meta.length ? <span>{meta.join(' · ')}</span> : null}
@@ -538,16 +535,10 @@ export function ChangesPane({ codeRunId, orchestrationRunId, worker }: ChangesPa
         <>
           {scope === 'commits' && selectedCommit ? (
             <div className="ao-commit-selected">
-              <button
-                type="button"
-                className="ao-btn ao-btn--small"
-                onClick={backToCommits}
-              >
+              <button type="button" className="ao-btn ao-btn--small" onClick={backToCommits}>
                 ← commits
               </button>
-              <code>
-                {String(selectedCommitEntry?.shortSha || shortSha(selectedCommit))}
-              </code>
+              <code>{String(selectedCommitEntry?.shortSha || shortSha(selectedCommit))}</code>
               <span title={selectedCommitEntry?.subject || selectedCommit}>
                 {selectedCommitEntry?.subject || selectedCommit}
               </span>
