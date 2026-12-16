@@ -23,6 +23,8 @@ export interface PollModalFlags {
   remoteOpen?: boolean;
   mailboxOpen?: boolean;
   inspectorOpen?: boolean;
+  needsYouOpen?: boolean;
+  commandPaletteOpen?: boolean;
   sidebarOpen?: boolean;
 }
 
@@ -59,7 +61,14 @@ export function isRunPollingActive(run: PollRunLike | null | undefined): boolean
 }
 
 export function hasOpenPollingModal(flags: PollModalFlags): boolean {
-  return Boolean(flags.newRunOpen || flags.remoteOpen || flags.mailboxOpen || flags.inspectorOpen);
+  return Boolean(
+    flags.newRunOpen ||
+    flags.remoteOpen ||
+    flags.mailboxOpen ||
+    flags.inspectorOpen ||
+    flags.needsYouOpen ||
+    flags.commandPaletteOpen
+  );
 }
 
 /**

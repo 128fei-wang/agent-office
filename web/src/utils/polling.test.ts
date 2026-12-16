@@ -77,13 +77,15 @@ describe('polling policies', () => {
     expect(isRunPollingActive({ status: 'idle' })).toBe(false);
   });
 
-  it('treats the four dialogs as modals but excludes the mobile sidebar drawer', () => {
+  it('treats dialogs and overlays as modals but excludes the mobile sidebar drawer', () => {
     expect(hasOpenPollingModal({})).toBe(false);
     expect(hasOpenPollingModal({ sidebarOpen: true })).toBe(false);
     expect(hasOpenPollingModal({ newRunOpen: true })).toBe(true);
     expect(hasOpenPollingModal({ remoteOpen: true })).toBe(true);
     expect(hasOpenPollingModal({ mailboxOpen: true })).toBe(true);
     expect(hasOpenPollingModal({ inspectorOpen: true })).toBe(true);
+    expect(hasOpenPollingModal({ needsYouOpen: true })).toBe(true);
+    expect(hasOpenPollingModal({ commandPaletteOpen: true })).toBe(true);
   });
 });
 

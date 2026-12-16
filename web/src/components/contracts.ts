@@ -80,6 +80,9 @@ export interface HeaderProps {
   onOpenRemote?: () => void;
   onOpenMailbox?: () => void;
   onOpenInspector?: () => void;
+  onOpenNeedsYou?: () => void;
+  onOpenCommandPalette?: () => void;
+  needsYouCount?: number;
   onTogglePause?: () => void;
   pauseBusy?: boolean;
   unreadCount?: number;
