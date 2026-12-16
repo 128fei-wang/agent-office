@@ -173,6 +173,26 @@ function CommandIcon() {
   );
 }
 
+function RemoveIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3.2 4.5h9.6" />
+      <path d="M6.2 4.5V3.3c0-.4.3-.8.8-.8h2c.5 0 .8.4.8.8v1.2" />
+      <path d="m4.5 4.5.5 8.1c0 .5.4.9.9.9h4.2c.5 0 .9-.4.9-.9l.5-8.1" />
+      <path d="M6.7 7.2v3.8M9.3 7.2v3.8" />
+    </svg>
+  );
+}
+
 export function WorkspaceHeader(props: HeaderProps) {
   const {
     run,
@@ -188,6 +208,7 @@ export function WorkspaceHeader(props: HeaderProps) {
     onOpenInspector,
     onOpenNeedsYou,
     onOpenCommandPalette,
+    onRemoveRun,
     onTogglePause
   } = props;
   const [moreOpen, setMoreOpen] = useState(false);
@@ -608,6 +629,23 @@ export function WorkspaceHeader(props: HeaderProps) {
                   )}
                   <span>{loading ? '刷新中…' : '刷新'}</span>
                 </button>
+                {run && onRemoveRun ? (
+                  <>
+                    <div className="ao-header-menu-separator" role="separator" />
+                    <button
+                      className="ao-header-menu-item is-danger"
+                      type="button"
+                      role="menuitem"
+                      aria-label="移除当前运行…"
+                      title="移除当前运行…"
+                      data-testid="open-remove-run"
+                      onClick={() => runMoreAction(onRemoveRun)}
+                    >
+                      <RemoveIcon />
+                      <span>移除当前运行…</span>
+                    </button>
+                  </>
+                ) : null}
               </div>
             </>
           ) : null}

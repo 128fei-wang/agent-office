@@ -1,0 +1,221 @@
+.ao-run-archive-dialog {
+  padding: var(--ao-space-5);
+  gap: var(--ao-space-4);
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.ao-run-archive-head {
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--ao-space-3);
+}
+
+.ao-run-archive-head h2 {
+  min-width: 0;
+  margin: 0;
+  color: var(--ao-text);
+  font-size: var(--ao-text-lg);
+  line-height: 1.35;
+  letter-spacing: 0;
+}
+
+.ao-run-archive-close {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--ao-radius-pill);
+  background: transparent;
+  color: var(--ao-muted);
+  font-size: var(--ao-text-lg);
+  line-height: 1;
+}
+
+.ao-run-archive-close:hover:not(:disabled) {
+  border-color: var(--ao-border);
+  background: var(--ao-hover);
+  color: var(--ao-text);
+}
+
+.ao-run-archive-close:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.ao-run-archive-description {
+  margin: 0;
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-base);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.ao-run-archive-target {
+  display: grid;
+  gap: var(--ao-space-2);
+  min-width: 0;
+  margin: 0;
+  padding: var(--ao-space-3);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface-muted);
+}
+
+.ao-run-archive-target > div {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: var(--ao-space-2);
+}
+
+.ao-run-archive-target dt {
+  color: var(--ao-muted);
+  font-size: var(--ao-text-sm);
+  line-height: 1.5;
+}
+
+.ao-run-archive-target dd {
+  min-width: 0;
+  margin: 0;
+}
+
+.ao-run-archive-target strong,
+.ao-run-archive-target code {
+  display: block;
+  min-width: 0;
+  color: var(--ao-text);
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ao-run-archive-target strong {
+  font-size: var(--ao-text-base);
+  font-weight: 600;
+}
+
+.ao-run-archive-target code {
+  font-family: var(--ao-font-mono);
+  font-size: var(--ao-text-xs);
+}
+
+.ao-run-archive-warning,
+.ao-run-archive-error {
+  margin: 0;
+  padding: var(--ao-space-3);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  font-size: var(--ao-text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ao-run-archive-warning {
+  border-color: var(--ao-warning);
+  background: var(--ao-warning-soft);
+  color: var(--ao-warning);
+}
+
+.ao-run-archive-error {
+  border-color: var(--ao-danger);
+  background: var(--ao-danger-soft);
+  color: var(--ao-danger);
+}
+
+.ao-run-archive-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--ao-space-2);
+}
+
+.ao-run-archive-button {
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ao-space-1);
+  padding: 0 var(--ao-space-4);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  color: var(--ao-text);
+  font-size: var(--ao-text-base);
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    opacity 120ms ease;
+}
+
+.ao-run-archive-button.is-secondary {
+  background: var(--ao-surface-muted);
+}
+
+.ao-run-archive-button.is-secondary:hover:not(:disabled) {
+  background: var(--ao-hover);
+}
+
+.ao-run-archive-button.is-danger {
+  border-color: var(--ao-danger);
+  background: var(--ao-danger);
+  color: var(--ao-surface);
+}
+
+.ao-run-archive-button.is-danger:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.ao-run-archive-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.ao-run-archive-spinner {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  border-radius: var(--ao-radius-pill);
+  animation: ao-run-archive-spin 800ms linear infinite;
+}
+
+@keyframes ao-run-archive-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 640px) {
+  .ao-run-archive-dialog {
+    width: 100%;
+    padding: var(--ao-space-4);
+  }
+
+  .ao-run-archive-close {
+    width: 44px;
+    height: 44px;
+  }
+
+  .ao-run-archive-target > div {
+    grid-template-columns: 44px minmax(0, 1fr);
+  }
+
+  .ao-run-archive-actions .ao-run-archive-button {
+    flex: 1 1 120px;
+    min-height: 44px;
+    padding-inline: var(--ao-space-3);
+    white-space: normal;
+  }
+}

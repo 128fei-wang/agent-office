@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Transcript } from './api/types';
 import type { CommandAction } from './components/commandpalette/CommandPalette';
 import { CommandPalette } from './components/commandpalette/CommandPalette';
 import { Composer } from './components/composer/Composer';
@@ -15,13 +16,54 @@ import { collectAttention, countAttention } from './components/needsyou/attentio
 import { NeedsYouInbox } from './components/needsyou/NeedsYouInbox';
 import { QueuePanel } from './components/queue/QueuePanel';
 import { RemoteHostsModal } from './components/remote/RemoteHostsModal';
+import { RemoveRunDialog } from './components/runarchive/RemoveRunDialog';
 import { SessionStream } from './components/stream/SessionStream';
 import { WorkspaceHeader } from './components/shell/WorkspaceHeader';
 import { StatusBar } from './components/shell/StatusBar';
 import { useThemeController } from './components/shell/useThemeController';
 import { WorkspaceSidebar } from './components/sidebar/WorkspaceSidebar';
 import { useWorkspaceStore } from './store/workspaceStore';
+import { errorMessage } from './utils/format';
 import { hasOpenPollingModal, isRunPollingActive, PollScheduler } from './utils/polling';
+
+const ACTIVE_REMOVE_COORDINATOR_STATUSES = new Set(['working', 'waking']);
+const ACTIVE_REMOVE_DISPATCH_STATUSES = new Set(['queued', 'starting', 'running', 'dispatched']);
+const INACTIVE_REMOVE_CODE_RUN_STATUSES = new Set([
+  'done',
+  'completed',
+  'failed',
+  'stopped',
+  'waiting_approval',
+  'cancelled',
+  'canceled'
+]);
+
+function normalizeRunStatus(value: unknown): string {
+  return String(value ?? '')
+    .trim()
+    .toLowerCase();
+}
+
+function isRunActiveForRemoval(transcript: Transcript | null): boolean {
+  if (!transcript) return false;
+  if (
+    ACTIVE_REMOVE_COORDINATOR_STATUSES.has(normalizeRunStatus(transcript.run?.coordinatorStatus))
+  ) {
+    return true;
+  }
+
+  const workers = Array.isArray(transcript.workers) ? transcript.workers : [];
+  const dispatches = Array.isArray(transcript.dispatches) ? transcript.dispatches : [];
+  const workerById = new Map(workers.map((worker) => [worker.id, worker]));
+  const rows = dispatches.length ? dispatches : workers;
+  return rows.some((row) => {
+    const worker = row.id ? workerById.get(row.id) : undefined;
+    if (row.observation?.waitingOnHuman || worker?.observation?.waitingOnHuman) return false;
+    const codeRunStatus = normalizeRunStatus(worker?.codeRunStatus || row.codeRunStatus);
+    if (INACTIVE_REMOVE_CODE_RUN_STATUSES.has(codeRunStatus)) return false;
+    return ACTIVE_REMOVE_DISPATCH_STATUSES.has(normalizeRunStatus(worker?.status || row.status));
+  });
+}
 
 export default function App() {
   const { preference: themePreference, resolvedTheme, cycleTheme } = useThemeController();
@@ -43,6 +85,7 @@ export default function App() {
   const currentBridgeRunId = useWorkspaceStore((s) => s.currentBridgeRunId);
   const switchingPause = useWorkspaceStore((s) => s.switchingPause);
   const pausingRunId = useWorkspaceStore((s) => s.pausingRunId);
+  const removingRunId = useWorkspaceStore((s) => s.removingRunId);
 
   const init = useWorkspaceStore((s) => s.init);
   const refreshAll = useWorkspaceStore((s) => s.refreshAll);
@@ -51,6 +94,7 @@ export default function App() {
   const sendMessage = useWorkspaceStore((s) => s.sendMessage);
   const resolveGate = useWorkspaceStore((s) => s.resolveGate);
   const createRun = useWorkspaceStore((s) => s.createRun);
+  const removeRun = useWorkspaceStore((s) => s.removeRun);
   const toggleRunPaused = useWorkspaceStore((s) => s.toggleRunPaused);
   const clearCreateError = useWorkspaceStore((s) => s.clearCreateError);
 
@@ -61,20 +105,39 @@ export default function App() {
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [needsYouOpen, setNeedsYouOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [removeRunOpen, setRemoveRunOpen] = useState(false);
+  const [removeRunTargetId, setRemoveRunTargetId] = useState('');
+  const [removeRunError, setRemoveRunError] = useState('');
   const [composerPrefill, setComposerPrefill] = useState<ComposerPrefill | null>(null);
   const prefillNonceRef = useRef(0);
 
   const selectedRun = transcript?.run ?? runs.find((row) => row.id === selectedRunId) ?? null;
+  const removeRunTarget =
+    (selectedRun?.id === removeRunTargetId ? selectedRun : null) ??
+    runs.find((row) => row.id === removeRunTargetId) ??
+    null;
+  const removeRunBusy = removeRunOpen && removingRunId === removeRunTargetId;
+  const removeRunActive = useMemo(
+    () =>
+      Boolean(
+        removeRunTargetId &&
+        transcript?.run?.id === removeRunTargetId &&
+        isRunActiveForRemoval(transcript)
+      ),
+    [removeRunTargetId, transcript]
+  );
   const attention = useMemo(() => collectAttention(transcript), [transcript]);
   const needsYouCount = useMemo(() => countAttention(attention), [attention]);
-  const modalOpen = hasOpenPollingModal({
-    newRunOpen,
-    remoteOpen,
-    mailboxOpen,
-    inspectorOpen,
-    needsYouOpen,
-    commandPaletteOpen
-  });
+  const modalOpen =
+    removeRunOpen ||
+    hasOpenPollingModal({
+      newRunOpen,
+      remoteOpen,
+      mailboxOpen,
+      inspectorOpen,
+      needsYouOpen,
+      commandPaletteOpen
+    });
   const runActive = isRunPollingActive(selectedRun);
   const modalOpenRef = useRef(modalOpen);
   const runActiveRef = useRef(runActive);
@@ -231,6 +294,33 @@ export default function App() {
     clearCreateError();
   }
 
+  function openRemoveRun() {
+    if (!selectedRun || removeRunBusy) return;
+    setRemoveRunError('');
+    setRemoveRunTargetId(selectedRun.id);
+    setRemoveRunOpen(true);
+  }
+
+  function closeRemoveRun() {
+    if (removeRunBusy) return;
+    setRemoveRunOpen(false);
+    setRemoveRunTargetId('');
+    setRemoveRunError('');
+  }
+
+  async function handleRemoveRun() {
+    if (!removeRunTargetId || removeRunBusy || removeRunActive) return;
+    setRemoveRunError('');
+    try {
+      await removeRun(removeRunTargetId);
+      setRemoveRunOpen(false);
+      setRemoveRunTargetId('');
+    } catch (err) {
+      const detail = errorMessage(err).trim();
+      setRemoveRunError(detail ? `移除运行失败：${detail}` : '移除运行失败，请重试');
+    }
+  }
+
   async function handleCreate(input: CreateRunInput) {
     try {
       await createRun(input);
@@ -283,6 +373,7 @@ export default function App() {
           onOpenInspector={() => setInspectorOpen(true)}
           onOpenNeedsYou={() => setNeedsYouOpen(true)}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onRemoveRun={selectedRun ? openRemoveRun : undefined}
           needsYouCount={needsYouCount}
           unreadCount={unreadCount}
           pauseBusy={switchingPause && pausingRunId === selectedRun?.id}
@@ -394,6 +485,15 @@ export default function App() {
           await selectRun(runId);
         }}
         actions={commandActions}
+      />
+      <RemoveRunDialog
+        open={removeRunOpen && Boolean(removeRunTarget)}
+        run={removeRunTarget}
+        active={removeRunActive}
+        busy={removeRunBusy}
+        error={removeRunError}
+        onConfirm={handleRemoveRun}
+        onClose={closeRemoveRun}
       />
     </div>
   );

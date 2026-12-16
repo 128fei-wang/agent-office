@@ -1604,6 +1604,315 @@ async function main() {
     await remoteModal.getByTestId('remote-hosts-close').click();
     await remoteModal.waitFor({ state: 'hidden', timeout: 5000 });
 
+    globalThis.console.log('5/5 归档与移除运行');
+    const archiveObjective = `W44 待归档空闲运行 ${runTag}`;
+    const archiveRunPayload = await assertBridgeOk(
+      await bridgeRequest(bridge.baseUrl, sessionToken, '/orchestration/runs', {
+        method: 'POST',
+        body: {
+          objective: archiveObjective,
+          workspaceId,
+          coordinatorAgent: 'w44-idle-coordinator',
+          agentName: 'w44-idle-worker',
+          agentCmd: workerCmd,
+          permissionMode: 'auto-edits',
+          concurrency: 1
+        }
+      }),
+      '创建待归档空闲运行',
+      201
+    );
+    const archiveRunId = archiveRunPayload.run?.id;
+    assert.ok(archiveRunId, '创建待归档运行未返回 run.id');
+    assert.equal(archiveRunPayload.run?.removed, false, '新建待归档运行不应已移除');
+    await waitForBridgeJson(
+      bridge.baseUrl,
+      sessionToken,
+      `/orchestration/runs/${encodeURIComponent(archiveRunId)}/transcript`,
+      (payload) => {
+        const activeStatuses = new Set(['queued', 'starting', 'running', 'dispatched']);
+        const dispatches = Array.isArray(payload.dispatches) ? payload.dispatches : [];
+        const hasActive = dispatches.some((row) =>
+          activeStatuses.has(String(row?.status || '').toLowerCase())
+        );
+        return payload.run?.coordinatorStatus === 'idle' && !hasActive ? payload : null;
+      },
+      '待归档运行无活跃协调者与 Worker',
+      10_000
+    );
+
+    await openRun(page, serverUrl, queueRunId);
+    const sidebar = page.getByTestId('workspace-sidebar');
+    const archiveRunItem = sidebar.locator(`[data-run-id="${archiveRunId}"]`);
+    await waitForVisibleText(archiveRunItem, '侧栏中的待归档运行');
+    const archiveSelectResponsePromise = waitForBridgeResponse(
+      page,
+      bridge.baseUrl,
+      'POST',
+      `/orchestration/runs/${archiveRunId}/use`,
+      15_000
+    );
+    await archiveRunItem.click();
+    assertResponseStatus(
+      await archiveSelectResponsePromise,
+      'UI 选中待归档运行并绑定 bridge current',
+      200
+    );
+    await waitForSelectedRun(page, archiveRunId);
+    const header = page.getByTestId('workspace-header');
+    await waitForVisibleText(
+      header.getByRole('heading', { name: archiveObjective }),
+      '待归档运行标题'
+    );
+    await waitForBridgeJson(
+      bridge.baseUrl,
+      sessionToken,
+      '/orchestration/runs/current',
+      (payload) => payload.currentRunId === archiveRunId,
+      '待归档运行已绑定为 current',
+      10_000
+    );
+    assert.equal(
+      await page.evaluate(() => globalThis.localStorage.getItem('agent-office.current-bridge-run')),
+      archiveRunId,
+      '选中待归档运行后 localStorage 未写入 currentBridgeRunId'
+    );
+
+    const runsBeforeRemove = await assertBridgeOk(
+      await bridgeRequest(bridge.baseUrl, sessionToken, '/orchestration/runs'),
+      '移除前读取活动运行列表',
+      200
+    );
+    const expectedNextRunId = (runsBeforeRemove.runs || []).find(
+      (row) => row.id !== archiveRunId
+    )?.id;
+    assert.ok(expectedNextRunId, '移除当前 Run 后应有可自动切换的剩余 Run');
+    const archiveDeletePath = `/orchestration/runs/${archiveRunId}`;
+
+    const moreButton = header.getByRole('button', { name: '更多操作' });
+    await moreButton.click();
+    const firstMenu = page.getByRole('menu', { name: '更多操作' });
+    const removeItem = firstMenu.getByRole('menuitem', { name: '移除当前运行…' });
+    await waitForVisibleText(removeItem, '更多操作中的移除当前运行入口');
+    await removeItem.click();
+    let removeDialog = page.getByTestId('remove-run-dialog');
+    await waitForVisibleText(removeDialog, '移除运行对话框');
+    assert.equal(
+      await removeDialog.getByRole('heading', { name: '移除运行' }).isVisible(),
+      true,
+      '移除运行对话框缺少标题'
+    );
+    const initialDialogText = (await removeDialog.textContent()) || '';
+    assert.match(initialDialogText, /从活动列表归档隐藏/);
+    assert.match(initialDialogText, /历史数据会保留/);
+    assert.match(initialDialogText, /不会删除 worktree、分支或文件/);
+    assert.match(
+      initialDialogText,
+      new RegExp(archiveObjective.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    );
+    assert.match(
+      initialDialogText,
+      new RegExp(archiveRunId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    );
+    assert.equal(await removeDialog.getByTestId('remove-run-active-warning').count(), 0);
+    assert.equal(await removeDialog.getByTestId('remove-run-confirm').isDisabled(), false);
+    const removeDialogScreenshot = path.join(artifactsDir, 'w44-remove-run-dialog-1440.png');
+    await page.screenshot({ path: removeDialogScreenshot, fullPage: true });
+
+    await removeDialog.getByTestId('remove-run-cancel').click();
+    await removeDialog.waitFor({ state: 'hidden', timeout: 5000 });
+    await delay(200);
+    assert.equal(
+      countObserved(observedResponses, 'DELETE', archiveDeletePath),
+      0,
+      '取消移除后仍发送了 DELETE 请求'
+    );
+    const runsAfterCancel = await assertBridgeOk(
+      await bridgeRequest(bridge.baseUrl, sessionToken, '/orchestration/runs'),
+      '取消后读取活动运行列表',
+      200
+    );
+    assert.ok(
+      (runsAfterCancel.runs || []).some((row) => row.id === archiveRunId),
+      '取消移除后待归档运行从活动列表消失'
+    );
+
+    await moreButton.click();
+    await page
+      .getByRole('menu', { name: '更多操作' })
+      .getByRole('menuitem', { name: '移除当前运行…' })
+      .click();
+    removeDialog = page.getByTestId('remove-run-dialog');
+    await waitForVisibleText(removeDialog, '再次打开的移除运行对话框');
+
+    let failedDeleteIntercepted = false;
+    const failDeleteRoute = async (route) => {
+      const request = route.request();
+      let parsed;
+      try {
+        parsed = new URL(request.url());
+      } catch {
+        await route.continue();
+        return;
+      }
+      if (
+        !failedDeleteIntercepted &&
+        request.method() === 'DELETE' &&
+        parsed.origin === bridge.baseUrl &&
+        parsed.pathname === archiveDeletePath
+      ) {
+        failedDeleteIntercepted = true;
+        await route.fulfill({
+          status: 500,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'access-control-allow-origin': '*'
+          },
+          body: JSON.stringify({
+            error: 'simulated archive failure',
+            code: 'archive_failed'
+          })
+        });
+        return;
+      }
+      await route.continue();
+    };
+    const consoleCountBeforeRemoveFailure = consoleErrors.length;
+    await page.route('**/orchestration/runs/**', failDeleteRoute);
+    try {
+      const failedResponsePromise = waitForBridgeResponse(
+        page,
+        bridge.baseUrl,
+        'DELETE',
+        archiveDeletePath,
+        15_000
+      );
+      await removeDialog.getByTestId('remove-run-confirm').click();
+      const failedResponse = await failedResponsePromise;
+      assert.equal(failedResponse.status(), 500, '模拟归档失败未返回 500');
+      const removeError = removeDialog.getByTestId('remove-run-error');
+      await waitForVisibleText(removeError, '移除运行失败提示');
+      assert.match((await removeError.textContent()) || '', /移除运行失败/);
+      assert.match((await removeError.textContent()) || '', /simulated archive failure/);
+      const retryButton = removeDialog.getByTestId('remove-run-confirm');
+      assert.equal(await retryButton.isDisabled(), false, '移除失败后未恢复重试');
+      assert.match((await retryButton.textContent()) || '', /确认移除/);
+      assert.equal(
+        await sidebar.locator(`[data-run-id="${archiveRunId}"]`).count(),
+        1,
+        '移除失败后不应提前从列表清除运行'
+      );
+      assert.equal(
+        await page.getByTestId('workspace-header').getByRole('heading').textContent(),
+        archiveObjective
+      );
+    } finally {
+      await page.unroute('**/orchestration/runs/**', failDeleteRoute).catch(() => undefined);
+    }
+    const consoleFailureDeadline = Date.now() + 2000;
+    while (
+      consoleErrors.length <= consoleCountBeforeRemoveFailure &&
+      Date.now() < consoleFailureDeadline
+    ) {
+      await delay(50);
+    }
+    const removeFailureWindowErrors = consoleErrors.splice(consoleCountBeforeRemoveFailure);
+    const expectedRemoveNetworkErrors = removeFailureWindowErrors.filter((text) =>
+      /Failed to load resource: the server responded with a status of 500/.test(text)
+    );
+    consoleErrors.push(
+      ...removeFailureWindowErrors.filter((text) => !expectedRemoveNetworkErrors.includes(text))
+    );
+    assert.equal(
+      expectedRemoveNetworkErrors.length,
+      1,
+      '模拟移除 500 未产生且仅产生一条预期控制台网络错误'
+    );
+
+    const removeSuccessResponsePromise = waitForBridgeResponse(
+      page,
+      bridge.baseUrl,
+      'DELETE',
+      archiveDeletePath,
+      15_000
+    );
+    const removeSuccessResponse = await holdBridgeRequest(
+      page,
+      bridge.baseUrl,
+      'DELETE',
+      archiveDeletePath,
+      '真实移除运行重试',
+      async () => {
+        await removeDialog.getByTestId('remove-run-confirm').click();
+        return removeSuccessResponsePromise;
+      },
+      async () => {
+        const busyButton = removeDialog.getByRole('button', { name: '移除中…', exact: true });
+        await waitForVisibleText(busyButton, '移除运行处理中态');
+        assert.equal(await busyButton.isDisabled(), true, '移除处理中按钮未禁用');
+        assert.equal(await busyButton.getAttribute('aria-busy'), 'true');
+        assert.equal(
+          await removeDialog.getByTestId('remove-run-cancel').isDisabled(),
+          true,
+          '移除处理中取消按钮未禁用'
+        );
+        assert.equal(await removeDialog.getByTestId('remove-run-error').count(), 0);
+      }
+    );
+    assertResponseStatus(removeSuccessResponse, 'UI 确认移除运行', 200);
+    await removeDialog.waitFor({ state: 'hidden', timeout: 15_000 });
+
+    await sidebar
+      .locator(`[data-run-id="${archiveRunId}"]`)
+      .waitFor({ state: 'detached', timeout: 5000 });
+    await waitForSelectedRun(page, expectedNextRunId);
+    await page.waitForFunction(
+      (expectedId) =>
+        globalThis.localStorage.getItem('agent-office.current-bridge-run') === expectedId,
+      expectedNextRunId,
+      { timeout: 10_000 }
+    );
+    await waitForBridgeJson(
+      bridge.baseUrl,
+      sessionToken,
+      '/orchestration/runs/current',
+      (payload) => payload.currentRunId === expectedNextRunId,
+      '移除后 bridge current 自动切换到剩余首个 Run',
+      10_000
+    );
+    assert.notEqual(
+      await page.getByTestId('workspace-header').getByRole('heading').textContent(),
+      archiveObjective,
+      '移除后顶栏仍显示已归档运行'
+    );
+
+    const activeRunsAfterRemove = await assertBridgeOk(
+      await bridgeRequest(bridge.baseUrl, sessionToken, '/orchestration/runs'),
+      '移除后读取默认活动列表',
+      200
+    );
+    assert.equal(
+      (activeRunsAfterRemove.runs || []).some((row) => row.id === archiveRunId),
+      false,
+      '默认 GET /orchestration/runs 仍包含已移除运行'
+    );
+    const allRunsAfterRemove = await assertBridgeOk(
+      await bridgeRequest(bridge.baseUrl, sessionToken, '/orchestration/runs?removed=1'),
+      '移除后读取含归档历史列表',
+      200
+    );
+    const archivedRun = (allRunsAfterRemove.runs || []).find((row) => row.id === archiveRunId);
+    assert.ok(archivedRun, '?removed=1 列表未包含刚归档的运行');
+    assert.equal(archivedRun.removed, true, '归档运行缺少 removed=true');
+    assert.equal(archivedRun.archived, true, '归档运行缺少 archived=true');
+    assert.ok(archivedRun.removedAt, '归档运行缺少 removedAt');
+    assert.ok(
+      countObserved(observedResponses, 'DELETE', archiveDeletePath) >= 1,
+      '未观察到真实 DELETE 归档响应'
+    );
+    const removeAfterScreenshot = path.join(artifactsDir, 'w44-remove-run-after-1440.png');
+    await page.screenshot({ path: removeAfterScreenshot, fullPage: true });
+
     assert.ok(
       countObserved(
         observedResponses,
@@ -1678,6 +1987,9 @@ async function main() {
       '  - 远程：UI 保存 /remote/config=200，生成配对码=200，claim 后 UI 批准/撤销/拒绝均 200'
     );
     globalThis.console.log('  - 项目 Setup：GET=200 空态与刷新后列表均显示真实 Setup');
+    globalThis.console.log(
+      '  - 归档：取消不发 DELETE；模拟 500 保留运行并恢复重试；真实 DELETE=200，自动切换到剩余首个 Run，默认列表隐藏且 ?removed=1 带 removed/archived 标记'
+    );
     globalThis.console.log('  - 页面无未捕获异常、无控制台错误');
     if (runSwitchWrites > 2) {
       globalThis.console.log(
@@ -1693,6 +2005,8 @@ async function main() {
     globalThis.console.log(`配对码截图：${pairingScreenshot}`);
     globalThis.console.log(`设备审批截图：${deviceScreenshot}`);
     globalThis.console.log(`项目 Setup 截图：${setupScreenshot}`);
+    globalThis.console.log(`移除运行弹窗截图：${removeDialogScreenshot}`);
+    globalThis.console.log(`移除运行结果截图：${removeAfterScreenshot}`);
   } catch (error) {
     if (page && !page.isClosed()) {
       failureScreenshot = path.join(artifactsDir, 'w11-real-bridge-writes-failure.png');

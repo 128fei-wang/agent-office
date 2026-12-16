@@ -82,6 +82,7 @@ export interface HeaderProps {
   onOpenInspector?: () => void;
   onOpenNeedsYou?: () => void;
   onOpenCommandPalette?: () => void;
+  onRemoveRun?: () => void;
   needsYouCount?: number;
   onTogglePause?: () => void;
   pauseBusy?: boolean;

@@ -62,6 +62,11 @@ export interface RunSummary {
   [key: string]: unknown;
 }
 
+export interface RemoveRunResult {
+  ok?: boolean;
+  run?: RunSummary;
+}
+
 export interface Task {
   id: string;
   runId?: string;
