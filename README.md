@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">观看 10 秒有声宣传片 · 原创配乐 · v1.76.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">观看 10 秒有声宣传片 · 原创配乐（v1.72.0 录制）</a>
 </p>
 
 Agent Office 是本地优先的多 Agent 编排工作台。协调者负责任务拆解、派工和验收，Worker 在隔离 worktree 中执行真实改动；你可以查看会话流、回答审批与问题、审阅 diff，并完成 commit、push 和创建 PR。

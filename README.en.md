@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">Watch the 10-second promo with original music · v1.76.0</a>
+  <a href="https://128fei-wang.github.io/agent-office/docs/media/agent-office-10s.mp4?v=2">Watch the 10-second promo with original music (recorded for v1.72.0)</a>
 </p>
 
 Agent Office is a local-first multi-agent orchestration workbench. A coordinator breaks down work, dispatches workers and reviews results, while workers make real changes in isolated worktrees. You can follow the session stream, answer gates and questions, review diffs, and complete the review, commit, push and PR-creation loop.
