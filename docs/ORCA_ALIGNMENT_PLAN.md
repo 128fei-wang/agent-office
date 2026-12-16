@@ -187,8 +187,9 @@
 
 | 日期 | 步骤 | 结果/证据 |
 |---|---|---|
-| 2026-12-16 | Step 0（S0-1/S0-2/S0-3/S0-4） | 完成 `docs/ORCA_ANATOMY.md`、`docs/DEVELOPMENT_RULES.md`、本计划；基线扫描：`bridge.py` 16,751 行、`orchestration.py` 5,204 行、`work.html` 14,009 行；P3-1/2/3 已合入（见 git log）；待 K1/K2/K3 确认后进入 S1 |
-| — | S1–S7 | 未开始 |
+| 2026-12-16 | Step 0（S0-1/S0-2/S0-3/S0-4） | 完成 `docs/ORCA_ANATOMY.md`、`docs/DEVELOPMENT_RULES.md`、本计划；基线扫描：`bridge.py` 16,751 行、`orchestration.py` 5,204 行、`work.html` 14,009 行；P3-1/2/3 已合入（见 git log）；K1/K2/K3 已由用户确认（推荐方案：React 18+TS+Vite+pnpm+Zustand，暂不上 Electron；迁移 `dev` 分支；分阶段重构） |
+| 2026-12-16 | S1-1（第一波并行推进） | 建立 pnpm/React/TS/Vite/Zustand 脚手架 `web/`（`package.json`、`pnpm-lock.yaml`、tokens、API client、Zustand store、contracts、App 壳、基础测试）；创建 `dev` 分支并迁移工作基线。**4 个 Codex Worker 在独立 feature worktree 真正并行开发并合入 dev**：W1 `feature/workspace-shell`（顶栏/状态栏/侧栏/移动抽屉，21 测）、W2 `feature/workspace-stream`（会话流/Gate 审批卡片/子线程时间线，20 测）、W3 `feature/workspace-composer`（Composer 队列/路由/权限 + 新建运行弹窗，20 测）、W4 `feature/workspace-inspector`（文件树/预览/Changes/Diff/行内评论/Push 确认 + E2E harness，21 测）；合并后 `pnpm typecheck`、`pnpm test` 73/73、`pnpm lint`、`pnpm format:check`、`pnpm build`、`pnpm test:e2e`（桌面 1440 + 移动 390 mock bridge）全部通过。旧 `work.html` 入口暂未切换（待 S1-2/S1-3 补齐并做旧功能对照后接管，保留回退），不把本步说成入口已交付 |
+| — | S1-2/S1-3 及后续 S2–S7 | 未开始 |
 
 ---
 
