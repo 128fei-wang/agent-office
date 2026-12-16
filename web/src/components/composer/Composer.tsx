@@ -27,6 +27,18 @@ const PRIORITY_OPTIONS: ReadonlyArray<{ value: MessagePriority; label: string }>
   { value: 'urgent', label: '紧急' }
 ];
 
+type ComposerRouteKind = '' | '@all' | '@idle' | '@agent' | '@worktree';
+
+const ROUTE_OPTIONS: ReadonlyArray<{ value: ComposerRouteKind; label: string }> = [
+  { value: '', label: '默认（按“发送给”目标）' },
+  { value: '@all', label: '全部 Worker（群发）' },
+  { value: '@idle', label: '空闲 Worker' },
+  { value: '@agent', label: '指定 Agent 名称' },
+  { value: '@worktree', label: '指定 Worktree' }
+];
+
+const ROUTE_LINE_BREAK = /[\r\n\u2028\u2029]/;
+
 interface TargetOption {
   id: string;
   agentName: string;
@@ -46,6 +58,11 @@ const EMPTY_REPLY_CONTEXT: ReplyContext = {
   parentMessageId: ''
 };
 
+interface RouteResolution {
+  route?: string;
+  error?: string;
+}
+
 function shortId(id: string): string {
   return id.length > 8 ? id.slice(-6) : id;
 }
@@ -60,6 +77,30 @@ function normalizeContextId(value: unknown): string {
 
 function targetLabel(target: TargetOption): string {
   return `Worker · ${target.agentName} · ${target.status} · ${shortId(target.id)}`;
+}
+
+function resolveRouteSelection(
+  kind: ComposerRouteKind,
+  agentName: string,
+  worktree: string
+): RouteResolution {
+  if (!kind) return {};
+  if (kind === '@all' || kind === '@idle') return { route: kind };
+
+  const isAgent = kind === '@agent';
+  const rawValue = isAgent ? agentName : worktree;
+  const value = rawValue.trim();
+  if (!value) {
+    return isAgent
+      ? { error: '请填写目标 Agent 名称，不能为空。' }
+      : { error: '请填写目标 Worktree，不能为空。' };
+  }
+  if (ROUTE_LINE_BREAK.test(rawValue)) {
+    return isAgent
+      ? { error: '目标 Agent 名称不能包含换行。' }
+      : { error: '目标 Worktree 不能包含换行。' };
+  }
+  return { route: `${kind}:${value}` };
 }
 
 function modeDescription(target: string, mode: DeliveryMode): string {
@@ -88,6 +129,10 @@ export function Composer(props: ComposerProps) {
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   const [replyContext, setReplyContext] = useState<ReplyContext>(EMPTY_REPLY_CONTEXT);
+  const [routeKind, setRouteKind] = useState<ComposerRouteKind>('');
+  const [routeAgent, setRouteAgent] = useState('');
+  const [routeWorktree, setRouteWorktree] = useState('');
+  const [routeError, setRouteError] = useState('');
   const [routeOpen, setRouteOpen] = useState(
     () => typeof window === 'undefined' || window.innerWidth > 640
   );
@@ -96,9 +141,11 @@ export function Composer(props: ComposerProps) {
   const pendingRef = useRef(false);
   const mountedRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const routeValueRef = useRef<HTMLInputElement>(null);
   const appliedPrefillNonceRef = useRef<number | null>(null);
   const hadPrefillRef = useRef(false);
   const routePanelId = useId();
+  const routeErrorId = useId();
   const modelListId = useId();
 
   useEffect(() => {
@@ -141,6 +188,10 @@ export function Composer(props: ComposerProps) {
   useEffect(() => {
     setPriority('normal');
     setReplyContext(EMPTY_REPLY_CONTEXT);
+    setRouteKind('');
+    setRouteAgent('');
+    setRouteWorktree('');
+    setRouteError('');
   }, [runId]);
 
   useEffect(() => {
@@ -179,9 +230,19 @@ export function Composer(props: ComposerProps) {
   }, [props.prefill, targets]);
 
   const busy = props.sending || pending;
+  const hasExplicitRoute = routeKind !== '';
+  const isBroadcastRoute = routeKind === '@all' || routeKind === '@idle';
+  const routePreview =
+    routeKind === '@agent'
+      ? `@agent:${routeAgent.trim() || '…'}`
+      : routeKind === '@worktree'
+        ? `@worktree:${routeWorktree.trim() || '…'}`
+        : routeKind;
   const safeTarget =
     target === 'coordinator' || targets.some((row) => row.id === target) ? target : 'coordinator';
-  const selectedTarget = targets.find((row) => row.id === safeTarget) || null;
+  const selectedTarget = hasExplicitRoute
+    ? null
+    : targets.find((row) => row.id === safeTarget) || null;
   const run = props.transcript?.run;
   const effectiveProviderId = selectedTarget?.providerId || run?.providerId || '';
   const effectiveModel = selectedTarget?.model || run?.model || '';
@@ -204,9 +265,17 @@ export function Composer(props: ComposerProps) {
     const trimmedText = text.trim();
     if (!trimmedText) return;
 
+    const resolution = resolveRouteSelection(routeKind, routeAgent, routeWorktree);
+    if (resolution.error) {
+      setRouteError(resolution.error);
+      routeValueRef.current?.focus();
+      return;
+    }
+    setRouteError('');
+
     const input: ComposerSendInput = {
       text: trimmedText,
-      target: safeTarget,
+      ...(resolution.route ? { route: resolution.route } : { target: safeTarget }),
       mode,
       priority
     };
@@ -226,6 +295,10 @@ export function Composer(props: ComposerProps) {
       if (mountedRef.current) {
         setText('');
         setReplyContext(EMPTY_REPLY_CONTEXT);
+        setRouteKind('');
+        setRouteAgent('');
+        setRouteWorktree('');
+        setRouteError('');
         props.onClearPrefill?.();
       }
     } catch {
@@ -259,6 +332,12 @@ export function Composer(props: ComposerProps) {
     textareaRef.current?.focus();
   }
 
+  function changeRouteKind(value: string): void {
+    if (!ROUTE_OPTIONS.some((option) => option.value === value)) return;
+    setRouteKind(value as ComposerRouteKind);
+    setRouteError('');
+  }
+
   const hasReplyContext = Boolean(replyContext.threadId || replyContext.parentMessageId);
 
   return (
@@ -271,13 +350,22 @@ export function Composer(props: ComposerProps) {
     >
       <div className="ao-composer-controls">
         <div className="ao-composer-row">
-          <label className="ao-composer-field ao-composer-target">
+          <label
+            className={`ao-composer-field ao-composer-target${
+              hasExplicitRoute ? ' is-overridden' : ''
+            }`}
+          >
             <span>发送给</span>
             <select
               aria-label="消息目标"
               data-testid="composer-target"
               value={safeTarget}
-              disabled={busy}
+              disabled={busy || hasExplicitRoute}
+              title={
+                hasExplicitRoute
+                  ? `已由投递路由 ${routePreview} 接管，单个发送目标将被忽略`
+                  : undefined
+              }
               onChange={(event) => setTarget(event.target.value)}
             >
               <option value="coordinator">协调者</option>
@@ -341,7 +429,7 @@ export function Composer(props: ComposerProps) {
         </div>
 
         <div className="ao-composer-mode-hint" aria-live="polite">
-          {modeDescription(safeTarget, mode)}
+          {modeDescription(hasExplicitRoute ? routeKind : safeTarget, mode)}
         </div>
 
         <div
@@ -350,6 +438,90 @@ export function Composer(props: ComposerProps) {
           data-testid="composer-routing"
           hidden={!routeOpen}
         >
+          <div className="ao-composer-route-picker" data-testid="composer-route-picker">
+            <label className="ao-composer-field ao-composer-route-field">
+              <span>投递路由</span>
+              <select
+                aria-label="投递路由"
+                data-testid="composer-route-select"
+                value={routeKind}
+                disabled={busy}
+                onChange={(event) => changeRouteKind(event.target.value)}
+              >
+                {ROUTE_OPTIONS.map((option) => (
+                  <option key={option.value || 'default'} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {routeKind === '@agent' ? (
+              <label className="ao-composer-field ao-composer-route-value">
+                <span>Agent 名称</span>
+                <input
+                  ref={routeValueRef}
+                  type="text"
+                  aria-label="目标 Agent 名称"
+                  data-testid="composer-route-agent"
+                  value={routeAgent}
+                  maxLength={80}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="Worker agent 名称"
+                  disabled={busy}
+                  aria-invalid={routeError ? true : undefined}
+                  aria-describedby={routeError ? routeErrorId : undefined}
+                  onChange={(event) => {
+                    setRouteAgent(event.target.value);
+                    setRouteError('');
+                  }}
+                />
+              </label>
+            ) : null}
+
+            {routeKind === '@worktree' ? (
+              <label className="ao-composer-field ao-composer-route-value">
+                <span>Worktree</span>
+                <input
+                  ref={routeValueRef}
+                  type="text"
+                  aria-label="目标 Worktree"
+                  data-testid="composer-route-worktree"
+                  value={routeWorktree}
+                  maxLength={500}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="分支名或 worktree 路径"
+                  disabled={busy}
+                  aria-invalid={routeError ? true : undefined}
+                  aria-describedby={routeError ? routeErrorId : undefined}
+                  onChange={(event) => {
+                    setRouteWorktree(event.target.value);
+                    setRouteError('');
+                  }}
+                />
+              </label>
+            ) : null}
+          </div>
+
+          {routeError ? (
+            <p
+              id={routeErrorId}
+              className="ao-composer-route-hint is-error"
+              data-testid="composer-route-error"
+              role="alert"
+            >
+              {routeError}
+            </p>
+          ) : null}
+
+          {isBroadcastRoute ? (
+            <p className="ao-composer-route-hint" data-testid="composer-route-broadcast-hint">
+              将按路由投递给多个 Worker（忽略单个发送目标）
+            </p>
+          ) : null}
+
           <label className="ao-composer-field">
             <span>Provider</span>
             <select
@@ -477,9 +649,11 @@ export function Composer(props: ComposerProps) {
           data-testid="composer-input"
           value={text}
           placeholder={
-            selectedTarget
-              ? `给 Worker ${selectedTarget.agentName} 发消息…`
-              : '给协调者发消息… 继续、改变方向或提问'
+            hasExplicitRoute
+              ? `按 ${routePreview} 投递消息…`
+              : selectedTarget
+                ? `给 Worker ${selectedTarget.agentName} 发消息…`
+                : '给协调者发消息… 继续、改变方向或提问'
           }
           disabled={busy}
           onChange={(event) => setText(event.target.value)}

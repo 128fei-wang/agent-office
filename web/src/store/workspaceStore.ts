@@ -10,7 +10,7 @@ import type {
 } from '../api/types';
 import type { ComposerSendInput, CreateRunInput } from '../components/contracts';
 import { isRunSchedulingPaused } from '../components/shell/statusMeta';
-import { createRequestId, errorMessage, statusLabel } from '../utils/format';
+import { createRequestId, errorMessage, excerpt, statusLabel } from '../utils/format';
 
 export interface WorkspaceState {
   runs: RunSummary[];
@@ -142,6 +142,19 @@ function hasUnreadCapability(state: WorkspaceState, runId: string): boolean {
 }
 
 export function buildSendPayload(input: ComposerSendInput): SendMessagePayload {
+  const route = typeof input.route === 'string' ? input.route.trim() : '';
+  if (route) {
+    const payload: SendMessagePayload = {
+      text: input.text,
+      route,
+      mode: input.mode || 'immediate',
+      priority: normalizeMessagePriority(input.priority),
+      requestId: createRequestId('web')
+    };
+    appendOptionalMessageFields(payload, input);
+    return payload;
+  }
+
   const target = (input.target || 'coordinator').trim() || 'coordinator';
   const payload: SendMessagePayload = {
     text: input.text,
@@ -151,6 +164,11 @@ export function buildSendPayload(input: ComposerSendInput): SendMessagePayload {
     requestId: createRequestId('web')
   };
   if (target !== 'coordinator') payload.dispatchId = target;
+  appendOptionalMessageFields(payload, input);
+  return payload;
+}
+
+function appendOptionalMessageFields(payload: SendMessagePayload, input: ComposerSendInput): void {
   const threadId = typeof input.threadId === 'string' ? input.threadId.trim() : '';
   const parentMessageId =
     typeof input.parentMessageId === 'string' ? input.parentMessageId.trim() : '';
@@ -159,10 +177,220 @@ export function buildSendPayload(input: ComposerSendInput): SendMessagePayload {
   if (input.providerId) payload.providerId = input.providerId;
   if (input.model) payload.model = input.model;
   if (input.effort) payload.effort = input.effort;
-  return payload;
 }
 
-function sendNotice(data: Record<string, unknown>): string {
+type DeliveryCategory = 'delivered' | 'queued' | 'submitted' | 'failed' | 'cancelled';
+
+const DELIVERY_CATEGORY_LABELS: Record<DeliveryCategory, string> = {
+  delivered: '已投递',
+  queued: '排队',
+  submitted: '已提交',
+  failed: '失败',
+  cancelled: '已取消'
+};
+
+const DELIVERY_CATEGORY_ORDER: DeliveryCategory[] = [
+  'delivered',
+  'queued',
+  'submitted',
+  'failed',
+  'cancelled'
+];
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function firstText(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed) return trimmed;
+    } else if (typeof value === 'number' && Number.isFinite(value)) {
+      return String(value);
+    }
+  }
+  return '';
+}
+
+function readDeliveryRows(data: Record<string, unknown>): Record<string, unknown>[] {
+  if (!Array.isArray(data.deliveries)) return [];
+  const rows: Record<string, unknown>[] = [];
+  for (const entry of data.deliveries) {
+    const row = asRecord(entry);
+    if (row) rows.push(row);
+  }
+  return rows;
+}
+
+function readRouteSelector(data: Record<string, unknown>, requestRoute = ''): string {
+  const rawRoute = data.route;
+  if (typeof rawRoute === 'string' && rawRoute.trim()) return rawRoute.trim();
+  const route = asRecord(rawRoute);
+  if (route) {
+    const selector = firstText(route.selector, data.routeSelector);
+    if (selector) return selector;
+    const kind = firstText(route.kind).toLowerCase();
+    const value = firstText(route.value);
+    if (kind === 'all' || kind === '@all') return '@all';
+    if (kind === 'idle' || kind === '@idle') return '@idle';
+    if ((kind === 'agent' || kind === '@agent') && value) return `@agent:${value}`;
+    if ((kind === 'worktree' || kind === '@worktree') && value) {
+      return `@worktree:${value}`;
+    }
+  }
+  return requestRoute.trim();
+}
+
+function deliveryCategory(row: Record<string, unknown>): DeliveryCategory {
+  const message = asRecord(row.message);
+  const status = firstText(row.status, message?.status).toLowerCase();
+  const action = firstText(row.action, message?.deliveryAction).toLowerCase();
+  const httpStatus = Number(row.httpStatus);
+
+  if (status === 'cancelled') return 'cancelled';
+  if (
+    row.ok === false ||
+    status === 'failed' ||
+    status === 'rejected' ||
+    (Number.isFinite(httpStatus) && httpStatus >= 400)
+  ) {
+    return 'failed';
+  }
+  if (
+    status === 'delivered' ||
+    action === 'delivered' ||
+    action === 'followup' ||
+    action === 'steered' ||
+    action === 'interrupted'
+  ) {
+    return 'delivered';
+  }
+  if (
+    status === 'queued' ||
+    status === 'delivering' ||
+    status === 'pending' ||
+    action === 'queued' ||
+    row.deferred === true ||
+    message?.deferred === true
+  ) {
+    return 'queued';
+  }
+  return 'submitted';
+}
+
+function routedDeliveryNotice(data: Record<string, unknown>, requestRoute = ''): string {
+  const rows = readDeliveryRows(data);
+  if (!rows.length) return '';
+
+  if (rows.length === 1) {
+    const row = rows[0];
+    const category = deliveryCategory(row);
+    const action = firstText(row.action).toLowerCase();
+    if (category === 'delivered') {
+      if (action === 'steered' || action === 'interrupted') return '已投递并打断/重派';
+      const message = asRecord(row.message);
+      return message?.keepOpen ? '已投递 · keep-open 续作已启动' : '已投递';
+    }
+    if (category === 'queued') return '已加入队列';
+    if (category === 'cancelled') return '投递已取消';
+    if (category === 'failed') return '投递失败';
+    return '已提交';
+  }
+
+  const counts: Record<DeliveryCategory, number> = {
+    delivered: 0,
+    queued: 0,
+    submitted: 0,
+    failed: 0,
+    cancelled: 0
+  };
+  for (const row of rows) counts[deliveryCategory(row)] += 1;
+
+  const selector = readRouteSelector(data, requestRoute);
+  const parts = DELIVERY_CATEGORY_ORDER.filter((category) => counts[category] > 0).map(
+    (category) => `${counts[category]} ${DELIVERY_CATEGORY_LABELS[category]}`
+  );
+  if (!selector) {
+    return `已路由到 ${rows.length} 个目标：${parts.join('，')}`;
+  }
+  const routeLabel = excerpt(selector, 80);
+  const heading =
+    selector === '@all' || selector === '@idle' ? `已群发 ${routeLabel}` : `已路由 ${routeLabel}`;
+  return `${heading}：${rows.length} 个目标（${parts.join('，')}）`;
+}
+
+function formatDeliveryFailure(row: Record<string, unknown>, fallbackCode: string): string {
+  const message = asRecord(row.message);
+  const target =
+    excerpt(
+      firstText(
+        message?.targetLabel,
+        row.targetLabel,
+        row.target,
+        row.dispatchId,
+        message?.target,
+        row.messageId
+      ) || '未知目标',
+      48
+    ) || '未知目标';
+  const status = firstText(row.status, message?.status).toLowerCase();
+  const reason =
+    excerpt(
+      firstText(row.error, message?.error, message?.deliveryError) ||
+        (status === 'cancelled' ? '目标已取消' : '投递失败'),
+      160
+    ) || '投递失败';
+  const code = excerpt(firstText(row.code, fallbackCode), 60);
+  return `${target}：${reason}${code ? `（${code}）` : ''}`;
+}
+
+function deliveryFailureSummary(
+  data: Record<string, unknown>,
+  requestRoute = '',
+  fallbackCode = ''
+): string {
+  const rows = readDeliveryRows(data);
+  if (!rows.length) return '';
+  const issues = rows.filter((row) => {
+    const category = deliveryCategory(row);
+    return category === 'failed' || category === 'cancelled';
+  });
+  if (!issues.length) return '';
+
+  const selector = readRouteSelector(data, requestRoute);
+  const routeLabel = selector ? `路由 ${excerpt(selector, 80)}` : '群发';
+  const onlyFailed = issues.every((row) => deliveryCategory(row) === 'failed');
+  const issueLabel = onlyFailed ? '失败' : '未成功';
+  const code = firstText(data.code, fallbackCode);
+  const prefix =
+    issues.length === rows.length
+      ? `${routeLabel} 投递${issueLabel}：${rows.length} 个目标全部${issueLabel}`
+      : `${routeLabel} 部分失败：${rows.length} 个目标中 ${
+          rows.length - issues.length
+        } 个成功、${issues.length} 个${issueLabel}`;
+  const details = issues
+    .slice(0, 3)
+    .map((row) => formatDeliveryFailure(row, code))
+    .join('；');
+  const remainder = issues.length > 3 ? `；另有 ${issues.length - 3} 个目标${issueLabel}` : '';
+  return `${prefix}；${details}${remainder}`;
+}
+
+function deliveryErrorSummary(err: unknown, requestRoute = ''): string {
+  const error = asRecord(err);
+  if (!error) return '';
+  const payload = asRecord(error.payload);
+  if (!payload) return '';
+  return deliveryFailureSummary(payload, requestRoute, firstText(payload.code, error.code));
+}
+
+function sendNotice(data: Record<string, unknown>, requestRoute = ''): string {
+  const deliveryNotice = routedDeliveryNotice(data, requestRoute);
+  if (deliveryNotice) return deliveryNotice;
+
   const action = String(data.action || '');
   const status = String(data.status || '');
   const message = (data.queueMessage || data.message || {}) as Record<string, unknown>;
@@ -373,12 +601,16 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     const text = input.text.trim();
     if (!text) throw new Error('消息不能为空');
     set({ sending: true, composerError: '', composerNotice: '' });
+    const payload = buildSendPayload({ ...input, text });
     try {
-      const data = await api.sendMessage(runId, buildSendPayload({ ...input, text }));
-      set({ composerNotice: sendNotice(data) });
-      await Promise.all([get().refreshTranscript(), get().refreshRuns()]);
+      const data = await api.sendMessage(runId, payload);
+      set({
+        composerNotice: sendNotice(data, payload.route),
+        composerError: deliveryFailureSummary(data, payload.route)
+      });
+      void Promise.all([get().refreshTranscript(), get().refreshRuns()]);
     } catch (err) {
-      set({ composerError: errorMessage(err) });
+      set({ composerError: deliveryErrorSummary(err, payload.route) || errorMessage(err) });
       throw err;
     } finally {
       set({ sending: false });

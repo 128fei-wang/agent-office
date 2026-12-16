@@ -111,6 +111,7 @@ export interface CreateRunPayload {
 export interface SendMessagePayload {
   text: string;
   target?: string;
+  route?: string;
   mode?: string;
   threadId?: string;
   parentMessageId?: string;
