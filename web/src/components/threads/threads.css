@@ -1,0 +1,390 @@
+.ao-thread-panel {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-3);
+  padding: var(--ao-space-4);
+  border: 1px solid var(--ao-accent-border);
+  border-left: 3px solid var(--ao-accent);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface-raised);
+  box-shadow: var(--ao-shadow-sm);
+}
+
+.ao-thread-head,
+.ao-thread-title-row,
+.ao-thread-head-actions,
+.ao-thread-lineage,
+.ao-thread-effective-permission,
+.ao-thread-followup-foot,
+.ao-thread-modes {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ao-space-2);
+}
+
+.ao-thread-title-row {
+  width: 100%;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+
+.ao-thread-eyebrow {
+  margin: 0 0 var(--ao-space-1);
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+  font-weight: 600;
+}
+
+.ao-thread-title-row h3 {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--ao-space-2);
+  color: var(--ao-text);
+  font-size: var(--ao-text-lg);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.ao-thread-id {
+  color: var(--ao-muted);
+  font-family: var(--ao-font-mono);
+  font-size: var(--ao-text-xs);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.ao-thread-head-actions {
+  flex: 0 0 auto;
+}
+
+.ao-thread-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px var(--ao-space-2);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-surface-muted);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-xs);
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.ao-thread-chip.is-accent,
+.ao-thread-chip.is-status-running,
+.ao-thread-chip.is-status-starting,
+.ao-thread-chip.is-status-dispatched {
+  background: var(--ao-accent-soft);
+  border-color: var(--ao-accent-soft);
+  color: var(--ao-accent);
+}
+
+.ao-thread-chip.is-status-completed,
+.ao-thread-chip.is-status-done {
+  background: var(--ao-success-soft);
+  border-color: var(--ao-success-soft);
+  color: var(--ao-success);
+}
+
+.ao-thread-chip.is-status-failed {
+  background: var(--ao-danger-soft);
+  border-color: var(--ao-danger-soft);
+  color: var(--ao-danger);
+}
+
+.ao-thread-close {
+  min-height: 30px;
+  padding: var(--ao-space-1) var(--ao-space-2);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-xs);
+  font-weight: 500;
+}
+
+.ao-thread-close:hover {
+  border-color: var(--ao-accent-border);
+  color: var(--ao-accent);
+}
+
+.ao-thread-lineage {
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+}
+
+.ao-thread-parent a {
+  color: var(--ao-accent);
+  text-decoration: none;
+}
+
+.ao-thread-parent a:hover {
+  text-decoration: underline;
+}
+
+.ao-thread-parent code,
+.ao-thread-path code {
+  color: var(--ao-text-2);
+  font-family: var(--ao-font-mono);
+  font-size: var(--ao-text-xs);
+  overflow-wrap: anywhere;
+}
+
+.ao-thread-path {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ao-thread-effective-permission {
+  padding: var(--ao-space-2) var(--ao-space-3);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-code-bg);
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+}
+
+.ao-thread-effective-permission strong {
+  color: var(--ao-text);
+  font-weight: 600;
+}
+
+.ao-thread-timeline {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-2);
+  max-height: 360px;
+  padding: var(--ao-space-1) 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.ao-thread-text,
+.ao-thread-meta,
+.ao-thread-empty {
+  margin: 0;
+  color: var(--ao-text);
+  font-size: var(--ao-text-sm);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ao-thread-meta {
+  color: var(--ao-muted);
+  font-family: var(--ao-font-mono);
+  font-size: var(--ao-text-xs);
+}
+
+.ao-thread-empty {
+  color: var(--ao-muted);
+}
+
+.ao-thread-tool,
+.ao-thread-log {
+  min-width: 0;
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-code-bg);
+}
+
+.ao-thread-tool summary,
+.ao-thread-log summary {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ao-space-1) var(--ao-space-2);
+  padding: var(--ao-space-2) var(--ao-space-3);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-xs);
+  cursor: pointer;
+}
+
+.ao-thread-event-label {
+  color: var(--ao-accent);
+  font-weight: 600;
+}
+
+.ao-thread-tool summary strong {
+  color: var(--ao-text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ao-thread-command-preview {
+  min-width: 0;
+  flex: 1 1 120px;
+  color: var(--ao-muted);
+  font-family: var(--ao-font-mono);
+  overflow-wrap: anywhere;
+}
+
+.ao-thread-event-meta {
+  color: var(--ao-muted);
+  white-space: nowrap;
+}
+
+.ao-thread-tool-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-2);
+  padding: 0 var(--ao-space-3) var(--ao-space-3);
+}
+
+.ao-thread-command,
+.ao-thread-output,
+.ao-thread-log pre {
+  margin: 0;
+  max-width: 100%;
+  padding: var(--ao-space-2) var(--ao-space-3);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  color: var(--ao-text-2);
+  font-family: var(--ao-font-mono);
+  font-size: var(--ao-text-xs);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: auto;
+}
+
+.ao-thread-output {
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.ao-thread-log summary {
+  padding: var(--ao-space-2) var(--ao-space-3);
+}
+
+.ao-thread-log-note {
+  margin: 0;
+  padding: 0 var(--ao-space-3) var(--ao-space-2);
+  color: var(--ao-warning);
+  font-size: var(--ao-text-xs);
+}
+
+.ao-thread-log pre {
+  max-height: 220px;
+  margin: 0 var(--ao-space-3) var(--ao-space-3);
+  overflow-y: auto;
+}
+
+.ao-thread-followup {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-2);
+  padding-top: var(--ao-space-3);
+  border-top: 1px solid var(--ao-border-soft);
+}
+
+.ao-thread-followup label {
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-sm);
+  font-weight: 600;
+}
+
+.ao-thread-mode {
+  min-height: 30px;
+  padding: var(--ao-space-1) var(--ao-space-3);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-xs);
+  font-weight: 500;
+}
+
+.ao-thread-mode.is-active {
+  border-color: var(--ao-accent-border);
+  background: var(--ao-accent-soft);
+  color: var(--ao-accent);
+  font-weight: 600;
+}
+
+.ao-thread-followup textarea {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 72px;
+  padding: var(--ao-space-2) var(--ao-space-3);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  color: var(--ao-text);
+  font-size: var(--ao-text-sm);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.ao-thread-followup textarea:focus-visible {
+  border-color: var(--ao-accent);
+}
+
+.ao-thread-followup-foot {
+  align-items: flex-end;
+  justify-content: space-between;
+}
+
+.ao-thread-feedback {
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.ao-thread-error,
+.ao-thread-notice {
+  margin: 0;
+  font-size: var(--ao-text-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ao-thread-error {
+  color: var(--ao-danger);
+}
+
+.ao-thread-notice {
+  color: var(--ao-success);
+}
+
+.ao-thread-send {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: var(--ao-space-1) var(--ao-space-4);
+  border: 1px solid transparent;
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-accent);
+  color: var(--ao-surface);
+  font-size: var(--ao-text-sm);
+  font-weight: 600;
+}
+
+.ao-thread-send:hover:not(:disabled) {
+  background: var(--ao-accent-hover);
+}
+
+@media (max-width: 640px) {
+  .ao-thread-panel {
+    padding: var(--ao-space-3);
+  }
+
+  .ao-thread-followup-foot {
+    align-items: stretch;
+  }
+
+  .ao-thread-send {
+    flex: 1 1 100%;
+  }
+}
