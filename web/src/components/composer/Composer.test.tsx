@@ -1,6 +1,7 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MessagePriority, Transcript } from '../../api/types';
+import { COMPOSER_DRAFTS_STORAGE_KEY, loadDraft, readDrafts, saveDraft } from '../../utils/drafts';
 import type { ComposerProps, ComposerSendInput } from '../contracts';
 import { Composer } from './Composer';
 
@@ -40,7 +41,7 @@ function makeTranscript(overrides: Partial<Transcript> = {}): Transcript {
       {
         id: 'dispatch-fedcba654321',
         agentName: 'gemini',
-        status: 'queued'
+        status: 'superseded'
       }
     ],
     ...overrides
@@ -61,7 +62,26 @@ function setup(overrides: Partial<ComposerProps> = {}) {
   return { ...view, props, onSend };
 }
 
+function setNavigatorOnline(online: boolean): void {
+  Object.defineProperty(window.navigator, 'onLine', {
+    configurable: true,
+    get: () => online
+  });
+}
+
 describe('Composer', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    setNavigatorOnline(true);
+  });
+
+  afterEach(() => {
+    cleanup();
+    window.localStorage.clear();
+    Reflect.deleteProperty(window.navigator, 'onLine');
+    vi.restoreAllMocks();
+  });
+
   it('默认发送给协调者，支持切换到 Worker 并传递目标与投递模式', async () => {
     const { onSend } = setup();
 
@@ -69,10 +89,17 @@ describe('Composer', () => {
     expect(targetSelect).toHaveValue('coordinator');
     const optionLabels = Array.from(targetSelect.options).map((option) => option.textContent);
     expect(optionLabels.join(' ')).toContain('codex');
-    expect(optionLabels.join(' ')).toContain('running');
+    expect(optionLabels.join(' ')).toContain('运行中');
+    expect(optionLabels.join(' ')).not.toContain('running');
     expect(optionLabels.join(' ')).toContain('123456');
     expect(optionLabels.join(' ')).toContain('gemini');
+    expect(optionLabels.join(' ')).toContain('已被取代');
+    expect(optionLabels.join(' ')).not.toContain('superseded');
     expect(optionLabels.join(' ')).toContain('654321');
+    const supersededOption = Array.from(targetSelect.options).find(
+      (option) => option.value === 'dispatch-fedcba654321'
+    );
+    expect(supersededOption).toHaveAttribute('data-status', 'superseded');
 
     fireEvent.click(screen.getByRole('button', { name: '排队' }));
     expect(screen.getByText(/等待协调者当前轮结束/)).toBeInTheDocument();
@@ -384,6 +411,11 @@ describe('Composer', () => {
     expect(screen.getByTestId('composer-reply-parent').textContent).not.toBe(parentMessageId);
     expect(screen.getByTestId('composer-reply-thread')).toHaveAttribute('title', threadId);
     expect(screen.getByTestId('composer-reply-thread').textContent).toContain('…');
+    expect(loadDraft('run-1')).toMatchObject({
+      text: '同意这个方案',
+      priority: 'high',
+      target: 'dispatch-abcdef123456'
+    });
   });
 
   it('空 prefill.text 保留草稿，非法目标与优先级不覆盖当前选择', async () => {
@@ -887,5 +919,253 @@ describe('Composer', () => {
     await waitFor(() => expect(screen.getByTestId('composer-route-select')).toBeEnabled());
     expect(screen.getByTestId('composer-route-select')).toHaveValue('');
     expect(screen.queryByTestId('composer-route-worktree')).not.toBeInTheDocument();
+  });
+
+  it('输入与选项变更后防抖保存草稿', async () => {
+    setup();
+    const input = screen.getByTestId('composer-input');
+
+    fireEvent.change(screen.getByTestId('composer-target'), {
+      target: { value: 'dispatch-abcdef123456' }
+    });
+    fireEvent.change(screen.getByTestId('composer-priority'), { target: { value: 'high' } });
+    fireEvent.click(screen.getByTestId('composer-mode-queue'));
+    fireEvent.change(input, { target: { value: '防抖保存草稿' } });
+
+    expect(loadDraft('run-1')).toBeNull();
+    await waitFor(() => {
+      expect(loadDraft('run-1')).toMatchObject({
+        text: '防抖保存草稿',
+        target: 'dispatch-abcdef123456',
+        mode: 'queue',
+        priority: 'high'
+      });
+    });
+    expect(loadDraft('run-1')?.updatedAt).toEqual(expect.any(Number));
+  });
+
+  it('切换 Run 前落盘旧草稿，并恢复各 Run 的文本、目标、模式与优先级', async () => {
+    const { props, rerender } = setup();
+    const workerId = 'dispatch-abcdef123456';
+
+    fireEvent.change(screen.getByTestId('composer-target'), { target: { value: workerId } });
+    fireEvent.change(screen.getByTestId('composer-priority'), { target: { value: 'high' } });
+    fireEvent.click(screen.getByTestId('composer-mode-queue'));
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '运行一草稿' } });
+
+    rerender(<Composer {...props} transcript={makeTranscript({ run: { id: 'run-2' } })} />);
+
+    expect(loadDraft('run-1')).toMatchObject({
+      text: '运行一草稿',
+      target: workerId,
+      mode: 'queue',
+      priority: 'high'
+    });
+    expect(screen.getByTestId('composer-input')).toHaveValue('');
+    expect(screen.getByTestId('composer-target')).toHaveValue('coordinator');
+    expect(screen.getByTestId('composer-priority')).toHaveValue('normal');
+    expect(screen.getByTestId('composer-mode-immediate')).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.change(screen.getByTestId('composer-priority'), { target: { value: 'urgent' } });
+    fireEvent.click(screen.getByTestId('composer-mode-interrupt'));
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '运行二草稿' } });
+
+    rerender(<Composer {...props} transcript={makeTranscript({ run: { id: 'run-1' } })} />);
+
+    await waitFor(() => expect(screen.getByTestId('composer-input')).toHaveValue('运行一草稿'));
+    expect(screen.getByTestId('composer-target')).toHaveValue(workerId);
+    expect(screen.getByTestId('composer-priority')).toHaveValue('high');
+    expect(screen.getByTestId('composer-mode-queue')).toHaveAttribute('aria-pressed', 'true');
+    expect(loadDraft('run-2')).toMatchObject({
+      text: '运行二草稿',
+      target: 'coordinator',
+      mode: 'interrupt',
+      priority: 'urgent'
+    });
+  });
+
+  it('清空文本时立即移除该 Run 草稿', () => {
+    const first = setup();
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '待清空草稿' } });
+    first.unmount();
+    expect(loadDraft('run-1')?.text).toBe('待清空草稿');
+
+    setup();
+    const restoredInput = screen.getByTestId('composer-input');
+    expect(restoredInput).toHaveValue('待清空草稿');
+    expect(screen.getByTestId('composer-draft-restored')).toBeInTheDocument();
+
+    fireEvent.change(restoredInput, { target: { value: '' } });
+    expect(loadDraft('run-1')).toBeNull();
+    expect(screen.queryByTestId('composer-draft-restored')).not.toBeInTheDocument();
+  });
+
+  it('发送失败时保留草稿与选项并立即持久化', async () => {
+    const onSend = vi.fn(async (_input: ComposerSendInput) => {
+      throw new Error('网络中断');
+    });
+    setup({ onSend });
+
+    fireEvent.change(screen.getByTestId('composer-target'), {
+      target: { value: 'dispatch-abcdef123456' }
+    });
+    fireEvent.change(screen.getByTestId('composer-priority'), { target: { value: 'urgent' } });
+    fireEvent.click(screen.getByTestId('composer-mode-interrupt'));
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '失败后保留' } });
+    fireEvent.click(screen.getByTestId('composer-send'));
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId('composer-send')).toHaveTextContent('发送'));
+    expect(screen.getByTestId('composer-input')).toHaveValue('失败后保留');
+    expect(loadDraft('run-1')).toMatchObject({
+      text: '失败后保留',
+      target: 'dispatch-abcdef123456',
+      mode: 'interrupt',
+      priority: 'urgent'
+    });
+  });
+
+  it('发送成功后清除草稿并取消待执行的防抖保存', async () => {
+    const onSend = vi.fn(async (_input: ComposerSendInput) => undefined);
+    setup({ onSend });
+
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '成功即清除' } });
+    fireEvent.click(screen.getByTestId('composer-send'));
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId('composer-input')).toHaveValue(''));
+    expect(loadDraft('run-1')).toBeNull();
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    expect(loadDraft('run-1')).toBeNull();
+  });
+
+  it('卸载时同步 flush 防抖窗口内的最新草稿与选项', () => {
+    const { unmount } = setup();
+
+    fireEvent.change(screen.getByTestId('composer-target'), {
+      target: { value: 'dispatch-abcdef123456' }
+    });
+    fireEvent.change(screen.getByTestId('composer-priority'), { target: { value: 'urgent' } });
+    fireEvent.click(screen.getByTestId('composer-mode-queue'));
+    fireEvent.change(screen.getByTestId('composer-input'), {
+      target: { value: '卸载前最后输入' }
+    });
+
+    expect(loadDraft('run-1')).toBeNull();
+    unmount();
+    expect(loadDraft('run-1')).toMatchObject({
+      text: '卸载前最后输入',
+      target: 'dispatch-abcdef123456',
+      mode: 'queue',
+      priority: 'urgent'
+    });
+  });
+
+  it('离线时显示提示、禁用并阻止发送，但允许输入并保存草稿', async () => {
+    setNavigatorOnline(false);
+    const { onSend } = setup();
+
+    const offlineHint = screen.getByTestId('composer-offline');
+    expect(offlineHint).toHaveAttribute('role', 'status');
+    expect(offlineHint).toHaveTextContent('当前离线：草稿会保存在本机，恢复网络后可继续发送');
+
+    const input = screen.getByTestId('composer-input');
+    const sendButton = screen.getByTestId('composer-send');
+    expect(input).toBeEnabled();
+    fireEvent.change(input, { target: { value: '离线也能输入' } });
+    expect(sendButton).toBeDisabled();
+    expect(sendButton).not.toHaveAttribute('aria-busy', 'true');
+
+    fireEvent.click(sendButton);
+    fireEvent.submit(screen.getByTestId('composer'));
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(input).toHaveValue('离线也能输入');
+    expect(screen.getByTestId('composer-offline')).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(loadDraft('run-1')).toMatchObject({ text: '离线也能输入' });
+    });
+  });
+
+  it('恢复在线只显示提示、不自动发送，随后可手动发送成功', async () => {
+    setNavigatorOnline(false);
+    const { onSend } = setup();
+    const input = screen.getByTestId('composer-input');
+
+    fireEvent.change(input, { target: { value: '恢复后手动发送' } });
+    expect(screen.getByTestId('composer-offline')).toBeInTheDocument();
+
+    setNavigatorOnline(true);
+    fireEvent(window, new Event('online'));
+
+    await waitFor(() => expect(screen.queryByTestId('composer-offline')).not.toBeInTheDocument());
+    const onlineHint = screen.getByTestId('composer-online');
+    expect(onlineHint).toHaveAttribute('role', 'status');
+    expect(onlineHint).toHaveTextContent('网络已恢复，草稿已保留，可继续发送');
+    expect(input).toHaveValue('恢复后手动发送');
+    expect(onSend).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(loadDraft('run-1')).toMatchObject({ text: '恢复后手动发送' });
+    });
+
+    const sendButton = screen.getByTestId('composer-send');
+    expect(sendButton).toBeEnabled();
+    fireEvent.click(sendButton);
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(input).toHaveValue(''));
+    expect(screen.queryByTestId('composer-online')).not.toBeInTheDocument();
+    expect(loadDraft('run-1')).toBeNull();
+  });
+
+  it('加载已有草稿时恢复选项并显示非阻断提示', async () => {
+    saveDraft('run-1', {
+      text: '上次未发送',
+      target: 'dispatch-abcdef123456',
+      mode: 'queue',
+      priority: 'high',
+      updatedAt: 123
+    });
+    setup();
+
+    await waitFor(() => expect(screen.getByTestId('composer-input')).toHaveValue('上次未发送'));
+    expect(screen.getByTestId('composer-target')).toHaveValue('dispatch-abcdef123456');
+    expect(screen.getByTestId('composer-priority')).toHaveValue('high');
+    expect(screen.getByTestId('composer-mode-queue')).toHaveAttribute('aria-pressed', 'true');
+
+    const restoredHint = screen.getByTestId('composer-draft-restored');
+    expect(restoredHint).toHaveAttribute('role', 'status');
+    expect(restoredHint).toHaveTextContent('已恢复上次未发送的草稿');
+  });
+
+  it('恢复草稿时已失效的目标回退为协调者', async () => {
+    saveDraft('run-1', {
+      text: '目标已失效的草稿',
+      target: 'dispatch-missing',
+      updatedAt: 123
+    });
+    setup();
+
+    await waitFor(() =>
+      expect(screen.getByTestId('composer-input')).toHaveValue('目标已失效的草稿')
+    );
+    expect(screen.getByTestId('composer-target')).toHaveValue('coordinator');
+  });
+
+  it('没有 runId 时不写草稿、不崩溃，离线提示仍可显示', () => {
+    setNavigatorOnline(false);
+    const { unmount } = setup({ transcript: null });
+
+    expect(screen.getByTestId('composer-offline')).toBeInTheDocument();
+    const input = screen.getByTestId('composer-input');
+    fireEvent.change(input, { target: { value: '没有 runId 的文本' } });
+    expect(input).toHaveValue('没有 runId 的文本');
+
+    unmount();
+    expect(window.localStorage.getItem(COMPOSER_DRAFTS_STORAGE_KEY)).toBeNull();
+    expect(readDrafts()).toEqual({});
   });
 });

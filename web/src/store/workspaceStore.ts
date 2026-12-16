@@ -2,9 +2,15 @@ import { create } from 'zustand';
 import { api, type CreateRunPayload, type SendMessagePayload } from '../api/client';
 import type {
   AgentOption,
+  DeleteCheckpointResponse,
   MessagePriority,
   ProviderInfo,
+  RestoreCheckpointResponse,
+  RunCheckpoint,
+  RunGoal,
+  RemoveRunResult,
   RunSummary,
+  SetRunGoalPayload,
   Transcript,
   Workspace
 } from '../api/types';
@@ -14,6 +20,10 @@ import { createRequestId, errorMessage, excerpt, statusLabel } from '../utils/fo
 
 export interface RefreshOptions {
   silent?: boolean;
+}
+
+export interface RemoveRunOutcome {
+  alreadyRemoved: boolean;
 }
 
 export interface WorkspaceState {
@@ -36,6 +46,7 @@ export interface WorkspaceState {
   currentBridgeRunId: string;
   switchingPause: boolean;
   pausingRunId: string;
+  removingRunId: string;
   lastUpdatedAt: number;
   init: () => Promise<void>;
   refreshRuns: (silent?: boolean) => Promise<void>;
@@ -43,10 +54,17 @@ export interface WorkspaceState {
   refreshUnread: () => Promise<void>;
   refreshAll: (options?: RefreshOptions) => Promise<void>;
   selectRun: (runId: string, alreadyBound?: boolean) => Promise<void>;
+  removeRun: (runId: string) => Promise<RemoveRunOutcome>;
   toggleRunPaused: (runId: string) => Promise<void>;
   sendMessage: (input: ComposerSendInput) => Promise<void>;
   resolveGate: (gateId: string, resolution: string) => Promise<void>;
   createRun: (input: CreateRunInput) => Promise<RunSummary>;
+  setRunGoal: (runId: string, body: SetRunGoalPayload) => Promise<RunGoal>;
+  toggleRunGoalPause: (runId: string, paused?: boolean) => Promise<RunGoal>;
+  clearRunGoal: (runId: string) => Promise<RunGoal | null>;
+  createRunCheckpoint: (runId: string, label?: string) => Promise<RunCheckpoint>;
+  restoreRunCheckpoint: (runId: string, checkpointId: string) => Promise<RestoreCheckpointResponse>;
+  deleteRunCheckpoint: (runId: string, checkpointId: string) => Promise<DeleteCheckpointResponse>;
   clearCreateError: () => void;
 }
 
@@ -57,6 +75,8 @@ let runsRequestSeq = 0;
 let transcriptRequestSeq = 0;
 let runsVisibleLoadingSeq = 0;
 let transcriptVisibleLoadingSeq = 0;
+let runSelectionSeq = 0;
+let removeRunInFlight: { runId: string; promise: Promise<RemoveRunOutcome> } | null = null;
 
 function readInitialRunId(): string {
   try {
@@ -94,6 +114,17 @@ function writeStoredCurrentRunId(runId: string): void {
   } catch {
     // Browser storage may be unavailable (private mode / jsdom tests).
   }
+}
+
+function isNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const value = err as { status?: unknown; code?: unknown; message?: unknown };
+  if (Number(value.status) === 404) return true;
+  const code = String(value.code || '')
+    .trim()
+    .toLowerCase();
+  if (code === 'not_found') return true;
+  return /^not_found\s*\(404\)/.test(String(value.message || '').trim());
 }
 
 function buildCreateRunPayload(input: CreateRunInput): CreateRunPayload {
@@ -148,6 +179,20 @@ function hasUnreadCapability(state: WorkspaceState, runId: string): boolean {
   const transcriptRun = state.transcript?.run?.id === runId ? state.transcript.run : null;
   if (runAdvertisesUnread(transcriptRun)) return true;
   return runAdvertisesUnread(state.runs.find((row) => row.id === runId));
+}
+
+function applyRunGoal(
+  state: WorkspaceState,
+  runId: string,
+  goal: RunGoal | null
+): Pick<WorkspaceState, 'runs' | 'transcript'> {
+  return {
+    runs: state.runs.map((row) => (row.id === runId ? { ...row, goal } : row)),
+    transcript:
+      state.transcript?.run?.id === runId
+        ? { ...state.transcript, run: { ...state.transcript.run, goal } }
+        : state.transcript
+  };
 }
 
 export function buildSendPayload(input: ComposerSendInput): SendMessagePayload {
@@ -433,6 +478,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   currentBridgeRunId: readStoredCurrentRunId(),
   switchingPause: false,
   pausingRunId: '',
+  removingRunId: '',
   lastUpdatedAt: 0,
 
   init: async () => {
@@ -507,7 +553,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     const runId = get().selectedRunId;
     if (!runId) return;
     if (!force && get().loadingTranscript) return;
-    const visible = force || !silent;
+    const visible = !silent;
     const seq = ++transcriptRequestSeq;
     if (visible) {
       transcriptVisibleLoadingSeq = seq;
@@ -560,6 +606,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
 
   selectRun: async (runId: string, alreadyBound = false) => {
     if (!runId || runId === get().selectedRunId) return;
+    runSelectionSeq += 1;
     if (!alreadyBound) {
       try {
         await api.useRun(runId);
@@ -587,6 +634,103 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     if (!startedUnread && hasUnreadCapability(get(), runId)) {
       void get().refreshUnread();
     }
+  },
+
+  removeRun: (runId: string) => {
+    const targetRunId = runId.trim();
+    if (!targetRunId) return Promise.reject(new Error('缺少运行 ID'));
+    if (removeRunInFlight) {
+      if (removeRunInFlight.runId === targetRunId) return removeRunInFlight.promise;
+      return Promise.reject(new Error('正在移除其他运行，请稍候'));
+    }
+
+    const selectionAtStart = runSelectionSeq;
+    set({ removingRunId: targetRunId });
+
+    const execute = async (): Promise<RemoveRunOutcome> => {
+      let alreadyRemoved = false;
+      let result: RemoveRunResult | undefined;
+      try {
+        result = await api.removeRun(targetRunId);
+        if (result?.ok === false) throw new Error('服务端未确认移除运行');
+      } catch (err) {
+        if (!isNotFoundError(err)) throw err;
+        alreadyRemoved = true;
+      }
+
+      const latest = get();
+      const remaining = latest.runs.filter((row) => row.id !== targetRunId);
+      const clearBridgeBinding = latest.currentBridgeRunId === targetRunId;
+      runsRequestSeq += 1;
+
+      if (latest.selectedRunId !== targetRunId) {
+        if (clearBridgeBinding) writeStoredCurrentRunId('');
+        set({
+          runs: remaining,
+          ...(clearBridgeBinding ? { currentBridgeRunId: '' } : {})
+        });
+        return { alreadyRemoved };
+      }
+
+      if (runSelectionSeq !== selectionAtStart) {
+        transcriptRequestSeq += 1;
+        unreadRequestSeq += 1;
+        writeRunId('');
+        if (clearBridgeBinding) {
+          writeStoredCurrentRunId('');
+        }
+        set({
+          runs: remaining,
+          selectedRunId: '',
+          transcript: null,
+          loadingTranscript: false,
+          unreadCount: 0,
+          ...(clearBridgeBinding ? { currentBridgeRunId: '' } : {})
+        });
+        return { alreadyRemoved };
+      }
+
+      transcriptRequestSeq += 1;
+      unreadRequestSeq += 1;
+      writeRunId('');
+      if (clearBridgeBinding) {
+        writeStoredCurrentRunId('');
+      }
+
+      const nextRun = remaining[0];
+      if (!nextRun) {
+        writeStoredCurrentRunId('');
+        set({
+          runs: [],
+          selectedRunId: '',
+          transcript: null,
+          loadingTranscript: false,
+          unreadCount: 0,
+          error: '',
+          currentBridgeRunId: ''
+        });
+        return { alreadyRemoved };
+      }
+
+      set({
+        runs: remaining,
+        selectedRunId: '',
+        transcript: null,
+        loadingTranscript: false,
+        unreadCount: 0,
+        error: '',
+        ...(clearBridgeBinding ? { currentBridgeRunId: '' } : {})
+      });
+      await get().selectRun(nextRun.id);
+      return { alreadyRemoved };
+    };
+
+    const promise = execute().finally(() => {
+      if (removeRunInFlight?.runId === targetRunId) removeRunInFlight = null;
+      if (get().removingRunId === targetRunId) set({ removingRunId: '' });
+    });
+    removeRunInFlight = { runId: targetRunId, promise };
+    return promise;
   },
 
   toggleRunPaused: async (runId: string) => {
@@ -694,6 +838,58 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     } finally {
       set({ creating: false });
     }
+  },
+
+  setRunGoal: async (runId: string, body: SetRunGoalPayload) => {
+    const data = await api.setRunGoal(runId, body);
+    const goal = data.goal;
+    if (!goal) throw new Error('服务端未返回目标');
+    set((state) => applyRunGoal(state, runId, goal));
+    return goal;
+  },
+
+  toggleRunGoalPause: async (runId: string, paused?: boolean) => {
+    const state = get();
+    const current =
+      (state.transcript?.run?.id === runId ? state.transcript.run.goal : null) ||
+      state.runs.find((row) => row.id === runId)?.goal ||
+      null;
+    let nextPaused = paused;
+    if (typeof nextPaused !== 'boolean') {
+      if (!current) throw new Error('尚未设置目标');
+      if (current.status !== 'active' && current.status !== 'paused') {
+        throw new Error('目标已进入终态，无法暂停或继续');
+      }
+      nextPaused = current.status === 'active';
+    }
+    const data = await api.pauseRunGoal(runId, nextPaused);
+    if (!data.goal) throw new Error('服务端未返回目标');
+    set((latest) => applyRunGoal(latest, runId, data.goal));
+    return data.goal;
+  },
+
+  clearRunGoal: async (runId: string) => {
+    const data = await api.clearRunGoal(runId);
+    set((state) => applyRunGoal(state, runId, data.goal));
+    return data.goal;
+  },
+
+  createRunCheckpoint: async (runId: string, label?: string) => {
+    const normalized = typeof label === 'string' ? label.trim() : '';
+    const data = normalized
+      ? await api.createCheckpoint(runId, normalized)
+      : await api.createCheckpoint(runId);
+    return data.checkpoint;
+  },
+
+  restoreRunCheckpoint: async (runId: string, checkpointId: string) => {
+    const data = await api.restoreCheckpoint(runId, checkpointId);
+    void get().refreshTranscript(true, true);
+    return data;
+  },
+
+  deleteRunCheckpoint: async (runId: string, checkpointId: string) => {
+    return api.deleteCheckpoint(runId, checkpointId);
   },
 
   clearCreateError: () => set({ createError: '' })

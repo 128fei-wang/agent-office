@@ -1,125 +1,132 @@
-# Agent Office 开发规则（用户要求，2026-12-16 起强制）
+# Agent Office 开发纪律 / 项目规则
 
-> 本文件是用户 2026-12-16 给出的项目规则模板，按 Agent Office 当前真实技术栈适配后的版本；同时写入 `docs/DEVELOPMENT_PLAN_P1_P4.md` §8 与根目录 `CLAUDE.md` 索引。**冲突时以本文件与用户最新指示为准。**
+> 来源：用户 2026-12-16 更新的任务纪律模板；按 Agent Office v1.74.0 当前真实技术栈与仓库结构落地。**所有后续开发、修复、测试与发布默认遵守本文件；与旧文档冲突时以本文件与用户最新指示为准。**
 
-## 1. 项目概述
+# 项目概述
 
-一句话：**Agent Office 是本地优先、零构建的多 Agent 可视化办公室 + 任务工作台 + Orca 风格编排运行时，让协调者调度 Claude Code / Codex 等 Worker 在隔离 worktree 中完成真实开发任务，并完成审批、审阅、验收与合入。**
+一句话：**Agent Office 是本地优先的多 Agent 编排工作台——协调者调度 Claude Code / Codex 等 Worker 在隔离 worktree 中执行真实任务，提供审批门、队列/重试/领回、Portable Handoff、审阅与合入，并带独立进程宿主与可恢复会话。**
 
-### 当前技术栈（现状）
+## 技术栈（现状）
 
-- **前端**：零构建静态 HTML/CSS/原生 JavaScript（ES5/ES6 兼容现代 Chromium），无 React/TypeScript/Vite/pnpm 运行时；`work.html` 为规范入口，`src/*.js` 为共享脚本，`vendor/` 为内置第三方（xterm 等）。
-- **后端**：Python 3.9 标准库（`bridge.py` / `orchestration.py` / `runner.py` / `code_workspace.py` / `remote_hosts.py` / `handoff.py` / `local_agents.py` / `serve.py`），无 pip 依赖。
-- **测试**：Python `unittest` + Chromium 浏览器自检（`scripts/browser_suite.py`）+ S1–S9 发布门禁。
-- **目标/参考技术栈（仅在用户确认架构迁移后启用）**：React 18 + TypeScript + Vite + pnpm + Zustand（与 Orca 同类桌面/Web 架构）；未获确认前不得擅自引入构建链或替换现有零构建运行时。
+- **前端**：React 18 + TypeScript（strict）+ Vite 6 + pnpm + Zustand；测试 Vitest + Testing Library + jsdom；浏览器集成 Playwright（`playwright-core`）。
+- **后端**：Python 3.9 标准库（零 pip 依赖）：`bridge.py`（HTTP/编排入口）、`orchestration.py`（Run/Task/Dispatch/Message/Gate 状态机）、`session_host.py`（独立进程宿主）、`runner.py` + `code_workspace.py`（Worker 执行/worktree/证据）、`agent_sessions.py`（Agent 会话适配/resume）、`project_config.py`（`orca.yaml`/`.worktreeinclude`）、`local_agents.py`、`handoff.py`、`remote_hosts.py`、`terminal.py`、`serve.py`（静态服务与入口）、`log_events.py`、`agentdb.py`。
+- **兼容与旧入口**：`work.html`、`workbench.html`、`board.html`、`session.html`、`team.html`、`index.html` 与 `src/*.js` 保留；`/` 默认提供新 React 工作台，`/work.html`、`/classic/`、`/index.html` 为旧应用回退/兼容，禁止删除。
 
-### 目录结构
+## 目录结构
 
 ```
-work.html                  # 规范用户入口：Orca 风格三栏会话工作区（禁止再另起孤立页面）
-board.html / workbench.html / index.html / dev-*.html   # 兼容入口与浏览器自检页
-src/                       # 前端脚本模块（session.js / workbench.js / …；重构后新增 src/workspace/ 等）
-bridge.py / orchestration.py / runner.py / code_workspace.py / remote_hosts.py / handoff.py
-serve.py                   # 静态服务与本地入口
-scripts/                   # orchctl、check.sh、browser_suite.py、release-gate.sh、sync-local.sh 等
-tests/                     # Python 单元/集成/bridge 测试（unittest）
-docs/                      # 产品/架构/开发计划/验收文档（含 ORCA_ANATOMY.md、ORCA_ALIGNMENT_PLAN.md）
-vendor/                    # 内置前端依赖（xterm 等，零构建）
+web/                          # 新 React 工作台（pnpm 包）
+  src/
+    App.tsx / main.tsx
+    api/                      # client.ts（统一 API 客户端）、types.ts
+    store/                    # workspaceStore.ts（Zustand 单一状态）
+    components/               # shell/ sidebar/ stream/ composer/ newrun/ inspector/
+                              # review/ gates/ threads/ queue/ remote/ mailbox/
+                              # history/ retry/ modal/（每目录自带 css 与 *.test.tsx）
+    utils/                    # format/ markdown/ polling/ theme 等纯工具
+    styles/                   # tokens.css / global.css
+    test/                     # Vitest setup
+  tests/e2e/                  # run.mjs（mock）与 real-bridge*.mjs（真实 bridge E2E）
+  README.md / package.json / pnpm-lock.yaml / vite.config.ts / eslint.config.js / .prettierrc.json
+bridge.py / orchestration.py / session_host.py / runner.py / code_workspace.py / agent_sessions.py
+project_config.py / local_agents.py / handoff.py / remote_hosts.py / terminal.py / serve.py
+scripts/                      # orchctl.py、check.sh、check-web.sh、release-gate.sh、sync-local.sh 等
+tests/                        # Python unittest（单元/集成/真实 bridge 进程测试）
+legacy frontend               # work.html、index.html、workbench.html、board.html、dev-*.html、src/*.js、styles*.css
+docs/                         # ORCA_ANATOMY.md、ORCA_ALIGNMENT_PLAN.md、DEVELOPMENT_RULES.md、ACCEPTANCE.md、GLOBAL_CHECK.md 等
 ```
 
-## 2. 开发环境
+# 开发环境
 
-### 包管理器
+## 包管理器
+- 前端只用 **pnpm**（`web/package.json` 固定 `packageManager: pnpm@12.21.0`）；提交 `web/pnpm-lock.yaml`，禁止混用 npm/yarn。
+- 本机若 PATH 无 Node 24/pnpm：`export PATH="$HOME/.local/node-v24.22.3-darwin-arm64/bin:$HOME/.local/bin:$PATH"`（其他机器按实际安装）。
+- 新增依赖须有明确理由并确认不是未授权架构变更；不要为一次小功能引入重依赖。
 
-- **当前**：无 npm/pnpm 运行时依赖（零构建）；Python 仅用 3.9 标准库，不引入 pip 包。
-- **若架构迁移获批**：使用 **pnpm**（版本与 Orca 对齐 `pnpm@12.18` 或项目确定版本），锁文件必须提交；不得混用 npm/yarn。
+## 启动 / 构建 / 测试命令
 
-### 启动 / 构建 / 测试命令
+| 用途 | 命令 |
+|---|---|
+| 启动本地产品 | `./start.sh`（或 `python3 bridge.py --port 8787` + `python3 serve.py 5173`，打开 `http://127.0.0.1:5173/`） |
+| 新前端开发 | `cd web && pnpm dev`（127.0.0.1:5174） |
+| 构建新前端 | `cd web && pnpm build`（`tsc --noEmit && vite build` → `web/dist/`，不提交 dist） |
+| 类型/风格 | `cd web && pnpm typecheck`、`pnpm lint`、`pnpm format:check`（修复 `pnpm format`） |
+| 前端单元测试 | `cd web && pnpm test`（Vitest；新增/修复逻辑必须有测试） |
+| 前端 mock E2E | `cd web && CHROME_BIN=/Applications/Chromium.app/Contents/MacOS/Chromium pnpm test:e2e` |
+| 全量 Web 门禁 | `bash scripts/check-web.sh`（typecheck/test/lint/build + mock + 6 套真实 bridge E2E：基础/写入/控制面/黄金流程/路由群发等） |
+| 后端/Python 单测 | `python3 -m unittest discover -s tests`（也可指定 `tests.test_xxx`） |
+| 仓库检查 | `bash scripts/check.sh` |
+| 发布门禁 | `ROUNDS=3 CHROME_BIN=/Applications/Chromium.app/Contents/MacOS/Chromium bash scripts/release-gate.sh`（S1–S9，3 轮全绿才可发布） |
+| 部署本机安装副本 | `cd web && pnpm build && cd .. && bash scripts/sync-local.sh <AgentOffice.app/Contents/Resources/app>` 后重启 serve.py/bridge.py（同步前必须构建；不改真实 state） |
 
-| 用途 | 当前命令（零构建） | 迁移后目标命令（待确认） |
-|---|---|---|
-| 启动 | `./start.sh` 或分别运行 `python3 bridge.py --port 8787` 与 `python3 serve.py 5173` | `pnpm dev` |
-| 静态检查 | `bash scripts/check.sh` | `pnpm lint` / `pnpm tc` |
-| 单元测试 | `python3 -m unittest discover -s tests` | `pnpm test` |
-| 浏览器/集成测试 | `CHROME_BIN=/Applications/Chromium.app/Contents/MacOS/Chromium python3 scripts/browser_suite.py --chrome "$CHROME_BIN" --pages dev-session.html,dev-work-board.html`（全量去掉 `--pages`） | `pnpm test:e2e` |
-| 发布门禁 | `ROUNDS=3 CHROME_BIN=/Applications/Chromium.app/Contents/MacOS/Chromium bash scripts/release-gate.sh` | 同左（叠加 pnpm build/test） |
-| 构建 | 无构建步 | `pnpm build` |
+## 环境变量与密钥
+- 前端本地配置可放 `web/.env.local`（已被 gitignore，**绝不提交**）；Vite dev 从 `AGENT_OFFICE_SESSION_TOKEN` 或 `~/.agent-office/browser-session.token` 注入；`serve.py` 对生产页面注入 `window.AGENT_OFFICE_SESSION`/`AGENT_OFFICE_BRIDGE_URL`/`AGENT_OFFICE_VERSION`。
+- 常用环境变量：`BRIDGE_STATE_DIR`（测试/隔离必须用 tempfile 临时目录）、`AGENT_OFFICE_BRIDGE_URL`、`AGENT_OFFICE_DEV=1`（旧 dev-* 自检页 fetch 包装，仅本地）、`AGENT_OFFICE_SESSION_HOST_DIR`、`AGENT_OFFICE_SESSION_STOP_GRACE`、`AO_SESSION_HOST_IDLE_EXIT`、`AO_COORDINATOR_TIMEOUT`、`AO_RUNNER_HEARTBEAT_SEC`、`CHROME_BIN`、`AO_SKIP_WEB_BUILD=1`。
+- **禁止硬编码密钥**。Provider 密钥只允许放在 `~/.agent-office/providers.json`（0600）或由运行环境注入；不得出现在仓库、代码、测试、日志、文档、截图、提交历史或回复中。
+- 测试绝不读写/修改真实 `~/.agent-office` 的 missions/providers/uploads/bridge 状态；只用临时 `BRIDGE_STATE_DIR`、临时仓库、临时 HOME/空 providers、临时端口，并清理子进程/daemon。
+- 日志、错误、transcript、事件必须递归脱敏（`[redacted]`）；测试要断言 token 不泄露。
 
-### 环境变量与密钥
+# 代码规范
 
-- 本地开发环境文件若引入 Node 工具链使用 **`.env.local`**（绝不提交）；当前 Python 运行时的本地配置放 `~/.agent-office/`（目录 0700）。
-- Provider 密钥只允许存放在 `~/.agent-office/providers.json`（0600）或由运行环境注入；**禁止**硬编码、打印、写入日志/测试/文档/截图/Git。
-- 测试必须使用临时 `BRIDGE_STATE_DIR`、临时仓库与临时端口；不得修改真实 `~/.agent-office` 的任务、providers、uploads、bridge 状态。
-- 可调运行参数（如 `AO_COORDINATOR_TIMEOUT`、`AO_RUNNER_HEARTBEAT_SEC`、`BRIDGE_STATE_DIR`）只通过环境变量覆盖，不写死到业务逻辑。
+## 风格
+- **前端 TS/TSX**：ESLint + Prettier 强制；**2 空格缩进、单引号、分号、无尾逗号（现有 .prettierrc）**；TypeScript strict；**接口优先 `interface`，`type` 次之**；避免 `any` 泛滥（未知输入用 `unknown` + 收窄）。
+- **Python**：PEP 8，4 空格缩进；Python 3.9 语法（不用 3.10+ `match` / `X | Y` 标注）；标准库优先。
+- **旧零构建 JS/CSS**：2 空格、单引号；不要再往 `work.html` 堆内联补丁脚本，不要新增 `window.fetch` monkey-patch；新功能写进 `web/src` 模块。
 
-## 3. 代码规范
+## 架构
+- **函数组件** + hooks；**状态集中在单一 Zustand store**（`web/src/store/workspaceStore.ts`）；跨组件共享逻辑放 `web/src/utils/`；API 统一走 `web/src/api/client.ts`，不在组件里散落裸 `fetch`。
+- 组件按领域分目录并自带 CSS/测试；样式只用 `web/src/styles/tokens.css` 变量（颜色/字号/阴影/圆角），支持浅/深色主题；不硬编码颜色/字号/阴影。
+- 组件 CSS 限制在自身目录/全局 tokens；共享契约放 `web/src/components/contracts.ts` 并保持向后兼容；保留 `data-testid` 与可访问名称（E2E 依赖）。
+- **后端**按领域拆模块，不在 `bridge.py` 继续堆无关逻辑；保持旧 API/旧入口兼容；重构/跨模块大改需授权。
+- 可访问性与响应式是默认质量项：按钮 `type="button"`、图标按钮 `aria-label`/`title`、表单 label、错误 `role="alert"`、提示 `role="status"`、弹窗焦点陷阱/归还（用共享 `Modal`）、390px 无横向溢出。
 
-### 风格
+## 命名
+- React 组件：**PascalCase**（如 `WorkspaceHeader`、`TaskDag`）；函数/变量：**camelCase**；常量：**UPPER_SNAKE_CASE**；类型/接口 PascalCase（interface 优先）。
+- 文件：组件目录内 PascalCase（tsx），工具/数据模块 kebab-case 或 camelCase（与目录现状一致）；测试 `*.test.ts(x)` 与被测文件同目录；Python 模块 snake_case、类 PascalCase、函数/变量 snake_case、常量 UPPER_SNAKE_CASE；API JSON 字段保持既有 camelCase 兼容。
 
-- **Python**：PEP 8，4 空格缩进；标准库优先；函数短小、纯逻辑优先；公共逻辑放模块函数/`utils` 等价区域（如 `log_events.py`、`handoff.py`、`remote_hosts.py`）。
-- **JavaScript**：2 空格缩进、**单引号**、语句末尾分号与现有文件一致；新代码优先放入 `src/` 模块，**禁止**继续往 `work.html` 追加内联补丁脚本或 monkey-patch `window.fetch`。
-- **TypeScript（仅在迁移获批后）**：ESLint/Prettier（或项目确定的 oxlint/oxfmt）必须通过；接口优先用 `interface`，`type` 次之；严格类型，禁止 `any` 泛滥。
-- 缩进/引号/格式统一由工具或 `check.sh` 检查；不得提交带语法错误或未格式化的大段代码。
+# 工作流程
 
-### 架构
+## 分支与提交
+- 分支：**`feature/xxx` → `dev` → `main`**。功能/修复/文档从 `dev` 切 `feature/xxx`，自测通过后合入 `dev`；`main` 只接受 `dev` 的发布合并并打 annotated tag（如 `v1.74.0`）。
+- 提交信息：Conventional Commits，小写类型，如 **`feat: 登录页`**、`fix: …`、`test: …`、`docs: …`、`refactor: …`、`perf: …`；一次提交尽量聚焦；提交前跑相关检查。
+- 不直接向 `main` 提交功能代码；不提交密钥、真实用户数据、临时目录、截图/大 fixture、`web/dist`、`node_modules`。
 
-- **前端**：函数组件/纯视图函数；状态集中在单一 store（迁移后使用 Zustand；当前为模块级 store 对象 + 纯函数 action）；工具函数放 `src/utils/`（新建）或既有共享模块；视图不直接持有业务状态；API 访问统一走一个 client 层。
-- **后端**：按领域拆分（orchestration / workspace / runner / hosts / handoff / review / workflows / integrations），领域对象与状态机可单测；禁止继续在 `bridge.py` 堆叠无关逻辑；兼容层保留，先迁移调用方再考虑移除旧实现（删除文件需授权）。
-- **禁止**：多套增强脚本同时改同一 DOM；以 `innerHTML` 拼接无转义的用户/模型输出；绕过服务端校验；在测试之外修改真实用户状态。
+## 测试
+- **单元测试必须覆盖**新增/修复逻辑：解析器、状态机、权限/安全/路径边界、持久化/恢复、并发、组件交互与错误分支；修复 bug 必须带回归测试。
+- **集成测试**：关键流程必须用真实 bridge/浏览器验证（`pnpm test:e2e` + `scripts/check-web.sh` 的真实 bridge E2E 套件）；不能只用单测/模拟接口宣称完成。
+- 发布前必须跑 `ROUNDS=3` 的 S1–S9 release gate（Python 全量 + 45 浏览器自检页 ×3 + 安装副本 + 安全/健康检查）；部分完成/未验证项如实标注，不夸大。
+- 测试确定性：不依赖真实网络/真实模型 API/真实用户状态/脆弱时间窗口；等待用明确条件（`waitFor`/轮询），不用裸 sleep 赌时序；清理所有子进程/daemon。
 
-### 命名
+## 安全
+- 禁止硬编码密钥/token/个人路径/真实用户数据到代码、测试、文档、截图或提交。
+- 敏感信息只用环境变量或 0600 本机密钥文件；日志/transcript/错误必须脱敏。
+- 新增网络面（远程/配对/移动）必须 scoped、可撤销、默认 loopback，并带权限/越权测试；测试只用临时 state。
+- 不触碰真实用户数据；部署/重启本机副本前确认 runs 空闲；不删除用户文件/未合并改动。
 
-- 前端组件：**PascalCase**（如 `RunSidebar`、`Composer`）；函数：**camelCase**；常量：**UPPER_SNAKE_CASE**。
-- 文件：JavaScript/TypeScript 模块用 kebab-case（如 `run-store.js`、`diff-view.js`）；Python 模块 snake_case；测试文件对应 `tests/test_*.py` 或 `*.test.*`。
-- Python 类 PascalCase、函数/变量 snake_case、常量 UPPER_SNAKE_CASE；API 字段保持既有 camelCase 兼容。
+# 边界与沟通
 
-## 4. 工作流程
+## 禁止（未获用户明确授权）
+1. **重构未授权代码**：不借功能任务顺手改动无关模块、公共接口或历史兼容实现。
+2. **升级主版本**：不升级产品主版本（如 v1.x → v2.0）或框架/运行时主版本；版本号只在发布节点按计划调整（补丁/次版本见计划），不得擅自跳主版本。
+3. **删除文件**：不删除入口页、旧兼容实现、旧测试、文档或用户数据；清理仅在明确授权且可回滚前提下进行。
+4. **关键变更先确认**：技术栈/构建链替换、破坏性数据格式、默认入口/权限/安全边界、分支/发布流程、大范围重构，先说明选项与推荐方案并获确认后再做。
 
-### 分支与提交
-
-- 分支模型：**`feature/xxx` → `dev` → `main`**；`main` 只接受来自 `dev` 的发布合并并打 tag。
-- 现状例外：当前仓库集成分支为 `feat/mission-delivery`（历史遗留）；迁移到 `dev` 属于关键变更，需用户确认后执行（见计划 §关键确认）。
-- 提交信息：Conventional Commits 中文/英文均可，类型小写，例如 `feat: 登录页`、`fix: 修复队列恢复`、`docs: …`、`test: …`、`refactor: …`；一次提交只做一件事。
-- 禁止直接向 `main` 提交功能代码；禁止提交密钥、真实用户数据、临时目录、调试输出。
-
-### 测试
-
-- **单元测试必须覆盖**：解析器、状态机、权限/路径/安全边界、持久化/迁移、并发/恢复逻辑必须单测；修复 bug 必须带回归测试。
-- **集成测试**：关键用户流程必须用真实 bridge/浏览器（或迁移后的 `pnpm test:e2e`）验证；发布前必须跑 `ROUNDS=3` 的 S1–S9 release gate。
-- 禁止用“单测通过”冒充功能完成；未做真实运行/浏览器验证的能力必须如实标注未完成。
-- 测试必须确定性：禁止依赖真实时间窗口、外部网络、真实用户状态；异步 UI 等待使用明确状态条件，不用裸 `sleep` 赌时序。
-
-### 安全
-
-- 禁止硬编码密钥、token、个人路径/真实数据到代码、测试、文档与截图。
-- 敏感信息只用环境变量或 0600 本机密钥文件；日志/transcript/错误信息必须递归脱敏（`[redacted]`）。
-- 远程/配对/移动端访问必须 scoped、可撤销、默认 loopback；新增网络面必须显式授权设计并经测试。
-- 不删除用户文件/不覆盖未授权代码；worktree 清理必须保留未合并改动与可恢复路径。
-
-## 5. 边界与沟通
-
-### 禁止（未获用户明确授权）
-
-1. **重构未授权代码**：不得借功能任务顺手重构无关模块或公共接口。
-2. **升级主版本**：不得擅自升级产品主版本（如 v1.x → v2.0）或框架/运行时主版本（如 React 17→18 之外的跨主版本、Node 24→更高主版本等）；发布版本号由发布计划决定。
-3. **删除文件**：不得删除入口页、旧兼容实现、文档、测试或用户数据；清理仅在明确授权与可回滚前提下进行。
-4. 其他关键变更：技术栈迁移（如零构建 → React/TS/Vite/pnpm）、数据格式破坏性变更、入口/权限/安全边界改动、分支/发布流程变更，必须先确认。
-
-### 沟通
-
-- **中文回复**；内容简洁、结构化，先给结论与证据（命令输出/测试结果），不夸大、不把部分完成说成全部完成。
-- **复杂任务先出计划**：先写清目标、范围、非目标、步骤、验收标准与风险，再执行；计划变更要同步更新文档。
-- **关键变更确认**：涉及上面“关键变更”时先向用户说明选项与推荐方案并获得确认；日常技术实现细节自主决策并汇报。
-- **问题带方案**：汇报问题时同时给出原因、影响与可执行修复方案；不把技术测试/验证工作丢给用户。
-- **可追溯**：重要决定写入 `docs/` 或提交信息；每步有可复验的验收标准与记录。
+## 沟通
+- **中文回复**；简洁、结构化，结论/证据先行（命令输出、测试数值、真实运行/截图证据）；不把部分完成说成完成，不编造验证。
+- **复杂任务先出计划**：写清目标、范围、非目标、分工/文件所有权、步骤、验收标准与风险，再执行；计划偏差先更新计划/文档。
+- **关键变更确认**：涉及上述关键变更先问；日常技术细节按纪律自主决策并汇报。
+- **问题带解决方案**：汇报问题时同时给根因、影响与可执行修复方案；技术验证/测试由开发者完成，不丢给用户。
+- **可追溯**：重要决定写入 `docs/`、`CHANGELOG.md` 或提交信息；每步留下可复验证据。
+- 并行 Codex 分包时：各 worker 只改自己的目录/文件，不 commit/push；主线程逐项审查、独立复跑测试、修复集成问题并如实汇报，不把 worker 自述当验收。
 
 ---
 
-## 6. 规则落地检查清单（每个任务/PR）
+## 规则落地检查清单（每个任务/PR 自检）
 
-- [ ] 改动只涉及授权范围与文件；未删除文件、未升级主版本、未做未授权重构
-- [ ] 命名/缩进/引号/模块边界符合本规则（新前端代码不写入 `work.html` 内联补丁）
-- [ ] 单元测试覆盖新增/修复逻辑；关键流程有浏览器或真实 bridge E2E
-- [ ] 无硬编码密钥/真实数据；日志/transcript 已脱敏；测试用临时 state
-- [ ] 复杂改动先有计划并同步文档；关键变更已确认
-- [ ] 验收证据（测试输出、截图/DOM、真实运行记录）真实可复现；部分完成如实标注
+- [ ] 只改授权范围与文件；未删除文件、未升级主版本、未做未授权重构
+- [ ] 符合 ESLint/Prettier（2 空格/单引号/interface 优先）与 Python PEP 8；新前端代码不写入 `work.html` 内联补丁
+- [ ] 组件函数式 + Zustand 单 store + utils；命名/目录归属符合规范
+- [ ] 单元测试覆盖新增/修复；关键流程有真实 bridge/浏览器 E2E；`pnpm test`、`python3 -m unittest` 与相关 E2E 真实通过
+- [ ] 无硬编码密钥/真实数据；测试用临时 state；日志/transcript 已脱敏/断言不泄露
+- [ ] 复杂任务有计划、分工文件边界清晰；关键变更已确认；部分完成/未验证项如实记录
+- [ ] 分支 `feature/xxx → dev`（发布再 `→ main` + tag）；提交信息 Conventional Commits；证据已写入文档/提交

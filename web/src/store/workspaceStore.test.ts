@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   useRun: vi.fn(),
   getTranscript: vi.fn(),
   listRuns: vi.fn(),
+  removeRun: vi.fn(),
   listWorkspaces: vi.fn(),
   listLocalAgents: vi.fn(),
   listProviders: vi.fn(),
@@ -13,7 +14,13 @@ const mocks = vi.hoisted(() => ({
   createRun: vi.fn(),
   pauseRun: vi.fn(),
   startRun: vi.fn(),
-  getMailbox: vi.fn()
+  getMailbox: vi.fn(),
+  setRunGoal: vi.fn(),
+  pauseRunGoal: vi.fn(),
+  clearRunGoal: vi.fn(),
+  createCheckpoint: vi.fn(),
+  restoreCheckpoint: vi.fn(),
+  deleteCheckpoint: vi.fn()
 }));
 
 vi.mock('../api/client', () => ({
@@ -21,6 +28,7 @@ vi.mock('../api/client', () => ({
     useRun: mocks.useRun,
     getTranscript: mocks.getTranscript,
     listRuns: mocks.listRuns,
+    removeRun: mocks.removeRun,
     listWorkspaces: mocks.listWorkspaces,
     listLocalAgents: mocks.listLocalAgents,
     listProviders: mocks.listProviders,
@@ -29,7 +37,13 @@ vi.mock('../api/client', () => ({
     createRun: mocks.createRun,
     pauseRun: mocks.pauseRun,
     startRun: mocks.startRun,
-    getMailbox: mocks.getMailbox
+    getMailbox: mocks.getMailbox,
+    setRunGoal: mocks.setRunGoal,
+    pauseRunGoal: mocks.pauseRunGoal,
+    clearRunGoal: mocks.clearRunGoal,
+    createCheckpoint: mocks.createCheckpoint,
+    restoreCheckpoint: mocks.restoreCheckpoint,
+    deleteCheckpoint: mocks.deleteCheckpoint
   }
 }));
 
@@ -84,6 +98,7 @@ beforeEach(() => {
     currentBridgeRunId: '',
     switchingPause: false,
     pausingRunId: '',
+    removingRunId: '',
     metaLoaded: true
   });
   window.localStorage.removeItem('agent-office.current-bridge-run');
@@ -158,6 +173,240 @@ describe('workspaceStore.selectRun', () => {
     expect(mocks.useRun).not.toHaveBeenCalled();
     expect(mocks.getTranscript).toHaveBeenCalledWith('run-b');
     expect(useWorkspaceStore.getState().selectedRunId).toBe('run-b');
+  });
+});
+
+describe('workspaceStore.removeRun', () => {
+  it('removes the selected run, selects the first remaining run and rebinds transcript', async () => {
+    const runs = [
+      runFor({ id: 'run-a', objective: 'A', unreadCount: 0 }),
+      runFor({ id: 'run-b', objective: 'B', unreadCount: 0 }),
+      runFor({ id: 'run-c', objective: 'C', unreadCount: 0 })
+    ];
+    useWorkspaceStore.setState({
+      runs,
+      selectedRunId: 'run-b',
+      transcript: transcriptFor('run-b'),
+      currentBridgeRunId: 'run-b'
+    });
+    window.localStorage.setItem('agent-office.current-bridge-run', 'run-b');
+    window.history.replaceState(null, '', '/?run=run-b');
+    mocks.removeRun.mockResolvedValue({ ok: true, run: { ...runs[1], removed: true } });
+    mocks.useRun.mockResolvedValue({ ok: true });
+    mocks.getTranscript.mockResolvedValue(transcriptFor('run-a'));
+
+    await expect(useWorkspaceStore.getState().removeRun('run-b')).resolves.toEqual({
+      alreadyRemoved: false
+    });
+
+    expect(mocks.removeRun).toHaveBeenCalledWith('run-b');
+    expect(useWorkspaceStore.getState().runs.map((run) => run.id)).toEqual(['run-a', 'run-c']);
+    expect(useWorkspaceStore.getState().selectedRunId).toBe('run-a');
+    expect(useWorkspaceStore.getState().transcript?.run.id).toBe('run-a');
+    expect(useWorkspaceStore.getState().currentBridgeRunId).toBe('run-a');
+    expect(window.localStorage.getItem('agent-office.current-bridge-run')).toBe('run-a');
+    expect(new URL(window.location.href).searchParams.get('run')).toBe('run-a');
+    expect(useWorkspaceStore.getState().removingRunId).toBe('');
+  });
+
+  it('clears selection, transcript, URL and bridge binding when the last run is removed', async () => {
+    const onlyRun = runFor({ id: 'run-a', unreadCount: 4 });
+    useWorkspaceStore.setState({
+      runs: [onlyRun],
+      selectedRunId: 'run-a',
+      transcript: transcriptFor('run-a'),
+      currentBridgeRunId: 'run-a',
+      unreadCount: 4,
+      error: '旧错误'
+    });
+    window.localStorage.setItem('agent-office.current-bridge-run', 'run-a');
+    window.history.replaceState(null, '', '/?run=run-a');
+    mocks.removeRun.mockResolvedValue({ ok: true });
+
+    await useWorkspaceStore.getState().removeRun('run-a');
+
+    const state = useWorkspaceStore.getState();
+    expect(state.runs).toEqual([]);
+    expect(state.selectedRunId).toBe('');
+    expect(state.transcript).toBeNull();
+    expect(state.currentBridgeRunId).toBe('');
+    expect(state.unreadCount).toBe(0);
+    expect(state.error).toBe('');
+    expect(state.loadingTranscript).toBe(false);
+    expect(window.localStorage.getItem('agent-office.current-bridge-run')).toBeNull();
+    expect(new URL(window.location.href).searchParams.get('run')).toBeNull();
+    expect(mocks.useRun).not.toHaveBeenCalled();
+    expect(mocks.getTranscript).not.toHaveBeenCalled();
+  });
+
+  it('removes a non-selected run without changing selection or transcript', async () => {
+    const transcript = transcriptFor('run-b');
+    useWorkspaceStore.setState({
+      runs: [runFor({ id: 'run-a' }), runFor({ id: 'run-b' }), runFor({ id: 'run-c' })],
+      selectedRunId: 'run-b',
+      transcript,
+      currentBridgeRunId: 'run-b'
+    });
+    window.localStorage.setItem('agent-office.current-bridge-run', 'run-b');
+    mocks.removeRun.mockResolvedValue({ ok: true });
+
+    await useWorkspaceStore.getState().removeRun('run-a');
+
+    const state = useWorkspaceStore.getState();
+    expect(state.runs.map((run) => run.id)).toEqual(['run-b', 'run-c']);
+    expect(state.selectedRunId).toBe('run-b');
+    expect(state.transcript).toBe(transcript);
+    expect(state.currentBridgeRunId).toBe('run-b');
+    expect(window.localStorage.getItem('agent-office.current-bridge-run')).toBe('run-b');
+    expect(mocks.useRun).not.toHaveBeenCalled();
+    expect(mocks.getTranscript).not.toHaveBeenCalled();
+  });
+
+  it('clears persisted currentBridgeRunId when a non-selected removed run was still bound', async () => {
+    useWorkspaceStore.setState({
+      runs: [runFor({ id: 'run-a' }), runFor({ id: 'run-b' })],
+      selectedRunId: 'run-b',
+      transcript: transcriptFor('run-b'),
+      currentBridgeRunId: 'run-a'
+    });
+    window.localStorage.setItem('agent-office.current-bridge-run', 'run-a');
+    mocks.removeRun.mockResolvedValue({ ok: true });
+
+    await useWorkspaceStore.getState().removeRun('run-a');
+
+    expect(useWorkspaceStore.getState().selectedRunId).toBe('run-b');
+    expect(useWorkspaceStore.getState().currentBridgeRunId).toBe('');
+    expect(window.localStorage.getItem('agent-office.current-bridge-run')).toBeNull();
+  });
+
+  it('treats 404 as an idempotent removal and cleans the local list', async () => {
+    const transcript = transcriptFor('run-a');
+    useWorkspaceStore.setState({
+      runs: [runFor({ id: 'run-a' }), runFor({ id: 'run-b' })],
+      selectedRunId: 'run-a',
+      transcript,
+      currentBridgeRunId: 'run-a'
+    });
+    window.localStorage.setItem('agent-office.current-bridge-run', 'run-a');
+    const missing = apiFailure({ error: 'run not found', code: 'not_found' }, 404);
+    mocks.removeRun.mockRejectedValue(missing);
+    mocks.useRun.mockResolvedValue({ ok: true });
+    mocks.getTranscript.mockResolvedValue(transcriptFor('run-b'));
+
+    await expect(useWorkspaceStore.getState().removeRun('run-a')).resolves.toEqual({
+      alreadyRemoved: true
+    });
+
+    expect(useWorkspaceStore.getState().runs.map((run) => run.id)).toEqual(['run-b']);
+    expect(useWorkspaceStore.getState().selectedRunId).toBe('run-b');
+    expect(useWorkspaceStore.getState().transcript?.run.id).toBe('run-b');
+    expect(useWorkspaceStore.getState().removingRunId).toBe('');
+  });
+
+  it('keeps runs and selection unchanged when deletion fails and rejects the error', async () => {
+    const transcript = transcriptFor('run-a');
+    const runs = [runFor({ id: 'run-a' }), runFor({ id: 'run-b' })];
+    useWorkspaceStore.setState({
+      runs,
+      selectedRunId: 'run-a',
+      transcript,
+      currentBridgeRunId: 'run-a'
+    });
+    window.localStorage.setItem('agent-office.current-bridge-run', 'run-a');
+    const failure = apiFailure({ error: 'bridge unavailable', code: 'internal_error' }, 500);
+    mocks.removeRun.mockRejectedValue(failure);
+
+    await expect(useWorkspaceStore.getState().removeRun('run-a')).rejects.toBe(failure);
+
+    const state = useWorkspaceStore.getState();
+    expect(state.runs).toBe(runs);
+    expect(state.selectedRunId).toBe('run-a');
+    expect(state.transcript).toBe(transcript);
+    expect(state.currentBridgeRunId).toBe('run-a');
+    expect(window.localStorage.getItem('agent-office.current-bridge-run')).toBe('run-a');
+    expect(state.removingRunId).toBe('');
+  });
+
+  it('prevents duplicate in-flight requests for the same run', async () => {
+    const pending = deferred<{ ok: boolean }>();
+    useWorkspaceStore.setState({
+      runs: [runFor({ id: 'run-a' })],
+      selectedRunId: 'run-a',
+      transcript: transcriptFor('run-a')
+    });
+    mocks.removeRun.mockReturnValue(pending.promise);
+
+    const first = useWorkspaceStore.getState().removeRun('run-a');
+    expect(useWorkspaceStore.getState().removingRunId).toBe('run-a');
+    const second = useWorkspaceStore.getState().removeRun('run-a');
+
+    await Promise.resolve();
+    expect(mocks.removeRun).toHaveBeenCalledTimes(1);
+    pending.resolve({ ok: true });
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { alreadyRemoved: false },
+      { alreadyRemoved: false }
+    ]);
+    expect(mocks.removeRun).toHaveBeenCalledTimes(1);
+    expect(useWorkspaceStore.getState().removingRunId).toBe('');
+  });
+
+  it('does not clear a newly selected run when the removed response arrives later', async () => {
+    const pending = deferred<{ ok: boolean }>();
+    const newTranscript = transcriptFor('run-b');
+    useWorkspaceStore.setState({
+      runs: [runFor({ id: 'run-a' }), runFor({ id: 'run-b' })],
+      selectedRunId: 'run-a',
+      transcript: transcriptFor('run-a'),
+      currentBridgeRunId: 'run-a'
+    });
+    mocks.removeRun.mockReturnValue(pending.promise);
+    mocks.useRun.mockResolvedValue({ ok: true });
+    mocks.getTranscript.mockResolvedValue(newTranscript);
+
+    const removal = useWorkspaceStore.getState().removeRun('run-a');
+    await useWorkspaceStore.getState().selectRun('run-b');
+    expect(useWorkspaceStore.getState().selectedRunId).toBe('run-b');
+
+    pending.resolve({ ok: true });
+    await removal;
+
+    const state = useWorkspaceStore.getState();
+    expect(state.runs.map((run) => run.id)).toEqual(['run-b']);
+    expect(state.selectedRunId).toBe('run-b');
+    expect(state.transcript).toBe(newTranscript);
+    expect(state.currentBridgeRunId).toBe('run-b');
+    expect(window.localStorage.getItem('agent-office.current-bridge-run')).toBe('run-b');
+  });
+
+  it('yields to a pending user switch instead of auto-selecting a fallback', async () => {
+    const removalPending = deferred<{ ok: boolean }>();
+    const useRunPending = deferred<{ ok: boolean }>();
+    const nextTranscript = transcriptFor('run-b');
+    useWorkspaceStore.setState({
+      runs: [runFor({ id: 'run-a' }), runFor({ id: 'run-b' })],
+      selectedRunId: 'run-a',
+      transcript: transcriptFor('run-a'),
+      currentBridgeRunId: 'run-a'
+    });
+    mocks.removeRun.mockReturnValue(removalPending.promise);
+    mocks.useRun.mockReturnValue(useRunPending.promise);
+    mocks.getTranscript.mockResolvedValue(nextTranscript);
+
+    const removal = useWorkspaceStore.getState().removeRun('run-a');
+    const switching = useWorkspaceStore.getState().selectRun('run-b');
+    removalPending.resolve({ ok: true });
+    await removal;
+
+    expect(useWorkspaceStore.getState().runs.map((run) => run.id)).toEqual(['run-b']);
+    expect(useWorkspaceStore.getState().selectedRunId).toBe('');
+    expect(useWorkspaceStore.getState().transcript).toBeNull();
+    expect(mocks.useRun).toHaveBeenCalledTimes(1);
+
+    useRunPending.resolve({ ok: true });
+    await switching;
+    expect(useWorkspaceStore.getState().selectedRunId).toBe('run-b');
+    expect(useWorkspaceStore.getState().transcript).toBe(nextTranscript);
   });
 });
 
@@ -706,5 +955,192 @@ describe('workspaceStore refresh loading and concurrency', () => {
     expect(mocks.getTranscript).toHaveBeenCalledTimes(1);
     expect(useWorkspaceStore.getState().transcript?.run.id).toBe('run-a');
     expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+  });
+});
+
+describe('workspaceStore goals', () => {
+  const activeGoal = {
+    criteria: '完成目标',
+    verifyCommand: 'pnpm test',
+    maxIterations: 5,
+    iterations: 0,
+    status: 'active',
+    lastCheck: null,
+    history: [],
+    createdAt: '2026-12-16T09:00:00Z',
+    updatedAt: '2026-12-16T09:00:00Z'
+  };
+
+  it('setRunGoal 成功后立即同步 runs 与 transcript，且不等待 transcript 刷新', async () => {
+    const updated = { ...activeGoal, criteria: '新的完成标准', updatedAt: '2026-12-16T09:01:00Z' };
+    useWorkspaceStore.setState({
+      runs: [runFor()],
+      transcript: { run: { ...runFor(), goal: null } }
+    });
+    mocks.setRunGoal.mockResolvedValue({ goal: updated });
+
+    const result = await useWorkspaceStore.getState().setRunGoal('run-a', {
+      criteria: '新的完成标准',
+      verifyCommand: 'pnpm test',
+      maxIterations: 5
+    });
+
+    expect(mocks.setRunGoal).toHaveBeenCalledWith('run-a', {
+      criteria: '新的完成标准',
+      verifyCommand: 'pnpm test',
+      maxIterations: 5
+    });
+    expect(result).toEqual(updated);
+    expect(useWorkspaceStore.getState().transcript?.run.goal).toEqual(updated);
+    expect(useWorkspaceStore.getState().runs[0].goal).toEqual(updated);
+    expect(mocks.getTranscript).not.toHaveBeenCalled();
+  });
+
+  it('setRunGoal 失败时拒绝并保留旧状态', async () => {
+    const previous = { ...activeGoal, criteria: '旧目标' };
+    useWorkspaceStore.setState({
+      runs: [runFor({ goal: previous })],
+      transcript: { run: { ...runFor(), goal: previous } }
+    });
+    const failure = apiFailure(
+      { error: 'criteria must not be empty', code: 'bad_goal_criteria' },
+      400
+    );
+    mocks.setRunGoal.mockRejectedValue(failure);
+
+    await expect(
+      useWorkspaceStore.getState().setRunGoal('run-a', { criteria: '', maxIterations: 5 })
+    ).rejects.toBe(failure);
+    expect(useWorkspaceStore.getState().transcript?.run.goal).toEqual(previous);
+    expect(useWorkspaceStore.getState().runs[0].goal).toEqual(previous);
+  });
+
+  it('toggleRunGoalPause 按当前状态推导暂停与继续，并同步返回状态', async () => {
+    useWorkspaceStore.setState({
+      runs: [runFor({ goal: activeGoal })],
+      transcript: { run: { ...runFor(), goal: activeGoal } }
+    });
+    const paused = { ...activeGoal, status: 'paused' };
+    mocks.pauseRunGoal.mockResolvedValueOnce({ goal: paused });
+
+    await useWorkspaceStore.getState().toggleRunGoalPause('run-a');
+    expect(mocks.pauseRunGoal).toHaveBeenCalledWith('run-a', true);
+    expect(useWorkspaceStore.getState().transcript?.run.goal?.status).toBe('paused');
+
+    mocks.pauseRunGoal.mockResolvedValueOnce({ goal: activeGoal });
+    await useWorkspaceStore.getState().toggleRunGoalPause('run-a');
+    expect(mocks.pauseRunGoal).toHaveBeenLastCalledWith('run-a', false);
+    expect(useWorkspaceStore.getState().transcript?.run.goal?.status).toBe('active');
+  });
+
+  it('toggleRunGoalPause 失败时不修改状态并拒绝', async () => {
+    useWorkspaceStore.setState({
+      runs: [runFor({ goal: activeGoal })],
+      transcript: { run: { ...runFor(), goal: activeGoal } }
+    });
+    mocks.pauseRunGoal.mockRejectedValue(
+      apiFailure({ error: 'goal is already terminal', code: 'goal_terminal' }, 409)
+    );
+
+    await expect(useWorkspaceStore.getState().toggleRunGoalPause('run-a', true)).rejects.toThrow(
+      'goal is already terminal'
+    );
+    expect(useWorkspaceStore.getState().transcript?.run.goal?.status).toBe('active');
+  });
+
+  it('clearRunGoal 成功后更新为 cleared 状态', async () => {
+    const cleared = { ...activeGoal, status: 'cleared' };
+    useWorkspaceStore.setState({
+      runs: [runFor({ goal: activeGoal })],
+      transcript: { run: { ...runFor(), goal: activeGoal } }
+    });
+    mocks.clearRunGoal.mockResolvedValue({ goal: cleared });
+
+    await expect(useWorkspaceStore.getState().clearRunGoal('run-a')).resolves.toEqual(cleared);
+    expect(useWorkspaceStore.getState().transcript?.run.goal?.status).toBe('cleared');
+    expect(useWorkspaceStore.getState().runs[0].goal?.status).toBe('cleared');
+  });
+});
+
+describe('workspaceStore checkpoints', () => {
+  const checkpoint = {
+    id: 'cp-1',
+    runId: 'run-a',
+    label: '基线',
+    kind: 'manual',
+    createdAt: '2026-12-16T09:00:00Z',
+    head: '1111111111111111111111111111111111111111',
+    commit: '2222222222222222222222222222222222222222',
+    branch: 'feature/checkpoints',
+    fileCount: 2
+  };
+
+  it('createRunCheckpoint trim 标签、返回结果，空标签省略参数；失败时拒绝', async () => {
+    mocks.createCheckpoint.mockResolvedValueOnce({ checkpoint });
+    await expect(
+      useWorkspaceStore.getState().createRunCheckpoint('run-a', '  基线  ')
+    ).resolves.toEqual(checkpoint);
+    expect(mocks.createCheckpoint).toHaveBeenCalledWith('run-a', '基线');
+
+    mocks.createCheckpoint.mockResolvedValueOnce({ checkpoint });
+    await useWorkspaceStore.getState().createRunCheckpoint('run-a', '   ');
+    expect(mocks.createCheckpoint).toHaveBeenLastCalledWith('run-a');
+
+    const failure = new Error('run_busy (409)：busy');
+    mocks.createCheckpoint.mockRejectedValueOnce(failure);
+    await expect(useWorkspaceStore.getState().createRunCheckpoint('run-a')).rejects.toBe(failure);
+  });
+
+  it('restoreRunCheckpoint 非阻塞返回，并在后台刷新 transcript', async () => {
+    const safetyCheckpoint = {
+      ...checkpoint,
+      id: 'cp-safety',
+      label: '恢复前自动保存',
+      kind: 'safety'
+    };
+    const response = {
+      restored: { ...checkpoint, restoredAt: '2026-12-16T10:00:00Z' },
+      safetyCheckpoint,
+      head: checkpoint.head
+    };
+    mocks.restoreCheckpoint.mockResolvedValue(response);
+    const transcriptPending = deferred<Transcript>();
+    mocks.getTranscript.mockReturnValue(transcriptPending.promise);
+    useWorkspaceStore.setState({ transcript: null, loadingTranscript: false });
+
+    await expect(
+      useWorkspaceStore.getState().restoreRunCheckpoint('run-a', 'cp-1')
+    ).resolves.toEqual(response);
+    expect(mocks.restoreCheckpoint).toHaveBeenCalledWith('run-a', 'cp-1');
+    expect(mocks.getTranscript).toHaveBeenCalledWith('run-a');
+    expect(useWorkspaceStore.getState().transcript).toBeNull();
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+
+    transcriptPending.resolve(transcriptFor('run-a'));
+    await vi.waitFor(() => expect(useWorkspaceStore.getState().transcript?.run.id).toBe('run-a'));
+  });
+
+  it('restoreRunCheckpoint 失败时不刷新 transcript 并拒绝', async () => {
+    const failure = apiFailure({ error: 'worktree is shared', code: 'worktree_shared' }, 409);
+    mocks.restoreCheckpoint.mockRejectedValue(failure);
+
+    await expect(useWorkspaceStore.getState().restoreRunCheckpoint('run-a', 'cp-1')).rejects.toBe(
+      failure
+    );
+    expect(mocks.getTranscript).not.toHaveBeenCalled();
+  });
+
+  it('deleteRunCheckpoint 透传结果与错误', async () => {
+    mocks.deleteCheckpoint.mockResolvedValue({ deleted: true });
+    await expect(
+      useWorkspaceStore.getState().deleteRunCheckpoint('run-a', 'cp-1')
+    ).resolves.toEqual({ deleted: true });
+    expect(mocks.deleteCheckpoint).toHaveBeenCalledWith('run-a', 'cp-1');
+
+    const failure = new Error('not_found (404)：missing');
+    mocks.deleteCheckpoint.mockRejectedValueOnce(failure);
+    await expect(useWorkspaceStore.getState().deleteRunCheckpoint('run-a', 'missing')).rejects.toBe(
+      failure
+    );
   });
 });

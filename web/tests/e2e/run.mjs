@@ -34,7 +34,7 @@ const worker = {
   id: 'dispatch-e2e',
   runId: 'run-e2e',
   taskId: 'task-e2e',
-  status: 'running',
+  status: 'waiting_approval',
   agentName: 'Mock Worker',
   branch: 'feature/e2e-smoke',
   codeRunId: 'cr-e2e',
@@ -225,13 +225,38 @@ async function stopChild(child) {
 function installBridgeMocks() {
   const state = {
     pushCalls: 0,
+    commitCalls: 0,
+    prCalls: 0,
     comments: [],
     diffCalls: [],
-    commentPosts: []
+    commentPosts: [],
+    deleteRunCalls: 0,
+    streamCalls: 0,
+    removed: false,
+    goal: null,
+    checkpointSeq: 0,
+    checkpoints: [],
+    codeRun: {
+      id: 'cr-e2e',
+      branch: worker.branch,
+      status: 'waiting_approval',
+      prompt: '实现审阅提交与 PR 闭环',
+      baseBranch: 'dev',
+      projectMode: 'git',
+      worktreeMode: 'new-top-level',
+      worktreeState: 'present',
+      committedAt: '',
+      pushedAt: '',
+      pushConfirmedAt: '',
+      pushedRemote: '',
+      pushedBranch: '',
+      mergeCommit: '',
+      prUrl: ''
+    }
   };
   const corsHeaders = {
     'access-control-allow-origin': '*',
-    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
     'access-control-allow-headers': 'Content-Type, X-Agent-Office-Session',
     'access-control-max-age': '600'
   };
@@ -256,6 +281,34 @@ function installBridgeMocks() {
     }
   }
 
+  function currentTranscript() {
+    return {
+      ...transcript,
+      run: { ...runSummary, goal: state.goal }
+    };
+  }
+
+  function makeCheckpoint(label, kind = 'manual') {
+    state.checkpointSeq += 1;
+    return {
+      id: `cp-e2e-${state.checkpointSeq}`,
+      runId: 'run-e2e',
+      label,
+      kind,
+      createdAt: `2026-12-16T02:0${state.checkpointSeq}:00Z`,
+      head: '1111111111111111111111111111111111111111',
+      commit: `${String(state.checkpointSeq).repeat(40)}`,
+      branch: 'feature/e2e-smoke',
+      ref: `refs/agent-office/checkpoints/run-e2e/cp-e2e-${state.checkpointSeq}`,
+      fileCount: 2,
+      files: [
+        { path: 'src/app.ts', status: 'modified' },
+        { path: 'README.md', status: 'modified' }
+      ],
+      restoredAt: ''
+    };
+  }
+
   async function handler(route) {
     const request = route.request();
     const method = request.method();
@@ -269,11 +322,34 @@ function installBridgeMocks() {
     const query = url.searchParams;
 
     if (pathname === '/orchestration/runs' && method === 'GET') {
-      await fulfillJson(route, { runs: [runSummary] });
+      const includeRemoved = ['1', 'true', 'yes'].includes(
+        String(query.get('removed') || '').toLowerCase()
+      );
+      const archivedRun = {
+        ...runSummary,
+        goal: state.goal,
+        removed: true,
+        archived: true,
+        removedAt: '2026-12-16T02:04:00Z'
+      };
+      await fulfillJson(route, {
+        runs: state.removed
+          ? includeRemoved
+            ? [archivedRun]
+            : []
+          : [{ ...runSummary, goal: state.goal }],
+        removed: includeRemoved,
+        removedRuns: state.removed && includeRemoved ? [archivedRun] : []
+      });
       return;
     }
     if (pathname === '/orchestration/runs/current' && method === 'GET') {
-      await fulfillJson(route, { ok: true, run: runSummary, currentRunId: runSummary.id });
+      await fulfillJson(
+        route,
+        state.removed
+          ? { ok: true, currentRunId: '' }
+          : { ok: true, run: runSummary, currentRunId: runSummary.id }
+      );
       return;
     }
     if (pathname === '/orchestration/runs' && method === 'POST') {
@@ -291,12 +367,181 @@ function installBridgeMocks() {
       );
       return;
     }
+    if (pathname === '/orchestration/runs/run-e2e/stream' && method === 'GET') {
+      state.streamCalls += 1;
+      await route.fulfill({
+        status: 200,
+        headers: {
+          ...corsHeaders,
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-store'
+        },
+        body: [
+          'id: 1',
+          'event: ready',
+          'data: {"runId":"run-e2e","seq":1}',
+          '',
+          'event: end',
+          'data: {"runId":"run-e2e","reason":"timeout"}',
+          '',
+          ''
+        ].join('\n')
+      });
+      return;
+    }
     if (pathname === '/orchestration/runs/run-e2e/transcript' && method === 'GET') {
-      await fulfillJson(route, transcript);
+      await fulfillJson(route, currentTranscript());
       return;
     }
     if (pathname === '/orchestration/runs/run-e2e' && method === 'GET') {
-      await fulfillJson(route, transcript);
+      await fulfillJson(route, currentTranscript());
+      return;
+    }
+    if (pathname === '/orchestration/runs/run-e2e' && method === 'DELETE') {
+      state.deleteRunCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      state.removed = true;
+      await fulfillJson(route, {
+        ok: true,
+        run: {
+          ...runSummary,
+          goal: state.goal,
+          removed: true,
+          archived: true,
+          removedAt: '2026-12-16T02:04:00Z'
+        }
+      });
+      return;
+    }
+    if (pathname === '/orchestration/runs/run-e2e/goal') {
+      if (method === 'GET') {
+        await fulfillJson(route, { runId: 'run-e2e', goal: state.goal });
+        return;
+      }
+      if (method === 'POST') {
+        const body = readBody(request);
+        const criteria = typeof body.criteria === 'string' ? body.criteria.trim() : '';
+        const verifyCommand =
+          typeof body.verifyCommand === 'string' ? body.verifyCommand.trim() : '';
+        const maxIterations = body.maxIterations ?? 5;
+        if (!criteria || criteria.length > 4000) {
+          await fulfillJson(
+            route,
+            { error: 'criteria must not be empty', code: 'bad_goal_criteria' },
+            400
+          );
+          return;
+        }
+        if (!Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > 20) {
+          await fulfillJson(
+            route,
+            {
+              error: 'maxIterations must be an integer between 1 and 20',
+              code: 'bad_goal_max_iterations'
+            },
+            400
+          );
+          return;
+        }
+        state.goal = {
+          criteria,
+          verifyCommand,
+          maxIterations,
+          iterations: 0,
+          status: 'active',
+          lastCheck: null,
+          history: [],
+          createdAt: '2026-12-16T02:00:00Z',
+          updatedAt: '2026-12-16T02:00:00Z'
+        };
+        await fulfillJson(route, { goal: state.goal });
+        return;
+      }
+      if (method === 'DELETE') {
+        if (state.goal) {
+          state.goal = {
+            ...state.goal,
+            status: 'cleared',
+            updatedAt: '2026-12-16T02:05:00Z'
+          };
+        }
+        await fulfillJson(route, { goal: state.goal });
+        return;
+      }
+    }
+    if (pathname === '/orchestration/runs/run-e2e/goal/pause' && method === 'POST') {
+      const body = readBody(request);
+      if (!state.goal) {
+        await fulfillJson(route, { error: 'run has no goal', code: 'goal_not_set' }, 409);
+        return;
+      }
+      if (['met', 'max_reached', 'cleared'].includes(state.goal.status)) {
+        await fulfillJson(route, { error: 'goal is already terminal', code: 'goal_terminal' }, 409);
+        return;
+      }
+      state.goal = {
+        ...state.goal,
+        status: body.paused === true ? 'paused' : 'active',
+        updatedAt: '2026-12-16T02:02:00Z'
+      };
+      await fulfillJson(route, { goal: state.goal });
+      return;
+    }
+    if (pathname === '/orchestration/runs/run-e2e/checkpoints') {
+      if (method === 'GET') {
+        await fulfillJson(route, {
+          runId: 'run-e2e',
+          checkpoints: state.checkpoints,
+          limits: { max: 30, labelMax: 120 },
+          audit: []
+        });
+        return;
+      }
+      if (method === 'POST') {
+        const body = readBody(request);
+        const label =
+          typeof body.label === 'string' && body.label.trim()
+            ? body.label.trim().slice(0, 120)
+            : '手动检查点';
+        const checkpoint = makeCheckpoint(label);
+        state.checkpoints = [checkpoint, ...state.checkpoints];
+        await fulfillJson(route, { checkpoint }, 201);
+        return;
+      }
+    }
+    const checkpointAction = pathname.match(
+      /^\/orchestration\/runs\/run-e2e\/checkpoints\/([^/]+)\/(restore)$/
+    );
+    if (checkpointAction && method === 'POST') {
+      const checkpoint = state.checkpoints.find((row) => row.id === checkpointAction[1]);
+      if (!checkpoint) {
+        await fulfillJson(route, { error: 'checkpoint not found', code: 'not_found' }, 404);
+        return;
+      }
+      const safetyCheckpoint = makeCheckpoint('恢复前自动保存', 'safety');
+      const restored = { ...checkpoint, restoredAt: '2026-12-16T02:06:00Z' };
+      state.checkpoints = [
+        safetyCheckpoint,
+        restored,
+        ...state.checkpoints.filter((row) => row.id !== checkpoint.id)
+      ];
+      await fulfillJson(route, {
+        restored,
+        safetyCheckpoint,
+        head: restored.head
+      });
+      return;
+    }
+    const checkpointPath = pathname.match(/^\/orchestration\/runs\/run-e2e\/checkpoints\/([^/]+)$/);
+    if (checkpointPath && method === 'DELETE') {
+      const checkpointId = checkpointPath[1];
+      const exists = state.checkpoints.some((row) => row.id === checkpointId);
+      if (!exists) {
+        await fulfillJson(route, { error: 'checkpoint not found', code: 'not_found' }, 404);
+        return;
+      }
+      state.checkpoints = state.checkpoints.filter((row) => row.id !== checkpointId);
+      await fulfillJson(route, { deleted: true });
       return;
     }
     if (pathname === '/orchestration/runs/run-e2e/queue' && method === 'GET') {
@@ -328,6 +573,38 @@ function installBridgeMocks() {
       await fulfillJson(route, { runs: [] });
       return;
     }
+    if (pathname === '/data/health' && method === 'GET') {
+      await fulfillJson(route, {
+        ok: true,
+        report: {
+          generatedAt: '2026-12-16T10:00:00Z',
+          version: '1',
+          overall: 'ok',
+          data: {
+            status: 'ok',
+            checks: [
+              {
+                id: 'data.orchestration.file',
+                status: 'ok',
+                summary: 'mock orchestration 状态可读取'
+              }
+            ],
+            counts: { ok: 1, warn: 0, error: 0, skip: 0, total: 1 }
+          },
+          sources: {
+            status: 'ok',
+            checks: [
+              {
+                id: 'sources.providers.structure',
+                status: 'ok',
+                summary: 'mock provider 配置结构合法'
+              }
+            ]
+          }
+        }
+      });
+      return;
+    }
     if (pathname === '/system/local-agents' && method === 'GET') {
       await fulfillJson(route, {
         agents: [{ id: 'mock-agent', name: 'Mock Agent', version: '1.0.0' }]
@@ -347,15 +624,7 @@ function installBridgeMocks() {
       return;
     }
     if (pathname === '/code/runs/cr-e2e' && method === 'GET') {
-      await fulfillJson(route, {
-        run: {
-          id: 'cr-e2e',
-          branch: worker.branch,
-          status: 'waiting_approval',
-          pushedRemote: '',
-          pushedBranch: ''
-        }
-      });
+      await fulfillJson(route, { run: state.codeRun });
       return;
     }
     if (pathname === '/code/runs/cr-e2e/files' && method === 'GET') {
@@ -507,16 +776,74 @@ function installBridgeMocks() {
         );
         return;
       }
+      await new Promise((resolve) => setTimeout(resolve, 240));
+      const pushedAt = '2026-12-16T02:03:04Z';
+      state.codeRun = {
+        ...state.codeRun,
+        pushedAt,
+        pushConfirmedAt: pushedAt,
+        pushedRemote: 'origin',
+        pushedBranch: worker.branch
+      };
       await fulfillJson(route, {
         ok: true,
-        run: {
-          id: 'cr-e2e',
-          pushedRemote: 'origin',
-          pushedBranch: worker.branch,
-          pushConfirmedAt: '2026-12-16T02:03:04Z',
-          pushedAt: '2026-12-16T02:03:04Z'
-        },
+        run: state.codeRun,
         output: 'Everything up-to-date'
+      });
+      return;
+    }
+    if (pathname === '/code/runs/cr-e2e/commit' && method === 'POST') {
+      state.commitCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 240));
+      if (state.commitCalls === 1) {
+        await fulfillJson(
+          route,
+          {
+            error: 'worktree is not frozen',
+            code: 'worktree_not_frozen'
+          },
+          409
+        );
+        return;
+      }
+      const mergeCommit = 'fedcba9876543210fedcba9876543210fedcba98';
+      state.codeRun = {
+        ...state.codeRun,
+        status: 'done',
+        committedAt: '2026-12-16T02:01:00Z',
+        mergeCommit
+      };
+      await fulfillJson(route, {
+        ok: true,
+        run: state.codeRun,
+        mergeCommit
+      });
+      return;
+    }
+    if (pathname === '/code/runs/cr-e2e/pr' && method === 'POST') {
+      state.prCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 240));
+      if (state.prCalls === 1) {
+        await fulfillJson(
+          route,
+          {
+            error: 'GitHub CLI (gh) is not installed',
+            code: 'gh_missing'
+          },
+          409
+        );
+        return;
+      }
+      const url = 'https://github.com/acme/office/pull/42';
+      state.codeRun = {
+        ...state.codeRun,
+        prUrl: url
+      };
+      await fulfillJson(route, {
+        ok: true,
+        run: state.codeRun,
+        url,
+        output: url
       });
       return;
     }
@@ -589,6 +916,9 @@ async function runChecks(page, baseUrl, state, artifactDir) {
 
   const desktopScreenshot = path.join(artifactDir, 'desktop-1440.png');
   const mobileScreenshot = path.join(artifactDir, 'mobile-390.png');
+  const createPrScreenshot = path.join(artifactDir, 'create-pr-success.png');
+  const mobileCreatePrScreenshot = path.join(artifactDir, 'create-pr-mobile-390.png');
+  const removeRunScreenshot = path.join(artifactDir, 'remove-run-dialog-390.png');
 
   await check('Inspector 文件树与预览', async () => {
     const inspector = page.getByTestId('inspector');
@@ -640,6 +970,175 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     assert.equal(posted?.target, 'dispatch-e2e');
   });
 
+  await check('CodeRunActions 提交 / Push / 创建 PR 四态闭环', async () => {
+    const inspector = page.getByTestId('inspector');
+    const changes = inspector.getByTestId('changes-pane');
+    const status = changes.getByTestId('code-run-status');
+    await status.waitFor({ state: 'visible', timeout: 10_000 });
+    assert.match((await status.textContent()) || '', /等待审批/);
+    assert.match((await status.textContent()) || '', /待审核提交/);
+
+    const commitButton = changes.getByTestId('code-run-commit');
+    await commitButton.waitFor({ state: 'visible', timeout: 5000 });
+    await commitButton.click();
+    let commitModal = page.getByTestId('code-run-commit-modal');
+    await commitModal.waitFor({ state: 'visible', timeout: 5000 });
+    const commitCallsBeforeCancel = state.commitCalls;
+    await commitModal.getByTestId('code-run-commit-cancel').click();
+    await commitModal.waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(state.commitCalls, commitCallsBeforeCancel);
+
+    await commitButton.click();
+    commitModal = page.getByTestId('code-run-commit-modal');
+    const firstCommitResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.request().method() === 'POST' && url.pathname === '/code/runs/cr-e2e/commit';
+    });
+    await commitModal.getByTestId('code-run-commit-confirm').click();
+    const commitBusy = commitModal.getByRole('button', { name: '提交中…', exact: true });
+    await commitBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await commitBusy.isDisabled(), true, '提交处理中按钮未禁用');
+    assert.equal(await commitBusy.getAttribute('aria-busy'), 'true');
+    assert.equal(await commitModal.getByTestId('code-run-commit-cancel').isDisabled(), true);
+    assert.equal((await firstCommitResponse).status(), 409);
+
+    const commitError = commitModal.getByTestId('code-run-action-error');
+    await commitError.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await commitError.textContent()) || '', /工作区尚未冻结/);
+    assert.match((await commitError.textContent()) || '', /worktree_not_frozen/);
+    const retryCommit = commitModal.getByTestId('code-run-commit-confirm');
+    assert.equal(await retryCommit.isDisabled(), false, '提交失败后未恢复重试');
+    assert.match((await retryCommit.textContent()) || '', /确认提交/);
+
+    const secondCommitResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.request().method() === 'POST' && url.pathname === '/code/runs/cr-e2e/commit';
+    });
+    await retryCommit.click();
+    await commitModal
+      .getByRole('button', { name: '提交中…', exact: true })
+      .waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal((await secondCommitResponse).status(), 200);
+    const commitResult = commitModal.getByTestId('code-run-commit-result');
+    await commitResult.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await commitResult.textContent()) || '', /提交成功/);
+    assert.match((await commitResult.textContent()) || '', /fedcba9/);
+    await commitModal.getByTestId('code-run-commit-cancel').click();
+    await commitModal.waitFor({ state: 'hidden', timeout: 5000 });
+
+    const codeRunPush = changes.getByTestId('code-run-push');
+    await codeRunPush.waitFor({ state: 'visible', timeout: 5000 });
+    await codeRunPush.click();
+    const pushModal = page.getByTestId('push-confirm');
+    await pushModal.waitFor({ state: 'visible', timeout: 5000 });
+    const pushResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.request().method() === 'POST' && url.pathname === '/code/runs/cr-e2e/push';
+    });
+    await pushModal.getByTestId('confirm-push').click();
+    const pushBusy = pushModal.getByRole('button', { name: '推送中…', exact: true });
+    await pushBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await pushBusy.isDisabled(), true, 'Push 处理中按钮未禁用');
+    assert.equal((await pushResponse).status(), 200);
+    await pushModal.getByTestId('push-success').waitFor({ state: 'visible', timeout: 5000 });
+    await pushModal.getByRole('button', { name: '取消', exact: true }).click();
+    await pushModal.waitFor({ state: 'hidden', timeout: 5000 });
+
+    const openPr = changes.getByTestId('code-run-open-pr');
+    await openPr.waitFor({ state: 'visible', timeout: 5000 });
+    await openPr.click();
+    const prModal = page.getByTestId('create-pr-modal');
+    await prModal.waitFor({ state: 'visible', timeout: 5000 });
+    const titleInput = prModal.getByTestId('pr-title-input');
+    const bodyInput = prModal.getByTestId('pr-body-input');
+    const baseInput = prModal.getByTestId('pr-base-input');
+    assert.match(await titleInput.inputValue(), /实现审阅提交与 PR 闭环/);
+    assert.match(await bodyInput.inputValue(), /Run: `cr-e2e`/);
+    const prCallsBeforeValidation = state.prCalls;
+    await titleInput.fill('');
+    await prModal.getByTestId('pr-submit').click();
+    const validationError = prModal.getByTestId('pr-error');
+    await validationError.waitFor({ state: 'visible', timeout: 2000 });
+    assert.match((await validationError.textContent()) || '', /PR 标题不能为空/);
+    assert.equal(state.prCalls, prCallsBeforeValidation);
+
+    await titleInput.fill('E2E 审阅闭环 PR');
+    await bodyInput.fill('通过真实浏览器创建 PR');
+    await baseInput.fill('main');
+    await prModal.getByTestId('pr-draft-checkbox').check();
+    const firstPrResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.request().method() === 'POST' && url.pathname === '/code/runs/cr-e2e/pr';
+    });
+    await prModal.getByTestId('pr-submit').click();
+    const prBusy = prModal.getByRole('button', { name: '创建中…', exact: true });
+    await prBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await prBusy.isDisabled(), true, '创建 PR 处理中按钮未禁用');
+    assert.equal(await prBusy.getAttribute('aria-busy'), 'true');
+    assert.equal((await firstPrResponse).status(), 409);
+    const prError = prModal.getByTestId('pr-error');
+    await prError.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await prError.textContent()) || '', /未检测到 GitHub CLI/);
+    assert.equal(await titleInput.inputValue(), 'E2E 审阅闭环 PR');
+    assert.equal(await bodyInput.inputValue(), '通过真实浏览器创建 PR');
+    assert.equal(await baseInput.inputValue(), 'main');
+    assert.equal(await prModal.getByTestId('pr-draft-checkbox').isChecked(), true);
+    assert.equal(await prModal.getByTestId('pr-submit').isDisabled(), false);
+
+    const secondPrResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.request().method() === 'POST' && url.pathname === '/code/runs/cr-e2e/pr';
+    });
+    await prModal.getByTestId('pr-submit').click();
+    await prModal
+      .getByRole('button', { name: '创建中…', exact: true })
+      .waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal((await secondPrResponse).status(), 200);
+    const prSuccess = prModal.getByTestId('pr-success');
+    await prSuccess.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await prSuccess.textContent()) || '', /PR 已创建/);
+    const resultLink = prModal.getByTestId('pr-result-link');
+    assert.equal(await resultLink.getAttribute('href'), 'https://github.com/acme/office/pull/42');
+    assert.equal(await resultLink.getAttribute('target'), '_blank');
+    assert.equal(await resultLink.getAttribute('rel'), 'noopener noreferrer');
+    await page.screenshot({ path: createPrScreenshot, fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(async () => {
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+    });
+    const prModalMetrics = await prModal.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        viewportWidth: globalThis.window.innerWidth,
+        left: rect.left,
+        right: rect.right,
+        clientWidth: element.clientWidth,
+        scrollWidth: element.scrollWidth
+      };
+    });
+    assert.ok(
+      prModalMetrics.left >= 0 && prModalMetrics.right <= prModalMetrics.viewportWidth + 1,
+      `390px PR 弹窗超出视口：${JSON.stringify(prModalMetrics)}`
+    );
+    assert.ok(
+      prModalMetrics.scrollWidth <= prModalMetrics.clientWidth + 1,
+      `390px PR 弹窗内部横向溢出：${JSON.stringify(prModalMetrics)}`
+    );
+    await page.screenshot({ path: mobileCreatePrScreenshot, fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await prModal.getByTestId('pr-cancel').click();
+    await prModal.waitFor({ state: 'hidden', timeout: 5000 });
+
+    const prLink = changes.getByTestId('code-run-pr-link');
+    await prLink.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await prLink.getAttribute('href'), 'https://github.com/acme/office/pull/42');
+    assert.match((await prLink.textContent()) || '', /在 GitHub 查看 PR/);
+    assert.equal(await changes.getByTestId('code-run-open-pr').count(), 0);
+    assert.equal(state.commitCalls, 2);
+    assert.equal(state.prCalls, 2);
+  });
+
   await check('Push 取消不发请求，确认才发送 confirm:true', async () => {
     const inspector = page.getByTestId('inspector');
     const pushCallsBefore = state.pushCalls;
@@ -662,6 +1161,106 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     assert.equal(state.pushCalls, pushCallsBefore + 1);
     await confirmDialog.getByRole('button', { name: '取消' }).click();
     await confirmDialog.waitFor({ state: 'hidden', timeout: 5000 });
+  });
+
+  await check('Goals 表单校验、保存、暂停继续与清除确认', async () => {
+    const inspector = page.getByTestId('inspector');
+    await inspector.getByRole('tab', { name: '目标' }).click();
+    const panel = inspector.getByTestId('goal-panel');
+    await panel.getByTestId('goal-criteria-input').waitFor({
+      state: 'visible',
+      timeout: 5000
+    });
+
+    await panel.getByTestId('goal-save').click();
+    await panel.getByTestId('goal-error').waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await panel.getByTestId('goal-error').textContent()) || '', /请填写完成标准/);
+
+    await panel.getByTestId('goal-criteria-input').fill('完成 E2E 验收并验证工作区');
+    await panel.getByTestId('goal-verify-input').fill('pnpm test');
+    await panel.getByTestId('goal-max-iterations').fill('3');
+    await panel.getByTestId('goal-save').click();
+
+    const status = panel.getByTestId('goal-status');
+    await status.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await status.getAttribute('data-status'), 'active');
+    assert.match((await status.textContent()) || '', /进行中/);
+    assert.match((await panel.getByTestId('goal-iteration').textContent()) || '', /0 \/ 3/);
+    assert.equal(state.goal?.criteria, '完成 E2E 验收并验证工作区');
+    assert.equal(state.goal?.maxIterations, 3);
+
+    await panel.getByTestId('goal-pause').click();
+    await panel.getByTestId('goal-resume').waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await status.getAttribute('data-status'), 'paused');
+    assert.equal(state.goal?.status, 'paused');
+
+    await panel.getByTestId('goal-resume').click();
+    await panel.getByTestId('goal-pause').waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await status.getAttribute('data-status'), 'active');
+    assert.equal(state.goal?.status, 'active');
+    await page.screenshot({
+      path: path.join(artifactDir, 'desktop-goal.png'),
+      fullPage: true
+    });
+
+    await panel.getByTestId('goal-clear').click();
+    let dialog = page.getByTestId('goal-clear-modal');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await dialog.getByRole('button', { name: '取消' }).click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(state.goal?.status, 'active');
+
+    await panel.getByTestId('goal-clear').click();
+    dialog = page.getByTestId('goal-clear-modal');
+    await dialog.getByTestId('goal-clear-confirm').click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(await status.getAttribute('data-status'), 'cleared');
+    assert.equal(state.goal?.status, 'cleared');
+  });
+
+  await check('Checkpoints 创建、恢复确认与删除确认', async () => {
+    const inspector = page.getByTestId('inspector');
+    await inspector.getByRole('tab', { name: '检查点' }).click();
+    const panel = inspector.getByTestId('checkpoints-panel');
+    await panel.getByTestId('checkpoints-empty').waitFor({
+      state: 'visible',
+      timeout: 5000
+    });
+
+    const labelInput = panel.getByTestId('checkpoint-label-input');
+    await labelInput.fill('E2E 基线');
+    await panel.getByTestId('checkpoint-create').click();
+    const firstItem = panel.getByTestId('checkpoint-item').first();
+    await firstItem.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await firstItem.textContent()) || '', /E2E 基线/);
+    assert.equal(await labelInput.inputValue(), '');
+    assert.equal(state.checkpoints.length, 1);
+
+    await firstItem.getByTestId('checkpoint-restore').click();
+    let dialog = page.getByTestId('checkpoint-confirm-modal');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await dialog.textContent()) || '', /恢复后当前改动会先自动保存为安全检查点/);
+    await dialog.getByRole('button', { name: '取消' }).click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(state.checkpoints[0]?.restoredAt, '');
+
+    await firstItem.getByTestId('checkpoint-restore').click();
+    dialog = page.getByTestId('checkpoint-confirm-modal');
+    await dialog.getByTestId('checkpoint-restore-confirm').click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    const notice = panel.getByTestId('checkpoint-notice');
+    await notice.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await notice.textContent()) || '', /已生成安全检查点/);
+    assert.equal(state.checkpoints.length, 2);
+    assert.equal(await panel.getByTestId('checkpoint-item').count(), 2);
+
+    const safetyItem = panel.getByTestId('checkpoint-item').filter({ hasText: '恢复前自动保存' });
+    await safetyItem.getByTestId('checkpoint-delete').click();
+    dialog = page.getByTestId('checkpoint-confirm-modal');
+    await dialog.getByTestId('checkpoint-delete-confirm').click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    await safetyItem.waitFor({ state: 'detached', timeout: 5000 });
+    assert.equal(state.checkpoints.length, 1);
   });
 
   await page.screenshot({ path: desktopScreenshot, fullPage: true });
@@ -708,14 +1307,252 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     );
   });
 
-  await page.screenshot({ path: mobileScreenshot, fullPage: true });
-
-  await check('控制台无未捕获错误', async () => {
-    assert.deepEqual(pageErrors, [], `pageerror: ${pageErrors.join(' | ')}`);
-    assert.deepEqual(consoleErrors, [], `console.error: ${consoleErrors.join(' | ')}`);
+  await check('390px Inspector 检查点面板无横向溢出', async () => {
+    const openInspector = page
+      .getByTestId('workspace-header')
+      .getByRole('button', { name: '打开审查面板' });
+    if (await openInspector.isVisible().catch(() => false)) {
+      await openInspector.click();
+    }
+    const panel = page.getByTestId('checkpoints-panel');
+    await panel.waitFor({ state: 'visible', timeout: 5000 });
+    const metrics = await panel.evaluate((element) => ({
+      clientWidth: element.clientWidth,
+      scrollWidth: element.scrollWidth
+    }));
+    assert.ok(
+      metrics.scrollWidth <= metrics.clientWidth + 1,
+      `checkpoints-panel scrollWidth=${metrics.scrollWidth} > clientWidth=${metrics.clientWidth}`
+    );
+    const documentMetrics = await page.evaluate(() => ({
+      innerWidth: globalThis.window.innerWidth,
+      documentScrollWidth: globalThis.document.documentElement.scrollWidth,
+      bodyScrollWidth: globalThis.document.body.scrollWidth
+    }));
+    assert.ok(documentMetrics.documentScrollWidth <= documentMetrics.innerWidth + 1);
+    assert.ok(documentMetrics.bodyScrollWidth <= documentMetrics.innerWidth + 1);
   });
 
-  return { failures, desktopScreenshot, mobileScreenshot };
+  await page.screenshot({ path: mobileScreenshot, fullPage: true });
+
+  await check('多宽度顶栏与更多菜单无横向越界', async () => {
+    const closeInspector = page
+      .getByTestId('inspector-slot')
+      .getByRole('button', { name: '关闭审查面板' })
+      .last();
+    if (await closeInspector.isVisible().catch(() => false)) {
+      await closeInspector.click();
+    }
+
+    const responsiveWidths = [1280, 1024, 820, 768, 560, 390, 350];
+    const header = page.getByTestId('workspace-header');
+    for (const width of responsiveWidths) {
+      await page.setViewportSize({ width, height: width <= 420 ? 844 : 1000 });
+      await page.evaluate(async () => {
+        await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+        await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+      });
+
+      const layout = await page.evaluate(() => {
+        const headerElement = globalThis.document.querySelector('[data-testid="workspace-header"]');
+        const actions = headerElement?.querySelector('.ao-header-actions');
+        const title = headerElement?.querySelector('.ao-header-title');
+        if (!headerElement || !actions || !title) return null;
+        const headerRect = headerElement.getBoundingClientRect();
+        const actionsRect = actions.getBoundingClientRect();
+        const titleRect = title.getBoundingClientRect();
+        const controls = Array.from(
+          actions.querySelectorAll(
+            ':scope > a, :scope > button, :scope > .ao-header-overflow > button'
+          )
+        ).filter((element) => {
+          const rect = element.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        });
+        return {
+          innerWidth: globalThis.window.innerWidth,
+          documentScrollWidth: globalThis.document.documentElement.scrollWidth,
+          bodyScrollWidth: globalThis.document.body.scrollWidth,
+          headerRight: headerRect.right,
+          actionsRight: actionsRect.right,
+          controlsOutside: controls.filter((element) => {
+            const rect = element.getBoundingClientRect();
+            return rect.left < -1 || rect.right > globalThis.window.innerWidth + 1;
+          }).length,
+          titleOccluded:
+            globalThis.getComputedStyle(title).display !== 'none' &&
+            actionsRect.left < titleRect.right - 1
+        };
+      });
+      assert.ok(layout, `${width}px 缺少顶栏布局节点`);
+      assert.equal(layout.innerWidth, width);
+      assert.ok(
+        layout.documentScrollWidth <= width + 1 && layout.bodyScrollWidth <= width + 1,
+        `${width}px 页面横向溢出：${JSON.stringify(layout)}`
+      );
+      assert.ok(
+        layout.actionsRight <= layout.headerRight + 1 &&
+          layout.controlsOutside === 0 &&
+          !layout.titleOccluded,
+        `${width}px 顶栏操作区越界或遮挡标题：${JSON.stringify(layout)}`
+      );
+
+      await header.getByRole('button', { name: '更多操作' }).click();
+      const menu = page.getByRole('menu', { name: '更多操作' });
+      await menu.waitFor({ state: 'visible', timeout: 5000 });
+      const menuMetrics = await menu.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const items = Array.from(element.querySelectorAll('[role="menuitem"]')).map((item) =>
+          item.getBoundingClientRect()
+        );
+        return {
+          left: rect.left,
+          top: rect.top,
+          right: rect.right,
+          bottom: rect.bottom,
+          viewportWidth: globalThis.window.innerWidth,
+          viewportHeight: globalThis.window.innerHeight,
+          actionsOutside: items.filter(
+            (item) =>
+              item.left < -1 ||
+              item.right > globalThis.window.innerWidth + 1 ||
+              item.bottom > globalThis.window.innerHeight + 1
+          ).length
+        };
+      });
+      assert.ok(
+        menuMetrics.left >= -1 &&
+          menuMetrics.right <= menuMetrics.viewportWidth + 1 &&
+          menuMetrics.top >= -1 &&
+          menuMetrics.bottom <= menuMetrics.viewportHeight + 1 &&
+          menuMetrics.actionsOutside === 0,
+        `${width}px 更多菜单超出视口：${JSON.stringify(menuMetrics)}`
+      );
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'hidden', timeout: 5000 });
+    }
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(async () => {
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+    });
+  });
+
+  await check('移除当前运行弹窗、处理中态与空列表收敛', async () => {
+    const closeInspector = page
+      .getByTestId('inspector-slot')
+      .getByRole('button', { name: '关闭审查面板' })
+      .last();
+    if (await closeInspector.isVisible().catch(() => false)) {
+      await closeInspector.click();
+    }
+    const header = page.getByTestId('workspace-header');
+    await header.getByRole('button', { name: '更多操作' }).click();
+    const menu = page.getByRole('menu', { name: '更多操作' });
+    const removeItem = menu.getByRole('menuitem', { name: '移除当前运行…' });
+    await removeItem.waitFor({ state: 'visible', timeout: 5000 });
+    await removeItem.click();
+
+    let dialog = page.getByTestId('remove-run-dialog');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await dialog.getByRole('heading', { name: '移除运行' }).isVisible(), true);
+    assert.match((await dialog.textContent()) || '', /归档隐藏/);
+    assert.match((await dialog.textContent()) || '', /不会删除 worktree、分支或文件/);
+    assert.equal(await dialog.getByTestId('remove-run-active-warning').count(), 0);
+
+    const dialogMetrics = await dialog.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        viewportWidth: globalThis.window.innerWidth,
+        left: rect.left,
+        right: rect.right,
+        clientWidth: element.clientWidth,
+        scrollWidth: element.scrollWidth
+      };
+    });
+    assert.ok(
+      dialogMetrics.left >= -1 && dialogMetrics.right <= dialogMetrics.viewportWidth + 1,
+      `390px 移除运行弹窗超出视口：${JSON.stringify(dialogMetrics)}`
+    );
+    assert.ok(
+      dialogMetrics.scrollWidth <= dialogMetrics.clientWidth + 1,
+      `390px 移除运行弹窗内部横向溢出：${JSON.stringify(dialogMetrics)}`
+    );
+    await page.screenshot({ path: removeRunScreenshot, fullPage: false });
+
+    await dialog.getByTestId('remove-run-cancel').click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(state.deleteRunCalls, 0, '取消移除后不应发送 DELETE 请求');
+    assert.equal(await page.locator('[data-run-id="run-e2e"]').count(), 1);
+
+    await header.getByRole('button', { name: '更多操作' }).click();
+    await page
+      .getByRole('menu', { name: '更多操作' })
+      .getByRole('menuitem', { name: '移除当前运行…' })
+      .click();
+    dialog = page.getByTestId('remove-run-dialog');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+
+    const deleteResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        response.request().method() === 'DELETE' && url.pathname === '/orchestration/runs/run-e2e'
+      );
+    });
+    await dialog.getByTestId('remove-run-confirm').click();
+    const busy = dialog.getByRole('button', { name: '移除中…', exact: true });
+    await busy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await busy.isDisabled(), true, '移除处理中按钮未禁用');
+    assert.equal(await busy.getAttribute('aria-busy'), 'true');
+    assert.equal(
+      await dialog.getByTestId('remove-run-cancel').isDisabled(),
+      true,
+      '移除处理中取消按钮未禁用'
+    );
+    assert.equal((await deleteResponse).status(), 200);
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+
+    await page.locator('[data-run-id="run-e2e"]').waitFor({ state: 'detached', timeout: 5000 });
+    assert.equal(state.deleteRunCalls, 1);
+    assert.equal(
+      await page.getByTestId('workspace-header').getByRole('heading').textContent(),
+      'Agent Office'
+    );
+    assert.equal(await page.getByTestId('workspace-sidebar').getByText('还没有运行').count(), 1);
+    const documentMetrics = await page.evaluate(() => ({
+      innerWidth: globalThis.window.innerWidth,
+      scrollWidth: globalThis.document.documentElement.scrollWidth
+    }));
+    assert.ok(documentMetrics.scrollWidth <= documentMetrics.innerWidth + 1);
+  });
+
+  await check('Run 事件流已接入 mock 路由', async () => {
+    assert.ok(state.streamCalls >= 1, '未观察到 /orchestration/runs/run-e2e/stream 请求');
+  });
+
+  await check('控制台无未捕获错误', async () => {
+    const expectedConflict =
+      'Failed to load resource: the server responded with a status of 409 (Conflict)';
+    const conflictErrors = consoleErrors.filter((text) => text === expectedConflict);
+    const unexpectedErrors = consoleErrors.filter((text) => text !== expectedConflict);
+    assert.deepEqual(pageErrors, [], `pageerror: ${pageErrors.join(' | ')}`);
+    assert.equal(
+      conflictErrors.length,
+      2,
+      `预期 2 条提交/PR 失败 409 控制台提示，实际 ${conflictErrors.length} 条`
+    );
+    assert.deepEqual(unexpectedErrors, [], `console.error: ${unexpectedErrors.join(' | ')}`);
+  });
+
+  return {
+    failures,
+    desktopScreenshot,
+    mobileScreenshot,
+    createPrScreenshot,
+    mobileCreatePrScreenshot,
+    removeRunScreenshot
+  };
 }
 
 async function main() {
@@ -759,6 +1596,9 @@ async function main() {
     );
     globalThis.console.log(`桌面截图：${result.desktopScreenshot}`);
     globalThis.console.log(`移动截图：${result.mobileScreenshot}`);
+    globalThis.console.log(`创建 PR 截图：${result.createPrScreenshot}`);
+    globalThis.console.log(`移动创建 PR 截图：${result.mobileCreatePrScreenshot}`);
+    globalThis.console.log(`移除运行弹窗截图：${result.removeRunScreenshot}`);
   } catch (error) {
     globalThis.console.error(
       `E2E 启动或断言失败：${error instanceof Error ? error.stack : String(error)}`

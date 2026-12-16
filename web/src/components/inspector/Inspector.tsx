@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type { Transcript, Worker } from '../../api/types';
 import type { InspectorProps } from '../contracts';
 import { statusLabel } from '../../utils/format';
+import { CheckpointsPanel } from '../checkpoints/CheckpointsPanel';
+import { GoalPanel } from '../goals/GoalPanel';
 import { ChangesPane } from './ChangesPane';
 import { FileBrowser } from './FileBrowser';
 import './inspector.css';
 
-type InspectorTab = 'files' | 'changes';
+type InspectorTab = 'files' | 'changes' | 'goal' | 'checkpoints';
 
 interface WorkerOption {
   key: string;
@@ -15,7 +17,9 @@ interface WorkerOption {
 
 const TABS: Array<{ value: InspectorTab; label: string }> = [
   { value: 'files', label: '文件' },
-  { value: 'changes', label: 'Changes' }
+  { value: 'changes', label: 'Changes' },
+  { value: 'goal', label: '目标' },
+  { value: 'checkpoints', label: '检查点' }
 ];
 
 function buildWorkerOptions(transcript: Transcript | null): WorkerOption[] {
@@ -53,7 +57,9 @@ export function Inspector({ transcript }: InspectorProps) {
   const [selectedWorkerKey, setSelectedWorkerKey] = useState('');
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
     files: null,
-    changes: null
+    changes: null,
+    goal: null,
+    checkpoints: null
   });
 
   const workerOptions = useMemo(() => buildWorkerOptions(transcript), [transcript]);
@@ -71,6 +77,8 @@ export function Inspector({ transcript }: InspectorProps) {
   const selectedOption =
     workerOptions.find((option) => option.key === selectedWorkerKey) || workerOptions[0] || null;
   const selectedWorker = selectedOption?.worker || null;
+  const runId = String(transcript?.run?.id || '').trim();
+  const isRunTab = activeTab === 'goal' || activeTab === 'checkpoints';
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>): void {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
@@ -126,7 +134,7 @@ export function Inspector({ transcript }: InspectorProps) {
         </div>
       </header>
 
-      {selectedWorker && selectedWorker.codeRunId ? (
+      {!isRunTab && selectedWorker && selectedWorker.codeRunId ? (
         <div className="ao-inspector__worker">
           {workerOptions.length > 1 ? (
             <select
@@ -156,7 +164,27 @@ export function Inspector({ transcript }: InspectorProps) {
         </div>
       ) : null}
 
-      {!selectedWorker || !selectedWorker.codeRunId ? (
+      {isRunTab ? (
+        runId ? (
+          <div
+            className="ao-inspector__panel"
+            id={`inspector-panel-${activeTab}`}
+            role="tabpanel"
+            aria-labelledby={`inspector-tab-${activeTab}`}
+          >
+            {activeTab === 'goal' ? (
+              <GoalPanel key={`goal:${runId}`} runId={runId} initialGoal={transcript?.run?.goal} />
+            ) : (
+              <CheckpointsPanel key={`checkpoints:${runId}`} runId={runId} />
+            )}
+          </div>
+        ) : (
+          <div className="ao-inspector__empty" role="status" data-testid="inspector-empty">
+            <strong>选择运行后查看{activeTab === 'goal' ? '目标' : '检查点'}</strong>
+            <p>选中一个运行后，可在这里管理完成标准与工作树快照。</p>
+          </div>
+        )
+      ) : !selectedWorker || !selectedWorker.codeRunId ? (
         <div className="ao-inspector__empty" role="status" data-testid="inspector-empty">
           <strong>Worker 启动后显示 worktree 文件</strong>
           <p>选择运行并等待 Worker 分配 codeRunId 后，可在这里查看文件、差异和审阅评论。</p>

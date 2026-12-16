@@ -16,6 +16,7 @@ back into this module with the settled state.
 """
 from __future__ import annotations
 
+import copy
 import datetime
 import hmac
 import json
@@ -62,6 +63,14 @@ WORKTREE_MODES = ("new-top-level", "new-child", "reuse", "folder")
 READINESS_STATUSES = ("not_configured", "pending", "running", "ready",
                       "failed", "timeout")
 DEFAULT_READINESS_TIMEOUT = 30.0
+GOAL_STATUSES = ("active", "met", "max_reached", "paused", "cleared")
+GOAL_CHECK_SOURCES = ("command", "coordinator")
+GOAL_DEFAULT_MAX_ITERATIONS = 5
+GOAL_MAX_ITERATIONS = 20
+GOAL_CRITERIA_MAX = 4000
+GOAL_VERIFY_COMMAND_MAX = 2000
+GOAL_HISTORY_LIMIT = 20
+GOAL_EVENT_SUMMARY_MAX = 2000
 DEFAULT_HANDOFF_TOKEN_BUDGET = handoff.DEFAULT_TOKEN_BUDGET
 DEFAULT_AUTO_RELEASE_SECONDS = 120
 MAX_AUTO_RELEASE_SECONDS = 7 * 24 * 3600
@@ -483,6 +492,188 @@ def _validate_readiness_timeout(value, default=DEFAULT_READINESS_TIMEOUT):
     return round(timeout, 3)
 
 
+def _validate_goal_body(body):
+    if not isinstance(body, dict):
+        raise OrchestrationError("goal must be an object", "bad_goal", 400)
+    criteria_raw = body.get("criteria")
+    if not isinstance(criteria_raw, str):
+        raise OrchestrationError(
+            "criteria must be a string", "bad_goal_criteria", 400)
+    criteria = criteria_raw.strip()
+    if not criteria:
+        raise OrchestrationError(
+            "criteria must not be empty", "bad_goal_criteria", 400)
+    if len(criteria) > GOAL_CRITERIA_MAX:
+        raise OrchestrationError(
+            "criteria must be at most %d characters" % GOAL_CRITERIA_MAX,
+            "bad_goal_criteria", 400)
+    verify_value = body.get("verifyCommand", "")
+    if not isinstance(verify_value, str):
+        raise OrchestrationError(
+            "verifyCommand must be a string",
+            "bad_goal_verify_command", 400)
+    verify_command = verify_value.strip()
+    if len(verify_command) > GOAL_VERIFY_COMMAND_MAX:
+        raise OrchestrationError(
+            "verifyCommand must be at most %d characters" %
+            GOAL_VERIFY_COMMAND_MAX,
+            "bad_goal_verify_command", 400)
+    max_iterations = body.get(
+        "maxIterations", GOAL_DEFAULT_MAX_ITERATIONS)
+    if (isinstance(max_iterations, bool) or
+            not isinstance(max_iterations, int) or
+            max_iterations < 1 or max_iterations > GOAL_MAX_ITERATIONS):
+        raise OrchestrationError(
+            "maxIterations must be an integer between 1 and %d" %
+            GOAL_MAX_ITERATIONS,
+            "bad_goal_max_iterations", 400)
+    return criteria, verify_command, max_iterations
+
+
+def _new_goal_record(body, now=""):
+    criteria, verify_command, max_iterations = _validate_goal_body(body)
+    stamp = now or _now()
+    return {
+        "criteria": criteria,
+        "verifyCommand": verify_command,
+        "maxIterations": max_iterations,
+        "iterations": 0,
+        "status": "active",
+        "lastCheck": None,
+        "history": [],
+        "createdAt": stamp,
+        "updatedAt": stamp,
+    }
+
+
+def _normalize_goal_check(value):
+    if not isinstance(value, dict):
+        return None
+    source = _text(value.get("source"), 20).lower()
+    if source not in GOAL_CHECK_SOURCES:
+        source = "coordinator"
+    exit_code = value.get("exitCode")
+    if isinstance(exit_code, bool) or not isinstance(exit_code, int):
+        exit_code = None
+    summary = value.get("summary")
+    summary = summary if isinstance(summary, str) else ""
+    return {
+        "at": _text(value.get("at"), 80) or _now(),
+        "met": bool(value.get("met")),
+        "source": source,
+        "exitCode": exit_code,
+        "summary": summary[:MAX_TEXT],
+    }
+
+
+def _normalize_goal_record(value, now=""):
+    if not isinstance(value, dict):
+        return None, value is not None
+    try:
+        criteria, verify_command, max_iterations = _validate_goal_body(value)
+    except OrchestrationError:
+        return None, True
+    status = _text(value.get("status"), 20).lower()
+    if status not in GOAL_STATUSES:
+        # An unknown persisted status must not start autonomous work.
+        status = "paused"
+    iterations = value.get("iterations")
+    if isinstance(iterations, bool) or not isinstance(iterations, int):
+        iterations = 0
+    iterations = max(0, min(max_iterations, iterations))
+    last_check = _normalize_goal_check(value.get("lastCheck"))
+    history = []
+    raw_history = value.get("history")
+    if isinstance(raw_history, list):
+        for item in raw_history[-GOAL_HISTORY_LIMIT:]:
+            check = _normalize_goal_check(item)
+            if check is None:
+                continue
+            iteration = item.get("iteration")
+            if isinstance(iteration, bool) or not isinstance(iteration, int):
+                iteration = 0
+            history.append({
+                "at": check["at"],
+                "iteration": max(0, min(max_iterations, iteration)),
+                "met": check["met"],
+                "source": check["source"],
+                "exitCode": check["exitCode"],
+                "summary": check["summary"],
+            })
+    stamp = now or _now()
+    goal = {
+        "criteria": criteria,
+        "verifyCommand": verify_command,
+        "maxIterations": max_iterations,
+        "iterations": iterations,
+        "status": status,
+        "lastCheck": last_check,
+        "history": history,
+        "createdAt": _text(value.get("createdAt"), 80) or stamp,
+        "updatedAt": _text(value.get("updatedAt"), 80) or stamp,
+    }
+    return goal, goal != value
+
+
+def _goal_summary_tail(summary, limit=GOAL_EVENT_SUMMARY_MAX):
+    text = "" if summary is None else str(summary)
+    if len(text) <= limit:
+        return text
+    return text[-limit:]
+
+
+def _goal_check_body(headline, check, extra=""):
+    source = _text((check or {}).get("source"), 20) or "coordinator"
+    exit_code = (check or {}).get("exitCode")
+    exit_text = "无" if exit_code is None else str(exit_code)
+    parts = [str(headline or "").rstrip("。") + "。"]
+    if extra:
+        parts.append(str(extra))
+    parts.append("来源：%s；退出码：%s。" % (source, exit_text))
+    summary = _goal_summary_tail((check or {}).get("summary"))
+    if summary.strip():
+        parts.append("摘要：" + summary.strip())
+    return "\n".join(parts)
+
+
+def _goal_continuation_text(goal, iteration, note=""):
+    goal = goal if isinstance(goal, dict) else {}
+    max_iterations = int(goal.get("maxIterations") or
+                         GOAL_DEFAULT_MAX_ITERATIONS)
+    criteria = str(goal.get("criteria") or "")
+    verify_command = str(goal.get("verifyCommand") or "")
+    check = goal.get("lastCheck") if isinstance(
+        goal.get("lastCheck"), dict) else {}
+    source = _text(check.get("source"), 20) or "coordinator"
+    exit_code = check.get("exitCode")
+    exit_text = "无" if exit_code is None else str(exit_code)
+    summary = _goal_summary_tail(check.get("summary")).strip() or "(无输出)"
+    completion = (
+        "系统将在本轮结束后执行 verifyCommand。请继续修改并推进工作，"
+        "直到验证命令返回 0。"
+        if verify_command else
+        "系统将通过你的最终回复判定完成。完成目标后，请在最终回复的最后一行"
+        "单独输出 GOAL_MET（必须独占一行，不能附加其他文字）。"
+    )
+    prefix = "【Goal 自动继续 #%d/%d】" % (
+        max(1, int(iteration or 1)), max_iterations)
+    if note:
+        prefix += " " + str(note)
+    return "\n".join([
+        prefix,
+        "目标完成标准（criteria）：",
+        criteria,
+        "",
+        completion,
+        "",
+        "上次评估未满足：",
+        "- 来源：" + source,
+        "- 退出码：" + exit_text,
+        "- 证据摘要：",
+        summary,
+    ])
+
+
 def _dispatch_occupies_slot(dispatch):
     """Whether a dispatch currently consumes one of the run's Worker slots.
 
@@ -620,6 +811,8 @@ def _run_defaults():
         "removed": False, "removedAt": "", "removedBy": "",
         "lastUsedBy": "", "lastUsedAt": "", "updatedBy": "",
         "lastSource": "",
+        "goal": None, "goalRevision": 0, "goalScheduleSeq": 0,
+        "goalEvaluatedTurnIds": [], "goalPendingEval": {},
     }
 
 
@@ -786,6 +979,39 @@ class OrchestrationStore:
         if not isinstance(run, dict):
             return False
         changed = _fill_defaults(run, _run_defaults())
+        goal = run.get("goal")
+        if goal is not None:
+            normalized_goal, goal_changed = _normalize_goal_record(goal)
+            if goal_changed:
+                run["goal"] = normalized_goal
+                changed = True
+        goal_revision = run.get("goalRevision")
+        if (isinstance(goal_revision, bool) or
+                not isinstance(goal_revision, int) or goal_revision < 0):
+            run["goalRevision"] = 1 if run.get("goal") else 0
+            changed = True
+        elif run.get("goal") and goal_revision < 1:
+            run["goalRevision"] = 1
+            changed = True
+        schedule_seq = run.get("goalScheduleSeq")
+        if (isinstance(schedule_seq, bool) or
+                not isinstance(schedule_seq, int) or schedule_seq < 0):
+            run["goalScheduleSeq"] = 0
+            changed = True
+        evaluated = run.get("goalEvaluatedTurnIds")
+        if not isinstance(evaluated, list):
+            run["goalEvaluatedTurnIds"] = []
+            changed = True
+        else:
+            clean_evaluated = [
+                _text(item, 200) for item in evaluated
+                if _text(item, 200)][-50:]
+            if clean_evaluated != evaluated:
+                run["goalEvaluatedTurnIds"] = clean_evaluated
+                changed = True
+        if not isinstance(run.get("goalPendingEval"), dict):
+            run["goalPendingEval"] = {}
+            changed = True
         if (not run.get("removed") and
                 (run.get("archived") or run.get("removedAt"))):
             run["removed"] = True
@@ -929,6 +1155,442 @@ class OrchestrationStore:
                 if expected and hmac.compare_digest(supplied, expected):
                     return dict(run)
         return None
+
+    # --------------------------------------------------------------- goals
+    def _public_goal(self, goal):
+        if not isinstance(goal, dict):
+            return None
+        return copy.deepcopy(goal)
+
+    def _cancel_goal_continuations_locked(
+            self, run, reason, decrement_iterations=False):
+        canceled_ids = set()
+        canceled = 0
+        now = _now()
+        for row in self._message_queue_rows(run):
+            if (not row.get("goalContinuation") or
+                    row.get("status") != "queued"):
+                continue
+            row["status"] = "cancelled"
+            row["cancelledAt"] = now
+            row["updatedAt"] = now
+            row["error"] = _text(reason, 500)
+            row["deliveryError"] = row["error"]
+            canceled_ids.add(row.get("id"))
+            canceled += 1
+        if canceled_ids:
+            events = run.get("coordinatorEvents") or []
+            kept = [
+                event for event in events
+                if event.get("messageId") not in canceled_ids]
+            if len(kept) != len(events):
+                run["coordinatorEvents"] = kept
+                run["coordinatorPending"] = (
+                    kept[0].get("reason") if kept else "")
+        if decrement_iterations and canceled:
+            goal = run.get("goal")
+            if isinstance(goal, dict):
+                goal["iterations"] = max(
+                    0, int(goal.get("iterations") or 0) - canceled)
+        return canceled
+
+    def _queued_goal_continuation_locked(self, run):
+        return next((
+            row for row in self._message_queue_rows(run)
+            if row.get("goalContinuation") and
+            row.get("status") == "queued"), None)
+
+    def _enqueue_goal_continuation_locked(self, run, goal, note=""):
+        if run.get("status") == "paused":
+            return None
+        if self._queued_goal_continuation_locked(run) is not None:
+            return None
+        current_iteration = int(goal.get("iterations") or 0)
+        max_iterations = int(goal.get("maxIterations") or 0)
+        if current_iteration >= max_iterations:
+            return None
+        next_iteration = current_iteration + 1
+        run["goalScheduleSeq"] = int(
+            run.get("goalScheduleSeq") or 0) + 1
+        goal["iterations"] = next_iteration
+        goal["updatedAt"] = _now()
+        request_id = "goal:%s:%s:%s" % (
+            int(run.get("goalRevision") or 0),
+            next_iteration,
+            int(run.get("goalScheduleSeq") or 0),
+        )
+        text = _goal_continuation_text(goal, next_iteration, note=note)
+        body = {
+            "target": "coordinator",
+            "mode": "queue",
+            "priority": "normal",
+            "text": text,
+            "createdBy": "goal",
+            "source": "goal",
+            "requestId": request_id,
+        }
+        created, _, _ = self._enqueue_targets_locked(
+            run, body, [("coordinator", "coordinator", None)],
+            replay=False,
+            internal_goal={
+                "iteration": next_iteration,
+                "revision": int(run.get("goalRevision") or 0),
+            })
+        return created[0] if created else None
+
+    def get_goal(self, run_id):
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError(
+                    "run not found", "not_found", 404)
+            return self._public_goal(run.get("goal"))
+
+    def set_goal(self, run_id, body):
+        goal = _new_goal_record(body)
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError(
+                    "run not found", "not_found", 404)
+            now = goal["createdAt"]
+            self._cancel_goal_continuations_locked(
+                run, "goal_replaced")
+            run["goalRevision"] = int(
+                run.get("goalRevision") or 0) + 1
+            run["goalEvaluatedTurnIds"] = []
+            run["goalPendingEval"] = {}
+            run["goal"] = goal
+            run["updatedAt"] = now
+            self._message(
+                run_id, kind="goal", subject="Goal 已设置",
+                body="目标完成标准已设置；最大自动继续次数：%d。" %
+                     goal["maxIterations"],
+                source="goal")
+            self._save()
+            return self._public_goal(goal)
+
+    def pause_goal(self, run_id, paused):
+        if not isinstance(paused, bool):
+            raise OrchestrationError(
+                "paused must be true or false",
+                "bad_goal_paused", 400)
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError(
+                    "run not found", "not_found", 404)
+            goal = run.get("goal")
+            if not isinstance(goal, dict):
+                raise OrchestrationError(
+                    "run has no goal", "goal_not_set", 409)
+            status = goal.get("status")
+            if status in ("met", "max_reached", "cleared"):
+                raise OrchestrationError(
+                    "goal is already terminal",
+                    "goal_terminal", 409)
+            changed = False
+            scheduled = False
+            now = _now()
+            if paused:
+                if status == "active":
+                    goal["status"] = "paused"
+                    goal["updatedAt"] = now
+                    run["updatedAt"] = now
+                    run["goalPendingEval"] = {}
+                    self._cancel_goal_continuations_locked(
+                        run, "goal_paused",
+                        decrement_iterations=True)
+                    self._message(
+                        run_id, kind="goal", subject="Goal 已暂停",
+                        body="目标已暂停；不会自动继续或执行评估。",
+                        source="goal")
+                    changed = True
+            elif status == "paused":
+                goal["status"] = "active"
+                goal["updatedAt"] = now
+                run["updatedAt"] = now
+                last_check = goal.get("lastCheck")
+                if (isinstance(last_check, dict) and
+                        not bool(last_check.get("met")) and
+                        int(goal.get("iterations") or 0) <
+                        int(goal.get("maxIterations") or 0) and
+                        run.get("auto") and
+                        run.get("status") not in ("paused", "done")):
+                    message = self._enqueue_goal_continuation_locked(
+                        run, goal, note="暂停恢复后触发")
+                    scheduled = message is not None
+                self._message(
+                    run_id, kind="goal", subject="Goal 已恢复",
+                    body=("目标已恢复，并排队一次自动继续。"
+                          if scheduled else "目标已恢复。"),
+                    source="goal")
+                changed = True
+            if changed:
+                self._save()
+            return self._public_goal(goal), scheduled
+
+    def clear_goal(self, run_id):
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                raise OrchestrationError(
+                    "run not found", "not_found", 404)
+            goal = run.get("goal")
+            if not isinstance(goal, dict):
+                return None
+            if goal.get("status") != "cleared":
+                now = _now()
+                goal["status"] = "cleared"
+                goal["updatedAt"] = now
+                run["updatedAt"] = now
+                self._cancel_goal_continuations_locked(
+                    run, "goal_cleared")
+                run["goalPendingEval"] = {}
+                self._message(
+                    run_id, kind="goal", subject="Goal 已清除",
+                    body="目标已清除；历史记录保留供审计，不再自动继续。",
+                    source="goal")
+                self._save()
+            return self._public_goal(goal)
+
+    def begin_goal_evaluation(self, run_id, turn_id, coordinator_met=False):
+        turn_id = _text(turn_id, 200)
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                return {"skip": True, "reason": "run_not_found"}
+            goal = run.get("goal")
+            if (not isinstance(goal, dict) or
+                    goal.get("status") != "active" or
+                    run.get("status") == "paused"):
+                if run.get("goalPendingEval"):
+                    run["goalPendingEval"] = {}
+                    self._save()
+                reason = ("run_paused" if run.get("status") == "paused"
+                          else "goal_inactive")
+                return {"skip": True, "reason": reason}
+            if not turn_id:
+                turn_id = "turn-%d" % int(time.time() * 1000000)
+            evaluated = list(run.get("goalEvaluatedTurnIds") or [])
+            if turn_id in evaluated:
+                if run.get("goalPendingEval"):
+                    run["goalPendingEval"] = {}
+                    self._save()
+                return {"skip": True, "reason": "duplicate_turn"}
+            revision = int(run.get("goalRevision") or 0)
+            pending = run.get("goalPendingEval")
+            if isinstance(pending, dict) and pending.get("turnId") == turn_id:
+                if int(pending.get("goalRevision") or 0) != revision:
+                    run["goalPendingEval"] = {}
+                    self._save()
+                    return {"skip": True, "reason": "stale_goal"}
+                return {
+                    "skip": False,
+                    "goal": self._public_goal(goal),
+                    "goalRevision": revision,
+                    "turnId": turn_id,
+                    "coordinatorMet": bool(
+                        pending.get("coordinatorMet")),
+                    "resumed": True,
+                }
+            if isinstance(pending, dict) and pending.get("turnId"):
+                return {"skip": True, "reason": "evaluation_pending"}
+            run["goalPendingEval"] = {
+                "turnId": turn_id,
+                "coordinatorMet": bool(coordinator_met),
+                "goalRevision": revision,
+                "startedAt": _now(),
+            }
+            run["updatedAt"] = _now()
+            self._save()
+            return {
+                "skip": False,
+                "goal": self._public_goal(goal),
+                "goalRevision": revision,
+                "turnId": turn_id,
+                "coordinatorMet": bool(coordinator_met),
+                "resumed": False,
+            }
+
+    def apply_goal_evaluation(
+            self, run_id, turn_id, met, source, exit_code, summary):
+        turn_id = _text(turn_id, 200)
+        source = _text(source, 20).lower()
+        if source not in GOAL_CHECK_SOURCES:
+            source = "coordinator"
+        if isinstance(exit_code, bool) or not isinstance(exit_code, int):
+            exit_code = None
+        summary = "" if summary is None else str(summary)[:MAX_TEXT]
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                return {"applied": False, "reason": "run_not_found"}
+            goal = run.get("goal")
+            if (not isinstance(goal, dict) or
+                    goal.get("status") != "active" or
+                    run.get("status") == "paused"):
+                pending = run.get("goalPendingEval")
+                if (isinstance(pending, dict) and
+                        pending.get("turnId") == turn_id):
+                    run["goalPendingEval"] = {}
+                    self._save()
+                reason = ("run_paused" if run.get("status") == "paused"
+                          else "goal_inactive")
+                return {
+                    "applied": False,
+                    "reason": reason,
+                    "goal": self._public_goal(goal),
+                }
+            revision = int(run.get("goalRevision") or 0)
+            pending = run.get("goalPendingEval")
+            if (not isinstance(pending, dict) or
+                    pending.get("turnId") != turn_id or
+                    int(pending.get("goalRevision") or 0) != revision):
+                return {
+                    "applied": False,
+                    "reason": "stale_evaluation",
+                    "goal": self._public_goal(goal),
+                }
+            evaluated = list(run.get("goalEvaluatedTurnIds") or [])
+            if turn_id in evaluated:
+                run["goalPendingEval"] = {}
+                self._save()
+                return {
+                    "applied": False,
+                    "reason": "duplicate_turn",
+                    "goal": self._public_goal(goal),
+                }
+            now = _now()
+            iteration = int(goal.get("iterations") or 0)
+            check = {
+                "at": now,
+                "met": bool(met),
+                "source": source,
+                "exitCode": exit_code,
+                "summary": summary,
+            }
+            history_item = {
+                "at": now,
+                "iteration": iteration,
+                "met": bool(met),
+                "source": source,
+                "exitCode": exit_code,
+                "summary": summary,
+            }
+            history = list(goal.get("history") or [])
+            history.append(history_item)
+            goal["history"] = history[-GOAL_HISTORY_LIMIT:]
+            goal["lastCheck"] = dict(check)
+            goal["updatedAt"] = now
+            evaluated.append(turn_id)
+            run["goalEvaluatedTurnIds"] = evaluated[-50:]
+            run["goalPendingEval"] = {}
+            run["updatedAt"] = now
+            scheduled = False
+            auto_message_id = ""
+            max_iterations = int(goal.get("maxIterations") or 0)
+            if bool(met):
+                goal["status"] = "met"
+                self._cancel_goal_continuations_locked(
+                    run, "goal_met")
+                self._message(
+                    run_id, kind="goal",
+                    subject="目标完成标准已满足",
+                    body=_goal_check_body(
+                        "目标完成标准已满足", check),
+                    source="goal")
+            else:
+                existing = self._queued_goal_continuation_locked(run)
+                if existing is not None:
+                    if run.get("status") == "done" or not run.get("auto"):
+                        run["status"] = "running"
+                        run["auto"] = True
+                    self._message(
+                        run_id, kind="goal",
+                        subject="Goal 未满足，等待已排队自动继续",
+                        body=_goal_check_body(
+                            "目标完成标准未满足",
+                            check,
+                            extra="已有待投递的自动继续消息，不重复排队。"),
+                        source="goal")
+                elif iteration < max_iterations:
+                    message = self._enqueue_goal_continuation_locked(
+                        run, goal)
+                    scheduled = message is not None
+                    auto_message_id = (
+                        message.get("id") if message else "")
+                    if scheduled and (
+                            run.get("status") == "done" or
+                            not run.get("auto")):
+                        run["status"] = "running"
+                        run["auto"] = True
+                    self._message(
+                        run_id, kind="goal",
+                        subject="Goal 未满足，已排队自动继续",
+                        body=_goal_check_body(
+                            "目标完成标准未满足",
+                            check,
+                            extra="已排队第 %d/%d 次自动继续。" % (
+                                int(goal.get("iterations") or 0),
+                                max_iterations)),
+                        source="goal")
+                else:
+                    goal["status"] = "max_reached"
+                    self._message(
+                        run_id, kind="goal",
+                        subject="目标已达到最大自动继续次数",
+                        body=_goal_check_body(
+                            "目标已达到最大自动继续次数",
+                            check,
+                            extra="已自动继续 %d/%d 次；不再自动继续。" % (
+                                iteration, max_iterations)),
+                        source="goal")
+            self._save()
+            return {
+                "applied": True,
+                "goal": self._public_goal(goal),
+                "scheduled": scheduled,
+                "autoMessageId": auto_message_id,
+                "goalRevision": revision,
+            }
+
+    def pending_goal_evaluations(self):
+        with self.lock:
+            rows = []
+            for run in self.data.get("runs") or []:
+                if run.get("removed"):
+                    continue
+                pending = run.get("goalPendingEval")
+                if not isinstance(pending, dict) or not pending.get("turnId"):
+                    continue
+                goal = run.get("goal")
+                rows.append({
+                    "runId": run.get("id") or "",
+                    "turnId": pending.get("turnId") or "",
+                    "goalRevision": int(
+                        pending.get("goalRevision") or 0),
+                    "goalStatus": (
+                        goal.get("status")
+                        if isinstance(goal, dict) else ""),
+                    "runStatus": run.get("status") or "",
+                    "runAuto": bool(run.get("auto")),
+                })
+            return rows
+
+    def discard_goal_pending_eval(self, run_id, turn_id=""):
+        with self.lock:
+            run = self._run(run_id)
+            if not run:
+                return False
+            pending = run.get("goalPendingEval")
+            if not isinstance(pending, dict) or not pending:
+                return False
+            if turn_id and pending.get("turnId") != turn_id:
+                return False
+            run["goalPendingEval"] = {}
+            self._save()
+            return True
 
     def record_handoff(self, run_id, row):
         """Persist one bounded handoff summary without duplicating raw logs."""
@@ -1135,6 +1797,11 @@ class OrchestrationStore:
                 "lastUsedAt": "",
                 "updatedBy": "",
                 "lastSource": "",
+                "goal": None,
+                "goalRevision": 0,
+                "goalScheduleSeq": 0,
+                "goalEvaluatedTurnIds": [],
+                "goalPendingEval": {},
                 "createdAt": now,
                 "updatedAt": now,
             }
@@ -3502,6 +4169,18 @@ class OrchestrationStore:
         out["deliveryError"] = out["error"]
         out["order"] = int(out.get("order") or 0)
         out["keepOpen"] = bool(out.get("keepOpen"))
+        if out.get("goalContinuation"):
+            out["goalContinuation"] = True
+            try:
+                out["goalIteration"] = max(
+                    1, int(out.get("goalIteration") or 1))
+            except (TypeError, ValueError):
+                out["goalIteration"] = 1
+            try:
+                out["goalRevision"] = max(
+                    0, int(out.get("goalRevision") or 0))
+            except (TypeError, ValueError):
+                out["goalRevision"] = 0
         out.pop("token", None)
         return out
 
@@ -3663,7 +4342,7 @@ class OrchestrationStore:
         }
 
     def _enqueue_targets_locked(self, run, body, targets, route_info=None,
-                                replay=False):
+                                replay=False, internal_goal=None):
         request_id = _text(
             body.get("requestId") or body.get("idempotencyKey"), 160)
         rows = self._message_queue_rows(run)
@@ -3692,13 +4371,25 @@ class OrchestrationStore:
                 run, body, target, target_type, dispatch, seq, mode,
                 priority, thread_id, parent_id, request_id, broadcast_id,
                 route_info=route_info)
+            if internal_goal and target_type == "coordinator":
+                message["goalContinuation"] = True
+                message["goalIteration"] = max(
+                    1, int((internal_goal or {}).get("iteration") or 1))
+                message["goalRevision"] = max(
+                    0, int((internal_goal or {}).get("revision") or 0))
+                message["createdBy"] = "goal"
+                message["source"] = "goal"
+                message["from"] = "goal"
             rows.append(message)
             created.append(message)
             if target_type == "coordinator":
-                reason = (
-                    "queued_message_interrupt" if mode == "interrupt" else
-                    ("queued_message_immediate" if mode == "immediate"
-                     else "queued_message"))
+                if internal_goal:
+                    reason = "goal_continue"
+                else:
+                    reason = (
+                        "queued_message_interrupt" if mode == "interrupt" else
+                        ("queued_message_immediate" if mode == "immediate"
+                         else "queued_message"))
                 self._append_coordinator_event_locked(
                     run, reason, message["id"],
                     priority=(mode != "queue"),
@@ -4823,6 +5514,11 @@ class OrchestrationStore:
         dispatches = [d for d in self.data["dispatches"] if d["runId"] == run["id"]]
         out = dict(run)
         _fill_defaults(out, _run_defaults())
+        out["goal"] = self._public_goal(out.get("goal"))
+        out.pop("goalRevision", None)
+        out.pop("goalScheduleSeq", None)
+        out.pop("goalEvaluatedTurnIds", None)
+        out.pop("goalPendingEval", None)
         queue_rows = out.get("messageQueue")
         if not isinstance(queue_rows, list):
             queue_rows = []

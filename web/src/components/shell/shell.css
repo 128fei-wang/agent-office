@@ -226,8 +226,32 @@
   display: none;
 }
 
-.ao-header-mailbox {
+.ao-header-mailbox,
+.ao-header-needsyou {
   position: relative;
+}
+
+.ao-header-needsyou.has-items {
+  border-color: var(--ao-accent-border);
+  background: var(--ao-accent-soft);
+  color: var(--ao-accent);
+}
+
+.ao-header-menu-badge {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-danger);
+  color: var(--ao-surface);
+  font-size: var(--ao-text-xs);
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .ao-header-unread {
@@ -271,7 +295,7 @@
 
 .ao-header-overflow {
   position: relative;
-  display: none;
+  display: inline-flex;
 }
 
 .ao-header-menu-backdrop {
@@ -327,6 +351,22 @@
 .ao-header-menu-item:hover:not(:disabled) {
   background: var(--ao-hover);
   color: var(--ao-text);
+}
+
+.ao-header-menu-item.is-danger {
+  color: var(--ao-danger);
+}
+
+.ao-header-menu-item.is-danger:hover:not(:disabled) {
+  background: var(--ao-danger-soft);
+  color: var(--ao-danger);
+}
+
+.ao-header-menu-separator {
+  height: 1px;
+  flex: none;
+  margin: var(--ao-space-1) 0;
+  background: var(--ao-border-soft);
 }
 
 .ao-header-menu-item .ao-header-glyph {
@@ -586,18 +626,26 @@
   }
 }
 
-@media (max-width: 820px) {
+@media (max-width: 1240px) {
   .ao-header-utility .ao-header-button-label,
   .ao-header-inspector-toggle .ao-header-button-label,
+  .ao-header-command .ao-header-button-label,
   .ao-header-workbench .ao-header-button-label {
     display: none;
   }
 
   .ao-header-utility,
   .ao-header-inspector-toggle,
+  .ao-header-command,
   .ao-header-workbench {
     width: 30px;
     padding: 0;
+  }
+}
+
+@media (max-width: 820px) {
+  .ao-header-overflow-direct {
+    display: none;
   }
 }
 
@@ -661,14 +709,6 @@
   .ao-header-button {
     height: 40px;
     padding: 0 var(--ao-space-2);
-  }
-
-  .ao-header-overflow-direct {
-    display: none;
-  }
-
-  .ao-header-overflow {
-    display: inline-flex;
   }
 
   .ao-header-utility,

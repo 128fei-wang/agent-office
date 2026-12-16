@@ -137,18 +137,96 @@ function MoreIcon() {
   );
 }
 
+function AttentionIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M8 2.2a4.3 4.3 0 0 0-4.3 4.3v2.2L2.5 11h11l-1.2-2.3V6.5A4.3 4.3 0 0 0 8 2.2Z" />
+      <path d="M6.4 13.1a1.7 1.7 0 0 0 3.2 0" />
+    </svg>
+  );
+}
+
+function CommandIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="7" cy="7" r="4.2" />
+      <path d="m10.2 10.2 3.2 3.2" />
+    </svg>
+  );
+}
+
+function RemoveIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3.2 4.5h9.6" />
+      <path d="M6.2 4.5V3.3c0-.4.3-.8.8-.8h2c.5 0 .8.4.8.8v1.2" />
+      <path d="m4.5 4.5.5 8.1c0 .5.4.9.9.9h4.2c.5 0 .9-.4.9-.9l.5-8.1" />
+      <path d="M6.7 7.2v3.8M9.3 7.2v3.8" />
+    </svg>
+  );
+}
+
+function HealthIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M1.8 8h2.7l1.4-3.6 2.6 7.2L10.2 8h4" />
+    </svg>
+  );
+}
+
 export function WorkspaceHeader(props: HeaderProps) {
   const {
     run,
     loading,
     pauseBusy = false,
     unreadCount = 0,
+    needsYouCount = 0,
     onToggleSidebar,
     onNewRun,
     onRefresh,
     onOpenMailbox,
     onOpenRemote,
     onOpenInspector,
+    onOpenNeedsYou,
+    onOpenCommandPalette,
+    onOpenHealth,
+    onRemoveRun,
     onTogglePause
   } = props;
   const [moreOpen, setMoreOpen] = useState(false);
@@ -163,6 +241,10 @@ export function WorkspaceHeader(props: HeaderProps) {
   const paused = isRunSchedulingPaused(run);
   const normalizedUnread = Math.max(0, Math.floor(Number(unreadCount) || 0));
   const unreadLabel = normalizedUnread > 0 ? `${normalizedUnread} 条未读` : '';
+  const normalizedNeedsYou = Math.max(0, Math.floor(Number(needsYouCount) || 0));
+  const needsYouLabel =
+    normalizedNeedsYou > 0 ? `需要你处理（${normalizedNeedsYou} 项）` : '需要你处理';
+  const needsYouBadge = normalizedNeedsYou > 99 ? '99+' : String(normalizedNeedsYou);
   const pauseLabel = pauseBusy ? '处理中…' : paused ? '继续调度' : '暂停调度';
   const coordinatorStatus = run?.coordinatorStatus
     ? coordinatorStatusLabel(run.coordinatorStatus)
@@ -346,6 +428,30 @@ export function WorkspaceHeader(props: HeaderProps) {
             <span className="ao-header-button-label">审查</span>
           </button>
         ) : null}
+        {onOpenNeedsYou ? (
+          <button
+            className={`ao-header-button ao-header-utility ao-header-needsyou${
+              normalizedNeedsYou > 0 ? ' has-items' : ''
+            }`}
+            type="button"
+            onClick={onOpenNeedsYou}
+            aria-label={needsYouLabel}
+            title={`${needsYouLabel}：Gate 审批、等待输入与失败 Worker`}
+            data-testid="open-needsyou"
+          >
+            <AttentionIcon />
+            <span className="ao-header-button-label">待处理</span>
+            {normalizedNeedsYou > 0 ? (
+              <span
+                className="ao-header-unread ao-header-needsyou-badge"
+                data-testid="needsyou-badge"
+                aria-hidden="true"
+              >
+                {needsYouBadge}
+              </span>
+            ) : null}
+          </button>
+        ) : null}
         {onOpenMailbox ? (
           <button
             className="ao-header-button ao-header-utility ao-header-mailbox"
@@ -417,6 +523,20 @@ export function WorkspaceHeader(props: HeaderProps) {
           )}
           <span className="ao-header-button-label">{loading ? '刷新中…' : '刷新'}</span>
         </button>
+        {onOpenCommandPalette ? (
+          <button
+            className="ao-header-button ao-header-command ao-header-overflow-direct"
+            type="button"
+            onClick={onOpenCommandPalette}
+            aria-label="快速打开命令面板"
+            aria-keyshortcuts="Meta+K Control+K"
+            title="快速打开命令面板（⌘K / Ctrl+K）"
+            data-testid="open-command-palette"
+          >
+            <CommandIcon />
+            <span className="ao-header-button-label">快速打开</span>
+          </button>
+        ) : null}
         <div ref={moreOverflowRef} className="ao-header-overflow" onBlur={handleOverflowBlur}>
           <button
             ref={moreButtonRef}
@@ -453,6 +573,37 @@ export function WorkspaceHeader(props: HeaderProps) {
                 aria-label="更多操作"
                 onKeyDown={handleMenuKeyDown}
               >
+                {onOpenNeedsYou ? (
+                  <button
+                    className="ao-header-menu-item"
+                    type="button"
+                    role="menuitem"
+                    aria-label={needsYouLabel}
+                    title={needsYouLabel}
+                    onClick={() => runMoreAction(onOpenNeedsYou)}
+                  >
+                    <AttentionIcon />
+                    <span>待处理</span>
+                    {normalizedNeedsYou > 0 ? (
+                      <span className="ao-header-menu-badge" aria-hidden="true">
+                        {needsYouBadge}
+                      </span>
+                    ) : null}
+                  </button>
+                ) : null}
+                {onOpenCommandPalette ? (
+                  <button
+                    className="ao-header-menu-item"
+                    type="button"
+                    role="menuitem"
+                    aria-label="快速打开命令面板"
+                    title="快速打开命令面板（⌘K / Ctrl+K）"
+                    onClick={() => runMoreAction(onOpenCommandPalette)}
+                  >
+                    <CommandIcon />
+                    <span>快速打开</span>
+                  </button>
+                ) : null}
                 <a
                   className="ao-header-menu-item"
                   href="/workbench.html"
@@ -496,6 +647,40 @@ export function WorkspaceHeader(props: HeaderProps) {
                   )}
                   <span>{loading ? '刷新中…' : '刷新'}</span>
                 </button>
+                {onOpenHealth ? (
+                  <>
+                    <div className="ao-header-menu-separator" role="separator" />
+                    <button
+                      className="ao-header-menu-item"
+                      type="button"
+                      role="menuitem"
+                      aria-label="系统健康…"
+                      title="系统健康…"
+                      data-testid="open-health"
+                      onClick={() => runMoreAction(onOpenHealth)}
+                    >
+                      <HealthIcon />
+                      <span>系统健康…</span>
+                    </button>
+                  </>
+                ) : null}
+                {run && onRemoveRun ? (
+                  <>
+                    <div className="ao-header-menu-separator" role="separator" />
+                    <button
+                      className="ao-header-menu-item is-danger"
+                      type="button"
+                      role="menuitem"
+                      aria-label="移除当前运行…"
+                      title="移除当前运行…"
+                      data-testid="open-remove-run"
+                      onClick={() => runMoreAction(onRemoveRun)}
+                    >
+                      <RemoveIcon />
+                      <span>移除当前运行…</span>
+                    </button>
+                  </>
+                ) : null}
               </div>
             </>
           ) : null}

@@ -340,6 +340,7 @@
 }
 
 .ao-composer-feedback {
+  min-width: 0;
   margin: 0;
   padding: var(--ao-space-2) var(--ao-space-3);
   border-radius: var(--ao-radius-sm);
@@ -356,6 +357,23 @@
 .ao-composer-notice {
   background: var(--ao-success-soft);
   color: var(--ao-success);
+}
+
+.ao-composer-offline {
+  background: var(--ao-warning-soft);
+  color: var(--ao-warning);
+}
+
+.ao-composer-online {
+  background: var(--ao-success-soft);
+  color: var(--ao-success);
+}
+
+.ao-composer-draft-restored {
+  padding: var(--ao-space-1) var(--ao-space-2);
+  background: var(--ao-surface-muted);
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
 }
 
 @media (max-width: 1180px) {

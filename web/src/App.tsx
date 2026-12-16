@@ -1,4 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api } from './api/client';
+import type { Transcript } from './api/types';
+import type { CommandAction } from './components/commandpalette/CommandPalette';
+import { CommandPalette } from './components/commandpalette/CommandPalette';
 import { Composer } from './components/composer/Composer';
 import type {
   ComposerPrefill,
@@ -6,18 +10,64 @@ import type {
   CreateRunInput,
   MailboxReplyPrefill
 } from './components/contracts';
+import { HealthPanel } from './components/health/HealthPanel';
+import { normalizeHealthReport, type HealthReport } from './components/health/healthUtils';
 import { Inspector } from './components/inspector/Inspector';
 import { MailboxModal } from './components/mailbox/MailboxModal';
 import { NewRunModal } from './components/newrun/NewRunModal';
+import { collectAttention, countAttention } from './components/needsyou/attention';
+import { NeedsYouInbox } from './components/needsyou/NeedsYouInbox';
 import { QueuePanel } from './components/queue/QueuePanel';
 import { RemoteHostsModal } from './components/remote/RemoteHostsModal';
+import { RemoveRunDialog } from './components/runarchive/RemoveRunDialog';
 import { SessionStream } from './components/stream/SessionStream';
 import { WorkspaceHeader } from './components/shell/WorkspaceHeader';
 import { StatusBar } from './components/shell/StatusBar';
 import { useThemeController } from './components/shell/useThemeController';
 import { WorkspaceSidebar } from './components/sidebar/WorkspaceSidebar';
 import { useWorkspaceStore } from './store/workspaceStore';
+import { RunUpdateStream } from './utils/eventStream';
+import { errorMessage } from './utils/format';
 import { hasOpenPollingModal, isRunPollingActive, PollScheduler } from './utils/polling';
+
+const ACTIVE_REMOVE_COORDINATOR_STATUSES = new Set(['working', 'waking']);
+const ACTIVE_REMOVE_DISPATCH_STATUSES = new Set(['queued', 'starting', 'running', 'dispatched']);
+const INACTIVE_REMOVE_CODE_RUN_STATUSES = new Set([
+  'done',
+  'completed',
+  'failed',
+  'stopped',
+  'waiting_approval',
+  'cancelled',
+  'canceled'
+]);
+
+function normalizeRunStatus(value: unknown): string {
+  return String(value ?? '')
+    .trim()
+    .toLowerCase();
+}
+
+function isRunActiveForRemoval(transcript: Transcript | null): boolean {
+  if (!transcript) return false;
+  if (
+    ACTIVE_REMOVE_COORDINATOR_STATUSES.has(normalizeRunStatus(transcript.run?.coordinatorStatus))
+  ) {
+    return true;
+  }
+
+  const workers = Array.isArray(transcript.workers) ? transcript.workers : [];
+  const dispatches = Array.isArray(transcript.dispatches) ? transcript.dispatches : [];
+  const workerById = new Map(workers.map((worker) => [worker.id, worker]));
+  const rows = dispatches.length ? dispatches : workers;
+  return rows.some((row) => {
+    const worker = row.id ? workerById.get(row.id) : undefined;
+    if (row.observation?.waitingOnHuman || worker?.observation?.waitingOnHuman) return false;
+    const codeRunStatus = normalizeRunStatus(worker?.codeRunStatus || row.codeRunStatus);
+    if (INACTIVE_REMOVE_CODE_RUN_STATUSES.has(codeRunStatus)) return false;
+    return ACTIVE_REMOVE_DISPATCH_STATUSES.has(normalizeRunStatus(worker?.status || row.status));
+  });
+}
 
 export default function App() {
   const { preference: themePreference, resolvedTheme, cycleTheme } = useThemeController();
@@ -39,6 +89,7 @@ export default function App() {
   const currentBridgeRunId = useWorkspaceStore((s) => s.currentBridgeRunId);
   const switchingPause = useWorkspaceStore((s) => s.switchingPause);
   const pausingRunId = useWorkspaceStore((s) => s.pausingRunId);
+  const removingRunId = useWorkspaceStore((s) => s.removingRunId);
 
   const init = useWorkspaceStore((s) => s.init);
   const refreshAll = useWorkspaceStore((s) => s.refreshAll);
@@ -47,6 +98,7 @@ export default function App() {
   const sendMessage = useWorkspaceStore((s) => s.sendMessage);
   const resolveGate = useWorkspaceStore((s) => s.resolveGate);
   const createRun = useWorkspaceStore((s) => s.createRun);
+  const removeRun = useWorkspaceStore((s) => s.removeRun);
   const toggleRunPaused = useWorkspaceStore((s) => s.toggleRunPaused);
   const clearCreateError = useWorkspaceStore((s) => s.clearCreateError);
 
@@ -55,20 +107,52 @@ export default function App() {
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [mailboxOpen, setMailboxOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [needsYouOpen, setNeedsYouOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [removeRunOpen, setRemoveRunOpen] = useState(false);
+  const [removeRunTargetId, setRemoveRunTargetId] = useState('');
+  const [removeRunError, setRemoveRunError] = useState('');
+  const [healthOpen, setHealthOpen] = useState(false);
+  const [healthLoading, setHealthLoading] = useState(false);
+  const [healthError, setHealthError] = useState('');
+  const [healthReport, setHealthReport] = useState<HealthReport | null>(null);
+  const healthRequestRef = useRef(0);
   const [composerPrefill, setComposerPrefill] = useState<ComposerPrefill | null>(null);
   const prefillNonceRef = useRef(0);
 
   const selectedRun = transcript?.run ?? runs.find((row) => row.id === selectedRunId) ?? null;
-  const modalOpen = hasOpenPollingModal({
-    newRunOpen,
-    remoteOpen,
-    mailboxOpen,
-    inspectorOpen
-  });
+  const removeRunTarget =
+    (selectedRun?.id === removeRunTargetId ? selectedRun : null) ??
+    runs.find((row) => row.id === removeRunTargetId) ??
+    null;
+  const removeRunBusy = removeRunOpen && removingRunId === removeRunTargetId;
+  const removeRunActive = useMemo(
+    () =>
+      Boolean(
+        removeRunTargetId &&
+        transcript?.run?.id === removeRunTargetId &&
+        isRunActiveForRemoval(transcript)
+      ),
+    [removeRunTargetId, transcript]
+  );
+  const attention = useMemo(() => collectAttention(transcript), [transcript]);
+  const needsYouCount = useMemo(() => countAttention(attention), [attention]);
+  const modalOpen =
+    removeRunOpen ||
+    healthOpen ||
+    hasOpenPollingModal({
+      newRunOpen,
+      remoteOpen,
+      mailboxOpen,
+      inspectorOpen,
+      needsYouOpen,
+      commandPaletteOpen
+    });
   const runActive = isRunPollingActive(selectedRun);
   const modalOpenRef = useRef(modalOpen);
   const runActiveRef = useRef(runActive);
   const schedulerRef = useRef<PollScheduler | null>(null);
+  const runStreamRef = useRef<RunUpdateStream | null>(null);
   const previousModalOpenRef = useRef(modalOpen);
   const previousPollRunRef = useRef({ selectedRunId, runActive });
 
@@ -93,8 +177,13 @@ export default function App() {
 
     const handleVisibilityChange = () => {
       if (typeof document === 'undefined') return;
-      if (document.visibilityState === 'hidden') scheduler.notify();
-      else void scheduler.refreshNow();
+      if (document.visibilityState === 'hidden') {
+        runStreamRef.current?.stop();
+        scheduler.notify();
+      } else {
+        runStreamRef.current?.start();
+        void scheduler.refreshNow();
+      }
     };
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -108,6 +197,31 @@ export default function App() {
       if (schedulerRef.current === scheduler) schedulerRef.current = null;
     };
   }, [refreshAll]);
+
+  useEffect(() => {
+    if (!selectedRunId) {
+      runStreamRef.current?.stop();
+      runStreamRef.current = null;
+      return;
+    }
+
+    const stream = new RunUpdateStream({
+      runId: selectedRunId,
+      onUpdate: () => {
+        void schedulerRef.current?.refreshNow();
+      }
+    });
+    runStreamRef.current = stream;
+
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+      stream.start();
+    }
+
+    return () => {
+      stream.stop();
+      if (runStreamRef.current === stream) runStreamRef.current = null;
+    };
+  }, [selectedRunId]);
 
   useEffect(() => {
     const wasOpen = previousModalOpenRef.current;
@@ -133,14 +247,159 @@ export default function App() {
     }
   }, [selectedRunId, runActive]);
 
+  useEffect(() => {
+    function handleGlobalKeyDown(event: KeyboardEvent) {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      if (event.key.toLowerCase() !== 'k') return;
+      event.preventDefault();
+      setCommandPaletteOpen((open) => !open);
+    }
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, []);
+
   function openNewRun() {
     clearCreateError();
     setNewRunOpen(true);
   }
 
+  function manualRefresh() {
+    void refreshAll().finally(() => schedulerRef.current?.notify());
+  }
+
+  async function loadHealth() {
+    const token = healthRequestRef.current + 1;
+    healthRequestRef.current = token;
+    setHealthLoading(true);
+    setHealthError('');
+    try {
+      const payload = await api.getDataHealth();
+      if (token !== healthRequestRef.current) return;
+      const normalized = normalizeHealthReport(payload);
+      if (!normalized) throw new Error('健康检查响应格式无法识别');
+      setHealthReport(normalized);
+    } catch (err) {
+      if (token !== healthRequestRef.current) return;
+      const detail = errorMessage(err).trim();
+      setHealthError(detail || '健康检查失败，请确认本机 bridge 正在运行');
+    } finally {
+      if (token === healthRequestRef.current) setHealthLoading(false);
+    }
+  }
+
+  function openHealth() {
+    setHealthError('');
+    setHealthOpen(true);
+    void loadHealth();
+  }
+
+  function closeHealth() {
+    healthRequestRef.current += 1;
+    setHealthOpen(false);
+    setHealthLoading(false);
+    setHealthError('');
+  }
+
+  const commandActions: CommandAction[] = [
+    {
+      id: 'new-run',
+      label: '新建运行',
+      keywords: ['new', 'run', 'create'],
+      group: '操作',
+      run: openNewRun
+    },
+    {
+      id: 'refresh',
+      label: '刷新运行与会话',
+      keywords: ['refresh', 'reload', 'sync'],
+      group: '操作',
+      run: manualRefresh
+    },
+    {
+      id: 'needs-you',
+      label: needsYouCount > 0 ? `需要你处理（${needsYouCount} 项）` : '需要你处理',
+      keywords: ['needs', 'attention', 'gate', 'approval'],
+      group: '操作',
+      run: () => setNeedsYouOpen(true)
+    },
+    {
+      id: 'mailbox',
+      label: unreadCount > 0 ? `打开邮箱（${unreadCount} 条未读）` : '打开邮箱',
+      keywords: ['mail', 'inbox', 'mailbox', 'thread'],
+      group: '操作',
+      run: () => setMailboxOpen(true)
+    },
+    {
+      id: 'inspector',
+      label: '打开审查面板',
+      keywords: ['review', 'diff', 'files', 'inspector'],
+      group: '操作',
+      run: () => setInspectorOpen(true)
+    },
+    {
+      id: 'remote',
+      label: '主机、配对与放置',
+      keywords: ['host', 'remote', 'pair', 'device'],
+      group: '操作',
+      run: () => setRemoteOpen(true)
+    },
+    {
+      id: 'health',
+      label: '系统健康',
+      keywords: ['health', 'diagnose', 'system', '数据', '数据源'],
+      group: '操作',
+      run: openHealth
+    },
+    {
+      id: 'workbench',
+      label: '打开 Workbench',
+      keywords: ['workbench', 'terminal', 'editor', 'code'],
+      group: '操作',
+      run: () => {
+        window.location.assign('/workbench.html');
+      }
+    },
+    {
+      id: 'classic',
+      label: '打开经典工作台',
+      keywords: ['classic', 'legacy', 'old'],
+      group: '操作',
+      run: () => {
+        window.location.assign('/classic/');
+      }
+    }
+  ];
+
   function closeNewRun() {
     setNewRunOpen(false);
     clearCreateError();
+  }
+
+  function openRemoveRun() {
+    if (!selectedRun || removeRunBusy) return;
+    setRemoveRunError('');
+    setRemoveRunTargetId(selectedRun.id);
+    setRemoveRunOpen(true);
+  }
+
+  function closeRemoveRun() {
+    if (removeRunBusy) return;
+    setRemoveRunOpen(false);
+    setRemoveRunTargetId('');
+    setRemoveRunError('');
+  }
+
+  async function handleRemoveRun() {
+    if (!removeRunTargetId || removeRunBusy || removeRunActive) return;
+    setRemoveRunError('');
+    try {
+      await removeRun(removeRunTargetId);
+      setRemoveRunOpen(false);
+      setRemoveRunTargetId('');
+    } catch (err) {
+      const detail = errorMessage(err).trim();
+      setRemoveRunError(detail ? `移除运行失败：${detail}` : '移除运行失败，请重试');
+    }
   }
 
   async function handleCreate(input: CreateRunInput) {
@@ -189,12 +448,15 @@ export default function App() {
           loading={loadingTranscript}
           onToggleSidebar={() => setSidebarOpen((open) => !open)}
           onNewRun={openNewRun}
-          onRefresh={() => {
-            void refreshAll().finally(() => schedulerRef.current?.notify());
-          }}
+          onRefresh={manualRefresh}
           onOpenMailbox={() => setMailboxOpen(true)}
           onOpenRemote={() => setRemoteOpen(true)}
           onOpenInspector={() => setInspectorOpen(true)}
+          onOpenNeedsYou={() => setNeedsYouOpen(true)}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onOpenHealth={openHealth}
+          onRemoveRun={selectedRun ? openRemoveRun : undefined}
+          needsYouCount={needsYouCount}
           unreadCount={unreadCount}
           pauseBusy={switchingPause && pausingRunId === selectedRun?.id}
           onTogglePause={
@@ -287,6 +549,41 @@ export default function App() {
         }}
         onClose={() => setMailboxOpen(false)}
         onReply={handleMailboxReply}
+      />
+      <NeedsYouInbox
+        open={needsYouOpen}
+        transcript={transcript}
+        onResolveGate={resolveGate}
+        onClose={() => setNeedsYouOpen(false)}
+      />
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        runs={runs}
+        selectedRunId={selectedRunId}
+        onSelectRun={async (runId) => {
+          setComposerPrefill(null);
+          setSidebarOpen(false);
+          await selectRun(runId);
+        }}
+        actions={commandActions}
+      />
+      <RemoveRunDialog
+        open={removeRunOpen && Boolean(removeRunTarget)}
+        run={removeRunTarget}
+        active={removeRunActive}
+        busy={removeRunBusy}
+        error={removeRunError}
+        onConfirm={handleRemoveRun}
+        onClose={closeRemoveRun}
+      />
+      <HealthPanel
+        open={healthOpen}
+        loading={healthLoading}
+        error={healthError}
+        report={healthReport}
+        onRefresh={loadHealth}
+        onClose={closeHealth}
       />
     </div>
   );

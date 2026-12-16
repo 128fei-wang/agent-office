@@ -1,0 +1,694 @@
+/**
+ * Needs You 收件箱弹窗。
+ *
+ * 上层接入：在 Header/工具栏中维护 `open` 状态，传入当前 `transcript` 与
+ * store 的 `resolveGate`。外部提交状态可通过 `busyGateId` / `error` 传入。
+ * 组件不会自行从 transcript 移除 Gate：resolve 成功后只清空该条草稿并锁定
+ * 为“等待状态刷新”，由上层刷新 transcript 后自然收敛。
+ */
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import type { Dispatch, Gate, Task, Transcript, Worker } from '../../api/types';
+import { errorMessage, formatTime, statusLabel } from '../../utils/format';
+import { Modal } from '../modal/Modal';
+import { failedStageLabel, redactSensitiveText } from '../stream/workerDetails';
+import { collectAttention, countAttention, findLinkedOpenGate } from './attention';
+import './needsyou.css';
+
+const MAX_ANSWER_LENGTH = 4000;
+const REJECT_RESOLUTION = '拒绝';
+
+type GateKind = 'question' | 'approval' | 'push';
+
+const GATE_KIND_LABELS: Record<GateKind, string> = {
+  question: '提问',
+  approval: '审批',
+  push: '推送确认'
+};
+
+interface LocalGateError {
+  gateId: string;
+  message: string;
+}
+
+interface WorkerTime {
+  iso: string;
+  label: string;
+}
+
+export interface NeedsYouInboxProps {
+  open: boolean;
+  transcript: Transcript | null;
+  busyGateId?: string;
+  error?: string;
+  onResolveGate: (gateId: string, resolution: string) => Promise<void> | void;
+  onClose: () => void;
+}
+
+function normalizeGateKind(kind: unknown): GateKind {
+  if (kind === 'approval' || kind === 'push') return kind;
+  return 'question';
+}
+
+function normalizeOptions(options: unknown): string[] {
+  if (!Array.isArray(options)) return [];
+  return Array.from(
+    new Set(
+      options
+        .map((option) => String(option ?? '').trim())
+        .filter(Boolean)
+        .filter((option) => option !== REJECT_RESOLUTION)
+    )
+  );
+}
+
+function gateAgentName(gate: Gate): string {
+  return String(gate.agentName ?? '').trim() || '未知 Worker';
+}
+
+function gateQuestion(gate: Gate): string {
+  return String(gate.question ?? '').trim() || '（无说明）';
+}
+
+function workerAgentName(worker: Worker | Dispatch): string {
+  return String(worker.agentName ?? '').trim() || '未知 Worker';
+}
+
+function firstText(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return '';
+}
+
+function taskTitleFor(worker: Worker | Dispatch, taskById: Map<string, Task>): string {
+  const taskId = String(worker.taskId ?? '').trim();
+  const task = taskId ? taskById.get(taskId) : undefined;
+  const title = firstText(task?.title);
+  if (title) return title;
+  return taskId ? `任务 ${taskId}` : '未关联任务';
+}
+
+function workerWaitReason(worker: Worker, linkedGate?: Gate): string {
+  const observationReason = firstText(worker.observation?.reason);
+  const reason =
+    observationReason || firstText(linkedGate?.question) || 'Worker 正在等待人工处理。';
+  return redactSensitiveText(reason).trim();
+}
+
+function failureSummary(worker: Dispatch): string {
+  const raw = firstText(worker.error, worker.workerSummary, worker.summary);
+  if (!raw) return '未提供错误摘要';
+  return redactSensitiveText(raw).trim() || '未提供错误摘要';
+}
+
+function workerTime(worker: Dispatch, preferEnded = false): WorkerTime | null {
+  const candidates = preferEnded
+    ? [worker.endedAt, worker.startedAt]
+    : [worker.startedAt, worker.endedAt];
+  for (const candidate of candidates) {
+    const iso = firstText(candidate);
+    if (!iso) continue;
+    return {
+      iso,
+      label: `${preferEnded ? '结束于' : '开始于'} ${formatTime(iso)}`
+    };
+  }
+  return null;
+}
+
+function pruneDrafts(
+  drafts: Record<string, string>,
+  allowedGateIds: Set<string>
+): Record<string, string> {
+  const entries = Object.entries(drafts);
+  if (!entries.some(([gateId]) => !allowedGateIds.has(gateId))) return drafts;
+  const next: Record<string, string> = {};
+  for (const [gateId, value] of entries) {
+    if (allowedGateIds.has(gateId)) next[gateId] = value;
+  }
+  return next;
+}
+
+export function NeedsYouInbox({
+  open,
+  transcript,
+  busyGateId,
+  error,
+  onResolveGate,
+  onClose
+}: NeedsYouInboxProps) {
+  const baseId = useId();
+  const titleId = `${baseId}-title`;
+  const descriptionId = `${baseId}-description`;
+  const rejectConfirmRef = useRef<HTMLButtonElement>(null);
+  const inFlightGateRef = useRef('');
+  const openGateIdsRef = useRef<Set<string>>(new Set());
+  const submittedGateIdsRef = useRef<Set<string>>(new Set());
+
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [localBusyGateId, setLocalBusyGateId] = useState('');
+  const [submittedGateIds, setSubmittedGateIds] = useState<Set<string>>(() => new Set());
+  const [pendingRejectGateId, setPendingRejectGateId] = useState('');
+  const [localError, setLocalError] = useState<LocalGateError | null>(null);
+
+  const attention = useMemo(() => collectAttention(transcript), [transcript]);
+  const openGateIds = useMemo(
+    () => new Set(attention.openGates.map((gate) => String(gate.id).trim())),
+    [attention.openGates]
+  );
+  const taskById = useMemo(() => {
+    const map = new Map<string, Task>();
+    if (!Array.isArray(transcript?.tasks)) return map;
+    for (const task of transcript.tasks) {
+      const taskId = String(task?.id ?? '').trim();
+      if (taskId) map.set(taskId, task);
+    }
+    return map;
+  }, [transcript?.tasks]);
+
+  const externalBusyGateId = String(busyGateId ?? '').trim();
+  const effectiveBusyGateId = localBusyGateId || externalBusyGateId;
+  const anyBusy = Boolean(effectiveBusyGateId);
+  const total = countAttention(attention);
+  const linkedWaitingCount = attention.waitingWorkers.filter((worker) =>
+    findLinkedOpenGate(worker, attention.openGates)
+  ).length;
+  const isEmpty =
+    attention.openGates.length === 0 &&
+    attention.waitingWorkers.length === 0 &&
+    attention.failedDispatches.length === 0;
+
+  useEffect(() => {
+    openGateIdsRef.current = openGateIds;
+    const nextSubmitted = new Set(
+      Array.from(submittedGateIdsRef.current).filter((gateId) => openGateIds.has(gateId))
+    );
+    if (nextSubmitted.size !== submittedGateIdsRef.current.size) {
+      submittedGateIdsRef.current = nextSubmitted;
+      setSubmittedGateIds(nextSubmitted);
+    }
+    setDrafts((current) => pruneDrafts(current, openGateIds));
+    setPendingRejectGateId((current) => (current && !openGateIds.has(current) ? '' : current));
+    setLocalError((current) => (current && !openGateIds.has(current.gateId) ? null : current));
+  }, [openGateIds]);
+
+  useEffect(() => {
+    if (!open) {
+      setLocalError(null);
+      setPendingRejectGateId('');
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (pendingRejectGateId) rejectConfirmRef.current?.focus();
+  }, [pendingRejectGateId]);
+
+  async function submitResolution(gate: Gate, resolution: string): Promise<void> {
+    const gateId = String(gate.id).trim();
+    const answer = resolution.trim();
+    if (
+      !gateId ||
+      !answer ||
+      inFlightGateRef.current ||
+      effectiveBusyGateId ||
+      submittedGateIdsRef.current.has(gateId)
+    ) {
+      return;
+    }
+
+    inFlightGateRef.current = gateId;
+    setLocalBusyGateId(gateId);
+    setLocalError(null);
+
+    try {
+      await onResolveGate(gateId, answer);
+      setDrafts((current) => ({ ...current, [gateId]: '' }));
+      setPendingRejectGateId((current) => (current === gateId ? '' : current));
+      if (openGateIdsRef.current.has(gateId)) {
+        submittedGateIdsRef.current = new Set(submittedGateIdsRef.current);
+        submittedGateIdsRef.current.add(gateId);
+        setSubmittedGateIds(new Set(submittedGateIdsRef.current));
+      }
+    } catch (err) {
+      const message = redactSensitiveText(errorMessage(err)).trim() || '提交失败，请重试。';
+      setLocalError({ gateId, message });
+    } finally {
+      if (inFlightGateRef.current === gateId) inFlightGateRef.current = '';
+      setLocalBusyGateId((current) => (current === gateId ? '' : current));
+    }
+  }
+
+  function gateIsBusy(gateId: string): boolean {
+    return effectiveBusyGateId === gateId;
+  }
+
+  function gateIsSubmitted(gateId: string): boolean {
+    return submittedGateIds.has(gateId);
+  }
+
+  function chooseOption(gate: Gate, option: string): void {
+    const gateId = String(gate.id).trim();
+    if (anyBusy || gateIsSubmitted(gateId) || pendingRejectGateId === gateId) return;
+    setPendingRejectGateId('');
+    setLocalError(null);
+    void submitResolution(gate, option);
+  }
+
+  function submitCustomAnswer(event: FormEvent<HTMLFormElement>, gate: Gate): void {
+    event.preventDefault();
+    const gateId = String(gate.id).trim();
+    if (anyBusy || gateIsSubmitted(gateId) || pendingRejectGateId === gateId) return;
+    const answer = String(drafts[gateId] ?? '').trim();
+    if (!answer) {
+      setLocalError({ gateId, message: '请先填写回答后再提交。' });
+      return;
+    }
+    setPendingRejectGateId('');
+    setLocalError(null);
+    void submitResolution(gate, answer);
+  }
+
+  function requestReject(gate: Gate): void {
+    const gateId = String(gate.id).trim();
+    if (anyBusy || gateIsSubmitted(gateId) || pendingRejectGateId === gateId) return;
+    setLocalError(null);
+    if (normalizeGateKind(gate.kind) === 'push') {
+      setPendingRejectGateId(gateId);
+      return;
+    }
+    setPendingRejectGateId('');
+    void submitResolution(gate, REJECT_RESOLUTION);
+  }
+
+  function confirmReject(gate: Gate): void {
+    const gateId = String(gate.id).trim();
+    if (anyBusy || gateIsSubmitted(gateId)) return;
+    setLocalError(null);
+    void submitResolution(gate, REJECT_RESOLUTION);
+  }
+
+  function cancelReject(gateId: string): void {
+    if (anyBusy) return;
+    setPendingRejectGateId((current) => (current === gateId ? '' : current));
+    setLocalError(null);
+  }
+
+  function handleDraftChange(gateId: string, value: string): void {
+    const bounded = value.slice(0, MAX_ANSWER_LENGTH);
+    setDrafts((current) => ({ ...current, [gateId]: bounded }));
+    if (localError?.gateId === gateId) setLocalError(null);
+  }
+
+  const errorGate = localError
+    ? attention.openGates.find((gate) => String(gate.id).trim() === localError.gateId)
+    : undefined;
+  const visibleError = localError
+    ? `${errorGate ? gateAgentName(errorGate) : 'Gate'}：${localError.message}`
+    : error
+      ? redactSensitiveText(error).trim()
+      : '';
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      labelledBy={titleId}
+      describedBy={descriptionId}
+      dialogClassName="ao-modal--md ao-needsyou-dialog"
+      overlayClassName="ao-needsyou-overlay"
+      testId="needsyou-modal"
+      busy={anyBusy}
+    >
+      <div className="ao-needsyou-shell">
+        <header className="ao-needsyou-head">
+          <div className="ao-needsyou-heading">
+            <h2 id={titleId}>需要你处理</h2>
+            <p id={descriptionId}>未决 Gate、等待人工的 Worker 与失败记录集中在这里。</p>
+          </div>
+          <button
+            type="button"
+            className="ao-needsyou-close"
+            aria-label="关闭需要你处理"
+            title="关闭需要你处理"
+            data-testid="needsyou-close"
+            disabled={anyBusy}
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </header>
+
+        <div className="ao-needsyou-summary" data-testid="needsyou-summary" aria-live="polite">
+          <strong data-testid="needsyou-count">共 {total} 项需要处理</strong>
+          <div className="ao-needsyou-counts">
+            <span>{attention.openGates.length} 个 Gate</span>
+            <span>{attention.waitingWorkers.length} 个等待 Worker</span>
+            <span>{attention.failedDispatches.length} 个失败</span>
+          </div>
+          {linkedWaitingCount > 0 ? (
+            <p className="ao-needsyou-count-note">
+              {linkedWaitingCount} 个等待 Worker 已关联 open Gate，汇总不重复计数。
+            </p>
+          ) : null}
+        </div>
+
+        {visibleError ? (
+          <p className="ao-needsyou-error" role="alert" data-testid="needsyou-error">
+            {visibleError}
+          </p>
+        ) : null}
+
+        <div className="ao-needsyou-body">
+          {isEmpty ? (
+            <div className="ao-needsyou-empty" data-testid="needsyou-empty">
+              <strong>目前没有需要你处理的事项</strong>
+              <p>新的 Gate、人工等待或失败记录会出现在这里。</p>
+            </div>
+          ) : (
+            <>
+              {attention.openGates.length > 0 ? (
+                <section
+                  className="ao-needsyou-section"
+                  aria-labelledby={`${baseId}-gates-heading`}
+                >
+                  <div className="ao-needsyou-section-head">
+                    <h3 id={`${baseId}-gates-heading`}>待处理 Gate</h3>
+                    <span>{attention.openGates.length} 项</span>
+                  </div>
+                  <div className="ao-needsyou-list">
+                    {attention.openGates.map((gate, index) => {
+                      const gateId = String(gate.id).trim();
+                      const kind = normalizeGateKind(gate.kind);
+                      const options = normalizeOptions(gate.options);
+                      const agentName = gateAgentName(gate);
+                      const question = gateQuestion(gate);
+                      const createdAt = firstText(gate.createdAt);
+                      const gateBusy = gateIsBusy(gateId);
+                      const gateSubmitted = gateIsSubmitted(gateId);
+                      const gateConfirmingReject =
+                        kind === 'push' && pendingRejectGateId === gateId;
+                      const formLocked = anyBusy || gateSubmitted || gateConfirmingReject;
+                      const draft = drafts[gateId] ?? '';
+                      const answerId = `${baseId}-answer-${index}`;
+                      const answerHintId = `${baseId}-answer-hint-${index}`;
+                      const rejectConfirmId = `${baseId}-reject-confirm-${index}`;
+                      const stateText = gateSubmitted
+                        ? '待刷新'
+                        : gateBusy
+                          ? '提交中…'
+                          : gateConfirmingReject
+                            ? '等待确认'
+                            : '待处理';
+
+                      return (
+                        <article
+                          key={gateId}
+                          className={`ao-needsyou-item ao-needsyou-gate-item is-kind-${kind} ${
+                            gateSubmitted ? 'is-submitted' : ''
+                          }`}
+                          data-testid="needsyou-gate-item"
+                          data-gate-id={gateId}
+                          data-gate-kind={kind}
+                          aria-busy={gateBusy ? true : undefined}
+                        >
+                          <header className="ao-needsyou-item-head">
+                            <div className="ao-needsyou-item-title">
+                              <span className={`ao-needsyou-badge is-${kind}`}>
+                                {GATE_KIND_LABELS[kind]}
+                              </span>
+                              <strong>{agentName}</strong>
+                            </div>
+                            <span
+                              className={`ao-needsyou-state ${
+                                gateSubmitted ? 'is-success' : gateBusy ? 'is-busy' : ''
+                              }`}
+                            >
+                              {stateText}
+                            </span>
+                          </header>
+
+                          <p className="ao-needsyou-question">{question}</p>
+
+                          <div className="ao-needsyou-meta">
+                            {createdAt ? (
+                              <time dateTime={createdAt}>发起于 {formatTime(createdAt)}</time>
+                            ) : null}
+                            <span>
+                              Gate <code>{gateId}</code>
+                            </span>
+                          </div>
+
+                          {kind === 'push' ? (
+                            <p className="ao-needsyou-push-note" role="note">
+                              批准不会自动执行 git push，真正 push 仍需单独确认。
+                            </p>
+                          ) : null}
+
+                          {options.length > 0 ? (
+                            <div
+                              className="ao-needsyou-options"
+                              role="group"
+                              aria-label={`${agentName} 的快捷回答`}
+                            >
+                              {options.map((option) => (
+                                <button
+                                  key={option}
+                                  type="button"
+                                  className="ao-needsyou-button is-option"
+                                  data-testid="needsyou-option"
+                                  disabled={formLocked}
+                                  onClick={() => chooseOption(gate, option)}
+                                >
+                                  {option}
+                                </button>
+                              ))}
+                            </div>
+                          ) : null}
+
+                          <form
+                            className="ao-needsyou-answer"
+                            onSubmit={(event) => submitCustomAnswer(event, gate)}
+                          >
+                            <label htmlFor={answerId} className="ao-needsyou-label">
+                              文本回答
+                            </label>
+                            <textarea
+                              id={answerId}
+                              className="ao-needsyou-textarea"
+                              data-testid="needsyou-answer-input"
+                              value={draft}
+                              maxLength={MAX_ANSWER_LENGTH}
+                              rows={3}
+                              placeholder="输入回答或决定…"
+                              disabled={formLocked}
+                              aria-describedby={answerHintId}
+                              onChange={(event) => handleDraftChange(gateId, event.target.value)}
+                            />
+                            <div className="ao-needsyou-answer-foot">
+                              <span id={answerHintId} className="ao-needsyou-answer-hint">
+                                最多 4000 字 · {draft.length}/4000
+                              </span>
+                              <button
+                                type="submit"
+                                className="ao-needsyou-button is-primary"
+                                data-testid="needsyou-resolve"
+                                disabled={formLocked}
+                                aria-busy={gateBusy ? true : undefined}
+                              >
+                                {gateSubmitted ? '已提交' : gateBusy ? '提交中…' : '提交回答'}
+                              </button>
+                            </div>
+                          </form>
+
+                          <div className="ao-needsyou-actions">
+                            <button
+                              type="button"
+                              className="ao-needsyou-button is-reject"
+                              data-testid="needsyou-reject"
+                              disabled={formLocked}
+                              aria-busy={gateBusy ? true : undefined}
+                              aria-expanded={kind === 'push' ? gateConfirmingReject : undefined}
+                              aria-controls={gateConfirmingReject ? rejectConfirmId : undefined}
+                              onClick={() => requestReject(gate)}
+                            >
+                              拒绝
+                            </button>
+                          </div>
+
+                          {gateConfirmingReject ? (
+                            <div
+                              id={rejectConfirmId}
+                              className="ao-needsyou-confirm"
+                              role="group"
+                              aria-label="确认拒绝 Gate"
+                            >
+                              <p>
+                                <strong>再次确认拒绝？</strong>
+                              </p>
+                              <p>此操作只记录 Gate 决定，不会自动执行 git push。</p>
+                              <div className="ao-needsyou-confirm-actions">
+                                <button
+                                  type="button"
+                                  className="ao-needsyou-button"
+                                  disabled={gateBusy}
+                                  onClick={() => cancelReject(gateId)}
+                                >
+                                  取消
+                                </button>
+                                <button
+                                  ref={rejectConfirmRef}
+                                  type="button"
+                                  className="ao-needsyou-button is-danger-solid"
+                                  data-testid="needsyou-reject-confirm"
+                                  disabled={gateBusy}
+                                  aria-busy={gateBusy ? true : undefined}
+                                  onClick={() => confirmReject(gate)}
+                                >
+                                  {gateBusy ? '提交中…' : '确认拒绝'}
+                                </button>
+                              </div>
+                            </div>
+                          ) : null}
+
+                          {gateBusy && !gateSubmitted ? (
+                            <p className="ao-needsyou-feedback is-busy" role="status">
+                              正在提交决定…
+                            </p>
+                          ) : null}
+                          {gateSubmitted ? (
+                            <p className="ao-needsyou-feedback is-success" role="status">
+                              决定已提交，等待状态刷新。
+                            </p>
+                          ) : null}
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              ) : null}
+
+              {attention.waitingWorkers.length > 0 ? (
+                <section
+                  className="ao-needsyou-section"
+                  aria-labelledby={`${baseId}-workers-heading`}
+                >
+                  <div className="ao-needsyou-section-head">
+                    <h3 id={`${baseId}-workers-heading`}>等待中的 Worker</h3>
+                    <span>{attention.waitingWorkers.length} 个</span>
+                  </div>
+                  <div className="ao-needsyou-list">
+                    {attention.waitingWorkers.map((worker) => {
+                      const workerId = String(worker.id).trim();
+                      const linkedGate = findLinkedOpenGate(worker, attention.openGates);
+                      const reason = workerWaitReason(worker, linkedGate);
+                      const startedAt = workerTime(worker);
+                      return (
+                        <article
+                          key={workerId}
+                          className="ao-needsyou-item ao-needsyou-worker-item"
+                          data-testid="needsyou-worker-item"
+                          data-worker-id={workerId}
+                        >
+                          <header className="ao-needsyou-item-head">
+                            <div className="ao-needsyou-item-title">
+                              <span className="ao-needsyou-badge is-waiting">等待人工</span>
+                              <strong>{workerAgentName(worker)}</strong>
+                            </div>
+                            <span className="ao-needsyou-state">{statusLabel(worker.status)}</span>
+                          </header>
+                          <dl className="ao-needsyou-facts">
+                            <div>
+                              <dt>任务</dt>
+                              <dd>{taskTitleFor(worker, taskById)}</dd>
+                            </div>
+                            <div>
+                              <dt>等待原因</dt>
+                              <dd>{reason}</dd>
+                            </div>
+                            {linkedGate ? (
+                              <div>
+                                <dt>关联 Gate</dt>
+                                <dd>
+                                  <code>{String(linkedGate.id).trim()}</code> ·{' '}
+                                  {GATE_KIND_LABELS[normalizeGateKind(linkedGate.kind)]}
+                                </dd>
+                              </div>
+                            ) : null}
+                          </dl>
+                          <div className="ao-needsyou-meta">
+                            <span>
+                              Worker <code>{workerId}</code>
+                            </span>
+                            {startedAt ? (
+                              <time dateTime={startedAt.iso}>{startedAt.label}</time>
+                            ) : null}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              ) : null}
+
+              {attention.failedDispatches.length > 0 ? (
+                <section
+                  className="ao-needsyou-section"
+                  aria-labelledby={`${baseId}-failures-heading`}
+                >
+                  <div className="ao-needsyou-section-head">
+                    <h3 id={`${baseId}-failures-heading`}>失败的 Worker</h3>
+                    <span>{attention.failedDispatches.length} 个</span>
+                  </div>
+                  <div className="ao-needsyou-list">
+                    {attention.failedDispatches.map((worker) => {
+                      const workerId = String(worker.id).trim();
+                      const stage = firstText(worker.failedStage);
+                      const summary = failureSummary(worker);
+                      const endedAt = workerTime(worker, true);
+                      return (
+                        <article
+                          key={workerId}
+                          className="ao-needsyou-item ao-needsyou-failure-item"
+                          data-testid="needsyou-failure-item"
+                          data-worker-id={workerId}
+                        >
+                          <header className="ao-needsyou-item-head">
+                            <div className="ao-needsyou-item-title">
+                              <span className="ao-needsyou-badge is-danger">失败</span>
+                              <strong>{workerAgentName(worker)}</strong>
+                            </div>
+                            <span className="ao-needsyou-state is-danger">
+                              {stage
+                                ? `失败阶段：${failedStageLabel(stage)}`
+                                : statusLabel(worker.status)}
+                            </span>
+                          </header>
+                          <dl className="ao-needsyou-facts">
+                            <div>
+                              <dt>任务</dt>
+                              <dd>{taskTitleFor(worker, taskById)}</dd>
+                            </div>
+                          </dl>
+                          <div className="ao-needsyou-failure-summary">
+                            <span className="ao-needsyou-summary-label">错误摘要</span>
+                            <p>{summary}</p>
+                          </div>
+                          <div className="ao-needsyou-meta">
+                            <span>
+                              Worker <code>{workerId}</code>
+                            </span>
+                            {endedAt ? <time dateTime={endedAt.iso}>{endedAt.label}</time> : null}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              ) : null}
+            </>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}

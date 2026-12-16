@@ -9,6 +9,7 @@ export interface PushConfirmProps {
   codeRunId: string;
   branch?: string;
   onClose: () => void;
+  onPushed?: () => void;
 }
 
 interface PushReceipt {
@@ -27,15 +28,17 @@ function asText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-export function PushConfirm({ open, codeRunId, branch = '', onClose }: PushConfirmProps) {
+export function PushConfirm({ open, codeRunId, branch = '', onClose, onPushed }: PushConfirmProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [receipt, setReceipt] = useState<PushReceipt | null>(null);
   const busyRef = useRef(false);
   const requestTokenRef = useRef(0);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
+  const onPushedRef = useRef(onPushed);
   const titleId = 'ao-push-confirm-title';
   const warningId = 'ao-push-confirm-warning';
+  onPushedRef.current = onPushed;
 
   useEffect(() => {
     requestTokenRef.current += 1;
@@ -84,6 +87,7 @@ export function PushConfirm({ open, codeRunId, branch = '', onClose }: PushConfi
         pushedAt,
         output: asText(payload.output)
       });
+      onPushedRef.current?.();
     } catch (err) {
       if (token !== requestTokenRef.current) return;
       setError(errorMessage(err));

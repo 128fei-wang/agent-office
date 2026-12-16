@@ -7,14 +7,40 @@ export const STATUS_LABEL: Record<string, string> = {
   done: '已完成',
   failed: '失败',
   queued: '排队中',
+  delivering: '投递中',
+  delivered: '已投递',
   starting: '启动中',
   dispatched: '已派发',
   review: '待验收',
   completed: '已完成',
   stopped: '已停止',
-  pending: '待办',
+  superseded: '已被取代',
+  pending: '等待中',
   blocked: '已阻塞',
-  racing: '对比中'
+  racing: '对比中',
+  cancelled: '已取消',
+  canceled: '已取消',
+  open: '待处理',
+  resolved: '已解决',
+  met: '已满足',
+  max_reached: '已达上限',
+  idle: '空闲',
+  waiting: '等待中',
+  waiting_input: '等待输入',
+  waiting_approval: '等待审批',
+  approved: '已批准',
+  rejected: '已拒绝',
+  revoked: '已撤销',
+  expired: '已过期',
+  timeout: '已超时',
+  not_configured: '未配置',
+  succeeded: '成功',
+  reused: '已复用',
+  skipped: '已跳过',
+  passed: '已通过',
+  online: '在线',
+  offline: '离线',
+  unauthorized: '未授权'
 };
 
 export const COORDINATOR_STATUS_LABEL: Record<string, string> = {
@@ -39,14 +65,16 @@ export const PERMISSION_HINTS: Record<string, string> = {
   full: '放宽沙箱与限制，请确认任务范围。'
 };
 
-export function statusLabel(status?: string): string {
-  if (!status) return '未知';
-  return STATUS_LABEL[status] || status;
+export function statusLabel(status?: string | null): string {
+  const raw = typeof status === 'string' ? status.trim() : '';
+  if (!raw) return '未知';
+  return STATUS_LABEL[raw.toLowerCase()] || raw;
 }
 
-export function coordinatorStatusLabel(status?: string): string {
-  if (!status) return '待命';
-  return COORDINATOR_STATUS_LABEL[status] || status;
+export function coordinatorStatusLabel(status?: string | null): string {
+  const raw = typeof status === 'string' ? status.trim() : '';
+  if (!raw) return '待命';
+  return COORDINATOR_STATUS_LABEL[raw.toLowerCase()] || raw;
 }
 
 export function normalizePermissionMode(mode?: string): PermissionMode {

@@ -405,6 +405,10 @@ describe('ChildThreadPanel', () => {
     expect(alert).toHaveTextContent('cascade_stop_unknown');
     expect(alert).toHaveTextContent('parent stopped but helper cascade could not be verified');
     expect(alert).toHaveTextContent('child-helper');
+    const failedChildStatus = alert.querySelector('[data-status="running"]');
+    expect(failedChildStatus).toHaveTextContent('状态 运行中');
+    expect(failedChildStatus).toHaveAttribute('title', 'running');
+    expect(failedChildStatus).not.toHaveTextContent('running');
     expect(alert).toHaveTextContent('stop_unknown');
     expect(alert).toHaveTextContent('could not prove worker stopped');
     expect(screen.getByTestId('stop-error-proof')).toHaveAttribute('data-confirmed', 'true');

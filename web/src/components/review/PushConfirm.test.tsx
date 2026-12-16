@@ -53,7 +53,16 @@ describe('PushConfirm', () => {
   it('只有点击确认推送才调用 confirm:true，处理中防重复并展示 pushConfirmedAt', async () => {
     const pending = deferred<Record<string, unknown>>();
     vi.mocked(api.pushRun).mockReturnValueOnce(pending.promise);
-    render(<PushConfirm open codeRunId="cr-1" branch="feature/push-review" onClose={vi.fn()} />);
+    const onPushed = vi.fn();
+    render(
+      <PushConfirm
+        open
+        codeRunId="cr-1"
+        branch="feature/push-review"
+        onClose={vi.fn()}
+        onPushed={onPushed}
+      />
+    );
 
     expect(api.pushRun).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '确认推送' }));
@@ -82,6 +91,7 @@ describe('PushConfirm', () => {
         'pushConfirmedAt：2026-12-16T01:02:03Z'
       );
     });
+    expect(onPushed).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: '已推送' })).toBeDisabled();
   });
 
@@ -91,7 +101,16 @@ describe('PushConfirm', () => {
       { code: 'push_confirmation_required', status: 409 }
     );
     vi.mocked(api.pushRun).mockRejectedValueOnce(error);
-    render(<PushConfirm open codeRunId="cr-1" branch="feature/push-review" onClose={vi.fn()} />);
+    const onPushed = vi.fn();
+    render(
+      <PushConfirm
+        open
+        codeRunId="cr-1"
+        branch="feature/push-review"
+        onClose={vi.fn()}
+        onPushed={onPushed}
+      />
+    );
 
     fireEvent.click(screen.getByRole('button', { name: '确认推送' }));
 
@@ -99,6 +118,7 @@ describe('PushConfirm', () => {
     expect(alert).toHaveTextContent(
       'push_confirmation_required (409)：push requires explicit confirmation'
     );
+    expect(onPushed).not.toHaveBeenCalled();
     expect(screen.queryByTestId('push-success')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '确认推送' })).not.toBeDisabled();
   });

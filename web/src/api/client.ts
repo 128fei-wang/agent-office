@@ -1,18 +1,25 @@
 import type {
   AgentOption,
+  CheckpointsResponse,
   CommitEntry,
+  CreateCheckpointResponse,
+  DeleteCheckpointResponse,
   DiffResponse,
   FilePreview,
   FileTree,
   Gate,
+  GoalResponse,
   HistoryResponse,
   MailboxResponse,
   MessagePriority,
   ProviderInfo,
   RemoteDevice,
   RemoteHost,
+  RemoveRunResult,
+  RestoreCheckpointResponse,
   ReviewComment,
   RunSummary,
+  SetRunGoalPayload,
   Transcript,
   Workspace
 } from './types';
@@ -125,6 +132,10 @@ export interface SendMessagePayload {
 
 export const api = {
   listRuns: () => request<{ runs: RunSummary[] }>('/orchestration/runs'),
+  removeRun: (runId: string) =>
+    request<RemoveRunResult>(`/orchestration/runs/${encodeURIComponent(runId)}`, {
+      method: 'DELETE'
+    }),
   getTranscript: (runId: string) =>
     request<Transcript>(`/orchestration/runs/${encodeURIComponent(runId)}/transcript?light=1`),
   getRunSnapshot: (runId: string) =>
@@ -266,6 +277,46 @@ export const api = {
       body: {}
     }),
   getCurrentRun: () => request<{ run?: RunSummary }>('/orchestration/runs/current'),
+  getRunGoal: (runId: string) =>
+    request<GoalResponse>(`/orchestration/runs/${encodeURIComponent(runId)}/goal`),
+  setRunGoal: (runId: string, body: SetRunGoalPayload) =>
+    request<GoalResponse>(`/orchestration/runs/${encodeURIComponent(runId)}/goal`, {
+      method: 'POST',
+      body
+    }),
+  pauseRunGoal: (runId: string, paused: boolean) =>
+    request<GoalResponse>(`/orchestration/runs/${encodeURIComponent(runId)}/goal/pause`, {
+      method: 'POST',
+      body: { paused }
+    }),
+  clearRunGoal: (runId: string) =>
+    request<GoalResponse>(`/orchestration/runs/${encodeURIComponent(runId)}/goal`, {
+      method: 'DELETE'
+    }),
+  listCheckpoints: (runId: string) =>
+    request<CheckpointsResponse>(`/orchestration/runs/${encodeURIComponent(runId)}/checkpoints`),
+  createCheckpoint: (runId: string, label?: string) => {
+    const body: { label?: string } = {};
+    if (label !== undefined) body.label = label;
+    return request<CreateCheckpointResponse>(
+      `/orchestration/runs/${encodeURIComponent(runId)}/checkpoints`,
+      { method: 'POST', body }
+    );
+  },
+  restoreCheckpoint: (runId: string, checkpointId: string) =>
+    request<RestoreCheckpointResponse>(
+      `/orchestration/runs/${encodeURIComponent(runId)}/checkpoints/${encodeURIComponent(
+        checkpointId
+      )}/restore`,
+      { method: 'POST', body: {} }
+    ),
+  deleteCheckpoint: (runId: string, checkpointId: string) =>
+    request<DeleteCheckpointResponse>(
+      `/orchestration/runs/${encodeURIComponent(runId)}/checkpoints/${encodeURIComponent(
+        checkpointId
+      )}`,
+      { method: 'DELETE' }
+    ),
   getRemoteConfig: () =>
     request<{
       ok?: boolean;
@@ -301,5 +352,24 @@ export const api = {
     request<{ ok?: boolean; projectId?: string; setups?: Array<Record<string, unknown>> }>(
       `/projects/${encodeURIComponent(projectId)}/setups`,
       { timeoutMs: 12000 }
-    )
+    ),
+  getCodeRunDetail: (codeRunId: string) =>
+    request<{ run: import('./types').CodeRunDetail }>(
+      `/code/runs/${encodeURIComponent(codeRunId)}`
+    ),
+  commitRun: (codeRunId: string) =>
+    request<import('./types').CommitRunResult>(
+      `/code/runs/${encodeURIComponent(codeRunId)}/commit`,
+      { method: 'POST', body: {}, timeoutMs: 60000 }
+    ),
+  createPr: (codeRunId: string, payload: import('./types').CreatePrPayload) =>
+    request<import('./types').CreatePrResult>(`/code/runs/${encodeURIComponent(codeRunId)}/pr`, {
+      method: 'POST',
+      body: payload,
+      timeoutMs: 120000
+    }),
+  getDataHealth: () =>
+    request<{ ok?: boolean; report?: unknown; [key: string]: unknown }>('/data/health', {
+      timeoutMs: 45000
+    })
 };

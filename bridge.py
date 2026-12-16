@@ -17,6 +17,7 @@ import fnmatch
 import hashlib
 import hmac
 import json
+import math
 import mimetypes
 import os
 import re
@@ -48,6 +49,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import handoff
+import run_stream
 try:
     import updater
 except Exception:  # keep the bridge usable if the updater module is missing
@@ -86,6 +88,10 @@ try:
     import log_events
 except Exception:  # older installs may not have the parser module
     log_events = None
+try:
+    import health_check
+except Exception:  # data health checks are optional on older installations
+    health_check = None
 try:
     import agent_sessions
 except Exception:  # persistent agent sessions are optional on older installs
@@ -127,6 +133,10 @@ try:
     import orchestration as orchestration_module
 except Exception:  # Orchestration is optional on older installations
     orchestration_module = None
+try:
+    import checkpoints as checkpoints_module
+except Exception:  # Run checkpoints are optional on older installations
+    checkpoints_module = None
 try:
     import session_host as session_host_module
 except Exception:  # Standalone process host is optional on older installations
@@ -308,6 +318,16 @@ if orchestration_module:
             STATE_DIR / "orchestration.json")
     except Exception as exc:
         print("Orchestration disabled: " + str(exc)[:300], file=sys.stderr)
+CHECKPOINTS = None
+if checkpoints_module and ORCHESTRATION:
+    try:
+        CHECKPOINTS = checkpoints_module.CheckpointStore(
+            STATE_DIR,
+            orchestration=ORCHESTRATION,
+            code_workspaces=CODE_WORKSPACES,
+        )
+    except Exception as exc:
+        print("Checkpoints disabled: " + str(exc)[:300], file=sys.stderr)
 HOSTS = None
 if remote_hosts_module:
     try:
@@ -7855,6 +7875,149 @@ def _transcript_source_fingerprint(run_id):
     )
 
 
+def _run_stream_file_signature(path, include_mtime=True):
+    try:
+        return _transcript_file_signature(
+            path, include_mtime=include_mtime)
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def _run_stream_orchestration_state(run_id):
+    """收集指定 run 的轻量摘要，只在短临界区内持有 orchestration 锁。"""
+    if not ORCHESTRATION:
+        return None
+    lock = getattr(ORCHESTRATION, "lock", None)
+    data = getattr(ORCHESTRATION, "data", None)
+
+    def collect():
+        source = data if isinstance(data, dict) else {}
+        run = next(
+            (row for row in source.get("runs") or []
+             if isinstance(row, dict) and row.get("id") == run_id),
+            None,
+        )
+        if not isinstance(run, dict):
+            return None
+
+        def row_digests(key, limit=None):
+            rows = [
+                row for row in source.get(key) or []
+                if isinstance(row, dict) and row.get("runId") == run_id
+            ]
+            if limit:
+                rows = rows[-limit:]
+            return tuple(run_stream.state_signature(row) for row in rows)
+
+        dispatch_rows = [
+            row for row in source.get("dispatches") or []
+            if isinstance(row, dict) and row.get("runId") == run_id
+        ]
+        code_run_ids = tuple(sorted({
+            str(row.get("codeRunId") or "")
+            for row in dispatch_rows
+            if row.get("codeRunId")
+        }))
+        # 完整 run 摘要覆盖状态、messageQueue、coordinatorEvents、
+        # coordinatorRequests 等该 run 的可观察字段，但只保留哈希。
+        return {
+            "run": run_stream.state_signature(run),
+            "tasks": row_digests("tasks"),
+            "dispatches": tuple(
+                run_stream.state_signature(row)
+                for row in dispatch_rows),
+            "messages": row_digests("messages", limit=200),
+            "gates": row_digests("gates"),
+            "handoffs": row_digests("handoffs"),
+            "codeRunIds": code_run_ids,
+        }
+
+    return _with_optional_lock(lock, collect)
+
+
+def _run_stream_code_workspace_state(code_run_ids):
+    if not CODE_WORKSPACES or not code_run_ids:
+        return (), ()
+    wanted = {str(item) for item in code_run_ids if item}
+    if not wanted:
+        return (), ()
+    lock = getattr(CODE_WORKSPACES, "lock", None)
+    data = getattr(CODE_WORKSPACES, "data", None)
+
+    def collect():
+        source = data if isinstance(data, dict) else {}
+        rows = []
+        log_files = []
+        for row in source.get("runs") or []:
+            if not isinstance(row, dict):
+                continue
+            code_run_id = str(row.get("id") or "")
+            if code_run_id not in wanted:
+                continue
+            rows.append((
+                code_run_id, run_stream.state_signature(row)))
+            for key in ("agentLog", "setupLog", "readinessLog"):
+                path = str(row.get(key) or "")
+                if path:
+                    log_files.append((code_run_id, key, path))
+        rows.sort()
+        log_files.sort()
+        return tuple(rows), tuple(log_files)
+
+    return _with_optional_lock(lock, collect)
+
+
+def _run_stream_run_exists(run_id):
+    if not ORCHESTRATION:
+        return False
+    lock = getattr(ORCHESTRATION, "lock", None)
+
+    def check():
+        return bool(ORCHESTRATION._run(run_id))
+
+    return _with_optional_lock(lock, check)
+
+
+def _run_stream_source_signature(run_id):
+    """为单条 run 事件流生成轻量变化指纹。
+
+    参考 transcript cache 的源指纹：复用文件 stat 与数据库 WAL/shared-memory
+    规则，但 orchestration/code workspace 仅摘要当前 run 相关行，避免其他 run
+    的普通写入造成无谓刷新；不渲染 transcript，也不在流循环中持锁。
+    """
+    orchestration_state = _run_stream_orchestration_state(run_id)
+    if orchestration_state is None:
+        return None
+    code_run_ids = orchestration_state.get("codeRunIds") or ()
+    code_state, log_files = _run_stream_code_workspace_state(code_run_ids)
+    state_dir = Path(STATE_DIR)
+    coord_dir = state_dir / "orchestration-coordinator"
+    db_path = (agentdb.default_db_path(STATE_DIR)
+               if agentdb else state_dir / "agent-office.db")
+    # 与 transcript cache 相同：SQLite 每次读连接都会碰 -shm 的 mtime，只跟踪
+    # 主库、WAL 与 journal 的 mtime，以及 -shm 的大小/inode。
+    db_files = tuple(
+        (suffix, _run_stream_file_signature(
+            str(db_path) + suffix,
+            include_mtime=(suffix != "-shm")))
+        for suffix in ("", "-wal", "-shm", "-journal")
+    )
+    log_signatures = tuple(
+        (code_run_id, kind, path, _run_stream_file_signature(path))
+        for code_run_id, kind, path in log_files
+    )
+    return run_stream.state_signature({
+        "orchestration": orchestration_state,
+        "codeWorkspace": code_state,
+        "coordinatorLog": _run_stream_file_signature(
+            coord_dir / (run_id + ".log")),
+        "coordinatorThread": _run_stream_file_signature(
+            coord_dir / (run_id + "-thread.md")),
+        "workspaceLogs": log_signatures,
+        "database": db_files,
+    })
+
+
 def _transcript_probe_signature(probe, kind):
     probe = probe if isinstance(probe, dict) else {}
     if kind == "pid":
@@ -8290,6 +8453,35 @@ _COORDINATOR_INTERRUPTED = set()
 _COORDINATOR_OUTPUT_LIMIT = 600000
 _COORDINATOR_SESSION_WAIT_SECONDS = 0.5
 _COORDINATOR_SESSION_IDLE_EXIT_SECONDS = 5.0
+_GOAL_VERIFY_DEFAULT_TIMEOUT = 120.0
+_GOAL_VERIFY_MIN_TIMEOUT = 1.0
+_GOAL_VERIFY_MAX_TIMEOUT = 600.0
+_GOAL_VERIFY_READ_LIMIT = 65536
+_GOAL_VERIFY_OUTPUT_LIMIT = 8000
+_GOAL_ENV_SECRET_MARKERS = (
+    "TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY",
+    "PRIVATE_KEY", "ACCESS_KEY", "CREDENTIAL", "AUTHORIZATION",
+)
+_GOAL_SECRET_PATTERNS = (
+    (
+        re.compile(r"(?i)\b(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}\b"),
+        "[redacted]",
+    ),
+    (
+        re.compile(
+            r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|"
+            r"xox[baprs]-[A-Za-z0-9-]{10,})\b"),
+        "[redacted]",
+    ),
+    (
+        re.compile(
+            r"(?i)\b((?:api[_-]?key|access[_-]?token|auth[_-]?token|"
+            r"secret|password)\s*[:=]\s*)[^\s,;]+"),
+        None,
+    ),
+)
+_COORDINATOR_GOAL_LOCK = threading.Lock()
+_COORDINATOR_GOAL_ACTIVE = set()
 
 
 def _coordinator_timeout_from_env():
@@ -8318,6 +8510,307 @@ def _coordinator_idle_exit_from_env():
 
 _COORDINATOR_TIMEOUT = _coordinator_timeout_from_env()
 _COORDINATOR_SESSION_IDLE_EXIT_SECONDS = _coordinator_idle_exit_from_env()
+
+
+def _goal_verify_timeout_from_env():
+    raw = str(os.environ.get("AO_GOAL_VERIFY_TIMEOUT") or "").strip()
+    if not raw:
+        return _GOAL_VERIFY_DEFAULT_TIMEOUT
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return _GOAL_VERIFY_DEFAULT_TIMEOUT
+    if not math.isfinite(value):
+        return _GOAL_VERIFY_DEFAULT_TIMEOUT
+    return max(
+        _GOAL_VERIFY_MIN_TIMEOUT,
+        min(_GOAL_VERIFY_MAX_TIMEOUT, value),
+    )
+
+
+def _goal_redaction_secret_values(run_id):
+    values = []
+    try:
+        values.extend(_orchestration_secret_values(run_id))
+    except Exception:
+        pass
+    for name, raw in os.environ.items():
+        upper = str(name or "").upper()
+        value = str(raw or "")
+        if len(value) < 8 or len(value) > 4096:
+            continue
+        if any(marker in upper for marker in _GOAL_ENV_SECRET_MARKERS):
+            values.append(value)
+    return [value for value in dict.fromkeys(values) if value]
+
+
+def _redact_goal_text(value, run_id):
+    text = str(value or "")
+    text = _redact_secrets(
+        text, _goal_redaction_secret_values(run_id))
+    for pattern, replacement in _GOAL_SECRET_PATTERNS:
+        if replacement is None:
+            text = pattern.sub(
+                lambda match: match.group(1) + "[redacted]", text)
+        else:
+            text = pattern.sub(replacement, text)
+    return text
+
+
+def _tail_utf8_text(value, limit):
+    raw = str(value or "").encode("utf-8")
+    if len(raw) <= limit:
+        return str(value or "")
+    return raw[-limit:].decode("utf-8", "ignore")
+
+
+def _coordinator_goal_marker(text):
+    for line in str(text or "").splitlines():
+        if line.strip().upper() == "GOAL_MET":
+            return True
+    return False
+
+
+def _goal_verify_cwd(run):
+    run = run if isinstance(run, dict) else {}
+    for key in ("coordinatorWorktree", "worktree"):
+        candidate = _text(run.get(key), 1000)
+        if candidate and Path(candidate).is_dir():
+            return candidate, ""
+    if not CODE_WORKSPACES:
+        return "", "Code Workspace 不可用，无法读取工作目录"
+    try:
+        workspace = CODE_WORKSPACES.get_workspace(
+            run.get("workspaceId") or "")
+    except Exception as exc:
+        return "", "读取 workspace 失败：" + str(exc)[:300]
+    path = _text((workspace or {}).get("path"), 1000)
+    if not path:
+        return "", "未找到 workspace 路径"
+    if not Path(path).is_dir():
+        return "", "workspace 路径不存在或不可用"
+    return path, ""
+
+
+def _run_goal_verify_command(command, cwd, run_id, timeout):
+    try:
+        proc = subprocess.Popen(
+            ["/bin/sh", "-c", command],
+            cwd=str(cwd),
+            env=os.environ.copy(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    except Exception as exc:
+        summary = _redact_goal_text(
+            "验证命令启动失败：" + str(exc)[:500], run_id)
+        return {
+            "met": False,
+            "exitCode": None,
+            "timedOut": False,
+            "summary": summary,
+        }
+    tail = bytearray()
+
+    def drain_output():
+        try:
+            while True:
+                chunk = os.read(proc.stdout.fileno(), 4096)
+                if not chunk:
+                    break
+                tail.extend(chunk)
+                if len(tail) > _GOAL_VERIFY_READ_LIMIT:
+                    del tail[:len(tail) - _GOAL_VERIFY_READ_LIMIT]
+        except (OSError, ValueError):
+            pass
+
+    reader = threading.Thread(
+        target=drain_output,
+        name="ao-goal-verify-output-" + str(run_id),
+        daemon=True,
+    )
+    reader.start()
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            pass
+    reader.join(timeout=2.0)
+    if reader.is_alive():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        reader.join(timeout=1.0)
+    if not reader.is_alive():
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+    raw_output = bytes(tail).decode("utf-8", "replace")
+    safe_output = _tail_utf8_text(
+        _redact_goal_text(raw_output, run_id),
+        _GOAL_VERIFY_OUTPUT_LIMIT,
+    )
+    exit_code = None if timed_out else proc.returncode
+    if timed_out:
+        header = "验证命令超时（%gs）" % float(timeout)
+    elif exit_code == 0:
+        header = "验证命令通过"
+    else:
+        header = "验证命令失败（exit %s）" % exit_code
+    summary = header + (("\n" + safe_output) if safe_output else "")
+    summary = _redact_goal_text(summary, run_id)
+    return {
+        "met": bool(not timed_out and exit_code == 0),
+        "exitCode": exit_code,
+        "timedOut": timed_out,
+        "summary": summary,
+    }
+
+
+def _evaluate_run_goal(run_id, turn_id, final_text,
+                       coordinator_met=None):
+    if not ORCHESTRATION:
+        return None
+    with _COORDINATOR_GOAL_LOCK:
+        if run_id in _COORDINATOR_GOAL_ACTIVE:
+            return None
+        _COORDINATOR_GOAL_ACTIVE.add(run_id)
+    begun = None
+    try:
+        if coordinator_met is None:
+            coordinator_met = _coordinator_goal_marker(final_text)
+        begun = ORCHESTRATION.begin_goal_evaluation(
+            run_id, turn_id, coordinator_met=coordinator_met)
+        if not begun or begun.get("skip"):
+            return begun
+        goal = begun.get("goal") or {}
+        verify_command = str(goal.get("verifyCommand") or "")
+        if verify_command:
+            run = ORCHESTRATION._run(run_id) or {}
+            cwd, cwd_error = _goal_verify_cwd(run)
+            if cwd_error:
+                source = "command"
+                met = False
+                exit_code = None
+                summary = _redact_goal_text(
+                    "无法执行验证命令：" + cwd_error, run_id)
+            else:
+                source = "command"
+                result = _run_goal_verify_command(
+                    verify_command,
+                    cwd,
+                    run_id,
+                    _goal_verify_timeout_from_env(),
+                )
+                met = bool(result.get("met"))
+                exit_code = result.get("exitCode")
+                summary = str(result.get("summary") or "")
+        else:
+            source = "coordinator"
+            met = bool(begun.get("coordinatorMet"))
+            exit_code = None
+            summary = (
+                "协调者最终回复包含独立行 GOAL_MET"
+                if met else
+                "协调者最终回复未包含独立行 GOAL_MET"
+            )
+        applied = ORCHESTRATION.apply_goal_evaluation(
+            run_id,
+            begun.get("turnId") or turn_id,
+            met,
+            source,
+            exit_code,
+            summary,
+        )
+        current = ORCHESTRATION._run(run_id) or {}
+        if (current.get("auto") and
+                current.get("status") not in ("paused", "done")):
+            _spawn_coordinator_thread(run_id)
+        return applied
+    except Exception as exc:
+        detail = _redact_goal_text(str(exc), run_id)[:500]
+        print("goal evaluation failed: " + detail, file=sys.stderr)
+        if begun and not begun.get("skip"):
+            goal = begun.get("goal") or {}
+            source = (
+                "command" if str(goal.get("verifyCommand") or "")
+                else "coordinator"
+            )
+            try:
+                ORCHESTRATION.apply_goal_evaluation(
+                    run_id,
+                    begun.get("turnId") or turn_id,
+                    False,
+                    source,
+                    None,
+                    "目标评估内部失败：" + detail,
+                )
+                current = ORCHESTRATION._run(run_id) or {}
+                if (current.get("auto") and
+                        current.get("status") not in ("paused", "done")):
+                    _spawn_coordinator_thread(run_id)
+            except Exception:
+                pass
+        return None
+    finally:
+        with _COORDINATOR_GOAL_LOCK:
+            _COORDINATOR_GOAL_ACTIVE.discard(run_id)
+
+
+def _recover_pending_goal_evaluations():
+    if not ORCHESTRATION:
+        return
+    try:
+        rows = ORCHESTRATION.pending_goal_evaluations()
+    except Exception:
+        return
+    for row in rows:
+        run_id = _text(row.get("runId"), 80)
+        turn_id = _text(row.get("turnId"), 200)
+        if not run_id or not turn_id:
+            continue
+        if (row.get("goalStatus") != "active" or
+                row.get("runStatus") == "paused" or
+                (not row.get("runAuto") and
+                 row.get("runStatus") != "done")):
+            try:
+                ORCHESTRATION.discard_goal_pending_eval(
+                    run_id, turn_id)
+            except Exception:
+                pass
+            continue
+
+        def resume(run_id=run_id, turn_id=turn_id):
+            try:
+                _evaluate_run_goal(
+                    run_id, turn_id, "", coordinator_met=False)
+            except Exception as exc:
+                detail = _redact_goal_text(
+                    str(exc), run_id)[:300]
+                print(
+                    "goal evaluation recovery failed: " + detail,
+                    file=sys.stderr,
+                )
+
+        threading.Thread(
+            target=resume,
+            name="ao-goal-recover-" + run_id,
+            daemon=True,
+        ).start()
 
 
 def _coordinator_cli_path():
@@ -8413,6 +8906,29 @@ def _coordinator_state_text(run_id, limit=24000):
     return text
 
 
+def _coordinator_goal_prompt(run):
+    goal = (run or {}).get("goal")
+    if not isinstance(goal, dict) or goal.get("status") != "active":
+        return ""
+    criteria = str(goal.get("criteria") or "")
+    verify_command = str(goal.get("verifyCommand") or "")
+    if verify_command:
+        completion = (
+            "系统会在你本轮正常结束后执行 verifyCommand；"
+            "请继续推进工作，直到验证命令返回 0。"
+        )
+    else:
+        completion = (
+            "系统会根据你的最终回复判定完成；目标完成后，请在最终回复的"
+            "最后一行单独输出 GOAL_MET（必须独占一行）。"
+        )
+    return (
+        "【当前 Goal 完成标准】\n" +
+        criteria + "\n" +
+        completion + "\n\n"
+    )
+
+
 def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
     cli = _coordinator_cli_path()
     delivered = [row for row in (delivered_messages or [])
@@ -8475,6 +8991,10 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
                 "：\n  " + str(row.get("text") or "").replace("\n", "\n  ")
                 for row in delivered) + "\n\n"
         )
+    goal_block = ""
+    if not any(isinstance(row, dict) and row.get("goalContinuation")
+               for row in delivered):
+        goal_block = _coordinator_goal_prompt(run)
     return (
         "你是 Agent Office 的协调者（coordinator），不是 worker。不要自己改代码，"
         "你的工作是拆任务、派 worker、看结果、回答问题，再决定下一步。\n"
@@ -8487,6 +9007,7 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         " · effort=" + str(run.get("coordinatorEffort") or "(default)") + "\n"
         "唤醒原因：" + str(reason) + "\n\n" +
         delivered_block +
+        goal_block +
         "【速度与边界（必须遵守）】\n"
         "- 环境变量 AO_ORCH_URL / AO_ORCH_RUN / AO_ORCH_TOKEN 已注入你的进程环境，直接运行 `python3 <orchctl> ...`，不要 export，也不要把 token 写进命令。\n"
         "- 你只负责编排：禁止用 cat/sed/grep/find/head/tail 或 python 读仓库源码、大文件、~/.agent-office 来自己调查；源码由 Worker 阅读和修改。\n"
@@ -9132,6 +9653,24 @@ def _coordinator_finalize_turn(
         **agent_updates,
     )
     _coordinator_unregister_active(run_id, session_id)
+    current_run = ORCHESTRATION._run(run_id) or {}
+    goal = current_run.get("goal")
+    if (not error and not interrupted and exit_code == 0 and
+            isinstance(goal, dict) and
+            goal.get("status") == "active" and
+            current_run.get("status") != "paused"):
+        turn_id = _text(
+            session.get("requestId") or
+            current_run.get("coordinatorSessionRequestId") or
+            session_id or ("turn-%s" % turns),
+            200,
+        )
+        _evaluate_run_goal(
+            run_id,
+            turn_id,
+            final_text,
+            coordinator_met=_coordinator_goal_marker(final_text),
+        )
     return error
 
 
@@ -9650,6 +10189,13 @@ def _coordinator_claim_thread(run_id):
         except Exception:
             pass
         run = ORCHESTRATION._run(run_id) or run
+        pending_goal = run.get("goalPendingEval")
+        goal = run.get("goal")
+        if (isinstance(pending_goal, dict) and
+                pending_goal.get("turnId") and
+                isinstance(goal, dict) and
+                goal.get("status") == "active"):
+            return False
         if not (run.get("coordinatorEvents") or []):
             return False
         _COORDINATOR_ACTIVE.add(run_id)
@@ -9693,6 +10239,26 @@ def _coordinator_loop(run_id, resume_session_id=""):
             delivered_message = None
             message_id = event.get("messageId") or ""
             if message_id:
+                queued = None
+                try:
+                    queued = ORCHESTRATION.get_queue_message(
+                        run_id, message_id)
+                except orchestration_module.OrchestrationError:
+                    queued = None
+                if queued and queued.get("goalContinuation"):
+                    latest = ORCHESTRATION._run(run_id) or {}
+                    latest_goal = latest.get("goal")
+                    if (not isinstance(latest_goal, dict) or
+                            latest_goal.get("status") != "active" or
+                            latest.get("status") == "paused"):
+                        if queued.get("status") == "queued":
+                            try:
+                                ORCHESTRATION.cancel_queue_message(
+                                    run_id, message_id,
+                                    "goal_inactive")
+                            except orchestration_module.OrchestrationError:
+                                pass
+                        continue
                 try:
                     delivered_message = ORCHESTRATION.begin_queue_delivery(
                         run_id, message_id)
@@ -9764,6 +10330,10 @@ def _recover_coordinators():
         return
     try:
         ORCHESTRATION.recover_message_queue()
+    except Exception:
+        pass
+    try:
+        _recover_pending_goal_evaluations()
     except Exception:
         pass
     try:
@@ -13456,7 +14026,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):  # quieter logs
         if os.environ.get("BRIDGE_VERBOSE"):
-            super().log_message(fmt, *args)
+            safe_args = tuple(
+                re.sub(r"([?&]session=)[^&\s]*", r"\1[redacted]", str(arg))
+                for arg in args
+            )
+            super().log_message(fmt, *safe_args)
 
     def request_gate(self):
         """Reject non-local Host/Origin pairs before touching bridge state."""
@@ -13593,7 +14167,7 @@ class Handler(BaseHTTPRequestHandler):
             return ["browser:bridge:" + digest]
         return ["browser:local"]
 
-    def cors(self):
+    def cors(self, cache_control="no-store"):
         if self.allowed_origin:
             self.send_header("Access-Control-Allow-Origin", self.allowed_origin)
             self.send_header("Vary", "Origin")
@@ -13604,7 +14178,8 @@ class Handler(BaseHTTPRequestHandler):
             "X-Mime, X-Mission-Id, X-Conversation-Id, X-Uploaded-By, X-Agent-Id, "
             "X-Agent-Signature, X-Agent-Timestamp, X-Agent-Office-Session, Idempotency-Key",
         )
-        self.send_header("Cache-Control", "no-store")
+        if cache_control:
+            self.send_header("Cache-Control", cache_control)
 
     def send_json(self, data, status=200):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
@@ -15281,6 +15856,68 @@ class Handler(BaseHTTPRequestHandler):
             parts = [part for part in path.split("/") if part]
             if len(parts) >= 3 and parts[1] == "runs":
                 run_id = parts[2]
+                if len(parts) == 4 and parts[3] == "goal":
+                    goal = ORCHESTRATION.set_goal(run_id, body)
+                    self.send_json(_redact_secrets(
+                        {"goal": goal},
+                        _goal_redaction_secret_values(run_id)))
+                    return
+                if (len(parts) == 5 and parts[3] == "goal" and
+                        parts[4] == "pause"):
+                    goal, scheduled = ORCHESTRATION.pause_goal(
+                        run_id, body.get("paused"))
+                    if scheduled:
+                        _spawn_coordinator_thread(run_id)
+                    self.send_json(_redact_secrets(
+                        {"goal": goal},
+                        _goal_redaction_secret_values(run_id)))
+                    return
+                if (len(parts) == 4 and parts[3] == "checkpoints"):
+                    if not CHECKPOINTS:
+                        self.send_json({
+                            "error": "checkpoints are not available",
+                            "code": "no_checkpoints"}, 503)
+                        return
+                    try:
+                        checkpoint = CHECKPOINTS.create_checkpoint(
+                            run_id,
+                            label=body.get("label"),
+                            source=_audit_source(body) or "browser",
+                        )
+                        self.send_json(_redact_secrets(
+                            {"checkpoint": checkpoint},
+                            _orchestration_secret_values(run_id)), 201)
+                    except checkpoints_module.CheckpointError as exc:
+                        error = {"error": str(exc), "code": exc.code}
+                        if exc.details:
+                            error["details"] = exc.details
+                        self.send_json(_redact_secrets(
+                            error,
+                            _orchestration_secret_values(run_id)), exc.status)
+                    return
+                if (len(parts) == 6 and parts[3] == "checkpoints" and
+                        parts[5] == "restore"):
+                    if not CHECKPOINTS:
+                        self.send_json({
+                            "error": "checkpoints are not available",
+                            "code": "no_checkpoints"}, 503)
+                        return
+                    try:
+                        payload = CHECKPOINTS.restore_checkpoint(
+                            run_id, parts[4],
+                            source=_audit_source(body) or "browser",
+                        )
+                        self.send_json(_redact_secrets(
+                            payload,
+                            _orchestration_secret_values(run_id)))
+                    except checkpoints_module.CheckpointError as exc:
+                        error = {"error": str(exc), "code": exc.code}
+                        if exc.details:
+                            error["details"] = exc.details
+                        self.send_json(_redact_secrets(
+                            error,
+                            _orchestration_secret_values(run_id)), exc.status)
+                    return
                 if len(parts) == 4 and parts[3] == "use":
                     source = _audit_source(body) or "browser"
                     used = ORCHESTRATION.bind_run(
@@ -16014,6 +16651,78 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 
+    def _write_run_stream_frame(self, frame):
+        self.wfile.write(frame.encode("utf-8"))
+        self.wfile.flush()
+
+    def stream_run_events(self, run_id):
+        settings = run_stream.stream_settings()
+        poll_seconds = settings["poll_seconds"]
+        heartbeat_seconds = settings["heartbeat_seconds"]
+        timeout_seconds = settings["timeout_seconds"]
+        try:
+            last_signature = _run_stream_source_signature(run_id)
+        except Exception:
+            last_signature = None
+        started = time.monotonic()
+        deadline = started + timeout_seconds
+        next_poll = started + poll_seconds
+        next_ping = started + heartbeat_seconds
+        seq = 1
+        try:
+            self.close_connection = True
+            self.send_response(200)
+            self.cors(cache_control="")
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "close")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self._write_run_stream_frame(run_stream.format_sse(
+                "ready",
+                {"runId": run_id, "seq": seq},
+                event_id=seq,
+            ))
+            while True:
+                now = time.monotonic()
+                if now >= deadline:
+                    self._write_run_stream_frame(run_stream.format_sse(
+                        "end",
+                        {"runId": run_id, "reason": "timeout"},
+                    ))
+                    return
+                if now >= next_poll:
+                    try:
+                        current = _run_stream_source_signature(run_id)
+                    except Exception:
+                        current = None
+                    if current is not None:
+                        if last_signature is None:
+                            last_signature = current
+                        elif current != last_signature:
+                            last_signature = current
+                            seq += 1
+                            self._write_run_stream_frame(run_stream.format_sse(
+                                "update",
+                                {
+                                    "runId": run_id,
+                                    "seq": seq,
+                                    "updatedAt": now_iso(),
+                                },
+                                event_id=seq,
+                            ))
+                    next_poll = now + poll_seconds
+                if now >= next_ping:
+                    self._write_run_stream_frame(
+                        run_stream.format_comment("ping"))
+                    next_ping = now + heartbeat_seconds
+                wait_until = (
+                    min(next_poll, next_ping, deadline) - time.monotonic())
+                if wait_until > 0:
+                    time.sleep(wait_until)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
     def do_OPTIONS(self):
         if not self.request_gate():
             return
@@ -16123,6 +16832,36 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True, "agent": probe})
                 return
             self.send_json({"ok": True, **local_agents.summary(force=force)})
+            return
+        if path == "/data/health":
+            if not self.browser:
+                self.send_json({"error": "browser session required",
+                                "code": "unauthorized"}, 401)
+                return
+            if not health_check:
+                self.send_json({
+                    "error": "data health check is unavailable",
+                    "code": "data_health_unavailable",
+                }, 503)
+                return
+            network = str(
+                (qs.get("network") or [""])[0] or "").strip().lower()
+            try:
+                report = health_check.collect_report(
+                    STATE_DIR,
+                    home=Path.home(),
+                    check_network=network in ("1", "true"),
+                )
+                safe_report = health_check.browser_report(report)
+                safe_report = _redact_secrets(
+                    safe_report, _all_remote_secret_values())
+            except Exception:
+                self.send_json({
+                    "error": "data health check is unavailable",
+                    "code": "data_health_unavailable",
+                }, 503)
+                return
+            self.send_json({"ok": True, "report": safe_report})
             return
         if path == "/code/workspaces" or path == "/code/runs" or path.startswith("/code/runs/"):
             if not CODE_WORKSPACES:
@@ -16269,6 +17008,38 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 return
             parts = [part for part in path.split("/") if part]
+            if (len(parts) == 4 and parts[1] == "runs" and
+                    parts[3] == "stream"):
+                run_id = parts[2]
+                if (not run_stream.valid_run_id(run_id) or
+                        not _run_stream_run_exists(run_id)):
+                    self.send_json({
+                        "error": "run not found",
+                        "code": "not_found",
+                    }, 404)
+                    return
+                self.stream_run_events(run_id)
+                return
+            if (len(parts) == 4 and parts[1] == "runs" and
+                    parts[3] == "checkpoints"):
+                if not CHECKPOINTS:
+                    self.send_json({
+                        "error": "checkpoints are not available",
+                        "code": "no_checkpoints"}, 503)
+                    return
+                try:
+                    payload = CHECKPOINTS.list_checkpoints(parts[2])
+                    self.send_json(_redact_secrets(
+                        payload,
+                        _orchestration_secret_values(parts[2])))
+                except checkpoints_module.CheckpointError as exc:
+                    error = {"error": str(exc), "code": exc.code}
+                    if exc.details:
+                        error["details"] = exc.details
+                    self.send_json(_redact_secrets(
+                        error,
+                        _orchestration_secret_values(parts[2])), exc.status)
+                return
             if (len(parts) == 5 and parts[1] == "runs" and
                     parts[3] == "workers"):
                 dispatch = ORCHESTRATION._dispatch(parts[4])
@@ -16343,6 +17114,19 @@ class Handler(BaseHTTPRequestHandler):
                         _orchestration_secret_values(parts[2])))
                 except orchestration_module.OrchestrationError as exc:
                     self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+                return
+            if (len(parts) == 4 and parts[1] == "runs" and
+                    parts[3] == "goal"):
+                try:
+                    goal = ORCHESTRATION.get_goal(parts[2])
+                    self.send_json(_redact_secrets(
+                        {"runId": parts[2], "goal": goal},
+                        _goal_redaction_secret_values(parts[2])))
+                except orchestration_module.OrchestrationError as exc:
+                    self.send_json({
+                        "error": str(exc),
+                        "code": exc.code,
+                    }, exc.status)
                 return
             if (len(parts) == 4 and parts[1] == "runs" and
                     parts[3] == "queue"):
@@ -17146,7 +17930,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/":
                 self.send_json({
                     "service": "agent-office-bridge",
-                    "endpoints": ["/health", "/update/check", "/update/status", "/update/apply", "/update/rollback", "/update/manual/token", "/update/manual", "/execution/capabilities", "/missions", "/missions/overview", "/missions/agents", "/missions/<id>", "/missions/<id>/discuss", "/missions/<id>/autorun", "/missions/<id>/autorun/stop", "/missions/<id>/budget", "/missions/<id>/tasks/<taskId>/run", "/missions/<id>/tasks/<taskId>/verify", "/missions/<id>/tasks/<taskId>/run-tests", "/missions/<id>/evidence", "/missions/<id>/evidence/bundle", "/missions/<id>/evidence/verify", "/mission-tasks", "/mission-tasks/<id>", "/conversations", "/conversations/search", "/conversations/<id>/messages", "/conversations/<id>/messages/<messageId>", "/conversations/<id>/messages/<messageId>/react", "/approvals", "/approvals/<id>/resolve", "/files", "/files/<id>", "/files/<id>/raw", "/files/<id>/vision", "/missions/stream", "/mcp", "/company", "/rooms", "/messages", "/stream", "/agents", "/providers", "/assignments", "/assignments/<id>", "/events?since=N", "/pair/code", "/pairs", "/pair/<code>/claim", "/providers/<id>/configure", "/providers/<id>/connect", "/providers/<id>/test", "/providers/<id>/run", "/agents/<id>/signing-key", "/runs/<id>/merge", "/runs/<id>/kill", "/code/workspaces", "/code/runs", "/code/runs/<id>", "/code/runs/<id>/diff", "/code/runs/<id>/commits", "/code/runs/<id>/comments", "/code/runs/<id>/comments/<commentId>/send", "/code/runs/<id>/commit", "/code/runs/<id>/push", "/code/runs/<id>/pr", "/code/runs/<id>/stop", "/orchestration/runs/<id>/workers/<dispatchId>/diff", "/orchestration/runs/<id>/workers/<dispatchId>/commits", "/demo/start", "/demo/stop"],
+                    "endpoints": ["/health", "/data/health", "/update/check", "/update/status", "/update/apply", "/update/rollback", "/update/manual/token", "/update/manual", "/execution/capabilities", "/missions", "/missions/overview", "/missions/agents", "/missions/<id>", "/missions/<id>/discuss", "/missions/<id>/autorun", "/missions/<id>/autorun/stop", "/missions/<id>/budget", "/missions/<id>/tasks/<taskId>/run", "/missions/<id>/tasks/<taskId>/verify", "/missions/<id>/tasks/<taskId>/run-tests", "/missions/<id>/evidence", "/missions/<id>/evidence/bundle", "/missions/<id>/evidence/verify", "/mission-tasks", "/mission-tasks/<id>", "/conversations", "/conversations/search", "/conversations/<id>/messages", "/conversations/<id>/messages/<messageId>", "/conversations/<id>/messages/<messageId>/react", "/approvals", "/approvals/<id>/resolve", "/files", "/files/<id>", "/files/<id>/raw", "/files/<id>/vision", "/missions/stream", "/mcp", "/company", "/rooms", "/messages", "/stream", "/agents", "/providers", "/assignments", "/assignments/<id>", "/events?since=N", "/pair/code", "/pairs", "/pair/<code>/claim", "/providers/<id>/configure", "/providers/<id>/connect", "/providers/<id>/test", "/providers/<id>/run", "/agents/<id>/signing-key", "/runs/<id>/merge", "/runs/<id>/kill", "/code/workspaces", "/code/runs", "/code/runs/<id>", "/code/runs/<id>/diff", "/code/runs/<id>/commits", "/code/runs/<id>/comments", "/code/runs/<id>/comments/<commentId>/send", "/code/runs/<id>/commit", "/code/runs/<id>/push", "/code/runs/<id>/pr", "/code/runs/<id>/stop", "/orchestration/runs/<id>/workers/<dispatchId>/diff", "/orchestration/runs/<id>/workers/<dispatchId>/commits", "/demo/start", "/demo/stop"],
                 })
                 return
         self.send_json({"error": "not found"}, 404)
@@ -18111,6 +18895,19 @@ class Handler(BaseHTTPRequestHandler):
                                 "code": "no_orchestration"}, 503)
                 return
             parts = [part for part in path.split("/") if part]
+            if (len(parts) == 4 and parts[0] == "orchestration" and
+                    parts[1] == "runs" and parts[3] == "goal"):
+                try:
+                    goal = ORCHESTRATION.clear_goal(parts[2])
+                    self.send_json(_redact_secrets(
+                        {"goal": goal},
+                        _goal_redaction_secret_values(parts[2])))
+                except orchestration_module.OrchestrationError as exc:
+                    self.send_json({
+                        "error": str(exc),
+                        "code": exc.code,
+                    }, exc.status)
+                return
             if len(parts) == 3 and parts[1] == "runs":
                 removed = ORCHESTRATION.remove_run(
                     parts[2],
@@ -18121,6 +18918,29 @@ class Handler(BaseHTTPRequestHandler):
                                     "code": "not_found"}, 404)
                     return
                 self.send_json({"ok": True, "run": removed})
+                return
+            if (len(parts) == 5 and parts[1] == "runs" and
+                    parts[3] == "checkpoints"):
+                if not CHECKPOINTS:
+                    self.send_json({
+                        "error": "checkpoints are not available",
+                        "code": "no_checkpoints"}, 503)
+                    return
+                try:
+                    payload = CHECKPOINTS.delete_checkpoint(
+                        parts[2], parts[4],
+                        source=(self.headers.get("X-Agent-Office-From") or
+                                "browser"))
+                    self.send_json(_redact_secrets(
+                        payload,
+                        _orchestration_secret_values(parts[2])))
+                except checkpoints_module.CheckpointError as exc:
+                    error = {"error": str(exc), "code": exc.code}
+                    if exc.details:
+                        error["details"] = exc.details
+                    self.send_json(_redact_secrets(
+                        error,
+                        _orchestration_secret_values(parts[2])), exc.status)
                 return
             if (len(parts) == 5 and parts[0] == "orchestration" and
                     parts[1] == "runs" and parts[3] == "queue"):
@@ -18661,6 +19481,7 @@ def main():
     print(f"Agent Office Bridge on {scheme}://{args.host}:{args.port}"
           + (" (token required)" if BRIDGE_TOKEN else " (loopback only)"))
     print("  GET  /health")
+    print("  GET  /data/health")
     print("  GET  /agents")
     print("  POST /agents")
     print("  POST /agents/<id>/heartbeat")

@@ -316,6 +316,60 @@ describe('WorkspaceHeader', () => {
     expect(props.onRefresh).not.toHaveBeenCalled();
   });
 
+  it('shows the remove-run menu item only for a selected run with a handler and invokes it once', () => {
+    const onRemoveRun = vi.fn();
+    const props = makeProps({ onRemoveRun });
+    const { rerender } = render(<WorkspaceHeader {...props} />);
+
+    const trigger = screen.getByRole('button', { name: '更多操作' });
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('menu', { name: '更多操作' });
+    const removeItem = within(menu).getByRole('menuitem', { name: '移除当前运行…' });
+    expect(removeItem).toHaveAttribute('data-testid', 'open-remove-run');
+    expect(removeItem).toHaveTextContent('移除当前运行…');
+    fireEvent.click(removeItem);
+
+    expect(onRemoveRun).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('menu', { name: '更多操作' })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+
+    rerender(<WorkspaceHeader {...makeProps({ onRemoveRun: undefined })} />);
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    expect(screen.queryByRole('menuitem', { name: '移除当前运行…' })).not.toBeInTheDocument();
+
+    rerender(<WorkspaceHeader {...makeProps({ run: null, onRemoveRun })} />);
+    const noRunTrigger = screen.getByRole('button', { name: '更多操作' });
+    if (noRunTrigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(noRunTrigger);
+    expect(screen.queryByRole('menuitem', { name: '移除当前运行…' })).not.toBeInTheDocument();
+  });
+
+  it('reaches the remove-run action with menu keyboard navigation', async () => {
+    const onRemoveRun = vi.fn();
+    render(<WorkspaceHeader {...makeProps({ onRemoveRun })} />);
+
+    const trigger = screen.getByRole('button', { name: '更多操作' });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    const menu = await screen.findByRole('menu', { name: '更多操作' });
+    const workbench = within(menu).getByRole('menuitem', { name: '打开 Workbench' });
+    const refresh = within(menu).getByRole('menuitem', { name: '刷新' });
+    const remove = within(menu).getByRole('menuitem', { name: '移除当前运行…' });
+    await waitFor(() => expect(workbench).toHaveFocus());
+
+    fireEvent.keyDown(menu, { key: 'End' });
+    expect(remove).toHaveFocus();
+    fireEvent.keyDown(menu, { key: 'ArrowUp' });
+    expect(refresh).toHaveFocus();
+    fireEvent.keyDown(menu, { key: 'Home' });
+    expect(workbench).toHaveFocus();
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    expect(remove).toHaveFocus();
+
+    fireEvent.click(remove);
+    expect(onRemoveRun).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the full permission accessible name while showing a short narrow-screen label', () => {
     render(<WorkspaceHeader {...makeProps()} />);
 
@@ -324,5 +378,92 @@ describe('WorkspaceHeader', () => {
     expect(pill.getAttribute('title')).toContain(PERMISSION_HINTS.full);
     expect(within(pill).getByText('Full access')).toHaveClass('ao-perm-pill-full', 'is-full');
     expect(within(pill).getByText('全权')).toHaveClass('ao-perm-pill-short');
+  });
+
+  it('shows the Needs You badge, calls its handler, and hides the badge at zero', () => {
+    const onOpenNeedsYou = vi.fn();
+    const { rerender } = render(
+      <WorkspaceHeader
+        {...makeProps({ onOpenNeedsYou, needsYouCount: 3, onOpenMailbox: vi.fn() })}
+      />
+    );
+
+    const button = screen.getByRole('button', { name: '需要你处理（3 项）' });
+    expect(button).toHaveClass('ao-header-needsyou', 'has-items');
+    expect(screen.getByTestId('needsyou-badge')).toHaveTextContent('3');
+    fireEvent.click(button);
+    expect(onOpenNeedsYou).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <WorkspaceHeader
+        {...makeProps({ onOpenNeedsYou, needsYouCount: 0, onOpenMailbox: vi.fn() })}
+      />
+    );
+    const idle = screen.getByRole('button', { name: '需要你处理' });
+    expect(idle).not.toHaveClass('has-items');
+    expect(screen.queryByTestId('needsyou-badge')).not.toBeInTheDocument();
+
+    rerender(
+      <WorkspaceHeader
+        {...makeProps({ onOpenNeedsYou, needsYouCount: 150, onOpenMailbox: vi.fn() })}
+      />
+    );
+    expect(screen.getByTestId('needsyou-badge')).toHaveTextContent('99+');
+  });
+
+  it('offers the command palette and Needs You in both the header and overflow menu', () => {
+    const onOpenNeedsYou = vi.fn();
+    const onOpenCommandPalette = vi.fn();
+    render(
+      <WorkspaceHeader
+        {...makeProps({
+          onOpenNeedsYou,
+          onOpenCommandPalette,
+          needsYouCount: 2,
+          onOpenMailbox: vi.fn()
+        })}
+      />
+    );
+
+    const command = screen.getByRole('button', { name: '快速打开命令面板' });
+    expect(command).toHaveClass('ao-header-overflow-direct');
+    expect(command).toHaveAttribute('aria-keyshortcuts', 'Meta+K Control+K');
+    fireEvent.click(command);
+    expect(onOpenCommandPalette).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    const menu = screen.getByRole('menu', { name: '更多操作' });
+    expect(within(menu).getByRole('menuitem', { name: '需要你处理（2 项）' })).toBeInTheDocument();
+    fireEvent.click(within(menu).getByRole('menuitem', { name: '快速打开命令面板' }));
+    expect(onOpenCommandPalette).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('menu', { name: '更多操作' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    fireEvent.click(
+      within(screen.getByRole('menu', { name: '更多操作' })).getByRole('menuitem', {
+        name: '需要你处理（2 项）'
+      })
+    );
+    expect(onOpenNeedsYou).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers system health from the overflow menu when wired', () => {
+    const onOpenHealth = vi.fn();
+    render(<WorkspaceHeader {...makeProps({ onOpenHealth, onOpenRemote: vi.fn() })} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    const menu = screen.getByRole('menu', { name: '更多操作' });
+    const item = within(menu).getByRole('menuitem', { name: '系统健康…' });
+    expect(item).toHaveAttribute('data-testid', 'open-health');
+    fireEvent.click(item);
+    expect(onOpenHealth).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('menu', { name: '更多操作' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '更多操作' })).toHaveFocus();
+  });
+
+  it('omits the system health entry when no handler is provided', () => {
+    render(<WorkspaceHeader {...makeProps({ onOpenRemote: vi.fn() })} />);
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    expect(screen.queryByRole('menuitem', { name: '系统健康…' })).not.toBeInTheDocument();
   });
 });
