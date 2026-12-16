@@ -1,6 +1,7 @@
-"""Tests for serve.py's isolated React workspace route and legacy routes."""
+"""Tests for serve.py's default React entry, classic fallback and safety rules."""
 import http.client
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -39,8 +40,11 @@ class ServeWebTest(unittest.TestCase):
         self.token_file.write_text(self.token + "\n", encoding="utf-8")
 
         self.dist_index = (
-            "<!doctype html><html><head><title>Workspace Build</title></head>"
-            "<body><main>workspace-root</main></body></html>"
+            "<!doctype html><html><head><title>Workspace Build</title>"
+            '<link rel="stylesheet" crossorigin href="./assets/app.css">'
+            "</head><body><main>workspace-root</main>"
+            '<script type="module" crossorigin src="./assets/app.js"></script>'
+            "</body></html>"
         )
         (self.dist / "index.html").write_text(self.dist_index, encoding="utf-8")
         (self.dist / "assets" / "app.js").write_text(
@@ -57,6 +61,16 @@ class ServeWebTest(unittest.TestCase):
         (self.dist / "assets" / "data.json").write_text('{"ok":true}\n', encoding="utf-8")
         (self.dist / "assets" / "font.woff2").write_bytes(b"wOF2-test")
         (self.dist / "favicon.ico").write_bytes(b"\x00\x00\x01\x00")
+        (self.dist / "assets" / "brand").mkdir()
+        (self.dist / "assets" / "brand" / "logo.svg").write_text(
+            "<svg><title>built-workspace-brand</title></svg>\n",
+            encoding="utf-8",
+        )
+        (self.root / "assets" / "brand").mkdir(parents=True)
+        (self.root / "assets" / "brand" / "logo.svg").write_text(
+            "<svg><title>legacy-root-brand</title></svg>\n",
+            encoding="utf-8",
+        )
 
         (self.root / "VERSION").write_text("9.9.9-web-test\n", encoding="utf-8")
         (self.root / "index.html").write_text(
@@ -87,6 +101,10 @@ class ServeWebTest(unittest.TestCase):
         (self.root / "scripts" / "check.sh").write_text(self.secret, encoding="utf-8")
         (self.root / "docs" / "private.md").write_text(self.secret, encoding="utf-8")
         os.symlink(self.root / "private.txt", self.dist / "assets" / "escape.js")
+        os.symlink(
+            self.dist / "assets" / "loop.js",
+            self.dist / "assets" / "loop.js",
+        )
 
         self.original_cwd = os.getcwd()
         self.original_state_dir = serve.STATE_DIR
@@ -234,6 +252,7 @@ class ServeWebTest(unittest.TestCase):
             "/workspace/./index.html",
             "/workspace/index.html/",
             "/workspace/assets/escape.js",
+            "/workspace/assets/loop.js",
         ]
         for path in paths:
             with self.subTest(path=path):
@@ -266,18 +285,57 @@ class ServeWebTest(unittest.TestCase):
                 self.assertNotIn(b"workspace-root", body)
 
     def test_legacy_entries_keep_injection_and_dev_behavior_stays_separate(self):
-        for path, marker in (
-            ("/", b"legacy-index"),
-            ("/index.html", b"legacy-index"),
-            ("/work.html", b"legacy-work"),
-        ):
+        for path in ("/", "/index.html", "/?run=abc", "/index.html?run=abc"):
             with self.subTest(path=path):
                 status, headers, body = self.request("GET", path)
                 self.assertEqual(status, 200)
                 self.assertEqual(headers.get("content-type"), "text/html; charset=utf-8")
                 self.assertIn("no-store", headers.get("cache-control", ""))
-                self.assertIn(marker, body)
                 text = body.decode("utf-8")
+                self.assertIn("workspace-root", text)
+                self.assertNotIn("legacy-index", text)
+                self.assertIn("window.AGENT_OFFICE_SESSION", text)
+                self.assertIn("window.AGENT_OFFICE_VERSION", text)
+                self.assertNotIn("window.fetch=function", text)
+                self.assertNotIn("./assets/", text)
+                asset_paths = re.findall(r'(?:src|href)="([^"]*assets/[^"]+)"', text)
+                self.assertEqual(
+                    set(asset_paths),
+                    {"/workspace/assets/app.css", "/workspace/assets/app.js"},
+                )
+                for asset_path in asset_paths:
+                    asset_status, asset_headers, asset_body = self.request("GET", asset_path)
+                    self.assertEqual(asset_status, 200, asset_path)
+                    self.assertIn("no-store", asset_headers.get("cache-control", ""))
+                    self.assertTrue(asset_body)
+
+        status, headers, body = self.request("GET", "/work.html")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("content-type"), "text/html; charset=utf-8")
+        self.assertIn("no-store", headers.get("cache-control", ""))
+        text = body.decode("utf-8")
+        self.assertIn("legacy-work", text)
+        self.assertIn("window.AGENT_OFFICE_SESSION", text)
+        self.assertIn("window.AGENT_OFFICE_VERSION", text)
+        self.assertNotIn("window.fetch=function", text)
+
+        for method in ("GET", "HEAD"):
+            with self.subTest(method=method, path="/classic"):
+                status, headers, body = self.request(method, "/classic")
+                self.assertEqual(status, 302)
+                self.assertEqual(headers.get("location"), "/classic/")
+                self.assertIn("no-store", headers.get("cache-control", ""))
+                self.assertEqual(body, b"")
+
+        for path in ("/classic/", "/classic/?run=fallback"):
+            with self.subTest(path=path):
+                status, headers, body = self.request("GET", path)
+                self.assertEqual(status, 200)
+                self.assertEqual(headers.get("content-type"), "text/html; charset=utf-8")
+                self.assertIn("no-store", headers.get("cache-control", ""))
+                text = body.decode("utf-8")
+                self.assertIn("legacy-index", text)
+                self.assertNotIn("workspace-root", text)
                 self.assertIn("window.AGENT_OFFICE_SESSION", text)
                 self.assertIn("window.AGENT_OFFICE_VERSION", text)
                 self.assertNotIn("window.fetch=function", text)
@@ -289,18 +347,132 @@ class ServeWebTest(unittest.TestCase):
         status, _headers, body = self.request("GET", "/dev-check.html")
         self.assertEqual(status, 200)
         self.assertIn(b"window.fetch=function", body)
-        status, _headers, workspace_body = self.request("GET", "/workspace/")
+        for path in ("/", "/classic/", "/workspace/"):
+            with self.subTest(dev_mode_path=path):
+                status, _headers, body = self.request("GET", path)
+                self.assertEqual(status, 200)
+                self.assertNotIn(b"window.fetch=function", body)
+
+    def test_default_entry_head_matches_get_without_body(self):
+        for path in ("/", "/index.html"):
+            with self.subTest(path=path):
+                get_status, get_headers, get_body = self.request("GET", path)
+                head_status, head_headers, head_body = self.request("HEAD", path)
+                self.assertEqual((get_status, head_status), (200, 200))
+                self.assertEqual(head_body, b"")
+                self.assertEqual(
+                    head_headers.get("content-type"),
+                    get_headers.get("content-type"),
+                )
+                self.assertEqual(
+                    head_headers.get("content-length"),
+                    str(len(get_body)),
+                )
+                self.assertIn("no-store", head_headers.get("cache-control", ""))
+                self.assertNotIn(str(self.root), str(head_headers))
+
+    def test_default_entry_falls_back_to_legacy_when_dist_index_is_missing(self):
+        disabled_index = self.dist / "index.disabled"
+        os.rename(self.dist / "index.html", disabled_index)
+        try:
+            for path in ("/", "/index.html", "/?fallback=1", "/index.html?fallback=1"):
+                with self.subTest(path=path):
+                    status, headers, body = self.request("GET", path)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(
+                        headers.get("content-type"),
+                        "text/html; charset=utf-8",
+                    )
+                    self.assertIn("no-store", headers.get("cache-control", ""))
+                    text = body.decode("utf-8")
+                    self.assertIn("legacy-index", text)
+                    self.assertNotIn("workspace-root", text)
+                    self.assertIn("window.AGENT_OFFICE_SESSION", text)
+                    self.assertIn("window.AGENT_OFFICE_VERSION", text)
+                    self.assertNotIn("window.fetch=function", text)
+
+            for path in ("/", "/index.html"):
+                with self.subTest(method="HEAD", path=path):
+                    get_status, _get_headers, get_body = self.request("GET", path)
+                    head_status, head_headers, head_body = self.request("HEAD", path)
+                    self.assertEqual((get_status, head_status), (200, 200))
+                    self.assertEqual(head_body, b"")
+                    self.assertEqual(
+                        head_headers.get("content-length"),
+                        str(len(get_body)),
+                    )
+                    self.assertIn("no-store", head_headers.get("cache-control", ""))
+        finally:
+            os.rename(disabled_index, self.dist / "index.html")
+
+    def test_root_assets_are_not_hijacked_by_built_workspace(self):
+        status, headers, body = self.request("GET", "/assets/brand/logo.svg")
         self.assertEqual(status, 200)
-        self.assertNotIn(b"window.fetch=function", workspace_body)
+        self.assertEqual(headers.get("content-type"), "image/svg+xml")
+        self.assertIn(b"legacy-root-brand", body)
+        self.assertNotIn(b"built-workspace-brand", body)
+
+        status, _headers, body = self.request(
+            "GET", "/workspace/assets/brand/logo.svg"
+        )
+        self.assertEqual(status, 200)
+        self.assertIn(b"built-workspace-brand", body)
+        self.assertNotIn(b"legacy-root-brand", body)
+
+    def test_classic_rejects_traversal_and_arbitrary_paths(self):
+        paths = [
+            "/classic/../serve.py",
+            "/classic/%2e%2e/serve.py",
+            "/classic/%252e%252e/serve.py",
+            "/classic%2f..%2fserve.py",
+            "/classic//",
+            "/classic/index.html",
+            "/classic/assets/app.js",
+            "/classic/private.txt",
+            "/classic/.env",
+        ]
+        for path in paths:
+            with self.subTest(path=path):
+                status, _headers, body = self.request("GET", path)
+                self.assertEqual(status, 404, path)
+                self.assertNotIn(self.secret.encode("utf-8"), body)
+                self.assertNotIn(b"legacy-index", body)
+                self.assertNotIn(b"workspace-root", body)
+
+        status, _headers, body = self.request("HEAD", "/classic/%2e%2e/serve.py")
+        self.assertEqual(status, 404)
+        self.assertEqual(body, b"")
+
+    def test_workspace_index_symlink_escape_is_rejected(self):
+        real_index = self.dist / "index.real"
+        escaped_index = self.dist / "index.html"
+        os.rename(escaped_index, real_index)
+        os.symlink(self.root / "private.txt", escaped_index)
+        try:
+            status, _headers, body = self.request("GET", "/workspace/")
+            self.assertEqual(status, 503)
+            self.assertNotIn(self.secret.encode("utf-8"), body)
+
+            status, _headers, body = self.request("GET", "/")
+            self.assertEqual(status, 200)
+            self.assertIn(b"legacy-index", body)
+            self.assertNotIn(self.secret.encode("utf-8"), body)
+        finally:
+            os.unlink(escaped_index)
+            os.rename(real_index, escaped_index)
 
     def test_is_public_boundaries(self):
         public_paths = [
             "/",
             "/index.html",
+            "/classic",
+            "/classic/",
+            "/classic/?fallback=1",
             "/work.html",
             "/work.css",
             "/src/session.js",
             "/assets/logo.png",
+            "/assets/brand/logo.svg",
             "/vendor/xterm/xterm.js",
             "/workspace",
             "/workspace/",
@@ -314,6 +486,15 @@ class ServeWebTest(unittest.TestCase):
             "/web/src/App.tsx",
             "/tests/test_serve_web.py",
             "/scripts/check.sh",
+            "/web/dist/index.html",
+            "/web/dist/assets/app.js",
+            "/web/node_modules/pkg/index.js",
+            "/classic/../serve.py",
+            "/classic/%2e%2e/serve.py",
+            "/classic/%252e%252e/serve.py",
+            "/classic/invalid",
+            "/classic/assets/app.js",
+            "/classic//",
             "/workspace/src/App.tsx",
             "/workspace/node_modules/pkg/index.js",
             "/workspace/../serve.py",
