@@ -14,10 +14,13 @@ import { RemoteHostsModal } from './components/remote/RemoteHostsModal';
 import { SessionStream } from './components/stream/SessionStream';
 import { WorkspaceHeader } from './components/shell/WorkspaceHeader';
 import { StatusBar } from './components/shell/StatusBar';
+import { useThemeController } from './components/shell/useThemeController';
 import { WorkspaceSidebar } from './components/sidebar/WorkspaceSidebar';
 import { useWorkspaceStore } from './store/workspaceStore';
+import { hasOpenPollingModal, isRunPollingActive, PollScheduler } from './utils/polling';
 
 export default function App() {
+  const { preference: themePreference, resolvedTheme, cycleTheme } = useThemeController();
   const runs = useWorkspaceStore((s) => s.runs);
   const selectedRunId = useWorkspaceStore((s) => s.selectedRunId);
   const transcript = useWorkspaceStore((s) => s.transcript);
@@ -55,18 +58,80 @@ export default function App() {
   const [composerPrefill, setComposerPrefill] = useState<ComposerPrefill | null>(null);
   const prefillNonceRef = useRef(0);
 
+  const selectedRun = transcript?.run ?? runs.find((row) => row.id === selectedRunId) ?? null;
+  const modalOpen = hasOpenPollingModal({
+    newRunOpen,
+    remoteOpen,
+    mailboxOpen,
+    inspectorOpen
+  });
+  const runActive = isRunPollingActive(selectedRun);
+  const modalOpenRef = useRef(modalOpen);
+  const runActiveRef = useRef(runActive);
+  const schedulerRef = useRef<PollScheduler | null>(null);
+  const previousModalOpenRef = useRef(modalOpen);
+  const previousPollRunRef = useRef({ selectedRunId, runActive });
+
+  modalOpenRef.current = modalOpen;
+  runActiveRef.current = runActive;
+
   useEffect(() => {
     void init();
   }, [init]);
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') void refreshAll();
-    }, 1500);
-    return () => window.clearInterval(timer);
+    const scheduler = new PollScheduler({
+      refresh: () => refreshAll({ silent: true }),
+      getContext: () => ({
+        hidden: typeof document !== 'undefined' && document.visibilityState === 'hidden',
+        modalOpen: modalOpenRef.current,
+        runActive: runActiveRef.current
+      })
+    });
+    schedulerRef.current = scheduler;
+    scheduler.start();
+
+    const handleVisibilityChange = () => {
+      if (typeof document === 'undefined') return;
+      if (document.visibilityState === 'hidden') scheduler.notify();
+      else void scheduler.refreshNow();
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      scheduler.stop();
+      if (schedulerRef.current === scheduler) schedulerRef.current = null;
+    };
   }, [refreshAll]);
 
-  const selectedRun = transcript?.run ?? runs.find((row) => row.id === selectedRunId) ?? null;
+  useEffect(() => {
+    const wasOpen = previousModalOpenRef.current;
+    previousModalOpenRef.current = modalOpen;
+    if (wasOpen === modalOpen) return;
+
+    const scheduler = schedulerRef.current;
+    if (!scheduler) return;
+    if (wasOpen && !modalOpen) void scheduler.refreshNow();
+    else scheduler.notify();
+  }, [modalOpen]);
+
+  useEffect(() => {
+    const previous = previousPollRunRef.current;
+    if (previous.selectedRunId === selectedRunId && previous.runActive === runActive) return;
+    previousPollRunRef.current = { selectedRunId, runActive };
+
+    const scheduler = schedulerRef.current;
+    if (!scheduler) return;
+    scheduler.notify();
+    if (previous.selectedRunId !== selectedRunId && selectedRunId) {
+      void scheduler.refreshNow();
+    }
+  }, [selectedRunId, runActive]);
 
   function openNewRun() {
     clearCreateError();
@@ -125,7 +190,7 @@ export default function App() {
           onToggleSidebar={() => setSidebarOpen((open) => !open)}
           onNewRun={openNewRun}
           onRefresh={() => {
-            void refreshAll();
+            void refreshAll().finally(() => schedulerRef.current?.notify());
           }}
           onOpenMailbox={() => setMailboxOpen(true)}
           onOpenRemote={() => setRemoteOpen(true)}
@@ -187,7 +252,14 @@ export default function App() {
             <Inspector transcript={transcript} />
           </div>
         </div>
-        <StatusBar run={selectedRun} transcript={transcript} error={error} />
+        <StatusBar
+          run={selectedRun}
+          transcript={transcript}
+          error={error}
+          themePreference={themePreference}
+          resolvedTheme={resolvedTheme}
+          onCycleTheme={cycleTheme}
+        />
       </main>
       <NewRunModal
         open={newRunOpen}

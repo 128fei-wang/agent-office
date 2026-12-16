@@ -14,7 +14,7 @@ export PATH
 
 if ! command -v node >/dev/null 2>&1 || ! command -v pnpm >/dev/null 2>&1; then
   echo "SKIP web checks：未找到 Node.js 或 pnpm。"
-  echo "未运行：typecheck、test、lint、build、mock E2E、真实 bridge E2E、真实 bridge 写操作 E2E、真实 bridge 控制面 E2E、真实 bridge 黄金流程 E2E。"
+  echo "未运行：typecheck、test、lint、build、mock E2E、真实 bridge E2E、真实 bridge 写操作 E2E、真实 bridge 控制面 E2E、真实 bridge 黄金流程 E2E、真实 bridge 路由/群发 E2E。"
   echo "可先安装 Node 24 + pnpm，并确保 node/pnpm 在 PATH 中。"
   exit 0
 fi
@@ -78,17 +78,22 @@ if [ -n "$BROWSER" ]; then
   echo "RUN 真实 bridge 黄金流程 E2E"
   node web/tests/e2e/real-bridge-golden.mjs
   echo "OK  真实 bridge 黄金流程 E2E"
+  echo "RUN 真实 bridge 路由/群发 E2E"
+  node web/tests/e2e/real-bridge-routing.mjs
+  echo "OK  真实 bridge 路由/群发 E2E"
 else
   skipped+=("mock E2E（未找到 Chromium/chrome-headless-shell；可设置 CHROME_BIN）")
   skipped+=("真实 bridge E2E（同上）")
   skipped+=("真实 bridge 写操作 E2E（同上）")
   skipped+=("真实 bridge 控制面 E2E（同上）")
   skipped+=("真实 bridge 黄金流程 E2E（同上）")
+  skipped+=("真实 bridge 路由/群发 E2E（同上）")
   echo "SKIP mock E2E：未找到可执行浏览器。"
   echo "SKIP 真实 bridge E2E：未找到可执行浏览器。"
   echo "SKIP 真实 bridge 写操作 E2E：未找到可执行浏览器。"
   echo "SKIP 真实 bridge 控制面 E2E：未找到可执行浏览器。"
   echo "SKIP 真实 bridge 黄金流程 E2E：未找到可执行浏览器。"
+  echo "SKIP 真实 bridge 路由/群发 E2E：未找到可执行浏览器。"
 fi
 
 echo
@@ -103,6 +108,7 @@ if [ -n "$BROWSER" ]; then
   echo "  OK   真实 bridge 写操作 E2E"
   echo "  OK   真实 bridge 控制面 E2E"
   echo "  OK   真实 bridge 黄金流程 E2E"
+  echo "  OK   真实 bridge 路由/群发 E2E"
 else
   for item in "${skipped[@]}"; do
     echo "  SKIP $item"

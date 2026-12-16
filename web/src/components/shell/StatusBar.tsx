@@ -1,7 +1,14 @@
 import type { StatusBarProps } from '../contracts';
 import type { Dispatch, Transcript } from '../../api/types';
 import { statusLabel } from '../../utils/format';
+import {
+  getSystemPrefersDark,
+  resolveTheme,
+  type ResolvedTheme,
+  type ThemePreference
+} from '../../utils/theme';
 import { runStatusText } from './statusMeta';
+import { ThemeToggle } from './ThemeToggle';
 import './shell.css';
 
 const ACTIVE_WORKER_STATUSES = new Set([
@@ -43,11 +50,22 @@ function summarizeWorker(transcript: Transcript | null): { label: string; title:
   };
 }
 
-export function StatusBar(props: StatusBarProps) {
+interface StatusBarThemeProps {
+  themePreference?: ThemePreference;
+  resolvedTheme?: ResolvedTheme;
+  onCycleTheme?: () => void;
+}
+
+const noop = () => {};
+
+export function StatusBar(props: StatusBarProps & StatusBarThemeProps) {
   const { run, transcript, error } = props;
   const version = typeof window !== 'undefined' ? formatVersion(window.AGENT_OFFICE_VERSION) : '';
   const worker = summarizeWorker(transcript);
   const runStatus = run ? runStatusText(run) : '';
+  const themePreference = props.themePreference ?? 'system';
+  const resolvedTheme =
+    props.resolvedTheme ?? resolveTheme(themePreference, getSystemPrefersDark());
 
   const counts: Array<{ key: string; label: string; value: number }> = [];
   if (Array.isArray(transcript?.tasks)) {
@@ -114,6 +132,12 @@ export function StatusBar(props: StatusBarProps) {
           {version}
         </span>
       ) : null}
+
+      <ThemeToggle
+        preference={themePreference}
+        resolvedTheme={resolvedTheme}
+        onCycleTheme={props.onCycleTheme ?? noop}
+      />
     </footer>
   );
 }

@@ -36,6 +36,7 @@ from pathlib import Path
 
 import agentdb
 import handoff
+import project_config
 
 try:
     import local_agents
@@ -1250,8 +1251,12 @@ class CodeWorkspaceStore:
         except ValueError as exc:
             raise CodeWorkspaceError(
                 str(exc), "bad_handoff_budget", 400, stage="agent_options")
+        readiness_command_explicit = (
+            "readinessCommand" in body or "readyCommand" in body)
         readiness_command = _text(
             body.get("readinessCommand") or body.get("readyCommand"), 4000)
+        readiness_timeout_explicit = (
+            "readinessTimeout" in body or "readyTimeout" in body)
         readiness_timeout = _validate_readiness_timeout(
             body.get("readinessTimeout", body.get("readyTimeout")))
         need_setup = False
@@ -1281,6 +1286,22 @@ class CodeWorkspaceStore:
             if not repo.is_dir():
                 raise CodeWorkspaceError(
                     "workspace directory is missing", "bad_path", 409)
+            loaded_config = project_config.load_project_config(repo)
+            if loaded_config.get("errors"):
+                errors = list(loaded_config.get("errors") or [])
+                first_message = (
+                    errors[0].get("message")
+                    if isinstance(errors[0], dict) else str(errors[0]))
+                raise CodeWorkspaceError(
+                    "invalid %s: %s" % (
+                        project_config.PROJECT_CONFIG_FILENAME,
+                        first_message),
+                    "project_config_invalid", 400,
+                    details={"errors": errors},
+                    stage="project_config")
+            project_settings = loaded_config.get("config") or {}
+            project_defaults = project_config.config_defaults_for_run(
+                project_settings, body)
             executor = "native" if str(body.get("executor") or "") == "native" else "cli"
             provider_id = _validate_provider_id(
                 body.get("providerId") or body.get("provider") or "nvidia") \
@@ -1349,23 +1370,56 @@ class CodeWorkspaceStore:
                 prompt = str(body.get("prompt") or "")
             else:
                 prompt = _text(body.get("prompt"), 12000)
-            test_command = _text(body.get("testCommand"), 600)
+            if "testCommand" in body:
+                test_command = _text(body.get("testCommand"), 600)
+            else:
+                test_command = _text(
+                    project_defaults.get("testCommand"), 600)
             permission = "auto" if str(body.get("permission") or "") == "auto" else "review"
             timeout = body.get("timeout")
             try:
                 timeout = max(30, min(3600, float(timeout or 2400)))
             except (TypeError, ValueError):
                 timeout = 2400
+            explicit_base_branch = (
+                "baseBranch" in body or "base_branch" in body)
             base_branch = _safe_branch_name(
                 body.get("baseBranch") or body.get("base_branch"))
-            setup_command = _text(body.get("setupCommand"), 4000)
-            setup_mode = (_text(
-                body.get("setupMode") if "setupMode" in body
-                else body.get("setup"), 20).lower() or "run")
+            configured_base_branch = _safe_branch_name(
+                project_defaults.get("baseBranch"))
+            if "setupCommand" in body:
+                setup_command = _text(body.get("setupCommand"), 4000)
+            else:
+                setup_command = _text(
+                    project_defaults.get("setupCommand"), 4000)
+            if "setupMode" in body or "setup" in body:
+                setup_mode = (_text(
+                    body.get("setupMode") if "setupMode" in body
+                    else body.get("setup"), 20).lower() or "run")
+            else:
+                setup_mode = (
+                    _text(project_defaults.get("setupMode"), 20).lower() or
+                    "run")
             if setup_mode not in SETUP_MODES:
                 raise CodeWorkspaceError(
                     "setupMode must be one of: " + ", ".join(SETUP_MODES),
                     "bad_setup_mode", 400, stage="worktree_setup")
+            if not readiness_command_explicit:
+                readiness_command = _text(
+                    project_defaults.get("readinessCommand"), 4000)
+            if not readiness_timeout_explicit and \
+                    "readinessTimeout" in project_defaults:
+                readiness_timeout = _validate_readiness_timeout(
+                    project_defaults.get("readinessTimeout"))
+            if "allowedPaths" in body:
+                allowed_paths = (
+                    list(body.get("allowedPaths"))
+                    if isinstance(body.get("allowedPaths"), list) else [])
+            elif "expectedPaths" in body:
+                allowed_paths = []
+            else:
+                allowed_paths = list(
+                    project_defaults.get("allowedPaths") or [])
             try:
                 setup_timeout = max(1, min(1800, float(
                     body.get("setupTimeout") or 300)))
@@ -1414,6 +1468,9 @@ class CodeWorkspaceStore:
                         "folder projects run in place and cannot use Git "
                         "worktrees, branches or base commits",
                         "folder_no_worktree", 409, stage="worktree")
+            if (not explicit_base_branch and configured_base_branch and
+                    project_mode != "folder" and not reuse_requested):
+                base_branch = configured_base_branch
             run_key = "cr-" + uuid.uuid4().hex[:10]
             setup_key = _text(body.get("setupKey"), 160) or run_key
             setup_sha = _text_sha256(setup_command)
@@ -1465,6 +1522,7 @@ class CodeWorkspaceStore:
             base_commit = ""
             branch = "ao/" + run_key
             worktree_reused = False
+            worktree_created = False
             worktree_mode = "new-top-level"
             parent_worktree = ""
             log_path = self.root / "logs" / (run_key + ".log")
@@ -1558,6 +1616,7 @@ class CodeWorkspaceStore:
                             (created.stderr or created.stdout or
                              "git worktree failed")[:400],
                             "worktree_failed", 409, stage="worktree_create")
+                    worktree_created = True
                     branch = reuse_branch
                 else:
                     raise CodeWorkspaceError(
@@ -1630,6 +1689,7 @@ class CodeWorkspaceStore:
                         (created.stderr or created.stdout or
                          "git worktree failed")[:400],
                         "worktree_failed", 409, stage="worktree_child")
+                worktree_created = True
             else:
                 if base_branch:
                     base_commit, base_branch = self._resolve_base_branch(
@@ -1648,6 +1708,28 @@ class CodeWorkspaceStore:
                         (created.stderr or created.stdout or
                          "git worktree failed")[:400],
                         "worktree_failed", 409, stage="worktree_create")
+                worktree_created = True
+            include_applied = bool(
+                worktree_created and project_mode != "folder")
+            include_summary = project_config.summarize_worktree_include(
+                {"copied": [], "skipped": [], "count": 0})
+            include_error = ""
+            if include_applied:
+                try:
+                    include_result = project_config.copy_worktree_includes(
+                        repo, worktree,
+                        patterns=list(
+                            project_settings.get("worktreeInclude") or []))
+                    include_summary = (
+                        project_config.summarize_worktree_include(
+                            include_result))
+                except project_config.ProjectConfigError as exc:
+                    include_applied = False
+                    include_error = _text(exc.message, 500)
+                except Exception:
+                    include_applied = False
+                    include_error = (
+                        "could not apply worktree include files")
             runner_task = "code-" + run_key
             runner_args = [
                 str(self.runner_path),
@@ -1662,6 +1744,8 @@ class CodeWorkspaceStore:
             if test_command:
                 runner_args.extend(["--test-command", test_command])
             expected_paths = body.get("expectedPaths")
+            if "expectedPaths" not in body and allowed_paths:
+                expected_paths = allowed_paths
             if isinstance(expected_paths, list) and expected_paths:
                 cleaned = [str(item)[:300] for item in expected_paths
                            if str(item).strip()][:50]
@@ -1691,6 +1775,7 @@ class CodeWorkspaceStore:
                 "prompt": prompt,
                 "agentCmd": agent_cmd,
                 "testCommand": test_command,
+                "allowedPaths": list(allowed_paths),
                 "executor": executor,
                 "providerId": provider_id,
                 "provider": provider_id,
@@ -1725,6 +1810,9 @@ class CodeWorkspaceStore:
                 "baseBranch": base_branch,
                 "worktreeMode": worktree_mode,
                 "worktreeReused": worktree_reused,
+                "worktreeIncludeApplied": include_applied,
+                "worktreeInclude": include_summary,
+                "worktreeIncludeError": include_error,
                 "parentWorktree": parent_worktree,
                 "parentDispatchId": _text(body.get("parentDispatchId"), 80),
                 "missionId": _text(body.get("missionId"), 80),
@@ -3141,6 +3229,13 @@ class CodeWorkspaceStore:
             "prompt": run.get("prompt") or "",
             "agentCmd": run.get("agentCmd") or "",
             "testCommand": run.get("testCommand") or "",
+            "allowedPaths": [
+                _text(item, 500)
+                for item in (run.get("allowedPaths")
+                             if isinstance(run.get("allowedPaths"), list)
+                             else [])
+                if _text(item, 500)
+            ][:200],
             "executor": run.get("executor") or "cli",
             "providerId": run.get("providerId") or "",
             "provider": run.get("provider") or run.get("providerId") or "",
@@ -3176,6 +3271,11 @@ class CodeWorkspaceStore:
                 if run.get("worktreeMode") in WORKTREE_MODES else
                 ("folder" if project_mode == "folder" else "new-top-level")),
             "worktreeReused": bool(run.get("worktreeReused")),
+            "worktreeIncludeApplied": bool(
+                run.get("worktreeIncludeApplied")),
+            "worktreeInclude": project_config.summarize_worktree_include(
+                run.get("worktreeInclude") or {}),
+            "worktreeIncludeError": run.get("worktreeIncludeError") or "",
             "parentWorktree": run.get("parentWorktree") or "",
             "parentDispatchId": run.get("parentDispatchId") or "",
             "missionId": run.get("missionId") or "",

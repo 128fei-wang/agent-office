@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.73.0 · 更新：2026-12-16
+> 版本：1.74.0 · 更新：2026-12-16
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,17 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.74.0 验收证据（2026-12-16）
+
+- **协调者持久会话**：`agent_sessions.py` + bridge/orchestration 持久字段与失效回退；`tests/test_coordinator_session_resume.py` 14 项（fake CLI 真实 bridge：首轮 fresh→次轮 `--resume`、provider/model/effort 变化 fresh、失效一次 fresh 重试、普通失败不重试、恶意 session id 防注入、bridge SIGKILL 后仍 resume、timeout/打断保留）；Claude 已按内置形态验证，Codex resume 明确未启用，未调用真实模型 API。
+- **项目配置**：`orca.yaml` 安全子集 + `.worktreeinclude` 仅复制明确列出且 gitignored 文件；`tests/test_project_config.py` 21 项（解析/优先级/复制/安全跳过/集成）；文档 `docs/PROJECT_CONFIG.md`。
+- **大转录性能与轮询**：SessionStream 默认窗口 40 消息/12 Worker/20 已解决 Gate + 分页；`polling.ts` 自适应单飞调度（1.5s/4s/8s/hidden 暂停+恢复立即刷新）；`?light=1` 去掉 Worker diff（fixture 524KB→34.6KB，约 15×）；大夹具（400 消息/24 Worker/60 Gate/120 Task）桌面默认 DOM 仅为消息 40/Worker 12/Gate 25/任务 100。
+- **Composer 路由/群发**：`@all`/`@idle`/`@agent:<name>`/`@worktree:<branch>` 真实 bridge E2E 全部通过（含无匹配错误、成功重置、切换 Run、390px）；回执摘要单测覆盖部分/全部失败。
+- **外观主题**：跟随系统/浅色/深色，持久化、系统变化、跨标签同步、首屏内联防闪；`theme.test.ts` 19 项 + `ThemeToggle.test.tsx` 8 项；浅/深色 1440/390 截图复核。
+- **Transcript 缓存与静默轮询**：`tests/test_transcript_cache.py` 5 项（命中/源变化失效/light 与默认及多 Run 隔离/脱敏与 secret 变化失效/并发/活进程退出失效）；真实本地 24 Worker 运行：light 首次 0.56s/1.15MB、未变化重复 2–3ms 命中（默认旧接口 5.23MB）；真实 UI 后台轮询时刷新按钮保持可用“刷新”，首屏约 1.6s，无错误/横向溢出。
+- **测试与门禁**：前端 32 个测试文件、330 项 Vitest；六套浏览器 E2E 通过；Python 565 项测试（1–2 项环境跳过）；S1–S9 release gate 与安装副本/本地部署证据见 `docs/GLOBAL_CHECK.md`。
+- **已知边界**：PTY 未接入会话宿主；多仓 Task Folder、检查点、PR 看护、持久工作流、Goals、移动审批/推送/离线、第三方集成未完成；Codex resume 未启用；未使用真实模型 API 做 resume 冒烟。
 
 ## 1.73.0 验收证据（2026-12-16）
 

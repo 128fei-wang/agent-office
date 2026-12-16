@@ -86,6 +86,10 @@ try:
     import log_events
 except Exception:  # older installs may not have the parser module
     log_events = None
+try:
+    import agent_sessions
+except Exception:  # persistent agent sessions are optional on older installs
+    agent_sessions = None
 
 PB = None
 
@@ -5071,7 +5075,7 @@ def _runner_run_row(runner_run_id):
         return None
 
 
-def _dispatch_liveness(dispatch):
+def _dispatch_liveness(dispatch, code_run=None):
     remote_liveness = (dispatch or {}).get("remoteLiveness")
     if isinstance(remote_liveness, dict) and remote_liveness.get("state"):
         return dict(remote_liveness)
@@ -5087,10 +5091,11 @@ def _dispatch_liveness(dispatch):
         if (dispatch or {}).get("status") in ("completed", "failed", "stopped"):
             return {"state": "exited", "proof": "no_code_run"}
         return {"state": "unverifiable", "proof": "no_code_run"}
-    try:
-        code_run = CODE_WORKSPACES.get_run(code_run_id)
-    except Exception:
-        return {"state": "unverifiable", "proof": "code_run_missing"}
+    if code_run is None:
+        try:
+            code_run = CODE_WORKSPACES.get_run(code_run_id)
+        except Exception:
+            return {"state": "unverifiable", "proof": "code_run_missing"}
     try:
         live = CODE_WORKSPACES.process_liveness(code_run_id)
     except Exception:
@@ -7653,6 +7658,15 @@ def _parse_agent_log_events(text):
     return log_events.parse_agent_log_events(text)
 
 
+def _transcript_include_diff(qs):
+    """Return whether transcript responses should include full worker diffs."""
+    light = str((qs.get("light") or [""])[0]).strip().lower()
+    diff = str((qs.get("diff") or [""])[0]).strip().lower()
+    if light in ("1", "true", "yes", "on"):
+        return False
+    return diff not in ("0", "false", "no", "off")
+
+
 def _redact_secrets(value, secrets_list):
     """Recursively scrub known run/dispatch tokens from transcript payloads."""
     if remote_hosts_module:
@@ -7671,6 +7685,394 @@ def _redact_secrets(value, secrets_list):
         return {key: _redact_secrets(item, secrets_sorted)
                 for key, item in value.items()}
     return value
+
+
+_TRANSCRIPT_CACHE_MAX_ENTRIES = 32
+_TRANSCRIPT_CACHE_MAX_BYTES = 64 * 1024 * 1024
+# Known sources are covered by the fingerprint and live-process probes. This
+# cap is only a defensive upper bound for an unforeseen external change; it is
+# intentionally above the 1.5s frontend poll cadence so steady polls still hit.
+_TRANSCRIPT_CACHE_MAX_AGE_SECONDS = 30.0
+_TRANSCRIPT_CACHE_HEADER = "X-Agent-Office-Transcript-Cache"
+_TRANSCRIPT_CACHE = {}
+_TRANSCRIPT_CACHE_LOCK = threading.Lock()
+
+
+def _transcript_int(value):
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _transcript_file_signature(path, include_mtime=True):
+    if not path:
+        return None
+    try:
+        info = Path(path).stat()
+    except OSError:
+        return None
+    if not include_mtime:
+        return ("stat", info.st_size, info.st_ino, info.st_dev)
+    return (info.st_mtime_ns, info.st_size, info.st_ino, info.st_dev)
+
+
+def _transcript_store_version(store):
+    try:
+        return int(getattr(store, "_save_version", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _transcript_store_path(store, attr, fallback):
+    value = getattr(store, attr, None) if store else None
+    return value or fallback
+
+
+def _with_optional_lock(lock, callback):
+    if lock is None:
+        return callback()
+    with lock:
+        return callback()
+
+
+def _transcript_orchestration_state(run_id):
+    if not ORCHESTRATION:
+        return (None, (), ())
+    lock = getattr(ORCHESTRATION, "lock", None)
+    data = getattr(ORCHESTRATION, "data", None)
+
+    def collect():
+        source = data if isinstance(data, dict) else {}
+        run = next(
+            (row for row in source.get("runs") or []
+             if isinstance(row, dict) and row.get("id") == run_id),
+            None)
+        summary = ()
+        if isinstance(run, dict):
+            summary = (
+                str(run.get("updatedAt") or ""),
+                str(run.get("status") or ""),
+                str(run.get("coordinatorStatus") or ""),
+            )
+        dispatches = []
+        for row in source.get("dispatches") or []:
+            if not isinstance(row, dict) or row.get("runId") != run_id:
+                continue
+            dispatches.append((
+                str(row.get("id") or ""),
+                str(row.get("codeRunId") or ""),
+                str(row.get("updatedAt") or ""),
+                str(row.get("status") or ""),
+            ))
+        dispatches.sort()
+        counts = []
+        for key in ("tasks", "dispatches", "messages", "gates", "handoffs"):
+            rows = source.get(key) or []
+            counts.append(sum(
+                1 for row in rows
+                if isinstance(row, dict) and row.get("runId") == run_id))
+        return summary, tuple(counts), tuple(dispatches)
+
+    return _with_optional_lock(lock, collect)
+
+
+def _transcript_code_workspace_state(code_run_ids):
+    if not CODE_WORKSPACES or not code_run_ids:
+        return (), ()
+    wanted = set(code_run_ids)
+    lock = getattr(CODE_WORKSPACES, "lock", None)
+    data = getattr(CODE_WORKSPACES, "data", None)
+
+    def collect():
+        source = data if isinstance(data, dict) else {}
+        rows = []
+        for row in source.get("runs") or []:
+            if not isinstance(row, dict) or row.get("id") not in wanted:
+                continue
+            log_path = str(row.get("agentLog") or "")
+            rows.append((
+                str(row.get("id") or ""),
+                str(row.get("updatedAt") or ""),
+                str(row.get("status") or ""),
+                str(row.get("runnerRunId") or ""),
+                str(row.get("worktree") or ""),
+                _transcript_int(row.get("pid")),
+                str(row.get("pidStart") or ""),
+                _transcript_int(row.get("pidPgid")),
+                log_path,
+            ))
+        rows.sort()
+        return tuple(rows), tuple(
+            (row[0], row[8]) for row in rows if row[8])
+
+    return _with_optional_lock(lock, collect)
+
+
+def _transcript_source_fingerprint(run_id):
+    state_dir = Path(STATE_DIR)
+    coord_dir = state_dir / "orchestration-coordinator"
+    orch_state = _transcript_orchestration_state(run_id)
+    dispatches = orch_state[2] if len(orch_state) > 2 else ()
+    code_run_ids = [row[1] for row in dispatches if len(row) > 1 and row[1]]
+    code_state, log_files = _transcript_code_workspace_state(code_run_ids)
+    db_path = (agentdb.default_db_path(STATE_DIR)
+               if agentdb else state_dir / "agent-office.db")
+    # SQLite touches the shm index mtime on every reader connection. The main
+    # DB and WAL carry committed data, so track shm presence/size/inode only.
+    db_files = tuple(
+        (suffix, _transcript_file_signature(
+            Path(str(db_path) + suffix),
+            include_mtime=(suffix != "-shm")))
+        for suffix in ("", "-wal", "-shm", "-journal"))
+    log_signatures = tuple(
+        (code_run_id, path, _transcript_file_signature(path))
+        for code_run_id, path in log_files)
+    orchestration_path = _transcript_store_path(
+        ORCHESTRATION, "path", state_dir / "orchestration.json")
+    code_workspaces_path = _transcript_store_path(
+        CODE_WORKSPACES, "file", state_dir / "code-workspaces.json")
+    remote_hosts_path = _transcript_store_path(
+        HOSTS, "path", state_dir / "remote-hosts.json")
+    return (
+        ("orchestration",
+         _transcript_store_version(ORCHESTRATION),
+         _transcript_file_signature(orchestration_path),
+         orch_state),
+        ("code_workspace",
+         _transcript_store_version(CODE_WORKSPACES),
+         _transcript_file_signature(code_workspaces_path),
+         code_state),
+        ("remote_hosts",
+         _transcript_store_version(HOSTS),
+         _transcript_file_signature(remote_hosts_path)),
+        ("database", db_files),
+        ("coordinator_log",
+         _transcript_file_signature(coord_dir / (run_id + ".log"))),
+        ("coordinator_thread",
+         _transcript_file_signature(coord_dir / (run_id + "-thread.md"))),
+        ("agent_logs", log_signatures),
+    )
+
+
+def _transcript_probe_signature(probe, kind):
+    probe = probe if isinstance(probe, dict) else {}
+    if kind == "pid":
+        return (
+            str(probe.get("state") or ""),
+            str(probe.get("proof") or ""),
+            bool(probe.get("pidAlive")),
+            bool(probe.get("alive")),
+            probe.get("identityMatches"),
+        )
+    return (
+        str(probe.get("state") or ""),
+        str(probe.get("proof") or ""),
+        bool(probe.get("alive")),
+        bool(probe.get("verified")),
+    )
+
+
+def _transcript_probe_process(kind, pid, expected_start, expected_pgid=0):
+    if not code_workspace_module:
+        return None
+    name = "pid_liveness" if kind == "pid" else "group_liveness"
+    probe_fn = getattr(code_workspace_module, name, None)
+    if not callable(probe_fn):
+        return None
+    try:
+        if kind == "pid":
+            probe = probe_fn(pid, expected_start, expected_pgid)
+        else:
+            probe = probe_fn(pid, expected_start)
+    except Exception:
+        return None
+    return probe if isinstance(probe, dict) else {}
+
+
+def _transcript_liveness_probes(code_runs, live_by_code_run):
+    probes = []
+    verifiable = True
+    seen_ids = set()
+    for code_run in code_runs:
+        code_run_id = str(code_run.get("id") or "")
+        if not code_run_id:
+            continue
+        seen_ids.add(code_run_id)
+        live = live_by_code_run.get(code_run_id)
+        if not isinstance(live, dict):
+            verifiable = False
+            continue
+        current_has_probe = False
+        pid = _transcript_int(code_run.get("pid"))
+        if pid > 0:
+            expected_start = str(
+                code_run.get("pidIdentity") or
+                code_run.get("pidStart") or "")
+            expected_pgid = _transcript_int(
+                code_run.get("pidGroup") or code_run.get("pidPgid"))
+            probe = _transcript_probe_process(
+                "pid", pid, expected_start, expected_pgid)
+            if probe is None:
+                verifiable = False
+            else:
+                probe_alive = str(probe.get("state") or "") == "live"
+                body_alive = (
+                    str(live.get("state") or "") == "live" and
+                    _transcript_int(live.get("pid")) == pid)
+                if probe_alive != body_alive:
+                    verifiable = False
+                probes.append((
+                    "pid", pid, expected_start, expected_pgid,
+                    _transcript_probe_signature(probe, "pid")))
+                current_has_probe = True
+        group = live.get("agentGroup")
+        if isinstance(group, dict):
+            pgid = _transcript_int(group.get("pgid"))
+            if pgid > 0:
+                expected_start = str(group.get("expectedStart") or "")
+                probe = _transcript_probe_process(
+                    "group", pgid, expected_start)
+                if probe is None:
+                    verifiable = False
+                else:
+                    probe_sig = _transcript_probe_signature(probe, "group")
+                    if _transcript_probe_signature(
+                            group, "group") != probe_sig:
+                        verifiable = False
+                    probes.append((
+                        "group", pgid, expected_start, probe_sig))
+                    current_has_probe = True
+        if (str(live.get("state") or "") == "live" and
+                not current_has_probe):
+            verifiable = False
+    if any(code_run_id not in seen_ids for code_run_id in live_by_code_run):
+        verifiable = False
+    return tuple(probes), verifiable
+
+
+def _transcript_probes_match(probes):
+    for item in probes or ():
+        kind = item[0]
+        if kind == "pid":
+            _, pid, expected_start, expected_pgid, expected_sig = item
+            probe = _transcript_probe_process(
+                "pid", pid, expected_start, expected_pgid)
+            if (probe is None or
+                    _transcript_probe_signature(probe, "pid") != expected_sig):
+                return False
+        elif kind == "group":
+            _, pgid, expected_start, expected_sig = item
+            probe = _transcript_probe_process(
+                "group", pgid, expected_start)
+            if (probe is None or
+                    _transcript_probe_signature(probe, "group") != expected_sig):
+                return False
+    return True
+
+
+def _transcript_cache_get(key, fingerprint):
+    now = time.monotonic()
+    with _TRANSCRIPT_CACHE_LOCK:
+        entry = _TRANSCRIPT_CACHE.get(key)
+        if not entry:
+            return None
+        if entry.get("fingerprint") != fingerprint:
+            _TRANSCRIPT_CACHE.pop(key, None)
+            return None
+        created_at = float(entry.get("created_at") or 0.0)
+        if now - created_at > _TRANSCRIPT_CACHE_MAX_AGE_SECONDS:
+            _TRANSCRIPT_CACHE.pop(key, None)
+            return None
+        _TRANSCRIPT_CACHE.pop(key, None)
+        _TRANSCRIPT_CACHE[key] = entry
+    if not _transcript_probes_match(entry.get("probes") or ()):
+        with _TRANSCRIPT_CACHE_LOCK:
+            if _TRANSCRIPT_CACHE.get(key) is entry:
+                _TRANSCRIPT_CACHE.pop(key, None)
+        return None
+    return entry.get("body")
+
+
+def _transcript_cache_put(key, fingerprint, probes, body):
+    if not body or len(body) > _TRANSCRIPT_CACHE_MAX_BYTES:
+        return
+    entry = {
+        "fingerprint": fingerprint,
+        "probes": probes,
+        "body": body,
+        "created_at": time.monotonic(),
+    }
+    with _TRANSCRIPT_CACHE_LOCK:
+        _TRANSCRIPT_CACHE.pop(key, None)
+        _TRANSCRIPT_CACHE[key] = entry
+        while len(_TRANSCRIPT_CACHE) > _TRANSCRIPT_CACHE_MAX_ENTRIES:
+            oldest = next(iter(_TRANSCRIPT_CACHE))
+            _TRANSCRIPT_CACHE.pop(oldest, None)
+        total = sum(
+            len(item.get("body") or b"")
+            for item in _TRANSCRIPT_CACHE.values())
+        while total > _TRANSCRIPT_CACHE_MAX_BYTES and \
+                len(_TRANSCRIPT_CACHE) > 1:
+            oldest = next(iter(_TRANSCRIPT_CACHE))
+            removed = _TRANSCRIPT_CACHE.pop(oldest, None)
+            total -= len((removed or {}).get("body") or b"")
+
+
+def _transcript_redact_secrets(value, secrets_list):
+    """Apply transcript redaction with the same rules without redundant scans.
+
+    ``remote_hosts.redact_text`` scans every string for credential and bearer
+    patterns. Large code diffs rarely contain either marker, so check for the
+    literal marker first, then run the exact same compiled regexes.
+    """
+    if not remote_hosts_module:
+        return _redact_secrets(value, secrets_list)
+    credential_re = getattr(remote_hosts_module, "_CREDENTIAL_RE", None)
+    bearer_re = getattr(remote_hosts_module, "_BEARER_RE", None)
+    if credential_re is None or bearer_re is None:
+        return _redact_secrets(value, secrets_list)
+    known = tuple(sorted(
+        {str(item) for item in (secrets_list or ()) if item},
+        key=len, reverse=True))
+
+    def redact_text(text):
+        out = str(text or "")
+        for secret in known:
+            out = out.replace(secret, "[redacted]")
+        if ("ao_pair_" in out or "ao_poll_" in out or
+                "ao_sess_" in out):
+            out = credential_re.sub("[redacted]", out)
+        if "bearer" in out.lower():
+            out = bearer_re.sub(
+                lambda match: match.group(1) + "[redacted]", out)
+        return out
+
+    def walk(item):
+        if isinstance(item, str):
+            return redact_text(item)
+        if isinstance(item, list):
+            return [walk(entry) for entry in item]
+        if isinstance(item, tuple):
+            return tuple(walk(entry) for entry in item)
+        if isinstance(item, dict):
+            return {
+                (redact_text(key) if isinstance(key, str) else key): walk(entry)
+                for key, entry in item.items()
+            }
+        return item
+
+    return walk(value)
+
+
+def _send_transcript_json(handler, body, cache_status):
+    handler.send_response(200)
+    handler.cors()
+    handler.send_header("Content-Type", "application/json; charset=utf-8")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.send_header(_TRANSCRIPT_CACHE_HEADER, cache_status)
+    handler.end_headers()
+    handler.wfile.write(body)
 
 
 def _diff_stat_text(diff):
@@ -8476,6 +8878,20 @@ def _coordinator_follow_session(
             time.sleep(0.1)
 
 
+def _coordinator_was_interrupted(run_id, session_id, session):
+    session = session if isinstance(session, dict) else {}
+    proof = session.get("stopProof") if isinstance(
+        session.get("stopProof"), dict) else {}
+    session_reason = str(
+        session.get("reason") or "").strip().lower()
+    proof_reason = str(proof.get("reason") or "").strip().lower()
+    with _COORDINATOR_PROC_LOCK:
+        interrupted = (run_id, session_id) in _COORDINATOR_INTERRUPTED
+    if "coordinator_interrupt" in (session_reason, proof_reason):
+        interrupted = True
+    return interrupted
+
+
 def _coordinator_session_outcome(run_id, session_id, session):
     session = session if isinstance(session, dict) else {}
     proof = session.get("stopProof") if isinstance(
@@ -8486,10 +8902,8 @@ def _coordinator_session_outcome(run_id, session_id, session):
     timed_out = bool(
         session.get("timedOut") or proof.get("timedOut") or
         session_reason == "timeout" or proof_reason == "timeout")
-    with _COORDINATOR_PROC_LOCK:
-        interrupted = (run_id, session_id) in _COORDINATOR_INTERRUPTED
-    if "coordinator_interrupt" in (session_reason, proof_reason):
-        interrupted = True
+    interrupted = _coordinator_was_interrupted(
+        run_id, session_id, session)
     if interrupted:
         return ""
     if timed_out:
@@ -8506,12 +8920,95 @@ def _coordinator_session_outcome(run_id, session_id, session):
     return "coordinator exited with unknown code"
 
 
+def _coordinator_agent_session_can_resume(
+        run, kind, provider_id, model, effort):
+    """Return a stored id only when it is safe and config still matches."""
+    if not agent_sessions or not run or not kind:
+        return ""
+    if not agent_sessions.resume_supported(kind):
+        return ""
+    stored_id = _text(run.get("coordinatorAgentSessionId"), 200)
+    if not agent_sessions.is_valid_session_id(stored_id):
+        return ""
+    stored_kind = _text(
+        run.get("coordinatorAgentSessionKind"), 20).lower()
+    stored_provider = _text(
+        run.get("coordinatorAgentSessionProviderId"), 80).lower()
+    stored_model = _text(
+        run.get("coordinatorAgentSessionModel"), 200)
+    stored_effort = _text(
+        run.get("coordinatorAgentSessionEffort"), 20).lower()
+    stored_updated = _text(
+        run.get("coordinatorAgentSessionUpdatedAt"), 80)
+    if stored_kind != _text(kind, 20).lower():
+        return ""
+    if stored_provider != _text(provider_id, 80).lower():
+        return ""
+    if stored_model != _text(model, 200):
+        return ""
+    if stored_effort != _text(effort, 20).lower():
+        return ""
+    # Legacy or partially populated records without provider/model metadata
+    # stay conservative unless a timestamp proves the metadata was captured.
+    if not (stored_provider or stored_model or stored_updated):
+        return ""
+    return stored_id
+
+
+def _coordinator_clear_agent_session(run_id):
+    if not ORCHESTRATION:
+        return
+    try:
+        ORCHESTRATION.set_coordinator(
+            run_id,
+            coordinatorAgentSessionId="",
+            coordinatorAgentSessionKind="",
+            coordinatorAgentSessionProviderId="",
+            coordinatorAgentSessionModel="",
+            coordinatorAgentSessionEffort="",
+            coordinatorAgentSessionUpdatedAt=_now_iso(),
+        )
+    except Exception:
+        pass
+
+
 def _coordinator_finalize_turn(
         run_id, reason, started_at, session_id, session, output,
-        error, secrets, cursor=0, message_id="", settle_message=False):
+        error, secrets, cursor=0, message_id="", settle_message=False,
+        agent_session_kind=None, agent_session_provider=None,
+        agent_session_model=None, agent_session_effort=None,
+        agent_session_resumed=None):
     output = _redact_secrets(
         str(output or ""), secrets)[:_COORDINATOR_OUTPUT_LIMIT]
     error = _redact_secrets(str(error or ""), secrets)[:1000]
+    run_now = ORCHESTRATION._run(run_id) or {}
+    if agent_session_kind is None:
+        agent_session_kind = (
+            agent_sessions.detect_kind(
+                run_now.get("coordinatorCmd") or "")
+            if agent_sessions else "")
+    if agent_session_provider is None:
+        agent_session_provider = (
+            run_now.get("coordinatorProviderId") or
+            run_now.get("coordinatorProvider") or "")
+    if agent_session_model is None:
+        agent_session_model = run_now.get("coordinatorModel") or ""
+    if agent_session_effort is None:
+        agent_session_effort = run_now.get("coordinatorEffort") or ""
+    if agent_session_resumed is None:
+        agent_session_resumed = bool(
+            run_now.get("coordinatorAgentSessionResumed"))
+    agent_session_kind = _text(agent_session_kind, 20).lower()
+    agent_session_provider = _text(agent_session_provider, 80).lower()
+    agent_session_model = _text(agent_session_model, 200)
+    agent_session_effort = _text(agent_session_effort, 20).lower()
+    agent_session_resumed = bool(agent_session_resumed)
+    interrupted = _coordinator_was_interrupted(
+        run_id, session_id, session)
+    invalid_resume = bool(
+        agent_sessions and agent_session_resumed and error and
+        agent_sessions.session_invalid_error(
+            agent_session_kind, output))
     header = _coordinator_log_header(started_at, reason, secrets)
     log_path = _coordinator_log_path(run_id)
     existing_header, existing_body = _coordinator_read_log(log_path)
@@ -8521,6 +9018,9 @@ def _coordinator_finalize_turn(
         _coordinator_reset_log(log_path, header)
     if error:
         _coordinator_append_log(log_path, "\nERROR: " + error + "\n")
+    if invalid_resume:
+        _coordinator_append_log(
+            log_path, "\n[agent-session] cleared=session_invalid\n")
     parsed = (log_events.parse_coordinator_output(output)
               if log_events else {"events": [], "text": output})
     parsed_text = str(parsed.get("text") or "").strip()
@@ -8563,6 +9063,45 @@ def _coordinator_finalize_turn(
                     run_id, message_id, action="coordinator_turn")
         except orchestration_module.OrchestrationError:
             pass
+    agent_updates = {}
+    if (agent_sessions and not interrupted and
+            agent_session_kind in ("claude", "codex")):
+        stored_id = _text(
+            run_now.get("coordinatorAgentSessionId"), 200)
+        captured = agent_sessions.extract_session_id(
+            agent_session_kind,
+            output,
+            old_session_id=stored_id if agent_session_resumed else "",
+        )
+        if invalid_resume:
+            agent_updates = {
+                "coordinatorAgentSessionId": "",
+                "coordinatorAgentSessionKind": "",
+                "coordinatorAgentSessionProviderId": "",
+                "coordinatorAgentSessionModel": "",
+                "coordinatorAgentSessionEffort": "",
+                "coordinatorAgentSessionUpdatedAt": _now_iso(),
+            }
+        elif agent_sessions.is_valid_session_id(captured):
+            agent_updates = {
+                "coordinatorAgentSessionId": captured,
+                "coordinatorAgentSessionKind": agent_session_kind,
+                "coordinatorAgentSessionProviderId": agent_session_provider,
+                "coordinatorAgentSessionModel": agent_session_model,
+                "coordinatorAgentSessionEffort": agent_session_effort,
+                "coordinatorAgentSessionUpdatedAt": _now_iso(),
+            }
+        elif not agent_session_resumed and not error:
+            # A fresh turn completed without emitting a structured session id.
+            # Do not leave an older provider/model's id eligible for resume.
+            agent_updates = {
+                "coordinatorAgentSessionId": "",
+                "coordinatorAgentSessionKind": agent_session_kind,
+                "coordinatorAgentSessionProviderId": agent_session_provider,
+                "coordinatorAgentSessionModel": agent_session_model,
+                "coordinatorAgentSessionEffort": agent_session_effort,
+                "coordinatorAgentSessionUpdatedAt": _now_iso(),
+            }
     current = ORCHESTRATION._run(run_id)
     turns = int((current or {}).get("coordinatorTurns") or 0) + 1
     session = session if isinstance(session, dict) else {}
@@ -8589,9 +9128,66 @@ def _coordinator_finalize_turn(
         coordinatorSessionTimedOut=timed_out,
         coordinatorSessionEndedAt=ended_at,
         coordinatorSessionLogCursor=max(0, int(cursor or 0)),
+        coordinatorAgentSessionResumed=agent_session_resumed,
+        **agent_updates,
     )
     _coordinator_unregister_active(run_id, session_id)
     return error
+
+
+def _coordinator_execute_turn_attempt(
+        run_id, coordinator_command, cwd, env, log_path, header, secrets,
+        request_id, started_at):
+    session = None
+    session_id = ""
+    output = ""
+    cursor = 0
+    error = ""
+    if session_host_module is None:
+        return (
+            session, session_id, output, cursor,
+            "coordinator failed to start: session host is unavailable")
+    try:
+        session = session_host_module.start_session(
+            command=coordinator_command,
+            cwd=cwd,
+            env=env,
+            label="coordinator:" + run_id,
+            request_id=request_id,
+            timeout=_COORDINATOR_TIMEOUT,
+            state_dir=_coordinator_session_state_dir(),
+            idle_exit_seconds=_COORDINATOR_SESSION_IDLE_EXIT_SECONDS,
+        )
+        session_id = str(session.get("id") or "")
+    except Exception as exc:
+        detail = _redact_secrets(str(exc), secrets)[:300]
+        error = "coordinator failed to start: " + detail
+        return session, session_id, output, cursor, error
+    ORCHESTRATION.set_coordinator(
+        run_id,
+        coordinatorSessionId=session_id,
+        coordinatorSessionStartedAt=(
+            str(session.get("startedAt") or started_at)),
+        coordinatorSessionStatus=str(
+            session.get("status") or "starting"),
+        coordinatorSessionActive=True,
+    )
+    _coordinator_register_active(run_id, session_id, request_id)
+    session, output, cursor, follow_error = _coordinator_follow_session(
+        run_id,
+        session_id,
+        log_path,
+        header,
+        secrets,
+        initial_session=session,
+        rebuild=False,
+    )
+    if follow_error:
+        error = follow_error
+    else:
+        error = _coordinator_session_outcome(
+            run_id, session_id, session)
+    return session, session_id, output, cursor, error
 
 
 def _run_coordinator_turn(run_id, reason, delivered_messages=None):
@@ -8679,6 +9275,37 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
                 run_id, coordinatorStatus="idle",
                 coordinatorError=detail)
             return
+    coordinator_command = str(
+        runtime.get("command") or run.get("coordinatorCmd") or "")
+    agent_session_kind = (
+        agent_sessions.detect_kind(coordinator_command)
+        if agent_sessions else "")
+    agent_session_provider = _text(
+        runtime.get("providerId") or
+        run.get("coordinatorProviderId") or
+        run.get("coordinatorProvider"), 80).lower()
+    agent_session_model = _text(
+        runtime.get("model")
+        if runtime.get("model") is not None
+        else run.get("coordinatorModel"), 200)
+    agent_session_effort = _text(
+        runtime.get("effort")
+        if runtime.get("effort") is not None
+        else run.get("coordinatorEffort"), 20).lower()
+    base_coordinator_command = coordinator_command
+    stored_agent_session_id = _coordinator_agent_session_can_resume(
+        run, agent_session_kind, agent_session_provider,
+        agent_session_model, agent_session_effort)
+    resume_command = ""
+    if stored_agent_session_id and agent_sessions:
+        resume_command = agent_sessions.build_resume_command(
+            agent_session_kind,
+            base_coordinator_command,
+            stored_agent_session_id,
+        )
+    resumed = bool(resume_command)
+    if resumed:
+        coordinator_command = resume_command
     prompt = _coordinator_prompt(
         run, reason, base_url, delivered_messages=delivered_messages)
     workspace = None
@@ -8735,58 +9362,57 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
         coordinatorSessionTimedOut=False,
         coordinatorSessionActive=True,
         coordinatorSessionLogCursor=0,
+        coordinatorAgentSessionResumed=resumed,
     )
-    session = None
-    session_id = ""
-    output = ""
-    cursor = 0
-    error = ""
-    if session_host_module is None:
-        error = "coordinator failed to start: session host is unavailable"
-    else:
-        try:
-            coordinator_command = str(
-                runtime.get("command") or run.get("coordinatorCmd") or "")
-            session = session_host_module.start_session(
-                command=coordinator_command,
-                cwd=cwd,
-                env=env,
-                label="coordinator:" + run_id,
-                request_id=request_id,
-                timeout=_COORDINATOR_TIMEOUT,
-                state_dir=_coordinator_session_state_dir(),
-                idle_exit_seconds=_COORDINATOR_SESSION_IDLE_EXIT_SECONDS,
-            )
-            session_id = str(session.get("id") or "")
-        except Exception as exc:
-            detail = _redact_secrets(str(exc), secrets)[:300]
-            error = "coordinator failed to start: " + detail
-        else:
-            ORCHESTRATION.set_coordinator(
+    session, session_id, output, cursor, error = \
+        _coordinator_execute_turn_attempt(
+            run_id,
+            coordinator_command,
+            cwd,
+            env,
+            log_path,
+            header,
+            secrets,
+            request_id,
+            started_at,
+        )
+    if (resumed and error and agent_sessions and
+            agent_sessions.session_invalid_error(
+                agent_session_kind, output)):
+        _coordinator_clear_agent_session(run_id)
+        request_id = request_id + ":fresh"
+        ORCHESTRATION.set_coordinator(
+            run_id,
+            coordinatorSessionId="",
+            coordinatorSessionRequestId=request_id,
+            coordinatorSessionStatus="starting",
+            coordinatorSessionExitCode=None,
+            coordinatorSessionTimedOut=False,
+            coordinatorSessionActive=True,
+            coordinatorAgentSessionResumed=False,
+        )
+        resumed = False
+        coordinator_command = base_coordinator_command
+        session, session_id, output, cursor, error = \
+            _coordinator_execute_turn_attempt(
                 run_id,
-                coordinatorSessionId=session_id,
-                coordinatorSessionStartedAt=(
-                    str(session.get("startedAt") or started_at)),
-                coordinatorSessionStatus=str(
-                    session.get("status") or "starting"),
-                coordinatorSessionActive=True,
+                coordinator_command,
+                cwd,
+                env,
+                log_path,
+                header,
+                secrets,
+                request_id,
+                started_at,
             )
-            _coordinator_register_active(run_id, session_id, request_id)
-            session, output, cursor, follow_error = \
-                _coordinator_follow_session(
-                    run_id,
-                    session_id,
-                    log_path,
-                    header,
-                    secrets,
-                    initial_session=session,
-                    rebuild=False,
-                )
-            if follow_error:
-                error = follow_error
-            else:
-                error = _coordinator_session_outcome(
-                    run_id, session_id, session)
+        _coordinator_append_log(
+            log_path,
+            "\n[agent-session] fallback=fresh reason=session_invalid\n",
+        )
+    _coordinator_append_log(
+        log_path,
+        "\n[agent-session] resumed=%s\n" % ("yes" if resumed else "no"),
+    )
     _coordinator_finalize_turn(
         run_id,
         reason_text,
@@ -8799,6 +9425,11 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
         cursor=cursor,
         message_id=delivered_message_id,
         settle_message=bool(delivered_message_id),
+        agent_session_kind=agent_session_kind,
+        agent_session_provider=agent_session_provider,
+        agent_session_model=agent_session_model,
+        agent_session_effort=agent_session_effort,
+        agent_session_resumed=resumed,
     )
 
 
@@ -15830,9 +16461,16 @@ class Handler(BaseHTTPRequestHandler):
             if (len(parts) == 4 and parts[1] == "runs" and
                     parts[3] == "transcript"):
                 try:
+                    include_diff = _transcript_include_diff(qs)
                     run = ORCHESTRATION._run(parts[2])
                     if not run:
                         self.send_json({"error": "run not found", "code": "not_found"}, 404)
+                        return
+                    cache_key = (parts[2], bool(include_diff))
+                    fingerprint = _transcript_source_fingerprint(parts[2])
+                    cached_body = _transcript_cache_get(cache_key, fingerprint)
+                    if cached_body is not None:
+                        _send_transcript_json(self, cached_body, "hit")
                         return
                     snap = ORCHESTRATION.snapshot(parts[2], include_diff=False)
                     coord_dir = Path(STATE_DIR) / "orchestration-coordinator"
@@ -15850,10 +16488,18 @@ class Handler(BaseHTTPRequestHandler):
                                 item_ev[key] = item_ev[key][:4000]
                         coord_events.append(item_ev)
                     workers = []
+                    transcript_code_runs = {}
+                    transcript_liveness = {}
                     for d in ORCHESTRATION._all_dispatches():
                         if d.get("runId") != parts[2]:
                             continue
-                        public = ORCHESTRATION.public_dispatch(d, include_diff=True)
+                        public = ORCHESTRATION.public_dispatch(
+                            d, include_diff=include_diff)
+                        tests = str(public.get("tests") or "")
+                        if not include_diff:
+                            # include_diff=False also clears tests; keep the
+                            # small verification summary for the worker card.
+                            tests = str(d.get("tests") or "")
                         item = {
                             "id": public.get("id"),
                             "taskId": public.get("taskId"),
@@ -15917,7 +16563,7 @@ class Handler(BaseHTTPRequestHandler):
                             "error": public.get("error") or "",
                             "summary": public.get("summary") or "",
                             "diff": public.get("diff") or "",
-                            "tests": public.get("tests") or "",
+                            "tests": tests,
                             "toolCalls": public.get("toolCalls") or [],
                             "keepOpen": bool(public.get("keepOpen")),
                             "continuedFromDispatchId":
@@ -15934,6 +16580,7 @@ class Handler(BaseHTTPRequestHandler):
                             "codeRunStatus": "",
                             "log": "",
                         }
+                        code_run = None
                         if item["codeRunId"] and CODE_WORKSPACES:
                             try:
                                 code_run = CODE_WORKSPACES.get_run(item["codeRunId"])
@@ -15959,13 +16606,18 @@ class Handler(BaseHTTPRequestHandler):
                             item["events"] = (
                                 _parse_agent_log_events(item.get("log") or "")
                                 if log_events else [])
-                        item["liveness"] = _dispatch_liveness(d)
+                        item["liveness"] = _dispatch_liveness(
+                            d, code_run=code_run)
                         item["observation"] = _worker_observation(
                             d, item["events"])
                         if item["events"]:
                             item["log"] = (item.get("log") or "")[-1500:]
                         else:
                             item["log"] = (item.get("log") or "")[-4000:]
+                        if item["codeRunId"]:
+                            transcript_liveness[item["codeRunId"]] = item["liveness"]
+                            if code_run is not None:
+                                transcript_code_runs[item["codeRunId"]] = code_run
                         workers.append(item)
                     transcript_payload = {
                         "run": snap["run"], "tasks": snap["tasks"],
@@ -15982,7 +16634,19 @@ class Handler(BaseHTTPRequestHandler):
                         "handoffs": snap.get("handoffs") or [],
                     }
                     secrets_list = _orchestration_secret_values(parts[2])
-                    self.send_json(_redact_secrets(transcript_payload, secrets_list))
+                    safe_payload = _transcript_redact_secrets(
+                        transcript_payload, secrets_list)
+                    body = json.dumps(
+                        safe_payload, ensure_ascii=False).encode("utf-8")
+                    post_fingerprint = _transcript_source_fingerprint(parts[2])
+                    if post_fingerprint == fingerprint:
+                        probes, verifiable = _transcript_liveness_probes(
+                            tuple(transcript_code_runs.values()),
+                            transcript_liveness)
+                        if verifiable:
+                            _transcript_cache_put(
+                                cache_key, post_fingerprint, probes, body)
+                    _send_transcript_json(self, body, "miss")
                 except orchestration_module.OrchestrationError as exc:
                     self.send_json({"error": str(exc), "code": exc.code}, exc.status)
                 return

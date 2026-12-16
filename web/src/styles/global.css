@@ -12,6 +12,10 @@ body,
   height: 100%;
 }
 
+html {
+  background: var(--ao-bg);
+}
+
 body {
   margin: 0;
   font-family: var(--ao-font-sans);

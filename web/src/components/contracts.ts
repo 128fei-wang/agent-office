@@ -12,6 +12,7 @@ import type {
 export interface ComposerSendInput {
   text: string;
   target?: string;
+  route?: string;
   mode?: 'queue' | 'immediate' | 'interrupt';
   priority?: MessagePriority;
   threadId?: string;

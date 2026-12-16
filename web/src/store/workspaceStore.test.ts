@@ -48,6 +48,25 @@ function runFor(overrides: Partial<RunSummary> = {}): RunSummary {
   };
 }
 
+function apiFailure(payload: Record<string, unknown>, status = 502): Error {
+  return Object.assign(new Error(String(payload.error || '发送失败')), {
+    name: 'ApiError',
+    code: String(payload.code || ''),
+    status,
+    payload
+  });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
 beforeEach(() => {
   Object.values(mocks).forEach((mock) => mock.mockReset());
   window.history.replaceState(null, '', '/');
@@ -58,6 +77,9 @@ beforeEach(() => {
     loadingTranscript: false,
     loadingRuns: false,
     error: '',
+    sending: false,
+    composerError: '',
+    composerNotice: '',
     unreadCount: 0,
     currentBridgeRunId: '',
     switchingPause: false,
@@ -288,6 +310,7 @@ describe('workspaceStore.sendMessage priority', () => {
       'run-a',
       expect.objectContaining({ text: '普通消息', priority: 'normal' })
     );
+    expect(useWorkspaceStore.getState().composerNotice).toBe('已提交');
   });
 });
 
@@ -323,6 +346,181 @@ describe('workspaceStore.buildSendPayload reply context', () => {
   });
 });
 
+describe('workspaceStore.buildSendPayload route', () => {
+  it('trims an explicit route and omits single-target fields while keeping one requestId', () => {
+    const payload = buildSendPayload({
+      text: '路由消息',
+      target: 'dispatch-worker-1',
+      route: '  @all  ',
+      mode: 'queue',
+      priority: 'urgent',
+      threadId: '  thr-route  ',
+      parentMessageId: '  qmsg-route  ',
+      providerId: 'openai',
+      model: 'gpt-5.1',
+      effort: 'xhigh'
+    });
+
+    expect(payload).toMatchObject({
+      text: '路由消息',
+      route: '@all',
+      mode: 'queue',
+      priority: 'urgent',
+      threadId: 'thr-route',
+      parentMessageId: 'qmsg-route',
+      providerId: 'openai',
+      model: 'gpt-5.1',
+      effort: 'xhigh'
+    });
+    expect(payload).not.toHaveProperty('target');
+    expect(payload).not.toHaveProperty('dispatchId');
+    expect(payload.requestId).toMatch(/^web-/);
+    expect(Object.keys(payload).filter((key) => key === 'requestId')).toHaveLength(1);
+  });
+
+  it('falls back to the existing direct-target payload for a blank route', () => {
+    const payload = buildSendPayload({
+      text: '定向消息',
+      target: '  dispatch-worker-1  ',
+      route: '   '
+    });
+
+    expect(payload.target).toBe('dispatch-worker-1');
+    expect(payload.dispatchId).toBe('dispatch-worker-1');
+    expect(payload).not.toHaveProperty('route');
+  });
+});
+
+describe('workspaceStore.sendMessage routed receipts', () => {
+  it('summarizes all successful route deliveries with delivered and queued counts', async () => {
+    mocks.sendMessage.mockResolvedValue({
+      ok: true,
+      route: { selector: '@all' },
+      count: 3,
+      deliveries: [
+        { target: 'worker-1', status: 'delivered', ok: true },
+        { target: 'worker-2', status: 'delivered', ok: true },
+        { target: 'worker-3', status: 'queued', ok: true, deferred: true }
+      ]
+    });
+    mocks.getTranscript.mockResolvedValue(transcriptFor('run-a'));
+    mocks.listRuns.mockResolvedValue({ runs: [runFor()] });
+
+    await useWorkspaceStore.getState().sendMessage({ text: '全体注意', route: '@all' });
+
+    const sentPayload = mocks.sendMessage.mock.calls[0][1];
+    expect(mocks.sendMessage).toHaveBeenCalledWith(
+      'run-a',
+      expect.objectContaining({ text: '全体注意', route: '@all' })
+    );
+    expect(sentPayload).not.toHaveProperty('target');
+    expect(useWorkspaceStore.getState().composerNotice).toBe(
+      '已群发 @all：3 个目标（2 已投递，1 排队）'
+    );
+    expect(useWorkspaceStore.getState().composerError).toBe('');
+  });
+
+  it('keeps partial failures visible in composerError while returning a routed success notice', async () => {
+    mocks.sendMessage.mockResolvedValue({
+      ok: true,
+      route: { selector: '@all' },
+      count: 2,
+      deliveries: [
+        {
+          target: 'worker-1',
+          message: { targetLabel: 'codex' },
+          status: 'delivered',
+          ok: true
+        },
+        {
+          target: 'worker-2',
+          message: { targetLabel: 'gemini' },
+          status: 'failed',
+          ok: false,
+          error: 'runner unavailable',
+          code: 'worker_start_failed'
+        }
+      ]
+    });
+    mocks.getTranscript.mockResolvedValue(transcriptFor('run-a'));
+    mocks.listRuns.mockResolvedValue({ runs: [runFor()] });
+
+    await expect(
+      useWorkspaceStore.getState().sendMessage({ text: '部分投递', route: '@all' })
+    ).resolves.toBeUndefined();
+
+    const state = useWorkspaceStore.getState();
+    expect(state.composerNotice).toBe('已群发 @all：2 个目标（1 已投递，1 失败）');
+    expect(state.composerError).toContain('路由 @all 部分失败');
+    expect(state.composerError).toContain('2 个目标中 1 个成功、1 个失败');
+    expect(state.composerError).toContain('gemini');
+    expect(state.composerError).toContain('runner unavailable');
+    expect(state.composerError).toContain('worker_start_failed');
+  });
+
+  it('builds a Chinese failure summary from ApiError.payload.deliveries when every target fails', async () => {
+    const failure = apiFailure({
+      ok: false,
+      error: 'routed delivery failed',
+      code: 'worker_start_failed',
+      route: { selector: '@all' },
+      deliveries: [
+        {
+          target: 'worker-1',
+          message: { targetLabel: 'codex' },
+          status: 'failed',
+          ok: false,
+          httpStatus: 502,
+          error: 'runner unavailable',
+          code: 'worker_start_failed'
+        },
+        {
+          target: 'worker-2',
+          message: { targetLabel: 'gemini' },
+          status: 'failed',
+          ok: false,
+          httpStatus: 502,
+          error: 'runner unavailable',
+          code: 'worker_start_failed'
+        }
+      ]
+    });
+    mocks.sendMessage.mockRejectedValue(failure);
+
+    await expect(
+      useWorkspaceStore.getState().sendMessage({ text: '全部失败', route: '@all' })
+    ).rejects.toBe(failure);
+
+    const state = useWorkspaceStore.getState();
+    expect(state.sending).toBe(false);
+    expect(state.composerNotice).toBe('');
+    expect(state.composerError).toContain('路由 @all 投递失败：2 个目标全部失败');
+    expect(state.composerError).toContain('codex');
+    expect(state.composerError).toContain('gemini');
+    expect(state.composerError).toContain('runner unavailable');
+    expect(state.composerError).toContain('worker_start_failed');
+  });
+
+  it('uses concise legacy notices for a single routed delivery that is delivered or queued', async () => {
+    mocks.sendMessage.mockResolvedValueOnce({
+      ok: true,
+      route: { selector: '@agent:codex' },
+      deliveries: [{ target: 'worker-1', status: 'delivered', ok: true }]
+    });
+    await useWorkspaceStore.getState().sendMessage({ text: '单目标路由', route: '@agent:codex' });
+    expect(useWorkspaceStore.getState().composerNotice).toBe('已投递');
+    expect(useWorkspaceStore.getState().composerError).toBe('');
+
+    mocks.sendMessage.mockResolvedValueOnce({
+      ok: true,
+      route: { selector: '@idle' },
+      deliveries: [{ target: 'worker-1', status: 'queued', ok: true, deferred: true }]
+    });
+    await useWorkspaceStore.getState().sendMessage({ text: '空闲目标排队', route: '@idle' });
+    expect(useWorkspaceStore.getState().composerNotice).toBe('已加入队列');
+  });
+});
+
 describe('workspaceStore.createRun unread reset', () => {
   it('resets unread before loading the new run and tolerates mailbox failure', async () => {
     useWorkspaceStore.setState({ unreadCount: 9 });
@@ -341,5 +539,172 @@ describe('workspaceStore.createRun unread reset', () => {
     expect(mocks.getMailbox).toHaveBeenCalledWith('run-new');
     expect(useWorkspaceStore.getState().unreadCount).toBe(0);
     expect(useWorkspaceStore.getState().error).toBe('');
+  });
+});
+
+describe('workspaceStore refresh loading and concurrency', () => {
+  it('keeps visible loading flags clear during a silent background refresh', async () => {
+    const runsPending = deferred<{ runs: RunSummary[] }>();
+    const transcriptPending = deferred<Transcript>();
+    mocks.listRuns.mockReturnValueOnce(runsPending.promise);
+    mocks.getTranscript.mockReturnValueOnce(transcriptPending.promise);
+    mocks.getMailbox.mockResolvedValue({ unreadCount: 0 });
+
+    const pending = useWorkspaceStore.getState().refreshAll({ silent: true });
+
+    expect(useWorkspaceStore.getState().loadingRuns).toBe(false);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+
+    runsPending.resolve({ runs: [runFor({ objective: '后台运行列表' })] });
+    transcriptPending.resolve({
+      run: { id: 'run-a', objective: '后台会话', unreadCount: 0 }
+    });
+    await pending;
+
+    expect(useWorkspaceStore.getState().loadingRuns).toBe(false);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+    expect(useWorkspaceStore.getState().runs[0].objective).toBe('后台运行列表');
+    expect(useWorkspaceStore.getState().transcript?.run.objective).toBe('后台会话');
+  });
+
+  it('sets visible loading immediately and clears it after success or failure', async () => {
+    const runsPending = deferred<{ runs: RunSummary[] }>();
+    const transcriptPending = deferred<Transcript>();
+    mocks.listRuns.mockReturnValueOnce(runsPending.promise);
+    mocks.getTranscript.mockReturnValueOnce(transcriptPending.promise);
+    mocks.getMailbox.mockResolvedValue({ unreadCount: 0 });
+
+    const pending = useWorkspaceStore.getState().refreshAll();
+
+    expect(useWorkspaceStore.getState().loadingRuns).toBe(true);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(true);
+
+    runsPending.resolve({ runs: [runFor({ objective: '手动刷新列表' })] });
+    transcriptPending.resolve({
+      run: { id: 'run-a', objective: '手动刷新会话', unreadCount: 0 }
+    });
+    await pending;
+
+    expect(useWorkspaceStore.getState().loadingRuns).toBe(false);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+    expect(useWorkspaceStore.getState().runs[0].objective).toBe('手动刷新列表');
+    expect(useWorkspaceStore.getState().transcript?.run.objective).toBe('手动刷新会话');
+
+    useWorkspaceStore.setState({ transcript: null, error: '' });
+    mocks.getTranscript.mockRejectedValueOnce(new Error('transcript down'));
+    await useWorkspaceStore.getState().refreshTranscript(true);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+    expect(useWorkspaceStore.getState().error).toBe('transcript down');
+  });
+
+  it('lets a newer manual refresh win when a silent refresh resolves later', async () => {
+    const backgroundRuns = deferred<{ runs: RunSummary[] }>();
+    const backgroundTranscript = deferred<Transcript>();
+    const manualRuns = deferred<{ runs: RunSummary[] }>();
+    const manualTranscript = deferred<Transcript>();
+    mocks.listRuns
+      .mockReturnValueOnce(backgroundRuns.promise)
+      .mockReturnValueOnce(manualRuns.promise);
+    mocks.getTranscript
+      .mockReturnValueOnce(backgroundTranscript.promise)
+      .mockReturnValueOnce(manualTranscript.promise);
+    mocks.getMailbox.mockResolvedValue({ unreadCount: 0 });
+
+    const background = useWorkspaceStore.getState().refreshAll({ silent: true });
+    expect(useWorkspaceStore.getState().loadingRuns).toBe(false);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+
+    const manual = useWorkspaceStore.getState().refreshAll();
+    expect(useWorkspaceStore.getState().loadingRuns).toBe(true);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(true);
+
+    manualRuns.resolve({ runs: [runFor({ objective: '最新列表' })] });
+    manualTranscript.resolve({
+      run: { id: 'run-a', objective: '最新会话', unreadCount: 0 }
+    });
+    await manual;
+    expect(useWorkspaceStore.getState().loadingRuns).toBe(false);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+    expect(useWorkspaceStore.getState().runs[0].objective).toBe('最新列表');
+    expect(useWorkspaceStore.getState().transcript?.run.objective).toBe('最新会话');
+
+    backgroundRuns.resolve({ runs: [runFor({ objective: '过期列表' })] });
+    backgroundTranscript.resolve({
+      run: { id: 'run-a', objective: '过期会话', unreadCount: 0 }
+    });
+    await background;
+
+    expect(useWorkspaceStore.getState().runs[0].objective).toBe('最新列表');
+    expect(useWorkspaceStore.getState().transcript?.run.objective).toBe('最新会话');
+    expect(useWorkspaceStore.getState().loadingRuns).toBe(false);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+  });
+
+  it('switches runs during an in-flight transcript refresh and ignores the old run response', async () => {
+    const oldTranscript = deferred<Transcript>();
+    const newTranscript = deferred<Transcript>();
+    mocks.getTranscript
+      .mockReturnValueOnce(oldTranscript.promise)
+      .mockReturnValueOnce(newTranscript.promise);
+    useWorkspaceStore.setState({ runs: [runFor({ id: 'run-b', unreadCount: 0 })] });
+
+    const oldRefresh = useWorkspaceStore.getState().refreshTranscript(true);
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(true);
+
+    const switching = useWorkspaceStore.getState().selectRun('run-b', true);
+    expect(mocks.useRun).not.toHaveBeenCalled();
+    expect(mocks.getTranscript).toHaveBeenCalledWith('run-b');
+    expect(useWorkspaceStore.getState().selectedRunId).toBe('run-b');
+    expect(useWorkspaceStore.getState().transcript).toBeNull();
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(true);
+
+    oldTranscript.resolve(transcriptFor('run-a'));
+    await oldRefresh;
+    expect(useWorkspaceStore.getState().selectedRunId).toBe('run-b');
+    expect(useWorkspaceStore.getState().transcript).toBeNull();
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(true);
+
+    newTranscript.resolve(transcriptFor('run-b'));
+    await switching;
+    expect(useWorkspaceStore.getState().selectedRunId).toBe('run-b');
+    expect(useWorkspaceStore.getState().transcript?.run.id).toBe('run-b');
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
+  });
+
+  it('marks initial transcript loading before metadata resolves', async () => {
+    useWorkspaceStore.setState({
+      runs: [],
+      selectedRunId: '',
+      transcript: null,
+      metaLoaded: false,
+      loadingRuns: false,
+      loadingTranscript: false
+    });
+    const workspaces = deferred<{ workspaces: never[] }>();
+    const agents = deferred<{ agents: never[] }>();
+    const providers = deferred<{ providers: never[] }>();
+    mocks.listRuns.mockResolvedValue({ runs: [runFor()] });
+    mocks.listWorkspaces.mockReturnValue(workspaces.promise);
+    mocks.listLocalAgents.mockReturnValue(agents.promise);
+    mocks.listProviders.mockReturnValue(providers.promise);
+    mocks.getTranscript.mockResolvedValue(transcriptFor('run-a'));
+    mocks.getMailbox.mockResolvedValue({ unreadCount: 0 });
+
+    const pending = useWorkspaceStore.getState().init();
+
+    await vi.waitFor(() => {
+      expect(mocks.listWorkspaces).toHaveBeenCalled();
+      expect(useWorkspaceStore.getState().loadingTranscript).toBe(true);
+    });
+    expect(mocks.getTranscript).not.toHaveBeenCalled();
+
+    workspaces.resolve({ workspaces: [] });
+    agents.resolve({ agents: [] });
+    providers.resolve({ providers: [] });
+    await pending;
+
+    expect(mocks.getTranscript).toHaveBeenCalledTimes(1);
+    expect(useWorkspaceStore.getState().transcript?.run.id).toBe('run-a');
+    expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
   });
 });

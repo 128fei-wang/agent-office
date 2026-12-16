@@ -111,6 +111,7 @@ export interface CreateRunPayload {
 export interface SendMessagePayload {
   text: string;
   target?: string;
+  route?: string;
   mode?: string;
   threadId?: string;
   parentMessageId?: string;
@@ -125,7 +126,7 @@ export interface SendMessagePayload {
 export const api = {
   listRuns: () => request<{ runs: RunSummary[] }>('/orchestration/runs'),
   getTranscript: (runId: string) =>
-    request<Transcript>(`/orchestration/runs/${encodeURIComponent(runId)}/transcript`),
+    request<Transcript>(`/orchestration/runs/${encodeURIComponent(runId)}/transcript?light=1`),
   getRunSnapshot: (runId: string) =>
     request<Transcript>(`/orchestration/runs/${encodeURIComponent(runId)}?diff=0`),
   createRun: (body: CreateRunPayload) =>
