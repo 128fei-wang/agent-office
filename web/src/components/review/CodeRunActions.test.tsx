@@ -8,7 +8,13 @@ vi.mock('../../api/client', () => ({
   api: {
     getCodeRunDetail: vi.fn(),
     commitRun: vi.fn(),
-    createPr: vi.fn()
+    createPr: vi.fn(),
+    listPrWatches: vi.fn(),
+    createPrWatch: vi.fn(),
+    getPrWatch: vi.fn(),
+    checkPrWatch: vi.fn(),
+    togglePrWatch: vi.fn(),
+    deletePrWatch: vi.fn()
   }
 }));
 
@@ -44,6 +50,7 @@ async function waitForCommitButton(): Promise<HTMLElement> {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.getCodeRunDetail).mockResolvedValue({ run: makeRun() });
+  vi.mocked(api.listPrWatches).mockResolvedValue({ watches: [] });
 });
 
 afterEach(() => {
@@ -286,6 +293,35 @@ describe('CodeRunActions', () => {
     expect(link).toHaveAttribute('title', prUrl);
     expect(screen.queryByTestId('code-run-open-pr')).not.toBeInTheDocument();
     expect(screen.queryByTestId('code-run-push')).not.toBeInTheDocument();
+  });
+
+  it('有安全 PR 链接时挂载 PR 看护并传入 runId，缺 runId 不自动请求', async () => {
+    const prUrl = 'https://github.com/acme/office/pull/8';
+    vi.mocked(api.getCodeRunDetail).mockResolvedValue({
+      run: makeRun({ prUrl })
+    });
+    vi.mocked(api.listPrWatches).mockResolvedValue({ watches: [] });
+    const { rerender } = render(<CodeRunActions codeRunId="cr-1" runId="orch-1" />);
+
+    expect(await screen.findByTestId('pr-watch-start')).toBeInTheDocument();
+    expect(api.listPrWatches).toHaveBeenCalledTimes(1);
+    expect(api.listPrWatches).toHaveBeenCalledWith('orch-1');
+
+    rerender(<CodeRunActions codeRunId="cr-1" runId="" />);
+    await waitFor(() => {
+      expect(screen.getByTestId('pr-watch-start')).toBeDisabled();
+    });
+    expect(screen.getByText(/缺少运行 ID/)).toBeInTheDocument();
+    expect(api.listPrWatches).toHaveBeenCalledTimes(1);
+  });
+
+  it('没有 PR 链接时不渲染 PR 看护也不查询 watch', async () => {
+    render(<CodeRunActions codeRunId="cr-1" runId="orch-1" />);
+
+    expect(await screen.findByTestId('code-run-status')).toHaveTextContent('待审核提交');
+    expect(screen.queryByTestId('pr-watch-panel')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('pr-watch-start')).not.toBeInTheDocument();
+    expect(api.listPrWatches).not.toHaveBeenCalled();
   });
 
   it.each(['javascript:alert(1)', 'file:///tmp/pr', 'data:text/html,pr'])(

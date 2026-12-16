@@ -5,10 +5,12 @@ import { statusLabel } from '../../utils/format';
 import { Modal } from '../modal/Modal';
 import { CreatePrDialog } from './CreatePrDialog';
 import { codeRunErrorMessage, safeHttpUrl } from './codeRunErrors';
+import { PrWatchPanel } from './PrWatchPanel';
 import './review.css';
 
 export interface CodeRunActionsProps {
   codeRunId: string;
+  runId?: string;
   refreshKey?: number;
   onChanged?: (run?: CodeRunDetail) => void;
   onOpenPush?: () => void;
@@ -58,6 +60,7 @@ function stageHint(run: CodeRunDetail): string {
 
 export function CodeRunActions({
   codeRunId,
+  runId = '',
   refreshKey = 0,
   onChanged,
   onOpenPush
@@ -302,68 +305,73 @@ export function CodeRunActions({
       ) : null}
 
       {run ? (
-        <div className="ao-run-actions__controls">
-          {canCommit ? (
-            <button
-              type="button"
-              className="ao-btn ao-btn--small ao-btn--primary"
-              onClick={openCommit}
-              disabled={loading}
-              data-testid="code-run-commit"
-            >
-              审核通过并提交
-            </button>
-          ) : null}
+        <>
+          <div className="ao-run-actions__controls">
+            {canCommit ? (
+              <button
+                type="button"
+                className="ao-btn ao-btn--small ao-btn--primary"
+                onClick={openCommit}
+                disabled={loading}
+                data-testid="code-run-commit"
+              >
+                审核通过并提交
+              </button>
+            ) : null}
 
-          {canPush ? (
-            <button
-              type="button"
-              className="ao-btn ao-btn--small ao-btn--primary"
-              onClick={onOpenPush}
-              disabled={loading || !onOpenPush}
-              title={onOpenPush ? undefined : '当前无法打开推送确认'}
-              data-testid="code-run-push"
-            >
-              Push…
-            </button>
-          ) : null}
+            {canPush ? (
+              <button
+                type="button"
+                className="ao-btn ao-btn--small ao-btn--primary"
+                onClick={onOpenPush}
+                disabled={loading || !onOpenPush}
+                title={onOpenPush ? undefined : '当前无法打开推送确认'}
+                data-testid="code-run-push"
+              >
+                Push…
+              </button>
+            ) : null}
 
-          {canCreatePr ? (
-            <button
-              type="button"
-              className="ao-btn ao-btn--small ao-btn--primary"
-              onClick={() => setPrOpen(true)}
-              disabled={loading}
-              data-testid="code-run-open-pr"
-            >
-              创建 PR…
-            </button>
-          ) : null}
+            {canCreatePr ? (
+              <button
+                type="button"
+                className="ao-btn ao-btn--small ao-btn--primary"
+                onClick={() => setPrOpen(true)}
+                disabled={loading}
+                data-testid="code-run-open-pr"
+              >
+                创建 PR…
+              </button>
+            ) : null}
 
+            {hasPrUrl && safePrUrl ? (
+              <a
+                className="ao-run-actions__pr-link"
+                href={safePrUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={safePrUrl}
+                data-testid="code-run-pr-link"
+              >
+                <span>在 GitHub 查看 PR</span>
+                <code>{safePrUrl}</code>
+              </a>
+            ) : null}
+
+            {hasPrUrl && !safePrUrl ? (
+              <span
+                className="ao-run-actions__invalid-link"
+                data-testid="code-run-pr-invalid"
+                title={prUrl}
+              >
+                PR 已创建，但链接不是安全的 http(s) 地址：{prUrl}
+              </span>
+            ) : null}
+          </div>
           {hasPrUrl && safePrUrl ? (
-            <a
-              className="ao-run-actions__pr-link"
-              href={safePrUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={safePrUrl}
-              data-testid="code-run-pr-link"
-            >
-              <span>在 GitHub 查看 PR</span>
-              <code>{safePrUrl}</code>
-            </a>
+            <PrWatchPanel runId={runId} codeRunId={codeRunId} prUrl={safePrUrl} />
           ) : null}
-
-          {hasPrUrl && !safePrUrl ? (
-            <span
-              className="ao-run-actions__invalid-link"
-              data-testid="code-run-pr-invalid"
-              title={prUrl}
-            >
-              PR 已创建，但链接不是安全的 http(s) 地址：{prUrl}
-            </span>
-          ) : null}
-        </div>
+        </>
       ) : null}
 
       {commitOpen ? (

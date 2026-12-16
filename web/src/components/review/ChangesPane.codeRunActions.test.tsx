@@ -13,7 +13,13 @@ vi.mock('../../api/client', () => ({
     getRunDiff: vi.fn(),
     listRunCommits: vi.fn(),
     listComments: vi.fn(),
-    addComment: vi.fn()
+    addComment: vi.fn(),
+    listPrWatches: vi.fn(),
+    createPrWatch: vi.fn(),
+    getPrWatch: vi.fn(),
+    checkPrWatch: vi.fn(),
+    togglePrWatch: vi.fn(),
+    deletePrWatch: vi.fn()
   }
 }));
 
@@ -68,6 +74,7 @@ beforeEach(() => {
   });
   vi.mocked(api.listComments).mockResolvedValue({ comments: [] });
   vi.mocked(api.listRunCommits).mockResolvedValue({ commits: [] });
+  vi.mocked(api.listPrWatches).mockResolvedValue({ watches: [] });
 });
 
 afterEach(() => {
@@ -148,5 +155,48 @@ describe('ChangesPane 与 CodeRunActions', () => {
     expect(await screen.findByTestId('code-run-open-pr')).toBeInTheDocument();
     expect(screen.queryByTestId('code-run-push')).not.toBeInTheDocument();
     expect(screen.getByTestId('open-push')).toBeInTheDocument();
+  });
+
+  it('已有 PR 时将 orchestrationRunId 传给 PR 看护面板并查询 watches', async () => {
+    const prUrl = 'https://github.com/acme/office/pull/9';
+    vi.mocked(api.getCodeRunDetail).mockResolvedValue({
+      run: makeRun({
+        status: 'done',
+        committedAt: '2026-12-16T03:00:00Z',
+        pushedAt: '2026-12-16T03:05:00Z',
+        prUrl
+      })
+    });
+    vi.mocked(api.listPrWatches).mockResolvedValue({
+      watches: [
+        {
+          id: 'watch-integration',
+          runId: 'orch-1',
+          codeRunId: 'cr-1',
+          prUrl,
+          branch: 'feature/review-actions',
+          enabled: true,
+          createdAt: '2026-12-16T03:00:00Z',
+          updatedAt: '2026-12-16T03:00:00Z',
+          lastStatus: {
+            state: 'OPEN',
+            reviewDecision: 'APPROVED',
+            checks: { total: 1, passing: 1, failing: 0, pending: 0, skipped: 0 },
+            failingChecks: [],
+            commentsCount: 0,
+            reviewsCount: 1
+          }
+        }
+      ]
+    });
+    render(<ChangesPane codeRunId="cr-1" orchestrationRunId="orch-1" worker={worker} />);
+
+    const card = await screen.findByTestId('pr-watch-card');
+    expect(card).toHaveAttribute('data-watch-id', 'watch-integration');
+    expect(card).toHaveTextContent('看护中');
+    expect(api.listPrWatches).toHaveBeenCalledTimes(1);
+    expect(api.listPrWatches).toHaveBeenCalledWith('orch-1');
+    expect(screen.getByTestId('pr-watch-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('code-run-pr-link')).toHaveAttribute('href', prUrl);
   });
 });

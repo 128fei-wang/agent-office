@@ -6,6 +6,7 @@ import type {
   CommitTaskFolderBody,
   CreateMultiRepoProjectBody,
   CreateMultiRepoTaskFolderBody,
+  CreatePrWatchBody,
   CreateCheckpointResponse,
   CreateTaskFolderResult,
   DeleteMultiRepoProjectResponse,
@@ -21,6 +22,12 @@ import type {
   MultiRepoProjectResponse,
   MultiRepoProjectsResponse,
   ProviderInfo,
+  PrWatchCheckResult,
+  PrWatchCreateResponse,
+  PrWatchDeleteResponse,
+  PrWatchListResponse,
+  PrWatchResponse,
+  PrWatchToggleBody,
   ReleaseResult,
   ReleaseTaskFolderBody,
   RemoteDevice,
@@ -380,6 +387,36 @@ export const api = {
       method: 'POST',
       body: payload,
       timeoutMs: 120000
+    }),
+  createPrWatch: (body: CreatePrWatchBody) =>
+    request<PrWatchCreateResponse>('/pr-watches', {
+      method: 'POST',
+      body,
+      timeoutMs: 15000
+    }),
+  listPrWatches: (runId: string) =>
+    request<PrWatchListResponse>(`/pr-watches?runId=${encodeURIComponent(runId)}`, {
+      timeoutMs: 15000
+    }),
+  getPrWatch: (id: string) =>
+    request<PrWatchResponse>(`/pr-watches/${encodeURIComponent(id)}`, {
+      timeoutMs: 15000
+    }),
+  checkPrWatch: (id: string) =>
+    request<PrWatchCheckResult>(`/pr-watches/${encodeURIComponent(id)}/check`, {
+      method: 'POST',
+      timeoutMs: 45000
+    }),
+  togglePrWatch: (id: string, enabled: boolean) =>
+    request<PrWatchResponse>(`/pr-watches/${encodeURIComponent(id)}/toggle`, {
+      method: 'POST',
+      body: { enabled } satisfies PrWatchToggleBody,
+      timeoutMs: 15000
+    }),
+  deletePrWatch: (id: string) =>
+    request<PrWatchDeleteResponse>(`/pr-watches/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      timeoutMs: 15000
     }),
   getDataHealth: () =>
     request<{ ok?: boolean; report?: unknown; [key: string]: unknown }>('/data/health', {
