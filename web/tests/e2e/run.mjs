@@ -227,11 +227,14 @@ function installBridgeMocks() {
     pushCalls: 0,
     comments: [],
     diffCalls: [],
-    commentPosts: []
+    commentPosts: [],
+    goal: null,
+    checkpointSeq: 0,
+    checkpoints: []
   };
   const corsHeaders = {
     'access-control-allow-origin': '*',
-    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
     'access-control-allow-headers': 'Content-Type, X-Agent-Office-Session',
     'access-control-max-age': '600'
   };
@@ -256,6 +259,34 @@ function installBridgeMocks() {
     }
   }
 
+  function currentTranscript() {
+    return {
+      ...transcript,
+      run: { ...runSummary, goal: state.goal }
+    };
+  }
+
+  function makeCheckpoint(label, kind = 'manual') {
+    state.checkpointSeq += 1;
+    return {
+      id: `cp-e2e-${state.checkpointSeq}`,
+      runId: 'run-e2e',
+      label,
+      kind,
+      createdAt: `2026-12-16T02:0${state.checkpointSeq}:00Z`,
+      head: '1111111111111111111111111111111111111111',
+      commit: `${String(state.checkpointSeq).repeat(40)}`,
+      branch: 'feature/e2e-smoke',
+      ref: `refs/agent-office/checkpoints/run-e2e/cp-e2e-${state.checkpointSeq}`,
+      fileCount: 2,
+      files: [
+        { path: 'src/app.ts', status: 'modified' },
+        { path: 'README.md', status: 'modified' }
+      ],
+      restoredAt: ''
+    };
+  }
+
   async function handler(route) {
     const request = route.request();
     const method = request.method();
@@ -269,7 +300,7 @@ function installBridgeMocks() {
     const query = url.searchParams;
 
     if (pathname === '/orchestration/runs' && method === 'GET') {
-      await fulfillJson(route, { runs: [runSummary] });
+      await fulfillJson(route, { runs: [{ ...runSummary, goal: state.goal }] });
       return;
     }
     if (pathname === '/orchestration/runs/current' && method === 'GET') {
@@ -292,11 +323,142 @@ function installBridgeMocks() {
       return;
     }
     if (pathname === '/orchestration/runs/run-e2e/transcript' && method === 'GET') {
-      await fulfillJson(route, transcript);
+      await fulfillJson(route, currentTranscript());
       return;
     }
     if (pathname === '/orchestration/runs/run-e2e' && method === 'GET') {
-      await fulfillJson(route, transcript);
+      await fulfillJson(route, currentTranscript());
+      return;
+    }
+    if (pathname === '/orchestration/runs/run-e2e/goal') {
+      if (method === 'GET') {
+        await fulfillJson(route, { runId: 'run-e2e', goal: state.goal });
+        return;
+      }
+      if (method === 'POST') {
+        const body = readBody(request);
+        const criteria = typeof body.criteria === 'string' ? body.criteria.trim() : '';
+        const verifyCommand =
+          typeof body.verifyCommand === 'string' ? body.verifyCommand.trim() : '';
+        const maxIterations = body.maxIterations ?? 5;
+        if (!criteria || criteria.length > 4000) {
+          await fulfillJson(
+            route,
+            { error: 'criteria must not be empty', code: 'bad_goal_criteria' },
+            400
+          );
+          return;
+        }
+        if (!Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > 20) {
+          await fulfillJson(
+            route,
+            {
+              error: 'maxIterations must be an integer between 1 and 20',
+              code: 'bad_goal_max_iterations'
+            },
+            400
+          );
+          return;
+        }
+        state.goal = {
+          criteria,
+          verifyCommand,
+          maxIterations,
+          iterations: 0,
+          status: 'active',
+          lastCheck: null,
+          history: [],
+          createdAt: '2026-12-16T02:00:00Z',
+          updatedAt: '2026-12-16T02:00:00Z'
+        };
+        await fulfillJson(route, { goal: state.goal });
+        return;
+      }
+      if (method === 'DELETE') {
+        if (state.goal) {
+          state.goal = {
+            ...state.goal,
+            status: 'cleared',
+            updatedAt: '2026-12-16T02:05:00Z'
+          };
+        }
+        await fulfillJson(route, { goal: state.goal });
+        return;
+      }
+    }
+    if (pathname === '/orchestration/runs/run-e2e/goal/pause' && method === 'POST') {
+      const body = readBody(request);
+      if (!state.goal) {
+        await fulfillJson(route, { error: 'run has no goal', code: 'goal_not_set' }, 409);
+        return;
+      }
+      if (['met', 'max_reached', 'cleared'].includes(state.goal.status)) {
+        await fulfillJson(route, { error: 'goal is already terminal', code: 'goal_terminal' }, 409);
+        return;
+      }
+      state.goal = {
+        ...state.goal,
+        status: body.paused === true ? 'paused' : 'active',
+        updatedAt: '2026-12-16T02:02:00Z'
+      };
+      await fulfillJson(route, { goal: state.goal });
+      return;
+    }
+    if (pathname === '/orchestration/runs/run-e2e/checkpoints') {
+      if (method === 'GET') {
+        await fulfillJson(route, {
+          runId: 'run-e2e',
+          checkpoints: state.checkpoints,
+          limits: { max: 30, labelMax: 120 },
+          audit: []
+        });
+        return;
+      }
+      if (method === 'POST') {
+        const body = readBody(request);
+        const label =
+          typeof body.label === 'string' && body.label.trim()
+            ? body.label.trim().slice(0, 120)
+            : '手动检查点';
+        const checkpoint = makeCheckpoint(label);
+        state.checkpoints = [checkpoint, ...state.checkpoints];
+        await fulfillJson(route, { checkpoint }, 201);
+        return;
+      }
+    }
+    const checkpointAction = pathname.match(
+      /^\/orchestration\/runs\/run-e2e\/checkpoints\/([^/]+)\/(restore)$/
+    );
+    if (checkpointAction && method === 'POST') {
+      const checkpoint = state.checkpoints.find((row) => row.id === checkpointAction[1]);
+      if (!checkpoint) {
+        await fulfillJson(route, { error: 'checkpoint not found', code: 'not_found' }, 404);
+        return;
+      }
+      const safetyCheckpoint = makeCheckpoint('恢复前自动保存', 'safety');
+      const restored = { ...checkpoint, restoredAt: '2026-12-16T02:06:00Z' };
+      state.checkpoints = [
+        safetyCheckpoint,
+        restored,
+        ...state.checkpoints.filter((row) => row.id !== checkpoint.id)
+      ];
+      await fulfillJson(route, {
+        restored,
+        safetyCheckpoint,
+        head: restored.head
+      });
+      return;
+    }
+    const checkpointPath = pathname.match(/^\/orchestration\/runs\/run-e2e\/checkpoints\/([^/]+)$/);
+    if (checkpointPath && method === 'DELETE') {
+      const checkpointId = checkpointPath[1];
+      const exists = state.checkpoints.some((row) => row.id === checkpointId);
+      if (!exists) {
+        await fulfillJson(route, { error: 'checkpoint not found', code: 'not_found' }, 404);
+        return;
+      }
+      state.checkpoints = state.checkpoints.filter((row) => row.id !== checkpointId);
+      await fulfillJson(route, { deleted: true });
       return;
     }
     if (pathname === '/orchestration/runs/run-e2e/queue' && method === 'GET') {
@@ -664,6 +826,106 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     await confirmDialog.waitFor({ state: 'hidden', timeout: 5000 });
   });
 
+  await check('Goals 表单校验、保存、暂停继续与清除确认', async () => {
+    const inspector = page.getByTestId('inspector');
+    await inspector.getByRole('tab', { name: '目标' }).click();
+    const panel = inspector.getByTestId('goal-panel');
+    await panel.getByTestId('goal-criteria-input').waitFor({
+      state: 'visible',
+      timeout: 5000
+    });
+
+    await panel.getByTestId('goal-save').click();
+    await panel.getByTestId('goal-error').waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await panel.getByTestId('goal-error').textContent()) || '', /请填写完成标准/);
+
+    await panel.getByTestId('goal-criteria-input').fill('完成 E2E 验收并验证工作区');
+    await panel.getByTestId('goal-verify-input').fill('pnpm test');
+    await panel.getByTestId('goal-max-iterations').fill('3');
+    await panel.getByTestId('goal-save').click();
+
+    const status = panel.getByTestId('goal-status');
+    await status.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await status.getAttribute('data-status'), 'active');
+    assert.match((await status.textContent()) || '', /进行中/);
+    assert.match((await panel.getByTestId('goal-iteration').textContent()) || '', /0 \/ 3/);
+    assert.equal(state.goal?.criteria, '完成 E2E 验收并验证工作区');
+    assert.equal(state.goal?.maxIterations, 3);
+
+    await panel.getByTestId('goal-pause').click();
+    await panel.getByTestId('goal-resume').waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await status.getAttribute('data-status'), 'paused');
+    assert.equal(state.goal?.status, 'paused');
+
+    await panel.getByTestId('goal-resume').click();
+    await panel.getByTestId('goal-pause').waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await status.getAttribute('data-status'), 'active');
+    assert.equal(state.goal?.status, 'active');
+    await page.screenshot({
+      path: path.join(artifactDir, 'desktop-goal.png'),
+      fullPage: true
+    });
+
+    await panel.getByTestId('goal-clear').click();
+    let dialog = page.getByTestId('goal-clear-modal');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await dialog.getByRole('button', { name: '取消' }).click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(state.goal?.status, 'active');
+
+    await panel.getByTestId('goal-clear').click();
+    dialog = page.getByTestId('goal-clear-modal');
+    await dialog.getByTestId('goal-clear-confirm').click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(await status.getAttribute('data-status'), 'cleared');
+    assert.equal(state.goal?.status, 'cleared');
+  });
+
+  await check('Checkpoints 创建、恢复确认与删除确认', async () => {
+    const inspector = page.getByTestId('inspector');
+    await inspector.getByRole('tab', { name: '检查点' }).click();
+    const panel = inspector.getByTestId('checkpoints-panel');
+    await panel.getByTestId('checkpoints-empty').waitFor({
+      state: 'visible',
+      timeout: 5000
+    });
+
+    const labelInput = panel.getByTestId('checkpoint-label-input');
+    await labelInput.fill('E2E 基线');
+    await panel.getByTestId('checkpoint-create').click();
+    const firstItem = panel.getByTestId('checkpoint-item').first();
+    await firstItem.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await firstItem.textContent()) || '', /E2E 基线/);
+    assert.equal(await labelInput.inputValue(), '');
+    assert.equal(state.checkpoints.length, 1);
+
+    await firstItem.getByTestId('checkpoint-restore').click();
+    let dialog = page.getByTestId('checkpoint-confirm-modal');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await dialog.textContent()) || '', /恢复后当前改动会先自动保存为安全检查点/);
+    await dialog.getByRole('button', { name: '取消' }).click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(state.checkpoints[0]?.restoredAt, '');
+
+    await firstItem.getByTestId('checkpoint-restore').click();
+    dialog = page.getByTestId('checkpoint-confirm-modal');
+    await dialog.getByTestId('checkpoint-restore-confirm').click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    const notice = panel.getByTestId('checkpoint-notice');
+    await notice.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await notice.textContent()) || '', /已生成安全检查点/);
+    assert.equal(state.checkpoints.length, 2);
+    assert.equal(await panel.getByTestId('checkpoint-item').count(), 2);
+
+    const safetyItem = panel.getByTestId('checkpoint-item').filter({ hasText: '恢复前自动保存' });
+    await safetyItem.getByTestId('checkpoint-delete').click();
+    dialog = page.getByTestId('checkpoint-confirm-modal');
+    await dialog.getByTestId('checkpoint-delete-confirm').click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    await safetyItem.waitFor({ state: 'detached', timeout: 5000 });
+    assert.equal(state.checkpoints.length, 1);
+  });
+
   await page.screenshot({ path: desktopScreenshot, fullPage: true });
 
   await check('新建运行弹窗打开与 Esc 关闭', async () => {
@@ -706,6 +968,32 @@ async function runChecks(page, baseUrl, state, artifactDir) {
       metrics.bodyScrollWidth <= metrics.innerWidth + 1,
       `body.scrollWidth=${metrics.bodyScrollWidth} > ${metrics.innerWidth}`
     );
+  });
+
+  await check('390px Inspector 检查点面板无横向溢出', async () => {
+    const openInspector = page
+      .getByTestId('workspace-header')
+      .getByRole('button', { name: '打开审查面板' });
+    if (await openInspector.isVisible().catch(() => false)) {
+      await openInspector.click();
+    }
+    const panel = page.getByTestId('checkpoints-panel');
+    await panel.waitFor({ state: 'visible', timeout: 5000 });
+    const metrics = await panel.evaluate((element) => ({
+      clientWidth: element.clientWidth,
+      scrollWidth: element.scrollWidth
+    }));
+    assert.ok(
+      metrics.scrollWidth <= metrics.clientWidth + 1,
+      `checkpoints-panel scrollWidth=${metrics.scrollWidth} > clientWidth=${metrics.clientWidth}`
+    );
+    const documentMetrics = await page.evaluate(() => ({
+      innerWidth: globalThis.window.innerWidth,
+      documentScrollWidth: globalThis.document.documentElement.scrollWidth,
+      bodyScrollWidth: globalThis.document.body.scrollWidth
+    }));
+    assert.ok(documentMetrics.documentScrollWidth <= documentMetrics.innerWidth + 1);
+    assert.ok(documentMetrics.bodyScrollWidth <= documentMetrics.innerWidth + 1);
   });
 
   await page.screenshot({ path: mobileScreenshot, fullPage: true });

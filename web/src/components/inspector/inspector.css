@@ -51,7 +51,7 @@
 
 .ao-inspector__tabs {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--ao-space-1);
   min-width: 0;
   padding: 3px;
@@ -728,6 +728,10 @@
   .ao-inspector__worker,
   .ao-changes {
     padding: var(--ao-space-2);
+  }
+
+  .ao-inspector__tab {
+    padding-inline: var(--ao-space-1);
   }
 
   .ao-file-browser__body {
