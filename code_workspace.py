@@ -368,12 +368,55 @@ def group_liveness(pgid, expected_start=""):
         result.update({"verified": True, "proof": "group_gone"})
         return result
     except PermissionError:
-        result.update({"alive": True, "proof": "group_unreadable",
-                       "state": "unreadable"})
+        # On macOS killpg(pgid, 0) returns EPERM for a group whose remaining
+        # members are zombies awaiting reaping (verified on this platform).
+        # Our runner/agent groups share our UID, so any live member would be
+        # signalable; an unpermitted group with the same identity is not a
+        # live worker group. Check identity before deciding.
+        observed = process_start_identity(pgid) or ""
+        result["observedStart"] = observed
+        if observed and expected_start:
+            if observed == expected_start:
+                result.update({"alive": True, "verified": True,
+                               "proof": "group_unreadable",
+                               "state": "unreadable"})
+            else:
+                result.update({"alive": False, "verified": True,
+                               "proof": "group_pid_reused",
+                               "state": "reused"})
+            return result
+        if observed and not expected_start:
+            result.update({"alive": True, "verified": True,
+                           "proof": "group_unreadable",
+                           "state": "unreadable"})
+            return result
+        result.update({"verified": True, "state": "exited",
+                       "proof": "group_unreadable_gone"})
         return result
     except OSError as exc:
         if getattr(exc, "errno", None) == 3:  # ESRCH
             result.update({"verified": True, "proof": "group_gone"})
+        elif getattr(exc, "errno", None) == 1:  # EPERM via generic OSError
+            observed = process_start_identity(pgid) or ""
+            result["observedStart"] = observed
+            if observed and expected_start:
+                if observed == expected_start:
+                    result.update({"alive": True, "verified": True,
+                                   "proof": "group_unreadable",
+                                   "state": "unreadable"})
+                else:
+                    result.update({"alive": False, "verified": True,
+                                   "proof": "group_pid_reused",
+                                   "state": "reused"})
+                return result
+            if observed and not expected_start:
+                result.update({"alive": True, "verified": True,
+                               "proof": "group_unreadable",
+                               "state": "unreadable"})
+                return result
+            result.update({"verified": True, "state": "exited",
+                           "proof": "group_unreadable_gone"})
+            return result
         else:
             result.update({"alive": True, "proof": "group_unknown",
                            "state": "unreadable"})
