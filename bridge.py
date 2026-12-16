@@ -142,6 +142,10 @@ try:
 except Exception:  # Multi-repo Task Folders are optional on older installations
     multi_repo = None
 try:
+    import pr_watch
+except Exception:  # PR watch polling is optional for older installations
+    pr_watch = None
+try:
     import session_host as session_host_module
 except Exception:  # Standalone process host is optional on older installations
     session_host_module = None
@@ -340,6 +344,19 @@ if checkpoints_module and ORCHESTRATION:
         )
     except Exception as exc:
         print("Checkpoints disabled: " + str(exc)[:300], file=sys.stderr)
+PR_WATCHES = None
+if pr_watch and ORCHESTRATION:
+    try:
+        PR_WATCHES = pr_watch.PrWatchStore(
+            STATE_DIR,
+            orchestration=ORCHESTRATION,
+            code_workspaces=CODE_WORKSPACES,
+            wake_coordinator=lambda run_id: _spawn_coordinator_thread(run_id),
+            secret_values=lambda run_id: _orchestration_secret_values(run_id),
+        )
+    except Exception as exc:
+        print("PR watch disabled: " +
+              pr_watch.redact_text(str(exc), 300), file=sys.stderr)
 HOSTS = None
 if remote_hosts_module:
     try:
@@ -14191,6 +14208,92 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_json(payload, status)
 
+    def handle_pr_watches(self, method, path, qs=None, body=None):
+        if not self.browser:
+            self.send_json({
+                "error": "browser session required",
+                "code": "unauthorized",
+            }, 401)
+            return
+        if not PR_WATCHES or not pr_watch:
+            self.send_json({
+                "error": "PR watch is not available",
+                "code": "no_pr_watch",
+            }, 503)
+            return
+        qs = qs or {}
+        parts = [part for part in path.split("/") if part]
+        status = 200
+        payload = {}
+        try:
+            if method == "GET":
+                if path == "/pr-watches":
+                    run_id = str((qs.get("runId") or [""])[0] or "")
+                    payload = {
+                        "watches": PR_WATCHES.list_watches(run_id),
+                    }
+                elif len(parts) == 2 and parts[0] == "pr-watches":
+                    payload = {"watch": PR_WATCHES.get_watch(parts[1])}
+                else:
+                    raise pr_watch.PrWatchError(
+                        "not found", "not_found", 404)
+            elif method == "POST":
+                if path == "/pr-watches":
+                    watch, existing = PR_WATCHES.create_watch(body or {})
+                    payload = {"watch": watch}
+                    if existing:
+                        payload["existing"] = True
+                        status = 200
+                    else:
+                        status = 201
+                elif (len(parts) == 3 and parts[0] == "pr-watches" and
+                      parts[2] == "toggle"):
+                    payload = {
+                        "watch": PR_WATCHES.toggle_watch(
+                            parts[1], body or {}),
+                    }
+                elif (len(parts) == 3 and parts[0] == "pr-watches" and
+                      parts[2] == "check"):
+                    payload = PR_WATCHES.run_check(parts[1])
+                else:
+                    raise pr_watch.PrWatchError(
+                        "not found", "not_found", 404)
+            elif method == "DELETE":
+                if len(parts) == 2 and parts[0] == "pr-watches":
+                    PR_WATCHES.delete_watch(parts[1])
+                    payload = {"ok": True, "removed": True}
+                else:
+                    raise pr_watch.PrWatchError(
+                        "not found", "not_found", 404)
+            else:
+                raise pr_watch.PrWatchError("not found", "not_found", 404)
+        except pr_watch.PrWatchError as exc:
+            payload = {"error": str(exc), "code": exc.code}
+            status = exc.status
+        except Exception:
+            payload = {
+                "error": "PR watch operation failed",
+                "code": "pr_watch_failed",
+            }
+            status = 500
+
+        secrets_list = _all_remote_secret_values()
+        watch_rows = []
+        if isinstance(payload.get("watch"), dict):
+            watch_rows.append(payload["watch"])
+        if isinstance(payload.get("watches"), list):
+            watch_rows.extend(
+                row for row in payload["watches"] if isinstance(row, dict))
+        for row in watch_rows:
+            run_id = str(row.get("runId") or "")
+            if run_id:
+                secrets_list.extend(_orchestration_secret_values(run_id))
+        try:
+            payload = _redact_secrets(payload, secrets_list)
+        except Exception:
+            pass
+        self.send_json(payload, status)
+
     def _browser_run_binding_handles(self):
         """Stable browser-session handles for persisted current-Run binding."""
         session = (self.headers.get("X-Agent-Office-Session") or "").strip()
@@ -16790,6 +16893,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/multi-repo" or path.startswith("/multi-repo/"):
             self.handle_multi_repo("GET", path)
             return
+        if path == "/pr-watches" or path.startswith("/pr-watches/"):
+            self.handle_pr_watches("GET", path, qs=qs)
+            return
         if (path.startswith(("/remote/", "/hosts", "/projects/"))):
             self.handle_remote_get(path, qs)
             return
@@ -18011,6 +18117,23 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.handle_multi_repo("POST", path, body)
             return
+        if path == "/pr-watches" or path.startswith("/pr-watches/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_pr_watches("POST", path, body=body)
+            return
         if path == "/update/manual":
             if not self._require_browser_write():
                 return
@@ -18958,6 +19081,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/multi-repo" or path.startswith("/multi-repo/"):
             self.handle_multi_repo("DELETE", path)
             return
+        if path == "/pr-watches" or path.startswith("/pr-watches/"):
+            self.handle_pr_watches("DELETE", path)
+            return
         if not self._require_browser_write():
             return
         if path.startswith(("/hosts", "/remote/", "/projects/")):
@@ -19568,6 +19694,12 @@ def main():
     except Exception as exc:
         print("coordinator recovery failed: " + str(exc)[:300], file=sys.stderr)
     threading.Thread(target=_orchestration_loop, daemon=True).start()
+    if PR_WATCHES:
+        try:
+            PR_WATCHES.start_autopoll()
+        except Exception as exc:
+            print("PR watch autopoll failed: " +
+                  pr_watch.redact_text(str(exc), 300), file=sys.stderr)
     previous_handlers = {}
 
     def request_shutdown(_signum, _frame):
@@ -19588,6 +19720,11 @@ def main():
             try:
                 signal.signal(sig, handler)
             except (ValueError, OSError):
+                pass
+        if PR_WATCHES:
+            try:
+                PR_WATCHES.stop_autopoll()
+            except Exception:
                 pass
         if TERMINALS:
             TERMINALS.stop_all()

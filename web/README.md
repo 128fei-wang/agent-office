@@ -71,7 +71,7 @@ node tests/e2e/real-bridge-routing.mjs
 # web/ 下：真实 bridge 新功能 E2E（Quick Open / Needs You / Goals / Checkpoints / 390px）
 node tests/e2e/real-bridge-newfeatures.mjs
 
-# web/ 下：真实 bridge 审阅闭环 E2E（提交 / Push / 创建 PR / 错误重试 / 390px）
+# web/ 下：真实 bridge 审阅闭环 E2E（提交 / Push / 创建 PR / PR 看护 / 错误重试 / 390px）
 node tests/e2e/real-bridge-review.mjs
 
 # web/ 下：真实 bridge 多仓 Task Folder E2E（扫描 / 项目 / worktree / 提交 / 释放保护 / 删除 / 390px）
@@ -125,18 +125,22 @@ node tests/e2e/real-bridge-multirepo.mjs
 
 路由 E2E 的覆盖限制：真实 bridge 对仍为 live 的 Worker 路由会接受并返回 `queued`，因此本脚本不强行制造“部分目标失败”响应；部分失败/全部失败的 `sendNotice` 与 `composerError` 摘要由 `src/store/workspaceStore.test.ts` 覆盖，真实 E2E 覆盖 404 无匹配失败与重试。`@idle` 通过真实 open gate 构造，`@worktree` 通过真实 branch 选择器验证；worktree 路径选择器与跨 Run 隔离由现有后端/组件测试覆盖。
 
-`real-bridge-newfeatures.mjs` 验证 Goals、检查点、Needs You、Quick Open、SSE 事件流与系统健康（见下）；`real-bridge-review.mjs` 验证审阅提交、Push 与创建 PR（见下）。
+`real-bridge-newfeatures.mjs` 验证 Goals、检查点、Needs You、Quick Open、SSE 事件流与系统健康（见下）；`real-bridge-review.mjs` 验证审阅提交、Push、创建 PR 与 PR 看护（见下）。
 
-`real-bridge-review.mjs` 验证 React 审阅面板的提交、Push 与创建 PR 闭环：
+`real-bridge-review.mjs` 验证 React 审阅面板的提交、Push、创建 PR 与 PR 看护闭环：
 
 - **真实待审核 Run**：使用隔离 PATH 中的假 worker 在临时 Git worktree 写入文件并正常退出，产生真实 `waiting_approval` code run；临时仓库的 `origin` 指向临时裸远端，并通过空 providers 与隔离 `HOME`/state 避免触碰真实数据。
 - **提交确认与持久化**：Inspector → Changes 显示“等待审批 / 待审核提交”，未提交时不出现 `code-run-open-pr`、`code-run-pr-link` 与 `code-run-push`；打开提交确认后先取消，校验没有 `POST /code/runs/<id>/commit` 且后端 `committedAt` 为空；再次确认时校验处理中态、真实 `POST /commit` 200、`code-run-commit-result` 的短 SHA，以及后端 `committedAt`/`mergeCommit`/`done` 状态；刷新页面后仍显示已提交并出现 `code-run-push`。
 - **Push 到裸远端**：保留兼容的 `open-push` 并点击 `code-run-push` 打开 `PushConfirm`，校验处理中态和真实 `POST /push` 200；后端记录 `pushedAt`，临时裸远端分支指向 `mergeCommit` 且包含预期文件内容。
 - **PR 校验、失败与重试**：使用临时 PATH 中优先命中的 fake `gh`；先取消创建 PR 并校验无请求，再校验空标题不会发请求；fake `gh` 失败模式下真实 `POST /pr` 返回 409 `pr_failed`，UI 显示中文错误且保留标题/正文/base/draft；切到成功模式后无需重填即可重试，真实 `POST /pr` 200，校验 PR 成功回执、链接属性与后端 `prUrl`。
-- **刷新与防重**：关闭 PR 结果后 Changes 显示持久 PR 链接，刷新页面后仍保留且不再出现创建按钮；整个流程核对 commit/push/pr 请求次数，确认取消、校验与处理中重复提交未造成额外请求，fake `gh` 仅失败 1 次 + 成功 1 次。
-- **390px 回归**：在 390×844 下打开移动端 Inspector 抽屉，验证 `code-run-actions`、提交弹窗、创建 PR 弹窗及错误/成功态无页面横向溢出，长标题在输入框内部滚动，按钮可点击；截图写入系统临时目录并打印绝对路径。
+- **PR 看护开启与持久化**：关闭 PR 结果弹窗后等待真实 `GET /pr-watches?runId=...` 200，断言无 watch 时出现 `pr-watch-start`；点击“开启 PR 看护”校验处理中防重、真实 `POST /pr-watches` 201、卡片“看护中”，并通过列表 GET 与临时 `state/pr-watches.json` 核对 runId/codeRunId/prUrl/branch、enabled 与 0600 权限。
+- **失败检查、脱敏与动作判定**：扩展 fake `gh` 识别 `pr view <url> --json ...` 并读取临时 fixture/mode；失败检查 fixture 包含 `ci/unit` FAILURE、`ci/e2e` IN_PROGRESS 与带唯一正文/假密钥的评论，校验真实 `POST /check` 200、失败计数与纯文本检查名、`watch.lastStatus`、`run_not_coordinator` 不唤醒，以及 watch JSON、UI、状态文件与 bridge transcript/messages 响应均不泄露评论正文或假密钥。
+- **gh 失败/恢复与暂停恢复**：fake `gh pr view` 非零退出且 stderr 含假密钥时，真实 `POST /check` 仍为 200 且 `check.ok=false`；校验 UI 错误与 `watch.lastError` 已脱敏并截断到 300 字符、失败检查保持；切回正常 fixture 后错误清除。暂停/恢复校验真实 toggle 200、`enabled` 与卡片状态；暂停期间手动检查返回 `watch_paused` 且不投递消息。
+- **刷新、删除与防重**：桌面与 390px 的 `pr-watch-refresh` 只发真实 GET 且不增加 fake `gh` 调用；删除确认先取消验证不发 DELETE，再确认验证处理中防重、真实 `DELETE` 200、卡片消失并重新出现 `pr-watch-start`、后端列表为空。
+- **刷新与防重**：关闭 PR 结果后 Changes 显示持久 PR 链接，最终刷新页面后仍保留且不再出现创建按钮；整个流程核对 commit/push/pr 与 PR 看护请求次数，确认取消、校验与处理中重复提交未造成额外请求，fake `gh pr create` 仅失败 1 次 + 成功 1 次，`gh pr view` 调用参数固定且刷新/删除不触发调用。
+- **390px 回归**：在 390×844 下打开移动端 Inspector 抽屉，验证 `code-run-actions`、提交弹窗、创建 PR 弹窗、错误/成功态及存在的 PR 看护卡片均无页面横向溢出，卡片与操作按钮在视口内且可点击，长标题在输入框内部滚动；看护与既有状态截图写入系统临时目录并打印绝对路径。
 
-该脚本同样监听 `pageerror` 与 `console error`；仅对故意触发的 `POST /pr` 409 所对应的 1 条 Chromium 网络控制台错误做精确白名单，其余错误全部失败。
+该脚本同样监听 `pageerror` 与 `console error`；仅对故意触发的 `POST /pr` 409 所对应的 1 条 Chromium 网络控制台错误做精确白名单，fake `gh pr view` 失败按契约返回 HTTP 200，不会产生额外网络控制台错误，其余错误全部失败。
 `real-bridge-newfeatures.mjs` 在同一真实 bridge/隔离模型下验证本轮新界面、系统健康与 390px 响应式：
 
 - **Quick Open**：`Control+K` 与 Header 按钮打开命令面板，校验自动聚焦、运行/操作分组、搜索过滤与无结果空态、`ArrowDown`/`Enter` 切换 Run、执行“打开审查面板”操作与 `Escape` 关闭。

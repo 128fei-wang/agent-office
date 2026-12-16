@@ -513,6 +513,7 @@ export function ChangesPane({ codeRunId, orchestrationRunId, worker }: ChangesPa
       {codeRunId ? (
         <CodeRunActions
           codeRunId={codeRunId}
+          runId={orchestrationRunId}
           refreshKey={runRefreshKey}
           onChanged={handleRunChanged}
           onOpenPush={() => setPushOpen(true)}
