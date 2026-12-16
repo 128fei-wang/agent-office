@@ -14,11 +14,13 @@ import { RemoteHostsModal } from './components/remote/RemoteHostsModal';
 import { SessionStream } from './components/stream/SessionStream';
 import { WorkspaceHeader } from './components/shell/WorkspaceHeader';
 import { StatusBar } from './components/shell/StatusBar';
+import { useThemeController } from './components/shell/useThemeController';
 import { WorkspaceSidebar } from './components/sidebar/WorkspaceSidebar';
 import { useWorkspaceStore } from './store/workspaceStore';
 import { hasOpenPollingModal, isRunPollingActive, PollScheduler } from './utils/polling';
 
 export default function App() {
+  const { preference: themePreference, resolvedTheme, cycleTheme } = useThemeController();
   const runs = useWorkspaceStore((s) => s.runs);
   const selectedRunId = useWorkspaceStore((s) => s.selectedRunId);
   const transcript = useWorkspaceStore((s) => s.transcript);
@@ -252,7 +254,14 @@ export default function App() {
             <Inspector transcript={transcript} />
           </div>
         </div>
-        <StatusBar run={selectedRun} transcript={transcript} error={error} />
+        <StatusBar
+          run={selectedRun}
+          transcript={transcript}
+          error={error}
+          themePreference={themePreference}
+          resolvedTheme={resolvedTheme}
+          onCycleTheme={cycleTheme}
+        />
       </main>
       <NewRunModal
         open={newRunOpen}

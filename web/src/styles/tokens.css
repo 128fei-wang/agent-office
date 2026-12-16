@@ -1,5 +1,5 @@
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
   --ao-font-sans:
     -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', 'PingFang SC',
@@ -67,8 +67,50 @@
   --ao-status-height: 26px;
 }
 
+/* Keep this dark token block in sync with the system-following block below. */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --ao-bg: #16171a;
+  --ao-surface: #1d1f23;
+  --ao-surface-raised: #24262b;
+  --ao-surface-muted: #24262b;
+  --ao-sidebar-bg: rgba(25, 26, 30, 0.9);
+  --ao-toolbar-bg: rgba(29, 31, 35, 0.86);
+  --ao-border: rgba(235, 235, 245, 0.16);
+  --ao-border-soft: rgba(235, 235, 245, 0.09);
+  --ao-text: #f5f5f7;
+  --ao-text-2: #d1d1d6;
+  --ao-muted: #a1a1a6;
+  --ao-faint: #7c7c82;
+
+  --ao-accent: #0a84ff;
+  --ao-accent-hover: #409cff;
+  --ao-accent-soft: rgba(10, 132, 255, 0.16);
+  --ao-accent-border: rgba(10, 132, 255, 0.42);
+  --ao-success: #30d158;
+  --ao-success-soft: rgba(48, 209, 88, 0.14);
+  --ao-warning: #ff9f0a;
+  --ao-warning-soft: rgba(255, 159, 10, 0.16);
+  --ao-danger: #ff453a;
+  --ao-danger-soft: rgba(255, 69, 58, 0.14);
+  --ao-purple: #bf5af2;
+  --ao-purple-soft: rgba(191, 90, 242, 0.16);
+
+  --ao-code-bg: #17191d;
+  --ao-hover: rgba(255, 255, 255, 0.06);
+  --ao-selected: rgba(10, 132, 255, 0.22);
+  --ao-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --ao-shadow-md: 0 12px 34px rgba(0, 0, 0, 0.45);
+  --ao-shadow-lg: 0 26px 80px rgba(0, 0, 0, 0.6);
+  --ao-backdrop: rgba(0, 0, 0, 0.5);
+  --ao-focus-ring: 0 0 0 3px rgba(10, 132, 255, 0.35);
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme='light']):not([data-theme='dark']) {
+    color-scheme: dark;
+
     --ao-bg: #16171a;
     --ao-surface: #1d1f23;
     --ao-surface-raised: #24262b;
