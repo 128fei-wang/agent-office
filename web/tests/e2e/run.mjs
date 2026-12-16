@@ -1312,6 +1312,110 @@ async function runChecks(page, baseUrl, state, artifactDir) {
 
   await page.screenshot({ path: mobileScreenshot, fullPage: true });
 
+  await check('多宽度顶栏与更多菜单无横向越界', async () => {
+    const closeInspector = page
+      .getByTestId('inspector-slot')
+      .getByRole('button', { name: '关闭审查面板' })
+      .last();
+    if (await closeInspector.isVisible().catch(() => false)) {
+      await closeInspector.click();
+    }
+
+    const responsiveWidths = [1280, 1024, 820, 768, 560, 390, 350];
+    const header = page.getByTestId('workspace-header');
+    for (const width of responsiveWidths) {
+      await page.setViewportSize({ width, height: width <= 420 ? 844 : 1000 });
+      await page.evaluate(async () => {
+        await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+        await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+      });
+
+      const layout = await page.evaluate(() => {
+        const headerElement = globalThis.document.querySelector('[data-testid="workspace-header"]');
+        const actions = headerElement?.querySelector('.ao-header-actions');
+        const title = headerElement?.querySelector('.ao-header-title');
+        if (!headerElement || !actions || !title) return null;
+        const headerRect = headerElement.getBoundingClientRect();
+        const actionsRect = actions.getBoundingClientRect();
+        const titleRect = title.getBoundingClientRect();
+        const controls = Array.from(
+          actions.querySelectorAll(
+            ':scope > a, :scope > button, :scope > .ao-header-overflow > button'
+          )
+        ).filter((element) => {
+          const rect = element.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        });
+        return {
+          innerWidth: globalThis.window.innerWidth,
+          documentScrollWidth: globalThis.document.documentElement.scrollWidth,
+          bodyScrollWidth: globalThis.document.body.scrollWidth,
+          headerRight: headerRect.right,
+          actionsRight: actionsRect.right,
+          controlsOutside: controls.filter((element) => {
+            const rect = element.getBoundingClientRect();
+            return rect.left < -1 || rect.right > globalThis.window.innerWidth + 1;
+          }).length,
+          titleOccluded:
+            globalThis.getComputedStyle(title).display !== 'none' &&
+            actionsRect.left < titleRect.right - 1
+        };
+      });
+      assert.ok(layout, `${width}px 缺少顶栏布局节点`);
+      assert.equal(layout.innerWidth, width);
+      assert.ok(
+        layout.documentScrollWidth <= width + 1 && layout.bodyScrollWidth <= width + 1,
+        `${width}px 页面横向溢出：${JSON.stringify(layout)}`
+      );
+      assert.ok(
+        layout.actionsRight <= layout.headerRight + 1 &&
+          layout.controlsOutside === 0 &&
+          !layout.titleOccluded,
+        `${width}px 顶栏操作区越界或遮挡标题：${JSON.stringify(layout)}`
+      );
+
+      await header.getByRole('button', { name: '更多操作' }).click();
+      const menu = page.getByRole('menu', { name: '更多操作' });
+      await menu.waitFor({ state: 'visible', timeout: 5000 });
+      const menuMetrics = await menu.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const items = Array.from(element.querySelectorAll('[role="menuitem"]')).map((item) =>
+          item.getBoundingClientRect()
+        );
+        return {
+          left: rect.left,
+          top: rect.top,
+          right: rect.right,
+          bottom: rect.bottom,
+          viewportWidth: globalThis.window.innerWidth,
+          viewportHeight: globalThis.window.innerHeight,
+          actionsOutside: items.filter(
+            (item) =>
+              item.left < -1 ||
+              item.right > globalThis.window.innerWidth + 1 ||
+              item.bottom > globalThis.window.innerHeight + 1
+          ).length
+        };
+      });
+      assert.ok(
+        menuMetrics.left >= -1 &&
+          menuMetrics.right <= menuMetrics.viewportWidth + 1 &&
+          menuMetrics.top >= -1 &&
+          menuMetrics.bottom <= menuMetrics.viewportHeight + 1 &&
+          menuMetrics.actionsOutside === 0,
+        `${width}px 更多菜单超出视口：${JSON.stringify(menuMetrics)}`
+      );
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'hidden', timeout: 5000 });
+    }
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(async () => {
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+    });
+  });
+
   await check('移除当前运行弹窗、处理中态与空列表收敛', async () => {
     const closeInspector = page
       .getByTestId('inspector-slot')
