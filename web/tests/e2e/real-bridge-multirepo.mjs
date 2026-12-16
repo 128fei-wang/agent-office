@@ -24,8 +24,7 @@ import {
   waitForVisibleText
 } from './real-bridge-harness.mjs';
 
-const EXPECTED_409_CONSOLE =
-  /Failed to load resource: the server responded with a status of 409/;
+const EXPECTED_409_CONSOLE = /Failed to load resource: the server responded with a status of 409/;
 
 function writePrivateFile(file, content) {
   fs.writeFileSync(file, content, { encoding: 'utf8', mode: 0o600 });
@@ -67,21 +66,19 @@ async function holdBridgeRequest(page, bridgeBase, method, matcher, label, actio
   });
   let intercepted = false;
   let actionPromise = null;
+  // Only intercept requests for the target path. Routing every request caused a
+  // race with page.unroute() when the UI issued its follow-up list refresh
+  // immediately after the held mutation completed.
+  const urlMatcher = (url) => {
+    try {
+      return url.origin === bridgeBase && pathMatches(url.pathname, matcher);
+    } catch {
+      return false;
+    }
+  };
   const handler = async (route) => {
     const request = route.request();
-    let parsed;
-    try {
-      parsed = new URL(request.url());
-    } catch {
-      await route.continue();
-      return;
-    }
-    if (
-      !intercepted &&
-      parsed.origin === bridgeBase &&
-      request.method() === method &&
-      pathMatches(parsed.pathname, matcher)
-    ) {
+    if (!intercepted && request.method() === method) {
       intercepted = true;
       notifyHit();
       await gate;
@@ -89,13 +86,10 @@ async function holdBridgeRequest(page, bridgeBase, method, matcher, label, actio
     await route.continue();
   };
 
-  await page.route('**/*', handler);
+  await page.route(urlMatcher, handler);
   try {
     actionPromise = Promise.resolve().then(action);
-    const first = await Promise.race([
-      hit.then(() => 'hit'),
-      actionPromise.then(() => 'done')
-    ]);
+    const first = await Promise.race([hit.then(() => 'hit'), actionPromise.then(() => 'done')]);
     if (first !== 'hit') {
       throw new Error(`${label} 未发出预期请求：${method} ${String(matcher)}`);
     }
@@ -110,7 +104,7 @@ async function holdBridgeRequest(page, bridgeBase, method, matcher, label, actio
     if (actionPromise) await actionPromise.catch(() => undefined);
     throw error;
   } finally {
-    await page.unroute('**/*', handler).catch(() => undefined);
+    await page.unroute(urlMatcher, handler).catch(() => undefined);
   }
 }
 
@@ -195,9 +189,7 @@ async function waitForButtonBusy(page, testId, busyText, label) {
   try {
     await page.waitForFunction(
       ({ expectedTestId, expectedText }) => {
-        const node = globalThis.document.querySelector(
-          `[data-testid="${expectedTestId}"]`
-        );
+        const node = globalThis.document.querySelector(`[data-testid="${expectedTestId}"]`);
         if (!node) return false;
         const text = node.textContent || '';
         return (
@@ -252,9 +244,7 @@ async function consumeExpectedHttpFailure({
 
   const expectedHttp = httpWindow.filter(
     (entry) =>
-      entry.status === expectedStatus &&
-      entry.method === method &&
-      entry.pathname === pathname
+      entry.status === expectedStatus && entry.method === method && entry.pathname === pathname
   );
   const unexpectedHttp = httpWindow.filter((entry) => !expectedHttp.includes(entry));
   httpErrors.push(...unexpectedHttp);
@@ -742,21 +732,13 @@ async function main() {
       '创建多仓项目',
       () => modal.getByTestId('multi-repo-create-project').click(),
       async () => {
-        await waitForButtonBusy(
-          page,
-          'multi-repo-create-project',
-          '创建中…',
-          '创建多仓项目'
-        );
+        await waitForButtonBusy(page, 'multi-repo-create-project', '创建中…', '创建多仓项目');
         assert.equal(
           await modal.getByTestId('multi-repo-project-name').isDisabled(),
           true,
           '创建项目处理中项目名输入框未禁用'
         );
-        assert.equal(
-          await modal.getByTestId('multi-repo-create-project').isDisabled(),
-          true
-        );
+        assert.equal(await modal.getByTestId('multi-repo-create-project').isDisabled(), true);
         assert.equal(await modal.getAttribute('aria-busy'), 'true');
         await dispatchDuplicateClick(page, 'multi-repo-create-project');
       }
@@ -788,10 +770,11 @@ async function main() {
     ).at(-1);
     assert.equal(createProjectRequest.body.root, projectsRoot);
     assert.equal(createProjectRequest.body.name, projectName);
-    assert.deepEqual(
-      createProjectRequest.body.members.map((member) => member.name).sort(),
-      ['docs-shared', 'repo-a', 'repo-b']
-    );
+    assert.deepEqual(createProjectRequest.body.members.map((member) => member.name).sort(), [
+      'docs-shared',
+      'repo-a',
+      'repo-b'
+    ]);
     assert.deepEqual(
       createProjectRequest.body.members.find((member) => member.name === 'docs-shared'),
       { name: 'docs-shared', kind: 'dir' }
@@ -855,12 +838,7 @@ async function main() {
       '创建 Task Folder',
       () => createFolderButton.click(),
       async () => {
-        await waitForButtonBusy(
-          page,
-          'multi-repo-create-folder',
-          '创建中…',
-          '创建 Task Folder'
-        );
+        await waitForButtonBusy(page, 'multi-repo-create-folder', '创建中…', '创建 Task Folder');
         assert.equal(await branchInput.isDisabled(), true, '创建 Task Folder 时分支输入未禁用');
         assert.equal(await modal.getAttribute('aria-busy'), 'true');
         await dispatchDuplicateClick(page, 'multi-repo-create-folder');
@@ -885,19 +863,15 @@ async function main() {
       createFolderCountBefore + 1,
       '创建 Task Folder 处理中重复点击产生了多次请求'
     );
-    assert.deepEqual(
-      matchingRequests(observedRequests, 'POST', createFolderPath).at(-1).body,
-      { branch }
-    );
+    assert.deepEqual(matchingRequests(observedRequests, 'POST', createFolderPath).at(-1).body, {
+      branch
+    });
 
     const folderSuccess = modal.getByTestId('multi-repo-folder-success');
     await waitForVisibleText(folderSuccess, 'Task Folder 创建成功提示');
     assert.equal(await folderSuccess.getAttribute('role'), 'status');
     assert.equal(await folderSuccess.getAttribute('data-branch'), branch);
-    assert.equal(
-      await folderSuccess.getAttribute('data-workspace-id'),
-      createdWorkspace.id
-    );
+    assert.equal(await folderSuccess.getAttribute('data-workspace-id'), createdWorkspace.id);
     const folderSuccessText = (await folderSuccess.textContent()) || '';
     assert.ok(folderSuccessText.includes(branch));
     assert.match(folderSuccessText, /文件夹项目/);
@@ -1023,12 +997,7 @@ async function main() {
       '刷新 Task Folder inspect',
       () => modal.getByTestId('multi-repo-refresh').click(),
       async () => {
-        await waitForButtonBusy(
-          page,
-          'multi-repo-refresh',
-          '刷新中…',
-          '刷新 Task Folder inspect'
-        );
+        await waitForButtonBusy(page, 'multi-repo-refresh', '刷新中…', '刷新 Task Folder inspect');
       }
     );
     assertResponseOk(dirtyRefreshResponse, '刷新 Task Folder inspect', 200);
@@ -1124,12 +1093,7 @@ async function main() {
       '批量提交多仓改动',
       () => modal.getByTestId('multi-repo-commit-confirm').click(),
       async () => {
-        await waitForButtonBusy(
-          page,
-          'multi-repo-commit-confirm',
-          '提交中…',
-          '批量提交多仓改动'
-        );
+        await waitForButtonBusy(page, 'multi-repo-commit-confirm', '提交中…', '批量提交多仓改动');
         assert.equal(
           await modal.getByTestId('multi-repo-commit-cancel').isDisabled(),
           true,
@@ -1271,25 +1235,13 @@ async function main() {
       '尝试删除含 active Task Folder 的项目',
       () => modal.getByTestId('multi-repo-delete-confirm').click(),
       async () => {
-        await waitForButtonBusy(
-          page,
-          'multi-repo-delete-confirm',
-          '删除中…',
-          '删除项目'
-        );
-        assert.equal(
-          await modal.getByTestId('multi-repo-delete-cancel').isDisabled(),
-          true
-        );
+        await waitForButtonBusy(page, 'multi-repo-delete-confirm', '删除中…', '删除项目');
+        assert.equal(await modal.getByTestId('multi-repo-delete-cancel').isDisabled(), true);
         assert.equal(await modal.getAttribute('aria-busy'), 'true');
         await dispatchDuplicateClick(page, 'multi-repo-delete-confirm');
       }
     );
-    assert.equal(
-      deleteActiveResponse.status(),
-      409,
-      '删除含 active Task Folder 的项目未返回 409'
-    );
+    assert.equal(deleteActiveResponse.status(), 409, '删除含 active Task Folder 的项目未返回 409');
     const deleteActivePayload = await deleteActiveResponse.json();
     assert.equal(deleteActivePayload.code, 'project_has_active_task_folders');
     assert.equal(
@@ -1352,20 +1304,9 @@ async function main() {
       'dirty worktree 释放保护',
       () => modal.getByTestId('multi-repo-release-confirm').click(),
       async () => {
-        await waitForButtonBusy(
-          page,
-          'multi-repo-release-confirm',
-          '释放中…',
-          '释放 Task Folder'
-        );
-        assert.equal(
-          await modal.getByTestId('multi-repo-release-cancel').isDisabled(),
-          true
-        );
-        assert.equal(
-          await modal.getByTestId('multi-repo-release-force').isDisabled(),
-          true
-        );
+        await waitForButtonBusy(page, 'multi-repo-release-confirm', '释放中…', '释放 Task Folder');
+        assert.equal(await modal.getByTestId('multi-repo-release-cancel').isDisabled(), true);
+        assert.equal(await modal.getByTestId('multi-repo-release-force').isDisabled(), true);
         assert.equal(await modal.getAttribute('aria-busy'), 'true');
         await dispatchDuplicateClick(page, 'multi-repo-release-confirm');
       }
@@ -1412,22 +1353,14 @@ async function main() {
       'unmerged commits 释放保护',
       () => modal.getByTestId('multi-repo-release-confirm').click(),
       async () => {
-        await waitForButtonBusy(
-          page,
-          'multi-repo-release-confirm',
-          '释放中…',
-          '重试无 force 释放'
-        );
+        await waitForButtonBusy(page, 'multi-repo-release-confirm', '释放中…', '重试无 force 释放');
         await dispatchDuplicateClick(page, 'multi-repo-release-confirm');
       }
     );
     assert.equal(unmergedReleaseResponse.status(), 409, '领先提交未 force 释放未返回 409');
     const unmergedReleasePayload = await unmergedReleaseResponse.json();
     assert.equal(unmergedReleasePayload.code, 'unmerged_commits');
-    assert.deepEqual(
-      [...unmergedReleasePayload.details.members].sort(),
-      ['repo-a', 'repo-b']
-    );
+    assert.deepEqual([...unmergedReleasePayload.details.members].sort(), ['repo-a', 'repo-b']);
     await page.waitForFunction(
       () =>
         (
@@ -1733,16 +1666,8 @@ async function main() {
       '删除已释放 Task Folder 的项目',
       () => modal.getByTestId('multi-repo-delete-confirm').click(),
       async () => {
-        await waitForButtonBusy(
-          page,
-          'multi-repo-delete-confirm',
-          '删除中…',
-          '删除已释放项目'
-        );
-        assert.equal(
-          await modal.getByTestId('multi-repo-delete-cancel').isDisabled(),
-          true
-        );
+        await waitForButtonBusy(page, 'multi-repo-delete-confirm', '删除中…', '删除已释放项目');
+        assert.equal(await modal.getByTestId('multi-repo-delete-cancel').isDisabled(), true);
         assert.equal(await modal.getAttribute('aria-busy'), 'true');
         await dispatchDuplicateClick(page, 'multi-repo-delete-confirm');
       }
@@ -1802,16 +1727,8 @@ async function main() {
 
     globalThis.console.log('7/7 核对页面异常、控制台错误、失败请求与截图');
     assert.deepEqual(pageErrors, [], `页面存在未捕获错误：${pageErrors.join(' | ')}`);
-    assert.deepEqual(
-      consoleErrors,
-      [],
-      `控制台存在未白名单错误：${JSON.stringify(consoleErrors)}`
-    );
-    assert.deepEqual(
-      httpErrors,
-      [],
-      `页面存在未预期失败请求：${JSON.stringify(httpErrors)}`
-    );
+    assert.deepEqual(consoleErrors, [], `控制台存在未白名单错误：${JSON.stringify(consoleErrors)}`);
+    assert.deepEqual(httpErrors, [], `页面存在未预期失败请求：${JSON.stringify(httpErrors)}`);
 
     globalThis.console.log(
       '多仓 Task Folder 真实 E2E 通过：扫描/项目/Task Folder/提交/释放保护/390px'
@@ -1846,17 +1763,11 @@ async function main() {
       await page.screenshot({ path: failureScreenshot, fullPage: true }).catch(() => undefined);
     }
     if (bridge?.capture) {
-      const logs = bridge.capture
-        .read()
-        .trim()
-        .replaceAll(sessionToken, '[REDACTED]');
+      const logs = bridge.capture.read().trim().replaceAll(sessionToken, '[REDACTED]');
       if (logs) globalThis.console.error(`bridge.py 日志：\n${logs}`);
     }
     if (server?.capture) {
-      const logs = server.capture
-        .read()
-        .trim()
-        .replaceAll(sessionToken, '[REDACTED]');
+      const logs = server.capture.read().trim().replaceAll(sessionToken, '[REDACTED]');
       if (logs) globalThis.console.error(`serve.py 日志：\n${logs}`);
     }
     if (failureScreenshot) {
