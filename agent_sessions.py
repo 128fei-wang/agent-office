@@ -54,6 +54,7 @@ _CODEX_INVALID_PHRASES = (
     "session not found",
     "thread not found",
     "conversation not found",
+    "no rollout found",
     "no such session",
     "invalid session",
     "invalid thread",
@@ -68,6 +69,36 @@ _CODEX_INVALID_PHRASES = (
     "error resuming session",
     "error resuming thread",
 )
+
+_CODEX_EXEC_VALUE_OPTIONS = frozenset({
+    "-c", "--config", "--enable", "--disable", "--env", "--remote",
+    "--remote-auth-token-env", "-i", "--image", "-m", "--model",
+    "--local-provider", "-p", "--profile", "-s", "--sandbox", "-C", "--cd",
+    "--add-dir", "--thread-source", "--cyber-access-program",
+    "--output-schema", "--color", "-o", "--output-last-message",
+})
+
+_CODEX_EXEC_FLAG_OPTIONS = frozenset({
+    "--cloud", "--strict-config", "--oss", "--skip-git-repo-check",
+    "--trust", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+    "--json", "--worktree", "--approve-for-me",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--dangerously-bypass-hook-trust",
+})
+
+# ``codex exec`` accepts these before its subcommand, while
+# ``codex exec resume --help`` does not advertise them. Keeping them before
+# ``resume`` preserves the exact parent-level option semantics.
+_CODEX_RESUME_PARENT_OPTIONS = frozenset({
+    "-p", "--profile", "-s", "--sandbox", "--approve-for-me", "-C", "--cd",
+    "--add-dir", "--color", "--oss", "--local-provider",
+})
+
+# These either conflict with an explicit session id or are rejected by the
+# resume subcommand in codex-cli 0.177.4.
+_CODEX_RESUME_REJECTED_OPTIONS = frozenset({
+    "--worktree", "--last", "--all",
+})
 
 
 def is_valid_session_id(value) -> bool:
@@ -92,14 +123,8 @@ def detect_kind(command) -> str:
 
 
 def resume_supported(kind) -> bool:
-    """Only the built-in Claude coordinator command is enabled for resume.
-
-    Codex CLI exposes ``codex exec resume`` with an explicit session id, but
-    the current built-in coordinator command intentionally stays on plain
-    output: changing it to JSONL would alter existing coordinator text
-    parsing, and the real CLI event shape has not been exercised in tests.
-    """
-    return str(kind or "").strip().lower() == "claude"
+    """Return whether the built-in coordinator command supports resume."""
+    return str(kind or "").strip().lower() in ("claude", "codex")
 
 
 def _iter_bounded_json_objects(output):
@@ -171,22 +196,107 @@ def extract_session_id(kind, output, old_session_id="") -> str:
     return first_valid
 
 
+def _codex_exec_options(tokens):
+    """Split Codex exec options into parent-only and resume-supported parts."""
+    parent = []
+    resume = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if not token.startswith("-") or token == "-":
+            return None
+        if token.startswith("--"):
+            name, separator, inline = token.partition("=")
+            has_inline = bool(separator)
+        elif len(token) >= 3 and token[2] == "=":
+            name, inline = token[:2], token[3:]
+            has_inline = True
+        else:
+            name, inline = token, ""
+            has_inline = False
+        if name in _CODEX_RESUME_REJECTED_OPTIONS:
+            return None
+        if name in _CODEX_EXEC_VALUE_OPTIONS:
+            if has_inline:
+                if not inline:
+                    return None
+                pair = [token]
+            else:
+                if (index + 1 >= len(tokens) or
+                        tokens[index + 1] == "$AGENT_OFFICE_PROMPT"):
+                    return None
+                pair = [token, tokens[index + 1]]
+                index += 1
+        elif name in _CODEX_EXEC_FLAG_OPTIONS:
+            if has_inline:
+                return None
+            pair = [token]
+        else:
+            return None
+        if name in _CODEX_RESUME_PARENT_OPTIONS:
+            parent.extend(pair)
+        else:
+            resume.extend(pair)
+        index += 1
+    return parent, resume
+
+
+def _quote_codex_tokens(tokens) -> str:
+    return " ".join(
+        '"$AGENT_OFFICE_PROMPT"'
+        if token == "$AGENT_OFFICE_PROMPT" else shlex.quote(token)
+        for token in tokens
+    )
+
+
+def _build_codex_resume_command(raw, session_id):
+    try:
+        tokens = shlex.split(raw, posix=True)
+    except ValueError:
+        return ""
+    if len(tokens) < 3 or tokens[1] != "exec":
+        return ""
+    prompt_positions = [
+        index for index, token in enumerate(tokens)
+        if token == "$AGENT_OFFICE_PROMPT"
+    ]
+    if len(prompt_positions) != 1:
+        return ""
+    prompt_index = prompt_positions[0]
+    if prompt_index != len(tokens) - 1:
+        return ""
+    parsed = _codex_exec_options(tokens[2:prompt_index])
+    if parsed is None:
+        return ""
+    parent_options, resume_options = parsed
+    rebuilt = (
+        [tokens[0], "exec"] + parent_options + ["resume"] +
+        resume_options + ["--", session_id, "$AGENT_OFFICE_PROMPT"]
+    )
+    rendered = _quote_codex_tokens(rebuilt)
+    if detect_kind(rendered) != "codex":
+        return ""
+    return rendered
+
+
 def build_resume_command(kind, command, session_id) -> str:
     """Return a resume command, or ``""`` when resume cannot be used safely.
 
-    Only the built-in Claude coordinator stream-json shape is rewritten. The
+    Only built-in Claude/Codex coordinator command shapes are rewritten. The
     prompt variable is preserved verbatim so shell expansion and built-in
     command detection continue to work. No untrusted text is interpolated:
     the id must pass the strict allow-list and is still shell-quoted.
     """
     raw = command if isinstance(command, str) else str(command or "")
     kind = str(kind or "").strip().lower()
-    if not raw or kind != "claude" or not resume_supported(kind):
+    if not raw or kind not in ("claude", "codex") or not resume_supported(kind):
         return ""
     if not is_valid_session_id(session_id):
         return ""
-    if detect_kind(raw) != "claude":
+    if detect_kind(raw) != kind:
         return ""
+    if kind == "codex":
+        return _build_codex_resume_command(raw, session_id)
     try:
         tokens = shlex.split(raw, posix=True)
     except ValueError:
