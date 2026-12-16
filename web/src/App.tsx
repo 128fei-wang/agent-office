@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api/client';
 import type { Transcript } from './api/types';
 import type { CommandAction } from './components/commandpalette/CommandPalette';
-import { CommandPalette } from './components/commandpalette/CommandPalette';
 import { Composer } from './components/composer/Composer';
 import type {
   ComposerPrefill,
@@ -10,17 +9,11 @@ import type {
   CreateRunInput,
   MailboxReplyPrefill
 } from './components/contracts';
-import { HealthPanel } from './components/health/HealthPanel';
 import { normalizeHealthReport, type HealthReport } from './components/health/healthUtils';
 import { Inspector } from './components/inspector/Inspector';
-import { MailboxModal } from './components/mailbox/MailboxModal';
-import { MultiRepoModal } from './components/multirepo/MultiRepoModal';
-import { NewRunModal } from './components/newrun/NewRunModal';
+import { LazyModalBoundary } from './components/lazy/LazyModalBoundary';
 import { collectAttention, countAttention } from './components/needsyou/attention';
-import { NeedsYouInbox } from './components/needsyou/NeedsYouInbox';
 import { QueuePanel } from './components/queue/QueuePanel';
-import { RemoteHostsModal } from './components/remote/RemoteHostsModal';
-import { RemoveRunDialog } from './components/runarchive/RemoveRunDialog';
 import { SessionStream } from './components/stream/SessionStream';
 import { WorkspaceHeader } from './components/shell/WorkspaceHeader';
 import { StatusBar } from './components/shell/StatusBar';
@@ -42,6 +35,41 @@ const INACTIVE_REMOVE_CODE_RUN_STATUSES = new Set([
   'cancelled',
   'canceled'
 ]);
+
+const LazyNewRunModal = lazy(() =>
+  import('./components/newrun/NewRunModal').then((module) => ({ default: module.NewRunModal }))
+);
+const LazyRemoteHostsModal = lazy(() =>
+  import('./components/remote/RemoteHostsModal').then((module) => ({
+    default: module.RemoteHostsModal
+  }))
+);
+const LazyMultiRepoModal = lazy(() =>
+  import('./components/multirepo/MultiRepoModal').then((module) => ({
+    default: module.MultiRepoModal
+  }))
+);
+const LazyMailboxModal = lazy(() =>
+  import('./components/mailbox/MailboxModal').then((module) => ({ default: module.MailboxModal }))
+);
+const LazyNeedsYouInbox = lazy(() =>
+  import('./components/needsyou/NeedsYouInbox').then((module) => ({
+    default: module.NeedsYouInbox
+  }))
+);
+const LazyCommandPalette = lazy(() =>
+  import('./components/commandpalette/CommandPalette').then((module) => ({
+    default: module.CommandPalette
+  }))
+);
+const LazyRemoveRunDialog = lazy(() =>
+  import('./components/runarchive/RemoveRunDialog').then((module) => ({
+    default: module.RemoveRunDialog
+  }))
+);
+const LazyHealthPanel = lazy(() =>
+  import('./components/health/HealthPanel').then((module) => ({ default: module.HealthPanel }))
+);
 
 function normalizeRunStatus(value: unknown): string {
   return String(value ?? '')
@@ -112,6 +140,7 @@ export default function App() {
   const [mailboxOpen, setMailboxOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [needsYouOpen, setNeedsYouOpen] = useState(false);
+  const [needsYouMounted, setNeedsYouMounted] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [removeRunOpen, setRemoveRunOpen] = useState(false);
   const [removeRunTargetId, setRemoveRunTargetId] = useState('');
@@ -268,6 +297,11 @@ export default function App() {
     setNewRunOpen(true);
   }
 
+  function openNeedsYou() {
+    setNeedsYouMounted(true);
+    setNeedsYouOpen(true);
+  }
+
   function manualRefresh() {
     void refreshAll().finally(() => schedulerRef.current?.notify());
   }
@@ -325,7 +359,7 @@ export default function App() {
       label: needsYouCount > 0 ? `需要你处理（${needsYouCount} 项）` : '需要你处理',
       keywords: ['needs', 'attention', 'gate', 'approval'],
       group: '操作',
-      run: () => setNeedsYouOpen(true)
+      run: openNeedsYou
     },
     {
       id: 'mailbox',
@@ -467,7 +501,7 @@ export default function App() {
           onOpenMailbox={() => setMailboxOpen(true)}
           onOpenRemote={() => setRemoteOpen(true)}
           onOpenInspector={() => setInspectorOpen(true)}
-          onOpenNeedsYou={() => setNeedsYouOpen(true)}
+          onOpenNeedsYou={openNeedsYou}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onOpenHealth={openHealth}
           onOpenMultiRepo={() => setMultiRepoOpen(true)}
@@ -539,71 +573,83 @@ export default function App() {
           onCycleTheme={cycleTheme}
         />
       </main>
-      <NewRunModal
-        open={newRunOpen}
-        workspaces={workspaces}
-        agents={agents}
-        providers={providers}
-        creating={creating}
-        error={createError}
-        onClose={closeNewRun}
-        onCreate={handleCreate}
-      />
-      <RemoteHostsModal
-        open={remoteOpen}
-        workspaces={workspaces}
-        onClose={() => setRemoteOpen(false)}
-      />
-      <MultiRepoModal open={multiRepoOpen} onClose={() => setMultiRepoOpen(false)} />
-      <MailboxModal
-        open={mailboxOpen}
-        runs={runs}
-        selectedRunId={selectedRunId}
-        onSelectRun={(runId) => {
-          setComposerPrefill(null);
-          setMailboxOpen(false);
-          void selectRun(runId, true);
-        }}
-        onClose={() => setMailboxOpen(false)}
-        onReply={handleMailboxReply}
-      />
-      <NeedsYouInbox
-        open={needsYouOpen}
-        transcript={transcript}
-        onResolveGate={resolveGate}
-        onRetryDispatch={retryDispatch}
-        onStopDispatch={stopDispatch}
-        onClose={() => setNeedsYouOpen(false)}
-      />
-      <CommandPalette
-        open={commandPaletteOpen}
-        onClose={() => setCommandPaletteOpen(false)}
-        runs={runs}
-        selectedRunId={selectedRunId}
-        onSelectRun={async (runId) => {
-          setComposerPrefill(null);
-          setSidebarOpen(false);
-          await selectRun(runId);
-        }}
-        actions={commandActions}
-      />
-      <RemoveRunDialog
-        open={removeRunOpen && Boolean(removeRunTarget)}
-        run={removeRunTarget}
-        active={removeRunActive}
-        busy={removeRunBusy}
-        error={removeRunError}
-        onConfirm={handleRemoveRun}
-        onClose={closeRemoveRun}
-      />
-      <HealthPanel
-        open={healthOpen}
-        loading={healthLoading}
-        error={healthError}
-        report={healthReport}
-        onRefresh={loadHealth}
-        onClose={closeHealth}
-      />
+      <LazyModalBoundary open={newRunOpen}>
+        <LazyNewRunModal
+          open
+          workspaces={workspaces}
+          agents={agents}
+          providers={providers}
+          creating={creating}
+          error={createError}
+          onClose={closeNewRun}
+          onCreate={handleCreate}
+        />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={remoteOpen}>
+        <LazyRemoteHostsModal open workspaces={workspaces} onClose={() => setRemoteOpen(false)} />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={multiRepoOpen}>
+        <LazyMultiRepoModal open onClose={() => setMultiRepoOpen(false)} />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={mailboxOpen}>
+        <LazyMailboxModal
+          open
+          runs={runs}
+          selectedRunId={selectedRunId}
+          onSelectRun={(runId) => {
+            setComposerPrefill(null);
+            setMailboxOpen(false);
+            void selectRun(runId, true);
+          }}
+          onClose={() => setMailboxOpen(false)}
+          onReply={handleMailboxReply}
+        />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={needsYouOpen || needsYouMounted}>
+        <LazyNeedsYouInbox
+          open={needsYouOpen}
+          transcript={transcript}
+          onResolveGate={resolveGate}
+          onRetryDispatch={retryDispatch}
+          onStopDispatch={stopDispatch}
+          onClose={() => setNeedsYouOpen(false)}
+        />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={commandPaletteOpen}>
+        <LazyCommandPalette
+          open
+          onClose={() => setCommandPaletteOpen(false)}
+          runs={runs}
+          selectedRunId={selectedRunId}
+          onSelectRun={async (runId) => {
+            setComposerPrefill(null);
+            setSidebarOpen(false);
+            await selectRun(runId);
+          }}
+          actions={commandActions}
+        />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={removeRunOpen && Boolean(removeRunTarget)}>
+        <LazyRemoveRunDialog
+          open
+          run={removeRunTarget}
+          active={removeRunActive}
+          busy={removeRunBusy}
+          error={removeRunError}
+          onConfirm={handleRemoveRun}
+          onClose={closeRemoveRun}
+        />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={healthOpen}>
+        <LazyHealthPanel
+          open
+          loading={healthLoading}
+          error={healthError}
+          report={healthReport}
+          onRefresh={loadHealth}
+          onClose={closeHealth}
+        />
+      </LazyModalBoundary>
     </div>
   );
 }

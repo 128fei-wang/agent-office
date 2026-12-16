@@ -248,8 +248,8 @@ describe('Inspector', () => {
     expect(api.getRunDiff).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('tab', { name: '目标' }));
-    expect(screen.getByTestId('goal-panel')).toBeInTheDocument();
-    expect(api.getRunGoal).toHaveBeenCalledWith('orch-1');
+    expect(await screen.findByTestId('goal-panel')).toBeInTheDocument();
+    await waitFor(() => expect(api.getRunGoal).toHaveBeenCalledWith('orch-1'));
     await waitFor(() => expect(screen.getByTestId('goal-refresh')).toBeEnabled());
   });
 

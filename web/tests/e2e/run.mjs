@@ -1218,9 +1218,13 @@ async function runChecks(page, baseUrl, state, artifactDir) {
   const failures = [];
   const consoleErrors = [];
   const pageErrors = [];
+  const requestedUrls = [];
 
   page.on('pageerror', (error) => {
     pageErrors.push(error instanceof Error ? error.message : String(error));
+  });
+  page.on('request', (request) => {
+    requestedUrls.push(request.url());
   });
   page.on('console', (message) => {
     if (message.type() !== 'error') return;
@@ -1248,6 +1252,15 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     'inspector',
     'workspace-statusbar'
   ]);
+
+  const deferredAssetPattern =
+    /\/assets\/(?:NewRunModal|RemoteHostsModal|MailboxModal|MultiRepoModal|NeedsYouInbox|CommandPalette|RemoveRunDialog|HealthPanel|ChangesPane|GoalPanel|CheckpointsPanel)-[^/]+\.(?:js|css)(?:\?|$)/;
+  const newRunAssetPattern = /\/assets\/NewRunModal-[^/]+\.js(?:\?|$)/;
+
+  await check('首屏不预加载弹窗与非活动 Inspector 面板', async () => {
+    const loaded = requestedUrls.filter((url) => deferredAssetPattern.test(url));
+    assert.deepEqual(loaded, [], `首屏提前请求了懒加载资源：${loaded.join(', ')}`);
+  });
 
   await check('Skip link 首 Tab 可见并跳转到主内容', async () => {
     await page.evaluate(() => {
@@ -1724,6 +1737,10 @@ async function runChecks(page, baseUrl, state, artifactDir) {
 
   await check('新建运行弹窗打开与 Esc 关闭', async () => {
     const modal = await openNewRunModal(page);
+    assert.ok(
+      requestedUrls.some((url) => newRunAssetPattern.test(url)),
+      '首次打开新建运行弹窗时未按需请求 NewRunModal chunk'
+    );
     await page.keyboard.press('Escape');
     await modal.waitFor({ state: 'hidden', timeout: 2500 });
   });
