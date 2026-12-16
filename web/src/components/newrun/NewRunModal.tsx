@@ -56,18 +56,203 @@ interface FormErrors {
   workspaceId?: string;
   coordinator?: string;
   workerCmd?: string;
+  permission?: string;
+}
+
+interface PermissionAdjustment {
+  mode: PermissionMode;
+  notice: string;
+}
+
+interface CreateErrorView {
+  code: string;
+  status: number;
+  message: string;
+  raw: string;
+  permissionRelated: boolean;
+}
+
+const ALL_PERMISSION_MODES = PERMISSION_OPTIONS.map((option) => option.value);
+const PERMISSION_ERROR_CODES = new Set([
+  'permission_mode_unsupported',
+  'bad_permission_mode',
+  'permission_mode_invalid',
+  'permission_escalation'
+]);
+
+const CREATE_ERROR_COPY: Record<string, string> = {
+  permission_mode_unsupported:
+    '当前 Worker Agent 不支持所选权限模式，请改选该 Agent 支持的权限后重试。',
+  bad_permission_mode: '权限模式无效，请重新选择。',
+  permission_mode_invalid: '权限模式无效，请重新选择。',
+  permission_escalation: '所选权限模式超过运行或父级上限，请降低权限后重试。',
+  unsupported_coordinator_provider: '协调者 Provider 不受支持，请调整高级路由或协调者命令。',
+  provider_switch_unsupported: '当前 Agent 命令不支持切换 Provider，请调整高级路由。',
+  model_effort_unsupported: '当前 Provider、模型或 Effort 组合不受支持，请调整后重试。',
+  objective_required: '运行目标不能为空。',
+  workspace_required: '请选择有效的项目工作区。',
+  bad_concurrency: '并发数必须是 1–4。',
+  unauthorized: '当前会话无权创建运行，请刷新页面后重试。',
+  route_no_match: '当前路由没有匹配任何存活 Worker。'
+};
+
+function agentDisplayName(agent: NewRunModalProps['agents'][number] | null): string {
+  if (!agent) return '当前 Agent';
+  return String(agent.name || agent.id || '当前 Agent');
+}
+
+function permissionLabel(mode: PermissionMode): string {
+  return PERMISSION_OPTIONS.find((option) => option.value === mode)?.label || mode;
+}
+
+function permissionModeList(modes: PermissionMode[]): string {
+  return modes.length ? modes.map(permissionLabel).join('、') : '无';
+}
+
+function agentPermissionModes(
+  agent: NewRunModalProps['agents'][number] | null
+): PermissionMode[] | null {
+  const capabilities = agent?.capabilities;
+  if (
+    !capabilities ||
+    typeof capabilities !== 'object' ||
+    !Object.prototype.hasOwnProperty.call(capabilities, 'permissionModes')
+  ) {
+    return null;
+  }
+  const declared = capabilities.permissionModes;
+  if (!Array.isArray(declared)) return null;
+  return ALL_PERMISSION_MODES.filter((mode) => declared.includes(mode));
+}
+
+function samePermissionSet(left: PermissionMode[], right: PermissionMode[]): boolean {
+  return left.length === right.length && left.every((mode) => right.includes(mode));
+}
+
+function safePermissionFallback(modes: PermissionMode[]): PermissionMode | '' {
+  return ALL_PERMISSION_MODES.find((mode) => modes.includes(mode)) || '';
+}
+
+function adjustPermissionForWorker(
+  current: PermissionMode,
+  worker: NewRunModalProps['agents'][number] | null
+): PermissionAdjustment {
+  const modes = agentPermissionModes(worker);
+  if (modes === null) return { mode: current, notice: '' };
+  if (!modes.length) {
+    return {
+      mode: current,
+      notice: `Worker ${agentDisplayName(worker)} 未声明任何可用权限模式，无法创建运行。`
+    };
+  }
+  if (modes.includes(current)) return { mode: current, notice: '' };
+  const fallback = safePermissionFallback(modes);
+  if (!fallback) return { mode: current, notice: '' };
+  return {
+    mode: fallback,
+    notice: `Worker ${agentDisplayName(worker)} 不支持“${permissionLabel(current)}”，已自动切换为“${permissionLabel(fallback)}”。`
+  };
+}
+
+function adjustPermissionForCoordinator(
+  current: PermissionMode,
+  coordinator: NewRunModalProps['agents'][number] | null,
+  worker: NewRunModalProps['agents'][number] | null
+): PermissionAdjustment {
+  const coordinatorModes = agentPermissionModes(coordinator);
+  if (coordinatorModes === null) return { mode: current, notice: '' };
+  if (!coordinatorModes.length) {
+    return {
+      mode: current,
+      notice: `协调者 ${agentDisplayName(coordinator)} 未声明任何可用权限模式；服务端创建时只校验 Worker 权限，当前保留 Worker 可用模式。`
+    };
+  }
+  if (coordinatorModes.includes(current)) return { mode: current, notice: '' };
+  const workerModes = agentPermissionModes(worker);
+  const common = coordinatorModes.filter(
+    (mode) => workerModes === null || workerModes.includes(mode)
+  );
+  const fallback = safePermissionFallback(common);
+  if (fallback) {
+    return {
+      mode: fallback,
+      notice: `协调者 ${agentDisplayName(coordinator)} 不支持“${permissionLabel(current)}”；服务端创建时只校验 Worker 权限，已自动切换为双方兼容的“${permissionLabel(fallback)}”。`
+    };
+  }
+  return {
+    mode: current,
+    notice: `协调者 ${agentDisplayName(coordinator)} 不支持“${permissionLabel(current)}”，且与 Worker 没有共同支持的模式；服务端只校验 Worker 权限，已保留 Worker 可用的当前模式。`
+  };
+}
+
+function createErrorView(input: unknown): CreateErrorView | null {
+  if (!input) return null;
+  let code = '';
+  let status = 0;
+  let raw = '';
+
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return null;
+    const match = trimmed.match(/^([a-z][a-z0-9_]*)\s*(?:\((\d+)\))?[：:]\s*([\s\S]*)$/i);
+    if (match) {
+      code = match[1];
+      status = Number(match[2] || 0);
+      raw = match[3].trim();
+    } else {
+      raw = trimmed;
+    }
+  } else if (typeof input === 'object') {
+    const row = input as Record<string, unknown>;
+    code = typeof row.code === 'string' ? row.code : '';
+    status = typeof row.status === 'number' ? row.status : 0;
+    const payload =
+      row.payload && typeof row.payload === 'object'
+        ? (row.payload as Record<string, unknown>)
+        : null;
+    if (payload) {
+      if (!code && typeof payload.code === 'string') code = payload.code;
+      if (!status && typeof payload.status === 'number' && Number.isFinite(payload.status)) {
+        status = payload.status;
+      }
+      raw = String(payload.error || payload.message || '');
+    }
+    if (!raw) raw = String(row.message || row.error || '');
+  }
+
+  raw = raw.trim();
+  const friendly = code ? CREATE_ERROR_COPY[code] || '' : '';
+  const meta = [code, status ? `HTTP ${status}` : ''].filter(Boolean).join(' · ');
+  const message = friendly
+    ? `${friendly}${meta ? `（${meta}）` : ''}${
+        raw && raw !== friendly && !raw.includes(friendly) ? `：${raw}` : ''
+      }`
+    : raw || '创建运行失败，请重试。';
+  return {
+    code,
+    status,
+    message,
+    raw,
+    permissionRelated:
+      PERMISSION_ERROR_CODES.has(code) ||
+      /permission/i.test(code) ||
+      /permission|权限模式/i.test(raw)
+  };
 }
 
 function preferredAgent(agents: NewRunModalProps['agents'], preferredId: string) {
   return agents.find((agent) => agent.id === preferredId) || agents[0] || null;
 }
 
-function initialForm(props: NewRunModalProps): FormState {
-  const coordinator = preferredAgent(props.agents, 'claude');
-  const worker = preferredAgent(props.agents, 'codex');
+function initialForm(
+  agents: NewRunModalProps['agents'],
+  workspaces: NewRunModalProps['workspaces']
+): FormState {
+  const coordinator = preferredAgent(agents, 'claude');
+  const worker = preferredAgent(agents, 'codex');
   return {
     objective: '',
-    workspaceId: props.workspaces[0]?.id || '',
+    workspaceId: workspaces[0]?.id || '',
     coordinatorAgentId: coordinator?.id || '',
     workerAgentId: worker?.id || '',
     workerCmd: worker?.command || '',
@@ -109,11 +294,14 @@ function parseAllowedPaths(value: string): string[] {
 }
 
 export function NewRunModal(props: NewRunModalProps) {
-  const { open, creating, onClose } = props;
-  const [form, setForm] = useState<FormState>(() => initialForm(props));
+  const { open, creating, onClose, workspaces, agents } = props;
+  const [form, setForm] = useState<FormState>(() => initialForm(agents, workspaces));
   const [errors, setErrors] = useState<FormErrors>({});
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [pending, setPending] = useState(false);
+  const [serverError, setServerError] = useState<CreateErrorView | null>(null);
+  const [dismissedPropError, setDismissedPropError] = useState('');
+  const [permissionNotice, setPermissionNotice] = useState('');
 
   const baseId = useId();
   const objectiveId = `${baseId}-objective`;
@@ -126,18 +314,74 @@ export function NewRunModal(props: NewRunModalProps) {
   const testCommandId = `${baseId}-test-command`;
   const allowedPathsId = `${baseId}-allowed-paths`;
   const advancedId = `${baseId}-advanced`;
+  const permissionCapabilityId = `${baseId}-permission-capability`;
+  const serverErrorId = `${baseId}-server-error`;
 
   const objectiveRef = useRef<HTMLTextAreaElement>(null);
   const workspaceRef = useRef<HTMLSelectElement>(null);
   const coordinatorRef = useRef<HTMLSelectElement>(null);
   const workerCmdRef = useRef<HTMLInputElement>(null);
+  const permissionRef = useRef<HTMLSelectElement>(null);
   const pendingRef = useRef(false);
   const mountedRef = useRef(true);
   const wasOpenRef = useRef(false);
-  const latestPropsRef = useRef(props);
-  latestPropsRef.current = props;
+  const formRef = useRef(form);
+  formRef.current = form;
 
   const busy = creating || pending;
+  const coordinator = agents.find((agent) => agent.id === form.coordinatorAgentId) || null;
+  const workerAgent = agents.find((agent) => agent.id === form.workerAgentId) || null;
+  const coordinatorModes = agentPermissionModes(coordinator);
+  const workerModes = agentPermissionModes(workerAgent);
+  const workerCannotRun = workerModes !== null && workerModes.length === 0;
+  const permissionDescription = workerCannotRun
+    ? '当前 Worker Agent 未声明任何可用权限模式，无法创建运行。'
+    : PERMISSION_OPTIONS.find((option) => option.value === form.permissionMode)?.description || '';
+
+  const propErrorView =
+    props.error && props.error !== dismissedPropError ? createErrorView(props.error) : null;
+  const displayedServerError = propErrorView || serverError;
+
+  const permissionMessages: string[] = [];
+  if (permissionNotice) permissionMessages.push(permissionNotice);
+  if (workerModes !== null) {
+    if (!workerModes.length) {
+      permissionMessages.push(
+        `Worker ${agentDisplayName(workerAgent)} 未声明任何可用权限模式，无法创建运行。`
+      );
+    } else if (workerModes.length < PERMISSION_OPTIONS.length) {
+      permissionMessages.push(
+        `权限选项按 Worker ${agentDisplayName(workerAgent)} 的能力限制：支持 ${permissionModeList(workerModes)}；其余选项已禁用并标注“该 Agent 不支持”。`
+      );
+    }
+  }
+  if (coordinatorModes !== null) {
+    if (workerModes !== null) {
+      if (!samePermissionSet(coordinatorModes, workerModes)) {
+        permissionMessages.push(
+          `协调者 ${agentDisplayName(coordinator)} 声明支持：${permissionModeList(coordinatorModes)}；Worker ${agentDisplayName(workerAgent)} 声明支持：${permissionModeList(workerModes)}。选择器与提交约束以 Worker 为准，服务端创建时只校验 Worker 权限。`
+        );
+      }
+    } else if (coordinatorModes.length === 0) {
+      permissionMessages.push(
+        `协调者 ${agentDisplayName(coordinator)} 未声明任何可用权限模式；服务端创建时只校验 Worker 权限，请确认该协调者仍可运行。`
+      );
+    } else if (coordinatorModes.length < PERMISSION_OPTIONS.length) {
+      permissionMessages.push(
+        `协调者 ${agentDisplayName(coordinator)} 仅声明支持 ${permissionModeList(coordinatorModes)}；服务端创建时只校验 Worker 权限。`
+      );
+    }
+    if (
+      coordinatorModes.length > 0 &&
+      !coordinatorModes.includes(form.permissionMode) &&
+      !permissionNotice
+    ) {
+      permissionMessages.push(
+        `当前权限模式“${permissionLabel(form.permissionMode)}”不在协调者 ${agentDisplayName(coordinator)} 声明的支持范围内；服务端不会因此拒绝创建，但协调者可能无法按此模式执行。`
+      );
+    }
+  }
+  const uniquePermissionMessages = Array.from(new Set(permissionMessages));
 
   useEffect(() => {
     mountedRef.current = true;
@@ -147,53 +391,63 @@ export function NewRunModal(props: NewRunModalProps) {
   }, []);
 
   useEffect(() => {
-    if (open && !wasOpenRef.current) {
-      const latest = latestPropsRef.current;
-      setForm(initialForm(latest));
-      setErrors({});
-      setAdvancedOpen(false);
-    }
-    wasOpenRef.current = open;
-  }, [open]);
+    if (!props.error) setDismissedPropError('');
+  }, [props.error]);
 
   useEffect(() => {
-    if (!open) return;
-    setForm((previous) => {
-      let next = previous;
-      const workspaceValid = props.workspaces.some(
-        (workspace) => workspace.id === previous.workspaceId
-      );
-      if (!workspaceValid) {
-        next = {
-          ...next,
-          workspaceId: props.workspaces[0]?.id || ''
-        };
-      }
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const opening = !wasOpenRef.current;
+    wasOpenRef.current = true;
+    let next = opening ? initialForm(agents, workspaces) : formRef.current;
+    if (opening) {
+      setErrors({});
+      setAdvancedOpen(false);
+      setServerError(null);
+      setDismissedPropError('');
+      setPermissionNotice('');
+    }
 
-      const currentCoordinator = props.agents.find(
-        (agent) => agent.id === previous.coordinatorAgentId
-      );
-      const nextCoordinator = currentCoordinator || preferredAgent(props.agents, 'claude');
-      const nextCoordinatorId = nextCoordinator?.id || '';
+    const workspaceValid = workspaces.some((workspace) => workspace.id === next.workspaceId);
+    if (!workspaceValid) {
+      next = { ...next, workspaceId: workspaces[0]?.id || '' };
+    }
 
-      const currentWorker = props.agents.find((agent) => agent.id === previous.workerAgentId);
-      const nextWorker = currentWorker || preferredAgent(props.agents, 'codex');
-      const nextWorkerId = nextWorker?.id || '';
-      const workerChanged = nextWorkerId !== previous.workerAgentId;
+    const currentCoordinator = agents.find((agent) => agent.id === next.coordinatorAgentId);
+    const nextCoordinator = currentCoordinator || preferredAgent(agents, 'claude');
+    const nextCoordinatorId = nextCoordinator?.id || '';
+    if (nextCoordinatorId !== next.coordinatorAgentId) {
+      next = { ...next, coordinatorAgentId: nextCoordinatorId };
+    }
 
-      if (nextCoordinatorId !== previous.coordinatorAgentId) {
-        next = { ...next, coordinatorAgentId: nextCoordinatorId };
-      }
-      if (workerChanged) {
-        next = {
-          ...next,
-          workerAgentId: nextWorkerId,
-          workerCmd: nextWorker?.command || ''
-        };
-      }
-      return next;
-    });
-  }, [open, props.workspaces, props.agents]);
+    const currentWorker = agents.find((agent) => agent.id === next.workerAgentId);
+    const nextWorker = currentWorker || preferredAgent(agents, 'codex');
+    const nextWorkerId = nextWorker?.id || '';
+    if (nextWorkerId !== next.workerAgentId) {
+      next = {
+        ...next,
+        workerAgentId: nextWorkerId,
+        workerCmd: nextWorker?.command || ''
+      };
+    }
+
+    const workerAdjustment = adjustPermissionForWorker(next.permissionMode, nextWorker);
+    next = { ...next, permissionMode: workerAdjustment.mode };
+    const coordinatorAdjustment = adjustPermissionForCoordinator(
+      next.permissionMode,
+      nextCoordinator,
+      nextWorker
+    );
+    next = { ...next, permissionMode: coordinatorAdjustment.mode };
+    const notice = [workerAdjustment.notice, coordinatorAdjustment.notice]
+      .filter(Boolean)
+      .join(' ');
+    setForm(next);
+    formRef.current = next;
+    setPermissionNotice(notice);
+  }, [open, workspaces, agents]);
 
   useEffect(() => {
     if (!open) return;
@@ -220,12 +474,16 @@ export function NewRunModal(props: NewRunModalProps) {
     };
   }, [open, creating, onClose]);
 
-  if (!open) return null;
-
-  const coordinator = props.agents.find((agent) => agent.id === form.coordinatorAgentId) || null;
-  const workerAgent = props.agents.find((agent) => agent.id === form.workerAgentId) || null;
-  const permissionDescription =
-    PERMISSION_OPTIONS.find((option) => option.value === form.permissionMode)?.description || '';
+  useEffect(() => {
+    if (open && displayedServerError?.permissionRelated) {
+      permissionRef.current?.focus();
+    }
+  }, [
+    open,
+    displayedServerError?.permissionRelated,
+    displayedServerError?.code,
+    displayedServerError?.message
+  ]);
 
   function clearError(key: keyof FormErrors) {
     setErrors((previous) => {
@@ -234,23 +492,69 @@ export function NewRunModal(props: NewRunModalProps) {
     });
   }
 
+  function dismissServerError() {
+    if (props.error) setDismissedPropError(props.error);
+    if (serverError) setServerError(null);
+  }
+
+  if (!open) return null;
+
+  const permissionValue = workerCannotRun ? '' : form.permissionMode;
+  const permissionAriaInvalid =
+    workerCannotRun ||
+    Boolean(errors.permission) ||
+    Boolean(displayedServerError?.permissionRelated);
+  const permissionDescribedBy = [
+    `${permissionId}-hint`,
+    uniquePermissionMessages.length ? permissionCapabilityId : '',
+    errors.permission ? `${permissionId}-error` : '',
+    displayedServerError?.permissionRelated ? serverErrorId : ''
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   function handleOverlayClick(event: MouseEvent<HTMLDivElement>) {
     if (event.target === event.currentTarget && !busy) onClose();
   }
 
   function handleCoordinatorChange(id: string) {
-    setForm((previous) => ({ ...previous, coordinatorAgentId: id }));
+    const nextCoordinator = agents.find((agent) => agent.id === id) || null;
+    const adjustment = adjustPermissionForCoordinator(
+      form.permissionMode,
+      nextCoordinator,
+      workerAgent
+    );
+    setForm((previous) => ({
+      ...previous,
+      coordinatorAgentId: id,
+      permissionMode: adjustment.mode
+    }));
+    setPermissionNotice(adjustment.notice);
     clearError('coordinator');
+    dismissServerError();
   }
 
   function handleWorkerChange(id: string) {
-    const agent = props.agents.find((option) => option.id === id);
+    const agent = agents.find((option) => option.id === id) || null;
+    const workerAdjustment = adjustPermissionForWorker(form.permissionMode, agent);
+    const coordinatorAdjustment = adjustPermissionForCoordinator(
+      workerAdjustment.mode,
+      coordinator,
+      agent
+    );
+    const notice = [workerAdjustment.notice, coordinatorAdjustment.notice]
+      .filter(Boolean)
+      .join(' ');
     setForm((previous) => ({
       ...previous,
       workerAgentId: id,
-      workerCmd: agent?.command || ''
+      workerCmd: agent?.command || '',
+      permissionMode: coordinatorAdjustment.mode
     }));
+    setPermissionNotice(notice);
     clearError('workerCmd');
+    clearError('permission');
+    dismissServerError();
   }
 
   function validate(): FormErrors {
@@ -264,6 +568,13 @@ export function NewRunModal(props: NewRunModalProps) {
     }
     if (!coordinator) next.coordinator = '请选择协调者 Agent';
     if (!form.workerCmd.trim()) next.workerCmd = '请填写 Worker 命令';
+    if (workerModes !== null) {
+      if (!workerModes.length) {
+        next.permission = '当前 Worker Agent 未声明任何可用权限模式，无法创建运行';
+      } else if (!workerModes.includes(form.permissionMode)) {
+        next.permission = '当前 Worker Agent 不支持所选权限模式，请重新选择';
+      }
+    }
     return next;
   }
 
@@ -305,7 +616,15 @@ export function NewRunModal(props: NewRunModalProps) {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || pendingRef.current) return;
+    if (workerCannotRun) {
+      setErrors({
+        permission: '当前 Worker Agent 未声明任何可用权限模式，无法创建运行'
+      });
+      permissionRef.current?.focus();
+      return;
+    }
 
+    setServerError(null);
     const nextErrors = validate();
     setErrors(nextErrors);
     if (nextErrors.objective) {
@@ -324,13 +643,18 @@ export function NewRunModal(props: NewRunModalProps) {
       workerCmdRef.current?.focus();
       return;
     }
+    if (nextErrors.permission) {
+      permissionRef.current?.focus();
+      return;
+    }
 
     pendingRef.current = true;
     setPending(true);
     try {
       await props.onCreate(buildInput());
-    } catch {
-      // Server errors are rendered from props.error by the parent.
+    } catch (err) {
+      const view = createErrorView(err);
+      if (mountedRef.current && view) setServerError(view);
     } finally {
       pendingRef.current = false;
       if (mountedRef.current) setPending(false);
@@ -398,6 +722,7 @@ export function NewRunModal(props: NewRunModalProps) {
                   const value = event.target.value;
                   setForm((previous) => ({ ...previous, objective: value }));
                   clearError('objective');
+                  dismissServerError();
                 }}
               />
               {errors.objective ? (
@@ -429,6 +754,7 @@ export function NewRunModal(props: NewRunModalProps) {
                   const value = event.target.value;
                   setForm((previous) => ({ ...previous, workspaceId: value }));
                   clearError('workspaceId');
+                  dismissServerError();
                 }}
               >
                 {props.workspaces.length ? (
@@ -541,6 +867,8 @@ export function NewRunModal(props: NewRunModalProps) {
                   const value = event.target.value;
                   setForm((previous) => ({ ...previous, workerCmd: value }));
                   clearError('workerCmd');
+                  clearError('permission');
+                  dismissServerError();
                 }}
               />
               {errors.workerCmd ? (
@@ -569,6 +897,7 @@ export function NewRunModal(props: NewRunModalProps) {
                         ? concurrency
                         : 2
                     }));
+                    dismissServerError();
                   }}
                 >
                   {CONCURRENCY_OPTIONS.map((count) => (
@@ -579,29 +908,74 @@ export function NewRunModal(props: NewRunModalProps) {
                 </select>
               </div>
 
-              <div className="ao-newrun-field">
+              <div
+                className={`ao-newrun-field ao-newrun-permission-field${
+                  displayedServerError?.permissionRelated ? ' is-server-error' : ''
+                }`}
+              >
                 <label htmlFor={permissionId}>权限模式</label>
                 <select
                   id={permissionId}
+                  ref={permissionRef}
                   data-testid="new-run-permission"
                   aria-label="权限模式"
-                  value={form.permissionMode}
-                  disabled={busy}
-                  aria-describedby={`${permissionId}-hint`}
+                  value={permissionValue}
+                  disabled={busy || workerCannotRun}
+                  aria-invalid={permissionAriaInvalid}
+                  aria-describedby={permissionDescribedBy}
                   onChange={(event) => {
                     const permissionMode = event.target.value as PermissionMode;
+                    if (!ALL_PERMISSION_MODES.includes(permissionMode)) return;
+                    if (workerModes !== null && !workerModes.includes(permissionMode)) return;
                     setForm((previous) => ({ ...previous, permissionMode }));
+                    setPermissionNotice('');
+                    clearError('permission');
+                    dismissServerError();
                   }}
                 >
-                  {PERMISSION_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
+                  {workerCannotRun ? <option value="">未声明可用权限模式</option> : null}
+                  {PERMISSION_OPTIONS.map((option) => {
+                    const unsupported = workerModes !== null && !workerModes.includes(option.value);
+                    const label = unsupported ? `${option.label}（该 Agent 不支持）` : option.label;
+                    return (
+                      <option
+                        key={option.value}
+                        value={option.value}
+                        disabled={unsupported}
+                        aria-disabled={unsupported || undefined}
+                        title={
+                          unsupported
+                            ? `Worker ${agentDisplayName(workerAgent)} 不支持此模式；可选：${permissionModeList(
+                                workerModes || []
+                              )}`
+                            : undefined
+                        }
+                      >
+                        {label}
+                      </option>
+                    );
+                  })}
                 </select>
                 <p id={`${permissionId}-hint`} className="ao-newrun-hint">
                   {permissionDescription}
                 </p>
+                {uniquePermissionMessages.length ? (
+                  <div
+                    id={permissionCapabilityId}
+                    className="ao-newrun-capability"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {uniquePermissionMessages.map((message) => (
+                      <p key={message}>{message}</p>
+                    ))}
+                  </div>
+                ) : null}
+                {errors.permission ? (
+                  <p id={`${permissionId}-error`} className="ao-newrun-field-error" role="alert">
+                    {errors.permission}
+                  </p>
+                ) : null}
               </div>
             </div>
 
@@ -620,6 +994,7 @@ export function NewRunModal(props: NewRunModalProps) {
                   onChange={(event) => {
                     const value = event.target.value;
                     setForm((previous) => ({ ...previous, testCommand: value }));
+                    dismissServerError();
                   }}
                 />
               </div>
@@ -638,6 +1013,7 @@ export function NewRunModal(props: NewRunModalProps) {
                   onChange={(event) => {
                     const value = event.target.value;
                     setForm((previous) => ({ ...previous, allowedPathsText: value }));
+                    dismissServerError();
                   }}
                 />
               </div>
@@ -686,6 +1062,7 @@ export function NewRunModal(props: NewRunModalProps) {
                             ...previous,
                             coordinatorProviderId: value
                           }));
+                          dismissServerError();
                         }}
                       >
                         <option value="">不改（沿用命令默认）</option>
@@ -714,6 +1091,7 @@ export function NewRunModal(props: NewRunModalProps) {
                             ...previous,
                             coordinatorModel: value
                           }));
+                          dismissServerError();
                         }}
                       />
                     </label>
@@ -730,6 +1108,7 @@ export function NewRunModal(props: NewRunModalProps) {
                             ...previous,
                             coordinatorEffort: value
                           }));
+                          dismissServerError();
                         }}
                       >
                         <option value="">默认</option>
@@ -756,6 +1135,7 @@ export function NewRunModal(props: NewRunModalProps) {
                         onChange={(event) => {
                           const value = event.target.value;
                           setForm((previous) => ({ ...previous, providerId: value }));
+                          dismissServerError();
                         }}
                       >
                         <option value="">不改（沿用命令默认）</option>
@@ -781,6 +1161,7 @@ export function NewRunModal(props: NewRunModalProps) {
                         onChange={(event) => {
                           const value = event.target.value;
                           setForm((previous) => ({ ...previous, model: value }));
+                          dismissServerError();
                         }}
                       />
                     </label>
@@ -794,6 +1175,7 @@ export function NewRunModal(props: NewRunModalProps) {
                         onChange={(event) => {
                           const value = event.target.value;
                           setForm((previous) => ({ ...previous, effort: value }));
+                          dismissServerError();
                         }}
                       >
                         <option value="">默认</option>
@@ -811,9 +1193,14 @@ export function NewRunModal(props: NewRunModalProps) {
           </div>
 
           <footer className="ao-newrun-footer">
-            {props.error ? (
-              <p className="ao-newrun-feedback" role="alert" data-testid="new-run-error">
-                {props.error}
+            {displayedServerError ? (
+              <p
+                id={serverErrorId}
+                className="ao-newrun-feedback"
+                role="alert"
+                data-testid="new-run-error"
+              >
+                {displayedServerError.message}
               </p>
             ) : null}
             <div className="ao-newrun-actions">
@@ -833,7 +1220,17 @@ export function NewRunModal(props: NewRunModalProps) {
                 className="ao-newrun-button ao-newrun-button-primary"
                 data-testid="new-run-submit"
                 aria-busy={busy || undefined}
-                disabled={busy}
+                aria-describedby={
+                  workerCannotRun && uniquePermissionMessages.length
+                    ? permissionCapabilityId
+                    : undefined
+                }
+                disabled={busy || workerCannotRun}
+                title={
+                  workerCannotRun
+                    ? '当前 Worker Agent 未声明任何可用权限模式，无法创建运行。'
+                    : undefined
+                }
               >
                 {busy ? '创建中…' : '创建运行'}
               </button>
