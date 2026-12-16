@@ -21,6 +21,7 @@ import { GateCard } from '../gates/GateCard';
 import { HistoryModal } from '../history/HistoryModal';
 import { RetryDialog } from '../retry/RetryDialog';
 import { ChildThreadPanel } from '../threads/ChildThreadPanel';
+import { MarkdownMessage } from './MarkdownMessage';
 import './stream.css';
 
 const MAX_COORDINATOR_EVENTS = 80;
@@ -318,9 +319,9 @@ function EventList({ events }: { events: CoordinatorEvent[] }) {
         const body = String(event.text || '');
         if (!body) return null;
         return (
-          <p key={key} className="ao-event-text" data-event-kind="text">
-            {body}
-          </p>
+          <div key={key} className="ao-event-text" data-event-kind="text">
+            <MarkdownMessage text={body} />
+          </div>
         );
       })}
     </div>
@@ -361,11 +362,11 @@ function TaskCard({ task }: TaskCardProps) {
               <p className="ao-task-spec">{excerpt(spec, 160)}</p>
               <details className="ao-task-spec-details">
                 <summary>查看完整规格</summary>
-                <p className="ao-task-spec-full">{spec}</p>
+                <MarkdownMessage text={spec} className="ao-task-spec-full" />
               </details>
             </>
           ) : (
-            <p className="ao-task-spec">{spec}</p>
+            <MarkdownMessage text={spec} className="ao-task-spec" />
           )}
         </div>
       ) : null}
@@ -379,14 +380,14 @@ function TaskCard({ task }: TaskCardProps) {
       {result ? (
         <div className="ao-task-result">
           <span>结果</span>
-          <p>{result}</p>
+          <MarkdownMessage text={result} className="ao-task-result-markdown" />
         </div>
       ) : null}
 
       {note ? (
         <div className="ao-task-result">
           <span>备注</span>
-          <p>{note}</p>
+          <MarkdownMessage text={note} className="ao-task-result-markdown" />
         </div>
       ) : null}
     </article>
@@ -544,7 +545,7 @@ function WorkerCard({
           </p>
         ) : null}
 
-        {summary ? <p className="ao-worker-summary">{summary}</p> : null}
+        {summary ? <MarkdownMessage text={summary} className="ao-worker-summary" /> : null}
 
         {cascadeNote ? (
           <p className="ao-worker-cascade" role="status">
@@ -895,7 +896,7 @@ export function SessionStream(props: SessionStreamProps) {
                     ) : null}
                   </header>
                   {body ? (
-                    <p className="ao-message-body">{body}</p>
+                    <MarkdownMessage text={body} className="ao-message-body" />
                   ) : (
                     <p className="ao-message-empty">（无正文）</p>
                   )}
@@ -929,7 +930,9 @@ export function SessionStream(props: SessionStreamProps) {
             {coordinatorEvents.length ? (
               <EventList events={visibleCoordinatorEvents} />
             ) : (
-              <p className="ao-event-text">{coordinatorFallback}</p>
+              <div className="ao-event-text">
+                <MarkdownMessage text={coordinatorFallback} />
+              </div>
             )}
             {transcript.run?.coordinatorError ? (
               <p className="ao-worker-error" role="alert">
