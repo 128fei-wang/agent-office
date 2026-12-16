@@ -7657,6 +7657,15 @@ def _parse_agent_log_events(text):
     return log_events.parse_agent_log_events(text)
 
 
+def _transcript_include_diff(qs):
+    """Return whether transcript responses should include full worker diffs."""
+    light = str((qs.get("light") or [""])[0]).strip().lower()
+    diff = str((qs.get("diff") or [""])[0]).strip().lower()
+    if light in ("1", "true", "yes", "on"):
+        return False
+    return diff not in ("0", "false", "no", "off")
+
+
 def _redact_secrets(value, secrets_list):
     """Recursively scrub known run/dispatch tokens from transcript payloads."""
     if remote_hosts_module:
@@ -16063,6 +16072,7 @@ class Handler(BaseHTTPRequestHandler):
             if (len(parts) == 4 and parts[1] == "runs" and
                     parts[3] == "transcript"):
                 try:
+                    include_diff = _transcript_include_diff(qs)
                     run = ORCHESTRATION._run(parts[2])
                     if not run:
                         self.send_json({"error": "run not found", "code": "not_found"}, 404)
@@ -16086,7 +16096,13 @@ class Handler(BaseHTTPRequestHandler):
                     for d in ORCHESTRATION._all_dispatches():
                         if d.get("runId") != parts[2]:
                             continue
-                        public = ORCHESTRATION.public_dispatch(d, include_diff=True)
+                        public = ORCHESTRATION.public_dispatch(
+                            d, include_diff=include_diff)
+                        tests = str(public.get("tests") or "")
+                        if not include_diff:
+                            # include_diff=False also clears tests; keep the
+                            # small verification summary for the worker card.
+                            tests = str(d.get("tests") or "")
                         item = {
                             "id": public.get("id"),
                             "taskId": public.get("taskId"),
@@ -16150,7 +16166,7 @@ class Handler(BaseHTTPRequestHandler):
                             "error": public.get("error") or "",
                             "summary": public.get("summary") or "",
                             "diff": public.get("diff") or "",
-                            "tests": public.get("tests") or "",
+                            "tests": tests,
                             "toolCalls": public.get("toolCalls") or [],
                             "keepOpen": bool(public.get("keepOpen")),
                             "continuedFromDispatchId":
