@@ -1,19 +1,733 @@
+import { Fragment, useMemo, useState } from 'react';
+import type { CoordinatorEvent, Gate, Message, Task, Transcript, Worker } from '../../api/types';
+import {
+  coordinatorStatusLabel,
+  excerpt,
+  formatTime,
+  permissionLabel,
+  statusLabel
+} from '../../utils/format';
 import type { SessionStreamProps } from '../contracts';
+import { GateCard } from '../gates/GateCard';
+import { ChildThreadPanel } from '../threads/ChildThreadPanel';
+import './stream.css';
+
+const MAX_COORDINATOR_EVENTS = 80;
+const MAX_WORKER_LOG_CHARS = 8000;
+
+interface MessageRoleMeta {
+  key: string;
+  label: string;
+  tone: 'accent' | 'purple' | 'warning' | 'success' | 'danger' | 'muted';
+}
+
+const MESSAGE_ROLE_META: Record<string, MessageRoleMeta> = {
+  user: { key: 'user', label: '用户', tone: 'accent' },
+  coordinator: { key: 'coordinator', label: '协调者', tone: 'purple' },
+  system: { key: 'system', label: '系统', tone: 'muted' },
+  note: { key: 'note', label: '备注', tone: 'warning' },
+  question: { key: 'question', label: '提问', tone: 'warning' },
+  answer: { key: 'answer', label: '答复', tone: 'success' },
+  approval: { key: 'approval', label: '审批', tone: 'accent' },
+  completion: { key: 'completion', label: '完成', tone: 'success' },
+  failure: { key: 'failure', label: '失败', tone: 'danger' },
+  worker_done: { key: 'worker_done', label: 'Worker 完成', tone: 'success' },
+  worker: { key: 'worker', label: 'Worker', tone: 'muted' },
+  assistant: { key: 'assistant', label: '助手', tone: 'purple' },
+  tool: { key: 'tool', label: '工具', tone: 'accent' }
+};
+
+interface WorkerWaitInfo {
+  label: '等待回答' | '等待审批';
+  reason: string;
+  approval: boolean;
+}
+
+function parseTime(value?: string): number {
+  if (!value) return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function resolveMessageRole(message: Message): MessageRoleMeta {
+  const candidates = [message.type, message.role]
+    .map((value) =>
+      String(value || '')
+        .trim()
+        .toLowerCase()
+    )
+    .filter(Boolean);
+  for (const candidate of candidates) {
+    const known = MESSAGE_ROLE_META[candidate];
+    if (known) return known;
+  }
+  const raw = candidates[0] || '';
+  if (/fail|error|失败/.test(raw)) return MESSAGE_ROLE_META.failure;
+  if (/done|complete|完成/.test(raw)) return MESSAGE_ROLE_META.completion;
+  return { key: 'message', label: raw || '消息', tone: 'muted' };
+}
+
+function mergeWorkers(transcript: Transcript): Worker[] {
+  const dispatchesById = new Map<string, Worker>();
+  for (const dispatch of transcript.dispatches || []) {
+    if (dispatch?.id) dispatchesById.set(dispatch.id, dispatch);
+  }
+
+  const workerById = new Map<string, Worker>();
+  const orderedIds: string[] = [];
+  for (const worker of transcript.workers || []) {
+    if (!worker?.id) continue;
+    if (!workerById.has(worker.id)) orderedIds.push(worker.id);
+    const base = dispatchesById.get(worker.id);
+    workerById.set(worker.id, base ? { ...base, ...worker } : worker);
+  }
+  for (const dispatch of transcript.dispatches || []) {
+    if (!dispatch?.id || workerById.has(dispatch.id)) continue;
+    orderedIds.push(dispatch.id);
+    workerById.set(dispatch.id, dispatch);
+  }
+  return orderedIds.map((id) => workerById.get(id)).filter((row): row is Worker => Boolean(row));
+}
+
+function resolveWaitInfo(worker: Worker, gates: Gate[]): WorkerWaitInfo | null {
+  const observation = worker.observation;
+  const openGate = gates.find(
+    (gate) =>
+      gate.status !== 'resolved' &&
+      ((observation?.gateId && gate.id === observation.gateId) ||
+        (!observation?.gateId && gate.dispatchId === worker.id))
+  );
+  if (!observation?.waitingOnHuman && !openGate) return null;
+
+  const explicitKind = String(observation?.kind || openGate?.kind || '').toLowerCase();
+  const approval = explicitKind
+    ? /approval|permission|push|审批|推送|权限/.test(explicitKind)
+    : /approval|permission|push|审批|推送|权限/.test(String(observation?.reason || ''));
+  const reason = String(
+    observation?.reason ||
+      openGate?.question ||
+      (approval ? 'Worker 正在等待人工审批。' : 'Worker 正在等待你的回答。')
+  ).trim();
+  return {
+    label: approval ? '等待审批' : '等待回答',
+    reason: reason || 'Worker 正在等待人工处理。',
+    approval
+  };
+}
+
+function truncateWorkerLog(log?: string): { text: string; truncated: boolean } {
+  const value = String(log || '').trim();
+  if (!value) return { text: '', truncated: false };
+  if (value.length <= MAX_WORKER_LOG_CHARS) return { text: value, truncated: false };
+  return {
+    text: value.slice(-MAX_WORKER_LOG_CHARS),
+    truncated: true
+  };
+}
+
+function EventList({ events }: { events: CoordinatorEvent[] }) {
+  return (
+    <div className="ao-event-list">
+      {events.map((event, index) => {
+        const key = event.id || `event-${index}`;
+        if (event.kind === 'tool') {
+          const command = String(event.command || '');
+          const status = String(event.status || '');
+          return (
+            <details key={key} className="ao-event-tool" data-event-kind="tool">
+              <summary className="ao-event-summary">
+                <span className="ao-stream-chip is-accent">工具</span>
+                <strong className="ao-event-name">{event.name || 'Tool'}</strong>
+                {command ? (
+                  <span className="ao-event-command-preview" title={command}>
+                    {excerpt(command, 96)}
+                  </span>
+                ) : null}
+                {status ? <span className="ao-event-status">{statusLabel(status)}</span> : null}
+                {event.duration ? (
+                  <span className="ao-event-duration">耗时 {event.duration}</span>
+                ) : null}
+              </summary>
+              <div className="ao-event-body">
+                <pre className="ao-event-output">{event.output || '（无工具输出）'}</pre>
+              </div>
+            </details>
+          );
+        }
+
+        if (event.kind === 'meta') {
+          const lines = Array.isArray(event.lines)
+            ? event.lines.map((line) => String(line)).filter(Boolean)
+            : [];
+          const metaText = lines.length ? lines.join('\n') : String(event.text || '');
+          if (!metaText) return null;
+          return (
+            <div key={key} className="ao-event-meta" data-event-kind="meta">
+              {metaText}
+            </div>
+          );
+        }
+
+        const body = String(event.text || '');
+        if (!body) return null;
+        return (
+          <p key={key} className="ao-event-text" data-event-kind="text">
+            {body}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+interface TaskCardProps {
+  task: Task;
+}
+
+function TaskCard({ task }: TaskCardProps) {
+  const spec = String(task.spec || '').trim();
+  const specLong = spec.length > 160 || spec.split(/\r?\n/).length > 3;
+  const deps = Array.isArray(task.deps)
+    ? task.deps.map((dep) => String(dep || '').trim()).filter(Boolean)
+    : [];
+  const result = String(task.result || '').trim();
+  const note = String(task.note || '').trim();
+  const title = String(task.title || task.id || '未命名任务');
+  const status = String(task.status || 'pending');
+
+  return (
+    <article
+      className={`ao-task-card ${task.gateOpen ? 'is-gate-open' : ''}`}
+      data-testid="task-card"
+      data-task-id={task.id}
+    >
+      <header className="ao-task-head">
+        <h3>{title}</h3>
+        <span className={`ao-task-status is-${status}`}>{statusLabel(status)}</span>
+        {task.gateOpen ? <span className="ao-stream-chip is-warning">待处理 Gate</span> : null}
+      </header>
+
+      {spec ? (
+        <div className="ao-task-spec-wrap">
+          {specLong ? (
+            <>
+              <p className="ao-task-spec">{excerpt(spec, 160)}</p>
+              <details className="ao-task-spec-details">
+                <summary>查看完整规格</summary>
+                <p className="ao-task-spec-full">{spec}</p>
+              </details>
+            </>
+          ) : (
+            <p className="ao-task-spec">{spec}</p>
+          )}
+        </div>
+      ) : null}
+
+      {deps.length ? (
+        <p className="ao-task-meta">
+          依赖 <code>{deps.join(' · ')}</code>
+        </p>
+      ) : null}
+
+      {result ? (
+        <div className="ao-task-result">
+          <span>结果</span>
+          <p>{result}</p>
+        </div>
+      ) : null}
+
+      {note ? (
+        <div className="ao-task-result">
+          <span>备注</span>
+          <p>{note}</p>
+        </div>
+      ) : null}
+    </article>
+  );
+}
+
+interface WorkerCardProps {
+  worker: Worker;
+  task?: Task;
+  childWorkers: Worker[];
+  gates: Gate[];
+  workers: Worker[];
+  transcript: Transcript;
+  threadOpen: boolean;
+  onToggleThread: () => void;
+  onCloseThread: () => void;
+}
+
+function WorkerCard({
+  worker,
+  task,
+  childWorkers,
+  gates,
+  workers,
+  transcript,
+  threadOpen,
+  onToggleThread,
+  onCloseThread
+}: WorkerCardProps) {
+  const parentId = String(worker.parentDispatchId || '').trim();
+  const depth = Math.max(0, Number(worker.depth) || 0);
+  const isChild = Boolean(parentId) || depth > 0;
+  const waitInfo = resolveWaitInfo(worker, gates);
+  const events = Array.isArray(worker.events) ? worker.events : [];
+  const log = truncateWorkerLog(worker.log);
+  const summary = String(worker.summary || worker.workerSummary || '').trim();
+  const branch = String(worker.branch || '').trim();
+  const worktree = String(worker.worktree || '').trim();
+  const diffStat = String(worker.diffStat || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const testsSummary = String(worker.tests || '')
+    .trim()
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .slice(-1)[0];
+  const providerId = String(worker.providerId || '').trim();
+  const model = String(worker.model || '').trim();
+  const effort = String(worker.effort || '').trim();
+  const permissionMode = String(worker.permissionMode || '').trim();
+  const status = String(worker.status || 'unknown');
+  const cascadeNote = worker.cascadeStopped || worker.stoppedByDispatchId;
+
+  return (
+    <Fragment>
+      <article
+        id={`worker-${worker.id}`}
+        className={`ao-worker-card ${waitInfo ? 'is-waiting' : ''} ${
+          worker.error ? 'is-failed' : ''
+        } ${worker.cascadeStopped ? 'is-cascade-stopped' : ''}`}
+        data-testid="worker-card"
+        data-worker-id={worker.id}
+      >
+        <header className="ao-worker-head">
+          <div className="ao-worker-title">
+            <span className={`ao-worker-status is-${status}`}>{statusLabel(status)}</span>
+            <h3>{worker.agentName || 'Worker'}</h3>
+            {task?.title ? <span className="ao-worker-task-title">{task.title}</span> : null}
+          </div>
+          <code className="ao-worker-id">{worker.id}</code>
+        </header>
+
+        {isChild ? (
+          <div className="ao-worker-lineage" data-testid="worker-lineage">
+            <span className="ao-stream-chip is-accent">子 Worker</span>
+            <span>
+              父级 <code>{parentId || '—'}</code>
+            </span>
+            <span>depth {depth}</span>
+          </div>
+        ) : null}
+
+        {waitInfo ? (
+          <div
+            className={`ao-worker-wait ${waitInfo.approval ? 'is-approval' : 'is-question'}`}
+            role="status"
+            data-testid="worker-waiting"
+          >
+            <strong>{waitInfo.label}</strong>
+            <p>{waitInfo.reason}</p>
+          </div>
+        ) : null}
+
+        {branch || worktree || diffStat || testsSummary ? (
+          <dl className="ao-worker-context">
+            {branch ? (
+              <div>
+                <dt>分支</dt>
+                <dd title={branch}>
+                  <code>{branch}</code>
+                </dd>
+              </div>
+            ) : null}
+            {worktree ? (
+              <div>
+                <dt>Worktree</dt>
+                <dd title={worktree}>
+                  <code>{worktree}</code>
+                </dd>
+              </div>
+            ) : null}
+            {diffStat ? (
+              <div>
+                <dt>变更</dt>
+                <dd title={worker.diffStat}>
+                  <code>{diffStat}</code>
+                </dd>
+              </div>
+            ) : null}
+            {testsSummary ? (
+              <div>
+                <dt>测试</dt>
+                <dd title={worker.tests}>
+                  <code>{testsSummary}</code>
+                </dd>
+              </div>
+            ) : null}
+          </dl>
+        ) : null}
+
+        {providerId || model || effort || permissionMode || (Number(worker.attempt) || 0) > 1 ? (
+          <div className="ao-worker-badges">
+            {providerId ? <span className="ao-stream-chip">服务 {providerId}</span> : null}
+            {model ? <span className="ao-stream-chip">模型 {model}</span> : null}
+            {effort ? <span className="ao-stream-chip">推理 {effort}</span> : null}
+            {permissionMode ? (
+              <span
+                className={`ao-stream-chip ${permissionMode === 'full' ? 'is-danger' : 'is-muted'}`}
+              >
+                权限 {permissionLabel(permissionMode)}
+              </span>
+            ) : null}
+            {(Number(worker.attempt) || 0) > 1 ? (
+              <span className="ao-stream-chip">第 {Number(worker.attempt)} 次尝试</span>
+            ) : null}
+          </div>
+        ) : null}
+
+        {worker.error ? (
+          <p className="ao-worker-error" role="alert">
+            {worker.error}
+          </p>
+        ) : null}
+
+        {summary ? <p className="ao-worker-summary">{summary}</p> : null}
+
+        {cascadeNote ? (
+          <p className="ao-worker-cascade" role="status">
+            <strong>{worker.cascadeStopped ? '随父级停止' : '已停止'}</strong>
+            {worker.stoppedByDispatchId ? (
+              <span>
+                {' '}
+                · 来源 <code>{worker.stoppedByDispatchId}</code>
+              </span>
+            ) : null}
+          </p>
+        ) : null}
+
+        {childWorkers.length ? (
+          <div className="ao-worker-helpers">
+            <span className="ao-worker-helpers-title">子线程 {childWorkers.length}</span>
+            <ul>
+              {childWorkers.map((child) => (
+                <li key={child.id}>
+                  <span>{child.agentName || 'Worker'}</span>
+                  <code>{child.id}</code>
+                  <span>{statusLabel(child.status)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        {events.length ? (
+          <EventList events={events} />
+        ) : log.text ? (
+          <details className="ao-worker-log" data-testid="worker-log">
+            <summary>
+              运行日志
+              {log.truncated ? `（仅末尾 ${MAX_WORKER_LOG_CHARS} 字符）` : ''}
+            </summary>
+            {log.truncated ? (
+              <p className="ao-worker-log-note">日志过长，已省略较早内容。</p>
+            ) : null}
+            <pre>{log.text}</pre>
+          </details>
+        ) : (
+          <p className="ao-worker-empty">
+            {status === 'running' || status === 'starting' || status === 'queued'
+              ? '正在等待 Worker 输出…'
+              : '这个 Worker 暂无事件输出。'}
+          </p>
+        )}
+
+        {isChild ? (
+          <div className="ao-worker-actions">
+            <button
+              type="button"
+              className="ao-worker-thread-button"
+              aria-expanded={threadOpen}
+              aria-controls={`thread-panel-${worker.id}`}
+              onClick={onToggleThread}
+            >
+              {threadOpen ? '收起子线程' : '查看子线程'}
+            </button>
+          </div>
+        ) : null}
+      </article>
+
+      {isChild && threadOpen ? (
+        <ChildThreadPanel
+          id={`thread-panel-${worker.id}`}
+          worker={worker}
+          workers={workers}
+          transcript={transcript}
+          onClose={onCloseThread}
+        />
+      ) : null}
+    </Fragment>
+  );
+}
 
 export function SessionStream(props: SessionStreamProps) {
-  if (props.error && !props.transcript) {
+  const { transcript, loading, error, onRetry, onResolveGate } = props;
+  const [openThreadId, setOpenThreadId] = useState<string | null>(null);
+
+  const workers = useMemo(() => (transcript ? mergeWorkers(transcript) : []), [transcript]);
+  const taskById = useMemo(() => {
+    const map = new Map<string, Task>();
+    for (const task of transcript?.tasks || []) {
+      if (task?.id) map.set(task.id, task);
+    }
+    return map;
+  }, [transcript?.tasks]);
+
+  const sortedGates = useMemo(() => {
+    return (transcript?.gates || [])
+      .map((gate, index) => ({
+        gate,
+        index,
+        open: gate.status !== 'resolved',
+        time: parseTime(gate.createdAt)
+      }))
+      .sort((a, b) => {
+        if (a.open !== b.open) return a.open ? -1 : 1;
+        if (a.time !== b.time) return a.time - b.time;
+        return a.index - b.index;
+      })
+      .map((row) => row.gate);
+  }, [transcript?.gates]);
+
+  const sortedMessages = useMemo(() => {
+    return (transcript?.messages || [])
+      .map((message, index) => ({
+        message,
+        index,
+        time: parseTime(message.createdAt)
+      }))
+      .sort((a, b) => {
+        if (a.time !== b.time) return a.time - b.time;
+        return a.index - b.index;
+      })
+      .map((row) => row.message);
+  }, [transcript?.messages]);
+
+  const coordinatorEvents = Array.isArray(transcript?.coordinatorEvents)
+    ? transcript.coordinatorEvents
+    : [];
+  const coordinatorOmitted = Math.max(0, coordinatorEvents.length - MAX_COORDINATOR_EVENTS);
+  const visibleCoordinatorEvents = coordinatorOmitted
+    ? coordinatorEvents.slice(-MAX_COORDINATOR_EVENTS)
+    : coordinatorEvents;
+  const coordinatorFallback = String(transcript?.coordinatorText || '').trim();
+  const hasCoordinatorContent = coordinatorEvents.length > 0 || Boolean(coordinatorFallback);
+  const hasContent =
+    sortedGates.length > 0 ||
+    (transcript?.tasks?.length || 0) > 0 ||
+    sortedMessages.length > 0 ||
+    hasCoordinatorContent ||
+    workers.length > 0;
+  const openGateCount = sortedGates.filter((gate) => gate.status !== 'resolved').length;
+
+  if (!transcript) {
+    if (error) {
+      return (
+        <div className="ao-stream" data-testid="session-stream">
+          <div className="ao-stream-state is-error" role="status">
+            <strong>会话读取失败</strong>
+            <p role="alert">{error}</p>
+            <button
+              type="button"
+              className="ao-stream-retry"
+              disabled={loading}
+              aria-busy={loading ? true : undefined}
+              onClick={onRetry}
+            >
+              {loading ? '正在重试…' : '重试'}
+            </button>
+          </div>
+        </div>
+      );
+    }
+    if (loading) {
+      return (
+        <div className="ao-stream" data-testid="session-stream" aria-busy="true">
+          <div className="ao-stream-state" role="status" aria-live="polite">
+            <span className="ao-stream-loading-mark" aria-hidden="true" />
+            <p>正在读取会话…</p>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="ao-stream" data-testid="session-stream">
-        <p role="alert">{props.error}</p>
-        <button type="button" onClick={props.onRetry}>
-          重试
-        </button>
+        <div className="ao-stream-state" role="status">
+          <strong>还没有选中的运行</strong>
+          <p>请选择一个运行，或使用“新建运行”创建任务。</p>
+          <button type="button" className="ao-stream-retry" disabled={loading} onClick={onRetry}>
+            重试
+          </button>
+        </div>
       </div>
     );
   }
+
   return (
-    <div className="ao-stream" data-testid="session-stream">
-      <p>{props.loading && !props.transcript ? '正在读取会话…' : '会话流'}</p>
+    <div className="ao-stream" data-testid="session-stream" aria-busy={loading ? true : undefined}>
+      {error ? (
+        <div className="ao-stream-error-bar" data-testid="stream-error-bar">
+          <span role="alert">{error}</span>
+          <button
+            type="button"
+            className="ao-stream-retry"
+            disabled={loading}
+            aria-busy={loading ? true : undefined}
+            onClick={onRetry}
+          >
+            {loading ? '正在重试…' : '重试'}
+          </button>
+        </div>
+      ) : null}
+
+      {sortedGates.length ? (
+        <section className="ao-stream-section" aria-labelledby="ao-gates-heading">
+          <div className="ao-stream-section-head">
+            <h2 id="ao-gates-heading">{openGateCount ? '需要你处理' : 'Gate 记录'}</h2>
+            <span>
+              {openGateCount ? `${openGateCount} 项待处理` : `${sortedGates.length} 项已处理`}
+            </span>
+          </div>
+          <div className="ao-gate-stack" data-testid="gate-stack">
+            {sortedGates.map((gate, index) => (
+              <GateCard key={`${gate.id}-${index}`} gate={gate} onResolve={onResolveGate} />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {transcript.tasks?.length ? (
+        <section className="ao-stream-section" aria-labelledby="ao-tasks-heading">
+          <div className="ao-stream-section-head">
+            <h2 id="ao-tasks-heading">任务</h2>
+            <span>{transcript.tasks.length} 项</span>
+          </div>
+          <div className="ao-task-list">
+            {transcript.tasks.map((task, index) => (
+              <TaskCard key={task.id || `task-${index}`} task={task} />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {sortedMessages.length ? (
+        <section className="ao-stream-section" aria-labelledby="ao-messages-heading">
+          <div className="ao-stream-section-head">
+            <h2 id="ao-messages-heading">会话消息</h2>
+            <span>{sortedMessages.length} 条</span>
+          </div>
+          <div className="ao-message-list">
+            {sortedMessages.map((message, index) => {
+              const role = resolveMessageRole(message);
+              const subject = String(message.subject || '').trim();
+              const body = String(message.body ?? message.text ?? '');
+              const createdAt = String(message.createdAt || '');
+              return (
+                <article
+                  key={message.id || `message-${index}`}
+                  className={`ao-message is-${role.key}`}
+                  data-testid="stream-message"
+                  data-message-type={role.key}
+                >
+                  <header className="ao-message-head">
+                    <span className={`ao-stream-chip is-${role.tone}`}>{role.label}</span>
+                    {subject ? <strong className="ao-message-subject">{subject}</strong> : null}
+                    {createdAt ? (
+                      <time className="ao-message-time" dateTime={createdAt}>
+                        {formatTime(createdAt)}
+                      </time>
+                    ) : null}
+                  </header>
+                  {body ? (
+                    <p className="ao-message-body">{body}</p>
+                  ) : (
+                    <p className="ao-message-empty">（无正文）</p>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+
+      {hasCoordinatorContent ? (
+        <section className="ao-stream-section" aria-labelledby="ao-coordinator-heading">
+          <div className="ao-stream-section-head">
+            <h2 id="ao-coordinator-heading">协调者执行过程</h2>
+            {transcript.run?.coordinatorStatus ? (
+              <span>{coordinatorStatusLabel(transcript.run.coordinatorStatus)}</span>
+            ) : null}
+          </div>
+          <article className="ao-coordinator-card" data-testid="coordinator-run">
+            <header className="ao-coordinator-head">
+              <strong>{transcript.run?.coordinatorAgent || '协调者'}</strong>
+              {transcript.run?.coordinatorTurns ? (
+                <span>{transcript.run.coordinatorTurns} 轮</span>
+              ) : null}
+            </header>
+            {coordinatorOmitted ? (
+              <p className="ao-stream-omitted" role="status">
+                已省略前 {coordinatorOmitted} 条较早事件，仅显示最近 {MAX_COORDINATOR_EVENTS} 条。
+              </p>
+            ) : null}
+            {coordinatorEvents.length ? (
+              <EventList events={visibleCoordinatorEvents} />
+            ) : (
+              <p className="ao-event-text">{coordinatorFallback}</p>
+            )}
+            {transcript.run?.coordinatorError ? (
+              <p className="ao-worker-error" role="alert">
+                {transcript.run.coordinatorError}
+              </p>
+            ) : null}
+          </article>
+        </section>
+      ) : null}
+
+      {workers.length ? (
+        <section className="ao-stream-section" aria-labelledby="ao-workers-heading">
+          <div className="ao-stream-section-head">
+            <h2 id="ao-workers-heading">Workers</h2>
+            <span>{workers.length} 个</span>
+          </div>
+          <div className="ao-worker-list">
+            {workers.map((worker) => (
+              <WorkerCard
+                key={worker.id}
+                worker={worker}
+                task={worker.taskId ? taskById.get(worker.taskId) : undefined}
+                childWorkers={workers.filter((row) => row.parentDispatchId === worker.id)}
+                gates={sortedGates}
+                workers={workers}
+                transcript={transcript}
+                threadOpen={openThreadId === worker.id}
+                onToggleThread={() =>
+                  setOpenThreadId((current) => (current === worker.id ? null : worker.id))
+                }
+                onCloseThread={() => setOpenThreadId(null)}
+              />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {!hasContent ? (
+        <div className="ao-stream-state" role="status">
+          <p>当前运行还没有会话内容。</p>
+        </div>
+      ) : null}
     </div>
   );
 }
