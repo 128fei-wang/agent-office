@@ -329,6 +329,14 @@
     padding: var(--ao-space-3);
   }
 
+  .ao-gate-option,
+  .ao-gate-cancel,
+  .ao-gate-submit,
+  .ao-gate-confirm-button,
+  .ao-gate-custom input {
+    min-height: 44px;
+  }
+
   .ao-gate-state {
     margin-left: 0;
   }

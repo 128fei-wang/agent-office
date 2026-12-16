@@ -1,29 +1,6 @@
-.ao-mailbox-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: grid;
-  place-items: center;
-  min-width: 0;
-  padding: var(--ao-space-3);
-  background: var(--ao-backdrop);
-  overflow: hidden;
-}
-
-.ao-mailbox-card {
-  display: flex;
-  flex-direction: column;
+.ao-modal-dialog.ao-mailbox-card {
   width: min(920px, 100%);
-  max-width: 100%;
   max-height: min(92dvh, 940px);
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--ao-border);
-  border-radius: var(--ao-radius-lg);
-  background: var(--ao-surface-raised);
-  color: var(--ao-text);
-  box-shadow: var(--ao-shadow-lg);
-  letter-spacing: 0;
 }
 
 .ao-mailbox-header {
@@ -777,15 +754,15 @@
 }
 
 @media (max-width: 640px) {
-  .ao-mailbox-overlay {
+  .ao-modal-overlay.ao-mailbox-overlay {
     align-items: end;
-    padding: var(--ao-space-2);
+    padding: var(--ao-space-3);
   }
 
-  .ao-mailbox-card {
+  .ao-modal-dialog.ao-mailbox-card {
     width: 100%;
-    height: calc(100dvh - 16px);
-    max-height: calc(100dvh - 16px);
+    height: calc(100dvh - 24px);
+    max-height: calc(100dvh - 24px);
     border-radius: var(--ao-radius-md);
   }
 
@@ -822,6 +799,11 @@
   .ao-mailbox-field select,
   .ao-mailbox-close {
     min-height: 44px;
+  }
+
+  .ao-mailbox-button {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .ao-mailbox-close {

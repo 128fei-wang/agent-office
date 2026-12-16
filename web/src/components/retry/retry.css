@@ -1,29 +1,5 @@
-.ao-retry-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: grid;
-  place-items: center;
-  min-width: 0;
-  padding: var(--ao-space-4);
-  background: var(--ao-backdrop);
-  overflow: hidden;
-}
-
-.ao-retry-card {
+.ao-modal-dialog.ao-retry-card {
   width: min(680px, 100%);
-  max-width: 100%;
-  max-height: calc(100dvh - 32px);
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid var(--ao-border);
-  border-radius: var(--ao-radius-lg);
-  background: var(--ao-surface-raised);
-  color: var(--ao-text);
-  box-shadow: var(--ao-shadow-lg);
-  letter-spacing: 0;
 }
 
 .ao-retry-header {
@@ -54,6 +30,7 @@
   margin: 0;
   font-size: var(--ao-text-xl);
   line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 .ao-retry-header p {
@@ -331,16 +308,13 @@
 }
 
 @media (max-width: 640px) {
-  .ao-retry-overlay {
-    padding: var(--ao-space-3);
-  }
-
-  .ao-retry-card {
-    max-height: calc(100dvh - 24px);
-  }
-
   .ao-retry-header {
     padding: var(--ao-space-4);
+  }
+
+  .ao-retry-close {
+    width: 44px;
+    height: 44px;
   }
 
   .ao-retry-body {
@@ -358,5 +332,13 @@
 
   .ao-retry-actions .ao-retry-button {
     flex: 1 1 140px;
+    min-height: 44px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ao-retry-field input,
+  .ao-retry-field select {
+    min-height: 44px;
   }
 }
