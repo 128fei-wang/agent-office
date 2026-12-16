@@ -85,8 +85,11 @@ index 1111111..2222222 100644
  export default greeting;`;
 
 function findChromium() {
+  const home = os.homedir();
   const candidates = [
     process.env.CHROME_BIN,
+    path.join(home, '.local', 'lib', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell'),
+    path.join(home, '.local', 'lib', 'chrome-headless-shell-mac-x64', 'chrome-headless-shell'),
     '/Applications/Chromium.app/Contents/MacOS/Chromium',
     '/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -105,6 +108,26 @@ function findChromium() {
     }
   }
   throw new Error('未找到可执行的 Chromium。请设置 CHROME_BIN 或安装系统 Chromium/Google Chrome。');
+}
+
+async function launchBrowser(executablePath) {
+  const args = ['--no-sandbox', '--disable-dev-shm-usage'];
+  try {
+    return await chromium.launch({ executablePath, headless: true, args });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/MachPortRendezvousServer|bootstrap_check_in|Permission denied/i.test(message)) {
+      throw error;
+    }
+    globalThis.console.log(
+      '检测到沙箱 MachPortRendezvous 权限限制，使用 --single-process --no-zygote 重试无头浏览器。'
+    );
+    return chromium.launch({
+      executablePath,
+      headless: true,
+      args: [...args, '--single-process', '--no-zygote']
+    });
+  }
 }
 
 function runBuild() {
@@ -699,11 +722,7 @@ async function main() {
 
   try {
     const executablePath = findChromium();
-    browser = await chromium.launch({
-      executablePath,
-      headless: true,
-      args: ['--no-sandbox', '--disable-dev-shm-usage']
-    });
+    browser = await launchBrowser(executablePath);
     const context = await browser.newContext({
       viewport: { width: 1440, height: 1000 },
       locale: 'zh-CN'

@@ -13,6 +13,7 @@ any credential in a raw static file the browser fetches on its own.
 """
 import fnmatch
 import json
+import mimetypes
 import os
 import sys
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -45,6 +46,20 @@ BRIDGE_URL = (os.environ.get("AGENT_OFFICE_BRIDGE_URL") or "").strip().rstrip("/
 STATE_DIR = Path(os.environ.get("BRIDGE_STATE_DIR") or (Path.home() / ".agent-office")).expanduser()
 SESSION_FILE = STATE_DIR / "browser-session.token"
 
+WORKSPACE_PREFIX = "workspace"
+WORKSPACE_FORBIDDEN_TOP_LEVEL = {"src", "node_modules", "tests", "scripts", ".git"}
+WORKSPACE_CONTENT_TYPES = {
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+}
+
+
+def web_dist_dir():
+    """Return the built React application directory for the current project."""
+    return Path.cwd() / "web" / "dist"
+
 
 def session_token():
     """Read the browser-session token the bridge wrote, or '' if not yet issued."""
@@ -62,8 +77,92 @@ def app_version():
         return ""
 
 
+def _workspace_route_info(path):
+    """Classify a URL path for the isolated React workspace.
+
+    Returns ``(kind, rel)`` where kind is one of ``redirect``, ``target``,
+    ``invalid`` or ``not-workspace``. Workspace paths must decode to a relative
+    path inside ``web/dist`` using safe, non-empty segments only.
+    """
+    raw_path = urlparse(path).path
+    if raw_path.startswith("//"):
+        return "not-workspace", ""
+    lowered_raw = raw_path.lower()
+    if "%2f" in lowered_raw or "%5c" in lowered_raw:
+        decoded_probe = unquote(raw_path).lstrip("/")
+        if (decoded_probe == WORKSPACE_PREFIX or
+                decoded_probe.startswith(WORKSPACE_PREFIX + "/")):
+            return "invalid", ""
+    decoded = unquote(raw_path)
+    normalized = decoded.lstrip("/")
+    if not (normalized == WORKSPACE_PREFIX or
+            normalized.startswith(WORKSPACE_PREFIX + "/")):
+        return "not-workspace", ""
+    if "\x00" in decoded or "\\" in decoded:
+        return "invalid", ""
+    if normalized == WORKSPACE_PREFIX:
+        return "redirect", ""
+    if normalized == WORKSPACE_PREFIX + "/":
+        return "target", ""
+    rel = normalized[len(WORKSPACE_PREFIX) + 1:]
+    if decoded.startswith("//"):
+        return "invalid", ""
+    # Check both one-pass and two-pass decoding so encoded dot segments cannot
+    # be smuggled into a later normalization step.
+    for candidate in (rel, unquote(rel)):
+        parts = candidate.split("/")
+        if any(not part or part in (".", "..") or part.startswith(".") for part in parts):
+            return "invalid", ""
+    return "target", rel
+
+
+def _workspace_rel_is_public(rel):
+    if rel in ("", "index.html"):
+        return True
+    if not rel or rel.startswith("/") or rel.endswith("/") or "\\" in rel:
+        return False
+    parts = rel.split("/")
+    if any(not part or part in (".", "..") or part.startswith(".") for part in parts):
+        return False
+    if parts[0] == "assets":
+        return len(parts) >= 2
+    if len(parts) == 1:
+        return parts[0] not in WORKSPACE_FORBIDDEN_TOP_LEVEL
+    return False
+
+
+def resolve_workspace_file(rel):
+    """Resolve a public relative path inside ``web/dist`` without escapes."""
+    if not _workspace_rel_is_public(rel) or rel in ("", "index.html"):
+        return None
+    root = web_dist_dir().resolve()
+    try:
+        candidate = root.joinpath(*rel.split("/")).resolve()
+        candidate.relative_to(root)
+    except (OSError, ValueError):
+        return None
+    if not candidate.is_file():
+        return None
+    return candidate
+
+
+def workspace_content_type(path):
+    suffix = Path(path).suffix.lower()
+    if suffix in WORKSPACE_CONTENT_TYPES:
+        return WORKSPACE_CONTENT_TYPES[suffix]
+    guessed, _encoding = mimetypes.guess_type(str(path))
+    return guessed or "application/octet-stream"
+
+
 def is_public(path):
     """Return True when ``path`` (a URL path, no query string) may be served."""
+    workspace_kind, workspace_rel = _workspace_route_info(path)
+    if workspace_kind != "not-workspace":
+        if workspace_kind == "redirect":
+            return True
+        if workspace_kind == "target":
+            return _workspace_rel_is_public(workspace_rel)
+        return False
     rel = unquote(path).lstrip("/")
     if rel in ("", "index.html"):
         return True  # directory index → index.html
@@ -85,20 +184,76 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Expires", "0")
         super().end_headers()
 
+    def _workspace_redirect(self):
+        self.send_response(302)
+        self.send_header("Location", "/workspace/")
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _send_workspace_error(self, status, message, head=False):
+        body = message.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if not head:
+            self.wfile.write(body)
+
+    def _workspace_not_found(self, head=False):
+        self._send_workspace_error(404, "未找到工作区资源。\n", head=head)
+
+    def _serve_workspace_index(self, head=False):
+        index_path = web_dist_dir() / "index.html"
+        try:
+            data = index_path.read_text(encoding="utf-8")
+        except OSError:
+            self._send_workspace_error(
+                503,
+                "新工作区尚未构建。\n请先在 web/ 目录运行 pnpm build，然后刷新页面。\n",
+                head=head,
+            )
+            return
+        body = self._inject_scripts(data, name="index.html", dev_fetch=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if not head:
+            self.wfile.write(body)
+
+    def _serve_workspace_file(self, rel, head=False):
+        if not _workspace_rel_is_public(rel):
+            self._workspace_not_found(head=head)
+            return
+        if rel in ("", "index.html"):
+            self._serve_workspace_index(head=head)
+            return
+        file_path = resolve_workspace_file(rel)
+        if file_path is None:
+            self._workspace_not_found(head=head)
+            return
+        try:
+            body = file_path.read_bytes()
+        except OSError:
+            self._workspace_not_found(head=head)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", workspace_content_type(file_path))
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if not head:
+            self.wfile.write(body)
+
     def _route(self):
         if not is_public(urlparse(self.path).path):
             self.send_error(404)
             return False
         return True
 
-    def _serve_html(self, name="index.html"):
+    def _inject_scripts(self, data, name="index.html", dev_fetch=True):
         token = session_token()
         version = app_version()
-        try:
-            data = (Path.cwd() / name).read_text(encoding="utf-8")
-        except OSError:
-            self.send_error(404)
-            return
         inject = ""
         if BRIDGE_URL:
             inject += ("<script>try{localStorage.setItem("
@@ -107,7 +262,7 @@ class Handler(SimpleHTTPRequestHandler):
         if token:
             inject += ("<script>window.AGENT_OFFICE_SESSION = %s;</script>\n"
                        % json.dumps(token))
-            if DEV_MODE and name.startswith("dev-"):
+            if dev_fetch and DEV_MODE and name.startswith("dev-"):
                 # Dev pages run their own raw fetch calls against the bridge.
                 # Mirror the app's session-header wrapper so the full browser
                 # suite exercises the same authenticated path as the UI.
@@ -130,6 +285,15 @@ class Handler(SimpleHTTPRequestHandler):
                 data = data[:head_close] + inject + data[head_close:]
             else:
                 data = inject + data
+        return data
+
+    def _serve_html(self, name="index.html"):
+        try:
+            data = (Path.cwd() / name).read_text(encoding="utf-8")
+        except OSError:
+            self.send_error(404)
+            return
+        data = self._inject_scripts(data, name=name, dev_fetch=True)
         body = data.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -138,6 +302,16 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        workspace_kind, workspace_rel = _workspace_route_info(self.path)
+        if workspace_kind == "redirect":
+            self._workspace_redirect()
+            return
+        if workspace_kind == "target":
+            self._serve_workspace_file(workspace_rel, head=False)
+            return
+        if workspace_kind == "invalid":
+            self._workspace_not_found(head=False)
+            return
         rel = unquote(urlparse(self.path).path).lstrip("/")
         if rel in ("", "index.html", "starring.html", "workbench.html",
                    "work.html", "board.html", "session.html", "team.html"):
@@ -153,6 +327,16 @@ class Handler(SimpleHTTPRequestHandler):
             super().do_GET()
 
     def do_HEAD(self):
+        workspace_kind, workspace_rel = _workspace_route_info(self.path)
+        if workspace_kind == "redirect":
+            self._workspace_redirect()
+            return
+        if workspace_kind == "target":
+            self._serve_workspace_file(workspace_rel, head=True)
+            return
+        if workspace_kind == "invalid":
+            self._workspace_not_found(head=True)
+            return
         if self._route():
             super().do_HEAD()
 
