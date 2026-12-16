@@ -3,7 +3,7 @@ import { api } from '../../api/client';
 import type { Message, RunSummary } from '../../api/types';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { formatTime } from '../../utils/format';
-import type { MailboxModalProps } from '../contracts';
+import type { MailboxModalProps, MailboxReplyPrefill } from '../contracts';
 import { Modal } from '../modal/Modal';
 import {
   EMPTY_MAILBOX_FILTERS,
@@ -44,6 +44,8 @@ interface MailboxMessageProps {
   baseId: string;
   expanded: boolean;
   readBusy: string;
+  currentThreadId: string;
+  onReply?: (prefill: MailboxReplyPrefill) => void;
   onToggleExpanded: (key: string) => void;
   onMarkRead: (payload: Record<string, unknown>, busyKey: string, label: string) => Promise<void>;
 }
@@ -54,6 +56,8 @@ function MailboxMessage({
   baseId,
   expanded,
   readBusy,
+  currentThreadId,
+  onReply,
   onToggleExpanded,
   onMarkRead
 }: MailboxMessageProps) {
@@ -82,6 +86,15 @@ function MailboxMessage({
   const anyReadBusy = Boolean(readBusy);
   const displayText =
     longText && !expanded ? `${text.slice(0, MESSAGE_PREVIEW_CHARS).trimEnd()}…` : text;
+  const replyThreadId = threadId || currentThreadId.trim();
+
+  function handleReply(): void {
+    if (!onReply) return;
+    const prefill: MailboxReplyPrefill = {};
+    if (replyThreadId) prefill.threadId = replyThreadId;
+    if (messageId) prefill.parentMessageId = messageId;
+    onReply(prefill);
+  }
 
   return (
     <article
@@ -160,6 +173,19 @@ function MailboxMessage({
       </div>
 
       <div className="ao-mailbox-message-actions">
+        {onReply ? (
+          <button
+            type="button"
+            className="ao-mailbox-button"
+            data-testid={`mailbox-reply-${key}`}
+            aria-label={messageId ? `回复消息 ${messageId}` : '回复消息（缺少消息 ID）'}
+            title={messageId ? `回复消息 ${messageId}` : '缺少消息 ID，无法回复'}
+            disabled={!messageId}
+            onClick={handleReply}
+          >
+            回复
+          </button>
+        ) : null}
         {longText ? (
           <button
             type="button"
@@ -193,7 +219,7 @@ function MailboxMessage({
 }
 
 export function MailboxModal(props: MailboxModalProps) {
-  const { open, runs, selectedRunId, onSelectRun, onClose } = props;
+  const { open, runs, selectedRunId, onSelectRun, onClose, onReply } = props;
   const refreshRuns = useWorkspaceStore((state) => state.refreshRuns);
 
   const [mailbox, setMailbox] = useState<MailboxViewState>(() => emptyMailboxForRun(selectedRunId));
@@ -1056,6 +1082,8 @@ export function MailboxModal(props: MailboxModalProps) {
                       baseId={baseId}
                       expanded={expandedMessages.has(key)}
                       readBusy={readBusy}
+                      currentThreadId={filters.threadId}
+                      onReply={onReply}
                       onToggleExpanded={toggleExpanded}
                       onMarkRead={markRead}
                     />

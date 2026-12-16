@@ -131,6 +131,11 @@ export function buildSendPayload(input: ComposerSendInput): SendMessagePayload {
     requestId: createRequestId('web')
   };
   if (target !== 'coordinator') payload.dispatchId = target;
+  const threadId = typeof input.threadId === 'string' ? input.threadId.trim() : '';
+  const parentMessageId =
+    typeof input.parentMessageId === 'string' ? input.parentMessageId.trim() : '';
+  if (threadId) payload.threadId = threadId;
+  if (parentMessageId) payload.parentMessageId = parentMessageId;
   if (input.providerId) payload.providerId = input.providerId;
   if (input.model) payload.model = input.model;
   if (input.effort) payload.effort = input.effort;

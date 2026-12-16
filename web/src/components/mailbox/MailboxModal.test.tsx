@@ -703,4 +703,91 @@ describe('MailboxModal', () => {
     await waitForInitialMailbox();
     expect(screen.getByTestId('mailbox-unread-total')).toHaveTextContent('3');
   });
+
+  it('传入 onReply 时显示可访问回复按钮并回传消息线程与父消息', async () => {
+    const onReply = vi.fn();
+    setup({ onReply });
+    await waitForInitialMailbox();
+
+    const reply = screen.getByRole('button', { name: '回复消息 qmsg-1' });
+    expect(reply).toHaveAttribute('data-testid', 'mailbox-reply-qmsg-1');
+    expect(reply).toBeEnabled();
+    reply.focus();
+    expect(reply).toHaveFocus();
+
+    fireEvent.click(reply);
+
+    expect(onReply).toHaveBeenCalledTimes(1);
+    expect(onReply).toHaveBeenCalledWith({
+      threadId: 'thr-alpha',
+      parentMessageId: 'qmsg-1'
+    });
+    expect(screen.getByTestId('mailbox-modal')).toBeInTheDocument();
+  });
+
+  it('未传入 onReply 时不显示回复按钮', async () => {
+    setup();
+    await waitForInitialMailbox();
+
+    expect(screen.queryByRole('button', { name: /^回复消息/ })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('mailbox-reply-qmsg-1')).not.toBeInTheDocument();
+  });
+
+  it('标记已读处理中不阻塞回复入口', async () => {
+    const markRequest = deferred<Record<string, unknown>>();
+    vi.mocked(api.markRunRead).mockReset().mockReturnValueOnce(markRequest.promise);
+    const onReply = vi.fn();
+    setup({ onReply });
+    await waitForInitialMailbox();
+
+    fireEvent.click(screen.getByRole('button', { name: '将消息 qmsg-1 标记为已读' }));
+    const reply = screen.getByRole('button', { name: '回复消息 qmsg-1' });
+    expect(reply).toBeEnabled();
+
+    fireEvent.click(reply);
+    expect(onReply).toHaveBeenCalledWith({
+      threadId: 'thr-alpha',
+      parentMessageId: 'qmsg-1'
+    });
+
+    await act(async () => {
+      markRequest.resolve({ ok: true, updated: 1, unreadCount: 2 });
+      await markRequest.promise;
+    });
+  });
+
+  it('线程筛选下缺少 threadId 的消息回退到当前筛选线程', async () => {
+    vi.mocked(api.getMailbox)
+      .mockReset()
+      .mockResolvedValueOnce(makeMailbox())
+      .mockResolvedValueOnce({
+        messages: [{ ...unreadMessage, id: 'filtered-reply', threadId: '' }],
+        threads: [
+          {
+            threadId: 'thr-alpha',
+            count: 1,
+            unreadCount: 1,
+            latestAt: '2026-12-16T02:00:00Z',
+            priorities: ['urgent'],
+            targets: ['coordinator']
+          }
+        ],
+        unreadCount: 1,
+        filteredUnreadCount: 1
+      });
+    const onReply = vi.fn();
+    setup({ onReply });
+    await waitForInitialMailbox();
+
+    fireEvent.change(screen.getByLabelText('线程'), { target: { value: 'thr-alpha' } });
+    await waitFor(() =>
+      expect(screen.getByTestId('mailbox-message-filtered-reply')).toBeInTheDocument()
+    );
+    fireEvent.click(screen.getByRole('button', { name: '回复消息 filtered-reply' }));
+
+    expect(onReply).toHaveBeenCalledWith({
+      threadId: 'thr-alpha',
+      parentMessageId: 'filtered-reply'
+    });
+  });
 });

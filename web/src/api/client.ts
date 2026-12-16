@@ -112,6 +112,8 @@ export interface SendMessagePayload {
   text: string;
   target?: string;
   mode?: string;
+  threadId?: string;
+  parentMessageId?: string;
   providerId?: string;
   model?: string;
   effort?: string;

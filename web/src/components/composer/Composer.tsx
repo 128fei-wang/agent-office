@@ -36,8 +36,26 @@ interface TargetOption {
   effort?: string;
 }
 
+interface ReplyContext {
+  threadId: string;
+  parentMessageId: string;
+}
+
+const EMPTY_REPLY_CONTEXT: ReplyContext = {
+  threadId: '',
+  parentMessageId: ''
+};
+
 function shortId(id: string): string {
   return id.length > 8 ? id.slice(-6) : id;
+}
+
+function compactContextId(value: string): string {
+  return value.length > 18 ? `${value.slice(0, 9)}…${value.slice(-6)}` : value;
+}
+
+function normalizeContextId(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
 }
 
 function targetLabel(target: TargetOption): string {
@@ -69,6 +87,7 @@ export function Composer(props: ComposerProps) {
   const [providerId, setProviderId] = useState('');
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
+  const [replyContext, setReplyContext] = useState<ReplyContext>(EMPTY_REPLY_CONTEXT);
   const [routeOpen, setRouteOpen] = useState(
     () => typeof window === 'undefined' || window.innerWidth > 640
   );
@@ -76,6 +95,8 @@ export function Composer(props: ComposerProps) {
 
   const pendingRef = useRef(false);
   const mountedRef = useRef(true);
+  const appliedPrefillNonceRef = useRef<number | null>(null);
+  const hadPrefillRef = useRef(false);
   const routePanelId = useId();
   const modelListId = useId();
 
@@ -118,7 +139,43 @@ export function Composer(props: ComposerProps) {
   const runId = props.transcript?.run?.id || '';
   useEffect(() => {
     setPriority('normal');
+    setReplyContext(EMPTY_REPLY_CONTEXT);
   }, [runId]);
+
+  useEffect(() => {
+    if (props.prefill) {
+      hadPrefillRef.current = true;
+      return;
+    }
+    if (hadPrefillRef.current) {
+      hadPrefillRef.current = false;
+      setReplyContext(EMPTY_REPLY_CONTEXT);
+    }
+  }, [props.prefill]);
+
+  useEffect(() => {
+    const prefill = props.prefill;
+    if (!prefill || appliedPrefillNonceRef.current === prefill.nonce) return;
+    appliedPrefillNonceRef.current = prefill.nonce;
+
+    if (typeof prefill.text === 'string' && prefill.text.trim()) {
+      setText(prefill.text);
+    }
+    if (prefill.priority && PRIORITY_OPTIONS.some((option) => option.value === prefill.priority)) {
+      setPriority(prefill.priority);
+    }
+    const requestedTarget = normalizeContextId(prefill.target);
+    if (
+      requestedTarget &&
+      (requestedTarget === 'coordinator' || targets.some((option) => option.id === requestedTarget))
+    ) {
+      setTarget(requestedTarget);
+    }
+    setReplyContext({
+      threadId: normalizeContextId(prefill.threadId),
+      parentMessageId: normalizeContextId(prefill.parentMessageId)
+    });
+  }, [props.prefill, targets]);
 
   const busy = props.sending || pending;
   const safeTarget =
@@ -158,12 +215,18 @@ export function Composer(props: ComposerProps) {
     if (trimmedProvider) input.providerId = trimmedProvider;
     if (trimmedModel) input.model = trimmedModel;
     if (trimmedEffort) input.effort = trimmedEffort;
+    if (replyContext.threadId) input.threadId = replyContext.threadId;
+    if (replyContext.parentMessageId) input.parentMessageId = replyContext.parentMessageId;
 
     pendingRef.current = true;
     setPending(true);
     try {
       await props.onSend(input);
-      if (mountedRef.current) setText('');
+      if (mountedRef.current) {
+        setText('');
+        setReplyContext(EMPTY_REPLY_CONTEXT);
+        props.onClearPrefill?.();
+      }
     } catch {
       // Keep the draft so the user can retry after props.error is shown.
     } finally {
@@ -187,6 +250,14 @@ export function Composer(props: ComposerProps) {
       void submit();
     }
   }
+
+  function clearReplyContext(): void {
+    if (pendingRef.current || props.sending) return;
+    setReplyContext(EMPTY_REPLY_CONTEXT);
+    props.onClearPrefill?.();
+  }
+
+  const hasReplyContext = Boolean(replyContext.threadId || replyContext.parentMessageId);
 
   return (
     <form
@@ -352,6 +423,49 @@ export function Composer(props: ComposerProps) {
           </p>
         </div>
       </div>
+
+      {hasReplyContext ? (
+        <div
+          className="ao-composer-reply-context"
+          data-testid="composer-reply-context"
+          role="group"
+          aria-label="回复上下文"
+        >
+          <span className="ao-composer-reply-label">回复上下文</span>
+          {replyContext.parentMessageId ? (
+            <span className="ao-composer-reply-detail">
+              回复消息{' '}
+              <code data-testid="composer-reply-parent" title={replyContext.parentMessageId}>
+                {compactContextId(replyContext.parentMessageId)}
+              </code>
+            </span>
+          ) : null}
+          {replyContext.parentMessageId && replyContext.threadId ? (
+            <span className="ao-composer-reply-sep" aria-hidden="true">
+              ·
+            </span>
+          ) : null}
+          {replyContext.threadId ? (
+            <span className="ao-composer-reply-detail">
+              线程{' '}
+              <code data-testid="composer-reply-thread" title={replyContext.threadId}>
+                {compactContextId(replyContext.threadId)}
+              </code>
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className="ao-composer-clear-context"
+            data-testid="composer-clear-context"
+            aria-label="清除回复上下文"
+            title="清除回复上下文"
+            disabled={busy}
+            onClick={clearReplyContext}
+          >
+            清除上下文
+          </button>
+        </div>
+      ) : null}
 
       <div className="ao-composer-input-row">
         <textarea
