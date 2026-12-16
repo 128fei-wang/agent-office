@@ -462,6 +462,113 @@ export interface CreatePrResult {
   [key: string]: unknown;
 }
 
+export interface PrWatchChecks {
+  total?: number;
+  passing?: number;
+  failing?: number;
+  pending?: number;
+  skipped?: number;
+  [key: string]: unknown;
+}
+
+export interface PrWatchFailingCheck {
+  name?: string;
+  status?: string;
+  conclusion?: string;
+  [key: string]: unknown;
+}
+
+export interface PrWatchStatus {
+  state?: string;
+  mergeable?: string;
+  mergeStateStatus?: string;
+  reviewDecision?: string;
+  checks?: PrWatchChecks | null;
+  failingChecks?: PrWatchFailingCheck[];
+  commentsCount?: number;
+  reviewsCount?: number;
+  [key: string]: unknown;
+}
+
+export interface PrWatchActionInfo {
+  triggered?: boolean;
+  reason?: string;
+  messageId?: string;
+  fingerprint?: string;
+  [key: string]: unknown;
+}
+
+export interface PrWatchHistoryEntry {
+  at?: string;
+  ok?: boolean;
+  code?: string;
+  error?: string;
+  action?: PrWatchActionInfo;
+  [key: string]: unknown;
+}
+
+export interface PrWatch {
+  id: string;
+  runId: string;
+  codeRunId?: string;
+  prUrl?: string;
+  branch?: string;
+  enabled: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+  lastPollAt?: string;
+  polls?: number;
+  commentsSeen?: number;
+  lastStatus?: PrWatchStatus | null;
+  lastActionAt?: string;
+  lastActionInfo?: PrWatchActionInfo | null;
+  lastError?: string;
+  lastErrorCode?: string;
+  history?: PrWatchHistoryEntry[];
+  [key: string]: unknown;
+}
+
+export interface CreatePrWatchBody {
+  runId: string;
+  codeRunId?: string;
+  prUrl?: string;
+}
+
+export interface PrWatchCreateResponse {
+  watch: PrWatch;
+  existing?: boolean;
+}
+
+export interface PrWatchResponse {
+  watch: PrWatch;
+}
+
+export interface PrWatchListResponse {
+  watches: PrWatch[];
+}
+
+export interface PrWatchCheck {
+  ok: boolean;
+  code?: string;
+  error?: string;
+  observed?: Record<string, unknown>;
+  action?: PrWatchActionInfo;
+}
+
+export interface PrWatchCheckResult {
+  watch: PrWatch;
+  check: PrWatchCheck;
+}
+
+export interface PrWatchToggleBody {
+  enabled: boolean;
+}
+
+export interface PrWatchDeleteResponse {
+  ok: boolean;
+  removed: boolean;
+}
+
 export type MultiRepoMemberKind = 'git' | 'dir';
 
 export interface MultiRepoMember {

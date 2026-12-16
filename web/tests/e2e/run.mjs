@@ -227,6 +227,12 @@ function installBridgeMocks() {
     pushCalls: 0,
     commitCalls: 0,
     prCalls: 0,
+    prWatchCreateCalls: 0,
+    prWatchCheckCalls: 0,
+    prWatchGetCalls: 0,
+    prWatchToggleCalls: 0,
+    prWatchDeleteCalls: 0,
+    prWatches: [],
     comments: [],
     diffCalls: [],
     commentPosts: [],
@@ -1168,6 +1174,205 @@ function installBridgeMocks() {
       });
       return;
     }
+    if (pathname === '/pr-watches' && method === 'GET') {
+      const runId = query.get('runId') || '';
+      await fulfillJson(route, {
+        watches: state.prWatches.filter((watch) => watch.runId === runId)
+      });
+      return;
+    }
+    if (pathname === '/pr-watches' && method === 'POST') {
+      state.prWatchCreateCalls += 1;
+      const body = readBody(request);
+      await new Promise((resolve) => setTimeout(resolve, 240));
+      if (state.prWatchCreateCalls === 1) {
+        await fulfillJson(route, {
+          error: 'PR 尚未准备好看护',
+          code: 'pr_not_created'
+        });
+        return;
+      }
+      const existing = state.prWatches.find(
+        (watch) => watch.runId === body.runId && watch.prUrl === body.prUrl
+      );
+      if (existing) {
+        await fulfillJson(route, { watch: existing, existing: true });
+        return;
+      }
+      const watch = {
+        id: 'watch-e2e',
+        runId: String(body.runId || ''),
+        codeRunId: String(body.codeRunId || ''),
+        prUrl: String(body.prUrl || ''),
+        branch: worker.branch,
+        enabled: true,
+        createdAt: '2026-12-16T04:00:00Z',
+        updatedAt: '2026-12-16T04:00:00Z',
+        lastPollAt: '2026-12-16T04:00:00Z',
+        polls: 2,
+        commentsSeen: 1,
+        lastStatus: {
+          state: 'OPEN',
+          mergeable: 'CONFLICTING',
+          mergeStateStatus: 'DIRTY',
+          reviewDecision: 'CHANGES_REQUESTED',
+          checks: {
+            total: 4,
+            passing: 1,
+            failing: 1,
+            pending: 2,
+            skipped: 0
+          },
+          failingChecks: [
+            {
+              name: 'lint / verify',
+              status: 'COMPLETED',
+              conclusion: 'FAILURE'
+            }
+          ],
+          commentsCount: 2,
+          reviewsCount: 1
+        },
+        lastActionAt: '',
+        lastActionInfo: null,
+        lastError: '',
+        lastErrorCode: '',
+        history: []
+      };
+      state.prWatches.push(watch);
+      await fulfillJson(route, { watch }, 201);
+      return;
+    }
+
+    const prWatchCheckMatch = pathname.match(/^\/pr-watches\/([^/]+)\/check$/);
+    if (prWatchCheckMatch && method === 'POST') {
+      state.prWatchCheckCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 240));
+      const watchId = decodeURIComponent(prWatchCheckMatch[1]);
+      const index = state.prWatches.findIndex((watch) => watch.id === watchId);
+      if (index < 0) {
+        await fulfillJson(route, { error: 'watch not found', code: 'not_found' }, 404);
+        return;
+      }
+      const current = state.prWatches[index];
+      if (state.prWatchCheckCalls === 1) {
+        const failedWatch = {
+          ...current,
+          polls: Number(current.polls || 0) + 1,
+          lastPollAt: '2026-12-16T04:40:00Z',
+          lastError: 'mock gh read failed',
+          lastErrorCode: 'gh_failed',
+          updatedAt: '2026-12-16T04:40:00Z'
+        };
+        state.prWatches[index] = failedWatch;
+        await fulfillJson(route, {
+          watch: failedWatch,
+          check: {
+            ok: false,
+            code: 'gh_failed',
+            error: 'mock gh read failed'
+          }
+        });
+        return;
+      }
+      const action = {
+        triggered: true,
+        reason: 'merge_conflict',
+        messageId: 'msg-watch-e2e',
+        fingerprint: 'fp-watch-e2e'
+      };
+      const updatedWatch = {
+        ...current,
+        polls: Number(current.polls || 0) + 1,
+        lastPollAt: '2026-12-16T04:45:00Z',
+        lastActionAt: '2026-12-16T04:45:00Z',
+        lastActionInfo: action,
+        lastError: '',
+        lastErrorCode: '',
+        updatedAt: '2026-12-16T04:45:00Z'
+      };
+      state.prWatches[index] = updatedWatch;
+      await fulfillJson(route, {
+        watch: updatedWatch,
+        check: {
+          ok: true,
+          observed: { state: 'OPEN', mergeable: 'CONFLICTING' },
+          action
+        }
+      });
+      return;
+    }
+
+    const prWatchToggleMatch = pathname.match(/^\/pr-watches\/([^/]+)\/toggle$/);
+    if (prWatchToggleMatch && method === 'POST') {
+      state.prWatchToggleCalls += 1;
+      const body = readBody(request);
+      await new Promise((resolve) => setTimeout(resolve, 240));
+      if (state.prWatchToggleCalls === 1) {
+        await fulfillJson(route, {
+          error: '切换看护暂时失败',
+          code: 'timeout'
+        });
+        return;
+      }
+      const watchId = decodeURIComponent(prWatchToggleMatch[1]);
+      const index = state.prWatches.findIndex((watch) => watch.id === watchId);
+      if (index < 0) {
+        await fulfillJson(route, { error: 'watch not found', code: 'not_found' }, 404);
+        return;
+      }
+      const updatedWatch = {
+        ...state.prWatches[index],
+        enabled: body.enabled === true,
+        updatedAt: '2026-12-16T04:50:00Z'
+      };
+      state.prWatches[index] = updatedWatch;
+      await fulfillJson(route, { watch: updatedWatch });
+      return;
+    }
+
+    const prWatchItemMatch = pathname.match(/^\/pr-watches\/([^/]+)$/);
+    if (prWatchItemMatch && method === 'GET') {
+      state.prWatchGetCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 240));
+      if (state.prWatchGetCalls === 1) {
+        await fulfillJson(route, {
+          error: '读取本地看护状态超时',
+          code: 'timeout'
+        });
+        return;
+      }
+      const watchId = decodeURIComponent(prWatchItemMatch[1]);
+      const watch = state.prWatches.find((item) => item.id === watchId);
+      if (!watch) {
+        await fulfillJson(route, { error: 'watch not found', code: 'not_found' }, 404);
+        return;
+      }
+      await fulfillJson(route, { watch });
+      return;
+    }
+    if (prWatchItemMatch && method === 'DELETE') {
+      state.prWatchDeleteCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 240));
+      if (state.prWatchDeleteCalls === 1) {
+        await fulfillJson(route, {
+          ok: false,
+          removed: false,
+          error: '停止看护暂时失败',
+          code: 'timeout'
+        });
+        return;
+      }
+      const watchId = decodeURIComponent(prWatchItemMatch[1]);
+      const index = state.prWatches.findIndex((watch) => watch.id === watchId);
+      if (index < 0) {
+        await fulfillJson(route, { error: 'watch not found', code: 'not_found' }, 404);
+        return;
+      }
+      state.prWatches.splice(index, 1);
+      await fulfillJson(route, { ok: true, removed: true });
+      return;
+    }
 
     await fulfillJson(
       route,
@@ -1386,6 +1591,8 @@ async function runChecks(page, baseUrl, state, artifactDir) {
   const mobileScreenshot = path.join(artifactDir, 'mobile-390.png');
   const createPrScreenshot = path.join(artifactDir, 'create-pr-success.png');
   const mobileCreatePrScreenshot = path.join(artifactDir, 'create-pr-mobile-390.png');
+  const prWatchScreenshot = path.join(artifactDir, 'pr-watch-success.png');
+  const mobilePrWatchScreenshot = path.join(artifactDir, 'pr-watch-mobile-390.png');
   const removeRunScreenshot = path.join(artifactDir, 'remove-run-dialog-390.png');
   const multiRepoDesktopScreenshot = path.join(artifactDir, 'multi-repo-desktop-1440.png');
   const multiRepoMobileScreenshot = path.join(artifactDir, 'multi-repo-modal-390.png');
@@ -1607,6 +1814,240 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     assert.equal(await changes.getByTestId('code-run-open-pr').count(), 0);
     assert.equal(state.commitCalls, 2);
     assert.equal(state.prCalls, 2);
+  });
+
+  await check('PR 看护开启、检查、刷新、暂停恢复与停止闭环', async () => {
+    const inspector = page.getByTestId('inspector');
+    const changes = inspector.getByTestId('changes-pane');
+    const panel = changes.getByTestId('pr-watch-panel');
+    await panel.waitFor({ state: 'visible', timeout: 5000 });
+    const start = panel.getByTestId('pr-watch-start');
+    await start.waitFor({ state: 'visible', timeout: 5000 });
+
+    await start.click();
+    const createBusy = panel.getByRole('button', { name: '开启中…', exact: true });
+    await createBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await createBusy.isDisabled(), true, '开启看护处理中按钮未禁用');
+    assert.equal(await createBusy.getAttribute('aria-busy'), 'true');
+    const createError = panel.getByTestId('pr-watch-error');
+    await createError.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await createError.textContent()) || '', /PR 尚未创建/);
+    assert.match((await createError.textContent()) || '', /pr_not_created/);
+    assert.equal(await panel.getByTestId('pr-watch-card').count(), 0);
+    assert.equal(state.prWatchCreateCalls, 1);
+
+    const createResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.request().method() === 'POST' && url.pathname === '/pr-watches';
+    });
+    await panel.getByTestId('pr-watch-start').click();
+    await panel
+      .getByRole('button', { name: '开启中…', exact: true })
+      .waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal((await createResponse).status(), 201);
+    const card = panel.getByTestId('pr-watch-card');
+    await card.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await card.getAttribute('data-watch-id'), 'watch-e2e');
+    assert.equal(await card.getAttribute('data-enabled'), 'true');
+    const createdText = (await card.textContent()) || '';
+    assert.match(createdText, /看护中/);
+    assert.match(createdText, /存在合并冲突/);
+    assert.match(createdText, /要求修改/);
+    assert.match(createdText, /总计 4/);
+    assert.match(createdText, /lint \/ verify/);
+    assert.equal(state.prWatches.length, 1);
+    assert.equal(state.prWatches[0]?.runId, 'run-e2e');
+    assert.equal(state.prWatches[0]?.codeRunId, 'cr-e2e');
+    assert.equal(state.prWatches[0]?.prUrl, 'https://github.com/acme/office/pull/42');
+
+    await panel.getByTestId('pr-watch-check').click();
+    const checkBusy = panel.getByRole('button', { name: '检查中…', exact: true });
+    await checkBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await checkBusy.isDisabled(), true, '立即检查处理中按钮未禁用');
+    assert.equal(await checkBusy.getAttribute('aria-busy'), 'true');
+    const checkError = panel.getByTestId('pr-watch-error');
+    await checkError.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await checkError.textContent()) || '', /读取 PR 状态失败/);
+    assert.match((await checkError.textContent()) || '', /mock gh read failed/);
+    assert.equal(await panel.getByTestId('pr-watch-card').count(), 1);
+
+    const checkResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        response.request().method() === 'POST' && url.pathname === '/pr-watches/watch-e2e/check'
+      );
+    });
+    await panel.getByTestId('pr-watch-check').click();
+    await panel
+      .getByRole('button', { name: '检查中…', exact: true })
+      .waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal((await checkResponse).status(), 200);
+    const checkNotice = panel.getByTestId('pr-watch-notice');
+    await checkNotice.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await checkNotice.textContent()) || '', /已通知协调者/);
+    assert.match((await checkNotice.textContent()) || '', /PR 存在合并冲突/);
+    assert.equal(await panel.getByTestId('pr-watch-error').count(), 0);
+    assert.equal(state.prWatchCheckCalls, 2);
+    await card.screenshot({ path: prWatchScreenshot });
+
+    await panel.getByTestId('pr-watch-refresh').click();
+    const refreshBusy = panel.getByRole('button', { name: '刷新中…', exact: true });
+    await refreshBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await refreshBusy.isDisabled(), true, '刷新状态处理中按钮未禁用');
+    const refreshError = panel.getByTestId('pr-watch-error');
+    await refreshError.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await refreshError.textContent()) || '', /请求超时/);
+    assert.equal(await panel.getByTestId('pr-watch-card').count(), 1);
+
+    await panel.getByTestId('pr-watch-refresh').click();
+    await panel
+      .getByTestId('pr-watch-notice')
+      .filter({ hasText: '已更新 PR 看护状态' })
+      .waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(state.prWatchGetCalls, 2);
+    assert.equal(state.prWatchCheckCalls, 2, '刷新状态不应触发远端检查');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const openInspector = page
+      .getByTestId('workspace-header')
+      .getByRole('button', { name: '打开审查面板' });
+    if (await openInspector.isVisible().catch(() => false)) {
+      await openInspector.click();
+    }
+    await panel.waitFor({ state: 'visible', timeout: 5000 });
+    await page.evaluate(async () => {
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+    });
+    const watchMobileMetrics = await panel.evaluate((element) => {
+      const watchCard = element.querySelector('[data-testid="pr-watch-card"]');
+      if (!watchCard) return null;
+      const rect = watchCard.getBoundingClientRect();
+      const buttons = Array.from(watchCard.querySelectorAll('.ao-pr-watch__actions button')).map(
+        (button) => button.getBoundingClientRect().height
+      );
+      return {
+        viewportWidth: globalThis.window.innerWidth,
+        left: rect.left,
+        right: rect.right,
+        clientWidth: watchCard.clientWidth,
+        scrollWidth: watchCard.scrollWidth,
+        buttonHeights: buttons,
+        documentScrollWidth: globalThis.document.documentElement.scrollWidth
+      };
+    });
+    assert.ok(watchMobileMetrics, '390px 下未找到 PR 看护卡片');
+    assert.ok(
+      watchMobileMetrics.left >= -1 &&
+        watchMobileMetrics.right <= watchMobileMetrics.viewportWidth + 1,
+      `390px PR 看护卡片超出视口：${JSON.stringify(watchMobileMetrics)}`
+    );
+    assert.ok(
+      watchMobileMetrics.scrollWidth <= watchMobileMetrics.clientWidth + 1,
+      `390px PR 看护卡片内部横向溢出：${JSON.stringify(watchMobileMetrics)}`
+    );
+    assert.ok(
+      watchMobileMetrics.documentScrollWidth <= watchMobileMetrics.viewportWidth + 1,
+      `390px PR 看护导致页面横向溢出：${JSON.stringify(watchMobileMetrics)}`
+    );
+    assert.equal(watchMobileMetrics.buttonHeights.length, 4);
+    assert.ok(
+      watchMobileMetrics.buttonHeights.every((height) => height >= 39.5),
+      `390px PR 看护按钮高度不足 40px：${JSON.stringify(watchMobileMetrics.buttonHeights)}`
+    );
+    await card.screenshot({ path: mobilePrWatchScreenshot });
+    const closeMobileInspector = page
+      .getByTestId('inspector-slot')
+      .getByRole('button', { name: '关闭审查面板' })
+      .last();
+    if (await closeMobileInspector.isVisible().catch(() => false)) {
+      await closeMobileInspector.click();
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.evaluate(async () => {
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+    });
+    await panel.waitFor({ state: 'visible', timeout: 5000 });
+
+    await panel.getByTestId('pr-watch-toggle').click();
+    const pauseBusy = panel.getByRole('button', { name: '暂停中…', exact: true });
+    await pauseBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await pauseBusy.isDisabled(), true, '暂停看护处理中按钮未禁用');
+    const toggleError = panel.getByTestId('pr-watch-error');
+    await toggleError.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await toggleError.textContent()) || '', /请求超时/);
+    assert.equal(await panel.getByTestId('pr-watch-card').getAttribute('data-enabled'), 'true');
+
+    const pauseResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        response.request().method() === 'POST' && url.pathname === '/pr-watches/watch-e2e/toggle'
+      );
+    });
+    await panel.getByTestId('pr-watch-toggle').click();
+    assert.equal((await pauseResponse).status(), 200);
+    await page.waitForFunction(
+      () =>
+        globalThis.document
+          .querySelector('[data-testid="pr-watch-card"]')
+          ?.getAttribute('data-enabled') === 'false',
+      undefined,
+      { timeout: 5000 }
+    );
+    assert.match((await panel.getByTestId('pr-watch-card').textContent()) || '', /已暂停/);
+    assert.match((await panel.getByTestId('pr-watch-toggle').textContent()) || '', /恢复看护/);
+
+    const restoreResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        response.request().method() === 'POST' && url.pathname === '/pr-watches/watch-e2e/toggle'
+      );
+    });
+    await panel.getByTestId('pr-watch-toggle').click();
+    assert.equal((await restoreResponse).status(), 200);
+    await page.waitForFunction(
+      () =>
+        globalThis.document
+          .querySelector('[data-testid="pr-watch-card"]')
+          ?.getAttribute('data-enabled') === 'true',
+      undefined,
+      { timeout: 5000 }
+    );
+    assert.match((await panel.getByTestId('pr-watch-notice').textContent()) || '', /已恢复/);
+    assert.equal(state.prWatchToggleCalls, 3);
+
+    await panel.getByTestId('pr-watch-delete').click();
+    const confirmation = panel.getByTestId('pr-watch-delete-confirmation');
+    await confirmation.waitFor({ state: 'visible', timeout: 5000 });
+    await panel.getByTestId('pr-watch-delete-cancel').click();
+    await confirmation.waitFor({ state: 'detached', timeout: 5000 });
+    assert.equal(state.prWatchDeleteCalls, 0);
+    assert.equal(await panel.getByTestId('pr-watch-card').count(), 1);
+
+    await panel.getByTestId('pr-watch-delete').click();
+    await panel.getByTestId('pr-watch-delete-confirm').click();
+    const deleteBusy = panel.getByRole('button', { name: '停止中…', exact: true });
+    await deleteBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await deleteBusy.isDisabled(), true, '停止看护处理中按钮未禁用');
+    assert.equal(await deleteBusy.getAttribute('aria-busy'), 'true');
+    const deleteError = panel.getByTestId('pr-watch-error');
+    await deleteError.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await deleteError.textContent()) || '', /请求超时/);
+    assert.equal(await panel.getByTestId('pr-watch-card').count(), 1);
+    assert.equal(await panel.getByTestId('pr-watch-delete-confirm').isDisabled(), false);
+
+    const deleteResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.request().method() === 'DELETE' && url.pathname === '/pr-watches/watch-e2e';
+    });
+    await panel.getByTestId('pr-watch-delete-confirm').click();
+    assert.equal((await deleteResponse).status(), 200);
+    await panel.getByTestId('pr-watch-start').waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await panel.getByTestId('pr-watch-card').count(), 0);
+    assert.match((await panel.getByTestId('pr-watch-notice').textContent()) || '', /已停止/);
+    assert.equal(state.prWatchDeleteCalls, 2);
+    assert.equal(state.prWatches.length, 0);
   });
 
   await check('Push 取消不发请求，确认才发送 confirm:true', async () => {
@@ -2309,6 +2750,8 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     mobileScreenshot,
     createPrScreenshot,
     mobileCreatePrScreenshot,
+    prWatchScreenshot,
+    mobilePrWatchScreenshot,
     removeRunScreenshot,
     multiRepoDesktopScreenshot,
     multiRepoMobileScreenshot
@@ -2358,6 +2801,8 @@ async function main() {
     globalThis.console.log(`移动截图：${result.mobileScreenshot}`);
     globalThis.console.log(`创建 PR 截图：${result.createPrScreenshot}`);
     globalThis.console.log(`移动创建 PR 截图：${result.mobileCreatePrScreenshot}`);
+    globalThis.console.log(`PR 看护截图：${result.prWatchScreenshot}`);
+    globalThis.console.log(`移动 PR 看护截图：${result.mobilePrWatchScreenshot}`);
     globalThis.console.log(`移除运行弹窗截图：${result.removeRunScreenshot}`);
     globalThis.console.log(`多仓弹窗桌面截图：${result.multiRepoDesktopScreenshot}`);
     globalThis.console.log(`多仓弹窗移动截图：${result.multiRepoMobileScreenshot}`);
