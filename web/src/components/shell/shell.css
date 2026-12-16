@@ -360,7 +360,7 @@
 
 .ao-statusbar {
   min-width: 0;
-  height: var(--ao-status-height);
+  min-height: 38px;
   display: flex;
   align-items: center;
   gap: var(--ao-space-2);
@@ -464,6 +464,50 @@
   font-variant-numeric: tabular-nums;
 }
 
+.ao-theme-toggle {
+  flex: none;
+  min-width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 var(--ao-space-2);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-surface);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-xs);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.ao-theme-toggle:hover {
+  background: var(--ao-hover);
+  border-color: var(--ao-border);
+  color: var(--ao-text);
+}
+
+.ao-theme-toggle:active {
+  background: var(--ao-surface-muted);
+}
+
+.ao-theme-toggle-icon {
+  width: 15px;
+  height: 15px;
+  display: block;
+  flex: none;
+}
+
+.ao-theme-toggle-label {
+  line-height: 1;
+}
+
 @keyframes ao-shell-spin {
   to {
     transform: rotate(360deg);
@@ -496,6 +540,15 @@
   .ao-header {
     gap: var(--ao-space-2);
     padding-inline: var(--ao-space-3);
+  }
+
+  .ao-theme-toggle {
+    width: 32px;
+    padding: 0;
+  }
+
+  .ao-theme-toggle-label {
+    display: none;
   }
 }
 
@@ -555,6 +608,15 @@
 }
 
 @media (max-width: 640px) {
+  .ao-statusbar {
+    min-height: 46px;
+  }
+
+  .ao-theme-toggle {
+    width: 40px;
+    height: 40px;
+  }
+
   .ao-header {
     gap: var(--ao-space-1);
     padding: var(--ao-space-1) var(--ao-space-2);
