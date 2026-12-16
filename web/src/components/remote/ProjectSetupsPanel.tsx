@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { api } from '../../api/client';
 import type { Workspace } from '../../api/types';
+import { statusLabel } from '../../utils/format';
 import type { RemoteErrorView, SetupView } from './remoteTypes';
 import {
   HOST_TRANSPORT_LABELS,
@@ -239,8 +240,9 @@ export function ProjectSetupsPanel({
           {setups.map((setup) => {
             const transportLabel = HOST_TRANSPORT_LABELS[setup.transport] || setup.transport || '—';
             const lastRun = setup.lastRun;
-            const runLabel = lastRun.status
-              ? SETUP_RUN_STATUS_LABELS[lastRun.status] || lastRun.status
+            const runStatus = lastRun.status.trim().toLowerCase();
+            const runLabel = runStatus
+              ? SETUP_RUN_STATUS_LABELS[runStatus] || statusLabel(runStatus)
               : '';
             const output =
               lastRun.output.length > 600 ? `${lastRun.output.slice(0, 600)}…` : lastRun.output;
@@ -292,7 +294,9 @@ export function ProjectSetupsPanel({
                   </div>
                   <div>
                     <dt>最近执行</dt>
-                    <dd>{lastRun.status ? `${runLabel}（${lastRun.status}）` : '尚未执行'}</dd>
+                    <dd data-status={runStatus || undefined} title={runStatus || undefined}>
+                      {runStatus ? runLabel : '尚未执行'}
+                    </dd>
                   </div>
                   {executionBits.length ? (
                     <div className="ao-remote-meta-wide">

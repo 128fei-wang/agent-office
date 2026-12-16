@@ -578,7 +578,11 @@ export function ChildThreadPanel({
                   <li key={`${child.dispatchId || 'failed-child'}-${index}`}>
                     <div className="ao-thread-failed-child-head">
                       <code>{child.dispatchId || '未提供 ID'}</code>
-                      {child.status ? <span>状态 {child.status}</span> : null}
+                      {child.status ? (
+                        <span data-status={child.status} title={child.status}>
+                          状态 {statusLabel(child.status)}
+                        </span>
+                      ) : null}
                       {child.code ? <code>{child.code}</code> : null}
                     </div>
                     {child.proof ? (

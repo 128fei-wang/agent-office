@@ -1,6 +1,7 @@
 import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   isSafeMarkdownHref,
+  isSafeMarkdownImageSrc,
   parseMarkdown,
   type MarkdownBlock,
   type MarkdownInline
@@ -43,6 +44,21 @@ function renderInlines(inlines: MarkdownInline[], keyPrefix: string): ReactNode[
           >
             {renderInlines(inline.children, key)}
           </a>
+        );
+      case 'image':
+        if (!isSafeMarkdownImageSrc(inline.src)) {
+          return <Fragment key={key}>{inline.alt}</Fragment>;
+        }
+        return (
+          <img
+            key={key}
+            className="ao-markdown-image"
+            src={inline.src}
+            alt={inline.alt}
+            title={inline.title}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+          />
         );
       case 'br':
         return <Fragment key={key}>{'\n'}</Fragment>;
@@ -194,6 +210,48 @@ function renderBlock(block: MarkdownBlock, blockIndex: number): ReactNode {
         <blockquote className="ao-markdown-blockquote" key={key}>
           {renderBlocks(block.blocks, key)}
         </blockquote>
+      );
+    case 'table':
+      return (
+        <div
+          className="ao-md-table-wrap"
+          key={key}
+          role="region"
+          aria-label="Markdown 表格"
+          tabIndex={0}
+        >
+          <table className="ao-md-table">
+            <thead>
+              <tr>
+                {block.header.map((cell, columnIndex) => (
+                  <th
+                    key={`${key}-head-${columnIndex}`}
+                    scope="col"
+                    style={{ textAlign: block.align[columnIndex] || 'left' }}
+                  >
+                    {renderInlines(cell, `${key}-head-${columnIndex}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            {block.rows.length ? (
+              <tbody>
+                {block.rows.map((row, rowIndex) => (
+                  <tr key={`${key}-row-${rowIndex}`}>
+                    {row.map((cell, columnIndex) => (
+                      <td
+                        key={`${key}-cell-${rowIndex}-${columnIndex}`}
+                        style={{ textAlign: block.align[columnIndex] || 'left' }}
+                      >
+                        {renderInlines(cell, `${key}-cell-${rowIndex}-${columnIndex}`)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            ) : null}
+          </table>
+        </div>
       );
     case 'hr':
       return <hr className="ao-markdown-hr" key={key} />;

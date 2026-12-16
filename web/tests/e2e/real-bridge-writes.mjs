@@ -241,6 +241,31 @@ async function waitForQueueStatus(page, messageId, status, timeout = 20_000) {
   );
 }
 
+async function waitForDeviceStatus(page, deviceId, expectedLabel, label, timeout = 15_000) {
+  try {
+    await page.waitForFunction(
+      ({ id, text }) => {
+        const rows = Array.from(
+          globalThis.document.querySelectorAll(
+            '[data-testid="remote-panel-pairing"] [data-device-id]'
+          )
+        );
+        const row = rows.find((node) => node.getAttribute('data-device-id') === id);
+        if (!row || row.getAttribute('aria-busy') === 'true') return false;
+        const chip = row.querySelector('.ao-remote-row-head .ao-remote-chip');
+        if (!chip || chip.textContent?.trim() !== text) return false;
+        return chip.getClientRects().length > 0;
+      },
+      { id: deviceId, text: expectedLabel },
+      { timeout }
+    );
+  } catch (error) {
+    throw new Error(
+      `${label} 未进入“${expectedLabel}”终态：${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+}
+
 async function sendQueuedComposerMessage(page, bridgeBase, runId, text) {
   const composer = page.getByTestId('composer');
   await composer.getByTestId('composer-mode-queue').click();
@@ -1338,13 +1363,6 @@ async function main() {
     assert.match((await pendingDeviceRow.textContent()) || '', /待审批/);
     assert.match((await pendingDeviceRow.textContent()) || '', /W11 Approve Device/);
 
-    const devicesAfterApprovePromise = waitForBridgeResponse(
-      page,
-      bridge.baseUrl,
-      'GET',
-      '/remote/devices',
-      15_000
-    );
     const approveResponsePromise = waitForBridgeResponse(
       page,
       bridge.baseUrl,
@@ -1375,12 +1393,11 @@ async function main() {
       }
     );
     assertResponseStatus(approveResponse, 'UI 批准设备', 200);
-    assertResponseStatus(await devicesAfterApprovePromise, '批准后刷新 /remote/devices', 200);
+    await waitForDeviceStatus(page, pendingDeviceId, '已批准', '设备批准终态');
     await waitForVisibleText(
       pairingPanel.getByRole('status').filter({ hasText: '已批准设备 W11 Approve Device' }),
       '设备批准提示'
     );
-    await waitForVisibleText(pendingDeviceRow.getByText('已批准', { exact: true }), '设备批准终态');
     const approvedDevices = await assertBridgeOk(
       await bridgeRequest(bridge.baseUrl, sessionToken, '/remote/devices'),
       '读取已批准设备',
@@ -1392,13 +1409,6 @@ async function main() {
     assert.equal(approvedDevice?.status, 'approved');
     assert.equal(approvedDevice?.grantedScope, 'supervised');
 
-    const devicesAfterRevokePromise = waitForBridgeResponse(
-      page,
-      bridge.baseUrl,
-      'GET',
-      '/remote/devices',
-      15_000
-    );
     const revokeResponsePromise = waitForBridgeResponse(
       page,
       bridge.baseUrl,
@@ -1425,12 +1435,11 @@ async function main() {
       }
     );
     assertResponseStatus(revokeResponse, 'UI 撤销设备', 200);
-    assertResponseStatus(await devicesAfterRevokePromise, '撤销后刷新 /remote/devices', 200);
+    await waitForDeviceStatus(page, pendingDeviceId, '已撤销', '设备撤销终态');
     await waitForVisibleText(
       pairingPanel.getByRole('status').filter({ hasText: '已撤销设备 W11 Approve Device' }),
       '设备撤销提示'
     );
-    await waitForVisibleText(pendingDeviceRow.getByText('已撤销', { exact: true }), '设备撤销终态');
     const revokedDevices = await assertBridgeOk(
       await bridgeRequest(bridge.baseUrl, sessionToken, '/remote/devices'),
       '读取已撤销设备',
@@ -1480,13 +1489,6 @@ async function main() {
     assertResponseStatus(await devicesForRejectPromise, '刷新待拒绝设备', 200);
     const rejectDeviceRow = pairingPanel.locator(`[data-device-id="${rejectDeviceId}"]`);
     await waitForVisibleText(rejectDeviceRow, '待拒绝设备行');
-    const rejectRefreshPromise = waitForBridgeResponse(
-      page,
-      bridge.baseUrl,
-      'GET',
-      '/remote/devices',
-      15_000
-    );
     const rejectResponsePromise = waitForBridgeResponse(
       page,
       bridge.baseUrl,
@@ -1513,14 +1515,10 @@ async function main() {
       }
     );
     assertResponseStatus(rejectResponse, 'UI 拒绝设备', 200);
-    assertResponseStatus(await rejectRefreshPromise, '拒绝后刷新 /remote/devices', 200);
+    await waitForDeviceStatus(page, rejectDeviceId, '已撤销', '设备拒绝终态');
     await waitForVisibleText(
       pairingPanel.getByRole('status').filter({ hasText: '已拒绝设备 W11 Reject Device' }),
       '设备拒绝提示'
-    );
-    await waitForVisibleText(
-      rejectDeviceRow.getByText('已撤销', { exact: true }),
-      '设备拒绝后终态'
     );
     const rejectedDevices = await assertBridgeOk(
       await bridgeRequest(bridge.baseUrl, sessionToken, '/remote/devices'),
@@ -1662,7 +1660,6 @@ async function main() {
       countObserved(observedResponses, 'POST', `/remote/devices/${rejectDeviceId}/reject`) >= 1,
       '未观察到真实设备拒绝响应'
     );
-
     assert.deepEqual(pageErrors, [], `页面存在未捕获错误：${pageErrors.join(' | ')}`);
     assert.deepEqual(consoleErrors, [], `控制台存在错误：${consoleErrors.join(' | ')}`);
 

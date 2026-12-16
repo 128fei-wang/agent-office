@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isSafeMarkdownHref, parseMarkdown } from './markdown';
+import { isSafeMarkdownHref, isSafeMarkdownImageSrc, parseMarkdown } from './markdown';
 
 describe('parseMarkdown', () => {
   it('tolerates empty and non-string input', () => {
@@ -147,6 +147,174 @@ describe('parseMarkdown', () => {
     expect(serialized).not.toContain('"type":"link"');
   });
 
+  it('parses tables with alignment and inline syntax inside cells', () => {
+    const [table] = parseMarkdown(
+      [
+        '| 名称 | 左对齐 | 居中 | 右对齐 |',
+        '| --- | :--- | :---: | ---: |',
+        '| **粗体** | [`code`](https://example.com) | *斜体* | ![图](https://img.example.com/a.png "标题") |'
+      ].join('\n')
+    );
+
+    expect(table).toMatchObject({
+      type: 'table',
+      align: ['left', 'left', 'center', 'right']
+    });
+    if (table.type !== 'table') return;
+
+    expect(table.header).toEqual([
+      [{ type: 'text', text: '名称' }],
+      [{ type: 'text', text: '左对齐' }],
+      [{ type: 'text', text: '居中' }],
+      [{ type: 'text', text: '右对齐' }]
+    ]);
+    expect(table.rows[0]).toEqual([
+      [{ type: 'strong', children: [{ type: 'text', text: '粗体' }] }],
+      [
+        {
+          type: 'link',
+          href: 'https://example.com',
+          children: [{ type: 'code', text: 'code' }]
+        }
+      ],
+      [{ type: 'em', children: [{ type: 'text', text: '斜体' }] }],
+      [
+        {
+          type: 'image',
+          src: 'https://img.example.com/a.png',
+          alt: '图',
+          title: '标题'
+        }
+      ]
+    ]);
+  });
+
+  it('tolerates escaped pipes, mismatched row widths, missing separators, and empty tables', () => {
+    const blocks = parseMarkdown(
+      [
+        '| A \\| B | C |',
+        '| --- | --- |',
+        '| one |',
+        '| 1 | 2 | extra |',
+        '',
+        '| no | separator |',
+        '',
+        '| | |',
+        '| --- | --- |',
+        '',
+        '| extra | header |',
+        '| --- |'
+      ].join('\n')
+    );
+
+    expect(blocks[0]).toMatchObject({
+      type: 'table',
+      header: [[{ type: 'text', text: 'A | B' }], [{ type: 'text', text: 'C' }]]
+    });
+    if (blocks[0].type === 'table') {
+      expect(blocks[0].rows).toHaveLength(2);
+      expect(blocks[0].rows[0]).toEqual([[{ type: 'text', text: 'one' }], []]);
+      expect(blocks[0].rows[1]).toEqual([
+        [{ type: 'text', text: '1' }],
+        [{ type: 'text', text: '2' }]
+      ]);
+    }
+    expect(blocks.filter((block) => block.type === 'table')).toHaveLength(1);
+    expect(blocks.slice(1).every((block) => block.type === 'paragraph')).toBe(true);
+  });
+
+  it('parses tables between blocks and after lists without touching fenced code', () => {
+    const blocks = parseMarkdown(
+      [
+        '前文',
+        '| a | b |',
+        '| --- | --- |',
+        '| 1 | 2 |',
+        '',
+        '- 条目',
+        '',
+        '| c | d |',
+        '| :---: | ---: |',
+        '| 3 | 4 |',
+        '',
+        '```md',
+        '| x | y |',
+        '| --- | --- |',
+        '| 5 | 6 |',
+        '```'
+      ].join('\n')
+    );
+
+    expect(blocks.map((block) => block.type)).toEqual([
+      'paragraph',
+      'table',
+      'list',
+      'table',
+      'code'
+    ]);
+    expect(blocks[4]).toMatchObject({
+      type: 'code',
+      language: 'md',
+      code: '| x | y |\n| --- | --- |\n| 5 | 6 |'
+    });
+  });
+
+  it('parses only safe http(s) images and keeps unsafe image syntax as text', () => {
+    const [paragraph] = parseMarkdown(
+      [
+        '![安全](https://cdn.example.com/a.png "说明")',
+        '![无标题](HTTP://cdn.example.com/b.png)',
+        '![js](javascript:alert(1))',
+        '![data](data:image/png;base64,AA)',
+        '![file](file:///tmp/a.png)',
+        '![rel](../a.png)',
+        '![mail](mailto:a@example.com)',
+        '![<img src=x onerror="alert(2)">](https://cdn.example.com/c.png)'
+      ].join(' ')
+    );
+    expect(paragraph.type).toBe('paragraph');
+    if (paragraph.type !== 'paragraph') return;
+
+    const images = paragraph.inlines.filter((inline) => inline.type === 'image');
+    expect(images).toEqual([
+      {
+        type: 'image',
+        src: 'https://cdn.example.com/a.png',
+        alt: '安全',
+        title: '说明'
+      },
+      {
+        type: 'image',
+        src: 'HTTP://cdn.example.com/b.png',
+        alt: '无标题'
+      },
+      {
+        type: 'image',
+        src: 'https://cdn.example.com/c.png',
+        alt: '<img src=x onerror="alert(2)">'
+      }
+    ]);
+    const text = paragraph.inlines
+      .filter((inline) => inline.type === 'text')
+      .map((inline) => inline.text)
+      .join('');
+    expect(text).toContain('![js](javascript:alert(1))');
+    expect(text).toContain('![data](data:image/png;base64,AA)');
+    expect(text).toContain('![file](file:///tmp/a.png)');
+    expect(text).toContain('![rel](../a.png)');
+    expect(text).toContain('![mail](mailto:a@example.com)');
+    expect(JSON.stringify(paragraph)).not.toContain('"type":"link"');
+
+    expect(isSafeMarkdownImageSrc('https://cdn.example.com/a.png')).toBe(true);
+    expect(isSafeMarkdownImageSrc('http://cdn.example.com/a.png')).toBe(true);
+    expect(isSafeMarkdownImageSrc('mailto:a@example.com')).toBe(false);
+    expect(isSafeMarkdownImageSrc('javascript:alert(1)')).toBe(false);
+    expect(isSafeMarkdownImageSrc('data:image/png;base64,AA')).toBe(false);
+    expect(isSafeMarkdownImageSrc('file:///tmp/a.png')).toBe(false);
+    expect(isSafeMarkdownImageSrc('//cdn.example.com/a.png')).toBe(false);
+    expect(isSafeMarkdownImageSrc('../a.png')).toBe(false);
+  });
+
   it('tolerates unclosed emphasis and very long deterministic input', () => {
     const longText = 'x'.repeat(20_000);
     const source = `**未闭合\n\n${longText} *未闭合斜体`;
@@ -156,6 +324,15 @@ describe('parseMarkdown', () => {
     expect(first).toEqual(second);
     expect(JSON.stringify(first)).toContain('**未闭合');
     expect(JSON.stringify(first).length).toBeGreaterThan(20_000);
+  });
+
+  it('bounds oversized markdown input deterministically', () => {
+    const source = 'x'.repeat(250_000);
+    const first = parseMarkdown(source);
+    const second = parseMarkdown(source);
+
+    expect(first).toEqual(second);
+    expect(JSON.stringify(first).length).toBeLessThan(source.length);
   });
 
   it('normalizes CRLF and keeps multiple paragraphs separated', () => {
