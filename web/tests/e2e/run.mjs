@@ -879,6 +879,20 @@ async function openNewRunModal(page) {
   return modal;
 }
 
+function parseCssTimes(value) {
+  return String(value || '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const parsed = Number.parseFloat(entry);
+      if (!Number.isFinite(parsed)) return Number.POSITIVE_INFINITY;
+      if (entry.endsWith('ms')) return parsed;
+      if (entry.endsWith('s')) return parsed * 1000;
+      return Number.POSITIVE_INFINITY;
+    });
+}
+
 async function runChecks(page, baseUrl, state, artifactDir) {
   const failures = [];
   const consoleErrors = [];
@@ -913,6 +927,126 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     'inspector',
     'workspace-statusbar'
   ]);
+
+  await check('Skip link 首 Tab 可见并跳转到主内容', async () => {
+    await page.evaluate(() => {
+      if (globalThis.document.activeElement instanceof globalThis.HTMLElement) {
+        globalThis.document.activeElement.blur();
+      }
+    });
+    await page.keyboard.press('Tab');
+    const focus = await page.evaluate(() => {
+      const link = globalThis.document.querySelector('.ao-skip-link');
+      const active = globalThis.document.activeElement;
+      if (
+        !(link instanceof globalThis.HTMLElement) ||
+        !(active instanceof globalThis.HTMLElement)
+      ) {
+        return null;
+      }
+      const rect = link.getBoundingClientRect();
+      const style = globalThis.getComputedStyle(link);
+      return {
+        isSkipLink: active === link,
+        text: link.textContent?.trim() || '',
+        width: rect.width,
+        height: rect.height,
+        top: rect.top,
+        left: rect.left,
+        right: rect.right,
+        viewportWidth: globalThis.window.innerWidth,
+        clipPath: style.clipPath,
+        background: style.backgroundColor,
+        color: style.color,
+        boxShadow: style.boxShadow
+      };
+    });
+    assert.ok(focus, '未找到 skip link 或当前焦点');
+    assert.equal(focus.isSkipLink, true, '第一次 Tab 未聚焦 skip link');
+    assert.equal(focus.text, '跳到主要内容');
+    assert.ok(
+      focus.width > 1 &&
+        focus.height >= 36 &&
+        focus.top >= 0 &&
+        focus.left >= 0 &&
+        focus.right <= focus.viewportWidth + 1 &&
+        focus.clipPath === 'none',
+      `skip link 焦点态不可见或越界：${JSON.stringify(focus)}`
+    );
+    assert.notEqual(focus.boxShadow, 'none');
+
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+      () =>
+        globalThis.location.hash === '#ao-main-content' &&
+        globalThis.document.activeElement?.id === 'ao-main-content',
+      undefined,
+      { timeout: 3000 }
+    );
+    await page.evaluate(() => {
+      globalThis.history.replaceState(
+        null,
+        '',
+        `${globalThis.location.pathname}${globalThis.location.search}`
+      );
+      const main = globalThis.document.getElementById('ao-main-content');
+      if (main instanceof globalThis.HTMLElement) main.blur();
+    });
+  });
+
+  await check('Reduced motion 覆盖动画与过渡', async () => {
+    async function readMotion() {
+      return page.evaluate(() => {
+        const probe = globalThis.document.createElement('span');
+        probe.className = 'ao-spinner';
+        probe.style.position = 'fixed';
+        probe.style.pointerEvents = 'none';
+        probe.style.visibility = 'hidden';
+        globalThis.document.body.appendChild(probe);
+        const button = globalThis.document.querySelector('.ao-sidebar-new');
+        const spinnerStyle = globalThis.getComputedStyle(probe);
+        const buttonStyle = button ? globalThis.getComputedStyle(button) : null;
+        const result = {
+          animationDuration: spinnerStyle.animationDuration,
+          animationIterationCount: spinnerStyle.animationIterationCount,
+          transitionDuration: buttonStyle?.transitionDuration || '',
+          scrollBehavior: globalThis.getComputedStyle(globalThis.document.documentElement)
+            .scrollBehavior
+        };
+        probe.remove();
+        return result;
+      });
+    }
+
+    try {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      const normal = await readMotion();
+      assert.ok(
+        parseCssTimes(normal.animationDuration).some((duration) => duration > 0.01),
+        `正常模式缺少动画：${JSON.stringify(normal)}`
+      );
+      assert.notEqual(normal.animationIterationCount, '1');
+      assert.ok(
+        parseCssTimes(normal.transitionDuration).some((duration) => duration > 0.01),
+        `正常模式缺少过渡：${JSON.stringify(normal)}`
+      );
+
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const reduced = await readMotion();
+      assert.ok(
+        parseCssTimes(reduced.animationDuration).every((duration) => duration <= 0.01),
+        `reduced motion 动画时长未降低：${JSON.stringify(reduced)}`
+      );
+      assert.equal(reduced.animationIterationCount, '1');
+      assert.ok(
+        parseCssTimes(reduced.transitionDuration).every((duration) => duration <= 0.01),
+        `reduced motion 过渡时长未降低：${JSON.stringify(reduced)}`
+      );
+      assert.equal(reduced.scrollBehavior, 'auto');
+    } finally {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+    }
+  });
 
   const desktopScreenshot = path.join(artifactDir, 'desktop-1440.png');
   const mobileScreenshot = path.join(artifactDir, 'mobile-390.png');
