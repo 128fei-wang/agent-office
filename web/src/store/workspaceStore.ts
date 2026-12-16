@@ -12,6 +12,10 @@ import type { ComposerSendInput, CreateRunInput } from '../components/contracts'
 import { isRunSchedulingPaused } from '../components/shell/statusMeta';
 import { createRequestId, errorMessage, excerpt, statusLabel } from '../utils/format';
 
+export interface RefreshOptions {
+  silent?: boolean;
+}
+
 export interface WorkspaceState {
   runs: RunSummary[];
   selectedRunId: string;
@@ -34,10 +38,10 @@ export interface WorkspaceState {
   pausingRunId: string;
   lastUpdatedAt: number;
   init: () => Promise<void>;
-  refreshRuns: () => Promise<void>;
-  refreshTranscript: (force?: boolean) => Promise<void>;
+  refreshRuns: (silent?: boolean) => Promise<void>;
+  refreshTranscript: (force?: boolean, silent?: boolean) => Promise<void>;
   refreshUnread: () => Promise<void>;
-  refreshAll: () => Promise<void>;
+  refreshAll: (options?: RefreshOptions) => Promise<void>;
   selectRun: (runId: string, alreadyBound?: boolean) => Promise<void>;
   toggleRunPaused: (runId: string) => Promise<void>;
   sendMessage: (input: ComposerSendInput) => Promise<void>;
@@ -48,6 +52,11 @@ export interface WorkspaceState {
 
 const MESSAGE_PRIORITIES = new Set<MessagePriority>(['low', 'normal', 'high', 'urgent']);
 let unreadRequestSeq = 0;
+// Newest response wins when a manual refresh overlaps a silent background poll.
+let runsRequestSeq = 0;
+let transcriptRequestSeq = 0;
+let runsVisibleLoadingSeq = 0;
+let transcriptVisibleLoadingSeq = 0;
 
 function readInitialRunId(): string {
   try {
@@ -444,6 +453,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       writeRunId(state.runs[0].id);
     }
     if (!state.metaLoaded) {
+      if (get().selectedRunId) set({ loadingTranscript: true });
       const [workspaces, agents, providers] = await Promise.allSettled([
         api.listWorkspaces(),
         api.listLocalAgents(),
@@ -471,33 +481,51 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     }
   },
 
-  refreshRuns: async () => {
+  refreshRuns: async (silent = false) => {
     if (get().loadingRuns) return;
-    set({ loadingRuns: true });
+    const seq = ++runsRequestSeq;
+    const visible = !silent;
+    if (visible) {
+      runsVisibleLoadingSeq = seq;
+      set({ loadingRuns: true });
+    }
     try {
       const data = await api.listRuns();
+      if (seq !== runsRequestSeq) return;
       set({ runs: data.runs || [], lastUpdatedAt: Date.now() });
     } catch (err) {
-      if (!get().runs.length) set({ error: errorMessage(err) });
+      if (seq === runsRequestSeq && !get().runs.length) set({ error: errorMessage(err) });
     } finally {
-      set({ loadingRuns: false });
+      if (visible && runsVisibleLoadingSeq === seq) {
+        runsVisibleLoadingSeq = 0;
+        set({ loadingRuns: false });
+      }
     }
   },
 
-  refreshTranscript: async (force = false) => {
+  refreshTranscript: async (force = false, silent = false) => {
     const runId = get().selectedRunId;
-    if (!runId || get().loadingTranscript) return;
-    set({ loadingTranscript: true });
-    if (force && !get().transcript) set({ error: '' });
+    if (!runId) return;
+    if (!force && get().loadingTranscript) return;
+    const visible = force || !silent;
+    const seq = ++transcriptRequestSeq;
+    if (visible) {
+      transcriptVisibleLoadingSeq = seq;
+      set({ loadingTranscript: true });
+      if (force && !get().transcript) set({ error: '' });
+    }
     try {
       const data = await api.getTranscript(runId);
-      if (get().selectedRunId !== runId) return;
+      if (seq !== transcriptRequestSeq || get().selectedRunId !== runId) return;
       set({ transcript: data, error: '', lastUpdatedAt: Date.now() });
     } catch (err) {
-      if (get().selectedRunId !== runId) return;
+      if (seq !== transcriptRequestSeq || get().selectedRunId !== runId) return;
       set({ error: errorMessage(err) });
     } finally {
-      set({ loadingTranscript: false });
+      if (visible && transcriptVisibleLoadingSeq === seq) {
+        transcriptVisibleLoadingSeq = 0;
+        set({ loadingTranscript: false });
+      }
     }
   },
 
@@ -517,9 +545,13 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     }
   },
 
-  refreshAll: async () => {
+  refreshAll: async (options = {}) => {
+    const silent = Boolean(options.silent);
     const state = get();
-    const tasks: Array<Promise<void>> = [state.refreshRuns(), state.refreshTranscript()];
+    const tasks: Array<Promise<void>> = [
+      state.refreshRuns(silent),
+      state.refreshTranscript(false, silent)
+    ];
     if (state.selectedRunId && hasUnreadCapability(state, state.selectedRunId)) {
       tasks.push(state.refreshUnread());
     }
@@ -528,7 +560,6 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
 
   selectRun: async (runId: string, alreadyBound = false) => {
     if (!runId || runId === get().selectedRunId) return;
-    if (get().loadingTranscript) return;
     if (!alreadyBound) {
       try {
         await api.useRun(runId);
