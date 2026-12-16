@@ -1,0 +1,1849 @@
+#!/usr/bin/env python3
+"""多仓项目与 Task Folder 后端。
+
+本模块只依赖 Python 3.9 标准库。它把父目录下的多个 Git 子仓与非 Git
+成员目录组合为一个项目，并在创建 Task Folder 时为每个 Git 子仓生成同分支
+worktree、为非 Git 成员创建符号链接，最后把共享根目录注册为现有 Code
+Workspace 的 folder 项目。
+"""
+from __future__ import annotations
+
+import copy
+import datetime
+import json
+import os
+import re
+import stat
+import subprocess
+import tempfile
+import threading
+import uuid
+from pathlib import Path
+
+
+STATE_VERSION = 1
+MAX_SCAN_MEMBERS = 100
+MAX_PROJECT_MEMBERS = 100
+MAX_NAME_LENGTH = 80
+MAX_BRANCH_LENGTH = 120
+MAX_COMMIT_MESSAGE_LENGTH = 500
+MAX_DIRTY_FILES = 200
+MAX_DIFF_STAT = 4000
+GIT_TIMEOUT = 30
+WORKTREE_TIMEOUT = 60
+ERROR_TEXT_LIMIT = 300
+
+SKIP_SCAN_NAMES = {"node_modules", "__pycache__"}
+MEMBER_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+REMOTE_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+PROJECT_ID_RE = re.compile(r"^mp-[0-9a-f]{32}$")
+TASK_FOLDER_ID_RE = re.compile(r"^tf-[0-9a-f]{32}$")
+
+_URL_CREDENTIAL_RE = re.compile(r"(https?://)([^/\s:@]+):([^/\s@]+)@")
+_CREDENTIAL_RE = re.compile(
+    r"(?i)(?:bearer\s+)[A-Za-z0-9._~+/=-]+|"
+    r"(?:sk|pk|rk|ghp|gho|ghu|ghs|github_pat|xox[baprs])[-_]"
+    r"[A-Za-z0-9_-]{6,}|"
+    r"(?:token|secret|password|passwd|api[_-]?key|access[_-]?token|"
+    r"auth[_-]?token|authorization)\s*[:=]\s*[^\s,;]+"
+)
+
+
+class MultiRepoError(RuntimeError):
+    """面向 API 的有界错误，保留稳定 code、状态码与必要细节。"""
+
+    def __init__(self, message, code="bad_request", status=400,
+                 details=None, payload=None):
+        self.code = str(code or "bad_request")
+        self.status = int(status or 400)
+        self.details = copy.deepcopy(details) if isinstance(details, dict) else {}
+        self.payload = copy.deepcopy(payload) if isinstance(payload, dict) else {}
+        super().__init__(redact_text(message, ERROR_TEXT_LIMIT))
+
+
+def _now():
+    return datetime.datetime.now(
+        datetime.timezone.utc).replace(microsecond=0).isoformat().replace(
+            "+00:00", "Z")
+
+
+def _credential_replacement(match):
+    text = match.group(0)
+    if "=" in text:
+        return text.split("=", 1)[0] + "=[redacted]"
+    if ":" in text:
+        return text.split(":", 1)[0] + ": [redacted]"
+    return "[redacted]"
+
+
+def redact_text(value, limit=ERROR_TEXT_LIMIT, tail=False):
+    """移除常见凭据形态并截断文本，避免把 token 或环境带入响应。"""
+    text = str(value or "").replace("\x00", "")
+    text = _URL_CREDENTIAL_RE.sub(r"\1[redacted]@", text)
+    text = _CREDENTIAL_RE.sub(_credential_replacement, text)
+    text = text.strip()
+    if limit and len(text) > limit:
+        text = text[-limit:] if tail else text[:limit]
+        text = text.strip()
+    return text
+
+
+def _safe_git_error(result):
+    text = ""
+    if result is not None:
+        text = (result.stderr or result.stdout or "").strip()
+    return redact_text(text, ERROR_TEXT_LIMIT, tail=True)
+
+
+def _git_env():
+    """保留用户 Git 配置与环境，只关闭交互提示并固定输出语言。"""
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["LC_ALL"] = "C"
+    return env
+
+
+def _git(cwd, *args, timeout=GIT_TIMEOUT):
+    try:
+        return subprocess.run(
+            ["git", "-C", str(cwd)] + list(args),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            env=_git_env(),
+        )
+    except subprocess.TimeoutExpired:
+        raise MultiRepoError(
+            "Git command timed out", "git_timeout", 504,
+            details={"timeoutSeconds": timeout})
+    except OSError:
+        raise MultiRepoError(
+            "could not run Git", "git_unavailable", 503)
+
+
+def _require_object(value):
+    if not isinstance(value, dict):
+        raise MultiRepoError(
+            "request body must be an object", "bad_request", 400)
+    return value
+
+
+def _validate_member_name(value):
+    if (not isinstance(value, str) or
+            not MEMBER_NAME_RE.fullmatch(value) or
+            value in (".", "..")):
+        raise MultiRepoError(
+            "member name must match [A-Za-z0-9._-]{1,80} and not be . or ..",
+            "bad_member_name", 400)
+    return value
+
+
+def _validate_remote(value):
+    if not isinstance(value, str) or not REMOTE_RE.fullmatch(value):
+        raise MultiRepoError(
+            "remote must match [A-Za-z0-9_-]{1,80}",
+            "bad_remote", 400)
+    return value
+
+
+def _validate_branch(value):
+    if not isinstance(value, str):
+        raise MultiRepoError("branch must be a string", "bad_branch", 400)
+    if not (1 <= len(value) <= MAX_BRANCH_LENGTH):
+        raise MultiRepoError(
+            "branch must be 1..%d characters" % MAX_BRANCH_LENGTH,
+            "bad_branch", 400)
+    if (not BRANCH_RE.fullmatch(value) or
+            value.startswith(("-", "/", ".")) or
+            value.endswith(("/", ".")) or
+            ".." in value or
+            "@{" in value or
+            "//" in value or
+            any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127
+                for ch in value)):
+        raise MultiRepoError(
+            "branch name is not safe or valid", "bad_branch", 400)
+    return value
+
+
+def _validate_name(value, fallback, code):
+    raw = fallback if value is None else value
+    if not isinstance(raw, str):
+        raise MultiRepoError("name must be a string", code, 400)
+    name = raw.strip()
+    if (not name or len(name) > MAX_NAME_LENGTH or
+            "\x00" in name or
+            any(ord(ch) < 32 or ord(ch) == 127 for ch in name)):
+        raise MultiRepoError(
+            "name must be 1..%d printable characters" % MAX_NAME_LENGTH,
+            code, 400)
+    return name
+
+
+def _validate_project_id(value):
+    if not isinstance(value, str) or not PROJECT_ID_RE.fullmatch(value):
+        raise MultiRepoError("invalid project id", "bad_id", 400)
+    return value
+
+
+def _validate_task_folder_id(value):
+    if not isinstance(value, str) or not TASK_FOLDER_ID_RE.fullmatch(value):
+        raise MultiRepoError("invalid Task Folder id", "bad_id", 400)
+    return value
+
+
+def _validate_root(value):
+    if not isinstance(value, str) or not value or "\x00" in value:
+        raise MultiRepoError("root must be an absolute path", "bad_path", 400)
+    path = Path(value)
+    if not path.is_absolute():
+        raise MultiRepoError("root must be an absolute path", "bad_path", 400)
+    try:
+        info = os.stat(path)
+    except FileNotFoundError:
+        raise MultiRepoError("root does not exist", "bad_path", 404)
+    except NotADirectoryError:
+        raise MultiRepoError(
+            "root must be a directory", "root_not_directory", 400)
+    except OSError:
+        raise MultiRepoError("root is not accessible", "bad_path", 400)
+    if not stat.S_ISDIR(info.st_mode):
+        raise MultiRepoError(
+            "root must be a directory", "root_not_directory", 400)
+    resolved = Path(os.path.realpath(path))
+    if not resolved.is_dir():
+        raise MultiRepoError(
+            "root must be a directory", "root_not_directory", 400)
+    return resolved
+
+
+def _has_git_entry(path):
+    try:
+        info = os.lstat(str(Path(path) / ".git"))
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)
+
+
+def _is_within(root, target):
+    try:
+        return os.path.commonpath([str(root), str(target)]) == str(root)
+    except ValueError:
+        return False
+
+
+def _scan_current_branch(repo):
+    try:
+        result = _git(repo, "symbolic-ref", "--short", "-q", "HEAD")
+    except MultiRepoError:
+        return ""
+    if result.returncode != 0:
+        return ""
+    return result.stdout.strip()
+
+
+def _repo_remotes(repo):
+    try:
+        result = _git(repo, "remote")
+    except MultiRepoError:
+        return []
+    if result.returncode != 0:
+        return []
+    return [line.strip() for line in result.stdout.splitlines()
+            if line.strip()]
+
+
+def _scan_first_remote(repo):
+    remotes = _repo_remotes(repo)
+    return remotes[0] if remotes else ""
+
+
+def _default_project_remote(repo):
+    remotes = _repo_remotes(repo)
+    if "origin" in remotes:
+        return "origin"
+    return remotes[0] if remotes else ""
+
+
+class MultiRepoStore:
+    """多仓项目与 Task Folder 的私有状态存储和 Git 生命周期管理。"""
+
+    def __init__(self, state_dir, code_workspaces=None):
+        self.state_dir = Path(state_dir).expanduser().resolve()
+        self.file = self.state_dir / "multi-repos.json"
+        self.multi_root = self.state_dir / "multi"
+        self.code_workspaces = code_workspaces
+        self.lock = threading.RLock()
+        self._save_version = 0
+        self.data = self._load()
+
+    # ---------------------------------------------------------------- 存储
+
+    def _empty(self):
+        return {
+            "version": STATE_VERSION,
+            "projects": [],
+            "taskFolders": [],
+        }
+
+    def _load(self):
+        try:
+            raw = json.loads(self.file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return self._empty()
+        if not isinstance(raw, dict):
+            return self._empty()
+        if raw.get("version") not in (None, STATE_VERSION):
+            return self._empty()
+        out = self._empty()
+        for item in raw.get("projects") or []:
+            row = self._normalize_project(item)
+            if row:
+                out["projects"].append(row)
+        for item in raw.get("taskFolders") or []:
+            row = self._normalize_task_folder(item)
+            if row:
+                out["taskFolders"].append(row)
+        return out
+
+    def _normalize_project(self, item):
+        if not isinstance(item, dict):
+            return None
+        project_id = str(item.get("id") or "")
+        if not PROJECT_ID_RE.fullmatch(project_id):
+            return None
+        root = str(item.get("root") or "")
+        if not root or not os.path.isabs(root):
+            return None
+        name = str(item.get("name") or "")[:MAX_NAME_LENGTH]
+        if not name:
+            return None
+        members = []
+        raw_members = item.get("members")
+        if not isinstance(raw_members, list):
+            return None
+        seen = set()
+        for raw in raw_members:
+            if not isinstance(raw, dict):
+                continue
+            member_name = str(raw.get("name") or "")
+            path = str(raw.get("path") or "")
+            kind = str(raw.get("kind") or "")
+            if (not MEMBER_NAME_RE.fullmatch(member_name) or
+                    member_name in (".", "..") or
+                    member_name in seen or
+                    not path or not os.path.isabs(path) or
+                    kind not in ("git", "dir")):
+                continue
+            seen.add(member_name)
+            members.append({
+                "name": member_name,
+                "path": path,
+                "kind": kind,
+                "baseBranch": str(raw.get("baseBranch") or ""),
+                "remote": str(raw.get("remote") or ""),
+            })
+        if not members:
+            return None
+        return {
+            "id": project_id,
+            "name": name,
+            "root": root,
+            "members": members,
+            "createdAt": str(item.get("createdAt") or ""),
+            "updatedAt": str(item.get("updatedAt") or ""),
+        }
+
+    def _normalize_task_folder(self, item):
+        if not isinstance(item, dict):
+            return None
+        folder_id = str(item.get("id") or "")
+        project_id = str(item.get("projectId") or "")
+        if (not TASK_FOLDER_ID_RE.fullmatch(folder_id) or
+                not PROJECT_ID_RE.fullmatch(project_id)):
+            return None
+        try:
+            branch = _validate_branch(item.get("branch"))
+        except MultiRepoError:
+            return None
+        path = str(item.get("path") or "")
+        if not path or not os.path.isabs(path):
+            return None
+        status = str(item.get("status") or "active")
+        if status not in ("active", "released"):
+            return None
+        raw_members = item.get("members")
+        if not isinstance(raw_members, list):
+            return None
+        members = []
+        seen = set()
+        for raw in raw_members:
+            if not isinstance(raw, dict):
+                continue
+            name = str(raw.get("name") or "")
+            kind = str(raw.get("kind") or "")
+            source_path = str(raw.get("sourcePath") or "")
+            member_path = str(raw.get("path") or "")
+            if (not MEMBER_NAME_RE.fullmatch(name) or
+                    name in (".", "..") or name in seen or
+                    kind not in ("git", "dir") or
+                    not source_path or not os.path.isabs(source_path) or
+                    not member_path or not os.path.isabs(member_path)):
+                continue
+            seen.add(name)
+            members.append({
+                "name": name,
+                "kind": kind,
+                "sourcePath": source_path,
+                "path": member_path,
+                "branch": str(raw.get("branch") or ""),
+                "baseBranch": str(raw.get("baseBranch") or ""),
+                "baseCommit": str(raw.get("baseCommit") or ""),
+                "remote": str(raw.get("remote") or ""),
+            })
+        if not members:
+            return None
+        row = {
+            "id": folder_id,
+            "projectId": project_id,
+            "branch": branch,
+            "path": path,
+            "workspaceId": str(item.get("workspaceId") or ""),
+            "status": status,
+            "createdAt": str(item.get("createdAt") or ""),
+            "updatedAt": str(item.get("updatedAt") or ""),
+            "releasedAt": str(item.get("releasedAt") or ""),
+            "members": members,
+        }
+        if item.get("lastCommitAt"):
+            row["lastCommitAt"] = str(item.get("lastCommitAt"))
+        if item.get("lastCommitMessage"):
+            row["lastCommitMessage"] = str(item.get("lastCommitMessage"))
+        return row
+
+    def _save(self):
+        self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with self.lock:
+            self._save_version += 1
+            version = self._save_version
+            payload = json.dumps(self.data, ensure_ascii=False, indent=2)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(self.state_dir), prefix=".multi-repos-", suffix=".json")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            with self.lock:
+                if version != self._save_version:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                    return
+                os.replace(tmp_name, self.file)
+            try:
+                os.chmod(self.file, 0o600)
+            except OSError:
+                pass
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def _find_project_locked(self, project_id):
+        for row in self.data["projects"]:
+            if row.get("id") == project_id:
+                return row
+        return None
+
+    def _find_task_folder_locked(self, folder_id):
+        for row in self.data["taskFolders"]:
+            if row.get("id") == folder_id:
+                return row
+        return None
+
+    # ------------------------------------------------------------- 公开输出
+
+    def _public_member(self, member):
+        return {
+            "name": member.get("name") or "",
+            "kind": member.get("kind") or "",
+            "sourcePath": member.get("sourcePath") or "",
+            "path": member.get("path") or "",
+            "branch": member.get("branch") or "",
+            "baseBranch": member.get("baseBranch") or "",
+            "baseCommit": member.get("baseCommit") or "",
+            "remote": member.get("remote") or "",
+        }
+
+    def _public_project_locked(self, row):
+        active = sum(
+            1 for folder in self.data["taskFolders"]
+            if folder.get("projectId") == row.get("id") and
+            folder.get("status") == "active")
+        return {
+            "id": row.get("id") or "",
+            "name": row.get("name") or "",
+            "root": row.get("root") or "",
+            "members": [
+                {
+                    "name": member.get("name") or "",
+                    "path": member.get("path") or "",
+                    "kind": member.get("kind") or "",
+                    "baseBranch": member.get("baseBranch") or "",
+                    "remote": member.get("remote") or "",
+                }
+                for member in row.get("members") or []
+            ],
+            "createdAt": row.get("createdAt") or "",
+            "updatedAt": row.get("updatedAt") or "",
+            "activeTaskFolderCount": active,
+        }
+
+    def _public_task_folder(self, row):
+        out = {
+            "id": row.get("id") or "",
+            "projectId": row.get("projectId") or "",
+            "branch": row.get("branch") or "",
+            "path": row.get("path") or "",
+            "workspaceId": row.get("workspaceId") or "",
+            "status": row.get("status") or "",
+            "createdAt": row.get("createdAt") or "",
+            "updatedAt": row.get("updatedAt") or "",
+            "releasedAt": row.get("releasedAt") or "",
+            "members": [
+                self._public_member(member)
+                for member in row.get("members") or []
+            ],
+        }
+        if row.get("lastCommitAt"):
+            out["lastCommitAt"] = row.get("lastCommitAt")
+        if row.get("lastCommitMessage"):
+            out["lastCommitMessage"] = row.get("lastCommitMessage")
+        return out
+
+    # --------------------------------------------------------------- 扫描
+
+    def _scan_members(self, root):
+        entries = []
+        try:
+            with os.scandir(root) as iterator:
+                for entry in iterator:
+                    name = entry.name
+                    if name.startswith(".") or name in SKIP_SCAN_NAMES:
+                        continue
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if not entry.is_dir(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    entries.append((name, Path(os.path.realpath(entry.path))))
+        except OSError:
+            raise MultiRepoError("could not scan root", "bad_path", 400)
+        entries.sort(key=lambda item: item[0])
+        result = []
+        for name, path in entries[:MAX_SCAN_MEMBERS]:
+            if _has_git_entry(path):
+                result.append({
+                    "name": name,
+                    "path": str(path),
+                    "kind": "git",
+                    "baseBranch": _scan_current_branch(path),
+                    "remote": _scan_first_remote(path),
+                })
+            else:
+                result.append({
+                    "name": name,
+                    "path": str(path),
+                    "kind": "dir",
+                    "baseBranch": "",
+                    "remote": "",
+                })
+        return result
+
+    def scan(self, body):
+        body = _require_object(body)
+        root = _validate_root(body.get("root"))
+        return {"root": str(root), "members": self._scan_members(root)}
+
+    # --------------------------------------------------------------- 项目
+
+    def _current_base_branch(self, repo):
+        current = _scan_current_branch(repo)
+        if current:
+            return current
+        result = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+        return ""
+
+    def _resolve_project_base(self, repo, requested, member_name):
+        if requested is None:
+            base = self._current_base_branch(repo)
+            if base:
+                _validate_branch(base)
+        else:
+            base = _validate_branch(requested)
+        if base:
+            result = _git(repo, "rev-parse", "--verify", base + "^{commit}")
+            if result.returncode == 0 and result.stdout.strip():
+                return base
+        head = _git(repo, "rev-parse", "--verify", "HEAD^{commit}")
+        if head.returncode != 0 or not head.stdout.strip():
+            raise MultiRepoError(
+                "repository has no commits", "repo_unborn", 409,
+                details={"member": member_name})
+        raise MultiRepoError(
+            "base branch cannot be resolved for %s" % member_name,
+            "base_branch_missing", 409,
+            details={"member": member_name, "baseBranch": base})
+
+    def _resolve_project_remote(self, repo, requested, member_name):
+        if requested is None:
+            return _default_project_remote(repo)
+        try:
+            return _validate_remote(requested)
+        except MultiRepoError as exc:
+            exc.details.setdefault("member", member_name)
+            raise
+
+    def create_project(self, body):
+        body = _require_object(body)
+        root = _validate_root(body.get("root"))
+        name = _validate_name(body.get("name"), root.name, "bad_name")
+        raw_members = body.get("members")
+        if not isinstance(raw_members, list) or not raw_members:
+            raise MultiRepoError(
+                "members must be a non-empty array", "members_required", 400)
+        if len(raw_members) > MAX_PROJECT_MEMBERS:
+            raise MultiRepoError(
+                "too many project members", "too_many_members", 400)
+
+        scanned = {row["name"]: row for row in self._scan_members(root)}
+        seen = set()
+        members = []
+        for raw in raw_members:
+            if not isinstance(raw, dict):
+                raise MultiRepoError(
+                    "each member must be an object", "bad_member", 400)
+            member_name = _validate_member_name(raw.get("name"))
+            if member_name in seen:
+                raise MultiRepoError(
+                    "duplicate member name: " + member_name,
+                    "duplicate_member", 400)
+            seen.add(member_name)
+            actual = scanned.get(member_name)
+            if not actual:
+                raise MultiRepoError(
+                    "member must be a direct non-symlink child directory "
+                    "returned by scan: " + member_name,
+                    "member_not_found", 400,
+                    details={"member": member_name})
+            requested_kind = raw.get("kind")
+            if requested_kind is not None:
+                if requested_kind not in ("git", "dir"):
+                    raise MultiRepoError(
+                        "member kind must be git or dir",
+                        "bad_kind", 400,
+                        details={"member": member_name})
+                if requested_kind != actual["kind"]:
+                    raise MultiRepoError(
+                        "member kind does not match the filesystem",
+                        "member_kind_mismatch", 409,
+                        details={
+                            "member": member_name,
+                            "expected": requested_kind,
+                            "actual": actual["kind"],
+                        })
+            source = Path(actual["path"])
+            if actual["kind"] == "git":
+                base_branch = self._resolve_project_base(
+                    source, raw.get("baseBranch"), member_name)
+                remote = self._resolve_project_remote(
+                    source, raw.get("remote"), member_name)
+                members.append({
+                    "name": member_name,
+                    "path": str(source),
+                    "kind": "git",
+                    "baseBranch": base_branch,
+                    "remote": remote,
+                })
+            else:
+                members.append({
+                    "name": member_name,
+                    "path": str(source),
+                    "kind": "dir",
+                    "baseBranch": "",
+                    "remote": "",
+                })
+
+        now = _now()
+        with self.lock:
+            project_id = "mp-" + uuid.uuid4().hex
+            while self._find_project_locked(project_id):
+                project_id = "mp-" + uuid.uuid4().hex
+            row = {
+                "id": project_id,
+                "name": name,
+                "root": str(root),
+                "members": members,
+                "createdAt": now,
+                "updatedAt": now,
+            }
+            self.data["projects"].append(row)
+            try:
+                self._save()
+            except Exception as exc:
+                self.data["projects"].remove(row)
+                raise MultiRepoError(
+                    "could not save multi-repo project: " +
+                    redact_text(str(exc)),
+                    "state_write_failed", 500)
+            return {"project": self._public_project_locked(row)}
+
+    def list_projects(self):
+        with self.lock:
+            rows = [
+                self._public_project_locked(row)
+                for row in self.data["projects"]
+            ]
+        rows.sort(
+            key=lambda row: (row.get("createdAt") or "", row.get("id") or ""),
+            reverse=True)
+        return {"projects": rows}
+
+    def get_project(self, project_id):
+        _validate_project_id(project_id)
+        with self.lock:
+            row = self._find_project_locked(project_id)
+            if not row:
+                raise MultiRepoError(
+                    "project not found", "not_found", 404)
+            return {"project": self._public_project_locked(row)}
+
+    def delete_project(self, project_id):
+        _validate_project_id(project_id)
+        with self.lock:
+            row = self._find_project_locked(project_id)
+            if not row:
+                raise MultiRepoError(
+                    "project not found", "not_found", 404)
+            active = [
+                folder.get("id") for folder in self.data["taskFolders"]
+                if folder.get("projectId") == project_id and
+                folder.get("status") == "active"
+            ]
+            if active:
+                raise MultiRepoError(
+                    "project still has active Task Folders",
+                    "project_has_active_task_folders", 409,
+                    details={"activeTaskFolderIds": active})
+            public = self._public_project_locked(row)
+            index = self.data["projects"].index(row)
+            self.data["projects"].pop(index)
+            try:
+                self._save()
+            except Exception as exc:
+                self.data["projects"].insert(index, row)
+                raise MultiRepoError(
+                    "could not save multi-repo project deletion: " +
+                    redact_text(str(exc)),
+                    "state_write_failed", 500)
+            return {"ok": True, "project": public}
+
+    # ---------------------------------------------------------- Task Folder
+
+    def _managed_root(self, project_id, folder_id):
+        return self.multi_root / project_id / folder_id
+
+    def _verified_task_root(self, row):
+        expected = self._managed_root(
+            row.get("projectId") or "", row.get("id") or "")
+        stored = str(row.get("path") or "")
+        if (not stored or not os.path.isabs(stored) or
+                os.path.normpath(stored) != str(expected)):
+            raise MultiRepoError(
+                "Task Folder path does not match managed state",
+                "corrupt_state", 500)
+        if (os.path.islink(self.multi_root) or
+                os.path.islink(expected.parent) or
+                os.path.islink(expected)):
+            raise MultiRepoError(
+                "Task Folder managed path must not contain symlinks",
+                "unsafe_task_folder", 409)
+        if os.path.lexists(expected) and not expected.is_dir():
+            raise MultiRepoError(
+                "Task Folder root is not a directory",
+                "unsafe_task_folder", 409)
+        return expected
+
+    def _ensure_managed_project_dir(self, project_id):
+        self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if (os.path.islink(self.multi_root) or
+                (os.path.lexists(self.multi_root) and
+                 not self.multi_root.is_dir())):
+            raise MultiRepoError(
+                "managed multi-repo directory must not be a symlink",
+                "unsafe_task_folder", 409)
+        self._ensure_private_dir(self.multi_root)
+        project_dir = self.multi_root / project_id
+        if (os.path.islink(project_dir) or
+                (os.path.lexists(project_dir) and
+                 not project_dir.is_dir())):
+            raise MultiRepoError(
+                "managed project directory must not be a symlink",
+                "unsafe_task_folder", 409)
+        self._ensure_private_dir(project_dir)
+        if (not _is_within(self.state_dir, self.multi_root) or
+                not _is_within(self.multi_root, project_dir)):
+            raise MultiRepoError(
+                "managed Task Folder path escaped state directory",
+                "unsafe_task_folder", 409)
+        return project_dir
+
+    def _validated_member_targets(self, row, root):
+        targets = {}
+        for member in row.get("members") or []:
+            name = member.get("name") or ""
+            expected = root / name
+            stored = str(member.get("path") or "")
+            if os.path.normpath(stored) != str(expected):
+                raise MultiRepoError(
+                    "Task Folder member path does not match managed state",
+                    "corrupt_state", 500)
+            targets[name] = expected
+        return targets
+
+    def _validate_project_sources(self, project):
+        root = Path(project.get("root") or "")
+        if not os.path.isabs(str(root)):
+            raise MultiRepoError(
+                "project root is invalid", "corrupt_state", 500)
+        if not root.exists() or not root.is_dir():
+            raise MultiRepoError(
+                "project root is missing", "project_root_missing", 409)
+        root_real = Path(os.path.realpath(root))
+        if root_real != root:
+            raise MultiRepoError(
+                "project root changed unexpectedly",
+                "project_root_missing", 409)
+        sources = {}
+        for member in project.get("members") or []:
+            name = member.get("name") or ""
+            lexical = root / name
+            if not os.path.lexists(lexical):
+                raise MultiRepoError(
+                    "project member is missing: " + name,
+                    "member_missing", 409,
+                    details={"member": name})
+            if os.path.islink(lexical):
+                target = Path(os.path.realpath(lexical))
+                if not _is_within(root_real, target):
+                    raise MultiRepoError(
+                        "member symlink points outside project root",
+                        "member_symlink_outside_root", 400,
+                        details={"member": name})
+                raise MultiRepoError(
+                    "project member changed to a symlink",
+                    "member_changed", 409,
+                    details={"member": name})
+            if not lexical.is_dir():
+                raise MultiRepoError(
+                    "project member is not a directory: " + name,
+                    "member_missing", 409,
+                    details={"member": name})
+            source = Path(os.path.realpath(lexical))
+            if source.parent != root_real:
+                raise MultiRepoError(
+                    "project member escaped its root",
+                    "bad_member", 400,
+                    details={"member": name})
+            if str(source) != str(member.get("path") or ""):
+                raise MultiRepoError(
+                    "project member path changed unexpectedly: " + name,
+                    "member_changed", 409,
+                    details={"member": name})
+            actual_kind = "git" if _has_git_entry(source) else "dir"
+            if actual_kind != member.get("kind"):
+                raise MultiRepoError(
+                    "project member kind changed unexpectedly: " + name,
+                    "member_kind_mismatch", 409,
+                    details={"member": name, "actual": actual_kind})
+            sources[name] = source
+        return sources
+
+    def _git_check_branch(self, repo, branch):
+        result = _git(repo, "check-ref-format", "--branch", branch)
+        if result.returncode != 0:
+            raise MultiRepoError(
+                "branch name was rejected by Git", "bad_branch", 400,
+                details={"error": _safe_git_error(result)})
+
+    def _branch_in_use(self, repo, branch, member_name):
+        result = _git(repo, "worktree", "list", "--porcelain")
+        if result.returncode != 0:
+            raise MultiRepoError(
+                "could not inspect existing worktrees",
+                "git_failed", 502,
+                details={
+                    "member": member_name,
+                    "error": _safe_git_error(result),
+                })
+        target = "refs/heads/" + branch
+        for line in result.stdout.splitlines():
+            if line.startswith("branch ") and line[7:].strip() == target:
+                return True
+        return False
+
+    def _branch_exists(self, repo, branch, member_name):
+        result = _git(
+            repo, "show-ref", "--verify", "--quiet", "refs/heads/" + branch)
+        if result.returncode == 0:
+            return True
+        if result.returncode == 1:
+            return False
+        raise MultiRepoError(
+            "could not verify branch state", "git_failed", 502,
+            details={
+                "member": member_name,
+                "error": _safe_git_error(result),
+            })
+
+    def _resolve_base_commit(self, repo, base_branch, member_name):
+        result = _git(
+            repo, "rev-parse", "--verify", base_branch + "^{commit}")
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+        raise MultiRepoError(
+            "base branch cannot be resolved for %s" % member_name,
+            "base_branch_missing", 409,
+            details={"member": member_name, "baseBranch": base_branch})
+
+    def _rollback_created(self, created_worktrees, created_symlinks, root):
+        errors = []
+        for entry in reversed(created_worktrees or []):
+            repo = Path(entry["repo"])
+            target = Path(entry["path"])
+            branch = entry["branch"]
+            name = entry["name"]
+            if os.path.lexists(target):
+                try:
+                    result = _git(
+                        repo, "worktree", "remove", "--force", str(target),
+                        timeout=WORKTREE_TIMEOUT)
+                except MultiRepoError as exc:
+                    result = None
+                    errors.append(
+                        "worktree cleanup %s: %s" % (name, str(exc)))
+                if result is not None and result.returncode != 0 and \
+                        os.path.lexists(target):
+                    detail = _safe_git_error(result)
+                    if target.is_dir() and not target.is_symlink():
+                        try:
+                            os.rmdir(target)
+                        except OSError:
+                            pass
+                    if os.path.lexists(target):
+                        errors.append(
+                            "worktree cleanup %s: %s" % (name, detail))
+            try:
+                exists = _git(
+                    repo, "show-ref", "--verify", "--quiet",
+                    "refs/heads/" + branch)
+            except MultiRepoError as exc:
+                exists = None
+                errors.append("branch check %s: %s" % (name, str(exc)))
+            if exists is not None and exists.returncode == 0:
+                try:
+                    removed_branch = _git(repo, "branch", "-D", branch)
+                except MultiRepoError as exc:
+                    errors.append(
+                        "branch cleanup %s: %s" % (name, str(exc)))
+                else:
+                    if removed_branch.returncode != 0:
+                        errors.append(
+                            "branch cleanup %s: %s" % (
+                                name, _safe_git_error(removed_branch)))
+        for entry in reversed(created_symlinks or []):
+            path = Path(entry["path"])
+            expected_target = entry["sourcePath"]
+            if os.path.islink(path):
+                try:
+                    if os.readlink(path) != expected_target:
+                        errors.append(
+                            "symlink changed before cleanup: " + entry["name"])
+                    else:
+                        os.unlink(path)
+                except OSError as exc:
+                    errors.append(
+                        "symlink cleanup %s: %s" % (
+                            entry["name"], redact_text(str(exc))))
+            elif os.path.lexists(path):
+                errors.append(
+                    "unexpected path retained during cleanup: " + entry["name"])
+        if os.path.lexists(root):
+            try:
+                os.rmdir(root)
+            except OSError as exc:
+                retained = False
+                try:
+                    retained = bool(next(root.iterdir(), None))
+                except OSError:
+                    retained = True
+                errors.append(
+                    "Task Folder root retained%s: %s" % (
+                        " with unexpected files" if retained else "",
+                        redact_text(str(exc), 200)))
+        return errors
+
+    def _ensure_private_dir(self, path):
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.chmod(path, 0o700)
+        except OSError:
+            pass
+
+    def create_task_folder(self, project_id, body):
+        _validate_project_id(project_id)
+        body = _require_object(body)
+        branch = _validate_branch(body.get("branch"))
+        if not self.code_workspaces:
+            raise MultiRepoError(
+                "Code Workspace is not available",
+                "no_code_workspace", 503)
+
+        with self.lock:
+            project = self._find_project_locked(project_id)
+            if not project:
+                raise MultiRepoError(
+                    "project not found", "not_found", 404)
+            for folder in self.data["taskFolders"]:
+                if (folder.get("projectId") == project_id and
+                        folder.get("status") == "active" and
+                        folder.get("branch") == branch):
+                    raise MultiRepoError(
+                        "an active Task Folder already uses this branch",
+                        "task_folder_exists", 409,
+                        details={
+                            "projectId": project_id,
+                            "branch": branch,
+                        })
+            sources = self._validate_project_sources(project)
+            if body.get("name") is not None:
+                _validate_name(body.get("name"), "", "bad_name")
+            workspace_name = "%s · %s" % (
+                project.get("name") or "", branch)
+
+            first_git = next(
+                (sources[m["name"]] for m in project["members"]
+                 if m.get("kind") == "git"), None)
+            if first_git is not None:
+                self._git_check_branch(first_git, branch)
+
+            rolled_back = False
+            try:
+                self._ensure_managed_project_dir(project_id)
+                folder_id = ""
+                root = None
+                for _ in range(20):
+                    candidate_id = "tf-" + uuid.uuid4().hex
+                    if self._find_task_folder_locked(candidate_id):
+                        continue
+                    candidate_root = self._managed_root(
+                        project_id, candidate_id)
+                    try:
+                        os.mkdir(candidate_root, 0o700)
+                    except FileExistsError:
+                        continue
+                    try:
+                        os.chmod(candidate_root, 0o700)
+                    except OSError:
+                        pass
+                    folder_id = candidate_id
+                    root = candidate_root
+                    break
+            except OSError as exc:
+                raise MultiRepoError(
+                    "could not prepare Task Folder directory",
+                    "task_folder_create_failed", 502,
+                    details={"error": redact_text(str(exc), 300)})
+            if root is None:
+                raise MultiRepoError(
+                    "could not allocate a unique Task Folder path",
+                    "task_folder_path_exists", 409)
+
+            created_worktrees = []
+            created_symlinks = []
+            member_rows = []
+            try:
+                for member in project["members"]:
+                    name = member["name"]
+                    source = sources[name]
+                    target = root / name
+                    if (target.parent.resolve() != root.resolve() or
+                            not _is_within(root.resolve(), target.resolve()
+                                           if target.exists()
+                                           else target)):
+                        raise MultiRepoError(
+                            "Task Folder member escaped its root",
+                            "bad_member", 400,
+                            details={"member": name})
+                    if member["kind"] == "git":
+                        if self._branch_in_use(source, branch, name):
+                            raise MultiRepoError(
+                                "branch is already checked out for %s" % name,
+                                "branch_in_use", 409,
+                                details={"member": name, "branch": branch})
+                        if self._branch_exists(source, branch, name):
+                            raise MultiRepoError(
+                                "branch already exists for %s" % name,
+                                "branch_exists", 409,
+                                details={"member": name, "branch": branch})
+                        base_branch = member.get("baseBranch") or ""
+                        base_commit = self._resolve_base_commit(
+                            source, base_branch, name)
+                        attempt = {
+                            "name": name,
+                            "repo": str(source),
+                            "path": str(target),
+                            "branch": branch,
+                        }
+                        created_worktrees.append(attempt)
+                        try:
+                            result = _git(
+                                source, "worktree", "add", "-b", branch,
+                                str(target), base_branch,
+                                timeout=WORKTREE_TIMEOUT)
+                        except MultiRepoError as exc:
+                            raise MultiRepoError(
+                                "could not create worktree for %s: %s" % (
+                                    name, str(exc)),
+                                "worktree_create_failed", 502,
+                                details={"member": name})
+                        if result.returncode != 0:
+                            raise MultiRepoError(
+                                "could not create worktree for %s: %s" % (
+                                    name, _safe_git_error(result)),
+                                "worktree_create_failed", 502,
+                                details={
+                                    "member": name,
+                                    "error": _safe_git_error(result),
+                                })
+                        if (not target.is_dir() or target.is_symlink() or
+                                not os.path.lexists(target / ".git")):
+                            raise MultiRepoError(
+                                "worktree was not created for %s" % name,
+                                "worktree_create_failed", 502,
+                                details={"member": name})
+                        member_rows.append({
+                            "name": name,
+                            "kind": "git",
+                            "sourcePath": str(source),
+                            "path": str(target),
+                            "branch": branch,
+                            "baseBranch": base_branch,
+                            "baseCommit": base_commit,
+                            "remote": member.get("remote") or "",
+                        })
+                    else:
+                        if os.path.lexists(target):
+                            raise MultiRepoError(
+                                "member target already exists: " + name,
+                                "task_folder_path_exists", 409,
+                                details={"member": name})
+                        os.symlink(str(source), str(target))
+                        created_symlinks.append({
+                            "name": name,
+                            "path": str(target),
+                            "sourcePath": str(source),
+                        })
+                        member_rows.append({
+                            "name": name,
+                            "kind": "dir",
+                            "sourcePath": str(source),
+                            "path": str(target),
+                            "branch": "",
+                            "baseBranch": "",
+                            "baseCommit": "",
+                            "remote": "",
+                        })
+
+                try:
+                    workspace = self.code_workspaces.add_workspace(
+                        str(root),
+                        name=workspace_name,
+                        project_mode="folder",
+                    )
+                except Exception as exc:
+                    raise MultiRepoError(
+                        "could not attach Task Folder to Code Workspace: " +
+                        redact_text(str(exc), 300),
+                        "workspace_attach_failed", 502)
+                if (not isinstance(workspace, dict) or
+                        not workspace.get("id")):
+                    raise MultiRepoError(
+                        "Code Workspace returned an invalid workspace",
+                        "workspace_attach_failed", 502)
+
+                now = _now()
+                row = {
+                    "id": folder_id,
+                    "projectId": project_id,
+                    "branch": branch,
+                    "path": str(root),
+                    "workspaceId": str(workspace.get("id") or ""),
+                    "status": "active",
+                    "createdAt": now,
+                    "updatedAt": now,
+                    "releasedAt": "",
+                    "members": member_rows,
+                }
+                self.data["taskFolders"].append(row)
+                try:
+                    self._save()
+                except Exception as exc:
+                    self.data["taskFolders"].remove(row)
+                    rollback_errors = self._rollback_created(
+                        created_worktrees, created_symlinks, root)
+                    rolled_back = True
+                    created_worktrees = []
+                    created_symlinks = []
+                    raise MultiRepoError(
+                        "could not save Task Folder: " +
+                        redact_text(str(exc)),
+                        "state_write_failed", 500,
+                        details={"rollbackErrors": rollback_errors})
+                return {
+                    "taskFolder": self._public_task_folder(row),
+                    "workspace": workspace,
+                }
+            except MultiRepoError as exc:
+                rollback_errors = []
+                if not rolled_back:
+                    rollback_errors = self._rollback_created(
+                        created_worktrees, created_symlinks, root)
+                if rollback_errors:
+                    existing = exc.details.get("rollbackErrors")
+                    merged = list(existing) if isinstance(existing, list) else []
+                    merged.extend(rollback_errors)
+                    exc.details["rollbackErrors"] = merged
+                raise
+            except Exception as exc:
+                rollback_errors = []
+                if not rolled_back:
+                    rollback_errors = self._rollback_created(
+                        created_worktrees, created_symlinks, root)
+                raise MultiRepoError(
+                    "could not create Task Folder: " +
+                    redact_text(str(exc)),
+                    "task_folder_create_failed", 502,
+                    details={"rollbackErrors": rollback_errors})
+
+    def list_task_folders(self, project_id):
+        _validate_project_id(project_id)
+        with self.lock:
+            if not self._find_project_locked(project_id):
+                raise MultiRepoError(
+                    "project not found", "not_found", 404)
+            rows = [
+                self._public_task_folder(row)
+                for row in self.data["taskFolders"]
+                if row.get("projectId") == project_id
+            ]
+        rows.sort(
+            key=lambda row: (row.get("createdAt") or "", row.get("id") or ""),
+            reverse=True)
+        return {"taskFolders": rows}
+
+    # ------------------------------------------------------------- Inspect
+
+    def _inspect_record(self, row):
+        root = self._verified_task_root(row)
+        targets = self._validated_member_targets(row, root)
+        members = []
+        internal = {}
+        for member in row.get("members") or []:
+            name = member["name"]
+            kind = member["kind"]
+            path = targets[name]
+            item = {
+                "name": name,
+                "kind": kind,
+                "path": str(path),
+                "branch": member.get("branch") or "",
+                "baseBranch": member.get("baseBranch") or "",
+                "baseCommit": member.get("baseCommit") or "",
+                "exists": False,
+                "dirty": False,
+                "dirtyFiles": [],
+                "status": "missing",
+            }
+            meta = {}
+            if kind == "dir":
+                linked = os.path.islink(path) and os.path.exists(path)
+                item["exists"] = bool(linked)
+                item["status"] = "linked" if linked else "missing"
+                members.append(item)
+                internal[name] = meta
+                continue
+
+            if (os.path.islink(path) or not os.path.isdir(path) or
+                    not os.path.lexists(path / ".git")):
+                members.append(item)
+                internal[name] = {"missing": True}
+                continue
+
+            item["exists"] = True
+            item["status"] = "worktree"
+            meta["missing"] = False
+
+            status_result = _git(path, "status", "--porcelain=v1", "-b")
+            if status_result.returncode != 0:
+                item["dirty"] = True
+                meta["gitError"] = _safe_git_error(status_result)
+            else:
+                dirty_files = []
+                for line in status_result.stdout.splitlines():
+                    if not line or line.startswith("## "):
+                        continue
+                    if len(line) >= 3:
+                        dirty_files.append(line[3:])
+                    else:
+                        dirty_files.append(line)
+                item["dirty"] = bool(dirty_files)
+                item["dirtyFiles"] = dirty_files[:MAX_DIRTY_FILES]
+
+            head_result = _git(path, "rev-parse", "--short", "HEAD")
+            item["head"] = (
+                head_result.stdout.strip()
+                if head_result.returncode == 0 else "")
+            full_head = _git(path, "rev-parse", "HEAD")
+            if full_head.returncode == 0:
+                meta["headFull"] = full_head.stdout.strip()
+
+            base_commit = item["baseCommit"]
+            if base_commit:
+                ahead_result = _git(
+                    path, "rev-list", "--count", base_commit + "..HEAD")
+                if ahead_result.returncode == 0:
+                    try:
+                        item["ahead"] = max(0, int(ahead_result.stdout.strip()))
+                    except (TypeError, ValueError):
+                        item["ahead"] = 0
+                        meta["gitError"] = "could not parse ahead count"
+                else:
+                    meta["gitError"] = _safe_git_error(ahead_result)
+                stat_result = _git(path, "diff", "--stat", base_commit)
+                if stat_result.returncode == 0:
+                    item["diffStat"] = redact_text(
+                        stat_result.stdout.strip(), MAX_DIFF_STAT)
+                else:
+                    fallback = _git(path, "diff", "--stat")
+                    if fallback.returncode == 0:
+                        item["diffStat"] = redact_text(
+                            fallback.stdout.strip(), MAX_DIFF_STAT)
+            else:
+                item["ahead"] = 0
+                item["diffStat"] = ""
+            members.append(item)
+            internal[name] = meta
+
+        clean = all(
+            item.get("status") != "missing" and not item.get("dirty")
+            for item in members)
+        inspect = {
+            "taskFolderId": row.get("id") or "",
+            "branch": row.get("branch") or "",
+            "path": str(root),
+            "clean": bool(clean),
+            "members": members,
+        }
+        return inspect, internal
+
+    def get_task_folder(self, folder_id):
+        _validate_task_folder_id(folder_id)
+        with self.lock:
+            row = self._find_task_folder_locked(folder_id)
+            if not row:
+                raise MultiRepoError(
+                    "Task Folder not found", "not_found", 404)
+            snapshot = copy.deepcopy(row)
+        inspect, _internal = self._inspect_record(snapshot)
+        return {
+            "taskFolder": self._public_task_folder(snapshot),
+            "inspect": inspect,
+        }
+
+    # -------------------------------------------------------------- Commit
+
+    def _commit_message(self, value, branch):
+        if value is None:
+            message = "Multi-repo task: " + branch
+        else:
+            if not isinstance(value, str):
+                raise MultiRepoError(
+                    "message must be a string", "bad_message", 400)
+            message = value.strip()
+        if (not message or len(message) > MAX_COMMIT_MESSAGE_LENGTH or
+                "\x00" in message):
+            raise MultiRepoError(
+                "message must be 1..%d characters" %
+                MAX_COMMIT_MESSAGE_LENGTH,
+                "bad_message", 400)
+        return message
+
+    def commit_task_folder(self, folder_id, body):
+        _validate_task_folder_id(folder_id)
+        body = _require_object(body)
+        if body.get("confirm") is not True:
+            raise MultiRepoError(
+                "explicit confirmation is required",
+                "confirmation_required", 409)
+        with self.lock:
+            row = self._find_task_folder_locked(folder_id)
+            if not row:
+                raise MultiRepoError(
+                    "Task Folder not found", "not_found", 404)
+            if row.get("status") == "released":
+                raise MultiRepoError(
+                    "Task Folder has been released",
+                    "task_folder_released", 409)
+            message = self._commit_message(body.get("message"), row["branch"])
+            inspect, internal = self._inspect_record(row)
+            inspect_by_name = {
+                item["name"]: item for item in inspect["members"]
+            }
+
+            dirty_members = []
+            preflight_errors = []
+            for member in row["members"]:
+                if member["kind"] != "git":
+                    continue
+                item = inspect_by_name.get(member["name"]) or {}
+                if item.get("status") == "missing" or not item.get("dirty"):
+                    continue
+                dirty_members.append(member)
+                meta = internal.get(member["name"]) or {}
+                for variable in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
+                    try:
+                        result = _git(
+                            member["path"], "var", variable,
+                            timeout=GIT_TIMEOUT)
+                    except MultiRepoError as exc:
+                        preflight_errors.append({
+                            "name": member["name"],
+                            "variable": variable,
+                            "error": str(exc),
+                        })
+                        break
+                    if result.returncode != 0 or not result.stdout.strip():
+                        preflight_errors.append({
+                            "name": member["name"],
+                            "variable": variable,
+                            "error": _safe_git_error(result),
+                        })
+                        break
+            if preflight_errors:
+                names = []
+                for item in preflight_errors:
+                    if item["name"] not in names:
+                        names.append(item["name"])
+                raise MultiRepoError(
+                    "Git author/committer identity is not configured",
+                    "git_identity_missing", 409,
+                    details={
+                        "members": names,
+                        "errors": preflight_errors,
+                    })
+
+            results = []
+            failed = []
+            committed_any = False
+            dirty_names = {m["name"] for m in dirty_members}
+            for member in row["members"]:
+                name = member["name"]
+                kind = member["kind"]
+                if kind != "git":
+                    results.append({
+                        "name": name,
+                        "kind": kind,
+                        "committed": False,
+                        "skipped": "non_git",
+                    })
+                    continue
+                item = inspect_by_name.get(name) or {}
+                if item.get("status") == "missing":
+                    results.append({
+                        "name": name,
+                        "kind": kind,
+                        "committed": False,
+                        "skipped": "missing",
+                    })
+                    continue
+                if name not in dirty_names:
+                    results.append({
+                        "name": name,
+                        "kind": kind,
+                        "committed": False,
+                        "skipped": "clean",
+                    })
+                    continue
+
+                error = ""
+                try:
+                    added = _git(
+                        member["path"], "add", "-A", timeout=GIT_TIMEOUT)
+                except MultiRepoError as exc:
+                    added = None
+                    error = str(exc)
+                if not error and added.returncode != 0:
+                    error = "git add failed: " + _safe_git_error(added)
+                if not error:
+                    try:
+                        committed = _git(
+                            member["path"], "commit", "-m", message,
+                            timeout=GIT_TIMEOUT)
+                    except MultiRepoError as exc:
+                        committed = None
+                        error = str(exc)
+                    if not error and committed.returncode != 0:
+                        error = "git commit failed: " + _safe_git_error(
+                            committed)
+                sha = ""
+                if not error:
+                    head = _git(member["path"], "rev-parse", "HEAD")
+                    sha = head.stdout.strip() if head.returncode == 0 else ""
+                    before = (internal.get(name) or {}).get("headFull") or ""
+                    if not sha or (before and sha == before):
+                        error = "commit did not create a new commit"
+                        sha = ""
+                if error:
+                    error = redact_text(error, ERROR_TEXT_LIMIT)
+                    failed.append(name)
+                    results.append({
+                        "name": name,
+                        "kind": kind,
+                        "committed": False,
+                        "error": error,
+                    })
+                else:
+                    committed_any = True
+                    results.append({
+                        "name": name,
+                        "kind": kind,
+                        "committed": True,
+                        "sha": sha,
+                    })
+
+            after_inspect, _after_internal = self._inspect_record(row)
+            if failed:
+                raise MultiRepoError(
+                    "one or more repositories could not be committed",
+                    "commit_failed", 409,
+                    details={"members": failed},
+                    payload={
+                        "taskFolder": self._public_task_folder(row),
+                        "results": results,
+                        "inspect": after_inspect,
+                    })
+            if committed_any:
+                old_updated = row.get("updatedAt")
+                old_commit_at = row.get("lastCommitAt")
+                old_commit_message = row.get("lastCommitMessage")
+                now = _now()
+                row["lastCommitAt"] = now
+                row["lastCommitMessage"] = message
+                row["updatedAt"] = now
+                try:
+                    self._save()
+                except Exception as exc:
+                    row["updatedAt"] = old_updated
+                    if old_commit_at is None:
+                        row.pop("lastCommitAt", None)
+                    else:
+                        row["lastCommitAt"] = old_commit_at
+                    if old_commit_message is None:
+                        row.pop("lastCommitMessage", None)
+                    else:
+                        row["lastCommitMessage"] = old_commit_message
+                    raise MultiRepoError(
+                        "could not save commit metadata: " +
+                        redact_text(str(exc)),
+                        "state_write_failed", 500,
+                        payload={
+                            "taskFolder": self._public_task_folder(row),
+                            "results": results,
+                            "inspect": after_inspect,
+                        })
+            return {
+                "taskFolder": self._public_task_folder(row),
+                "results": results,
+                "inspect": after_inspect,
+            }
+
+    # ------------------------------------------------------------- Release
+
+    def _root_residual(self, root):
+        if not os.path.lexists(root):
+            return False
+        if os.path.islink(root) or not root.is_dir():
+            return True
+        try:
+            return next(root.iterdir(), None) is not None
+        except OSError:
+            return True
+
+    def _release_failure(self, row, message, code, member="", error="",
+                         removed=None, remaining=None):
+        payload = {
+            "taskFolder": self._public_task_folder(row),
+            "released": False,
+        }
+        if removed is not None:
+            payload["removed"] = list(removed)
+        if remaining is not None:
+            payload["remaining"] = list(remaining)
+        details = {}
+        if member:
+            details["member"] = member
+        if error:
+            details["error"] = redact_text(error, ERROR_TEXT_LIMIT)
+        if removed is not None:
+            details["removed"] = list(removed)
+        if remaining is not None:
+            details["remaining"] = list(remaining)
+        return MultiRepoError(
+            message, code, 502, details=details, payload=payload)
+
+    def release_task_folder(self, folder_id, body):
+        _validate_task_folder_id(folder_id)
+        body = _require_object(body)
+        if body.get("confirm") is not True:
+            raise MultiRepoError(
+                "explicit confirmation is required",
+                "confirmation_required", 409)
+        force = body.get("force", False)
+        if not isinstance(force, bool):
+            raise MultiRepoError(
+                "force must be a boolean", "bad_force", 400)
+
+        with self.lock:
+            row = self._find_task_folder_locked(folder_id)
+            if not row:
+                raise MultiRepoError(
+                    "Task Folder not found", "not_found", 404)
+            root = self._verified_task_root(row)
+            if row.get("status") == "released":
+                return {
+                    "taskFolder": self._public_task_folder(row),
+                    "released": True,
+                    "residual": self._root_residual(root),
+                }
+
+            inspect, internal = self._inspect_record(row)
+            inspect_by_name = {
+                item["name"]: item for item in inspect["members"]
+            }
+            dirty = []
+            for member in row["members"]:
+                if member["kind"] != "git":
+                    continue
+                item = inspect_by_name.get(member["name"]) or {}
+                if item.get("status") != "missing" and item.get("dirty"):
+                    dirty.append(member["name"])
+            if dirty:
+                raise MultiRepoError(
+                    "worktree has uncommitted changes",
+                    "worktree_dirty", 409,
+                    details={"members": dirty})
+
+            unmerged = []
+            for member in row["members"]:
+                if member["kind"] != "git":
+                    continue
+                item = inspect_by_name.get(member["name"]) or {}
+                meta = internal.get(member["name"]) or {}
+                if item.get("status") == "missing":
+                    continue
+                if meta.get("gitError"):
+                    raise self._release_failure(
+                        row,
+                        "could not inspect worktree before release",
+                        "release_failed",
+                        member=member["name"],
+                        error=meta["gitError"],
+                        removed=[],
+                        remaining=[
+                            m["name"] for m in row["members"]
+                        ])
+                if int(item.get("ahead") or 0) > 0:
+                    unmerged.append(member["name"])
+            if unmerged and not force:
+                raise MultiRepoError(
+                    "worktree contains unmerged commits",
+                    "unmerged_commits", 409,
+                    details={"members": unmerged})
+
+            removed = []
+            remaining = [m["name"] for m in row["members"]]
+            for member in row["members"]:
+                if member["kind"] != "git":
+                    continue
+                name = member["name"]
+                target = Path(member["path"])
+                item = inspect_by_name.get(name) or {}
+                if item.get("status") == "missing":
+                    removed.append(name)
+                    if name in remaining:
+                        remaining.remove(name)
+                    continue
+                try:
+                    result = _git(
+                        target, "worktree", "remove", str(target),
+                        timeout=WORKTREE_TIMEOUT)
+                except MultiRepoError as exc:
+                    raise self._release_failure(
+                        row,
+                        "could not remove worktree for %s" % name,
+                        "release_failed",
+                        member=name,
+                        error=str(exc),
+                        removed=removed,
+                        remaining=remaining)
+                if result.returncode != 0:
+                    raise self._release_failure(
+                        row,
+                        "could not remove worktree for %s" % name,
+                        "release_failed",
+                        member=name,
+                        error=_safe_git_error(result),
+                        removed=removed,
+                        remaining=remaining)
+                if os.path.lexists(target):
+                    raise self._release_failure(
+                        row,
+                        "worktree path still exists after removal: " + name,
+                        "release_failed",
+                        member=name,
+                        error="path retained after git worktree remove",
+                        removed=removed,
+                        remaining=remaining)
+                removed.append(name)
+                if name in remaining:
+                    remaining.remove(name)
+
+            for member in row["members"]:
+                if member["kind"] != "dir":
+                    continue
+                name = member["name"]
+                target = Path(member["path"])
+                if not os.path.lexists(target):
+                    removed.append(name)
+                    if name in remaining:
+                        remaining.remove(name)
+                    continue
+                if not os.path.islink(target):
+                    # 用户把链接替换成了真实文件/目录时绝不删除，留作 residual。
+                    if name in remaining:
+                        remaining.remove(name)
+                    continue
+                try:
+                    os.unlink(target)
+                except OSError as exc:
+                    raise self._release_failure(
+                        row,
+                        "could not unlink linked member: " + name,
+                        "release_failed",
+                        member=name,
+                        error=str(exc),
+                        removed=removed,
+                        remaining=remaining)
+                removed.append(name)
+                if name in remaining:
+                    remaining.remove(name)
+
+            residual = self._root_residual(root)
+            old_updated = row.get("updatedAt")
+            old_status = row.get("status")
+            old_released_at = row.get("releasedAt")
+            now = _now()
+            row["status"] = "released"
+            row["releasedAt"] = now
+            row["updatedAt"] = now
+            try:
+                self._save()
+            except Exception as exc:
+                row["status"] = old_status
+                row["releasedAt"] = old_released_at
+                row["updatedAt"] = old_updated
+                raise MultiRepoError(
+                    "could not save Task Folder release: " +
+                    redact_text(str(exc)),
+                    "state_write_failed", 500,
+                    details={
+                        "removed": removed,
+                        "remaining": remaining,
+                    },
+                    payload={
+                        "taskFolder": self._public_task_folder(row),
+                        "released": False,
+                        "residual": residual,
+                        "removed": removed,
+                        "remaining": remaining,
+                    })
+            return {
+                "taskFolder": self._public_task_folder(row),
+                "released": True,
+                "residual": residual,
+            }
+
+    # --------------------------------------------------------------- 路由
+
+    def dispatch_get(self, path):
+        parts = [part for part in path.split("/") if part]
+        if parts == ["multi-repo", "projects"]:
+            return 200, self.list_projects()
+        if (len(parts) == 3 and parts[0] == "multi-repo" and
+                parts[1] == "projects"):
+            return 200, self.get_project(parts[2])
+        if (len(parts) == 4 and parts[0] == "multi-repo" and
+                parts[1] == "projects" and parts[3] == "task-folders"):
+            return 200, self.list_task_folders(parts[2])
+        if (len(parts) == 3 and parts[0] == "multi-repo" and
+                parts[1] == "task-folders"):
+            return 200, self.get_task_folder(parts[2])
+        return 404, {"error": "not found", "code": "not_found"}
+
+    def dispatch_post(self, path, body):
+        body = _require_object(body)
+        parts = [part for part in path.split("/") if part]
+        if parts == ["multi-repo", "scan"]:
+            return 200, self.scan(body)
+        if parts == ["multi-repo", "projects"]:
+            return 201, self.create_project(body)
+        if (len(parts) == 4 and parts[0] == "multi-repo" and
+                parts[1] == "projects" and parts[3] == "task-folders"):
+            return 201, self.create_task_folder(parts[2], body)
+        if (len(parts) == 4 and parts[0] == "multi-repo" and
+                parts[1] == "task-folders" and parts[3] == "commit"):
+            return 200, self.commit_task_folder(parts[2], body)
+        if (len(parts) == 4 and parts[0] == "multi-repo" and
+                parts[1] == "task-folders" and parts[3] == "release"):
+            return 200, self.release_task_folder(parts[2], body)
+        return 404, {"error": "not found", "code": "not_found"}
+
+    def dispatch_delete(self, path):
+        parts = [part for part in path.split("/") if part]
+        if (len(parts) == 3 and parts[0] == "multi-repo" and
+                parts[1] == "projects"):
+            return 200, self.delete_project(parts[2])
+        return 404, {"error": "not found", "code": "not_found"}
