@@ -1844,7 +1844,11 @@ async function main() {
     await healthMenuButton.click();
     const healthMenuItem = page.getByTestId('open-health');
     await waitForVisibleText(healthMenuItem, '系统健康菜单项');
-    assert.equal(await healthMenuItem.getAttribute('role'), 'menuitem', '系统健康入口不是 menuitem');
+    assert.equal(
+      await healthMenuItem.getAttribute('role'),
+      'menuitem',
+      '系统健康入口不是 menuitem'
+    );
     assert.match((await healthMenuItem.textContent()) || '', /系统健康…/);
     assert.equal(
       countRequests(observedRequests, 'GET', '/data/health'),
@@ -1930,9 +1934,7 @@ async function main() {
       healthReport.overall,
       { timeout: 10_000 }
     );
-    const dataSection = healthPanel.locator(
-      '[data-testid="health-section"][data-section="data"]'
-    );
+    const dataSection = healthPanel.locator('[data-testid="health-section"][data-section="data"]');
     const sourcesSection = healthPanel.locator(
       '[data-testid="health-section"][data-section="sources"]'
     );
@@ -1953,10 +1955,7 @@ async function main() {
       .evaluateAll((nodes) =>
         nodes.map((node) => node.getAttribute('data-check-id')).filter(Boolean)
       );
-    assert.ok(
-      healthCheckIds.length >= 2,
-      `系统健康检查项不足 2 个：${healthCheckIds.join(', ')}`
-    );
+    assert.ok(healthCheckIds.length >= 2, `系统健康检查项不足 2 个：${healthCheckIds.join(', ')}`);
     const healthCheckStatus = (id) => {
       const check = healthChecks.find((row) => row?.id === id);
       assert.ok(check, `真实 /data/health 响应缺少检查项 ${id}`);
@@ -1972,9 +1971,7 @@ async function main() {
         healthCheckIds.includes(id),
         `系统健康 DOM 缺少检查项 ${id}：${healthCheckIds.join(', ')}`
       );
-      const item = healthPanel.locator(
-        `[data-testid="health-check-item"][data-check-id="${id}"]`
-      );
+      const item = healthPanel.locator(`[data-testid="health-check-item"][data-check-id="${id}"]`);
       assert.equal(
         await item.getAttribute('data-status'),
         check.status,
@@ -2027,11 +2024,7 @@ async function main() {
     for (const [label, value] of sensitiveValues) {
       assert.equal(panelDomText.includes(value), false, `系统健康弹窗 DOM 泄露${label}`);
       assert.equal(panelVisibleText.includes(value), false, `系统健康弹窗文本泄露${label}`);
-      assert.equal(
-        healthOverlayText.includes(value),
-        false,
-        `系统健康弹窗页面文本泄露${label}`
-      );
+      assert.equal(healthOverlayText.includes(value), false, `系统健康弹窗页面文本泄露${label}`);
     }
 
     const healthDesktopShot = path.join(artifactsDir, 'w47-health-1440.png');
@@ -2158,11 +2151,7 @@ async function main() {
     );
     await healthClose.click();
     await healthPanel.waitFor({ state: 'hidden', timeout: 5000 });
-    assert.equal(
-      await page.getByTestId('health-panel').count(),
-      0,
-      '关闭后系统健康弹窗仍存在'
-    );
+    assert.equal(await page.getByTestId('health-panel').count(), 0, '关闭后系统健康弹窗仍存在');
 
     globalThis.console.log('5/7 390px 下逐项打开目标、检查点、Needs You、命令面板与系统健康');
     const mobileTask = (
@@ -2430,11 +2419,7 @@ async function main() {
       '390px 系统健康入口不是 menuitem'
     );
     assert.match((await mobileHealthMenuItem.textContent()) || '', /系统健康…/);
-    const mobileHealthRequestCountBefore = countRequests(
-      observedRequests,
-      'GET',
-      '/data/health'
-    );
+    const mobileHealthRequestCountBefore = countRequests(observedRequests, 'GET', '/data/health');
     const mobileHealthResponsePromise = waitForBridgeResponse(
       page,
       bridge.baseUrl,
@@ -2485,18 +2470,8 @@ async function main() {
     await assertLocatorWithinViewport(mobileHealthPanel, '390px 系统健康弹窗', 390, 844);
     const mobileHealthRefresh = mobileHealthPanel.getByTestId('health-refresh');
     const mobileHealthClose = mobileHealthPanel.getByTestId('health-close');
-    await assertLocatorWithinViewport(
-      mobileHealthRefresh,
-      '390px 系统健康刷新按钮',
-      390,
-      844
-    );
-    await assertLocatorWithinViewport(
-      mobileHealthClose,
-      '390px 系统健康关闭按钮',
-      390,
-      844
-    );
+    await assertLocatorWithinViewport(mobileHealthRefresh, '390px 系统健康刷新按钮', 390, 844);
+    await assertLocatorWithinViewport(mobileHealthClose, '390px 系统健康关闭按钮', 390, 844);
     assert.equal(await mobileHealthRefresh.isEnabled(), true, '390px 刷新按钮不可点击');
     assert.equal(await mobileHealthClose.isEnabled(), true, '390px 关闭按钮不可点击');
     const mobileHealthDialogOverflow = await mobileHealthPanel.evaluate((node) => ({
