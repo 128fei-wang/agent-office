@@ -54,6 +54,7 @@ MAX_WAIT_SECONDS = 60.0
 DEFAULT_WAIT_SECONDS = 10.0
 DEFAULT_STOP_GRACE = 3.0
 DEFAULT_ENSURE_TIMEOUT = 10.0
+DEFAULT_IDLE_EXIT_SECONDS = 0.0
 START_READY_TIMEOUT = 5.0
 KILL_CONFIRM_TIMEOUT = 5.0
 STARTUP_STALE_SECONDS = 10.0
@@ -136,6 +137,24 @@ def _resolve_stop_grace(value):
         raise SessionHostError("graceSeconds must be between 0 and 300",
                                "bad_request", 400)
     return value
+
+
+def _resolve_idle_exit_seconds(value):
+    if value is None:
+        raw = os.environ.get("AGENT_OFFICE_SESSION_HOST_IDLE_EXIT_SECONDS")
+        if raw is None or str(raw).strip() == "":
+            return DEFAULT_IDLE_EXIT_SECONDS
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return DEFAULT_IDLE_EXIT_SECONDS
+    elif not _is_finite_number(value):
+        raise SessionHostError("idleExitSeconds must be a finite number",
+                               "bad_request", 400)
+    value = float(value)
+    if value <= 0:
+        return 0.0
+    return min(value, 3600.0)
 
 
 def _ensure_private_dir(path):
@@ -1003,9 +1022,12 @@ def _health_check(info, timeout=0.6):
     return (isinstance(payload, dict) and payload.get("ok") is True
             and payload.get("pid") == info.get("pid"))
 
-def _ensure_connection(state_dir=None, autostart=None, timeout=DEFAULT_ENSURE_TIMEOUT):
+def _ensure_connection(state_dir=None, autostart=None,
+                       timeout=DEFAULT_ENSURE_TIMEOUT,
+                       idle_exit_seconds=None):
     directory = resolve_state_dir(state_dir)
     _ensure_private_dir(directory)
+    idle_exit = _resolve_idle_exit_seconds(idle_exit_seconds)
     if autostart is None:
         autostart = not _env_truthy("AGENT_OFFICE_SESSION_HOST_NO_AUTOSTART")
     autostart = bool(autostart)
@@ -1040,8 +1062,13 @@ def _ensure_connection(state_dir=None, autostart=None, timeout=DEFAULT_ENSURE_TI
 
         script = str(Path(__file__).resolve())
         try:
+            command = [
+                sys.executable, script, "serve", "--state-dir", str(directory),
+            ]
+            if idle_exit_seconds is not None:
+                command.extend(["--idle-exit-seconds", str(idle_exit)])
             daemon_proc = subprocess.Popen(
-                [sys.executable, script, "serve", "--state-dir", str(directory)],
+                command,
                 cwd=str(directory),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -1088,13 +1115,16 @@ def _reap_subprocess(proc):
         pass
 
 
-def ensure_daemon(state_dir=None, autostart=None, timeout=DEFAULT_ENSURE_TIMEOUT):
+def ensure_daemon(state_dir=None, autostart=None, timeout=DEFAULT_ENSURE_TIMEOUT,
+                  idle_exit_seconds=None):
     """Ensure a healthy daemon exists and return public connection metadata.
 
     The bearer token stays private in daemon.json and is intentionally omitted
     from this return value.
     """
-    info = _ensure_connection(state_dir, autostart=autostart, timeout=timeout)
+    info = _ensure_connection(
+        state_dir, autostart=autostart, timeout=timeout,
+        idle_exit_seconds=idle_exit_seconds)
     out = _public_daemon_info(info)
     out["stateDir"] = str(resolve_state_dir(state_dir))
     return out
@@ -1163,13 +1193,15 @@ def _request_url(info, method, path, body=None, timeout=15.0):
 
 
 def _api_call(method, path, body=None, state_dir=None, autostart=None,
-              timeout=15.0):
-    info = _ensure_connection(state_dir, autostart=autostart)
+              timeout=15.0, idle_exit_seconds=None):
+    info = _ensure_connection(
+        state_dir, autostart=autostart, idle_exit_seconds=idle_exit_seconds)
     return _request_url(info, method, path, body=body, timeout=timeout)
 
 
 def start_session(command, cwd=None, env=None, label="", request_id="",
-                  timeout=None, state_dir=None, autostart=None):
+                  timeout=None, state_dir=None, autostart=None,
+                  idle_exit_seconds=None):
     payload = {
         "command": command,
         "cwd": str(cwd) if cwd is not None else os.getcwd(),
@@ -1180,7 +1212,8 @@ def start_session(command, cwd=None, env=None, label="", request_id="",
     if timeout is not None:
         payload["timeout"] = timeout
     return _api_call("POST", "/sessions", payload,
-                     state_dir=state_dir, autostart=autostart)
+                     state_dir=state_dir, autostart=autostart,
+                     idle_exit_seconds=idle_exit_seconds)
 
 
 def get_session(session_id, state_dir=None, autostart=None):
@@ -2509,6 +2542,21 @@ class _SessionManager:
             )
             thread.start()
 
+    def has_active_sessions(self):
+        """Return whether any session still has live process/wrapper activity."""
+        with self.lock:
+            for path in self._all_metadata_paths():
+                meta = self._load_metadata_locked(path)
+                if not isinstance(meta, dict):
+                    continue
+                public, liveness = self._refresh_locked(
+                    path, meta, persist=False)
+                if (public.get("status") in ACTIVE_STATUSES or
+                        liveness.get("groupAlive") or
+                        liveness.get("wrapperAlive")):
+                    return True
+        return False
+
     def run_maintenance(self, stop_event):
         while not stop_event.wait(MAINTENANCE_INTERVAL):
             try:
@@ -2792,9 +2840,10 @@ def _iso_to_epoch(value):
         return time.time()
 
 
-def serve_daemon(state_dir=None):
+def serve_daemon(state_dir=None, idle_exit_seconds=None):
     """Run the loopback daemon in the foreground until SIGTERM/SIGINT."""
     directory = _ensure_private_dir(resolve_state_dir(state_dir))
+    idle_exit = _resolve_idle_exit_seconds(idle_exit_seconds)
     started_at = _now_iso()
     lock = _DaemonLock(directory / "daemon.lock", started_at)
     lock.acquire()
@@ -2859,8 +2908,18 @@ def serve_daemon(state_dir=None):
         )
         server_thread.start()
 
+        idle_since = time.monotonic()
         while not stop_event.wait(0.25):
-            pass
+            if idle_exit <= 0:
+                continue
+            if manager.has_active_sessions():
+                idle_since = None
+            elif idle_since is None:
+                idle_since = time.monotonic()
+            elif time.monotonic() - idle_since >= idle_exit:
+                logger.info(
+                    "daemon idle exit seconds=%s" % idle_exit)
+                break
         if received_signal[0] is not None:
             logger.info("shutdown requested signal=%s" % received_signal[0])
     finally:
@@ -2937,6 +2996,9 @@ def _build_parser():
 
     p_serve = sub.add_parser("serve", help="run the daemon in the foreground")
     _add_shared_cli_flags(p_serve, include_no_autostart=False)
+    p_serve.add_argument(
+        "--idle-exit-seconds", type=float, default=None,
+        help="exit when no session is active for this many seconds")
 
     p_start = sub.add_parser("start", help="start a session")
     _add_shared_cli_flags(p_start)
@@ -3015,7 +3077,9 @@ def main(argv=None):
         autostart = False if no_autostart else None
 
         if args.command == "serve":
-            return serve_daemon(state_dir=state_dir)
+            return serve_daemon(
+                state_dir=state_dir,
+                idle_exit_seconds=getattr(args, "idle_exit_seconds", None))
 
         if args.command == "start":
             command_args = list(args.command_args or [])

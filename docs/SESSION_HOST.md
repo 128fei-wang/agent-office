@@ -10,7 +10,7 @@
 - `stop` 与 `release` 都有明确证明，无法证明停止时绝不谎报成功；
 - 超时在 daemon 存活时由 daemon 触发，在 daemon 失联时由 wrapper 兜底。
 
-**当前未接入范围**：本模块是独立组件，尚未接入 `bridge.py`、`orchestration.py`、`runner.py` 或现有 coordinator/worker 调度，也没有改变现有 PTY 生命周期。下一步可由 bridge 通过本模块的库函数或 HTTP API 启动/观察会话，再逐步补充 SSE、PTY 与结构化 Agent 适配。
+**当前接入范围（S2-1b）**：`bridge.py` 的协调者轮次（`_run_coordinator_turn`）已通过本模块执行，并在 bridge 被杀死/重启后对仍在运行或已终态的协调者会话执行 warm reattach；`orchestration.py` 仅增加协调者会话字段。**worker runner / PTY 尚未接入**，也没有改变现有 worker 调度或 PTY 生命周期。结构化 Agent 会话 resume 属于 S2-2，尚未实现。
 
 实现仅使用 Python 3.9 标准库，当前面向 POSIX（macOS/Linux）；不支持 Windows。
 
@@ -324,9 +324,11 @@ shutdown = sh.shutdown_daemon("/tmp/ao-session-host")
 主要库函数：
 
 ```text
-ensure_daemon(state_dir=None, autostart=None, timeout=10.0)
+ensure_daemon(state_dir=None, autostart=None, timeout=10.0,
+              idle_exit_seconds=None)
 start_session(command, cwd=None, env=None, label="", request_id="",
-              timeout=None, state_dir=None, autostart=None)
+              timeout=None, state_dir=None, autostart=None,
+              idle_exit_seconds=None)
 get_session(session_id, state_dir=None, autostart=None)
 list_sessions(state_dir=None, include_released=False,
               all_sessions=False, autostart=None)
@@ -388,7 +390,83 @@ python3 session_host.py status <session-id> \
 
 `AGENT_OFFICE_SESSION_STOP_GRACE` 是 stop 的 grace 默认值兜底；请求中的 `graceSeconds`/`--grace` 优先。
 
-## 10. 安全边界
+`--idle-exit-seconds <秒>` 或环境变量 `AGENT_OFFICE_SESSION_HOST_IDLE_EXIT_SECONDS` 可启用空闲自动退出：daemon 在没有任何 active session 或存活进程组达到指定时间后优雅退出，不终止会话；默认关闭（`0`），bridge 启动协调者宿主时传入较短的空闲退出时间以清理废弃 daemon。
+
+## 10. Bridge 协调者接入（S2-1b）
+
+### 10.1 单轮调用流程
+
+1. `_run_coordinator_turn` 继续校验 run、解析 provider/model/effort 覆盖并 `update_run`，生成 `_coordinator_prompt`、`cwd=workspace` 与原有环境变量（包括 `PATH`、`AGENT_OFFICE_PROMPT`、`BRIDGE_URL`、run/token、provider/model/effort）。
+2. 写入 `<STATE_DIR>/orchestration-coordinator/<runId>.log` 的 `== time · reason ==` 头，并先把本轮请求幂等键、原因及待投递消息 id 持久化到 run；随后调用：
+
+```python
+session_host.start_session(
+    command=coordinator_command,
+    cwd=cwd,
+    env=env,
+    label="coordinator:" + run_id,
+    request_id=request_id,
+    timeout=_COORDINATOR_TIMEOUT,
+    state_dir=Path(STATE_DIR) / "session-host",
+    idle_exit_seconds=_COORDINATOR_SESSION_IDLE_EXIT_SECONDS,
+)
+```
+
+3. 返回的 session id 立即写入 run 的 `coordinatorSessionId`；bridge 在内存 `_COORDINATOR_PROCS[run_id]` 保存 `{sessionId, requestId, stopping}`，供打断和去重使用。
+4. bridge 每轮用一个跟随循环短轮询 `read_session_log` / `wait_session(timeout_seconds=0.5)`，把宿主机日志增量同步回旧的协调者日志文件，并流式脱敏（包含 coordinatorToken、dispatch token 与远程宿主机 secret）。协调者原始输出在内存中同样脱敏并限制为不超过 600000 字符。
+5. 终态后再次读取宿主机完整日志完成脱敏与日志一致性校正，调用 `log_events.parse_coordinator_output`，追加 `orchestration-coordinator/<runId>-thread.md`，并把 `coordinatorTurns += 1`、`coordinatorStatus` 置回 `idle`。
+6. 错误映射保持兼容：正常退出码 0 无错误；正整数非零退出为 `coordinator exited with code N`；宿主机超时/`timedOut` 为 `coordinator timed out`；`exited_unknown` 或缺退出码为 `coordinator exited with unknown code`；启动失败为 `coordinator failed to start: ...`。经确认的协调者打断不写错误。
+
+`AO_COORDINATOR_TIMEOUT` 仍可覆盖轮次超时（默认 120 秒，允许 1–300 秒；未设置时保持原默认）。超时由宿主机/wrapper 独立执行，并以 `stopProof` 确认。
+
+### 10.2 Run 上新增的持久字段
+
+这些字段属于非敏感公开协调者状态，可出现在 run API payload 中；`coordinatorToken` 和 `coordinatorRequests` 仍在 `public_run` 中移除，响应继续脱敏。
+
+| 字段 | 含义 |
+|---|---|
+| `coordinatorSessionId` | 当前/最近一次协调者轮次的宿主 session id |
+| `coordinatorSessionStartedAt` / `EndedAt` | 会话开始/结束时间 |
+| `coordinatorSessionReason` | 本轮唤醒原因 |
+| `coordinatorSessionMessageId` | 本轮若由队列消息触发，关联的 message id |
+| `coordinatorSessionRequestId` | 启动前写入的幂等键，用于在 session id 尚未回写时仍能按 requestId 找回会话 |
+| `coordinatorSessionStatus` | 宿主终态或进行中状态（如 `starting`、`running`、`exited`、`stopped`、`exited_unknown`） |
+| `coordinatorSessionExitCode` / `TimedOut` | 最后观测到的退出码与超时标志 |
+| `coordinatorSessionActive` | 是否存在尚未收尾的宿主轮次 |
+| `coordinatorSessionLogCursor` | 收尾时同步到的宿主机日志字节偏移 |
+
+### 10.3 Bridge 重启与状态机
+
+bridge 启动时在开始 HTTP 服务和 orchestration tick 前执行 `_recover_coordinators()`：
+
+1. 先调用 `ORCHESTRATION.recover_message_queue()` 修复被中断的队列投递；协调者消息会回到 `queued` 并重挂事件。
+2. 仅对 `coordinatorStatus` 为 `working`/`waking` 或 `coordinatorSessionActive=true` 的 run 查询 session_host，且以 `autostart=False` 查询 `STATE_DIR/session-host`：
+   - 有 `coordinatorSessionId` 时直接 `get_session`；
+   - 只有 `coordinatorSessionRequestId` 时用 `list_sessions(includeReleased=True)` 按 requestId 找回会话。
+3. **活跃会话（starting/running/running_unverified/stopping）**：为该 run 启动唯一恢复线程，继续等待同一个 session，不启动新轮次。日志从宿主机完整读取后与已有 bridge 日志做前缀对账，只追加缺失部分；若旧日志不是当前脱敏输出的前缀则用正确脱敏内容重建。终态后执行与普通轮次相同的解析、thread 追加、`coordinatorTurns += 1`、`idle` 和错误收尾。
+4. **终态会话（exited/stopped/exited_unknown/released）**：直接按当前 `session`/`stopProof` 收尾，不重新执行本轮。若该轮关联队列消息，先在 `recover_message_queue` 后按 `coordinatorSessionMessageId` 撤销重复的 recovered 事件、恢复为 `delivering`，终态成功后 `complete_queue_delivery`，失败则 `fail_queue_message`。完成后再由 coordinator loop 处理其余 pending events。
+5. **无 sessionId、宿主无记录或 daemon 不可达**：保留旧恢复逻辑，将 stale `working/waking` 重置为 `idle`、写入 `recovered after bridge restart`，没有待处理事件时 enqueue `recovered` 并重新走 coordinator turn。
+
+同一 run 通过 `_COORDINATOR_ACTIVE` 保证只有一个 coordinator loop/恢复 watcher；恢复期间新到的队列事件留在 `coordinatorEvents`，等待当前接管轮结束后按顺序处理。`coordinatorTurns` 只在终态收尾时增加一次，因此 bridge 在轮次运行中反复崩溃重启也不会重复计数或重复启动会话。
+
+兼容旧测试的窄特例：若 bridge 重启时发现协调者会话被外部信号终止（负 `exitCode`）、没有 `stopProof`、且没有任何 pending 事件，则先按 interrupted 收尾并 enqueue `recovered`，让 durable loop 重跑；普通正整数非零退出与宿主确认的超时仍直接记录错误，不自动重跑。
+
+### 10.4 打断与停止证明
+
+`_interrupt_coordinator_turn(run_id)` 不再直接向 Popen 发信号：
+
+1. `_COORDINATOR_PROCS` 中没有活跃 session，或 `get_session` 已显示终态时，返回 `{confirmed: True, signaled: False, reason: "no_active_turn"}`。
+2. 否则调用 `stop_session(session_id, reason="coordinator_interrupt", grace_seconds=1.0)`。宿主执行 `SIGTERM → grace → SIGKILL` 并验证整个进程组消失。
+3. 只有 `stopProof.confirmed == true` 才返回 `{confirmed: True, signaled: True, reason: "signaled", pid, sessionId, stopProof}`，并将 `(run_id, sessionId)` 写入 `_COORDINATOR_INTERRUPTED`；该轮收尾时识别为 interrupted，不写 `coordinatorError`。
+4. 若 `stop_session` 返回 `stop_unverified`、daemon 不可达或其他失败，返回 `{confirmed: False, signaled: ..., reason: "stop_unknown", detail, stopProof}`，不设置 interrupted 标记，也不让调用方误以为已停止。并发重复调用会返回 `stop_unknown`，不会重复发信号。
+
+### 10.5 清理策略
+
+- bridge 的 SIGTERM/SIGINT 优雅退出只关闭自身 HTTP 服务，不停止任何正在运行的协调者 session；因此 bridge 重启后仍可由新进程接管。
+- bridge 正常关闭时检查 session_host：若仍有 active status 或存活进程组则保留 daemon；若没有 active session，则尽力调用 `shutdown_daemon()`，避免普通测试/重启遗留 daemon。
+- bridge 启动 daemon 时通过 `AO_SESSION_HOST_IDLE_EXIT` 传入空闲退出秒数（默认 5 秒，设为 `0` 关闭）。daemon 自身在无 active session 且无存活进程组达到阈值后退出；这只关闭 daemon，不杀子进程。下一次 `start_session` 会按需重新拉起 daemon。
+
+## 11. 安全边界
 
 - **仅 loopback + token**：HTTP 只绑定 `127.0.0.1`；除健康/关闭外所有 `/sessions*` 路由强制鉴权，使用 `hmac.compare_digest`。本模块不提供远程 TLS/多租户认证，远程暴露必须由上层另行封装。
 - **私有状态目录**：目录 0700，连接信息、锁、元数据、日志、退出证据、临时 spec 均 0600。
@@ -399,33 +477,39 @@ python3 session_host.py status <session-id> \
 - **命令输出由子进程控制**：日志记录子进程 stdout/stderr；调用方仍应避免让子进程主动打印密钥。
 - **本地调用方信任边界**：宿主接受任意已存在 `cwd`，不限制为某个仓库；能读取 `daemon.json` 的同 OS 用户即可控制宿主，因此它不能替代操作系统账户隔离。
 
-## 11. 测试
+## 12. 测试
 
 测试全部使用 `tempfile` 临时状态目录，自动结束 daemon 与会话进程，不访问默认 `~/.agent-office`。
 
 ```bash
-# 新增单测（覆盖鉴权、并发 ensure、增量 UTF-8 日志、幂等、stop/release、
+# 宿主单测（覆盖鉴权、并发 ensure、增量 UTF-8 日志、幂等、stop/release、
 # SIGKILL 恢复、daemon 宕机超时、敏感 env、PID 复用防护、CLI 等）
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_session_host -v
 
+# bridge 协调者真实进程测试（session_host 执行、SIGKILL warm reattach、
+# delivering 队列恢复、停止证明、旧数据回退、非零退出/超时）
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_coordinator_session_host -v
+
 # Python 3.9 语法检查（把 pyc 放到临时缓存，避免污染工作树）
 PYTHONPYCACHEPREFIX=/tmp/ao-session-host-pycache \
-  python3 -m py_compile session_host.py tests/test_session_host.py
+  python3 -m py_compile session_host.py tests/test_session_host.py \
+  tests/test_coordinator_session_host.py
 
 # 仓库既有门禁（不修改既有文件）
 bash scripts/check.sh
 ```
 
-## 12. 已知限制
+## 13. 已知限制
 
-- **尚未接入现有系统**：`bridge.py`、`orchestration.py`、`runner.py`、旧 coordinator/worker 与 `terminal.py` 仍按原逻辑运行；本模块尚未成为默认进程路径。
+- **只接入了协调者轮次**：`bridge.py` 的 `_run_coordinator_turn` 使用本模块；**worker runner、worker PTY 与 `terminal.py` 尚未接入**，仍按原逻辑运行。
 - **仅 POSIX**：macOS 使用 `libproc`，Linux 使用 `/proc/<pid>/stat`，`ps` 为兜底；当前验证环境为 macOS，Linux/Windows 未作为运行验证目标。
 - **无 PTY / 无推送流**：命令 stdin 为 `/dev/null`，stdout/stderr 合并且仅支持轮询 `read`/`wait`；交互式 PTY、resize、SSE/WebSocket 事件流属于后续接入工作。
+- **无结构化 Agent resume（S2-2）**：每轮协调者仍是新进程，通过 `AGENT_OFFICE_PROMPT` 与 handoff 重建上下文；尚未实现 provider 原生 session resume/续聊。
 - **日志上限策略保留头部**：超过 4 MiB 后丢弃后续字节并设置 `logTruncated`，不是滚动保留尾部；`eof` 是当前文件末尾而非会话终态。
+- **协调者原始输出上限**：bridge 内存中用于解析/thread 的脱敏输出上限沿用 600000 字符；完整宿主机日志可保留至 4 MiB，但 transcript 展示仍受现有读取窗口限制。
 - **`exited_unknown` 不可逆推出退出码**：缺失 `exit.json` 时只能诚实给出 `null`；即使 `stop` 后续确认进程已不在，也不会编造退出码。
 - **脱离进程组的后代**：停止以命令的 `pgid` 为单位并轮询确认该组消失；若后代自行调用 `setsid` 脱离该进程组，宿主无法保证发现或清理它。
 - **PID 身份读取依赖平台接口**：若 `procStart` 无法读取，会保守标记 `running_unverified` 并拒绝进行不可验证的停止，不会猜 PID 归属。
+- **daemon 不可达时回退旧恢复**：若 bridge 重启时 session_host daemon 不在且未自动启动，协调者恢复按旧路径重新入队，无法从仍存盘的 metadata 接管；对运行中会话属于保守回退，不保证不重复执行。
 - **无会话删除/压缩 API**：`release` 只隐藏并从默认列表过滤，不删除日志和证明；状态目录会持续增长，需要上层另行制定归档策略。
 - **无内置重试/熔断/编排语义**：任务依赖、恢复策略、Agent 结构化会话与模型续聊不在本模块范围内。
-
-后续接入只需在 bridge/orchestration 中以 `state_dir` 调用本模块库函数，将现有 worker 启动替换为 `start_session`，并把状态/日志查询映射到已有控制面；这不改变当前历史会话数据的兼容策略。

@@ -124,6 +124,10 @@ try:
 except Exception:  # Orchestration is optional on older installations
     orchestration_module = None
 try:
+    import session_host as session_host_module
+except Exception:  # Standalone process host is optional on older installations
+    session_host_module = None
+try:
     import remote_hosts as remote_hosts_module
 except Exception:  # Remote host pairing is optional on older installations
     remote_hosts_module = None
@@ -6629,7 +6633,9 @@ def _deliver_enqueued_message(run_id, run, message, base_url=""):
         interrupted = False
         if mode == "interrupt":
             proof = _interrupt_coordinator_turn(run_id)
-            interrupted = bool((proof or {}).get("signaled"))
+            interrupted = bool(
+                (proof or {}).get("confirmed") and
+                (proof or {}).get("signaled"))
             try:
                 message = ORCHESTRATION.annotate_queue_message(
                     run_id, message_id, {"interruptProof": proof})
@@ -7527,7 +7533,37 @@ _COORDINATOR_LOCK = threading.Lock()
 _COORDINATOR_PROC_LOCK = threading.Lock()
 _COORDINATOR_PROCS = {}
 _COORDINATOR_INTERRUPTED = set()
-_COORDINATOR_TIMEOUT = max(30, min(300, int(os.environ.get("AO_COORDINATOR_TIMEOUT") or 120)))
+_COORDINATOR_OUTPUT_LIMIT = 600000
+_COORDINATOR_SESSION_WAIT_SECONDS = 0.5
+_COORDINATOR_SESSION_IDLE_EXIT_SECONDS = 5.0
+
+
+def _coordinator_timeout_from_env():
+    raw = str(os.environ.get("AO_COORDINATOR_TIMEOUT") or "").strip()
+    if not raw:
+        return 120
+    try:
+        return max(1, min(300, int(raw)))
+    except (TypeError, ValueError):
+        return 120
+
+
+def _coordinator_idle_exit_from_env():
+    raw = str(
+        os.environ.get("AO_SESSION_HOST_IDLE_EXIT") or "").strip()
+    if not raw:
+        return 5.0
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 5.0
+    if value <= 0:
+        return 0.0
+    return min(300.0, max(1.0, value))
+
+
+_COORDINATOR_TIMEOUT = _coordinator_timeout_from_env()
+_COORDINATOR_SESSION_IDLE_EXIT_SECONDS = _coordinator_idle_exit_from_env()
 
 
 def _coordinator_cli_path():
@@ -7809,6 +7845,403 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
     )
 
 
+def _coordinator_session_state_dir():
+    return Path(STATE_DIR) / "session-host"
+
+
+def _coordinator_log_path(run_id):
+    return Path(STATE_DIR) / "orchestration-coordinator" / (run_id + ".log")
+
+
+def _coordinator_log_header(started_at, reason, secrets=None):
+    stamp = str(started_at or _now_iso())
+    label = str(reason or "wake")
+    if secrets:
+        stamp = _redact_secrets(stamp, secrets)
+        label = _redact_secrets(label, secrets)
+    return "== %s · %s ==" % (stamp, label)
+
+
+def _coordinator_reset_log(log_path, header, body=""):
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("w", encoding="utf-8") as handle:
+            handle.write(header + "\n")
+            if body:
+                handle.write(body)
+            handle.flush()
+    except Exception:
+        pass
+
+
+def _coordinator_append_log(log_path, text):
+    if not text:
+        return
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+    except Exception:
+        pass
+
+
+def _coordinator_read_log(log_path):
+    try:
+        raw = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "", ""
+    if raw.startswith("== ") and "\n" in raw:
+        first, body = raw.split("\n", 1)
+        if first.endswith(" =="):
+            return first, body
+    return "", raw
+
+
+def _coordinator_reconcile_log(log_path, header, safe_body):
+    existing_header, body = _coordinator_read_log(log_path)
+    actual_header = existing_header or header
+    if body and safe_body.startswith(body):
+        delta = safe_body[len(body):]
+        if delta:
+            _coordinator_append_log(log_path, delta)
+    elif body != safe_body or not log_path.exists():
+        _coordinator_reset_log(log_path, actual_header, safe_body)
+    return actual_header
+
+
+def _coordinator_append_raw(raw_chunks, raw_len, text):
+    if not text or raw_len >= _COORDINATOR_OUTPUT_LIMIT:
+        return raw_len
+    piece = text[:max(0, _COORDINATOR_OUTPUT_LIMIT - raw_len)]
+    if piece:
+        raw_chunks.append(piece)
+        raw_len += len(piece)
+    return raw_len
+
+
+def _coordinator_stream_redact(pending, chunk, secrets, final=False):
+    combined = pending + chunk
+    if final:
+        return _redact_secrets(combined, secrets), ""
+    hold = 0
+    for secret in secrets:
+        secret = str(secret or "")
+        if not secret:
+            continue
+        limit = min(len(secret), len(combined))
+        for size in range(limit, 0, -1):
+            if combined.endswith(secret[:size]):
+                hold = max(hold, size)
+                break
+    if hold <= 0:
+        return _redact_secrets(combined, secrets), ""
+    split = max(0, len(combined) - hold)
+    if split <= 0:
+        return "", combined
+    return _redact_secrets(combined[:split], secrets), combined[split:]
+
+
+def _coordinator_read_all_session_log(session_id, state_dir):
+    cursor = 0
+    chunks = []
+    session = {}
+    for _ in range(128):
+        result = session_host_module.read_session_log(
+            session_id,
+            cursor=cursor,
+            max_bytes=65536,
+            state_dir=state_dir,
+            autostart=False,
+        )
+        session = result.get("session") or session
+        chunk = str(result.get("chunk") or "")
+        if chunk:
+            chunks.append(chunk)
+        next_cursor = max(cursor, int(result.get("nextCursor") or cursor))
+        if result.get("eof"):
+            cursor = next_cursor
+            break
+        if next_cursor == cursor:
+            break
+        cursor = next_cursor
+    return "".join(chunks), cursor, session
+
+
+def _coordinator_register_active(run_id, session_id, request_id=""):
+    with _COORDINATOR_PROC_LOCK:
+        existing = _COORDINATOR_PROCS.get(run_id)
+        if (isinstance(existing, dict) and
+                existing.get("sessionId") == str(session_id or "")):
+            if request_id and not existing.get("requestId"):
+                existing["requestId"] = str(request_id)
+            return
+        _COORDINATOR_PROCS[run_id] = {
+            "sessionId": str(session_id or ""),
+            "requestId": str(request_id or ""),
+            "registeredAt": _now_iso(),
+            "stopping": False,
+        }
+
+
+def _coordinator_unregister_active(run_id, session_id=""):
+    with _COORDINATOR_PROC_LOCK:
+        entry = _COORDINATOR_PROCS.get(run_id)
+        if not isinstance(entry, dict):
+            if not session_id and entry is not None:
+                _COORDINATOR_PROCS.pop(run_id, None)
+            return
+        if not session_id or entry.get("sessionId") == session_id:
+            _COORDINATOR_PROCS.pop(run_id, None)
+        if session_id:
+            _COORDINATOR_INTERRUPTED.discard((run_id, session_id))
+
+
+def _coordinator_follow_session(
+        run_id, session_id, log_path, header, secrets,
+        initial_session=None, rebuild=False):
+    if session_host_module is None:
+        return (initial_session, "", 0,
+                "coordinator session host unavailable")
+    state_dir = _coordinator_session_state_dir()
+    raw_chunks = []
+    raw_len = 0
+    pending = ""
+    cursor = 0
+    last_session = dict(initial_session or {})
+    if rebuild:
+        try:
+            full_raw, cursor, full_session = \
+                _coordinator_read_all_session_log(session_id, state_dir)
+            safe_full = _redact_secrets(full_raw, secrets)
+            _coordinator_reconcile_log(log_path, header, safe_full)
+            raw_len = _coordinator_append_raw(
+                raw_chunks, raw_len, safe_full)
+            last_session = full_session or last_session
+        except session_host_module.SessionHostError:
+            pass
+    deadline = time.monotonic() + max(
+        5.0, float(_COORDINATOR_TIMEOUT) + 15.0)
+    while True:
+        try:
+            result = session_host_module.read_session_log(
+                session_id,
+                cursor=cursor,
+                max_bytes=65536,
+                state_dir=state_dir,
+                autostart=False,
+            )
+            session = result.get("session") or last_session
+            last_session = dict(session or {})
+            chunk = str(result.get("chunk") or "")
+            if chunk:
+                safe, pending = _coordinator_stream_redact(
+                    pending, chunk, secrets)
+                if safe:
+                    _coordinator_append_log(log_path, safe)
+                    raw_len = _coordinator_append_raw(
+                        raw_chunks, raw_len, safe)
+                cursor = int(result.get("nextCursor") or cursor)
+            if session.get("status") in session_host_module.TERMINAL_STATUSES:
+                if not result.get("eof") and cursor < int(
+                        result.get("totalBytes") or 0):
+                    continue
+                try:
+                    full_raw, cursor, full_session = \
+                        _coordinator_read_all_session_log(
+                            session_id, state_dir)
+                    safe_full = _redact_secrets(full_raw, secrets)
+                    _coordinator_reconcile_log(
+                        log_path, header, safe_full)
+                    output = safe_full[:_COORDINATOR_OUTPUT_LIMIT]
+                    if full_session:
+                        last_session = full_session
+                except session_host_module.SessionHostError:
+                    if pending:
+                        safe = _redact_secrets(pending, secrets)
+                        _coordinator_append_log(log_path, safe)
+                        raw_len = _coordinator_append_raw(
+                            raw_chunks, raw_len, safe)
+                        pending = ""
+                    output = "".join(raw_chunks)[:_COORDINATOR_OUTPUT_LIMIT]
+                return last_session, output, cursor, ""
+        except session_host_module.SessionHostError as exc:
+            if exc.code == "not_found":
+                return (last_session or None,
+                        "".join(raw_chunks)[:_COORDINATOR_OUTPUT_LIMIT],
+                        cursor, "coordinator exited with unknown code")
+            if exc.code == "daemon_unavailable":
+                try:
+                    session_host_module.ensure_daemon(
+                        state_dir=state_dir,
+                        autostart=True,
+                        idle_exit_seconds=(
+                            _COORDINATOR_SESSION_IDLE_EXIT_SECONDS),
+                    )
+                except Exception:
+                    pass
+            if time.monotonic() < deadline:
+                time.sleep(0.1)
+                continue
+            detail = _redact_secrets(str(exc), secrets)[:400]
+            return (last_session or None,
+                    "".join(raw_chunks)[:_COORDINATOR_OUTPUT_LIMIT],
+                    cursor, "coordinator session unavailable: " + detail)
+        if time.monotonic() >= deadline:
+            try:
+                stopped = session_host_module.stop_session(
+                    session_id,
+                    reason="timeout",
+                    grace_seconds=1.0,
+                    state_dir=state_dir,
+                    autostart=False,
+                )
+                last_session = dict(stopped or last_session)
+            except Exception:
+                pass
+            return (last_session or None,
+                    "".join(raw_chunks)[:_COORDINATOR_OUTPUT_LIMIT],
+                    cursor, "coordinator timed out")
+        try:
+            waited = session_host_module.wait_session(
+                session_id,
+                timeout_seconds=_COORDINATOR_SESSION_WAIT_SECONDS,
+                state_dir=state_dir,
+                autostart=False,
+            )
+            if waited:
+                last_session = dict(waited)
+        except session_host_module.SessionHostError as exc:
+            if exc.code == "not_found":
+                return (last_session or None,
+                        "".join(raw_chunks)[:_COORDINATOR_OUTPUT_LIMIT],
+                        cursor, "coordinator exited with unknown code")
+            if time.monotonic() >= deadline:
+                detail = _redact_secrets(str(exc), secrets)[:400]
+                return (last_session or None,
+                        "".join(raw_chunks)[:_COORDINATOR_OUTPUT_LIMIT],
+                        cursor, "coordinator session unavailable: " + detail)
+            time.sleep(0.1)
+
+
+def _coordinator_session_outcome(run_id, session_id, session):
+    session = session if isinstance(session, dict) else {}
+    proof = session.get("stopProof") if isinstance(
+        session.get("stopProof"), dict) else {}
+    session_reason = str(
+        session.get("reason") or "").strip().lower()
+    proof_reason = str(proof.get("reason") or "").strip().lower()
+    timed_out = bool(
+        session.get("timedOut") or proof.get("timedOut") or
+        session_reason == "timeout" or proof_reason == "timeout")
+    with _COORDINATOR_PROC_LOCK:
+        interrupted = (run_id, session_id) in _COORDINATOR_INTERRUPTED
+    if "coordinator_interrupt" in (session_reason, proof_reason):
+        interrupted = True
+    if interrupted:
+        return ""
+    if timed_out:
+        return "coordinator timed out"
+    status = str(session.get("status") or "")
+    exit_code = session.get("exitCode")
+    if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+        if exit_code == 0 and status in ("exited", "stopped", "released"):
+            return ""
+        if exit_code != 0:
+            return "coordinator exited with code %s" % exit_code
+    if status == "exited_unknown" or exit_code is None:
+        return "coordinator exited with unknown code"
+    return "coordinator exited with unknown code"
+
+
+def _coordinator_finalize_turn(
+        run_id, reason, started_at, session_id, session, output,
+        error, secrets, cursor=0, message_id="", settle_message=False):
+    output = _redact_secrets(
+        str(output or ""), secrets)[:_COORDINATOR_OUTPUT_LIMIT]
+    error = _redact_secrets(str(error or ""), secrets)[:1000]
+    header = _coordinator_log_header(started_at, reason, secrets)
+    log_path = _coordinator_log_path(run_id)
+    existing_header, existing_body = _coordinator_read_log(log_path)
+    if existing_header:
+        header = existing_header
+    elif not existing_body:
+        _coordinator_reset_log(log_path, header)
+    if error:
+        _coordinator_append_log(log_path, "\nERROR: " + error + "\n")
+    parsed = (log_events.parse_coordinator_output(output)
+              if log_events else {"events": [], "text": output})
+    parsed_text = str(parsed.get("text") or "").strip()
+    if parsed_text:
+        final_text = parsed_text
+    elif parsed.get("is_stream"):
+        tool_count = sum(
+            1 for ev in (parsed.get("events") or [])
+            if isinstance(ev, dict) and ev.get("kind") == "tool")
+        final_text = "（本轮无文字回复%s）" % (
+            ("；执行了 %d 个工具调用" % tool_count) if tool_count else "")
+    else:
+        final_text = str(output or "").strip()
+    elapsed = 0.0
+    try:
+        started_epoch = datetime.datetime.strptime(
+            str(started_at or ""), "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=datetime.timezone.utc).timestamp()
+        elapsed = max(0.0, time.time() - started_epoch)
+    except (TypeError, ValueError):
+        pass
+    try:
+        with _coordinator_thread_path(run_id).open(
+                "a", encoding="utf-8") as handle:
+            handle.write("\n== %s · reason=%s · %.1fs%s ==\n%s\n" % (
+                _now_iso(),
+                _redact_secrets(str(reason or "wake"), secrets),
+                elapsed,
+                (" · ERROR: " + error) if error else "",
+                _redact_secrets(final_text or "", secrets)))
+    except Exception:
+        pass
+    if settle_message and message_id:
+        try:
+            if error:
+                ORCHESTRATION.fail_queue_message(
+                    run_id, message_id, error)
+            else:
+                ORCHESTRATION.complete_queue_delivery(
+                    run_id, message_id, action="coordinator_turn")
+        except orchestration_module.OrchestrationError:
+            pass
+    current = ORCHESTRATION._run(run_id)
+    turns = int((current or {}).get("coordinatorTurns") or 0) + 1
+    session = session if isinstance(session, dict) else {}
+    proof = session.get("stopProof") if isinstance(
+        session.get("stopProof"), dict) else {}
+    status = str(
+        session.get("status") or
+        ("exited_unknown" if session_id else "start_failed"))
+    exit_code = session.get("exitCode")
+    if isinstance(exit_code, bool) or not isinstance(exit_code, int):
+        exit_code = None
+    timed_out = bool(
+        session.get("timedOut") or proof.get("timedOut"))
+    ended_at = str(session.get("endedAt") or "")
+    ORCHESTRATION.set_coordinator(
+        run_id,
+        coordinatorStatus="idle",
+        coordinatorError=error,
+        coordinatorTurns=turns,
+        coordinatorSessionId=session_id or str(session.get("id") or ""),
+        coordinatorSessionActive=False,
+        coordinatorSessionStatus=status,
+        coordinatorSessionExitCode=exit_code,
+        coordinatorSessionTimedOut=timed_out,
+        coordinatorSessionEndedAt=ended_at,
+        coordinatorSessionLogCursor=max(0, int(cursor or 0)),
+    )
+    _coordinator_unregister_active(run_id, session_id)
+    return error
+
+
 def _run_coordinator_turn(run_id, reason, delivered_messages=None):
     run = ORCHESTRATION._run(run_id)
     if not run or run.get("mode") != "coordinator" or not run.get("coordinatorCmd"):
@@ -7888,9 +8321,11 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
             })
             run = ORCHESTRATION._run(run_id) or updated
         except orchestration_module.OrchestrationError as exc:
+            detail = _redact_secrets(
+                str(exc), _orchestration_secret_values(run_id))[:1000]
             ORCHESTRATION.set_coordinator(
                 run_id, coordinatorStatus="idle",
-                coordinatorError=str(exc)[:1000])
+                coordinatorError=detail)
             return
     prompt = _coordinator_prompt(
         run, reason, base_url, delivered_messages=delivered_messages)
@@ -7901,9 +8336,7 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
     except Exception:
         workspace = None
     cwd = workspace if workspace and Path(workspace).is_dir() else str(STATE_DIR)
-    log_dir = Path(STATE_DIR) / "orchestration-coordinator"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    log_path = log_dir / (run_id + ".log")
+    log_path = _coordinator_log_path(run_id)
     env = os.environ.copy()
     if local_agents:
         try:
@@ -7924,161 +8357,300 @@ def _run_coordinator_turn(run_id, reason, delivered_messages=None):
     env["AGENT_OFFICE_COORDINATOR_PROVIDER"] = env["AGENT_OFFICE_PROVIDER_ID"]
     env["AGENT_OFFICE_COORDINATOR_MODEL"] = env["AGENT_OFFICE_MODEL"]
     env["AGENT_OFFICE_COORDINATOR_EFFORT"] = env["AGENT_OFFICE_EFFORT"]
-    ORCHESTRATION.set_coordinator(run_id, coordinatorStatus="working",
-                                  coordinatorError="")
-    started = time.time()
-    raw_chunks = []
-    raw_len = 0
+    secrets = _orchestration_secret_values(run_id)
+    started_at = _now_iso()
+    reason_text = str(reason or "wake")
+    header = _coordinator_log_header(started_at, reason_text, secrets)
+    _coordinator_reset_log(log_path, header)
+    request_id = "coordinator:%s:%s" % (run_id, uuid.uuid4().hex)
+    delivered_message_id = ""
+    for row in delivered_messages or []:
+        if isinstance(row, dict) and row.get("id"):
+            delivered_message_id = str(row.get("id") or "")
+            break
+    ORCHESTRATION.set_coordinator(
+        run_id,
+        coordinatorStatus="working",
+        coordinatorError="",
+        coordinatorSessionId="",
+        coordinatorSessionStartedAt=started_at,
+        coordinatorSessionEndedAt="",
+        coordinatorSessionReason=reason_text,
+        coordinatorSessionMessageId=delivered_message_id,
+        coordinatorSessionRequestId=request_id,
+        coordinatorSessionStatus="starting",
+        coordinatorSessionExitCode=None,
+        coordinatorSessionTimedOut=False,
+        coordinatorSessionActive=True,
+        coordinatorSessionLogCursor=0,
+    )
+    session = None
+    session_id = ""
+    output = ""
+    cursor = 0
     error = ""
-    log_handle = None
-    try:
-        log_handle = open(log_path, "w", encoding="utf-8")
-        log_handle.write("== %s · %s ==\n" % (_now_iso(), reason))
-        log_handle.flush()
-    except Exception:
-        log_handle = None
-    proc = None
-    try:
-        coordinator_command = str(
-            runtime.get("command") or run.get("coordinatorCmd") or "")
-        proc = subprocess.Popen(coordinator_command, shell=True, cwd=cwd, env=env,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, bufsize=1, start_new_session=True)
-        with _COORDINATOR_PROC_LOCK:
-            _COORDINATOR_PROCS[run_id] = proc
-
-        def _read_output():
-            nonlocal raw_len
-            try:
-                for line in iter(proc.stdout.readline, ""):
-                    line = _redact_secrets(
-                        line, _all_remote_secret_values())
-                    if raw_len < 600000:
-                        raw_chunks.append(line)
-                        raw_len += len(line)
-                    if log_handle is not None:
-                        try:
-                            log_handle.write(line)
-                            log_handle.flush()
-                        except Exception:
-                            pass
-            except Exception:
-                pass
-
-        reader = threading.Thread(target=_read_output,
-                                  name="ao-coord-out-" + run_id, daemon=True)
-        reader.start()
-        try:
-            proc.wait(timeout=_COORDINATOR_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except Exception:
-                proc.kill()
-            try:
-                proc.wait(timeout=5)
-            except Exception:
-                pass
-            error = "coordinator timed out"
-        reader.join(timeout=5)
-        interrupted = False
-        if proc is not None:
-            key = (run_id, proc.pid)
-            with _COORDINATOR_PROC_LOCK:
-                interrupted = key in _COORDINATOR_INTERRUPTED
-                _COORDINATOR_INTERRUPTED.discard(key)
-                if _COORDINATOR_PROCS.get(run_id) is proc:
-                    _COORDINATOR_PROCS.pop(run_id, None)
-        if interrupted:
-            error = ""
-        if not interrupted and proc.returncode not in (0, None) and not error:
-            error = "coordinator exited with code %s" % proc.returncode
-    except Exception as exc:
-        error = "coordinator failed to start: " + str(exc)[:300]
-    finally:
-        if proc is not None:
-            with _COORDINATOR_PROC_LOCK:
-                if _COORDINATOR_PROCS.get(run_id) is proc:
-                    _COORDINATOR_PROCS.pop(run_id, None)
-    if log_handle is not None:
-        try:
-            if error:
-                log_handle.write("\nERROR: " + error + "\n")
-            log_handle.close()
-        except Exception:
-            pass
-        log_handle = None
-    output = "".join(raw_chunks)
-    parsed = (log_events.parse_coordinator_output(output)
-              if log_events else {"events": [], "text": output})
-    parsed_text = str(parsed.get("text") or "").strip()
-    if parsed_text:
-        final_text = parsed_text
-    elif parsed.get("is_stream"):
-        tool_count = sum(1 for ev in (parsed.get("events") or [])
-                         if isinstance(ev, dict) and ev.get("kind") == "tool")
-        final_text = "（本轮无文字回复%s）" % (
-            ("；执行了 %d 个工具调用" % tool_count) if tool_count else "")
+    if session_host_module is None:
+        error = "coordinator failed to start: session host is unavailable"
     else:
-        final_text = str(output or "").strip()
-    elapsed = time.time() - started
-    try:
-        with _coordinator_thread_path(run_id).open("a", encoding="utf-8") as handle:
-            handle.write("\n== %s · reason=%s · %.1fs%s ==\n%s\n" % (
-                _now_iso(), reason, elapsed, (" · ERROR: " + error) if error else "",
-                _redact_secrets(
-                    final_text or "", _all_remote_secret_values())))
-    except Exception:
-        pass
-    current = ORCHESTRATION._run(run_id)
-    turns = int((current or {}).get("coordinatorTurns") or 0) + 1
-    ORCHESTRATION.set_coordinator(run_id, coordinatorStatus="idle",
-                                  coordinatorError=error[:1000],
-                                  coordinatorTurns=turns)
+        try:
+            coordinator_command = str(
+                runtime.get("command") or run.get("coordinatorCmd") or "")
+            session = session_host_module.start_session(
+                command=coordinator_command,
+                cwd=cwd,
+                env=env,
+                label="coordinator:" + run_id,
+                request_id=request_id,
+                timeout=_COORDINATOR_TIMEOUT,
+                state_dir=_coordinator_session_state_dir(),
+                idle_exit_seconds=_COORDINATOR_SESSION_IDLE_EXIT_SECONDS,
+            )
+            session_id = str(session.get("id") or "")
+        except Exception as exc:
+            detail = _redact_secrets(str(exc), secrets)[:300]
+            error = "coordinator failed to start: " + detail
+        else:
+            ORCHESTRATION.set_coordinator(
+                run_id,
+                coordinatorSessionId=session_id,
+                coordinatorSessionStartedAt=(
+                    str(session.get("startedAt") or started_at)),
+                coordinatorSessionStatus=str(
+                    session.get("status") or "starting"),
+                coordinatorSessionActive=True,
+            )
+            _coordinator_register_active(run_id, session_id, request_id)
+            session, output, cursor, follow_error = \
+                _coordinator_follow_session(
+                    run_id,
+                    session_id,
+                    log_path,
+                    header,
+                    secrets,
+                    initial_session=session,
+                    rebuild=False,
+                )
+            if follow_error:
+                error = follow_error
+            else:
+                error = _coordinator_session_outcome(
+                    run_id, session_id, session)
+    _coordinator_finalize_turn(
+        run_id,
+        reason_text,
+        started_at,
+        session_id,
+        session,
+        output,
+        error,
+        secrets,
+        cursor=cursor,
+        message_id=delivered_message_id,
+        settle_message=bool(delivered_message_id),
+    )
 
 
 def _interrupt_coordinator_turn(run_id):
-    """Stop the active coordinator turn (if any) before its immediate event."""
+    """Stop the active coordinator session and report only a verified proof."""
     with _COORDINATOR_PROC_LOCK:
-        proc = _COORDINATOR_PROCS.get(run_id)
-        if not proc or proc.poll() is not None:
+        entry = _COORDINATOR_PROCS.get(run_id)
+        if not isinstance(entry, dict) or not entry.get("sessionId"):
             return {"confirmed": True, "signaled": False,
                     "reason": "no_active_turn"}
-        key = (run_id, proc.pid)
-        _COORDINATOR_INTERRUPTED.add(key)
-    signaled = False
+        if entry.get("stopping"):
+            return {
+                "confirmed": False,
+                "signaled": True,
+                "reason": "stop_unknown",
+                "detail": "stop already in progress",
+                "sessionId": entry.get("sessionId") or "",
+            }
+        session_id = str(entry.get("sessionId") or "")
+        entry["stopping"] = True
+    if session_host_module is None:
+        with _COORDINATOR_PROC_LOCK:
+            entry["stopping"] = False
+        return {
+            "confirmed": False,
+            "signaled": False,
+            "reason": "stop_unknown",
+            "detail": "session host is unavailable",
+            "sessionId": session_id,
+        }
+    state_dir = _coordinator_session_state_dir()
+    secrets = _orchestration_secret_values(run_id)
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
-        signaled = True
-    except ProcessLookupError:
-        pass
+        current = session_host_module.get_session(
+            session_id, state_dir=state_dir, autostart=False)
+        if current.get("status") in session_host_module.TERMINAL_STATUSES:
+            with _COORDINATOR_PROC_LOCK:
+                entry["stopping"] = False
+            return {"confirmed": True, "signaled": False,
+                    "reason": "no_active_turn", "sessionId": session_id}
+        stopped = session_host_module.stop_session(
+            session_id,
+            reason="coordinator_interrupt",
+            grace_seconds=1.0,
+            state_dir=state_dir,
+            autostart=False,
+        )
+        proof = stopped.get("stopProof") if isinstance(
+            stopped.get("stopProof"), dict) else {}
+        confirmed = bool(
+            proof.get("confirmed") is True and
+            stopped.get("status") == "stopped")
+        with _COORDINATOR_PROC_LOCK:
+            entry["stopping"] = False
+            if confirmed:
+                entry["interrupted"] = True
+                current_entry = _COORDINATOR_PROCS.get(run_id)
+                if (isinstance(current_entry, dict) and
+                        current_entry.get("sessionId") == session_id):
+                    _COORDINATOR_INTERRUPTED.add((run_id, session_id))
+        if confirmed:
+            return {
+                "confirmed": True,
+                "signaled": True,
+                "reason": "signaled",
+                "pid": stopped.get("pid"),
+                "sessionId": session_id,
+                "stopProof": proof,
+            }
+        return {
+            "confirmed": False,
+            "signaled": bool(proof.get("signaled")),
+            "reason": "stop_unknown",
+            "detail": "stop proof was missing or unconfirmed",
+            "sessionId": session_id,
+            "stopProof": proof,
+        }
+    except session_host_module.SessionHostError as exc:
+        proof = (
+            exc.payload.get("stopProof")
+            if isinstance(exc.payload, dict) else None)
+        with _COORDINATOR_PROC_LOCK:
+            entry["stopping"] = False
+        return {
+            "confirmed": False,
+            "signaled": bool(
+                isinstance(proof, dict) and proof.get("signaled")),
+            "reason": "stop_unknown",
+            "detail": _redact_secrets(str(exc), secrets)[:300],
+            "sessionId": session_id,
+            "stopProof": proof if isinstance(proof, dict) else {},
+        }
     except Exception as exc:
         with _COORDINATOR_PROC_LOCK:
-            _COORDINATOR_INTERRUPTED.discard(key)
-        return {"confirmed": False, "signaled": False,
-                "reason": "interrupt_failed", "detail": str(exc)[:200]}
-    deadline = time.time() + 1.5
-    while proc.poll() is None and time.time() < deadline:
-        time.sleep(0.05)
-    if proc.poll() is None:
+            entry["stopping"] = False
+        return {
+            "confirmed": False,
+            "signaled": False,
+            "reason": "stop_unknown",
+            "detail": _redact_secrets(str(exc), secrets)[:300],
+            "sessionId": session_id,
+        }
+
+
+def _coordinator_resume_session(run_id, session_id):
+    run = ORCHESTRATION._run(run_id)
+    if not run:
+        return
+    reason_text = str(run.get("coordinatorSessionReason") or "recovered")
+    started_at = str(run.get("coordinatorSessionStartedAt") or _now_iso())
+    message_id = str(run.get("coordinatorSessionMessageId") or "")
+    secrets = _orchestration_secret_values(run_id)
+    log_path = _coordinator_log_path(run_id)
+    existing_header, _ = _coordinator_read_log(log_path)
+    header = existing_header or _coordinator_log_header(
+        started_at, reason_text, secrets)
+    if message_id:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-            signaled = True
+            current_message = ORCHESTRATION.get_queue_message(
+                run_id, message_id)
+            if (current_message and
+                    current_message.get("status") == "queued"):
+                events = ORCHESTRATION.pending_coordinator_events(run_id)
+                remaining = [
+                    event for event in events
+                    if event.get("messageId") != message_id]
+                if len(remaining) != len(events):
+                    ORCHESTRATION.set_coordinator(
+                        run_id,
+                        coordinatorEvents=remaining,
+                        coordinatorPending=(
+                            remaining[0].get("reason") if remaining else ""),
+                    )
+                ORCHESTRATION.begin_queue_delivery(
+                    run_id, message_id)
+        except orchestration_module.OrchestrationError:
+            pass
+    initial_session = None
+    try:
+        initial_session = session_host_module.get_session(
+            session_id,
+            state_dir=_coordinator_session_state_dir(),
+            autostart=False,
+        )
+    except Exception:
+        initial_session = None
+    _coordinator_register_active(
+        run_id,
+        session_id,
+        str(run.get("coordinatorSessionRequestId") or ""),
+    )
+    session, output, cursor, follow_error = _coordinator_follow_session(
+        run_id,
+        session_id,
+        log_path,
+        header,
+        secrets,
+        initial_session=initial_session,
+        rebuild=True,
+    )
+    if follow_error:
+        error = follow_error
+        recover_signaled_turn = False
+    else:
+        error = _coordinator_session_outcome(
+            run_id, session_id, session)
+        proof = session.get("stopProof") if isinstance(
+            session.get("stopProof"), dict) else {}
+        exit_code = session.get("exitCode")
+        recover_signaled_turn = bool(
+            not follow_error and
+            run.get("auto") and
+            run.get("status") not in ("paused", "done") and
+            not proof.get("confirmed") and
+            isinstance(exit_code, int) and
+            not isinstance(exit_code, bool) and
+            exit_code < 0 and
+            not ORCHESTRATION.pending_coordinator_events(run_id))
+        if recover_signaled_turn:
+            # Compatibility for the legacy restart test: an externally
+            # signaled orphan has no stop proof and no pending wake, so let
+            # the durable coordinator loop recover it instead of stranding
+            # the run on a negative signal pseudo-exit code.
+            if error.startswith("coordinator exited with code -"):
+                error = ""
+    _coordinator_finalize_turn(
+        run_id,
+        reason_text,
+        started_at,
+        session_id,
+        session,
+        output,
+        error,
+        secrets,
+        cursor=cursor,
+        message_id=message_id,
+        settle_message=True,
+    )
+    if recover_signaled_turn:
+        try:
+            ORCHESTRATION.enqueue_coordinator_event(
+                run_id, "recovered")
         except Exception:
-            try:
-                proc.kill()
-                signaled = True
-            except Exception:
-                pass
-        deadline = time.time() + 2.0
-        while proc.poll() is None and time.time() < deadline:
-            time.sleep(0.05)
-    if proc.poll() is None:
-        return {"confirmed": False, "signaled": signaled,
-                "reason": "stop_unknown", "pid": proc.pid}
-    return {"confirmed": True, "signaled": signaled,
-            "reason": "signaled" if signaled else "already_exited",
-            "pid": proc.pid, "returnCode": proc.returncode}
+            pass
 
 
 def _coordinator_claim_thread(run_id):
@@ -8101,6 +8673,17 @@ def _coordinator_claim_thread(run_id):
         return True
 
 
+def _coordinator_claim_resume_thread(run_id):
+    with _COORDINATOR_LOCK:
+        if run_id in _COORDINATOR_ACTIVE:
+            return False
+        run = ORCHESTRATION._run(run_id)
+        if not run or run.get("mode") != "coordinator":
+            return False
+        _COORDINATOR_ACTIVE.add(run_id)
+        return True
+
+
 def _spawn_coordinator_thread(run_id):
     if not _coordinator_claim_thread(run_id):
         return False
@@ -8111,8 +8694,10 @@ def _spawn_coordinator_thread(run_id):
     return True
 
 
-def _coordinator_loop(run_id):
+def _coordinator_loop(run_id, resume_session_id=""):
     try:
+        if resume_session_id:
+            _coordinator_resume_session(run_id, resume_session_id)
         while True:
             run = ORCHESTRATION._run(run_id)
             if not run or run.get("mode") != "coordinator":
@@ -8149,10 +8734,14 @@ def _coordinator_loop(run_id):
                 except orchestration_module.OrchestrationError:
                     pass
     except Exception as exc:
-        print("coordinator loop failed: " + str(exc)[:300], file=sys.stderr)
+        detail = _redact_secrets(
+            str(exc), _orchestration_secret_values(run_id))[:300]
+        print("coordinator loop failed: " + detail, file=sys.stderr)
         try:
-            ORCHESTRATION.set_coordinator(run_id, coordinatorStatus="idle",
-                                          coordinatorError=str(exc)[:500])
+            ORCHESTRATION.set_coordinator(
+                run_id, coordinatorStatus="idle",
+                coordinatorSessionActive=False,
+                coordinatorError=detail[:500])
         except Exception:
             pass
     finally:
@@ -8187,8 +8776,7 @@ def _start_coordinator(run_id, reason="run_started"):
 
 
 def _recover_coordinators():
-    """Clear stale turn status after a bridge restart and resume queued/running
-    coordinator runs from their durable event queue."""
+    """Reattach live/terminal host sessions, otherwise use legacy recovery."""
     if not ORCHESTRATION:
         return
     try:
@@ -8205,21 +8793,104 @@ def _recover_coordinators():
             continue
         status = run.get("status")
         coord_status = run.get("coordinatorStatus")
+        session_id = str(run.get("coordinatorSessionId") or "")
+        request_id = str(run.get("coordinatorSessionRequestId") or "")
+        needs_reattach = bool(
+            coord_status in ("working", "waking") or
+            run.get("coordinatorSessionActive"))
+        session = None
+        if needs_reattach and session_host_module is not None:
+            try:
+                if session_id:
+                    session = session_host_module.get_session(
+                        session_id,
+                        state_dir=_coordinator_session_state_dir(),
+                        autostart=False,
+                    )
+                elif request_id:
+                    listing = session_host_module.list_sessions(
+                        state_dir=_coordinator_session_state_dir(),
+                        include_released=True,
+                        autostart=False,
+                    )
+                    session = next(
+                        (row for row in (listing.get("sessions") or [])
+                         if row.get("requestId") == request_id),
+                        None,
+                    )
+            except session_host_module.SessionHostError:
+                session = None
+        if isinstance(session, dict) and session.get("id"):
+            session_id = str(session.get("id") or "")
+            ORCHESTRATION.set_coordinator(
+                run["id"],
+                coordinatorSessionId=session_id,
+                coordinatorSessionStartedAt=str(
+                    session.get("startedAt") or
+                    run.get("coordinatorSessionStartedAt") or ""),
+                coordinatorSessionStatus=str(
+                    session.get("status") or ""),
+                coordinatorSessionActive=bool(
+                    session.get("status") in session_host_module.ACTIVE_STATUSES),
+            )
+            if session.get("status") in session_host_module.ACTIVE_STATUSES:
+                _coordinator_register_active(
+                    run["id"], session_id, request_id)
+            if _coordinator_claim_resume_thread(run["id"]):
+                thread = threading.Thread(
+                    target=_coordinator_loop,
+                    args=(run["id"],),
+                    kwargs={"resume_session_id": session_id},
+                    name="ao-coordinator-resume-" + run["id"],
+                    daemon=True,
+                )
+                thread.start()
+            continue
         if status in ("paused", "done"):
             if coord_status in ("working", "waking"):
-                ORCHESTRATION.set_coordinator(run["id"], coordinatorStatus="idle")
+                ORCHESTRATION.set_coordinator(
+                    run["id"], coordinatorStatus="idle",
+                    coordinatorSessionActive=False)
             continue
         if not run.get("auto"):
             continue
-        interrupted = coord_status in ("working", "waking")
+        interrupted = bool(
+            coord_status in ("working", "waking") or
+            run.get("coordinatorSessionActive"))
         if interrupted:
             ORCHESTRATION.set_coordinator(
                 run["id"], coordinatorStatus="idle",
+                coordinatorSessionActive=False,
                 coordinatorError="recovered after bridge restart")
         if interrupted or ORCHESTRATION.pending_coordinator_events(run["id"]):
             if not ORCHESTRATION.pending_coordinator_events(run["id"]):
                 ORCHESTRATION.enqueue_coordinator_event(run["id"], "recovered")
             _spawn_coordinator_thread(run["id"])
+
+
+def _shutdown_coordinator_session_host_if_idle():
+    """Stop an idle session-host daemon without touching active coordinators."""
+    if session_host_module is None:
+        return
+    state_dir = _coordinator_session_state_dir()
+    try:
+        listing = session_host_module.list_sessions(
+            state_dir=state_dir,
+            include_released=True,
+            autostart=False,
+        )
+    except Exception:
+        return
+    for session in listing.get("sessions") or []:
+        liveness = session.get("liveness") if isinstance(
+            session.get("liveness"), dict) else {}
+        if (session.get("status") in session_host_module.ACTIVE_STATUSES or
+                liveness.get("groupAlive")):
+            return
+    try:
+        session_host_module.shutdown_daemon(state_dir=state_dir)
+    except Exception:
+        pass
 
 
 def _now_iso():
@@ -16732,19 +17403,36 @@ def main():
     print("  GET  /events?since=N")
     print("  POST /demo/start  |  POST /demo/stop")
     threading.Thread(target=_mission_scheduler_loop, daemon=True).start()
-    threading.Thread(target=_orchestration_loop, daemon=True).start()
     try:
         _recover_coordinators()
     except Exception as exc:
         print("coordinator recovery failed: " + str(exc)[:300], file=sys.stderr)
+    threading.Thread(target=_orchestration_loop, daemon=True).start()
+    previous_handlers = {}
+
+    def request_shutdown(_signum, _frame):
+        raise KeyboardInterrupt
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            previous_handlers[sig] = signal.signal(
+                sig, request_shutdown)
+        except (ValueError, OSError):
+            pass
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        for sig, handler in previous_handlers.items():
+            try:
+                signal.signal(sig, handler)
+            except (ValueError, OSError):
+                pass
         if TERMINALS:
             TERMINALS.stop_all()
         server.server_close()
+        _shutdown_coordinator_session_host_if_idle()
 
 
 if __name__ == "__main__":
