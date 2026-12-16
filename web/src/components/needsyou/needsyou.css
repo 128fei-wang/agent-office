@@ -434,6 +434,35 @@
   color: var(--ao-danger);
 }
 
+.ao-needsyou-button.is-retry {
+  border-color: var(--ao-accent-border);
+  background: var(--ao-accent-soft);
+  color: var(--ao-accent);
+}
+
+.ao-needsyou-button.is-retry:hover:not(:disabled) {
+  border-color: var(--ao-accent);
+  background: var(--ao-accent-soft);
+  color: var(--ao-accent-hover);
+}
+
+.ao-needsyou-button.is-stop {
+  border-color: var(--ao-danger-soft);
+  background: var(--ao-danger-soft);
+  color: var(--ao-danger);
+}
+
+.ao-needsyou-button.is-stop:hover:not(:disabled) {
+  border-color: var(--ao-danger);
+  background: var(--ao-danger-soft);
+  color: var(--ao-danger);
+}
+
+.ao-needsyou-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.68;
+}
+
 .ao-needsyou-button.is-danger-solid {
   border-color: transparent;
   background: var(--ao-danger);
@@ -536,6 +565,11 @@
   font-weight: 600;
 }
 
+.ao-needsyou-confirm p.ao-needsyou-confirm-note {
+  color: var(--ao-text-2);
+  font-weight: 500;
+}
+
 .ao-needsyou-confirm-actions {
   display: flex;
   flex-wrap: wrap;
@@ -565,6 +599,19 @@
 .ao-needsyou-feedback.is-success {
   background: var(--ao-success-soft);
   color: var(--ao-success);
+}
+
+.ao-needsyou-action-error {
+  margin: 0;
+  padding: var(--ao-space-2) var(--ao-space-3);
+  border: 1px solid var(--ao-danger-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-danger-soft);
+  color: var(--ao-danger);
+  font-size: var(--ao-text-sm);
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .ao-needsyou-facts {

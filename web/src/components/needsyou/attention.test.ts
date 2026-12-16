@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { Gate, Transcript, Worker } from '../../api/types';
-import { collectAttention, countAttention, findLinkedOpenGate } from './attention';
+import {
+  collectAttention,
+  countAttention,
+  findLinkedOpenGate,
+  isStoppableWaitingWorker
+} from './attention';
 
 function makeGate(overrides: Partial<Gate> = {}): Gate {
   return {
@@ -238,5 +243,75 @@ describe('findLinkedOpenGate and countAttention', () => {
     };
 
     expect(countAttention(items)).toBe(2);
+  });
+});
+
+describe('isStoppableWaitingWorker', () => {
+  it('allows only active local top-level waiting workers', () => {
+    for (const status of [
+      'starting',
+      'running',
+      'waiting',
+      'waiting_human',
+      'waiting_input',
+      'waiting_approval'
+    ]) {
+      expect(
+        isStoppableWaitingWorker(
+          makeWorker({
+            status,
+            observation: { waitingOnHuman: true },
+            environment: 'local',
+            hostId: 'local',
+            transport: 'local'
+          })
+        )
+      ).toBe(true);
+    }
+
+    expect(
+      isStoppableWaitingWorker(
+        makeWorker({
+          status: 'running',
+          observation: { waitingOnHuman: true },
+          codeRunStatus: 'running'
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('rejects terminal, non-waiting, non-active, remote, child and released workers', () => {
+    const base = makeWorker({
+      status: 'running',
+      observation: { waitingOnHuman: true }
+    });
+    const rejected: Worker[] = [
+      { ...base, id: '' },
+      { ...base, observation: { waitingOnHuman: false } },
+      { ...base, status: 'completed' },
+      { ...base, status: 'failed' },
+      { ...base, status: 'stopped' },
+      { ...base, status: 'queued' },
+      { ...base, status: 'unknown' },
+      { ...base, environment: 'remote' },
+      { ...base, hostId: 'worker-host-2' },
+      { ...base, transport: 'relay' },
+      { ...base, remoteHostId: 'host-1' },
+      { ...base, remoteJobId: 'job-1' },
+      { ...base, parentDispatchId: 'parent-1' },
+      { ...base, depth: 1 },
+      { ...base, lineage: { isChild: true } },
+      { ...base, codeRunStatus: 'waiting_approval' },
+      { ...base, codeRunStatus: 'failed' },
+      { ...base, released: true },
+      { ...base, releasedAt: '2026-12-16T10:00:00.000Z' },
+      { ...base, removed: true },
+      { ...base, abandoned: true },
+      { ...base, fenced: true }
+    ];
+
+    for (const worker of rejected) {
+      expect(isStoppableWaitingWorker(worker), JSON.stringify(worker)).toBe(false);
+    }
   });
 });
