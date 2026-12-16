@@ -37,7 +37,7 @@ python3 serve.py 5173
 | `BRIDGE_STATE_DIR`        | bridge 与 `serve.py` 共用的状态目录；`serve.py` 从 `<目录>/browser-session.token` 读取并注入 `window.AGENT_OFFICE_SESSION`。测试只使用临时目录，不触碰真实 `~/.agent-office`。 |
 | `AGENT_OFFICE_BRIDGE_URL` | 注入 `localStorage['agent-office.bridge-url']` 的 bridge 地址，例如 `http://127.0.0.1:8790`；与 bridge 实际监听地址一致即可。                                                  |
 | `CHROME_BIN`              | 可选，指定 Playwright E2E 使用的 Chromium/chrome-headless-shell 可执行文件；未设置时脚本会探测 `$HOME/.local/lib/chrome-headless-shell-*` 与系统 Chromium/Chrome。             |
-| `AO_SKIP_WEB_BUILD=1`     | 可选，真实 bridge E2E 复用已有的 `web/dist`，跳过重复的 `pnpm build`。                                                                                                         |
+| `AO_SKIP_WEB_BUILD=1`     | 可选，真实 bridge 脚本复用已有的 `web/dist`，跳过重复的 `pnpm build`；目录不存在时会明确失败。                                                                                 |
 
 ### 一键检查
 
@@ -45,7 +45,7 @@ python3 serve.py 5173
 bash scripts/check-web.sh
 ```
 
-脚本在 `web/` 下依次执行 `typecheck`、`test`、`lint`、`build`；检测到可用浏览器后继续运行 mock E2E 与真实 bridge E2E。没有 Node/pnpm 或没有浏览器时会打印明确的 `SKIP` 项与本轮所做/未做的摘要，不会把未运行的检查伪装成通过；命令本身失败则返回非 0。
+脚本在 `web/` 下依次执行 `typecheck`、`test`、`lint`、`build`；检测到可用浏览器后按顺序运行 mock E2E、真实 bridge E2E 与真实 bridge 写操作 E2E。三个浏览器脚本串行运行，避免争用 `5173/5174` 与临时状态。没有 Node/pnpm 或没有浏览器时会打印明确的 `SKIP` 项与本轮所做/未做的摘要，不会把未运行的检查伪装成通过；命令本身失败则返回非 0。
 
 ### 浏览器 E2E
 
@@ -55,9 +55,14 @@ pnpm test:e2e
 
 # web/ 下：真实 bridge 可写 E2E
 node tests/e2e/real-bridge.mjs
+
+# web/ 下：真实 bridge 写操作 E2E（队列 / Retry / 邮箱 / 远程配置）
+node tests/e2e/real-bridge-writes.mjs
 ```
 
-真实 bridge E2E 只在临时目录创建 git 仓库与 `BRIDGE_STATE_DIR`，使用随机 bridge 端口、临时 `PATH` 中的假 `claude`/`codex` 与空的临时 providers 文件，不调用外部模型、不读取或输出真实密钥。它实际启动 `python3 bridge.py` 与 `serve.py`，在 Chromium 中验证：
+两个真实 bridge 脚本共用 `tests/e2e/real-bridge-harness.mjs` 的隔离、进程启动/清理、临时仓库、bridge HTTP 等待与浏览器 helper。它们都只在系统临时目录创建 git 仓库、临时 `HOME`、临时 `BRIDGE_STATE_DIR` 与空的临时 providers 文件，使用随机 bridge 端口、随机 session token 和临时 `PATH` 中的假 `claude`/`codex`，不调用外部模型，不读取或输出真实 `~/.agent-office`、真实 providers、真实密钥或真实 bridge。脚本实际启动 `python3 bridge.py` 与 `serve.py`，测试结束统一停止子进程并清理临时状态目录。
+
+`real-bridge.mjs` 验证：
 
 - `/workspace/` 注入 session token、bridge URL 与版本号，页面加载真实运行数据；
 - 通过 UI 新建运行，真实 `POST /orchestration/runs` 返回 201，左侧与顶栏出现该运行；
@@ -66,7 +71,21 @@ node tests/e2e/real-bridge.mjs
 - UI 通过真实 `POST /messages` 发送用户消息，消息进入真实持久化队列并在会话流可见；
 - 刷新页面后运行、已解决 Gate、消息、文件与 diff 仍在。
 
-截图由脚本输出到系统临时目录并打印绝对路径，不写入仓库。真实 bridge E2E 启动的静态入口必须使用 `5173` 或 `5174` 端口，因为现有 `bridge.py` 的浏览器 Origin 白名单只允许这两个端口；两个端口都被占用时脚本会明确报错退出。若找不到 Chromium/chrome-headless-shell，脚本会打印 `SKIP` 原因并以 0 退出。
+`real-bridge-writes.mjs` 在同一隔离模型下额外验证真实写入与可见终态：
+
+- **队列管理**：暂停协调者后经 UI Composer 以“排队”投递消息，保持 `queued`；UI 编辑并保存后校验 `PATCH .../queue/<id>` 200、bridge 中 `text` 更新且 UI 显示新文本；恢复后点“立即发送”校验 `POST .../send-now` 2xx、消息变为 `delivered` 且协调者会话流出现回应；另建 queued 消息，经二次确认取消，校验 `DELETE .../queue/<id>` 200、状态 `cancelled` 且不再提供编辑/立即发送/取消。
+- **Retry / 换模型**：使用内置形态的假 `codex` 命令首次非零退出，使 Worker 与任务进入真实 `failed` 终态；UI 的失败 Worker 卡片出现“重试 / 换模型…”，打开 `RetryDialog`，填写 `newInstruction` 与 `model: gpt-5.1` 并提交；校验 `POST /orchestration/dispatches/<id>/retry` 返回 201，新 dispatch 的 `id` 不同，带 `retryOf`、`handoffId`、`handoffReason: retry`、`newInstruction` 与 `model: gpt-5.1`，同时验证 Handoff 详情和 UI 新 Worker 卡片。空 providers 不影响该 model，后端只校验模型格式并让内置形态命令应用该模型。
+- **邮箱与多 Run**：打开真实 `/mailbox` 并校验未读 >0 与 UI 未读标记；单条“标记为已读”校验 `POST .../mark-read` 200、消息 `read: true`、`unreadCount` 减少、UI 徽标更新；再点“全部标为已读”校验 selector 为 `all`、未读归零且按钮禁用。随后在“多 Run 管理”点击另一 Run，校验真实 `POST .../use` 2xx、`GET /orchestration/runs/current` 返回目标 Run、弹窗关闭且主界面切换，再切回并再次校验当前绑定。
+- **远程配置、配对与设备**：在“Worker 放置”通过 UI 启用配对服务、填写主机名/环境/LAN loopback endpoint 并保存，校验 `POST /remote/config` 200 且 `GET /remote/config` 持久化；在“配对与设备”经 UI 生成一次性配对码，校验 `POST /remote/pairing-codes` 200、配对码/载荷/倒计时可见。测试从设备侧调用真实 `POST /remote/pair/claim` 构造 pending 设备，再经 UI 刷新并完成批准、撤销与拒绝，分别校验真实 `POST /remote/devices/<id>/approve|revoke|reject` 2xx、`GET /remote/devices` 状态变化和 UI 终态。
+- **项目 Setup**：通过 UI 打开“项目 Setup”，校验真实 `GET /projects/<workspaceId>/setups` 200 与空态；再用真实 `POST /projects/<workspaceId>/setups` 写入一条临时 Setup 作为读取前置条件，UI 刷新后校验 GET 200 并显示命令、mode 与启用状态。当前 UI 对该 Tab 仅支持读取，不支持保存 Setup。
+
+测试中所有用户写动作都由真实页面点击触发并监听实际 bridge 响应；只有构造隐藏前置条件时直接调用真实 bridge API，包括创建临时工作区/运行/任务、暂停或恢复协调者、设备侧 `claim`、以及项目 Setup 写入。为稳定验证点击后的处理中态，脚本会在关键请求发出时临时用 Playwright 挂起浏览器网络请求，断言按钮禁用/`aria-busy`/处理中文本后再原样 `continue()` 到真实 bridge；不 mock 或改写任何请求、响应或状态。
+
+当前已观察到一个不阻断写入链路的 UI 行为：邮箱弹窗切换 Run 时，`MailboxModal` 自己调用一次 `useRun`，弹窗关闭后 `App` 又调用 store `selectRun` 再次绑定同一 Run，因此一次切换会发出两次幂等 `POST /orchestration/runs/<id>/use`。脚本验证最终绑定与主界面切换，并在输出中如实记录额外绑定写入数量。
+
+覆盖限制：远程配对 TTL 在 UI 中是固定选项 `select`（60–3600 秒），没有可输入非法值的控件，因此脚本验证倒计时递减，不等待 60 秒到期清除；Retry 的失败态通过 RetryDialog 的非法 Handoff 预算校验覆盖，服务端 400/409 组合由既有组件单测覆盖，不在真实 E2E 中刻意制造持久状态污染。
+
+截图由两个脚本输出到系统临时目录并打印绝对路径，不写入仓库。真实 bridge 脚本启动的静态入口必须使用 `5173` 或 `5174` 端口，因为现有 `bridge.py` 的浏览器 Origin 白名单只允许这两个端口；两个端口都被占用时脚本会明确报错退出。若找不到 Chromium/chrome-headless-shell，脚本会打印 `SKIP` 原因并以 0 退出。沙箱环境中应优先使用 `~/.local/lib/chrome-headless-shell-*`；需要图形化 Chromium 时应按本机沙箱规则提升权限。
 
 ## 目录与所有权（并行开发约定）
 
