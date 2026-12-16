@@ -26,6 +26,7 @@ import { StatusBar } from './components/shell/StatusBar';
 import { useThemeController } from './components/shell/useThemeController';
 import { WorkspaceSidebar } from './components/sidebar/WorkspaceSidebar';
 import { useWorkspaceStore } from './store/workspaceStore';
+import { RunUpdateStream } from './utils/eventStream';
 import { errorMessage } from './utils/format';
 import { hasOpenPollingModal, isRunPollingActive, PollScheduler } from './utils/polling';
 
@@ -151,6 +152,7 @@ export default function App() {
   const modalOpenRef = useRef(modalOpen);
   const runActiveRef = useRef(runActive);
   const schedulerRef = useRef<PollScheduler | null>(null);
+  const runStreamRef = useRef<RunUpdateStream | null>(null);
   const previousModalOpenRef = useRef(modalOpen);
   const previousPollRunRef = useRef({ selectedRunId, runActive });
 
@@ -175,8 +177,13 @@ export default function App() {
 
     const handleVisibilityChange = () => {
       if (typeof document === 'undefined') return;
-      if (document.visibilityState === 'hidden') scheduler.notify();
-      else void scheduler.refreshNow();
+      if (document.visibilityState === 'hidden') {
+        runStreamRef.current?.stop();
+        scheduler.notify();
+      } else {
+        runStreamRef.current?.start();
+        void scheduler.refreshNow();
+      }
     };
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -190,6 +197,31 @@ export default function App() {
       if (schedulerRef.current === scheduler) schedulerRef.current = null;
     };
   }, [refreshAll]);
+
+  useEffect(() => {
+    if (!selectedRunId) {
+      runStreamRef.current?.stop();
+      runStreamRef.current = null;
+      return;
+    }
+
+    const stream = new RunUpdateStream({
+      runId: selectedRunId,
+      onUpdate: () => {
+        void schedulerRef.current?.refreshNow();
+      }
+    });
+    runStreamRef.current = stream;
+
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+      stream.start();
+    }
+
+    return () => {
+      stream.stop();
+      if (runStreamRef.current === stream) runStreamRef.current = null;
+    };
+  }, [selectedRunId]);
 
   useEffect(() => {
     const wasOpen = previousModalOpenRef.current;

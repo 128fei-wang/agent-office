@@ -231,6 +231,7 @@ function installBridgeMocks() {
     diffCalls: [],
     commentPosts: [],
     deleteRunCalls: 0,
+    streamCalls: 0,
     removed: false,
     goal: null,
     checkpointSeq: 0,
@@ -364,6 +365,28 @@ function installBridgeMocks() {
         },
         201
       );
+      return;
+    }
+    if (pathname === '/orchestration/runs/run-e2e/stream' && method === 'GET') {
+      state.streamCalls += 1;
+      await route.fulfill({
+        status: 200,
+        headers: {
+          ...corsHeaders,
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-store'
+        },
+        body: [
+          'id: 1',
+          'event: ready',
+          'data: {"runId":"run-e2e","seq":1}',
+          '',
+          'event: end',
+          'data: {"runId":"run-e2e","reason":"timeout"}',
+          '',
+          ''
+        ].join('\n')
+      });
       return;
     }
     if (pathname === '/orchestration/runs/run-e2e/transcript' && method === 'GET') {
@@ -1502,6 +1525,10 @@ async function runChecks(page, baseUrl, state, artifactDir) {
       scrollWidth: globalThis.document.documentElement.scrollWidth
     }));
     assert.ok(documentMetrics.scrollWidth <= documentMetrics.innerWidth + 1);
+  });
+
+  await check('Run 事件流已接入 mock 路由', async () => {
+    assert.ok(state.streamCalls >= 1, '未观察到 /orchestration/runs/run-e2e/stream 请求');
   });
 
   await check('控制台无未捕获错误', async () => {
