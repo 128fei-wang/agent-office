@@ -236,6 +236,16 @@ function installBridgeMocks() {
     goal: null,
     checkpointSeq: 0,
     checkpoints: [],
+    multiRepoScanCalls: 0,
+    multiRepoProjectCreates: [],
+    multiRepoFolderCreates: [],
+    multiRepoCommitCalls: [],
+    multiRepoReleaseCalls: [],
+    multiRepoDeleteCalls: 0,
+    multiRepoProjects: [],
+    multiRepoTasks: [],
+    multiRepoCommitted: false,
+    multiRepoReleased: false,
     codeRun: {
       id: 'cr-e2e',
       branch: worker.branch,
@@ -279,6 +289,88 @@ function installBridgeMocks() {
     } catch {
       return {};
     }
+  }
+
+  const multiRepoScanMembers = [
+    {
+      name: 'service-a',
+      path: '/workspace-parent/service-a',
+      kind: 'git',
+      baseBranch: 'main',
+      remote: 'origin'
+    },
+    {
+      name: 'service-b',
+      path: '/workspace-parent/service-b',
+      kind: 'git',
+      baseBranch: 'develop',
+      remote: ''
+    },
+    {
+      name: 'shared-docs',
+      path: '/workspace-parent/shared-docs',
+      kind: 'dir',
+      baseBranch: '',
+      remote: ''
+    }
+  ];
+
+  function multiRepoDelay(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function multiRepoFolderView(folder) {
+    if (!state.multiRepoReleased) return { ...folder };
+    return {
+      ...folder,
+      status: 'released',
+      releasedAt: '2026-12-16T10:20:00Z',
+      updatedAt: '2026-12-16T10:20:00Z'
+    };
+  }
+
+  function multiRepoInspect(folder) {
+    const released = state.multiRepoReleased;
+    return {
+      taskFolderId: folder.id,
+      branch: folder.branch,
+      path: folder.path,
+      clean: !released && state.multiRepoCommitted,
+      members: folder.members.map((member) => {
+        if (member.kind === 'dir') {
+          return {
+            name: member.name,
+            kind: 'dir',
+            path: `${folder.path}/${member.name}`,
+            branch: '',
+            baseBranch: '',
+            baseCommit: '',
+            exists: !released,
+            dirty: false,
+            dirtyFiles: [],
+            status: released ? 'missing' : 'linked'
+          };
+        }
+        return {
+          name: member.name,
+          kind: 'git',
+          path: `${folder.path}/${member.name}`,
+          branch: folder.branch,
+          baseBranch: member.baseBranch,
+          baseCommit: '0123456789abcdef0123456789abcdef01234567',
+          exists: !released,
+          head: state.multiRepoCommitted ? 'def5678' : 'abc1234',
+          dirty: !released && !state.multiRepoCommitted && member.name === 'service-a',
+          dirtyFiles:
+            !released && !state.multiRepoCommitted && member.name === 'service-a'
+              ? ['README.md']
+              : [],
+          ahead: 2,
+          diffStat: 'README.md | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)',
+          status: released ? 'missing' : 'worktree'
+        };
+      })
+    };
   }
 
   function currentTranscript() {
@@ -602,6 +694,235 @@ function installBridgeMocks() {
             ]
           }
         }
+      });
+      return;
+    }
+    if (pathname === '/multi-repo/projects' && method === 'GET') {
+      await multiRepoDelay(320);
+      await fulfillJson(route, {
+        projects: state.multiRepoProjects.map((project) => ({
+          ...project,
+          members: project.members.map((member) => ({ ...member }))
+        }))
+      });
+      return;
+    }
+    if (pathname === '/multi-repo/scan' && method === 'POST') {
+      state.multiRepoScanCalls += 1;
+      const body = readBody(request);
+      await multiRepoDelay(300);
+      const root = typeof body.root === 'string' ? body.root : '';
+      if (!root.startsWith('/')) {
+        await fulfillJson(route, { error: 'root must be an absolute path', code: 'bad_path' }, 400);
+        return;
+      }
+      await fulfillJson(route, {
+        root,
+        members: multiRepoScanMembers.map((member) => ({
+          ...member,
+          path: `${root}/${member.name}`
+        }))
+      });
+      return;
+    }
+    if (pathname === '/multi-repo/projects' && method === 'POST') {
+      const body = readBody(request);
+      state.multiRepoProjectCreates.push(body);
+      await multiRepoDelay(300);
+      const root = String(body.root || '');
+      const members = Array.isArray(body.members)
+        ? body.members.map((member) => ({
+            name: String(member.name || ''),
+            path: `${root}/${String(member.name || '')}`,
+            kind: member.kind === 'git' ? 'git' : 'dir',
+            baseBranch: member.kind === 'git' ? String(member.baseBranch || '') : '',
+            remote: member.kind === 'git' ? String(member.remote || '') : ''
+          }))
+        : [];
+      const project = {
+        id: 'mp-e2e-1',
+        name: String(body.name || root.split('/').filter(Boolean).pop() || 'workspace-parent'),
+        root,
+        members,
+        createdAt: '2026-12-16T10:00:00Z',
+        updatedAt: '2026-12-16T10:00:00Z',
+        activeTaskFolderCount: 0
+      };
+      state.multiRepoProjects = [project];
+      await fulfillJson(route, { project }, 201);
+      return;
+    }
+    const projectTaskFoldersMatch = pathname.match(
+      /^\/multi-repo\/projects\/([^/]+)\/task-folders$/
+    );
+    if (projectTaskFoldersMatch && method === 'GET') {
+      const projectId = decodeURIComponent(projectTaskFoldersMatch[1]);
+      await multiRepoDelay(280);
+      await fulfillJson(route, {
+        taskFolders: state.multiRepoTasks
+          .filter((folder) => folder.projectId === projectId)
+          .map(multiRepoFolderView)
+      });
+      return;
+    }
+    if (projectTaskFoldersMatch && method === 'POST') {
+      const projectId = decodeURIComponent(projectTaskFoldersMatch[1]);
+      const body = readBody(request);
+      state.multiRepoFolderCreates.push({ projectId, ...body });
+      await multiRepoDelay(320);
+      const project = state.multiRepoProjects.find((row) => row.id === projectId);
+      if (!project) {
+        await fulfillJson(route, { error: 'project not found', code: 'not_found' }, 404);
+        return;
+      }
+      const branch = String(body.branch || '');
+      const taskFolder = {
+        id: 'tf-e2e-1',
+        projectId,
+        branch,
+        path: '/state/multi/mp-e2e-1/tf-e2e-1',
+        workspaceId: 'ws-multi-e2e',
+        status: 'active',
+        createdAt: '2026-12-16T10:05:00Z',
+        updatedAt: '2026-12-16T10:05:00Z',
+        releasedAt: '',
+        members: project.members.map((member) => ({
+          name: member.name,
+          kind: member.kind,
+          sourcePath: member.path,
+          path: `/state/multi/mp-e2e-1/tf-e2e-1/${member.name}`,
+          branch: member.kind === 'git' ? branch : '',
+          baseBranch: member.baseBranch,
+          baseCommit: member.kind === 'git' ? '0123456789abcdef0123456789abcdef01234567' : '',
+          remote: member.remote
+        }))
+      };
+      state.multiRepoTasks.push(taskFolder);
+      project.activeTaskFolderCount = 1;
+      await fulfillJson(
+        route,
+        {
+          taskFolder,
+          workspace: {
+            id: 'ws-multi-e2e',
+            name: `${project.name} · ${branch}`,
+            path: taskFolder.path,
+            projectMode: 'folder'
+          }
+        },
+        201
+      );
+      return;
+    }
+    const projectDeleteMatch = pathname.match(/^\/multi-repo\/projects\/([^/]+)$/);
+    if (projectDeleteMatch && method === 'DELETE') {
+      state.multiRepoDeleteCalls += 1;
+      const projectId = decodeURIComponent(projectDeleteMatch[1]);
+      await multiRepoDelay(320);
+      const index = state.multiRepoProjects.findIndex((row) => row.id === projectId);
+      if (index < 0) {
+        await fulfillJson(route, { error: 'project not found', code: 'not_found' }, 404);
+        return;
+      }
+      const hasActive = state.multiRepoTasks.some(
+        (folder) => folder.projectId === projectId && !state.multiRepoReleased
+      );
+      if (hasActive) {
+        await fulfillJson(
+          route,
+          {
+            error: 'project still has active Task Folders',
+            code: 'project_has_active_task_folders'
+          },
+          409
+        );
+        return;
+      }
+      const [project] = state.multiRepoProjects.splice(index, 1);
+      state.multiRepoTasks = state.multiRepoTasks.filter(
+        (folder) => folder.projectId !== projectId
+      );
+      await fulfillJson(route, { ok: true, project });
+      return;
+    }
+    const taskFolderMatch = pathname.match(/^\/multi-repo\/task-folders\/([^/]+)$/);
+    if (taskFolderMatch && method === 'GET') {
+      const folderId = decodeURIComponent(taskFolderMatch[1]);
+      await multiRepoDelay(280);
+      const folder = state.multiRepoTasks.find((row) => row.id === folderId);
+      if (!folder) {
+        await fulfillJson(route, { error: 'Task Folder not found', code: 'not_found' }, 404);
+        return;
+      }
+      const view = multiRepoFolderView(folder);
+      await fulfillJson(route, { taskFolder: view, inspect: multiRepoInspect(view) });
+      return;
+    }
+    const taskFolderCommitMatch = pathname.match(/^\/multi-repo\/task-folders\/([^/]+)\/commit$/);
+    if (taskFolderCommitMatch && method === 'POST') {
+      const folderId = decodeURIComponent(taskFolderCommitMatch[1]);
+      const body = readBody(request);
+      state.multiRepoCommitCalls.push({ folderId, ...body });
+      await multiRepoDelay(320);
+      const folder = state.multiRepoTasks.find((row) => row.id === folderId);
+      if (!folder) {
+        await fulfillJson(route, { error: 'Task Folder not found', code: 'not_found' }, 404);
+        return;
+      }
+      if (body.confirm !== true) {
+        await fulfillJson(
+          route,
+          { error: 'explicit confirmation is required', code: 'confirmation_required' },
+          409
+        );
+        return;
+      }
+      state.multiRepoCommitted = true;
+      const view = multiRepoFolderView(folder);
+      await fulfillJson(route, {
+        taskFolder: view,
+        results: folder.members.map((member) =>
+          member.kind === 'dir'
+            ? { name: member.name, kind: 'dir', committed: false, skipped: 'non_git' }
+            : member.name === 'service-a'
+              ? {
+                  name: member.name,
+                  kind: 'git',
+                  committed: true,
+                  sha: '1111111111111111111111111111111111111111'
+                }
+              : { name: member.name, kind: 'git', committed: false, skipped: 'clean' }
+        ),
+        inspect: multiRepoInspect(view)
+      });
+      return;
+    }
+    const taskFolderReleaseMatch = pathname.match(/^\/multi-repo\/task-folders\/([^/]+)\/release$/);
+    if (taskFolderReleaseMatch && method === 'POST') {
+      const folderId = decodeURIComponent(taskFolderReleaseMatch[1]);
+      const body = readBody(request);
+      state.multiRepoReleaseCalls.push({ folderId, ...body });
+      await multiRepoDelay(320);
+      const folder = state.multiRepoTasks.find((row) => row.id === folderId);
+      if (!folder) {
+        await fulfillJson(route, { error: 'Task Folder not found', code: 'not_found' }, 404);
+        return;
+      }
+      if (body.confirm !== true) {
+        await fulfillJson(
+          route,
+          { error: 'explicit confirmation is required', code: 'confirmation_required' },
+          409
+        );
+        return;
+      }
+      state.multiRepoReleased = true;
+      const project = state.multiRepoProjects.find((row) => row.id === folder.projectId);
+      if (project) project.activeTaskFolderCount = 0;
+      await fulfillJson(route, {
+        taskFolder: multiRepoFolderView(folder),
+        released: true,
+        residual: false
       });
       return;
     }
@@ -1053,6 +1374,8 @@ async function runChecks(page, baseUrl, state, artifactDir) {
   const createPrScreenshot = path.join(artifactDir, 'create-pr-success.png');
   const mobileCreatePrScreenshot = path.join(artifactDir, 'create-pr-mobile-390.png');
   const removeRunScreenshot = path.join(artifactDir, 'remove-run-dialog-390.png');
+  const multiRepoDesktopScreenshot = path.join(artifactDir, 'multi-repo-desktop-1440.png');
+  const multiRepoMobileScreenshot = path.join(artifactDir, 'multi-repo-modal-390.png');
 
   await check('Inspector 文件树与预览', async () => {
     const inspector = page.getByTestId('inspector');
@@ -1573,6 +1896,290 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     });
   });
 
+  await check('多仓 Task Folder 弹窗真实交互闭环', async () => {
+    const header = page.getByTestId('workspace-header');
+    await header.getByRole('button', { name: '更多操作' }).click();
+    const menu = page.getByRole('menu', { name: '更多操作' });
+    const multiRepoItem = menu.getByTestId('open-multi-repo');
+    await multiRepoItem.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal((await multiRepoItem.textContent())?.trim(), '多仓 Task Folder…');
+    await multiRepoItem.click();
+
+    const modal = page.getByTestId('multi-repo-modal');
+    await modal.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await modal.getByRole('heading', { name: '多仓 Task Folder' }).isVisible(), true);
+    assert.equal(await modal.getAttribute('aria-modal'), 'true');
+    await modal
+      .getByTestId('multi-repo-projects-loading')
+      .waitFor({ state: 'visible', timeout: 2000 });
+    await modal
+      .getByTestId('multi-repo-projects-empty')
+      .waitFor({ state: 'visible', timeout: 5000 });
+
+    await modal.getByTestId('multi-repo-scan').click();
+    const scanError = modal.getByTestId('multi-repo-scan-error');
+    await scanError.waitFor({ state: 'visible', timeout: 2000 });
+    assert.match((await scanError.textContent()) || '', /请输入多仓父目录绝对路径/);
+
+    await modal.getByTestId('multi-repo-root-input').fill('/workspace-parent');
+    await modal.getByTestId('multi-repo-scan').click();
+    const scanBusy = modal.getByRole('button', { name: '扫描中…', exact: true });
+    await scanBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await scanBusy.isDisabled(), true);
+    assert.equal(await scanBusy.getAttribute('aria-busy'), 'true');
+
+    const memberOptions = modal.getByTestId('multi-repo-member-option');
+    await memberOptions.first().waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await memberOptions.count(), 3);
+    const optionA = modal.locator(
+      '[data-testid="multi-repo-member-option"][data-member-name="service-a"]'
+    );
+    const optionB = modal.locator(
+      '[data-testid="multi-repo-member-option"][data-member-name="service-b"]'
+    );
+    const optionDir = modal.locator(
+      '[data-testid="multi-repo-member-option"][data-member-name="shared-docs"]'
+    );
+    assert.equal(await optionA.getByRole('checkbox').isChecked(), true);
+    assert.equal(await optionB.getByRole('checkbox').isChecked(), true);
+    assert.equal(await optionDir.getByRole('checkbox').isChecked(), false);
+    assert.equal(
+      await optionA.getByTestId('multi-repo-base-branch-service-a').inputValue(),
+      'main'
+    );
+    await optionB.getByRole('checkbox').uncheck();
+    await optionDir.getByRole('checkbox').check();
+    await modal.getByTestId('multi-repo-project-name').fill('e2e-multi');
+
+    await modal.getByTestId('multi-repo-create-project').click();
+    const createProjectBusy = modal.getByRole('button', {
+      name: '创建中…',
+      exact: true
+    });
+    await createProjectBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await createProjectBusy.isDisabled(), true);
+    assert.equal(await createProjectBusy.getAttribute('aria-busy'), 'true');
+
+    const projectItem = modal.getByTestId('multi-repo-project-item');
+    await projectItem.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await projectItem.getAttribute('data-project-id'), 'mp-e2e-1');
+    assert.match((await projectItem.getAttribute('class')) || '', /is-active/);
+    assert.equal(await modal.getByTestId('multi-repo-member-option').count(), 0);
+    assert.equal(state.multiRepoProjectCreates.length, 1);
+    assert.deepEqual(
+      state.multiRepoProjectCreates[0].members.map((member) => member.name),
+      ['service-a', 'shared-docs']
+    );
+    const directoryPayload = state.multiRepoProjectCreates[0].members.find(
+      (member) => member.name === 'shared-docs'
+    );
+    assert.equal('baseBranch' in directoryPayload, false);
+    assert.equal('remote' in directoryPayload, false);
+
+    await modal
+      .getByTestId('multi-repo-task-folders-empty')
+      .waitFor({ state: 'visible', timeout: 5000 });
+    await modal.getByTestId('multi-repo-create-folder').click();
+    const folderError = modal.getByTestId('multi-repo-folder-error');
+    await folderError.waitFor({ state: 'visible', timeout: 2000 });
+    assert.match((await folderError.textContent()) || '', /请输入分支名/);
+
+    await modal.getByTestId('multi-repo-branch-input').fill('feature/e2e-multi');
+    await modal.getByTestId('multi-repo-create-folder').click();
+    const createFolderBusy = modal.getByRole('button', {
+      name: '创建中…',
+      exact: true
+    });
+    await createFolderBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await createFolderBusy.isDisabled(), true);
+    assert.equal(await createFolderBusy.getAttribute('aria-busy'), 'true');
+
+    const folderSuccess = modal.getByTestId('multi-repo-folder-success');
+    await folderSuccess.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await folderSuccess.getAttribute('data-workspace-id'), 'ws-multi-e2e');
+    assert.match(
+      (await folderSuccess.textContent()) || '',
+      /已注册为文件夹项目：e2e-multi · feature\/e2e-multi，可在新建运行中选择/
+    );
+    const folderItem = modal.getByTestId('multi-repo-task-folder-item');
+    await folderItem.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await folderItem.getAttribute('data-folder-id'), 'tf-e2e-1');
+    assert.match((await folderItem.getAttribute('class')) || '', /is-active/);
+
+    const memberA = modal.locator(
+      '[data-testid="multi-repo-inspect-member"][data-member-name="service-a"]'
+    );
+    await memberA.waitFor({ state: 'visible', timeout: 10_000 });
+    assert.match((await memberA.textContent()) || '', /有未提交改动 1/);
+    assert.match((await memberA.textContent()) || '', /领先 2 个提交/);
+    assert.match((await memberA.textContent()) || '', /README\.md/);
+
+    const commitButton = modal.getByTestId('multi-repo-commit');
+    await commitButton.click();
+    const commitPanel = modal.getByTestId('multi-repo-commit-panel');
+    await commitPanel.waitFor({ state: 'visible', timeout: 5000 });
+    const commitMessage = modal.getByTestId('multi-repo-commit-message');
+    assert.equal(await commitMessage.inputValue(), 'Multi-repo task: feature/e2e-multi');
+    await modal.getByTestId('multi-repo-commit-cancel').click();
+    await commitPanel.waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(state.multiRepoCommitCalls.length, 0);
+
+    await commitButton.click();
+    await commitMessage.fill('');
+    await modal.getByTestId('multi-repo-commit-confirm').click();
+    await modal
+      .getByTestId('multi-repo-commit-message-error')
+      .waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(state.multiRepoCommitCalls.length, 0);
+    await commitMessage.fill('E2E 多仓提交');
+    await modal.getByTestId('multi-repo-commit-confirm').click();
+    const commitBusy = modal.getByRole('button', { name: '提交中…', exact: true });
+    await commitBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await commitBusy.isDisabled(), true);
+    assert.equal(await commitBusy.getAttribute('aria-busy'), 'true');
+
+    const commitResult = modal.getByTestId('multi-repo-commit-result');
+    await commitResult.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await commitResult.textContent()) || '', /已提交 1111111/);
+    assert.match((await commitResult.textContent()) || '', /已跳过：非 Git/);
+    assert.deepEqual(state.multiRepoCommitCalls[0], {
+      folderId: 'tf-e2e-1',
+      message: 'E2E 多仓提交',
+      confirm: true
+    });
+    await page.waitForFunction(
+      () => {
+        const member = globalThis.document.querySelector(
+          '[data-testid="multi-repo-inspect-member"][data-member-name="service-a"]'
+        );
+        return Boolean(member?.textContent?.includes('干净'));
+      },
+      undefined,
+      { timeout: 5000 }
+    );
+    await page.waitForFunction(
+      () => {
+        const refresh = globalThis.document.querySelector('[data-testid="multi-repo-refresh"]');
+        return Boolean(refresh && refresh.getAttribute('aria-busy') !== 'true');
+      },
+      undefined,
+      { timeout: 5000 }
+    );
+
+    await modal.locator('.ao-multi-body').evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    const mobileMetrics = await modal.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        viewportWidth: globalThis.window.innerWidth,
+        left: rect.left,
+        right: rect.right,
+        clientWidth: element.clientWidth,
+        scrollWidth: element.scrollWidth,
+        documentScrollWidth: globalThis.document.documentElement.scrollWidth
+      };
+    });
+    assert.ok(
+      mobileMetrics.left >= -1 && mobileMetrics.right <= mobileMetrics.viewportWidth + 1,
+      `390px 多仓弹窗超出视口：${JSON.stringify(mobileMetrics)}`
+    );
+    assert.ok(
+      mobileMetrics.scrollWidth <= mobileMetrics.clientWidth + 1 &&
+        mobileMetrics.documentScrollWidth <= mobileMetrics.viewportWidth + 1,
+      `390px 多仓弹窗横向溢出：${JSON.stringify(mobileMetrics)}`
+    );
+    await page.screenshot({ path: multiRepoMobileScreenshot, fullPage: false });
+
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.evaluate(async () => {
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+    });
+    const desktopMetrics = await modal.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        viewportWidth: globalThis.window.innerWidth,
+        left: rect.left,
+        right: rect.right,
+        clientWidth: element.clientWidth,
+        scrollWidth: element.scrollWidth
+      };
+    });
+    assert.ok(
+      desktopMetrics.left >= -1 && desktopMetrics.right <= desktopMetrics.viewportWidth + 1,
+      `1440px 多仓弹窗超出视口：${JSON.stringify(desktopMetrics)}`
+    );
+    assert.ok(
+      desktopMetrics.scrollWidth <= desktopMetrics.clientWidth + 1,
+      `1440px 多仓弹窗横向溢出：${JSON.stringify(desktopMetrics)}`
+    );
+    await page.screenshot({ path: multiRepoDesktopScreenshot, fullPage: false });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(async () => {
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+    });
+
+    await modal.getByTestId('multi-repo-release').click();
+    const releasePanel = modal.getByTestId('multi-repo-release-panel');
+    await releasePanel.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await modal.getByTestId('multi-repo-release-force').isChecked(), false);
+    await modal.getByTestId('multi-repo-release-cancel').click();
+    await releasePanel.waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(state.multiRepoReleaseCalls.length, 0);
+
+    await modal.getByTestId('multi-repo-release').click();
+    await modal.getByTestId('multi-repo-release-confirm').click();
+    const releaseBusy = modal.getByRole('button', { name: '释放中…', exact: true });
+    await releaseBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await releaseBusy.isDisabled(), true);
+    assert.equal(await releaseBusy.getAttribute('aria-busy'), 'true');
+    const releaseSuccess = modal.getByTestId('multi-repo-release-success');
+    await releaseSuccess.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await releaseSuccess.textContent()) || '', /已释放 Task Folder，分支已保留/);
+    assert.equal(await modal.getByTestId('multi-repo-commit').isDisabled(), true);
+    assert.equal(await modal.getByTestId('multi-repo-release').isDisabled(), true);
+    await modal
+      .getByTestId('multi-repo-released-hint')
+      .waitFor({ state: 'visible', timeout: 5000 });
+    assert.deepEqual(state.multiRepoReleaseCalls[0], {
+      folderId: 'tf-e2e-1',
+      confirm: true
+    });
+
+    await modal.getByTestId('multi-repo-delete-project').click();
+    const deletePanel = modal.getByTestId('multi-repo-delete-panel');
+    await deletePanel.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await deletePanel.textContent()) || '', /不会删除任何源目录、磁盘文件/);
+    await modal.getByTestId('multi-repo-delete-cancel').click();
+    await deletePanel.waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(state.multiRepoDeleteCalls, 0);
+
+    const projectsRefresh = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.request().method() === 'GET' && url.pathname === '/multi-repo/projects';
+    });
+    await modal.getByTestId('multi-repo-delete-project').click();
+    await modal.getByTestId('multi-repo-delete-confirm').click();
+    const deleteBusy = modal.getByRole('button', { name: '删除中…', exact: true });
+    await deleteBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await deleteBusy.isDisabled(), true);
+    assert.equal(await deleteBusy.getAttribute('aria-busy'), 'true');
+    const deletedNotice = modal.getByTestId('multi-repo-project-deleted');
+    await deletedNotice.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await deletedNotice.textContent()) || '', /不会删除磁盘文件/);
+    await projectsRefresh;
+    await modal
+      .getByTestId('multi-repo-projects-empty')
+      .waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(state.multiRepoDeleteCalls, 1);
+    assert.equal(state.multiRepoProjects.length, 0);
+
+    await modal.getByTestId('multi-repo-close').click();
+    await modal.waitFor({ state: 'hidden', timeout: 5000 });
+  });
+
   await check('移除当前运行弹窗、处理中态与空列表收敛', async () => {
     const closeInspector = page
       .getByTestId('inspector-slot')
@@ -1685,7 +2292,9 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     mobileScreenshot,
     createPrScreenshot,
     mobileCreatePrScreenshot,
-    removeRunScreenshot
+    removeRunScreenshot,
+    multiRepoDesktopScreenshot,
+    multiRepoMobileScreenshot
   };
 }
 
@@ -1733,6 +2342,8 @@ async function main() {
     globalThis.console.log(`创建 PR 截图：${result.createPrScreenshot}`);
     globalThis.console.log(`移动创建 PR 截图：${result.mobileCreatePrScreenshot}`);
     globalThis.console.log(`移除运行弹窗截图：${result.removeRunScreenshot}`);
+    globalThis.console.log(`多仓弹窗桌面截图：${result.multiRepoDesktopScreenshot}`);
+    globalThis.console.log(`多仓弹窗移动截图：${result.multiRepoMobileScreenshot}`);
   } catch (error) {
     globalThis.console.error(
       `E2E 启动或断言失败：${error instanceof Error ? error.stack : String(error)}`

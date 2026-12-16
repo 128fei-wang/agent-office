@@ -14,6 +14,7 @@ import { HealthPanel } from './components/health/HealthPanel';
 import { normalizeHealthReport, type HealthReport } from './components/health/healthUtils';
 import { Inspector } from './components/inspector/Inspector';
 import { MailboxModal } from './components/mailbox/MailboxModal';
+import { MultiRepoModal } from './components/multirepo/MultiRepoModal';
 import { NewRunModal } from './components/newrun/NewRunModal';
 import { collectAttention, countAttention } from './components/needsyou/attention';
 import { NeedsYouInbox } from './components/needsyou/NeedsYouInbox';
@@ -107,6 +108,7 @@ export default function App() {
   const [newRunOpen, setNewRunOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
+  const [multiRepoOpen, setMultiRepoOpen] = useState(false);
   const [mailboxOpen, setMailboxOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [needsYouOpen, setNeedsYouOpen] = useState(false);
@@ -142,6 +144,7 @@ export default function App() {
   const modalOpen =
     removeRunOpen ||
     healthOpen ||
+    multiRepoOpen ||
     hasOpenPollingModal({
       newRunOpen,
       remoteOpen,
@@ -346,6 +349,13 @@ export default function App() {
       run: () => setRemoteOpen(true)
     },
     {
+      id: 'multi-repo',
+      label: '多仓 Task Folder',
+      keywords: ['multi', 'repo', 'task', 'folder', '工作区'],
+      group: '操作',
+      run: () => setMultiRepoOpen(true)
+    },
+    {
       id: 'health',
       label: '系统健康',
       keywords: ['health', 'diagnose', 'system', '数据', '数据源'],
@@ -460,6 +470,7 @@ export default function App() {
           onOpenNeedsYou={() => setNeedsYouOpen(true)}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onOpenHealth={openHealth}
+          onOpenMultiRepo={() => setMultiRepoOpen(true)}
           onRemoveRun={selectedRun ? openRemoveRun : undefined}
           needsYouCount={needsYouCount}
           unreadCount={unreadCount}
@@ -543,6 +554,7 @@ export default function App() {
         workspaces={workspaces}
         onClose={() => setRemoteOpen(false)}
       />
+      <MultiRepoModal open={multiRepoOpen} onClose={() => setMultiRepoOpen(false)} />
       <MailboxModal
         open={mailboxOpen}
         runs={runs}

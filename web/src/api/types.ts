@@ -461,3 +461,157 @@ export interface CreatePrResult {
   output?: string;
   [key: string]: unknown;
 }
+
+export type MultiRepoMemberKind = 'git' | 'dir';
+
+export interface MultiRepoMember {
+  name: string;
+  path: string;
+  kind: MultiRepoMemberKind;
+  baseBranch: string;
+  remote: string;
+}
+
+export interface ScanResult {
+  root: string;
+  members: MultiRepoMember[];
+}
+
+export interface MultiRepoProject {
+  id: string;
+  name: string;
+  root: string;
+  members: MultiRepoMember[];
+  createdAt: string;
+  updatedAt: string;
+  activeTaskFolderCount: number;
+}
+
+export interface CreateMultiRepoMemberBody {
+  name: string;
+  kind?: MultiRepoMemberKind;
+  baseBranch?: string;
+  remote?: string;
+}
+
+export interface CreateMultiRepoProjectBody {
+  root: string;
+  name?: string;
+  members: CreateMultiRepoMemberBody[];
+}
+
+export interface MultiRepoProjectResponse {
+  project: MultiRepoProject;
+}
+
+export interface MultiRepoProjectsResponse {
+  projects: MultiRepoProject[];
+}
+
+export interface DeleteMultiRepoProjectResponse {
+  ok: boolean;
+  project?: MultiRepoProject;
+}
+
+export interface TaskFolderMember extends MultiRepoMember {
+  sourcePath: string;
+  branch: string;
+  baseCommit: string;
+}
+
+export type TaskFolderStatus = 'active' | 'released';
+
+export interface TaskFolderSummary {
+  id: string;
+  projectId: string;
+  branch: string;
+  path: string;
+  workspaceId: string;
+  status: TaskFolderStatus | string;
+  createdAt: string;
+  updatedAt: string;
+  releasedAt: string;
+  members: TaskFolderMember[];
+  lastCommitAt?: string;
+  lastCommitMessage?: string;
+}
+
+export interface TaskFolderListResponse {
+  taskFolders: TaskFolderSummary[];
+}
+
+export interface TaskFolderWorkspace extends Workspace {
+  projectMode?: string;
+}
+
+export interface CreateMultiRepoTaskFolderBody {
+  branch: string;
+  name?: string;
+}
+
+export interface CreateTaskFolderResult {
+  taskFolder: TaskFolderSummary;
+  workspace: TaskFolderWorkspace;
+}
+
+export interface TaskFolderInspectMember {
+  name: string;
+  kind: MultiRepoMemberKind;
+  path: string;
+  branch: string;
+  baseBranch: string;
+  baseCommit: string;
+  exists: boolean;
+  head?: string;
+  dirty: boolean;
+  dirtyFiles: string[];
+  ahead?: number;
+  diffStat?: string;
+  status: 'worktree' | 'linked' | 'missing' | string;
+}
+
+export interface TaskFolderInspect {
+  taskFolderId: string;
+  branch: string;
+  path: string;
+  clean: boolean;
+  members: TaskFolderInspectMember[];
+}
+
+export interface TaskFolderDetail {
+  taskFolder: TaskFolderSummary;
+  inspect: TaskFolderInspect;
+}
+
+export interface CommitMemberResult {
+  name: string;
+  kind: MultiRepoMemberKind;
+  committed: boolean;
+  skipped?: string;
+  sha?: string;
+  error?: string;
+}
+
+export interface CommitTaskFolderBody {
+  message?: string;
+  confirm: true;
+}
+
+export interface CommitResult {
+  taskFolder: TaskFolderSummary;
+  results: CommitMemberResult[];
+  inspect: TaskFolderInspect;
+}
+
+export interface ReleaseTaskFolderBody {
+  confirm: true;
+  force?: boolean;
+}
+
+export interface ReleaseResult {
+  taskFolder: TaskFolderSummary;
+  released: boolean;
+  residual?: boolean;
+  removed?: string[];
+  remaining?: string[];
+}
