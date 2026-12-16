@@ -7,7 +7,7 @@ import {
   type FormEvent,
   type KeyboardEvent
 } from 'react';
-import type { DeliveryMode, Dispatch, Worker } from '../../api/types';
+import type { DeliveryMode, Dispatch, MessagePriority, Worker } from '../../api/types';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import type { ComposerProps, ComposerSendInput } from '../contracts';
 import './composer.css';
@@ -18,6 +18,13 @@ const DELIVERY_MODES: ReadonlyArray<{ value: DeliveryMode; label: string }> = [
   { value: 'queue', label: '排队' },
   { value: 'immediate', label: '立即' },
   { value: 'interrupt', label: '打断' }
+];
+
+const PRIORITY_OPTIONS: ReadonlyArray<{ value: MessagePriority; label: string }> = [
+  { value: 'low', label: '低' },
+  { value: 'normal', label: '普通' },
+  { value: 'high', label: '高' },
+  { value: 'urgent', label: '紧急' }
 ];
 
 interface TargetOption {
@@ -58,6 +65,7 @@ export function Composer(props: ComposerProps) {
   const [text, setText] = useState('');
   const [target, setTarget] = useState('coordinator');
   const [mode, setMode] = useState<DeliveryMode>('immediate');
+  const [priority, setPriority] = useState<MessagePriority>('normal');
   const [providerId, setProviderId] = useState('');
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
@@ -107,6 +115,11 @@ export function Composer(props: ComposerProps) {
     }
   }, [target, targets]);
 
+  const runId = props.transcript?.run?.id || '';
+  useEffect(() => {
+    setPriority('normal');
+  }, [runId]);
+
   const busy = props.sending || pending;
   const safeTarget =
     target === 'coordinator' || targets.some((row) => row.id === target) ? target : 'coordinator';
@@ -136,7 +149,8 @@ export function Composer(props: ComposerProps) {
     const input: ComposerSendInput = {
       text: trimmedText,
       target: safeTarget,
-      mode
+      mode,
+      priority
     };
     const trimmedProvider = providerId.trim();
     const trimmedModel = model.trim();
@@ -197,6 +211,24 @@ export function Composer(props: ComposerProps) {
               {targets.map((option) => (
                 <option key={option.id} value={option.id} title={option.id}>
                   {targetLabel(option)}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="ao-composer-field ao-composer-priority">
+            <span>优先级</span>
+            <select
+              aria-label="消息优先级"
+              data-testid="composer-priority"
+              value={priority}
+              disabled={busy}
+              title={`优先级：${priority}`}
+              onChange={(event) => setPriority(event.target.value as MessagePriority)}
+            >
+              {PRIORITY_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value} title={option.value}>
+                  {option.label}
                 </option>
               ))}
             </select>

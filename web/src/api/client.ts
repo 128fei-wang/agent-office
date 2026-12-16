@@ -7,6 +7,7 @@ import type {
   Gate,
   HistoryResponse,
   MailboxResponse,
+  MessagePriority,
   ProviderInfo,
   RemoteDevice,
   RemoteHost,
@@ -114,6 +115,7 @@ export interface SendMessagePayload {
   providerId?: string;
   model?: string;
   effort?: string;
+  priority?: MessagePriority;
   requestId?: string;
   [key: string]: unknown;
 }
@@ -126,6 +128,18 @@ export const api = {
     request<Transcript>(`/orchestration/runs/${encodeURIComponent(runId)}?diff=0`),
   createRun: (body: CreateRunPayload) =>
     request<{ run: RunSummary }>('/orchestration/runs', { method: 'POST', body }),
+  pauseRun: (runId: string) =>
+    request<{ run: RunSummary }>(`/orchestration/runs/${encodeURIComponent(runId)}/pause`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 12000
+    }),
+  startRun: (runId: string) =>
+    request<{ run: RunSummary }>(`/orchestration/runs/${encodeURIComponent(runId)}/start`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 12000
+    }),
   sendMessage: (runId: string, body: SendMessagePayload) =>
     request<Record<string, unknown>>(`/orchestration/runs/${encodeURIComponent(runId)}/messages`, {
       method: 'POST',

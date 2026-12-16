@@ -2,10 +2,14 @@ export type PermissionMode = 'supervised' | 'auto-edits' | 'auto' | 'full';
 
 export type DeliveryMode = 'queue' | 'immediate' | 'interrupt';
 
+export type MessagePriority = 'low' | 'normal' | 'high' | 'urgent';
+
 export interface RunSummary {
   id: string;
   objective?: string;
   status?: string;
+  auto?: boolean;
+  unreadCount?: number | string;
   coordinatorStatus?: string;
   coordinatorAgent?: string;
   coordinatorTurns?: number;
@@ -84,6 +88,9 @@ export interface Dispatch {
   keepOpen?: boolean;
   cascadeStopped?: boolean;
   stoppedByDispatchId?: string;
+  stopReason?: string;
+  stopProof?: Record<string, unknown>;
+  cascadeIncomplete?: boolean;
   parentWorktree?: string;
   events?: CoordinatorEvent[];
   log?: string;

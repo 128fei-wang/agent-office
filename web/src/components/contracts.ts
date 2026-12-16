@@ -1,6 +1,7 @@
 import type {
   AgentOption,
   Gate,
+  MessagePriority,
   PermissionMode,
   ProviderInfo,
   RunSummary,
@@ -12,6 +13,7 @@ export interface ComposerSendInput {
   text: string;
   target?: string;
   mode?: 'queue' | 'immediate' | 'interrupt';
+  priority?: MessagePriority;
   providerId?: string;
   model?: string;
   effort?: string;
@@ -57,6 +59,9 @@ export interface HeaderProps {
   onOpenRemote?: () => void;
   onOpenMailbox?: () => void;
   onOpenInspector?: () => void;
+  onTogglePause?: () => void;
+  pauseBusy?: boolean;
+  unreadCount?: number;
 }
 
 export interface StatusBarProps {

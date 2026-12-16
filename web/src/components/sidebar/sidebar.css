@@ -610,3 +610,36 @@
     box-shadow: var(--ao-shadow-lg);
   }
 }
+
+@media (max-width: 640px) {
+  .ao-sidebar-close {
+    width: 44px;
+    height: 44px;
+  }
+
+  .ao-sidebar-new {
+    min-height: 44px;
+  }
+
+  .ao-sidebar-search {
+    min-height: 46px;
+  }
+
+  .ao-sidebar-search input {
+    height: 40px;
+  }
+
+  .ao-sidebar-search-clear {
+    width: 40px;
+    height: 40px;
+  }
+
+  .ao-run-item {
+    min-height: 44px;
+  }
+
+  .ao-sidebar-empty-action,
+  .ao-sidebar-secondary {
+    min-height: 44px;
+  }
+}

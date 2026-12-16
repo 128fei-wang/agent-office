@@ -1,16 +1,23 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Transcript, Worker } from '../../api/types';
 import { ChildThreadPanel } from './ChildThreadPanel';
 
-const { sendMessageMock, getStateMock } = vi.hoisted(() => {
+const { sendMessageMock, stopDispatchMock, getStateMock } = vi.hoisted(() => {
   const sendMessageMock = vi.fn();
-  const getStateMock = vi.fn(() => ({
+  const stopDispatchMock = vi.fn();
+  const getStateMock = vi.fn((): Record<string, unknown> => ({
     sendMessage: sendMessageMock,
     composerNotice: ''
   }));
-  return { sendMessageMock, getStateMock };
+  return { sendMessageMock, stopDispatchMock, getStateMock };
 });
+
+vi.mock('../../api/client', () => ({
+  api: {
+    stopDispatch: stopDispatchMock
+  }
+}));
 
 vi.mock('../../store/workspaceStore', () => ({
   useWorkspaceStore: {
@@ -28,6 +35,7 @@ function makeTranscript(workers: Worker[]): Transcript {
 describe('ChildThreadPanel', () => {
   beforeEach(() => {
     sendMessageMock.mockReset();
+    stopDispatchMock.mockReset();
     getStateMock.mockClear();
     getStateMock.mockReturnValue({
       sendMessage: sendMessageMock,
@@ -191,5 +199,222 @@ describe('ChildThreadPanel', () => {
       code: 'Escape'
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the stop action only for active workers', () => {
+    const done: Worker = {
+      id: 'child-done',
+      agentName: '已完成 Worker',
+      status: 'completed'
+    };
+    const failed: Worker = {
+      id: 'child-failed',
+      agentName: '失败 Worker',
+      status: 'failed'
+    };
+    const { rerender } = render(
+      <ChildThreadPanel worker={done} workers={[done]} transcript={makeTranscript([done])} />
+    );
+
+    expect(screen.queryByTestId('stop-thread-button')).not.toBeInTheDocument();
+
+    rerender(
+      <ChildThreadPanel worker={failed} workers={[failed]} transcript={makeTranscript([failed])} />
+    );
+    expect(screen.queryByTestId('stop-thread-button')).not.toBeInTheDocument();
+
+    const running: Worker = {
+      id: 'child-active',
+      agentName: '运行中 Worker',
+      status: 'running'
+    };
+    rerender(
+      <ChildThreadPanel
+        worker={running}
+        workers={[running]}
+        transcript={makeTranscript([running])}
+      />
+    );
+    expect(
+      screen.getByRole('button', { name: /停止此子线程：运行中 Worker（child-active）/ })
+    ).toBeInTheDocument();
+  });
+
+  it('requires a second confirmation and supports cancel without calling the API', () => {
+    const child: Worker = {
+      id: 'child-confirm',
+      agentName: '子 Worker',
+      status: 'running'
+    };
+    render(
+      <ChildThreadPanel worker={child} workers={[child]} transcript={makeTranscript([child])} />
+    );
+
+    fireEvent.click(screen.getByTestId('stop-thread-button'));
+    expect(stopDispatchMock).not.toHaveBeenCalled();
+    expect(screen.getByTestId('confirm-stop-thread')).toHaveTextContent('确认停止');
+
+    fireEvent.click(screen.getByTestId('cancel-stop-thread'));
+    expect(screen.queryByTestId('confirm-stop-thread')).not.toBeInTheDocument();
+    expect(screen.getByTestId('stop-thread-button')).toBeInTheDocument();
+    expect(stopDispatchMock).not.toHaveBeenCalled();
+  });
+
+  it('disables duplicate stops while busy, shows verified proof, and refreshes transcript', async () => {
+    let finishStop!: (value: Record<string, unknown>) => void;
+    stopDispatchMock.mockReturnValue(
+      new Promise<Record<string, unknown>>((resolve) => {
+        finishStop = resolve;
+      })
+    );
+    const refreshTranscript = vi.fn().mockResolvedValue(undefined);
+    getStateMock.mockReturnValue({
+      sendMessage: sendMessageMock,
+      composerNotice: '',
+      refreshTranscript
+    });
+    const child: Worker = {
+      id: 'child-stop',
+      agentName: '子 Worker',
+      status: 'running'
+    };
+    render(
+      <ChildThreadPanel worker={child} workers={[child]} transcript={makeTranscript([child])} />
+    );
+
+    fireEvent.click(screen.getByTestId('stop-thread-button'));
+    const confirm = screen.getByTestId('confirm-stop-thread');
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+
+    const busy = screen.getByTestId('confirm-stop-thread');
+    expect(stopDispatchMock).toHaveBeenCalledTimes(1);
+    expect(stopDispatchMock).toHaveBeenCalledWith('child-stop');
+    expect(busy).toBeDisabled();
+    expect(busy).toHaveTextContent('停止中…');
+    expect(busy).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByTestId('cancel-stop-thread')).toBeDisabled();
+
+    finishStop({
+      dispatch: { id: 'child-stop', status: 'stopped' },
+      stopProof: {
+        confirmed: true,
+        signaled: true,
+        reason: 'signaled',
+        signalSequence: ['SIGTERM', 'SIGKILL']
+      }
+    });
+
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('已停止子线程并验证进程退出')
+    );
+    const proof = screen.getByTestId('stop-proof');
+    expect(proof).toHaveAttribute('data-confirmed', 'true');
+    const proofValue = (label: string) =>
+      within(proof).getByText(label, { selector: 'dt' }).nextElementSibling;
+    expect(proofValue('confirmed')).toHaveTextContent('true');
+    expect(proofValue('signaled')).toHaveTextContent('true');
+    expect(proofValue('reason')).toHaveTextContent('signaled');
+    expect(proofValue('signalSequence')).toHaveTextContent('SIGTERM → SIGKILL');
+    expect(refreshTranscript).toHaveBeenCalledWith(true);
+    expect(screen.queryByTestId('confirm-stop-thread')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('stop-thread-button')).not.toBeInTheDocument();
+  });
+
+  it('renders cascade 502 failures as alerts with proof details and allows retry', async () => {
+    const failure = {
+      name: 'ApiError',
+      message:
+        'cascade_stop_unknown (502)：parent stopped but helper cascade could not be verified',
+      code: 'cascade_stop_unknown',
+      status: 502,
+      payload: {
+        error: 'parent stopped but helper cascade could not be verified',
+        code: 'cascade_stop_unknown',
+        dispatch: { id: 'child-stop', status: 'stopped' },
+        stopProof: { confirmed: true, signaled: true, reason: 'signaled' },
+        failedChildren: [
+          {
+            dispatchId: 'child-helper',
+            parentDispatchId: 'child-stop',
+            status: 'running',
+            code: 'cascade_stop_unknown',
+            stopProof: {
+              confirmed: false,
+              signaled: false,
+              reason: 'stop_unknown',
+              detail: 'could not prove worker stopped'
+            }
+          }
+        ]
+      }
+    };
+    stopDispatchMock.mockRejectedValueOnce(failure).mockResolvedValueOnce({
+      dispatch: { id: 'child-stop', status: 'stopped' },
+      stopProof: { confirmed: true, reason: 'already_settled', signaled: false }
+    });
+    const child: Worker = {
+      id: 'child-stop',
+      agentName: '子 Worker',
+      status: 'running'
+    };
+    render(
+      <ChildThreadPanel worker={child} workers={[child]} transcript={makeTranscript([child])} />
+    );
+
+    fireEvent.click(screen.getByTestId('stop-thread-button'));
+    fireEvent.click(screen.getByTestId('confirm-stop-thread'));
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument());
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('cascade_stop_unknown');
+    expect(alert).toHaveTextContent('parent stopped but helper cascade could not be verified');
+    expect(alert).toHaveTextContent('child-helper');
+    expect(alert).toHaveTextContent('stop_unknown');
+    expect(alert).toHaveTextContent('could not prove worker stopped');
+    expect(screen.getByTestId('stop-error-proof')).toHaveAttribute('data-confirmed', 'true');
+    expect(screen.getByTestId('failed-child-proof-0')).toHaveAttribute('data-confirmed', 'false');
+    expect(screen.queryByText(/已停止子线程并验证进程退出/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('stop-proof')).not.toBeInTheDocument();
+
+    const retry = screen.getByTestId('confirm-stop-thread');
+    expect(retry).toBeEnabled();
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('已确认子线程已结束（already_settled）')
+    );
+    expect(stopDispatchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows read-only cascade and stop proof metadata from transcript workers', () => {
+    const stopped: Worker = {
+      id: 'child-stopped',
+      agentName: '已停止 Worker',
+      status: 'stopped',
+      cascadeStopped: true,
+      stoppedByDispatchId: 'parent-origin',
+      stopReason: 'cascade_parent_stop',
+      stopProof: {
+        confirmed: true,
+        signaled: false,
+        reason: 'already_settled',
+        alreadySettled: true
+      }
+    };
+    render(
+      <ChildThreadPanel
+        worker={stopped}
+        workers={[stopped]}
+        transcript={makeTranscript([stopped])}
+      />
+    );
+
+    const info = screen.getByTestId('thread-stop-info');
+    expect(info).toHaveTextContent('由父线程级联停止');
+    expect(info).toHaveTextContent('parent-origin');
+    expect(info).toHaveTextContent('cascade_parent_stop');
+    expect(screen.getByTestId('thread-stop-proof')).toHaveTextContent('already_settled');
+    expect(screen.getByTestId('thread-stop-proof')).toHaveTextContent('alreadySettled');
+    expect(screen.queryByTestId('stop-thread-button')).not.toBeInTheDocument();
   });
 });

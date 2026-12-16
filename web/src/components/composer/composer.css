@@ -49,6 +49,15 @@
   flex: 0 1 220px;
 }
 
+.ao-composer-priority {
+  flex: 0 1 112px;
+}
+
+.ao-composer-priority select,
+.ao-composer-target select {
+  width: 100%;
+}
+
 .ao-composer select,
 .ao-composer input,
 .ao-composer textarea {
@@ -276,6 +285,10 @@
     width: 100%;
   }
 
+  .ao-composer-priority {
+    flex: 1 1 120px;
+  }
+
   .ao-composer-route-toggle {
     margin-left: auto;
   }
@@ -290,5 +303,25 @@
 
   .ao-composer-send {
     min-width: 72px;
+  }
+}
+
+@media (max-width: 640px) {
+  .ao-composer select,
+  .ao-composer input {
+    min-height: 44px;
+  }
+
+  .ao-composer-mode {
+    min-width: 48px;
+    min-height: 40px;
+  }
+
+  .ao-composer-route-toggle {
+    min-height: 40px;
+  }
+
+  .ao-composer-send {
+    min-height: 44px;
   }
 }
