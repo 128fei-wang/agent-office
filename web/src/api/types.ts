@@ -410,3 +410,49 @@ export interface RestoreCheckpointResponse {
 export interface DeleteCheckpointResponse {
   deleted: boolean;
 }
+
+export interface CodeRunDetail {
+  id: string;
+  status?: string;
+  prompt?: string;
+  branch?: string;
+  committedAt?: string;
+  pushedAt?: string;
+  prUrl?: string;
+  mergeCommit?: string;
+  diffStat?: string;
+  workspaceId?: string;
+  projectMode?: string;
+  worktreeMode?: string;
+  worktreeState?: string;
+  baseBranch?: string;
+  pushedRemote?: string;
+  pushedBranch?: string;
+  pushConfirmedAt?: string;
+  reviewReason?: string;
+  failReason?: string;
+  [key: string]: unknown;
+}
+
+export interface CommitRunResult {
+  ok?: boolean;
+  run?: CodeRunDetail;
+  mergeCommit?: string;
+  [key: string]: unknown;
+}
+
+export interface CreatePrPayload {
+  title: string;
+  body?: string;
+  base?: string;
+  draft?: boolean;
+  [key: string]: unknown;
+}
+
+export interface CreatePrResult {
+  ok?: boolean;
+  run?: CodeRunDetail;
+  url?: string;
+  output?: string;
+  [key: string]: unknown;
+}
