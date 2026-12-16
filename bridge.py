@@ -128,6 +128,10 @@ try:
 except Exception:  # Orchestration is optional on older installations
     orchestration_module = None
 try:
+    import checkpoints as checkpoints_module
+except Exception:  # Run checkpoints are optional on older installations
+    checkpoints_module = None
+try:
     import session_host as session_host_module
 except Exception:  # Standalone process host is optional on older installations
     session_host_module = None
@@ -308,6 +312,16 @@ if orchestration_module:
             STATE_DIR / "orchestration.json")
     except Exception as exc:
         print("Orchestration disabled: " + str(exc)[:300], file=sys.stderr)
+CHECKPOINTS = None
+if checkpoints_module and ORCHESTRATION:
+    try:
+        CHECKPOINTS = checkpoints_module.CheckpointStore(
+            STATE_DIR,
+            orchestration=ORCHESTRATION,
+            code_workspaces=CODE_WORKSPACES,
+        )
+    except Exception as exc:
+        print("Checkpoints disabled: " + str(exc)[:300], file=sys.stderr)
 HOSTS = None
 if remote_hosts_module:
     try:
@@ -15281,6 +15295,52 @@ class Handler(BaseHTTPRequestHandler):
             parts = [part for part in path.split("/") if part]
             if len(parts) >= 3 and parts[1] == "runs":
                 run_id = parts[2]
+                if (len(parts) == 4 and parts[3] == "checkpoints"):
+                    if not CHECKPOINTS:
+                        self.send_json({
+                            "error": "checkpoints are not available",
+                            "code": "no_checkpoints"}, 503)
+                        return
+                    try:
+                        checkpoint = CHECKPOINTS.create_checkpoint(
+                            run_id,
+                            label=body.get("label"),
+                            source=_audit_source(body) or "browser",
+                        )
+                        self.send_json(_redact_secrets(
+                            {"checkpoint": checkpoint},
+                            _orchestration_secret_values(run_id)), 201)
+                    except checkpoints_module.CheckpointError as exc:
+                        error = {"error": str(exc), "code": exc.code}
+                        if exc.details:
+                            error["details"] = exc.details
+                        self.send_json(_redact_secrets(
+                            error,
+                            _orchestration_secret_values(run_id)), exc.status)
+                    return
+                if (len(parts) == 6 and parts[3] == "checkpoints" and
+                        parts[5] == "restore"):
+                    if not CHECKPOINTS:
+                        self.send_json({
+                            "error": "checkpoints are not available",
+                            "code": "no_checkpoints"}, 503)
+                        return
+                    try:
+                        payload = CHECKPOINTS.restore_checkpoint(
+                            run_id, parts[4],
+                            source=_audit_source(body) or "browser",
+                        )
+                        self.send_json(_redact_secrets(
+                            payload,
+                            _orchestration_secret_values(run_id)))
+                    except checkpoints_module.CheckpointError as exc:
+                        error = {"error": str(exc), "code": exc.code}
+                        if exc.details:
+                            error["details"] = exc.details
+                        self.send_json(_redact_secrets(
+                            error,
+                            _orchestration_secret_values(run_id)), exc.status)
+                    return
                 if len(parts) == 4 and parts[3] == "use":
                     source = _audit_source(body) or "browser"
                     used = ORCHESTRATION.bind_run(
@@ -16269,6 +16329,26 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 return
             parts = [part for part in path.split("/") if part]
+            if (len(parts) == 4 and parts[1] == "runs" and
+                    parts[3] == "checkpoints"):
+                if not CHECKPOINTS:
+                    self.send_json({
+                        "error": "checkpoints are not available",
+                        "code": "no_checkpoints"}, 503)
+                    return
+                try:
+                    payload = CHECKPOINTS.list_checkpoints(parts[2])
+                    self.send_json(_redact_secrets(
+                        payload,
+                        _orchestration_secret_values(parts[2])))
+                except checkpoints_module.CheckpointError as exc:
+                    error = {"error": str(exc), "code": exc.code}
+                    if exc.details:
+                        error["details"] = exc.details
+                    self.send_json(_redact_secrets(
+                        error,
+                        _orchestration_secret_values(parts[2])), exc.status)
+                return
             if (len(parts) == 5 and parts[1] == "runs" and
                     parts[3] == "workers"):
                 dispatch = ORCHESTRATION._dispatch(parts[4])
@@ -18121,6 +18201,29 @@ class Handler(BaseHTTPRequestHandler):
                                     "code": "not_found"}, 404)
                     return
                 self.send_json({"ok": True, "run": removed})
+                return
+            if (len(parts) == 5 and parts[1] == "runs" and
+                    parts[3] == "checkpoints"):
+                if not CHECKPOINTS:
+                    self.send_json({
+                        "error": "checkpoints are not available",
+                        "code": "no_checkpoints"}, 503)
+                    return
+                try:
+                    payload = CHECKPOINTS.delete_checkpoint(
+                        parts[2], parts[4],
+                        source=(self.headers.get("X-Agent-Office-From") or
+                                "browser"))
+                    self.send_json(_redact_secrets(
+                        payload,
+                        _orchestration_secret_values(parts[2])))
+                except checkpoints_module.CheckpointError as exc:
+                    error = {"error": str(exc), "code": exc.code}
+                    if exc.details:
+                        error["details"] = exc.details
+                    self.send_json(_redact_secrets(
+                        error,
+                        _orchestration_secret_values(parts[2])), exc.status)
                 return
             if (len(parts) == 5 and parts[0] == "orchestration" and
                     parts[1] == "runs" and parts[3] == "queue"):
