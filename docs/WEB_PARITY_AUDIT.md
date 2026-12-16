@@ -72,7 +72,7 @@
 ## 4. 测试与证据现状（Wave 7 合并后）
 
 - **默认入口与回退**：`/` 默认提供构建后的 React 工作台（`web/dist` 缺失时回退旧 index）；`/index.html` 保留旧应用兼容旧 `dev-*.html` 自检与书签；`/work.html`、`/workbench.html` 与 `/classic/` 保留回退；`tests/test_serve_web.py` 共 13 项覆盖默认入口注入、资源映射、HEAD、无构建回退、classic、旧入口兼容与路径/符号链接安全；`docs/ENTRY_SWITCH.md` 有部署与回退说明。
-- **前端单元/组件测试**：`pnpm test` 共 32 个测试文件、325 项全部通过（含主题 27 项、性能/分页 25 项、路由/回执 14 项），包括 `modal`（13）、`NewRunModal`（16）、`RemoteHostsModal`（16）、`MailboxModal`（17）、`HistoryModal`、`RetryDialog`、`PushConfirm`（3）、`GateCard`、`WorkspaceHeader`、`WorkspaceSidebar`、`Composer`、`ChildThreadPanel`、`QueuePanel`、`workspaceStore`（17）、`Inspector`、`DiffViewer`（3）、`MarkdownMessage`+`SessionStream`、`TaskDag`/`taskGraph`/`workerDetails`、`markdown.test.ts`（10）、`StatusBar`（4）、`ReviewComments`（1）、`format`（3）等。全部 mock api/store，不访问真实网络与真实 `~/.agent-office`。
+- **前端单元/组件测试**：`pnpm test` 共 32 个测试文件、330 项全部通过（含主题 27 项、性能/分页 25 项、路由/回执 14 项），包括 `modal`（13）、`NewRunModal`（16）、`RemoteHostsModal`（16）、`MailboxModal`（17）、`HistoryModal`、`RetryDialog`、`PushConfirm`（3）、`GateCard`、`WorkspaceHeader`、`WorkspaceSidebar`、`Composer`、`ChildThreadPanel`、`QueuePanel`、`workspaceStore`（17）、`Inspector`、`DiffViewer`（3）、`MarkdownMessage`+`SessionStream`、`TaskDag`/`taskGraph`/`workerDetails`、`markdown.test.ts`（10）、`StatusBar`（4）、`ReviewComments`（1）、`format`（3）等。全部 mock api/store，不访问真实网络与真实 `~/.agent-office`。
 - **静态与构建**：`pnpm typecheck`、`pnpm lint`、`pnpm format:check`、`pnpm build` 通过；`scripts/check-web.sh` 一键运行前述及四个浏览器脚本。
 - **Mock 浏览器 E2E**：`web/tests/e2e/run.mjs` 覆盖 1440px 与 390px 无横向溢出、新建运行（含 Modal 迁移后 Escape/关闭按钮）、Inspector 文件/Diff/评论/Push；已补 `/orchestration/runs/current` mock 路由避免无绑定 404 噪音。
 - **真实 bridge E2E（读取/基础写）**：`web/tests/e2e/real-bridge.mjs`（复用 `real-bridge-harness.mjs`）临时 `bridge.py` + `serve.py /workspace/` + 假 Agent：真实新建运行 201、approval gate 批准 resolved、真实文件与 turn diff、POST `/messages` 入队与会话流、刷新持久化；另外打开并真实加载队列面板、邮箱弹窗（`GET /mailbox`）、主机弹窗（`GET /hosts`）、历史回读弹窗（`GET /history`）；390px 打开/关闭 Inspector 抽屉；无页面未捕获异常、无控制台错误。协调者轮次现已由 `session_host` 执行且通过。
@@ -89,7 +89,7 @@
   3. 真实 Push：临时裸远端；取消确认无 `POST /push`；确认后 `POST /code/runs/<id>/push=200`、`confirm:true`、裸仓收到新提交；另测真实 409 失败提示与重试；
   4. 审阅评论：选 diff 行提交，`POST /code/runs/<id>/comments=201`、`deliveryStatus=delivered` 与回执 UI 可见。
   四组全部通过，页面无未捕获异常/非预期控制台错误。
-- **Python 回归**：`python3 -m unittest discover -s tests` 560 项测试 OK（1–2 项按环境跳过）；新增 `tests/test_coordinator_session_resume.py` 14 项、`tests/test_transcript_light.py` 1 项、`tests/test_project_config.py` 21 项；`bash scripts/check.sh` 通过；全量后无残留 `session_host.py` daemon。
+- **Python 回归**：`python3 -m unittest discover -s tests` 565 项测试 OK（1–2 项按环境跳过）；新增 `tests/test_coordinator_session_resume.py` 14 项、`tests/test_transcript_light.py` 1 项、`tests/test_project_config.py` 21 项；`bash scripts/check.sh` 通过；全量后无残留 `session_host.py` daemon。
   - `tests/test_session_host.py` 16 项：鉴权/权限、并发 ensure、读写/等待、幂等、SIGTERM→SIGKILL 停止证明、release 证明、daemon SIGKILL 后子进程继续运行与新 daemon 接管、daemon 宕机期间完成/超时、secret env 不落盘、PID 复用防护、日志截断、CLI。
   - `tests/test_worker_restart_recovery.py` 7 项：Worker 跨 bridge `SIGKILL` 继续运行并由新 bridge 对账一次、bridge 宕机期间完成不重跑、桥存活/重启后停止证明、runner 死亡立即判孤儿、复用 PID 不误判、独立 runner kill 证明、goroutine/进程组清理；修复了 `runnerRunId` 回写前停止的竞态。
   - `tests/test_coordinator_session_host.py` 7 项：协调者轮次经 session host 执行与脱敏、**bridge `SIGKILL` 后重启 warm reattach 只收尾一次**、消息 `delivering` 重绑不重复投递、打断使用 stopProof 后替换轮次、无 session 旧数据回退 `recovered`、非零退出/超时映射、PID 身份格式防混用回归；修复 `_LIBPROC` 并发初始化竞态与退出瞬间 `ps`/`darwin` 格式混用后，压力复跑 6/6 通过。
