@@ -49,6 +49,45 @@ button:disabled {
   box-shadow: var(--ao-focus-ring);
 }
 
+.ao-skip-link {
+  position: fixed;
+  top: var(--ao-space-2);
+  left: var(--ao-space-2);
+  z-index: 100;
+  width: 1px;
+  height: 1px;
+  margin: calc(var(--ao-space-1) * -1);
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  border: 0;
+  white-space: nowrap;
+}
+
+.ao-skip-link:focus,
+.ao-skip-link:focus-visible {
+  display: inline-flex;
+  align-items: center;
+  width: auto;
+  height: auto;
+  min-height: 40px;
+  margin: 0;
+  padding: 0 var(--ao-space-4);
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  border: 1px solid var(--ao-accent);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-text);
+  color: var(--ao-bg);
+  box-shadow: var(--ao-focus-ring), var(--ao-shadow-md);
+  font-size: var(--ao-text-md);
+  font-weight: 700;
+  line-height: 1.2;
+  text-decoration: none;
+}
+
 code,
 pre {
   font-family: var(--ao-font-mono);
@@ -68,6 +107,15 @@ pre {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   overflow: hidden;
+}
+
+.ao-main:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.ao-main:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--ao-accent-border);
 }
 
 .ao-content {
@@ -186,4 +234,15 @@ pre {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

@@ -424,6 +424,9 @@ export default function App() {
 
   return (
     <div className="ao-app" data-testid="workspace-shell">
+      <a className="ao-skip-link" href="#ao-main-content">
+        跳到主要内容
+      </a>
       <div className="ao-sidebar-slot">
         <WorkspaceSidebar
           runs={runs}
@@ -441,7 +444,7 @@ export default function App() {
           onCloseMobile={() => setSidebarOpen(false)}
         />
       </div>
-      <main className="ao-main">
+      <main className="ao-main" id="ao-main-content" tabIndex={-1}>
         <WorkspaceHeader
           run={selectedRun}
           transcript={transcript}
