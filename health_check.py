@@ -107,6 +107,77 @@ _TIMESTAMP_KEY_RE = re.compile(r"(?:At|_at)$|^at$")
 _STATUS_RANK = {"skip": 0, "ok": 1, "warn": 2, "error": 3}
 _SAFE_STATUS_ORDER = ("ok", "warn", "error", "skip")
 
+_BROWSER_STATUSES = ("ok", "warn", "error")
+_BROWSER_CHECK_STATUSES = ("ok", "warn", "error", "skip")
+_BROWSER_COUNT_KEYS = (
+    "runs", "tasks", "dispatches", "messages", "queueMessages",
+    "queuedMessages", "deliveringMessages", "gates", "handoffs",
+    "activeRuns", "activeTasks", "activeDispatches", "openGates",
+    "workspaces", "setupRuns", "ok", "warn", "error", "skip", "total",
+)
+_BROWSER_DETAIL_INT_KEYS = (
+    "count", "availableCount", "usableKeyCount", "placeholderKeyCount",
+    "scannedFiles", "skippedFiles", "secretCount", "orphanCount",
+)
+_BROWSER_DETAIL_MODE_KEYS = (
+    "mode", "fileMode", "directoryMode", "stateDirMode",
+)
+_BROWSER_PATH_STOP = r"\r\n\"'<>|,;()，。；：！？（）【】、《》、"
+_BROWSER_QUOTED_PATH_RE = re.compile(
+    r"""(?i)(["'])(?:(?:[a-z]:[\\/])|"""
+    r"""(?:/(?:Users|home|private|tmp|var|Volumes|root|mnt|opt|etc|"""
+    r"""workspace|app)/)|(?:~/)|(?:file://))[^"']*\1"""
+)
+_BROWSER_FILE_URL_RE = re.compile(
+    r"(?i)\bfile://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%?-]*")
+_BROWSER_URL_RE = re.compile(
+    r"(?i)\b[a-z][a-z0-9+.-]*://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%?-]+")
+_BROWSER_WINDOWS_PATH_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_.:-])[A-Za-z]:[\\/][^" +
+    _BROWSER_PATH_STOP + r"]*")
+_BROWSER_UNC_PATH_RE = re.compile(
+    r"\\\\[^" + _BROWSER_PATH_STOP + r"\\]+\\[^" +
+    _BROWSER_PATH_STOP + r"]+")
+_BROWSER_TILDE_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_.:-])~/[^" + _BROWSER_PATH_STOP + r"]*")
+_BROWSER_POSIX_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_.:/-])/(?:[^" + _BROWSER_PATH_STOP + r"]+/)+[^" +
+    _BROWSER_PATH_STOP + r"]*")
+_BROWSER_ABS_ROOT_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_.:/-])/"
+    r"(?:Users|home|private|tmp|var|Volumes|root|mnt|opt|etc|workspace|app)"
+    r"(?![A-Za-z0-9_-])[^" + _BROWSER_PATH_STOP + r"]*")
+_BROWSER_SCP_REMOTE_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_.-])[A-Za-z0-9._-]+"
+    r"(?::[^@\s\"'<>|,;()]+)?@"
+    r"[A-Za-z0-9.-]+:[^" + _BROWSER_PATH_STOP + r"]+")
+_BROWSER_BARE_USERINFO_RE = re.compile(
+    r"(?i)\b[A-Za-z0-9._-]+:[^@\s\"'<>|,;()]+@[A-Za-z0-9.-]+[^" +
+    _BROWSER_PATH_STOP + r"]*")
+_BROWSER_AUTHORIZATION_RE = re.compile(
+    r"(?i)\bAuthorization\s*[:=]\s*[^\r\n,;]+")
+_BROWSER_AUTH_RE = re.compile(
+    r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}")
+_BROWSER_SECRET_KEY_RE = re.compile(
+    r"(?i)(?:api[_-]?key|token|secret|password|passwd|authorization|"
+    r"auth[_-]?key|private[_-]?key|username|user)")
+_BROWSER_SECRET_ASSIGN_RE = re.compile(
+    r"""(?i)\b["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|"""
+    r"""auth[_-]?token|secret[_-]?key|private[_-]?key|client[_-]?secret|"""
+    r"""token|secret|password|passwd|authorization|username|user)"""
+    r"""["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)""")
+_BROWSER_TOKEN_SHAPE_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_-])(?:"
+    r"sk-[A-Za-z0-9_-]{8,}|sk_(?:live|test)_[A-Za-z0-9]{8,}|"
+    r"gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|"
+    r"xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,}|"
+    r"AIza[0-9A-Za-z_-]{16,})(?![A-Za-z0-9_-])")
+_BROWSER_LONG_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_-]{24,}={0,2}"
+    r"(?![A-Za-z0-9+/_=-])")
+_BROWSER_JWT_RE = re.compile(
+    r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b")
+
 
 def _now_iso():
     return datetime.datetime.now(datetime.timezone.utc).replace(
@@ -323,6 +394,364 @@ def _scrub_report(value, secrets):
             out[key] = _scrub_report(item, secrets)
         return out
     return value
+
+
+def _browser_secret_values(value, out=None, depth=0):
+    """Collect secret values embedded in a report for defense in depth."""
+    if out is None:
+        out = set()
+    if depth > 12 or len(out) >= 64:
+        return out
+    if isinstance(value, dict):
+        for key, item in value.items():
+            key_text = str(key or "")
+            if _BROWSER_SECRET_KEY_RE.search(key_text):
+                if isinstance(item, str):
+                    candidate = item.strip()
+                    if 4 <= len(candidate) <= 1000:
+                        out.add(candidate)
+                elif isinstance(item, (list, tuple)):
+                    for nested in item[:100]:
+                        if isinstance(nested, str):
+                            candidate = nested.strip()
+                            if 4 <= len(candidate) <= 1000:
+                                out.add(candidate)
+            if isinstance(item, (dict, list, tuple)):
+                _browser_secret_values(item, out, depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for item in value[:1000]:
+            if isinstance(item, (dict, list, tuple)):
+                _browser_secret_values(item, out, depth + 1)
+    return out
+
+
+def _browser_url_summary(match):
+    raw = match.group(0)
+    trailing = ""
+    while raw and raw[-1] in ".,;:!?)]}":
+        trailing = raw[-1] + trailing
+        raw = raw[:-1]
+    safe = _url_host_summary(raw) if raw.lower().startswith(
+        ("http://", "https://")) else ""
+    return (safe or "[redacted-url]") + trailing
+
+
+def _browser_long_token(match):
+    token = match.group(0)
+    body = token.rstrip("=")
+    has_alpha = any(ch.isalpha() for ch in body)
+    has_digit = any(ch.isdigit() for ch in body)
+    if len(token) >= 32 or (len(token) >= 24 and has_alpha and has_digit):
+        return "[redacted]"
+    return token
+
+
+def _browser_scrub_text(value, max_text, secrets=()):
+    """Return bounded text with paths, URLs and credential shapes removed."""
+    if not isinstance(value, str) or max_text <= 0:
+        return ""
+    work_limit = max(8192, max_text * 4 + 4096)
+    text = value[:work_limit]
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
+    for secret in sorted(
+            {item for item in secrets or ()
+             if isinstance(item, str) and len(item) >= 4},
+            key=len, reverse=True):
+        text = text.replace(secret, "[redacted]")
+    text = _BROWSER_QUOTED_PATH_RE.sub("[redacted]", text)
+    text = _BROWSER_FILE_URL_RE.sub("[redacted]", text)
+    text = _BROWSER_URL_RE.sub(_browser_url_summary, text)
+    text = _BROWSER_WINDOWS_PATH_RE.sub("[redacted]", text)
+    text = _BROWSER_UNC_PATH_RE.sub("[redacted]", text)
+    text = _BROWSER_TILDE_PATH_RE.sub("[redacted]", text)
+    text = _BROWSER_POSIX_PATH_RE.sub("[redacted]", text)
+    text = _BROWSER_ABS_ROOT_RE.sub("[redacted]", text)
+    text = _BROWSER_BARE_USERINFO_RE.sub("[redacted]", text)
+    text = _BROWSER_SCP_REMOTE_RE.sub("[redacted]", text)
+    text = _BROWSER_AUTHORIZATION_RE.sub("[redacted]", text)
+    text = _BROWSER_AUTH_RE.sub("[redacted]", text)
+    text = _BROWSER_JWT_RE.sub("[redacted]", text)
+    text = _BROWSER_SECRET_ASSIGN_RE.sub("[redacted]", text)
+    text = _BROWSER_TOKEN_SHAPE_RE.sub("[redacted]", text)
+    text = _BROWSER_LONG_TOKEN_RE.sub(_browser_long_token, text)
+    return text[:max_text]
+
+
+def _browser_scalar_text(value, max_text, secrets):
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return ""
+    return _browser_scrub_text(str(value), max_text, secrets)
+
+
+def _browser_id(value, secrets):
+    return _browser_scalar_text(value, 120, secrets) or "unknown"
+
+
+def _browser_check_status(value):
+    if isinstance(value, str) and value in _BROWSER_CHECK_STATUSES:
+        return value
+    return "error"
+
+
+def _browser_section_status(value, counts):
+    if isinstance(value, str) and value in _BROWSER_STATUSES:
+        return value
+    if counts.get("error"):
+        return "error"
+    if counts.get("warn"):
+        return "warn"
+    return "ok"
+
+
+def _browser_nonnegative_int(value):
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value >= 0 else None
+
+
+def _browser_count_map(value):
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    for key in _BROWSER_COUNT_KEYS:
+        item = _browser_nonnegative_int(value.get(key))
+        if item is not None:
+            result[key] = item
+    return result
+
+
+def _browser_mode(value):
+    if not isinstance(value, str):
+        return ""
+    if value == "unknown" or re.fullmatch(r"[0-7]{3,4}", value):
+        return value
+    return ""
+
+
+def _browser_provider_rows(value, text_limit, secrets):
+    if not isinstance(value, list):
+        return None
+    rows = []
+    field_limit = min(text_limit, 120)
+    for item in value[:100]:
+        if not isinstance(item, dict):
+            continue
+        row = {}
+        for key in ("id", "name"):
+            text = _browser_scalar_text(
+                item.get(key), field_limit, secrets)
+            if text:
+                row[key] = text
+        if row:
+            rows.append(row)
+    return rows
+
+
+def _browser_agent_rows(value, text_limit, secrets):
+    if not isinstance(value, list):
+        return None
+    rows = []
+    field_limit = min(text_limit, 120)
+    for item in value[:100]:
+        if not isinstance(item, dict):
+            continue
+        row = {}
+        for key in ("id", "name", "version"):
+            text = _browser_scalar_text(
+                item.get(key), field_limit, secrets)
+            if text:
+                row[key] = text
+        if isinstance(item.get("available"), bool):
+            row["available"] = item["available"]
+        if row:
+            rows.append(row)
+    return rows
+
+
+def _browser_workspace_rows(value, text_limit, secrets):
+    if not isinstance(value, list):
+        return None
+    rows = []
+    field_limit = min(text_limit, 120)
+    for item in value[:100]:
+        if not isinstance(item, dict):
+            continue
+        row = {}
+        for key in ("id", "name"):
+            text = _browser_scalar_text(
+                item.get(key), field_limit, secrets)
+            if text:
+                row[key] = text
+        if (isinstance(item.get("status"), str) and
+                item["status"] in _BROWSER_CHECK_STATUSES):
+            row["status"] = item["status"]
+        if (isinstance(item.get("projectMode"), str) and
+                item["projectMode"] in ("git", "folder")):
+            row["projectMode"] = item["projectMode"]
+        for key in ("exists", "isDirectory", "referencedByActiveRun"):
+            if isinstance(item.get(key), bool):
+                row[key] = item[key]
+        if row:
+            rows.append(row)
+    return rows
+
+
+def _browser_details(value, text_limit, secrets):
+    """Project details through an explicit allowlist; unknown keys are dropped."""
+    if not isinstance(value, dict):
+        return None
+    out = {}
+    counts = _browser_count_map(value.get("counts"))
+    if counts:
+        out["counts"] = counts
+    for key in _BROWSER_DETAIL_INT_KEYS:
+        item = _browser_nonnegative_int(value.get(key))
+        if item is not None:
+            out[key] = item
+    for key in _BROWSER_DETAIL_MODE_KEYS:
+        item = _browser_mode(value.get(key))
+        if item:
+            out[key] = item
+    for key in ("ok", "available"):
+        if isinstance(value.get(key), bool):
+            out[key] = value[key]
+    summary = _browser_scrub_text(
+        value.get("summary"), min(text_limit, 200), secrets)
+    if summary:
+        out["summary"] = summary
+    version = _browser_scalar_text(
+        value.get("version"), min(text_limit, 80), secrets)
+    if version:
+        out["version"] = version
+    agents = _browser_agent_rows(
+        value.get("agents"), text_limit, secrets)
+    if agents is not None:
+        out["agents"] = agents
+    providers = _browser_provider_rows(
+        value.get("providers"), text_limit, secrets)
+    if providers is not None:
+        out["providers"] = providers
+    workspaces = _browser_workspace_rows(
+        value.get("workspaces"), text_limit, secrets)
+    if workspaces is not None:
+        out["workspaces"] = workspaces
+    return out or None
+
+
+def _browser_check(item, status, text_limit, secrets):
+    result = {
+        "id": _browser_id(item.get("id"), secrets),
+        "status": status,
+        "summary": _browser_scalar_text(
+            item.get("summary"), text_limit, secrets),
+    }
+    details = _browser_details(
+        item.get("details"), text_limit, secrets)
+    if details:
+        result["details"] = details
+    return result
+
+
+def _browser_section(section, section_key, max_checks, max_text, secrets):
+    raw = section if isinstance(section, dict) else {}
+    raw_checks = raw.get("checks")
+    if not isinstance(raw_checks, list):
+        raw_checks = []
+    counts = {key: 0 for key in _SAFE_STATUS_ORDER}
+    rows = []
+    for item in raw_checks:
+        if not isinstance(item, dict):
+            continue
+        status = _browser_check_status(item.get("status"))
+        counts[status] += 1
+        rows.append((item, status))
+    counts["total"] = len(rows)
+    summary = _browser_scalar_text(
+        raw.get("summary"), max_text, secrets)
+    if not summary:
+        summary = _browser_scrub_text(
+            _section_summary([
+                {"status": status} for _item, status in rows
+            ]),
+            max_text, secrets)
+    status = _browser_section_status(raw.get("status"), counts)
+    checks = []
+    truncated = len(rows) > max_checks
+    if truncated and max_checks >= 2:
+        content_limit = max_checks - 1
+        for item, item_status in rows[:content_limit]:
+            checks.append(_browser_check(
+                item, item_status, max_text, secrets))
+        omitted = len(rows) - content_limit
+        notice = _browser_scrub_text(
+            "检查项超过上限，已截断：另有 %d 项未返回" % omitted,
+            max_text, secrets)
+        checks.append({
+            "id": section_key + ".checks.truncated",
+            "status": "skip",
+            "summary": notice,
+        })
+    else:
+        for item, item_status in rows[:max_checks]:
+            checks.append(_browser_check(
+                item, item_status, max_text, secrets))
+        if truncated:
+            note = "检查项超过上限，已截断：另有 %d 项未返回" % (
+                len(rows) - max_checks)
+            summary = _browser_scrub_text(
+                summary + ("；" if summary else "") + note,
+                max_text, secrets)
+    return {
+        "status": status,
+        "checks": checks,
+        "counts": counts,
+        "summary": summary,
+    }
+
+
+def browser_report(report, max_checks=60, max_text=500):
+    """Return a strictly scrubbed, browser-safe projection of a full report.
+
+    This is a pure function: it never reads or writes files and never mutates
+    the input report.  Unknown detail fields are dropped by default.
+    """
+    try:
+        check_limit = int(max_checks)
+    except (TypeError, ValueError):
+        check_limit = 60
+    check_limit = max(0, min(check_limit, 1000))
+    try:
+        text_limit = int(max_text)
+    except (TypeError, ValueError):
+        text_limit = 500
+    text_limit = max(0, min(text_limit, 10000))
+    raw = report if isinstance(report, dict) else {}
+    secrets = _browser_secret_values(raw)
+    data = _browser_section(
+        raw.get("data"), "data", check_limit, text_limit, secrets)
+    sources = _browser_section(
+        raw.get("sources"), "sources", check_limit, text_limit, secrets)
+    overall_value = raw.get("overall")
+    if (isinstance(overall_value, str) and
+            overall_value in _BROWSER_STATUSES):
+        overall = overall_value
+    else:
+        section_statuses = (data["status"], sources["status"])
+        if "error" in section_statuses:
+            overall = "error"
+        elif "warn" in section_statuses:
+            overall = "warn"
+        else:
+            overall = "ok"
+    return {
+        "generatedAt": _browser_scalar_text(
+            raw.get("generatedAt"), min(text_limit, 64), secrets),
+        "version": _browser_scalar_text(
+            raw.get("version"), min(text_limit, 40), secrets),
+        "overall": overall,
+        "data": data,
+        "sources": sources,
+    }
 
 
 def _check(check_id, status, summary, details=None):
@@ -3085,6 +3514,7 @@ def render_human(report):
 
 __all__ = [
     "REPORT_VERSION",
+    "browser_report",
     "collect_report",
     "collect_report_with_options",
     "exit_code_for_report",

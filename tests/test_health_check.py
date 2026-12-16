@@ -978,7 +978,8 @@ class HealthCheckCLITest(unittest.TestCase):
                 report, "sources", "sources.network")
             self.assertEqual(check["status"], "ok")
             deadline = time.monotonic() + 2.0
-            while not accepted and time.monotonic() < deadline:
+            while (time.monotonic() < deadline and
+                   (not accepted or not isinstance(accepted[0], bytes))):
                 time.sleep(0.01)
             self.assertEqual(len(accepted), 1)
             self.assertEqual(accepted[0], b"",
