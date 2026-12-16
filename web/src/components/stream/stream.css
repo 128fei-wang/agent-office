@@ -1516,8 +1516,14 @@
     flex-basis: 56px;
   }
 
+  .ao-stream-history-button,
+  .ao-worker-thread-button,
+  .ao-worker-retry-button,
   .ao-task-view-tab {
-    min-height: 32px;
+    min-height: 40px;
+  }
+
+  .ao-task-view-tab {
     padding: 0 var(--ao-space-2);
   }
 
