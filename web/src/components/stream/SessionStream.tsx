@@ -1,5 +1,14 @@
-import { Fragment, useMemo, useState } from 'react';
-import type { CoordinatorEvent, Gate, Message, Task, Transcript, Worker } from '../../api/types';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  CoordinatorEvent,
+  Gate,
+  Message,
+  ProviderInfo,
+  Task,
+  Transcript,
+  Worker
+} from '../../api/types';
+import { useWorkspaceStore } from '../../store/workspaceStore';
 import {
   coordinatorStatusLabel,
   excerpt,
@@ -9,11 +18,149 @@ import {
 } from '../../utils/format';
 import type { SessionStreamProps } from '../contracts';
 import { GateCard } from '../gates/GateCard';
+import { HistoryModal } from '../history/HistoryModal';
+import { RetryDialog } from '../retry/RetryDialog';
 import { ChildThreadPanel } from '../threads/ChildThreadPanel';
 import './stream.css';
 
 const MAX_COORDINATOR_EVENTS = 80;
 const MAX_WORKER_LOG_CHARS = 8000;
+const ACTIVE_WORKER_STATUSES = new Set(['queued', 'starting', 'running', 'dispatched']);
+const TASK_RETRY_BLOCKED_STATUSES = new Set(['done', 'dispatched', 'racing']);
+
+interface RetryTarget {
+  dispatch: Worker;
+  task?: Task;
+  providers: ProviderInfo[];
+}
+
+interface StreamWorkspaceState {
+  providers?: ProviderInfo[];
+  refreshTranscript?: (force?: boolean) => Promise<void> | void;
+  refreshAll?: () => Promise<void> | void;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeText(value: unknown): string {
+  return String(value ?? '').trim();
+}
+
+function canRetryWorker(worker: Worker, task?: Task): boolean {
+  if (!worker.id) return false;
+  const status = normalizeText(worker.status).toLowerCase();
+  if (ACTIVE_WORKER_STATUSES.has(status)) return false;
+  const taskStatus = normalizeText(task?.status).toLowerCase();
+  if (taskStatus && TASK_RETRY_BLOCKED_STATUSES.has(taskStatus)) return false;
+  return true;
+}
+
+function handoffHasOmission(handoff: Record<string, unknown>): boolean {
+  if (
+    handoff.truncated === true ||
+    handoff.historyOmitted === true ||
+    (Array.isArray(handoff.omittedItems) && handoff.omittedItems.length > 0)
+  ) {
+    return true;
+  }
+  const omitted = handoff.omitted;
+  if (!isRecord(omitted)) return false;
+  return omitted.truncated === true || Number(omitted.count) > 0;
+}
+
+function collectTranscriptHandoffs(transcript: Transcript): Array<Record<string, unknown>> {
+  const rows: Array<Record<string, unknown>> = [];
+  const seen = new Set<string>();
+  function append(value: unknown) {
+    if (!isRecord(value)) return;
+    const id = normalizeText(value.id);
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    rows.push(value);
+  }
+
+  const topLevel = transcript.handoffs;
+  if (Array.isArray(topLevel)) {
+    for (const row of topLevel) append(row);
+  }
+  for (const worker of transcript.workers || []) {
+    const inlineHandoff = worker.handoff;
+    if (isRecord(inlineHandoff)) append(inlineHandoff);
+    const handoffId = normalizeText(worker.handoffId);
+    if (handoffId && !seen.has(handoffId)) {
+      seen.add(handoffId);
+      rows.push({
+        id: handoffId,
+        reason: normalizeText(worker.handoffReason)
+      });
+    }
+  }
+  return rows;
+}
+
+function transcriptHasOmittedHistory(
+  transcript: Transcript,
+  handoffs: Array<Record<string, unknown>>
+): boolean {
+  if (
+    transcript.historyOmitted === true ||
+    transcript.truncated === true ||
+    (Array.isArray(transcript.omittedItems) && transcript.omittedItems.length > 0)
+  ) {
+    return true;
+  }
+  const run = transcript.run;
+  if (
+    run &&
+    (run.historyOmitted === true ||
+      run.truncated === true ||
+      (Array.isArray(run.omittedItems) && run.omittedItems.length > 0))
+  ) {
+    return true;
+  }
+  return handoffs.some(handoffHasOmission);
+}
+
+function initialHistoryHandoffId(handoffs: Array<Record<string, unknown>>): string {
+  for (let index = handoffs.length - 1; index >= 0; index -= 1) {
+    if (handoffHasOmission(handoffs[index])) {
+      return normalizeText(handoffs[index].id);
+    }
+  }
+  for (let index = handoffs.length - 1; index >= 0; index -= 1) {
+    const id = normalizeText(handoffs[index].id);
+    if (id) return id;
+  }
+  return '';
+}
+
+function readWorkspaceState(): StreamWorkspaceState | undefined {
+  try {
+    return useWorkspaceStore.getState?.() as unknown as StreamWorkspaceState | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function refreshTranscriptAfterAction(): void {
+  const state = readWorkspaceState();
+  if (!state) return;
+  try {
+    const pending =
+      typeof state.refreshTranscript === 'function'
+        ? state.refreshTranscript(true)
+        : typeof state.refreshAll === 'function'
+          ? state.refreshAll()
+          : undefined;
+    if (pending && typeof pending.catch === 'function') {
+      void pending.catch(() => undefined);
+    }
+  } catch {
+    // A background refresh failure must not hide the completed retry response.
+  }
+}
 
 interface MessageRoleMeta {
   key: string;
@@ -256,6 +403,7 @@ interface WorkerCardProps {
   threadOpen: boolean;
   onToggleThread: () => void;
   onCloseThread: () => void;
+  onRequestRetry: (worker: Worker, task: Task | undefined, trigger: HTMLButtonElement) => void;
 }
 
 function WorkerCard({
@@ -267,7 +415,8 @@ function WorkerCard({
   transcript,
   threadOpen,
   onToggleThread,
-  onCloseThread
+  onCloseThread,
+  onRequestRetry
 }: WorkerCardProps) {
   const parentId = String(worker.parentDispatchId || '').trim();
   const depth = Math.max(0, Number(worker.depth) || 0);
@@ -292,6 +441,7 @@ function WorkerCard({
   const permissionMode = String(worker.permissionMode || '').trim();
   const status = String(worker.status || 'unknown');
   const cascadeNote = worker.cascadeStopped || worker.stoppedByDispatchId;
+  const retryable = canRetryWorker(worker, task);
 
   return (
     <Fragment>
@@ -444,17 +594,31 @@ function WorkerCard({
           </p>
         )}
 
-        {isChild ? (
+        {retryable || isChild ? (
           <div className="ao-worker-actions">
-            <button
-              type="button"
-              className="ao-worker-thread-button"
-              aria-expanded={threadOpen}
-              aria-controls={`thread-panel-${worker.id}`}
-              onClick={onToggleThread}
-            >
-              {threadOpen ? '收起子线程' : '查看子线程'}
-            </button>
+            {retryable ? (
+              <button
+                type="button"
+                className="ao-worker-retry-button"
+                data-testid="retry-dispatch-button"
+                aria-label={`重试或更换模型：${worker.agentName || 'Worker'}（${worker.id}）`}
+                title="创建 Portable Handoff 后重试，可指定 Provider、模型与 Effort"
+                onClick={(event) => onRequestRetry(worker, task, event.currentTarget)}
+              >
+                重试 / 换模型…
+              </button>
+            ) : null}
+            {isChild ? (
+              <button
+                type="button"
+                className="ao-worker-thread-button"
+                aria-expanded={threadOpen}
+                aria-controls={`thread-panel-${worker.id}`}
+                onClick={onToggleThread}
+              >
+                {threadOpen ? '收起子线程' : '查看子线程'}
+              </button>
+            ) : null}
           </div>
         ) : null}
       </article>
@@ -475,8 +639,23 @@ function WorkerCard({
 export function SessionStream(props: SessionStreamProps) {
   const { transcript, loading, error, onRetry, onResolveGate } = props;
   const [openThreadId, setOpenThreadId] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [retryTarget, setRetryTarget] = useState<RetryTarget | null>(null);
+  const [retryNotice, setRetryNotice] = useState('');
+  const historyReturnFocusRef = useRef<HTMLElement | null>(null);
+  const retryReturnFocusRef = useRef<HTMLElement | null>(null);
+  const runIdentityRef = useRef(normalizeText(transcript?.run?.id));
 
   const workers = useMemo(() => (transcript ? mergeWorkers(transcript) : []), [transcript]);
+  const handoffs = useMemo(
+    () => (transcript ? collectTranscriptHandoffs(transcript) : []),
+    [transcript]
+  );
+  const hasOmittedHistory = useMemo(
+    () => (transcript ? transcriptHasOmittedHistory(transcript, handoffs) : false),
+    [transcript, handoffs]
+  );
+  const preferredHandoffId = useMemo(() => initialHistoryHandoffId(handoffs), [handoffs]);
   const taskById = useMemo(() => {
     const map = new Map<string, Task>();
     for (const task of transcript?.tasks || []) {
@@ -484,6 +663,15 @@ export function SessionStream(props: SessionStreamProps) {
     }
     return map;
   }, [transcript?.tasks]);
+
+  const runIdentity = normalizeText(transcript?.run?.id);
+  useEffect(() => {
+    if (runIdentityRef.current === runIdentity) return;
+    runIdentityRef.current = runIdentity;
+    setHistoryOpen(false);
+    setRetryTarget(null);
+    setRetryNotice('');
+  }, [runIdentity]);
 
   const sortedGates = useMemo(() => {
     return (transcript?.gates || [])
@@ -575,8 +763,64 @@ export function SessionStream(props: SessionStreamProps) {
     );
   }
 
+  function openRetryDialog(worker: Worker, task: Task | undefined, trigger: HTMLButtonElement) {
+    retryReturnFocusRef.current = trigger;
+    const state = readWorkspaceState();
+    const providers = Array.isArray(state?.providers) ? state.providers : [];
+    setRetryNotice('');
+    setRetryTarget({ dispatch: worker, task, providers });
+  }
+
+  function handleRetried(response: Record<string, unknown>) {
+    const candidate = isRecord(response.dispatch) ? response.dispatch : {};
+    const newId = normalizeText(candidate.id);
+    const newStatus = normalizeText(candidate.status);
+    const route = [
+      normalizeText(candidate.providerId),
+      normalizeText(candidate.model),
+      normalizeText(candidate.effort)
+    ].filter(Boolean);
+    const noticeBits = [
+      '重试已启动',
+      newId ? `新 dispatch ${newId}` : '',
+      newStatus ? statusLabel(newStatus) : '',
+      route.length ? route.join(' / ') : ''
+    ].filter(Boolean);
+    setRetryNotice(noticeBits.join(' · '));
+    refreshTranscriptAfterAction();
+  }
+
   return (
     <div className="ao-stream" data-testid="session-stream" aria-busy={loading ? true : undefined}>
+      <div className="ao-stream-toolbar" data-testid="stream-toolbar">
+        <span className="ao-stream-toolbar-label">会话记录</span>
+        <div className="ao-stream-toolbar-actions">
+          {hasOmittedHistory ? (
+            <span className="ao-stream-chip is-warning" data-testid="history-omitted-chip">
+              含省略历史
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className="ao-stream-history-button"
+            data-testid="open-history"
+            aria-label="打开历史回读与全文检索"
+            onClick={(event) => {
+              historyReturnFocusRef.current = event.currentTarget;
+              setHistoryOpen(true);
+            }}
+          >
+            历史回读
+          </button>
+        </div>
+      </div>
+
+      {retryNotice ? (
+        <div className="ao-stream-notice" role="status" data-testid="retry-success-notice">
+          {retryNotice}
+        </div>
+      ) : null}
+
       {error ? (
         <div className="ao-stream-error-bar" data-testid="stream-error-bar">
           <span role="alert">{error}</span>
@@ -717,6 +961,7 @@ export function SessionStream(props: SessionStreamProps) {
                   setOpenThreadId((current) => (current === worker.id ? null : worker.id))
                 }
                 onCloseThread={() => setOpenThreadId(null)}
+                onRequestRetry={openRetryDialog}
               />
             ))}
           </div>
@@ -727,6 +972,29 @@ export function SessionStream(props: SessionStreamProps) {
         <div className="ao-stream-state" role="status">
           <p>当前运行还没有会话内容。</p>
         </div>
+      ) : null}
+
+      {retryTarget ? (
+        <RetryDialog
+          open
+          dispatch={retryTarget.dispatch}
+          task={retryTarget.task}
+          providers={retryTarget.providers}
+          returnFocusTo={retryReturnFocusRef.current}
+          onClose={() => setRetryTarget(null)}
+          onRetried={handleRetried}
+        />
+      ) : null}
+
+      {historyOpen ? (
+        <HistoryModal
+          open
+          runId={transcript.run.id}
+          handoffs={handoffs}
+          initialHandoffId={preferredHandoffId}
+          returnFocusTo={historyReturnFocusRef.current}
+          onClose={() => setHistoryOpen(false)}
+        />
       ) : null}
     </div>
   );
