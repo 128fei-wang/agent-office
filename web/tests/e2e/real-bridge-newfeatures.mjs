@@ -1401,7 +1401,7 @@ async function main() {
     );
     assert.equal(clearedGoal.iterations, 1);
 
-    globalThis.console.log('4/7 检查点创建、run_busy 失败重试、恢复与 safety 往返');
+    globalThis.console.log('4/7 检查点创建、run_busy 失败重试、恢复、safety 往返与系统健康');
     const workerDispatch = await waitForBridgeJson(
       bridge.baseUrl,
       sessionToken,
@@ -1838,7 +1838,333 @@ async function main() {
       '删除检查点 B 后私有 Git 引用仍存在'
     );
 
-    globalThis.console.log('5/7 390px 下逐项打开目标、检查点、Needs You 与命令面板');
+    const healthMenuButton = page
+      .getByTestId('workspace-header')
+      .getByRole('button', { name: '更多操作', exact: true });
+    await healthMenuButton.click();
+    const healthMenuItem = page.getByTestId('open-health');
+    await waitForVisibleText(healthMenuItem, '系统健康菜单项');
+    assert.equal(await healthMenuItem.getAttribute('role'), 'menuitem', '系统健康入口不是 menuitem');
+    assert.match((await healthMenuItem.textContent()) || '', /系统健康…/);
+    assert.equal(
+      countRequests(observedRequests, 'GET', '/data/health'),
+      0,
+      '打开系统健康前已出现 /data/health 请求'
+    );
+    const healthOpenPromise = waitForBridgeResponse(
+      page,
+      bridge.baseUrl,
+      'GET',
+      '/data/health',
+      20_000
+    );
+    const healthOpenResponse = await holdBridgeRequest(
+      page,
+      bridge.baseUrl,
+      'GET',
+      '/data/health',
+      '打开系统健康',
+      async () => {
+        await healthMenuItem.click();
+        return healthOpenPromise;
+      },
+      async () => {
+        const loadingPanel = page.getByTestId('health-panel');
+        await waitForVisibleText(loadingPanel, '系统健康弹窗');
+        await waitForVisibleText(loadingPanel.getByTestId('health-loading'), '系统健康加载态');
+        assert.equal(
+          await loadingPanel.getAttribute('aria-busy'),
+          'true',
+          '系统健康加载态缺少 aria-busy'
+        );
+        const loadingRefresh = loadingPanel.getByTestId('health-refresh');
+        assert.equal(await loadingRefresh.isDisabled(), true, '系统健康加载态刷新按钮未禁用');
+        assert.equal(await loadingRefresh.getAttribute('aria-busy'), 'true');
+        assert.match((await loadingRefresh.textContent()) || '', /刷新中…/);
+        assert.equal(
+          await loadingPanel.getByTestId('health-overall').getAttribute('data-status'),
+          'unknown',
+          '系统健康首次加载总览状态异常'
+        );
+      }
+    );
+    assertResponseStatus(healthOpenResponse, '系统健康首次加载', 200);
+    assert.equal(
+      countRequests(observedRequests, 'GET', '/data/health'),
+      1,
+      '首次打开系统健康未发出恰好一次真实请求'
+    );
+    const healthPanel = page.getByTestId('health-panel');
+    await waitForVisibleText(healthPanel, '系统健康弹窗加载完成');
+    const healthPayload = await healthOpenResponse.json();
+    assert.equal(healthPayload.ok, true, '系统健康响应 ok 不为 true');
+    const healthReport = healthPayload.report;
+    assert.ok(healthReport && typeof healthReport === 'object', '系统健康响应缺少 report');
+    assert.ok(
+      healthReport.overall === 'ok' || healthReport.overall === 'warn',
+      `系统健康总览异常：${String(healthReport.overall)}`
+    );
+    const healthChecks = [
+      ...(Array.isArray(healthReport.data?.checks) ? healthReport.data.checks : []),
+      ...(Array.isArray(healthReport.sources?.checks) ? healthReport.sources.checks : [])
+    ];
+    const errorHealthChecks = healthChecks.filter((check) => check?.status === 'error');
+    assert.deepEqual(
+      errorHealthChecks.map((check) => check.id),
+      [],
+      '真实临时 state 下系统健康出现 error 检查项'
+    );
+    if (healthReport.overall === 'warn') {
+      const warningIds = healthChecks
+        .filter((check) => check?.status === 'warn')
+        .map((check) => check.id);
+      globalThis.console.log(`系统健康总览为 warn，提醒项：${warningIds.join(', ') || '未知'}`);
+    } else {
+      globalThis.console.log('系统健康总览为 ok');
+    }
+    await page.waitForFunction(
+      (expected) =>
+        globalThis.document
+          .querySelector('[data-testid="health-overall"]')
+          ?.getAttribute('data-status') === expected,
+      healthReport.overall,
+      { timeout: 10_000 }
+    );
+    const dataSection = healthPanel.locator(
+      '[data-testid="health-section"][data-section="data"]'
+    );
+    const sourcesSection = healthPanel.locator(
+      '[data-testid="health-section"][data-section="sources"]'
+    );
+    await waitForVisibleText(
+      dataSection.getByRole('heading', { name: '数据验证', exact: true }),
+      '系统健康数据验证分区'
+    );
+    await waitForVisibleText(
+      sourcesSection.getByRole('heading', { name: '数据源验证', exact: true }),
+      '系统健康数据源验证分区'
+    );
+    assert.ok(
+      (await healthPanel.getByTestId('health-check-list').count()) >= 2,
+      '系统健康缺少数据/数据源检查列表'
+    );
+    const healthCheckIds = await healthPanel
+      .locator('[data-testid="health-check-item"]')
+      .evaluateAll((nodes) =>
+        nodes.map((node) => node.getAttribute('data-check-id')).filter(Boolean)
+      );
+    assert.ok(
+      healthCheckIds.length >= 2,
+      `系统健康检查项不足 2 个：${healthCheckIds.join(', ')}`
+    );
+    const healthCheckStatus = (id) => {
+      const check = healthChecks.find((row) => row?.id === id);
+      assert.ok(check, `真实 /data/health 响应缺少检查项 ${id}`);
+      return check;
+    };
+    for (const id of [
+      'data.orchestration.file',
+      'data.orchestration.references',
+      'sources.providers.file'
+    ]) {
+      const check = healthCheckStatus(id);
+      assert.ok(
+        healthCheckIds.includes(id),
+        `系统健康 DOM 缺少检查项 ${id}：${healthCheckIds.join(', ')}`
+      );
+      const item = healthPanel.locator(
+        `[data-testid="health-check-item"][data-check-id="${id}"]`
+      );
+      assert.equal(
+        await item.getAttribute('data-status'),
+        check.status,
+        `系统健康 DOM 中 ${id} 状态与真实响应不一致`
+      );
+    }
+    assert.equal(
+      healthCheckStatus('data.orchestration.file').status,
+      'ok',
+      '临时 state 下 orchestration.json 应可解析'
+    );
+    assert.equal(
+      healthCheckStatus('data.orchestration.references').status,
+      'ok',
+      '临时 state 下编排引用应完整'
+    );
+    assert.equal(
+      healthCheckStatus('sources.providers.file').status,
+      'skip',
+      '隔离临时 state 未在默认路径放置 providers.json 时应跳过'
+    );
+    assert.match(
+      healthCheckStatus('sources.providers.file').summary || '',
+      /未发现 providers\.json/,
+      '临时 state 的 providers.json 缺失说明异常'
+    );
+    const referencesItem = healthPanel.locator(
+      '[data-testid="health-check-item"][data-check-id="data.orchestration.references"]'
+    );
+    const referencesSummary = (await referencesItem.textContent()) || '';
+    assert.match(referencesSummary, /引用完整/, '编排引用检查摘要异常');
+    assert.match(referencesSummary, /[\u4e00-\u9fff]/, '编排引用检查摘要缺少中文');
+    assert.equal(
+      await healthPanel.getByTestId('health-error').count(),
+      0,
+      '系统健康成功态仍显示错误'
+    );
+
+    const panelDomText = await healthPanel.evaluate((node) => node.textContent || '');
+    const panelVisibleText = await healthPanel.innerText();
+    const healthOverlayText = await page.getByTestId('health-overlay').innerText();
+    const sensitiveValues = [
+      ['临时根路径', tempRoot],
+      ['临时 state 路径', stateDir],
+      ['session token', sessionToken],
+      ['/Users/ 路径', '/Users/'],
+      ['/private/ 路径', '/private/'],
+      ['file:// 地址', 'file://']
+    ];
+    for (const [label, value] of sensitiveValues) {
+      assert.equal(panelDomText.includes(value), false, `系统健康弹窗 DOM 泄露${label}`);
+      assert.equal(panelVisibleText.includes(value), false, `系统健康弹窗文本泄露${label}`);
+      assert.equal(
+        healthOverlayText.includes(value),
+        false,
+        `系统健康弹窗页面文本泄露${label}`
+      );
+    }
+
+    const healthDesktopShot = path.join(artifactsDir, 'w47-health-1440.png');
+    await page.screenshot({ path: healthDesktopShot, fullPage: true });
+    screenshotPaths.push(healthDesktopShot);
+
+    const healthRefresh = healthPanel.getByTestId('health-refresh');
+    assert.equal(await healthRefresh.isEnabled(), true, '系统健康加载完成后刷新按钮未启用');
+    const healthRefreshCountBefore = countRequests(observedRequests, 'GET', '/data/health');
+    const healthRefreshPromise = waitForBridgeResponse(
+      page,
+      bridge.baseUrl,
+      'GET',
+      '/data/health',
+      20_000
+    );
+    const healthRefreshResponse = await holdBridgeRequest(
+      page,
+      bridge.baseUrl,
+      'GET',
+      '/data/health',
+      '刷新系统健康',
+      async () => {
+        await healthRefresh.click();
+        return healthRefreshPromise;
+      },
+      async () => {
+        await page.waitForFunction(
+          () => {
+            const button = globalThis.document.querySelector('[data-testid="health-refresh"]');
+            return button?.disabled === true && button.getAttribute('aria-busy') === 'true';
+          },
+          null,
+          { timeout: 5000 }
+        );
+        assert.equal(await healthRefresh.isDisabled(), true, '系统健康刷新中按钮未禁用');
+        assert.equal(await healthRefresh.getAttribute('aria-busy'), 'true');
+        assert.match((await healthRefresh.textContent()) || '', /刷新中…/);
+        assert.equal(
+          await healthPanel.getAttribute('aria-busy'),
+          'true',
+          '系统健康刷新中弹窗未标记 aria-busy'
+        );
+        assert.ok(
+          (await healthPanel.getByTestId('health-check-item').count()) >= 2,
+          '系统健康刷新中丢失已有检查结果'
+        );
+        await healthRefresh.evaluate((button) => button.click());
+        await page.evaluate(
+          () =>
+            new Promise((resolve) => {
+              globalThis.requestAnimationFrame(() => resolve(undefined));
+            })
+        );
+        assert.equal(
+          countRequests(observedRequests, 'GET', '/data/health'),
+          healthRefreshCountBefore + 1,
+          '系统健康刷新处理中重复点击产生了额外请求'
+        );
+      }
+    );
+    assertResponseStatus(healthRefreshResponse, '系统健康刷新', 200);
+    assert.equal(
+      countRequests(observedRequests, 'GET', '/data/health'),
+      healthRefreshCountBefore + 1,
+      '系统健康刷新发出了重复请求'
+    );
+    const refreshedHealthPayload = await healthRefreshResponse.json();
+    assert.equal(refreshedHealthPayload.ok, true, '系统健康刷新响应 ok 不为 true');
+    const refreshedHealthReport = refreshedHealthPayload.report;
+    assert.ok(
+      refreshedHealthReport?.overall === 'ok' || refreshedHealthReport?.overall === 'warn',
+      `系统健康刷新总览异常：${String(refreshedHealthReport?.overall)}`
+    );
+    await page.waitForFunction(
+      (expected) => {
+        const panel = globalThis.document.querySelector('[data-testid="health-panel"]');
+        const overall = panel?.querySelector('[data-testid="health-overall"]');
+        const refresh = panel?.querySelector('[data-testid="health-refresh"]');
+        return (
+          overall?.getAttribute('data-status') === expected &&
+          refresh?.disabled === false &&
+          !refresh?.hasAttribute('aria-busy') &&
+          panel?.getAttribute('aria-busy') !== 'true'
+        );
+      },
+      refreshedHealthReport.overall,
+      { timeout: 10_000 }
+    );
+    assert.equal(await healthRefresh.isEnabled(), true, '系统健康刷新后按钮未恢复');
+    assert.equal(await healthRefresh.getAttribute('aria-busy'), null, '系统健康刷新后仍标记 busy');
+    assert.equal(
+      await healthPanel.getByTestId('health-error').count(),
+      0,
+      '系统健康刷新成功态仍显示错误'
+    );
+    const refreshedChecks = [
+      ...(Array.isArray(refreshedHealthReport.data?.checks)
+        ? refreshedHealthReport.data.checks
+        : []),
+      ...(Array.isArray(refreshedHealthReport.sources?.checks)
+        ? refreshedHealthReport.sources.checks
+        : [])
+    ];
+    const refreshedReferences = refreshedChecks.find(
+      (check) => check?.id === 'data.orchestration.references'
+    );
+    assert.ok(refreshedReferences, '系统健康刷新响应缺少编排引用检查');
+    assert.equal(
+      await referencesItem.getAttribute('data-status'),
+      refreshedReferences.status,
+      '系统健康刷新后编排引用状态未保持正常'
+    );
+    assert.ok(
+      (await healthPanel.getByTestId('health-check-item').count()) >= 2,
+      '系统健康刷新后检查项缺失'
+    );
+
+    const healthClose = healthPanel.getByTestId('health-close');
+    assert.equal(
+      await healthClose.getAttribute('aria-label'),
+      '关闭系统健康面板',
+      '系统健康关闭按钮缺少可访问名称'
+    );
+    await healthClose.click();
+    await healthPanel.waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(
+      await page.getByTestId('health-panel').count(),
+      0,
+      '关闭后系统健康弹窗仍存在'
+    );
+
+    globalThis.console.log('5/7 390px 下逐项打开目标、检查点、Needs You、命令面板与系统健康');
     const mobileTask = (
       await assertBridgeOk(
         await bridgeRequest(bridge.baseUrl, sessionToken, `/orchestration/runs/${runId}/tasks`, {
@@ -2092,6 +2418,107 @@ async function main() {
     await palette.waitFor({ state: 'hidden', timeout: 5000 });
     await assertNoHorizontalOverflow(page, '390px 最终页面', 390);
 
+    const mobileHealthButton = page
+      .getByTestId('workspace-header')
+      .getByRole('button', { name: '更多操作', exact: true });
+    await mobileHealthButton.click();
+    const mobileHealthMenuItem = page.getByTestId('open-health');
+    await waitForVisibleText(mobileHealthMenuItem, '390px 系统健康菜单项');
+    assert.equal(
+      await mobileHealthMenuItem.getAttribute('role'),
+      'menuitem',
+      '390px 系统健康入口不是 menuitem'
+    );
+    assert.match((await mobileHealthMenuItem.textContent()) || '', /系统健康…/);
+    const mobileHealthRequestCountBefore = countRequests(
+      observedRequests,
+      'GET',
+      '/data/health'
+    );
+    const mobileHealthResponsePromise = waitForBridgeResponse(
+      page,
+      bridge.baseUrl,
+      'GET',
+      '/data/health',
+      20_000
+    );
+    await mobileHealthMenuItem.click();
+    const mobileHealthPanel = page.getByTestId('health-panel');
+    await waitForVisibleText(mobileHealthPanel, '390px 系统健康弹窗');
+    const mobileHealthResponse = await mobileHealthResponsePromise;
+    assertResponseStatus(mobileHealthResponse, '390px 系统健康重新加载', 200);
+    assert.equal(
+      countRequests(observedRequests, 'GET', '/data/health'),
+      mobileHealthRequestCountBefore + 1,
+      '390px 打开系统健康未发出恰好一次真实请求'
+    );
+    const mobileHealthPayload = await mobileHealthResponse.json();
+    assert.equal(mobileHealthPayload.ok, true, '390px 系统健康响应 ok 不为 true');
+    const mobileHealthReport = mobileHealthPayload.report;
+    assert.ok(
+      mobileHealthReport?.overall === 'ok' || mobileHealthReport?.overall === 'warn',
+      `390px 系统健康总览异常：${String(mobileHealthReport?.overall)}`
+    );
+    await page.waitForFunction(
+      (expected) => {
+        const panel = globalThis.document.querySelector('[data-testid="health-panel"]');
+        const overall = panel?.querySelector('[data-testid="health-overall"]');
+        const refresh = panel?.querySelector('[data-testid="health-refresh"]');
+        return (
+          overall?.getAttribute('data-status') === expected &&
+          refresh?.disabled === false &&
+          panel?.getAttribute('aria-busy') !== 'true'
+        );
+      },
+      mobileHealthReport.overall,
+      { timeout: 10_000 }
+    );
+    await waitForVisibleText(
+      mobileHealthPanel.getByRole('heading', { name: '数据验证', exact: true }),
+      '390px 数据验证分区'
+    );
+    await waitForVisibleText(
+      mobileHealthPanel.getByRole('heading', { name: '数据源验证', exact: true }),
+      '390px 数据源验证分区'
+    );
+    await assertNoHorizontalOverflow(page, '390px 打开系统健康面板', 390);
+    await assertLocatorWithinViewport(mobileHealthPanel, '390px 系统健康弹窗', 390, 844);
+    const mobileHealthRefresh = mobileHealthPanel.getByTestId('health-refresh');
+    const mobileHealthClose = mobileHealthPanel.getByTestId('health-close');
+    await assertLocatorWithinViewport(
+      mobileHealthRefresh,
+      '390px 系统健康刷新按钮',
+      390,
+      844
+    );
+    await assertLocatorWithinViewport(
+      mobileHealthClose,
+      '390px 系统健康关闭按钮',
+      390,
+      844
+    );
+    assert.equal(await mobileHealthRefresh.isEnabled(), true, '390px 刷新按钮不可点击');
+    assert.equal(await mobileHealthClose.isEnabled(), true, '390px 关闭按钮不可点击');
+    const mobileHealthDialogOverflow = await mobileHealthPanel.evaluate((node) => ({
+      scrollWidth: node.scrollWidth,
+      clientWidth: node.clientWidth
+    }));
+    assert.ok(
+      mobileHealthDialogOverflow.scrollWidth <= mobileHealthDialogOverflow.clientWidth + 1,
+      `390px 系统健康弹窗内部横向溢出：${JSON.stringify(mobileHealthDialogOverflow)}`
+    );
+    const mobileHealthShot = path.join(artifactsDir, 'w47-health-390.png');
+    await page.screenshot({ path: mobileHealthShot, fullPage: false });
+    screenshotPaths.push(mobileHealthShot);
+    await mobileHealthClose.click();
+    await mobileHealthPanel.waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(
+      await page.getByTestId('health-panel').count(),
+      0,
+      '390px 关闭后系统健康弹窗仍存在'
+    );
+    await assertNoHorizontalOverflow(page, '390px 关闭系统健康面板后', 390);
+
     globalThis.console.log('6/7 核对页面异常、控制台错误与未预期失败请求');
     assert.deepEqual(pageErrors, [], `页面存在未捕获错误：${pageErrors.join(' | ')}`);
     assert.deepEqual(consoleErrors, [], `控制台存在错误：${consoleErrors.join(' | ')}`);
@@ -2099,7 +2526,7 @@ async function main() {
 
     globalThis.console.log('7/7 真实新功能 E2E 汇总');
     globalThis.console.log(
-      '新功能真实 E2E 通过：Quick Open / Needs You / Goals / Checkpoints / 390px'
+      '新功能真实 E2E 通过：Quick Open / Needs You / Goals / Checkpoints / 系统健康 / 390px'
     );
     globalThis.console.log(
       '  - Quick Open：Control+K、Header 按钮、分组/搜索/无结果/ArrowDown/Enter、切换 Run、执行审查操作与 Escape'
@@ -2112,6 +2539,9 @@ async function main() {
     );
     globalThis.console.log(
       '  - Checkpoints：真实 worktree 快照不变性、run_busy 失败重试、A/B 恢复、safety 往返、审计与删除'
+    );
+    globalThis.console.log(
+      '  - 系统健康：Header 更多操作入口、真实 GET /data/health 200、数据/数据源分区与关键状态、脱敏、刷新处理中/防重复、关闭与 390px 无溢出'
     );
     globalThis.console.log(
       '  - 390px：Goal/Checkpoints/Needs You/Command Palette 无横向溢出、弹窗与抽屉不越界且关键操作可点击'

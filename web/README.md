@@ -122,7 +122,7 @@ node tests/e2e/real-bridge-review.mjs
 
 路由 E2E 的覆盖限制：真实 bridge 对仍为 live 的 Worker 路由会接受并返回 `queued`，因此本脚本不强行制造“部分目标失败”响应；部分失败/全部失败的 `sendNotice` 与 `composerError` 摘要由 `src/store/workspaceStore.test.ts` 覆盖，真实 E2E 覆盖 404 无匹配失败与重试。`@idle` 通过真实 open gate 构造，`@worktree` 通过真实 branch 选择器验证；worktree 路径选择器与跨 Run 隔离由现有后端/组件测试覆盖。
 
-`real-bridge-newfeatures.mjs` 验证 Goals、检查点、Needs You 与 Quick Open（见下）；`real-bridge-review.mjs` 验证审阅提交、Push 与创建 PR（见下）。
+`real-bridge-newfeatures.mjs` 验证 Goals、检查点、Needs You、Quick Open 与系统健康（见下）；`real-bridge-review.mjs` 验证审阅提交、Push 与创建 PR（见下）。
 
 `real-bridge-review.mjs` 验证 React 审阅面板的提交、Push 与创建 PR 闭环：
 
@@ -134,12 +134,13 @@ node tests/e2e/real-bridge-review.mjs
 - **390px 回归**：在 390×844 下打开移动端 Inspector 抽屉，验证 `code-run-actions`、提交弹窗、创建 PR 弹窗及错误/成功态无页面横向溢出，长标题在输入框内部滚动，按钮可点击；截图写入系统临时目录并打印绝对路径。
 
 该脚本同样监听 `pageerror` 与 `console error`；仅对故意触发的 `POST /pr` 409 所对应的 1 条 Chromium 网络控制台错误做精确白名单，其余错误全部失败。
-`real-bridge-newfeatures.mjs` 在同一真实 bridge/隔离模型下验证本轮四组新界面和 390px 响应式：
+`real-bridge-newfeatures.mjs` 在同一真实 bridge/隔离模型下验证本轮新界面、系统健康与 390px 响应式：
 
 - **Quick Open**：`Control+K` 与 Header 按钮打开命令面板，校验自动聚焦、运行/操作分组、搜索过滤与无结果空态、`ArrowDown`/`Enter` 切换 Run、执行“打开审查面板”操作与 `Escape` 关闭。
 - **Needs You**：真实 open Gate A 在弹窗中空回答校验后自定义回答，Gate B 走拒绝路径；同时校验按钮处理中态、重复提交防护、真实 bridge `resolved`/`resolution` 与轮询后的徽标和列表刷新。
 - **Goals**：空标准校验不发请求；保存后经 Composer 触发协调者轮次，校验 `true` 命令评估为 `met`、`false` 自动继续到 `max_reached`、暂停/继续与清除后的后端和 UI 状态。
 - **Checkpoints**：对同一真实 Run 的 Worker worktree 验证快照不改变 HEAD/分支/index/status；覆盖 `run_busy` 失败重试、A/B 检查点、恢复到 A 生成 safety、再恢复 safety 往返、审计与删除。
+- **系统健康**：从 Header“更多操作”打开真实 `GET /data/health` 200，校验数据验证/数据源验证分区、关键检查状态、脱敏文本、刷新处理中态与防重复、关闭；390px 下重新打开并验证无横向溢出、弹窗与按钮不越界且可点击。
 - **390px**：逐一打开 Goal、Checkpoints、Needs You 与命令面板，验证无横向溢出、弹窗/抽屉不越界、关键按钮可点击，并截图到系统临时目录。
 
 测试中所有用户写动作都由真实页面点击触发并监听实际 bridge 响应；只有构造隐藏前置条件或清理临时资源时直接调用真实 bridge API，包括创建临时工作区/运行/任务与派发 Worker、提交临时 code run 作为 Push 前置条件、暂停或恢复协调者、设备侧 `claim`、项目 Setup 写入，以及结束前停止父 Worker。为稳定验证点击后的处理中态，脚本会在关键请求发出时临时用 Playwright 挂起浏览器网络请求，断言按钮禁用/`aria-busy`/处理中文本后再原样 `continue()` 到真实 bridge；不 mock 或改写任何请求、响应或状态。
