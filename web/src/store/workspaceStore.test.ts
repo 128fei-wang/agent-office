@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   listProviders: vi.fn(),
   sendMessage: vi.fn(),
   resolveGate: vi.fn(),
+  retryDispatch: vi.fn(),
+  stopDispatch: vi.fn(),
   createRun: vi.fn(),
   pauseRun: vi.fn(),
   startRun: vi.fn(),
@@ -34,6 +36,8 @@ vi.mock('../api/client', () => ({
     listProviders: mocks.listProviders,
     sendMessage: mocks.sendMessage,
     resolveGate: mocks.resolveGate,
+    retryDispatch: mocks.retryDispatch,
+    stopDispatch: mocks.stopDispatch,
     createRun: mocks.createRun,
     pauseRun: mocks.pauseRun,
     startRun: mocks.startRun,
@@ -1142,5 +1146,172 @@ describe('workspaceStore checkpoints', () => {
     await expect(useWorkspaceStore.getState().deleteRunCheckpoint('run-a', 'missing')).rejects.toBe(
       failure
     );
+  });
+});
+
+describe('workspaceStore dispatch actions', () => {
+  it('retryDispatch sends an empty body and silently refreshes the transcript', async () => {
+    const refreshed: Transcript = {
+      ...transcriptFor('run-a'),
+      dispatches: [
+        { id: 'dispatch-failed', status: 'failed' },
+        { id: 'dispatch-retry', status: 'running', retryOf: 'dispatch-failed' }
+      ]
+    };
+    const response = {
+      dispatch: { id: 'dispatch-retry', status: 'running', retryOf: 'dispatch-failed' }
+    };
+    mocks.retryDispatch.mockResolvedValue(response);
+    mocks.getTranscript.mockResolvedValue(refreshed);
+    useWorkspaceStore.setState({ composerError: 'keep composer untouched' });
+
+    await useWorkspaceStore.getState().retryDispatch(' dispatch-failed ');
+
+    expect(mocks.retryDispatch).toHaveBeenCalledWith('dispatch-failed', {});
+    expect(mocks.getTranscript).toHaveBeenCalledWith('run-a');
+    const state = useWorkspaceStore.getState();
+    expect(state.selectedRunId).toBe('run-a');
+    expect(state.transcript).toBe(refreshed);
+    expect(state.loadingTranscript).toBe(false);
+    expect(state.composerError).toBe('keep composer untouched');
+  });
+
+  it('retryDispatch rejects failures without changing selection, transcript or errors', async () => {
+    const previousTranscript = useWorkspaceStore.getState().transcript;
+    const failure = apiFailure(
+      { error: 'task is not ready for retry', code: 'task_not_ready' },
+      409
+    );
+    mocks.retryDispatch.mockRejectedValue(failure);
+    useWorkspaceStore.setState({ error: 'previous error', composerError: 'previous composer' });
+
+    await expect(useWorkspaceStore.getState().retryDispatch('dispatch-failed')).rejects.toBe(
+      failure
+    );
+
+    expect(mocks.getTranscript).not.toHaveBeenCalled();
+    const state = useWorkspaceStore.getState();
+    expect(state.selectedRunId).toBe('run-a');
+    expect(state.transcript).toBe(previousTranscript);
+    expect(state.error).toBe('previous error');
+    expect(state.composerError).toBe('previous composer');
+  });
+
+  it('retryDispatch reuses the same in-flight promise and refreshes once', async () => {
+    const pending = deferred<Record<string, unknown>>();
+    mocks.retryDispatch.mockReturnValue(pending.promise);
+    mocks.getTranscript.mockResolvedValue(transcriptFor('run-a'));
+
+    const first = useWorkspaceStore.getState().retryDispatch('dispatch-failed');
+    const second = useWorkspaceStore.getState().retryDispatch(' dispatch-failed ');
+    expect(second).toBe(first);
+    expect(mocks.retryDispatch).toHaveBeenCalledTimes(1);
+
+    pending.resolve({ dispatch: { id: 'dispatch-retry' } });
+    await Promise.all([first, second]);
+
+    expect(mocks.getTranscript).toHaveBeenCalledTimes(1);
+  });
+
+  it('stopDispatch verifies proof, refreshes, and keeps the stopped transcript proof', async () => {
+    const stopProof = {
+      confirmed: true,
+      reason: 'signaled',
+      signaled: true,
+      signalSequence: ['SIGTERM']
+    };
+    const response = {
+      dispatch: { id: 'dispatch-waiting', status: 'stopped', stopProof },
+      stopProof
+    };
+    const refreshed: Transcript = {
+      ...transcriptFor('run-a'),
+      dispatches: [
+        { id: 'dispatch-waiting', status: 'stopped', stopProof, stopReason: 'stop_requested' }
+      ]
+    };
+    mocks.stopDispatch.mockResolvedValue(response);
+    mocks.getTranscript.mockResolvedValue(refreshed);
+    useWorkspaceStore.setState({ composerError: 'keep composer untouched' });
+
+    await useWorkspaceStore.getState().stopDispatch(' dispatch-waiting ');
+
+    expect(mocks.stopDispatch).toHaveBeenCalledWith('dispatch-waiting');
+    expect(mocks.getTranscript).toHaveBeenCalledWith('run-a');
+    const state = useWorkspaceStore.getState();
+    expect(state.transcript).toBe(refreshed);
+    expect(state.transcript?.dispatches?.[0].stopProof).toEqual(stopProof);
+    expect(state.loadingTranscript).toBe(false);
+    expect(state.composerError).toBe('keep composer untouched');
+  });
+
+  it.each([
+    [
+      {
+        dispatch: { id: 'dispatch-waiting', status: 'stopped' },
+        stopProof: { confirmed: false, reason: 'stop_unknown', detail: 'process still alive' }
+      },
+      /stop_unknown.*process still alive/
+    ],
+    [
+      {
+        dispatch: { id: 'dispatch-waiting', status: 'completed' },
+        stopProof: { confirmed: true, reason: 'already_settled' }
+      },
+      /Worker 状态为 completed/
+    ],
+    [{ dispatch: { id: 'dispatch-waiting', status: 'stopped' } }, /未提供已确认的停止证明/]
+  ])('stopDispatch rejects unconfirmed responses without refreshing', async (response, message) => {
+    const previousTranscript = useWorkspaceStore.getState().transcript;
+    mocks.stopDispatch.mockResolvedValue(response);
+
+    await expect(useWorkspaceStore.getState().stopDispatch('dispatch-waiting')).rejects.toThrow(
+      message
+    );
+
+    expect(mocks.getTranscript).not.toHaveBeenCalled();
+    expect(useWorkspaceStore.getState().transcript).toBe(previousTranscript);
+  });
+
+  it('stopDispatch rethrows API failures and leaves state unchanged', async () => {
+    const previousTranscript = useWorkspaceStore.getState().transcript;
+    const failure = apiFailure(
+      { error: 'could not verify worker process-exit', code: 'stop_unverified' },
+      502
+    );
+    mocks.stopDispatch.mockRejectedValue(failure);
+    useWorkspaceStore.setState({ error: 'previous error', composerError: 'previous composer' });
+
+    await expect(useWorkspaceStore.getState().stopDispatch('dispatch-waiting')).rejects.toBe(
+      failure
+    );
+
+    expect(mocks.getTranscript).not.toHaveBeenCalled();
+    const state = useWorkspaceStore.getState();
+    expect(state.transcript).toBe(previousTranscript);
+    expect(state.error).toBe('previous error');
+    expect(state.composerError).toBe('previous composer');
+  });
+
+  it('stopDispatch reuses the same in-flight promise and guards cross-action calls', async () => {
+    const pending = deferred<Record<string, unknown>>();
+    mocks.stopDispatch.mockReturnValue(pending.promise);
+    mocks.getTranscript.mockResolvedValue(transcriptFor('run-a'));
+
+    const first = useWorkspaceStore.getState().stopDispatch('dispatch-waiting');
+    const second = useWorkspaceStore.getState().stopDispatch('dispatch-waiting');
+    const conflicting = useWorkspaceStore.getState().retryDispatch('dispatch-waiting');
+    expect(second).toBe(first);
+    await expect(conflicting).rejects.toThrow('正在执行其他操作');
+    expect(mocks.stopDispatch).toHaveBeenCalledTimes(1);
+    expect(mocks.retryDispatch).not.toHaveBeenCalled();
+
+    pending.resolve({
+      dispatch: { id: 'dispatch-waiting', status: 'stopped' },
+      stopProof: { confirmed: true }
+    });
+    await Promise.all([first, second]);
+
+    expect(mocks.getTranscript).toHaveBeenCalledTimes(1);
   });
 });

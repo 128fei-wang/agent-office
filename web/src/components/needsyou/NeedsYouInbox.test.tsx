@@ -48,6 +48,14 @@ function makeWorker(overrides: Partial<Worker> = {}): Worker {
   };
 }
 
+function makeWaitingWorker(overrides: Partial<Worker> = {}): Worker {
+  return makeWorker({
+    status: 'running',
+    observation: { waitingOnHuman: true, reason: '等待人工确认' },
+    ...overrides
+  });
+}
+
 function renderInbox(transcript: Transcript | null, overrides: Partial<NeedsYouInboxProps> = {}) {
   const onResolveGate = overrides.onResolveGate ?? vi.fn().mockResolvedValue(undefined);
   const onClose = overrides.onClose ?? vi.fn();
@@ -379,5 +387,347 @@ describe('NeedsYouInbox', () => {
     expect(summary).toHaveTextContent('<a href="https://evil.test">link</a>');
     expect(failureItem.querySelector('img, script, a, b')).toBeNull();
     expect(within(failureItem).queryAllByRole('button')).toHaveLength(0);
+  });
+
+  it('retries a failed worker with immediate busy state, duplicate protection and a locked submitted state', async () => {
+    const pending = deferred<void>();
+    const onRetryDispatch = vi.fn(() => pending.promise);
+    const transcript = makeTranscript({
+      dispatches: [
+        makeWorker({
+          id: 'dispatch-failed',
+          agentName: 'Failed Worker',
+          status: 'failed',
+          error: '启动失败'
+        })
+      ]
+    });
+    renderInbox(transcript, { onRetryDispatch });
+
+    const failureItem = screen.getByTestId('needsyou-failure-item');
+    const retry = within(failureItem).getByTestId('needsyou-retry');
+    expect(retry).toHaveAttribute('type', 'button');
+    expect(retry).toHaveAttribute('data-dispatch-id', 'dispatch-failed');
+    expect(retry).toHaveTextContent('重试 Worker');
+
+    fireEvent.click(retry);
+    expect(onRetryDispatch).toHaveBeenCalledTimes(1);
+    expect(onRetryDispatch).toHaveBeenCalledWith('dispatch-failed');
+    expect(retry).toBeDisabled();
+    expect(retry).toHaveTextContent('重试中…');
+    expect(retry).toHaveAttribute('aria-busy', 'true');
+    expect(failureItem).toHaveAttribute('aria-busy', 'true');
+    expect(within(failureItem).getByRole('status')).toHaveTextContent('正在重试 Worker');
+
+    fireEvent.click(retry);
+    retry.click();
+    expect(onRetryDispatch).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pending.resolve();
+      await pending.promise;
+    });
+
+    await waitFor(() => expect(retry).toHaveTextContent('已重试'));
+    expect(retry).toBeDisabled();
+    expect(retry).not.toHaveAttribute('aria-busy');
+    expect(failureItem).not.toHaveAttribute('aria-busy');
+    expect(within(failureItem).getByRole('status')).toHaveTextContent('已提交重试，等待状态刷新');
+    expect(within(failureItem).queryByTestId('needsyou-action-error')).not.toBeInTheDocument();
+    expect(onRetryDispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a retry error, restores the button and allows a second retry', async () => {
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const onRetryDispatch = vi
+      .fn()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    renderInbox(
+      makeTranscript({
+        dispatches: [makeWorker({ id: 'dispatch-failed', status: 'failed', error: '启动失败' })]
+      }),
+      { onRetryDispatch }
+    );
+
+    const failureItem = screen.getByTestId('needsyou-failure-item');
+    const retry = within(failureItem).getByTestId('needsyou-retry');
+    fireEvent.click(retry);
+    await act(async () => {
+      first.reject(new Error('网络中断'));
+      await Promise.resolve();
+    });
+
+    const alert = await within(failureItem).findByTestId('needsyou-action-error');
+    expect(alert).toHaveAttribute('role', 'alert');
+    expect(alert).toHaveTextContent('重试失败：网络中断');
+    expect(retry).toBeEnabled();
+    expect(retry).toHaveTextContent('重试 Worker');
+    expect(failureItem).not.toHaveAttribute('aria-busy');
+
+    fireEvent.click(retry);
+    expect(onRetryDispatch).toHaveBeenCalledTimes(2);
+    expect(within(failureItem).queryByTestId('needsyou-action-error')).not.toBeInTheDocument();
+    expect(retry).toHaveTextContent('重试中…');
+
+    await act(async () => {
+      second.resolve();
+      await second.promise;
+    });
+    await waitFor(() => expect(retry).toHaveTextContent('已重试'));
+    expect(retry).toBeDisabled();
+  });
+
+  it('confirms before stopping a waiting worker, explains the linked Gate and supports cancellation', async () => {
+    const onStopDispatch = vi.fn().mockResolvedValue(undefined);
+    const transcript = makeTranscript({
+      gates: [makeGate({ id: 'gate-linked', question: '是否允许执行？' })],
+      workers: [
+        makeWaitingWorker({
+          id: 'worker-linked',
+          observation: {
+            waitingOnHuman: true,
+            gateId: 'gate-linked',
+            reason: '等待 Gate 回答'
+          }
+        })
+      ]
+    });
+    renderInbox(transcript, { onStopDispatch });
+
+    const workerItem = screen.getByTestId('needsyou-worker-item');
+    const stop = within(workerItem).getByTestId('needsyou-stop-worker');
+    expect(stop).toHaveTextContent('停止 Worker');
+    expect(stop).toHaveAttribute('type', 'button');
+
+    fireEvent.click(stop);
+    expect(onStopDispatch).not.toHaveBeenCalled();
+    const confirm = within(workerItem).getByTestId('needsyou-stop-confirm');
+    const cancel = within(workerItem).getByTestId('needsyou-stop-cancel');
+    expect(within(workerItem).getByRole('group', { name: '确认停止 Worker' })).toHaveTextContent(
+      '停止后无法恢复，将等待真实停止证明'
+    );
+    expect(within(workerItem).getByRole('alert')).toHaveTextContent(
+      '停止后无法恢复，将等待真实停止证明'
+    );
+    expect(workerItem).toHaveTextContent('停止 Worker 不会自动解决关联 Gate');
+    expect(confirm).toHaveTextContent('确认停止');
+    expect(stop).toBeDisabled();
+    expect(stop).toHaveAttribute('aria-expanded', 'true');
+    await waitFor(() => expect(cancel).toHaveFocus());
+
+    fireEvent.click(cancel);
+    expect(within(workerItem).queryByTestId('needsyou-stop-confirm')).not.toBeInTheDocument();
+    expect(stop).toBeEnabled();
+    expect(stop).not.toHaveAttribute('aria-expanded');
+    await waitFor(() => expect(stop).toHaveFocus());
+    expect(onStopDispatch).not.toHaveBeenCalled();
+  });
+
+  it('stops with immediate busy state, blocks duplicate confirms and leaves refresh convergence visible', async () => {
+    const pending = deferred<void>();
+    const onStopDispatch = vi.fn(() => pending.promise);
+    renderInbox(makeTranscript({ workers: [makeWaitingWorker({ id: 'worker-stop' })] }), {
+      onStopDispatch
+    });
+
+    const workerItem = screen.getByTestId('needsyou-worker-item');
+    const stop = within(workerItem).getByTestId('needsyou-stop-worker');
+    fireEvent.click(stop);
+    const confirm = within(workerItem).getByTestId('needsyou-stop-confirm');
+    const cancel = within(workerItem).getByTestId('needsyou-stop-cancel');
+    fireEvent.click(confirm);
+
+    expect(onStopDispatch).toHaveBeenCalledTimes(1);
+    expect(onStopDispatch).toHaveBeenCalledWith('worker-stop');
+    expect(confirm).toBeDisabled();
+    expect(confirm).toHaveTextContent('停止中…');
+    expect(confirm).toHaveAttribute('aria-busy', 'true');
+    expect(cancel).toBeDisabled();
+    expect(stop).toBeDisabled();
+    expect(workerItem).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByTestId('needsyou-modal')).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByTestId('needsyou-close')).toBeDisabled();
+    expect(within(workerItem).getByRole('status')).toHaveTextContent(
+      '正在停止 Worker 并等待真实停止证明'
+    );
+
+    confirm.click();
+    fireEvent.click(cancel);
+    expect(onStopDispatch).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pending.resolve();
+      await pending.promise;
+    });
+
+    await waitFor(() =>
+      expect(within(workerItem).queryByTestId('needsyou-stop-confirm')).not.toBeInTheDocument()
+    );
+    expect(stop).toBeDisabled();
+    expect(stop).toHaveTextContent('已提交');
+    expect(stop).not.toHaveAttribute('aria-busy');
+    expect(workerItem).not.toHaveAttribute('aria-busy');
+    expect(screen.getByTestId('needsyou-modal')).not.toHaveAttribute('aria-busy');
+    expect(screen.getByTestId('needsyou-close')).toBeEnabled();
+    expect(within(workerItem).getByRole('status')).toHaveTextContent(
+      '停止请求已完成，等待状态刷新'
+    );
+    expect(onStopDispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows an unconfirmed stop error, keeps confirmation open and allows retrying', async () => {
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const onStopDispatch = vi
+      .fn()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    renderInbox(makeTranscript({ workers: [makeWaitingWorker({ id: 'worker-stop' })] }), {
+      onStopDispatch
+    });
+
+    const workerItem = screen.getByTestId('needsyou-worker-item');
+    fireEvent.click(within(workerItem).getByTestId('needsyou-stop-worker'));
+    const confirm = within(workerItem).getByTestId('needsyou-stop-confirm');
+    fireEvent.click(confirm);
+    await act(async () => {
+      first.reject(new Error('stop_unverified (502)：could not verify worker process-exit'));
+      await Promise.resolve();
+    });
+
+    const alert = await within(workerItem).findByTestId('needsyou-action-error');
+    expect(alert).toHaveAttribute('role', 'alert');
+    expect(alert).toHaveTextContent('stop_unverified');
+    expect(within(workerItem).getAllByRole('alert')).toHaveLength(1);
+    expect(confirm).toBeEnabled();
+    expect(confirm).toHaveTextContent('确认停止');
+    expect(confirm).not.toHaveAttribute('aria-busy');
+    expect(within(workerItem).getByTestId('needsyou-stop-cancel')).toBeEnabled();
+
+    fireEvent.click(confirm);
+    expect(onStopDispatch).toHaveBeenCalledTimes(2);
+    expect(within(workerItem).queryByTestId('needsyou-action-error')).not.toBeInTheDocument();
+    expect(confirm).toHaveTextContent('停止中…');
+
+    await act(async () => {
+      second.resolve();
+      await second.promise;
+    });
+    await waitFor(() =>
+      expect(within(workerItem).queryByTestId('needsyou-stop-confirm')).not.toBeInTheDocument()
+    );
+    expect(within(workerItem).getByTestId('needsyou-stop-worker')).toHaveTextContent('已提交');
+  });
+
+  it('keeps confirmation, busy and error state isolated per worker', async () => {
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const onStopDispatch = vi.fn((dispatchId: string) =>
+      dispatchId === 'worker-a' ? first.promise : second.promise
+    );
+    renderInbox(
+      makeTranscript({
+        workers: [
+          makeWaitingWorker({ id: 'worker-a', agentName: 'Worker A' }),
+          makeWaitingWorker({ id: 'worker-b', agentName: 'Worker B' })
+        ]
+      }),
+      { onStopDispatch }
+    );
+
+    const items = screen.getAllByTestId('needsyou-worker-item');
+    const itemA = items.find((item) => item.getAttribute('data-worker-id') === 'worker-a')!;
+    const itemB = items.find((item) => item.getAttribute('data-worker-id') === 'worker-b')!;
+    fireEvent.click(within(itemA).getByTestId('needsyou-stop-worker'));
+    fireEvent.click(within(itemB).getByTestId('needsyou-stop-worker'));
+
+    expect(within(itemA).getByTestId('needsyou-stop-confirm')).toBeInTheDocument();
+    expect(within(itemB).getByTestId('needsyou-stop-confirm')).toBeInTheDocument();
+    expect(within(itemB).getByTestId('needsyou-stop-worker')).toBeDisabled();
+
+    fireEvent.click(within(itemA).getByTestId('needsyou-stop-confirm'));
+    expect(within(itemA).getByTestId('needsyou-stop-confirm')).toHaveTextContent('停止中…');
+    expect(within(itemB).getByTestId('needsyou-stop-cancel')).toBeEnabled();
+
+    await act(async () => {
+      first.reject(new Error('stop_unknown (502)：stop result unknown'));
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(within(itemA).getByTestId('needsyou-action-error')).toHaveTextContent('stop_unknown')
+    );
+    expect(within(itemB).queryByTestId('needsyou-action-error')).not.toBeInTheDocument();
+    expect(within(itemB).getByTestId('needsyou-stop-confirm')).toBeEnabled();
+
+    fireEvent.click(within(itemB).getByTestId('needsyou-stop-confirm'));
+    expect(onStopDispatch).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      second.resolve();
+      await second.promise;
+    });
+    await waitFor(() =>
+      expect(within(itemB).queryByTestId('needsyou-stop-confirm')).not.toBeInTheDocument()
+    );
+    expect(within(itemB).getByTestId('needsyou-stop-worker')).toHaveTextContent('已提交');
+    expect(within(itemA).getByTestId('needsyou-action-error')).toBeInTheDocument();
+  });
+
+  it('hides stop controls for remote, child, non-running and finished Code Run workers', () => {
+    const onStopDispatch = vi.fn();
+    renderInbox(
+      makeTranscript({
+        workers: [
+          makeWaitingWorker({ id: 'worker-local' }),
+          makeWaitingWorker({ id: 'worker-remote', environment: 'remote' }),
+          makeWaitingWorker({ id: 'worker-child', parentDispatchId: 'parent-1' }),
+          makeWaitingWorker({ id: 'worker-finished', codeRunStatus: 'waiting_approval' }),
+          makeWaitingWorker({ id: 'worker-queued', status: 'queued' }),
+          makeWaitingWorker({ id: 'worker-stopped', status: 'stopped' })
+        ]
+      }),
+      { onStopDispatch }
+    );
+
+    const items = screen.getAllByTestId('needsyou-worker-item');
+    expect(items.map((item) => item.getAttribute('data-worker-id'))).toEqual([
+      'worker-local',
+      'worker-remote',
+      'worker-child',
+      'worker-finished',
+      'worker-queued'
+    ]);
+    for (const item of items) {
+      const workerId = item.getAttribute('data-worker-id');
+      expect(within(item).queryByTestId('needsyou-stop-worker') !== null).toBe(
+        workerId === 'worker-local'
+      );
+    }
+  });
+
+  it('resets stop confirmation and errors when the inbox closes and reopens', async () => {
+    const pending = deferred<void>();
+    const onStopDispatch = vi.fn(() => pending.promise);
+    const view = renderInbox(makeTranscript({ workers: [makeWaitingWorker()] }), {
+      onStopDispatch
+    });
+    const workerItem = screen.getByTestId('needsyou-worker-item');
+    fireEvent.click(within(workerItem).getByTestId('needsyou-stop-worker'));
+    fireEvent.click(within(workerItem).getByTestId('needsyou-stop-confirm'));
+    await act(async () => {
+      pending.reject(new Error('stop_unknown (502)：stop result unknown'));
+      await Promise.resolve();
+    });
+    expect(await within(workerItem).findByTestId('needsyou-action-error')).toBeInTheDocument();
+
+    view.rerender(<NeedsYouInbox {...view.props} open={false} />);
+    expect(screen.queryByTestId('needsyou-modal')).not.toBeInTheDocument();
+    view.rerender(<NeedsYouInbox {...view.props} open />);
+
+    const reopenedItem = screen.getByTestId('needsyou-worker-item');
+    expect(within(reopenedItem).queryByTestId('needsyou-stop-confirm')).not.toBeInTheDocument();
+    expect(within(reopenedItem).queryByTestId('needsyou-action-error')).not.toBeInTheDocument();
+    expect(within(reopenedItem).getByTestId('needsyou-stop-worker')).toBeEnabled();
   });
 });

@@ -97,6 +97,8 @@ export default function App() {
   const selectRun = useWorkspaceStore((s) => s.selectRun);
   const sendMessage = useWorkspaceStore((s) => s.sendMessage);
   const resolveGate = useWorkspaceStore((s) => s.resolveGate);
+  const retryDispatch = useWorkspaceStore((s) => s.retryDispatch);
+  const stopDispatch = useWorkspaceStore((s) => s.stopDispatch);
   const createRun = useWorkspaceStore((s) => s.createRun);
   const removeRun = useWorkspaceStore((s) => s.removeRun);
   const toggleRunPaused = useWorkspaceStore((s) => s.toggleRunPaused);
@@ -554,6 +556,8 @@ export default function App() {
         open={needsYouOpen}
         transcript={transcript}
         onResolveGate={resolveGate}
+        onRetryDispatch={retryDispatch}
+        onStopDispatch={stopDispatch}
         onClose={() => setNeedsYouOpen(false)}
       />
       <CommandPalette

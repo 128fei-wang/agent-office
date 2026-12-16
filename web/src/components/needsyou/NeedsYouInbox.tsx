@@ -11,13 +11,19 @@ import type { Dispatch, Gate, Task, Transcript, Worker } from '../../api/types';
 import { errorMessage, formatTime, statusLabel } from '../../utils/format';
 import { Modal } from '../modal/Modal';
 import { failedStageLabel, redactSensitiveText } from '../stream/workerDetails';
-import { collectAttention, countAttention, findLinkedOpenGate } from './attention';
+import {
+  collectAttention,
+  countAttention,
+  findLinkedOpenGate,
+  isStoppableWaitingWorker
+} from './attention';
 import './needsyou.css';
 
 const MAX_ANSWER_LENGTH = 4000;
 const REJECT_RESOLUTION = '拒绝';
 
 type GateKind = 'question' | 'approval' | 'push';
+type DispatchActionKind = 'retry' | 'stop';
 
 const GATE_KIND_LABELS: Record<GateKind, string> = {
   question: '提问',
@@ -27,6 +33,11 @@ const GATE_KIND_LABELS: Record<GateKind, string> = {
 
 interface LocalGateError {
   gateId: string;
+  message: string;
+}
+
+interface LocalDispatchError {
+  kind: DispatchActionKind;
   message: string;
 }
 
@@ -41,6 +52,8 @@ export interface NeedsYouInboxProps {
   busyGateId?: string;
   error?: string;
   onResolveGate: (gateId: string, resolution: string) => Promise<void> | void;
+  onRetryDispatch?: (dispatchId: string) => Promise<void> | void;
+  onStopDispatch?: (dispatchId: string) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -129,12 +142,56 @@ function pruneDrafts(
   return next;
 }
 
+function omitEntry<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!Object.prototype.hasOwnProperty.call(record, key)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
+function pruneRecord<T>(record: Record<string, T>, allowedKeys: Set<string>): Record<string, T> {
+  const entries = Object.entries(record);
+  if (!entries.some(([key]) => !allowedKeys.has(key))) return record;
+  const next: Record<string, T> = {};
+  for (const [key, value] of entries) {
+    if (allowedKeys.has(key)) next[key] = value;
+  }
+  return next;
+}
+
+function removeSetValue(current: Set<string>, value: string): Set<string> {
+  if (!current.has(value)) return current;
+  const next = new Set(current);
+  next.delete(value);
+  return next;
+}
+
+function pruneSet(current: Set<string>, allowedValues: Set<string>): Set<string> {
+  if (!Array.from(current).some((value) => !allowedValues.has(value))) return current;
+  return new Set(Array.from(current).filter((value) => allowedValues.has(value)));
+}
+
+function dispatchErrorText(kind: DispatchActionKind, err: unknown): string {
+  const detail = redactSensitiveText(errorMessage(err)).trim();
+  if (!detail) {
+    return kind === 'retry' ? '重试失败，请稍后重试。' : '停止未确认，请稍后重试。';
+  }
+  if (kind === 'retry') {
+    return detail.startsWith('重试失败') ? detail : `重试失败：${detail}`;
+  }
+  return detail.startsWith('停止未确认') || detail.startsWith('停止失败')
+    ? detail
+    : `停止未确认：${detail}`;
+}
+
 export function NeedsYouInbox({
   open,
   transcript,
   busyGateId,
   error,
   onResolveGate,
+  onRetryDispatch,
+  onStopDispatch,
   onClose
 }: NeedsYouInboxProps) {
   const baseId = useId();
@@ -144,17 +201,51 @@ export function NeedsYouInbox({
   const inFlightGateRef = useRef('');
   const openGateIdsRef = useRef<Set<string>>(new Set());
   const submittedGateIdsRef = useRef<Set<string>>(new Set());
+  const inFlightDispatchActionsRef = useRef<Map<string, DispatchActionKind>>(new Map());
+  const submittedRetryIdsRef = useRef<Set<string>>(new Set());
+  const submittedStopIdsRef = useRef<Set<string>>(new Set());
+  const failedDispatchIdsRef = useRef<Set<string>>(new Set());
+  const stoppableWorkerIdsRef = useRef<Set<string>>(new Set());
+  const stopCancelRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const stopButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const stopFocusRef = useRef<{ dispatchId: string; target: 'cancel' | 'stop' } | null>(null);
 
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [localBusyGateId, setLocalBusyGateId] = useState('');
   const [submittedGateIds, setSubmittedGateIds] = useState<Set<string>>(() => new Set());
   const [pendingRejectGateId, setPendingRejectGateId] = useState('');
   const [localError, setLocalError] = useState<LocalGateError | null>(null);
+  const [busyDispatchActions, setBusyDispatchActions] = useState<
+    Record<string, DispatchActionKind>
+  >({});
+  const [submittedRetryIds, setSubmittedRetryIds] = useState<Set<string>>(() => new Set());
+  const [submittedStopIds, setSubmittedStopIds] = useState<Set<string>>(() => new Set());
+  const [pendingStopIds, setPendingStopIds] = useState<Set<string>>(() => new Set());
+  const [localDispatchErrors, setLocalDispatchErrors] = useState<
+    Record<string, LocalDispatchError>
+  >({});
 
   const attention = useMemo(() => collectAttention(transcript), [transcript]);
   const openGateIds = useMemo(
     () => new Set(attention.openGates.map((gate) => String(gate.id).trim())),
     [attention.openGates]
+  );
+  const waitingWorkerIds = useMemo(
+    () => new Set(attention.waitingWorkers.map((worker) => String(worker.id).trim())),
+    [attention.waitingWorkers]
+  );
+  const stoppableWorkerIds = useMemo(
+    () =>
+      new Set(
+        attention.waitingWorkers
+          .filter(isStoppableWaitingWorker)
+          .map((worker) => String(worker.id).trim())
+      ),
+    [attention.waitingWorkers]
+  );
+  const failedDispatchIds = useMemo(
+    () => new Set(attention.failedDispatches.map((worker) => String(worker.id).trim())),
+    [attention.failedDispatches]
   );
   const taskById = useMemo(() => {
     const map = new Map<string, Task>();
@@ -169,6 +260,8 @@ export function NeedsYouInbox({
   const externalBusyGateId = String(busyGateId ?? '').trim();
   const effectiveBusyGateId = localBusyGateId || externalBusyGateId;
   const anyBusy = Boolean(effectiveBusyGateId);
+  const anyDispatchBusy = Object.keys(busyDispatchActions).length > 0;
+  const modalBusy = anyBusy || anyDispatchBusy;
   const total = countAttention(attention);
   const linkedWaitingCount = attention.waitingWorkers.filter((worker) =>
     findLinkedOpenGate(worker, attention.openGates)
@@ -177,6 +270,9 @@ export function NeedsYouInbox({
     attention.openGates.length === 0 &&
     attention.waitingWorkers.length === 0 &&
     attention.failedDispatches.length === 0;
+
+  failedDispatchIdsRef.current = failedDispatchIds;
+  stoppableWorkerIdsRef.current = stoppableWorkerIds;
 
   useEffect(() => {
     openGateIdsRef.current = openGateIds;
@@ -193,15 +289,47 @@ export function NeedsYouInbox({
   }, [openGateIds]);
 
   useEffect(() => {
+    const nextSubmittedRetry = pruneSet(submittedRetryIdsRef.current, failedDispatchIds);
+    if (nextSubmittedRetry !== submittedRetryIdsRef.current) {
+      submittedRetryIdsRef.current = nextSubmittedRetry;
+      setSubmittedRetryIds(nextSubmittedRetry);
+    }
+    const nextSubmittedStop = pruneSet(submittedStopIdsRef.current, stoppableWorkerIds);
+    if (nextSubmittedStop !== submittedStopIdsRef.current) {
+      submittedStopIdsRef.current = nextSubmittedStop;
+      setSubmittedStopIds(nextSubmittedStop);
+    }
+    setPendingStopIds((current) => pruneSet(current, stoppableWorkerIds));
+    setLocalDispatchErrors((current) =>
+      pruneRecord(current, new Set([...failedDispatchIds, ...waitingWorkerIds]))
+    );
+  }, [failedDispatchIds, stoppableWorkerIds, waitingWorkerIds]);
+
+  useEffect(() => {
     if (!open) {
       setLocalError(null);
       setPendingRejectGateId('');
+      setPendingStopIds(new Set());
+      setLocalDispatchErrors({});
+      stopFocusRef.current = null;
     }
   }, [open]);
 
   useEffect(() => {
     if (pendingRejectGateId) rejectConfirmRef.current?.focus();
   }, [pendingRejectGateId]);
+
+  useEffect(() => {
+    const focusTarget = stopFocusRef.current;
+    if (!focusTarget) return;
+    if (focusTarget.target === 'cancel' && pendingStopIds.has(focusTarget.dispatchId)) {
+      stopFocusRef.current = null;
+      stopCancelRefs.current.get(focusTarget.dispatchId)?.focus();
+    } else if (focusTarget.target === 'stop' && !pendingStopIds.has(focusTarget.dispatchId)) {
+      stopFocusRef.current = null;
+      stopButtonRefs.current.get(focusTarget.dispatchId)?.focus();
+    }
+  }, [pendingStopIds]);
 
   async function submitResolution(gate: Gate, resolution: string): Promise<void> {
     const gateId = String(gate.id).trim();
@@ -293,6 +421,114 @@ export function NeedsYouInbox({
     setLocalError(null);
   }
 
+  function clearDispatchError(dispatchId: string): void {
+    setLocalDispatchErrors((current) => omitEntry(current, dispatchId));
+  }
+
+  async function retryFailedWorker(worker: Dispatch): Promise<void> {
+    const dispatchId = String(worker.id).trim();
+    if (
+      !dispatchId ||
+      !onRetryDispatch ||
+      inFlightDispatchActionsRef.current.has(dispatchId) ||
+      submittedRetryIdsRef.current.has(dispatchId)
+    ) {
+      return;
+    }
+
+    inFlightDispatchActionsRef.current.set(dispatchId, 'retry');
+    setBusyDispatchActions((current) => ({ ...current, [dispatchId]: 'retry' }));
+    clearDispatchError(dispatchId);
+    try {
+      await onRetryDispatch(dispatchId);
+      if (failedDispatchIdsRef.current.has(dispatchId)) {
+        const nextSubmitted = new Set(submittedRetryIdsRef.current);
+        nextSubmitted.add(dispatchId);
+        submittedRetryIdsRef.current = nextSubmitted;
+        setSubmittedRetryIds(nextSubmitted);
+      }
+    } catch (err) {
+      setLocalDispatchErrors((current) => ({
+        ...current,
+        [dispatchId]: { kind: 'retry', message: dispatchErrorText('retry', err) }
+      }));
+    } finally {
+      if (inFlightDispatchActionsRef.current.get(dispatchId) === 'retry') {
+        inFlightDispatchActionsRef.current.delete(dispatchId);
+      }
+      setBusyDispatchActions((current) =>
+        current[dispatchId] === 'retry' ? omitEntry(current, dispatchId) : current
+      );
+    }
+  }
+
+  function requestStopWorker(worker: Worker): void {
+    const dispatchId = String(worker.id).trim();
+    if (
+      !dispatchId ||
+      !onStopDispatch ||
+      !isStoppableWaitingWorker(worker) ||
+      inFlightDispatchActionsRef.current.has(dispatchId) ||
+      submittedStopIdsRef.current.has(dispatchId)
+    ) {
+      return;
+    }
+    clearDispatchError(dispatchId);
+    stopFocusRef.current = { dispatchId, target: 'cancel' };
+    setPendingStopIds((current) => {
+      if (current.has(dispatchId)) return current;
+      const next = new Set(current);
+      next.add(dispatchId);
+      return next;
+    });
+  }
+
+  function cancelStopWorker(dispatchId: string): void {
+    if (inFlightDispatchActionsRef.current.has(dispatchId)) return;
+    stopFocusRef.current = { dispatchId, target: 'stop' };
+    setPendingStopIds((current) => removeSetValue(current, dispatchId));
+    clearDispatchError(dispatchId);
+  }
+
+  async function confirmStopWorker(worker: Worker): Promise<void> {
+    const dispatchId = String(worker.id).trim();
+    if (
+      !dispatchId ||
+      !onStopDispatch ||
+      !isStoppableWaitingWorker(worker) ||
+      inFlightDispatchActionsRef.current.has(dispatchId) ||
+      submittedStopIdsRef.current.has(dispatchId)
+    ) {
+      return;
+    }
+
+    inFlightDispatchActionsRef.current.set(dispatchId, 'stop');
+    setBusyDispatchActions((current) => ({ ...current, [dispatchId]: 'stop' }));
+    clearDispatchError(dispatchId);
+    try {
+      await onStopDispatch(dispatchId);
+      setPendingStopIds((current) => removeSetValue(current, dispatchId));
+      if (stoppableWorkerIdsRef.current.has(dispatchId)) {
+        const nextSubmitted = new Set(submittedStopIdsRef.current);
+        nextSubmitted.add(dispatchId);
+        submittedStopIdsRef.current = nextSubmitted;
+        setSubmittedStopIds(nextSubmitted);
+      }
+    } catch (err) {
+      setLocalDispatchErrors((current) => ({
+        ...current,
+        [dispatchId]: { kind: 'stop', message: dispatchErrorText('stop', err) }
+      }));
+    } finally {
+      if (inFlightDispatchActionsRef.current.get(dispatchId) === 'stop') {
+        inFlightDispatchActionsRef.current.delete(dispatchId);
+      }
+      setBusyDispatchActions((current) =>
+        current[dispatchId] === 'stop' ? omitEntry(current, dispatchId) : current
+      );
+    }
+  }
+
   function handleDraftChange(gateId: string, value: string): void {
     const bounded = value.slice(0, MAX_ANSWER_LENGTH);
     setDrafts((current) => ({ ...current, [gateId]: bounded }));
@@ -317,7 +553,7 @@ export function NeedsYouInbox({
       dialogClassName="ao-modal--md ao-needsyou-dialog"
       overlayClassName="ao-needsyou-overlay"
       testId="needsyou-modal"
-      busy={anyBusy}
+      busy={modalBusy}
     >
       <div className="ao-needsyou-shell">
         <header className="ao-needsyou-head">
@@ -331,7 +567,7 @@ export function NeedsYouInbox({
             aria-label="关闭需要你处理"
             title="关闭需要你处理"
             data-testid="needsyou-close"
-            disabled={anyBusy}
+            disabled={modalBusy}
             onClick={onClose}
           >
             ×
@@ -577,22 +813,36 @@ export function NeedsYouInbox({
                     <span>{attention.waitingWorkers.length} 个</span>
                   </div>
                   <div className="ao-needsyou-list">
-                    {attention.waitingWorkers.map((worker) => {
+                    {attention.waitingWorkers.map((worker, index) => {
                       const workerId = String(worker.id).trim();
                       const linkedGate = findLinkedOpenGate(worker, attention.openGates);
                       const reason = workerWaitReason(worker, linkedGate);
                       const startedAt = workerTime(worker);
+                      const agentName = workerAgentName(worker);
+                      const showStop = Boolean(onStopDispatch) && isStoppableWaitingWorker(worker);
+                      const dispatchBusyKind = busyDispatchActions[workerId];
+                      const actionBusy = Boolean(dispatchBusyKind);
+                      const stopBusy = dispatchBusyKind === 'stop';
+                      const confirmingStop = pendingStopIds.has(workerId);
+                      const stopSubmitted = submittedStopIds.has(workerId);
+                      const stopError =
+                        localDispatchErrors[workerId]?.kind === 'stop'
+                          ? localDispatchErrors[workerId].message
+                          : '';
+                      const stopConfirmId = `${baseId}-stop-confirm-${index}`;
                       return (
                         <article
                           key={workerId}
                           className="ao-needsyou-item ao-needsyou-worker-item"
                           data-testid="needsyou-worker-item"
                           data-worker-id={workerId}
+                          data-dispatch-id={workerId}
+                          aria-busy={actionBusy ? true : undefined}
                         >
                           <header className="ao-needsyou-item-head">
                             <div className="ao-needsyou-item-title">
                               <span className="ao-needsyou-badge is-waiting">等待人工</span>
-                              <strong>{workerAgentName(worker)}</strong>
+                              <strong>{agentName}</strong>
                             </div>
                             <span className="ao-needsyou-state">{statusLabel(worker.status)}</span>
                           </header>
@@ -623,6 +873,95 @@ export function NeedsYouInbox({
                               <time dateTime={startedAt.iso}>{startedAt.label}</time>
                             ) : null}
                           </div>
+                          {showStop ? (
+                            <>
+                              <div className="ao-needsyou-actions">
+                                <button
+                                  ref={(node) => {
+                                    if (node) stopButtonRefs.current.set(workerId, node);
+                                    else stopButtonRefs.current.delete(workerId);
+                                  }}
+                                  type="button"
+                                  className="ao-needsyou-button is-stop"
+                                  data-testid="needsyou-stop-worker"
+                                  data-dispatch-id={workerId}
+                                  title={`停止 Worker：${agentName}（${workerId}）`}
+                                  disabled={actionBusy || confirmingStop || stopSubmitted}
+                                  aria-busy={stopBusy ? true : undefined}
+                                  aria-expanded={confirmingStop ? true : undefined}
+                                  aria-controls={confirmingStop ? stopConfirmId : undefined}
+                                  onClick={() => requestStopWorker(worker)}
+                                >
+                                  {stopSubmitted ? '已提交' : '停止 Worker'}
+                                </button>
+                              </div>
+
+                              {confirmingStop ? (
+                                <div
+                                  id={stopConfirmId}
+                                  className="ao-needsyou-confirm"
+                                  role="group"
+                                  aria-label="确认停止 Worker"
+                                >
+                                  <p role={stopError ? undefined : 'alert'}>
+                                    <strong>停止后无法恢复，将等待真实停止证明</strong>
+                                  </p>
+                                  {linkedGate ? (
+                                    <p className="ao-needsyou-confirm-note">
+                                      停止 Worker 不会自动解决关联 Gate，Gate 仍可单独处理。
+                                    </p>
+                                  ) : null}
+                                  <div className="ao-needsyou-confirm-actions">
+                                    <button
+                                      ref={(node) => {
+                                        if (node) stopCancelRefs.current.set(workerId, node);
+                                        else stopCancelRefs.current.delete(workerId);
+                                      }}
+                                      type="button"
+                                      className="ao-needsyou-button"
+                                      data-testid="needsyou-stop-cancel"
+                                      title={`取消停止 ${agentName}`}
+                                      disabled={stopBusy}
+                                      onClick={() => cancelStopWorker(workerId)}
+                                    >
+                                      取消
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="ao-needsyou-button is-danger-solid"
+                                      data-testid="needsyou-stop-confirm"
+                                      title={`确认停止 ${agentName} 并校验停止证明`}
+                                      disabled={actionBusy}
+                                      aria-busy={stopBusy ? true : undefined}
+                                      onClick={() => void confirmStopWorker(worker)}
+                                    >
+                                      {stopBusy ? '停止中…' : '确认停止'}
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : null}
+
+                              {stopBusy ? (
+                                <p className="ao-needsyou-feedback is-busy" role="status">
+                                  正在停止 Worker 并等待真实停止证明…
+                                </p>
+                              ) : null}
+                              {stopSubmitted && !stopBusy ? (
+                                <p className="ao-needsyou-feedback is-success" role="status">
+                                  停止请求已完成，等待状态刷新。
+                                </p>
+                              ) : null}
+                              {stopError ? (
+                                <p
+                                  className="ao-needsyou-action-error"
+                                  role="alert"
+                                  data-testid="needsyou-action-error"
+                                >
+                                  {stopError}
+                                </p>
+                              ) : null}
+                            </>
+                          ) : null}
                         </article>
                       );
                     })}
@@ -645,17 +984,28 @@ export function NeedsYouInbox({
                       const stage = firstText(worker.failedStage);
                       const summary = failureSummary(worker);
                       const endedAt = workerTime(worker, true);
+                      const agentName = workerAgentName(worker);
+                      const dispatchBusyKind = busyDispatchActions[workerId];
+                      const actionBusy = Boolean(dispatchBusyKind);
+                      const retryBusy = dispatchBusyKind === 'retry';
+                      const retrySubmitted = submittedRetryIds.has(workerId);
+                      const retryError =
+                        localDispatchErrors[workerId]?.kind === 'retry'
+                          ? localDispatchErrors[workerId].message
+                          : '';
                       return (
                         <article
                           key={workerId}
                           className="ao-needsyou-item ao-needsyou-failure-item"
                           data-testid="needsyou-failure-item"
                           data-worker-id={workerId}
+                          data-dispatch-id={workerId}
+                          aria-busy={actionBusy ? true : undefined}
                         >
                           <header className="ao-needsyou-item-head">
                             <div className="ao-needsyou-item-title">
                               <span className="ao-needsyou-badge is-danger">失败</span>
-                              <strong>{workerAgentName(worker)}</strong>
+                              <strong>{agentName}</strong>
                             </div>
                             <span className="ao-needsyou-state is-danger">
                               {stage
@@ -679,6 +1029,48 @@ export function NeedsYouInbox({
                             </span>
                             {endedAt ? <time dateTime={endedAt.iso}>{endedAt.label}</time> : null}
                           </div>
+                          {onRetryDispatch ? (
+                            <>
+                              <div className="ao-needsyou-actions">
+                                <button
+                                  type="button"
+                                  className="ao-needsyou-button is-retry"
+                                  data-testid="needsyou-retry"
+                                  data-dispatch-id={workerId}
+                                  title={`重试 Worker：${agentName}（${workerId}）`}
+                                  disabled={actionBusy || retrySubmitted}
+                                  aria-busy={retryBusy ? true : undefined}
+                                  onClick={() => void retryFailedWorker(worker)}
+                                >
+                                  {retrySubmitted
+                                    ? '已重试'
+                                    : retryBusy
+                                      ? '重试中…'
+                                      : '重试 Worker'}
+                                </button>
+                              </div>
+
+                              {retryBusy ? (
+                                <p className="ao-needsyou-feedback is-busy" role="status">
+                                  正在重试 Worker…
+                                </p>
+                              ) : null}
+                              {retrySubmitted && !retryBusy ? (
+                                <p className="ao-needsyou-feedback is-success" role="status">
+                                  已提交重试，等待状态刷新。
+                                </p>
+                              ) : null}
+                              {retryError ? (
+                                <p
+                                  className="ao-needsyou-action-error"
+                                  role="alert"
+                                  data-testid="needsyou-action-error"
+                                >
+                                  {retryError}
+                                </p>
+                              ) : null}
+                            </>
+                          ) : null}
                         </article>
                       );
                     })}
