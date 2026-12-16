@@ -274,30 +274,33 @@
 
 > 适用范围：Agent Office 所有后续开发、重构、测试与发布。完整适配版见 [`docs/DEVELOPMENT_RULES.md`](DEVELOPMENT_RULES.md)。以下是用户要求的规则原文模板与本项目落地口径：
 
+> **2026-12-16 更新**：用户更新任务纪律模板；当前已按 v1.74.0 实际技术栈落地（K1/K2/K3 已确认并完成迁移），完整条款见 [`docs/DEVELOPMENT_RULES.md`](DEVELOPMENT_RULES.md)，以下为执行摘要。
+
 **项目概述**
-- 一句话说明用途、技术栈、目录结构（`src/组件`、`tests/测试` 等）。
-- Agent Office 当前实际栈：**零构建静态 HTML/CSS/原生 JavaScript（无 React/TS/Vite/pnpm 运行时）+ Python 3.9 标准库 bridge/runner/orchestration**；目录：`work.html`（规范入口）、`src/`（前端模块）、`bridge.py`/`orchestration.py`/`runner.py`/`code_workspace.py` 等（后端）、`scripts/`、`tests/`、`docs/`、`vendor/`、`dev-*.html`（自检页）。
-- 模板中的 **React 18 + TypeScript + Vite + pnpm + Zustand** 是迁移目标规范：仅在用户确认关键变更 K1 后启用；未确认前禁止擅自引入构建链。
+- Agent Office 是本地优先的多 Agent 编排工作台，协调者调度 Claude Code / Codex 等 Worker 在隔离 worktree 中完成真实任务并支持审批、队列、重试/领回、Portable Handoff、审阅与合入。
+- 当前真实栈：**前端 React 18 + TypeScript (strict) + Vite 6 + pnpm + Zustand（`web/`，`src/{api,store,components,utils,styles}`，Vitest 同目录 `*.test.tsx`，`web/tests/e2e`）；后端 Python 3.9 标准库**（`bridge.py`/`orchestration.py`/`session_host.py`/`runner.py`/`code_workspace.py`/`agent_sessions.py`/`project_config.py`/`serve.py` 等）。旧 `work.html`、`workbench.html`、`index.html` 等保留兼容/回退，不删除；`/` 默认新 React 工作台。
 
 **开发环境**
-- 包管理器：当前无 npm/pnpm 依赖（零构建，Python 标准库）；若迁移则使用 **pnpm** 并提交锁文件。
-- 命令：当前启动 `./start.sh` 或 `python3 bridge.py --port 8787` + `python3 serve.py 5173`；检查 `bash scripts/check.sh`；单测 `python3 -m unittest discover -s tests`；浏览器集成 `CHROME_BIN=... python3 scripts/browser_suite.py --chrome "$CHROME_BIN" ...`；发布门禁 `ROUNDS=3 CHROME_BIN=... bash scripts/release-gate.sh`。迁移后对应 `pnpm dev / pnpm build / pnpm test / pnpm test:e2e`。
-- 环境变量：迁移后本地配置用 `.env.local`（不提交）；当前密钥只放 `~/.agent-office/providers.json`（0600）或环境注入，测试用临时 `BRIDGE_STATE_DIR`；禁止硬编码/打印/提交密钥。
+- 包管理器：前端只用 **pnpm**（`web/package.json` 固定 `pnpm@12.21.0`，提交 `pnpm-lock.yaml`）；Python 无 pip 依赖。
+- 命令：启动 `./start.sh` 或 `python3 bridge.py --port 8787` + `python3 serve.py 5173`；前端 `cd web && pnpm dev` / `pnpm build` / `pnpm typecheck` / `pnpm lint` / `pnpm format:check` / `pnpm test` / `pnpm test:e2e`；Web 全量门禁 `bash scripts/check-web.sh`（含 6 套真实 bridge E2E）；后端 `python3 -m unittest discover -s tests`、`bash scripts/check.sh`；发布 `ROUNDS=3 CHROME_BIN=... bash scripts/release-gate.sh`（S1–S9 3/3）；部署 `cd web && pnpm build` 后 `scripts/sync-local.sh <AgentOffice.app/Contents/Resources/app>` 并重启服务。
+- 环境变量/密钥：`web/.env.local` 不提交；密钥只放 `~/.agent-office/providers.json`（0600）或环境注入；`BRIDGE_STATE_DIR`（测试临时 state）、`AGENT_OFFICE_BRIDGE_URL`、`AGENT_OFFICE_SESSION_TOKEN`/页面注入 token、`AGENT_OFFICE_DEV=1`、`CHROME_BIN`、`AGENT_OFFICE_SESSION_HOST_DIR`、`AGENT_OFFICE_SESSION_STOP_GRACE`、`AO_SESSION_HOST_IDLE_EXIT`、`AO_SKIP_WEB_BUILD=1`；禁止硬编码/打印/提交密钥。
 
 **代码规范**
-- 风格：迁移后 ESLint/Prettier（或 oxlint/oxfmt）+ TypeScript strict，**2 空格缩进、单引号、接口优先 `interface` 次之 `type`**；当前 Python 用 PEP 8 4 空格，JS 2 空格/单引号，统一过 `scripts/check.sh` 与 unittests。
-- 架构：**函数组件**、状态集中单一 store（迁移后 **Zustand**；当前模块级 store + 纯函数 action）、工具函数放 `utils/`（迁移后 `src/utils/`，当前 `src/`/`scripts/` 公共模块）；**禁止继续往 `work.html` 堆内联补丁脚本或 monkey-patch `window.fetch`**；后端按领域拆模块，不在 `bridge.py` 堆叠无关逻辑。
-- 命名：组件 **PascalCase**、函数 **camelCase**、常量 **UPPER_SNAKE_CASE**；Python 类 PascalCase、函数/变量 snake_case、常量 UPPER_SNAKE_CASE；JS/TS 文件 kebab-case，Python 模块 snake_case。
+- 风格：**ESLint + Prettier**，**2 空格缩进、单引号、分号**；TypeScript strict；**接口优先 `interface`，`type` 次之**；Python PEP 8（4 空格，Python 3.9 语法）。
+- 架构：**函数组件** + 单一 **Zustand store**（`web/src/store/workspaceStore.ts`）+ 工具函数放 `web/src/utils/`；API 统一走 `web/src/api/client.ts`；组件按领域分目录并自带 CSS/测试，只用 `tokens.css` 变量；弹窗用共享 `Modal`；**禁止往 `work.html` 堆内联补丁脚本或新增 `window.fetch` 包装**；后端按领域拆模块，不在 `bridge.py` 堆无关逻辑。
+- 命名：组件 **PascalCase**、函数/变量 **camelCase**、常量 **UPPER_SNAKE_CASE**；接口/类型 PascalCase；测试 `*.test.ts(x)`；Python 模块 snake_case、类 PascalCase、函数/变量 snake_case、常量 UPPER_SNAKE_CASE。
 
 **工作流程**
-- 分支：**`feature/xxx` → `dev` → `main`**；提交信息：**`feat: 登录页`**（Conventional Commits，如 `fix:`/`docs:`/`test:`/`refactor:`）；当前 `feat/mission-delivery` 为历史集成分支，迁移到 `dev` 属关键变更 K2，确认后执行；禁止直接向 `main` 提交功能代码。
-- 测试：**单元测试必须覆盖**新增/修复逻辑（解析器、状态机、安全/路径/持久化/并发/恢复）；**集成测试**用浏览器/真实 bridge（迁移后 `pnpm test:e2e`）；发布前 S1–S9 `ROUNDS=3` 门禁全绿；不以单测代替真实运行证据。
-- 安全：**禁止硬编码密钥，敏感信息用环境变量**或 0600 本机密钥文件；日志/transcript 递归脱敏；测试不碰真实用户数据；远程/配对访问必须 scoped、可撤销、有测试；不删除用户文件/未合并改动。
+- 分支：**`feature/xxx` → `dev` → `main`**；`main` 只接受 `dev` 发布合并并打 tag；提交 **Conventional Commits**（如 `feat: 登录页`、`fix: …`、`docs: …`、`test: …`、`perf: …`）；不直接向 `main` 提交功能代码。
+- 测试：**单元测试必须覆盖**新增/修复逻辑（解析器、状态机、安全/路径/持久化/并发/恢复、组件交互与错误分支）；**集成测试**用真实 bridge/浏览器（`pnpm test:e2e` + `scripts/check-web.sh` 真实 E2E 套件）；发布前 S1–S9 `ROUNDS=3` 全绿；不以单测代替真实运行证据；部分完成/未验证如实标注。
+- 安全：**禁止硬编码密钥，敏感信息用环境变量**或 0600 本机密钥文件；日志/transcript/错误递归脱敏 `[redacted]`；测试只用临时 `BRIDGE_STATE_DIR`/临时仓库/临时端口，不碰真实 `~/.agent-office`；远程/配对访问 scoped、可撤销、默认 loopback、有权限测试；不删除用户文件/未合并改动。
 
 **边界与沟通**
-- **禁止（未获授权）**：重构未授权代码、升级主版本（产品主版本或框架/运行时主版本）、删除文件、改技术栈/数据格式/权限边界/分支发布流程等关键变更。
-- **沟通**：中文回复；复杂任务**先出计划**（目标/范围/非目标/步骤/验收/风险）；**关键变更确认**（技术栈迁移、破坏性数据变更、入口/权限/安全边界、分支/发布变更、大范围重构）；问题带方案；不把技术测试丢给用户；部分完成如实标注。
-- 规则落地检查清单见 `docs/DEVELOPMENT_RULES.md` §6；每个任务/PR 必须自检后再汇报完成。
+- **禁止（未获授权）**：重构未授权代码、升级主版本（产品主版本或框架/运行时主版本）、删除文件（入口页/旧兼容/旧测试/文档/用户数据）、改技术栈/破坏性数据格式/入口·权限·安全边界/分支发布流程/大范围重构等关键变更。
+- **沟通**：中文回复；复杂任务**先出计划**（目标/范围/非目标/分工文件边界/步骤/验收/风险）；**关键变更确认**；问题带解决方案；技术测试/验证由开发者完成，不丢给用户；部分完成如实标注并写清可用范围与剩余缺口。
+- 并行 Codex 分包：worker 仅改自己的文件、不 commit/push；主线程独立审查、复跑测试、修集成问题并汇报。
+
+**执行检查清单**：改动范围/不删文件/不升级主版本 → 风格与架构/命名 → 单测 + 真实 E2E → 无密钥/临时 state/脱敏 → 计划与关键确认 → 分支/Conventional Commits → 证据真实可复验。详见 `docs/DEVELOPMENT_RULES.md`。
 
 ---
 
