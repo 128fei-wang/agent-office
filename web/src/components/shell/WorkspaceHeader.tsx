@@ -22,7 +22,7 @@ function buildRouteSummary(run: NonNullable<HeaderProps['run']>): string {
 }
 
 export function WorkspaceHeader(props: HeaderProps) {
-  const { run, loading, onToggleSidebar, onNewRun, onRefresh } = props;
+  const { run, loading, onToggleSidebar, onNewRun, onRefresh, onOpenMailbox, onOpenRemote } = props;
   const title = displayRunTitle(run);
   const tone = runStatusTone(run);
   const runStatus = runStatusText(run);
@@ -89,6 +89,34 @@ export function WorkspaceHeader(props: HeaderProps) {
       </div>
 
       <div className="ao-header-actions">
+        {onOpenMailbox ? (
+          <button
+            className="ao-header-button ao-header-utility"
+            type="button"
+            onClick={onOpenMailbox}
+            aria-label="邮箱、线程与多 Run"
+            title="邮箱、线程与多 Run"
+          >
+            <span className="ao-header-glyph" aria-hidden="true">
+              ✉
+            </span>
+            <span className="ao-header-button-label">邮箱</span>
+          </button>
+        ) : null}
+        {onOpenRemote ? (
+          <button
+            className="ao-header-button ao-header-utility"
+            type="button"
+            onClick={onOpenRemote}
+            aria-label="主机、配对与放置"
+            title="主机、配对与放置"
+          >
+            <span className="ao-header-glyph" aria-hidden="true">
+              ⌂
+            </span>
+            <span className="ao-header-button-label">主机</span>
+          </button>
+        ) : null}
         <button
           className="ao-header-button ao-header-refresh"
           type="button"

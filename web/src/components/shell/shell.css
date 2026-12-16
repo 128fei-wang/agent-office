@@ -399,6 +399,17 @@
   }
 }
 
+@media (max-width: 760px) {
+  .ao-header-utility .ao-header-button-label {
+    display: none;
+  }
+
+  .ao-header-utility {
+    width: 30px;
+    padding: 0;
+  }
+}
+
 @media (max-width: 640px) {
   .ao-header {
     padding: var(--ao-space-2) var(--ao-space-3);

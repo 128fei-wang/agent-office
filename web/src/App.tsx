@@ -2,7 +2,10 @@ import { useEffect, useState } from 'react';
 import { Composer } from './components/composer/Composer';
 import type { ComposerSendInput, CreateRunInput } from './components/contracts';
 import { Inspector } from './components/inspector/Inspector';
+import { MailboxModal } from './components/mailbox/MailboxModal';
 import { NewRunModal } from './components/newrun/NewRunModal';
+import { QueuePanel } from './components/queue/QueuePanel';
+import { RemoteHostsModal } from './components/remote/RemoteHostsModal';
 import { SessionStream } from './components/stream/SessionStream';
 import { WorkspaceHeader } from './components/shell/WorkspaceHeader';
 import { StatusBar } from './components/shell/StatusBar';
@@ -36,6 +39,8 @@ export default function App() {
 
   const [newRunOpen, setNewRunOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [remoteOpen, setRemoteOpen] = useState(false);
+  const [mailboxOpen, setMailboxOpen] = useState(false);
 
   useEffect(() => {
     void init();
@@ -99,9 +104,12 @@ export default function App() {
           onRefresh={() => {
             void refreshAll();
           }}
+          onOpenMailbox={() => setMailboxOpen(true)}
+          onOpenRemote={() => setRemoteOpen(true)}
         />
         <div className="ao-content">
           <section className="ao-center" aria-label="会话与执行流">
+            <QueuePanel transcript={transcript} />
             <SessionStream
               transcript={transcript}
               loading={loadingTranscript}
@@ -134,6 +142,21 @@ export default function App() {
         error={createError}
         onClose={closeNewRun}
         onCreate={handleCreate}
+      />
+      <RemoteHostsModal
+        open={remoteOpen}
+        workspaces={workspaces}
+        onClose={() => setRemoteOpen(false)}
+      />
+      <MailboxModal
+        open={mailboxOpen}
+        runs={runs}
+        selectedRunId={selectedRunId}
+        onSelectRun={(runId) => {
+          setMailboxOpen(false);
+          void selectRun(runId);
+        }}
+        onClose={() => setMailboxOpen(false)}
       />
     </div>
   );

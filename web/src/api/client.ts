@@ -5,7 +5,10 @@ import type {
   FilePreview,
   FileTree,
   Gate,
+  HistoryResponse,
+  MailboxResponse,
   ProviderInfo,
+  RemoteDevice,
   RemoteHost,
   ReviewComment,
   RunSummary,
@@ -185,5 +188,101 @@ export const api = {
       `/orchestration/dispatches/${encodeURIComponent(dispatchId)}/retry`,
       { method: 'POST', body }
     ),
-  listRemoteHosts: () => request<{ hosts: RemoteHost[] }>('/remote/hosts', { timeoutMs: 10000 })
+  listRemoteHosts: () => request<{ hosts: RemoteHost[] }>('/remote/hosts', { timeoutMs: 10000 }),
+  editQueueMessage: (runId: string, messageId: string, text: string) =>
+    request<Record<string, unknown>>(
+      `/orchestration/runs/${encodeURIComponent(runId)}/queue/${encodeURIComponent(messageId)}`,
+      { method: 'PATCH', body: { text } }
+    ),
+  cancelQueueMessage: (runId: string, messageId: string) =>
+    request<Record<string, unknown>>(
+      `/orchestration/runs/${encodeURIComponent(runId)}/queue/${encodeURIComponent(messageId)}`,
+      { method: 'DELETE' }
+    ),
+  sendQueueMessageNow: (runId: string, messageId: string) =>
+    request<Record<string, unknown>>(
+      `/orchestration/runs/${encodeURIComponent(runId)}/queue/${encodeURIComponent(messageId)}/send-now`,
+      { method: 'POST', body: {} }
+    ),
+  getRunHistory: (
+    runId: string,
+    params: {
+      handoffId?: string;
+      query?: string;
+      recordId?: string;
+      offset?: number;
+      cursor?: number;
+      limit?: number;
+      maxChars?: number;
+    } = {}
+  ) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
+    });
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<HistoryResponse>(
+      `/orchestration/runs/${encodeURIComponent(runId)}/history${suffix}`
+    );
+  },
+  getMailbox: (
+    runId: string,
+    params: { threadId?: string; unread?: boolean; priority?: string } = {}
+  ) => {
+    const query = new URLSearchParams();
+    if (params.threadId) query.set('threadId', params.threadId);
+    if (params.unread) query.set('unread', '1');
+    if (params.priority) query.set('priority', params.priority);
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<MailboxResponse>(
+      `/orchestration/runs/${encodeURIComponent(runId)}/mailbox${suffix}`
+    );
+  },
+  markRunRead: (runId: string, body: Record<string, unknown>) =>
+    request<Record<string, unknown>>(`/orchestration/runs/${encodeURIComponent(runId)}/mark-read`, {
+      method: 'POST',
+      body
+    }),
+  useRun: (runId: string) =>
+    request<Record<string, unknown>>(`/orchestration/runs/${encodeURIComponent(runId)}/use`, {
+      method: 'POST',
+      body: {}
+    }),
+  getCurrentRun: () => request<{ run?: RunSummary }>('/orchestration/runs/current'),
+  getRemoteConfig: () =>
+    request<{
+      ok?: boolean;
+      server?: Record<string, unknown>;
+      pendingPairings?: unknown[];
+    }>('/remote/config', { timeoutMs: 12000 }),
+  saveRemoteConfig: (body: Record<string, unknown>) =>
+    request<{ ok?: boolean; server?: Record<string, unknown> }>('/remote/config', {
+      method: 'POST',
+      body
+    }),
+  createPairingCode: (body: Record<string, unknown>) =>
+    request<Record<string, unknown>>('/remote/pairing-codes', { method: 'POST', body }),
+  getRemoteDevices: () =>
+    request<{ ok?: boolean; devices: RemoteDevice[] }>('/remote/devices', { timeoutMs: 12000 }),
+  deviceAction: (
+    deviceId: string,
+    action: 'approve' | 'reject' | 'revoke',
+    body: Record<string, unknown>
+  ) =>
+    request<{ ok?: boolean; device?: RemoteDevice }>(
+      `/remote/devices/${encodeURIComponent(deviceId)}/${action}`,
+      { method: 'POST', body }
+    ),
+  getHosts: () =>
+    request<{
+      ok?: boolean;
+      hosts?: Array<Record<string, unknown>>;
+      remoteServer?: Record<string, unknown>;
+      pendingPairings?: unknown[];
+    }>('/hosts', { timeoutMs: 12000 }),
+  listProjectSetups: (projectId: string) =>
+    request<{ ok?: boolean; projectId?: string; setups?: Array<Record<string, unknown>> }>(
+      `/projects/${encodeURIComponent(projectId)}/setups`,
+      { timeoutMs: 12000 }
+    )
 };

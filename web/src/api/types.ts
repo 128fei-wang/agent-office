@@ -283,3 +283,32 @@ export interface RemoteHost {
   transport?: string;
   [key: string]: unknown;
 }
+
+export interface RemoteDevice {
+  id: string;
+  name?: string;
+  status?: string;
+  scope?: string;
+  environment?: string;
+  lastSeenAt?: string;
+  [key: string]: unknown;
+}
+
+export interface HistoryResponse {
+  records?: Array<Record<string, unknown>>;
+  matches?: Array<Record<string, unknown>>;
+  handoff?: Record<string, unknown>;
+  omittedItems?: Array<Record<string, unknown>>;
+  total?: number;
+  cursor?: number;
+  nextCursor?: number | null;
+  [key: string]: unknown;
+}
+
+export interface MailboxResponse {
+  messages?: Message[];
+  threads?: Array<Record<string, unknown>>;
+  unreadCount?: number;
+  filteredUnreadCount?: number;
+  [key: string]: unknown;
+}

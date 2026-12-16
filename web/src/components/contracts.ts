@@ -54,6 +54,8 @@ export interface HeaderProps {
   onToggleSidebar: () => void;
   onNewRun: () => void;
   onRefresh: () => void;
+  onOpenRemote?: () => void;
+  onOpenMailbox?: () => void;
 }
 
 export interface StatusBarProps {
@@ -98,4 +100,22 @@ export interface GateCardProps {
   busy?: boolean;
   error?: string;
   onResolve: (gateId: string, resolution: string) => Promise<void> | void;
+}
+
+export interface QueuePanelProps {
+  transcript: Transcript | null;
+}
+
+export interface RemoteHostsModalProps {
+  open: boolean;
+  workspaces: Workspace[];
+  onClose: () => void;
+}
+
+export interface MailboxModalProps {
+  open: boolean;
+  runs: RunSummary[];
+  selectedRunId: string;
+  onSelectRun: (runId: string) => void;
+  onClose: () => void;
 }
