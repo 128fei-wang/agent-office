@@ -210,6 +210,26 @@ function HealthIcon() {
   );
 }
 
+function RepoIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="2" y="2.5" width="5" height="5" rx="1" />
+      <rect x="9" y="2.5" width="5" height="5" rx="1" />
+      <rect x="2" y="8.5" width="5" height="5" rx="1" />
+      <rect x="9" y="8.5" width="5" height="5" rx="1" />
+    </svg>
+  );
+}
+
 export function WorkspaceHeader(props: HeaderProps) {
   const {
     run,
@@ -226,6 +246,7 @@ export function WorkspaceHeader(props: HeaderProps) {
     onOpenNeedsYou,
     onOpenCommandPalette,
     onOpenHealth,
+    onOpenMultiRepo,
     onRemoveRun,
     onTogglePause
   } = props;
@@ -647,21 +668,37 @@ export function WorkspaceHeader(props: HeaderProps) {
                   )}
                   <span>{loading ? '刷新中…' : '刷新'}</span>
                 </button>
-                {onOpenHealth ? (
+                {onOpenMultiRepo || onOpenHealth ? (
                   <>
                     <div className="ao-header-menu-separator" role="separator" />
-                    <button
-                      className="ao-header-menu-item"
-                      type="button"
-                      role="menuitem"
-                      aria-label="系统健康…"
-                      title="系统健康…"
-                      data-testid="open-health"
-                      onClick={() => runMoreAction(onOpenHealth)}
-                    >
-                      <HealthIcon />
-                      <span>系统健康…</span>
-                    </button>
+                    {onOpenMultiRepo ? (
+                      <button
+                        className="ao-header-menu-item"
+                        type="button"
+                        role="menuitem"
+                        aria-label="多仓 Task Folder…"
+                        title="多仓 Task Folder…"
+                        data-testid="open-multi-repo"
+                        onClick={() => runMoreAction(onOpenMultiRepo)}
+                      >
+                        <RepoIcon />
+                        <span>多仓 Task Folder…</span>
+                      </button>
+                    ) : null}
+                    {onOpenHealth ? (
+                      <button
+                        className="ao-header-menu-item"
+                        type="button"
+                        role="menuitem"
+                        aria-label="系统健康…"
+                        title="系统健康…"
+                        data-testid="open-health"
+                        onClick={() => runMoreAction(onOpenHealth)}
+                      >
+                        <HealthIcon />
+                        <span>系统健康…</span>
+                      </button>
+                    ) : null}
                   </>
                 ) : null}
                 {run && onRemoveRun ? (

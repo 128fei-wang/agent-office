@@ -50,6 +50,21 @@ const WORKER_TERMINAL_STATUSES = new Set([
 
 const FAILED_WORKER_STATUSES = new Set(['failed', 'error']);
 
+const STOPPABLE_WORKER_STATUSES = new Set([
+  'starting',
+  'running',
+  'waiting',
+  'waiting_human',
+  'waiting_input',
+  'waiting_approval'
+]);
+
+const STOPPED_CODE_RUN_STATUSES = new Set([
+  ...WORKER_TERMINAL_STATUSES,
+  'waiting_approval',
+  'killed'
+]);
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -157,6 +172,26 @@ function isFailedWorker(worker: Worker): boolean {
   return FAILED_WORKER_STATUSES.has(normalizedStatus(worker.status));
 }
 
+function isLocalWorker(worker: Worker): boolean {
+  const environment = normalizedStatus(worker.environment);
+  if (environment && environment !== 'local') return false;
+  const hostId = normalizedStatus(worker.hostId);
+  if (hostId && hostId !== 'local') return false;
+  const transport = normalizedStatus(worker.transport);
+  if (transport && transport !== 'local') return false;
+  return ![worker.remoteHostId, worker.remoteJobId, worker.remoteRunId, worker.remoteStatus].some(
+    (value) => trimmedString(value).length > 0
+  );
+}
+
+function isTopLevelWorker(worker: Worker): boolean {
+  if (trimmedString(worker.parentDispatchId)) return false;
+  const depth = Number(worker.depth);
+  if (Number.isFinite(depth) && depth > 0) return false;
+  const lineage = isRecord(worker.lineage) ? worker.lineage : null;
+  return lineage?.isChild !== true;
+}
+
 function uniqueById<T extends { id: string }>(rows: unknown): T[] {
   if (!Array.isArray(rows)) return [];
   const seen = new Set<string>();
@@ -186,6 +221,31 @@ export function findLinkedOpenGate(worker: Worker, openGates: Gate[]): Gate | un
   const workerId = trimmedString(worker.id);
   if (!workerId) return undefined;
   return openGates.find((gate) => trimmedString(gate.dispatchId) === workerId);
+}
+
+/**
+ * 判断等待人工的 Worker 是否适合展示“停止 Worker”。
+ *
+ * 采用保守策略：仅明确活跃、本地、顶层、非终态且观察结果仍为等待人工的
+ * Worker 可停止；远程、子线程、已释放/移除或 Code Run 已进入终态/待审态的
+ * 记录不展示停止入口。
+ */
+export function isStoppableWaitingWorker(worker: Worker): boolean {
+  if (!isRecord(worker) || !trimmedString(worker.id)) return false;
+  if (!isWaitingOnHuman(worker) || isTerminalWorker(worker)) return false;
+  if (!STOPPABLE_WORKER_STATUSES.has(normalizedStatus(worker.status))) return false;
+  if (!isLocalWorker(worker) || !isTopLevelWorker(worker)) return false;
+  if (
+    worker.removed ||
+    worker.released ||
+    trimmedString(worker.releasedAt) ||
+    worker.abandoned ||
+    worker.fenced
+  ) {
+    return false;
+  }
+  const codeRunStatus = normalizedStatus(worker.codeRunStatus);
+  return !codeRunStatus || !STOPPED_CODE_RUN_STATUSES.has(codeRunStatus);
 }
 
 /**

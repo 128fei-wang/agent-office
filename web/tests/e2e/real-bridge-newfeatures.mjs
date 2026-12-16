@@ -178,6 +178,7 @@ print("fake goal coordinator turn complete", flush=True)
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 if "--version" in sys.argv[1:]:
@@ -188,8 +189,34 @@ prompt = os.environ.get("AGENT_OFFICE_PROMPT", "")
 dispatch_id = os.environ.get("AGENT_OFFICE_ORCH_DISPATCH", "unknown")
 state_dir = Path(os.environ.get("BRIDGE_STATE_DIR", os.getcwd()))
 worktree = Path(os.environ.get("AGENT_OFFICE_WORKTREE") or os.getcwd())
+fail_marker = state_dir / "w40-retry-failed-once"
 
-if "W40" in prompt:
+if "W40_WAIT_STOP" in prompt:
+    (state_dir / ("w40-wait-started-" + dispatch_id + ".json")).write_text(
+        json.dumps({"dispatchId": dispatch_id}),
+        encoding="utf-8",
+    )
+    print("waiting for human approval requested by W40_WAIT_STOP", flush=True)
+    time.sleep(90)
+    print("W40 wait worker reached timeout", flush=True)
+elif "W40_FAIL_RETRY" in prompt:
+    if not fail_marker.exists():
+        fail_marker.write_text(dispatch_id + "\\n", encoding="utf-8")
+        print("W40 first failed worker exits non-zero intentionally", file=sys.stderr, flush=True)
+        raise SystemExit(9)
+    (state_dir / ("w40-retry-worker-" + dispatch_id + ".json")).write_text(
+        json.dumps({
+            "dispatchId": dispatch_id,
+            "worktree": str(worktree),
+        }),
+        encoding="utf-8",
+    )
+    (worktree / "w40-retry-worker.txt").write_text(
+        "W40 retry worker completed after Needs You retry\\n",
+        encoding="utf-8",
+    )
+    print("W40 retry worker completed", flush=True)
+elif "W40" in prompt:
     (worktree / "w40-worker-ready.txt").write_text(
         "W40 worker ready\\n",
         encoding="utf-8",
@@ -341,6 +368,14 @@ function gateItem(modal, gateId) {
   return modal.locator(`[data-testid="needsyou-gate-item"][data-gate-id="${gateId}"]`);
 }
 
+function workerItem(modal, workerId) {
+  return modal.locator(`[data-testid="needsyou-worker-item"][data-worker-id="${workerId}"]`);
+}
+
+function failureItem(modal, dispatchId) {
+  return modal.locator(`[data-testid="needsyou-failure-item"][data-worker-id="${dispatchId}"]`);
+}
+
 function pageWidthMetrics(page) {
   return page.evaluate(() => ({
     innerWidth: globalThis.window.innerWidth,
@@ -405,13 +440,47 @@ async function findServePortWithWait(timeout = 8000) {
   return findServeOriginPort();
 }
 
-async function openRun(page, serverUrl, runId) {
+async function openRun(page, serverUrl, bridgeBase, runId, label = 'Run') {
+  const streamPath = `/orchestration/runs/${encodeURIComponent(runId)}/stream`;
+  const startedAt = Date.now();
+  let streamResponseAt = 0;
+  const streamResponsePromise = waitForBridgeResponse(
+    page,
+    bridgeBase,
+    'GET',
+    streamPath,
+    15_000
+  ).then((response) => {
+    streamResponseAt = Date.now();
+    return response;
+  });
+  streamResponsePromise.catch(() => undefined);
   await page.goto(`${serverUrl}?run=${encodeURIComponent(runId)}`, {
     waitUntil: 'domcontentloaded',
     timeout: 30_000
   });
   await waitForVisibleText(page.getByTestId('workspace-shell'), '工作区壳层');
   await waitForSelectedRun(page, runId);
+  const streamResponse = await streamResponsePromise;
+  assertResponseStatus(streamResponse, `${label} SSE 事件流`, 200);
+  const streamHeaders = await streamResponse.allHeaders();
+  const contentType = String(streamHeaders['content-type'] || '');
+  assert.match(
+    contentType,
+    /text\/event-stream/i,
+    `${label} SSE 响应 content-type 异常：${contentType || '(缺失)'}`
+  );
+  const elapsedMs = streamResponseAt - startedAt;
+  assert.ok(
+    elapsedMs >= 0 && elapsedMs <= 10_000,
+    `${label} 打开后 SSE 建立时机异常：${elapsedMs}ms`
+  );
+  return {
+    status: streamResponse.status(),
+    contentType,
+    elapsedMs,
+    streamPath
+  };
 }
 
 async function waitForCoordinatorIdle(bridgeBase, sessionToken, runId, label, timeout = 30_000) {
@@ -636,6 +705,7 @@ async function main() {
   let browser = null;
   let page = null;
   let failureScreenshot = '';
+  let sseEvidence = null;
   const screenshotPaths = [];
 
   globalThis.console.log(`新功能 E2E 截图目录：${artifactsDir}`);
@@ -716,6 +786,29 @@ async function main() {
     ).run;
     assert.ok(secondaryRun?.id && secondaryRun.id !== runId, '切换用 Run 创建失败');
 
+    const sseObjective = `W40_SSE_IDLE 空闲事件流 ${runTag}`;
+    const sseRun = (
+      await assertBridgeOk(
+        await bridgeRequest(bridge.baseUrl, sessionToken, '/orchestration/runs', {
+          method: 'POST',
+          body: {
+            objective: sseObjective,
+            workspaceId: workspace.id,
+            agentCmd: workerCmd,
+            agentName: 'w40-sse-idle-worker',
+            permissionMode: 'auto-edits',
+            concurrency: 1
+          }
+        }),
+        '创建 SSE 空闲验证 Run',
+        201
+      )
+    ).run;
+    assert.ok(
+      sseRun?.id && sseRun.id !== runId && sseRun.id !== secondaryRun.id,
+      'SSE 空闲验证 Run 创建失败'
+    );
+
     await assertBridgeOk(
       await bridgeRequest(
         bridge.baseUrl,
@@ -766,7 +859,10 @@ async function main() {
     observeBridgeRequests(page, bridge.baseUrl, observedRequests);
 
     globalThis.console.log('1/7 打开真实页面并验证 Quick Open 命令面板');
-    await openRun(page, serverUrl, runId);
+    const mainOpen = await openRun(page, serverUrl, bridge.baseUrl, runId, '主 Run');
+    globalThis.console.log(
+      `  主 Run SSE：GET ${mainOpen.streamPath} ${mainOpen.status}（${mainOpen.contentType}，打开后 ${mainOpen.elapsedMs} ms）`
+    );
     const injection = await page.evaluate(() => ({
       token: globalThis.window.AGENT_OFFICE_SESSION || '',
       bridgeUrl: globalThis.localStorage.getItem('agent-office.bridge-url') || ''
@@ -880,6 +976,133 @@ async function main() {
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
     await waitForVisibleText(page.getByTestId('workspace-shell'), '重载后的工作区壳层');
     await waitForSelectedRun(page, runId);
+
+    const idleOpen = await openRun(page, serverUrl, bridge.baseUrl, sseRun.id, 'SSE 空闲 Run');
+    const idleTranscriptPath = `/orchestration/runs/${encodeURIComponent(sseRun.id)}/transcript`;
+    const idleTranscript = await waitForBridgeJson(
+      bridge.baseUrl,
+      sessionToken,
+      idleTranscriptPath,
+      (payload) => {
+        const idleRun = payload.run;
+        if (idleRun?.coordinatorStatus !== 'idle') return null;
+        if (idleRun.coordinatorSessionActive) return null;
+        const activeWorkerStatuses = new Set(['queued', 'starting', 'running', 'dispatched']);
+        const activeWorkers = (payload.workers || []).filter((worker) =>
+          activeWorkerStatuses.has(String(worker?.status || '').toLowerCase())
+        );
+        return activeWorkers.length === 0 ? payload : null;
+      },
+      'SSE 空闲 Run 协调者 idle 且无活跃 Worker',
+      15_000
+    );
+    assert.equal(idleTranscript.run.auto, false, 'SSE 验证 Run 应保持自动调度关闭');
+    await waitForVisibleText(
+      page.getByTestId('stream-message').filter({ hasText: sseObjective }),
+      'SSE 空闲 Run 初始创建消息',
+      15_000
+    );
+
+    // 等一次真实的 4s 空闲轮询完成后再变更，下一笔 transcript 请求不可能是空闲轮询。
+    const idlePollResponse = await waitForBridgeResponse(
+      page,
+      bridge.baseUrl,
+      'GET',
+      idleTranscriptPath,
+      10_000
+    );
+    assertResponseStatus(idlePollResponse, 'SSE 空闲 Run 轮询基线', 200);
+    assert.equal(await idlePollResponse.finished(), null, 'SSE 空闲 Run 轮询响应未完整返回');
+    await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          globalThis.requestAnimationFrame(() => resolve(undefined));
+        })
+    );
+
+    const sseMutationText = `W40 SSE 空闲 Run 状态变更 ${runTag}`;
+    let transcriptRequestAt = 0;
+    const transcriptRequestPromise = page
+      .waitForRequest(
+        (request) => {
+          if (request.method() !== 'GET') return false;
+          try {
+            const parsed = new URL(request.url());
+            return parsed.origin === bridge.baseUrl && parsed.pathname === idleTranscriptPath;
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 5_000 }
+      )
+      .then((request) => {
+        transcriptRequestAt = Date.now();
+        return request;
+      });
+    transcriptRequestPromise.catch(() => undefined);
+    const transcriptResponsePromise = waitForBridgeResponse(
+      page,
+      bridge.baseUrl,
+      'GET',
+      idleTranscriptPath,
+      5_000
+    );
+    transcriptResponsePromise.catch(() => undefined);
+
+    const mutationResult = await bridgeRequest(
+      bridge.baseUrl,
+      sessionToken,
+      `/orchestration/runs/${encodeURIComponent(sseRun.id)}/messages`,
+      {
+        method: 'POST',
+        body: {
+          type: 'user',
+          subject: 'SSE 状态变更',
+          body: sseMutationText,
+          source: 'browser'
+        }
+      }
+    );
+    const mutationReturnedAt = Date.now();
+    await assertBridgeOk(mutationResult, 'SSE 空闲 Run 外部状态变更', 201);
+
+    await transcriptRequestPromise;
+    const transcriptLatencyMs = transcriptRequestAt - mutationReturnedAt;
+    assert.ok(
+      transcriptLatencyMs >= 0 && transcriptLatencyMs <= 1500,
+      `SSE 空闲 Run 状态变更后 ${transcriptLatencyMs} ms 才请求 transcript，超过 1500ms（空闲轮询为 4000ms）`
+    );
+    const transcriptResponse = await transcriptResponsePromise;
+    assertResponseStatus(transcriptResponse, 'SSE 触发 transcript 刷新', 200);
+    await waitForVisibleText(
+      page.getByTestId('stream-message').filter({ hasText: sseMutationText }),
+      'SSE 空闲 Run 状态变更消息',
+      10_000
+    );
+    const domLatencyMs = Date.now() - mutationReturnedAt;
+    assert.ok(
+      domLatencyMs >= 0 && domLatencyMs <= 1500,
+      `SSE 空闲 Run 状态变更后 ${domLatencyMs} ms 才在 DOM 可见，超过 1500ms`
+    );
+    assert.equal(
+      countRequests(observedRequests, 'GET', idleOpen.streamPath),
+      1,
+      'SSE 空闲 Run 页面生命周期内发生异常重连或重复建流'
+    );
+    const sseShot = path.join(artifactsDir, 'w40-sse-idle-refresh-1440.png');
+    await page.screenshot({ path: sseShot, fullPage: true });
+    screenshotPaths.push(sseShot);
+    sseEvidence = {
+      streamStatus: mainOpen.status,
+      streamContentType: mainOpen.contentType,
+      streamOpenedAfterMs: mainOpen.elapsedMs,
+      transcriptLatencyMs,
+      domLatencyMs
+    };
+    globalThis.console.log(
+      `  空闲 Run SSE：状态变更后 ${transcriptLatencyMs} ms 发出 transcript 请求，${domLatencyMs} ms DOM 可见`
+    );
+    await openRun(page, serverUrl, bridge.baseUrl, runId, '返回主 Run');
 
     globalThis.console.log('2/7 Needs You 回答、拒绝、轮询刷新与重复提交防护');
     const needsYouButton = page.getByTestId('open-needsyou');
@@ -1103,6 +1326,367 @@ async function main() {
     await needsYouModal.getByTestId('needsyou-close').click();
     await needsYouModal.waitFor({ state: 'hidden', timeout: 5000 });
     await waitForCoordinatorIdle(bridge.baseUrl, sessionToken, runId, 'Gate B 后协调者空闲');
+
+    globalThis.console.log('2b/7 Needs You 动作：真实失败 Worker 重试与等待 Worker 停止');
+    const actionRun = (
+      await assertBridgeOk(
+        await bridgeRequest(bridge.baseUrl, sessionToken, '/orchestration/runs', {
+          method: 'POST',
+          body: {
+            objective: `W40 Needs You 可执行动作 ${runTag}`,
+            workspaceId: workspace.id,
+            agentCmd: workerCmd,
+            agentName: 'w40-action-worker',
+            permissionMode: 'auto-edits',
+            concurrency: 2,
+            autoReleaseSeconds: 3600
+          }
+        }),
+        '创建 Needs You 动作 Run',
+        201
+      )
+    ).run;
+    assert.ok(actionRun?.id, 'Needs You 动作 Run 缺少 id');
+    const actionRunId = actionRun.id;
+
+    const failedTask = (
+      await assertBridgeOk(
+        await bridgeRequest(
+          bridge.baseUrl,
+          sessionToken,
+          `/orchestration/runs/${encodeURIComponent(actionRunId)}/tasks`,
+          {
+            method: 'POST',
+            body: {
+              title: 'W40 失败 Worker 重试',
+              spec: 'W40_FAIL_RETRY 首次故意失败，通过 Needs You 重试后正常完成。'
+            }
+          }
+        ),
+        '创建失败 Worker 任务',
+        201
+      )
+    ).task;
+    assert.ok(failedTask?.id, '失败 Worker 任务缺少 id');
+    const failedDispatchPayload = await assertBridgeOk(
+      await bridgeRequest(
+        bridge.baseUrl,
+        sessionToken,
+        `/orchestration/tasks/${encodeURIComponent(failedTask.id)}/dispatch`,
+        { method: 'POST', body: { agentName: 'w40-failed-once-worker' } }
+      ),
+      '派发失败一次 Worker',
+      201
+    );
+    const failedDispatchId = failedDispatchPayload.dispatch?.id;
+    assert.ok(failedDispatchId, '失败 Worker 缺少 dispatch.id');
+    await waitForBridgeJson(
+      bridge.baseUrl,
+      sessionToken,
+      `/orchestration/runs/${encodeURIComponent(actionRunId)}/transcript`,
+      (payload) => {
+        const dispatch = (payload.dispatches || []).find(
+          (row) => row.id === failedDispatchId && row.status === 'failed'
+        );
+        return dispatch?.error ? dispatch : null;
+      },
+      '失败 Worker 真实落库',
+      40_000
+    );
+
+    await assertBridgeOk(
+      await bridgeRequest(
+        bridge.baseUrl,
+        sessionToken,
+        `/orchestration/runs/${encodeURIComponent(actionRunId)}/use`,
+        { method: 'POST', body: {} }
+      ),
+      '绑定 Needs You 动作 Run',
+      200
+    );
+    await openRun(page, serverUrl, bridge.baseUrl, actionRunId, 'Needs You 动作 Run');
+    await page.waitForFunction(
+      () => {
+        const button = globalThis.document.querySelector('[data-testid="open-needsyou"]');
+        const badge = globalThis.document.querySelector('[data-testid="needsyou-badge"]');
+        return (
+          button?.getAttribute('aria-label') === '需要你处理（1 项）' &&
+          badge?.textContent?.trim() === '1'
+        );
+      },
+      null,
+      { timeout: 15_000 }
+    );
+    await page.getByTestId('open-needsyou').click();
+    needsYouModal = page.getByTestId('needsyou-modal');
+    await waitForVisibleText(needsYouModal, 'Needs You 可执行动作弹窗');
+    const actionFailureItem = failureItem(needsYouModal, failedDispatchId);
+    await waitForVisibleText(actionFailureItem, '失败 Worker 动作条目');
+
+    const retryButton = actionFailureItem.getByTestId('needsyou-retry');
+    await waitForVisibleText(retryButton, 'Needs You 重试 Worker 按钮');
+    const retryPath = `/orchestration/dispatches/${encodeURIComponent(failedDispatchId)}/retry`;
+    const retryCountBefore = countRequests(observedRequests, 'POST', retryPath);
+    const retryResponsePromise = waitForBridgeResponse(
+      page,
+      bridge.baseUrl,
+      'POST',
+      retryPath,
+      15_000
+    );
+    const retryResponse = await holdBridgeRequest(
+      page,
+      bridge.baseUrl,
+      'POST',
+      retryPath,
+      'Needs You 重试失败 Worker',
+      async () => {
+        await retryButton.click();
+        return retryResponsePromise;
+      },
+      async () => {
+        await waitForVisibleText(
+          retryButton.getByText('重试中…', { exact: true }),
+          'Needs You 重试中态'
+        );
+        assert.equal(await retryButton.isDisabled(), true, '重试处理中按钮未禁用');
+        assert.equal(await retryButton.getAttribute('aria-busy'), 'true');
+        assert.equal(await actionFailureItem.getAttribute('aria-busy'), 'true');
+        await retryButton.evaluate((button) => button.click());
+        await delay(80);
+      }
+    );
+    assertResponseStatus(retryResponse, 'UI 重试失败 Worker', 201);
+    const retryPayload = await retryResponse.json();
+    const retriedDispatchId = retryPayload.dispatch?.id;
+    assert.ok(
+      retriedDispatchId && retriedDispatchId !== failedDispatchId,
+      'Retry 未创建新 dispatch'
+    );
+    assert.equal(retryPayload.dispatch?.retryOf, failedDispatchId);
+    assert.equal(
+      countRequests(observedRequests, 'POST', retryPath),
+      retryCountBefore + 1,
+      'Needs You 重试发生重复请求'
+    );
+    await waitForVisibleText(
+      retryButton.getByText('已重试', { exact: true }),
+      'Needs You 重试成功态'
+    );
+    assert.equal(await retryButton.isDisabled(), true, '重试成功后按钮未禁用');
+    await waitForBridgeJson(
+      bridge.baseUrl,
+      sessionToken,
+      `/orchestration/runs/${encodeURIComponent(actionRunId)}/transcript`,
+      (payload) => {
+        const dispatch = (payload.dispatches || []).find((row) => row.id === retriedDispatchId);
+        return dispatch?.retryOf === failedDispatchId && dispatch?.status === 'completed'
+          ? dispatch
+          : null;
+      },
+      'Retry 新 dispatch 真实完成',
+      30_000
+    );
+
+    await needsYouModal.getByTestId('needsyou-close').click();
+    await needsYouModal.waitFor({ state: 'hidden', timeout: 5000 });
+
+    const waitingTask = (
+      await assertBridgeOk(
+        await bridgeRequest(
+          bridge.baseUrl,
+          sessionToken,
+          `/orchestration/runs/${encodeURIComponent(actionRunId)}/tasks`,
+          {
+            method: 'POST',
+            body: {
+              title: 'W40 等待 Worker 停止',
+              spec: 'W40_WAIT_STOP 保持运行并等待人工处理，通过 Needs You 停止。'
+            }
+          }
+        ),
+        '创建等待 Worker 任务',
+        201
+      )
+    ).task;
+    assert.ok(waitingTask?.id, '等待 Worker 任务缺少 id');
+    const waitingDispatchPayload = await assertBridgeOk(
+      await bridgeRequest(
+        bridge.baseUrl,
+        sessionToken,
+        `/orchestration/tasks/${encodeURIComponent(waitingTask.id)}/dispatch`,
+        { method: 'POST', body: { agentName: 'w40-waiting-stop-worker' } }
+      ),
+      '派发等待停止 Worker',
+      201
+    );
+    const waitingDispatchId = waitingDispatchPayload.dispatch?.id;
+    assert.ok(waitingDispatchId, '等待 Worker 缺少 dispatch.id');
+    await waitForBridgeJson(
+      bridge.baseUrl,
+      sessionToken,
+      `/orchestration/runs/${encodeURIComponent(actionRunId)}/transcript`,
+      (payload) => {
+        const worker = (payload.workers || []).find(
+          (row) =>
+            row.id === waitingDispatchId &&
+            row.status === 'running' &&
+            row.observation?.waitingOnHuman === true
+        );
+        return worker || null;
+      },
+      '等待 Worker 观测为 waitingOnHuman',
+      30_000
+    );
+    await page.waitForFunction(
+      () => {
+        const button = globalThis.document.querySelector('[data-testid="open-needsyou"]');
+        const badge = globalThis.document.querySelector('[data-testid="needsyou-badge"]');
+        return (
+          button?.getAttribute('aria-label') === '需要你处理（2 项）' &&
+          badge?.textContent?.trim() === '2'
+        );
+      },
+      null,
+      { timeout: 15_000 }
+    );
+    await page.getByTestId('open-needsyou').click();
+    needsYouModal = page.getByTestId('needsyou-modal');
+    await waitForVisibleText(needsYouModal, 'Needs You 重试与停止动作弹窗');
+    const actionWaitingItem = workerItem(needsYouModal, waitingDispatchId);
+    await waitForVisibleText(actionWaitingItem, '等待 Worker 动作条目');
+    assert.equal(
+      await failureItem(needsYouModal, failedDispatchId).getByTestId('needsyou-retry').isDisabled(),
+      true,
+      '关闭再打开收件箱后重试完成态丢失'
+    );
+    const actionsShot = path.join(artifactsDir, 'w40-needsyou-actions-1440.png');
+    await page.screenshot({ path: actionsShot, fullPage: false });
+    screenshotPaths.push(actionsShot);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await assertLocatorWithinViewport(needsYouModal, '390px Needs You 动作弹窗', 390, 844);
+    await assertNoHorizontalOverflow(page, '390px Needs You 动作弹窗', 390);
+    const mobileStopButton = actionWaitingItem.getByTestId('needsyou-stop-worker');
+    await mobileStopButton.scrollIntoViewIfNeeded();
+    const mobileStopBox = await assertLocatorWithinViewport(
+      mobileStopButton,
+      '390px Needs You 停止 Worker 按钮',
+      390
+    );
+    assert.ok(mobileStopBox.height >= 40, '390px 停止 Worker 按钮高度不足 40px');
+    const mobileRetryButton = failureItem(needsYouModal, failedDispatchId).getByTestId(
+      'needsyou-retry'
+    );
+    await mobileRetryButton.scrollIntoViewIfNeeded();
+    const mobileRetryBox = await assertLocatorWithinViewport(
+      mobileRetryButton,
+      '390px Needs You 重试 Worker 按钮',
+      390,
+      844
+    );
+    assert.ok(mobileRetryBox.height >= 40, '390px 重试 Worker 按钮高度不足 40px');
+    await mobileStopButton.scrollIntoViewIfNeeded();
+    const mobileActionsShot = path.join(artifactsDir, 'w40-needsyou-actions-390.png');
+    await page.screenshot({ path: mobileActionsShot, fullPage: false });
+    screenshotPaths.push(mobileActionsShot);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+
+    const stopButton = actionWaitingItem.getByTestId('needsyou-stop-worker');
+    await waitForVisibleText(stopButton, 'Needs You 停止 Worker 按钮');
+    await stopButton.click();
+    const stopConfirm = actionWaitingItem.getByTestId('needsyou-stop-confirm');
+    await waitForVisibleText(stopConfirm, 'Needs You 停止 Worker 确认态');
+    assert.match(
+      (await actionWaitingItem.textContent()) || '',
+      /停止后无法恢复，将等待真实停止证明/
+    );
+    await actionWaitingItem.getByTestId('needsyou-stop-cancel').click();
+    await stopConfirm.waitFor({ state: 'detached', timeout: 5000 });
+    assert.equal(await stopButton.isEnabled(), true, '取消停止后按钮未恢复');
+
+    await stopButton.click();
+    await waitForVisibleText(stopConfirm, 'Needs You 再次确认停止');
+    const stopConfirmShot = path.join(artifactsDir, 'w40-needsyou-stop-confirm-1440.png');
+    await page.screenshot({ path: stopConfirmShot, fullPage: false });
+    screenshotPaths.push(stopConfirmShot);
+
+    const stopPath = `/orchestration/dispatches/${encodeURIComponent(waitingDispatchId)}/stop`;
+    const stopCountBefore = countRequests(observedRequests, 'POST', stopPath);
+    const stopResponsePromise = waitForBridgeResponse(
+      page,
+      bridge.baseUrl,
+      'POST',
+      stopPath,
+      30_000
+    );
+    const stopResponse = await holdBridgeRequest(
+      page,
+      bridge.baseUrl,
+      'POST',
+      stopPath,
+      'Needs You 停止等待 Worker',
+      async () => {
+        await stopConfirm.click();
+        return stopResponsePromise;
+      },
+      async () => {
+        await waitForVisibleText(
+          stopConfirm.getByText('停止中…', { exact: true }),
+          'Needs You 停止中态'
+        );
+        assert.equal(await stopConfirm.isDisabled(), true, '停止处理中按钮未禁用');
+        assert.equal(await stopConfirm.getAttribute('aria-busy'), 'true');
+        assert.equal(
+          await actionWaitingItem.getByTestId('needsyou-stop-cancel').isDisabled(),
+          true,
+          '停止处理中取消按钮未禁用'
+        );
+        assert.equal(await actionWaitingItem.getAttribute('aria-busy'), 'true');
+        assert.equal(await needsYouModal.getAttribute('aria-busy'), 'true');
+        await stopConfirm.evaluate((button) => button.click());
+        await delay(80);
+      }
+    );
+    assertResponseStatus(stopResponse, 'UI 停止等待 Worker', 200);
+    const stopPayload = await stopResponse.json();
+    assert.equal(stopPayload.dispatch?.status, 'stopped', '停止响应 dispatch.status 非 stopped');
+    assert.equal(stopPayload.stopProof?.confirmed, true, '停止响应缺少 confirmed=true');
+    assert.equal(
+      countRequests(observedRequests, 'POST', stopPath),
+      stopCountBefore + 1,
+      'Needs You 停止发生重复请求'
+    );
+    await actionWaitingItem.waitFor({ state: 'detached', timeout: 15_000 });
+    const stoppedDispatch = await waitForBridgeJson(
+      bridge.baseUrl,
+      sessionToken,
+      `/orchestration/runs/${encodeURIComponent(actionRunId)}/transcript`,
+      (payload) => {
+        const dispatch = (payload.dispatches || []).find((row) => row.id === waitingDispatchId);
+        return dispatch?.status === 'stopped' && dispatch?.stopProof?.confirmed === true
+          ? dispatch
+          : null;
+      },
+      '停止 Worker 真实落库并保留证明',
+      15_000
+    );
+    assert.equal(stoppedDispatch.stopProof.confirmed, true);
+    await needsYouModal.getByTestId('needsyou-close').click();
+    await needsYouModal.waitFor({ state: 'hidden', timeout: 5000 });
+
+    await assertBridgeOk(
+      await bridgeRequest(
+        bridge.baseUrl,
+        sessionToken,
+        `/orchestration/runs/${encodeURIComponent(runId)}/use`,
+        { method: 'POST', body: {} }
+      ),
+      '返回新功能主 Run',
+      200
+    );
+    await openRun(page, serverUrl, bridge.baseUrl, runId, '动作后返回主 Run');
+    await waitForCoordinatorIdle(bridge.baseUrl, sessionToken, runId, '动作 Run 后返回主 Run');
 
     globalThis.console.log('3/7 Goals 校验、命令评估、暂停/继续、max_reached 与清除');
     await page.locator('#inspector-tab-goal').click();
@@ -2501,19 +3085,23 @@ async function main() {
 
     globalThis.console.log('7/7 真实新功能 E2E 汇总');
     globalThis.console.log(
-      '新功能真实 E2E 通过：Quick Open / Needs You / Goals / Checkpoints / 系统健康 / 390px'
+      '新功能真实 E2E 通过：Quick Open / Needs You / Goals / Checkpoints / SSE 事件流 / 系统健康 / 390px'
     );
     globalThis.console.log(
       '  - Quick Open：Control+K、Header 按钮、分组/搜索/无结果/ArrowDown/Enter、切换 Run、执行审查操作与 Escape'
     );
     globalThis.console.log(
-      '  - Needs You：Gate A 回答、Gate B 拒绝、后端 resolved/resolution、徽标与列表刷新、空回答与重复提交防护'
+      '  - Needs You：Gate A 回答、Gate B 拒绝、失败 Worker 重试、等待 Worker 二次确认停止、真实 stopProof、处理中态与防重复'
     );
     globalThis.console.log(
       '  - Goals：空标准校验、active 持久化、命令验证 met、false 自动继续至 max_reached、暂停/继续与 cleared'
     );
     globalThis.console.log(
       '  - Checkpoints：真实 worktree 快照不变性、run_busy 失败重试、A/B 恢复、safety 往返、审计与删除'
+    );
+    assert.ok(sseEvidence, 'SSE 事件流验证结果缺失');
+    globalThis.console.log(
+      `SSE 事件流：stream ${sseEvidence.streamStatus}（打开后 ${sseEvidence.streamOpenedAfterMs} ms 到达，${sseEvidence.streamContentType}），空闲 Run 状态变更后 ${sseEvidence.transcriptLatencyMs} ms 内刷新（DOM ${sseEvidence.domLatencyMs} ms 可见）`
     );
     globalThis.console.log(
       '  - 系统健康：Header 更多操作入口、真实 GET /data/health 200、数据/数据源分区与关键状态、脱敏、刷新处理中/防重复、关闭与 390px 无溢出'

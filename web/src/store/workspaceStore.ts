@@ -58,6 +58,8 @@ export interface WorkspaceState {
   toggleRunPaused: (runId: string) => Promise<void>;
   sendMessage: (input: ComposerSendInput) => Promise<void>;
   resolveGate: (gateId: string, resolution: string) => Promise<void>;
+  retryDispatch: (dispatchId: string) => Promise<void>;
+  stopDispatch: (dispatchId: string) => Promise<void>;
   createRun: (input: CreateRunInput) => Promise<RunSummary>;
   setRunGoal: (runId: string, body: SetRunGoalPayload) => Promise<RunGoal>;
   toggleRunGoalPause: (runId: string, paused?: boolean) => Promise<RunGoal>;
@@ -77,6 +79,12 @@ let runsVisibleLoadingSeq = 0;
 let transcriptVisibleLoadingSeq = 0;
 let runSelectionSeq = 0;
 let removeRunInFlight: { runId: string; promise: Promise<RemoveRunOutcome> } | null = null;
+type DispatchActionKind = 'retry' | 'stop';
+interface InFlightDispatchAction {
+  kind: DispatchActionKind;
+  promise: Promise<void>;
+}
+const dispatchActionsInFlight = new Map<string, InFlightDispatchAction>();
 
 function readInitialRunId(): string {
   try {
@@ -125,6 +133,82 @@ function isNotFoundError(err: unknown): boolean {
     .toLowerCase();
   if (code === 'not_found') return true;
   return /^not_found\s*\(404\)/.test(String(value.message || '').trim());
+}
+
+function responseText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function assertDispatchStopped(response: Record<string, unknown>): void {
+  const dispatch = asRecord(response.dispatch);
+  const proof = asRecord(response.stopProof);
+  const status = responseText(dispatch?.status);
+  const responseError = responseText(response.error);
+  const responseCode = responseText(response.code);
+  if (
+    !responseError &&
+    !responseCode &&
+    proof?.confirmed === true &&
+    status.toLowerCase() === 'stopped'
+  ) {
+    return;
+  }
+
+  if (!responseError && !responseCode && proof?.confirmed === true) {
+    const reason = responseText(proof.reason);
+    if (status && status.toLowerCase() !== 'stopped') {
+      throw new Error(
+        reason
+          ? `停止未确认：Worker 状态为 ${status}（${reason}）`
+          : `停止未确认：Worker 状态为 ${status}`
+      );
+    }
+    throw new Error('停止未确认：服务端未提供已确认的停止证明');
+  }
+
+  const code = responseCode || responseText(proof?.code) || responseText(proof?.reason);
+  const detail =
+    responseError ||
+    responseText(proof?.detail) ||
+    responseText(proof?.message) ||
+    responseText(proof?.error);
+  let message = '';
+  if (code && detail && detail !== code) {
+    message = `停止未确认（${code}）：${detail}`;
+  } else if (code) {
+    message = `停止未确认（${code}）`;
+  } else if (detail) {
+    message = `停止未确认：${detail}`;
+  } else if (status && status.toLowerCase() !== 'stopped') {
+    message = `停止未确认：Worker 状态为 ${status}`;
+  } else {
+    message = '停止未确认：服务端未提供已确认的停止证明';
+  }
+  throw new Error(message);
+}
+
+function runDispatchAction(
+  dispatchId: string,
+  kind: DispatchActionKind,
+  execute: () => Promise<void>
+): Promise<void> {
+  const id = dispatchId.trim();
+  if (!id) return Promise.reject(new Error('缺少 Worker 标识'));
+  const existing = dispatchActionsInFlight.get(id);
+  if (existing) {
+    if (existing.kind === kind) return existing.promise;
+    return Promise.reject(new Error('该 Worker 正在执行其他操作，请稍候'));
+  }
+
+  const entry: InFlightDispatchAction = { kind, promise: Promise.resolve() };
+  dispatchActionsInFlight.set(id, entry);
+  const promise = execute().finally(() => {
+    if (dispatchActionsInFlight.get(id) === entry) {
+      dispatchActionsInFlight.delete(id);
+    }
+  });
+  entry.promise = promise;
+  return promise;
 }
 
 function buildCreateRunPayload(input: CreateRunInput): CreateRunPayload {
@@ -795,6 +879,23 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   resolveGate: async (gateId: string, resolution: string) => {
     await api.resolveGate(gateId, resolution);
     await get().refreshTranscript();
+  },
+
+  retryDispatch: (dispatchId: string) => {
+    const id = dispatchId.trim();
+    return runDispatchAction(id, 'retry', async () => {
+      await api.retryDispatch(id, {});
+      await get().refreshTranscript(true, true);
+    });
+  },
+
+  stopDispatch: (dispatchId: string) => {
+    const id = dispatchId.trim();
+    return runDispatchAction(id, 'stop', async () => {
+      const response = await api.stopDispatch(id);
+      assertDispatchStopped(response);
+      await get().refreshTranscript(true, true);
+    });
   },
 
   createRun: async (input: CreateRunInput) => {

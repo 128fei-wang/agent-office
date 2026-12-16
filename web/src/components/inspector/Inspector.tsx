@@ -1,14 +1,23 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { Transcript, Worker } from '../../api/types';
 import type { InspectorProps } from '../contracts';
 import { statusLabel } from '../../utils/format';
-import { CheckpointsPanel } from '../checkpoints/CheckpointsPanel';
-import { GoalPanel } from '../goals/GoalPanel';
-import { ChangesPane } from './ChangesPane';
 import { FileBrowser } from './FileBrowser';
 import './inspector.css';
 
 type InspectorTab = 'files' | 'changes' | 'goal' | 'checkpoints';
+
+const LazyChangesPane = lazy(() =>
+  import('./ChangesPane').then((module) => ({ default: module.ChangesPane }))
+);
+const LazyGoalPanel = lazy(() =>
+  import('../goals/GoalPanel').then((module) => ({ default: module.GoalPanel }))
+);
+const LazyCheckpointsPanel = lazy(() =>
+  import('../checkpoints/CheckpointsPanel').then((module) => ({
+    default: module.CheckpointsPanel
+  }))
+);
 
 interface WorkerOption {
   key: string;
@@ -50,6 +59,14 @@ function workerLabel(worker: Worker): string {
   const name = worker.agentName || worker.id || 'Worker';
   const branch = worker.branch ? ` · ${worker.branch}` : '';
   return `${name}${branch}`;
+}
+
+function InspectorPanelFallback() {
+  return (
+    <div className="ao-inspector__empty" role="status">
+      <span>正在加载面板…</span>
+    </div>
+  );
 }
 
 export function Inspector({ transcript }: InspectorProps) {
@@ -172,11 +189,17 @@ export function Inspector({ transcript }: InspectorProps) {
             role="tabpanel"
             aria-labelledby={`inspector-tab-${activeTab}`}
           >
-            {activeTab === 'goal' ? (
-              <GoalPanel key={`goal:${runId}`} runId={runId} initialGoal={transcript?.run?.goal} />
-            ) : (
-              <CheckpointsPanel key={`checkpoints:${runId}`} runId={runId} />
-            )}
+            <Suspense fallback={<InspectorPanelFallback />}>
+              {activeTab === 'goal' ? (
+                <LazyGoalPanel
+                  key={`goal:${runId}`}
+                  runId={runId}
+                  initialGoal={transcript?.run?.goal}
+                />
+              ) : (
+                <LazyCheckpointsPanel key={`checkpoints:${runId}`} runId={runId} />
+              )}
+            </Suspense>
           </div>
         ) : (
           <div className="ao-inspector__empty" role="status" data-testid="inspector-empty">
@@ -202,12 +225,14 @@ export function Inspector({ transcript }: InspectorProps) {
               codeRunId={selectedWorker.codeRunId}
             />
           ) : (
-            <ChangesPane
-              key={`changes:${selectedOption?.key || selectedWorker.codeRunId}:${selectedWorker.codeRunId}`}
-              codeRunId={selectedWorker.codeRunId}
-              orchestrationRunId={transcript?.run?.id || ''}
-              worker={selectedWorker}
-            />
+            <Suspense fallback={<InspectorPanelFallback />}>
+              <LazyChangesPane
+                key={`changes:${selectedOption?.key || selectedWorker.codeRunId}:${selectedWorker.codeRunId}`}
+                codeRunId={selectedWorker.codeRunId}
+                orchestrationRunId={transcript?.run?.id || ''}
+                worker={selectedWorker}
+              />
+            </Suspense>
           )}
         </div>
       )}

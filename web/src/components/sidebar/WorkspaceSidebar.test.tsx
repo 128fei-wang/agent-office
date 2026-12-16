@@ -144,6 +144,8 @@ describe('WorkspaceSidebar', () => {
     expect(failed).not.toBeNull();
     expect(selected).toHaveClass('is-selected');
     expect(selected).toHaveAttribute('aria-current', 'true');
+    expect(next).not.toHaveAttribute('aria-current');
+    expect(failed).not.toHaveAttribute('aria-current');
     expect(selected?.querySelector('.ao-run-dot')).toHaveClass('is-running');
     expect(container.querySelector('[data-run-id="run-beta"] .ao-run-dot')).toHaveClass(
       'is-success'
@@ -576,6 +578,7 @@ describe('WorkspaceSidebar', () => {
     const currentButton = within(current).getByRole('button');
     expect(currentButton).toBeDisabled();
     expect(currentButton).toHaveAttribute('data-current-selected', 'true');
+    expect(currentButton).toHaveAttribute('aria-current', 'true');
   });
 
   it('keeps search and collapsed groups when switching the selected run', () => {
