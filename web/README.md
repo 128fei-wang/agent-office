@@ -45,7 +45,7 @@ python3 serve.py 5173
 bash scripts/check-web.sh
 ```
 
-脚本在 `web/` 下依次执行 `typecheck`、`test`、`lint`、`build`；检测到可用浏览器后按顺序运行 mock E2E、真实 bridge E2E、真实 bridge 写操作 E2E、真实 bridge 控制面 E2E、真实 bridge 黄金流程 E2E、真实 bridge 路由/群发 E2E 与真实 bridge 审阅闭环 E2E。七个浏览器脚本串行运行，避免争用 `5173/5174` 与临时状态。没有 Node/pnpm 或没有浏览器时会打印明确的 `SKIP` 项与本轮所做/未做的摘要，不会把未运行的检查伪装成通过；命令本身失败则返回非 0。
+脚本在 `web/` 下依次执行 `typecheck`、`test`、`lint`、`build`；检测到可用浏览器后按顺序运行 mock E2E、真实 bridge E2E、真实 bridge 写操作 E2E、真实 bridge 控制面 E2E、真实 bridge 黄金流程 E2E、真实 bridge 路由/群发 E2E、真实 bridge 新功能 E2E 与真实 bridge 审阅闭环 E2E。八个浏览器脚本串行运行，避免争用 `5173/5174` 与临时状态。没有 Node/pnpm 或没有浏览器时会打印明确的 `SKIP` 项与本轮所做/未做的摘要，不会把未运行的检查伪装成通过；命令本身失败则返回非 0。
 
 ### 浏览器 E2E
 
@@ -68,11 +68,14 @@ node tests/e2e/real-bridge-golden.mjs
 # web/ 下：真实 bridge 路由/群发 E2E（@all / @idle / @agent / @worktree / 失败重试 / 390px）
 node tests/e2e/real-bridge-routing.mjs
 
+# web/ 下：真实 bridge 新功能 E2E（Quick Open / Needs You / Goals / Checkpoints / 390px）
+node tests/e2e/real-bridge-newfeatures.mjs
+
 # web/ 下：真实 bridge 审阅闭环 E2E（提交 / Push / 创建 PR / 错误重试 / 390px）
 node tests/e2e/real-bridge-review.mjs
 ```
 
-六个真实 bridge 脚本共用 `tests/e2e/real-bridge-harness.mjs` 的隔离、进程启动/清理、临时仓库、bridge HTTP 等待与浏览器 helper。它们都只在系统临时目录创建 git 仓库、临时 `HOME`、临时 `BRIDGE_STATE_DIR` 与空的临时 providers 文件，使用随机 bridge 端口、随机 session token 和临时 `PATH` 中的假 `claude`/`codex`，不调用外部模型，不读取或输出真实 `~/.agent-office`、真实 providers、真实密钥或真实 bridge。脚本实际启动 `python3 bridge.py` 与 `serve.py`，测试结束统一停止子进程并清理临时状态目录。
+八个真实 bridge 脚本共用 `tests/e2e/real-bridge-harness.mjs` 的隔离、进程启动/清理、临时仓库、bridge HTTP 等待与浏览器 helper。它们都只在系统临时目录创建 git 仓库、临时 `HOME`、临时 `BRIDGE_STATE_DIR` 与空的临时 providers 文件，使用随机 bridge 端口、随机 session token 和临时 `PATH` 中的假 `claude`/`codex`，不调用外部模型，不读取或输出真实 `~/.agent-office`、真实 providers、真实密钥或真实 bridge。脚本实际启动 `python3 bridge.py` 与 `serve.py`，测试结束统一停止子进程并清理临时状态目录。
 
 `real-bridge.mjs` 验证：
 
@@ -119,6 +122,8 @@ node tests/e2e/real-bridge-review.mjs
 
 路由 E2E 的覆盖限制：真实 bridge 对仍为 live 的 Worker 路由会接受并返回 `queued`，因此本脚本不强行制造“部分目标失败”响应；部分失败/全部失败的 `sendNotice` 与 `composerError` 摘要由 `src/store/workspaceStore.test.ts` 覆盖，真实 E2E 覆盖 404 无匹配失败与重试。`@idle` 通过真实 open gate 构造，`@worktree` 通过真实 branch 选择器验证；worktree 路径选择器与跨 Run 隔离由现有后端/组件测试覆盖。
 
+`real-bridge-newfeatures.mjs` 验证 Goals、检查点、Needs You 与 Quick Open（见下）；`real-bridge-review.mjs` 验证审阅提交、Push 与创建 PR（见下）。
+
 `real-bridge-review.mjs` 验证 React 审阅面板的提交、Push 与创建 PR 闭环：
 
 - **真实待审核 Run**：使用隔离 PATH 中的假 worker 在临时 Git worktree 写入文件并正常退出，产生真实 `waiting_approval` code run；临时仓库的 `origin` 指向临时裸远端，并通过空 providers 与隔离 `HOME`/state 避免触碰真实数据。
@@ -129,6 +134,13 @@ node tests/e2e/real-bridge-review.mjs
 - **390px 回归**：在 390×844 下打开移动端 Inspector 抽屉，验证 `code-run-actions`、提交弹窗、创建 PR 弹窗及错误/成功态无页面横向溢出，长标题在输入框内部滚动，按钮可点击；截图写入系统临时目录并打印绝对路径。
 
 该脚本同样监听 `pageerror` 与 `console error`；仅对故意触发的 `POST /pr` 409 所对应的 1 条 Chromium 网络控制台错误做精确白名单，其余错误全部失败。
+`real-bridge-newfeatures.mjs` 在同一真实 bridge/隔离模型下验证本轮四组新界面和 390px 响应式：
+
+- **Quick Open**：`Control+K` 与 Header 按钮打开命令面板，校验自动聚焦、运行/操作分组、搜索过滤与无结果空态、`ArrowDown`/`Enter` 切换 Run、执行“打开审查面板”操作与 `Escape` 关闭。
+- **Needs You**：真实 open Gate A 在弹窗中空回答校验后自定义回答，Gate B 走拒绝路径；同时校验按钮处理中态、重复提交防护、真实 bridge `resolved`/`resolution` 与轮询后的徽标和列表刷新。
+- **Goals**：空标准校验不发请求；保存后经 Composer 触发协调者轮次，校验 `true` 命令评估为 `met`、`false` 自动继续到 `max_reached`、暂停/继续与清除后的后端和 UI 状态。
+- **Checkpoints**：对同一真实 Run 的 Worker worktree 验证快照不改变 HEAD/分支/index/status；覆盖 `run_busy` 失败重试、A/B 检查点、恢复到 A 生成 safety、再恢复 safety 往返、审计与删除。
+- **390px**：逐一打开 Goal、Checkpoints、Needs You 与命令面板，验证无横向溢出、弹窗/抽屉不越界、关键按钮可点击，并截图到系统临时目录。
 
 测试中所有用户写动作都由真实页面点击触发并监听实际 bridge 响应；只有构造隐藏前置条件或清理临时资源时直接调用真实 bridge API，包括创建临时工作区/运行/任务与派发 Worker、提交临时 code run 作为 Push 前置条件、暂停或恢复协调者、设备侧 `claim`、项目 Setup 写入，以及结束前停止父 Worker。为稳定验证点击后的处理中态，脚本会在关键请求发出时临时用 Playwright 挂起浏览器网络请求，断言按钮禁用/`aria-busy`/处理中文本后再原样 `continue()` 到真实 bridge；不 mock 或改写任何请求、响应或状态。
 
@@ -136,7 +148,7 @@ node tests/e2e/real-bridge-review.mjs
 
 覆盖限制：远程配对 TTL 在 UI 中是固定选项 `select`（60–3600 秒），没有可输入非法值的控件，因此脚本验证倒计时递减，不等待 60 秒到期清除；Retry 的失败态通过 RetryDialog 的非法 Handoff 预算校验覆盖，服务端 400/409 组合由既有组件单测覆盖，不在真实 E2E 中刻意制造持久状态污染。当前工作树尚未合并后续工作区名称解析，黄金流程的侧栏分组以 bridge 实际返回的 `workspaceId` 为分组键，不锁定未实现的工作区展示名；邮箱多 Run 切换等原有写入链仍由 `real-bridge-writes.mjs` 覆盖。
 
-截图由六个真实 bridge 脚本输出到系统临时目录并打印绝对路径，不写入仓库。真实 bridge 脚本启动的静态入口必须使用 `5173` 或 `5174` 端口，因为现有 `bridge.py` 的浏览器 Origin 白名单只允许这两个端口；两个端口都被占用时脚本会明确报错退出。若找不到 Chromium/chrome-headless-shell，脚本会打印 `SKIP` 原因并以 0 退出。沙箱环境中应优先使用 `~/.local/lib/chrome-headless-shell-*`；需要图形化 Chromium 时应按本机沙箱规则提升权限。
+截图由八个真实 bridge 脚本输出到系统临时目录并打印绝对路径，不写入仓库。真实 bridge 脚本启动的静态入口必须使用 `5173` 或 `5174` 端口，因为现有 `bridge.py` 的浏览器 Origin 白名单只允许这两个端口；两个端口都被占用时脚本会明确报错退出。若找不到 Chromium/chrome-headless-shell，脚本会打印 `SKIP` 原因并以 0 退出。沙箱环境中应优先使用 `~/.local/lib/chrome-headless-shell-*`；需要图形化 Chromium 时应按本机沙箱规则提升权限。
 
 ## 目录与所有权（并行开发约定）
 
