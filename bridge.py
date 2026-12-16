@@ -5091,21 +5091,49 @@ def _dispatch_liveness(dispatch):
         code_run = CODE_WORKSPACES.get_run(code_run_id)
     except Exception:
         return {"state": "unverifiable", "proof": "code_run_missing"}
-    status = str(code_run.get("status") or "")
-    if status in ("queued", "starting", "running"):
-        pid = int(code_run.get("pid") or 0)
-        if pid:
-            try:
-                os.kill(pid, 0)
-                return {"state": "live", "proof": "pid_alive", "pid": pid}
-            except ProcessLookupError:
-                return {"state": "exited", "proof": "pid_gone", "pid": pid}
-            except PermissionError:
-                return {"state": "unverifiable", "proof": "pid_unreadable", "pid": pid}
-        return {"state": "unverifiable", "proof": "no_pid"}
-    if status in ("done", "waiting_approval", "committed", "failed", "stopped"):
-        return {"state": "exited", "proof": "runner_terminal", "runnerStatus": status}
-    return {"state": "unverifiable", "proof": "unknown_status", "runnerStatus": status}
+    try:
+        live = CODE_WORKSPACES.process_liveness(code_run_id)
+    except Exception:
+        return {"state": "unverifiable", "proof": "process_probe_failed"}
+    status = str(live.get("status") or code_run.get("status") or "")
+    state = str(live.get("state") or "unverifiable")
+    pid = int(live.get("pid") or 0)
+    if state == "live":
+        return {
+            "state": "live",
+            "proof": live.get("proof") or "process_identity",
+            "pid": pid,
+            "pidAlive": bool(live.get("pidAlive")),
+            "identityMatches": live.get("identityMatches"),
+            "runnerStatus": status,
+            "agentGroup": live.get("agentGroup") or {},
+        }
+    if state == "exited":
+        proof = ("runner_terminal"
+                 if status in ("done", "waiting_approval", "committed",
+                               "failed", "stopped")
+                 else live.get("proof") or "pid_gone")
+        return {
+            "state": "exited",
+            "proof": proof,
+            "pid": pid,
+            "pidAlive": bool(live.get("pidAlive")),
+            "runnerStatus": status,
+            "agentGroup": live.get("agentGroup") or {},
+        }
+    if status in ("done", "waiting_approval", "committed", "failed", "stopped") \
+            and not int(code_run.get("pid") or 0) \
+            and not (live.get("agentGroup") or {}).get("pgid"):
+        return {"state": "exited", "proof": "runner_terminal",
+                "runnerStatus": status}
+    return {
+        "state": "unverifiable",
+        "proof": live.get("proof") or "pid_identity_unreadable",
+        "pid": pid,
+        "pidAlive": bool(live.get("pidAlive")),
+        "runnerStatus": status,
+        "agentGroup": live.get("agentGroup") or {},
+    }
 
 
 def _worker_log_text(dispatch):
@@ -7125,6 +7153,290 @@ def _queue_action_response(run_id, message_id, action, body, base_url=""):
     }
 
 
+def _positive_pid(value):
+    if isinstance(value, bool):
+        return 0
+    try:
+        number = int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+    return number if number > 0 else 0
+
+
+def _signal_verified_group(pgid, expected_start, poll_code_run_id=""):
+    """SIGKILL one verified process group and poll until it is gone."""
+    pgid = _positive_pid(pgid)
+    if not pgid or code_workspace_module is None:
+        return {"ok": True, "sent": False, "reason": "no_pgid",
+                "group": {"pgid": pgid, "alive": False, "verified": True,
+                          "state": "missing", "proof": "no_pgid"}}
+    info = code_workspace_module.group_liveness(pgid, expected_start)
+    if not info.get("alive") or info.get("state") in ("missing", "reused"):
+        return {"ok": True, "sent": False,
+                "reason": info.get("proof") or "already_gone", "group": info}
+    if not info.get("verified") or info.get("state") != "alive":
+        return {"ok": False, "sent": False,
+                "reason": info.get("proof") or "group_identity_unverified",
+                "group": info}
+    if pgid in (os.getpid(), os.getpgrp()):
+        return {"ok": False, "sent": False, "reason": "refuse_own_group",
+                "group": info}
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        current = code_workspace_module.group_liveness(pgid, expected_start)
+        return {"ok": True, "sent": False, "reason": "already_gone",
+                "group": current}
+    except OSError as exc:
+        return {"ok": False, "sent": False,
+                "reason": "signal_failed: " + str(exc)[:80], "group": info}
+    deadline = time.monotonic() + 2.5
+    while True:
+        if poll_code_run_id and CODE_WORKSPACES:
+            try:
+                CODE_WORKSPACES.process_liveness(
+                    poll_code_run_id, reconcile=False)
+            except Exception:
+                pass
+        current = code_workspace_module.group_liveness(pgid, expected_start)
+        if not current.get("alive") or current.get("state") in ("missing", "reused"):
+            return {"ok": True, "sent": True, "reason": "signaled",
+                    "group": current}
+        if time.monotonic() >= deadline:
+            return {"ok": False, "sent": True, "reason": "group_still_alive",
+                    "group": current}
+        time.sleep(0.05)
+
+
+def _wait_runner_exit(code_run_id, runner_pid, runner_start, timeout=0.0):
+    runner_pid = _positive_pid(runner_pid)
+    if not runner_pid:
+        return {"pid": 0, "state": "exited", "alive": False,
+                "proof": "no_pid", "identityMatches": None}
+    deadline = time.monotonic() + max(0.0, float(timeout or 0.0))
+    while True:
+        info = {}
+        if code_run_id and CODE_WORKSPACES:
+            try:
+                info = (CODE_WORKSPACES.process_liveness(
+                    code_run_id, reconcile=False).get("runner") or {})
+            except Exception:
+                info = {}
+        if not info and code_workspace_module is not None:
+            info = code_workspace_module.pid_liveness(
+                runner_pid, runner_start)
+        if info.get("state") == "exited" or time.monotonic() >= deadline:
+            return info
+        time.sleep(0.05)
+
+
+def _code_run_terminal_stop_proof(code_run):
+    """Verify both runner and recorded agent group are gone for a settled run."""
+    code_run = code_run or {}
+    code_run_id = str(code_run.get("id") or "")
+    status = str(code_run.get("status") or "")
+    live = {}
+    if code_run_id and CODE_WORKSPACES:
+        try:
+            live = CODE_WORKSPACES.process_liveness(
+                code_run_id, reconcile=False)
+        except Exception:
+            live = {}
+    runner = live.get("runner") or {}
+    agent_group = live.get("agentGroup") or {}
+    runner_pid = _positive_pid(code_run.get("pid"))
+    if not runner and code_workspace_module is not None:
+        runner = code_workspace_module.pid_liveness(
+            runner_pid, code_run.get("pidIdentity") or "",
+            code_run.get("pidGroup") or 0)
+    runner_state = str(runner.get("state") or "")
+    if not runner_pid and not runner_state:
+        runner_state = "exited"
+    runner_alive = bool(runner_pid and runner_state != "exited")
+    group_alive = bool(agent_group.get("alive"))
+    group_unreadable = str(agent_group.get("state") or "") == "unreadable"
+    confirmed = (not runner_alive and not group_unreadable and not group_alive)
+    reason = "already_exited"
+    if runner_pid and runner_state == "unverifiable":
+        reason = runner.get("proof") or "runner_identity_unverified"
+    elif runner_alive:
+        reason = "runner_process_alive"
+    elif group_alive:
+        reason = agent_group.get("proof") or "process_group_alive"
+    elif group_unreadable:
+        reason = agent_group.get("proof") or "process_group_unreadable"
+    return {
+        "confirmed": confirmed,
+        "reason": reason,
+        "signaled": False,
+        "runnerStatus": status,
+        "runnerPid": runner_pid,
+        "runnerAlive": runner_alive,
+        "runnerVerifiedGone": not runner_alive,
+        "runnerProof": runner.get("proof") or "",
+        "agentPgid": _positive_pid(agent_group.get("pgid")),
+        "agentGroupState": agent_group.get("state") or "missing",
+        "groupAlive": group_alive,
+        "groupVerifiedGone": not group_alive and not group_unreadable,
+        "checkedAt": agentdb.now_iso() if agentdb else "",
+    }
+
+
+def _stop_code_run_without_runner(code_run):
+    """Stop an active code run before its runner row id is reconciled."""
+    code_run = code_run or {}
+    code_run_id = str(code_run.get("id") or "")
+    if not code_run_id or not CODE_WORKSPACES:
+        return {"confirmed": False, "reason": "code_run_missing",
+                "signaled": False}
+    runner_pid = _positive_pid(code_run.get("pid"))
+    runner_start = str(code_run.get("pidIdentity") or "")
+    runner_pgid = _positive_pid(code_run.get("pidGroup"))
+    live = CODE_WORKSPACES.process_liveness(code_run_id, reconcile=False)
+    runner = live.get("runner") or {}
+    if runner.get("state") == "exited":
+        refreshed = CODE_WORKSPACES.get_run(code_run_id)
+        if refreshed.get("runnerRunId"):
+            return _code_run_terminal_stop_proof(refreshed)
+        return {
+            "confirmed": True,
+            "reason": "already_exited",
+            "signaled": False,
+            "runnerPid": runner_pid,
+            "runnerAlive": False,
+            "runnerVerifiedGone": True,
+            "agentPgid": 0,
+            "groupAlive": False,
+            "groupVerifiedGone": True,
+            "checkedAt": agentdb.now_iso() if agentdb else "",
+        }
+    if not runner_pid or runner.get("state") != "live" \
+            or runner.get("identityMatches") is not True:
+        return {
+            "confirmed": False,
+            "reason": runner.get("proof") or "runner_not_started",
+            "signaled": False,
+            "runnerPid": runner_pid,
+            "runnerAlive": runner.get("state") == "live",
+            "runnerProof": runner.get("proof") or "",
+        }
+    if runner_pgid != runner_pid:
+        return {
+            "confirmed": False,
+            "reason": "runner_group_unverified",
+            "signaled": False,
+            "runnerPid": runner_pid,
+            "runnerAlive": True,
+            "runnerProof": runner.get("proof") or "",
+        }
+    result = _signal_verified_group(
+        runner_pgid, runner_start, poll_code_run_id=code_run_id)
+    signal_sequence = ["SIGKILL"] if result.get("sent") else []
+    if not result.get("ok"):
+        return {
+            "confirmed": False,
+            "reason": result.get("reason") or "runner_group_unverified",
+            "signaled": bool(result.get("sent")),
+            "runnerPid": runner_pid,
+            "runnerAlive": True,
+            "runnerProof": runner.get("proof") or "",
+        }
+    final_runner = _wait_runner_exit(
+        code_run_id, runner_pid, runner_start, 2.0)
+    if final_runner.get("state") != "exited":
+        return {
+            "confirmed": False,
+            "reason": final_runner.get("proof") or "runner_still_alive",
+            "signaled": bool(result.get("sent")),
+            "runnerPid": runner_pid,
+            "runnerAlive": True,
+            "runnerProof": final_runner.get("proof") or "",
+        }
+
+    # Reconcile once more: the runner may have created its run row and spawned
+    # an agent between the first lookup and the SIGKILL.
+    refreshed = CODE_WORKSPACES.get_run(code_run_id)
+    runner_id = str(refreshed.get("runnerRunId") or "")
+    agent_pgid = 0
+    group_info = {
+        "pgid": 0, "alive": False, "verified": True,
+        "state": "missing", "proof": "no_runner_run",
+    }
+    if runner_id:
+        after = CODE_WORKSPACES.process_liveness(
+            code_run_id, reconcile=False)
+        group_info = after.get("agentGroup") or group_info
+        agent_pgid = _positive_pid(group_info.get("pgid"))
+        if group_info.get("alive"):
+            agent_result = _signal_verified_group(
+                agent_pgid, group_info.get("expectedStart") or "")
+            if agent_result.get("sent"):
+                signal_sequence.append("SIGKILL")
+            if not agent_result.get("ok"):
+                return {
+                    "confirmed": False,
+                    "reason": (agent_result.get("reason") or
+                               "agent_group_unverified"),
+                    "signaled": bool(signal_sequence),
+                    "signalSequence": signal_sequence,
+                    "runnerPid": runner_pid,
+                    "runnerAlive": False,
+                    "runnerVerifiedGone": True,
+                    "agentPgid": agent_pgid,
+                    "groupAlive": True,
+                    "groupVerifiedGone": False,
+                }
+            group_info = agent_result.get("group") or group_info
+        if group_info.get("alive"):
+            return {
+                "confirmed": False,
+                "reason": group_info.get("proof") or "agent_group_alive",
+                "signaled": bool(signal_sequence),
+                "signalSequence": signal_sequence,
+                "runnerPid": runner_pid,
+                "runnerAlive": False,
+                "runnerVerifiedGone": True,
+                "agentPgid": agent_pgid,
+                "groupAlive": True,
+                "groupVerifiedGone": False,
+            }
+        if agentdb:
+            conn = None
+            try:
+                conn = agentdb.connect(agentdb.default_db_path(STATE_DIR))
+                agentdb.set_run_status(
+                    conn, runner_id, "failed", fail_reason="killed")
+                agentdb.add_event(
+                    conn, "kill", "browser", "run", runner_id,
+                    {"status": "failed", "fail_reason": "killed",
+                     "runner_pid": runner_pid,
+                     "agent_pgid": agent_pgid,
+                     "signaled": bool(signal_sequence)})
+            finally:
+                if conn is not None:
+                    conn.close()
+            try:
+                CODE_WORKSPACES.get_run(code_run_id)
+            except Exception:
+                pass
+    return {
+        "confirmed": True,
+        "reason": "signaled" if signal_sequence else "already_gone",
+        "signaled": bool(signal_sequence),
+        "signalSequence": signal_sequence,
+        "runnerPid": runner_pid,
+        "runnerPgid": runner_pgid,
+        "runnerAlive": False,
+        "runnerVerifiedGone": True,
+        "runnerGroupVerifiedGone": True,
+        "agentPgid": agent_pgid,
+        "agentGroup": group_info,
+        "groupAlive": False,
+        "groupVerifiedGone": True,
+        "checkedAt": agentdb.now_iso() if agentdb else "",
+    }
+
+
 def _stop_code_run_proof(code_run_id):
     if not code_run_id or not CODE_WORKSPACES:
         return {"confirmed": True, "reason": "no_code_run", "signaled": False}
@@ -7134,21 +7446,34 @@ def _stop_code_run_proof(code_run_id):
         return {"confirmed": False, "reason": "code_run_missing: " + str(exc)[:120],
                 "signaled": False}
     runner_id = str(code_run.get("runnerRunId") or "")
-    if not runner_id:
-        return {"confirmed": True, "reason": "no_runner", "signaled": False}
     status = str(code_run.get("status") or "")
     if status in ("done", "waiting_approval", "committed", "failed", "stopped"):
-        return {"confirmed": True, "reason": "already_exited",
-                "runnerStatus": status, "signaled": False}
+        return _code_run_terminal_stop_proof(code_run)
+    if not runner_id:
+        return _stop_code_run_without_runner(code_run)
     code, payload = kill_run(runner_id)
+    if code == 200:
+        proof = (payload or {}).get("stopProof")
+        if isinstance(proof, dict) and proof.get("confirmed"):
+            return proof
+        return {"confirmed": False, "reason": "stop_unknown", "signaled": False}
     if code == 409:
-        return {"confirmed": True, "reason": "already_not_running", "signaled": False}
-    if code == 200 and payload.get("signaled"):
-        return {"confirmed": True, "reason": "signaled", "signaled": True}
-    return {"confirmed": False,
-            "reason": "stop_unknown" if code == 200 else "kill_failed",
-            "signaled": bool((payload or {}).get("signaled")),
-            "detail": str((payload or {}).get("error") or "")[:200]}
+        try:
+            refreshed = CODE_WORKSPACES.get_run(code_run_id)
+        except Exception as exc:
+            return {"confirmed": False,
+                    "reason": "code_run_missing: " + str(exc)[:120],
+                    "signaled": False}
+        return _code_run_terminal_stop_proof(refreshed)
+    proof = (payload or {}).get("stopProof")
+    if isinstance(proof, dict):
+        return proof
+    return {
+        "confirmed": False,
+        "reason": "stop_unknown" if code == 200 else "kill_failed",
+        "signaled": bool((payload or {}).get("signaled")),
+        "detail": str((payload or {}).get("error") or "")[:200],
+    }
 
 
 def _stop_worker_proof(dispatch):
@@ -7194,7 +7519,30 @@ def _stop_worker_proof(dispatch):
     return _stop_code_run_proof(dispatch.get("codeRunId"))
 
 
+_STOPPING_DISPATCHES = set()
+_STOPPING_DISPATCHES_LOCK = threading.Lock()
+
+
 def _stop_dispatch_verified(dispatch_id):
+    """Guard stop settlement from racing the orchestration tick."""
+    targets = {dispatch_id}
+    if ORCHESTRATION:
+        try:
+            targets.update(
+                row["id"] for row in ORCHESTRATION.descendants(dispatch_id)
+                if row.get("id"))
+        except Exception:
+            pass
+    with _STOPPING_DISPATCHES_LOCK:
+        _STOPPING_DISPATCHES.update(targets)
+    try:
+        return _stop_dispatch_verified_inner(dispatch_id)
+    finally:
+        with _STOPPING_DISPATCHES_LOCK:
+            _STOPPING_DISPATCHES.difference_update(targets)
+
+
+def _stop_dispatch_verified_inner(dispatch_id):
     dispatch = ORCHESTRATION._dispatch(dispatch_id)
     if not dispatch:
         raise orchestration_module.OrchestrationError(
@@ -7385,6 +7733,10 @@ def _out_of_scope_paths(diff, expected):
 def _orchestration_settle(dispatch):
     if not ORCHESTRATION or not CODE_WORKSPACES:
         return
+    dispatch_id = str((dispatch or {}).get("id") or "")
+    with _STOPPING_DISPATCHES_LOCK:
+        if dispatch_id in _STOPPING_DISPATCHES:
+            return
     code_run_id = dispatch.get("codeRunId") or ""
     if not code_run_id:
         return
@@ -11825,8 +12177,12 @@ def _code_auto_merge(runner_run_id):
 
 
 def kill_run(run_id):
-    """Kill an in-flight run (browser-side write): SIGKILL the recorded agent
-    process group, then mark the run failed(killed) and log a kill event."""
+    """SIGKILL an in-flight worker and report a verified exit proof.
+
+    The runner owns its own process group and the agent owns a separate group.
+    A stop only claims success after both groups have been identified by their
+    recorded process-start identities and observed gone.
+    """
     if not agentdb:
         return 503, {"error": "run database is not available", "code": "no_db"}
     db_path = agentdb.default_db_path(STATE_DIR)
@@ -11841,25 +12197,263 @@ def kill_run(run_id):
         if run["status"] not in ("queued", "running"):
             return 409, {"error": "run is not in flight (status=%s)" % run["status"],
                          "code": "not_running"}
-        try:
-            pgid = int(run.get("session_pgid") or 0)
-        except (TypeError, ValueError):
-            pgid = 0
-        signaled = False
-        # Never signal our own process group: a stale/reused pgid must not take
-        # the bridge down with the run it is trying to stop.
-        if pgid > 0 and pgid not in (os.getpid(), os.getpgrp()):
+        code_run = None
+        code_run_id = ""
+        if CODE_WORKSPACES:
             try:
-                os.killpg(pgid, signal.SIGKILL)
-                signaled = True
-            except (ProcessLookupError, PermissionError, OSError):
-                signaled = False
+                code_run = CODE_WORKSPACES.find_by_runner_run(run_id)
+                code_run_id = str((code_run or {}).get("id") or "")
+            except Exception:
+                code_run = None
+        live = {}
+        if code_run_id and CODE_WORKSPACES:
+            try:
+                live = CODE_WORKSPACES.process_liveness(
+                    code_run_id, reconcile=False)
+            except Exception:
+                live = {}
+        runner = live.get("runner") or {}
+        agent_group = live.get("agentGroup") or {}
+        runner_pid = _positive_pid(
+            runner.get("pid") or (code_run or {}).get("pid"))
+        runner_start = str(
+            runner.get("expectedStart") or
+            (code_run or {}).get("pidIdentity") or "")
+        runner_pgid = _positive_pid(
+            (code_run or {}).get("pidGroup") or runner.get("pgid"))
+        agent_pgid = _positive_pid(
+            agent_group.get("pgid") or run.get("session_pgid"))
+        agent_start = str(
+            agent_group.get("expectedStart") or
+            agent_group.get("observedStart") or "")
+        if code_workspace_module and \
+                (not agent_start or not runner_pid or not runner_start):
+            event = code_workspace_module.agent_spawn_event(
+                conn, run_id, agent_pgid)
+            if event:
+                agent_pgid = agent_pgid or _positive_pid(
+                    event.get("session_pgid"))
+                agent_start = agent_start or str(event.get("proc_start") or "")
+                runner_pid = runner_pid or _positive_pid(
+                    event.get("runner_pid"))
+                runner_start = runner_start or str(
+                    event.get("runner_proc_start") or "")
+        if not code_run:
+            # Standalone runner processes may share a shell group; only their
+            # verified PID is safe to signal.
+            runner_pgid = 0
+
+        problems = []
+        signal_sequence = []
+        agent_signaled = False
+        runner_signaled = False
+        agent_ok = True
+
+        if agent_pgid:
+            result = _signal_verified_group(agent_pgid, agent_start)
+            agent_signaled = bool(result.get("sent"))
+            if agent_signaled:
+                signal_sequence.append("SIGKILL")
+            agent_ok = bool(result.get("ok"))
+            if not agent_ok:
+                problems.append(result.get("reason") or "agent_group_unverified")
+
+        # Give the runner a short window to collect exit evidence after its
+        # agent group dies, then stop the runner if it is still alive.
+        if agent_ok and agent_signaled and runner_pid:
+            _wait_runner_exit(code_run_id, runner_pid, runner_start, 1.5)
+
+        if agent_ok and not agent_pgid:
+            fresh = agentdb.get_run(conn, run_id) or run
+            fresh_pgid = _positive_pid(fresh.get("session_pgid"))
+            if fresh_pgid:
+                agent_pgid = fresh_pgid
+                event = (code_workspace_module.agent_spawn_event(
+                    conn, run_id, agent_pgid)
+                    if code_workspace_module else {})
+                agent_start = str(event.get("proc_start") or "")
+                result = _signal_verified_group(agent_pgid, agent_start)
+                agent_signaled = bool(result.get("sent"))
+                if agent_signaled:
+                    signal_sequence.append("SIGKILL")
+                agent_ok = bool(result.get("ok"))
+                if not agent_ok:
+                    problems.append(
+                        result.get("reason") or "agent_group_unverified")
+                elif agent_signaled and runner_pid:
+                    _wait_runner_exit(
+                        code_run_id, runner_pid, runner_start, 1.5)
+
+        if agent_ok:
+            runner_info = (_wait_runner_exit(
+                code_run_id, runner_pid, runner_start, 0.0)
+                if runner_pid else {})
+            if not runner_pid:
+                problems.append("runner_identity_missing")
+            elif runner_info.get("state") == "exited":
+                pass
+            elif runner_info.get("state") != "live":
+                problems.append(
+                    runner_info.get("proof") or "runner_identity_unverified")
+            elif code_run and runner_pgid == runner_pid:
+                result = _signal_verified_group(
+                    runner_pgid, runner_start,
+                    poll_code_run_id=code_run_id)
+                runner_signaled = bool(result.get("sent"))
+                if runner_signaled:
+                    signal_sequence.append("SIGKILL")
+                if not result.get("ok"):
+                    problems.append(
+                        result.get("reason") or "runner_group_unverified")
+                else:
+                    final = _wait_runner_exit(
+                        code_run_id, runner_pid, runner_start, 2.0)
+                    if final.get("state") != "exited":
+                        problems.append(
+                            final.get("proof") or "runner_still_alive")
+            elif not code_run:
+                if runner_info.get("identityMatches") is not True:
+                    problems.append(
+                        runner_info.get("proof") or
+                        "runner_identity_unverified")
+                elif runner_pid in (os.getpid(), os.getpgrp()):
+                    problems.append("refuse_own_pid")
+                else:
+                    try:
+                        os.kill(runner_pid, signal.SIGKILL)
+                        runner_signaled = True
+                        signal_sequence.append("SIGKILL")
+                    except ProcessLookupError:
+                        pass
+                    except OSError as exc:
+                        problems.append(
+                            "runner_signal_failed: " + str(exc)[:80])
+                    if not problems:
+                        final = _wait_runner_exit(
+                            "", runner_pid, runner_start, 3.0)
+                        if final.get("state") != "exited":
+                            problems.append(
+                                final.get("proof") or "runner_still_alive")
+            else:
+                problems.append("runner_group_unverified")
+
+        # Close the tiny race where the runner spawned its agent just before
+        # being stopped.
+        final_row = agentdb.get_run(conn, run_id) or run
+        fresh_pgid = _positive_pid(final_row.get("session_pgid"))
+        if agent_ok and fresh_pgid and fresh_pgid != agent_pgid:
+            agent_pgid = fresh_pgid
+            event = (code_workspace_module.agent_spawn_event(
+                conn, run_id, agent_pgid)
+                if code_workspace_module else {})
+            agent_start = str(event.get("proc_start") or "")
+            result = _signal_verified_group(agent_pgid, agent_start)
+            agent_signaled = bool(result.get("sent")) or agent_signaled
+            if result.get("sent"):
+                signal_sequence.append("SIGKILL")
+            if not result.get("ok"):
+                problems.append(
+                    result.get("reason") or "agent_group_unverified")
+
+        final_runner = (_wait_runner_exit(
+            code_run_id, runner_pid, runner_start, 0.0)
+            if runner_pid else {"state": "exited", "proof": "no_pid"})
+        if runner_pid and final_runner.get("state") != "exited":
+            problems.append(final_runner.get("proof") or "runner_still_alive")
+
+        runner_group = {
+            "alive": False, "verified": True,
+            "state": "missing", "proof": "not_dedicated_group",
+        }
+        if code_run and runner_pgid == runner_pid and runner_pgid:
+            runner_group = code_workspace_module.group_liveness(
+                runner_pgid, runner_start)
+            if runner_group.get("alive"):
+                problems.append(
+                    runner_group.get("proof") or "runner_group_alive")
+
+        agent_final = (
+            code_workspace_module.group_liveness(agent_pgid, agent_start)
+            if agent_pgid else {
+                "alive": False, "verified": True,
+                "state": "missing", "proof": "no_pgid",
+            })
+        if agent_final.get("alive"):
+            problems.append(agent_final.get("proof") or "agent_group_alive")
+
+        problems = list(dict.fromkeys(p for p in problems if p))
+        checked_at = agentdb.now_iso()
+        if problems:
+            proof = {
+                "confirmed": False,
+                "reason": problems[0],
+                "problems": problems,
+                "signaled": bool(agent_signaled or runner_signaled),
+                "agentSignaled": agent_signaled,
+                "runnerSignaled": runner_signaled,
+                "signalSequence": signal_sequence,
+                "agentPgid": agent_pgid,
+                "runnerPid": runner_pid,
+                "runnerPgid": runner_pgid,
+                "runnerAlive": bool(
+                    runner_pid and final_runner.get("state") != "exited"),
+                "runnerVerifiedGone": bool(
+                    not runner_pid or final_runner.get("state") == "exited"),
+                "agentGroup": agent_final,
+                "groupAlive": bool(agent_final.get("alive")),
+                "groupVerifiedGone": not bool(agent_final.get("alive")),
+                "runnerGroup": runner_group,
+                "checkedAt": checked_at,
+            }
+            return 502, {
+                "ok": False,
+                "error": "could not verify worker process-exit",
+                "code": "stop_unverified",
+                "runId": run_id,
+                "signaled": bool(agent_signaled or runner_signaled),
+                "stopProof": proof,
+            }
+
         agentdb.set_run_status(conn, run_id, "failed", fail_reason="killed")
+        proof = {
+            "confirmed": True,
+            "reason": ("signaled" if (agent_signaled or runner_signaled)
+                       else "already_gone"),
+            "signaled": bool(agent_signaled or runner_signaled),
+            "agentSignaled": agent_signaled,
+            "runnerSignaled": runner_signaled,
+            "signalSequence": signal_sequence,
+            "agentPgid": agent_pgid,
+            "runnerPid": runner_pid,
+            "runnerPgid": runner_pgid,
+            "runnerAlive": False,
+            "runnerVerifiedGone": True,
+            "agentGroup": agent_final,
+            "groupAlive": False,
+            "groupVerifiedGone": True,
+            "runnerGroup": runner_group,
+            "runnerGroupVerifiedGone": not bool(runner_group.get("alive")),
+            "checkedAt": checked_at,
+        }
         agentdb.add_event(conn, "kill", "browser", "run", run_id,
                           {"status": "failed", "fail_reason": "killed",
-                           "pgid": pgid, "signaled": signaled})
-        return 200, {"ok": True, "runId": run_id, "status": "failed",
-                     "failReason": "killed", "signaled": signaled}
+                           "agent_pgid": agent_pgid,
+                           "runner_pid": runner_pid,
+                           "signaled": bool(agent_signaled or runner_signaled),
+                           "stop_proof": proof})
+        if code_run_id and CODE_WORKSPACES:
+            try:
+                CODE_WORKSPACES.get_run(code_run_id)
+            except Exception:
+                pass
+        return 200, {
+            "ok": True,
+            "runId": run_id,
+            "status": "failed",
+            "failReason": "killed",
+            "signaled": bool(agent_signaled or runner_signaled),
+            "stopProof": proof,
+        }
     except Exception as exc:
         print("kill run failed: " + str(exc)[:300], file=sys.stderr)
         return 500, {"error": "could not stop run: " + str(exc)[:300],
@@ -17381,6 +17975,13 @@ def main():
     orphaned = recover_orphaned_runs()
     if orphaned:
         print("Recovered %d orphaned run(s) from a previous bridge/runner exit." % orphaned)
+    if CODE_WORKSPACES:
+        try:
+            if CODE_WORKSPACES.recover_runs():
+                print("Reconciled active Code Workspace runs from disk.")
+        except Exception as exc:
+            print("code workspace recovery failed: " + str(exc)[:300],
+                  file=sys.stderr)
     if STATE.get("demo"):
         start_demo()
     scheme = "https" if BRIDGE_TLS_CERT else "http"
