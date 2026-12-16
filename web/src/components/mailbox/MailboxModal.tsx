@@ -789,6 +789,7 @@ export function MailboxModal(props: MailboxModalProps) {
                     type="button"
                     className={`ao-mailbox-run${selected ? ' is-selected' : ''}`}
                     data-testid={`mailbox-run-${run.id}`}
+                    title={runTitle(run)}
                     aria-current={selected ? 'true' : undefined}
                     aria-busy={switching || undefined}
                     disabled={Boolean(switchingRunId) || refreshingRuns}

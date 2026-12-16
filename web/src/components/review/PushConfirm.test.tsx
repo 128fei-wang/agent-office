@@ -36,6 +36,10 @@ describe('PushConfirm', () => {
     expect(dialog).toHaveTextContent('推送将发送提交到远端，需要明确确认');
     expect(dialog).toHaveTextContent('origin');
     expect(dialog).toHaveTextContent('feature/push-review');
+    expect(screen.getByRole('button', { name: '关闭推送确认' })).toHaveAttribute(
+      'title',
+      '关闭推送确认'
+    );
 
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(onClose).toHaveBeenCalledTimes(1);

@@ -107,6 +107,8 @@ export function ChangesPane({ codeRunId, orchestrationRunId, worker }: ChangesPa
   const commitsLoadingRef = useRef(false);
   const submittingRef = useRef(false);
   const pendingRequestRef = useRef<{ signature: string; requestId: string } | null>(null);
+  const changesRootRef = useRef<HTMLDivElement>(null);
+  const restoreSelectionRowRef = useRef<number | null>(null);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -119,6 +121,15 @@ export function ChangesPane({ codeRunId, orchestrationRunId, worker }: ChangesPa
       submittingRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (selection || restoreSelectionRowRef.current === null) return;
+    const rowId = restoreSelectionRowRef.current;
+    restoreSelectionRowRef.current = null;
+    changesRootRef.current
+      ?.querySelector<HTMLElement>(`[data-row-id="${rowId}"]`)
+      ?.focus({ preventScroll: true });
+  }, [selection]);
 
   const loadComments = useCallback(async (): Promise<void> => {
     const token = commentsTokenRef.current + 1;
@@ -299,6 +310,7 @@ export function ChangesPane({ codeRunId, orchestrationRunId, worker }: ChangesPa
 
   function cancelSelection(): void {
     if (submittingRef.current) return;
+    if (selection) restoreSelectionRowRef.current = selection.anchorRowId;
     clearCommentDraft();
   }
 
@@ -395,6 +407,7 @@ export function ChangesPane({ codeRunId, orchestrationRunId, worker }: ChangesPa
           : fallbackComment(codeRunId, payload, delivery);
       setComments((previous) => upsertComment(previous, incoming));
       setSubmitNotice(`评论已提交 · ${deliveryStatusLabel(incoming.deliveryStatus)}`);
+      restoreSelectionRowRef.current = selection.anchorRowId;
       setSelection(null);
       setDraft('');
       pendingRequestRef.current = null;
@@ -424,7 +437,7 @@ export function ChangesPane({ codeRunId, orchestrationRunId, worker }: ChangesPa
   const commitListVisible = scope === 'commits' && !selectedCommit;
 
   return (
-    <div className="ao-changes" data-testid="changes-pane">
+    <div ref={changesRootRef} className="ao-changes" data-testid="changes-pane">
       <div className="ao-changes__toolbar">
         <div className="ao-scope-tabs" role="group" aria-label="Diff 范围">
           {SCOPE_OPTIONS.map((option) => (

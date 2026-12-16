@@ -655,6 +655,74 @@
   color: var(--ao-text-2);
 }
 
+@media (max-width: 920px) {
+  .ao-inspector__tab,
+  .ao-worker-select,
+  .ao-tree-row,
+  .ao-scope-tab,
+  .ao-checkbox,
+  .ao-commit-item {
+    min-height: 44px;
+  }
+
+  .ao-inspector .ao-btn {
+    min-height: 44px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ao-worker-select {
+    height: 44px;
+  }
+
+  .ao-tree-row {
+    padding-top: var(--ao-space-2);
+    padding-bottom: var(--ao-space-2);
+  }
+
+  .ao-scope-tab {
+    padding: var(--ao-space-2) var(--ao-space-1);
+  }
+
+  .ao-checkbox {
+    padding-inline: var(--ao-space-1);
+  }
+}
+
+@media (max-width: 920px) {
+  .ao-worker-single,
+  .ao-file-preview__head,
+  .ao-changes__meta,
+  .ao-commit-selected {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .ao-worker-single strong,
+  .ao-worker-single code,
+  .ao-inspector__branch,
+  .ao-file-browser__head code,
+  .ao-tree-row__name,
+  .ao-file-preview__identity strong,
+  .ao-file-preview__identity code,
+  .ao-changes__stat,
+  .ao-changes__branch,
+  .ao-commit-item__subject,
+  .ao-commit-item__meta span,
+  .ao-commit-selected span {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ao-changes__stat,
+  .ao-changes__branch {
+    flex: 1 1 100%;
+    max-width: 100%;
+  }
+}
+
 @media (max-width: 480px) {
   .ao-inspector__head,
   .ao-inspector__worker,

@@ -70,6 +70,7 @@ describe('DiffViewer', () => {
     const onChange = vi.fn<(selection: DiffSelection | null) => void>();
     render(<SelectionHarness diffText={sampleDiff} onChange={onChange} />);
 
+    expect(screen.getByRole('listbox', { name: 'src/app.ts 差异行' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('option', { name: /第 2 行/ }));
     fireEvent.click(screen.getByRole('option', { name: /第 3 行/ }), { shiftKey: true });
 
@@ -83,6 +84,26 @@ describe('DiffViewer', () => {
     expect(selection?.lineContent).toContain('const b = 3;');
     expect(selection?.lineContent).toContain('++ not a file header');
     expect(selection?.rowIds).toHaveLength(2);
+    expect(screen.getByRole('option', { name: /第 2 行/ })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
+  });
+
+  it('支持 Enter 与 Space 键盘选择 diff 行', () => {
+    const onChange = vi.fn<(selection: DiffSelection | null) => void>();
+    render(<SelectionHarness diffText={sampleDiff} onChange={onChange} />);
+
+    const lineTwo = screen.getByRole('option', { name: /第 2 行/ });
+    const lineThree = screen.getByRole('option', { name: /第 3 行/ });
+    lineTwo.focus();
+    fireEvent.keyDown(lineTwo, { key: 'Enter' });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0][0]).toMatchObject({ line: 2, lineEnd: 2 });
+
+    fireEvent.keyDown(lineThree, { key: ' ' });
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(onChange.mock.calls[1][0]).toMatchObject({ line: 3, lineEnd: 3 });
   });
 
   it('大文件默认折叠，并允许展开全部行', () => {

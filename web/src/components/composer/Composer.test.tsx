@@ -501,6 +501,7 @@ describe('Composer', () => {
     expect(screen.queryByTestId('composer-reply-context')).not.toBeInTheDocument();
     expect(onClearPrefill).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('composer-input')).toHaveValue('继续处理');
+    expect(screen.getByTestId('composer-input')).toHaveFocus();
 
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => {

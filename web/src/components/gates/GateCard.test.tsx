@@ -94,7 +94,12 @@ describe('GateCard', () => {
     expect(onResolve).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: '确认提交 push gate' })).toBeInTheDocument();
 
-    fireEvent.keyDown(screen.getByRole('group', { name: '确认推送 Gate 决定' }), {
+    const confirmGroup = screen.getByRole('group', { name: '确认推送 Gate 决定' });
+    confirmGroup.addEventListener('keydown', (event) => event.preventDefault(), { once: true });
+    fireEvent.keyDown(confirmGroup, { key: 'Escape', code: 'Escape' });
+    expect(screen.getByRole('group', { name: '确认推送 Gate 决定' })).toBeInTheDocument();
+
+    fireEvent.keyDown(confirmGroup, {
       key: 'Escape',
       code: 'Escape'
     });

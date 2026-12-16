@@ -152,6 +152,7 @@ export function GateCard({
   }
 
   function handleCardKeyDown(event: KeyboardEvent<HTMLElement>): void {
+    if (event.defaultPrevented) return;
     if (event.key === 'Escape' && pendingPush && !busy) {
       event.preventDefault();
       event.stopPropagation();

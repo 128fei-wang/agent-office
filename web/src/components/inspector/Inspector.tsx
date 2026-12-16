@@ -132,6 +132,7 @@ export function Inspector({ transcript }: InspectorProps) {
             <select
               className="ao-worker-select"
               aria-label="选择 Worker"
+              title={selectedOption ? workerLabel(selectedOption.worker) : undefined}
               value={selectedOption?.key || ''}
               onChange={(event) => setSelectedWorkerKey(event.target.value)}
             >

@@ -234,6 +234,28 @@ describe('Inspector', () => {
     expect(api.getRunDiff).not.toHaveBeenCalled();
   });
 
+  it('Inspector 页签支持方向键、Home 与 End 切换并维持单一 Tab 停靠点', () => {
+    render(<Inspector transcript={null} />);
+    const filesTab = screen.getByRole('tab', { name: '文件' });
+    const changesTab = screen.getByRole('tab', { name: 'Changes' });
+
+    expect(filesTab).toHaveAttribute('tabindex', '0');
+    expect(changesTab).toHaveAttribute('tabindex', '-1');
+
+    filesTab.focus();
+    fireEvent.keyDown(filesTab, { key: 'ArrowRight' });
+    expect(changesTab).toHaveFocus();
+    expect(changesTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(changesTab, { key: 'Home' });
+    expect(filesTab).toHaveFocus();
+    expect(filesTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(filesTab, { key: 'End' });
+    expect(changesTab).toHaveFocus();
+    expect(changesTab).toHaveAttribute('aria-selected', 'true');
+  });
+
   it('多 Worker 切换会加载新 codeRunId，并忽略旧 Worker 的过期响应', async () => {
     const first = deferred<{ tree: FileTree }>();
     const second = deferred<{ tree: FileTree }>();
@@ -397,6 +419,7 @@ describe('Inspector', () => {
     const srcButton = await screen.findByRole('button', { name: 'src' });
     expect(screen.queryByLabelText('选择 Worker')).not.toBeInTheDocument();
     expect(srcButton).toHaveAttribute('aria-expanded', 'false');
+    expect(srcButton).toHaveAttribute('title', 'src');
     expect(document.querySelector('[data-git-status="M"]')).toHaveTextContent('M');
 
     fireEvent.click(srcButton);
@@ -416,9 +439,12 @@ describe('Inspector', () => {
     fireEvent.click(screen.getByRole('button', { name: 'README.md' }));
     expect(await screen.findByTestId('file-preview-content')).toHaveTextContent('# Mock README');
     expect(api.readRunFile).toHaveBeenCalledWith('cr-1', 'README.md');
+    const backButton = screen.getByRole('button', { name: '返回文件树' });
+    await waitFor(() => expect(backButton).toHaveFocus());
 
-    fireEvent.click(screen.getByRole('button', { name: '返回文件树' }));
-    expect(await screen.findByRole('button', { name: 'README.md' })).toBeInTheDocument();
+    fireEvent.click(backButton);
+    const restoredFile = await screen.findByRole('button', { name: 'README.md' });
+    await waitFor(() => expect(restoredFile).toHaveFocus());
   });
 
   it('显示二进制与截断提示，并展示空 worktree 状态', async () => {
@@ -678,6 +704,21 @@ describe('Inspector', () => {
     expect(receipt).toHaveTextContent('回复：已回复');
     expect(receipt).toHaveTextContent('已补充两个边界用例');
     expect(screen.queryByTestId('comment-composer')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('option', { name: /第 2 行/ })).toHaveFocus());
+  });
+
+  it('取消行内评论后把焦点归还到已选择的 diff 行', async () => {
+    render(<Inspector transcript={makeTranscript([workerOne])} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Changes' }));
+    expect(await screen.findByText('const b = 3;')).toBeInTheDocument();
+
+    const selectedRow = screen.getByRole('option', { name: /第 2 行/ });
+    fireEvent.click(selectedRow);
+    expect(screen.getByTestId('comment-composer')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '取消行内评论' }));
+
+    expect(screen.queryByTestId('comment-composer')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('option', { name: /第 2 行/ })).toHaveFocus());
   });
 
   it('选择 commit 后评论 payload 包含 scope=commit 与 commit', async () => {

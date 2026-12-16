@@ -210,6 +210,10 @@ describe('RetryDialog', () => {
     const props = makeProps();
     const { rerender, unmount } = render(<RetryDialog {...props} />);
     expect(screen.getByLabelText('Provider')).toHaveFocus();
+    expect(screen.getByRole('button', { name: '关闭重试弹窗' })).toHaveAttribute(
+      'title',
+      '关闭重试弹窗'
+    );
 
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(props.onClose).toHaveBeenCalledTimes(1);

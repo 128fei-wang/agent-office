@@ -478,6 +478,10 @@ describe('HistoryModal', () => {
 
     const queryInput = screen.getByLabelText('检索完整原始历史');
     expect(queryInput).toHaveFocus();
+    expect(screen.getByRole('button', { name: '关闭历史回读弹窗' })).toHaveAttribute(
+      'title',
+      '关闭历史回读弹窗'
+    );
     await waitFor(() => expect(screen.getByText('旧记录正文')).toBeInTheDocument());
     fireEvent.change(queryInput, { target: { value: '旧查询' } });
 

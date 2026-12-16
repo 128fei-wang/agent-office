@@ -95,6 +95,7 @@ export function Composer(props: ComposerProps) {
 
   const pendingRef = useRef(false);
   const mountedRef = useRef(true);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const appliedPrefillNonceRef = useRef<number | null>(null);
   const hadPrefillRef = useRef(false);
   const routePanelId = useId();
@@ -255,6 +256,7 @@ export function Composer(props: ComposerProps) {
     if (pendingRef.current || props.sending) return;
     setReplyContext(EMPTY_REPLY_CONTEXT);
     props.onClearPrefill?.();
+    textareaRef.current?.focus();
   }
 
   const hasReplyContext = Boolean(replyContext.threadId || replyContext.parentMessageId);
@@ -469,6 +471,7 @@ export function Composer(props: ComposerProps) {
 
       <div className="ao-composer-input-row">
         <textarea
+          ref={textareaRef}
           rows={2}
           aria-label="消息内容"
           data-testid="composer-input"

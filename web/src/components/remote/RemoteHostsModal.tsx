@@ -62,6 +62,7 @@ export function RemoteHostsModal({ open, workspaces, onClose }: RemoteHostsModal
           type="button"
           className="ao-remote-close"
           aria-label="关闭主机与配对面板"
+          title="关闭主机与配对面板"
           data-testid="remote-hosts-close"
           onClick={onClose}
         >

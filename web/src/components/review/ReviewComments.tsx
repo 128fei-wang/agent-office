@@ -51,13 +51,16 @@ export function ReviewComments({
   const canSubmit = !!selection && draft.trim().length > 0 && !submitting;
 
   function handleDraftKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
+    if (event.defaultPrevented) return;
     if (event.key === 'Escape' && !submitting) {
       event.preventDefault();
+      event.stopPropagation();
       onCancelSelection?.();
       return;
     }
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && canSubmit) {
       event.preventDefault();
+      event.stopPropagation();
       onSubmit();
     }
   }
@@ -94,7 +97,7 @@ export function ReviewComments({
         ) : null}
 
         {!loading && !error && comments.length === 0 ? (
-          <div className="ao-review__empty" data-testid="comments-empty">
+          <div className="ao-review__empty" data-testid="comments-empty" role="status">
             还没有审阅评论。在 diff 中选择代码行即可添加。
           </div>
         ) : null}
@@ -148,7 +151,9 @@ export function ReviewComments({
               ) : null}
 
               {comment.error ? (
-                <p className="ao-comment-card__error">错误：{comment.error}</p>
+                <p className="ao-comment-card__error" role="alert">
+                  错误：{comment.error}
+                </p>
               ) : null}
             </article>
           );

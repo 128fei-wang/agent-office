@@ -784,6 +784,10 @@
     padding: var(--ao-space-4);
   }
 
+  .ao-mailbox-section-head {
+    flex-wrap: wrap;
+  }
+
   .ao-mailbox-run-list,
   .ao-mailbox-thread-list,
   .ao-mailbox-filters {
@@ -792,6 +796,11 @@
 
   .ao-mailbox-run {
     min-height: 72px;
+  }
+
+  .ao-mailbox-run-title {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .ao-mailbox-button,

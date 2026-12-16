@@ -49,6 +49,12 @@
   color: var(--ao-success);
 }
 
+.ao-diff__status > span,
+.ao-inline-alert > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .ao-spinner {
   width: 12px;
   height: 12px;
@@ -647,7 +653,56 @@
   gap: var(--ao-space-2);
 }
 
+@media (max-width: 920px) {
+  .ao-diff-row[role='option'] {
+    min-height: 44px;
+    align-items: center;
+  }
+
+  .ao-diff-file__more,
+  .ao-diff__more {
+    min-height: 44px;
+  }
+
+  .ao-diff-file__head {
+    align-items: flex-start;
+  }
+
+  .ao-diff-file__head code,
+  .ao-comment-card__loc,
+  .ao-comment-composer__target code {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ao-comment-composer__target {
+    flex-wrap: wrap;
+  }
+}
+
 @media (max-width: 640px) {
+  .ao-btn,
+  .ao-icon-btn {
+    min-height: 44px;
+  }
+
+  .ao-btn {
+    padding: var(--ao-space-2) var(--ao-space-3);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ao-btn--small {
+    min-height: 44px;
+  }
+
+  .ao-icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+
   .ao-modal-overlay.ao-modal-backdrop {
     align-items: flex-end;
     padding: var(--ao-space-3);

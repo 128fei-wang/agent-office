@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { QueueMessage, Transcript } from '../../api/types';
 import { QueuePanel } from './QueuePanel';
@@ -286,6 +286,9 @@ describe('QueuePanel', () => {
     fireEvent.keyDown(secondEditor, { key: 'Escape' });
     expect(within(second).queryByRole('textbox', { name: /^编辑第 2 条/ })).not.toBeInTheDocument();
     expect(within(second).getByText('原始消息二')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(within(second).getByRole('button', { name: /编辑第 2 条/ })).toHaveFocus()
+    );
     expect(editQueueMessageMock).toHaveBeenCalledTimes(1);
   });
 
@@ -330,10 +333,17 @@ describe('QueuePanel', () => {
     fireEvent.click(within(item).getByRole('button', { name: /^取消第 1 条/ }));
     expect(cancelQueueMessageMock).not.toHaveBeenCalled();
     expect(within(item).getByRole('button', { name: /确认取消第 1 条/ })).toBeInTheDocument();
+    expect(within(item).getByRole('group', { name: /确认取消第 1 条/ })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(within(item).getByRole('button', { name: /暂不取消第 1 条/ })).toHaveFocus()
+    );
 
     fireEvent.click(within(item).getByRole('button', { name: /暂不取消第 1 条/ }));
     expect(cancelQueueMessageMock).not.toHaveBeenCalled();
     expect(within(item).getByRole('button', { name: /编辑第 1 条/ })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(within(item).getByRole('button', { name: /^取消第 1 条/ })).toHaveFocus()
+    );
 
     fireEvent.click(within(item).getByRole('button', { name: /^取消第 1 条/ }));
     fireEvent.click(within(item).getByRole('button', { name: /确认取消第 1 条/ }));
@@ -358,7 +368,26 @@ describe('QueuePanel', () => {
     });
     expect(item).toHaveTextContent('已取消消息');
     expect(within(item).queryAllByRole('button')).toHaveLength(0);
+    await waitFor(() => expect(item).toHaveFocus());
     expect(refreshTranscript).toHaveBeenCalledWith(true);
+  });
+
+  it('取消确认区按 Escape 只退出确认并归还触发按钮焦点', async () => {
+    render(<QueuePanel transcript={makeTranscript([makeMessage()])} />);
+    const item = screen.getByTestId('queue-item');
+
+    fireEvent.click(within(item).getByRole('button', { name: /^取消第 1 条/ }));
+    const dismiss = within(item).getByRole('button', { name: /暂不取消第 1 条/ });
+    await waitFor(() => expect(dismiss).toHaveFocus());
+
+    const event = createEvent.keyDown(dismiss, { key: 'Escape' });
+    fireEvent(dismiss, event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(cancelQueueMessageMock).not.toHaveBeenCalled();
+    expect(within(item).queryByRole('button', { name: /确认取消第 1 条/ })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(within(item).getByRole('button', { name: /^取消第 1 条/ })).toHaveFocus()
+    );
   });
 
   it('立即发送立即进入 busy 并防重复，展示延迟回执、成功回执与失败错误', async () => {
@@ -422,6 +451,7 @@ describe('QueuePanel', () => {
       expect(within(first).getByRole('status')).toHaveTextContent('已投递 · 已写入协调者线程');
     });
     expect(within(first).queryAllByRole('button')).toHaveLength(0);
+    await waitFor(() => expect(first).toHaveFocus());
     expect(refreshTranscript).toHaveBeenCalledTimes(2);
   });
 });
