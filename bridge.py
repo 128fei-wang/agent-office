@@ -49,6 +49,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import handoff
+import run_stream
 try:
     import updater
 except Exception:  # keep the bridge usable if the updater module is missing
@@ -7874,6 +7875,149 @@ def _transcript_source_fingerprint(run_id):
     )
 
 
+def _run_stream_file_signature(path, include_mtime=True):
+    try:
+        return _transcript_file_signature(
+            path, include_mtime=include_mtime)
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def _run_stream_orchestration_state(run_id):
+    """收集指定 run 的轻量摘要，只在短临界区内持有 orchestration 锁。"""
+    if not ORCHESTRATION:
+        return None
+    lock = getattr(ORCHESTRATION, "lock", None)
+    data = getattr(ORCHESTRATION, "data", None)
+
+    def collect():
+        source = data if isinstance(data, dict) else {}
+        run = next(
+            (row for row in source.get("runs") or []
+             if isinstance(row, dict) and row.get("id") == run_id),
+            None,
+        )
+        if not isinstance(run, dict):
+            return None
+
+        def row_digests(key, limit=None):
+            rows = [
+                row for row in source.get(key) or []
+                if isinstance(row, dict) and row.get("runId") == run_id
+            ]
+            if limit:
+                rows = rows[-limit:]
+            return tuple(run_stream.state_signature(row) for row in rows)
+
+        dispatch_rows = [
+            row for row in source.get("dispatches") or []
+            if isinstance(row, dict) and row.get("runId") == run_id
+        ]
+        code_run_ids = tuple(sorted({
+            str(row.get("codeRunId") or "")
+            for row in dispatch_rows
+            if row.get("codeRunId")
+        }))
+        # 完整 run 摘要覆盖状态、messageQueue、coordinatorEvents、
+        # coordinatorRequests 等该 run 的可观察字段，但只保留哈希。
+        return {
+            "run": run_stream.state_signature(run),
+            "tasks": row_digests("tasks"),
+            "dispatches": tuple(
+                run_stream.state_signature(row)
+                for row in dispatch_rows),
+            "messages": row_digests("messages", limit=200),
+            "gates": row_digests("gates"),
+            "handoffs": row_digests("handoffs"),
+            "codeRunIds": code_run_ids,
+        }
+
+    return _with_optional_lock(lock, collect)
+
+
+def _run_stream_code_workspace_state(code_run_ids):
+    if not CODE_WORKSPACES or not code_run_ids:
+        return (), ()
+    wanted = {str(item) for item in code_run_ids if item}
+    if not wanted:
+        return (), ()
+    lock = getattr(CODE_WORKSPACES, "lock", None)
+    data = getattr(CODE_WORKSPACES, "data", None)
+
+    def collect():
+        source = data if isinstance(data, dict) else {}
+        rows = []
+        log_files = []
+        for row in source.get("runs") or []:
+            if not isinstance(row, dict):
+                continue
+            code_run_id = str(row.get("id") or "")
+            if code_run_id not in wanted:
+                continue
+            rows.append((
+                code_run_id, run_stream.state_signature(row)))
+            for key in ("agentLog", "setupLog", "readinessLog"):
+                path = str(row.get(key) or "")
+                if path:
+                    log_files.append((code_run_id, key, path))
+        rows.sort()
+        log_files.sort()
+        return tuple(rows), tuple(log_files)
+
+    return _with_optional_lock(lock, collect)
+
+
+def _run_stream_run_exists(run_id):
+    if not ORCHESTRATION:
+        return False
+    lock = getattr(ORCHESTRATION, "lock", None)
+
+    def check():
+        return bool(ORCHESTRATION._run(run_id))
+
+    return _with_optional_lock(lock, check)
+
+
+def _run_stream_source_signature(run_id):
+    """为单条 run 事件流生成轻量变化指纹。
+
+    参考 transcript cache 的源指纹：复用文件 stat 与数据库 WAL/shared-memory
+    规则，但 orchestration/code workspace 仅摘要当前 run 相关行，避免其他 run
+    的普通写入造成无谓刷新；不渲染 transcript，也不在流循环中持锁。
+    """
+    orchestration_state = _run_stream_orchestration_state(run_id)
+    if orchestration_state is None:
+        return None
+    code_run_ids = orchestration_state.get("codeRunIds") or ()
+    code_state, log_files = _run_stream_code_workspace_state(code_run_ids)
+    state_dir = Path(STATE_DIR)
+    coord_dir = state_dir / "orchestration-coordinator"
+    db_path = (agentdb.default_db_path(STATE_DIR)
+               if agentdb else state_dir / "agent-office.db")
+    # 与 transcript cache 相同：SQLite 每次读连接都会碰 -shm 的 mtime，只跟踪
+    # 主库、WAL 与 journal 的 mtime，以及 -shm 的大小/inode。
+    db_files = tuple(
+        (suffix, _run_stream_file_signature(
+            str(db_path) + suffix,
+            include_mtime=(suffix != "-shm")))
+        for suffix in ("", "-wal", "-shm", "-journal")
+    )
+    log_signatures = tuple(
+        (code_run_id, kind, path, _run_stream_file_signature(path))
+        for code_run_id, kind, path in log_files
+    )
+    return run_stream.state_signature({
+        "orchestration": orchestration_state,
+        "codeWorkspace": code_state,
+        "coordinatorLog": _run_stream_file_signature(
+            coord_dir / (run_id + ".log")),
+        "coordinatorThread": _run_stream_file_signature(
+            coord_dir / (run_id + "-thread.md")),
+        "workspaceLogs": log_signatures,
+        "database": db_files,
+    })
+
+
 def _transcript_probe_signature(probe, kind):
     probe = probe if isinstance(probe, dict) else {}
     if kind == "pid":
@@ -13882,7 +14026,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):  # quieter logs
         if os.environ.get("BRIDGE_VERBOSE"):
-            super().log_message(fmt, *args)
+            safe_args = tuple(
+                re.sub(r"([?&]session=)[^&\s]*", r"\1[redacted]", str(arg))
+                for arg in args
+            )
+            super().log_message(fmt, *safe_args)
 
     def request_gate(self):
         """Reject non-local Host/Origin pairs before touching bridge state."""
@@ -14019,7 +14167,7 @@ class Handler(BaseHTTPRequestHandler):
             return ["browser:bridge:" + digest]
         return ["browser:local"]
 
-    def cors(self):
+    def cors(self, cache_control="no-store"):
         if self.allowed_origin:
             self.send_header("Access-Control-Allow-Origin", self.allowed_origin)
             self.send_header("Vary", "Origin")
@@ -14030,7 +14178,8 @@ class Handler(BaseHTTPRequestHandler):
             "X-Mime, X-Mission-Id, X-Conversation-Id, X-Uploaded-By, X-Agent-Id, "
             "X-Agent-Signature, X-Agent-Timestamp, X-Agent-Office-Session, Idempotency-Key",
         )
-        self.send_header("Cache-Control", "no-store")
+        if cache_control:
+            self.send_header("Cache-Control", cache_control)
 
     def send_json(self, data, status=200):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
@@ -16502,6 +16651,78 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 
+    def _write_run_stream_frame(self, frame):
+        self.wfile.write(frame.encode("utf-8"))
+        self.wfile.flush()
+
+    def stream_run_events(self, run_id):
+        settings = run_stream.stream_settings()
+        poll_seconds = settings["poll_seconds"]
+        heartbeat_seconds = settings["heartbeat_seconds"]
+        timeout_seconds = settings["timeout_seconds"]
+        try:
+            last_signature = _run_stream_source_signature(run_id)
+        except Exception:
+            last_signature = None
+        started = time.monotonic()
+        deadline = started + timeout_seconds
+        next_poll = started + poll_seconds
+        next_ping = started + heartbeat_seconds
+        seq = 1
+        try:
+            self.close_connection = True
+            self.send_response(200)
+            self.cors(cache_control="")
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "close")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self._write_run_stream_frame(run_stream.format_sse(
+                "ready",
+                {"runId": run_id, "seq": seq},
+                event_id=seq,
+            ))
+            while True:
+                now = time.monotonic()
+                if now >= deadline:
+                    self._write_run_stream_frame(run_stream.format_sse(
+                        "end",
+                        {"runId": run_id, "reason": "timeout"},
+                    ))
+                    return
+                if now >= next_poll:
+                    try:
+                        current = _run_stream_source_signature(run_id)
+                    except Exception:
+                        current = None
+                    if current is not None:
+                        if last_signature is None:
+                            last_signature = current
+                        elif current != last_signature:
+                            last_signature = current
+                            seq += 1
+                            self._write_run_stream_frame(run_stream.format_sse(
+                                "update",
+                                {
+                                    "runId": run_id,
+                                    "seq": seq,
+                                    "updatedAt": now_iso(),
+                                },
+                                event_id=seq,
+                            ))
+                    next_poll = now + poll_seconds
+                if now >= next_ping:
+                    self._write_run_stream_frame(
+                        run_stream.format_comment("ping"))
+                    next_ping = now + heartbeat_seconds
+                wait_until = (
+                    min(next_poll, next_ping, deadline) - time.monotonic())
+                if wait_until > 0:
+                    time.sleep(wait_until)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
     def do_OPTIONS(self):
         if not self.request_gate():
             return
@@ -16787,6 +17008,18 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 return
             parts = [part for part in path.split("/") if part]
+            if (len(parts) == 4 and parts[1] == "runs" and
+                    parts[3] == "stream"):
+                run_id = parts[2]
+                if (not run_stream.valid_run_id(run_id) or
+                        not _run_stream_run_exists(run_id)):
+                    self.send_json({
+                        "error": "run not found",
+                        "code": "not_found",
+                    }, 404)
+                    return
+                self.stream_run_events(run_id)
+                return
             if (len(parts) == 4 and parts[1] == "runs" and
                     parts[3] == "checkpoints"):
                 if not CHECKPOINTS:
