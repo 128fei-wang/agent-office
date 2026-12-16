@@ -466,4 +466,28 @@ describe('WorkspaceHeader', () => {
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     expect(screen.queryByRole('menuitem', { name: '系统健康…' })).not.toBeInTheDocument();
   });
+
+  it('offers multi-repo Task Folder from the overflow menu only when wired', () => {
+    const onOpenMultiRepo = vi.fn();
+    const { rerender } = render(
+      <WorkspaceHeader {...makeProps({ onOpenMultiRepo, onOpenHealth: vi.fn() })} />
+    );
+
+    const trigger = screen.getByRole('button', { name: '更多操作' });
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('menu', { name: '更多操作' });
+    const item = within(menu).getByRole('menuitem', { name: '多仓 Task Folder…' });
+    expect(item).toHaveAttribute('data-testid', 'open-multi-repo');
+    expect(item).toHaveTextContent('多仓 Task Folder…');
+    expect(within(menu).getByRole('menuitem', { name: '系统健康…' })).toBeInTheDocument();
+
+    fireEvent.click(item);
+    expect(onOpenMultiRepo).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('menu', { name: '更多操作' })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+
+    rerender(<WorkspaceHeader {...makeProps({ onOpenRemote: vi.fn() })} />);
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    expect(screen.queryByRole('menuitem', { name: '多仓 Task Folder…' })).not.toBeInTheDocument();
+  });
 });

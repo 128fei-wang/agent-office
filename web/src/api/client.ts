@@ -2,7 +2,13 @@ import type {
   AgentOption,
   CheckpointsResponse,
   CommitEntry,
+  CommitResult,
+  CommitTaskFolderBody,
+  CreateMultiRepoProjectBody,
+  CreateMultiRepoTaskFolderBody,
   CreateCheckpointResponse,
+  CreateTaskFolderResult,
+  DeleteMultiRepoProjectResponse,
   DeleteCheckpointResponse,
   DiffResponse,
   FilePreview,
@@ -12,14 +18,21 @@ import type {
   HistoryResponse,
   MailboxResponse,
   MessagePriority,
+  MultiRepoProjectResponse,
+  MultiRepoProjectsResponse,
   ProviderInfo,
+  ReleaseResult,
+  ReleaseTaskFolderBody,
   RemoteDevice,
   RemoteHost,
   RemoveRunResult,
   RestoreCheckpointResponse,
   ReviewComment,
   RunSummary,
+  ScanResult,
   SetRunGoalPayload,
+  TaskFolderDetail,
+  TaskFolderListResponse,
   Transcript,
   Workspace
 } from './types';
@@ -371,5 +384,54 @@ export const api = {
   getDataHealth: () =>
     request<{ ok?: boolean; report?: unknown; [key: string]: unknown }>('/data/health', {
       timeoutMs: 45000
+    }),
+  scanMultiRepo: (root: string) =>
+    request<ScanResult>('/multi-repo/scan', {
+      method: 'POST',
+      body: { root },
+      timeoutMs: 60000
+    }),
+  createMultiRepoProject: (body: CreateMultiRepoProjectBody) =>
+    request<MultiRepoProjectResponse>('/multi-repo/projects', {
+      method: 'POST',
+      body,
+      timeoutMs: 60000
+    }),
+  listMultiRepoProjects: () =>
+    request<MultiRepoProjectsResponse>('/multi-repo/projects', { timeoutMs: 15000 }),
+  getMultiRepoProject: (id: string) =>
+    request<MultiRepoProjectResponse>(`/multi-repo/projects/${encodeURIComponent(id)}`, {
+      timeoutMs: 15000
+    }),
+  deleteMultiRepoProject: (id: string) =>
+    request<DeleteMultiRepoProjectResponse>(`/multi-repo/projects/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      timeoutMs: 15000
+    }),
+  listMultiRepoTaskFolders: (projectId: string) =>
+    request<TaskFolderListResponse>(
+      `/multi-repo/projects/${encodeURIComponent(projectId)}/task-folders`,
+      { timeoutMs: 15000 }
+    ),
+  createMultiRepoTaskFolder: (projectId: string, body: CreateMultiRepoTaskFolderBody) =>
+    request<CreateTaskFolderResult>(
+      `/multi-repo/projects/${encodeURIComponent(projectId)}/task-folders`,
+      { method: 'POST', body, timeoutMs: 60000 }
+    ),
+  getMultiRepoTaskFolder: (id: string) =>
+    request<TaskFolderDetail>(`/multi-repo/task-folders/${encodeURIComponent(id)}`, {
+      timeoutMs: 15000
+    }),
+  commitMultiRepoTaskFolder: (id: string, body: CommitTaskFolderBody) =>
+    request<CommitResult>(`/multi-repo/task-folders/${encodeURIComponent(id)}/commit`, {
+      method: 'POST',
+      body,
+      timeoutMs: 120000
+    }),
+  releaseMultiRepoTaskFolder: (id: string, body: ReleaseTaskFolderBody) =>
+    request<ReleaseResult>(`/multi-repo/task-folders/${encodeURIComponent(id)}/release`, {
+      method: 'POST',
+      body,
+      timeoutMs: 120000
     })
 };
