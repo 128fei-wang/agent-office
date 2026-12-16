@@ -29,6 +29,7 @@ export interface WorkspaceState {
   creating: boolean;
   createError: string;
   unreadCount: number;
+  currentBridgeRunId: string;
   switchingPause: boolean;
   pausingRunId: string;
   lastUpdatedAt: number;
@@ -64,6 +65,25 @@ function writeRunId(runId: string): void {
     window.history.replaceState(null, '', url.toString());
   } catch {
     // URL updates are best effort (e.g. jsdom tests).
+  }
+}
+
+const CURRENT_BRIDGE_RUN_KEY = 'agent-office.current-bridge-run';
+
+function readStoredCurrentRunId(): string {
+  try {
+    return (window.localStorage.getItem(CURRENT_BRIDGE_RUN_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredCurrentRunId(runId: string): void {
+  try {
+    if (runId) window.localStorage.setItem(CURRENT_BRIDGE_RUN_KEY, runId);
+    else window.localStorage.removeItem(CURRENT_BRIDGE_RUN_KEY);
+  } catch {
+    // Browser storage may be unavailable (private mode / jsdom tests).
   }
 }
 
@@ -173,6 +193,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   creating: false,
   createError: '',
   unreadCount: 0,
+  currentBridgeRunId: readStoredCurrentRunId(),
   switchingPause: false,
   pausingRunId: '',
   lastUpdatedAt: 0,
@@ -182,6 +203,13 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     set({ unreadCount: 0 });
     await get().refreshRuns();
     const state = get();
+    if (state.currentBridgeRunId && state.runs.length) {
+      const stillExists = state.runs.some((row) => row.id === state.currentBridgeRunId);
+      if (!stillExists) {
+        writeStoredCurrentRunId('');
+        set({ currentBridgeRunId: '' });
+      }
+    }
     if (!state.selectedRunId && state.runs.length) {
       unreadRequestSeq += 1;
       set({ selectedRunId: state.runs[0].id, unreadCount: 0 });
@@ -283,7 +311,14 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     }
     unreadRequestSeq += 1;
     writeRunId(runId);
-    set({ selectedRunId: runId, transcript: null, error: '', unreadCount: 0 });
+    writeStoredCurrentRunId(runId);
+    set({
+      selectedRunId: runId,
+      transcript: null,
+      error: '',
+      unreadCount: 0,
+      currentBridgeRunId: runId
+    });
     let startedUnread = false;
     if (hasUnreadCapability(get(), runId)) {
       startedUnread = true;
@@ -362,14 +397,22 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     try {
       const data = await api.createRun(buildCreateRunPayload(input));
       const run = data.run;
-      await api.useRun(run.id).catch(() => undefined);
+      let bound = false;
+      try {
+        await api.useRun(run.id);
+        bound = true;
+      } catch {
+        bound = false;
+      }
       unreadRequestSeq += 1;
+      writeStoredCurrentRunId(bound ? run.id : '');
       set((state) => ({
         runs: [run, ...state.runs.filter((row) => row.id !== run.id)],
         selectedRunId: run.id,
         transcript: null,
         error: '',
-        unreadCount: 0
+        unreadCount: 0,
+        currentBridgeRunId: bound ? run.id : ''
       }));
       writeRunId(run.id);
       let startedUnread = false;

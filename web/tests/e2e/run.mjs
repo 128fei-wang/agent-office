@@ -272,6 +272,10 @@ function installBridgeMocks() {
       await fulfillJson(route, { runs: [runSummary] });
       return;
     }
+    if (pathname === '/orchestration/runs/current' && method === 'GET') {
+      await fulfillJson(route, { ok: true, run: runSummary, currentRunId: runSummary.id });
+      return;
+    }
     if (pathname === '/orchestration/runs' && method === 'POST') {
       const body = readBody(request);
       await fulfillJson(

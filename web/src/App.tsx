@@ -33,6 +33,7 @@ export default function App() {
   const creating = useWorkspaceStore((s) => s.creating);
   const createError = useWorkspaceStore((s) => s.createError);
   const unreadCount = useWorkspaceStore((s) => s.unreadCount);
+  const currentBridgeRunId = useWorkspaceStore((s) => s.currentBridgeRunId);
   const switchingPause = useWorkspaceStore((s) => s.switchingPause);
   const pausingRunId = useWorkspaceStore((s) => s.pausingRunId);
 
@@ -103,6 +104,7 @@ export default function App() {
         <WorkspaceSidebar
           runs={runs}
           selectedRunId={selectedRunId}
+          currentBridgeRunId={currentBridgeRunId}
           loading={loadingRuns}
           onSelectRun={(runId) => {
             setComposerPrefill(null);

@@ -59,10 +59,12 @@ beforeEach(() => {
     loadingRuns: false,
     error: '',
     unreadCount: 0,
+    currentBridgeRunId: '',
     switchingPause: false,
     pausingRunId: '',
     metaLoaded: true
   });
+  window.localStorage.removeItem('agent-office.current-bridge-run');
 });
 
 describe('workspaceStore.selectRun', () => {
@@ -112,6 +114,17 @@ describe('workspaceStore.selectRun', () => {
 
     expect(useWorkspaceStore.getState().unreadCount).toBe(0);
     expect(useWorkspaceStore.getState().error).toBe('');
+  });
+
+  it('records the bound bridge run for the sidebar and persists it across reloads', async () => {
+    useWorkspaceStore.setState({ runs: [runFor({ id: 'run-b', unreadCount: 0 })] });
+    mocks.useRun.mockResolvedValue({ ok: true });
+    mocks.getTranscript.mockResolvedValue(transcriptFor('run-b'));
+
+    await useWorkspaceStore.getState().selectRun('run-b');
+
+    expect(useWorkspaceStore.getState().currentBridgeRunId).toBe('run-b');
+    expect(window.localStorage.getItem('agent-office.current-bridge-run')).toBe('run-b');
   });
 
   it('skips duplicate bridge binding when the caller already bound the run', async () => {

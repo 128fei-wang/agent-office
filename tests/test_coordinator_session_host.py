@@ -806,5 +806,30 @@ class CoordinatorSessionHostTest(unittest.TestCase):
             (timeout_session.get("stopProof") or {}).get("timedOut"))
 
 
+class ProcessIdentityFormatTest(unittest.TestCase):
+    @unittest.skipUnless(
+        sys.platform == "darwin",
+        "darwin libproc identity format guard")
+    def test_unreadable_libproc_result_never_mixes_ps_timestamp_format(self):
+        original_start = host._darwin_proc_start
+        original_loaded = host._LIBPROC_LOADED
+        original_lib = host._LIBPROC
+        try:
+            host._LIBPROC_LOADED = True
+            host._LIBPROC = object()
+            host._darwin_proc_start = lambda pid: None
+            self.assertIsNone(host._proc_start(os.getpid()))
+            alive, observed, state, matches = host._pid_identity_state(
+                os.getpid(), "darwin:1.000000")
+            self.assertTrue(alive)
+            self.assertIsNone(observed)
+            self.assertEqual(state, "unreadable")
+            self.assertFalse(matches)
+        finally:
+            host._darwin_proc_start = original_start
+            host._LIBPROC_LOADED = original_loaded
+            host._LIBPROC = original_lib
+
+
 if __name__ == "__main__":
     unittest.main()

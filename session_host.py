@@ -303,23 +303,34 @@ def _linux_proc_start(pid):
     return "linux:" + fields[19]
 
 
+_LIBPROC_LOCK = threading.Lock()
+
+
 def _darwin_proc_start(pid):
     global _LIBPROC, _LIBPROC_LOADED
     if not _LIBPROC_LOADED:
-        _LIBPROC_LOADED = True
-        try:
-            library = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
-            library.proc_pidinfo.argtypes = [
-                ctypes.c_int,
-                ctypes.c_int,
-                ctypes.c_uint64,
-                ctypes.c_void_p,
-                ctypes.c_int,
-            ]
-            library.proc_pidinfo.restype = ctypes.c_int
-            _LIBPROC = library
-        except (OSError, AttributeError):
-            _LIBPROC = None
+        with _LIBPROC_LOCK:
+            if not _LIBPROC_LOADED:
+                try:
+                    library = ctypes.CDLL(
+                        "/usr/lib/libproc.dylib", use_errno=True)
+                    library.proc_pidinfo.argtypes = [
+                        ctypes.c_int,
+                        ctypes.c_int,
+                        ctypes.c_uint64,
+                        ctypes.c_void_p,
+                        ctypes.c_int,
+                    ]
+                    library.proc_pidinfo.restype = ctypes.c_int
+                    _LIBPROC = library
+                except (OSError, AttributeError):
+                    _LIBPROC = None
+                finally:
+                    # Publish only after initialization completes so another
+                    # daemon thread can never observe loaded=True with
+                    # _LIBPROC=None and fall back to the incompatible ps
+                    # timestamp format for a single liveness check.
+                    _LIBPROC_LOADED = True
     if _LIBPROC is None:
         return None
     # PROC_PIDTBSDINFO = 3; on macOS the structure is 136 bytes and the
@@ -346,10 +357,20 @@ def _proc_start(pid):
         value = _linux_proc_start(pid)
         if value:
             return value
+        if os.path.isdir("/proc"):
+            # procfs is available but the entry is unreadable (often the
+            # process is exiting). Never fall back to the incompatible ps
+            # timestamp format, which would look like a PID reuse mismatch.
+            return None
     elif sys.platform == "darwin":
         value = _darwin_proc_start(pid)
         if value:
             return value
+        if _LIBPROC_LOADED and _LIBPROC is not None:
+            # libproc is available but returned no identity for this PID
+            # (typically exiting/zombie). Mixing in the ps format here would
+            # produce a false proc_start mismatch.
+            return None
     env = {
         "PATH": os.environ.get("PATH") or "/usr/bin:/bin",
         "LC_ALL": "C",
@@ -1780,6 +1801,22 @@ class _SessionManager:
                     "verified": False,
                     "reason": identity_state,
                 }
+        elif wrapper_alive:
+            # The command process has ended but its wrapper is still draining
+            # the output reader and atomically writing exit.json. Treat this
+            # short window as non-terminal instead of reporting exited_unknown
+            # before the exit evidence becomes visible.
+            status = "stopping"
+            verified = False
+            proof = {
+                "kind": "wrapper_finalizing",
+                "verified": False,
+                "reason": "exit_evidence_pending",
+                "wrapperAlive": True,
+                "pidAlive": False,
+                "groupAlive": bool(group_alive),
+                "exitCodeKnown": False,
+            }
         else:
             status = "exited_unknown"
             verified = False
