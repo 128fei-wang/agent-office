@@ -14,9 +14,29 @@ export interface ComposerSendInput {
   target?: string;
   mode?: 'queue' | 'immediate' | 'interrupt';
   priority?: MessagePriority;
+  threadId?: string;
+  parentMessageId?: string;
   providerId?: string;
   model?: string;
   effort?: string;
+}
+
+export interface ComposerPrefill {
+  id?: string;
+  threadId?: string;
+  parentMessageId?: string;
+  text?: string;
+  priority?: MessagePriority;
+  target?: string;
+  nonce: number;
+}
+
+export interface MailboxReplyPrefill {
+  threadId?: string;
+  parentMessageId?: string;
+  target?: string;
+  priority?: MessagePriority;
+  text?: string;
 }
 
 export interface CreateRunInput {
@@ -84,6 +104,8 @@ export interface ComposerProps {
   error: string;
   notice: string;
   onSend: (input: ComposerSendInput) => Promise<void>;
+  prefill?: ComposerPrefill | null;
+  onClearPrefill?: () => void;
 }
 
 export interface InspectorProps {
@@ -124,4 +146,5 @@ export interface MailboxModalProps {
   selectedRunId: string;
   onSelectRun: (runId: string) => void;
   onClose: () => void;
+  onReply?: (prefill: MailboxReplyPrefill) => void;
 }

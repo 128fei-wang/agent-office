@@ -33,7 +33,7 @@ vi.mock('../api/client', () => ({
   }
 }));
 
-import { useWorkspaceStore } from './workspaceStore';
+import { buildSendPayload, useWorkspaceStore } from './workspaceStore';
 
 function transcriptFor(runId: string): Transcript {
   return { run: { id: runId, objective: `标题 ${runId}`, unreadCount: 0 } };
@@ -275,6 +275,38 @@ describe('workspaceStore.sendMessage priority', () => {
       'run-a',
       expect.objectContaining({ text: '普通消息', priority: 'normal' })
     );
+  });
+});
+
+describe('workspaceStore.buildSendPayload reply context', () => {
+  it('passes non-empty threadId and parentMessageId through', () => {
+    const payload = buildSendPayload({
+      text: '回复父消息',
+      threadId: '  thr-reply-1  ',
+      parentMessageId: '  qmsg-parent-1  '
+    });
+
+    expect(payload).toMatchObject({
+      text: '回复父消息',
+      target: 'coordinator',
+      mode: 'immediate',
+      priority: 'normal',
+      threadId: 'thr-reply-1',
+      parentMessageId: 'qmsg-parent-1'
+    });
+  });
+
+  it('omits missing or blank threadId and parentMessageId', () => {
+    const payload = buildSendPayload({
+      text: '普通消息',
+      threadId: '   ',
+      parentMessageId: ''
+    });
+
+    expect(payload).not.toHaveProperty('threadId');
+    expect(payload).not.toHaveProperty('parentMessageId');
+    expect(payload.priority).toBe('normal');
+    expect(payload.requestId).toMatch(/^web-/);
   });
 });
 

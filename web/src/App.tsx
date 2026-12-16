@@ -1,6 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Composer } from './components/composer/Composer';
-import type { ComposerSendInput, CreateRunInput } from './components/contracts';
+import type {
+  ComposerPrefill,
+  ComposerSendInput,
+  CreateRunInput,
+  MailboxReplyPrefill
+} from './components/contracts';
 import { Inspector } from './components/inspector/Inspector';
 import { MailboxModal } from './components/mailbox/MailboxModal';
 import { NewRunModal } from './components/newrun/NewRunModal';
@@ -46,6 +51,8 @@ export default function App() {
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [mailboxOpen, setMailboxOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [composerPrefill, setComposerPrefill] = useState<ComposerPrefill | null>(null);
+  const prefillNonceRef = useRef(0);
 
   useEffect(() => {
     void init();
@@ -73,6 +80,7 @@ export default function App() {
   async function handleCreate(input: CreateRunInput) {
     try {
       await createRun(input);
+      setComposerPrefill(null);
       setNewRunOpen(false);
     } catch {
       // createError in the store renders inside the modal.
@@ -83,6 +91,12 @@ export default function App() {
     await sendMessage(input);
   }
 
+  function handleMailboxReply(prefill: MailboxReplyPrefill) {
+    setMailboxOpen(false);
+    prefillNonceRef.current += 1;
+    setComposerPrefill({ ...prefill, nonce: prefillNonceRef.current });
+  }
+
   return (
     <div className="ao-app" data-testid="workspace-shell">
       <div className="ao-sidebar-slot">
@@ -91,6 +105,7 @@ export default function App() {
           selectedRunId={selectedRunId}
           loading={loadingRuns}
           onSelectRun={(runId) => {
+            setComposerPrefill(null);
             setSidebarOpen(false);
             void selectRun(runId);
           }}
@@ -140,6 +155,8 @@ export default function App() {
               error={composerError}
               notice={composerNotice}
               onSend={handleSend}
+              prefill={composerPrefill}
+              onClearPrefill={() => setComposerPrefill(null)}
             />
           </section>
           {inspectorOpen ? (
@@ -189,10 +206,12 @@ export default function App() {
         runs={runs}
         selectedRunId={selectedRunId}
         onSelectRun={(runId) => {
+          setComposerPrefill(null);
           setMailboxOpen(false);
           void selectRun(runId, true);
         }}
         onClose={() => setMailboxOpen(false)}
+        onReply={handleMailboxReply}
       />
     </div>
   );
