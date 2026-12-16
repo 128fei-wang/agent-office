@@ -17,6 +17,7 @@ import fnmatch
 import hashlib
 import hmac
 import json
+import math
 import mimetypes
 import os
 import re
@@ -8290,6 +8291,35 @@ _COORDINATOR_INTERRUPTED = set()
 _COORDINATOR_OUTPUT_LIMIT = 600000
 _COORDINATOR_SESSION_WAIT_SECONDS = 0.5
 _COORDINATOR_SESSION_IDLE_EXIT_SECONDS = 5.0
+_GOAL_VERIFY_DEFAULT_TIMEOUT = 120.0
+_GOAL_VERIFY_MIN_TIMEOUT = 1.0
+_GOAL_VERIFY_MAX_TIMEOUT = 600.0
+_GOAL_VERIFY_READ_LIMIT = 65536
+_GOAL_VERIFY_OUTPUT_LIMIT = 8000
+_GOAL_ENV_SECRET_MARKERS = (
+    "TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY",
+    "PRIVATE_KEY", "ACCESS_KEY", "CREDENTIAL", "AUTHORIZATION",
+)
+_GOAL_SECRET_PATTERNS = (
+    (
+        re.compile(r"(?i)\b(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}\b"),
+        "[redacted]",
+    ),
+    (
+        re.compile(
+            r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|"
+            r"xox[baprs]-[A-Za-z0-9-]{10,})\b"),
+        "[redacted]",
+    ),
+    (
+        re.compile(
+            r"(?i)\b((?:api[_-]?key|access[_-]?token|auth[_-]?token|"
+            r"secret|password)\s*[:=]\s*)[^\s,;]+"),
+        None,
+    ),
+)
+_COORDINATOR_GOAL_LOCK = threading.Lock()
+_COORDINATOR_GOAL_ACTIVE = set()
 
 
 def _coordinator_timeout_from_env():
@@ -8318,6 +8348,307 @@ def _coordinator_idle_exit_from_env():
 
 _COORDINATOR_TIMEOUT = _coordinator_timeout_from_env()
 _COORDINATOR_SESSION_IDLE_EXIT_SECONDS = _coordinator_idle_exit_from_env()
+
+
+def _goal_verify_timeout_from_env():
+    raw = str(os.environ.get("AO_GOAL_VERIFY_TIMEOUT") or "").strip()
+    if not raw:
+        return _GOAL_VERIFY_DEFAULT_TIMEOUT
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return _GOAL_VERIFY_DEFAULT_TIMEOUT
+    if not math.isfinite(value):
+        return _GOAL_VERIFY_DEFAULT_TIMEOUT
+    return max(
+        _GOAL_VERIFY_MIN_TIMEOUT,
+        min(_GOAL_VERIFY_MAX_TIMEOUT, value),
+    )
+
+
+def _goal_redaction_secret_values(run_id):
+    values = []
+    try:
+        values.extend(_orchestration_secret_values(run_id))
+    except Exception:
+        pass
+    for name, raw in os.environ.items():
+        upper = str(name or "").upper()
+        value = str(raw or "")
+        if len(value) < 8 or len(value) > 4096:
+            continue
+        if any(marker in upper for marker in _GOAL_ENV_SECRET_MARKERS):
+            values.append(value)
+    return [value for value in dict.fromkeys(values) if value]
+
+
+def _redact_goal_text(value, run_id):
+    text = str(value or "")
+    text = _redact_secrets(
+        text, _goal_redaction_secret_values(run_id))
+    for pattern, replacement in _GOAL_SECRET_PATTERNS:
+        if replacement is None:
+            text = pattern.sub(
+                lambda match: match.group(1) + "[redacted]", text)
+        else:
+            text = pattern.sub(replacement, text)
+    return text
+
+
+def _tail_utf8_text(value, limit):
+    raw = str(value or "").encode("utf-8")
+    if len(raw) <= limit:
+        return str(value or "")
+    return raw[-limit:].decode("utf-8", "ignore")
+
+
+def _coordinator_goal_marker(text):
+    for line in str(text or "").splitlines():
+        if line.strip().upper() == "GOAL_MET":
+            return True
+    return False
+
+
+def _goal_verify_cwd(run):
+    run = run if isinstance(run, dict) else {}
+    for key in ("coordinatorWorktree", "worktree"):
+        candidate = _text(run.get(key), 1000)
+        if candidate and Path(candidate).is_dir():
+            return candidate, ""
+    if not CODE_WORKSPACES:
+        return "", "Code Workspace 不可用，无法读取工作目录"
+    try:
+        workspace = CODE_WORKSPACES.get_workspace(
+            run.get("workspaceId") or "")
+    except Exception as exc:
+        return "", "读取 workspace 失败：" + str(exc)[:300]
+    path = _text((workspace or {}).get("path"), 1000)
+    if not path:
+        return "", "未找到 workspace 路径"
+    if not Path(path).is_dir():
+        return "", "workspace 路径不存在或不可用"
+    return path, ""
+
+
+def _run_goal_verify_command(command, cwd, run_id, timeout):
+    try:
+        proc = subprocess.Popen(
+            ["/bin/sh", "-c", command],
+            cwd=str(cwd),
+            env=os.environ.copy(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    except Exception as exc:
+        summary = _redact_goal_text(
+            "验证命令启动失败：" + str(exc)[:500], run_id)
+        return {
+            "met": False,
+            "exitCode": None,
+            "timedOut": False,
+            "summary": summary,
+        }
+    tail = bytearray()
+
+    def drain_output():
+        try:
+            while True:
+                chunk = os.read(proc.stdout.fileno(), 4096)
+                if not chunk:
+                    break
+                tail.extend(chunk)
+                if len(tail) > _GOAL_VERIFY_READ_LIMIT:
+                    del tail[:len(tail) - _GOAL_VERIFY_READ_LIMIT]
+        except (OSError, ValueError):
+            pass
+
+    reader = threading.Thread(
+        target=drain_output,
+        name="ao-goal-verify-output-" + str(run_id),
+        daemon=True,
+    )
+    reader.start()
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            pass
+    reader.join(timeout=2.0)
+    if reader.is_alive():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        reader.join(timeout=1.0)
+    if not reader.is_alive():
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+    raw_output = bytes(tail).decode("utf-8", "replace")
+    safe_output = _tail_utf8_text(
+        _redact_goal_text(raw_output, run_id),
+        _GOAL_VERIFY_OUTPUT_LIMIT,
+    )
+    exit_code = None if timed_out else proc.returncode
+    if timed_out:
+        header = "验证命令超时（%gs）" % float(timeout)
+    elif exit_code == 0:
+        header = "验证命令通过"
+    else:
+        header = "验证命令失败（exit %s）" % exit_code
+    summary = header + (("\n" + safe_output) if safe_output else "")
+    summary = _redact_goal_text(summary, run_id)
+    return {
+        "met": bool(not timed_out and exit_code == 0),
+        "exitCode": exit_code,
+        "timedOut": timed_out,
+        "summary": summary,
+    }
+
+
+def _evaluate_run_goal(run_id, turn_id, final_text,
+                       coordinator_met=None):
+    if not ORCHESTRATION:
+        return None
+    with _COORDINATOR_GOAL_LOCK:
+        if run_id in _COORDINATOR_GOAL_ACTIVE:
+            return None
+        _COORDINATOR_GOAL_ACTIVE.add(run_id)
+    begun = None
+    try:
+        if coordinator_met is None:
+            coordinator_met = _coordinator_goal_marker(final_text)
+        begun = ORCHESTRATION.begin_goal_evaluation(
+            run_id, turn_id, coordinator_met=coordinator_met)
+        if not begun or begun.get("skip"):
+            return begun
+        goal = begun.get("goal") or {}
+        verify_command = str(goal.get("verifyCommand") or "")
+        if verify_command:
+            run = ORCHESTRATION._run(run_id) or {}
+            cwd, cwd_error = _goal_verify_cwd(run)
+            if cwd_error:
+                source = "command"
+                met = False
+                exit_code = None
+                summary = _redact_goal_text(
+                    "无法执行验证命令：" + cwd_error, run_id)
+            else:
+                source = "command"
+                result = _run_goal_verify_command(
+                    verify_command,
+                    cwd,
+                    run_id,
+                    _goal_verify_timeout_from_env(),
+                )
+                met = bool(result.get("met"))
+                exit_code = result.get("exitCode")
+                summary = str(result.get("summary") or "")
+        else:
+            source = "coordinator"
+            met = bool(begun.get("coordinatorMet"))
+            exit_code = None
+            summary = (
+                "协调者最终回复包含独立行 GOAL_MET"
+                if met else
+                "协调者最终回复未包含独立行 GOAL_MET"
+            )
+        applied = ORCHESTRATION.apply_goal_evaluation(
+            run_id,
+            begun.get("turnId") or turn_id,
+            met,
+            source,
+            exit_code,
+            summary,
+        )
+        current = ORCHESTRATION._run(run_id) or {}
+        if (current.get("auto") and
+                current.get("status") not in ("paused", "done")):
+            _spawn_coordinator_thread(run_id)
+        return applied
+    except Exception as exc:
+        detail = _redact_goal_text(str(exc), run_id)[:500]
+        print("goal evaluation failed: " + detail, file=sys.stderr)
+        if begun and not begun.get("skip"):
+            goal = begun.get("goal") or {}
+            source = (
+                "command" if str(goal.get("verifyCommand") or "")
+                else "coordinator"
+            )
+            try:
+                ORCHESTRATION.apply_goal_evaluation(
+                    run_id,
+                    begun.get("turnId") or turn_id,
+                    False,
+                    source,
+                    None,
+                    "目标评估内部失败：" + detail,
+                )
+                current = ORCHESTRATION._run(run_id) or {}
+                if (current.get("auto") and
+                        current.get("status") not in ("paused", "done")):
+                    _spawn_coordinator_thread(run_id)
+            except Exception:
+                pass
+        return None
+    finally:
+        with _COORDINATOR_GOAL_LOCK:
+            _COORDINATOR_GOAL_ACTIVE.discard(run_id)
+
+
+def _recover_pending_goal_evaluations():
+    if not ORCHESTRATION:
+        return
+    try:
+        rows = ORCHESTRATION.pending_goal_evaluations()
+    except Exception:
+        return
+    for row in rows:
+        run_id = _text(row.get("runId"), 80)
+        turn_id = _text(row.get("turnId"), 200)
+        if not run_id or not turn_id:
+            continue
+        if (row.get("goalStatus") != "active" or
+                row.get("runStatus") == "paused" or
+                (not row.get("runAuto") and
+                 row.get("runStatus") != "done")):
+            try:
+                ORCHESTRATION.discard_goal_pending_eval(
+                    run_id, turn_id)
+            except Exception:
+                pass
+            continue
+
+        def resume(run_id=run_id, turn_id=turn_id):
+            try:
+                _evaluate_run_goal(
+                    run_id, turn_id, "", coordinator_met=False)
+            except Exception as exc:
+                detail = _redact_goal_text(
+                    str(exc), run_id)[:300]
+                print(
+                    "goal evaluation recovery failed: " + detail,
+                    file=sys.stderr,
+                )
+
+        threading.Thread(
+            target=resume,
+            name="ao-goal-recover-" + run_id,
+            daemon=True,
+        ).start()
 
 
 def _coordinator_cli_path():
@@ -8413,6 +8744,29 @@ def _coordinator_state_text(run_id, limit=24000):
     return text
 
 
+def _coordinator_goal_prompt(run):
+    goal = (run or {}).get("goal")
+    if not isinstance(goal, dict) or goal.get("status") != "active":
+        return ""
+    criteria = str(goal.get("criteria") or "")
+    verify_command = str(goal.get("verifyCommand") or "")
+    if verify_command:
+        completion = (
+            "系统会在你本轮正常结束后执行 verifyCommand；"
+            "请继续推进工作，直到验证命令返回 0。"
+        )
+    else:
+        completion = (
+            "系统会根据你的最终回复判定完成；目标完成后，请在最终回复的"
+            "最后一行单独输出 GOAL_MET（必须独占一行）。"
+        )
+    return (
+        "【当前 Goal 完成标准】\n" +
+        criteria + "\n" +
+        completion + "\n\n"
+    )
+
+
 def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
     cli = _coordinator_cli_path()
     delivered = [row for row in (delivered_messages or [])
@@ -8475,6 +8829,10 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
                 "：\n  " + str(row.get("text") or "").replace("\n", "\n  ")
                 for row in delivered) + "\n\n"
         )
+    goal_block = ""
+    if not any(isinstance(row, dict) and row.get("goalContinuation")
+               for row in delivered):
+        goal_block = _coordinator_goal_prompt(run)
     return (
         "你是 Agent Office 的协调者（coordinator），不是 worker。不要自己改代码，"
         "你的工作是拆任务、派 worker、看结果、回答问题，再决定下一步。\n"
@@ -8487,6 +8845,7 @@ def _coordinator_prompt(run, reason, base_url, delivered_messages=None):
         " · effort=" + str(run.get("coordinatorEffort") or "(default)") + "\n"
         "唤醒原因：" + str(reason) + "\n\n" +
         delivered_block +
+        goal_block +
         "【速度与边界（必须遵守）】\n"
         "- 环境变量 AO_ORCH_URL / AO_ORCH_RUN / AO_ORCH_TOKEN 已注入你的进程环境，直接运行 `python3 <orchctl> ...`，不要 export，也不要把 token 写进命令。\n"
         "- 你只负责编排：禁止用 cat/sed/grep/find/head/tail 或 python 读仓库源码、大文件、~/.agent-office 来自己调查；源码由 Worker 阅读和修改。\n"
@@ -9132,6 +9491,24 @@ def _coordinator_finalize_turn(
         **agent_updates,
     )
     _coordinator_unregister_active(run_id, session_id)
+    current_run = ORCHESTRATION._run(run_id) or {}
+    goal = current_run.get("goal")
+    if (not error and not interrupted and exit_code == 0 and
+            isinstance(goal, dict) and
+            goal.get("status") == "active" and
+            current_run.get("status") != "paused"):
+        turn_id = _text(
+            session.get("requestId") or
+            current_run.get("coordinatorSessionRequestId") or
+            session_id or ("turn-%s" % turns),
+            200,
+        )
+        _evaluate_run_goal(
+            run_id,
+            turn_id,
+            final_text,
+            coordinator_met=_coordinator_goal_marker(final_text),
+        )
     return error
 
 
@@ -9650,6 +10027,13 @@ def _coordinator_claim_thread(run_id):
         except Exception:
             pass
         run = ORCHESTRATION._run(run_id) or run
+        pending_goal = run.get("goalPendingEval")
+        goal = run.get("goal")
+        if (isinstance(pending_goal, dict) and
+                pending_goal.get("turnId") and
+                isinstance(goal, dict) and
+                goal.get("status") == "active"):
+            return False
         if not (run.get("coordinatorEvents") or []):
             return False
         _COORDINATOR_ACTIVE.add(run_id)
@@ -9693,6 +10077,26 @@ def _coordinator_loop(run_id, resume_session_id=""):
             delivered_message = None
             message_id = event.get("messageId") or ""
             if message_id:
+                queued = None
+                try:
+                    queued = ORCHESTRATION.get_queue_message(
+                        run_id, message_id)
+                except orchestration_module.OrchestrationError:
+                    queued = None
+                if queued and queued.get("goalContinuation"):
+                    latest = ORCHESTRATION._run(run_id) or {}
+                    latest_goal = latest.get("goal")
+                    if (not isinstance(latest_goal, dict) or
+                            latest_goal.get("status") != "active" or
+                            latest.get("status") == "paused"):
+                        if queued.get("status") == "queued":
+                            try:
+                                ORCHESTRATION.cancel_queue_message(
+                                    run_id, message_id,
+                                    "goal_inactive")
+                            except orchestration_module.OrchestrationError:
+                                pass
+                        continue
                 try:
                     delivered_message = ORCHESTRATION.begin_queue_delivery(
                         run_id, message_id)
@@ -9764,6 +10168,10 @@ def _recover_coordinators():
         return
     try:
         ORCHESTRATION.recover_message_queue()
+    except Exception:
+        pass
+    try:
+        _recover_pending_goal_evaluations()
     except Exception:
         pass
     try:
@@ -15281,6 +15689,22 @@ class Handler(BaseHTTPRequestHandler):
             parts = [part for part in path.split("/") if part]
             if len(parts) >= 3 and parts[1] == "runs":
                 run_id = parts[2]
+                if len(parts) == 4 and parts[3] == "goal":
+                    goal = ORCHESTRATION.set_goal(run_id, body)
+                    self.send_json(_redact_secrets(
+                        {"goal": goal},
+                        _goal_redaction_secret_values(run_id)))
+                    return
+                if (len(parts) == 5 and parts[3] == "goal" and
+                        parts[4] == "pause"):
+                    goal, scheduled = ORCHESTRATION.pause_goal(
+                        run_id, body.get("paused"))
+                    if scheduled:
+                        _spawn_coordinator_thread(run_id)
+                    self.send_json(_redact_secrets(
+                        {"goal": goal},
+                        _goal_redaction_secret_values(run_id)))
+                    return
                 if len(parts) == 4 and parts[3] == "use":
                     source = _audit_source(body) or "browser"
                     used = ORCHESTRATION.bind_run(
@@ -16343,6 +16767,19 @@ class Handler(BaseHTTPRequestHandler):
                         _orchestration_secret_values(parts[2])))
                 except orchestration_module.OrchestrationError as exc:
                     self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+                return
+            if (len(parts) == 4 and parts[1] == "runs" and
+                    parts[3] == "goal"):
+                try:
+                    goal = ORCHESTRATION.get_goal(parts[2])
+                    self.send_json(_redact_secrets(
+                        {"runId": parts[2], "goal": goal},
+                        _goal_redaction_secret_values(parts[2])))
+                except orchestration_module.OrchestrationError as exc:
+                    self.send_json({
+                        "error": str(exc),
+                        "code": exc.code,
+                    }, exc.status)
                 return
             if (len(parts) == 4 and parts[1] == "runs" and
                     parts[3] == "queue"):
@@ -18111,6 +18548,19 @@ class Handler(BaseHTTPRequestHandler):
                                 "code": "no_orchestration"}, 503)
                 return
             parts = [part for part in path.split("/") if part]
+            if (len(parts) == 4 and parts[0] == "orchestration" and
+                    parts[1] == "runs" and parts[3] == "goal"):
+                try:
+                    goal = ORCHESTRATION.clear_goal(parts[2])
+                    self.send_json(_redact_secrets(
+                        {"goal": goal},
+                        _goal_redaction_secret_values(parts[2])))
+                except orchestration_module.OrchestrationError as exc:
+                    self.send_json({
+                        "error": str(exc),
+                        "code": exc.code,
+                    }, exc.status)
+                return
             if len(parts) == 3 and parts[1] == "runs":
                 removed = ORCHESTRATION.remove_run(
                     parts[2],
