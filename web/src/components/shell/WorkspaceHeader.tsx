@@ -21,8 +21,72 @@ function buildRouteSummary(run: NonNullable<HeaderProps['run']>): string {
   return '协调者 · 默认路由';
 }
 
+function PanelIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="2" y="2.5" width="12" height="11" rx="2" />
+      <path d="M6 2.5v11" />
+    </svg>
+  );
+}
+
+function MailIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="2" y="3.5" width="12" height="9" rx="2" />
+      <path d="m2.8 4.5 5.2 4 5.2-4" />
+    </svg>
+  );
+}
+
+function HostIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="2.5" y="2.5" width="11" height="4" rx="1.2" />
+      <rect x="2.5" y="9.5" width="11" height="4" rx="1.2" />
+      <path d="M5 4.5h.01M5 11.5h.01" />
+    </svg>
+  );
+}
+
 export function WorkspaceHeader(props: HeaderProps) {
-  const { run, loading, onToggleSidebar, onNewRun, onRefresh, onOpenMailbox, onOpenRemote } = props;
+  const {
+    run,
+    loading,
+    onToggleSidebar,
+    onNewRun,
+    onRefresh,
+    onOpenMailbox,
+    onOpenRemote,
+    onOpenInspector
+  } = props;
   const title = displayRunTitle(run);
   const tone = runStatusTone(run);
   const runStatus = runStatusText(run);
@@ -89,6 +153,18 @@ export function WorkspaceHeader(props: HeaderProps) {
       </div>
 
       <div className="ao-header-actions">
+        {onOpenInspector ? (
+          <button
+            className="ao-header-button ao-header-inspector-toggle"
+            type="button"
+            onClick={onOpenInspector}
+            aria-label="打开审查面板"
+            title="打开文件与 Changes 审查面板"
+          >
+            <PanelIcon />
+            <span className="ao-header-button-label">审查</span>
+          </button>
+        ) : null}
         {onOpenMailbox ? (
           <button
             className="ao-header-button ao-header-utility"
@@ -97,9 +173,7 @@ export function WorkspaceHeader(props: HeaderProps) {
             aria-label="邮箱、线程与多 Run"
             title="邮箱、线程与多 Run"
           >
-            <span className="ao-header-glyph" aria-hidden="true">
-              ✉
-            </span>
+            <MailIcon />
             <span className="ao-header-button-label">邮箱</span>
           </button>
         ) : null}
@@ -111,9 +185,7 @@ export function WorkspaceHeader(props: HeaderProps) {
             aria-label="主机、配对与放置"
             title="主机、配对与放置"
           >
-            <span className="ao-header-glyph" aria-hidden="true">
-              ⌂
-            </span>
+            <HostIcon />
             <span className="ao-header-button-label">主机</span>
           </button>
         ) : null}

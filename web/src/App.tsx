@@ -41,6 +41,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [mailboxOpen, setMailboxOpen] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
 
   useEffect(() => {
     void init();
@@ -106,6 +107,7 @@ export default function App() {
           }}
           onOpenMailbox={() => setMailboxOpen(true)}
           onOpenRemote={() => setRemoteOpen(true)}
+          onOpenInspector={() => setInspectorOpen(true)}
         />
         <div className="ao-content">
           <section className="ao-center" aria-label="会话与执行流">
@@ -127,7 +129,28 @@ export default function App() {
               onSend={handleSend}
             />
           </section>
-          <div className="ao-inspector-slot">
+          {inspectorOpen ? (
+            <button
+              className="ao-inspector-backdrop"
+              type="button"
+              aria-label="关闭审查面板"
+              title="关闭审查面板"
+              onClick={() => setInspectorOpen(false)}
+            />
+          ) : null}
+          <div
+            className={`ao-inspector-slot${inspectorOpen ? ' is-mobile-open' : ''}`}
+            data-testid="inspector-slot"
+          >
+            <button
+              className="ao-inspector-mobile-close"
+              type="button"
+              aria-label="关闭审查面板"
+              title="关闭审查面板"
+              onClick={() => setInspectorOpen(false)}
+            >
+              <span aria-hidden="true">×</span>
+            </button>
             <Inspector transcript={transcript} />
           </div>
         </div>

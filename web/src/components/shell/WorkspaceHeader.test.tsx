@@ -117,4 +117,29 @@ describe('WorkspaceHeader', () => {
 
     expect(screen.getByText('唤醒中…')).toBeInTheDocument();
   });
+
+  it('shows mailbox, remote and inspector entries only when handlers are provided', () => {
+    const props = makeProps({
+      onOpenMailbox: vi.fn(),
+      onOpenRemote: vi.fn(),
+      onOpenInspector: vi.fn()
+    });
+    render(<WorkspaceHeader {...props} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '邮箱、线程与多 Run' }));
+    fireEvent.click(screen.getByRole('button', { name: '主机、配对与放置' }));
+    fireEvent.click(screen.getByRole('button', { name: '打开审查面板' }));
+
+    expect(props.onOpenMailbox).toHaveBeenCalledTimes(1);
+    expect(props.onOpenRemote).toHaveBeenCalledTimes(1);
+    expect(props.onOpenInspector).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits optional entries when their handlers are absent', () => {
+    render(<WorkspaceHeader {...makeProps()} />);
+
+    expect(screen.queryByRole('button', { name: '邮箱、线程与多 Run' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '主机、配对与放置' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '打开审查面板' })).not.toBeInTheDocument();
+  });
 });

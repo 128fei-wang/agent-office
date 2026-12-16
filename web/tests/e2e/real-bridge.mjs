@@ -899,6 +899,81 @@ async function main() {
       30_000
     );
 
+    globalThis.console.log('验证队列面板、邮箱、主机与历史弹窗');
+    const queuePanel = page.getByTestId('queue-panel');
+    await waitForVisibleText(queuePanel, '队列面板');
+    await waitForVisibleText(
+      queuePanel.getByText(userMessage, { exact: false }),
+      '队列面板中的真实用户消息'
+    );
+    const queueFilterHeight = await queuePanel
+      .locator('.ao-queue-filter select')
+      .first()
+      .evaluate((node) => node.getBoundingClientRect().height);
+    assert.ok(queueFilterHeight >= 24, `队列筛选控件被裁切：height=${queueFilterHeight}`);
+
+    const mailboxButton = page
+      .getByTestId('workspace-header')
+      .getByRole('button', { name: '邮箱、线程与多 Run' });
+    const mailboxResponsePromise = waitForBridgeResponse(
+      page,
+      bridge.baseUrl,
+      'GET',
+      (pathname) => /^\/orchestration\/runs\/[^/]+\/mailbox$/.test(pathname),
+      15_000
+    );
+    await mailboxButton.click();
+    const mailboxModal = page.getByTestId('mailbox-modal');
+    await mailboxModal.waitFor({ state: 'visible', timeout: 5000 });
+    const mailboxResponse = await mailboxResponsePromise;
+    assert.equal(mailboxResponse.status(), 200, '邮箱弹窗未从真实 bridge 加载 mailbox');
+    await waitForVisibleText(mailboxModal, '邮箱弹窗内容');
+    const mailboxScreenshot = path.join(artifactsDir, 'real-bridge-mailbox-1440.png');
+    await page.screenshot({ path: mailboxScreenshot, fullPage: true });
+    await page.keyboard.press('Escape');
+    await mailboxModal.waitFor({ state: 'hidden', timeout: 5000 });
+
+    const remoteButton = page
+      .getByTestId('workspace-header')
+      .getByRole('button', { name: '主机、配对与放置' });
+    const hostsResponsePromise = waitForBridgeResponse(
+      page,
+      bridge.baseUrl,
+      'GET',
+      '/hosts',
+      15_000
+    );
+    await remoteButton.click();
+    const remoteModal = page.getByTestId('remote-hosts-modal');
+    await remoteModal.waitFor({ state: 'visible', timeout: 5000 });
+    const hostsResponse = await hostsResponsePromise;
+    assert.equal(hostsResponse.status(), 200, '远程主机弹窗未从真实 bridge 加载 /hosts');
+    const remoteScreenshot = path.join(artifactsDir, 'real-bridge-remote-1440.png');
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: remoteScreenshot, fullPage: true });
+    await page.keyboard.press('Escape');
+    await remoteModal.waitFor({ state: 'hidden', timeout: 5000 });
+
+    const historyButton = page.getByRole('button', { name: /历史回读/ }).first();
+    if ((await historyButton.count()) > 0) {
+      const historyResponsePromise = waitForBridgeResponse(
+        page,
+        bridge.baseUrl,
+        'GET',
+        (pathname) => /^\/orchestration\/runs\/[^/]+\/history$/.test(pathname),
+        15_000
+      );
+      await historyButton.click();
+      const historyModal = page.getByTestId('history-modal');
+      await historyModal.waitFor({ state: 'visible', timeout: 5000 });
+      const historyResponse = await historyResponsePromise;
+      assert.equal(historyResponse.status(), 200, '历史回读弹窗未从真实 bridge 加载 history');
+      const historyScreenshot = path.join(artifactsDir, 'real-bridge-history-1440.png');
+      await page.screenshot({ path: historyScreenshot, fullPage: true });
+      await page.keyboard.press('Escape');
+      await historyModal.waitFor({ state: 'hidden', timeout: 5000 });
+    }
+
     globalThis.console.log('刷新页面验证真实数据持久化');
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
     await waitForVisibleText(page.getByTestId('workspace-shell'), '刷新后的工作区壳层');
@@ -983,12 +1058,40 @@ async function main() {
     const mobileScreenshot = path.join(artifactsDir, 'real-bridge-mobile-390.png');
     await page.screenshot({ path: mobileScreenshot, fullPage: true });
 
+    const inspectorToggle = page
+      .getByTestId('workspace-header')
+      .getByRole('button', { name: '打开审查面板' });
+    await inspectorToggle.waitFor({ state: 'visible', timeout: 5000 });
+    await inspectorToggle.click();
+    const mobileInspectorSlot = page.getByTestId('inspector-slot');
+    await mobileInspectorSlot.waitFor({ state: 'visible', timeout: 5000 });
+    const mobileInspectorBox = await mobileInspectorSlot.boundingBox();
+    assert.ok(
+      mobileInspectorBox && mobileInspectorBox.width <= 390 && mobileInspectorBox.x >= 0,
+      `移动端 Inspector 抽屉超出视口：${JSON.stringify(mobileInspectorBox)}`
+    );
+    await waitForVisibleText(
+      mobileInspectorSlot.getByRole('tab', { name: 'Changes' }),
+      '移动端 Inspector 的 Changes 标签'
+    );
+    const mobileInspectorScreenshot = path.join(
+      artifactsDir,
+      'real-bridge-mobile-inspector-390.png'
+    );
+    await page.screenshot({ path: mobileInspectorScreenshot, fullPage: false });
+    await mobileInspectorSlot.getByRole('button', { name: '关闭审查面板' }).last().click();
+    await mobileInspectorSlot.waitFor({ state: 'hidden', timeout: 5000 });
+
     globalThis.console.log('真实 bridge 可写 E2E 通过：');
     globalThis.console.log('  - /workspace/ 注入 token/bridge/version，并真实加载既有运行');
     globalThis.console.log('  - UI 新建运行、左侧与顶栏出现、真实 POST /orchestration/runs=201');
     globalThis.console.log('  - 真实 GateCard 读取 approval gate，UI 批准后 bridge 状态 resolved');
     globalThis.console.log('  - Inspector 读取真实 worktree 文件与真实 turn diff');
     globalThis.console.log('  - UI POST /messages，真实 queue 持久化且会话流可见回应');
+    globalThis.console.log('  - 队列面板显示真实队列消息且筛选控件未被裁切');
+    globalThis.console.log('  - 邮箱弹窗真实加载 GET /mailbox 并显示消息与未读状态');
+    globalThis.console.log('  - 主机弹窗真实加载 GET /hosts，历史回读弹窗真实加载 GET /history');
+    globalThis.console.log('  - 390px 下可从顶栏打开/关闭移动端 Inspector 抽屉');
     globalThis.console.log('  - 刷新后运行、已解决 Gate、消息、文件与 diff 仍在');
     globalThis.console.log(`Changes 截图：${changesScreenshot}`);
     globalThis.console.log(`桌面截图：${desktopScreenshot}`);

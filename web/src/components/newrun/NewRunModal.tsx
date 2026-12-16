@@ -466,12 +466,8 @@ export function NewRunModal(props: NewRunModalProps) {
       event.preventDefault();
       if (!creating && !pendingRef.current) onClose();
     }
-    document.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, [open, creating, onClose]);
 
   useEffect(() => {

@@ -61,7 +61,9 @@ export function Composer(props: ComposerProps) {
   const [providerId, setProviderId] = useState('');
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
-  const [routeOpen, setRouteOpen] = useState(true);
+  const [routeOpen, setRouteOpen] = useState(
+    () => typeof window === 'undefined' || window.innerWidth > 640
+  );
   const [pending, setPending] = useState(false);
 
   const pendingRef = useRef(false);

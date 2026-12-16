@@ -56,6 +56,7 @@ export interface HeaderProps {
   onRefresh: () => void;
   onOpenRemote?: () => void;
   onOpenMailbox?: () => void;
+  onOpenInspector?: () => void;
 }
 
 export interface StatusBarProps {

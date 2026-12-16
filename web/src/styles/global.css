@@ -97,6 +97,60 @@ pre {
   overflow: hidden;
 }
 
+.ao-inspector-backdrop,
+.ao-inspector-mobile-close {
+  display: none;
+}
+
+@media (max-width: 920px) {
+  .ao-inspector-slot.is-mobile-open {
+    display: block;
+    position: fixed;
+    inset: 0 0 0 auto;
+    z-index: 50;
+    width: min(92vw, 390px);
+    overflow: hidden;
+    background: var(--ao-surface);
+    border-left: 1px solid var(--ao-border);
+    box-shadow: var(--ao-shadow-lg);
+  }
+
+  .ao-inspector-mobile-close {
+    position: absolute;
+    top: var(--ao-space-2);
+    right: var(--ao-space-2);
+    z-index: 3;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 1px solid var(--ao-border);
+    border-radius: var(--ao-radius-pill);
+    background: var(--ao-surface);
+    color: var(--ao-text-2);
+    font-size: var(--ao-text-md);
+  }
+
+  .ao-inspector-slot.is-mobile-open .ao-inspector__head {
+    padding-right: calc(var(--ao-space-6) + var(--ao-space-4));
+  }
+
+  .ao-inspector-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    background: var(--ao-backdrop);
+    cursor: default;
+  }
+}
+
 @media (max-width: 1120px) {
   .ao-app {
     grid-template-columns: 220px minmax(0, 1fr);

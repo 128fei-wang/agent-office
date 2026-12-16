@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RunSummary } from '../../api/types';
 import type { SidebarProps } from '../contracts';
@@ -174,5 +174,20 @@ describe('WorkspaceSidebar', () => {
     expect(screen.getByTestId('workspace-sidebar')).not.toHaveClass('is-mobile-open');
     expect(screen.queryByRole('button', { name: '关闭导航遮罩' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '关闭导航' })).not.toBeInTheDocument();
+  });
+
+  it('moves focus into the open mobile drawer and restores it on close', async () => {
+    const trigger = document.createElement('button');
+    trigger.textContent = '打开导航';
+    document.body.appendChild(trigger);
+    trigger.focus();
+    expect(trigger).toHaveFocus();
+
+    const { rerender } = render(<WorkspaceSidebar {...makeProps({ mobileOpen: true })} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: '关闭导航' })).toHaveFocus());
+
+    rerender(<WorkspaceSidebar {...makeProps({ mobileOpen: false })} />);
+    await waitFor(() => expect(trigger).toHaveFocus());
+    trigger.remove();
   });
 });

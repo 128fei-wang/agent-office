@@ -170,7 +170,9 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
   const runId = normalizeText(transcript?.run?.id);
   const panelId = useId();
 
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(
+    () => typeof window === 'undefined' || window.innerWidth > 640
+  );
   const [filters, setFilters] = useState<QueueFilters>(EMPTY_FILTERS);
   const [optimistic, setOptimistic] = useState<Record<string, QueueMessage>>({});
   const [editDrafts, setEditDrafts] = useState<Record<string, string>>({});
@@ -198,7 +200,7 @@ export function QueuePanel({ transcript }: QueuePanelProps) {
 
   useEffect(() => {
     busyRef.current.clear();
-    setExpanded(true);
+    setExpanded(typeof window === 'undefined' || window.innerWidth > 640);
     setFilters(EMPTY_FILTERS);
     setEditDrafts({});
     setConfirmCancel({});

@@ -188,6 +188,13 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
 
   selectRun: async (runId: string) => {
     if (!runId || runId === get().selectedRunId) return;
+    if (get().loadingTranscript) return;
+    try {
+      await api.useRun(runId);
+    } catch (err) {
+      set({ error: `切换运行失败：${errorMessage(err)}` });
+      return;
+    }
     writeRunId(runId);
     set({ selectedRunId: runId, transcript: null, error: '' });
     await get().refreshTranscript(true);
@@ -223,6 +230,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     try {
       const data = await api.createRun(buildCreateRunPayload(input));
       const run = data.run;
+      await api.useRun(run.id).catch(() => undefined);
       set((state) => ({
         runs: [run, ...state.runs.filter((row) => row.id !== run.id)],
         selectedRunId: run.id,

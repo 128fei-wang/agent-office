@@ -28,6 +28,8 @@ export function WorkspaceSidebar(props: SidebarProps) {
   const { runs, selectedRunId, loading, onSelectRun, onNewRun, mobileOpen, onCloseMobile } = props;
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+  const asideRef = useRef<HTMLElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
 
   const filteredRuns = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -37,16 +39,54 @@ export function WorkspaceSidebar(props: SidebarProps) {
 
   useEffect(() => {
     if (!mobileOpen) return;
+    const previousFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusTimer = window.setTimeout(() => {
+      closeButtonRef.current?.focus();
+    }, 0);
+
+    function focusableElements(): HTMLElement[] {
+      const root = asideRef.current;
+      if (!root) return [];
+      return Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((node) => !node.hidden && node.getAttribute('aria-hidden') !== 'true');
+    }
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         event.preventDefault();
         onCloseMobile();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const items = focusableElements();
+      if (!items.length) {
+        event.preventDefault();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !asideRef.current?.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !asideRef.current?.contains(active)) {
+        event.preventDefault();
+        first.focus();
       }
     }
 
     document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      document.removeEventListener('keydown', handleKeyDown);
+      if (previousFocus?.isConnected) previousFocus.focus();
+    };
   }, [mobileOpen, onCloseMobile]);
 
   function clearSearch() {
@@ -74,9 +114,11 @@ export function WorkspaceSidebar(props: SidebarProps) {
       ) : null}
 
       <aside
+        ref={asideRef}
         className={sidebarClass}
         data-testid="workspace-sidebar"
         aria-label="运行导航"
+        aria-modal={mobileOpen ? true : undefined}
         aria-busy={loading}
       >
         <div className="ao-sidebar-header">
@@ -91,6 +133,7 @@ export function WorkspaceSidebar(props: SidebarProps) {
           </div>
           {mobileOpen ? (
             <button
+              ref={closeButtonRef}
               className="ao-sidebar-close"
               type="button"
               aria-label="关闭导航"
