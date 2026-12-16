@@ -45,7 +45,7 @@ python3 serve.py 5173
 bash scripts/check-web.sh
 ```
 
-脚本在 `web/` 下依次执行 `typecheck`、`test`、`lint`、`build`；检测到可用浏览器后按顺序运行 mock E2E、真实 bridge E2E、真实 bridge 写操作 E2E、真实 bridge 控制面 E2E 与真实 bridge 黄金流程 E2E。五个浏览器脚本串行运行，避免争用 `5173/5174` 与临时状态。没有 Node/pnpm 或没有浏览器时会打印明确的 `SKIP` 项与本轮所做/未做的摘要，不会把未运行的检查伪装成通过；命令本身失败则返回非 0。
+脚本在 `web/` 下依次执行 `typecheck`、`test`、`lint`、`build`；检测到可用浏览器后按顺序运行 mock E2E、真实 bridge E2E、真实 bridge 写操作 E2E、真实 bridge 控制面 E2E、真实 bridge 黄金流程 E2E 与真实 bridge 路由/群发 E2E。六个浏览器脚本串行运行，避免争用 `5173/5174` 与临时状态。没有 Node/pnpm 或没有浏览器时会打印明确的 `SKIP` 项与本轮所做/未做的摘要，不会把未运行的检查伪装成通过；命令本身失败则返回非 0。
 
 ### 浏览器 E2E
 
@@ -64,9 +64,12 @@ node tests/e2e/real-bridge-controls.mjs
 
 # web/ 下：真实 bridge 黄金流程 E2E（邮箱回复 / Markdown / 侧栏 / 390px）
 node tests/e2e/real-bridge-golden.mjs
+
+# web/ 下：真实 bridge 路由/群发 E2E（@all / @idle / @agent / @worktree / 失败重试 / 390px）
+node tests/e2e/real-bridge-routing.mjs
 ```
 
-四个真实 bridge 脚本共用 `tests/e2e/real-bridge-harness.mjs` 的隔离、进程启动/清理、临时仓库、bridge HTTP 等待与浏览器 helper。它们都只在系统临时目录创建 git 仓库、临时 `HOME`、临时 `BRIDGE_STATE_DIR` 与空的临时 providers 文件，使用随机 bridge 端口、随机 session token 和临时 `PATH` 中的假 `claude`/`codex`，不调用外部模型，不读取或输出真实 `~/.agent-office`、真实 providers、真实密钥或真实 bridge。脚本实际启动 `python3 bridge.py` 与 `serve.py`，测试结束统一停止子进程并清理临时状态目录。
+五个真实 bridge 脚本共用 `tests/e2e/real-bridge-harness.mjs` 的隔离、进程启动/清理、临时仓库、bridge HTTP 等待与浏览器 helper。它们都只在系统临时目录创建 git 仓库、临时 `HOME`、临时 `BRIDGE_STATE_DIR` 与空的临时 providers 文件，使用随机 bridge 端口、随机 session token 和临时 `PATH` 中的假 `claude`/`codex`，不调用外部模型，不读取或输出真实 `~/.agent-office`、真实 providers、真实密钥或真实 bridge。脚本实际启动 `python3 bridge.py` 与 `serve.py`，测试结束统一停止子进程并清理临时状态目录。
 
 `real-bridge.mjs` 验证：
 
@@ -103,13 +106,23 @@ node tests/e2e/real-bridge-golden.mjs
 
 黄金流程脚本同样要求整个过程无未捕获页面异常和未过滤的控制台错误；处理中态只通过 Playwright 暂停后原样放行真实请求观察，不改写请求或响应。截图写入系统临时目录并打印绝对路径，不写入仓库。
 
+`real-bridge-routing.mjs` 在真实 coordinator Run 中通过假协调者调用 `orchctl task-add` / `orchctl dispatch` 创建两个长期运行的假 Worker（`worker-alpha`、`worker-beta`），并为 `worker-beta` 创建真实 open gate，使它在 bridge 中保持 live 且满足 `@idle` 判定。测试同时核对真实 bridge 持久化结果与 UI DOM/请求：
+
+- **`@all` 群发**：真实 `POST /orchestration/runs/<id>/messages` 请求体仅带 `route: "@all"`，不含 `target`/`dispatchId`，保留 `text`/`mode`/`priority`/`requestId`；响应返回两个 `queued` delivery，队列中两条消息共享同一 `broadcastId` 与 `threadId`，UI 显示“已群发 @all：2 个目标（2 排队）”，成功后重置路由与草稿。
+- **`@agent` 指定与空值校验**：空值点击不产生 POST，`composer-route-error`（`role=alert`）显示中文错误、输入框聚焦且草稿保留；填写 `worker-alpha` 后错误消失，真实请求为 `@agent:worker-alpha`，只投递该 Worker，成功后重置。
+- **`@idle` 与 `@worktree`**：`@idle` 仅匹配带 open gate 的 `worker-beta`；`@worktree:<真实 branch>` 仅匹配 `worker-alpha`。两者均核对真实 delivery、队列 `routeKind`/`routeSelector`、UI 回执与成功重置。
+- **切换 Run 与失败重试**：切换 Run 会清除路由、路由值输入与本地校验错误；不存在的 `@agent:no-such-worker` 得到真实 404 `route_no_match`，UI 显示 `role=alert` 错误、无成功回执、保留路由/草稿，改为 `worker-alpha` 后重试成功且队列只新增一条记录。
+- **390×844 移动端**：折叠态展开路由，切换 `@all`/`@agent`，验证控件宽度不越界、页面 `scrollWidth` 不超过视口，并真实发送一条 `@agent:worker-alpha` 消息。
+
+路由 E2E 的覆盖限制：真实 bridge 对仍为 live 的 Worker 路由会接受并返回 `queued`，因此本脚本不强行制造“部分目标失败”响应；部分失败/全部失败的 `sendNotice` 与 `composerError` 摘要由 `src/store/workspaceStore.test.ts` 覆盖，真实 E2E 覆盖 404 无匹配失败与重试。`@idle` 通过真实 open gate 构造，`@worktree` 通过真实 branch 选择器验证；worktree 路径选择器与跨 Run 隔离由现有后端/组件测试覆盖。
+
 测试中所有用户写动作都由真实页面点击触发并监听实际 bridge 响应；只有构造隐藏前置条件或清理临时资源时直接调用真实 bridge API，包括创建临时工作区/运行/任务与派发 Worker、提交临时 code run 作为 Push 前置条件、暂停或恢复协调者、设备侧 `claim`、项目 Setup 写入，以及结束前停止父 Worker。为稳定验证点击后的处理中态，脚本会在关键请求发出时临时用 Playwright 挂起浏览器网络请求，断言按钮禁用/`aria-busy`/处理中文本后再原样 `continue()` 到真实 bridge；不 mock 或改写任何请求、响应或状态。
 
 当前已观察到一个不阻断写入链路的 UI 行为：邮箱弹窗切换 Run 时，`MailboxModal` 自己调用一次 `useRun`，弹窗关闭后 `App` 又调用 store `selectRun` 再次绑定同一 Run，因此一次切换会发出两次幂等 `POST /orchestration/runs/<id>/use`。脚本验证最终绑定与主界面切换，并在输出中如实记录额外绑定写入数量。
 
 覆盖限制：远程配对 TTL 在 UI 中是固定选项 `select`（60–3600 秒），没有可输入非法值的控件，因此脚本验证倒计时递减，不等待 60 秒到期清除；Retry 的失败态通过 RetryDialog 的非法 Handoff 预算校验覆盖，服务端 400/409 组合由既有组件单测覆盖，不在真实 E2E 中刻意制造持久状态污染。当前工作树尚未合并后续工作区名称解析，黄金流程的侧栏分组以 bridge 实际返回的 `workspaceId` 为分组键，不锁定未实现的工作区展示名；邮箱多 Run 切换等原有写入链仍由 `real-bridge-writes.mjs` 覆盖。
 
-截图由四个真实 bridge 脚本输出到系统临时目录并打印绝对路径，不写入仓库。真实 bridge 脚本启动的静态入口必须使用 `5173` 或 `5174` 端口，因为现有 `bridge.py` 的浏览器 Origin 白名单只允许这两个端口；两个端口都被占用时脚本会明确报错退出。若找不到 Chromium/chrome-headless-shell，脚本会打印 `SKIP` 原因并以 0 退出。沙箱环境中应优先使用 `~/.local/lib/chrome-headless-shell-*`；需要图形化 Chromium 时应按本机沙箱规则提升权限。
+截图由五个真实 bridge 脚本输出到系统临时目录并打印绝对路径，不写入仓库。真实 bridge 脚本启动的静态入口必须使用 `5173` 或 `5174` 端口，因为现有 `bridge.py` 的浏览器 Origin 白名单只允许这两个端口；两个端口都被占用时脚本会明确报错退出。若找不到 Chromium/chrome-headless-shell，脚本会打印 `SKIP` 原因并以 0 退出。沙箱环境中应优先使用 `~/.local/lib/chrome-headless-shell-*`；需要图形化 Chromium 时应按本机沙箱规则提升权限。
 
 ## 目录与所有权（并行开发约定）
 
