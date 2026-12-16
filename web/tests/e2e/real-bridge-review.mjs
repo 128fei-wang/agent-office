@@ -1588,10 +1588,10 @@ async function main() {
     assert.match(activityText, /审阅 0/);
     const firstNotice = watchPanel.getByTestId('pr-watch-notice');
     await waitForVisibleText(firstNotice, 'PR 看护首次检查提示');
-    assert.match((await firstNotice.textContent()) || '', /run_not_coordinator/);
+    assert.match((await firstNotice.textContent()) || '', /当前 Run 没有协调者，未发送提醒/);
     const firstLastAction = watchPanel.getByTestId('pr-watch-last-action');
     await waitForVisibleText(firstLastAction, 'PR 看护最近动作');
-    assert.match((await firstLastAction.textContent()) || '', /run_not_coordinator/);
+    assert.match((await firstLastAction.textContent()) || '', /当前 Run 没有协调者，未发送提醒/);
     const watchCardText = (await watchCard.textContent()) || '';
     assertTextExcludes(watchCardText, forbiddenCommentValues, 'PR 看护卡片文本');
 
