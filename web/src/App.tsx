@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { CommandAction } from './components/commandpalette/CommandPalette';
+import { CommandPalette } from './components/commandpalette/CommandPalette';
 import { Composer } from './components/composer/Composer';
 import type {
   ComposerPrefill,
@@ -9,6 +11,8 @@ import type {
 import { Inspector } from './components/inspector/Inspector';
 import { MailboxModal } from './components/mailbox/MailboxModal';
 import { NewRunModal } from './components/newrun/NewRunModal';
+import { collectAttention, countAttention } from './components/needsyou/attention';
+import { NeedsYouInbox } from './components/needsyou/NeedsYouInbox';
 import { QueuePanel } from './components/queue/QueuePanel';
 import { RemoteHostsModal } from './components/remote/RemoteHostsModal';
 import { SessionStream } from './components/stream/SessionStream';
@@ -55,15 +59,21 @@ export default function App() {
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [mailboxOpen, setMailboxOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [needsYouOpen, setNeedsYouOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [composerPrefill, setComposerPrefill] = useState<ComposerPrefill | null>(null);
   const prefillNonceRef = useRef(0);
 
   const selectedRun = transcript?.run ?? runs.find((row) => row.id === selectedRunId) ?? null;
+  const attention = useMemo(() => collectAttention(transcript), [transcript]);
+  const needsYouCount = useMemo(() => countAttention(attention), [attention]);
   const modalOpen = hasOpenPollingModal({
     newRunOpen,
     remoteOpen,
     mailboxOpen,
-    inspectorOpen
+    inspectorOpen,
+    needsYouOpen,
+    commandPaletteOpen
   });
   const runActive = isRunPollingActive(selectedRun);
   const modalOpenRef = useRef(modalOpen);
@@ -133,10 +143,88 @@ export default function App() {
     }
   }, [selectedRunId, runActive]);
 
+  useEffect(() => {
+    function handleGlobalKeyDown(event: KeyboardEvent) {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      if (event.key.toLowerCase() !== 'k') return;
+      event.preventDefault();
+      setCommandPaletteOpen((open) => !open);
+    }
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, []);
+
   function openNewRun() {
     clearCreateError();
     setNewRunOpen(true);
   }
+
+  function manualRefresh() {
+    void refreshAll().finally(() => schedulerRef.current?.notify());
+  }
+
+  const commandActions: CommandAction[] = [
+    {
+      id: 'new-run',
+      label: '新建运行',
+      keywords: ['new', 'run', 'create'],
+      group: '操作',
+      run: openNewRun
+    },
+    {
+      id: 'refresh',
+      label: '刷新运行与会话',
+      keywords: ['refresh', 'reload', 'sync'],
+      group: '操作',
+      run: manualRefresh
+    },
+    {
+      id: 'needs-you',
+      label: needsYouCount > 0 ? `需要你处理（${needsYouCount} 项）` : '需要你处理',
+      keywords: ['needs', 'attention', 'gate', 'approval'],
+      group: '操作',
+      run: () => setNeedsYouOpen(true)
+    },
+    {
+      id: 'mailbox',
+      label: unreadCount > 0 ? `打开邮箱（${unreadCount} 条未读）` : '打开邮箱',
+      keywords: ['mail', 'inbox', 'mailbox', 'thread'],
+      group: '操作',
+      run: () => setMailboxOpen(true)
+    },
+    {
+      id: 'inspector',
+      label: '打开审查面板',
+      keywords: ['review', 'diff', 'files', 'inspector'],
+      group: '操作',
+      run: () => setInspectorOpen(true)
+    },
+    {
+      id: 'remote',
+      label: '主机、配对与放置',
+      keywords: ['host', 'remote', 'pair', 'device'],
+      group: '操作',
+      run: () => setRemoteOpen(true)
+    },
+    {
+      id: 'workbench',
+      label: '打开 Workbench',
+      keywords: ['workbench', 'terminal', 'editor', 'code'],
+      group: '操作',
+      run: () => {
+        window.location.assign('/workbench.html');
+      }
+    },
+    {
+      id: 'classic',
+      label: '打开经典工作台',
+      keywords: ['classic', 'legacy', 'old'],
+      group: '操作',
+      run: () => {
+        window.location.assign('/classic/');
+      }
+    }
+  ];
 
   function closeNewRun() {
     setNewRunOpen(false);
@@ -189,12 +277,13 @@ export default function App() {
           loading={loadingTranscript}
           onToggleSidebar={() => setSidebarOpen((open) => !open)}
           onNewRun={openNewRun}
-          onRefresh={() => {
-            void refreshAll().finally(() => schedulerRef.current?.notify());
-          }}
+          onRefresh={manualRefresh}
           onOpenMailbox={() => setMailboxOpen(true)}
           onOpenRemote={() => setRemoteOpen(true)}
           onOpenInspector={() => setInspectorOpen(true)}
+          onOpenNeedsYou={() => setNeedsYouOpen(true)}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          needsYouCount={needsYouCount}
           unreadCount={unreadCount}
           pauseBusy={switchingPause && pausingRunId === selectedRun?.id}
           onTogglePause={
@@ -287,6 +376,24 @@ export default function App() {
         }}
         onClose={() => setMailboxOpen(false)}
         onReply={handleMailboxReply}
+      />
+      <NeedsYouInbox
+        open={needsYouOpen}
+        transcript={transcript}
+        onResolveGate={resolveGate}
+        onClose={() => setNeedsYouOpen(false)}
+      />
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        runs={runs}
+        selectedRunId={selectedRunId}
+        onSelectRun={async (runId) => {
+          setComposerPrefill(null);
+          setSidebarOpen(false);
+          await selectRun(runId);
+        }}
+        actions={commandActions}
       />
     </div>
   );
