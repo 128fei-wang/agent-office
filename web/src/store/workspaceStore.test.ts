@@ -113,6 +113,17 @@ describe('workspaceStore.selectRun', () => {
     expect(useWorkspaceStore.getState().unreadCount).toBe(0);
     expect(useWorkspaceStore.getState().error).toBe('');
   });
+
+  it('skips duplicate bridge binding when the caller already bound the run', async () => {
+    useWorkspaceStore.setState({ runs: [runFor({ id: 'run-b', unreadCount: 0 })] });
+    mocks.getTranscript.mockResolvedValue(transcriptFor('run-b'));
+
+    await useWorkspaceStore.getState().selectRun('run-b', true);
+
+    expect(mocks.useRun).not.toHaveBeenCalled();
+    expect(mocks.getTranscript).toHaveBeenCalledWith('run-b');
+    expect(useWorkspaceStore.getState().selectedRunId).toBe('run-b');
+  });
 });
 
 describe('workspaceStore.toggleRunPaused', () => {

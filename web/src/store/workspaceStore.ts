@@ -37,7 +37,7 @@ export interface WorkspaceState {
   refreshTranscript: (force?: boolean) => Promise<void>;
   refreshUnread: () => Promise<void>;
   refreshAll: () => Promise<void>;
-  selectRun: (runId: string) => Promise<void>;
+  selectRun: (runId: string, alreadyBound?: boolean) => Promise<void>;
   toggleRunPaused: (runId: string) => Promise<void>;
   sendMessage: (input: ComposerSendInput) => Promise<void>;
   resolveGate: (gateId: string, resolution: string) => Promise<void>;
@@ -265,14 +265,16 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     await Promise.all(tasks);
   },
 
-  selectRun: async (runId: string) => {
+  selectRun: async (runId: string, alreadyBound = false) => {
     if (!runId || runId === get().selectedRunId) return;
     if (get().loadingTranscript) return;
-    try {
-      await api.useRun(runId);
-    } catch (err) {
-      set({ error: `切换运行失败：${errorMessage(err)}` });
-      return;
+    if (!alreadyBound) {
+      try {
+        await api.useRun(runId);
+      } catch (err) {
+        set({ error: `切换运行失败：${errorMessage(err)}` });
+        return;
+      }
     }
     unreadRequestSeq += 1;
     writeRunId(runId);

@@ -190,7 +190,7 @@ export default function App() {
         selectedRunId={selectedRunId}
         onSelectRun={(runId) => {
           setMailboxOpen(false);
-          void selectRun(runId);
+          void selectRun(runId, true);
         }}
         onClose={() => setMailboxOpen(false)}
       />
