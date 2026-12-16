@@ -31,6 +31,7 @@ import tempfile
 import threading
 import time
 import uuid
+import ctypes
 from pathlib import Path
 
 import agentdb
@@ -40,6 +41,14 @@ try:
     import local_agents
 except Exception:  # local agent detection is optional
     local_agents = None
+
+try:
+    # Reuse the platform process-start reader already maintained for
+    # session_host. Worker execution still stays on runner.py's own process
+    # model; this only gives PID-reuse-safe liveness checks.
+    import session_host as _session_host
+except Exception:  # pragma: no cover - process identity degrades conservatively
+    _session_host = None
 
 
 class CodeWorkspaceError(RuntimeError):
@@ -183,6 +192,245 @@ def _flag(value):
     if isinstance(value, bool):
         return value
     return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _positive_pid(value):
+    if isinstance(value, bool):
+        return 0
+    try:
+        number = int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+    return number if number > 0 else 0
+
+
+def process_start_identity(pid):
+    """Return a platform-native process start identity for a live PID."""
+    pid = _positive_pid(pid)
+    if not pid or _session_host is None:
+        return ""
+    reader = getattr(_session_host, "_proc_start", None)
+    if not callable(reader):
+        return ""
+    try:
+        return str(reader(pid) or "")
+    except Exception:
+        return ""
+
+
+def _exited_without_identity(pid, errno_value=0):
+    """Detect a zombie/exiting PID that still accepts signal 0."""
+    if sys.platform == "darwin" and errno_value == 3:  # ESRCH from libproc
+        return True, "pid_exited_unreaped"
+    if sys.platform.startswith("linux"):
+        try:
+            raw = Path("/proc/%d/stat" % pid).read_text(
+                encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            return True, "pid_gone"
+        except OSError:
+            return False, ""
+        fields = raw.rsplit(")", 1)[-1].split()
+        if fields and fields[0] in ("Z", "X", "x"):
+            return True, "pid_zombie"
+    return False, ""
+
+
+def pid_liveness(pid, expected_start="", expected_pgid=0):
+    """Observe a PID without confusing a reused PID with the original runner.
+
+    ``state`` is one of ``live``, ``exited`` or ``unverifiable``. ``alive``
+    reflects whether the *recorded* process is still present; a reused PID is
+    reported as exited even though an unrelated process now owns the number.
+    """
+    pid = _positive_pid(pid)
+    expected_start = str(expected_start or "")
+    expected_pgid = _positive_pid(expected_pgid)
+    result = {
+        "pid": pid,
+        "pgid": expected_pgid,
+        "pidAlive": False,
+        "alive": False,
+        "verified": False,
+        "identityMatches": None,
+        "currentPgid": 0,
+        "expectedStart": expected_start,
+        "observedStart": "",
+        "state": "unverifiable",
+        "proof": "no_pid",
+    }
+    if not pid:
+        return result
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        result.update({"state": "exited", "proof": "pid_gone", "verified": True})
+        return result
+    except PermissionError:
+        result.update({"pidAlive": True, "proof": "pid_unreadable"})
+        return result
+    except OSError as exc:
+        if getattr(exc, "errno", None) == 3:  # ESRCH
+            result.update({"state": "exited", "proof": "pid_gone", "verified": True})
+        else:
+            result.update({"pidAlive": True, "proof": "pid_unknown"})
+        return result
+
+    result["pidAlive"] = True
+    identity_errno = 0
+    if sys.platform == "darwin" and _session_host is not None:
+        try:
+            ctypes.set_errno(0)
+        except Exception:
+            identity_errno = 0
+    observed = process_start_identity(pid)
+    if sys.platform == "darwin" and _session_host is not None:
+        try:
+            identity_errno = ctypes.get_errno()
+        except Exception:
+            identity_errno = 0
+    result["observedStart"] = observed
+    try:
+        result["currentPgid"] = os.getpgid(pid)
+    except ProcessLookupError:
+        result.update({"pidAlive": False, "state": "exited",
+                       "proof": "pid_gone", "verified": True})
+        return result
+    except OSError:
+        pass
+
+    if expected_start:
+        if not observed:
+            exited, proof = _exited_without_identity(pid, identity_errno)
+            if exited:
+                result.update({
+                    "alive": False,
+                    "state": "exited",
+                    "proof": proof,
+                    "verified": True,
+                    "identityMatches": True,
+                })
+                return result
+            result.update({"alive": True, "proof": "pid_identity_unreadable"})
+            return result
+        if observed != expected_start:
+            result.update({
+                "state": "exited",
+                "proof": "pid_reused",
+                "verified": True,
+                "identityMatches": False,
+            })
+            return result
+        result["identityMatches"] = True
+    if expected_pgid and result["currentPgid"] and \
+            result["currentPgid"] != expected_pgid:
+        result.update({
+            "alive": True,
+            "verified": bool(expected_start),
+            "state": "live",
+            "proof": "process_identity_pgid_mismatch",
+        })
+        return result
+    if not expected_start:
+        result.update({
+            "alive": True,
+            "proof": "pid_identity_missing",
+        })
+        return result
+    result.update({
+        "state": "live",
+        "proof": "process_identity",
+        "alive": True,
+        "verified": True,
+    })
+    return result
+
+
+def group_liveness(pgid, expected_start=""):
+    """Observe a process group, distinguishing a reused pgid from our group."""
+    pgid = _positive_pid(pgid)
+    expected_start = str(expected_start or "")
+    result = {
+        "pgid": pgid,
+        "alive": False,
+        "verified": bool(not pgid),
+        "state": "missing",
+        "proof": "no_pgid",
+        "expectedStart": expected_start,
+        "observedStart": "",
+    }
+    if not pgid:
+        return result
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        result.update({"verified": True, "proof": "group_gone"})
+        return result
+    except PermissionError:
+        result.update({"alive": True, "proof": "group_unreadable",
+                       "state": "unreadable"})
+        return result
+    except OSError as exc:
+        if getattr(exc, "errno", None) == 3:  # ESRCH
+            result.update({"verified": True, "proof": "group_gone"})
+        else:
+            result.update({"alive": True, "proof": "group_unknown",
+                           "state": "unreadable"})
+        return result
+
+    result["alive"] = True
+    result["state"] = "alive"
+    if not expected_start:
+        result.update({"proof": "group_identity_missing"})
+        return result
+    observed = process_start_identity(pgid)
+    result["observedStart"] = observed
+    if not observed:
+        # The original group leader may have exited while descendants remain;
+        # without identity evidence we refuse to claim ownership.
+        result.update({"proof": "group_identity_unreadable"})
+        return result
+    if observed != expected_start:
+        result.update({
+            "alive": False,
+            "verified": True,
+            "state": "reused",
+            "proof": "group_pid_reused",
+        })
+        return result
+    result.update({"verified": True, "proof": "process_identity"})
+    return result
+
+
+def agent_spawn_event(conn, runner_run_id, pgid=0):
+    """Return the runner-recorded agent start identity for a run."""
+    runner_run_id = str(runner_run_id or "")
+    if not conn or not runner_run_id:
+        return {}
+    wanted = _positive_pid(pgid)
+    try:
+        rows = conn.execute(
+            "SELECT payload FROM events WHERE type='run' "
+            "AND resource_type='run' AND resource_id=? "
+            "ORDER BY created_at DESC, id DESC LIMIT 80",
+            (runner_run_id,),
+        ).fetchall()
+    except Exception:
+        return {}
+    for row in rows:
+        try:
+            payload = json.loads(row["payload"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        if payload.get("event") not in ("agent_spawned", "agent_spawn"):
+            continue
+        recorded = _positive_pid(payload.get("session_pgid"))
+        if wanted and recorded and recorded != wanted:
+            continue
+        return payload
+    return {}
 
 
 DIFF_SCOPES = ("turn", "uncommitted", "branch", "commit")
@@ -418,6 +666,7 @@ class CodeWorkspaceStore:
             Path(__file__).resolve().parent / "runner.py")
         self.lock = threading.RLock()
         self._save_version = 0
+        self._runner_procs = {}
         self.data = self._load()
 
     # ---------------------------------------------------------------- storage
@@ -1512,6 +1761,8 @@ class CodeWorkspaceStore:
                 "failedStage": "",
                 "timeout": timeout,
                 "pid": 0,
+                "pidStart": "",
+                "pidPgid": 0,
                 "log": str(log_path),
                 "agentLog": str(agent_log),
                 "createdAt": _now(),
@@ -1717,6 +1968,12 @@ class CodeWorkspaceStore:
                         command, cwd=str(worktree), env=env, stdout=log,
                         stderr=subprocess.STDOUT, start_new_session=True)
                 run["pid"] = proc.pid
+                run["pidStart"] = process_start_identity(proc.pid)
+                try:
+                    run["pidPgid"] = os.getpgid(proc.pid)
+                except OSError:
+                    run["pidPgid"] = proc.pid
+                self._runner_procs[run_key] = proc
                 self._save()
             except Exception as exc:
                 run["status"] = "failed"
@@ -1740,6 +1997,127 @@ class CodeWorkspaceStore:
                     name="ao-code-auto-" + run_key, daemon=True).start()
             return public
 
+    def _poll_runner(self, run):
+        key = str((run or {}).get("id") or "")
+        proc = self._runner_procs.get(key)
+        if proc is None:
+            return None
+        code = proc.poll()
+        if code is not None:
+            self._runner_procs.pop(key, None)
+        return code
+
+    def _runner_liveness(self, run):
+        self._poll_runner(run)
+        return pid_liveness(
+            (run or {}).get("pid"),
+            (run or {}).get("pidStart") or "",
+            (run or {}).get("pidPgid") or 0,
+        )
+
+    def process_liveness(self, run_id, reconcile=True):
+        """Return PID/group liveness for a code run without PID-reuse guesses."""
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError("run not found", "not_found", 404)
+            changed = self._reconcile(run) if reconcile else False
+            if changed:
+                self._save()
+            self._poll_runner(run)
+            snapshot = dict(run)
+
+        runner = pid_liveness(
+            snapshot.get("pid"),
+            snapshot.get("pidStart") or "",
+            snapshot.get("pidPgid") or 0,
+        )
+        agent_info = {
+            "pgid": 0,
+            "alive": False,
+            "verified": True,
+            "state": "missing",
+            "proof": "no_runner_run",
+            "expectedStart": "",
+            "observedStart": "",
+        }
+        runner_run_id = str(snapshot.get("runnerRunId") or "")
+        db_path = agentdb.default_db_path(self.state_dir)
+        if runner_run_id and Path(db_path).exists():
+            conn = None
+            try:
+                conn = agentdb.connect(db_path)
+                row = conn.execute(
+                    "SELECT session_pgid FROM runs WHERE id=?",
+                    (runner_run_id,),
+                ).fetchone()
+                if row:
+                    pgid = _positive_pid(row["session_pgid"])
+                    event = agent_spawn_event(conn, runner_run_id, pgid)
+                    agent_info = group_liveness(
+                        pgid, event.get("proc_start") or "")
+            except Exception:
+                pass
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+        status = str(snapshot.get("status") or "")
+        terminal = status in (
+            "done", "waiting_approval", "committed", "failed", "stopped")
+        if runner.get("state") == "live":
+            state, proof = "live", runner.get("proof") or "process_identity"
+            pid = runner.get("pid") or 0
+        elif agent_info.get("alive"):
+            state = "live" if agent_info.get("verified") else "unverifiable"
+            proof = ("agent_group_alive" if agent_info.get("verified")
+                     else agent_info.get("proof") or "agent_group_unverified")
+            pid = agent_info.get("pgid") or 0
+        elif runner.get("state") == "unverifiable":
+            state = "unverifiable"
+            proof = runner.get("proof") or "pid_identity_unreadable"
+            pid = runner.get("pid") or 0
+        elif agent_info.get("state") == "unreadable":
+            state, proof = "unverifiable", agent_info.get("proof") or "group_unreadable"
+            pid = agent_info.get("pgid") or 0
+        elif terminal and not runner.get("pid") and not agent_info.get("pgid"):
+            state, proof, pid = "exited", "runner_terminal", 0
+        else:
+            state, proof = "exited", "processes_exited"
+            pid = runner.get("pid") or agent_info.get("pgid") or 0
+
+        return {
+            "runId": run_id,
+            "status": status,
+            "state": state,
+            "proof": proof,
+            "pid": pid,
+            "pgid": runner.get("pgid") or 0,
+            "pidAlive": bool(runner.get("pidAlive")) or bool(agent_info.get("alive")),
+            "identityMatches": runner.get("identityMatches"),
+            "runner": runner,
+            "agentGroup": agent_info,
+            "checkedAt": _now(),
+        }
+
+    def recover_runs(self):
+        """Reconcile persisted active code runs on bridge startup."""
+        with self.lock:
+            changed = False
+            for run in list(self.data.get("runs") or []):
+                if run.get("status") not in ("starting", "queued", "running"):
+                    continue
+                try:
+                    changed = self._reconcile(run) or changed
+                except Exception:
+                    pass
+            if changed:
+                self._save()
+            return changed
+
     def _reconcile(self, run):
         if not run.get("runnerTaskId"):
             return False
@@ -1752,10 +2130,34 @@ class CodeWorkspaceStore:
             row = conn.execute(
                 "SELECT * FROM runs WHERE task_id=? ORDER BY started_at DESC, id DESC LIMIT 1",
                 (run["runnerTaskId"],)).fetchone()
+            if not row:
+                return self._mark_if_runner_gone(run)
+            row = dict(row)
+            if row["status"] in ("queued", "running"):
+                liveness = self._runner_liveness(run)
+                if liveness.get("state") == "exited":
+                    # Re-read before changing state: the runner may have
+                    # committed its terminal evidence immediately before exit.
+                    fresh = conn.execute(
+                        "SELECT * FROM runs WHERE id=?", (row["id"],)).fetchone()
+                    if fresh:
+                        fresh = dict(fresh)
+                        if fresh["status"] in ("queued", "running"):
+                            agentdb.set_run_status(
+                                conn, fresh["id"], "failed",
+                                fail_reason="orphaned",
+                                blocked_note=(
+                                    "runner exited before recording a terminal status"))
+                            agentdb.add_event(
+                                conn, "run", "", "run", fresh["id"],
+                                {"status": "failed",
+                                 "fail_reason": "orphaned",
+                                 "source": "code_workspace_reconcile",
+                                 "proof": liveness.get("proof") or ""})
+                            fresh = agentdb.get_run(conn, fresh["id"]) or fresh
+                        row = fresh
         finally:
             conn.close()
-        if not row:
-            return self._mark_if_runner_gone(run)
         changed = False
         folder_mode = (
             run.get("projectMode") == "folder" or
@@ -1792,15 +2194,12 @@ class CodeWorkspaceStore:
     def _mark_if_runner_gone(self, run):
         if run.get("status") not in ("starting", "queued", "running"):
             return False
-        pid = int(run.get("pid") or 0)
-        if pid:
-            try:
-                os.kill(pid, 0)
-            except OSError:
-                run["status"] = "failed"
-                run["failReason"] = "runner_exited_without_run"
-                run["endedAt"] = _now()
-                return True
+        liveness = self._runner_liveness(run)
+        if liveness.get("state") == "exited":
+            run["status"] = "failed"
+            run["failReason"] = "runner_exited_without_run"
+            run["endedAt"] = _now()
+            return True
         return False
 
     # -------------------------------------------------- worktree lifecycle
@@ -1905,7 +2304,9 @@ class CodeWorkspaceStore:
         already_released = bool(
             run.get("worktreeReleasedAt") or
             run.get("worktreeState") == "released")
-        process_alive, process_proof = self._pid_alive(run.get("pid"))
+        process_liveness = self._runner_liveness(run)
+        process_alive = bool(process_liveness.get("alive"))
+        process_proof = process_liveness.get("proof") or "pid_unknown"
         if active_state not in ("starting", "queued", "running"):
             process_alive = False
             process_proof = "runner_terminal"
@@ -2033,7 +2434,7 @@ class CodeWorkspaceStore:
         if process_alive:
             retain("process_alive", process_proof)
         if (active_state in ("starting", "queued", "running") and
-                process_proof not in ("pid_gone", "runner_terminal")):
+                process_liveness.get("state") != "exited"):
             retain("active_run", process_proof or active_state)
 
         if project_mode == "folder":
@@ -2808,6 +3209,8 @@ class CodeWorkspaceStore:
             "readinessEndedAt": run.get("readinessEndedAt") or "",
             "failedStage": run.get("failedStage") or "",
             "pid": int(run.get("pid") or 0),
+            "pidIdentity": run.get("pidStart") or "",
+            "pidGroup": int(run.get("pidPgid") or 0),
             "createdAt": run.get("createdAt") or "",
             "startedAt": run.get("startedAt") or "",
             "endedAt": run.get("endedAt") or "",
@@ -2842,6 +3245,15 @@ class CodeWorkspaceStore:
 
     def find_by_runner_run(self, runner_run_id):
         with self.lock:
+            changed = False
+            for run in self.data["runs"]:
+                if run.get("status") in ("starting", "queued", "running"):
+                    try:
+                        changed = self._reconcile(run) or changed
+                    except Exception:
+                        pass
+            if changed:
+                self._save()
             for run in self.data["runs"]:
                 if run.get("runnerRunId") == runner_run_id:
                     return self._public_run(run)
