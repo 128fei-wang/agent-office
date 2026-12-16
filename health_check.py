@@ -1083,6 +1083,10 @@ def _validate_orchestration(raw, code_data):
             value = _text(row.get(key), 80)
             if not value:
                 continue
+            # Coordinator-thread handoffs are synthesized by bridge.py with
+            # this sentinel task id; they intentionally have no task row.
+            if key == "taskId" and value == "coordinator-thread":
+                continue
             if value not in target_map:
                 ref_issues.append(
                     "handoff[%s].%s 指向不存在对象：%s" % (
@@ -2066,6 +2070,7 @@ def _validate_providers(provider_info):
     warnings = []
     safe_providers = []
     placeholder_count = 0
+    usable_key_count = 0
     for provider_id, cfg in entries.items():
         try:
             provider_id = str(provider_id)
@@ -2089,7 +2094,10 @@ def _validate_providers(provider_info):
             if not isinstance(base_url, str):
                 issues.append(
                     "provider[%s].baseUrl 必须是字符串" % provider_id[:80])
-            else:
+            elif base_url.strip():
+                # An empty baseUrl is valid: bridge.py falls back to the
+                # built-in provider catalog or environment endpoint at call
+                # time (see provider_settings()).
                 try:
                     parsed = urlsplit(base_url.strip())
                     has_userinfo = bool(parsed.username or parsed.password)
@@ -2120,32 +2128,39 @@ def _validate_providers(provider_info):
                 issues.append(
                     "provider[%s].apiKey 必须是字符串" % provider_id[:80])
             elif not api_key.strip() or _is_placeholder_secret(api_key):
+                # Default catalogs legitimately ship empty/placeholder keys
+                # for unused providers; only flag when no provider has a
+                # usable key at all.
                 placeholder_count += 1
-                warnings.append(
-                    "provider[%s] 的 apiKey 为空或明显占位（未输出值）" %
-                    provider_id[:80])
+            else:
+                usable_key_count += 1
         safe_providers.append({
             "id": _text(provider_id, 80),
             "name": _text(display_name, 120),
             "baseUrl": safe_base,
         })
+    if entries and usable_key_count == 0:
+        warnings.append(
+            "没有配置可用 apiKey 的 provider（空/占位 key 共 %d 个，未输出值）" %
+            placeholder_count)
     if issues:
         structure_status = "error"
         structure_summary = "%d 个 provider 配置结构问题" % len(issues)
     elif warnings:
         structure_status = "warn"
         structure_summary = (
-            "%d 个 provider；%d 个空/占位 key 或 URL 脱敏提示" % (
-                len(entries), len(warnings)))
+            "%d 个 provider；%d 条提示" % (len(entries), len(warnings)))
     else:
         structure_status = "ok"
-        structure_summary = "%d 个 provider 配置结构合法（key 值未输出）" % len(
-            entries)
+        structure_summary = (
+            "%d 个 provider 配置结构合法（可用 key %d 个，未输出值）" % (
+                len(entries), usable_key_count))
     structure_details = {
         "count": len(entries),
         "providers": sorted(
             safe_providers, key=lambda item: item["id"])[:100],
         "placeholderKeyCount": placeholder_count,
+        "usableKeyCount": usable_key_count,
     }
     if issues:
         structure_details["issues"] = _limit_issues(issues)
