@@ -367,7 +367,10 @@ describe('PrWatchPanel', () => {
     ['duplicate', '重复状态，未重复通知'],
     ['no_action', '无需处理'],
     ['watch_paused', '看护已暂停'],
-    ['run_paused', '协调者未运行']
+    ['run_paused', '协调者未运行'],
+    ['run_not_coordinator', '当前 Run 没有协调者，未发送提醒'],
+    ['run_missing', '关联的 Run 不存在'],
+    ['run_removed', '关联的 Run 已归档/移除']
   ])('持久最近动作未通知时映射原因 %s', async (reason, expected) => {
     vi.mocked(api.listPrWatches).mockResolvedValue({
       watches: [
@@ -388,7 +391,10 @@ describe('PrWatchPanel', () => {
     ['duplicate', '重复状态，未重复通知'],
     ['no_action', '无需处理'],
     ['watch_paused', '看护已暂停'],
-    ['run_paused', '协调者未运行']
+    ['run_paused', '协调者未运行'],
+    ['run_not_coordinator', '当前 Run 没有协调者，未发送提醒'],
+    ['run_missing', '关联的 Run 不存在'],
+    ['run_removed', '关联的 Run 已归档/移除']
   ])('立即检查未触发通知时映射原因 %s', async (reason, expected) => {
     const current = makeWatch();
     vi.mocked(api.listPrWatches).mockResolvedValue({ watches: [current] });
