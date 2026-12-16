@@ -584,6 +584,17 @@ def _run_defaults():
         "coordinatorModelApplied": False, "coordinatorEffortApplied": False,
         "coordinatorToken": "", "coordinatorStatus": "idle",
         "coordinatorError": "", "coordinatorTurns": 0,
+        "coordinatorSessionId": "",
+        "coordinatorSessionStartedAt": "",
+        "coordinatorSessionEndedAt": "",
+        "coordinatorSessionReason": "",
+        "coordinatorSessionMessageId": "",
+        "coordinatorSessionRequestId": "",
+        "coordinatorSessionStatus": "",
+        "coordinatorSessionExitCode": None,
+        "coordinatorSessionTimedOut": False,
+        "coordinatorSessionActive": False,
+        "coordinatorSessionLogCursor": 0,
         "coordinatorPending": "", "coordinatorEvents": [],
         "coordinatorRequests": {}, "messageQueue": [], "messageQueueSeq": 0,
         "agentCmd": "", "raceCmd": "", "agentName": "worker",
@@ -1060,6 +1071,17 @@ class OrchestrationStore:
                 "coordinatorStatus": "idle",
                 "coordinatorError": "",
                 "coordinatorTurns": 0,
+                "coordinatorSessionId": "",
+                "coordinatorSessionStartedAt": "",
+                "coordinatorSessionEndedAt": "",
+                "coordinatorSessionReason": "",
+                "coordinatorSessionMessageId": "",
+                "coordinatorSessionRequestId": "",
+                "coordinatorSessionStatus": "",
+                "coordinatorSessionExitCode": None,
+                "coordinatorSessionTimedOut": False,
+                "coordinatorSessionActive": False,
+                "coordinatorSessionLogCursor": 0,
                 "coordinatorPending": "",
                 "coordinatorEvents": [],
                 "coordinatorRequests": {},
@@ -4710,14 +4732,51 @@ class OrchestrationStore:
 
     def set_coordinator(self, run_id, **fields):
         allowed = {"coordinatorStatus", "coordinatorError", "coordinatorTurns",
-                   "coordinatorPending", "coordinatorEvents", "auto", "status"}
+                   "coordinatorPending", "coordinatorEvents", "auto", "status",
+                   "coordinatorSessionId", "coordinatorSessionStartedAt",
+                   "coordinatorSessionEndedAt", "coordinatorSessionReason",
+                   "coordinatorSessionMessageId",
+                   "coordinatorSessionRequestId",
+                   "coordinatorSessionStatus",
+                   "coordinatorSessionExitCode",
+                   "coordinatorSessionTimedOut",
+                   "coordinatorSessionActive",
+                   "coordinatorSessionLogCursor"}
         with self.lock:
             run = self._run(run_id)
             if not run:
                 raise OrchestrationError("run not found", "not_found", 404)
             for key, value in fields.items():
-                if key in allowed:
-                    run[key] = value
+                if key not in allowed:
+                    continue
+                if key == "coordinatorSessionId":
+                    value = _text(value, 120)
+                elif key in ("coordinatorSessionStartedAt",
+                             "coordinatorSessionEndedAt"):
+                    value = _text(value, 80)
+                elif key == "coordinatorSessionReason":
+                    value = _text(value, 160)
+                elif key == "coordinatorSessionMessageId":
+                    value = _text(value, 120)
+                elif key == "coordinatorSessionRequestId":
+                    value = _text(value, 256)
+                elif key == "coordinatorSessionStatus":
+                    value = _text(value, 40)
+                elif key == "coordinatorSessionExitCode":
+                    if (isinstance(value, bool) or
+                            (value is not None and
+                             not isinstance(value, int))):
+                        value = None
+                elif key == "coordinatorSessionTimedOut":
+                    value = bool(value)
+                elif key == "coordinatorSessionActive":
+                    value = bool(value)
+                elif key == "coordinatorSessionLogCursor":
+                    try:
+                        value = max(0, int(value or 0))
+                    except (TypeError, ValueError):
+                        value = 0
+                run[key] = value
             run["updatedAt"] = _now()
             self._save()
             return self.public_run(run)
