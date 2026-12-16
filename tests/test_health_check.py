@@ -564,6 +564,81 @@ class HealthCheckTest(unittest.TestCase):
         self.assertEqual(structure["details"]["count"], 1)
         self.assertNotIn(FAKE_PROVIDER_SECRET, json.dumps(report))
 
+    def test_coordinator_thread_handoff_sentinel_is_not_a_broken_reference(self):
+        _write_json(self.state / "orchestration.json", {
+            "version": 1,
+            "runs": [
+                {"id": "run-1", "status": "ready",
+                 "createdAt": "2026-12-16T00:00:00Z"},
+            ],
+            "tasks": [], "dispatches": [], "messages": [], "gates": [],
+            "handoffs": [
+                {"id": "handoff-c", "runId": "run-1",
+                 "taskId": "coordinator-thread",
+                 "sourceDispatchId": ""},
+            ],
+            "coordinatorBindings": {},
+            "next": 1,
+        })
+        report = health_check.collect_report(self.state, home=self.home)
+        references = _find_check(
+            report, "data", "data.orchestration.references")
+        self.assertEqual(references["status"], "ok")
+        self.assertEqual(report["overall"], "ok")
+
+    def test_provider_empty_base_url_defaults_and_placeholder_key_policy(self):
+        providers = self.state / "providers.json"
+        _write_json(providers, {
+            "providers": {
+                "deepseek": {
+                    "name": "DeepSeek Test",
+                    "apiKey": FAKE_PROVIDER_SECRET,
+                    "baseUrl": "",
+                },
+                "unused": {
+                    "name": "Unused",
+                    "apiKey": "",
+                    "baseUrl": "   ",
+                },
+            },
+        })
+        providers.chmod(0o600)
+        report = health_check.collect_report(self.state, home=self.home)
+        structure = _find_check(
+            report, "sources", "sources.providers.structure")
+        self.assertEqual(structure["status"], "ok")
+        self.assertEqual(structure["details"]["count"], 2)
+        self.assertEqual(structure["details"]["usableKeyCount"], 1)
+        self.assertEqual(structure["details"]["placeholderKeyCount"], 1)
+        self.assertEqual(report["overall"], "ok")
+        self.assertNotIn(FAKE_PROVIDER_SECRET, json.dumps(report))
+
+        _write_json(providers, {
+            "providers": {
+                "unused": {"apiKey": "", "baseUrl": ""},
+            },
+        })
+        providers.chmod(0o600)
+        report = health_check.collect_report(self.state, home=self.home)
+        structure = _find_check(
+            report, "sources", "sources.providers.structure")
+        self.assertEqual(structure["status"], "warn")
+        self.assertIn(
+            "没有配置可用 apiKey",
+            " ".join(structure["details"].get("warnings") or []))
+
+        _write_json(providers, {
+            "providers": {
+                "bad": {"apiKey": "key", "baseUrl": "ftp://example.test/v1"},
+            },
+        })
+        providers.chmod(0o600)
+        report = health_check.collect_report(self.state, home=self.home)
+        structure = _find_check(
+            report, "sources", "sources.providers.structure")
+        self.assertEqual(structure["status"], "error")
+        self.assertIn("baseUrl", json.dumps(structure))
+
     def test_secret_leak_in_state_log_is_reported_without_value(self):
         providers = self.state / "providers.json"
         _write_json(providers, {
