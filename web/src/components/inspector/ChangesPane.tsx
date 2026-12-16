@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client';
-import type { CommitEntry, DiffResponse, ReviewComment, Worker } from '../../api/types';
+import type {
+  CodeRunDetail,
+  CommitEntry,
+  DiffResponse,
+  ReviewComment,
+  Worker
+} from '../../api/types';
 import { createRequestId, errorMessage } from '../../utils/format';
+import { CodeRunActions } from '../review/CodeRunActions';
 import { DiffViewer, type DiffSelection } from '../review/DiffViewer';
 import { PushConfirm } from '../review/PushConfirm';
 import { ReviewComments } from '../review/ReviewComments';
@@ -97,6 +104,7 @@ export function ChangesPane({ codeRunId, orchestrationRunId, worker }: ChangesPa
   const [submitError, setSubmitError] = useState('');
   const [submitNotice, setSubmitNotice] = useState('');
   const [pushOpen, setPushOpen] = useState(false);
+  const [runRefreshKey, setRunRefreshKey] = useState(0);
 
   const aliveRef = useRef(true);
   const diffTokenRef = useRef(0);
@@ -192,6 +200,18 @@ export function ChangesPane({ codeRunId, orchestrationRunId, worker }: ChangesPa
       void loadCommits();
     }
   }, [loadCommits, scope]);
+
+  const handleRunChanged = useCallback(
+    (_run?: CodeRunDetail): void => {
+      setDiffReloadKey((value) => value + 1);
+      if (commitsRequestedRef.current) void loadCommits();
+    },
+    [loadCommits]
+  );
+
+  const handlePushed = useCallback((): void => {
+    setRunRefreshKey((value) => value + 1);
+  }, []);
 
   const activeScope = scope === 'commits' ? 'commit' : scope;
   const shouldFetchDiff = activeScope !== 'commit' || selectedCommit.length > 0;
@@ -490,6 +510,15 @@ export function ChangesPane({ codeRunId, orchestrationRunId, worker }: ChangesPa
         ) : null}
       </div>
 
+      {codeRunId ? (
+        <CodeRunActions
+          codeRunId={codeRunId}
+          refreshKey={runRefreshKey}
+          onChanged={handleRunChanged}
+          onOpenPush={() => setPushOpen(true)}
+        />
+      ) : null}
+
       {commitListVisible ? (
         <div className="ao-commits" data-testid="commit-list">
           {commitsLoading ? (
@@ -590,6 +619,7 @@ export function ChangesPane({ codeRunId, orchestrationRunId, worker }: ChangesPa
         codeRunId={codeRunId}
         branch={worker.branch || ''}
         onClose={closePush}
+        onPushed={handlePushed}
       />
     </div>
   );

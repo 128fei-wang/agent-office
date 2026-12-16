@@ -730,3 +730,311 @@
     grid-template-columns: 56px minmax(0, 1fr);
   }
 }
+
+.ao-run-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-2);
+  min-width: 0;
+  padding: var(--ao-space-2) var(--ao-space-3);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface-muted);
+}
+
+.ao-run-actions__status-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--ao-space-2);
+  min-width: 0;
+}
+
+.ao-run-actions__status {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: var(--ao-space-2);
+  min-width: 0;
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ao-run-actions__hint,
+.ao-run-actions__refreshing {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ao-run-actions__refreshing {
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+}
+
+.ao-run-actions .ao-inline-alert {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  margin: 0;
+}
+
+.ao-run-actions__controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ao-space-2);
+  min-width: 0;
+}
+
+.ao-run-actions__pr-link {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-1);
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ao-accent);
+  font-size: var(--ao-text-sm);
+  text-decoration: none;
+}
+
+.ao-run-actions__pr-link:hover span {
+  text-decoration: underline;
+}
+
+.ao-run-actions__pr-link code {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ao-run-actions__invalid-link {
+  min-width: 0;
+  color: var(--ao-warning);
+  font-size: var(--ao-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ao-modal-dialog.ao-run-modal,
+.ao-modal-dialog.ao-pr-modal {
+  max-height: calc(100dvh - 32px);
+  padding: var(--ao-space-5);
+  gap: var(--ao-space-4);
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.ao-run-modal__head,
+.ao-pr-modal__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--ao-space-3);
+  min-width: 0;
+}
+
+.ao-run-modal__head strong,
+.ao-pr-modal__head strong {
+  color: var(--ao-text);
+  font-size: var(--ao-text-lg);
+}
+
+.ao-pr-modal__head > div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-1);
+  min-width: 0;
+}
+
+.ao-pr-modal__head span {
+  color: var(--ao-muted);
+  font-size: var(--ao-text-sm);
+  line-height: 1.45;
+}
+
+.ao-run-modal__copy {
+  margin: 0;
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-base);
+  line-height: 1.55;
+}
+
+.ao-run-modal__target {
+  display: grid;
+  gap: var(--ao-space-2);
+  margin: 0;
+  padding: var(--ao-space-3);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface-muted);
+}
+
+.ao-run-modal__target > div {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: var(--ao-space-2);
+}
+
+.ao-run-modal__target dt {
+  color: var(--ao-muted);
+  font-size: var(--ao-text-sm);
+}
+
+.ao-run-modal__target dd {
+  min-width: 0;
+  margin: 0;
+}
+
+.ao-run-modal__target code {
+  display: block;
+  color: var(--ao-text);
+  font-size: var(--ao-text-sm);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.ao-run-modal .ao-inline-alert,
+.ao-pr-form .ao-inline-alert {
+  margin: 0;
+}
+
+.ao-run-modal__success {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-1);
+  padding: var(--ao-space-3);
+  border: 1px solid var(--ao-success);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-success-soft);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ao-run-modal__success strong {
+  color: var(--ao-success);
+}
+
+.ao-run-modal__success code {
+  color: var(--ao-text);
+  font-family: var(--ao-font-mono);
+}
+
+.ao-run-modal__actions,
+.ao-pr-modal__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--ao-space-2);
+}
+
+.ao-pr-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-3);
+  min-width: 0;
+}
+
+.ao-pr-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-1);
+  min-width: 0;
+}
+
+.ao-pr-field label {
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-sm);
+  font-weight: 600;
+}
+
+.ao-pr-field input,
+.ao-pr-field textarea {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--ao-space-2);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  color: var(--ao-text);
+  font-family: inherit;
+  font-size: var(--ao-text-base);
+}
+
+.ao-pr-field textarea {
+  min-height: 112px;
+  resize: vertical;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ao-pr-field input:focus-visible,
+.ao-pr-field textarea:focus-visible {
+  border-color: var(--ao-accent);
+  outline: none;
+  box-shadow: var(--ao-focus-ring);
+}
+
+.ao-pr-field input:disabled,
+.ao-pr-field textarea:disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.ao-pr-field__hint {
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+  overflow-wrap: anywhere;
+}
+
+.ao-pr-result {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-1);
+  min-width: 0;
+  padding: var(--ao-space-3);
+  border: 1px solid var(--ao-success);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-success-soft);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ao-pr-result strong {
+  color: var(--ao-success);
+}
+
+.ao-pr-result a {
+  min-width: 0;
+  color: var(--ao-accent);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .ao-run-actions {
+    padding: var(--ao-space-2);
+  }
+
+  .ao-modal-dialog.ao-run-modal,
+  .ao-modal-dialog.ao-pr-modal {
+    max-height: calc(100dvh - 24px);
+    padding: var(--ao-space-4);
+  }
+
+  .ao-run-modal .ao-btn,
+  .ao-pr-modal .ao-btn {
+    flex: 1 1 120px;
+    min-height: 44px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ao-run-actions__pr-link {
+    flex: 1 1 100%;
+  }
+}

@@ -301,5 +301,20 @@ export const api = {
     request<{ ok?: boolean; projectId?: string; setups?: Array<Record<string, unknown>> }>(
       `/projects/${encodeURIComponent(projectId)}/setups`,
       { timeoutMs: 12000 }
-    )
+    ),
+  getCodeRunDetail: (codeRunId: string) =>
+    request<{ run: import('./types').CodeRunDetail }>(
+      `/code/runs/${encodeURIComponent(codeRunId)}`
+    ),
+  commitRun: (codeRunId: string) =>
+    request<import('./types').CommitRunResult>(
+      `/code/runs/${encodeURIComponent(codeRunId)}/commit`,
+      { method: 'POST', body: {}, timeoutMs: 60000 }
+    ),
+  createPr: (codeRunId: string, payload: import('./types').CreatePrPayload) =>
+    request<import('./types').CreatePrResult>(`/code/runs/${encodeURIComponent(codeRunId)}/pr`, {
+      method: 'POST',
+      body: payload,
+      timeoutMs: 120000
+    })
 };

@@ -225,9 +225,28 @@ async function stopChild(child) {
 function installBridgeMocks() {
   const state = {
     pushCalls: 0,
+    commitCalls: 0,
+    prCalls: 0,
     comments: [],
     diffCalls: [],
-    commentPosts: []
+    commentPosts: [],
+    codeRun: {
+      id: 'cr-e2e',
+      branch: worker.branch,
+      status: 'waiting_approval',
+      prompt: '实现审阅提交与 PR 闭环',
+      baseBranch: 'dev',
+      projectMode: 'git',
+      worktreeMode: 'new-top-level',
+      worktreeState: 'present',
+      committedAt: '',
+      pushedAt: '',
+      pushConfirmedAt: '',
+      pushedRemote: '',
+      pushedBranch: '',
+      mergeCommit: '',
+      prUrl: ''
+    }
   };
   const corsHeaders = {
     'access-control-allow-origin': '*',
@@ -347,15 +366,7 @@ function installBridgeMocks() {
       return;
     }
     if (pathname === '/code/runs/cr-e2e' && method === 'GET') {
-      await fulfillJson(route, {
-        run: {
-          id: 'cr-e2e',
-          branch: worker.branch,
-          status: 'waiting_approval',
-          pushedRemote: '',
-          pushedBranch: ''
-        }
-      });
+      await fulfillJson(route, { run: state.codeRun });
       return;
     }
     if (pathname === '/code/runs/cr-e2e/files' && method === 'GET') {
@@ -507,16 +518,74 @@ function installBridgeMocks() {
         );
         return;
       }
+      await new Promise((resolve) => setTimeout(resolve, 240));
+      const pushedAt = '2026-12-16T02:03:04Z';
+      state.codeRun = {
+        ...state.codeRun,
+        pushedAt,
+        pushConfirmedAt: pushedAt,
+        pushedRemote: 'origin',
+        pushedBranch: worker.branch
+      };
       await fulfillJson(route, {
         ok: true,
-        run: {
-          id: 'cr-e2e',
-          pushedRemote: 'origin',
-          pushedBranch: worker.branch,
-          pushConfirmedAt: '2026-12-16T02:03:04Z',
-          pushedAt: '2026-12-16T02:03:04Z'
-        },
+        run: state.codeRun,
         output: 'Everything up-to-date'
+      });
+      return;
+    }
+    if (pathname === '/code/runs/cr-e2e/commit' && method === 'POST') {
+      state.commitCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 240));
+      if (state.commitCalls === 1) {
+        await fulfillJson(
+          route,
+          {
+            error: 'worktree is not frozen',
+            code: 'worktree_not_frozen'
+          },
+          409
+        );
+        return;
+      }
+      const mergeCommit = 'fedcba9876543210fedcba9876543210fedcba98';
+      state.codeRun = {
+        ...state.codeRun,
+        status: 'done',
+        committedAt: '2026-12-16T02:01:00Z',
+        mergeCommit
+      };
+      await fulfillJson(route, {
+        ok: true,
+        run: state.codeRun,
+        mergeCommit
+      });
+      return;
+    }
+    if (pathname === '/code/runs/cr-e2e/pr' && method === 'POST') {
+      state.prCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 240));
+      if (state.prCalls === 1) {
+        await fulfillJson(
+          route,
+          {
+            error: 'GitHub CLI (gh) is not installed',
+            code: 'gh_missing'
+          },
+          409
+        );
+        return;
+      }
+      const url = 'https://github.com/acme/office/pull/42';
+      state.codeRun = {
+        ...state.codeRun,
+        prUrl: url
+      };
+      await fulfillJson(route, {
+        ok: true,
+        run: state.codeRun,
+        url,
+        output: url
       });
       return;
     }
@@ -589,6 +658,8 @@ async function runChecks(page, baseUrl, state, artifactDir) {
 
   const desktopScreenshot = path.join(artifactDir, 'desktop-1440.png');
   const mobileScreenshot = path.join(artifactDir, 'mobile-390.png');
+  const createPrScreenshot = path.join(artifactDir, 'create-pr-success.png');
+  const mobileCreatePrScreenshot = path.join(artifactDir, 'create-pr-mobile-390.png');
 
   await check('Inspector 文件树与预览', async () => {
     const inspector = page.getByTestId('inspector');
@@ -638,6 +709,175 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     assert.equal(posted?.side, 'new');
     assert.equal(posted?.dispatchId, 'dispatch-e2e');
     assert.equal(posted?.target, 'dispatch-e2e');
+  });
+
+  await check('CodeRunActions 提交 / Push / 创建 PR 四态闭环', async () => {
+    const inspector = page.getByTestId('inspector');
+    const changes = inspector.getByTestId('changes-pane');
+    const status = changes.getByTestId('code-run-status');
+    await status.waitFor({ state: 'visible', timeout: 10_000 });
+    assert.match((await status.textContent()) || '', /等待审批/);
+    assert.match((await status.textContent()) || '', /待审核提交/);
+
+    const commitButton = changes.getByTestId('code-run-commit');
+    await commitButton.waitFor({ state: 'visible', timeout: 5000 });
+    await commitButton.click();
+    let commitModal = page.getByTestId('code-run-commit-modal');
+    await commitModal.waitFor({ state: 'visible', timeout: 5000 });
+    const commitCallsBeforeCancel = state.commitCalls;
+    await commitModal.getByTestId('code-run-commit-cancel').click();
+    await commitModal.waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(state.commitCalls, commitCallsBeforeCancel);
+
+    await commitButton.click();
+    commitModal = page.getByTestId('code-run-commit-modal');
+    const firstCommitResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.request().method() === 'POST' && url.pathname === '/code/runs/cr-e2e/commit';
+    });
+    await commitModal.getByTestId('code-run-commit-confirm').click();
+    const commitBusy = commitModal.getByRole('button', { name: '提交中…', exact: true });
+    await commitBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await commitBusy.isDisabled(), true, '提交处理中按钮未禁用');
+    assert.equal(await commitBusy.getAttribute('aria-busy'), 'true');
+    assert.equal(await commitModal.getByTestId('code-run-commit-cancel').isDisabled(), true);
+    assert.equal((await firstCommitResponse).status(), 409);
+
+    const commitError = commitModal.getByTestId('code-run-action-error');
+    await commitError.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await commitError.textContent()) || '', /工作区尚未冻结/);
+    assert.match((await commitError.textContent()) || '', /worktree_not_frozen/);
+    const retryCommit = commitModal.getByTestId('code-run-commit-confirm');
+    assert.equal(await retryCommit.isDisabled(), false, '提交失败后未恢复重试');
+    assert.match((await retryCommit.textContent()) || '', /确认提交/);
+
+    const secondCommitResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.request().method() === 'POST' && url.pathname === '/code/runs/cr-e2e/commit';
+    });
+    await retryCommit.click();
+    await commitModal
+      .getByRole('button', { name: '提交中…', exact: true })
+      .waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal((await secondCommitResponse).status(), 200);
+    const commitResult = commitModal.getByTestId('code-run-commit-result');
+    await commitResult.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await commitResult.textContent()) || '', /提交成功/);
+    assert.match((await commitResult.textContent()) || '', /fedcba9/);
+    await commitModal.getByTestId('code-run-commit-cancel').click();
+    await commitModal.waitFor({ state: 'hidden', timeout: 5000 });
+
+    const codeRunPush = changes.getByTestId('code-run-push');
+    await codeRunPush.waitFor({ state: 'visible', timeout: 5000 });
+    await codeRunPush.click();
+    const pushModal = page.getByTestId('push-confirm');
+    await pushModal.waitFor({ state: 'visible', timeout: 5000 });
+    const pushResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.request().method() === 'POST' && url.pathname === '/code/runs/cr-e2e/push';
+    });
+    await pushModal.getByTestId('confirm-push').click();
+    const pushBusy = pushModal.getByRole('button', { name: '推送中…', exact: true });
+    await pushBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await pushBusy.isDisabled(), true, 'Push 处理中按钮未禁用');
+    assert.equal((await pushResponse).status(), 200);
+    await pushModal.getByTestId('push-success').waitFor({ state: 'visible', timeout: 5000 });
+    await pushModal.getByRole('button', { name: '取消', exact: true }).click();
+    await pushModal.waitFor({ state: 'hidden', timeout: 5000 });
+
+    const openPr = changes.getByTestId('code-run-open-pr');
+    await openPr.waitFor({ state: 'visible', timeout: 5000 });
+    await openPr.click();
+    const prModal = page.getByTestId('create-pr-modal');
+    await prModal.waitFor({ state: 'visible', timeout: 5000 });
+    const titleInput = prModal.getByTestId('pr-title-input');
+    const bodyInput = prModal.getByTestId('pr-body-input');
+    const baseInput = prModal.getByTestId('pr-base-input');
+    assert.match(await titleInput.inputValue(), /实现审阅提交与 PR 闭环/);
+    assert.match(await bodyInput.inputValue(), /Run: `cr-e2e`/);
+    const prCallsBeforeValidation = state.prCalls;
+    await titleInput.fill('');
+    await prModal.getByTestId('pr-submit').click();
+    const validationError = prModal.getByTestId('pr-error');
+    await validationError.waitFor({ state: 'visible', timeout: 2000 });
+    assert.match((await validationError.textContent()) || '', /PR 标题不能为空/);
+    assert.equal(state.prCalls, prCallsBeforeValidation);
+
+    await titleInput.fill('E2E 审阅闭环 PR');
+    await bodyInput.fill('通过真实浏览器创建 PR');
+    await baseInput.fill('main');
+    await prModal.getByTestId('pr-draft-checkbox').check();
+    const firstPrResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.request().method() === 'POST' && url.pathname === '/code/runs/cr-e2e/pr';
+    });
+    await prModal.getByTestId('pr-submit').click();
+    const prBusy = prModal.getByRole('button', { name: '创建中…', exact: true });
+    await prBusy.waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal(await prBusy.isDisabled(), true, '创建 PR 处理中按钮未禁用');
+    assert.equal(await prBusy.getAttribute('aria-busy'), 'true');
+    assert.equal((await firstPrResponse).status(), 409);
+    const prError = prModal.getByTestId('pr-error');
+    await prError.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await prError.textContent()) || '', /未检测到 GitHub CLI/);
+    assert.equal(await titleInput.inputValue(), 'E2E 审阅闭环 PR');
+    assert.equal(await bodyInput.inputValue(), '通过真实浏览器创建 PR');
+    assert.equal(await baseInput.inputValue(), 'main');
+    assert.equal(await prModal.getByTestId('pr-draft-checkbox').isChecked(), true);
+    assert.equal(await prModal.getByTestId('pr-submit').isDisabled(), false);
+
+    const secondPrResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.request().method() === 'POST' && url.pathname === '/code/runs/cr-e2e/pr';
+    });
+    await prModal.getByTestId('pr-submit').click();
+    await prModal
+      .getByRole('button', { name: '创建中…', exact: true })
+      .waitFor({ state: 'visible', timeout: 2000 });
+    assert.equal((await secondPrResponse).status(), 200);
+    const prSuccess = prModal.getByTestId('pr-success');
+    await prSuccess.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await prSuccess.textContent()) || '', /PR 已创建/);
+    const resultLink = prModal.getByTestId('pr-result-link');
+    assert.equal(await resultLink.getAttribute('href'), 'https://github.com/acme/office/pull/42');
+    assert.equal(await resultLink.getAttribute('target'), '_blank');
+    assert.equal(await resultLink.getAttribute('rel'), 'noopener noreferrer');
+    await page.screenshot({ path: createPrScreenshot, fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(async () => {
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+      await new Promise((resolve) => globalThis.requestAnimationFrame(() => resolve(undefined)));
+    });
+    const prModalMetrics = await prModal.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        viewportWidth: globalThis.window.innerWidth,
+        left: rect.left,
+        right: rect.right,
+        clientWidth: element.clientWidth,
+        scrollWidth: element.scrollWidth
+      };
+    });
+    assert.ok(
+      prModalMetrics.left >= 0 && prModalMetrics.right <= prModalMetrics.viewportWidth + 1,
+      `390px PR 弹窗超出视口：${JSON.stringify(prModalMetrics)}`
+    );
+    assert.ok(
+      prModalMetrics.scrollWidth <= prModalMetrics.clientWidth + 1,
+      `390px PR 弹窗内部横向溢出：${JSON.stringify(prModalMetrics)}`
+    );
+    await page.screenshot({ path: mobileCreatePrScreenshot, fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await prModal.getByTestId('pr-cancel').click();
+    await prModal.waitFor({ state: 'hidden', timeout: 5000 });
+
+    const prLink = changes.getByTestId('code-run-pr-link');
+    await prLink.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await prLink.getAttribute('href'), 'https://github.com/acme/office/pull/42');
+    assert.match((await prLink.textContent()) || '', /在 GitHub 查看 PR/);
+    assert.equal(await changes.getByTestId('code-run-open-pr').count(), 0);
+    assert.equal(state.commitCalls, 2);
+    assert.equal(state.prCalls, 2);
   });
 
   await check('Push 取消不发请求，确认才发送 confirm:true', async () => {
@@ -711,11 +951,26 @@ async function runChecks(page, baseUrl, state, artifactDir) {
   await page.screenshot({ path: mobileScreenshot, fullPage: true });
 
   await check('控制台无未捕获错误', async () => {
+    const expectedConflict =
+      'Failed to load resource: the server responded with a status of 409 (Conflict)';
+    const conflictErrors = consoleErrors.filter((text) => text === expectedConflict);
+    const unexpectedErrors = consoleErrors.filter((text) => text !== expectedConflict);
     assert.deepEqual(pageErrors, [], `pageerror: ${pageErrors.join(' | ')}`);
-    assert.deepEqual(consoleErrors, [], `console.error: ${consoleErrors.join(' | ')}`);
+    assert.equal(
+      conflictErrors.length,
+      2,
+      `预期 2 条提交/PR 失败 409 控制台提示，实际 ${conflictErrors.length} 条`
+    );
+    assert.deepEqual(unexpectedErrors, [], `console.error: ${unexpectedErrors.join(' | ')}`);
   });
 
-  return { failures, desktopScreenshot, mobileScreenshot };
+  return {
+    failures,
+    desktopScreenshot,
+    mobileScreenshot,
+    createPrScreenshot,
+    mobileCreatePrScreenshot
+  };
 }
 
 async function main() {
@@ -759,6 +1014,8 @@ async function main() {
     );
     globalThis.console.log(`桌面截图：${result.desktopScreenshot}`);
     globalThis.console.log(`移动截图：${result.mobileScreenshot}`);
+    globalThis.console.log(`创建 PR 截图：${result.createPrScreenshot}`);
+    globalThis.console.log(`移动创建 PR 截图：${result.mobileCreatePrScreenshot}`);
   } catch (error) {
     globalThis.console.error(
       `E2E 启动或断言失败：${error instanceof Error ? error.stack : String(error)}`
