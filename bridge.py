@@ -2630,6 +2630,35 @@ def _decorate_code_run_comments(run):
     return run
 
 
+def _multi_repo_for_code_run(run):
+    if not MULTI_REPOS or not isinstance(run, dict):
+        return None
+    if (run.get("projectMode") != "folder" and
+            run.get("worktreeMode") != "folder"):
+        return None
+    return MULTI_REPOS.find_task_folder_by_workspace(
+        run.get("workspaceId") or "")
+
+
+def _decorate_code_run_multi_repo(run):
+    if not isinstance(run, dict):
+        return run
+    folder = _multi_repo_for_code_run(run)
+    if not folder:
+        return run
+    out = dict(run)
+    out["taskFolderId"] = folder.get("id") or ""
+    out["taskFolder"] = {
+        "id": folder.get("id") or "",
+        "projectId": folder.get("projectId") or "",
+        "branch": folder.get("branch") or "",
+        "path": folder.get("path") or "",
+        "workspaceId": folder.get("workspaceId") or "",
+        "status": folder.get("status") or "",
+    }
+    return out
+
+
 def _review_line_content(run, comment):
     content = str(comment.get("lineContent") or "")
     if content:
@@ -3817,7 +3846,7 @@ ORCH_DISPATCH_PAYLOAD_KEYS = (
     "parentDispatchId", "parentWorktree", "testCommand", "expectedPaths",
     "allowedTools", "timeout", "keepOpen", "handoffId", "handoffReason",
     "newInstruction", "handoffTokenBudget", "providerSwitched",
-    "autoReleaseAt", "autoReleaseSeconds",
+    "autoReleaseAt", "autoReleaseSeconds", "autoReleasePolicy",
     "previousProviderId", "source", "from", "environment", "env", "on",
     "host", "hostId", "targetHost", "transport", "hostSetupApplied",
 )
@@ -4413,6 +4442,7 @@ def _remote_relay_start_handler(body, base_url):
         "concurrency": 4,
         "autoReleaseSeconds": body.get("autoReleaseSeconds"),
         "autoReleaseAt": body.get("autoReleaseAt") or "",
+        "autoReleasePolicy": body.get("autoReleasePolicy") or "",
         "auto": False,
     }
     try:
@@ -4423,6 +4453,7 @@ def _remote_relay_start_handler(body, base_url):
             "spec": _text(body.get("taskSpec"), 12000),
             "autoReleaseSeconds": body.get("autoReleaseSeconds"),
             "autoReleaseAt": body.get("autoReleaseAt") or "",
+            "autoReleasePolicy": body.get("autoReleasePolicy") or "",
         })
     except Exception as exc:
         return int(getattr(exc, "status", 400) or 400), {
@@ -4439,7 +4470,7 @@ def _remote_relay_start_handler(body, base_url):
             "setupCommand", "setupMode", "setupKey", "worktreeMode",
             "readinessCommand", "readinessTimeout", "testCommand",
             "expectedPaths", "allowedTools", "timeout", "keepOpen",
-            "autoReleaseAt", "autoReleaseSeconds",
+            "autoReleaseAt", "autoReleaseSeconds", "autoReleasePolicy",
             "newInstruction", "handoffId", "handoffReason",
             "handoffTokenBudget", "contextSummary"):
         if key in body and body.get(key) not in (None, ""):
@@ -4686,6 +4717,7 @@ def _start_remote_orchestration_worker(private, run, task, base_url=""):
         "keepOpen": bool(private.get("keepOpen")),
         "autoReleaseAt": private.get("autoReleaseAt") or "",
         "autoReleaseSeconds": private.get("autoReleaseSeconds"),
+        "autoReleasePolicy": private.get("autoReleasePolicy") or "",
         "newInstruction": private.get("newInstruction") or "",
         "handoffId": private.get("handoffId") or "",
         "handoffReason": private.get("handoffReason") or "",
@@ -4829,6 +4861,8 @@ def _poll_remote_dispatch(dispatch, base_url=""):
         sync["autoReleaseAt"] = remote_dispatch.get("autoReleaseAt") or ""
     if "autoReleaseSeconds" in remote_dispatch:
         sync["autoReleaseSeconds"] = remote_dispatch.get("autoReleaseSeconds")
+    if "autoReleasePolicy" in remote_dispatch:
+        sync["autoReleasePolicy"] = remote_dispatch.get("autoReleasePolicy") or ""
     if "keepOpen" in remote_dispatch:
         sync["keepOpen"] = bool(remote_dispatch.get("keepOpen"))
     for key in (
@@ -5070,6 +5104,7 @@ def _start_orchestration_worker(dispatch, base_url=""):
         "keepOpen": bool(dispatch.get("keepOpen")),
         "autoReleaseAt": dispatch.get("autoReleaseAt") or "",
         "autoReleaseSeconds": dispatch.get("autoReleaseSeconds"),
+        "autoReleasePolicy": dispatch.get("autoReleasePolicy") or "safe",
         "parentRunId": parent_code_run_id or str(
             private.get("continuedFromCodeRunId") or ""),
         "env": {
@@ -5365,6 +5400,39 @@ def _path_within(child, parent):
         return False
 
 
+def _branch_resource_default(branch="", reason=""):
+    reasons = [reason] if reason else []
+    return {
+        "name": _text(branch, 200),
+        "exists": False,
+        "head": "",
+        "merged": False,
+        "pushed": False,
+        "unpushed": bool(branch),
+        "pushStatus": "unknown",
+        "remote": "",
+        "remoteTrackingRef": "",
+        "aheadOfRemote": None,
+        "inUse": False,
+        "deleteSafe": False,
+        "reclaimable": False,
+        "retainReasons": reasons,
+        "retainDetail": "",
+    }
+
+
+def _dispatch_auto_release_policy(dispatch):
+    dispatch = dispatch or {}
+    raw = dispatch.get("autoReleasePolicy")
+    if not raw:
+        return orchestration_module.DEFAULT_AUTO_RELEASE_POLICY
+    try:
+        return orchestration_module._validate_auto_release_policy(
+            raw, orchestration_module.DEFAULT_AUTO_RELEASE_POLICY)
+    except Exception:
+        return orchestration_module.DEFAULT_AUTO_RELEASE_POLICY
+
+
 def _dispatch_worktree_view(dispatch, cache=None):
     """Build the actual worktree ledger entry for one dispatch."""
     cache = cache if isinstance(cache, dict) else {}
@@ -5410,8 +5478,12 @@ def _dispatch_worktree_view(dispatch, cache=None):
         "codeRunId": code_run_id,
         "error": "",
         "sharedRefs": [],
+        "branchResource": _branch_resource_default(branch),
     }
     if remote:
+        branch_resource = _branch_resource_default(
+            branch, "remote_branch_unmanaged")
+        branch_resource["pushStatus"] = "remote"
         view.update({
             "state": "remote",
             "retainReason": "remote_worktree_unmanaged",
@@ -5420,6 +5492,7 @@ def _dispatch_worktree_view(dispatch, cache=None):
                 "worktree is managed on the paired host; local cleanup is not attempted"),
             "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "remote": True,
+            "branchResource": branch_resource,
         })
         return view
     if code_run_id and CODE_WORKSPACES:
@@ -5498,6 +5571,11 @@ def _dispatch_worktree_view(dispatch, cache=None):
             "codeRunId": code_run_id,
             "error": cached.get("error") or "",
             "sharedRefs": list(cached.get("sharedRefs") or []),
+            "branchResource": (
+                dict(cached.get("branchResource"))
+                if isinstance(cached.get("branchResource"), dict)
+                else _branch_resource_default(str(cached.get("branch") or branch))
+            ),
         })
         if view["projectMode"] == "folder":
             view["state"] = "folder"
@@ -5517,6 +5595,8 @@ def _dispatch_worktree_view(dispatch, cache=None):
             "retainReasons": ["folder_project"],
             "retainDetail": "folder projects run in place",
             "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "branchResource": _branch_resource_default(
+                "", "folder_project"),
         })
         return view
     if code_run_id and not CODE_WORKSPACES:
@@ -5616,6 +5696,41 @@ def _dispatch_resource_view(dispatch, cache=None):
     status = _text(dispatch.get("status"), 40).lower()
     terminal = status in orchestration_module.DISPATCH_TERMINAL
     released = bool(dispatch.get("releasedAt") or dispatch.get("released"))
+    cleanup_policy = _dispatch_auto_release_policy(dispatch)
+    worktree["cleanupPolicy"] = cleanup_policy
+    cleanup_eligible = bool(
+        terminal and liveness.get("state") == "exited" and
+        not released and not dispatch.get("keepOpen") and
+        not dispatch.get("abandoned") and
+        worktree.get("safeToRelease"))
+    worktree["cleanupEligible"] = cleanup_eligible
+    worktree["reclaimable"] = bool(
+        cleanup_eligible and cleanup_policy == "safe")
+    branch_resource = (
+        dict(worktree.get("branchResource"))
+        if isinstance(worktree.get("branchResource"), dict)
+        else _branch_resource_default(worktree.get("branch") or ""))
+    branch_reasons = list(branch_resource.get("retainReasons") or [])
+
+    def branch_retain(reason):
+        if reason and reason not in branch_reasons:
+            branch_reasons.append(reason)
+
+    if not terminal:
+        branch_retain("worker_active")
+    elif liveness.get("state") != "exited":
+        branch_retain("release_unknown")
+    if dispatch.get("keepOpen"):
+        branch_retain("keep_open")
+    if dispatch.get("abandoned"):
+        branch_retain("abandoned")
+    branch_resource["retainReasons"] = branch_reasons
+    branch_resource["deleteSafe"] = bool(
+        branch_resource.get("exists") and not branch_reasons)
+    branch_resource["reclaimable"] = bool(
+        terminal and liveness.get("state") == "exited" and
+        branch_resource["deleteSafe"])
+    worktree["branchResource"] = branch_resource
     state = _dispatch_resource_runtime_state(dispatch, liveness, worktree)
     helpers = []
     for child in sorted(
@@ -5685,6 +5800,11 @@ def _dispatch_resource_view(dispatch, cache=None):
         "autoReleaseAt": dispatch.get("autoReleaseAt") or "",
         "autoReleaseSeconds": seconds,
         "autoReleaseSource": dispatch.get("autoReleaseSource") or "",
+        "autoReleasePolicy": cleanup_policy,
+        "autoReleasePolicySource":
+            dispatch.get("autoReleasePolicySource") or "",
+        "reclaimable": state == "reclaimable",
+        "cleanupEligible": cleanup_eligible,
         "releaseState": dispatch.get("releaseState") or "",
         "releaseRetainReason": dispatch.get("releaseRetainReason") or "",
         "retainReason": retain_reason,
@@ -5720,6 +5840,7 @@ def _dispatch_resource_view(dispatch, cache=None):
         "remoteCodeRunId": dispatch.get("remoteCodeRunId") or "",
         "remoteStatus": dispatch.get("remoteStatus") or "",
         "worktree": worktree,
+        "branchResource": branch_resource,
         "helpers": helpers,
         "helperCount": len(helpers),
         "lifecycle": {
@@ -5780,6 +5901,17 @@ def _resource_ledger_payload(run_id="", include_remote=True, state_filter=""):
         "summary": {
             "total": len(resources),
             "byState": counts,
+            "reclaimable": sum(
+                1 for item in resources if item.get("state") == "reclaimable"),
+            "cleanupEligible": sum(
+                1 for item in resources if item.get("cleanupEligible")),
+            "reclaimableBranches": sum(
+                1 for item in resources
+                if (item.get("branchResource") or {}).get("reclaimable")),
+            "protectedBranches": sum(
+                1 for item in resources
+                if (item.get("branchResource") or {}).get("exists") and
+                not (item.get("branchResource") or {}).get("deleteSafe")),
             "inconsistent": sum(
                 1 for item in resources if not item.get("consistent")),
         },
@@ -5830,7 +5962,7 @@ def _worktree_release_summary(result):
     }
 
 
-def _release_dispatch_worktree(dispatch, helpers, reason, actor):
+def _release_dispatch_worktree(dispatch, helpers, reason, actor, auto=False):
     """Attempt one safe worktree cleanup and return a truthful summary."""
     dispatch = dispatch or {}
     code_run_id = str(dispatch.get("codeRunId") or "")
@@ -5865,6 +5997,8 @@ def _release_dispatch_worktree(dispatch, helpers, reason, actor):
         })
     if code_run_id and CODE_WORKSPACES:
         extra = []
+        if auto and _dispatch_auto_release_policy(dispatch) == "retain":
+            extra.append("cleanup_policy_retain")
         parent_path = dispatch.get("worktree") or ""
         if not parent_path:
             try:
@@ -5972,6 +6106,8 @@ def _release_orchestration_dispatch(dispatch_id, mode="manual", reason="",
         retry_worktree = bool(
             dispatch.get("codeRunId") and
             dispatch.get("worktreeState") == "retained" and
+            (mode != "auto" or
+             _dispatch_auto_release_policy(dispatch) == "safe") and
             dispatch.get("projectMode") != "folder" and
             dispatch.get("worktreeMode") != "folder" and
             not dispatch.get("remoteJobId") and CODE_WORKSPACES)
@@ -5994,7 +6130,8 @@ def _release_orchestration_dispatch(dispatch_id, mode="manual", reason="",
             }
         helpers = ORCHESTRATION.descendants(dispatch_id)
         result = _release_dispatch_worktree(
-            dispatch, helpers, reason or "release_retry", actor)
+            dispatch, helpers, reason or "release_retry", actor,
+            auto=(mode == "auto"))
         if not result.get("ok"):
             ORCHESTRATION.mark_dispatch_release_failed(
                 dispatch_id, result.get("error") or
@@ -6067,7 +6204,8 @@ def _release_orchestration_dispatch(dispatch_id, mode="manual", reason="",
     worktree_result = _release_dispatch_worktree(
         dispatch, helpers, reason or (
             "auto_release" if mode == "auto" else "release_requested"),
-        actor or ("auto-release" if mode == "auto" else "coordinator"))
+        actor or ("auto-release" if mode == "auto" else "coordinator"),
+        auto=(mode == "auto"))
     if not worktree_result.get("ok"):
         error_text = worktree_result.get("error") or (
             "worktree cleanup failed")
@@ -6188,6 +6326,223 @@ def _orchestration_release_tick(now_epoch=None):
                     _all_remote_secret_values())[:300]),
                 file=sys.stderr)
     return results
+
+
+def _orchestration_cleanup_resources(run_id, body, actor="user"):
+    """Explicitly reclaim safe runtime/worktree resources for one run."""
+    body = body if isinstance(body, dict) else {}
+    if body.get("confirm") is not True:
+        return 409, {
+            "error": "explicit confirmation is required",
+            "code": "confirmation_required",
+        }
+    delete_branches = body.get("deleteBranches", False)
+    if not isinstance(delete_branches, bool):
+        return 400, {
+            "error": "deleteBranches must be a boolean",
+            "code": "bad_delete_branches",
+        }
+    if not ORCHESTRATION._run(run_id):
+        return 404, {
+            "error": "run not found",
+            "code": "not_found",
+        }
+    raw_ids = body.get("dispatchIds")
+    if raw_ids is not None:
+        if not isinstance(raw_ids, list):
+            return 400, {
+                "error": "dispatchIds must be an array",
+                "code": "bad_dispatch_ids",
+            }
+        if len(raw_ids) > 200:
+            return 400, {
+                "error": "dispatchIds supports at most 200 items",
+                "code": "too_many_dispatches",
+            }
+        requested = []
+        for raw in raw_ids:
+            dispatch_id = _text(raw, 80)
+            if not dispatch_id:
+                return 400, {
+                    "error": "dispatchIds must contain non-empty strings",
+                    "code": "bad_dispatch_ids",
+                }
+            if dispatch_id not in requested:
+                requested.append(dispatch_id)
+        for dispatch_id in requested:
+            dispatch = ORCHESTRATION._dispatch(dispatch_id)
+            if not dispatch or dispatch.get("runId") != run_id:
+                return 404, {
+                    "error": "dispatch not found in this run: " + dispatch_id,
+                    "code": "dispatch_not_found",
+                    "dispatchId": dispatch_id,
+                }
+    else:
+        requested = [
+            dispatch.get("id") for dispatch in ORCHESTRATION._all_dispatches()
+            if dispatch.get("runId") == run_id and dispatch.get("id")
+        ][:200]
+
+    results = []
+    status_code = 200
+    for dispatch_id in requested:
+        dispatch = ORCHESTRATION._dispatch(dispatch_id)
+        if not dispatch:
+            results.append({
+                "dispatchId": dispatch_id,
+                "status": "skipped",
+                "released": False,
+                "retained": False,
+                "reason": "dispatch_not_found",
+            })
+            continue
+        status = _text(dispatch.get("status"), 40).lower()
+        liveness = _dispatch_liveness(dispatch)
+        if status not in orchestration_module.DISPATCH_TERMINAL:
+            results.append({
+                "dispatchId": dispatch_id,
+                "status": "retained",
+                "released": False,
+                "runtimeReleased": False,
+                "worktreeReleased": False,
+                "retained": True,
+                "reason": "worker_active",
+                "liveness": liveness,
+                "resource": _dispatch_resource_view(dispatch),
+            })
+            status_code = max(status_code, 409)
+            continue
+        if dispatch.get("keepOpen"):
+            results.append({
+                "dispatchId": dispatch_id,
+                "status": "retained",
+                "released": False,
+                "runtimeReleased": False,
+                "worktreeReleased": False,
+                "retained": True,
+                "reason": "keep_open",
+                "liveness": liveness,
+                "resource": _dispatch_resource_view(dispatch),
+            })
+            status_code = max(status_code, 409)
+            continue
+        try:
+            code, payload = _release_orchestration_dispatch(
+                dispatch_id, mode="manual", reason="resource_cleanup",
+                actor=actor)
+        except Exception as exc:
+            code = 502
+            payload = {
+                "error": _redact_secrets(
+                    str(exc), _all_remote_secret_values())[:500],
+                "code": "resource_cleanup_failed",
+            }
+        if code >= 500:
+            status_code = 502
+        elif code >= 400:
+            status_code = max(status_code, int(code))
+        worktree_result = (
+            payload.get("worktree")
+            if isinstance(payload.get("worktree"), dict) else {})
+        resource = (
+            payload.get("resource")
+            if isinstance(payload.get("resource"), dict)
+            else _dispatch_resource_view(
+                ORCHESTRATION._dispatch(dispatch_id) or dispatch))
+        worktree_meta = resource.get("worktree") or worktree_result
+        item = {
+            "dispatchId": dispatch_id,
+            "status": (
+                "released" if code == 200 and worktree_meta.get("released")
+                else "retained" if code in (200, 409)
+                else "failed"),
+            "released": bool(payload.get("released")),
+            "runtimeReleased": bool(payload.get("runtimeReleased")),
+            "worktreeReleased": bool(worktree_meta.get("released")),
+            "retained": bool(
+                payload.get("retained") or code == 409),
+            "already": bool(payload.get("already")),
+            "code": payload.get("code") or "",
+            "error": payload.get("error") or "",
+            "reason": (
+                (payload.get("retainReason") or payload.get("code"))
+                if code >= 400 else
+                worktree_meta.get("retainReason") or ""),
+            "worktree": worktree_result or worktree_meta,
+            "resource": resource,
+        }
+        should_delete_branch = bool(
+            delete_branches and code == 200 and
+            worktree_meta.get("state") == "released")
+        if should_delete_branch:
+            code_run_id = str(dispatch.get("codeRunId") or "")
+            if code_run_id and CODE_WORKSPACES:
+                try:
+                    branch_result = CODE_WORKSPACES.delete_run_branch(
+                        code_run_id, released_by=actor)
+                except Exception as exc:
+                    branch_result = {
+                        "ok": False,
+                        "deleted": False,
+                        "state": "release_failed",
+                        "reason": "branch_release_failed",
+                        "error": _redact_secrets(
+                            str(exc), _all_remote_secret_values())[:500],
+                    }
+                item["branch"] = branch_result
+                if not branch_result.get("ok"):
+                    item["status"] = "failed"
+                    status_code = 502
+            else:
+                item["branch"] = {
+                    "ok": False,
+                    "deleted": False,
+                    "state": "unmanaged",
+                    "reason": "no_code_run",
+                }
+                item["status"] = "failed"
+                status_code = 502
+        elif delete_branches:
+            item["branch"] = {
+                "ok": True,
+                "deleted": False,
+                "already": False,
+                "retained": True,
+                "state": "skipped",
+                "reason": (
+                    (worktree_meta.get("retainReason") or
+                     "worktree_retained") if code == 200 else
+                    payload.get("code") or "cleanup_blocked"),
+            }
+        results.append(item)
+
+    ledger = _resource_ledger_payload(run_id)
+    released_count = sum(1 for row in results if row.get("released"))
+    retained_count = sum(1 for row in results if row.get("retained"))
+    failed_count = sum(
+        1 for row in results if row.get("status") in ("failed", "retained")
+        and not row.get("released"))
+    payload = {
+        "ok": status_code == 200,
+        "partial": bool(
+            results and (retained_count or failed_count) and
+            released_count),
+        "runId": run_id,
+        "deleteBranches": delete_branches,
+        "results": results,
+        "releasedCount": released_count,
+        "retainedCount": retained_count,
+        "resources": ledger.get("resources") or [],
+        "summary": ledger.get("summary") or {},
+        "reconciliation": ledger.get("reconciliation") or {},
+    }
+    if status_code >= 400:
+        payload["error"] = (
+            "one or more resources were retained or could not be cleaned up")
+        payload["code"] = (
+            "resource_cleanup_failed" if status_code >= 500 else
+            "resource_cleanup_blocked")
+    return status_code, payload
 
 
 def _worker_detail_payload(dispatch):
@@ -16013,7 +16368,8 @@ class Handler(BaseHTTPRequestHandler):
                         "readinessCommand", "readinessTimeout",
                         "parentDispatchId", "parentTaskId", "parentId",
                         "parent", "source", "from",
-                        "autoReleaseAt", "autoReleaseSeconds"):
+                        "autoReleaseAt", "autoReleaseSeconds",
+                        "autoReleasePolicy"):
                     if key in body:
                         task_payload[key] = body.get(key)
                 _validate_dispatch_selection(run, {}, task_payload)
@@ -16078,7 +16434,8 @@ class Handler(BaseHTTPRequestHandler):
                 patch = {}
                 for key in (
                         "status", "result", "note",
-                        "autoReleaseAt", "autoReleaseSeconds"):
+                        "autoReleaseAt", "autoReleaseSeconds",
+                        "autoReleasePolicy"):
                     if key in body:
                         patch[key] = body[key]
                 if source:
@@ -16474,7 +16831,7 @@ class Handler(BaseHTTPRequestHandler):
                     patch = {}
                     for key in (
                             "keepOpen", "autoReleaseAt",
-                            "autoReleaseSeconds"):
+                            "autoReleaseSeconds", "autoReleasePolicy"):
                         if key in body:
                             patch[key] = body.get(key)
                     if "keepOpen" not in patch and "off" in body:
@@ -16570,6 +16927,10 @@ class Handler(BaseHTTPRequestHandler):
                         "autoReleaseAt": public.get("autoReleaseAt") or "",
                         "autoReleaseSeconds":
                             public.get("autoReleaseSeconds"),
+                        "autoReleasePolicy":
+                            public.get("autoReleasePolicy") or "safe",
+                        "autoReleasePolicySource":
+                            public.get("autoReleasePolicySource") or "",
                         "keepOpen": bool(public.get("keepOpen")),
                         "releaseState": public.get("releaseState") or "",
                         "releaseRetainReason":
@@ -16683,6 +17044,15 @@ class Handler(BaseHTTPRequestHandler):
             parts = [part for part in path.split("/") if part]
             if len(parts) >= 3 and parts[1] == "runs":
                 run_id = parts[2]
+                if (len(parts) == 5 and parts[3] == "resources" and
+                        parts[4] == "cleanup"):
+                    status, payload = _orchestration_cleanup_resources(
+                        run_id, body,
+                        actor=_audit_source(body) or "browser")
+                    self.send_json(_redact_secrets(
+                        payload, _orchestration_secret_values(run_id)),
+                        status)
+                    return
                 if len(parts) == 4 and parts[3] == "goal":
                     goal = ORCHESTRATION.set_goal(run_id, body)
                     self.send_json(_redact_secrets(
@@ -17074,7 +17444,7 @@ class Handler(BaseHTTPRequestHandler):
                         patch = {}
                         for key in (
                                 "keepOpen", "autoReleaseAt",
-                                "autoReleaseSeconds"):
+                                "autoReleaseSeconds", "autoReleasePolicy"):
                             if key in body:
                                 patch[key] = body.get(key)
                         if "keepOpen" not in patch and "off" in body:
@@ -17730,13 +18100,17 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if path == "/code/runs":
                     workspace_id = (qs.get("workspaceId") or [""])[0]
-                    self.send_json({"runs": CODE_WORKSPACES.list_runs(workspace_id)})
+                    self.send_json({"runs": [
+                        _decorate_code_run_multi_repo(run)
+                        for run in CODE_WORKSPACES.list_runs(workspace_id)
+                    ]})
                     return
                 parts = path.split("/")
                 if len(parts) == 4 and parts[2] == "runs":
                     self.send_json({
-                        "run": _decorate_code_run_comments(
-                            CODE_WORKSPACES.get_run(parts[3]))
+                        "run": _decorate_code_run_multi_repo(
+                            _decorate_code_run_comments(
+                                CODE_WORKSPACES.get_run(parts[3])))
                     })
                     return
                 if (len(parts) == 5 and parts[2] == "runs" and
@@ -17753,6 +18127,26 @@ class Handler(BaseHTTPRequestHandler):
                         limit=(qs.get("limit") or ["50"])[0])
                     payload["reviewComments"] = _decorate_review_comments(
                         parts[3], payload.get("reviewComments") or [])
+                    if payload.get("projectMode") == "folder" and MULTI_REPOS:
+                        folder = MULTI_REPOS.find_task_folder_by_workspace(
+                            payload.get("workspaceId") or "")
+                        if folder:
+                            payload["taskFolderId"] = folder.get("id") or ""
+                            payload["taskFolder"] = {
+                                "id": folder.get("id") or "",
+                                "branch": folder.get("branch") or "",
+                                "path": folder.get("path") or "",
+                                "status": folder.get("status") or "",
+                            }
+                            try:
+                                payload["multiRepo"] = (
+                                    MULTI_REPOS.get_task_folder_diff(
+                                        folder.get("id") or ""))
+                            except multi_repo.MultiRepoError as exc:
+                                payload["multiRepoError"] = {
+                                    "code": exc.code,
+                                    "error": str(exc),
+                                }
                     self.send_json(payload)
                     return
                 if (len(parts) == 5 and parts[2] == "runs" and
@@ -19054,7 +19448,9 @@ class Handler(BaseHTTPRequestHandler):
                     })
                 except missions.MissionError:
                     pass
-            self.send_json({"run": run}, 201)
+            self.send_json({
+                "run": _decorate_code_run_multi_repo(run)
+            }, 201)
             return
         if path.startswith("/code/runs/"):
             if not CODE_WORKSPACES:

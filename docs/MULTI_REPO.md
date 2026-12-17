@@ -1,4 +1,4 @@
-# 多仓项目与 Task Folder（S3-1a）
+# 多仓项目与 Task Folder（S3-1 / S3-2）
 
 ## 1. 目标与范围
 
@@ -7,7 +7,8 @@
 - 每个 Git 成员在 Task Folder 根目录下生成同分支 linked worktree；
 - 每个非 Git 成员以符号链接接入 Task Folder 根目录，不复制文件；
 - Task Folder 根目录自动注册为现有 Code Workspace 的 `projectMode="folder"` 工作区，使 NewRun、协调者与 Worker 可以直接在该目录运行；
-- 提供统一的只读 inspect、批量 commit、安全 release 与 PR rollup 后端能力；
+- 提供统一的只读 inspect、跨仓 diff/统计、批量 commit、安全 release 与 PR rollup 后端能力；
+- 将 folder 运行与 Task Folder 关联，并在资源账本中提供保守的自动释放策略和安全显式清理；
 - `MultiRepoModal` 提供 PR rollup 查看、二次确认创建、逐仓结果与安全 PR 链接。
 
 实现文件：
@@ -16,6 +17,8 @@
 - `bridge.py`：`/multi-repo/*` 浏览器会话鉴权路由；
 - `tests/test_multi_repo.py`：真实临时 Git 仓库 + 真实 bridge HTTP 集成测试。
 - `tests/test_multi_repo_pr_rollup.py`：真实临时仓库、本地 bare remote、假 `gh` 与 bridge 的 PR rollup 集成测试。
+- `tests/test_multi_repo_folder_diff.py`：Task Folder 跨仓 diff、rollup 统计一致性、folder run 关联与批量提交门禁测试。
+- `tests/test_resource_cleanup_policy.py`：资源账本分支保护、`autoReleasePolicy`、显式清理幂等与 `orca.yaml` 新字段测试。
 
 PR rollup 只创建 Pull Request，不自动 push、不自动 merge、不改写历史；跨仓
 `orca.yaml` 配置同步仍在后续范围。
@@ -59,8 +62,8 @@ Task Folder 记录返回的 `workspaceId`，同时响应返回公开 workspace�
 folder workspace 的语义保持不变：
 
 - 运行在 Task Folder 根目录原地进行，不再为单仓创建额外 worktree；
-- 不产生 Code Workspace 单仓 merge/diff/commit；
-- 跨仓统一查看、批量提交与释放使用本文的 `/multi-repo/*` 接口。
+- 不产生 Code Workspace 单仓 merge/commit；
+- 跨仓统一 diff/统计、批量提交与释放使用本文的 `/multi-repo/*` 接口；folder run 的现有 `/code/runs/<id>/diff` 会保留原字段并附带 `multiRepo` 汇总。
 
 创建 Task Folder 的请求体可带可选 `name` 字段（若提供须为 trim 后 1..80 字符，当前仅作格式校验）；注册到 Code Workspace 的显示名固定为 `<project.name> · <branch>`，Task Folder 记录不持久化该字段。
 
@@ -314,7 +317,7 @@ curl -sS "$BASE/multi-repo/task-folders/$FOLDER" \
 ```
 
 - 列表返回 active 与 released 历史，按 `createdAt` 倒序：`200 {"taskFolders":[...]}`；项目不存在返回 `404 not_found`。
-- 详情返回 `200 {"taskFolder":{...},"inspect":{...}}`。inspect 只读，不修改状态文件。
+- 详情返回 `200 {"taskFolder":{...},"inspect":{...},"runs":[...]}`。`runs` 列出该 Task Folder 的 folder workspace 下最近 50 个 Code Workspace run 摘要（`id`、`status`、`projectMode`、`worktreeMode`、`runnerRunId`、时间）；inspect 只读，不修改状态文件。
 
 inspect 结构：
 
@@ -444,9 +447,10 @@ curl -sS "$BASE/multi-repo/task-folders/$FOLDER/pr-rollup" \
 
 - `kind`、`path`、`status`、`exists`、`branch`、`baseBranch`、`baseCommit`；
 - `head`（短 SHA）、`headSha`（完整 SHA）、`ahead`、`commits`（最多 50 条，含
-  `sha` / `shortSha` / `subject`）；
+  `sha` / `shortSha` / `subject`）、`commitCount` 与 `commitsTruncated`；
 - `dirty`、`dirtyFiles`（最多 200 项）、`remote`、`remoteStatus`、
   `remoteBranchExists`、`remoteHead`、`remoteMatchesHead`；
+- `changedFiles` 与 `changedFilesTruncated`：与跨仓 diff 视图使用同一套有界路径聚合；
 - `changes`：`git diff --numstat <baseCommit>` 与 `--stat` 解析出的
   `files` / `additions` / `deletions` / `binary` / `items` / `ignoredPaths` /
   `truncated` / `diffStat`；
@@ -464,7 +468,8 @@ curl -sS "$BASE/multi-repo/task-folders/$FOLDER/pr-rollup" \
 常见阻断原因：`dirty_worktree`、`detached_head`、`head_unresolved`、
 `no_commits`、`same_as_base`、`no_remote`、`remote_unavailable`、`not_pushed`、
 `existing_pr`、`non_git`、`missing`。顶部 `summary` 汇总成员数、Git/目录数、
-脏工作树数、缺失数、可创建/已有/阻断数、提交数及增删行统计。
+脏工作树数、缺失数、可创建/已有/阻断数、提交数、`changedFiles` 及增删行统计；
+每个成员的 `diffStat` 与跨仓 diff 视图一致。
 
 创建 PR：
 
@@ -532,6 +537,100 @@ curl -sS -X POST "$BASE/multi-repo/task-folders/$FOLDER/pr-rollup" \
 重复提交，失败时保留逐仓失败原因并支持刷新重试。窄屏（含 390px）按钮与结果
 列表换行，不依赖固定宽度。
 
+### 5.9 Task Folder 跨仓只读 diff
+
+```bash
+curl -sS "$BASE/multi-repo/task-folders/$FOLDER/diff" \
+  -H "Origin: $ORIGIN" -H "X-Agent-Office-Session: $TOKEN"
+```
+
+响应 `200` 为只读聚合，不写状态文件。顶层包含：
+
+- `taskFolderId`、`projectId`、`branch`、`path`、`status`、`clean`、`runs`；
+- `summary`：`total`、`git`、`dir`、`dirty`、`missing`、`commits`、
+  `changedFiles`、`additions`、`deletions`、`binary`、`diffBytes`、
+  `diffTruncated`、`changedFilesTruncated`；
+- `members[]`：在 inspect 字段基础上增加 `changedFiles`、
+  `trackedChangedFiles`、`untrackedFiles`、`changedFilesTruncated`、
+  `changedFilesIgnored`、`stats`、`diff`、`diffTruncated`、`error`；
+- `diff`：按成员加 `=== <member> (<branch>) ===` 标题拼接的有界 unified diff；
+- `limits`：固定上限 `changedFilesPerRepo=200`、
+  `diffBytesPerRepo=32768`、`diffBytesTotal=98304`。
+
+实现使用真实 Git 命令（参数列表、无 shell、带超时）读取每个工作树的
+`branch`、`status`、`dirty`、`ahead`、`changedFiles`、`diffStat` 与相对
+`baseCommit` 的 diff。未跟踪文件只作为路径/脏文件展示，不读取内容；`diff`
+按仓库与总量上限截断并设置 `diffTruncated=true`，所有 Git 输出在返回前脱敏；
+路径拒绝绝对路径、`..` 穿越与控制字符。非 Git 成员、缺失或释放后的成员返回
+空 diff 与对应状态。
+
+folder run 关联与现有 review API 保持兼容：
+
+- `GET /code/runs/<id>` 和 `/code/runs` 对 folder workspace 的 run 附带
+  `taskFolderId` 与 `taskFolder` 摘要；
+- `GET /code/runs/<id>/diff` 保留原有 `ok`、`scope`、`scopeLabel`、`diff`、
+  `diffStat`、`stats`、`truncated` 等字段，同时增加 `taskFolderId` 与
+  `multiRepo`（即本节响应）；
+- 单仓 Git 模式的 `/code/runs/<id>/diff` 响应不增加 `multiRepo`，行为保持不变。
+
+### 5.10 资源账本与显式清理（S3-2）
+
+资源账本入口仍为：
+
+```bash
+curl -sS "$BASE/orchestration/runs/$RUN/resources" \
+  -H "Origin: $ORIGIN" -H "X-Agent-Office-Session: $TOKEN"
+```
+
+除原有 `state`、`worktree`、`liveness`、`helpers`、`issues`、`consistent` 外，
+每个资源条目增加：
+
+- `autoReleasePolicy`、`autoReleasePolicySource`：`safe`（默认）或 `retain`；
+  优先级为 dispatch > task > 重试/续作来源 > run > 默认；
+- `reclaimable`：自动释放已启用且资源处于可回收状态；`cleanupEligible`：worker
+  已结算退出且物理条件满足显式清理；`worktree.reclaimable`：按当前
+  `autoReleasePolicy` 可自动移除工作树；
+- `branchResource`：仅基于本地 `refs/heads/*` 与 `refs/remotes/*` 的离线盘点，
+  不联网执行 `ls-remote`。包含 `name`、`exists`、`head`、`merged`、`pushed`、
+  `unpushed`、`pushStatus`、`remote`、`remoteTrackingRef`、`aheadOfRemote`、
+  `inUse`、`deleteSafe`、`reclaimable`、`retainReasons`；
+- `summary` 增加 `reclaimable`、`cleanupEligible`、`reclaimableBranches`、
+  `protectedBranches`。
+
+`safe` 策略沿用现有保守行为：只在 worker 已结算并证明退出、工作树干净且分支
+已合入 merge target、无共享引用时，自动释放可移除工作树；脏工作树、未合并提交、
+活跃进程或共享 worktree 始终保留。`retain` 策略只释放运行时，不自动移除
+worktree，并记录 `worktreeRetainReason="cleanup_policy_retain"`。两种自动策略
+都**不会自动删除任何分支**。
+
+显式批量清理入口：
+
+```bash
+curl -sS -X POST "$BASE/orchestration/runs/$RUN/resources/cleanup" \
+  -H "Origin: $ORIGIN" \
+  -H "X-Agent-Office-Session: $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"confirm":true,"dispatchIds":["disp-..."],"deleteBranches":false}'
+```
+
+保护语义：
+
+1. `confirm` 必须是 JSON 布尔 `true`，否则返回 `409 confirmation_required`；
+   `deleteBranches` 必须是布尔值，省略时为 `false`；`dispatchIds` 可省略，
+   省略时处理该 run 最多 200 个 dispatch，重复 ID 自动去重；
+2. 活跃/live worker 与 `keepOpen` 资源不会被清理，返回 `409
+   resource_cleanup_blocked` 与逐项 `worker_active` / `keep_open` 原因；
+3. 脏工作树、未合并提交、共享 worktree、嵌套 helper worktree、folder 项目与
+   远端 worktree 都不会被强删；运行时可释放，但保留路径、分支与用户文件，并在
+   `results[]` 中如实返回 `worktreeReleased=false` 与 `retainReason`；
+4. 只有显式 `deleteBranches:true` 且工作树已安全移除、分支已合入 merge target、
+   HEAD 已包含在本地 remote-tracking ref（非 unpushed）、不是基线分支、无共享
+   引用且未被其他 worktree 检出时，才执行非强制 `git branch -d`；绝不使用
+   `git branch -D`，未合并/未推送/用户分支一律保留并返回原因；
+5. 任一 Git 清理失败返回 `502 resource_cleanup_failed`，响应保留已完成项、
+   失败原因、最新资源账本与 reconciliation；重复调用幂等，已释放资源返回
+   `already:true`（分支已不存在时 `branch.already:true`）。
+
 ## 6. 安全、回滚与并发边界
 
 - 所有端点要求浏览器会话；未认证统一返回 `401 unauthorized`；
@@ -540,6 +639,10 @@ curl -sS -X POST "$BASE/multi-repo/task-folders/$FOLDER/pr-rollup" \
   输出大小上限；`AO_GH_BIN` 只用于测试/高级部署覆盖；
 - PR rollup 只读 diff/统计不读取未跟踪文件内容，路径只作为展示字段并过滤绝对
   路径、`..` 穿越与控制字符；
+- 跨仓 diff 使用有界临时文件读取 Git 输出，单仓最多 32 KiB、总计最多 96 KiB、
+  单仓最多 200 个变更路径；凭据形态在响应前替换为 `[redacted]`；
+- 资源清理必须显式 `confirm:true`；自动释放默认保守且不删分支，显式分支清理
+  只接受已合并且已推送、无共享/无占用、非基线的本地分支，使用非强制删除；
 - 创建 PR 必须显式 `confirm:true`，不自动 push、不自动 merge、不改写历史、
   不执行仓库 hooks；已有 PR URL 与幂等记录避免重复建 PR；
 - 只清理本次 Task Folder 新建的路径、worktree 与分支；源仓库、源目录、用户文件不会被递归删除；
@@ -554,10 +657,12 @@ curl -sS -X POST "$BASE/multi-repo/task-folders/$FOLDER/pr-rollup" \
 - PR rollup 以 Task Folder 为入口；未创建 Task Folder 的源项目不能直接跨仓建 PR；
 - 不自动 merge、不自动 push；创建 PR 前必须由用户/现有流程把分支 push 到远端；
 - 只读统计基于 `git diff <baseCommit>`，未跟踪文件只在 `dirtyFiles` 中列出，不计入
-  `changes` 增删行；PR 已有状态查询依赖本机 `gh` 登录与权限；
+  `changes` 增删行；跨仓 diff 同样不读取未跟踪文件内容；PR 已有状态查询依赖本机 `gh` 登录与权限；
 - 前端 PR rollup 面板属于 `MultiRepoModal`，真实浏览器截图/全站门禁由主线程收口时执行；
 - release 后保留分支，因此同一项目再次创建同 branch 的 Task Folder 会被 `branch_exists` 拒绝，直到用户明确删除/处理该分支；
-- folder 模式的 Code Workspace 运行不产生单仓 diff/commit，也不产生跨仓 merge；统一提交需调用本文的 commit 端点；
+- folder 模式的 Code Workspace 运行不产生单仓 commit 或跨仓 merge；跨仓只读 diff/统计使用本文的 diff 端点（现有 run diff 同步附带），统一提交需调用本文的 commit 端点；
+- folder run 的 `orca.yaml` 只读取 Task Folder 根目录（若存在），不会聚合或复制成员仓既有配置；各成员仓自身的 `orca.yaml` 不参与跨仓运行；
+- `/orchestration/runs/<id>/resources/cleanup` 默认仅移除安全 worktree，保留分支；`deleteBranches:true` 也只在已合并且本地 remote-tracking ref 证明已推送时删除，不主动 fetch 或访问远端；
 - 仅支持本机已存在的父目录与直接子目录；不克隆远端仓库、不扫描递归嵌套仓库、不发现 submodule；
 - 扫描最多 100 个成员；隐藏目录、`node_modules`、`__pycache__` 与顶层符号链接目录不会成为项目成员；
 - 非 Git 成员依赖符号链接，当前实现面向 macOS/Linux，Windows 符号链接行为未验证；

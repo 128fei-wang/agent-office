@@ -59,6 +59,8 @@ MESSAGE_PRIORITY_RANK = {
 DEFAULT_MESSAGE_PRIORITY = "normal"
 EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
 SETUP_MODES = ("run", "inherit", "skip")
+AUTO_RELEASE_POLICIES = ("safe", "retain")
+DEFAULT_AUTO_RELEASE_POLICY = "safe"
 WORKTREE_MODES = ("new-top-level", "new-child", "reuse", "folder")
 READINESS_STATUSES = ("not_configured", "pending", "running", "ready",
                       "failed", "timeout")
@@ -92,7 +94,8 @@ REMOTE_SYNC_FIELDS = (
     "remoteCodeRunId", "remoteStatus", "remoteEvents", "remoteCodeRun",
     "remoteOutputTail", "remoteLiveness", "remoteFailure", "failedStage",
     "errorDetails", "summary", "error", "diff", "diffStat", "tests",
-    "outcome", "autoReleaseAt", "autoReleaseSeconds", "keepOpen",
+    "outcome", "autoReleaseAt", "autoReleaseSeconds", "autoReleasePolicy",
+    "autoReleasePolicySource", "keepOpen",
 )
 
 
@@ -176,6 +179,25 @@ def _validate_auto_release_seconds(value, default=None):
             "autoReleaseSeconds must be between 0 and %d" %
             MAX_AUTO_RELEASE_SECONDS, "bad_auto_release_seconds", 400)
     return seconds
+
+
+def _validate_auto_release_policy(value, default=""):
+    if value is None or value == "":
+        return default
+    if not isinstance(value, str):
+        raise OrchestrationError(
+            "autoReleasePolicy must be one of: " +
+            ", ".join(AUTO_RELEASE_POLICIES),
+            "bad_auto_release_policy", 400)
+    policy = value.strip().lower()
+    if not policy:
+        return default
+    if policy not in AUTO_RELEASE_POLICIES:
+        raise OrchestrationError(
+            "autoReleasePolicy must be one of: " +
+            ", ".join(AUTO_RELEASE_POLICIES),
+            "bad_auto_release_policy", 400)
+    return policy
 
 
 def _normalize_auto_release_seconds(value):
@@ -807,6 +829,7 @@ def _run_defaults():
         "maxWorkers": 4, "auto": False, "status": "ready",
         "autoReleaseSeconds": DEFAULT_AUTO_RELEASE_SECONDS,
         "autoReleaseAt": "",
+        "autoReleasePolicy": DEFAULT_AUTO_RELEASE_POLICY,
         "createdAt": "", "updatedAt": "", "source": "",
         "removed": False, "removedAt": "", "removedBy": "",
         "lastUsedBy": "", "lastUsedAt": "", "updatedBy": "",
@@ -830,6 +853,7 @@ def _task_defaults():
         "readinessTimeout": DEFAULT_READINESS_TIMEOUT,
         "handoffTokenBudget": DEFAULT_HANDOFF_TOKEN_BUDGET,
         "autoReleaseSeconds": "", "autoReleaseAt": "",
+        "autoReleasePolicy": "",
     }
 
 
@@ -848,6 +872,8 @@ def _dispatch_defaults():
         "branch": "", "diff": "", "diffStat": "", "tests": "",
         "keepOpen": False, "continuedFromDispatchId": "",
         "autoReleaseAt": "", "autoReleaseSeconds": "",
+        "autoReleasePolicy": DEFAULT_AUTO_RELEASE_POLICY,
+        "autoReleasePolicySource": "",
         "autoReleaseSource": "", "releaseState": "",
         "releaseRetainReason": "", "released": False, "releasedAt": "",
         "releasedBy": "", "releaseMode": "", "releaseReason": "",
@@ -1710,6 +1736,9 @@ class OrchestrationStore:
         auto_release_at = (
             _validate_auto_release_at(body.get("autoReleaseAt"))
             if "autoReleaseAt" in body else "")
+        auto_release_policy = _validate_auto_release_policy(
+            body.get("autoReleasePolicy"),
+            DEFAULT_AUTO_RELEASE_POLICY)
         source = _source_from_body(body)
         placement = _placement_from_body(body)
         with self.lock:
@@ -1786,6 +1815,7 @@ class OrchestrationStore:
                 "maxWorkers": concurrency,
                 "autoReleaseSeconds": auto_release_seconds,
                 "autoReleaseAt": auto_release_at,
+                "autoReleasePolicy": auto_release_policy,
                 "auto": False,
                 "status": "ready",
                 "source": source,
@@ -1927,6 +1957,10 @@ class OrchestrationStore:
             if "autoReleaseAt" in body:
                 run["autoReleaseAt"] = _validate_auto_release_at(
                     body.get("autoReleaseAt"))
+            if "autoReleasePolicy" in body:
+                run["autoReleasePolicy"] = _validate_auto_release_policy(
+                    body.get("autoReleasePolicy"),
+                    DEFAULT_AUTO_RELEASE_POLICY)
             source = _source_from_body(body)
             if source:
                 run["updatedBy"] = source
@@ -2066,6 +2100,9 @@ class OrchestrationStore:
         auto_release_at = (
             _validate_auto_release_at(body.get("autoReleaseAt"))
             if "autoReleaseAt" in body else "")
+        auto_release_policy = (
+            _validate_auto_release_policy(body.get("autoReleasePolicy"))
+            if "autoReleasePolicy" in body else "")
         with self.lock:
             run = self._run(run_id)
             if not run:
@@ -2116,6 +2153,7 @@ class OrchestrationStore:
                         DEFAULT_HANDOFF_TOKEN_BUDGET)),
                 "autoReleaseSeconds": auto_release_seconds,
                 "autoReleaseAt": auto_release_at,
+                "autoReleasePolicy": auto_release_policy,
                 "gateOpen": False,
                 "order": len([t for t in self.data["tasks"] if t["runId"] == run_id]),
                 "createdAt": _now(),
@@ -2171,6 +2209,9 @@ class OrchestrationStore:
             if "autoReleaseAt" in body:
                 task["autoReleaseAt"] = _validate_auto_release_at(
                     body.get("autoReleaseAt"))
+            if "autoReleasePolicy" in body:
+                task["autoReleasePolicy"] = _validate_auto_release_policy(
+                    body.get("autoReleasePolicy"))
             source = _source_from_body(body)
             if source:
                 task["updatedBy"] = source
@@ -2219,6 +2260,9 @@ class OrchestrationStore:
             if "autoReleaseAt" in body:
                 task["autoReleaseAt"] = _validate_auto_release_at(
                     body.get("autoReleaseAt"))
+            if "autoReleasePolicy" in body:
+                task["autoReleasePolicy"] = _validate_auto_release_policy(
+                    body.get("autoReleasePolicy"))
             source = _source_from_body(body)
             if source:
                 task["updatedBy"] = source
@@ -2276,6 +2320,11 @@ class OrchestrationStore:
                 body.get("autoReleaseSeconds"))
             auto_release_seconds = (
                 "" if validated_seconds is None else validated_seconds)
+        auto_release_policy = (
+            _validate_auto_release_policy(body.get("autoReleasePolicy"))
+            if "autoReleasePolicy" in body else
+            _validate_auto_release_policy(
+                source.get("autoReleasePolicy")))
         task = {
             "id": _mid("otask"), "runId": run["id"], "title": title,
             "spec": spec, "deps": deps, "status": "pending",
@@ -2303,6 +2352,7 @@ class OrchestrationStore:
             "autoReleaseAt": (
                 _validate_auto_release_at(body.get("autoReleaseAt"))
                 if "autoReleaseAt" in body else ""),
+            "autoReleasePolicy": auto_release_policy,
             "handoffTokenBudget": _validate_handoff_budget(
                 body.get("handoffTokenBudget"),
                 run.get("handoffTokenBudget") or
@@ -2595,6 +2645,26 @@ class OrchestrationStore:
                 DEFAULT_AUTO_RELEASE_SECONDS)
             auto_release_source = "run:default"
 
+        auto_release_policy = ""
+        auto_release_policy_source = ""
+        for candidate, label in (
+                (body.get("autoReleasePolicy"),
+                 "dispatch:autoReleasePolicy"),
+                ((task or {}).get("autoReleasePolicy"),
+                 "task:autoReleasePolicy"),
+                ((upstream or {}).get("autoReleasePolicy"),
+                 "upstream:autoReleasePolicy"),
+                (run.get("autoReleasePolicy"),
+                 "run:autoReleasePolicy")):
+            if candidate in (None, ""):
+                continue
+            auto_release_policy = _validate_auto_release_policy(candidate)
+            auto_release_policy_source = label
+            break
+        if not auto_release_policy:
+            auto_release_policy = DEFAULT_AUTO_RELEASE_POLICY
+            auto_release_policy_source = "run:default"
+
         base_branch = _text(
             body.get("baseBranch") or body.get("base_branch") or
             (task or {}).get("baseBranch") or "", 200)
@@ -2755,6 +2825,8 @@ class OrchestrationStore:
             "keepOpen": bool(body.get("keepOpen")),
             "autoReleaseAt": auto_release_at,
             "autoReleaseSeconds": auto_release_seconds,
+            "autoReleasePolicy": auto_release_policy,
+            "autoReleasePolicySource": auto_release_policy_source,
             "autoReleaseSource": auto_release_source,
             "continuedFromDispatchId": continued_from_id,
             "continuedFromCodeRunId": _text(
@@ -3139,6 +3211,12 @@ class OrchestrationStore:
                 dispatch["autoReleaseAt"] = _validate_auto_release_at(
                     body.get("autoReleaseAt"))
                 dispatch["autoReleaseSource"] = "dispatch:autoReleaseAt"
+            if "autoReleasePolicy" in body:
+                dispatch["autoReleasePolicy"] = _validate_auto_release_policy(
+                    body.get("autoReleasePolicy"),
+                    DEFAULT_AUTO_RELEASE_POLICY)
+                dispatch["autoReleasePolicySource"] = (
+                    "dispatch:autoReleasePolicy")
             status = _text(dispatch.get("status"), 40).lower()
             if status in DISPATCH_TERMINAL:
                 self._schedule_dispatch_auto_release_locked(dispatch)
@@ -3547,6 +3625,7 @@ class OrchestrationStore:
             "keepOpen": bool(body.get("keepOpen", old.get("keepOpen"))),
             "autoReleaseSeconds": old.get("autoReleaseSeconds"),
             "autoReleaseAt": "",
+            "autoReleasePolicy": old.get("autoReleasePolicy") or "",
             "source": _source_from_body(body) or old.get("source") or "retry",
         }
         for key in (
@@ -3558,7 +3637,8 @@ class OrchestrationStore:
                 "reuseWorktree", "reuseFromDispatchId", "reuseFromCodeRunId",
                 "testCommand", "base", "expectedPaths", "allowedTools",
                 "timeout", "contextSummary", "source", "from",
-                "autoReleaseSeconds", "autoReleaseAt", "keepOpen"):
+                "autoReleaseSeconds", "autoReleaseAt", "autoReleasePolicy",
+                "keepOpen"):
             if key in body and body.get(key) is not None:
                 payload[key] = body.get(key)
         if "providerSwitched" not in body:
@@ -5632,6 +5712,12 @@ class OrchestrationStore:
                 out.get("autoReleaseAt"))
         except ValueError:
             out["autoReleaseAt"] = ""
+        try:
+            out["autoReleasePolicy"] = _validate_auto_release_policy(
+                out.get("autoReleasePolicy"),
+                DEFAULT_AUTO_RELEASE_POLICY)
+        except OrchestrationError:
+            out["autoReleasePolicy"] = DEFAULT_AUTO_RELEASE_POLICY
         out.pop("coordinatorToken", None)
         out.pop("coordinatorRequests", None)
         out["coordinatorQueue"] = len(out.get("coordinatorEvents") or [])
@@ -5698,6 +5784,11 @@ class OrchestrationStore:
                 out.get("autoReleaseAt"))
         except ValueError:
             out["autoReleaseAt"] = ""
+        try:
+            out["autoReleasePolicy"] = _validate_auto_release_policy(
+                out.get("autoReleasePolicy"))
+        except OrchestrationError:
+            out["autoReleasePolicy"] = ""
         rows = [d for d in self.data["dispatches"]
                 if d["taskId"] == task["id"]]
         out["dispatches"] = [self.public_dispatch(d, include_diff=False)
@@ -5867,6 +5958,16 @@ class OrchestrationStore:
                 out.get("autoReleaseAt"))
         except ValueError:
             out["autoReleaseAt"] = ""
+        try:
+            out["autoReleasePolicy"] = _validate_auto_release_policy(
+                out.get("autoReleasePolicy"),
+                DEFAULT_AUTO_RELEASE_POLICY)
+        except OrchestrationError:
+            out["autoReleasePolicy"] = DEFAULT_AUTO_RELEASE_POLICY
+        out["autoReleasePolicySource"] = _text(
+            out.get("autoReleasePolicySource"), 80) or (
+                "run:default" if out["autoReleasePolicy"] ==
+                DEFAULT_AUTO_RELEASE_POLICY else "")
         out["autoReleaseSource"] = _text(
             out.get("autoReleaseSource"), 80)
         out["releaseState"] = _text(
