@@ -231,7 +231,7 @@ class TranscriptCacheTest(unittest.TestCase):
             agentdb.add_run_evidence(
                 conn, runner_run_id, "agent_output", output)
             conn.commit()
-            return runner_run_id, runner_task_id
+            return runner_run_id, runner_task_id, now, now
         finally:
             conn.close()
 
@@ -285,9 +285,14 @@ class TranscriptCacheTest(unittest.TestCase):
             log_path = ""
             runner_run_id = ""
             runner_task_id = ""
+            # Mirror the DB row timestamps so process_liveness reconciliation
+            # does not rewrite workspace state during the first transcript
+            # read (which would legitimately invalidate that cache fill).
+            db_started_at = ""
+            db_ended_at = ""
             if "db_output" in spec:
-                runner_run_id, runner_task_id = self._seed_db_worker(
-                    spec.get("db_output") or "")
+                runner_run_id, runner_task_id, db_started_at, db_ended_at = (
+                    self._seed_db_worker(spec.get("db_output") or ""))
             else:
                 log_file = self.root / (code_run_id + ".log")
                 log_file.write_text(
@@ -316,8 +321,8 @@ class TranscriptCacheTest(unittest.TestCase):
                 "agentLog": log_path,
                 "logTail": "",
                 "createdAt": now,
-                "startedAt": now,
-                "endedAt": now,
+                "startedAt": db_started_at or now,
+                "endedAt": db_ended_at or now,
                 "updatedAt": now,
                 "pid": int(spec.get("pid") or 0),
                 "pidStart": spec.get("pidStart") or "",
