@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.81.0] - 2026-12-17
 
 ### Ecosystem center, timeline visual redesign and static gates
 
