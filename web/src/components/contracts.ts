@@ -8,6 +8,7 @@ import type {
   Transcript,
   Workspace
 } from '../api/types';
+import type { RunStreamStatus } from '../utils/eventStream';
 
 export interface ComposerSendInput {
   text: string;
@@ -154,4 +155,12 @@ export interface MailboxModalProps {
   onSelectRun: (runId: string) => void;
   onClose: () => void;
   onReply?: (prefill: MailboxReplyPrefill) => void;
+}
+
+export interface LiveWorkspaceBandProps {
+  run: RunSummary | null;
+  transcript: Transcript | null;
+  streamStatus: RunStreamStatus;
+  lastUpdatedAt: number;
+  error?: string;
 }

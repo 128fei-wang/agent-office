@@ -19,9 +19,12 @@ export interface SseParser {
   finish(): void;
 }
 
+export type RunStreamStatus = 'stopped' | 'connecting' | 'live' | 'reconnecting';
+
 export interface RunUpdateStreamOptions {
   runId: string;
   onUpdate: () => void;
+  onStatus?: (status: RunStreamStatus) => void;
   bridgeUrl?: () => string;
   fetchImpl?: typeof fetch;
   schedule?: (callback: () => void, delayMs: number) => unknown;
@@ -176,12 +179,14 @@ function defaultSchedule(callback: () => void, delayMs: number): unknown {
 export class RunUpdateStream {
   private readonly runId: string;
   private readonly onUpdate: () => void;
+  private readonly onStatus?: (status: RunStreamStatus) => void;
   private readonly bridgeUrl: () => string;
   private readonly fetchImpl: typeof fetch;
   private readonly schedule: (callback: () => void, delayMs: number) => unknown;
   private active = false;
   private generation = 0;
   private retryAttempt = 0;
+  private status: RunStreamStatus = 'stopped';
   private controller: AbortController | null = null;
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private cancelReconnect: (() => void) | null = null;
@@ -189,11 +194,22 @@ export class RunUpdateStream {
   constructor(options: RunUpdateStreamOptions) {
     this.runId = options.runId;
     this.onUpdate = options.onUpdate;
+    this.onStatus = options.onStatus;
     this.bridgeUrl = options.bridgeUrl ?? bridgeBase;
     this.fetchImpl =
       options.fetchImpl ??
       ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
     this.schedule = options.schedule ?? defaultSchedule;
+  }
+
+  private setStatus(next: RunStreamStatus): void {
+    if (this.status === next) return;
+    this.status = next;
+    try {
+      this.onStatus?.(next);
+    } catch {
+      // Status observers must never break the stream or polling fallback.
+    }
   }
 
   start(): void {
@@ -202,6 +218,7 @@ export class RunUpdateStream {
     this.generation += 1;
     this.retryAttempt = 0;
     this.clearReconnect();
+    this.setStatus('connecting');
     void this.connect(this.generation);
   }
 
@@ -221,6 +238,7 @@ export class RunUpdateStream {
     const reader = this.reader;
     this.reader = null;
     if (reader) this.cancelReader(reader);
+    this.setStatus('stopped');
   }
 
   private isCurrent(generation: number): boolean {
@@ -243,8 +261,9 @@ export class RunUpdateStream {
     }
   }
 
-  private scheduleReconnect(generation: number): void {
+  private scheduleReconnect(generation: number, markReconnecting = true): void {
     if (!this.isCurrent(generation) || this.cancelReconnect) return;
+    if (markReconnecting) this.setStatus('reconnecting');
 
     const delayIndex = Math.min(this.retryAttempt, RUN_STREAM_RECONNECT_DELAYS_MS.length - 1);
     const delayMs = RUN_STREAM_RECONNECT_DELAYS_MS[delayIndex];
@@ -305,6 +324,7 @@ export class RunUpdateStream {
     this.controller = controller;
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     let reconnect = false;
+    let markReconnecting = true;
 
     try {
       const response = await this.fetchImpl(this.buildUrl(), {
@@ -335,11 +355,13 @@ export class RunUpdateStream {
         if (event.event === 'ready') {
           if (!isValidJson(event.data)) return;
           this.retryAttempt = 0;
+          this.setStatus('live');
           return;
         }
         if (event.event === 'update') {
           if (!isValidJson(event.data)) return;
           this.retryAttempt = 0;
+          this.setStatus('live');
           pendingUpdate = true;
           return;
         }
@@ -369,6 +391,7 @@ export class RunUpdateStream {
           parser.finish();
           flushUpdate();
           reconnect = this.isCurrent(generation);
+          markReconnecting = false;
           break;
         }
 
@@ -379,6 +402,7 @@ export class RunUpdateStream {
         if (ended) {
           parser.finish();
           reconnect = this.isCurrent(generation);
+          markReconnecting = false;
           break;
         }
       }
@@ -397,7 +421,7 @@ export class RunUpdateStream {
       }
       if (this.controller === controller) this.controller = null;
       if (reconnect && this.isCurrent(generation)) {
-        this.scheduleReconnect(generation);
+        this.scheduleReconnect(generation, markReconnecting);
       }
     }
   }

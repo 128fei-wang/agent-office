@@ -1452,6 +1452,7 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     'workspace-shell',
     'workspace-sidebar',
     'workspace-header',
+    'live-workspace-band',
     'session-stream',
     'composer',
     'inspector',
@@ -1585,6 +1586,30 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     } finally {
       await page.emulateMedia({ reducedMotion: 'no-preference' });
     }
+  });
+
+  await check('实时状态带：实时同步、会话计时、任务进度与任务动态', async () => {
+    const band = page.getByTestId('live-workspace-band');
+    await band.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match(
+      (await page.getByTestId('live-sync-label').textContent()) || '',
+      /实时同步|轮询同步|正在连接|重连中|连接异常/
+    );
+    assert.match(
+      (await page.getByTestId('live-session-timer-value').textContent()) || '',
+      /^(?:\d+天 )?(?:\d{2}:){1,2}\d{2}$/
+    );
+    const percentText = (await page.getByTestId('live-progress-percent').textContent()) || '';
+    assert.match(percentText, /^\d+%$/);
+    const bar = page.getByRole('progressbar', { name: '任务进度' });
+    assert.equal(await bar.getAttribute('aria-valuenow'), String(Number.parseInt(percentText, 10)));
+    assert.ok(((await bar.getAttribute('aria-valuetext')) || '').startsWith('任务进度'));
+    await page.getByTestId('live-activity-toggle').click();
+    const panel = page.getByTestId('live-activity-panel');
+    await panel.waitFor({ state: 'visible', timeout: 5000 });
+    assert.match((await panel.textContent()) || '', /真实事件 · 实时更新/);
+    await page.getByTestId('live-activity-toggle').click();
+    await panel.waitFor({ state: 'hidden', timeout: 5000 });
   });
 
   const desktopScreenshot = path.join(artifactDir, 'desktop-1440.png');

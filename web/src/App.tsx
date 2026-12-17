@@ -12,6 +12,7 @@ import type {
 import { normalizeHealthReport, type HealthReport } from './components/health/healthUtils';
 import { Inspector } from './components/inspector/Inspector';
 import { LazyModalBoundary } from './components/lazy/LazyModalBoundary';
+import { LiveWorkspaceBand } from './components/live/LiveWorkspaceBand';
 import { collectAttention, countAttention } from './components/needsyou/attention';
 import { QueuePanel } from './components/queue/QueuePanel';
 import { SessionStream } from './components/stream/SessionStream';
@@ -20,7 +21,7 @@ import { StatusBar } from './components/shell/StatusBar';
 import { useThemeController } from './components/shell/useThemeController';
 import { WorkspaceSidebar } from './components/sidebar/WorkspaceSidebar';
 import { useWorkspaceStore } from './store/workspaceStore';
-import { RunUpdateStream } from './utils/eventStream';
+import { RunUpdateStream, type RunStreamStatus } from './utils/eventStream';
 import { errorMessage } from './utils/format';
 import { hasOpenPollingModal, isRunPollingActive, PollScheduler } from './utils/polling';
 
@@ -119,6 +120,7 @@ export default function App() {
   const switchingPause = useWorkspaceStore((s) => s.switchingPause);
   const pausingRunId = useWorkspaceStore((s) => s.pausingRunId);
   const removingRunId = useWorkspaceStore((s) => s.removingRunId);
+  const lastUpdatedAt = useWorkspaceStore((s) => s.lastUpdatedAt);
 
   const init = useWorkspaceStore((s) => s.init);
   const refreshAll = useWorkspaceStore((s) => s.refreshAll);
@@ -151,6 +153,7 @@ export default function App() {
   const [healthReport, setHealthReport] = useState<HealthReport | null>(null);
   const healthRequestRef = useRef(0);
   const [composerPrefill, setComposerPrefill] = useState<ComposerPrefill | null>(null);
+  const [streamStatus, setStreamStatus] = useState<RunStreamStatus>('stopped');
   const prefillNonceRef = useRef(0);
 
   const selectedRun = transcript?.run ?? runs.find((row) => row.id === selectedRunId) ?? null;
@@ -236,6 +239,7 @@ export default function App() {
     if (!selectedRunId) {
       runStreamRef.current?.stop();
       runStreamRef.current = null;
+      setStreamStatus('stopped');
       return;
     }
 
@@ -243,12 +247,15 @@ export default function App() {
       runId: selectedRunId,
       onUpdate: () => {
         void schedulerRef.current?.refreshNow();
-      }
+      },
+      onStatus: (status) => setStreamStatus(status)
     });
     runStreamRef.current = stream;
 
     if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
       stream.start();
+    } else {
+      setStreamStatus('stopped');
     }
 
     return () => {
@@ -516,6 +523,13 @@ export default function App() {
                 }
               : undefined
           }
+        />
+        <LiveWorkspaceBand
+          run={selectedRun}
+          transcript={transcript}
+          streamStatus={streamStatus}
+          lastUpdatedAt={lastUpdatedAt}
+          error={error}
         />
         <div className="ao-content">
           <section className="ao-center" aria-label="会话与执行流">

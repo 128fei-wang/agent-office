@@ -5,6 +5,7 @@ import {
   RunUpdateStream,
   RUN_STREAM_RECONNECT_DELAYS_MS,
   SSE_MAX_BUFFER_LENGTH,
+  type RunStreamStatus,
   type SseEvent
 } from './eventStream';
 
@@ -556,5 +557,62 @@ describe('RunUpdateStream', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('reports honest connection status transitions for live indicators', async () => {
+    const controlled = createControlledResponse();
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(controlled.response);
+    const { schedule } = createScheduleHarness();
+    const statuses: RunStreamStatus[] = [];
+    const stream = new RunUpdateStream({
+      runId: 'run-status',
+      onUpdate: vi.fn(),
+      onStatus: (status) => statuses.push(status),
+      bridgeUrl: () => 'http://bridge.test',
+      fetchImpl,
+      schedule
+    });
+
+    stream.start();
+    stream.start();
+    await flushAsync();
+    expect(statuses).toEqual(['connecting']);
+
+    controlled.push('event: ready\ndata: {"seq":1}\n\n');
+    await flushAsync();
+    expect(statuses).toEqual(['connecting', 'live']);
+
+    controlled.push('event: update\ndata: {"seq":2}\n\n');
+    await flushAsync();
+    expect(statuses).toEqual(['connecting', 'live']);
+
+    stream.stop();
+    expect(statuses).toEqual(['connecting', 'live', 'stopped']);
+  });
+
+  it('reports reconnecting after a transport failure and tolerates observer errors', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    const { schedule } = createScheduleHarness();
+    const statuses: RunStreamStatus[] = [];
+    const stream = new RunUpdateStream({
+      runId: 'run-status-fail',
+      onUpdate: vi.fn(),
+      onStatus: (status) => {
+        statuses.push(status);
+        throw new Error('observer failed');
+      },
+      bridgeUrl: () => 'http://bridge.test',
+      fetchImpl,
+      schedule
+    });
+
+    stream.start();
+    await flushAsync();
+    expect(statuses).toEqual(['connecting', 'reconnecting']);
+    stream.stop();
+    expect(statuses).toEqual(['connecting', 'reconnecting', 'stopped']);
   });
 });
