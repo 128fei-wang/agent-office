@@ -91,6 +91,8 @@ export interface HeaderProps {
   onOpenHealth?: () => void;
   onOpenMultiRepo?: () => void;
   onOpenWorkflows?: () => void;
+  onOpenTimeline?: () => void;
+  onOpenEcosystem?: () => void;
   onRemoveRun?: () => void;
   needsYouCount?: number;
   onTogglePause?: () => void;

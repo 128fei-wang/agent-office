@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.80.0 · 更新：2026-12-17
+> 版本：1.81.0 · 更新：2026-12-17
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,16 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.81.0 验收证据（2026-12-17）
+
+- **协作时间线（S6 以外新增能力）**：`timeline.py`（Claude/Codex JSONL 适配器、`outbound/delivered/reply/failed/inbound` 状态机、0600 原子 `timeline.json`、`adapt_run_timeline()` Run 快照适配）+ `bridge.py` `/timeline/*` 浏览器会话路由（导入、会话/时间线/增量事件、Run 时间线、broker 回执，统一脱敏）；React「Mission Replay」面板（Header 更多菜单 / 命令面板入口；回放源+参与者侧栏、时间概览 ribbon、中轴交替渐变卡片、流动连线与耗时胶囊、事件详情检查器、对话记录抽屉、筛选/搜索/参与者聚焦、JSONL 导入、390px 单列）。
+- **GitHub 对标驱动的视觉重做**：`docs/TIMELINE_REDESIGN.md` 记录 AgentPrism / React Flow / Langfuse / react-chrono / vis-timeline 五个参考的借鉴与放弃，并据此重写面板与 CSS（仅使用 `tokens.css` 变量，浅/深色与 1440/1920/390 截图验证）。
+- **生态中心（Ecosystem Center）**：`web/src/components/ecosystem/` 面板接通 S6-2/S6-3/S6-5 API：Automations 创建（定时/Webhook → `start_workflow`/`create_run`）、启停、立即运行、Webhook 轮换（一次性地址可复制）、两步删除与执行审计；内置 Skill 安装、skills/plugins 清单；MCP 注册表创建/启停/删除（HTTP/stdio、全局/工作区覆盖、headers/env 密钥仅回显 `***`）；Agent 能力目录（可用性/失败原因/结构化流式/resume/终端回退/模型与权限能力）。
+- **S7-1 静态门禁与测试**：新增 `scripts/check-lines.sh`（`bridge.py` ≤ 21564、`work.html` ≤ 14009）并接入 `scripts/check.sh`；`pnpm format:check` 纳入 `scripts/check-web.sh`。新增 `EcosystemPanel.test.tsx` 6 项、`ecosystemUtils.test.ts` 3 项、`EcosystemHeaderEntry.test.tsx` 2 项、`TimelinePanel.test.tsx` 10 项、`timelineUtils.test.ts` 6 项、`TimelineHeaderEntry.test.tsx` 2 项；真实 bridge E2E `real-bridge-timeline.mjs` 与 `real-bridge-ecosystem.mjs` 接入 `check-web.sh`（10 套真实 bridge E2E）。
+- **独立复验**：`python3 -m unittest discover -s tests` **803 项 OK（1 项按环境跳过）**（433.7s）；`bash scripts/check-web.sh` 全绿（typecheck、**69 个测试文件 / 728 项 Vitest**、lint、format:check、build、mock + 10 套真实 bridge E2E）。`tests/test_pr_watch.py` 的临时目录清理竞态已加固（`BridgeHarness.cleanup()` 重试）。
+- **发布门禁与部署**：`RELEASE GATE: PASS (1.81.0)` **3/3 轮**（S2–S4 803 项 OK 433.7s；S6 三轮 803 项 OK 417.4s/422.7s/426.5s + 45/45 浏览器自检页；S7–S9 通过）。安装副本同步并重启后 `/health` 返回 `version=1.81.0`；真实只读走查生态中心（三标签加载、零写操作）与协作时间线（当前 Run 13 事件/6 条连线、详情/对话抽屉）通过，1440/1920/390 浅深色无溢出、控制台 0 错误、真实 state 哈希未变。详见 `docs/GLOBAL_CHECK.md`。
+- **尚未完成（如实列出）**：S6-4 内嵌浏览器/Design Mode/Snapshots/桌面自动化；MCP 进程生命周期与本地插件安装；Automations PR 触发/记忆注入；S7-2 Golden E2E 扩展与截图 fixture；S7-3 性能预算/日志上限/可访问性与中英文案审计/非技术用户走测；S7-1 `bridge.py` 实际拆分（当前只建立行数门禁）；多 PR 自动合并策略；S5-3 原生移动 E2EE/推送与平台型外部依赖（Windows 沙箱、公钥身份、多租户、真实第二台机）；远端 push 未执行。
 
 ## 1.80.0 验收证据（2026-12-17）
 

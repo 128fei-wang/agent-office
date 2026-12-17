@@ -1,5 +1,9 @@
 import type {
+  AgentCatalogResponse,
   AgentOption,
+  AutomationResponse,
+  AutomationRunsResponse,
+  AutomationsResponse,
   CheckpointsResponse,
   CommitEntry,
   CommitResult,
@@ -7,6 +11,8 @@ import type {
   CreateWorkflowBody,
   CreateMultiRepoPrRollupBody,
   CreateMultiRepoPrRollupResult,
+  CreateAutomationBody,
+  CreateMcpServerBody,
   CreateGitHubIssueRunBody,
   CreateGitHubIssueRunResponse,
   CreateMultiRepoProjectBody,
@@ -14,8 +20,10 @@ import type {
   CreatePrWatchBody,
   CreateCheckpointResponse,
   CreateTaskFolderResult,
+  DeleteAutomationResponse,
   DeleteWorkflowResponse,
   DeleteMultiRepoProjectResponse,
+  ExtensionCatalogResponse,
   DeleteCheckpointResponse,
   DiffResponse,
   FilePreview,
@@ -27,7 +35,10 @@ import type {
   GoalResponse,
   HistoryResponse,
   MailboxResponse,
+  McpServerResponse,
+  McpServersResponse,
   MessagePriority,
+  SkillInstallResponse,
   ListGitHubIssuesParams,
   MultiRepoProjectResponse,
   MultiRepoProjectsResponse,
@@ -58,10 +69,13 @@ import type {
   TerminalResizeResult,
   TerminalStartResult,
   TerminalStopResult,
+  TimelineResponse,
+  TimelineSessionsResponse,
   Transcript,
   StartWorkflowBody,
   StartWorkflowResponse,
   UpdateWorkflowBody,
+  ImportTimelineBody,
   WorkflowAsksResponse,
   WorkflowDefinitionResponse,
   WorkflowDefinitionsResponse,
@@ -665,5 +679,89 @@ export const api = {
     request<CreateMultiRepoPrRollupResult>(
       `/multi-repo/task-folders/${encodeURIComponent(id)}/pr-rollup`,
       { method: 'POST', body, timeoutMs: 180000 }
-    )
+    ),
+  listAutomations: () => request<AutomationsResponse>('/automations', { timeoutMs: 15000 }),
+  createAutomation: (body: CreateAutomationBody) =>
+    request<AutomationResponse>('/automations', { method: 'POST', body, timeoutMs: 15000 }),
+  updateAutomation: (id: string, body: Partial<CreateAutomationBody> & Record<string, unknown>) =>
+    request<AutomationResponse>(`/automations/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body,
+      timeoutMs: 15000
+    }),
+  deleteAutomation: (id: string) =>
+    request<DeleteAutomationResponse>(`/automations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      timeoutMs: 15000
+    }),
+  runAutomation: (id: string) =>
+    request<AutomationResponse & Record<string, unknown>>(
+      `/automations/${encodeURIComponent(id)}/run-now`,
+      { method: 'POST', body: {}, timeoutMs: 30000 }
+    ),
+  rotateAutomationWebhook: (id: string) =>
+    request<AutomationResponse>(`/automations/${encodeURIComponent(id)}/rotate-webhook`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 15000
+    }),
+  listAutomationRuns: (params: { automationId?: string; limit?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (params.automationId) query.set('automationId', params.automationId);
+    if (params.limit) query.set('limit', String(params.limit));
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<AutomationRunsResponse>(`/automations/runs${suffix}`, { timeoutMs: 15000 });
+  },
+  getExtensionCatalog: (workspaceId = '') => {
+    const suffix = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
+    return request<ExtensionCatalogResponse>(`/extensions/catalog${suffix}`, { timeoutMs: 15000 });
+  },
+  installBuiltinSkill: (id: string) =>
+    request<SkillInstallResponse>(`/extensions/skills/${encodeURIComponent(id)}/install`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 15000
+    }),
+  getMcpServers: (workspaceId = '') => {
+    const suffix = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
+    return request<McpServersResponse>(`/extensions/mcp-servers${suffix}`, { timeoutMs: 15000 });
+  },
+  createMcpServer: (body: CreateMcpServerBody) =>
+    request<McpServerResponse>('/extensions/mcp-servers', {
+      method: 'POST',
+      body,
+      timeoutMs: 15000
+    }),
+  updateMcpServer: (id: string, body: Record<string, unknown>) =>
+    request<McpServerResponse>(`/extensions/mcp-servers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body,
+      timeoutMs: 15000
+    }),
+  deleteMcpServer: (id: string) =>
+    request<{ ok?: boolean; removed?: boolean }>(
+      `/extensions/mcp-servers/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+        timeoutMs: 15000
+      }
+    ),
+  getAgentCatalog: (refresh = false) =>
+    request<AgentCatalogResponse>(`/system/agent-catalog${refresh ? '?refresh=1' : ''}`, {
+      timeoutMs: 15000
+    }),
+  listTimelineSessions: () =>
+    request<TimelineSessionsResponse>('/timeline/sessions', { timeoutMs: 15000 }),
+  getTimelineSession: (id: string) =>
+    request<TimelineResponse>(`/timeline/sessions/${encodeURIComponent(id)}/timeline`, {
+      timeoutMs: 15000
+    }),
+  getRunTimeline: (runId: string) =>
+    request<TimelineResponse>(`/timeline/runs/${encodeURIComponent(runId)}`, { timeoutMs: 20000 }),
+  importTimeline: (body: ImportTimelineBody) =>
+    request<TimelineResponse>('/timeline/sessions/import', {
+      method: 'POST',
+      body,
+      timeoutMs: 30000
+    })
 };

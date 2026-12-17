@@ -210,6 +210,47 @@ function HealthIcon() {
   );
 }
 
+function TimelineIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5 2.5v11" />
+      <circle cx="5" cy="4" r="1.5" />
+      <circle cx="11" cy="8" r="1.5" />
+      <circle cx="5" cy="12" r="1.5" />
+      <path d="M6.5 4h2A2.5 2.5 0 0 1 11 6.5M9.5 8H6.5v4" />
+    </svg>
+  );
+}
+
+function EcosystemIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="2" y="2" width="4.4" height="4.4" rx="1" />
+      <rect x="9.6" y="2" width="4.4" height="4.4" rx="1" />
+      <rect x="2" y="9.6" width="4.4" height="4.4" rx="1" />
+      <path d="M11.8 9.6v4.4M9.6 11.8h4.4" />
+    </svg>
+  );
+}
+
 function IssuesIcon() {
   return (
     <svg
@@ -297,6 +338,8 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
     onOpenHealth,
     onOpenMultiRepo,
     onOpenWorkflows,
+    onOpenTimeline,
+    onOpenEcosystem,
     onOpenWorkbench,
     onOpenIssues,
     onRemoveRun,
@@ -781,9 +824,42 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
                   )}
                   <span>{loading ? '刷新中…' : '刷新'}</span>
                 </button>
-                {onOpenMultiRepo || onOpenHealth || onOpenWorkflows || onOpenIssues ? (
+                {onOpenMultiRepo ||
+                onOpenHealth ||
+                onOpenWorkflows ||
+                onOpenIssues ||
+                onOpenTimeline ||
+                onOpenEcosystem ? (
                   <>
                     <div className="ao-header-menu-separator" role="separator" />
+                    {onOpenEcosystem ? (
+                      <button
+                        className="ao-header-menu-item"
+                        type="button"
+                        role="menuitem"
+                        aria-label="生态中心…"
+                        title="生态中心…"
+                        data-testid="open-ecosystem"
+                        onClick={() => runMoreAction(onOpenEcosystem)}
+                      >
+                        <EcosystemIcon />
+                        <span>生态中心…</span>
+                      </button>
+                    ) : null}
+                    {onOpenTimeline ? (
+                      <button
+                        className="ao-header-menu-item"
+                        type="button"
+                        role="menuitem"
+                        aria-label="协作时间线…"
+                        title="协作时间线…"
+                        data-testid="open-timeline"
+                        onClick={() => runMoreAction(onOpenTimeline)}
+                      >
+                        <TimelineIcon />
+                        <span>协作时间线…</span>
+                      </button>
+                    ) : null}
                     {onOpenWorkflows ? (
                       <button
                         className="ao-header-menu-item"
