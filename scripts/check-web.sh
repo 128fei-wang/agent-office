@@ -29,6 +29,9 @@ echo "OK  test"
 echo "RUN web lint"
 pnpm --dir web lint
 echo "OK  lint"
+echo "RUN web format:check"
+pnpm --dir web format:check
+echo "OK  format:check"
 echo "RUN web build"
 pnpm --dir web build
 echo "OK  build"
@@ -93,6 +96,9 @@ if [ -n "$BROWSER" ]; then
   echo "RUN 真实 bridge 协作时间线 E2E"
   node web/tests/e2e/real-bridge-timeline.mjs
   echo "OK  真实 bridge 协作时间线 E2E"
+  echo "RUN 真实 bridge 生态中心 E2E"
+  node web/tests/e2e/real-bridge-ecosystem.mjs
+  echo "OK  真实 bridge 生态中心 E2E"
 else
   skipped+=("mock E2E（未找到 Chromium/chrome-headless-shell；可设置 CHROME_BIN）")
   skipped+=("真实 bridge E2E（同上）")
@@ -104,6 +110,7 @@ else
   skipped+=("真实 bridge 新功能 E2E（同上）")
   skipped+=("真实 bridge 多仓 Task Folder E2E（同上）")
   skipped+=("真实 bridge 协作时间线 E2E（同上）")
+  skipped+=("真实 bridge 生态中心 E2E（同上）")
   echo "SKIP mock E2E：未找到可执行浏览器。"
   echo "SKIP 真实 bridge E2E：未找到可执行浏览器。"
   echo "SKIP 真实 bridge 写操作 E2E：未找到可执行浏览器。"
@@ -114,6 +121,7 @@ else
   echo "SKIP 真实 bridge 新功能 E2E：未找到可执行浏览器。"
   echo "SKIP 真实 bridge 多仓 Task Folder E2E：未找到可执行浏览器。"
   echo "SKIP 真实 bridge 协作时间线 E2E：未找到可执行浏览器。"
+  echo "SKIP 真实 bridge 生态中心 E2E：未找到可执行浏览器。"
 fi
 
 echo
@@ -121,6 +129,7 @@ echo "Web check summary:"
 echo "  OK   typecheck"
 echo "  OK   test"
 echo "  OK   lint"
+echo "  OK   format:check"
 echo "  OK   build"
 if [ -n "$BROWSER" ]; then
   echo "  OK   mock E2E"
@@ -133,6 +142,7 @@ if [ -n "$BROWSER" ]; then
   echo "  OK   真实 bridge 新功能 E2E"
   echo "  OK   真实 bridge 多仓 Task Folder E2E"
   echo "  OK   真实 bridge 协作时间线 E2E"
+  echo "  OK   真实 bridge 生态中心 E2E"
 else
   for item in "${skipped[@]}"; do
     echo "  SKIP $item"

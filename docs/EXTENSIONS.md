@@ -51,7 +51,7 @@ GET /system/agent-catalog?refresh=1   # 浏览器会话鉴权，只读
 
 - 本模块不执行任何外部命令或网络请求；不返回 key 值/绝对家目录路径。
 - S6-4（内嵌浏览器 / Design Mode / Snapshots / 桌面自动化）未包含在本模块；插件市场安装、MCP 进程生命周期管理与多账户 vault 仍为后续工作。
-- 工作台前端暂未提供扩展/自动化管理面板；通过浏览器会话 API 管理。
+- 工作台前端已提供「生态中心」面板（Header 更多操作 → 生态中心…，见 `docs/ECOSYSTEM.md`），覆盖 Automations、内置 Skills 安装、MCP 注册表与 Agent 能力目录。
 
 ## 测试
 

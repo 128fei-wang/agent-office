@@ -231,6 +231,26 @@ function TimelineIcon() {
   );
 }
 
+function EcosystemIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="2" y="2" width="4.4" height="4.4" rx="1" />
+      <rect x="9.6" y="2" width="4.4" height="4.4" rx="1" />
+      <rect x="2" y="9.6" width="4.4" height="4.4" rx="1" />
+      <path d="M11.8 9.6v4.4M9.6 11.8h4.4" />
+    </svg>
+  );
+}
+
 function IssuesIcon() {
   return (
     <svg
@@ -319,6 +339,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
     onOpenMultiRepo,
     onOpenWorkflows,
     onOpenTimeline,
+    onOpenEcosystem,
     onOpenWorkbench,
     onOpenIssues,
     onRemoveRun,
@@ -807,9 +828,24 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
                 onOpenHealth ||
                 onOpenWorkflows ||
                 onOpenIssues ||
-                onOpenTimeline ? (
+                onOpenTimeline ||
+                onOpenEcosystem ? (
                   <>
                     <div className="ao-header-menu-separator" role="separator" />
+                    {onOpenEcosystem ? (
+                      <button
+                        className="ao-header-menu-item"
+                        type="button"
+                        role="menuitem"
+                        aria-label="生态中心…"
+                        title="生态中心…"
+                        data-testid="open-ecosystem"
+                        onClick={() => runMoreAction(onOpenEcosystem)}
+                      >
+                        <EcosystemIcon />
+                        <span>生态中心…</span>
+                      </button>
+                    ) : null}
                     {onOpenTimeline ? (
                       <button
                         className="ao-header-menu-item"
