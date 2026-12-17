@@ -924,7 +924,7 @@ describe('workspaceStore refresh loading and concurrency', () => {
     expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
   });
 
-  it('marks initial transcript loading before metadata resolves', async () => {
+  it('fetches the initial transcript without waiting for slow metadata probes', async () => {
     useWorkspaceStore.setState({
       runs: [],
       selectedRunId: '',
@@ -947,17 +947,95 @@ describe('workspaceStore refresh loading and concurrency', () => {
 
     await vi.waitFor(() => {
       expect(mocks.listWorkspaces).toHaveBeenCalled();
-      expect(useWorkspaceStore.getState().loadingTranscript).toBe(true);
+      expect(useWorkspaceStore.getState().transcript?.run.id).toBe('run-a');
+      expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
     });
-    expect(mocks.getTranscript).not.toHaveBeenCalled();
+    // Transcript is already visible while metadata probes are still pending.
+    expect(mocks.getTranscript).toHaveBeenCalledTimes(1);
+    expect(useWorkspaceStore.getState().metaLoaded).toBe(false);
 
     workspaces.resolve({ workspaces: [] });
     agents.resolve({ agents: [] });
     providers.resolve({ providers: [] });
     await pending;
 
-    expect(mocks.getTranscript).toHaveBeenCalledTimes(1);
+    expect(useWorkspaceStore.getState().metaLoaded).toBe(true);
     expect(useWorkspaceStore.getState().transcript?.run.id).toBe('run-a');
+  });
+
+  it('falls back to the first active run when ?run= points at a removed run', async () => {
+    useWorkspaceStore.setState({
+      runs: [],
+      selectedRunId: 'run-removed',
+      transcript: null,
+      metaLoaded: true,
+      loadingRuns: false,
+      loadingTranscript: false,
+      error: '旧错误'
+    });
+    window.history.replaceState(null, '', '/?run=run-removed');
+    mocks.listRuns.mockResolvedValue({ runs: [runFor({ id: 'run-live', unreadCount: 0 })] });
+    mocks.getTranscript.mockResolvedValue(transcriptFor('run-live'));
+    mocks.getMailbox.mockResolvedValue({ unreadCount: 0 });
+
+    await useWorkspaceStore.getState().init();
+
+    const state = useWorkspaceStore.getState();
+    expect(state.selectedRunId).toBe('run-live');
+    expect(state.transcript?.run.id).toBe('run-live');
+    expect(state.error).toBe('');
+    expect(new URL(window.location.href).searchParams.get('run')).toBe('run-live');
+    expect(mocks.getTranscript).toHaveBeenCalledWith('run-live');
+  });
+
+  it('falls back when the selected run disappears during polling', async () => {
+    useWorkspaceStore.setState({
+      runs: [runFor({ id: 'run-a' }), runFor({ id: 'run-b', unreadCount: 0 })],
+      selectedRunId: 'run-a',
+      transcript: transcriptFor('run-a'),
+      currentBridgeRunId: 'run-a',
+      unreadCount: 3
+    });
+    window.localStorage.setItem('agent-office.current-bridge-run', 'run-a');
+    window.history.replaceState(null, '', '/?run=run-a');
+    mocks.listRuns.mockResolvedValue({ runs: [runFor({ id: 'run-b', unreadCount: 0 })] });
+    mocks.getTranscript.mockResolvedValue(transcriptFor('run-b'));
+
+    await useWorkspaceStore.getState().refreshRuns(true);
+
+    expect(useWorkspaceStore.getState().selectedRunId).toBe('run-b');
+    expect(useWorkspaceStore.getState().currentBridgeRunId).toBe('');
+    expect(window.localStorage.getItem('agent-office.current-bridge-run')).toBeNull();
+    expect(new URL(window.location.href).searchParams.get('run')).toBe('run-b');
+    await vi.waitFor(() => {
+      expect(useWorkspaceStore.getState().transcript?.run.id).toBe('run-b');
+    });
+    expect(mocks.getTranscript).toHaveBeenCalledWith('run-b');
+    expect(useWorkspaceStore.getState().unreadCount).toBe(0);
+  });
+
+  it('refreshes the run list and falls back when the transcript returns 404', async () => {
+    useWorkspaceStore.setState({
+      runs: [runFor({ id: 'run-a' }), runFor({ id: 'run-b', unreadCount: 0 })],
+      selectedRunId: 'run-a',
+      transcript: null,
+      loadingTranscript: false
+    });
+    window.history.replaceState(null, '', '/?run=run-a');
+    mocks.getTranscript
+      .mockRejectedValueOnce(apiFailure({ error: 'run not found', code: 'not_found' }, 404))
+      .mockResolvedValue(transcriptFor('run-b'));
+    mocks.listRuns.mockResolvedValue({ runs: [runFor({ id: 'run-b', unreadCount: 0 })] });
+    mocks.getMailbox.mockResolvedValue({ unreadCount: 0 });
+
+    await useWorkspaceStore.getState().refreshTranscript(true);
+
+    await vi.waitFor(() => {
+      expect(useWorkspaceStore.getState().selectedRunId).toBe('run-b');
+      expect(useWorkspaceStore.getState().transcript?.run.id).toBe('run-b');
+    });
+    expect(mocks.listRuns).toHaveBeenCalled();
+    expect(useWorkspaceStore.getState().error).toBe('');
     expect(useWorkspaceStore.getState().loadingTranscript).toBe(false);
   });
 });

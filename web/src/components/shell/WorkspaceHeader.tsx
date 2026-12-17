@@ -11,8 +11,7 @@ import {
   coordinatorStatusLabel,
   normalizePermissionMode,
   PERMISSION_HINTS,
-  permissionLabel,
-  statusLabel
+  permissionLabel
 } from '../../utils/format';
 import { displayRunTitle, isRunSchedulingPaused, runStatusText, runStatusTone } from './statusMeta';
 import './shell.css';
@@ -276,9 +275,7 @@ export function WorkspaceHeader(props: HeaderProps) {
   const permissionTitle = `权限模式：${permission}。${PERMISSION_HINTS[permissionMode]}`;
   const routeSummary = run ? buildRouteSummary(run) : '';
   const statusTitle = run
-    ? `运行状态：${statusLabel(run.status)}${
-        coordinatorStatus ? `；协调者状态：${coordinatorStatus}` : ''
-      }`
+    ? `运行状态：${runStatus}${coordinatorStatus ? `；协调者状态：${coordinatorStatus}` : ''}`
     : '未选择运行';
   const detailTitle = run
     ? [title, statusTitle, permissionTitle, routeSummary ? `路由：${routeSummary}` : '']

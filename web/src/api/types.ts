@@ -59,6 +59,10 @@ export interface RunSummary {
   model?: string;
   effort?: string;
   goal?: RunGoal | null;
+  activeCount?: number;
+  taskCount?: number;
+  doneCount?: number;
+  reviewCount?: number;
   [key: string]: unknown;
 }
 

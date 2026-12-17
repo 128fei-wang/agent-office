@@ -8264,7 +8264,11 @@ def _send_transcript_json(handler, body, cache_status):
     handler.send_header("Content-Length", str(len(body)))
     handler.send_header(_TRANSCRIPT_CACHE_HEADER, cache_status)
     handler.end_headers()
-    handler.wfile.write(body)
+    try:
+        handler.wfile.write(body)
+    except (BrokenPipeError, ConnectionResetError):
+        # The browser navigated away or aborted a poll; this is not an error.
+        pass
 
 
 def _diff_stat_text(diff):
