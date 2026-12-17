@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.79.0 · 更新：2026-12-17
+> 版本：1.80.0 · 更新：2026-12-17
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -12,7 +12,7 @@
 | 功能/工具 | 9.3 | 9.8 | 任务、讨论、审批、模型调用、记忆、群聊、MCP、外部 Agent、升级、跨平台测试执行、证据回执、价格表、MCP HMAC 签名、Workbench 三栏工作区/多终端/文件树/群聊附件/引用/审批/置顶/消息搜索/群设置/建群/增删成员/跨群搜索/消息修订与墓碑删除/emoji 回应，以及单一工作台入口（不再有独立 ChatHub）已打通；公钥身份签名仍缺 |
 | UI/布局/动画 | 9.5 | 9.8 | Workbench 按 Orca 三栏工作区重建：项目/会话侧栏、会话页签、Chat+终端分屏、文件树、浅色/深色主题与移动端单栏均已验收；任务板新增协调者线程 + 动态任务流，苹果风格壳层统一 |
 | 数据可信 | 8.8 | 9.8 | Token 和成本来自真实 provider 响应与用户价格表，交付文件有哈希/语法证据，汇报有本机 HMAC 回执与哈希链；价格表由用户维护，外部公钥身份和独立复核未完成 |
-| 工程/安全 | 8.4 | 9.8 | 449 个 Python 测试（1 个按环境跳过）、45 个浏览器自检页、PTY/文件接口仅浏览器会话且文件路径限制在 run worktree、Linux CI 沙箱与 Windows 兼容 job 由 CI 覆盖；bridge 仍是大型单文件，未做多租户，TLS 为可选 |
+| 工程/安全 | 8.4 | 9.8 | 793 个 Python 测试、63 个前端测试文件 699 项 Vitest、45 个浏览器自检页、9 套浏览器 E2E、PTY/文件接口仅浏览器会话且文件路径限制在 run worktree、Linux CI 沙箱与 Windows 兼容 job 由 CI 覆盖；bridge 仍是大型单文件，未做多租户，TLS 为可选 |
 | 品牌/安装面 | 9.2 | 9.8 | 像素标识、字标、favicon、Apple touch、PWA（any/maskable + 网络直通 SW）、OG/Twitter、macOS ICNS、Windows ICO 全部本地打包；GitHub 社交预览仍需手动上传 |
 | 生产执行 | 7.7 | 9.8 | macOS seatbelt 已实测；Linux bubblewrap 已在 GitHub CI 实跑 19 项（含 Node --test）；支持 Python unittest/pytest、Node 和允许列表自定义命令；Windows 原生沙箱仍无、公钥身份仍未做 |
 | **综合（Agent 控制台）** | **9.1** | **9.8** | 产品形态、可视化、品牌识别和任务闭环已到可演示/可试用水平 |
@@ -59,6 +59,18 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.80.0 验收证据（2026-12-17）
+
+- **工作台 4 路 Codex Worker 并行（S2–S5）+ 主线程 S6**：workbench run `run-bdddf911cc21` 在 4 个独立 worktree 完成并由主线程逐包过审、验收、合入 `dev`：
+  - **S2-3 API 契约与幂等深化**（`api_contracts.py` + `docs/API_CONTRACTS.md`）：`contractVersion=1`/`schemaVersion=1`、`GET /api/contract`、统一错误形状与关键路由校验、`X-Agent-Office-Request-Id`/`Idempotency-Key`/body `requestId` 提取、2xx 原样重放/409 payload 冲突/处理中串行化、`0600` `api-idempotency.json` 200 条 LRU、协调者缓存指纹、SSE/transcript/events 只增版本字段；`tests/test_api_contracts.py`、`tests/test_workbench_terminal_compat.py`（确认旧 `/code/runs/<id>/terminal*` 与 React Workbench 共用托管路径）。主线程裁定选 A：严格规格并最小同步 6 处旧断言（SSE 版本字段、`/send` 与 workflows 重放返回首次 2xx 响应）；两处协调者 gate 已按 A 解决后验收。
+  - **S3-1/S3-2 多仓 folder diff、资源账本与清理策略**：多仓 Task Folder 各成员仓/汇总 folder diff 与提交字段；worktree 资源账本、`confirm:true` 批量清理、未合并提交保护、保留分支；`orca.yaml` 解析并暴露 `runCommand`/`savePolicy`（仅解析不执行、不自动提交）；`tests/test_multi_repo_folder_diff.py` 3 项、`tests/test_resource_cleanup_policy.py` 4 项及既有回归通过。
+  - **S4-3/S4-4 Workflows 分支与并行/PR 触发 + 离线队列/通知**：Workflows `when` 条件、`agent`/`code` 并行步骤、PR Watch 事件触发（鉴权内部回调）、编辑/Token 路由与 UI；前端按 Run 隔离的离线消息队列（显式加入/发送/取消、稳定 `requestId`、20 条/20000 字符上限）与本地通知（Gate/等待 Worker、权限拒绝/重试/去重，非 Web Push）；`tests/test_workflow_branching.py`、`tests/test_workflow_pr_trigger.py`、`web/src/utils/offlineQueue.test.ts`、`web/src/utils/notifications.test.ts`。
+  - **S5-1/S5-2 远程放置完整化 + 多机迁移/离线队列 MVP**：`remote_hosts.py` 配对过期校验、SSH 别名/命令凭据拒绝、重定向拒绝、超时校验与脱敏增强；Run/Task/Dispatch 主机放置校验/持久化/继承，NewRun 主机选择与错误映射/重试；`machine_migration.py` + `orchctl migrate export/import` 白名单脱敏迁移包（Git bundle、staged/unstaged 补丁、未跟踪普通文件）、导入前冲突/脏状态/分支/路径校验、幂等重放、导入后 Run 暂停/活动 Dispatch superseded；`tests/test_remote_placement.py` 7 项、`tests/test_migration.py` 6 项、`docs/MIGRATION.md`。
+  - **S6-2/S6-3/S6-5 生态底座（主线程）**：`automations.py` 定时/Webhook 触发器绑定 `start_workflow`/board `create_run`（`{{field}}` 模板、`0600` 状态、`Idempotency-Key` 重放、Token 轮换、200 条审计日志、`/automations*` 与公开 `/automations/webhook/<token>` 64KB 上限与日志脱敏）；`extensions.py` 3 个内置版本化 skill 指南（可安装到 `state/skills`）、`~/.claude/skills`/项目 skills/插件只读清单、`0600` MCP 注册表（全局/工作区覆盖、密钥 `***` 掩码保留）；`local_agents.catalog()` + `GET /system/agent-catalog`；`tests/test_s6_automations.py`、`tests/test_s6_extensions.py`、`docs/AUTOMATIONS.md`、`docs/EXTENSIONS.md`。
+- **独立复验**：`python3 -m unittest discover -s tests` **793 项 OK**（588.4s，较 1.79.0 +50 项）；`bash scripts/check-web.sh` 全绿：typecheck、**63 个测试文件 / 699 项 Vitest**、lint、build、mock E2E + 8 套真实 bridge E2E。主线程修复了合入后 mock E2E 的 `/hosts` 404（补 `/hosts` mock 响应，匹配 S5 的 `listRemoteHosts`/`getHosts` 接口修正）并更新 `scripts/check.sh` 覆盖全部新模块/文档/测试。
+- **发布门禁与部署**：`RELEASE GATE: PASS (1.80.0)` **3/3 轮**（S1 通过；S2–S4 全量 Python 793 项 OK 596.5s；S6 三轮 793 项 OK 570.7s/563.4s/561.1s + 45/45 浏览器自检页；S7–S9 通过）。已同步安装副本并重启（bridge 54591 / serve 54594，`/health` `ok=true version=1.80.0`）；真实只读走查页面版本 1.80.0、更多菜单含通知状态与工作流入口、新建运行含「Worker 放置主机」、1440/1024/768/390 无横向溢出、控制台 0 错误、只读 API 均 200、真实 state 文件 SHA-256 未变。详见 `docs/GLOBAL_CHECK.md`。
+- **已知边界**：迁移包不迁移运行中进程/PTY、远端注册/token、setup、ignored 文件、submodule、LFS、stash，导入后需手动恢复 Run；S5-3 移动 E2EE/APNs-FCM/Web Push/离线审批签名未实现；真实第二台机器与真实 SSH 仅用本地适配器/假命令验证；多仓 Task Folder 不递归聚合成员仓 `orca.yaml`；`runCommand`/`savePolicy` 只解析暴露不执行；Workflows 无循环/回跳、并行仅支持 `agent`/`code`、PR 触发只消费 PR Watch 脱敏摘要、桥接硬崩溃后并行恢复为 at-least-once；本地通知不含 Workflows 面板待回答/Service Worker/Web Push；S6-4 内嵌浏览器/Design Mode/Snapshots/桌面自动化、插件市场安装与 MCP 进程生命周期仍待后续。
 
 ## 1.74.0 验收证据（2026-12-16）
 

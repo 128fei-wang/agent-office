@@ -16,6 +16,8 @@
 - **Agent capability catalog (S6-5)**: `local_agents.catalog()` + `GET /system/agent-catalog` expose installed/missing agents, model/effort/permission capabilities, structured resume support vs terminal fallback metadata and failure reasons.
 - **Tests/docs**: `tests/test_s6_automations.py`, `tests/test_s6_extensions.py`, `docs/AUTOMATIONS.md`, `docs/EXTENSIONS.md`. S6-4 (embedded browser / Design Mode / snapshots / desktop automation), plugin marketplace install, MCP process lifecycle and UI panels remain future work.
 
+- **Verification (1.80.0)**: `python3 -m unittest discover -s tests` 793 tests OK (588.4s); `bash scripts/check-web.sh` green (typecheck, 63 test files / 699 Vitest tests, lint, build, mock E2E + 8 real-bridge E2E suites); `ROUNDS=3 bash scripts/release-gate.sh` PASS 3/3 (793 tests and 45/45 browser self-check pages in every round); installed copy synced and restarted at 1.80.0 with read-only real-state walkthrough (no console errors, no horizontal overflow, state hashes unchanged). Boundaries are listed in `docs/ACCEPTANCE.md` and `docs/GLOBAL_CHECK.md`.
+
 ## [1.79.0] - 2026-12-17
 
 ### Four-package parallel delivery: Durable Workflows, Workbench editor/terminal, PR rollup/webhooks and GitHub Issues
