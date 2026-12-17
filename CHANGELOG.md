@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [1.78.0] - 2026-12-17
+
+### Live workspace status band: real-time sync, session timer, task progress and activity feed
+
+- **Orca-style live status band**: new persistent band below the workspace header shows (1) live connection state — 实时同步 while the SSE stream is connected, 正在连接 / 重连中 · 轮询兜底 on reconnects, 轮询同步 when SSE is off, and 连接异常 · 轮询中 when the bridge reports an error — plus relative last-updated time; (2) a 1s ticking session timer anchored only to real backend timestamps: 本轮计时 from `coordinatorSessionStartedAt` while the coordinator is working/waking, otherwise 会话计时 from the run `createdAt`, frozen at `updatedAt` for terminal runs; (3) a segmented 任务进度 bar with done/failed/active counts, percent and ARIA progressbar semantics computed from real task statuses; (4) current work with active Worker/coordinator and elapsed time, open-gate count, or honest 待命 state; (5) a latest-activity ticker and a 任务动态 toggle that expands a chronological feed of real task/worker/gate events (in-progress items pinned with live elapsed, history sorted newest-first with relative/absolute times and durations, capped at 60 while reporting the total). No fabricated timers or events; question bodies and raw logs are not copied into the feed.
+- **SSE connection status**: `RunUpdateStream` now accepts an optional `onStatus` observer and reports `connecting` → `live` on valid `ready`/`update` events → `reconnecting` on transport/HTTP failures → `stopped`; normal bounded stream rotation keeps the live state. Observer errors are swallowed and polling fallback is unchanged. App wires the status into the band.
+- **Tests and E2E**: 15 pure-logic tests (`liveWorkspace.test.ts`), 6 component tests (`LiveWorkspaceBand.test.tsx`, fake-timer ticking, terminal freeze, coordinator session timer, progress ARIA, live/history feed, open-gate state, no-run empty state), 2 SSE status tests; mock E2E and real-bridge newfeatures E2E assert the band, live sync label, ticking timer, progressbar, activity panel and zero overflow. Full `check-web.sh` passes with 52 test files / 611 Vitest tests and 9 browser suites.
+- **Gate stability under load**: local-agent version probe timeout in `health_check.py` raised from 2.5s to 8s (matching `local_agents._version`) with failure diagnostics kept in the test; `tests/test_remote_hosts.py` temporary-directory cleanup now retries briefly and sets coordinator session-host idle exit to 1s so a lingering daemon cannot race `rmtree`. The final 3/3 gate ran with the lighter `chrome-headless-shell` binary after full Chromium pages timed out intermittently under unrelated system CPU load; individual reruns of each timed-out page passed.
+- **Verification**: `release-gate.sh` **PASS 3/3** (704 Python tests and 45/45 browser self-check pages per round), local deployment to `AgentOffice.app` 1.78.0 and read-only real-data browser verification (live band: 实时同步, ticking 会话计时, 70% / 完成 16/23 · 失败 7, activity panel 40 real events, six widths without overflow, zero errors, unchanged state hashes) recorded in `docs/GLOBAL_CHECK.md`.
+- **Known boundaries**: the band is derived from the existing authenticated transcript/run fields and the client clock; worker/coordinator durations are elapsed wall-clock time since recorded start timestamps, not model billing time or token usage. Activity history covers tasks, workers/dispatches and gates (not every message or raw log line); stream/connection state reflects the browser SSE connection to the local bridge only.
+
+
 ## [1.77.1] - 2026-12-17
 
 ### Accurate network-probe summary for data-source validation
