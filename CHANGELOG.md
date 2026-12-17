@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Collaboration timeline in the workspace
+
+- **Timeline backend (`timeline.py`)**: ported the standalone multi-agent timeline suite to the Python standard library — Claude Code / Codex JSONL adapters, `outbound/delivered/reply/failed/inbound` receipt state machine with durations and edges, per-session `0600` atomic `timeline.json` store (50 sessions / 2000 nodes / 4000 edges bounds, corrupt-file backup), and a read-only `adapt_run_timeline()` adapter that turns an orchestration run snapshot (objective, coordinator/user messages, dispatches, gates, child dispatches) into timeline nodes/edges. Browser-session routes: `GET /timeline/sessions`, `GET /timeline/sessions/<id>/timeline`, `GET /timeline/sessions/<id>/events?since=ms`, `GET /timeline/runs/<runId>`, `POST /timeline/sessions/import`, `POST /timeline/broker/<event>`; ingress/response redaction and browser-session auth replace the original unauthenticated `CORS *` Node server.
+- **Timeline panel (`web/src/components/timeline/`)**: React modal opened from Header "更多操作 → 协作时间线…" and the command palette. Shows the selected run timeline by default, switches between run / stored sessions / demo, renders the vertical timeline with avatars, cards, SVG bezier edges and duration pills, filters, raw-chat sidebar with bidirectional jump, JSONL file import (1MB cap) and refresh. Uses `tokens.css` variables only and React text rendering (no `innerHTML`).
+- **Tests/docs**: `tests/test_timeline.py` (10), `TimelinePanel.test.tsx` (7), `timelineUtils.test.ts` (4), `TimelineHeaderEntry.test.tsx` (2), `web/tests/e2e/real-bridge-timeline.mjs` added to `scripts/check-web.sh`; `docs/TIMELINE.md`. Known limits: JSONL adapters only Claude/Codex, broker API has no UI form, no automatic polling, no session delete/rename UI.
+
 ## [1.80.0] - 2026-12-17
 
 ### S2–S5 closeout: API contracts, multi-repo/resource policy, workflow branching/offline queue, remote placement and migration

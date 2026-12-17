@@ -58,10 +58,13 @@ import type {
   TerminalResizeResult,
   TerminalStartResult,
   TerminalStopResult,
+  TimelineResponse,
+  TimelineSessionsResponse,
   Transcript,
   StartWorkflowBody,
   StartWorkflowResponse,
   UpdateWorkflowBody,
+  ImportTimelineBody,
   WorkflowAsksResponse,
   WorkflowDefinitionResponse,
   WorkflowDefinitionsResponse,
@@ -665,5 +668,19 @@ export const api = {
     request<CreateMultiRepoPrRollupResult>(
       `/multi-repo/task-folders/${encodeURIComponent(id)}/pr-rollup`,
       { method: 'POST', body, timeoutMs: 180000 }
-    )
+    ),
+  listTimelineSessions: () =>
+    request<TimelineSessionsResponse>('/timeline/sessions', { timeoutMs: 15000 }),
+  getTimelineSession: (id: string) =>
+    request<TimelineResponse>(`/timeline/sessions/${encodeURIComponent(id)}/timeline`, {
+      timeoutMs: 15000
+    }),
+  getRunTimeline: (runId: string) =>
+    request<TimelineResponse>(`/timeline/runs/${encodeURIComponent(runId)}`, { timeoutMs: 20000 }),
+  importTimeline: (body: ImportTimelineBody) =>
+    request<TimelineResponse>('/timeline/sessions/import', {
+      method: 'POST',
+      body,
+      timeoutMs: 30000
+    })
 };

@@ -210,6 +210,27 @@ function HealthIcon() {
   );
 }
 
+function TimelineIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5 2.5v11" />
+      <circle cx="5" cy="4" r="1.5" />
+      <circle cx="11" cy="8" r="1.5" />
+      <circle cx="5" cy="12" r="1.5" />
+      <path d="M6.5 4h2A2.5 2.5 0 0 1 11 6.5M9.5 8H6.5v4" />
+    </svg>
+  );
+}
+
 function IssuesIcon() {
   return (
     <svg
@@ -297,6 +318,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
     onOpenHealth,
     onOpenMultiRepo,
     onOpenWorkflows,
+    onOpenTimeline,
     onOpenWorkbench,
     onOpenIssues,
     onRemoveRun,
@@ -781,9 +803,27 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
                   )}
                   <span>{loading ? '刷新中…' : '刷新'}</span>
                 </button>
-                {onOpenMultiRepo || onOpenHealth || onOpenWorkflows || onOpenIssues ? (
+                {onOpenMultiRepo ||
+                onOpenHealth ||
+                onOpenWorkflows ||
+                onOpenIssues ||
+                onOpenTimeline ? (
                   <>
                     <div className="ao-header-menu-separator" role="separator" />
+                    {onOpenTimeline ? (
+                      <button
+                        className="ao-header-menu-item"
+                        type="button"
+                        role="menuitem"
+                        aria-label="协作时间线…"
+                        title="协作时间线…"
+                        data-testid="open-timeline"
+                        onClick={() => runMoreAction(onOpenTimeline)}
+                      >
+                        <TimelineIcon />
+                        <span>协作时间线…</span>
+                      </button>
+                    ) : null}
                     {onOpenWorkflows ? (
                       <button
                         className="ao-header-menu-item"

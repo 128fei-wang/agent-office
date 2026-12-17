@@ -98,6 +98,11 @@ const LazyIssuesPanel = lazy(() =>
     default: module.IssuesPanel
   }))
 );
+const LazyTimelinePanel = lazy(() =>
+  import('./components/timeline/TimelinePanel').then((module) => ({
+    default: module.TimelinePanel
+  }))
+);
 
 function normalizeRunStatus(value: unknown): string {
   return String(value ?? '')
@@ -181,6 +186,7 @@ export default function App() {
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [workbenchCodeRunId, setWorkbenchCodeRunId] = useState('');
   const [issuesOpen, setIssuesOpen] = useState(false);
+  const [timelineOpen, setTimelineOpen] = useState(false);
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState('');
   const [healthReport, setHealthReport] = useState<HealthReport | null>(null);
@@ -225,6 +231,7 @@ export default function App() {
     workflowsOpen ||
     workbenchOpen ||
     issuesOpen ||
+    timelineOpen ||
     multiRepoOpen ||
     hasOpenPollingModal({
       newRunOpen,
@@ -556,6 +563,13 @@ export default function App() {
       run: () => setWorkflowsOpen(true)
     },
     {
+      id: 'timeline',
+      label: '协作时间线',
+      keywords: ['timeline', '时间线', 'collab', '协作', 'trace'],
+      group: '操作',
+      run: () => setTimelineOpen(true)
+    },
+    {
       id: 'github-issues',
       label: 'GitHub Issues',
       keywords: ['github', 'issue', 'issues', 'integration', '生态'],
@@ -671,6 +685,7 @@ export default function App() {
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onOpenHealth={openHealth}
           onOpenWorkflows={() => setWorkflowsOpen(true)}
+          onOpenTimeline={() => setTimelineOpen(true)}
           onOpenIssues={() => setIssuesOpen(true)}
           onOpenMultiRepo={() => setMultiRepoOpen(true)}
           onOpenWorkbench={() => openWorkbench()}
@@ -860,6 +875,13 @@ export default function App() {
           onCreated={() => {
             void refreshAll();
           }}
+        />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={timelineOpen}>
+        <LazyTimelinePanel
+          open
+          runId={selectedRun?.id || ''}
+          onClose={() => setTimelineOpen(false)}
         />
       </LazyModalBoundary>
     </div>

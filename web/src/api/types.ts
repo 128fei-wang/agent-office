@@ -1276,3 +1276,100 @@ export interface CreateMultiRepoPrRollupResult {
   record: MultiRepoPrRollupRecord;
   results: MultiRepoPrRollupResult[];
 }
+
+export type TimelineStatus =
+  'none' | 'active' | 'waiting' | 'delivered' | 'replied' | 'failed' | 'in' | string;
+
+export interface TimelineAction {
+  icon?: string;
+  text?: string;
+  diff?: string;
+}
+
+export interface TimelineBubble {
+  text: string;
+  cls?: string;
+}
+
+export interface TimelineNode {
+  id: string;
+  sessionId?: string;
+  ts?: number | string;
+  time?: string;
+  type: string;
+  agent?: string;
+  agentLabel?: string;
+  target?: string | null;
+  title?: string;
+  body?: string;
+  status?: TimelineStatus;
+  parentId?: string | null;
+  actions?: TimelineAction[];
+  duration?: string;
+  durationSec?: number;
+  durationText?: string;
+  failReason?: string;
+  bubble?: TimelineBubble;
+  link?: string;
+  sourceRef?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface TimelineEdge {
+  id: string;
+  sessionId?: string;
+  from: string;
+  to?: string | null;
+  kind?: string;
+  color?: string;
+  dashed?: boolean;
+  label?: string;
+  target?: string | null;
+  [key: string]: unknown;
+}
+
+export interface TimelineSummary {
+  messageCount?: number;
+  waitingCount?: number;
+  repliedCount?: number;
+  failedCount?: number;
+  totalSec?: number;
+  [key: string]: unknown;
+}
+
+export interface TimelineSessionSummary {
+  id: string;
+  title?: string;
+  project?: string;
+  adapter?: string | null;
+  source?: string;
+  createdAt?: number | string;
+  lastEventAt?: number | string;
+  messageCount?: number;
+  summary?: TimelineSummary;
+  [key: string]: unknown;
+}
+
+export interface TimelineData {
+  session: TimelineSessionSummary | null;
+  nodes: TimelineNode[];
+  edges: TimelineEdge[];
+  summary?: TimelineSummary;
+}
+
+export interface TimelineSessionsResponse {
+  ok?: boolean;
+  sessions: TimelineSessionSummary[];
+}
+
+export interface TimelineResponse {
+  ok?: boolean;
+  timeline: TimelineData;
+}
+
+export interface ImportTimelineBody {
+  content: string;
+  agent?: 'auto' | 'claude' | 'codex';
+  sessionId?: string;
+  fileName?: string;
+}

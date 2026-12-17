@@ -163,6 +163,10 @@ try:
 except Exception:  # Extension catalog / MCP registry is optional
     extensions = None
 try:
+    import timeline
+except Exception:  # Collaboration timeline is optional on older installs
+    timeline = None
+try:
     import session_host as session_host_module
 except Exception:  # Standalone process host is optional on older installations
     session_host_module = None
@@ -460,6 +464,19 @@ if extensions:
         )
     except Exception as exc:
         print("Extensions disabled: " + str(exc)[:300], file=sys.stderr)
+TIMELINE = None
+TIMELINE_GATEWAY = None
+if timeline:
+    try:
+        TIMELINE = timeline.TimelineStore(
+            STATE_DIR,
+            redact=lambda text: _redact_secrets(
+                str(text), _all_remote_secret_values()),
+        )
+        TIMELINE_GATEWAY = timeline.BrokerGateway(TIMELINE)
+    except Exception as exc:
+        print("Timeline disabled: " + timeline.basic_redact(str(exc), 300),
+              file=sys.stderr)
 HOSTS = None
 if remote_hosts_module:
     try:
@@ -15597,6 +15614,110 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_json(_redact_secrets(payload, _all_remote_secret_values()))
 
+    def handle_timeline(self, method, path, qs=None, body=None):
+        if not self.browser:
+            self.send_json({
+                "error": "browser session required",
+                "code": "unauthorized",
+            }, 401)
+            return
+        if not TIMELINE or not timeline or not TIMELINE_GATEWAY:
+            self.send_json({
+                "error": "timeline backend is not available",
+                "code": "no_timeline",
+            }, 503)
+            return
+        qs = qs or {}
+        parts = [part for part in path.split("/") if part]
+        extra_secrets = []
+        try:
+            if method == "GET":
+                if path == "/timeline/sessions":
+                    payload = {"ok": True, "sessions": TIMELINE.list_sessions()}
+                elif (len(parts) == 4 and parts[0] == "timeline" and
+                      parts[1] == "sessions" and parts[3] == "timeline"):
+                    session_id = unquote(parts[2])
+                    if not TIMELINE.get_session(session_id):
+                        raise timeline.TimelineError(
+                            "session not found", "not_found", 404)
+                    payload = {"ok": True,
+                               "timeline": TIMELINE.timeline(session_id)}
+                elif (len(parts) == 4 and parts[0] == "timeline" and
+                      parts[1] == "sessions" and parts[3] == "events"):
+                    session_id = unquote(parts[2])
+                    if not TIMELINE.get_session(session_id):
+                        raise timeline.TimelineError(
+                            "session not found", "not_found", 404)
+                    since = (qs.get("since") or ["0"])[0]
+                    data = TIMELINE.events(session_id, since)
+                    payload = {"ok": True, "nodes": data["nodes"],
+                               "edges": data["edges"]}
+                elif (len(parts) == 3 and parts[0] == "timeline" and
+                      parts[1] == "runs"):
+                    if not ORCHESTRATION:
+                        raise timeline.TimelineError(
+                            "orchestration is unavailable",
+                            "no_orchestration", 503)
+                    run_id = unquote(parts[2])
+                    snapshot = ORCHESTRATION.snapshot(
+                        run_id, include_diff=False)
+                    extra_secrets = _orchestration_secret_values(run_id)
+                    payload = {"ok": True,
+                               "timeline": timeline.adapt_run_timeline(
+                                   snapshot)}
+                else:
+                    raise timeline.TimelineError(
+                        "not found", "not_found", 404)
+            elif method == "POST":
+                if path == "/timeline/sessions/import":
+                    payload = {
+                        "ok": True,
+                        "timeline": timeline.import_jsonl(
+                            TIMELINE, TIMELINE_GATEWAY, body or {}),
+                    }
+                elif (len(parts) == 3 and parts[0] == "timeline" and
+                      parts[1] == "broker" and
+                      parts[2] in ("outbound", "delivered", "reply",
+                                   "failed", "inbound")):
+                    body = body if isinstance(body, dict) else {}
+                    session_id = str(body.get("sessionId") or "")
+                    receipt = (body.get("receipt")
+                               if isinstance(body.get("receipt"), dict)
+                               else body)
+                    result = TIMELINE_GATEWAY.handle(
+                        parts[2], session_id, receipt)
+                    if not result.get("ok"):
+                        errors = result.get("errors") or [
+                            result.get("reason") or "broker failed"]
+                        raise timeline.TimelineError(
+                            "; ".join(str(item) for item in errors),
+                            "broker_rejected", 422)
+                    payload = {"ok": True, "result": result}
+                else:
+                    raise timeline.TimelineError(
+                        "not found", "not_found", 404)
+            else:
+                raise timeline.TimelineError(
+                    "method not allowed", "method_not_allowed", 405)
+        except timeline.TimelineError as exc:
+            self.send_json(_redact_secrets(
+                {"error": str(exc), "code": exc.code},
+                _all_remote_secret_values() + extra_secrets), exc.status)
+            return
+        except orchestration_module.OrchestrationError as exc:
+            self.send_json(_redact_secrets(
+                {"error": str(exc), "code": exc.code},
+                _all_remote_secret_values() + extra_secrets), exc.status)
+            return
+        except Exception:
+            self.send_json(_redact_secrets(
+                {"error": "timeline operation failed",
+                 "code": "timeline_failed"},
+                _all_remote_secret_values() + extra_secrets), 500)
+            return
+        self.send_json(_redact_secrets(
+            payload, _all_remote_secret_values() + extra_secrets))
+
     def _browser_run_binding_handles(self):
         """Stable browser-session handles for persisted current-Run binding."""
         session = (self.headers.get("X-Agent-Office-Session") or "").strip()
@@ -18302,6 +18423,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/extensions" or path.startswith("/extensions/"):
             self.handle_extensions("GET", path, qs=qs)
             return
+        if path == "/timeline" or path.startswith("/timeline/"):
+            self.handle_timeline("GET", path, qs=qs)
+            return
         if (path.startswith(("/remote/", "/hosts", "/projects/"))):
             self.handle_remote_get(path, qs)
             return
@@ -19674,6 +19798,23 @@ class Handler(BaseHTTPRequestHandler):
                 }, 400)
                 return
             self.handle_extensions("POST", path, body=body)
+            return
+        if path == "/timeline" or path.startswith("/timeline/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_timeline("POST", path, body=body)
             return
         if path.startswith("/workflows/webhook/"):
             self.handle_workflow_webhook_request(path)
