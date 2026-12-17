@@ -146,6 +146,10 @@ try:
 except Exception:  # PR watch polling is optional for older installations
     pr_watch = None
 try:
+    import github_issues
+except Exception:  # GitHub Issues integration is optional on older installs
+    github_issues = None
+try:
     import session_host as session_host_module
 except Exception:  # Standalone process host is optional on older installations
     session_host_module = None
@@ -357,6 +361,18 @@ if pr_watch and ORCHESTRATION:
     except Exception as exc:
         print("PR watch disabled: " +
               pr_watch.redact_text(str(exc), 300), file=sys.stderr)
+GITHUB_ISSUES = None
+if github_issues and ORCHESTRATION:
+    try:
+        GITHUB_ISSUES = github_issues.GitHubIssueService(
+            STATE_DIR,
+            orchestration=ORCHESTRATION,
+            code_workspaces=CODE_WORKSPACES,
+            worker_preset=lambda: _github_issue_worker_preset(),
+        )
+    except Exception as exc:
+        print("GitHub Issues disabled: " +
+              github_issues.redact_text(str(exc), 300), file=sys.stderr)
 HOSTS = None
 if remote_hosts_module:
     try:
@@ -3028,6 +3044,40 @@ def _validate_worker_creation_selection(body):
                 body.get("permissionMode") or "auto-edits"),
             executor=(body.get("executor") or "cli"),
             strict=True, provider_switch=False)
+
+
+def _github_issue_worker_preset():
+    """Server-only built-in Worker preset for issue-created board Runs."""
+    rows = []
+    if local_agents:
+        try:
+            rows = local_agents.summary().get("agents") or []
+        except Exception:
+            rows = []
+    runnable = [
+        row for row in rows
+        if isinstance(row, dict) and str(row.get("command") or "").strip()
+    ]
+    selected = None
+    for wanted in ("codex", "claude"):
+        selected = next(
+            (row for row in runnable if row.get("id") == wanted), None)
+        if selected:
+            break
+    if not selected and runnable:
+        selected = runnable[0]
+    if not selected:
+        return {}
+    return {
+        "agentName": _text(
+            selected.get("name") or selected.get("id") or "worker", 80),
+        "agentCmd": _text(selected.get("command"), 4000),
+        "providerId": _text(selected.get("id") or "nvidia", 80),
+        "model": "",
+        "effort": "",
+        "permissionMode": "auto-edits",
+        "executor": "cli",
+    }
 
 
 def _validate_message_selection(run, body):
@@ -14294,6 +14344,33 @@ class Handler(BaseHTTPRequestHandler):
             pass
         self.send_json(payload, status)
 
+    def handle_github_issues(self, method, path, qs=None, body=None):
+        if not self.browser:
+            self.send_json({
+                "error": "browser session required",
+                "code": "unauthorized",
+            }, 401)
+            return
+        if not GITHUB_ISSUES or not github_issues:
+            self.send_json({
+                "error": "GitHub Issues 集成不可用",
+                "code": "no_github_issues",
+            }, 503)
+            return
+        status, payload = GITHUB_ISSUES.handle_request(
+            method, path, query=qs or {}, body=body)
+        secrets_list = _all_remote_secret_values()
+        try:
+            secrets_list.extend(GITHUB_ISSUES.redaction_secrets())
+            run = payload.get("run") if isinstance(payload, dict) else None
+            if isinstance(run, dict) and run.get("id"):
+                secrets_list.extend(
+                    _orchestration_secret_values(str(run["id"])))
+            payload = _redact_secrets(payload, secrets_list)
+        except Exception:
+            pass
+        self.send_json(payload, status)
+
     def _browser_run_binding_handles(self):
         """Stable browser-session handles for persisted current-Run binding."""
         session = (self.headers.get("X-Agent-Office-Session") or "").strip()
@@ -16890,6 +16967,10 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
+        if path == "/integrations/github" or path.startswith(
+                "/integrations/github/"):
+            self.handle_github_issues("GET", path, qs=qs)
+            return
         if path == "/multi-repo" or path.startswith("/multi-repo/"):
             self.handle_multi_repo("GET", path)
             return
@@ -18100,6 +18181,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if path.startswith("/integrations/github/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_github_issues("POST", path, body=body)
+            return
         if path == "/multi-repo" or path.startswith("/multi-repo/"):
             if not self.browser:
                 self.send_json({

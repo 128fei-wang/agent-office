@@ -210,6 +210,26 @@ function HealthIcon() {
   );
 }
 
+function IssuesIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="8" cy="8" r="5.6" />
+      <circle cx="8" cy="5.5" r="0.6" fill="currentColor" stroke="none" />
+      <path d="M8 7.3v3.4" />
+      <circle cx="8" cy="11.4" r="0.6" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 function RepoIcon() {
   return (
     <svg
@@ -230,7 +250,11 @@ function RepoIcon() {
   );
 }
 
-export function WorkspaceHeader(props: HeaderProps) {
+interface HeaderComponentProps extends HeaderProps {
+  onOpenIssues?: () => void;
+}
+
+export function WorkspaceHeader(props: HeaderComponentProps) {
   const {
     run,
     loading,
@@ -247,6 +271,7 @@ export function WorkspaceHeader(props: HeaderProps) {
     onOpenCommandPalette,
     onOpenHealth,
     onOpenMultiRepo,
+    onOpenIssues,
     onRemoveRun,
     onTogglePause
   } = props;
@@ -668,9 +693,23 @@ export function WorkspaceHeader(props: HeaderProps) {
                   )}
                   <span>{loading ? '刷新中…' : '刷新'}</span>
                 </button>
-                {onOpenMultiRepo || onOpenHealth ? (
+                {onOpenMultiRepo || onOpenHealth || onOpenIssues ? (
                   <>
                     <div className="ao-header-menu-separator" role="separator" />
+                    {onOpenIssues ? (
+                      <button
+                        className="ao-header-menu-item"
+                        type="button"
+                        role="menuitem"
+                        aria-label="GitHub Issues…"
+                        title="GitHub Issues…"
+                        data-testid="open-issues"
+                        onClick={() => runMoreAction(onOpenIssues)}
+                      >
+                        <IssuesIcon />
+                        <span>GitHub Issues…</span>
+                      </button>
+                    ) : null}
                     {onOpenMultiRepo ? (
                       <button
                         className="ao-header-menu-item"

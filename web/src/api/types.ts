@@ -236,6 +236,89 @@ export interface Workspace {
   [key: string]: unknown;
 }
 
+export interface GitHubIssueLabel {
+  name: string;
+  color?: string;
+}
+
+export interface GitHubIssue {
+  repo: string;
+  number: number;
+  title: string;
+  body: string;
+  excerpt: string;
+  state: string;
+  labels: GitHubIssueLabel[];
+  url: string;
+  createdAt?: string;
+  updatedAt?: string;
+  untrusted?: boolean;
+  untrustedNotice?: string;
+}
+
+export interface ListGitHubIssuesParams {
+  repo: string;
+  state?: 'open' | 'closed' | 'all';
+  label?: string;
+  limit?: number;
+  q?: string;
+  page?: number;
+}
+
+export interface GitHubIssuesResponse {
+  ok?: boolean;
+  repo: string;
+  issues: GitHubIssue[];
+  state?: string;
+  label?: string;
+  q?: string;
+  page: number;
+  limit: number;
+  hasMore: boolean;
+  nextPage?: number | null;
+  nextHint?: string;
+  totalCount?: number | null;
+}
+
+export interface GitHubIssueResponse {
+  ok?: boolean;
+  issue: GitHubIssue;
+}
+
+export interface GitHubIssueLink {
+  id?: string;
+  repo: string;
+  issueNumber: number;
+  workspaceId: string;
+  baseBranch: string;
+  runId: string;
+  issueTitle?: string;
+  issueUrl?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface GitHubIssueLinksResponse {
+  ok?: boolean;
+  links: GitHubIssueLink[];
+}
+
+export interface CreateGitHubIssueRunBody {
+  repo: string;
+  workspaceId: string;
+  baseBranch?: string;
+  title?: string;
+  description?: string;
+}
+
+export interface CreateGitHubIssueRunResponse {
+  ok?: boolean;
+  run: RunSummary;
+  link: GitHubIssueLink;
+  existing?: boolean;
+  idempotent?: boolean;
+}
+
 export interface AgentOption {
   id: string;
   name?: string;
