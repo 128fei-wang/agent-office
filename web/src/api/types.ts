@@ -412,9 +412,16 @@ export interface ReviewComment {
 export interface RemoteHost {
   id: string;
   name?: string;
+  environment?: string;
   kind?: string;
   status?: string;
   transport?: string;
+  scope?: string;
+  scopes?: string[];
+  authorized?: boolean;
+  enabled?: boolean;
+  isLocal?: boolean;
+  lastError?: string;
   [key: string]: unknown;
 }
 

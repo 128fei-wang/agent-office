@@ -5,6 +5,7 @@ import type {
   DeleteCheckpointResponse,
   MessagePriority,
   ProviderInfo,
+  RemoteHost,
   RestoreCheckpointResponse,
   RunCheckpoint,
   RunGoal,
@@ -33,6 +34,7 @@ export interface WorkspaceState {
   workspaces: Workspace[];
   agents: AgentOption[];
   providers: ProviderInfo[];
+  hosts: RemoteHost[];
   loadingRuns: boolean;
   loadingTranscript: boolean;
   metaLoaded: boolean;
@@ -50,6 +52,7 @@ export interface WorkspaceState {
   lastUpdatedAt: number;
   init: () => Promise<void>;
   refreshRuns: (silent?: boolean) => Promise<void>;
+  refreshHosts: () => Promise<void>;
   refreshTranscript: (force?: boolean, silent?: boolean) => Promise<void>;
   refreshUnread: () => Promise<void>;
   refreshAll: (options?: RefreshOptions) => Promise<void>;
@@ -233,7 +236,10 @@ function buildCreateRunPayload(input: CreateRunInput): CreateRunPayload {
     ['coordinatorEffort', 'coordinatorEffort'],
     ['providerId', 'providerId'],
     ['model', 'model'],
-    ['effort', 'effort']
+    ['effort', 'effort'],
+    ['hostId', 'hostId'],
+    ['environment', 'environment'],
+    ['transport', 'transport']
   ];
   for (const [inputKey, outputKey] of optional) {
     const value = input[inputKey];
@@ -552,6 +558,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   workspaces: [],
   agents: [],
   providers: [],
+  hosts: [],
   loadingRuns: false,
   loadingTranscript: false,
   metaLoaded: false,
@@ -610,15 +617,23 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     // Metadata probes (local agent detection etc.) can be slow; start them in
     // parallel instead of keeping "正在读取会话…" on screen until they finish.
     const metaPending = !state.metaLoaded
-      ? Promise.allSettled([api.listWorkspaces(), api.listLocalAgents(), api.listProviders()])
+      ? Promise.allSettled([
+          api.listWorkspaces(),
+          api.listLocalAgents(),
+          api.listProviders(),
+          typeof api.getHosts === 'function'
+            ? api.getHosts()
+            : Promise.resolve({ hosts: [] as RemoteHost[] })
+        ])
       : null;
     if (runId) await get().refreshTranscript(true);
     if (metaPending) {
-      const [workspaces, agents, providers] = await metaPending;
+      const [workspaces, agents, providers, hosts] = await metaPending;
       set({
         workspaces: workspaces.status === 'fulfilled' ? workspaces.value.workspaces || [] : [],
         agents: agents.status === 'fulfilled' ? agents.value.agents || [] : [],
         providers: providers.status === 'fulfilled' ? providers.value.providers || [] : [],
+        hosts: hosts.status === 'fulfilled' ? hosts.value.hosts || [] : [],
         metaLoaded: true
       });
     }
@@ -668,6 +683,16 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
         runsVisibleLoadingSeq = 0;
         set({ loadingRuns: false });
       }
+    }
+  },
+
+  refreshHosts: async () => {
+    if (typeof api.getHosts !== 'function') return;
+    try {
+      const data = await api.getHosts();
+      set({ hosts: data.hosts || [] });
+    } catch {
+      // Host availability is optional metadata; keep the last known list.
     }
   },
 

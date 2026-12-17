@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { AgentOption, ProviderInfo, Workspace } from '../../api/types';
+import type { AgentOption, ProviderInfo, RemoteHost, Workspace } from '../../api/types';
 import type { CreateRunInput, NewRunModalProps } from '../contracts';
 import { NewRunModal } from './NewRunModal';
 
@@ -28,6 +28,61 @@ const agents: AgentOption[] = [
 const providers: ProviderInfo[] = [
   { id: 'openai', name: 'OpenAI' },
   { id: 'anthropic', name: 'Anthropic', models: ['claude-sonnet'] }
+];
+
+const remoteHosts: RemoteHost[] = [
+  {
+    id: 'local',
+    name: 'This machine',
+    environment: 'local',
+    transport: 'local',
+    status: 'online',
+    scope: 'full',
+    authorized: true,
+    enabled: true,
+    isLocal: true
+  },
+  {
+    id: 'host-office',
+    name: 'Office Mac',
+    environment: 'office',
+    transport: 'lan',
+    status: 'online',
+    scope: 'supervised',
+    authorized: true,
+    enabled: true
+  },
+  {
+    id: 'host-readonly',
+    name: 'Read Only',
+    environment: 'readonly',
+    transport: 'lan',
+    status: 'online',
+    scope: 'read',
+    authorized: true,
+    enabled: true
+  },
+  {
+    id: 'host-offline',
+    name: 'Offline Mac',
+    environment: 'offline',
+    transport: 'tailscale',
+    status: 'offline',
+    scope: 'supervised',
+    authorized: true,
+    enabled: true
+  },
+  {
+    id: 'host-revoked',
+    name: 'Revoked Mac',
+    environment: 'revoked',
+    transport: 'ssh',
+    status: 'unauthorized',
+    scope: 'supervised',
+    authorized: false,
+    enabled: true,
+    lastError: 'remote_session_revoked'
+  }
 ];
 
 function setup(overrides: Partial<NewRunModalProps> = {}) {
@@ -96,6 +151,80 @@ describe('NewRunModal', () => {
 
     fireEvent.change(worker, { target: { value: 'claude' } });
     expect(screen.getByLabelText('Worker 命令')).toHaveValue('claude -p');
+  });
+
+  it('选择已配对远程主机时把 hostId/environment/transport 随运行创建请求发送', async () => {
+    const { onCreate } = setup({ hosts: remoteHosts });
+
+    expect(screen.getByLabelText('Worker 放置主机')).toHaveValue('local');
+    fireEvent.change(screen.getByLabelText('目标'), {
+      target: { value: '在远程主机执行构建' }
+    });
+    fireEvent.change(screen.getByLabelText('Worker 放置主机'), {
+      target: { value: 'host-office' }
+    });
+    expect(screen.getByText(/Worker 派发目标：office · Office Mac/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('new-run-submit'));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
+    expect(onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        objective: '在远程主机执行构建',
+        hostId: 'host-office',
+        environment: 'office',
+        transport: 'lan'
+      })
+    );
+  });
+
+  it('离线主机允许重新探测，已撤销和权限不足的主机被禁用并说明原因', () => {
+    setup({ hosts: remoteHosts });
+    const select = screen.getByLabelText('Worker 放置主机');
+    const options = Array.from(select.querySelectorAll('option')).reduce<
+      Record<string, HTMLOptionElement>
+    >((map, option) => {
+      map[option.value] = option;
+      return map;
+    }, {});
+
+    expect(options['host-office']).not.toBeDisabled();
+    expect(options['host-offline']).not.toBeDisabled();
+    expect(options['host-offline']).toHaveTextContent('离线，提交时将重新探测');
+    expect(options['host-readonly']).toBeDisabled();
+    expect(options['host-readonly']).toHaveTextContent('权限不足');
+    expect(options['host-revoked']).toBeDisabled();
+    expect(options['host-revoked']).toHaveTextContent('配对会话已撤销或过期');
+  });
+
+  it('已选主机变为离线时显示重试提示并允许提交到后端重新探测', async () => {
+    const { props, onCreate, rerender } = setup({ hosts: remoteHosts });
+    fireEvent.change(screen.getByLabelText('目标'), {
+      target: { value: '主机恢复后重试提交' }
+    });
+    fireEvent.change(screen.getByLabelText('Worker 放置主机'), {
+      target: { value: 'host-office' }
+    });
+
+    rerender(
+      <NewRunModal
+        {...props}
+        hosts={remoteHosts.map((host) =>
+          host.id === 'host-office' ? { ...host, status: 'offline' } : host
+        )}
+      />
+    );
+    expect(screen.getByText(/上次检测：主机离线或不可达/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('new-run-submit'));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
+    expect(onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        objective: '主机恢复后重试提交',
+        hostId: 'host-office',
+        environment: 'office',
+        transport: 'lan'
+      })
+    );
   });
 
   it('校验 objective、workspaceId、coordinator 与 workerCmd 必填', () => {
@@ -572,5 +701,36 @@ describe('NewRunModal', () => {
     expect(workerEffort).toHaveValue('max');
     expect(screen.getByTestId('new-run-advanced-panel')).not.toHaveAttribute('hidden');
     expect(screen.getByTestId('new-run-permission')).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it('服务端 remote_session_revoked 映射中文并聚焦主机选择', async () => {
+    const onCreate = vi.fn(async (_input: CreateRunInput) => {
+      throw {
+        name: 'ApiError',
+        message: 'remote_session_revoked (403)：remote session was revoked',
+        code: 'remote_session_revoked',
+        status: 403,
+        payload: {
+          code: 'remote_session_revoked',
+          error: 'remote session was revoked'
+        }
+      };
+    });
+    setup({ onCreate, hosts: remoteHosts });
+
+    const objective = screen.getByLabelText('目标');
+    const host = screen.getByLabelText('Worker 放置主机');
+    fireEvent.change(objective, { target: { value: '远程会话撤销后提交' } });
+    fireEvent.change(host, { target: { value: 'host-office' } });
+    fireEvent.click(screen.getByTestId('new-run-submit'));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(/所选主机的配对会话已撤销，请重新配对/)
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(/remote_session_revoked · HTTP 403/);
+    expect(host).toHaveAttribute('aria-invalid', 'true');
+    expect(host).toHaveFocus();
+    expect(objective).toHaveValue('远程会话撤销后提交');
+    expect(host).toHaveValue('host-office');
   });
 });

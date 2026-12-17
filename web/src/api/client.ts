@@ -322,7 +322,7 @@ export const api = {
       `/orchestration/dispatches/${encodeURIComponent(dispatchId)}/retry`,
       { method: 'POST', body }
     ),
-  listRemoteHosts: () => request<{ hosts: RemoteHost[] }>('/remote/hosts', { timeoutMs: 10000 }),
+  listRemoteHosts: () => request<{ hosts: RemoteHost[] }>('/hosts', { timeoutMs: 10000 }),
   editQueueMessage: (runId: string, messageId: string, text: string) =>
     request<Record<string, unknown>>(
       `/orchestration/runs/${encodeURIComponent(runId)}/queue/${encodeURIComponent(messageId)}`,
@@ -450,7 +450,7 @@ export const api = {
   getHosts: () =>
     request<{
       ok?: boolean;
-      hosts?: Array<Record<string, unknown>>;
+      hosts?: RemoteHost[];
       remoteServer?: Record<string, unknown>;
       pendingPairings?: unknown[];
     }>('/hosts', { timeoutMs: 12000 }),

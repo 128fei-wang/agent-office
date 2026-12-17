@@ -3954,23 +3954,22 @@ def _prepare_host_placement(body, run=None, task=None, default_host="",
         body.get("targetHost"), 160)
     environment = _text(
         body.get("environment") or body.get("env"), 160)
-    if direct and environment and not _same_host_selector(
-            direct, environment):
-        # One may be a host id and the other its environment label.  Resolve
-        # both and compare canonical ids before deciding there is a conflict.
-        left = _resolve_host_connection(
-            direct, required_scope=required_scope, probe=False)
-        right = _resolve_host_connection(
-            environment, required_scope=required_scope, probe=False)
-        if left.get("id") != right.get("id"):
+    if direct and environment and direct.lower() != environment.lower():
+        # Compare host identities without consulting the cached online flag:
+        # a transient failure may mark a host offline, but an explicit retry
+        # must still be able to probe it again and recover.
+        left_id = _host_selector_id(direct)
+        right_id = _host_selector_id(environment)
+        if left_id != right_id:
             raise orchestration_module.OrchestrationError(
                 "--on/--hostId and --environment select different hosts",
                 "conflicting_host_placement", 400)
     selector = (
         direct or environment or _text(default_host, 160) or
+        _text(task.get("hostId"), 160) or
+        _text(task.get("environment"), 160) or
         _text(run.get("hostId"), 160) or
-        _text(run.get("environment"), 160) or
-        _text(task.get("hostId"), 160) or "local")
+        _text(run.get("environment"), 160) or "local")
     if selector.lower() in ("local", "local:default"):
         selector = "local"
     connection = _resolve_host_connection(
@@ -3986,20 +3985,41 @@ def _prepare_host_placement(body, run=None, task=None, default_host="",
     return connection
 
 
-def _same_host_selector(left, right):
-    left = _text(left, 160).lower()
-    right = _text(right, 160).lower()
-    if left == right:
-        return True
+def _host_selector_id(identifier):
+    ident = _text(identifier, 160)
+    if ident.lower() in ("", "local", "local:default", "this",
+                         "self", "localhost"):
+        return "local"
     if not HOSTS:
-        return left in ("local", "local:default") and right in (
-            "local", "local:default")
+        raise orchestration_module.OrchestrationError(
+            "remote host support is not available", "remote_unavailable", 503)
     try:
-        a = HOSTS.resolve_host(left, required_scope="read", probe=False)
-        b = HOSTS.resolve_host(right, required_scope="read", probe=False)
-        return a.get("id") == b.get("id")
-    except Exception:
-        return False
+        host = HOSTS.host_detail(ident)
+    except remote_hosts_module.RemoteHostError as exc:
+        raise _remote_as_orchestration_error(exc)
+    return _text(host.get("id"), 160) or "local"
+
+
+def _has_host_placement(body):
+    body = body if isinstance(body, dict) else {}
+    return any(key in body for key in HOST_PLACEMENT_PAYLOAD_KEYS)
+
+
+def _persist_task_placement(task_id, body):
+    """Keep a validated task-level host override for later dispatches."""
+    if not ORCHESTRATION:
+        return None
+    body = body if isinstance(body, dict) else {}
+    with ORCHESTRATION.lock:
+        task = ORCHESTRATION._task(task_id)
+        if not task:
+            return None
+        for key in ("hostId", "environment", "transport"):
+            if body.get(key) is not None:
+                task[key] = _text(body.get(key), 160)
+        task["updatedAt"] = orchestration_module._now()
+        ORCHESTRATION._save()
+        return ORCHESTRATION.public_task(task)
 
 
 def _host_setup_for_run(host_id, run):
@@ -16390,6 +16410,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if action == "task-add":
                 _validate_provider_fields(body, "providerId", "provider")
+                has_placement = _has_host_placement(body)
+                if has_placement:
+                    _prepare_host_placement(body, run=run)
                 task_payload = {
                     "title": body.get("title") or "",
                     "spec": body.get("spec") or "",
@@ -16407,6 +16430,9 @@ class Handler(BaseHTTPRequestHandler):
                         task_payload[key] = body.get(key)
                 _validate_dispatch_selection(run, {}, task_payload)
                 task = ORCHESTRATION.add_task(run_id, task_payload)
+                if has_placement:
+                    task = _persist_task_placement(
+                        task.get("id") or "", body) or task
                 reply(201, {"task": task})
                 return
             if action == "task-list":
@@ -16437,6 +16463,8 @@ class Handler(BaseHTTPRequestHandler):
             if action == "run-update":
                 _validate_provider_fields(body, "providerId", "provider")
                 _validate_dispatch_selection(run, {}, body)
+                if _has_host_placement(body):
+                    _prepare_host_placement(body, run=run)
                 patch = _prepare_coordinator_body(body, run)
                 source = _audit_source(body)
                 if source:
@@ -17039,7 +17067,9 @@ class Handler(BaseHTTPRequestHandler):
                             "run": finished_run})
                 return
         except orchestration_module.OrchestrationError as exc:
-            self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+            self.send_json(_redact_secrets(
+                _orchestration_error_payload(exc),
+                _all_remote_secret_values()), exc.status)
             return
         self.send_json({"error": "not found", "code": "not_found"}, 404)
         return
@@ -17190,7 +17220,12 @@ class Handler(BaseHTTPRequestHandler):
                     current = ORCHESTRATION._run(run_id)
                     if current:
                         _validate_dispatch_selection(current, {}, body)
+                        if _has_host_placement(body):
+                            _prepare_host_placement(body, run=current)
                     task = ORCHESTRATION.add_task(run_id, body)
+                    if current and _has_host_placement(body):
+                        task = _persist_task_placement(
+                            task.get("id") or "", body) or task
                     self.send_json({"task": task}, 201)
                     return
                 if len(parts) == 4 and parts[3] == "plan":
@@ -17503,12 +17538,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send_remote_error(exc)
             return
         except orchestration_module.OrchestrationError as exc:
-            payload = {"error": str(exc), "code": exc.code}
-            if getattr(exc, "stage", ""):
-                payload["failedStage"] = exc.stage
-            if getattr(exc, "details", None):
-                payload["details"] = dict(exc.details)
-            self.send_json(payload, exc.status)
+            self.send_json(_redact_secrets(
+                _orchestration_error_payload(exc),
+                _all_remote_secret_values()), exc.status)
             return
         self.send_json({"error": "not found"}, 404)
 
@@ -18477,8 +18509,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(_redact_secrets(
                         payload, _orchestration_secret_values(parts[2])))
                 except orchestration_module.OrchestrationError as exc:
-                    self.send_json({
-                        "error": str(exc), "code": exc.code}, exc.status)
+                    self.send_json(_redact_secrets(
+                        _orchestration_error_payload(exc),
+                        _all_remote_secret_values()), exc.status)
                 return
             if (len(parts) == 5 and parts[1] == "runs" and
                     parts[3] == "handoffs"):

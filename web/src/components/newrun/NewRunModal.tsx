@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import type { PermissionMode } from '../../api/types';
+import type { PermissionMode, RemoteHost } from '../../api/types';
 import type { CreateRunInput, NewRunModalProps } from '../contracts';
 import { Modal } from '../modal/Modal';
 import './newrun.css';
 
 const EFFORT_OPTIONS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 const CONCURRENCY_OPTIONS = [1, 2, 3, 4] as const;
+const EMPTY_HOSTS: RemoteHost[] = [];
 
 const PERMISSION_OPTIONS: ReadonlyArray<{
   value: PermissionMode;
@@ -50,6 +51,7 @@ interface FormState {
   providerId: string;
   model: string;
   effort: string;
+  hostId: string;
 }
 
 interface FormErrors {
@@ -58,6 +60,7 @@ interface FormErrors {
   coordinator?: string;
   workerCmd?: string;
   permission?: string;
+  host?: string;
 }
 
 interface PermissionAdjustment {
@@ -80,6 +83,18 @@ const PERMISSION_ERROR_CODES = new Set([
   'permission_mode_invalid',
   'permission_escalation'
 ]);
+const HOST_ERROR_CODES = new Set([
+  'host_not_found',
+  'host_ambiguous',
+  'remote_host_offline',
+  'remote_host_unreachable',
+  'remote_scope_denied',
+  'remote_session_revoked',
+  'remote_session_expired',
+  'remote_unauthorized',
+  'remote_transport_config',
+  'remote_project_invalid'
+]);
 
 const CREATE_ERROR_COPY: Record<string, string> = {
   permission_mode_unsupported:
@@ -94,7 +109,17 @@ const CREATE_ERROR_COPY: Record<string, string> = {
   workspace_required: '请选择有效的项目工作区。',
   bad_concurrency: '并发数必须是 1–4。',
   unauthorized: '当前会话无权创建运行，请刷新页面后重试。',
-  route_no_match: '当前路由没有匹配任何存活 Worker。'
+  route_no_match: '当前路由没有匹配任何存活 Worker。',
+  host_not_found: '所选执行主机不存在，请刷新主机列表后重试。',
+  host_ambiguous: '主机名称匹配到多个目标，请改选具体环境或主机 ID。',
+  remote_host_offline: '所选执行主机离线或已停用，请恢复连接后重试。',
+  remote_host_unreachable: '无法连接所选执行主机，请检查网络后手动重试。',
+  remote_scope_denied: '所选主机的授权 scope 不足，远程 Worker 至少需要 supervised。',
+  remote_session_revoked: '所选主机的配对会话已撤销，请重新配对。',
+  remote_session_expired: '所选主机的配对会话已过期，请重新配对。',
+  remote_unauthorized: '所选执行主机认证无效，请重新配对。',
+  remote_transport_config: '所选执行主机的传输配置不完整，请检查 SSH 或 Endpoint。',
+  remote_project_invalid: '远程主机上的项目路径无效，请检查该主机的项目 Setup。'
 };
 
 function agentDisplayName(agent: NewRunModalProps['agents'][number] | null): string {
@@ -266,7 +291,8 @@ function initialForm(
     coordinatorEffort: '',
     providerId: '',
     model: '',
-    effort: ''
+    effort: '',
+    hostId: 'local'
   };
 }
 
@@ -294,8 +320,71 @@ function parseAllowedPaths(value: string): string[] {
     .filter(Boolean);
 }
 
+function isLocalHost(host: RemoteHost): boolean {
+  return host.isLocal === true || host.id === 'local' || host.transport === 'local';
+}
+
+function hostOptionLabel(host: RemoteHost): string {
+  if (isLocalHost(host)) return '本机 · local';
+  const environment = String(host.environment || host.id || 'remote').trim();
+  const name = String(host.name || host.id || 'remote').trim();
+  const transport = String(host.transport || 'lan').trim();
+  return `${environment} · ${name} (${transport})`;
+}
+
+function hostAvailability(host: RemoteHost): {
+  available: boolean;
+  retryable: boolean;
+  reason: string;
+} {
+  if (isLocalHost(host)) {
+    return { available: true, retryable: false, reason: '' };
+  }
+  if (host.enabled === false) {
+    return { available: false, retryable: false, reason: '主机已停用' };
+  }
+  if (host.authorized === false) {
+    if (
+      host.lastError === 'remote_session_revoked' ||
+      host.lastError === 'remote_session_expired'
+    ) {
+      return {
+        available: false,
+        retryable: false,
+        reason: '配对会话已撤销或过期，请重新配对'
+      };
+    }
+    return { available: false, retryable: false, reason: '认证未授权，请重新配对' };
+  }
+  const scope = String(host.scope || '').toLowerCase();
+  if (scope !== 'supervised' && scope !== 'full') {
+    return {
+      available: false,
+      retryable: false,
+      reason:
+        scope === 'read'
+          ? '权限不足：仅 read，至少需要 supervised'
+          : '权限不足：至少需要 supervised'
+    };
+  }
+  if (String(host.status || '').toLowerCase() !== 'online') {
+    return {
+      available: false,
+      retryable: true,
+      reason: '主机离线或不可达，提交时将重新探测'
+    };
+  }
+  return { available: true, retryable: false, reason: '' };
+}
+
+function selectedHostFrom(hosts: RemoteHost[], hostId: string): RemoteHost | null {
+  if (!hostId || hostId === 'local') return null;
+  return hosts.find((host) => host.id === hostId && !isLocalHost(host)) || null;
+}
+
 export function NewRunModal(props: NewRunModalProps) {
   const { open, creating, onClose, workspaces, agents } = props;
+  const hosts = props.hosts || EMPTY_HOSTS;
   const [form, setForm] = useState<FormState>(() => initialForm(agents, workspaces));
   const [errors, setErrors] = useState<FormErrors>({});
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -307,6 +396,7 @@ export function NewRunModal(props: NewRunModalProps) {
   const baseId = useId();
   const objectiveId = `${baseId}-objective`;
   const workspaceId = `${baseId}-workspace`;
+  const hostSelectId = `${baseId}-host`;
   const coordinatorId = `${baseId}-coordinator`;
   const workerId = `${baseId}-worker`;
   const workerCmdId = `${baseId}-worker-cmd`;
@@ -320,6 +410,7 @@ export function NewRunModal(props: NewRunModalProps) {
 
   const objectiveRef = useRef<HTMLTextAreaElement>(null);
   const workspaceRef = useRef<HTMLSelectElement>(null);
+  const hostRef = useRef<HTMLSelectElement>(null);
   const coordinatorRef = useRef<HTMLSelectElement>(null);
   const workerCmdRef = useRef<HTMLInputElement>(null);
   const permissionRef = useRef<HTMLSelectElement>(null);
@@ -332,6 +423,8 @@ export function NewRunModal(props: NewRunModalProps) {
   const busy = creating || pending;
   const coordinator = agents.find((agent) => agent.id === form.coordinatorAgentId) || null;
   const workerAgent = agents.find((agent) => agent.id === form.workerAgentId) || null;
+  const selectedHost = selectedHostFrom(hosts, form.hostId);
+  const selectedHostAvailability = selectedHost ? hostAvailability(selectedHost) : null;
   const coordinatorModes = agentPermissionModes(coordinator);
   const workerModes = agentPermissionModes(workerAgent);
   const workerCannotRun = workerModes !== null && workerModes.length === 0;
@@ -342,6 +435,9 @@ export function NewRunModal(props: NewRunModalProps) {
   const propErrorView =
     props.error && props.error !== dismissedPropError ? createErrorView(props.error) : null;
   const displayedServerError = propErrorView || serverError;
+  const hostErrorRelated = Boolean(
+    displayedServerError && HOST_ERROR_CODES.has(displayedServerError.code)
+  );
 
   const permissionMessages: string[] = [];
   if (permissionNotice) permissionMessages.push(permissionNotice);
@@ -415,6 +511,9 @@ export function NewRunModal(props: NewRunModalProps) {
     if (!workspaceValid) {
       next = { ...next, workspaceId: workspaces[0]?.id || '' };
     }
+    if (next.hostId !== 'local' && !selectedHostFrom(hosts, next.hostId)) {
+      next = { ...next, hostId: 'local' };
+    }
 
     const currentCoordinator = agents.find((agent) => agent.id === next.coordinatorAgentId);
     const nextCoordinator = currentCoordinator || preferredAgent(agents, 'claude');
@@ -448,7 +547,7 @@ export function NewRunModal(props: NewRunModalProps) {
     setForm(next);
     formRef.current = next;
     setPermissionNotice(notice);
-  }, [open, workspaces, agents]);
+  }, [open, workspaces, agents, hosts]);
 
   useEffect(() => {
     if (open && displayedServerError?.permissionRelated) {
@@ -460,6 +559,12 @@ export function NewRunModal(props: NewRunModalProps) {
     displayedServerError?.code,
     displayedServerError?.message
   ]);
+
+  useEffect(() => {
+    if (open && hostErrorRelated) {
+      hostRef.current?.focus();
+    }
+  }, [open, hostErrorRelated, displayedServerError?.code, displayedServerError?.message]);
 
   function clearError(key: keyof FormErrors) {
     setErrors((previous) => {
@@ -529,6 +634,12 @@ export function NewRunModal(props: NewRunModalProps) {
     dismissServerError();
   }
 
+  function handleHostChange(id: string) {
+    setForm((previous) => ({ ...previous, hostId: id || 'local' }));
+    clearError('host');
+    dismissServerError();
+  }
+
   function validate(): FormErrors {
     const next: FormErrors = {};
     if (!form.objective.trim()) next.objective = '请填写运行目标';
@@ -540,6 +651,17 @@ export function NewRunModal(props: NewRunModalProps) {
     }
     if (!coordinator) next.coordinator = '请选择协调者 Agent';
     if (!form.workerCmd.trim()) next.workerCmd = '请填写 Worker 命令';
+    if (form.hostId !== 'local') {
+      const host = selectedHostFrom(hosts, form.hostId);
+      if (!host) {
+        next.host = '所选执行主机不存在，请刷新主机列表后重试';
+      } else {
+        const availability = hostAvailability(host);
+        if (!availability.available && !availability.retryable) {
+          next.host = `无法在 ${hostOptionLabel(host)} 执行：${availability.reason}`;
+        }
+      }
+    }
     if (workerModes !== null) {
       if (!workerModes.length) {
         next.permission = '当前 Worker Agent 未声明任何可用权限模式，无法创建运行';
@@ -581,6 +703,12 @@ export function NewRunModal(props: NewRunModalProps) {
     if (providerId) input.providerId = providerId;
     if (model) input.model = model;
     if (effort) input.effort = effort;
+    const host = selectedHostFrom(hosts, form.hostId);
+    if (host) {
+      input.hostId = host.id;
+      input.environment = String(host.environment || host.id || '').trim() || host.id;
+      input.transport = String(host.transport || '').trim();
+    }
 
     return input;
   }
@@ -605,6 +733,10 @@ export function NewRunModal(props: NewRunModalProps) {
     }
     if (nextErrors.workspaceId) {
       workspaceRef.current?.focus();
+      return;
+    }
+    if (nextErrors.host) {
+      hostRef.current?.focus();
       return;
     }
     if (nextErrors.coordinator) {
@@ -748,6 +880,82 @@ export function NewRunModal(props: NewRunModalProps) {
             {errors.workspaceId ? (
               <p id={`${workspaceId}-error`} className="ao-newrun-field-error" role="alert">
                 {errors.workspaceId}
+              </p>
+            ) : null}
+          </div>
+
+          <div className="ao-newrun-field">
+            <label htmlFor={hostSelectId}>Worker 放置主机</label>
+            <select
+              id={hostSelectId}
+              ref={hostRef}
+              data-testid="new-run-host"
+              aria-label="Worker 放置主机"
+              aria-invalid={Boolean(
+                errors.host ||
+                hostErrorRelated ||
+                (selectedHostAvailability &&
+                  !selectedHostAvailability.available &&
+                  !selectedHostAvailability.retryable)
+              )}
+              aria-describedby={
+                [
+                  selectedHost ? `${hostSelectId}-hint` : '',
+                  errors.host ? `${hostSelectId}-error` : '',
+                  hostErrorRelated ? serverErrorId : ''
+                ]
+                  .filter(Boolean)
+                  .join(' ') || undefined
+              }
+              value={form.hostId}
+              disabled={busy}
+              onChange={(event) => handleHostChange(event.target.value)}
+            >
+              <option value="local">本机 · local</option>
+              {hosts
+                .filter((host) => !isLocalHost(host))
+                .map((host) => {
+                  const availability = hostAvailability(host);
+                  return (
+                    <option
+                      key={host.id}
+                      value={host.id}
+                      disabled={!availability.available && !availability.retryable}
+                      title={availability.available ? undefined : availability.reason}
+                    >
+                      {availability.available
+                        ? hostOptionLabel(host)
+                        : availability.retryable
+                          ? `${hostOptionLabel(host)}（离线，提交时将重新探测）`
+                          : `${hostOptionLabel(host)}（不可用：${availability.reason}）`}
+                    </option>
+                  );
+                })}
+            </select>
+            {selectedHost && selectedHostAvailability ? (
+              <p
+                id={`${hostSelectId}-hint`}
+                className={
+                  selectedHostAvailability.available || selectedHostAvailability.retryable
+                    ? 'ao-newrun-hint'
+                    : 'ao-newrun-field-error'
+                }
+                role={
+                  selectedHostAvailability.available || selectedHostAvailability.retryable
+                    ? 'status'
+                    : 'alert'
+                }
+              >
+                {selectedHostAvailability.available
+                  ? `Worker 派发目标：${hostOptionLabel(selectedHost)}；协调者仍在本机运行。`
+                  : selectedHostAvailability.retryable
+                    ? `上次检测：${selectedHostAvailability.reason}。`
+                    : `无法在 ${hostOptionLabel(selectedHost)} 执行：${selectedHostAvailability.reason}`}
+              </p>
+            ) : null}
+            {errors.host ? (
+              <p id={`${hostSelectId}-error`} className="ao-newrun-field-error" role="alert">
+                {errors.host}
               </p>
             ) : null}
           </div>

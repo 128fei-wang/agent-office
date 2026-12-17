@@ -47,6 +47,7 @@ export const SETUP_RUN_STATUS_LABELS: Record<string, string> = {
 export const REMOTE_ERROR_COPY: Record<string, string> = {
   host_not_found: '未找到目标主机；请刷新主机列表或检查环境名称。',
   remote_host_unreachable: '无法连接远程主机；请检查网络后手动重试。',
+  host_ambiguous: '主机名称匹配到多个目标，请改用具体主机 ID 或环境标签。',
   remote_scope_denied: '当前授权 scope 不足，无法执行此操作。',
   remote_session_revoked: '远程会话已撤销，请重新配对并审批设备。',
   remote_project_invalid: '远程项目路径无效，请检查该主机的项目 setup path。',
@@ -56,6 +57,7 @@ export const REMOTE_ERROR_COPY: Record<string, string> = {
   pairing_code_used: '配对码已使用；一次性配对码不能复用。',
   pairing_code_invalid: '配对码无效，请核对后重试。',
   pairing_payload_invalid: '配对载荷无效，请检查配对码或 QR 载荷。',
+  pairing_payload_expired: '配对载荷已过期，请重新生成一次性配对码。',
   remote_disabled: '远程配对服务已关闭，请先在 Worker 放置中启用。',
   remote_host_offline: '目标主机离线或已停用。',
   remote_unauthorized: '远程认证无效，请重新配对或更新会话。',

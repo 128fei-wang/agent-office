@@ -134,6 +134,7 @@ export default function App() {
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const agents = useWorkspaceStore((s) => s.agents);
   const providers = useWorkspaceStore((s) => s.providers);
+  const hosts = useWorkspaceStore((s) => s.hosts);
   const loadingRuns = useWorkspaceStore((s) => s.loadingRuns);
   const loadingTranscript = useWorkspaceStore((s) => s.loadingTranscript);
   const error = useWorkspaceStore((s) => s.error);
@@ -151,6 +152,7 @@ export default function App() {
 
   const init = useWorkspaceStore((s) => s.init);
   const refreshAll = useWorkspaceStore((s) => s.refreshAll);
+  const refreshHosts = useWorkspaceStore((s) => s.refreshHosts);
   const refreshTranscript = useWorkspaceStore((s) => s.refreshTranscript);
   const selectRun = useWorkspaceStore((s) => s.selectRun);
   const sendMessage = useWorkspaceStore((s) => s.sendMessage);
@@ -384,6 +386,7 @@ export default function App() {
 
   function openNewRun() {
     clearCreateError();
+    void refreshHosts();
     setNewRunOpen(true);
   }
 
@@ -759,6 +762,7 @@ export default function App() {
           workspaces={workspaces}
           agents={agents}
           providers={providers}
+          hosts={hosts}
           creating={creating}
           error={createError}
           onClose={closeNewRun}
@@ -766,7 +770,14 @@ export default function App() {
         />
       </LazyModalBoundary>
       <LazyModalBoundary open={remoteOpen}>
-        <LazyRemoteHostsModal open workspaces={workspaces} onClose={() => setRemoteOpen(false)} />
+        <LazyRemoteHostsModal
+          open
+          workspaces={workspaces}
+          onClose={() => {
+            setRemoteOpen(false);
+            void refreshHosts();
+          }}
+        />
       </LazyModalBoundary>
       <LazyModalBoundary open={multiRepoOpen}>
         <LazyMultiRepoModal open onClose={() => setMultiRepoOpen(false)} />

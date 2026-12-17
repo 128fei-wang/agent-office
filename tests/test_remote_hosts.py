@@ -127,6 +127,77 @@ class RemoteHostStoreTest(unittest.TestCase):
             })
         self.assertEqual(raised.exception.code, "insecure_endpoint")
 
+    def test_pairing_payload_expiry_and_ssh_transport_validation(self):
+        self.enable()
+        issued = self.store.issue_pairing_code({
+            "allowedScopes": ["read", "supervised"],
+            "expiresIn": 30,
+        }, default_endpoint="http://127.0.0.1:8787")
+        parsed = remote_hosts.parse_pairing_payload(
+            issued["qrPayload"], now=self.clock() + 5, enforce_expiry=True)
+        self.assertEqual(parsed["expiresAt"], issued["expiresAt"])
+        self.assertGreater(parsed["expiresAtTs"], self.clock())
+        with self.assertRaises(remote_hosts.RemoteHostError) as raised:
+            remote_hosts.parse_pairing_payload(
+                issued["qrPayload"], now=self.clock() + 31,
+                enforce_expiry=True)
+        self.assertEqual(raised.exception.code, "pairing_payload_expired")
+        self.clock.advance(31)
+        with self.assertRaises(remote_hosts.RemoteHostError) as raised:
+            self.store.begin_pairing({
+                "qrPayload": issued["qrPayload"],
+                "requestedScope": "supervised",
+            })
+        self.assertEqual(raised.exception.code, "pairing_payload_expired")
+
+        ssh_payload = remote_hosts.build_pairing_payload({
+            "hostId": "host-ssh",
+            "hostName": "SSH Build",
+            "environment": "ssh-build",
+            "transport": "ssh",
+            "endpoint": "build-host",
+            "command": ["ssh", "build-host"],
+            "code": "ao_pair_ssh_transport_1234567890",
+            "scopes": ["read", "supervised"],
+            "expiresAtTs": self.clock() + 60,
+        })
+        parsed_ssh = remote_hosts.parse_pairing_payload(ssh_payload)
+        self.assertEqual(parsed_ssh["transport"], "ssh")
+        self.assertEqual(parsed_ssh["command"], ["ssh", "build-host"])
+        with self.assertRaises(remote_hosts.RemoteHostError) as raised:
+            remote_hosts.parse_pairing_payload({
+                "code": "ao_pair_missing_command_123456",
+                "transport": "ssh",
+                "endpoint": "build-host",
+            })
+        self.assertEqual(raised.exception.code, "remote_transport_config")
+        for bad_command in (
+                ["ssh", "--token", "very-secret-token"],
+                ["ssh", "host", "API_KEY=abcdef1234567890"],
+                ["ssh", "host", "Authorization: Bearer abcdefghijklmnop"],
+        ):
+            with self.assertRaises(remote_hosts.RemoteHostError) as raised:
+                remote_hosts.build_pairing_payload({
+                    "code": "ao_pair_bad_command_1234567890",
+                    "transport": "ssh",
+                    "endpoint": "build-host",
+                    "command": bad_command,
+                })
+            self.assertEqual(raised.exception.code, "bad_transport_config")
+        with self.assertRaises(remote_hosts.RemoteHostError) as raised:
+            remote_hosts.parse_pairing_payload({
+                "code": "ao_pair_bad_alias_1234567890",
+                "transport": "ssh",
+                "endpoint": "-oProxyCommand=bad",
+                "command": ["ssh", "build-host"],
+            })
+        self.assertEqual(raised.exception.code, "bad_endpoint")
+        with self.assertRaises(remote_hosts.RemoteHostError) as raised:
+            remote_hosts.parse_pairing_payload(
+                "agent-office://pair?code=ao_pair_local_transport_1234567890"
+                "&transport=local&endpoint=local://bridge")
+        self.assertEqual(raised.exception.code, "bad_transport")
+
     def test_pairing_code_is_single_use_and_expires(self):
         self.enable()
         issued = self.store.issue_pairing_code({
@@ -294,6 +365,29 @@ class RemoteHostStoreTest(unittest.TestCase):
         self.assertEqual(listed["local"]["transport"], "local")
         self.assertEqual(listed["host-read"]["transport"], "lan")
 
+        self.store.register_host({
+            "hostId": "host-name-a",
+            "name": "Duplicate Name",
+            "environment": "dup-a",
+            "transport": "lan",
+            "endpoint": "http://127.0.0.1:9998",
+            "sessionToken": "ao_sess_namedupe_a_1234567890",
+            "scope": "supervised",
+        })
+        self.store.register_host({
+            "hostId": "host-name-b",
+            "name": "Duplicate Name",
+            "environment": "dup-b",
+            "transport": "lan",
+            "endpoint": "http://127.0.0.1:9997",
+            "sessionToken": "ao_sess_namedupe_b_1234567890",
+            "scope": "supervised",
+        })
+        with self.assertRaises(remote_hosts.RemoteHostError) as raised:
+            self.store.resolve_host(
+                "Duplicate Name", required_scope="read", probe=False)
+        self.assertEqual(raised.exception.code, "host_ambiguous")
+
     def test_project_setups_are_host_scoped_and_record_runs(self):
         self.enable()
         self.store.register_host({
@@ -346,6 +440,12 @@ class RemoteHostStoreTest(unittest.TestCase):
             self.assertNotIn(secret, serialized)
         self.assertIn("[redacted]", serialized)
         self.assertIn("safe", serialized)
+        extra = remote_hosts.redact_text(
+            'api_key="super-secret-value-123"; --token abcdef123456; '
+            'password: "another-secret-456"')
+        self.assertNotIn("super-secret-value-123", extra)
+        self.assertNotIn("abcdef123456", extra)
+        self.assertNotIn("another-secret-456", extra)
 
         err = remote_hosts.RemoteHostError(
             "failed with ao_sess_leaked_error_123456789 and Bearer "
