@@ -68,6 +68,7 @@ describe('computeTaskProgress', () => {
     expect(computeTaskProgress(undefined)).toEqual({
       total: 0,
       done: 0,
+      review: 0,
       failed: 0,
       active: 0,
       pending: 0,
@@ -89,12 +90,153 @@ describe('computeTaskProgress', () => {
     expect(computeTaskProgress(tasks)).toEqual({
       total: 7,
       done: 2,
+      review: 1,
       failed: 1,
-      active: 2,
+      active: 1,
       pending: 2,
-      percent: 29
+      percent: 43
     });
     expect(computeTaskProgress([{ id: 'a', status: 'done' }]).percent).toBe(100);
+  });
+});
+
+describe('worker activity enrichment', () => {
+  it('builds live worker actions from tool events and skips code-like text', () => {
+    const transcript: Transcript = {
+      run: { id: 'run-rich', status: 'running', coordinatorStatus: 'idle' },
+      tasks: [{ id: 't1', title: '实现功能', status: 'dispatched' }],
+      workers: [
+        {
+          id: 'w1',
+          taskId: 't1',
+          agentName: 'Codex CLI',
+          status: 'running',
+          startedAt: '2026-12-17T10:00:00Z',
+          events: [
+            { kind: 'text', text: '+        const x = compute();\n+      return x;' },
+            {
+              kind: 'tool',
+              name: 'Bash',
+              command:
+                '/bin/zsh -lc \'export PATH="$HOME/.local/bin:$PATH"; cd web && pnpm exec vitest run src/a.test.ts\'',
+              output: 'ok'
+            }
+          ]
+        }
+      ],
+      gates: []
+    };
+    const activity = buildTaskActivity(transcript, NOW);
+    expect(activity.live).toHaveLength(1);
+    expect(activity.live[0]).toMatchObject({
+      id: 'live:w1',
+      title: '运行 Bash',
+      detail: 'Codex CLI · 实现功能',
+      active: true,
+      durationMs: 8 * 60_000
+    });
+    expect(activity.live[0].snippet).toContain('cd web && pnpm exec vitest run src/a.test.ts');
+    expect(activity.live[0].snippet).not.toContain('export PATH');
+  });
+
+  it('uses persisted worker messages for start/end timing, snippets and review events', () => {
+    const transcript: Transcript = {
+      run: { id: 'run-msg', status: 'ready', mode: 'board' },
+      tasks: [
+        {
+          id: 't1',
+          title: '包A',
+          status: 'review',
+          createdAt: '2026-12-17T10:00:00Z',
+          updatedAt: '2026-12-17T10:12:00Z'
+        },
+        {
+          id: 't2',
+          title: '包B',
+          status: 'dispatched',
+          createdAt: '2026-12-17T10:00:00Z',
+          updatedAt: '2026-12-17T10:00:01Z'
+        }
+      ],
+      workers: [
+        {
+          id: 'd1',
+          taskId: 't1',
+          agentName: 'Codex CLI',
+          status: 'completed',
+          events: [
+            { kind: 'tool', name: 'Bash', command: 'python3 -m unittest' },
+            { kind: 'text', text: '包A 已实现，测试全部通过。' }
+          ]
+        },
+        {
+          id: 'd2',
+          taskId: 't2',
+          agentName: 'Codex CLI',
+          status: 'running',
+          events: [
+            { kind: 'text', text: 'await page.goto();\n+ const x = 1;' },
+            { kind: 'tool', name: 'Bash', command: 'cd web && pnpm test' }
+          ]
+        }
+      ],
+      messages: [
+        {
+          id: 'm1',
+          dispatchId: 'd1',
+          subject: 'Worker started',
+          type: 'note',
+          body: 'Codex CLI · ao/cr-1',
+          createdAt: '2026-12-17T10:00:10Z'
+        },
+        {
+          id: 'm2',
+          dispatchId: 'd1',
+          subject: 'Dispatch completed',
+          type: 'completion',
+          body: 'completed',
+          createdAt: '2026-12-17T10:12:10Z'
+        },
+        {
+          id: 'm3',
+          dispatchId: 'd2',
+          subject: 'Worker started',
+          type: 'note',
+          body: 'Codex CLI · ao/cr-2',
+          createdAt: '2026-12-17T10:01:00Z'
+        }
+      ],
+      gates: []
+    };
+    const activity = buildTaskActivity(transcript, NOW);
+
+    const review = activity.history.find((item) => item.id === 'task-review:t1');
+    expect(review).toMatchObject({
+      title: '任务待验收',
+      detail: '包A',
+      tone: 'warning',
+      timestamp: '2026-12-17T10:12:00Z'
+    });
+
+    const completed = activity.history.find((item) => item.id === 'worker-completed:d1');
+    expect(completed).toMatchObject({
+      title: '执行完成',
+      detail: 'Codex CLI · 包A',
+      timestamp: '2026-12-17T10:12:10Z',
+      durationMs: 12 * 60_000
+    });
+    expect(completed?.snippet).toBe('包A 已实现，测试全部通过。');
+
+    const started = activity.history.find((item) => item.id === 'worker-start:d1');
+    expect(started?.timestamp).toBe('2026-12-17T10:00:10Z');
+
+    const live = activity.live.find((item) => item.id === 'live:d2');
+    expect(live).toMatchObject({
+      title: '运行 Bash',
+      detail: 'Codex CLI · 包B',
+      snippet: 'cd web && pnpm test'
+    });
+    expect(live?.durationMs).toBe(7 * 60_000);
   });
 });
 

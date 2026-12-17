@@ -157,6 +157,10 @@
   background: var(--ao-success);
 }
 
+.ao-live-progress-segment.is-review {
+  background: var(--ao-warning);
+}
+
 .ao-live-progress-segment.is-failed {
   background: var(--ao-danger);
 }
@@ -353,7 +357,7 @@
 
 .ao-live-activity-panel {
   min-width: 0;
-  max-height: min(34vh, 280px);
+  max-height: min(46vh, 420px);
   overflow-y: auto;
   overscroll-behavior: contain;
   display: flex;
@@ -455,6 +459,19 @@
   min-width: 0;
   color: var(--ao-text-2);
   overflow-wrap: anywhere;
+}
+
+.ao-live-activity-snippet {
+  flex: 1 1 100%;
+  min-width: 0;
+  margin-top: 1px;
+  color: var(--ao-muted);
+  font-family: var(--ao-font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ao-live-activity-duration {

@@ -30,14 +30,14 @@ const DONE_TASK_STATUSES = new Set([
   'success'
 ]);
 const FAILED_TASK_STATUSES = new Set(['failed', 'error', 'cancelled', 'canceled', 'stopped']);
+const REVIEW_TASK_STATUSES = new Set(['review', 'in_review', 'awaiting_review']);
 const ACTIVE_TASK_STATUSES = new Set([
   'running',
   'working',
   'in_progress',
   'starting',
   'dispatched',
-  'racing',
-  'review'
+  'racing'
 ]);
 const TERMINAL_DISPATCH_STATUSES = new Set(['completed', 'failed', 'stopped', 'superseded']);
 const RESOLVED_GATE_STATUSES = new Set([
@@ -52,6 +52,7 @@ const LIVE_HISTORY_LIMIT = 60;
 export interface TaskProgress {
   total: number;
   done: number;
+  review: number;
   failed: number;
   active: number;
   pending: number;
@@ -75,6 +76,8 @@ export interface ActiveWorkItem {
   taskTitle: string;
   startedAtMs: number | null;
   elapsedMs: number | null;
+  actionTitle?: string;
+  actionSnippet?: string;
 }
 
 export interface ActivityItem {
@@ -83,6 +86,7 @@ export interface ActivityItem {
   tone: 'neutral' | 'success' | 'danger' | 'warning' | 'accent';
   title: string;
   detail: string;
+  snippet?: string;
   timeMs: number | null;
   timestamp: string;
   durationMs: number | null;
@@ -180,19 +184,24 @@ function gateKindText(kind: unknown): string {
 export function computeTaskProgress(tasks: Task[] | undefined | null): TaskProgress {
   const rows = Array.isArray(tasks) ? tasks : [];
   let done = 0;
+  let review = 0;
   let failed = 0;
   let active = 0;
   let pending = 0;
   for (const task of rows) {
     const status = normalizeStatus(task?.status);
     if (DONE_TASK_STATUSES.has(status)) done += 1;
+    else if (REVIEW_TASK_STATUSES.has(status)) review += 1;
     else if (FAILED_TASK_STATUSES.has(status)) failed += 1;
     else if (ACTIVE_TASK_STATUSES.has(status)) active += 1;
     else pending += 1;
   }
   const total = rows.length;
-  const percent = total > 0 ? Math.min(100, Math.max(0, Math.round((done / total) * 100))) : 0;
-  return { total, done, failed, active, pending, percent };
+  // Work in review is finished from the executor's side; count it as progress
+  // while still reporting it separately from accepted ("done") tasks.
+  const settled = done + review;
+  const percent = total > 0 ? Math.min(100, Math.max(0, Math.round((settled / total) * 100))) : 0;
+  return { total, done, review, failed, active, pending, percent };
 }
 
 export function selectSessionTimer(
@@ -246,12 +255,175 @@ function workerRows(transcript: Transcript): Dispatch[] {
   return [];
 }
 
+function truncateText(value: unknown, max: number): string {
+  const text = String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return '';
+  return text.length > max ? `${text.slice(0, Math.max(1, max - 1))}…` : text;
+}
+
+const CODE_LINE_RE = new RegExp(
+  [
+    '^\\+',
+    '^@@',
+    '^diff --git ',
+    '^Index: ',
+    '^---\\s',
+    '^\\+\\+\\+\\s',
+    '^(?:import|from|export|const|let|var|function|return|class|interface|type|def|async|await|if|for|while|switch|case|try|catch|except|raise|with|lambda|yield|new|using|namespace|public|private|protected|static)\\b',
+    '^[{}()\\[\\];,]+',
+    '^<[/!?a-zA-Z]',
+    '^\\s*[\\w"\'`.-]+\\s*[:=]\\s*.*[,;{}\\[\\]]?\\s*$'
+  ].join('|')
+);
+
+function isCodeLikeLine(line: string): boolean {
+  if (!line) return true;
+  if (CODE_LINE_RE.test(line)) return true;
+  const symbols = (line.match(/[{}();=<>[\]]/g) || []).length;
+  return symbols >= 3 && symbols / line.length > 0.12;
+}
+
+function proseFromText(value: unknown, max = 140): string {
+  const lines = String(value ?? '').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line.length < 4 || isCodeLikeLine(line)) continue;
+    const cleaned = line
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/^[-*•]\s+/, '')
+      .replace(/^>\s+/, '')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/__([^_]+)__/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .trim();
+    if (cleaned.length < 4 || isCodeLikeLine(cleaned)) continue;
+    return truncateText(cleaned, max);
+  }
+  return '';
+}
+
+function summarizeCommand(value: unknown, max = 120): string {
+  let text = String(value ?? '').trim();
+  if (!text) return '';
+  const wrapped = text.match(
+    /^\/(?:bin\/)?(?:zsh|bash|sh)\s+-(?:l?c)\s+(['"])([\s\S]*)\1(?:\s+in\s+.*)?$/
+  );
+  if (wrapped) text = wrapped[2];
+  text = text.replace(/^export\s+PATH=(?:"[^"]*"|'[^']*'|\S+)\s*;\s*/i, '');
+  return truncateText(text, max);
+}
+
+export interface WorkerActionSummary {
+  title: string;
+  snippet: string;
+}
+
+export function summarizeWorkerEvent(
+  event: Record<string, unknown> | null | undefined
+): WorkerActionSummary | null {
+  if (!event) return null;
+  const kind = normalizeStatus(event.kind);
+  if (kind === 'tool') {
+    const name = truncateText(event.name || '命令', 24) || '命令';
+    const command = summarizeCommand(event.command);
+    const output = proseFromText(event.output, 110);
+    const snippet = command || output;
+    if (!snippet) return null;
+    return { title: `运行 ${name}`, snippet };
+  }
+  if (kind === 'text' || kind === 'assistant' || kind === 'message') {
+    const prose = proseFromText(event.text, 140);
+    if (!prose) return null;
+    return { title: '最新进展', snippet: prose };
+  }
+  return null;
+}
+
+function workerActionSummary(worker: Dispatch | null | undefined): WorkerActionSummary | null {
+  const events = Array.isArray(worker?.events) ? worker.events : [];
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const summary = summarizeWorkerEvent(events[index] as Record<string, unknown>);
+    if (summary) return summary;
+  }
+  return null;
+}
+
+function workerProseSnippet(worker: Dispatch | null | undefined): string {
+  const events = Array.isArray(worker?.events) ? worker.events : [];
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index] as Record<string, unknown>;
+    const kind = normalizeStatus(event?.kind);
+    if (kind !== 'text' && kind !== 'assistant' && kind !== 'message') continue;
+    const prose = proseFromText(event.text, 140);
+    if (prose) return prose;
+  }
+  return '';
+}
+
+interface WorkerTiming {
+  startedMs: number | null;
+  startedIso: string;
+  endedMs: number | null;
+  endedIso: string;
+}
+
+// Real bridge worker rows often omit startedAt/endedAt; the persisted run
+// messages ("Worker started", "Dispatch completed") carry exact timestamps.
+function workerTimingMap(transcript: Transcript): Map<string, WorkerTiming> {
+  const map = new Map<string, WorkerTiming>();
+  const messages = Array.isArray(transcript.messages) ? transcript.messages : [];
+  const ensure = (id: string): WorkerTiming => {
+    let row = map.get(id);
+    if (!row) {
+      row = { startedMs: null, startedIso: '', endedMs: null, endedIso: '' };
+      map.set(id, row);
+    }
+    return row;
+  };
+  for (const message of messages) {
+    const dispatchId = String(message?.dispatchId ?? '');
+    if (!dispatchId) continue;
+    const time = parseTimestamp(message?.createdAt);
+    if (time === null) continue;
+    const subject = normalizeStatus(message?.subject);
+    const type = normalizeStatus(message?.type);
+    const body = normalizeStatus(message?.body);
+    const createdAt = String(message?.createdAt ?? '');
+    if (
+      subject === 'worker started' ||
+      subject === 'worker-started' ||
+      subject === 'dispatch started'
+    ) {
+      const row = ensure(dispatchId);
+      if (row.startedMs === null) {
+        row.startedMs = time;
+        row.startedIso = createdAt;
+      }
+      continue;
+    }
+    const completed =
+      subject.includes('completed') || (type === 'completion' && body === 'completed');
+    const failed = subject.includes('failed') || subject.includes('failure') || body === 'failed';
+    const stopped = subject.includes('stopped');
+    const superseded = subject.includes('superseded');
+    if (completed || failed || stopped || superseded) {
+      const row = ensure(dispatchId);
+      row.endedMs = time;
+      row.endedIso = createdAt;
+    }
+  }
+  return map;
+}
+
 export function computeActiveWork(
   transcript: Transcript | null | undefined,
   nowMs: number
 ): ActiveWorkItem[] {
   if (!transcript) return [];
   const titles = taskTitleById(transcript.tasks);
+  const timings = workerTimingMap(transcript);
   const items: ActiveWorkItem[] = [];
   const run = transcript.run;
   const coordinator = normalizeStatus(run?.coordinatorStatus);
@@ -270,16 +442,20 @@ export function computeActiveWork(
   for (const worker of workerRows(transcript)) {
     const status = normalizeStatus(worker?.status);
     if (!ACTIVE_WORKER_STATUSES.has(status)) continue;
+    const workerId = String(worker?.id ?? `worker-${items.length}`);
     const taskId = String(worker?.taskId ?? '');
-    const startedAtMs = parseTimestamp(worker?.startedAt);
+    const timing = timings.get(workerId);
+    const startedAtMs = parseTimestamp(worker?.startedAt) ?? timing?.startedMs ?? null;
+    const action = workerActionSummary(worker);
     items.push({
-      id: String(worker?.id ?? `worker-${items.length}`),
+      id: workerId,
       kind: 'worker',
       label: shortText(worker?.agentName || worker?.id || 'Worker', 40),
       status,
       taskTitle: taskId ? titles.get(taskId) || '' : '',
       startedAtMs,
-      elapsedMs: startedAtMs === null ? null : Math.max(0, nowMs - startedAtMs)
+      elapsedMs: startedAtMs === null ? null : Math.max(0, nowMs - startedAtMs),
+      ...(action ? { actionTitle: action.title, actionSnippet: action.snippet } : {})
     });
   }
   return items;
@@ -291,6 +467,7 @@ export function buildTaskActivity(
 ): TaskActivity {
   if (!transcript) return { live: [], history: [], total: 0 };
   const titles = taskTitleById(transcript.tasks);
+  const timings = workerTimingMap(transcript);
   const history: ActivityItem[] = [];
   const pushHistory = (item: ActivityItem) => {
     history.push(item);
@@ -328,6 +505,18 @@ export function buildTaskActivity(
         durationMs: created !== null && updated >= created ? updated - created : null,
         active: false
       });
+    } else if (updated !== null && REVIEW_TASK_STATUSES.has(status)) {
+      pushHistory({
+        id: `task-review:${taskId}`,
+        kind: 'task',
+        tone: 'warning',
+        title: '任务待验收',
+        detail: title,
+        timeMs: updated,
+        timestamp: String(task?.updatedAt ?? ''),
+        durationMs: created !== null && updated >= created ? updated - created : null,
+        active: false
+      });
     } else if (updated !== null && FAILED_TASK_STATUSES.has(status)) {
       pushHistory({
         id: `task-failed:${taskId}`,
@@ -348,17 +537,19 @@ export function buildTaskActivity(
     let title = 'Worker 正在执行';
     if (work.kind === 'coordinator') title = `协调者${coordinatorStatusLabel(work.status)}`;
     else if (work.status === 'queued') title = 'Worker 排队中';
-    live.push({
+    const item: ActivityItem = {
       id: `live:${work.id}`,
       kind: work.kind,
       tone: 'accent',
-      title,
+      title: work.actionTitle || title,
       detail: work.taskTitle ? `${work.label} · ${work.taskTitle}` : work.label,
       timeMs: work.startedAtMs,
       timestamp: '',
       durationMs: work.elapsedMs,
       active: true
-    });
+    };
+    if (work.actionSnippet) item.snippet = work.actionSnippet;
+    live.push(item);
   }
 
   for (const worker of workerRows(transcript)) {
@@ -370,7 +561,9 @@ export function buildTaskActivity(
     const taskTitle = taskId ? titles.get(taskId) || '' : '';
     const agent = shortText(worker?.agentName || workerId, 40);
     const detail = taskTitle ? `${agent} · ${taskTitle}` : agent;
-    const started = parseTimestamp(worker?.startedAt);
+    const timing = timings.get(workerId);
+    const startedIso = String(worker?.startedAt || timing?.startedIso || '');
+    const started = parseTimestamp(startedIso);
     if (started !== null) {
       pushHistory({
         id: `worker-start:${workerId}`,
@@ -379,13 +572,14 @@ export function buildTaskActivity(
         title: '开始执行',
         detail,
         timeMs: started,
-        timestamp: String(worker?.startedAt ?? ''),
+        timestamp: startedIso,
         durationMs: null,
         active: false
       });
     }
     if (!TERMINAL_DISPATCH_STATUSES.has(status)) continue;
-    const ended = parseTimestamp(worker?.endedAt) ?? parseTimestamp(worker?.updatedAt);
+    const endedIso = String(worker?.endedAt || worker?.updatedAt || timing?.endedIso || '');
+    const ended = parseTimestamp(endedIso);
     if (ended === null) continue;
     const tone: ActivityItem['tone'] =
       status === 'completed'
@@ -403,17 +597,20 @@ export function buildTaskActivity(
           : status === 'stopped'
             ? '已停止'
             : '已被替代';
-    pushHistory({
+    const completion: ActivityItem = {
       id: `worker-${status}:${workerId}`,
       kind: 'worker',
       tone,
       title,
       detail,
       timeMs: ended,
-      timestamp: String(worker?.endedAt || worker?.updatedAt || ''),
+      timestamp: endedIso,
       durationMs: started !== null && ended >= started ? ended - started : null,
       active: false
-    });
+    };
+    const snippet = workerProseSnippet(worker) || workerActionSummary(worker)?.snippet || '';
+    if (snippet) completion.snippet = snippet;
+    pushHistory(completion);
   }
 
   for (const gate of Array.isArray(transcript.gates) ? transcript.gates : []) {

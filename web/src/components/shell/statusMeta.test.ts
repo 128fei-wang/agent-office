@@ -28,6 +28,18 @@ describe('run status with active workers', () => {
     expect(runStatusTone(run)).toBe('running');
   });
 
+  it('shows 待验收 when idle board runs have completed work waiting for review', () => {
+    const run = {
+      id: 'run-review',
+      status: 'ready',
+      mode: 'board',
+      activeCount: 0,
+      reviewCount: 4
+    };
+    expect(runStatusText(run)).toBe('待验收');
+    expect(runStatusTone(run)).toBe('warning');
+  });
+
   it('keeps the standby label when a board run has no active workers', () => {
     const run = { id: 'run-1', status: 'ready', mode: 'board', activeCount: 0 };
     expect(runHasActiveWork(run)).toBe(false);
