@@ -13,6 +13,7 @@ Only Python 3.9 standard-library modules are used.
 from __future__ import annotations
 
 import argparse
+import base64
 import calendar
 import ctypes
 import errno
@@ -39,6 +40,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
+try:
+    import terminal as _terminal_module
+except Exception:  # pragma: no cover - optional process-host dependency
+    _terminal_module = None
+
 
 VERSION = "0.1.0"
 PROTOCOL_VERSION = 1
@@ -59,12 +65,18 @@ START_READY_TIMEOUT = 5.0
 KILL_CONFIRM_TIMEOUT = 5.0
 STARTUP_STALE_SECONDS = 10.0
 MAINTENANCE_INTERVAL = 0.15
+PTY_START_TIMEOUT = 5.0
+PTY_MAX_PER_RUN = 4
+PTY_MAX_SESSIONS = 12
+PTY_DEFAULT_WAIT = 10.0
+PTY_MAX_WAIT = 20.0
 
 TERMINAL_STATUSES = frozenset(("exited", "stopped", "exited_unknown", "released"))
 ACTIVE_STATUSES = frozenset((
     "starting", "running", "running_unverified", "stopping",
 ))
 _SESSION_ID_RE = re.compile(r"^sess-[A-Za-z0-9_-]{4,120}$")
+_PTY_ID_RE = re.compile(r"^term-[A-Za-z0-9_-]{4,120}$")
 _NO_PROXY_OPENER = build_opener(ProxyHandler({}))
 _LIBPROC = None
 _LIBPROC_LOADED = False
@@ -1300,6 +1312,148 @@ def release_session(session_id, state_dir=None, autostart=None):
                      state_dir=state_dir, autostart=autostart)
 
 
+def _pty_api(method, action, payload=None, state_dir=None, autostart=None,
+             timeout=15.0, idle_exit_seconds=None):
+    return _api_call(
+        method,
+        "/pty/" + action,
+        payload,
+        state_dir=state_dir,
+        autostart=autostart,
+        timeout=timeout,
+        idle_exit_seconds=idle_exit_seconds,
+    )
+
+
+def start_pty(run_id, cwd, cols=100, rows=30, terminal_id="",
+              state_dir=None, autostart=None, idle_exit_seconds=None):
+    return _pty_api(
+        "POST",
+        "start",
+        {
+            "runId": str(run_id or ""),
+            "cwd": str(cwd or ""),
+            "cols": cols,
+            "rows": rows,
+            "terminalId": str(terminal_id or ""),
+        },
+        state_dir=state_dir,
+        autostart=autostart,
+        idle_exit_seconds=idle_exit_seconds,
+    )
+
+
+def list_pty(run_id, state_dir=None, autostart=None):
+    return _pty_api(
+        "POST",
+        "list",
+        {"runId": str(run_id or "")},
+        state_dir=state_dir,
+        autostart=autostart,
+    )
+
+
+def attach_pty(run_id, terminal_id="", state_dir=None, autostart=None):
+    return _pty_api(
+        "POST",
+        "attach",
+        {"runId": str(run_id or ""), "terminalId": str(terminal_id or "")},
+        state_dir=state_dir,
+        autostart=autostart,
+    )
+
+
+def read_pty(run_id, cursor=0, wait=PTY_DEFAULT_WAIT, terminal_id="",
+             state_dir=None, autostart=None):
+    try:
+        wait_value = max(0.0, min(float(wait), PTY_MAX_WAIT))
+    except (TypeError, ValueError):
+        raise SessionHostError("wait must be a number", "bad_request", 400)
+    return _pty_api(
+        "POST",
+        "read",
+        {
+            "runId": str(run_id or ""),
+            "terminalId": str(terminal_id or ""),
+            "cursor": cursor,
+            "wait": wait_value,
+        },
+        state_dir=state_dir,
+        autostart=autostart,
+        timeout=max(8.0, wait_value + 5.0),
+    )
+
+
+def write_pty(run_id, data, terminal_id="", state_dir=None, autostart=None):
+    return _pty_api(
+        "POST",
+        "input",
+        {
+            "runId": str(run_id or ""),
+            "terminalId": str(terminal_id or ""),
+            "data": data,
+        },
+        state_dir=state_dir,
+        autostart=autostart,
+    )
+
+
+def resize_pty(run_id, cols, rows, terminal_id="", state_dir=None,
+               autostart=None):
+    return _pty_api(
+        "POST",
+        "resize",
+        {
+            "runId": str(run_id or ""),
+            "terminalId": str(terminal_id or ""),
+            "cols": cols,
+            "rows": rows,
+        },
+        state_dir=state_dir,
+        autostart=autostart,
+    )
+
+
+def stop_pty(run_id, terminal_id="", grace_seconds=None, state_dir=None,
+             autostart=None):
+    payload = {
+        "runId": str(run_id or ""),
+        "terminalId": str(terminal_id or ""),
+    }
+    if grace_seconds is not None:
+        payload["graceSeconds"] = grace_seconds
+    return _pty_api(
+        "POST",
+        "stop",
+        payload,
+        state_dir=state_dir,
+        autostart=autostart,
+        timeout=30.0,
+    )
+
+
+def pty_has_active(state_dir=None):
+    directory = resolve_state_dir(state_dir) / "pty"
+    try:
+        paths = sorted(directory.glob("*.json"))
+    except OSError:
+        return False
+    for path in paths:
+        meta = _read_json_file(path)
+        if not isinstance(meta, dict):
+            continue
+        if str(meta.get("status") or "") in ("stopped", "lost"):
+            continue
+        owner_pid = _positive_int(meta.get("ownerPid"))
+        if owner_pid is None:
+            continue
+        alive, _observed, state, matches = _pid_identity_state(
+            owner_pid, meta.get("ownerProcStart"))
+        if alive and (matches or state == "stored_missing"):
+            return True
+    return False
+
+
 def get_health(state_dir=None, autostart=None):
     return _api_call("GET", "/health", state_dir=state_dir, autostart=autostart)
 
@@ -1469,12 +1623,660 @@ def _parse_timeout_seconds(value, default=DEFAULT_WAIT_SECONDS):
     return min(number, MAX_WAIT_SECONDS)
 
 
+def _clamp_pty_size(cols, rows):
+    try:
+        cols = int(cols)
+    except (TypeError, ValueError):
+        cols = 100
+    try:
+        rows = int(rows)
+    except (TypeError, ValueError):
+        rows = 30
+    return max(20, min(400, cols)), max(4, min(200, rows))
+
+
+class _PtyManager:
+    """Discover and control workbench PTYs owned by independent host processes.
+
+    The session-host daemon is a control plane: each PTY has a separate owner
+    process so bridge and daemon restarts can both warm-reattach to the same
+    shell. Owner credentials live only in 0600 metadata and are never returned
+    by the public API.
+    """
+
+    def __init__(self, state_dir, logger):
+        self.state_dir = Path(state_dir)
+        self.directory = _ensure_private_dir(self.state_dir / "pty")
+        self.specs_dir = _ensure_private_dir(self.directory / "specs")
+        self.logger = logger
+        self.lock = threading.RLock()
+
+    def available(self):
+        return bool(_terminal_module is not None
+                    and _terminal_module.available())
+
+    def _meta_path(self, terminal_id):
+        return self.directory / (terminal_id + ".json")
+
+    def _all_meta_paths(self):
+        try:
+            return sorted(self.directory.glob("*.json"))
+        except OSError:
+            return []
+
+    def _load_meta(self, path):
+        payload = _read_json_file(path)
+        return payload if isinstance(payload, dict) else None
+
+    def _write_meta(self, path, meta):
+        _ensure_private_dir(Path(path).parent)
+        _atomic_write_json(path, meta)
+
+    def _owner_alive(self, meta):
+        owner_pid = _positive_int(meta.get("ownerPid"))
+        if owner_pid is None:
+            return False
+        stored = meta.get("ownerProcStart")
+        alive, _observed, state, matches = _pid_identity_state(
+            owner_pid, stored)
+        if state == "stored_missing":
+            return bool(alive)
+        return bool(matches)
+
+    def _public(self, meta):
+        def nullable_int(key):
+            value = meta.get(key)
+            return value if isinstance(value, int) and not isinstance(
+                value, bool) else None
+
+        return {
+            "id": str(meta.get("id") or ""),
+            "runId": str(meta.get("runId") or ""),
+            "cwd": str(meta.get("cwd") or ""),
+            "shell": str(meta.get("shell") or ""),
+            "cols": _clamp_pty_size(meta.get("cols"), meta.get("rows"))[0],
+            "rows": _clamp_pty_size(meta.get("cols"), meta.get("rows"))[1],
+            "alive": bool(meta.get("alive")),
+            "exitCode": nullable_int("exitCode"),
+            "createdAt": meta.get("createdAt"),
+            "lastActiveAt": meta.get("lastActiveAt"),
+            "status": str(meta.get("status") or "running"),
+            "hostedBy": "session_host",
+            "attached": True,
+        }
+
+    def _request_owner(self, meta, method, path, body=None, timeout=15.0):
+        port = _positive_int(meta.get("port"))
+        token = meta.get("token")
+        if port is None or port > 65535 or not isinstance(token, str) or not token:
+            raise SessionHostError("terminal host metadata is incomplete",
+                                   "terminal_lost", 409)
+        url = "http://127.0.0.1:%d%s" % (port, path)
+        data = None
+        headers = {
+            "Authorization": "Bearer " + token,
+            "Accept": "application/json",
+        }
+        if body is not None:
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        request = Request(url, data=data, headers=headers, method=method)
+        try:
+            response = _NO_PROXY_OPENER.open(request, timeout=timeout)
+            try:
+                raw = response.read(MAX_RESPONSE_BYTES)
+                status = response.getcode()
+            finally:
+                response.close()
+        except HTTPError as exc:
+            status = int(exc.code)
+            try:
+                raw = exc.read(MAX_RESPONSE_BYTES)
+            except Exception:
+                raw = b""
+            finally:
+                try:
+                    exc.close()
+                except Exception:
+                    pass
+            payload = None
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                payload = None
+            if isinstance(payload, dict):
+                raise SessionHostError(
+                    str(payload.get("error") or "terminal request failed"),
+                    str(payload.get("code") or "terminal_error"),
+                    status,
+                    payload,
+                )
+            raise SessionHostError("terminal request failed",
+                                   "terminal_error", status)
+        except (URLError, OSError, TimeoutError):
+            raise SessionHostError(
+                "terminal host is unavailable",
+                "terminal_lost",
+                409,
+                {"terminalId": str(meta.get("id") or "")},
+            )
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise SessionHostError("terminal host returned invalid JSON",
+                                   "invalid_response", 502)
+        if status < 200 or status >= 300:
+            if isinstance(payload, dict):
+                raise SessionHostError(
+                    str(payload.get("error") or "terminal request failed"),
+                    str(payload.get("code") or "terminal_error"),
+                    status,
+                    payload,
+                )
+            raise SessionHostError("terminal request failed",
+                                   "terminal_error", status)
+        if not isinstance(payload, dict):
+            raise SessionHostError("terminal host returned invalid payload",
+                                   "invalid_response", 502)
+        return payload
+
+    def _sync_meta(self, path, meta, probe=True):
+        if not self._owner_alive(meta):
+            if meta.get("status") not in ("stopped", "lost"):
+                meta["status"] = "lost"
+                meta["alive"] = False
+                meta["error"] = "terminal_host_exited"
+                self._write_meta(path, meta)
+            return meta
+        if not probe:
+            return meta
+        status = self._request_owner(meta, "GET", "/status", timeout=2.0)
+        changed = False
+        for key in ("cols", "rows", "alive", "exitCode", "status",
+                    "lastActiveAt"):
+            if key in status and meta.get(key) != status.get(key):
+                meta[key] = status.get(key)
+                changed = True
+        if changed:
+            self._write_meta(path, meta)
+        return meta
+
+    def _load_all_for_run(self, run_id):
+        run_id = str(run_id or "").strip()
+        if not run_id:
+            raise SessionHostError("runId is required", "bad_run", 400)
+        rows = []
+        with self.lock:
+            for path in self._all_meta_paths():
+                meta = self._load_meta(path)
+                if not isinstance(meta, dict):
+                    continue
+                if str(meta.get("runId") or "") != run_id:
+                    continue
+                if not _valid_pty_id(str(meta.get("id") or "")):
+                    continue
+                rows.append((path, meta))
+        rows.sort(key=lambda item: float(item[1].get("createdAt") or 0.0))
+        return rows
+
+    def _resolve(self, run_id, terminal_id=""):
+        terminal_id = str(terminal_id or "").strip()
+        if terminal_id:
+            if not _valid_pty_id(terminal_id):
+                raise SessionHostError("terminal not found",
+                                       "terminal_not_found", 404)
+            path = self._meta_path(terminal_id)
+            meta = self._load_meta(path)
+            if not isinstance(meta, dict):
+                raise SessionHostError("terminal not found",
+                                       "terminal_not_found", 404)
+            if str(meta.get("runId") or "") != str(run_id or "").strip():
+                raise SessionHostError("terminal not found",
+                                       "terminal_not_found", 404)
+            status = str(meta.get("status") or "")
+            if status == "stopped":
+                raise SessionHostError("terminal has stopped",
+                                       "terminal_stopped", 409)
+            if status == "lost" or not self._owner_alive(meta):
+                meta["status"] = "lost"
+                meta["alive"] = False
+                self._write_meta(path, meta)
+                raise SessionHostError("terminal session was lost",
+                                       "terminal_lost", 409)
+            return path, meta
+        for path, meta in reversed(self._load_all_for_run(run_id)):
+            if str(meta.get("status") or "") in ("stopped", "lost"):
+                continue
+            if self._owner_alive(meta):
+                return path, meta
+        raise SessionHostError("terminal is not started",
+                               "terminal_not_started", 409)
+
+    def _public_list(self, run_id):
+        rows = []
+        for path, meta in self._load_all_for_run(run_id):
+            if str(meta.get("status") or "") in ("stopped", "lost"):
+                continue
+            if not self._owner_alive(meta):
+                self._sync_meta(path, meta, probe=False)
+                continue
+            try:
+                self._sync_meta(path, meta, probe=True)
+            except SessionHostError:
+                continue
+            if str(meta.get("status") or "") not in ("stopped", "lost"):
+                rows.append(self._public(meta))
+        return rows
+
+    def _owner_env(self):
+        env = {
+            "PATH": os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin",
+            "HOME": str(Path.home()),
+            "TMPDIR": os.environ.get("TMPDIR") or "/tmp",
+            "LANG": os.environ.get("LANG") or "en_US.UTF-8",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        return env
+
+    def _prune_if_needed(self, run_id):
+        def live_rows(rows):
+            return [
+                (path, meta) for path, meta in rows
+                if str(meta.get("status") or "") not in ("stopped", "lost")
+                and self._owner_alive(meta)
+            ]
+
+        while True:
+            run_rows = live_rows(self._load_all_for_run(run_id))
+            if len(run_rows) < PTY_MAX_PER_RUN:
+                break
+            self.stop(run_id, str(run_rows[0][1].get("id") or ""),
+                      grace_seconds=0.5)
+        with self.lock:
+            all_rows = []
+            for path in self._all_meta_paths():
+                meta = self._load_meta(path)
+                if isinstance(meta, dict):
+                    all_rows.append((path, meta))
+            all_rows.sort(key=lambda item: float(item[1].get("createdAt") or 0.0))
+            live = live_rows(all_rows)
+        if len(live) >= PTY_MAX_SESSIONS:
+            victim = live[0][1]
+            self.stop(str(victim.get("runId") or ""),
+                      str(victim.get("id") or ""), grace_seconds=0.5)
+
+    def start(self, run_id, cwd=None, cols=100, rows=30, terminal_id=""):
+        if not self.available():
+            raise SessionHostError("interactive terminal is not available",
+                                   "terminal_unsupported", 501)
+        run_id = str(run_id or "").strip()
+        if not run_id or "\x00" in run_id or len(run_id) > 256:
+            raise SessionHostError("runId is required", "bad_run", 400)
+        raw_cwd = str(cwd or "").strip()
+        if not raw_cwd or "\x00" in raw_cwd:
+            raise SessionHostError("run worktree is required",
+                                   "worktree_missing", 409)
+        try:
+            cwd_path = Path(os.path.expanduser(raw_cwd)).resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise SessionHostError("run worktree does not exist",
+                                   "worktree_missing", 409)
+        if not cwd_path.is_dir():
+            raise SessionHostError("run worktree is not a directory",
+                                   "worktree_missing", 409)
+        cols, rows = _clamp_pty_size(cols, rows)
+        requested_id = str(terminal_id or "").strip()
+        if requested_id and _valid_pty_id(requested_id):
+            path = self._meta_path(requested_id)
+            meta = self._load_meta(path)
+            if (isinstance(meta, dict)
+                    and str(meta.get("runId") or "") == run_id
+                    and str(meta.get("status") or "") not in ("stopped", "lost")
+                    and self._owner_alive(meta)):
+                size = self.resize(run_id, cols, rows, requested_id)
+                meta = self._load_meta(path) or meta
+                return {
+                    "ok": True,
+                    "replayed": True,
+                    "terminal": {
+                        **self._public(meta),
+                        "cols": size.get("cols", cols),
+                        "rows": size.get("rows", rows),
+                    },
+                    "terminals": self._public_list(run_id),
+                }
+
+        self._prune_if_needed(run_id)
+        new_id = "term-" + secrets.token_hex(6)
+        meta_path = self._meta_path(new_id)
+        spec_path = self.specs_dir / (
+            new_id + "-" + secrets.token_hex(4) + ".json")
+        token = secrets.token_hex(32)
+        spec = {
+            "id": new_id,
+            "runId": run_id,
+            "cwd": str(cwd_path),
+            "shell": _terminal_module.default_shell(),
+            "cols": cols,
+            "rows": rows,
+            "token": token,
+            "metadataPath": str(meta_path),
+        }
+        _atomic_write_json(spec_path, spec)
+        script = Path(__file__).resolve().with_name("terminal.py")
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, str(script), "_pty_host", str(spec_path)],
+                cwd=str(self.state_dir),
+                env=self._owner_env(),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except OSError:
+            _unlink_quiet(spec_path)
+            raise SessionHostError("terminal process could not start",
+                                   "terminal_start_failed", 500)
+
+        deadline = time.monotonic() + PTY_START_TIMEOUT
+        meta = None
+        last_error = None
+        while time.monotonic() < deadline:
+            candidate = self._load_meta(meta_path)
+            if isinstance(candidate, dict) and _positive_int(
+                    candidate.get("ownerPid")) == proc.pid:
+                candidate["ownerProcStart"] = _proc_start(proc.pid)
+                try:
+                    status = self._request_owner(
+                        candidate, "GET", "/status", timeout=1.0)
+                    candidate.update({
+                        key: status.get(key) for key in (
+                            "cols", "rows", "alive", "exitCode", "status",
+                            "lastActiveAt")
+                        if key in status
+                    })
+                    candidate["status"] = (
+                        "running" if candidate.get("alive") else "exited")
+                    self._write_meta(meta_path, candidate)
+                    meta = candidate
+                    break
+                except SessionHostError as exc:
+                    last_error = exc
+            if proc.poll() is not None:
+                break
+            time.sleep(0.03)
+        if meta is None:
+            _unlink_quiet(spec_path)
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            _reap_child_nonblocking(proc.pid)
+            raise SessionHostError(
+                "terminal host did not become ready"
+                + (": " + last_error.code if last_error else ""),
+                "terminal_start_failed",
+                500,
+            )
+        return {
+            "ok": True,
+            "terminal": self._public(meta),
+            "terminals": self._public_list(run_id),
+        }
+
+    def list(self, run_id):
+        return {
+            "ok": True,
+            "terminals": self._public_list(run_id),
+        }
+
+    def attach(self, run_id, terminal_id=""):
+        path, meta = self._resolve(run_id, terminal_id)
+        self._sync_meta(path, meta, probe=True)
+        return {
+            "ok": True,
+            "terminal": self._public(meta),
+            "terminals": self._public_list(run_id),
+        }
+
+    def _snapshot_read(self, meta, cursor):
+        snapshot = meta.get("snapshot") if isinstance(
+            meta.get("snapshot"), dict) else {}
+        try:
+            raw_buffer = base64.b64decode(
+                str(snapshot.get("buffer") or ""), validate=True)
+        except (ValueError, TypeError):
+            raw_buffer = b""
+        total_value = snapshot.get("total")
+        if not isinstance(total_value, int) or isinstance(total_value, bool):
+            total_value = len(raw_buffer)
+        total_value = max(total_value, len(raw_buffer))
+        start = total_value - len(raw_buffer)
+        cursor = max(0, int(cursor or 0))
+        reset = cursor < start
+        if reset:
+            cursor = start
+        end = min(total_value, cursor + MAX_READ_BYTES)
+        chunk = raw_buffer[cursor - start:end - start] if end > cursor else b""
+        cols, rows = _clamp_pty_size(meta.get("cols"), meta.get("rows"))
+        return {
+            "id": str(meta.get("id") or ""),
+            "cursor": end,
+            "data": base64.b64encode(chunk).decode("ascii"),
+            "reset": reset,
+            "alive": False,
+            "exitCode": snapshot.get("exitCode"),
+            "cols": cols,
+            "rows": rows,
+            "shell": str(meta.get("shell") or ""),
+            "cwd": str(meta.get("cwd") or ""),
+            "status": "stopped",
+            "hostedBy": "session_host",
+            "attached": True,
+        }
+
+    def read(self, run_id, cursor=0, wait=PTY_DEFAULT_WAIT,
+             terminal_id=""):
+        try:
+            cursor = max(0, int(cursor or 0))
+        except (TypeError, ValueError):
+            raise SessionHostError("cursor must be an integer",
+                                   "bad_request", 400)
+        try:
+            wait_value = max(0.0, min(float(wait or 0), PTY_MAX_WAIT))
+        except (TypeError, ValueError):
+            raise SessionHostError("wait must be a number",
+                                   "bad_request", 400)
+        path, meta = self._resolve(run_id, terminal_id)
+        try:
+            result = self._request_owner(
+                meta, "POST", "/read",
+                {"cursor": cursor, "wait": wait_value},
+                timeout=max(5.0, wait_value + 5.0),
+            )
+        except SessionHostError as exc:
+            fresh = self._load_meta(path)
+            if (isinstance(fresh, dict)
+                    and str(fresh.get("status") or "") == "stopped"
+                    and isinstance(fresh.get("snapshot"), dict)):
+                return {
+                    "ok": True,
+                    "terminal": self._snapshot_read(fresh, cursor),
+                }
+            raise exc
+        result["runId"] = str(meta.get("runId") or "")
+        result["cwd"] = str(meta.get("cwd") or result.get("cwd") or "")
+        result["id"] = str(meta.get("id") or result.get("id") or "")
+        result["status"] = (
+            "running" if result.get("alive") else "exited")
+        result["hostedBy"] = "session_host"
+        result["attached"] = True
+        return {"ok": True, "terminal": result}
+
+    def write(self, run_id, data, terminal_id=""):
+        path, meta = self._resolve(run_id, terminal_id)
+        try:
+            return self._request_owner(meta, "POST", "/input", {"data": data})
+        except SessionHostError:
+            if not self._owner_alive(self._load_meta(path) or meta):
+                raise SessionHostError("terminal session was lost",
+                                       "terminal_lost", 409)
+            raise
+
+    def resize(self, run_id, cols, rows, terminal_id=""):
+        cols, rows = _clamp_pty_size(cols, rows)
+        path, meta = self._resolve(run_id, terminal_id)
+        try:
+            result = self._request_owner(
+                meta, "POST", "/resize", {"cols": cols, "rows": rows})
+        except SessionHostError:
+            if not self._owner_alive(self._load_meta(path) or meta):
+                raise SessionHostError("terminal session was lost",
+                                       "terminal_lost", 409)
+            raise
+        meta["cols"] = result.get("cols", cols)
+        meta["rows"] = result.get("rows", rows)
+        self._write_meta(path, meta)
+        return {"ok": True, "cols": meta["cols"], "rows": meta["rows"]}
+
+    def _stop_one(self, path, meta, grace_seconds):
+        if not self._owner_alive(meta):
+            fresh = self._load_meta(path)
+            proof = fresh.get("stopProof") if isinstance(fresh, dict) else None
+            if isinstance(proof, dict) and proof.get("confirmed") is True:
+                return proof
+            proof = {
+                "requestedAt": _now_iso(),
+                "endedAt": _now_iso(),
+                "reason": "stop",
+                "confirmed": False,
+                "signaled": False,
+                "signalSequence": [],
+                "pid": meta.get("pid"),
+                "pidAlive": False,
+                "groupAlive": False,
+                "descendantsChecked": False,
+                "detail": "terminal_owner_absent",
+            }
+            raise SessionHostError(
+                "terminal stop could not be verified",
+                "stop_unconfirmed",
+                502,
+                {"stopProof": proof, "terminalId": meta.get("id")},
+            )
+        payload = {"graceSeconds": grace_seconds}
+        try:
+            result = self._request_owner(
+                meta, "POST", "/stop", payload,
+                timeout=max(5.0, min(grace_seconds or 2.0, 5.0) + 5.0),
+            )
+        except SessionHostError as exc:
+            fresh = self._load_meta(path)
+            proof = fresh.get("stopProof") if isinstance(fresh, dict) else None
+            if isinstance(proof, dict) and proof.get("confirmed") is True:
+                return proof
+            if exc.code == "stop_unconfirmed":
+                raise
+            raise SessionHostError(
+                "terminal stop could not be verified: " + exc.code,
+                "stop_unconfirmed",
+                502,
+                {"stopProof": exc.payload.get("stopProof") or {
+                    "confirmed": False,
+                    "detail": exc.code,
+                }},
+            )
+        proof = result.get("stopProof")
+        if not isinstance(proof, dict) or proof.get("confirmed") is not True:
+            raise SessionHostError(
+                "terminal stop could not be verified",
+                "stop_unconfirmed",
+                502,
+                {"stopProof": proof if isinstance(proof, dict) else {
+                    "confirmed": False}},
+            )
+        fresh = self._load_meta(path) or meta
+        fresh["status"] = "stopped"
+        fresh["alive"] = False
+        fresh["stopProof"] = proof
+        fresh["exitCode"] = proof.get("exitCode")
+        self._write_meta(path, fresh)
+        owner_pid = _positive_int(fresh.get("ownerPid"))
+        deadline = time.monotonic() + 1.5
+        while owner_pid and time.monotonic() < deadline:
+            _reap_child_nonblocking(owner_pid)
+            if not _pid_alive(owner_pid):
+                break
+            time.sleep(0.03)
+        return proof
+
+    def stop(self, run_id, terminal_id="", grace_seconds=None):
+        try:
+            grace = max(
+                0.0, min(
+                    float(2.0 if grace_seconds is None else grace_seconds),
+                    PTY_MAX_WAIT))
+        except (TypeError, ValueError):
+            grace = 2.0
+        run_id = str(run_id or "").strip()
+        if not run_id:
+            raise SessionHostError("runId is required", "bad_run", 400)
+        requested_id = str(terminal_id or "").strip()
+        targets = []
+        if requested_id:
+            if _valid_pty_id(requested_id):
+                path = self._meta_path(requested_id)
+                meta = self._load_meta(path)
+                if (isinstance(meta, dict)
+                        and str(meta.get("runId") or "") == run_id
+                        and str(meta.get("status") or "") not in (
+                            "stopped", "lost")):
+                    targets.append((path, meta))
+        else:
+            for path, meta in self._load_all_for_run(run_id):
+                if str(meta.get("status") or "") not in ("stopped", "lost"):
+                    targets.append((path, meta))
+        proofs = []
+        for path, meta in targets:
+            proofs.append(self._stop_one(path, meta, grace))
+        first_proof = proofs[0] if proofs else None
+        return {
+            "ok": True,
+            "alive": False,
+            "stopped": bool(proofs),
+            "stopProof": first_proof,
+            "stopProofs": proofs,
+            "terminals": self._public_list(run_id),
+        }
+
+    def has_active(self):
+        with self.lock:
+            for path in self._all_meta_paths():
+                meta = self._load_meta(path)
+                if not isinstance(meta, dict):
+                    continue
+                if str(meta.get("status") or "") in ("stopped", "lost"):
+                    continue
+                if self._owner_alive(meta):
+                    return True
+        return False
+
+
+def _valid_pty_id(value):
+    return isinstance(value, str) and bool(_PTY_ID_RE.match(value))
+
+
 class _SessionManager:
     def __init__(self, state_dir, logger, started_at):
         self.state_dir = Path(state_dir)
         self.log_dir = _ensure_private_dir(self.state_dir / "logs")
         self.sessions_dir = _ensure_private_dir(self.state_dir / "sessions")
         self.specs_dir = _ensure_private_dir(self.state_dir / "specs")
+        self.pty = _PtyManager(self.state_dir, logger)
         self.logger = logger
         self.started_at = started_at
         self.daemon_proc_start = _proc_start(os.getpid())
@@ -2581,6 +3383,8 @@ class _SessionManager:
 
     def has_active_sessions(self):
         """Return whether any session still has live process/wrapper activity."""
+        if self.pty.has_active():
+            return True
         with self.lock:
             for path in self._all_metadata_paths():
                 meta = self._load_metadata_locked(path)
@@ -2708,6 +3512,7 @@ class _SessionRequestHandler(BaseHTTPRequestHandler):
             parsed, parts = self._path_parts()
             path = parsed.path
             protected = (path.startswith("/sessions")
+                         or path.startswith("/pty")
                          or path in ("/health", "/shutdown"))
             if protected and not self._authorized():
                 self._send_json(401, {
@@ -2738,6 +3543,69 @@ class _SessionRequestHandler(BaseHTTPRequestHandler):
                     "pid": os.getpid(),
                 })
                 self.server.shutdown_callback()
+                return
+
+            if parts and parts[0] == "pty":
+                manager = self.server.manager
+                action = parts[1] if len(parts) > 1 else ""
+                if not action:
+                    raise SessionHostError("unknown pty action",
+                                           "bad_op", 400)
+                if method == "GET" and action == "list":
+                    query = parse_qs(parsed.query, keep_blank_values=True)
+                    run_id = query.get("runId", [""])[-1]
+                    self._send_json(200, manager.pty.list(run_id))
+                    return
+                if method != "POST":
+                    self._send_json(405, {
+                        "error": "method not allowed",
+                        "code": "method_not_allowed",
+                    })
+                    return
+                body = self._read_json_body(allow_empty=True)
+                if action == "start":
+                    result = manager.pty.start(
+                        body.get("runId"),
+                        body.get("cwd"),
+                        body.get("cols"),
+                        body.get("rows"),
+                        body.get("terminalId", ""),
+                    )
+                elif action == "list":
+                    result = manager.pty.list(body.get("runId"))
+                elif action == "attach":
+                    result = manager.pty.attach(
+                        body.get("runId"), body.get("terminalId", ""))
+                elif action == "read":
+                    result = manager.pty.read(
+                        body.get("runId"),
+                        cursor=body.get("cursor", 0),
+                        wait=body.get("wait", PTY_DEFAULT_WAIT),
+                        terminal_id=body.get("terminalId", ""),
+                    )
+                elif action == "input":
+                    result = manager.pty.write(
+                        body.get("runId"),
+                        body.get("data"),
+                        body.get("terminalId", ""),
+                    )
+                elif action == "resize":
+                    result = manager.pty.resize(
+                        body.get("runId"),
+                        body.get("cols"),
+                        body.get("rows"),
+                        body.get("terminalId", ""),
+                    )
+                elif action == "stop":
+                    result = manager.pty.stop(
+                        body.get("runId"),
+                        body.get("terminalId", ""),
+                        grace_seconds=body.get("graceSeconds"),
+                    )
+                else:
+                    raise SessionHostError("unknown pty action",
+                                           "bad_op", 400)
+                self._send_json(200, result)
                 return
 
             if not parts or parts[0] != "sessions":
@@ -2845,6 +3713,7 @@ class _SessionRequestHandler(BaseHTTPRequestHandler):
             _parsed, _parts = self._path_parts()
             path = _parsed.path
             protected = (path.startswith("/sessions")
+                         or path.startswith("/pty")
                          or path in ("/health", "/shutdown"))
             if protected and not self._authorized():
                 self._send_json(401, {

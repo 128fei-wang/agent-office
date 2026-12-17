@@ -40,6 +40,11 @@ import type {
   SetRunGoalPayload,
   TaskFolderDetail,
   TaskFolderListResponse,
+  TerminalListResult,
+  TerminalReadResult,
+  TerminalResizeResult,
+  TerminalStartResult,
+  TerminalStopResult,
   Transcript,
   Workspace
 } from './types';
@@ -201,6 +206,63 @@ export const api = {
     request<{ file: FilePreview }>(
       `/code/runs/${encodeURIComponent(codeRunId)}/file?path=${encodeURIComponent(path)}`
     ),
+  writeRunFile: (codeRunId: string, path: string, content: string) =>
+    request<{ file: FilePreview }>(
+      `/code/runs/${encodeURIComponent(codeRunId)}/file?path=${encodeURIComponent(path)}`,
+      {
+        method: 'POST',
+        body: { content },
+        timeoutMs: 20000
+      }
+    ),
+  listRunTerminals: (codeRunId: string) =>
+    request<TerminalListResult>(`/code/runs/${encodeURIComponent(codeRunId)}/terminal`, {
+      method: 'POST',
+      body: { op: 'list' }
+    }),
+  startRunTerminal: (
+    codeRunId: string,
+    params: { cols?: number; rows?: number; terminalId?: string } = {}
+  ) =>
+    request<TerminalStartResult>(`/code/runs/${encodeURIComponent(codeRunId)}/terminal`, {
+      method: 'POST',
+      body: { op: 'start', ...params }
+    }),
+  attachRunTerminal: (codeRunId: string, terminalId: string) =>
+    request<TerminalStartResult>(`/code/runs/${encodeURIComponent(codeRunId)}/terminal`, {
+      method: 'POST',
+      body: { op: 'attach', terminalId }
+    }),
+  readRunTerminal: (
+    codeRunId: string,
+    params: { cursor?: number; wait?: number; terminalId?: string } = {}
+  ) => {
+    const query = new URLSearchParams();
+    query.set('cursor', String(params.cursor ?? 0));
+    query.set('wait', String(params.wait ?? 10));
+    if (params.terminalId) query.set('terminalId', params.terminalId);
+    const waitSeconds = Math.max(0, Math.min(20, Number(params.wait ?? 10) || 0));
+    return request<TerminalReadResult>(
+      `/code/runs/${encodeURIComponent(codeRunId)}/terminal?${query.toString()}`,
+      { timeoutMs: Math.max(8000, (waitSeconds + 6) * 1000) }
+    );
+  },
+  sendRunTerminalInput: (codeRunId: string, terminalId: string, data: string) =>
+    request<{ ok?: boolean }>(`/code/runs/${encodeURIComponent(codeRunId)}/terminal`, {
+      method: 'POST',
+      body: { op: 'input', terminalId, data }
+    }),
+  resizeRunTerminal: (codeRunId: string, terminalId: string, cols: number, rows: number) =>
+    request<TerminalResizeResult>(`/code/runs/${encodeURIComponent(codeRunId)}/terminal`, {
+      method: 'POST',
+      body: { op: 'resize', terminalId, cols, rows }
+    }),
+  stopRunTerminal: (codeRunId: string, terminalId?: string, graceSeconds = 2) =>
+    request<TerminalStopResult>(`/code/runs/${encodeURIComponent(codeRunId)}/terminal`, {
+      method: 'POST',
+      body: { op: 'stop', terminalId: terminalId || '', graceSeconds },
+      timeoutMs: 30000
+    }),
   getRunDiff: (
     codeRunId: string,
     params: { scope?: string; commit?: string; ignoreWhitespace?: boolean } = {}

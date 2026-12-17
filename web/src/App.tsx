@@ -71,6 +71,11 @@ const LazyRemoveRunDialog = lazy(() =>
 const LazyHealthPanel = lazy(() =>
   import('./components/health/HealthPanel').then((module) => ({ default: module.HealthPanel }))
 );
+const LazyWorkbenchModal = lazy(() =>
+  import('./components/code/WorkbenchModal').then((module) => ({
+    default: module.WorkbenchModal
+  }))
+);
 
 function normalizeRunStatus(value: unknown): string {
   return String(value ?? '')
@@ -148,6 +153,8 @@ export default function App() {
   const [removeRunTargetId, setRemoveRunTargetId] = useState('');
   const [removeRunError, setRemoveRunError] = useState('');
   const [healthOpen, setHealthOpen] = useState(false);
+  const [workbenchOpen, setWorkbenchOpen] = useState(false);
+  const [workbenchCodeRunId, setWorkbenchCodeRunId] = useState('');
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState('');
   const [healthReport, setHealthReport] = useState<HealthReport | null>(null);
@@ -176,6 +183,7 @@ export default function App() {
   const modalOpen =
     removeRunOpen ||
     healthOpen ||
+    workbenchOpen ||
     multiRepoOpen ||
     hasOpenPollingModal({
       newRunOpen,
@@ -309,6 +317,16 @@ export default function App() {
     setNeedsYouOpen(true);
   }
 
+  function openWorkbench(codeRunId = '') {
+    setWorkbenchCodeRunId(codeRunId);
+    setWorkbenchOpen(true);
+  }
+
+  function closeWorkbench() {
+    setWorkbenchOpen(false);
+    setWorkbenchCodeRunId('');
+  }
+
   function manualRefresh() {
     void refreshAll().finally(() => schedulerRef.current?.notify());
   }
@@ -381,6 +399,13 @@ export default function App() {
       keywords: ['review', 'diff', 'files', 'inspector'],
       group: '操作',
       run: () => setInspectorOpen(true)
+    },
+    {
+      id: 'workbench-in-workspace',
+      label: '工作台编辑器与终端',
+      keywords: ['workbench', 'editor', 'terminal', 'code'],
+      group: '操作',
+      run: () => openWorkbench()
     },
     {
       id: 'remote',
@@ -512,6 +537,7 @@ export default function App() {
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onOpenHealth={openHealth}
           onOpenMultiRepo={() => setMultiRepoOpen(true)}
+          onOpenWorkbench={() => openWorkbench()}
           onRemoveRun={selectedRun ? openRemoveRun : undefined}
           needsYouCount={needsYouCount}
           unreadCount={unreadCount}
@@ -575,7 +601,7 @@ export default function App() {
             >
               <span aria-hidden="true">×</span>
             </button>
-            <Inspector transcript={transcript} />
+            <Inspector transcript={transcript} onOpenWorkbench={openWorkbench} />
           </div>
         </div>
         <StatusBar
@@ -662,6 +688,14 @@ export default function App() {
           report={healthReport}
           onRefresh={loadHealth}
           onClose={closeHealth}
+        />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={workbenchOpen}>
+        <LazyWorkbenchModal
+          open
+          transcript={transcript}
+          initialCodeRunId={workbenchCodeRunId}
+          onClose={closeWorkbench}
         />
       </LazyModalBoundary>
     </div>

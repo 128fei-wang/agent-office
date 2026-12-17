@@ -376,6 +376,10 @@ class _TerminalDisabled(Exception):
 
 
 TERMINAL_ERROR = terminal_module.TerminalError if terminal_module else _TerminalDisabled
+SESSION_HOST_ERROR = (
+    session_host_module.SessionHostError
+    if session_host_module else _TerminalDisabled
+)
 
 MISSION_DISCUSS_LOCK = threading.Lock()
 MISSION_AUTORUN_LOCK = threading.Lock()
@@ -10456,6 +10460,11 @@ def _shutdown_coordinator_session_host_if_idle():
         return
     state_dir = _coordinator_session_state_dir()
     try:
+        if session_host_module.pty_has_active(state_dir=state_dir):
+            return
+    except Exception:
+        pass
+    try:
         listing = session_host_module.list_sessions(
             state_dir=state_dir,
             include_released=True,
@@ -10473,6 +10482,152 @@ def _shutdown_coordinator_session_host_if_idle():
         session_host_module.shutdown_daemon(state_dir=state_dir)
     except Exception:
         pass
+
+
+def _workbench_terminal_available():
+    if (session_host_module is not None and terminal_module is not None
+            and terminal_module.available()):
+        return True
+    return bool(TERMINALS and TERMINALS.available())
+
+
+def _workbench_terminal_hosted():
+    return bool(
+        session_host_module is not None
+        and terminal_module is not None
+        and terminal_module.available()
+    )
+
+
+def _workbench_terminal_state_dir():
+    return _coordinator_session_state_dir()
+
+
+def _workbench_terminal_start(run_id, cwd, cols, rows, terminal_id=""):
+    if _workbench_terminal_hosted():
+        return session_host_module.start_pty(
+            run_id,
+            cwd,
+            cols=cols,
+            rows=rows,
+            terminal_id=terminal_id,
+            state_dir=_workbench_terminal_state_dir(),
+            autostart=True,
+        )
+    session = TERMINALS.start(
+        run_id, cwd, cols, rows, terminal_id)
+    return {
+        "ok": True,
+        "terminal": session.describe(),
+        "terminals": TERMINALS.list(run_id),
+    }
+
+
+def _workbench_terminal_list(run_id):
+    if _workbench_terminal_hosted():
+        result = session_host_module.list_pty(
+            run_id,
+            state_dir=_workbench_terminal_state_dir(),
+            autostart=True,
+        )
+        return list(result.get("terminals") or [])
+    return TERMINALS.list(run_id)
+
+
+def _workbench_terminal_attach(run_id, terminal_id=""):
+    if _workbench_terminal_hosted():
+        return session_host_module.attach_pty(
+            run_id,
+            terminal_id=terminal_id,
+            state_dir=_workbench_terminal_state_dir(),
+            autostart=True,
+        )
+    session = TERMINALS.get(run_id, terminal_id)
+    return {
+        "ok": True,
+        "terminal": session.describe(),
+        "terminals": TERMINALS.list(run_id),
+    }
+
+
+def _workbench_terminal_read(run_id, cursor=0, wait=10.0, terminal_id=""):
+    if _workbench_terminal_hosted():
+        result = session_host_module.read_pty(
+            run_id,
+            cursor=cursor,
+            wait=wait,
+            terminal_id=terminal_id,
+            state_dir=_workbench_terminal_state_dir(),
+            autostart=True,
+        )
+        return result.get("terminal") or {}
+    return TERMINALS.read(run_id, cursor, wait, terminal_id)
+
+
+def _workbench_terminal_write(run_id, data, terminal_id=""):
+    if _workbench_terminal_hosted():
+        return session_host_module.write_pty(
+            run_id,
+            data,
+            terminal_id=terminal_id,
+            state_dir=_workbench_terminal_state_dir(),
+            autostart=True,
+        )
+    TERMINALS.write(run_id, data, terminal_id)
+    return {"ok": True}
+
+
+def _workbench_terminal_resize(run_id, cols, rows, terminal_id=""):
+    if _workbench_terminal_hosted():
+        return session_host_module.resize_pty(
+            run_id,
+            cols,
+            rows,
+            terminal_id=terminal_id,
+            state_dir=_workbench_terminal_state_dir(),
+            autostart=True,
+        )
+    return TERMINALS.resize(run_id, cols, rows, terminal_id)
+
+
+def _workbench_terminal_stop(run_id, terminal_id="", grace_seconds=None):
+    if _workbench_terminal_hosted():
+        result = session_host_module.stop_pty(
+            run_id,
+            terminal_id=terminal_id,
+            grace_seconds=grace_seconds,
+            state_dir=_workbench_terminal_state_dir(),
+            autostart=True,
+        )
+        proofs = result.get("stopProofs")
+        if isinstance(proofs, list):
+            for proof in proofs:
+                if not isinstance(proof, dict) or proof.get("confirmed") is not True:
+                    raise session_host_module.SessionHostError(
+                        "terminal stop could not be verified",
+                        "stop_unconfirmed",
+                        502,
+                        {"stopProof": proof if isinstance(proof, dict) else {
+                            "confirmed": False}},
+                    )
+        return result
+    stopped = TERMINALS.stop(run_id, terminal_id)
+    return {
+        "ok": True,
+        "alive": False,
+        "stopped": bool(stopped),
+        "terminals": TERMINALS.list(run_id),
+    }
+
+
+def _workbench_terminal_error_payload(exc):
+    payload = {"error": str(exc), "code": str(exc.code)}
+    extra = getattr(exc, "payload", None)
+    if isinstance(extra, dict):
+        for key in ("stopProof", "stopProofs"):
+            if key in extra:
+                payload[key] = extra[key]
+    return payload
 
 
 def _now_iso():
@@ -17080,8 +17235,25 @@ class Handler(BaseHTTPRequestHandler):
                     })
                     return
                 if (len(parts) == 5 and parts[2] == "runs" and
+                        parts[4] == "terminals"):
+                    if not _workbench_terminal_available():
+                        self.send_json({"error": "interactive terminal is not "
+                                        "available on this host",
+                                        "code": "terminal_unsupported"}, 501)
+                        return
+                    try:
+                        self.send_json({
+                            "ok": True,
+                            "terminals": _workbench_terminal_list(parts[3]),
+                        })
+                    except (TERMINAL_ERROR, SESSION_HOST_ERROR) as exc:
+                        self.send_json(
+                            _workbench_terminal_error_payload(exc),
+                            exc.status)
+                    return
+                if (len(parts) == 5 and parts[2] == "runs" and
                         parts[4] == "terminal"):
-                    if not TERMINALS or not TERMINALS.available():
+                    if not _workbench_terminal_available():
                         self.send_json({"error": "interactive terminal is not "
                                         "available on this host",
                                         "code": "terminal_unsupported"}, 501)
@@ -17096,12 +17268,13 @@ class Handler(BaseHTTPRequestHandler):
                         wait = 10.0
                     terminal_id = (qs.get("terminalId") or qs.get("id") or [""])[0]
                     try:
-                        self.send_json({"terminal": TERMINALS.read(
+                        self.send_json({"terminal": _workbench_terminal_read(
                             parts[3], cursor, max(0.0, min(20.0, wait)),
                             terminal_id)})
-                    except TERMINAL_ERROR as exc:
-                        self.send_json({"error": str(exc), "code": exc.code},
-                                       exc.status)
+                    except (TERMINAL_ERROR, SESSION_HOST_ERROR) as exc:
+                        self.send_json(
+                            _workbench_terminal_error_payload(exc),
+                            exc.status)
                     return
                 if (len(parts) == 5 and parts[2] == "runs" and
                         parts[4] in ("files", "file")):
@@ -18425,7 +18598,7 @@ class Handler(BaseHTTPRequestHandler):
                     })
                     return
                 if action == "terminal":
-                    if not TERMINALS or not TERMINALS.available():
+                    if not _workbench_terminal_available():
                         self.send_json({"error": "interactive terminal is not "
                                         "available on this host",
                                         "code": "terminal_unsupported"}, 501)
@@ -18433,35 +18606,58 @@ class Handler(BaseHTTPRequestHandler):
                     op = str(body.get("op") or "start").strip()
                     terminal_id = str(body.get("terminalId") or "").strip()
                     if op == "start":
-                        session = TERMINALS.start(
-                            run_id, run.get("worktree") or "",
+                        payload = _workbench_terminal_start(
+                            run_id, str(run_worktree(run)),
                             body.get("cols"), body.get("rows"), terminal_id)
-                        self.send_json({"ok": True, "terminal": session.describe(),
-                                        "terminals": TERMINALS.list(run_id)})
+                        self.send_json(payload)
                         return
                     if op == "list":
-                        self.send_json({"ok": True,
-                                        "terminals": TERMINALS.list(run_id)})
+                        self.send_json({
+                            "ok": True,
+                            "terminals": _workbench_terminal_list(run_id),
+                        })
+                        return
+                    if op == "attach":
+                        self.send_json(
+                            _workbench_terminal_attach(run_id, terminal_id))
+                        return
+                    if op == "read":
+                        try:
+                            cursor = int(body.get("cursor") or 0)
+                        except (TypeError, ValueError):
+                            cursor = 0
+                        try:
+                            wait = float(body.get("wait", 10) or 0)
+                        except (TypeError, ValueError):
+                            wait = 10.0
+                        self.send_json({
+                            "ok": True,
+                            "terminal": _workbench_terminal_read(
+                                run_id, cursor,
+                                max(0.0, min(20.0, wait)), terminal_id),
+                        })
                         return
                     if op == "input":
-                        TERMINALS.write(run_id, body.get("data"), terminal_id)
-                        self.send_json({"ok": True})
+                        self.send_json(_workbench_terminal_write(
+                            run_id, body.get("data"), terminal_id))
                         return
                     if op == "resize":
-                        size = TERMINALS.resize(run_id, body.get("cols"),
-                                                body.get("rows"), terminal_id)
+                        size = _workbench_terminal_resize(
+                            run_id, body.get("cols"), body.get("rows"),
+                            terminal_id)
                         self.send_json({"ok": True, **size})
                         return
                     if op == "stop":
-                        TERMINALS.stop(run_id, terminal_id)
-                        self.send_json({"ok": True, "alive": False,
-                                        "terminals": TERMINALS.list(run_id)})
+                        self.send_json(_workbench_terminal_stop(
+                            run_id, terminal_id,
+                            grace_seconds=body.get("graceSeconds")))
                         return
                     self.send_json({"error": "unknown terminal op",
                                     "code": "bad_op"}, 400)
                     return
-            except TERMINAL_ERROR as exc:
-                self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+            except (TERMINAL_ERROR, SESSION_HOST_ERROR) as exc:
+                self.send_json(
+                    _workbench_terminal_error_payload(exc), exc.status)
                 return
             except code_workspace_module.CodeWorkspaceError as exc:
                 self.send_json({"error": str(exc), "code": exc.code}, exc.status)
@@ -19726,7 +19922,7 @@ def main():
                 PR_WATCHES.stop_autopoll()
             except Exception:
                 pass
-        if TERMINALS:
+        if TERMINALS and not _workbench_terminal_hosted():
             TERMINALS.stop_all()
         server.server_close()
         _shutdown_coordinator_session_host_if_idle()
