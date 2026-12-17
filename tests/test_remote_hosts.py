@@ -459,9 +459,18 @@ class RemoteHostBridgeE2ETest(unittest.TestCase):
             self.assertIn(needle, project_help.stdout)
 
     def test_loopback_pairing_relay_setup_and_failure_boundaries(self):
-        tmp_obj = tempfile.TemporaryDirectory(prefix="ao-remote-e2e-")
-        self.addCleanup(tmp_obj.cleanup)
-        tmp = Path(tmp_obj.name)
+        tmp = Path(tempfile.mkdtemp(prefix="ao-remote-e2e-"))
+
+        def cleanup_tmp():
+            # Coordinator session-host daemons can briefly outlive a killed
+            # bridge and touch session files during cleanup under load.
+            for _ in range(30):
+                shutil.rmtree(str(tmp), ignore_errors=True)
+                if not tmp.exists():
+                    return
+                time.sleep(0.25)
+
+        self.addCleanup(cleanup_tmp)
         processes = []
         log_handles = []
 
@@ -484,6 +493,7 @@ class RemoteHostBridgeE2ETest(unittest.TestCase):
                 "BRIDGE_STATE": str(state / "bridge-state.json"),
                 "BRIDGE_PROVIDERS": str(state / "providers.json"),
                 "AGENT_OFFICE_REMOTE_ENABLED": "0",
+                "AO_SESSION_HOST_IDLE_EXIT": "1",
             })
             proc = subprocess.Popen(
                 [sys.executable, "-I", str(ROOT / "bridge.py"),
