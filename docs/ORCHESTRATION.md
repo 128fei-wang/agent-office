@@ -32,7 +32,7 @@
 - `task-add` 支持 `--spec` 或 `--spec-file <path|->`（`-` 从 stdin 读取，覆盖 `--spec`）。`--deps` 同时支持 JSON 数组（如 `'["otask-a","otask-b"]'`）和逗号分隔的任务 ID，并校验依赖存在于同一 Run。
 - `state` 返回 Run / Task / Dispatch / Message / Gate 快照，但不带 diff 和 tests；`inbox` 带 diff / tests，供验收前检查。
 
-全局参数 `--url`、`--run`、`--token`、`--request-id` 写在子命令之前。`--request-id` 是协调者写操作的幂等键：同一 Run 内重放相同 ID 会返回首次成功的状态码和响应体，不会重复创建任务、派发或修改状态；仅 2xx 响应会写入缓存，每个 Run 最多保留 200 条。HTTP 接口等价接受请求体 `requestId` 或请求头 `X-Orchestration-Request-Id`。
+全局参数 `--url`、`--run`、`--token`、`--request-id` 写在子命令之前。`--request-id` 是协调者写操作的幂等键：同一 Run、调用方与路由下重放相同 ID 会返回首次成功的状态码和响应体，不会重复创建任务、派发或修改状态；同 ID 不同 payload 返回 `409 idempotency_conflict`。仅 2xx 响应会写入缓存，每个 Run 最多保留 200 条。HTTP 接口等价接受请求头 `X-Agent-Office-Request-Id`、`X-Orchestration-Request-Id`、`Idempotency-Key`，或请求体 `requestId` / `idempotencyKey`；见 [API_CONTRACTS.md](API_CONTRACTS.md)。
 
 ### 协调者 HTTP 接口
 
@@ -193,6 +193,13 @@ POST /orchestration/gates/<id>/resolve
 POST /orchestration/dispatches/<id>/stop | /retry
 POST /orchestration/runs/<id>/messages
 ```
+
+### 契约版本与浏览器写接口幂等（v1）
+
+- `GET /api/contract` 与 `GET /orchestration/contract`（浏览器会话鉴权）只读返回 `contractVersion: 1`、`schemaVersion: 1`、统一错误码摘要与幂等头说明。
+- 关键写路由接入统一 `requestId` 幂等：runs 创建/use/start/pause、tasks 创建、dispatch/accept、gates resolve、messages send/queue、dispatches stop/retry，以及 `/pr-watches`、`/multi-repo/task-folders/.../{commit,release,pr-rollup}`、`/workflows...`。同调用方/方法/路径/requestId 且同 payload 时重放首次 2xx 状态与响应体；payload 不同返回 409；缓存只保留 2xx，最多 200 条，持久化到 `<state>/api-idempotency.json`（0600）。
+- 协调者 `/orchestration/coordinator/<runId>/<action>` 继续复用 Run 内 `coordinatorRequests` 缓存，不重复写第二份；缓存条目新增调用方摘要、路由和 payload 指纹以支持冲突检测。
+- SSE `/orchestration/runs/<id>/stream` 与 transcript、核心事件顶层增加只增字段 `schemaVersion: 1`、`contractVersion: 1`；旧字段和旧客户端兼容。
 
 `GET /orchestration/runs/<id>/transcript` 返回 `run`、`tasks`、`dispatches`、`messages`、`gates`、`coordinatorLog`、`coordinatorThread`、`coordinatorText` 和 `workers`，并额外通过 `coordinatorEvents` 返回由 `log_events.parse_coordinator_output` 解析后的协调者执行过程事件（如 Bash 命令、输出与耗时等工具调用块）；Worker 条目包含 `toolCalls`、`events`、`permissionMode` 与 `parentDispatchId`；gate 条目包含 `kind`（question/approval/push）、`agentName`、`parentDispatchId`、`depth`。该接口供会话页展示执行过程，按浏览器会话鉴权，公开响应不包含协调者或 Worker token。
 

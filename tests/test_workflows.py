@@ -1013,8 +1013,8 @@ class WorkflowBridgeAPITests(unittest.TestCase):
         self.assertEqual(status, 201, manual_one)
         status, manual_two = h.api(
             "/workflows/%s/start" % workflow_id, "POST", manual_body)
-        self.assertEqual(status, 200, manual_two)
-        self.assertTrue(manual_two.get("existing"))
+        self.assertEqual(status, 201, manual_two)
+        self.assertEqual(manual_two, manual_one)
         run_id = manual_one["run"]["id"]
         self.assertEqual(manual_two["run"]["id"], run_id)
 

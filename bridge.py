@@ -50,6 +50,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import handoff
 import run_stream
+import api_contracts
 try:
     import updater
 except Exception:  # keep the bridge usable if the updater module is missing
@@ -168,6 +169,10 @@ except Exception:  # interactive PTY is optional on older installations / Window
 
 STATE_DIR = Path(os.environ.get("BRIDGE_STATE_DIR") or (Path.home() / ".agent-office")).expanduser()
 STATE_FILE = Path(os.environ.get("BRIDGE_STATE") or (STATE_DIR / "bridge-state.json")).expanduser()
+API_IDEMPOTENCY = api_contracts.RequestReplayCache(
+    api_contracts.state_path(STATE_DIR),
+    max_entries=api_contracts.REPLAY_MAX_ENTRIES,
+)
 
 try:  # 人 ↔ 助手绑定层（独立 SQLite，失败不影响 bridge 启动）
     PB = people_bindings.connect(STATE_DIR / "people.db")
@@ -10557,6 +10562,8 @@ def _workbench_terminal_available():
 
 
 def _workbench_terminal_hosted():
+    # Single routing switch for both legacy workbench.html and React callers;
+    # only fall back to TERMINALS when the hosted path is unavailable.
     return bool(
         session_host_module is not None
         and terminal_module is not None
@@ -13358,6 +13365,8 @@ def add_event(payload: dict) -> dict:
             "durationMs": int(payload.get("durationMs") or 0),
             "model": payload.get("model") or agent.get("model") or "external-agent",
             "external": True,
+            "schemaVersion": api_contracts.SCHEMA_VERSION,
+            "contractVersion": api_contracts.CONTRACT_VERSION,
         }
         STATE["nextEvent"] += 1
         STATE["events"].append(event)
@@ -13367,6 +13376,13 @@ def add_event(payload: dict) -> dict:
         agent["lastSeenTs"] = time.time()
         save_state()
         return event
+
+
+def _event_contract_payload(row):
+    out = dict(row) if isinstance(row, dict) else {}
+    out.setdefault("schemaVersion", api_contracts.SCHEMA_VERSION)
+    out.setdefault("contractVersion", api_contracts.CONTRACT_VERSION)
+    return out
 
 
 def record_read(resource: str, caller: str, resource_id: str = "", detail: str = ""):
@@ -13387,6 +13403,8 @@ def record_read(resource: str, caller: str, resource_id: str = "", detail: str =
             "taskId": str(resource_id or ""),
             "note": str(detail or "")[:500],
             "external": False,
+            "schemaVersion": api_contracts.SCHEMA_VERSION,
+            "contractVersion": api_contracts.CONTRACT_VERSION,
         }
         STATE["nextEvent"] += 1
         STATE["events"].append(event)
@@ -14287,6 +14305,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def request_gate(self):
         """Reject non-local Host/Origin pairs before touching bridge state."""
+        self._idempotency_claim = None
+        self._contract_request_id = ""
         host = self.headers.get("Host") or ""
         origin = self.headers.get("Origin") or ""
         if not host_allowed(host):
@@ -14397,6 +14417,71 @@ class Handler(BaseHTTPRequestHandler):
                         "code": "forbidden"}, 403)
         return False
 
+    def _contract_caller_key(self, namespace="browser", credential=""):
+        supplied = str(credential or "").strip()
+        if not supplied:
+            supplied = (self.headers.get("X-Agent-Office-Session") or "").strip()
+        if not supplied:
+            try:
+                supplied = (
+                    parse_qs(urlparse(self.path).query).get("session") or
+                    [""])[0].strip()
+            except ValueError:
+                supplied = ""
+        if not supplied:
+            supplied = (self.headers.get("Authorization") or "").strip()
+        if supplied.lower().startswith("bearer "):
+            supplied = supplied[7:].strip()
+        if not supplied:
+            supplied = (
+                self.headers.get("X-Agent-Office-Token") or "").strip()
+        return api_contracts.caller_digest(supplied or "local", namespace)
+
+    def _send_contract_error(self, exc):
+        request_id = getattr(self, "_contract_request_id", "")
+        status, payload = api_contracts.error_from_exception(
+            exc, request_id=request_id)
+        self.send_json(payload, status)
+
+    def _abort_pending_idempotency(self):
+        claim = getattr(self, "_idempotency_claim", None)
+        if claim is None:
+            return
+        API_IDEMPOTENCY.abort(claim)
+        self._idempotency_claim = None
+
+    def _begin_contract_request(self, method, path, body=None):
+        """Validate and claim an idempotent write, or send replay/409."""
+        if not api_contracts.is_idempotent_route(method, path):
+            return body if isinstance(body, dict) else {}
+        try:
+            request_id = api_contracts.extract_request_id(
+                self.headers, body if isinstance(body, dict) else {})
+            self._contract_request_id = request_id
+            normalized = api_contracts.validate_route_request(
+                method, path, body)
+            if not request_id:
+                return normalized
+            caller = self._contract_caller_key("browser")
+            claim = API_IDEMPOTENCY.begin(
+                caller,
+                method,
+                path,
+                request_id,
+                body if isinstance(body, dict) else {},
+            )
+        except api_contracts.ContractError as exc:
+            self._send_contract_error(exc)
+            return None
+        if claim.cached is not None:
+            self.send_json(
+                claim.cached.get("body"),
+                int(claim.cached.get("status") or 200),
+            )
+            return None
+        self._idempotency_claim = claim
+        return normalized
+
     def handle_multi_repo(self, method, path, body=None):
         if not self.browser:
             self.send_json({
@@ -14409,6 +14494,9 @@ class Handler(BaseHTTPRequestHandler):
                 "error": "multi-repo backend is not available",
                 "code": "no_multi_repo",
             }, 503)
+            return
+        body = self._begin_contract_request(method, path, body)
+        if body is None:
             return
         try:
             if method == "GET":
@@ -14448,6 +14536,9 @@ class Handler(BaseHTTPRequestHandler):
                 "error": "PR watch is not available",
                 "code": "no_pr_watch",
             }, 503)
+            return
+        body = self._begin_contract_request(method, path, body)
+        if body is None:
             return
         qs = qs or {}
         parts = [part for part in path.split("/") if part]
@@ -14553,6 +14644,9 @@ class Handler(BaseHTTPRequestHandler):
                 "error": "workflow backend is not available",
                 "code": "no_workflows",
             }, 503)
+            return
+        body = self._begin_contract_request(method, path, body)
+        if body is None:
             return
         qs = qs or {}
         parts = [part for part in path.split("/") if part]
@@ -14859,12 +14953,27 @@ class Handler(BaseHTTPRequestHandler):
             "Content-Type, Authorization, X-Agent-Office-Token, X-Update-Token, X-Filename, "
             "X-Mime, X-Mission-Id, X-Conversation-Id, X-Uploaded-By, X-Agent-Id, "
             "X-Agent-Signature, X-Agent-Timestamp, X-Agent-Office-Session, Idempotency-Key, "
+            "X-Agent-Office-Request-Id, X-Orchestration-Request-Id, "
             "X-Agent-Office-Webhook-Token, X-Hub-Signature-256, X-GitHub-Event, X-GitHub-Delivery",
         )
         if cache_control:
             self.send_header("Cache-Control", cache_control)
 
     def send_json(self, data, status=200):
+        claim = getattr(self, "_idempotency_claim", None)
+        request_id = getattr(self, "_contract_request_id", "")
+        if (isinstance(data, dict) and int(status) >= 400 and
+                request_id and "code" in data and "requestId" not in data):
+            data = dict(data)
+            data["requestId"] = request_id
+        if claim is not None:
+            try:
+                if 200 <= int(status) < 300:
+                    API_IDEMPOTENCY.complete(claim, int(status), data)
+                else:
+                    API_IDEMPOTENCY.abort(claim)
+            finally:
+                self._idempotency_claim = None
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.cors()
@@ -15619,15 +15728,39 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "invalid coordinator token",
                                 "code": "unauthorized"}, 403)
                 return
-        request_id = str(body.get("requestId") or
-                         self.headers.get("X-Orchestration-Request-Id") or "").strip()[:160]
+        try:
+            fingerprint = api_contracts.payload_fingerprint(body)
+            request_id = api_contracts.extract_request_id(
+                self.headers, body)
+            self._contract_request_id = request_id
+            body = api_contracts.validate_coordinator_request(action, body)
+        except api_contracts.ContractError as exc:
+            self._send_contract_error(exc)
+            return
+        caller_key = api_contracts.caller_digest(supplied, "coordinator")
+        coordinator_route = "coordinator:" + action
+        cache_scope = api_contracts.scope_key(
+            caller_key, "POST", coordinator_route, request_id
+        ) if request_id else ""
         cache_lookup_id = run_id
         if not cache_lookup_id and action in management_actions and token_run:
             cache_lookup_id = _text(token_run.get("id"), 80)
         if request_id and cache_lookup_id:
             cached = ORCHESTRATION.get_coordinator_request(
-                cache_lookup_id, request_id)
+                cache_lookup_id, request_id, scope_key=cache_scope)
             if cached:
+                if api_contracts.replay_conflict(
+                        cached,
+                        caller=caller_key,
+                        method="POST",
+                        route=coordinator_route,
+                        fingerprint=fingerprint):
+                    self.send_json(api_contracts.error_payload(
+                        "request id was already used with a different payload",
+                        "idempotency_conflict",
+                        request_id=request_id,
+                    ), 409)
+                    return
                 self.send_json(cached.get("payload") or {},
                                int(cached.get("status") or 200))
                 return
@@ -15639,7 +15772,15 @@ class Handler(BaseHTTPRequestHandler):
                         target_cache, include_removed=True)):
                 ORCHESTRATION.remember_coordinator_request(
                     target_cache, request_id, {
-                    "action": action, "status": int(code), "payload": payload})
+                        "requestId": request_id,
+                        "action": action,
+                        "method": "POST",
+                        "route": coordinator_route,
+                        "caller": caller_key,
+                        "fingerprint": fingerprint,
+                        "status": int(code),
+                        "payload": payload,
+                    }, scope_key=cache_scope)
             self.send_json(payload, int(code))
 
         try:
@@ -16506,7 +16647,7 @@ class Handler(BaseHTTPRequestHandler):
         except orchestration_module.OrchestrationError as exc:
             self.send_json({"error": str(exc), "code": exc.code}, exc.status)
             return
-        self.send_json({"error": "not found"}, 404)
+        self.send_json({"error": "not found", "code": "not_found"}, 404)
         return
 
     def handle_orchestration_post(self, path, body):
@@ -16524,6 +16665,9 @@ class Handler(BaseHTTPRequestHandler):
             if header_source:
                 body = dict(body)
                 body["source"] = header_source
+        body = self._begin_contract_request("POST", path, body)
+        if body is None:
+            return
         try:
             if path == "/orchestration/runs":
                 _validate_provider_fields(body, "providerId", "provider")
@@ -16898,7 +17042,10 @@ class Handler(BaseHTTPRequestHandler):
                 dispatch_id, action = parts[2], parts[3]
                 dispatch = ORCHESTRATION._dispatch(dispatch_id)
                 if not dispatch:
-                    self.send_json({"error": "dispatch not found"}, 404)
+                    self.send_json({
+                        "error": "dispatch not found",
+                        "code": "not_found",
+                    }, 404)
                     return
                 if action == "stop":
                     result = _stop_dispatch_verified(dispatch_id)
@@ -17361,7 +17508,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
-            self._write_run_stream_frame(run_stream.format_sse(
+            self._write_run_stream_frame(run_stream.versioned_sse(
                 "ready",
                 {"runId": run_id, "seq": seq},
                 event_id=seq,
@@ -17369,7 +17516,7 @@ class Handler(BaseHTTPRequestHandler):
             while True:
                 now = time.monotonic()
                 if now >= deadline:
-                    self._write_run_stream_frame(run_stream.format_sse(
+                    self._write_run_stream_frame(run_stream.versioned_sse(
                         "end",
                         {"runId": run_id, "reason": "timeout"},
                     ))
@@ -17385,7 +17532,7 @@ class Handler(BaseHTTPRequestHandler):
                         elif current != last_signature:
                             last_signature = current
                             seq += 1
-                            self._write_run_stream_frame(run_stream.format_sse(
+                            self._write_run_stream_frame(run_stream.versioned_sse(
                                 "update",
                                 {
                                     "runId": run_id,
@@ -17419,6 +17566,15 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
+        if path in ("/api/contract", "/orchestration/contract"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            self.send_json(api_contracts.contract_document())
+            return
         if path == "/integrations/github" or path.startswith(
                 "/integrations/github/"):
             self.handle_github_issues("GET", path, qs=qs)
@@ -18118,6 +18274,8 @@ class Handler(BaseHTTPRequestHandler):
                                 transcript_code_runs[item["codeRunId"]] = code_run
                         workers.append(item)
                     transcript_payload = {
+                        "schemaVersion": api_contracts.SCHEMA_VERSION,
+                        "contractVersion": api_contracts.CONTRACT_VERSION,
                         "run": snap["run"], "tasks": snap["tasks"],
                         "dispatches": snap.get("dispatches") or [],
                         "messages": snap["messages"],
@@ -18638,13 +18796,21 @@ class Handler(BaseHTTPRequestHandler):
                     since = int((qs.get("since") or ["0"])[0])
                 except ValueError:
                     since = 0
-                events = [e for e in STATE["events"] if int(e["id"]) > since]
-                self.send_json({"events": events, "lastEventId": STATE["nextEvent"] - 1})
+                events = [
+                    _event_contract_payload(e)
+                    for e in STATE["events"] if int(e["id"]) > since
+                ]
+                self.send_json({
+                    "schemaVersion": api_contracts.SCHEMA_VERSION,
+                    "contractVersion": api_contracts.CONTRACT_VERSION,
+                    "events": events,
+                    "lastEventId": STATE["nextEvent"] - 1,
+                })
                 return
             if path == "/":
                 self.send_json({
                     "service": "agent-office-bridge",
-                    "endpoints": ["/health", "/data/health", "/update/check", "/update/status", "/update/apply", "/update/rollback", "/update/manual/token", "/update/manual", "/execution/capabilities", "/missions", "/missions/overview", "/missions/agents", "/missions/<id>", "/missions/<id>/discuss", "/missions/<id>/autorun", "/missions/<id>/autorun/stop", "/missions/<id>/budget", "/missions/<id>/tasks/<taskId>/run", "/missions/<id>/tasks/<taskId>/verify", "/missions/<id>/tasks/<taskId>/run-tests", "/missions/<id>/evidence", "/missions/<id>/evidence/bundle", "/missions/<id>/evidence/verify", "/mission-tasks", "/mission-tasks/<id>", "/conversations", "/conversations/search", "/conversations/<id>/messages", "/conversations/<id>/messages/<messageId>", "/conversations/<id>/messages/<messageId>/react", "/approvals", "/approvals/<id>/resolve", "/files", "/files/<id>", "/files/<id>/raw", "/files/<id>/vision", "/missions/stream", "/mcp", "/company", "/rooms", "/messages", "/stream", "/agents", "/providers", "/assignments", "/assignments/<id>", "/events?since=N", "/pair/code", "/pairs", "/pair/<code>/claim", "/providers/<id>/configure", "/providers/<id>/connect", "/providers/<id>/test", "/providers/<id>/run", "/agents/<id>/signing-key", "/runs/<id>/merge", "/runs/<id>/kill", "/code/workspaces", "/code/runs", "/code/runs/<id>", "/code/runs/<id>/diff", "/code/runs/<id>/commits", "/code/runs/<id>/comments", "/code/runs/<id>/comments/<commentId>/send", "/code/runs/<id>/commit", "/code/runs/<id>/push", "/code/runs/<id>/pr", "/code/runs/<id>/stop", "/orchestration/runs/<id>/workers/<dispatchId>/diff", "/orchestration/runs/<id>/workers/<dispatchId>/commits", "/demo/start", "/demo/stop"],
+                    "endpoints": ["/health", "/api/contract", "/data/health", "/update/check", "/update/status", "/update/apply", "/update/rollback", "/update/manual/token", "/update/manual", "/execution/capabilities", "/missions", "/missions/overview", "/missions/agents", "/missions/<id>", "/missions/<id>/discuss", "/missions/<id>/autorun", "/missions/<id>/autorun/stop", "/missions/<id>/budget", "/missions/<id>/tasks/<taskId>/run", "/missions/<id>/tasks/<taskId>/verify", "/missions/<id>/tasks/<taskId>/run-tests", "/missions/<id>/evidence", "/missions/<id>/evidence/bundle", "/missions/<id>/evidence/verify", "/mission-tasks", "/mission-tasks/<id>", "/conversations", "/conversations/search", "/conversations/<id>/messages", "/conversations/<id>/messages/<messageId>", "/conversations/<id>/messages/<messageId>/react", "/approvals", "/approvals/<id>/resolve", "/files", "/files/<id>", "/files/<id>/raw", "/files/<id>/vision", "/missions/stream", "/mcp", "/company", "/rooms", "/messages", "/stream", "/agents", "/providers", "/assignments", "/assignments/<id>", "/events?since=N", "/pair/code", "/pairs", "/pair/<code>/claim", "/providers/<id>/configure", "/providers/<id>/connect", "/providers/<id>/test", "/providers/<id>/run", "/agents/<id>/signing-key", "/runs/<id>/merge", "/runs/<id>/kill", "/code/workspaces", "/code/runs", "/code/runs/<id>", "/code/runs/<id>/diff", "/code/runs/<id>/commits", "/code/runs/<id>/comments", "/code/runs/<id>/comments/<commentId>/send", "/code/runs/<id>/commit", "/code/runs/<id>/push", "/code/runs/<id>/pr", "/code/runs/<id>/stop", "/orchestration/runs/<id>/workers/<dispatchId>/diff", "/orchestration/runs/<id>/workers/<dispatchId>/commits", "/demo/start", "/demo/stop"],
                 })
                 return
         self.send_json({"error": "not found"}, 404)
@@ -18686,7 +18852,10 @@ class Handler(BaseHTTPRequestHandler):
                     "code": "bad_request",
                 }, 400)
                 return
-            self.handle_multi_repo("POST", path, body)
+            try:
+                self.handle_multi_repo("POST", path, body)
+            finally:
+                self._abort_pending_idempotency()
             return
         if (path == "/pr-watches/webhook" or
                 path.startswith("/pr-watches/webhook/")):
@@ -18707,7 +18876,10 @@ class Handler(BaseHTTPRequestHandler):
                     "code": "bad_request",
                 }, 400)
                 return
-            self.handle_pr_watches("POST", path, body=body)
+            try:
+                self.handle_pr_watches("POST", path, body=body)
+            finally:
+                self._abort_pending_idempotency()
             return
         if path.startswith("/workflows/webhook/"):
             self.handle_workflow_webhook_request(path)
@@ -18727,13 +18899,16 @@ class Handler(BaseHTTPRequestHandler):
                     "code": "bad_request",
                 }, 400)
                 return
-            self.handle_workflows(
-                "POST",
-                path,
-                body=body,
-                idempotency_key=(
-                    self.headers.get("Idempotency-Key") or "").strip(),
-            )
+            try:
+                self.handle_workflows(
+                    "POST",
+                    path,
+                    body=body,
+                    idempotency_key=(
+                        self.headers.get("Idempotency-Key") or "").strip(),
+                )
+            finally:
+                self._abort_pending_idempotency()
             return
         if path == "/update/manual":
             if not self._require_browser_write():
@@ -18761,7 +18936,10 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_orchestration_worker(path, body)
             return
         if path.startswith("/orchestration"):
-            self.handle_orchestration_post(path, body)
+            try:
+                self.handle_orchestration_post(path, body)
+            finally:
+                self._abort_pending_idempotency()
             return
         if path == "/mcp":
             query = parse_qs(parsed.query)
@@ -19580,7 +19758,10 @@ class Handler(BaseHTTPRequestHandler):
                     "code": "bad_request",
                 }, 400)
                 return
-            self.handle_workflows("PATCH", path, body=body)
+            try:
+                self.handle_workflows("PATCH", path, body=body)
+            finally:
+                self._abort_pending_idempotency()
             return
         if not self._require_browser_write():
             return
@@ -19723,7 +19904,10 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_multi_repo("DELETE", path)
             return
         if path == "/pr-watches" or path.startswith("/pr-watches/"):
-            self.handle_pr_watches("DELETE", path)
+            try:
+                self.handle_pr_watches("DELETE", path)
+            finally:
+                self._abort_pending_idempotency()
             return
         if path == "/workflows" or path.startswith("/workflows/"):
             self.handle_workflows("DELETE", path)

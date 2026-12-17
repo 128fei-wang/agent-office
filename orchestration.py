@@ -5413,15 +5413,36 @@ class OrchestrationStore:
             run = self._run(run_id)
             return list((run or {}).get("coordinatorEvents") or [])
 
-    def get_coordinator_request(self, run_id, request_id):
+    def get_coordinator_request(self, run_id, request_id, scope_key=""):
         if not request_id:
             return None
         with self.lock:
             run = self._run(run_id)
-            entry = (run or {}).get("coordinatorRequests", {}).get(request_id)
-            return dict(entry) if entry else None
+            requests = (run or {}).get("coordinatorRequests", {})
+            if not isinstance(requests, dict):
+                return None
+            if scope_key and isinstance(requests.get(scope_key), dict):
+                return copy.deepcopy(requests[scope_key])
+            if scope_key:
+                # Older bridge versions stored the request id as the key and
+                # did not persist a scope or payload fingerprint.
+                legacy = requests.get(request_id)
+                if (isinstance(legacy, dict) and
+                        not legacy.get("scopeKey") and
+                        not legacy.get("fingerprint")):
+                    return copy.deepcopy(legacy)
+                return None
+            direct = requests.get(request_id)
+            if isinstance(direct, dict):
+                return copy.deepcopy(direct)
+            matches = [
+                row for row in requests.values()
+                if isinstance(row, dict) and
+                str(row.get("requestId") or "") == request_id]
+            return copy.deepcopy(matches[-1]) if matches else None
 
-    def remember_coordinator_request(self, run_id, request_id, entry):
+    def remember_coordinator_request(self, run_id, request_id, entry,
+                                     scope_key=""):
         if not request_id:
             return
         with self.lock:
@@ -5429,10 +5450,19 @@ class OrchestrationStore:
             if not run:
                 return
             requests = run.setdefault("coordinatorRequests", {})
-            requests[request_id] = dict(entry)
+            if not isinstance(requests, dict):
+                requests = {}
+                run["coordinatorRequests"] = requests
+            key = _text(scope_key, 160) or request_id
+            row = copy.deepcopy(entry)
+            row.setdefault("requestId", request_id)
+            if scope_key:
+                row.setdefault("scopeKey", key)
+            requests.pop(key, None)
+            requests[key] = row
             if len(requests) > 200:
-                for key in list(requests.keys())[:len(requests) - 200]:
-                    requests.pop(key, None)
+                for stale in list(requests.keys())[:len(requests) - 200]:
+                    requests.pop(stale, None)
             self._save()
 
     def set_coordinator(self, run_id, **fields):

@@ -2201,8 +2201,8 @@ else:
             "text": "Q1-MARK queued after the turn",
             "requestId": "queue-api-q1",
         })
-        self.assertEqual(status, 200, replay)
-        self.assertTrue(replay["idempotent"])
+        self.assertEqual(status, 202, replay)
+        self.assertEqual(replay, q1)
         self.assertEqual(replay["message"]["id"], q1_id)
 
         status, q2 = send({
@@ -6980,8 +6980,8 @@ else:
             "threadId": "p32-agent",
             "requestId": "p32-agent-idempotent",
         })
-        self.assertEqual(status, 200, agent_replay)
-        self.assertTrue(agent_replay.get("idempotent"))
+        self.assertEqual(status, 202, agent_replay)
+        self.assertEqual(agent_replay, agent_send)
         self.assertEqual(
             [row["id"] for row in agent_replay["messages"]],
             [row["id"] for row in agent_send["messages"]])
