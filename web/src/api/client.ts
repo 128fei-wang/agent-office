@@ -7,6 +7,8 @@ import type {
   CreateWorkflowBody,
   CreateMultiRepoPrRollupBody,
   CreateMultiRepoPrRollupResult,
+  CreateGitHubIssueRunBody,
+  CreateGitHubIssueRunResponse,
   CreateMultiRepoProjectBody,
   CreateMultiRepoTaskFolderBody,
   CreatePrWatchBody,
@@ -19,10 +21,14 @@ import type {
   FilePreview,
   FileTree,
   Gate,
+  GitHubIssueLinksResponse,
+  GitHubIssueResponse,
+  GitHubIssuesResponse,
   GoalResponse,
   HistoryResponse,
   MailboxResponse,
   MessagePriority,
+  ListGitHubIssuesParams,
   MultiRepoProjectResponse,
   MultiRepoProjectsResponse,
   MultiRepoPrRollupResponse,
@@ -498,6 +504,34 @@ export const api = {
   getDataHealth: () =>
     request<{ ok?: boolean; report?: unknown; [key: string]: unknown }>('/data/health', {
       timeoutMs: 45000
+    }),
+  listGitHubIssues: (params: ListGitHubIssuesParams) => {
+    const query = new URLSearchParams();
+    query.set('repo', params.repo);
+    if (params.state) query.set('state', params.state);
+    if (params.label) query.set('label', params.label);
+    if (params.limit) query.set('limit', String(params.limit));
+    if (params.q) query.set('q', params.q);
+    if (params.page) query.set('page', String(params.page));
+    return request<GitHubIssuesResponse>(`/integrations/github/issues?${query.toString()}`, {
+      timeoutMs: 20000
+    });
+  },
+  getGitHubIssue: (repo: string, number: number) =>
+    request<GitHubIssueResponse>(
+      `/integrations/github/issues/${encodeURIComponent(
+        String(number)
+      )}?repo=${encodeURIComponent(repo)}`,
+      { timeoutMs: 20000 }
+    ),
+  createGitHubIssueRun: (number: number, body: CreateGitHubIssueRunBody) =>
+    request<CreateGitHubIssueRunResponse>(
+      `/integrations/github/issues/${encodeURIComponent(String(number))}/run`,
+      { method: 'POST', body, timeoutMs: 30000 }
+    ),
+  listGitHubIssueLinks: () =>
+    request<GitHubIssueLinksResponse>('/integrations/github/links', {
+      timeoutMs: 15000
     }),
   scanMultiRepo: (root: string) =>
     request<ScanResult>('/multi-repo/scan', {

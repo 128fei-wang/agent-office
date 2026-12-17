@@ -209,6 +209,26 @@ function HealthIcon() {
   );
 }
 
+function IssuesIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="8" cy="8" r="5.6" />
+      <circle cx="8" cy="5.5" r="0.6" fill="currentColor" stroke="none" />
+      <path d="M8 7.3v3.4" />
+      <circle cx="8" cy="11.4" r="0.6" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 function RepoIcon() {
   return (
     <svg
@@ -250,6 +270,7 @@ function WorkflowsIcon() {
 
 interface WorkspaceHeaderProps extends HeaderProps {
   onOpenWorkbench?: () => void;
+  onOpenIssues?: () => void;
 }
 
 export function WorkspaceHeader(props: WorkspaceHeaderProps) {
@@ -271,6 +292,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
     onOpenMultiRepo,
     onOpenWorkflows,
     onOpenWorkbench,
+    onOpenIssues,
     onRemoveRun,
     onTogglePause
   } = props;
@@ -704,7 +726,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
                   )}
                   <span>{loading ? '刷新中…' : '刷新'}</span>
                 </button>
-                {onOpenMultiRepo || onOpenHealth || onOpenWorkflows ? (
+                {onOpenMultiRepo || onOpenHealth || onOpenWorkflows || onOpenIssues ? (
                   <>
                     <div className="ao-header-menu-separator" role="separator" />
                     {onOpenWorkflows ? (
@@ -719,6 +741,20 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
                       >
                         <WorkflowsIcon />
                         <span>工作流…</span>
+                      </button>
+                    ) : null}
+                    {onOpenIssues ? (
+                      <button
+                        className="ao-header-menu-item"
+                        type="button"
+                        role="menuitem"
+                        aria-label="GitHub Issues…"
+                        title="GitHub Issues…"
+                        data-testid="open-issues"
+                        onClick={() => runMoreAction(onOpenIssues)}
+                      >
+                        <IssuesIcon />
+                        <span>GitHub Issues…</span>
                       </button>
                     ) : null}
                     {onOpenMultiRepo ? (

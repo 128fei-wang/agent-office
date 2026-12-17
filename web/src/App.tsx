@@ -81,6 +81,11 @@ const LazyWorkbenchModal = lazy(() =>
     default: module.WorkbenchModal
   }))
 );
+const LazyIssuesPanel = lazy(() =>
+  import('./components/issues/IssuesPanel').then((module) => ({
+    default: module.IssuesPanel
+  }))
+);
 
 function normalizeRunStatus(value: unknown): string {
   return String(value ?? '')
@@ -161,6 +166,7 @@ export default function App() {
   const [workflowsOpen, setWorkflowsOpen] = useState(false);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [workbenchCodeRunId, setWorkbenchCodeRunId] = useState('');
+  const [issuesOpen, setIssuesOpen] = useState(false);
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState('');
   const [healthReport, setHealthReport] = useState<HealthReport | null>(null);
@@ -191,6 +197,7 @@ export default function App() {
     healthOpen ||
     workflowsOpen ||
     workbenchOpen ||
+    issuesOpen ||
     multiRepoOpen ||
     hasOpenPollingModal({
       newRunOpen,
@@ -446,6 +453,13 @@ export default function App() {
       run: () => setWorkflowsOpen(true)
     },
     {
+      id: 'github-issues',
+      label: 'GitHub Issues',
+      keywords: ['github', 'issue', 'issues', 'integration', '生态'],
+      group: '操作',
+      run: () => setIssuesOpen(true)
+    },
+    {
       id: 'workbench',
       label: '打开 Workbench',
       keywords: ['workbench', 'terminal', 'editor', 'code'],
@@ -554,6 +568,7 @@ export default function App() {
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onOpenHealth={openHealth}
           onOpenWorkflows={() => setWorkflowsOpen(true)}
+          onOpenIssues={() => setIssuesOpen(true)}
           onOpenMultiRepo={() => setMultiRepoOpen(true)}
           onOpenWorkbench={() => openWorkbench()}
           onRemoveRun={selectedRun ? openRemoveRun : undefined}
@@ -717,6 +732,16 @@ export default function App() {
           transcript={transcript}
           initialCodeRunId={workbenchCodeRunId}
           onClose={closeWorkbench}
+        />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={issuesOpen}>
+        <LazyIssuesPanel
+          open
+          workspaces={workspaces}
+          onClose={() => setIssuesOpen(false)}
+          onCreated={() => {
+            void refreshAll();
+          }}
         />
       </LazyModalBoundary>
     </div>
