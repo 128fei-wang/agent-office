@@ -185,6 +185,12 @@
   cursor: wait;
 }
 
+.ao-workflows-button.is-compact {
+  min-height: 32px;
+  padding: var(--ao-space-1) var(--ao-space-2);
+  font-size: var(--ao-text-xs);
+}
+
 .ao-workflows-notice,
 .ao-workflows-alert,
 .ao-workflows-loading {
@@ -334,6 +340,7 @@
 .ao-workflows-description,
 .ao-workflows-meta,
 .ao-workflows-steps,
+.ao-workflows-trigger,
 .ao-workflows-question,
 .ao-workflows-empty,
 .ao-workflows-field-error {
@@ -362,6 +369,88 @@
   color: var(--ao-text-2);
   font-size: var(--ao-text-sm);
   line-height: 1.45;
+}
+
+.ao-workflows-trigger {
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+  line-height: 1.45;
+}
+
+.ao-workflows-run-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-1);
+  min-width: 0;
+  padding: var(--ao-space-2);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface-muted);
+}
+
+.ao-workflows-run-step {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ao-space-1) var(--ao-space-2);
+  min-width: 0;
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-xs);
+}
+
+.ao-workflows-run-step code {
+  color: var(--ao-text-2);
+  font-family: var(--ao-font-mono);
+  font-size: var(--ao-text-xs);
+  overflow-wrap: anywhere;
+}
+
+.ao-workflows-run-children {
+  flex: 1 1 100%;
+  color: var(--ao-muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ao-workflows-token,
+.ao-workflows-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-2);
+  min-width: 0;
+  padding: var(--ao-space-2) var(--ao-space-3);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface-muted);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ao-workflows-token span {
+  color: var(--ao-muted);
+  font-weight: 600;
+}
+
+.ao-workflows-token code {
+  min-width: 0;
+  color: var(--ao-text);
+  font-family: var(--ao-font-mono);
+  font-size: var(--ao-text-xs);
+  word-break: break-all;
+  user-select: all;
+}
+
+.ao-workflows-confirm {
+  border-color: var(--ao-accent-border);
+  background: var(--ao-accent-soft);
+}
+
+.ao-workflows-confirm.is-danger {
+  border-color: var(--ao-danger-soft);
+  background: var(--ao-danger-soft);
+  color: var(--ao-danger);
 }
 
 .ao-workflows-question {
@@ -450,6 +539,23 @@
   overflow-wrap: anywhere;
 }
 
+.ao-workflows-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--ao-space-2);
+  min-width: 0;
+}
+
+.ao-workflows-template-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ao-space-1);
+  min-width: 0;
+}
+
 .ao-workflows-field input,
 .ao-workflows-field select,
 .ao-workflows-field textarea {
@@ -478,6 +584,10 @@
   tab-size: 2;
   white-space: pre;
   overflow-x: auto;
+}
+
+.ao-workflows-field textarea.ao-workflows-json.is-short {
+  min-height: 118px;
 }
 
 .ao-workflows-field input:disabled,
@@ -542,6 +652,12 @@
   .ao-workflows-item-actions .ao-workflows-button {
     flex: 1 1 auto;
     min-height: 44px;
+  }
+
+  .ao-workflows-template-actions,
+  .ao-workflows-template-actions .ao-workflows-button {
+    flex: 1 1 auto;
+    min-height: 40px;
   }
 
   .ao-workflows-item-head {

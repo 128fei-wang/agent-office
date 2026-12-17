@@ -1,14 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkflowRun } from '../../api/types';
 import {
+  appendWorkflowStepTemplate,
   answerFromWorkflowForm,
+  BRANCH_WORKFLOW_STEPS_TEMPLATE,
   formatWorkflowSchedule,
   isActiveWorkflowRun,
   isTerminalWorkflowStatus,
   mergeWorkflowRun,
+  PARALLEL_WORKFLOW_STEPS_TEMPLATE,
+  parseWorkflowPrTrigger,
   parseWorkflowCreateForm,
   parseWorkflowStepsJson,
+  summarizePrTrigger,
   summarizeWorkflowSteps,
+  workflowDefinitionToForm,
   workflowErrorText,
   workflowStatusLabel,
   workflowStatusTone,
@@ -32,6 +38,7 @@ describe('workflowUtils', () => {
     ).toBe(true);
     expect(workflowTriggerLabel({ type: 'schedule' })).toBe('定时');
     expect(workflowTriggerLabel({ type: 'webhook' })).toBe('Webhook');
+    expect(workflowTriggerLabel({ type: 'pr' })).toBe('PR 事件');
     expect(workflowTriggerLabel({ type: 'manual' })).toBe('手动');
     expect(
       summarizeWorkflowSteps([
@@ -43,6 +50,19 @@ describe('workflowUtils', () => {
     expect(formatWorkflowSchedule(null)).toBe('仅手动触发');
     expect(formatWorkflowSchedule(30)).toBe('每 30 秒');
     expect(formatWorkflowSchedule(120)).toBe('每 2 分钟');
+    expect(
+      summarizeWorkflowSteps([
+        {
+          id: 'fanout',
+          type: 'parallel',
+          failureMode: 'collect',
+          steps: [
+            { id: 'a', type: 'code', argv: ['true'] },
+            { id: 'b', type: 'code', argv: ['true'] }
+          ]
+        }
+      ])
+    ).toBe('并行组(2)');
   });
 
   it('maps API error codes to Chinese while preserving diagnostic detail', () => {
@@ -85,6 +105,24 @@ describe('workflowUtils', () => {
     expect(
       parseWorkflowStepsJson(
         JSON.stringify([{ type: 'ask', question: 'Q', requiredReason: 'yes' }])
+      ).ok
+    ).toBe(false);
+    expect(parseWorkflowStepsJson(PARALLEL_WORKFLOW_STEPS_TEMPLATE).ok).toBe(true);
+    expect(parseWorkflowStepsJson(BRANCH_WORKFLOW_STEPS_TEMPLATE).ok).toBe(true);
+    expect(
+      parseWorkflowStepsJson(
+        JSON.stringify([
+          {
+            id: 'group',
+            type: 'parallel',
+            steps: [{ id: 'bad', type: 'ask', question: 'Q?' }]
+          }
+        ])
+      ).ok
+    ).toBe(false);
+    expect(
+      parseWorkflowStepsJson(
+        JSON.stringify([{ id: 'a', type: 'code', argv: ['true'], next: 'missing' }])
       ).ok
     ).toBe(false);
   });
@@ -132,6 +170,65 @@ describe('workflowUtils', () => {
     });
     expect(badNumber.ok).toBe(false);
     if (!badNumber.ok) expect(badNumber.error).toContain('整数');
+  });
+
+  it('parses PR trigger configuration and serializes definitions for editing', () => {
+    const parsed = parseWorkflowPrTrigger(
+      JSON.stringify({
+        enabled: true,
+        events: ['pull_request', 'check_run'],
+        signals: ['failure'],
+        branches: ['main']
+      })
+    );
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value).toMatchObject({
+        enabled: true,
+        events: ['pull_request', 'check_run'],
+        signals: ['failure'],
+        branches: ['main']
+      });
+    }
+    expect(parseWorkflowPrTrigger('{bad').ok).toBe(false);
+    expect(parseWorkflowPrTrigger(JSON.stringify({ events: ['not_real'] })).ok).toBe(false);
+    expect(summarizePrTrigger({ enabled: false })).toBe('PR 触发未开启');
+    expect(
+      summarizePrTrigger({ enabled: true, events: ['pull_request'], signals: ['failure'] })
+    ).toContain('pull_request');
+
+    const form = workflowDefinitionToForm({
+      id: 'wf-a',
+      name: '发布',
+      workspace: '/tmp/ws',
+      everySeconds: 30,
+      timeoutSeconds: 120,
+      maxConcurrency: 2,
+      steps: [{ id: 'one', type: 'ask', question: '继续？' }],
+      prTrigger: { enabled: true, events: ['pull_request'] }
+    });
+    expect(form).toMatchObject({
+      name: '发布',
+      workspace: '/tmp/ws',
+      everySeconds: '30',
+      timeoutSeconds: '120',
+      maxConcurrency: '2'
+    });
+    expect(form.prTriggerJson).toContain('pull_request');
+    const edit = parseWorkflowCreateForm(form, 'edit');
+    expect(edit.ok).toBe(true);
+    if (edit.ok) {
+      expect(edit.body.prTrigger).toMatchObject({
+        enabled: true,
+        events: ['pull_request']
+      });
+    }
+    expect(
+      appendWorkflowStepTemplate(
+        JSON.stringify([{ id: 'one', type: 'code', argv: ['true'] }]),
+        JSON.stringify([{ id: 'two', type: 'code', argv: ['true'] }])
+      )
+    ).toContain('"two"');
   });
 
   it('resolves custom answers with precedence and merges runs by id', () => {

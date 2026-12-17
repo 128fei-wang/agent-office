@@ -65,8 +65,11 @@ import type {
   WorkflowAsksResponse,
   WorkflowDefinitionResponse,
   WorkflowDefinitionsResponse,
+  WorkflowPrEventBody,
+  WorkflowPrEventResponse,
   WorkflowRunResponse,
   WorkflowRunsResponse,
+  WorkflowWebhookTokenResponse,
   Workspace
 } from './types';
 
@@ -599,6 +602,24 @@ export const api = {
     request<DeleteWorkflowResponse>(`/workflows/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       timeoutMs: 15000
+    }),
+  getWorkflowWebhookToken: (id: string) =>
+    request<WorkflowWebhookTokenResponse>(`/workflows/${encodeURIComponent(id)}/webhook-token`, {
+      timeoutMs: 15000
+    }),
+  rotateWorkflowWebhookToken: (id: string) =>
+    request<WorkflowWebhookTokenResponse>(
+      `/workflows/${encodeURIComponent(id)}/webhook-token/rotate`,
+      {
+        method: 'POST',
+        body: {},
+        timeoutMs: 15000
+      }
+    ),
+  triggerWorkflowPrEvent: (body: WorkflowPrEventBody) =>
+    request<WorkflowPrEventResponse>('/workflows/pr-events', {
+      method: 'POST',
+      body
     }),
   startWorkflow: (id: string, body: StartWorkflowBody = {}) =>
     request<StartWorkflowResponse>(`/workflows/${encodeURIComponent(id)}/start`, {

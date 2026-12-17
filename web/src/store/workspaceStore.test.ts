@@ -597,6 +597,27 @@ describe('workspaceStore.buildSendPayload reply context', () => {
     expect(payload.priority).toBe('normal');
     expect(payload.requestId).toMatch(/^web-/);
   });
+
+  it('preserves an explicit offline requestId for idempotent retries', async () => {
+    const input = {
+      text: '离线重试',
+      target: 'coordinator',
+      requestId: 'offline-request-1'
+    };
+    expect(buildSendPayload(input)).toMatchObject({
+      text: '离线重试',
+      target: 'coordinator',
+      requestId: 'offline-request-1'
+    });
+    mocks.sendMessage.mockResolvedValue({ action: 'delivered' });
+    mocks.listRuns.mockResolvedValue({ runs: [runFor()] });
+    mocks.getTranscript.mockResolvedValue(transcriptFor('run-a'));
+    await useWorkspaceStore.getState().sendMessage(input);
+    expect(mocks.sendMessage).toHaveBeenCalledWith(
+      'run-a',
+      expect.objectContaining({ requestId: 'offline-request-1' })
+    );
+  });
 });
 
 describe('workspaceStore.buildSendPayload route', () => {

@@ -357,6 +357,24 @@ if checkpoints_module and ORCHESTRATION:
         )
     except Exception as exc:
         print("Checkpoints disabled: " + str(exc)[:300], file=sys.stderr)
+
+
+def _forward_pr_event_to_workflows(event):
+    if not WORKFLOWS or not workflows:
+        return
+    try:
+        WORKFLOWS.trigger_pr_event(event)
+    except Exception as exc:
+        try:
+            print(
+                "Workflow PR trigger skipped: " +
+                workflows.redact_text(str(exc), 200),
+                file=sys.stderr,
+            )
+        except Exception:
+            pass
+
+
 PR_WATCHES = None
 if pr_watch and ORCHESTRATION:
     try:
@@ -366,6 +384,7 @@ if pr_watch and ORCHESTRATION:
             code_workspaces=CODE_WORKSPACES,
             wake_coordinator=lambda run_id: _spawn_coordinator_thread(run_id),
             secret_values=lambda run_id: _orchestration_secret_values(run_id),
+            webhook_observer=_forward_pr_event_to_workflows,
         )
     except Exception as exc:
         print("PR watch disabled: " +
@@ -15037,6 +15056,11 @@ class Handler(BaseHTTPRequestHandler):
                         "asks": WORKFLOWS.list_asks(
                             status=ask_status, workflow_id=workflow_id),
                     }
+                elif (len(parts) == 3 and parts[0] == "workflows" and
+                      parts[2] == "webhook-token"):
+                    payload = {
+                        "webhook": WORKFLOWS.get_webhook_token(parts[1]),
+                    }
                 else:
                     raise workflows.WorkflowError(
                         "not found", "not_found", 404)
@@ -15046,6 +15070,9 @@ class Handler(BaseHTTPRequestHandler):
                         "workflow": WORKFLOWS.create_definition(body or {}),
                     }
                     status = 201
+                elif path == "/workflows/pr-events":
+                    payload = WORKFLOWS.trigger_pr_event(body or {})
+                    status = 202 if payload.get("created") else 200
                 elif (len(parts) == 3 and parts[0] == "workflows" and
                       parts[2] == "start"):
                     run, created = WORKFLOWS.start_workflow(
@@ -15061,6 +15088,12 @@ class Handler(BaseHTTPRequestHandler):
                       parts[1] == "runs" and parts[3] == "cancel"):
                     payload = {
                         "run": WORKFLOWS.cancel_run(parts[2]),
+                    }
+                elif (len(parts) == 4 and parts[0] == "workflows" and
+                      parts[2] == "webhook-token" and
+                      parts[3] == "rotate"):
+                    payload = {
+                        "webhook": WORKFLOWS.rotate_webhook_token(parts[1]),
                     }
                 elif (len(parts) == 6 and parts[0] == "workflows" and
                       parts[1] == "runs" and parts[3] == "ask" and

@@ -393,6 +393,21 @@ payload 当作权威 PR 状态。
 不返回 payload、评论正文、检查日志或 secret。Webhook 永远不会自动 push、merge
 或修改仓库。
 
+### Workflows PR 事件钩子
+
+`PrWatchStore` 支持可选的 `webhook_observer` 回调。Webhook 通过 HMAC/token
+鉴权并完成事件归类后，会把仅含白名单字段的事件摘要交给回调：
+`event`、`action`、`signal`、`repo`、`prNumbers`、`branches`、
+`deliveryId`（`X-GitHub-Delivery`，若提供）与内容 `fingerprint`。原始请求体、
+评论正文、检查输出、secret 与认证头不会传入。
+
+- bridge 将回调接到 `WorkflowsStore.trigger_pr_event()`，按工作流 `prTrigger`
+  过滤器匹配；`deliveryId` 优先作为幂等键，无 delivery ID 时使用内容指纹。
+- 回调异常被隔离并忽略，不影响 PR 看护 Webhook 接收、状态保存或后续 `gh`
+  复检；工作流运行仍由自身持久状态与错误记录负责。
+- 该钩子不改变 PR 看护的“只提醒协调者、不自动 push/merge”边界，也不把原始
+  GitHub payload 持久化到 `workflows.json`。
+
 ## 轮询与解析
 
 ### 执行方式

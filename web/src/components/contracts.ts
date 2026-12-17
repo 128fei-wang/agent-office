@@ -21,6 +21,7 @@ export interface ComposerSendInput {
   providerId?: string;
   model?: string;
   effort?: string;
+  requestId?: string;
 }
 
 export interface ComposerPrefill {

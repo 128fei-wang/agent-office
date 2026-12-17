@@ -308,6 +308,15 @@
   min-width: 0;
 }
 
+.ao-composer-input-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--ao-space-2);
+  min-width: 0;
+}
+
 .ao-composer textarea {
   width: 100%;
   min-height: 56px;
@@ -332,6 +341,30 @@
   color: var(--ao-surface);
   font-size: var(--ao-text-base);
   font-weight: 600;
+}
+
+.ao-composer-queue-add {
+  min-height: 36px;
+  max-width: 180px;
+  padding: 0 var(--ao-space-3);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-sm);
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.ao-composer-queue-add:hover:not(:disabled) {
+  border-color: var(--ao-accent-border);
+  background: var(--ao-hover);
+  color: var(--ao-text);
+}
+
+.ao-composer-queue-add:disabled {
+  opacity: 0.62;
 }
 
 .ao-composer-send:hover:not(:disabled) {
@@ -374,6 +407,119 @@
   background: var(--ao-surface-muted);
   color: var(--ao-muted);
   font-size: var(--ao-text-xs);
+}
+
+.ao-composer-offline-queue {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-2);
+  min-width: 0;
+  padding: var(--ao-space-2);
+  border: 1px solid var(--ao-warning-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface-muted);
+}
+
+.ao-composer-offline-queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--ao-space-1) var(--ao-space-2);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-xs);
+}
+
+.ao-composer-offline-queue-head strong {
+  color: var(--ao-text);
+  font-size: var(--ao-text-sm);
+}
+
+.ao-composer-offline-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ao-composer-offline-queue-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--ao-space-2);
+  min-width: 0;
+  padding: var(--ao-space-2);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+}
+
+.ao-composer-offline-queue-copy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-1);
+  min-width: 0;
+}
+
+.ao-composer-offline-queue-copy p {
+  max-height: 96px;
+  margin: 0;
+  color: var(--ao-text);
+  font-size: var(--ao-text-sm);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.ao-composer-offline-queue-copy span {
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.ao-composer-offline-queue-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--ao-space-1);
+  min-width: 0;
+}
+
+.ao-composer-offline-send,
+.ao-composer-offline-cancel {
+  min-height: 32px;
+  padding: 0 var(--ao-space-2);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-xs);
+  font-weight: 600;
+}
+
+.ao-composer-offline-send {
+  border-color: var(--ao-accent-border);
+  color: var(--ao-accent);
+}
+
+.ao-composer-offline-send:disabled,
+.ao-composer-offline-cancel:disabled {
+  opacity: 0.62;
+}
+
+.ao-composer-inline-error {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--ao-danger);
+  font-size: var(--ao-text-xs);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 1180px) {
@@ -436,6 +582,23 @@
 
   .ao-composer-send {
     min-width: 72px;
+  }
+
+  .ao-composer-input-row,
+  .ao-composer-offline-queue-item {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ao-composer-input-actions,
+  .ao-composer-offline-queue-actions {
+    align-items: stretch;
+  }
+
+  .ao-composer-input-actions .ao-composer-send,
+  .ao-composer-input-actions .ao-composer-queue-add,
+  .ao-composer-offline-queue-actions button {
+    flex: 1 1 auto;
+    min-height: 44px;
   }
 }
 

@@ -8,6 +8,10 @@ const apiMocks = vi.hoisted(() => ({
   listWorkflowRuns: vi.fn(),
   listWorkflowAsks: vi.fn(),
   createWorkflow: vi.fn(),
+  updateWorkflow: vi.fn(),
+  deleteWorkflow: vi.fn(),
+  getWorkflowWebhookToken: vi.fn(),
+  rotateWorkflowWebhookToken: vi.fn(),
   startWorkflow: vi.fn(),
   cancelWorkflowRun: vi.fn(),
   resolveWorkflowAsk: vi.fn()
@@ -107,6 +111,14 @@ beforeEach(() => {
   apiMocks.listWorkflowRuns.mockResolvedValue({ runs: [run] });
   apiMocks.listWorkflowAsks.mockResolvedValue({ asks: [ask] });
   apiMocks.createWorkflow.mockResolvedValue({ workflow: definition });
+  apiMocks.updateWorkflow.mockResolvedValue({ workflow: definition });
+  apiMocks.deleteWorkflow.mockResolvedValue({ ok: true, removed: true });
+  apiMocks.getWorkflowWebhookToken.mockResolvedValue({
+    webhook: { configured: true, token: 'a'.repeat(64) }
+  });
+  apiMocks.rotateWorkflowWebhookToken.mockResolvedValue({
+    webhook: { configured: true, token: 'b'.repeat(64) }
+  });
   apiMocks.startWorkflow.mockResolvedValue({ run });
   apiMocks.cancelWorkflowRun.mockResolvedValue({
     run: { ...run, status: 'cancelled' }
@@ -385,6 +397,207 @@ describe('WorkflowsPanel', () => {
     );
     expect(screen.queryByTestId('workflow-create-form')).not.toBeInTheDocument();
     expect(screen.getByTestId('workflows-notice')).toHaveTextContent('已创建工作流');
+  });
+
+  it('creates parallel and PR-trigger definitions from the JSON templates', async () => {
+    apiMocks.listWorkflows.mockResolvedValue({ workflows: [] });
+    apiMocks.listWorkflowRuns.mockResolvedValue({ runs: [] });
+    apiMocks.listWorkflowAsks.mockResolvedValue({ asks: [] });
+    renderPanel();
+    await screen.findByTestId('workflows-empty');
+    fireEvent.click(screen.getByTestId('workflow-create-toggle'));
+    fireEvent.change(screen.getByTestId('workflow-create-name'), {
+      target: { value: '并行 PR 检查' }
+    });
+    fireEvent.click(screen.getByTestId('workflow-insert-parallel'));
+    fireEvent.click(screen.getByTestId('workflow-pr-template'));
+    const pending = deferred<{ workflow: WorkflowDefinition }>();
+    apiMocks.createWorkflow.mockReturnValueOnce(pending.promise);
+    fireEvent.click(screen.getByTestId('workflow-create-submit'));
+    expect(screen.getByTestId('workflow-create-submit')).toHaveTextContent('创建中…');
+    const body = apiMocks.createWorkflow.mock.calls[0][0];
+    expect(body.steps[0]).toMatchObject({
+      type: 'parallel',
+      maxConcurrency: 2,
+      failureMode: 'collect'
+    });
+    expect(body.steps[0].steps).toHaveLength(2);
+    expect(body.prTrigger).toMatchObject({
+      enabled: true,
+      events: ['pull_request', 'check_run']
+    });
+    await act(async () => {
+      pending.resolve({
+        workflow: {
+          ...definition,
+          id: 'wf-333333333333',
+          name: '并行 PR 检查',
+          prTrigger: body.prTrigger
+        }
+      });
+    });
+    expect(await screen.findByText('并行 PR 检查')).toBeInTheDocument();
+  });
+
+  it('edits a definition with immediate save feedback and retry-safe payload', async () => {
+    renderPanel();
+    await screen.findByTestId(`workflow-definition-${definition.id}`);
+    fireEvent.click(screen.getByTestId(`edit-workflow-${definition.id}`));
+    const form = screen.getByTestId('workflow-create-form');
+    expect(within(form).getByText('编辑工作流')).toBeInTheDocument();
+    expect(within(form).getByTestId('workflow-create-name')).toHaveValue('发布检查');
+    expect(
+      (within(form).getByTestId('workflow-create-steps') as HTMLTextAreaElement).value
+    ).toContain('"confirm"');
+    fireEvent.change(within(form).getByTestId('workflow-create-name'), {
+      target: { value: '发布检查 v2' }
+    });
+    fireEvent.change(within(form).getByTestId('workflow-create-pr-trigger'), {
+      target: {
+        value: JSON.stringify({
+          enabled: true,
+          events: ['pull_request'],
+          branches: ['main']
+        })
+      }
+    });
+    const pending = deferred<{ workflow: WorkflowDefinition }>();
+    apiMocks.updateWorkflow.mockReturnValueOnce(pending.promise);
+    const submit = within(form).getByTestId('workflow-create-submit');
+    fireEvent.click(submit);
+    expect(submit).toBeDisabled();
+    expect(submit).toHaveTextContent('保存中…');
+    expect(submit).toHaveAttribute('aria-busy', 'true');
+    fireEvent.click(submit);
+    expect(apiMocks.updateWorkflow).toHaveBeenCalledTimes(1);
+    expect(apiMocks.updateWorkflow.mock.calls[0][0]).toBe(definition.id);
+    expect(apiMocks.updateWorkflow.mock.calls[0][1]).toMatchObject({
+      name: '发布检查 v2',
+      everySeconds: null,
+      prTrigger: {
+        enabled: true,
+        events: ['pull_request'],
+        branches: ['main']
+      }
+    });
+    await act(async () => {
+      pending.resolve({
+        workflow: {
+          ...definition,
+          name: '发布检查 v2',
+          prTrigger: {
+            enabled: true,
+            events: ['pull_request'],
+            branches: ['main']
+          }
+        }
+      });
+    });
+    expect(await screen.findByTestId('workflows-notice')).toHaveTextContent('已更新工作流');
+    expect(screen.getByTestId(`workflow-definition-${definition.id}`)).toHaveTextContent(
+      '发布检查 v2'
+    );
+    expect(screen.queryByTestId('workflow-create-form')).not.toBeInTheDocument();
+  });
+
+  it('views and rotates the webhook token with confirm, busy, failure, and retry states', async () => {
+    renderPanel();
+    await screen.findByTestId(`workflow-definition-${definition.id}`);
+    const tokenPending = deferred<{
+      webhook: { configured: boolean; token: string };
+    }>();
+    apiMocks.getWorkflowWebhookToken.mockReturnValueOnce(tokenPending.promise);
+    const viewButton = screen.getByTestId(`workflow-token-toggle-${definition.id}`);
+    fireEvent.click(viewButton);
+    expect(viewButton).toBeDisabled();
+    expect(viewButton).toHaveTextContent('读取中…');
+    expect(viewButton).toHaveAttribute('aria-busy', 'true');
+    await act(async () => {
+      tokenPending.resolve({
+        webhook: { configured: true, token: 'a'.repeat(64) }
+      });
+    });
+    const tokenBox = await screen.findByTestId(`workflow-token-value-${definition.id}`);
+    expect(tokenBox).toHaveTextContent('a'.repeat(64));
+
+    fireEvent.click(screen.getByTestId(`workflow-token-rotate-${definition.id}`));
+    expect(screen.getByTestId(`workflow-token-confirm-${definition.id}`)).toHaveTextContent(
+      '旧 Token 立即失效'
+    );
+    const firstRotate = deferred<{
+      webhook: { configured: boolean; token: string };
+    }>();
+    apiMocks.rotateWorkflowWebhookToken.mockReturnValueOnce(firstRotate.promise);
+    const confirmRotate = screen.getByTestId(`workflow-token-confirm-button-${definition.id}`);
+    fireEvent.click(confirmRotate);
+    expect(confirmRotate).toBeDisabled();
+    expect(confirmRotate).toHaveTextContent('轮换中…');
+    expect(confirmRotate).toHaveAttribute('aria-busy', 'true');
+    fireEvent.click(confirmRotate);
+    expect(apiMocks.rotateWorkflowWebhookToken).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      firstRotate.reject(apiError('workflow_failed', 'rotation failed', 500));
+    });
+    expect(await screen.findByTestId(`workflow-token-error-${definition.id}`)).toHaveTextContent(
+      '工作流操作失败'
+    );
+    expect(confirmRotate).toBeEnabled();
+    expect(confirmRotate).toHaveTextContent('重试轮换');
+
+    const secondRotate = deferred<{
+      webhook: { configured: boolean; token: string };
+    }>();
+    apiMocks.rotateWorkflowWebhookToken.mockReturnValueOnce(secondRotate.promise);
+    fireEvent.click(confirmRotate);
+    await act(async () => {
+      secondRotate.resolve({
+        webhook: { configured: true, token: 'b'.repeat(64) }
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId(`workflow-token-value-${definition.id}`)).toHaveTextContent(
+        'b'.repeat(64)
+      )
+    );
+    expect(screen.getByTestId('workflows-notice')).toHaveTextContent('旧 Token 已失效');
+    expect(screen.queryByTestId(`workflow-token-confirm-${definition.id}`)).not.toBeInTheDocument();
+  });
+
+  it('confirms deletion, prevents duplicate requests, exposes failure, and removes on success', async () => {
+    renderPanel();
+    await screen.findByTestId(`workflow-definition-${definition.id}`);
+    fireEvent.click(screen.getByTestId(`delete-workflow-${definition.id}`));
+    expect(screen.getByTestId(`workflow-delete-confirm-${definition.id}`)).toHaveTextContent(
+      '历史运行会保留'
+    );
+    const first = deferred<{ ok: boolean; removed: boolean }>();
+    apiMocks.deleteWorkflow.mockReturnValueOnce(first.promise);
+    const confirm = screen.getByTestId(`workflow-delete-confirm-button-${definition.id}`);
+    fireEvent.click(confirm);
+    expect(confirm).toBeDisabled();
+    expect(confirm).toHaveTextContent('删除中…');
+    expect(confirm).toHaveAttribute('aria-busy', 'true');
+    fireEvent.click(confirm);
+    expect(apiMocks.deleteWorkflow).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      first.reject(apiError('workflow_active', 'active runs', 409));
+    });
+    expect(await screen.findByTestId(`workflow-delete-error-${definition.id}`)).toHaveTextContent(
+      '进行中的运行'
+    );
+    expect(confirm).toBeEnabled();
+    expect(confirm).toHaveTextContent('重试删除');
+
+    const second = deferred<{ ok: boolean; removed: boolean }>();
+    apiMocks.deleteWorkflow.mockReturnValueOnce(second.promise);
+    fireEvent.click(confirm);
+    await act(async () => {
+      second.resolve({ ok: true, removed: true });
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId(`workflow-definition-${definition.id}`)).not.toBeInTheDocument()
+    );
+    expect(screen.getByTestId('workflows-notice')).toHaveTextContent('已删除工作流');
   });
 
   it('closes through the close button', async () => {

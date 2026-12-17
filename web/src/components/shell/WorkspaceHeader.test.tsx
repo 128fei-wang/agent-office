@@ -467,6 +467,76 @@ describe('WorkspaceHeader', () => {
     expect(screen.queryByRole('menuitem', { name: '系统健康…' })).not.toBeInTheDocument();
   });
 
+  it('exposes local notification opt-in, busy, denied/error, and enabled states', () => {
+    const onToggleNotifications = vi.fn();
+    const { rerender } = render(
+      <WorkspaceHeader
+        {...makeProps()}
+        onToggleNotifications={onToggleNotifications}
+        notificationsEnabled={false}
+        notificationPermission="default"
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    let menu = screen.getByRole('menu', { name: '更多操作' });
+    const optIn = within(menu).getByRole('menuitem', { name: '开启本地通知' });
+    fireEvent.click(optIn);
+    expect(onToggleNotifications).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('menu', { name: '更多操作' })).toBeInTheDocument();
+
+    rerender(
+      <WorkspaceHeader
+        {...makeProps()}
+        onToggleNotifications={onToggleNotifications}
+        notificationsEnabled={false}
+        notificationPermission="default"
+        notificationBusy
+      />
+    );
+    menu = screen.getByRole('menu', { name: '更多操作' });
+    const busy = within(menu).getByRole('menuitem', { name: '正在请求通知权限…' });
+    expect(busy).toHaveAttribute('aria-disabled', 'true');
+    expect(busy).toHaveAttribute('aria-busy', 'true');
+    fireEvent.click(busy);
+    expect(onToggleNotifications).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <WorkspaceHeader
+        {...makeProps()}
+        onToggleNotifications={onToggleNotifications}
+        notificationsEnabled={false}
+        notificationPermission="denied"
+        notificationError="浏览器已拒绝本地通知权限"
+      />
+    );
+    menu = screen.getByRole('menu', { name: '更多操作' });
+    expect(within(menu).getByRole('menuitem', { name: '本地通知权限已拒绝' })).toBeInTheDocument();
+    expect(within(menu).getByRole('alert')).toHaveTextContent('已拒绝本地通知权限');
+
+    rerender(
+      <WorkspaceHeader
+        {...makeProps()}
+        onToggleNotifications={onToggleNotifications}
+        notificationsEnabled
+        notificationPermission="granted"
+      />
+    );
+    menu = screen.getByRole('menu', { name: '更多操作' });
+    expect(within(menu).getByRole('menuitem', { name: '关闭本地通知' })).toBeEnabled();
+    expect(within(menu).queryByRole('alert')).not.toBeInTheDocument();
+
+    rerender(
+      <WorkspaceHeader
+        {...makeProps()}
+        onToggleNotifications={onToggleNotifications}
+        notificationsEnabled={false}
+        notificationPermission="unsupported"
+      />
+    );
+    menu = screen.getByRole('menu', { name: '更多操作' });
+    expect(within(menu).getByRole('menuitem', { name: '浏览器不支持本地通知' })).toBeDisabled();
+  });
+
   it('offers multi-repo Task Folder from the overflow menu only when wired', () => {
     const onOpenMultiRepo = vi.fn();
     const { rerender } = render(

@@ -281,13 +281,16 @@ function applyRunGoal(
 
 export function buildSendPayload(input: ComposerSendInput): SendMessagePayload {
   const route = typeof input.route === 'string' ? input.route.trim() : '';
+  const explicitRequestId =
+    typeof input.requestId === 'string' ? input.requestId.trim().slice(0, 160) : '';
+  const requestId = explicitRequestId || createRequestId('web');
   if (route) {
     const payload: SendMessagePayload = {
       text: input.text,
       route,
       mode: input.mode || 'immediate',
       priority: normalizeMessagePriority(input.priority),
-      requestId: createRequestId('web')
+      requestId
     };
     appendOptionalMessageFields(payload, input);
     return payload;
@@ -299,7 +302,7 @@ export function buildSendPayload(input: ComposerSendInput): SendMessagePayload {
     target,
     mode: input.mode || 'immediate',
     priority: normalizeMessagePriority(input.priority),
-    requestId: createRequestId('web')
+    requestId
   };
   if (target !== 'coordinator') payload.dispatchId = target;
   appendOptionalMessageFields(payload, input);
