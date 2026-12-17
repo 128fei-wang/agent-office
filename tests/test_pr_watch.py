@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import shlex
+import shutil
 import socket
 import stat
 import subprocess
@@ -272,7 +273,7 @@ class BridgeHarness:
             wait_until(healthy, timeout=30.0, message="bridge health")
         except Exception:
             self.stop()
-            self.tmp.cleanup()
+            self.cleanup()
             raise
         return self
 
@@ -285,9 +286,21 @@ class BridgeHarness:
                 self.proc.kill()
                 self.proc.wait(timeout=5)
 
+    def cleanup(self):
+        # Session-host helper processes can release their temp directory a
+        # few milliseconds after the bridge exits; retry briefly before
+        # giving up so cleanup races do not fail the suite.
+        for _ in range(30):
+            try:
+                self.tmp.cleanup()
+                return
+            except OSError:
+                time.sleep(0.1)
+        shutil.rmtree(self.root, ignore_errors=True)
+
     def close(self):
         self.stop()
-        self.tmp.cleanup()
+        self.cleanup()
 
     def log_text(self):
         try:
@@ -1426,7 +1439,7 @@ class PrWatchAutopollTest(unittest.TestCase):
             log_text = harness.log_text()
             self.assertNotIn("ResourceWarning", log_text)
             self.assertNotIn("Exception ignored in", log_text)
-            harness.tmp.cleanup()
+            harness.cleanup()
 
     def test_autopoll_disabled_by_env(self):
         harness = BridgeHarness(extra_env={
