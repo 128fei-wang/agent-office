@@ -2,7 +2,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   CommitResult,
+  CreateMultiRepoPrRollupResult,
   CreateTaskFolderResult,
+  MultiRepoPrRollup,
+  MultiRepoPrRollupRecord,
   MultiRepoProject,
   ReleaseResult,
   ScanResult,
@@ -22,7 +25,9 @@ const apiMocks = vi.hoisted(() => ({
   createMultiRepoTaskFolder: vi.fn(),
   getMultiRepoTaskFolder: vi.fn(),
   commitMultiRepoTaskFolder: vi.fn(),
-  releaseMultiRepoTaskFolder: vi.fn()
+  releaseMultiRepoTaskFolder: vi.fn(),
+  getMultiRepoPrRollup: vi.fn(),
+  createMultiRepoPrRollup: vi.fn()
 }));
 
 vi.mock('../../api/client', () => ({
@@ -229,6 +234,199 @@ const releasedDetail: TaskFolderDetail = {
   inspect: releasedInspect
 };
 
+const prRollupFixture: MultiRepoPrRollup = {
+  taskFolderId: activeFolder.id,
+  branch: activeFolder.branch,
+  path: activeFolder.path,
+  clean: false,
+  summary: {
+    total: 3,
+    git: 2,
+    dir: 1,
+    dirty: 1,
+    missing: 0,
+    createable: 1,
+    existing: 1,
+    blocked: 0,
+    commits: 2,
+    files: 3,
+    additions: 4,
+    deletions: 1
+  },
+  members: [
+    {
+      name: 'service-a',
+      kind: 'git',
+      path: `${activeFolder.path}/service-a`,
+      status: 'worktree',
+      exists: true,
+      branch: 'feature/a',
+      baseBranch: 'main',
+      baseCommit: '0123456789abcdef0123456789abcdef01234567',
+      head: 'abc1234',
+      headSha: '1111111111111111111111111111111111111111',
+      dirty: true,
+      dirtyFiles: ['README.md'],
+      ahead: 1,
+      commits: [
+        {
+          sha: '1111111111111111111111111111111111111111',
+          shortSha: 'abc1234',
+          subject: 'ready feature'
+        }
+      ],
+      remote: 'origin',
+      remoteStatus: 'present',
+      remoteBranchExists: true,
+      remoteHead: '1111111111111111111111111111111111111111',
+      remoteMatchesHead: true,
+      changes: {
+        files: 2,
+        additions: 4,
+        deletions: 1,
+        binary: 0,
+        items: [{ path: 'README.md', additions: 4, deletions: 1, binary: false }],
+        ignoredPaths: 0,
+        truncated: false,
+        diffStat: 'README.md | 5 +++--'
+      },
+      diffStat: 'README.md | 5 +++--',
+      prState: 'ready',
+      createable: true,
+      reason: '',
+      prUrl: 'javascript:alert(1)'
+    },
+    {
+      name: 'service-b',
+      kind: 'git',
+      path: `${activeFolder.path}/service-b`,
+      status: 'worktree',
+      exists: true,
+      branch: 'feature/a',
+      baseBranch: 'develop',
+      baseCommit: 'fedcba9876543210fedcba9876543210fedcba98',
+      head: 'def5678',
+      headSha: '2222222222222222222222222222222222222222',
+      dirty: false,
+      dirtyFiles: [],
+      ahead: 1,
+      commits: [
+        {
+          sha: '2222222222222222222222222222222222222222',
+          shortSha: 'def5678',
+          subject: 'existing pr'
+        }
+      ],
+      remote: 'origin',
+      remoteStatus: 'present',
+      remoteBranchExists: true,
+      remoteHead: '2222222222222222222222222222222222222222',
+      remoteMatchesHead: true,
+      changes: {
+        files: 1,
+        additions: 0,
+        deletions: 0,
+        binary: 1,
+        items: [],
+        ignoredPaths: 0,
+        truncated: false,
+        diffStat: ''
+      },
+      diffStat: '',
+      prState: 'existing',
+      createable: false,
+      reason: 'existing_pr',
+      prUrl: 'https://github.com/acme/service-b/pull/12'
+    },
+    {
+      name: 'shared-docs',
+      kind: 'dir',
+      path: `${activeFolder.path}/shared-docs`,
+      status: 'linked',
+      exists: true,
+      branch: '',
+      baseBranch: '',
+      baseCommit: '',
+      head: '',
+      headSha: '',
+      dirty: false,
+      dirtyFiles: [],
+      ahead: 0,
+      commits: [],
+      remote: '',
+      remoteStatus: 'no_remote',
+      remoteBranchExists: false,
+      remoteHead: '',
+      remoteMatchesHead: false,
+      changes: {
+        files: 0,
+        additions: 0,
+        deletions: 0,
+        binary: 0,
+        items: [],
+        ignoredPaths: 0,
+        truncated: false,
+        diffStat: ''
+      },
+      diffStat: '',
+      prState: 'non_git',
+      createable: false,
+      reason: 'non_git',
+      prUrl: ''
+    }
+  ],
+  lastRollup: null,
+  history: []
+};
+
+const createdRollupFixture: MultiRepoPrRollup = {
+  ...prRollupFixture,
+  summary: {
+    ...prRollupFixture.summary,
+    createable: 0,
+    existing: 2,
+    blocked: 0
+  },
+  members: prRollupFixture.members.map((member) =>
+    member.name === 'service-a'
+      ? {
+          ...member,
+          prState: 'existing',
+          createable: false,
+          reason: 'created',
+          prUrl: 'https://github.com/acme/service-a/pull/41'
+        }
+      : member
+  )
+};
+
+const createRollupRecord: MultiRepoPrRollupRecord = {
+  id: 'prr-11111111111111111111111111111111',
+  taskFolderId: activeFolder.id,
+  branch: activeFolder.branch,
+  createdAt: '2026-12-17T04:00:00Z',
+  completedAt: '2026-12-17T04:00:00Z',
+  results: [
+    {
+      name: 'service-a',
+      kind: 'git' as const,
+      status: 'created',
+      branch: 'feature/a',
+      head: '1111111111111111111111111111111111111111',
+      shortHead: 'abc1234',
+      reason: 'created',
+      prState: 'OPEN',
+      prUrl: 'https://github.com/acme/service-a/pull/41'
+    },
+    {
+      name: 'shared-docs',
+      kind: 'dir' as const,
+      status: 'skipped',
+      reason: 'non_git'
+    }
+  ]
+};
+
 function renderModal() {
   const onClose = vi.fn();
   const view = render(<MultiRepoModal open onClose={onClose} />);
@@ -288,6 +486,12 @@ beforeEach(() => {
     taskFolder: { ...activeFolder, status: 'released', releasedAt: '2026-12-16T10:00:00Z' },
     released: true,
     residual: false
+  });
+  apiMocks.getMultiRepoPrRollup.mockResolvedValue({ rollup: prRollupFixture });
+  apiMocks.createMultiRepoPrRollup.mockResolvedValue({
+    rollup: createdRollupFixture,
+    record: createRollupRecord,
+    results: createRollupRecord.results
   });
 });
 
@@ -708,6 +912,190 @@ describe('MultiRepoModal Task Folder 创建与检查', () => {
     expect(screen.getByTestId('multi-repo-refresh')).toBeEnabled();
     expect(screen.getByTestId('multi-repo-inspect-member')).toHaveTextContent('missing');
     expect(screen.getByTestId('multi-repo-inspect')).toHaveTextContent('已释放');
+  });
+});
+
+describe('MultiRepoModal PR Rollup', () => {
+  async function prepareActiveFolderWithInspect(): Promise<void> {
+    renderModal();
+    await waitForProjectLoaded();
+    await openFolder(activeFolder.id);
+    await screen.findAllByTestId('multi-repo-inspect-member');
+  }
+
+  it('汇总加载/失败重试、逐仓原因与安全链接可用，危险链接不渲染', async () => {
+    const pending = deferred<{ rollup: MultiRepoPrRollup }>();
+    apiMocks.getMultiRepoPrRollup
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ rollup: prRollupFixture });
+    await prepareActiveFolderWithInspect();
+
+    const trigger = screen.getByTestId('multi-repo-pr-rollup');
+    fireEvent.click(trigger);
+    expect(apiMocks.getMultiRepoPrRollup).toHaveBeenCalledWith(activeFolder.id);
+    expect(screen.getByTestId('multi-repo-pr-rollup-loading')).toHaveTextContent(
+      '正在检查各仓分支'
+    );
+    expect(trigger).toBeDisabled();
+    expect(trigger).toHaveTextContent('汇总中…');
+    expect(trigger).toHaveAttribute('aria-busy', 'true');
+    fireEvent.click(trigger);
+    expect(apiMocks.getMultiRepoPrRollup).toHaveBeenCalledTimes(1);
+
+    await rejectDeferred(pending, apiError('git_timeout', 'Git command timed out', {}, 504));
+    const error = await screen.findByTestId('multi-repo-pr-rollup-error');
+    expect(error).toHaveAttribute('role', 'alert');
+    expect(error).toHaveTextContent('Git 操作超时');
+    const retry = screen.getByTestId('multi-repo-pr-rollup-retry');
+    expect(retry).toBeEnabled();
+    fireEvent.click(retry);
+
+    const summary = await screen.findByTestId('multi-repo-pr-rollup-summary');
+    expect(summary).toHaveTextContent('可创建 1');
+    expect(summary).toHaveTextContent('已有 PR 1');
+    expect(apiMocks.getMultiRepoPrRollup).toHaveBeenCalledTimes(2);
+
+    const memberA = screen
+      .getAllByTestId('multi-repo-pr-rollup-member')
+      .find((row) => row.getAttribute('data-member-name') === 'service-a')!;
+    expect(memberA).toHaveTextContent('可创建 PR');
+    expect(memberA).toHaveTextContent('满足创建条件');
+    expect(memberA).toHaveTextContent('领先 1 个提交');
+    expect(memberA).toHaveTextContent('变更：2 个文件');
+    expect(memberA).toHaveTextContent('远端分支已存在');
+    expect(memberA).not.toHaveTextContent('javascript:');
+    const memberB = screen
+      .getAllByTestId('multi-repo-pr-rollup-member')
+      .find((row) => row.getAttribute('data-member-name') === 'service-b')!;
+    expect(memberB).toHaveTextContent('已有 PR');
+    expect(memberB).toHaveTextContent('已存在 PR');
+    const links = screen.getAllByTestId('multi-repo-pr-link');
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute('href', 'https://github.com/acme/service-b/pull/12');
+    expect(links[0]).toHaveAttribute('target', '_blank');
+    expect(links[0]).toHaveAttribute('rel', 'noopener noreferrer');
+
+    const create = screen.getByTestId('multi-repo-pr-create');
+    expect(create).toHaveTextContent('创建 PR（1）');
+    fireEvent.click(create);
+    const confirmPanel = screen.getByTestId('multi-repo-pr-confirm-panel');
+    expect(confirmPanel).toHaveTextContent('不会自动 push、merge');
+    expect(confirmPanel).toHaveTextContent('hooks 不会被执行');
+    fireEvent.click(screen.getByTestId('multi-repo-pr-cancel'));
+    expect(screen.queryByTestId('multi-repo-pr-confirm-panel')).not.toBeInTheDocument();
+    expect(apiMocks.createMultiRepoPrRollup).not.toHaveBeenCalled();
+  });
+
+  it('创建 PR 需二次确认，处理中防重，成功后逐仓展示结果与安全链接', async () => {
+    const pending = deferred<CreateMultiRepoPrRollupResult>();
+    apiMocks.createMultiRepoPrRollup.mockReturnValueOnce(pending.promise);
+    await prepareActiveFolderWithInspect();
+    fireEvent.click(screen.getByTestId('multi-repo-pr-rollup'));
+    await screen.findByTestId('multi-repo-pr-rollup-summary');
+
+    fireEvent.click(screen.getByTestId('multi-repo-pr-create'));
+    const confirm = screen.getByTestId('multi-repo-pr-confirm');
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    expect(apiMocks.createMultiRepoPrRollup).toHaveBeenCalledTimes(1);
+    expect(apiMocks.createMultiRepoPrRollup).toHaveBeenCalledWith(activeFolder.id, {
+      confirm: true
+    });
+    expect(confirm).toBeDisabled();
+    expect(confirm).toHaveTextContent('创建中…');
+    expect(confirm).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByTestId('multi-repo-pr-cancel')).toBeDisabled();
+
+    await resolveDeferred(pending, {
+      rollup: createdRollupFixture,
+      record: createRollupRecord,
+      results: createRollupRecord.results
+    });
+    expect(await screen.findByTestId('multi-repo-pr-notice')).toHaveTextContent(
+      'PR Rollup 完成：新建 1，已有 0，跳过 1'
+    );
+    expect(screen.queryByTestId('multi-repo-pr-confirm-panel')).not.toBeInTheDocument();
+    const results = screen.getByTestId('multi-repo-pr-results');
+    expect(results).toHaveTextContent('已创建');
+    expect(results).toHaveTextContent('跳过');
+    expect(within(results).getByTestId('multi-repo-pr-link').getAttribute('href')).toBe(
+      'https://github.com/acme/service-a/pull/41'
+    );
+    expect(screen.getByTestId('multi-repo-pr-create')).toBeDisabled();
+  });
+
+  it('部分创建失败保留汇总与逐仓失败原因，危险 URL 不作为链接展示', async () => {
+    apiMocks.createMultiRepoPrRollup.mockRejectedValueOnce(
+      apiError('pr_rollup_failed', 'one or more repositories could not create pull requests', {
+        rollup: {
+          ...prRollupFixture,
+          summary: { ...prRollupFixture.summary, createable: 1, existing: 1 }
+        },
+        record: {
+          ...createRollupRecord,
+          results: [
+            createRollupRecord.results[0],
+            {
+              name: 'service-b',
+              kind: 'git',
+              status: 'failed',
+              branch: 'feature/a',
+              head: '2222222222222222222222222222222222222222',
+              shortHead: 'def5678',
+              reason: 'gh_failed',
+              error: 'gh_failed: token=[redacted]',
+              prUrl: 'https://user:pass@github.com/acme/service-b/pull/7'
+            }
+          ]
+        },
+        results: [
+          createRollupRecord.results[0],
+          {
+            name: 'service-b',
+            kind: 'git',
+            status: 'failed',
+            branch: 'feature/a',
+            head: '2222222222222222222222222222222222222222',
+            shortHead: 'def5678',
+            reason: 'gh_failed',
+            error: 'gh_failed: token=[redacted]',
+            prUrl: 'https://user:pass@github.com/acme/service-b/pull/7'
+          }
+        ]
+      })
+    );
+    await prepareActiveFolderWithInspect();
+    fireEvent.click(screen.getByTestId('multi-repo-pr-rollup'));
+    await screen.findByTestId('multi-repo-pr-rollup-summary');
+    fireEvent.click(screen.getByTestId('multi-repo-pr-create'));
+    fireEvent.click(screen.getByTestId('multi-repo-pr-confirm'));
+
+    const error = await screen.findByTestId('multi-repo-pr-create-error');
+    expect(error).toHaveAttribute('role', 'alert');
+    expect(error).toHaveTextContent('一个或多个仓库创建 PR 失败');
+    const results = screen.getByTestId('multi-repo-pr-results');
+    expect(results).toHaveTextContent('部分失败');
+    expect(results).toHaveTextContent('gh_failed');
+    expect(results).toHaveTextContent('token=[redacted]');
+    expect(results).not.toHaveTextContent('user:pass');
+    expect(within(results).getAllByTestId('multi-repo-pr-link')).toHaveLength(1);
+    expect(screen.getByTestId('multi-repo-pr-rollup-refresh')).toBeEnabled();
+    expect(screen.getByTestId('multi-repo-pr-create')).toBeEnabled();
+  });
+
+  it('PR Rollup 控件均为显式按钮并具备可收缩的移动端结构', async () => {
+    await prepareActiveFolderWithInspect();
+    fireEvent.click(screen.getByTestId('multi-repo-pr-rollup'));
+    await screen.findByTestId('multi-repo-pr-rollup-summary');
+    fireEvent.click(screen.getByTestId('multi-repo-pr-create'));
+    const panel = screen.getByTestId('multi-repo-pr-rollup-panel');
+    expect(panel.closest('.ao-multi-inspect-pane')).not.toBeNull();
+    expect(panel.querySelector('.ao-multi-pr-members')).not.toBeNull();
+    within(panel)
+      .getAllByRole('button')
+      .forEach((button) => {
+        expect(button).toHaveAttribute('type', 'button');
+      });
   });
 });
 

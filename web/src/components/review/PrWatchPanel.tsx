@@ -166,6 +166,35 @@ function storedWatchError(watch: PrWatch): string {
   return code || diagnostic ? formatWatchError(code, diagnostic) : '';
 }
 
+function formatPolicySeconds(value: unknown): string {
+  const count = asCount(value);
+  if (count === null) return '';
+  return `${count} 秒`;
+}
+
+function describeRecheckPolicy(value: unknown): string {
+  const policy = asRecord(value);
+  const hasKnownField =
+    'failureImmediate' in policy ||
+    'periodicSeconds' in policy ||
+    'recoveryReset' in policy ||
+    'backoffSeconds' in policy ||
+    'maxBackoffSeconds' in policy;
+  if (!hasKnownField) return '按默认间隔周期复检';
+  const parts: string[] = [];
+  if (policy.failureImmediate === true) parts.push('失败立即复检');
+  else if (policy.failureImmediate === false) parts.push('失败不立即复检');
+  const periodic = asCount(policy.periodicSeconds);
+  if (periodic === 0) parts.push('周期复检关闭');
+  else if (periodic !== null) parts.push(`每 ${periodic} 秒强制复检`);
+  if (policy.recoveryReset === true) parts.push('恢复后重置');
+  else if (policy.recoveryReset === false) parts.push('恢复不重置');
+  const backoff = formatPolicySeconds(policy.backoffSeconds);
+  const maxBackoff = formatPolicySeconds(policy.maxBackoffSeconds);
+  if (backoff && maxBackoff) parts.push(`退避 ${backoff} → ${maxBackoff}`);
+  return parts.join(' · ');
+}
+
 function mappedLabel(raw: string, labels: Record<string, string>): string {
   return labels[raw.toUpperCase()] || raw;
 }
@@ -566,6 +595,16 @@ export function PrWatchPanel({ runId = '', codeRunId, prUrl, onWatchChanged }: P
   const polls = asCount(watch?.polls) ?? 0;
   const lastAction = watch ? describeLastAction(watch.lastActionAt, watch.lastActionInfo) : null;
   const persistedError = watch ? storedWatchError(watch) : '';
+  const webhookStatus = asRecord(watch?.webhook);
+  const webhookConfigured = webhookStatus.configured === true;
+  const webhookEndpoint = asText(webhookStatus.endpoint);
+  const hasWatchSecret = webhookStatus.hasWatchSecret === true;
+  const hasGlobalSecret = webhookStatus.hasGlobalSecret === true;
+  const nextCheckAt = asText(watch?.nextCheckAt);
+  const lastWebhookAt = asText(watch?.lastWebhookAt);
+  const lastWebhookEvent = asText(watch?.lastWebhookEvent);
+  const lastWebhookAction = asText(watch?.lastWebhookAction);
+  const recheckPolicyText = describeRecheckPolicy(watch?.recheckPolicy);
   const missingReason = !runId
     ? '缺少运行 ID，暂时无法开启或查询 PR 看护。'
     : !prUrl
@@ -737,6 +776,54 @@ export function PrWatchPanel({ runId = '', codeRunId, prUrl, onWatchChanged }: P
               )}
             </span>
             <span>轮询次数：{polls}</span>
+          </div>
+
+          <div className="ao-pr-watch__config" data-testid="pr-watch-config">
+            <div className="ao-pr-watch__config-row" data-testid="pr-watch-webhook">
+              <span className="ao-pr-watch__label">Webhook</span>
+              <span
+                className="ao-pr-watch__config-value"
+                data-tone={webhookConfigured ? 'success' : 'neutral'}
+              >
+                {webhookConfigured ? '已配置' : '未配置（仅轮询）'}
+              </span>
+              {webhookConfigured && webhookEndpoint ? (
+                <code className="ao-pr-watch__endpoint">{webhookEndpoint}</code>
+              ) : null}
+            </div>
+            <div className="ao-pr-watch__config-row">
+              <span className="ao-pr-watch__label">Webhook 鉴权</span>
+              <span className="ao-pr-watch__config-value">
+                {webhookConfigured
+                  ? [hasWatchSecret ? '单 watch secret' : '', hasGlobalSecret ? '全局 secret' : '']
+                      .filter(Boolean)
+                      .join(' · ') || '已配置'
+                  : '未配置，仍可手动或周期轮询'}
+              </span>
+              {webhookConfigured ? (
+                <span className="ao-pr-watch__hint">HMAC-SHA256 / Token</span>
+              ) : null}
+            </div>
+            <div className="ao-pr-watch__config-row" data-testid="pr-watch-policy">
+              <span className="ao-pr-watch__label">复检策略</span>
+              <span className="ao-pr-watch__config-value">{recheckPolicyText}</span>
+            </div>
+            {nextCheckAt ? (
+              <div className="ao-pr-watch__config-row" data-testid="pr-watch-next-check">
+                <span className="ao-pr-watch__label">下次复检</span>
+                <time dateTime={nextCheckAt}>{formatTime(nextCheckAt)}</time>
+              </div>
+            ) : null}
+            {lastWebhookAt ? (
+              <div className="ao-pr-watch__config-row" data-testid="pr-watch-last-webhook">
+                <span className="ao-pr-watch__label">最近 Webhook</span>
+                <span className="ao-pr-watch__config-value">
+                  {[lastWebhookEvent, lastWebhookAction].filter(Boolean).join(' · ') || '已接收'}
+                  {' · '}
+                  <time dateTime={lastWebhookAt}>{formatTime(lastWebhookAt)}</time>
+                </span>
+              </div>
+            ) : null}
           </div>
 
           {lastAction ? (

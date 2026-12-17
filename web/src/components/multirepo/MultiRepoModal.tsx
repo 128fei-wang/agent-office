@@ -3,10 +3,13 @@ import { api } from '../../api/client';
 import type {
   CommitMemberResult,
   CommitTaskFolderBody,
+  CreateMultiRepoPrRollupBody,
   CreateMultiRepoMemberBody,
   CreateMultiRepoProjectBody,
   MultiRepoMember,
   MultiRepoProject,
+  MultiRepoPrRollup,
+  MultiRepoPrRollupResult,
   ReleaseTaskFolderBody,
   TaskFolderDetail,
   TaskFolderSummary
@@ -16,10 +19,13 @@ import { Modal } from '../modal/Modal';
 import {
   extractCommitResults,
   extractErrorPayload,
+  extractPrRollupResults,
   formatInspectMember,
   isReleasedStatus,
   multiRepoErrorText,
   normalizeCommitResults,
+  normalizeCreatePrRollupResult,
+  normalizeMultiRepoPrRollup,
   normalizeMultiRepoProject,
   normalizeMultiRepoProjects,
   normalizeReleaseResult,
@@ -28,7 +34,9 @@ import {
   normalizeTaskFolderInspect,
   normalizeTaskFolderSummary,
   normalizeTaskFolders,
+  rollupReasonLabel,
   safeRepoBranch,
+  safePrUrl,
   skippedReasonLabel,
   summarizeInspect,
   validateCommitMessage
@@ -53,6 +61,84 @@ interface ReleaseSuccessState {
 interface CommitOutcomeState {
   results: CommitMemberResult[];
   partial: boolean;
+}
+
+interface PrRollupOutcomeState {
+  results: MultiRepoPrRollupResult[];
+  partial: boolean;
+}
+
+function prStateLabel(value: string): string {
+  switch (value) {
+    case 'ready':
+      return '可创建 PR';
+    case 'existing':
+      return '已有 PR';
+    case 'blocked':
+      return '暂不可创建';
+    case 'non_git':
+      return '非 Git';
+    case 'missing':
+      return '缺失';
+    default:
+      return value || '待检查';
+  }
+}
+
+function prStateTone(value: string): string {
+  if (value === 'ready') return 'is-success';
+  if (value === 'existing') return 'is-success';
+  if (value === 'missing') return 'is-danger';
+  if (value === 'non_git') return 'is-muted';
+  return 'is-warning';
+}
+
+function remoteStatusLabel(value: string): string {
+  switch (value) {
+    case 'present':
+      return '远端分支已存在';
+    case 'missing':
+      return '远端分支未推送';
+    case 'unavailable':
+      return '远端状态不可用';
+    case 'no_remote':
+      return '未配置 remote';
+    case 'no_branch':
+      return '无当前分支';
+    default:
+      return value || '未知远端状态';
+  }
+}
+
+function rollupResultLabel(value: string): string {
+  switch (value) {
+    case 'created':
+      return '已创建';
+    case 'existing':
+      return '已有 PR';
+    case 'failed':
+      return '失败';
+    case 'skipped':
+      return '跳过';
+    default:
+      return value || '未处理';
+  }
+}
+
+function rollupLastRecordSummary(results: MultiRepoPrRollupResult[]): string {
+  if (!results.length) return '无逐仓结果';
+  const created = results.filter((row) => row.status === 'created').length;
+  const existing = results.filter((row) => row.status === 'existing').length;
+  const failed = results.filter((row) => row.status === 'failed').length;
+  const skipped = results.filter((row) => row.status === 'skipped').length;
+  return [
+    created ? `新建 ${created}` : '',
+    existing ? `已有 ${existing}` : '',
+    failed ? `失败 ${failed}` : '',
+    skipped ? `跳过 ${skipped}` : ''
+  ]
+    .filter(Boolean)
+    .join('，');
 }
 
 export function MultiRepoModal({ open, onClose }: MultiRepoModalProps) {
@@ -110,6 +196,15 @@ export function MultiRepoModal({ open, onClose }: MultiRepoModalProps) {
   const [releaseForce, setReleaseForce] = useState(false);
   const [releaseBusy, setReleaseBusy] = useState(false);
   const [releaseSuccess, setReleaseSuccess] = useState<ReleaseSuccessState | null>(null);
+  const [prRollupPanelOpen, setPrRollupPanelOpen] = useState(false);
+  const [prRollup, setPrRollup] = useState<MultiRepoPrRollup | null>(null);
+  const [prRollupLoading, setPrRollupLoading] = useState(false);
+  const [prRollupError, setPrRollupError] = useState('');
+  const [prConfirmOpen, setPrConfirmOpen] = useState(false);
+  const [prCreateBusy, setPrCreateBusy] = useState(false);
+  const [prCreateError, setPrCreateError] = useState('');
+  const [prNotice, setPrNotice] = useState('');
+  const [prOutcome, setPrOutcome] = useState<PrRollupOutcomeState | null>(null);
   const [deletePanelOpen, setDeletePanelOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [actionError, setActionError] = useState('');
@@ -128,6 +223,9 @@ export function MultiRepoModal({ open, onClose }: MultiRepoModalProps) {
   const inspectRequestRef = useRef(0);
   const inspectLoadingRef = useRef(false);
   const inspectFolderRef = useRef('');
+  const prRollupRequestRef = useRef(0);
+  const prRollupLoadingRef = useRef(false);
+  const prCreateBusyRef = useRef(false);
   const scanBusyRef = useRef(false);
   const createProjectBusyRef = useRef(false);
   const createFolderBusyRef = useRef(false);
@@ -154,6 +252,8 @@ export function MultiRepoModal({ open, onClose }: MultiRepoModalProps) {
     inspectLoading ||
     commitBusy ||
     releaseBusy ||
+    prRollupLoading ||
+    prCreateBusy ||
     deleteBusy;
 
   const mergeFolderSummary = useCallback((folder: TaskFolderSummary) => {
@@ -273,6 +373,61 @@ export function MultiRepoModal({ open, onClose }: MultiRepoModalProps) {
     setInspectLoading(false);
     setFoldersLoading(false);
     setFoldersError('');
+  }, []);
+
+  const resetPrRollupState = useCallback(() => {
+    prRollupRequestRef.current += 1;
+    prRollupLoadingRef.current = false;
+    prCreateBusyRef.current = false;
+    setPrRollupPanelOpen(false);
+    setPrRollup(null);
+    setPrRollupLoading(false);
+    setPrRollupError('');
+    setPrConfirmOpen(false);
+    setPrCreateBusy(false);
+    setPrCreateError('');
+    setPrNotice('');
+    setPrOutcome(null);
+  }, []);
+
+  const loadPrRollup = useCallback(async (folderId: string) => {
+    if (!folderId || !openRef.current || prRollupLoadingRef.current) return;
+    const requestId = prRollupRequestRef.current + 1;
+    prRollupRequestRef.current = requestId;
+    prRollupLoadingRef.current = true;
+    setPrRollupLoading(true);
+    setPrRollupError('');
+    try {
+      const raw = (await api.getMultiRepoPrRollup(folderId)) as unknown;
+      if (
+        !openRef.current ||
+        requestId !== prRollupRequestRef.current ||
+        selectedFolderIdRef.current !== folderId
+      ) {
+        return;
+      }
+      const normalized = normalizeMultiRepoPrRollup(raw);
+      if (!normalized) {
+        setPrRollupError('PR Rollup 响应格式无法识别，请刷新重试');
+        return;
+      }
+      setPrRollup(normalized);
+      setPrRollupError('');
+    } catch (err) {
+      if (
+        !openRef.current ||
+        requestId !== prRollupRequestRef.current ||
+        selectedFolderIdRef.current !== folderId
+      ) {
+        return;
+      }
+      setPrRollupError(multiRepoErrorText(err));
+    } finally {
+      if (requestId === prRollupRequestRef.current) {
+        prRollupLoadingRef.current = false;
+        setPrRollupLoading(false);
+      }
+    }
   }, []);
 
   const loadProjects = useCallback(
@@ -427,6 +582,7 @@ export function MultiRepoModal({ open, onClose }: MultiRepoModalProps) {
       setReleasePanelOpen(false);
       setDeletePanelOpen(false);
       setCommitMessageError('');
+      resetPrRollupState();
       return;
     }
 
@@ -442,8 +598,9 @@ export function MultiRepoModal({ open, onClose }: MultiRepoModalProps) {
     setCommitPanelOpen(false);
     setReleasePanelOpen(false);
     setDeletePanelOpen(false);
+    resetPrRollupState();
     void loadProjects();
-  }, [open, loadProjects]);
+  }, [open, loadProjects, resetPrRollupState]);
 
   function adjustProjectActiveCount(projectId: string, delta: number): void {
     setProjects((current) =>
@@ -611,6 +768,7 @@ export function MultiRepoModal({ open, onClose }: MultiRepoModalProps) {
     setCommitOutcome(null);
     setDeletePanelOpen(false);
     setDeletedNotice('');
+    resetPrRollupState();
     void loadTaskFolders(projectId, { clear: true });
   }
 
@@ -625,6 +783,7 @@ export function MultiRepoModal({ open, onClose }: MultiRepoModalProps) {
     setReleaseForce(false);
     setCommitOutcome(null);
     setReleaseSuccess(null);
+    resetPrRollupState();
     if (selectedFolderId !== folderId) setInspectDetail(null);
     void loadInspect(folderId);
   }
@@ -768,6 +927,79 @@ export function MultiRepoModal({ open, onClose }: MultiRepoModalProps) {
     } finally {
       commitBusyRef.current = false;
       if (openRef.current) setCommitBusy(false);
+    }
+  }
+
+  async function handleOpenPrRollup(): Promise<void> {
+    if (!selectedFolderId || prRollupLoadingRef.current) return;
+    setPrRollupPanelOpen(true);
+    setPrConfirmOpen(false);
+    setPrCreateError('');
+    setPrNotice('');
+    setPrOutcome(null);
+    await loadPrRollup(selectedFolderId);
+  }
+
+  async function handleRefreshPrRollup(): Promise<void> {
+    if (!selectedFolderId || prRollupLoadingRef.current) return;
+    setPrCreateError('');
+    await loadPrRollup(selectedFolderId);
+  }
+
+  function openPrCreateConfirm(): void {
+    if (!prRollup || prRollup.summary.createable <= 0 || selectedReleased) return;
+    if (prCreateBusyRef.current) return;
+    setPrCreateError('');
+    setPrNotice('');
+    setPrConfirmOpen(true);
+  }
+
+  function closePrCreateConfirm(): void {
+    if (prCreateBusyRef.current) return;
+    setPrConfirmOpen(false);
+    setPrCreateError('');
+  }
+
+  async function handleCreatePrRollup(): Promise<void> {
+    if (!selectedFolderId || prCreateBusyRef.current) return;
+    if (selectedReleased) {
+      setPrCreateError('该 Task Folder 已释放，仅可查看历史 PR Rollup，不能创建 PR');
+      return;
+    }
+    const folderId = selectedFolderId;
+    const body: CreateMultiRepoPrRollupBody = { confirm: true };
+    prCreateBusyRef.current = true;
+    setPrCreateBusy(true);
+    setPrCreateError('');
+    setPrNotice('');
+    setPrOutcome(null);
+
+    try {
+      const raw = (await api.createMultiRepoPrRollup(folderId, body)) as unknown;
+      if (!openRef.current || selectedFolderIdRef.current !== folderId) return;
+      const normalized = normalizeCreatePrRollupResult(raw);
+      if (!normalized) {
+        throw new Error('PR Rollup 响应缺少逐仓结果');
+      }
+      const created = normalized.results.filter((row) => row.status === 'created').length;
+      const existing = normalized.results.filter((row) => row.status === 'existing').length;
+      const skipped = normalized.results.filter((row) => row.status === 'skipped').length;
+      setPrRollup(normalized.rollup);
+      setPrOutcome({ results: normalized.results, partial: false });
+      setPrConfirmOpen(false);
+      setPrNotice(`PR Rollup 完成：新建 ${created}，已有 ${existing}，跳过 ${skipped}`);
+    } catch (err) {
+      if (!openRef.current || selectedFolderIdRef.current !== folderId) return;
+      const results = extractPrRollupResults(err);
+      if (results.length) setPrOutcome({ results, partial: true });
+      const payload = extractErrorPayload(err);
+      const nextRollup = payload ? normalizeMultiRepoPrRollup(payload.rollup) : null;
+      if (nextRollup) setPrRollup(nextRollup);
+      setPrConfirmOpen(false);
+      setPrCreateError(multiRepoErrorText(err));
+    } finally {
+      prCreateBusyRef.current = false;
+      if (openRef.current) setPrCreateBusy(false);
     }
   }
 
@@ -1571,7 +1803,327 @@ export function MultiRepoModal({ open, onClose }: MultiRepoModalProps) {
                     >
                       释放 Task Folder
                     </button>
+                    <button
+                      type="button"
+                      className="ao-multi-button ao-multi-button-secondary"
+                      data-testid="multi-repo-pr-rollup"
+                      disabled={
+                        commitBusy ||
+                        releaseBusy ||
+                        prRollupLoading ||
+                        prCreateBusy ||
+                        !selectedFolder
+                      }
+                      aria-busy={prRollupLoading || undefined}
+                      onClick={() => void handleOpenPrRollup()}
+                    >
+                      {prRollupLoading ? '汇总中…' : '查看 PR Rollup'}
+                    </button>
                   </div>
+
+                  {prRollupPanelOpen || prRollupLoading ? (
+                    <div className="ao-multi-pr-rollup" data-testid="multi-repo-pr-rollup-panel">
+                      <div className="ao-multi-result-head">
+                        <h4>PR Rollup</h4>
+                        <button
+                          type="button"
+                          className="ao-multi-button ao-multi-button-secondary ao-multi-button-small"
+                          data-testid="multi-repo-pr-rollup-refresh"
+                          disabled={prRollupLoading || prCreateBusy}
+                          aria-busy={prRollupLoading || undefined}
+                          onClick={() => void handleRefreshPrRollup()}
+                        >
+                          {prRollupLoading ? '刷新中…' : '刷新汇总'}
+                        </button>
+                      </div>
+
+                      {prRollupError ? (
+                        <div
+                          className="ao-multi-alert"
+                          data-testid="multi-repo-pr-rollup-error"
+                          role="alert"
+                        >
+                          <p>{prRollupError}</p>
+                          <button
+                            type="button"
+                            className="ao-multi-button ao-multi-button-secondary ao-multi-button-small"
+                            data-testid="multi-repo-pr-rollup-retry"
+                            disabled={prRollupLoading}
+                            onClick={() => void handleRefreshPrRollup()}
+                          >
+                            重试
+                          </button>
+                        </div>
+                      ) : null}
+
+                      {prRollupLoading && !prRollup ? (
+                        <div
+                          className="ao-multi-state"
+                          data-testid="multi-repo-pr-rollup-loading"
+                          role="status"
+                          aria-busy="true"
+                        >
+                          正在检查各仓分支、远端与变更统计…
+                        </div>
+                      ) : null}
+
+                      {prRollup ? (
+                        <>
+                          <div
+                            className="ao-multi-pr-summary"
+                            data-testid="multi-repo-pr-rollup-summary"
+                          >
+                            <span className="ao-multi-badge is-success">
+                              可创建 {prRollup.summary.createable}
+                            </span>
+                            <span className="ao-multi-badge is-success">
+                              已有 PR {prRollup.summary.existing}
+                            </span>
+                            <span className="ao-multi-badge is-warning">
+                              暂不可创建 {prRollup.summary.blocked}
+                            </span>
+                            <span className="ao-multi-badge is-muted">
+                              未提交 {prRollup.summary.dirty}
+                            </span>
+                            <span className="ao-multi-badge is-muted">
+                              提交 {prRollup.summary.commits}
+                            </span>
+                          </div>
+                          {prRollup.lastRollup && !prOutcome ? (
+                            <p className="ao-multi-pr-meta" data-testid="multi-repo-pr-last-rollup">
+                              最近记录：
+                              {formatTime(
+                                prRollup.lastRollup.completedAt || prRollup.lastRollup.createdAt
+                              ) || '—'}
+                              {' · '}
+                              {rollupLastRecordSummary(prRollup.lastRollup.results)}
+                            </p>
+                          ) : null}
+
+                          <div className="ao-multi-pr-members">
+                            {prRollup.members.map((member) => {
+                              const link = safePrUrl(member.prUrl);
+                              const commitCount = member.commits.length;
+                              const reason = member.createable
+                                ? '满足创建条件，确认后将调用 gh pr create'
+                                : rollupReasonLabel(member.reason);
+                              return (
+                                <article
+                                  key={member.name}
+                                  className="ao-multi-pr-member"
+                                  data-testid="multi-repo-pr-rollup-member"
+                                  data-member-name={member.name}
+                                >
+                                  <div className="ao-multi-inspect-member-head">
+                                    <strong className="ao-multi-inspect-member-name">
+                                      {member.name}
+                                    </strong>
+                                    <span className="ao-multi-badge">
+                                      {member.kind === 'git' ? 'Git' : '目录'}
+                                    </span>
+                                    <span
+                                      className={`ao-multi-badge ${prStateTone(member.prState)}`}
+                                    >
+                                      {prStateLabel(member.prState)}
+                                    </span>
+                                    {member.head ? (
+                                      <code
+                                        className="ao-multi-head"
+                                        title={`HEAD ${member.headSha}`}
+                                      >
+                                        {member.head}
+                                      </code>
+                                    ) : null}
+                                  </div>
+                                  {member.kind === 'git' ? (
+                                    <>
+                                      <p className="ao-multi-pr-meta">
+                                        分支：{member.branch || '—'} · 领先 {member.ahead} 个提交
+                                        {commitCount
+                                          ? ` · 显示 ${commitCount} 条提交`
+                                          : ' · 无新提交'}
+                                      </p>
+                                      <p className="ao-multi-pr-meta">
+                                        变更：{member.changes.files} 个文件，+
+                                        {member.changes.additions} / -{member.changes.deletions}
+                                        {member.changes.binary > 0
+                                          ? ` · 二进制 ${member.changes.binary}`
+                                          : ''}
+                                        {' · '}
+                                        {member.remoteStatus === 'present' &&
+                                        !member.remoteMatchesHead
+                                          ? '远端分支与本地 HEAD 不一致'
+                                          : remoteStatusLabel(member.remoteStatus)}
+                                      </p>
+                                      {member.dirtyFiles.length ? (
+                                        <p className="ao-multi-dirty-files">
+                                          未提交：{member.dirtyFiles.join('、')}
+                                        </p>
+                                      ) : null}
+                                      {reason ? (
+                                        <p className="ao-multi-pr-reason">{reason}</p>
+                                      ) : null}
+                                    </>
+                                  ) : (
+                                    <p className="ao-multi-pr-reason">{reason}</p>
+                                  )}
+                                  {link ? (
+                                    <a
+                                      className="ao-multi-pr-link"
+                                      data-testid="multi-repo-pr-link"
+                                      href={link}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                    >
+                                      查看 PR
+                                    </a>
+                                  ) : null}
+                                </article>
+                              );
+                            })}
+                          </div>
+
+                          {selectedReleased ? (
+                            <p className="ao-multi-hint">
+                              已释放的 Task Folder 仅展示汇总与历史记录，不能创建新 PR。
+                            </p>
+                          ) : (
+                            <div className="ao-multi-pr-actions">
+                              <button
+                                type="button"
+                                className="ao-multi-button ao-multi-button-primary"
+                                data-testid="multi-repo-pr-create"
+                                disabled={
+                                  prRollup.summary.createable <= 0 ||
+                                  prRollupLoading ||
+                                  prCreateBusy
+                                }
+                                aria-busy={prCreateBusy || undefined}
+                                onClick={openPrCreateConfirm}
+                              >
+                                {prCreateBusy
+                                  ? '创建中…'
+                                  : `创建 PR（${prRollup.summary.createable}）`}
+                              </button>
+                              {prRollup.summary.createable <= 0 ? (
+                                <span className="ao-multi-hint">
+                                  当前没有可创建的仓库；可处理未提交改动或先推送分支。
+                                </span>
+                              ) : null}
+                            </div>
+                          )}
+                        </>
+                      ) : null}
+
+                      {prNotice ? (
+                        <div
+                          className="ao-multi-notice"
+                          data-testid="multi-repo-pr-notice"
+                          role="status"
+                        >
+                          {prNotice}
+                        </div>
+                      ) : null}
+
+                      {prCreateError ? (
+                        <div
+                          className="ao-multi-alert"
+                          data-testid="multi-repo-pr-create-error"
+                          role="alert"
+                        >
+                          {prCreateError}
+                        </div>
+                      ) : null}
+
+                      {prConfirmOpen && prRollup && !selectedReleased ? (
+                        <div className="ao-multi-confirm" data-testid="multi-repo-pr-confirm-panel">
+                          <h4>确认创建多仓 PR</h4>
+                          <p>
+                            将对 {prRollup.summary.createable} 个满足条件的 Git 仓库调用{' '}
+                            <code>gh pr create</code>。不会自动 push、merge 或改写 Git
+                            历史；分支必须已在远端，仓库 hooks 不会被执行。
+                          </p>
+                          <div className="ao-multi-actions">
+                            <button
+                              type="button"
+                              className="ao-multi-button ao-multi-button-primary"
+                              data-testid="multi-repo-pr-confirm"
+                              disabled={prCreateBusy}
+                              aria-busy={prCreateBusy || undefined}
+                              onClick={() => void handleCreatePrRollup()}
+                            >
+                              {prCreateBusy ? '创建中…' : '确认创建 PR'}
+                            </button>
+                            <button
+                              type="button"
+                              className="ao-multi-button ao-multi-button-secondary"
+                              data-testid="multi-repo-pr-cancel"
+                              disabled={prCreateBusy}
+                              onClick={closePrCreateConfirm}
+                            >
+                              取消
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {prOutcome ? (
+                        <div
+                          className="ao-multi-result"
+                          data-testid="multi-repo-pr-results"
+                          role="status"
+                        >
+                          <div className="ao-multi-result-head">
+                            <h4>{prOutcome.partial ? '部分创建结果' : 'PR 创建结果'}</h4>
+                            {prOutcome.partial ? (
+                              <span className="ao-multi-badge is-warning">部分失败</span>
+                            ) : null}
+                          </div>
+                          {prOutcome.partial ? (
+                            <p className="ao-multi-inline-error">
+                              已成功或已存在的 PR 不会重复创建；请处理失败仓库后重试。
+                            </p>
+                          ) : null}
+                          {prOutcome.results.length ? (
+                            <ul className="ao-multi-result-list">
+                              {prOutcome.results.map((result, index) => {
+                                const link = safePrUrl(result.prUrl);
+                                return (
+                                  <li
+                                    key={`${result.name}-${index}`}
+                                    data-member-name={result.name}
+                                    data-status={result.status}
+                                  >
+                                    <strong>{result.name}</strong>
+                                    <span>{rollupResultLabel(result.status)}</span>
+                                    {result.reason ? (
+                                      <span>{rollupReasonLabel(result.reason)}</span>
+                                    ) : null}
+                                    {result.error ? (
+                                      <span className="ao-multi-inline-error">{result.error}</span>
+                                    ) : null}
+                                    {link ? (
+                                      <a
+                                        className="ao-multi-pr-link"
+                                        data-testid="multi-repo-pr-link"
+                                        href={link}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                      >
+                                        查看 PR
+                                      </a>
+                                    ) : null}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          ) : (
+                            <p className="ao-multi-hint">没有返回逐仓 PR 结果。</p>
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
 
                   {commitPanelOpen && !selectedReleased ? (
                     <div className="ao-multi-confirm" data-testid="multi-repo-commit-panel">

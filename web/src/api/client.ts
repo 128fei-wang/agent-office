@@ -5,6 +5,8 @@ import type {
   CommitResult,
   CommitTaskFolderBody,
   CreateWorkflowBody,
+  CreateMultiRepoPrRollupBody,
+  CreateMultiRepoPrRollupResult,
   CreateMultiRepoProjectBody,
   CreateMultiRepoTaskFolderBody,
   CreatePrWatchBody,
@@ -23,6 +25,7 @@ import type {
   MessagePriority,
   MultiRepoProjectResponse,
   MultiRepoProjectsResponse,
+  MultiRepoPrRollupResponse,
   ProviderInfo,
   PrWatchCheckResult,
   PrWatchCreateResponse,
@@ -597,5 +600,15 @@ export const api = {
         body,
         timeoutMs: 15000
       }
+    ),
+  getMultiRepoPrRollup: (id: string) =>
+    request<MultiRepoPrRollupResponse>(
+      `/multi-repo/task-folders/${encodeURIComponent(id)}/pr-rollup`,
+      { timeoutMs: 60000 }
+    ),
+  createMultiRepoPrRollup: (id: string, body: CreateMultiRepoPrRollupBody) =>
+    request<CreateMultiRepoPrRollupResult>(
+      `/multi-repo/task-folders/${encodeURIComponent(id)}/pr-rollup`,
+      { method: 'POST', body, timeoutMs: 180000 }
     )
 };
