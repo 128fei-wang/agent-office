@@ -1607,7 +1607,7 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     await page.getByTestId('live-activity-toggle').click();
     const panel = page.getByTestId('live-activity-panel');
     await panel.waitFor({ state: 'visible', timeout: 5000 });
-    assert.match((await panel.textContent()) || '', /真实事件 · 实时更新/);
+    assert.match((await panel.textContent()) || '', /共 \d+ 条 · 实时更新/);
     await page.getByTestId('live-activity-toggle').click();
     await panel.waitFor({ state: 'hidden', timeout: 5000 });
   });
