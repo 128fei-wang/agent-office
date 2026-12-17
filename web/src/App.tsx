@@ -103,6 +103,11 @@ const LazyTimelinePanel = lazy(() =>
     default: module.TimelinePanel
   }))
 );
+const LazyEcosystemPanel = lazy(() =>
+  import('./components/ecosystem/EcosystemPanel').then((module) => ({
+    default: module.EcosystemPanel
+  }))
+);
 
 function normalizeRunStatus(value: unknown): string {
   return String(value ?? '')
@@ -187,6 +192,7 @@ export default function App() {
   const [workbenchCodeRunId, setWorkbenchCodeRunId] = useState('');
   const [issuesOpen, setIssuesOpen] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);
+  const [ecosystemOpen, setEcosystemOpen] = useState(false);
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState('');
   const [healthReport, setHealthReport] = useState<HealthReport | null>(null);
@@ -232,6 +238,7 @@ export default function App() {
     workbenchOpen ||
     issuesOpen ||
     timelineOpen ||
+    ecosystemOpen ||
     multiRepoOpen ||
     hasOpenPollingModal({
       newRunOpen,
@@ -570,6 +577,13 @@ export default function App() {
       run: () => setTimelineOpen(true)
     },
     {
+      id: 'ecosystem',
+      label: '生态中心',
+      keywords: ['ecosystem', 'automation', 'mcp', 'skills', 'agent', '自动化', '扩展'],
+      group: '操作',
+      run: () => setEcosystemOpen(true)
+    },
+    {
       id: 'github-issues',
       label: 'GitHub Issues',
       keywords: ['github', 'issue', 'issues', 'integration', '生态'],
@@ -686,6 +700,7 @@ export default function App() {
           onOpenHealth={openHealth}
           onOpenWorkflows={() => setWorkflowsOpen(true)}
           onOpenTimeline={() => setTimelineOpen(true)}
+          onOpenEcosystem={() => setEcosystemOpen(true)}
           onOpenIssues={() => setIssuesOpen(true)}
           onOpenMultiRepo={() => setMultiRepoOpen(true)}
           onOpenWorkbench={() => openWorkbench()}
@@ -883,6 +898,9 @@ export default function App() {
           runId={selectedRun?.id || ''}
           onClose={() => setTimelineOpen(false)}
         />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={ecosystemOpen}>
+        <LazyEcosystemPanel open workspaces={workspaces} onClose={() => setEcosystemOpen(false)} />
       </LazyModalBoundary>
     </div>
   );

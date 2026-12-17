@@ -46,7 +46,8 @@ GET    /automations/runs?automationId=&limit=
 
 - 动作只允许 `start_workflow` 与 `create_run`（服务端构造安全请求体），不接受任意 shell 命令或 `agentCmd` 注入。
 - `create_run` 仅创建 board Run，不自动建任务/派发 Worker。
-- 尚未接入：PR 看护/检查失败事件作为自动化触发器、Slack/Linear/GitHub Bot 连接器、Markdown 记忆（SOUL/MEMORY）注入、Web 工作台内的自动化管理面板（当前使用 API）。
+- 工作台内管理面板已提供：Header「更多操作 → 生态中心…」的「自动化」分区（见 `docs/ECOSYSTEM.md`）。
+- 尚未接入：PR 看护/检查失败事件作为自动化触发器、Slack/Linear/GitHub Bot 连接器、Markdown 记忆（SOUL/MEMORY）注入。
 - 并发与执行是单 bridge 进程内同步调用，不是跨主机分布式队列；webhook 重复投递无 key 时会重复执行。
 
 ## 测试

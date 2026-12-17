@@ -1373,3 +1373,194 @@ export interface ImportTimelineBody {
   sessionId?: string;
   fileName?: string;
 }
+
+export interface AutomationTrigger {
+  type: 'interval' | 'webhook' | string;
+  everySeconds?: number;
+  webhookConfigured?: boolean;
+  webhookPath?: string;
+  [key: string]: unknown;
+}
+
+export interface AutomationAction {
+  type: 'start_workflow' | 'create_run' | string;
+  workflowId?: string;
+  workspaceId?: string;
+  baseBranch?: string;
+  objective?: string;
+  payload?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface Automation {
+  id: string;
+  name: string;
+  description?: string;
+  enabled: boolean;
+  trigger: AutomationTrigger;
+  action: AutomationAction;
+  createdAt?: string;
+  updatedAt?: string;
+  lastTriggeredAt?: string;
+  triggerCount?: number;
+  [key: string]: unknown;
+}
+
+export interface AutomationRun {
+  id: string;
+  automationId: string;
+  automationName?: string;
+  trigger?: string;
+  status?: string;
+  actionType?: string;
+  result?: unknown;
+  error?: string;
+  createdAt?: string;
+  finishedAt?: string;
+  [key: string]: unknown;
+}
+
+export interface AutomationsResponse {
+  automations: Automation[];
+  count?: number;
+}
+
+export interface AutomationResponse {
+  automation: Automation;
+  webhookUrl?: string;
+}
+
+export interface AutomationRunsResponse {
+  runs: AutomationRun[];
+  total?: number;
+}
+
+export interface DeleteAutomationResponse {
+  ok?: boolean;
+  removed?: boolean;
+}
+
+export interface BuiltinSkill {
+  id: string;
+  name: string;
+  version?: string;
+  description?: string;
+  installed?: boolean;
+}
+
+export interface InstalledSkill {
+  id: string;
+  name?: string;
+  description?: string;
+  source?: string;
+  [key: string]: unknown;
+}
+
+export interface PluginInfo {
+  name: string;
+  version?: string;
+  marketplace?: string;
+  enabled?: boolean;
+  [key: string]: unknown;
+}
+
+export interface McpServer {
+  id: string;
+  name: string;
+  description?: string;
+  scope?: string;
+  workspaceId?: string;
+  transport?: string;
+  url?: string;
+  command?: string;
+  args?: string[];
+  headers?: Record<string, string>;
+  env?: Record<string, string>;
+  hasSecrets?: boolean;
+  enabled?: boolean;
+  effective?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+  [key: string]: unknown;
+}
+
+export interface ExtensionCatalogResponse {
+  builtinSkills: BuiltinSkill[];
+  installedSkills: InstalledSkill[];
+  skillsDir?: string;
+  mcpServers: McpServer[];
+  plugins?: PluginInfo[];
+  [key: string]: unknown;
+}
+
+export interface McpServersResponse {
+  workspaceId?: string;
+  servers: McpServer[];
+  count?: number;
+}
+
+export interface McpServerResponse {
+  server: McpServer;
+}
+
+export interface SkillInstallResponse {
+  ok?: boolean;
+  skill?: BuiltinSkill;
+}
+
+export interface AgentAdapterInfo {
+  structured?: boolean;
+  streamFormat?: string;
+  resume?: boolean;
+  fallback?: string;
+  terminalFallback?: boolean;
+  [key: string]: unknown;
+}
+
+export interface AgentCatalogEntry {
+  id: string;
+  name: string;
+  bin?: string;
+  found?: boolean;
+  executable?: boolean;
+  version?: string;
+  versionOk?: boolean;
+  available?: boolean;
+  reason?: string;
+  supportsModel?: boolean;
+  supportsEffort?: boolean;
+  supportedEfforts?: string[];
+  capabilities?: Record<string, unknown>;
+  adapter?: AgentAdapterInfo;
+  [key: string]: unknown;
+}
+
+export interface AgentCatalogResponse {
+  ok?: boolean;
+  agents: AgentCatalogEntry[];
+  knownCount?: number;
+  availableCount?: number;
+  generatedAt?: string;
+}
+
+export interface CreateAutomationBody {
+  name: string;
+  description?: string;
+  enabled?: boolean;
+  trigger: AutomationTrigger;
+  action: AutomationAction;
+}
+
+export interface CreateMcpServerBody {
+  name: string;
+  description?: string;
+  scope?: 'global' | 'workspace';
+  workspaceId?: string;
+  transport?: 'http' | 'stdio';
+  url?: string;
+  command?: string;
+  args?: string[];
+  headers?: Record<string, string>;
+  env?: Record<string, string>;
+  enabled?: boolean;
+}
