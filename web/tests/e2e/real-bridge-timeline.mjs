@@ -180,7 +180,7 @@ async function main() {
     const objectiveNode = page.getByTestId('timeline-node-run-objective');
     await waitForVisibleText(objectiveNode, '当前运行时间线节点');
     assert.match(await objectiveNode.innerText(), new RegExp(objective.slice(0, 8)));
-    assert.match(await page.getByTestId('timeline-summary').innerText(), /消息 1/);
+    assert.match(await page.getByTestId('timeline-summary').innerText(), /事件\s*1/);
     assert.ok(
       observed.some(
         (entry) =>
@@ -192,17 +192,37 @@ async function main() {
     );
 
     globalThis.console.log('切换到 broker 会话并验证回复连线/时长');
-    await page.getByTestId('timeline-source-select').selectOption('sess-broker-e2e');
+    await page.getByTestId('timeline-source-sess-broker-e2e').click();
     const brokerNode = page.getByTestId('timeline-node-msg-1');
     await waitForVisibleText(brokerNode, 'broker 会话节点');
-    assert.match(await brokerNode.innerText(), /已回复，用时 1 分钟/);
-    assert.match(await page.getByTestId('timeline-summary').innerText(), /已回复 1/);
+    assert.match(await brokerNode.innerText(), /已回复 · 1 分钟/);
+    assert.match(await page.getByTestId('timeline-summary').innerText(), /已回复\s*1/);
     await page.waitForFunction(
       () => globalThis.document.querySelector('.ao-tl-edge-pill text')?.textContent === '1 分钟',
       null,
       { timeout: 5000 }
     );
-    assert.ok((await page.locator('.ao-tl-edge.is-replied .ao-tl-edge-path').count()) >= 2);
+    assert.ok((await page.locator('.ao-tl-edge.is-replied .ao-tl-edge-path').count()) >= 1);
+    assert.ok((await page.locator('.ao-tl-edge.is-replied .ao-tl-edge-flow').count()) >= 1);
+
+    globalThis.console.log('验证事件详情检查器与对话记录抽屉');
+    await brokerNode.locator('.ao-tl-card').click();
+    const inspector = page.getByTestId('timeline-inspector');
+    await waitForVisibleText(inspector, '事件详情检查器');
+    assert.match(await inspector.innerText(), /时间线 E2E 外发消息/);
+    assert.match(await inspector.innerText(), /已回复，用时 1 分钟/);
+    assert.match(await inspector.innerText(), /msg-1/);
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: path.join(artifactsDir, 'timeline-inspector-1440.png') });
+    await page.getByTestId('timeline-inspector-close').click();
+    await inspector.waitFor({ state: 'hidden', timeout: 5000 });
+    await page.getByTestId('timeline-chat-toggle').click();
+    const chatItem = page.getByTestId('timeline-chat-msg-1');
+    await waitForVisibleText(chatItem, '对话记录条目');
+    await chatItem.click();
+    assert.ok((await brokerNode.getAttribute('class'))?.includes('is-selected'));
+    await page.getByTestId('timeline-chat-toggle').click();
+    await inspector.waitFor({ state: 'hidden', timeout: 5000 });
 
     await page.getByTestId('timeline-filter-failed').click();
     await waitForVisibleText(page.getByTestId('timeline-empty-filter'), '失败筛选空态');
@@ -218,10 +238,10 @@ async function main() {
     await waitForVisibleText(page.getByTestId('timeline-node-u1'), '导入后的首节点', 10_000);
     await waitForVisibleText(page.getByTestId('timeline-notice'), '导入成功提示');
     assert.match(await page.getByTestId('timeline-notice').innerText(), /已导入 3 条节点/);
-    assert.match(await page.getByTestId('timeline-summary').innerText(), /login\.jsonl/);
+    assert.match(await panel.innerText(), /login\.jsonl/);
     assert.equal(
-      await page.getByTestId('timeline-source-select').inputValue(),
-      'sess-timeline-e2e'
+      await page.getByTestId('timeline-source-sess-timeline-e2e').getAttribute('aria-pressed'),
+      'true'
     );
     assert.ok(
       await page
@@ -238,14 +258,15 @@ async function main() {
     );
     const storedMode = fs.statSync(path.join(stateDir, 'timeline.json')).mode & 0o777;
     assert.equal(storedMode, 0o600, 'timeline.json 权限不是 0600');
+    await page.waitForTimeout(700);
     await page.screenshot({ path: path.join(artifactsDir, 'timeline-imported-1440.png') });
 
     globalThis.console.log('验证示例与切回当前运行');
     await page.getByTestId('timeline-demo').click();
     await waitForVisibleText(page.getByTestId('timeline-node-n1'), '示例数据节点');
-    assert.match(await page.getByTestId('timeline-node-n4').innerText(), /已回复，用时 6 分钟/);
+    assert.match(await page.getByTestId('timeline-node-n4').innerText(), /已回复 · 6 分钟/);
     assert.match(await page.getByTestId('timeline-node-n6').innerText(), /没有送达/);
-    await page.getByTestId('timeline-source-select').selectOption('__run__');
+    await page.getByTestId('timeline-source-__run__').click();
     await waitForVisibleText(objectiveNode, '切回当前运行时间线');
     assert.ok(
       observed.some(
@@ -277,7 +298,13 @@ async function main() {
       layout.dialogLeft >= -1 && layout.dialogRight <= layout.innerWidth + 1,
       `390px 时间线弹窗超出视口：${JSON.stringify(layout)}`
     );
-    assert.equal(await page.locator('.ao-tl-chat').isVisible(), false, '390px 应隐藏原始对话侧栏');
+    assert.equal(
+      await page.locator('.ao-tl-source').first().isVisible(),
+      true,
+      '390px 应显示横向回放源'
+    );
+    assert.equal(await page.locator('.ao-tl-rail-tip').isVisible(), false, '390px 应隐藏侧栏提示');
+    await page.waitForTimeout(700);
     await page.screenshot({ path: path.join(artifactsDir, 'timeline-390.png') });
 
     await page.getByTestId('timeline-close').click();
@@ -287,7 +314,9 @@ async function main() {
 
     globalThis.console.log('真实 bridge 协作时间线 E2E 通过：');
     globalThis.console.log('  - Header 更多菜单入口、当前运行 GET /timeline/runs/<runId> 时间线');
-    globalThis.console.log('  - broker 回执状态机（已回复 1 分钟、SVG 连线与时长标签、筛选）');
+    globalThis.console.log(
+      '  - broker 回执状态机（已回复 1 分钟、SVG 流动连线、时长胶囊、详情检查器与对话抽屉）'
+    );
     globalThis.console.log('  - UI 导入 JSONL 持久化 0600 timeline.json、工具动作与示例切换');
     globalThis.console.log('  - 390px 无横向溢出、侧栏隐藏、关闭与零控制台/页面错误');
     globalThis.console.log(`截图目录：${artifactsDir}`);
