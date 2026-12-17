@@ -655,7 +655,7 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
 
         <div className="ao-tl-summary" data-testid="timeline-summary" aria-live="polite">
           <span className="ao-tl-summary-title">
-            {timeline.session?.title || '未选择会话'}
+            <span className="ao-tl-summary-name">{timeline.session?.title || '未选择会话'}</span>
             {timeline.session?.project ? <small>{timeline.session.project}</small> : null}
           </span>
           <span className="ao-tl-summary-chips">
