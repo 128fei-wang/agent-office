@@ -22,6 +22,8 @@
 | `setupCommand` | `setupCommand` | `setup` 或 `setupCommand` | `setup` 与 `setupCommand` 在同一个文件中不能同时出现 |
 | `setupMode` | `setupMode` 或现有别名 `setup` | `setupMode` | 合法值：`run`、`inherit`、`skip`；`reuse` 不是当前合法值 |
 | `baseBranch` | `baseBranch` 或 `base_branch` | `baseBranch` | 显式值始终优先；配置默认只用于新建、非 folder、非复用既有 worktree 的 run |
+| `runCommand` | `runCommand` | `runCommand` | 仅解析、校验并暴露在 Code Workspace run 中，不执行 shell |
+| `savePolicy` | `savePolicy` | `savePolicy` | 合法值：`manual`、`on_accept`、`never`；默认 `manual`，当前仅暴露，不触发自动保存或合入 |
 | `testCommand` | `testCommand` | `testCommand` | |
 | `readinessCommand` | `readinessCommand` 或 `readyCommand` | `readinessCommand` | |
 | `readinessTimeout` | `readinessTimeout` 或 `readyTimeout` | `readinessTimeout` | 0.1–600 秒 |
@@ -84,6 +86,8 @@
 | `setup` / `setupCommand` | 字符串或字符串列表 | 两者互为别名但不能并存；单行字符串原样交给现有 `/bin/sh -c`；列表合并为换行脚本；`|` 块和包含换行的脚本前置 `set -e`，使简单多命令序列在第一个失败处停止 |
 | `setupMode` | 字符串 | `run`、`inherit`、`skip`；`skip` 不执行 setup；`inherit` 在当前 `code_workspace.py` 的新建 worktree 路径中按非 skip 处理，继承语义由上层 orchestration 使用 |
 | `baseBranch` | 字符串 | 与 `code_workspace._safe_branch_name` 相同的安全字符和 Git 分支规则，最大 200 字符；仅在未显式提供且非 folder/复用既有 worktree 时应用 |
+| `runCommand` | 字符串 | 最大 4000 字符，拒绝 NUL；只作为声明式运行命令暴露给 `CodeWorkspaceStore` 的 run 结果，不自动交给 shell，也不替代 `agentCmd` |
+| `savePolicy` | 字符串 | `manual`、`on_accept`、`never` 三选一，大小写归一化为小写；默认 `manual`。当前只解析并暴露在 run 上，不自动提交、合入或改变现有审批/提交门 |
 | `testCommand` | 字符串 | 最大 600 字符 |
 | `readinessCommand` | 字符串 | 最大 4000 字符 |
 | `readinessTimeout` | 数字 | 0.1–600 秒；拒绝字符串和布尔值；归一化到 3 位小数 |
@@ -223,6 +227,8 @@ setup:
   - npm run build
 setupMode: run
 baseBranch: main
+runCommand: npm run dev
+savePolicy: on_accept
 testCommand: npm test
 readinessCommand: curl -fsS http://127.0.0.1:3000/health
 readinessTimeout: 15
@@ -246,13 +252,16 @@ shared/
 
 1. 请求 `body` 未提供 `setupCommand` 时，使用 `orca.yaml` 的两条 setup 命令；若提供 `body.setupCommand`，它完全覆盖配置。
 2. 请求未提供 `expectedPaths`/`allowedPaths` 时，runner 收到 `--expected-paths '["src","tests"]'`；显式提供时以 body 为准。
-3. 新建 worktree 后先复制 `shared/` 下被忽略的普通文件和 `.env.local`，再执行 setup。
-4. reuse 既有 worktree 或 folder 项目不执行文件复制；`orca.yaml` 的 setup/test/readiness 默认值仍可用于新 run。
+3. 请求未提供 `runCommand`/`savePolicy` 时，run 记录继承 `npm run dev` 与 `on_accept`；它们只供调用方读取，不会执行 `runCommand` 或自动保存/合入。
+4. 新建 worktree 后先复制 `shared/` 下被忽略的普通文件和 `.env.local`，再执行 setup。
+5. reuse 既有 worktree 或 folder 项目不执行文件复制；`orca.yaml` 的 setup/test/readiness 与声明式策略默认值仍可用于新 run。
 
 ## 当前限制
 
 - 不支持任意 YAML 特性（嵌套映射、flow mapping、锚点/别名、标签、多文档）；不支持 PyYAML。
-- 不支持多仓 Task Folder 的跨仓配置与同步复制；当前按单仓库根目录处理。
+- 不支持多仓 Task Folder 的跨仓配置聚合与同步复制：每个成员仓自己的 `orca.yaml` 不会被合并或复制到 Task Folder 根目录；Code Workspace 只读取当前工作区根目录的 `orca.yaml`（Task Folder 模式下即 Task Folder 根），不会递归读取成员仓或子目录中的配置。
+- `runCommand` 与 `savePolicy` 只做安全解析、校验和 run 字段暴露；不执行 `runCommand`，不自动 commit/merge/accept，也不替换现有显式审批与保存门。
+- folder 项目忽略 `baseBranch` 的新建 worktree 语义，不执行 `.worktreeinclude` 复制；`setup/test/readiness` 与声明式字段仍按根配置暴露。
 - `reuse` 已有 worktree、folder 项目不复制 `.worktreeinclude`；worktree 内部的子目录不作为源根。
 - 不做 CLI/UI 配置管理，不在编辑器中生成或修改 `orca.yaml`。
 - `concurrency` 仅在配置层校验；并发调度仍由 orchestration 负责。

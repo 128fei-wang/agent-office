@@ -4,14 +4,20 @@ import type { WorkflowAsk, WorkflowDefinition, WorkflowRun } from '../../api/typ
 import { formatTime } from '../../utils/format';
 import { Modal } from '../modal/Modal';
 import {
+  appendWorkflowStepTemplate,
   answerFromWorkflowForm,
+  BRANCH_WORKFLOW_STEPS_TEMPLATE,
   createWorkflowIdempotencyKey,
   DEFAULT_WORKFLOW_STEPS_JSON,
   formatWorkflowSchedule,
   isTerminalWorkflowStatus,
   mergeWorkflowRun,
+  PARALLEL_WORKFLOW_STEPS_TEMPLATE,
+  PR_TRIGGER_TEMPLATE,
   parseWorkflowCreateForm,
+  summarizePrTrigger,
   summarizeWorkflowSteps,
+  workflowDefinitionToForm,
   workflowErrorText,
   workflowStatusLabel,
   workflowStatusTone,
@@ -38,7 +44,8 @@ const EMPTY_FORM: WorkflowFormValues = {
   everySeconds: '',
   timeoutSeconds: '',
   maxConcurrency: '1',
-  stepsJson: DEFAULT_WORKFLOW_STEPS_JSON
+  stepsJson: DEFAULT_WORKFLOW_STEPS_JSON,
+  prTriggerJson: ''
 };
 
 const EMPTY_ASK_DRAFT: AskDraft = {
@@ -57,10 +64,24 @@ function removeKey<T>(record: Record<string, T>, key: string): Record<string, T>
 function runProgressText(run: WorkflowRun): string {
   const steps = Array.isArray(run.stepStates) ? run.stepStates : [];
   if (!steps.length) return '';
-  const done = steps.filter((step) => step.status === 'succeeded').length;
-  const failed = steps.filter((step) => step.status === 'failed').length;
+  const leafSteps: Array<{ status?: string }> = [];
+  const visit = (rows: Array<{ status?: string; children?: unknown }>) => {
+    for (const row of rows) {
+      const children = Array.isArray(row.children)
+        ? (row.children as Array<{ status?: string; children?: unknown }>)
+        : [];
+      if (children.length) visit(children);
+      else leafSteps.push(row);
+    }
+  };
+  visit(steps);
+  const total = leafSteps.length || steps.length;
+  const done = leafSteps.filter((step) => step.status === 'succeeded').length;
+  const failed = leafSteps.filter((step) => step.status === 'failed').length;
+  const skipped = leafSteps.filter((step) => step.status === 'skipped').length;
   const suffix = failed ? ` · 失败 ${failed}` : '';
-  return `${done}/${steps.length} 步已完成${suffix}`;
+  const skippedSuffix = skipped ? ` · 跳过 ${skipped}` : '';
+  return `${done}/${total} 步已完成${suffix}${skippedSuffix}`;
 }
 
 export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
@@ -82,10 +103,22 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
   const [notice, setNotice] = useState('');
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [editingId, setEditingId] = useState('');
   const [form, setForm] = useState<WorkflowFormValues>(EMPTY_FORM);
   const [createBusy, setCreateBusy] = useState(false);
   const [createError, setCreateError] = useState('');
   const createBusyRef = useRef(false);
+
+  const [tokenViews, setTokenViews] = useState<Record<string, string>>({});
+  const [tokenBusy, setTokenBusy] = useState<Record<string, boolean>>({});
+  const [tokenErrors, setTokenErrors] = useState<Record<string, string>>({});
+  const [confirmRotateId, setConfirmRotateId] = useState('');
+  const tokenBusyRef = useRef<Set<string>>(new Set());
+
+  const [confirmDeleteId, setConfirmDeleteId] = useState('');
+  const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
+  const [deleteErrors, setDeleteErrors] = useState<Record<string, string>>({});
+  const deletingIdsRef = useRef<Set<string>>(new Set());
 
   const [startingIds, setStartingIds] = useState<Record<string, boolean>>({});
   const [startErrors, setStartErrors] = useState<Record<string, string>>({});
@@ -162,6 +195,14 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
     setLoadError('');
     setNotice('');
     setCreateError('');
+    setEditingId('');
+    setCreateOpen(false);
+    setForm(EMPTY_FORM);
+    setTokenViews({});
+    setTokenErrors({});
+    setConfirmRotateId('');
+    setConfirmDeleteId('');
+    setDeleteErrors({});
     setStartErrors({});
     setCancelErrors({});
     setAskErrors({});
@@ -177,9 +218,31 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
   }, [open, loadAll]);
 
   function openCreateForm(): void {
-    setCreateOpen((current) => !current);
+    if (editingId) {
+      setEditingId('');
+      setForm(EMPTY_FORM);
+    }
+    setCreateOpen((current) => (editingId ? true : !current));
     setCreateError('');
     setNotice('');
+  }
+
+  function openEditForm(definition: WorkflowDefinition): void {
+    setEditingId(definition.id);
+    setForm(workflowDefinitionToForm(definition));
+    setCreateOpen(true);
+    setCreateError('');
+    setNotice('');
+    setConfirmDeleteId('');
+    setConfirmRotateId('');
+  }
+
+  function closeForm(): void {
+    if (createBusyRef.current) return;
+    setEditingId('');
+    setForm(EMPTY_FORM);
+    setCreateOpen(false);
+    setCreateError('');
   }
 
   function updateForm<K extends keyof WorkflowFormValues>(
@@ -190,10 +253,10 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
     if (createError) setCreateError('');
   }
 
-  async function handleCreate(event: FormEvent<HTMLFormElement>): Promise<void> {
+  async function handleSaveDefinition(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (createBusyRef.current) return;
-    const parsed = parseWorkflowCreateForm(form);
+    const parsed = parseWorkflowCreateForm(form, editingId ? 'edit' : 'create');
     if (!parsed.ok) {
       setCreateError(parsed.error);
       return;
@@ -203,22 +266,118 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
     setCreateError('');
     setNotice('');
     try {
-      const response = await api.createWorkflow(parsed.body);
+      const response = editingId
+        ? await api.updateWorkflow(editingId, parsed.body)
+        : await api.createWorkflow(parsed.body);
       if (!mountedRef.current || !openRef.current) return;
       supersedePendingLoad();
-      setDefinitions((current) => [
-        response.workflow,
-        ...current.filter((item) => item.id !== response.workflow.id)
-      ]);
+      setDefinitions((current) =>
+        editingId
+          ? current.map((item) => (item.id === response.workflow.id ? response.workflow : item))
+          : [response.workflow, ...current.filter((item) => item.id !== response.workflow.id)]
+      );
       setForm(EMPTY_FORM);
+      setEditingId('');
       setCreateOpen(false);
-      setNotice(`已创建工作流「${response.workflow.name}」`);
+      setNotice(
+        editingId
+          ? `已更新工作流「${response.workflow.name}」`
+          : `已创建工作流「${response.workflow.name}」`
+      );
     } catch (err) {
       if (!mountedRef.current || !openRef.current) return;
       setCreateError(workflowErrorText(err));
     } finally {
       createBusyRef.current = false;
       if (mountedRef.current) setCreateBusy(false);
+    }
+  }
+
+  async function handleToggleToken(definition: WorkflowDefinition): Promise<void> {
+    if (tokenViews[definition.id]) {
+      setTokenViews((current) => removeKey(current, definition.id));
+      return;
+    }
+    if (tokenBusyRef.current.has(definition.id)) return;
+    tokenBusyRef.current.add(definition.id);
+    setTokenBusy((current) => ({ ...current, [definition.id]: true }));
+    setTokenErrors((current) => removeKey(current, definition.id));
+    setNotice('');
+    try {
+      const response = await api.getWorkflowWebhookToken(definition.id);
+      if (!mountedRef.current || !openRef.current) return;
+      setTokenViews((current) => ({
+        ...current,
+        [definition.id]: response.webhook.token
+      }));
+    } catch (err) {
+      if (!mountedRef.current || !openRef.current) return;
+      setTokenErrors((current) => ({
+        ...current,
+        [definition.id]: workflowErrorText(err)
+      }));
+    } finally {
+      tokenBusyRef.current.delete(definition.id);
+      if (mountedRef.current) {
+        setTokenBusy((current) => removeKey(current, definition.id));
+      }
+    }
+  }
+
+  async function handleRotateToken(definition: WorkflowDefinition): Promise<void> {
+    if (tokenBusyRef.current.has(definition.id)) return;
+    tokenBusyRef.current.add(definition.id);
+    setTokenBusy((current) => ({ ...current, [definition.id]: true }));
+    setTokenErrors((current) => removeKey(current, definition.id));
+    setNotice('');
+    try {
+      const response = await api.rotateWorkflowWebhookToken(definition.id);
+      if (!mountedRef.current || !openRef.current) return;
+      setTokenViews((current) => ({
+        ...current,
+        [definition.id]: response.webhook.token
+      }));
+      setConfirmRotateId('');
+      setNotice(`已轮换「${definition.name}」的 Webhook Token，旧 Token 已失效`);
+    } catch (err) {
+      if (!mountedRef.current || !openRef.current) return;
+      setTokenErrors((current) => ({
+        ...current,
+        [definition.id]: workflowErrorText(err)
+      }));
+    } finally {
+      tokenBusyRef.current.delete(definition.id);
+      if (mountedRef.current) {
+        setTokenBusy((current) => removeKey(current, definition.id));
+      }
+    }
+  }
+
+  async function handleDelete(definition: WorkflowDefinition): Promise<void> {
+    if (deletingIdsRef.current.has(definition.id)) return;
+    deletingIdsRef.current.add(definition.id);
+    setDeletingIds((current) => ({ ...current, [definition.id]: true }));
+    setDeleteErrors((current) => removeKey(current, definition.id));
+    setNotice('');
+    try {
+      await api.deleteWorkflow(definition.id);
+      if (!mountedRef.current || !openRef.current) return;
+      supersedePendingLoad();
+      setDefinitions((current) => current.filter((item) => item.id !== definition.id));
+      setTokenViews((current) => removeKey(current, definition.id));
+      setConfirmDeleteId('');
+      setNotice(`已删除工作流「${definition.name}」`);
+    } catch (err) {
+      if (!mountedRef.current || !openRef.current) return;
+      setDeleteErrors((current) => ({
+        ...current,
+        [definition.id]: workflowErrorText(err)
+      }));
+    } finally {
+      deletingIdsRef.current.delete(definition.id);
+      if (mountedRef.current) {
+        setDeletingIds((current) => removeKey(current, definition.id));
+      }
     }
   }
 
@@ -443,11 +602,11 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
               className="ao-workflows-create"
               data-testid="workflow-create-form"
               onSubmit={(event) => {
-                void handleCreate(event);
+                void handleSaveDefinition(event);
               }}
             >
               <div className="ao-workflows-section-head">
-                <h3>新建工作流</h3>
+                <h3>{editingId ? '编辑工作流' : '新建工作流'}</h3>
               </div>
               <div className="ao-workflows-field">
                 <label htmlFor={`${formId}-name`}>名称</label>
@@ -522,7 +681,52 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                 </div>
               </div>
               <div className="ao-workflows-field">
-                <label htmlFor={`${formId}-steps`}>步骤 JSON</label>
+                <div className="ao-workflows-field-head">
+                  <label htmlFor={`${formId}-steps`}>步骤 JSON</label>
+                  <div className="ao-workflows-template-actions">
+                    <button
+                      type="button"
+                      className="ao-workflows-button is-compact"
+                      data-testid="workflow-insert-branch"
+                      disabled={createBusy}
+                      onClick={() => updateForm('stepsJson', BRANCH_WORKFLOW_STEPS_TEMPLATE)}
+                    >
+                      分支模板
+                    </button>
+                    <button
+                      type="button"
+                      className="ao-workflows-button is-compact"
+                      data-testid="workflow-insert-parallel"
+                      disabled={createBusy}
+                      onClick={() => updateForm('stepsJson', PARALLEL_WORKFLOW_STEPS_TEMPLATE)}
+                    >
+                      并行模板
+                    </button>
+                    <button
+                      type="button"
+                      className="ao-workflows-button is-compact"
+                      data-testid="workflow-append-step"
+                      disabled={createBusy}
+                      onClick={() =>
+                        updateForm(
+                          'stepsJson',
+                          appendWorkflowStepTemplate(
+                            form.stepsJson,
+                            JSON.stringify([
+                              {
+                                id: `step-${Date.now()}`,
+                                type: 'code',
+                                argv: ['python3', '-c', "print('step')"]
+                              }
+                            ])
+                          )
+                        )
+                      }
+                    >
+                      追加步骤
+                    </button>
+                  </div>
+                </div>
                 <textarea
                   id={`${formId}-steps`}
                   data-testid="workflow-create-steps"
@@ -532,6 +736,31 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                   value={form.stepsJson}
                   disabled={createBusy}
                   onChange={(event) => updateForm('stepsJson', event.target.value)}
+                />
+              </div>
+              <div className="ao-workflows-field">
+                <div className="ao-workflows-field-head">
+                  <label htmlFor={`${formId}-pr-trigger`}>PR 触发 JSON（可选）</label>
+                  <button
+                    type="button"
+                    className="ao-workflows-button is-compact"
+                    data-testid="workflow-pr-template"
+                    disabled={createBusy}
+                    onClick={() => updateForm('prTriggerJson', PR_TRIGGER_TEMPLATE)}
+                  >
+                    填入 PR 模板
+                  </button>
+                </div>
+                <textarea
+                  id={`${formId}-pr-trigger`}
+                  data-testid="workflow-create-pr-trigger"
+                  className="ao-workflows-json is-short"
+                  rows={5}
+                  spellCheck={false}
+                  value={form.prTriggerJson || ''}
+                  disabled={createBusy}
+                  placeholder='{"enabled":true,"events":["pull_request"],"signals":["update"]}'
+                  onChange={(event) => updateForm('prTriggerJson', event.target.value)}
                 />
               </div>
               {createError ? (
@@ -549,11 +778,12 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                   className="ao-workflows-button"
                   disabled={createBusy}
                   onClick={() => {
-                    setForm(EMPTY_FORM);
+                    if (editingId) closeForm();
+                    else setForm(EMPTY_FORM);
                     setCreateError('');
                   }}
                 >
-                  重置
+                  {editingId ? '取消编辑' : '重置'}
                 </button>
                 <button
                   type="submit"
@@ -562,7 +792,17 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                   disabled={createBusy}
                   aria-busy={createBusy || undefined}
                 >
-                  {createBusy ? '创建中…' : createError ? '重试创建' : '创建工作流'}
+                  {createBusy
+                    ? editingId
+                      ? '保存中…'
+                      : '创建中…'
+                    : createError
+                      ? editingId
+                        ? '重试保存'
+                        : '重试创建'
+                      : editingId
+                        ? '保存修改'
+                        : '创建工作流'}
                 </button>
               </div>
             </form>
@@ -580,6 +820,13 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                       {definitions.map((definition) => {
                         const starting = Boolean(startingIds[definition.id]);
                         const startError = startErrors[definition.id] || '';
+                        const token = tokenViews[definition.id] || '';
+                        const tokenLoading = Boolean(tokenBusy[definition.id]);
+                        const tokenError = tokenErrors[definition.id] || '';
+                        const confirmingRotate = confirmRotateId === definition.id;
+                        const confirmingDelete = confirmDeleteId === definition.id;
+                        const deleting = Boolean(deletingIds[definition.id]);
+                        const deleteError = deleteErrors[definition.id] || '';
                         return (
                           <article
                             key={definition.id}
@@ -620,6 +867,169 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                             <p className="ao-workflows-steps">
                               {summarizeWorkflowSteps(definition.steps)}
                             </p>
+                            <p className="ao-workflows-trigger">
+                              {summarizePrTrigger(definition.prTrigger)}
+                            </p>
+                            <div className="ao-workflows-item-actions">
+                              <button
+                                type="button"
+                                className="ao-workflows-button"
+                                data-testid={`edit-workflow-${definition.id}`}
+                                aria-label={`编辑工作流 ${definition.name}`}
+                                disabled={createBusy}
+                                onClick={() => openEditForm(definition)}
+                              >
+                                编辑
+                              </button>
+                              <button
+                                type="button"
+                                className="ao-workflows-button"
+                                data-testid={`workflow-token-toggle-${definition.id}`}
+                                aria-label={
+                                  token
+                                    ? `隐藏 ${definition.name} 的 Webhook Token`
+                                    : `查看 ${definition.name} 的 Webhook Token`
+                                }
+                                disabled={tokenLoading || deleting}
+                                aria-busy={tokenLoading || undefined}
+                                onClick={() => {
+                                  void handleToggleToken(definition);
+                                }}
+                              >
+                                {tokenLoading
+                                  ? '读取中…'
+                                  : token
+                                    ? '隐藏 Token'
+                                    : tokenError
+                                      ? '重试查看 Token'
+                                      : '查看 Token'}
+                              </button>
+                              <button
+                                type="button"
+                                className="ao-workflows-button"
+                                data-testid={`workflow-token-rotate-${definition.id}`}
+                                aria-label={`轮换 ${definition.name} 的 Webhook Token`}
+                                disabled={tokenLoading || deleting}
+                                aria-busy={tokenLoading || undefined}
+                                onClick={() => {
+                                  setConfirmRotateId((current) =>
+                                    current === definition.id ? '' : definition.id
+                                  );
+                                  setTokenErrors((current) => removeKey(current, definition.id));
+                                }}
+                              >
+                                {confirmingRotate ? '取消轮换' : '轮换 Token'}
+                              </button>
+                              <button
+                                type="button"
+                                className="ao-workflows-button is-danger"
+                                data-testid={`delete-workflow-${definition.id}`}
+                                aria-label={`删除工作流 ${definition.name}`}
+                                disabled={deleting || createBusy}
+                                aria-busy={deleting || undefined}
+                                onClick={() => {
+                                  setConfirmDeleteId((current) =>
+                                    current === definition.id ? '' : definition.id
+                                  );
+                                  setDeleteErrors((current) => removeKey(current, definition.id));
+                                }}
+                              >
+                                {confirmingDelete ? '取消删除' : '删除'}
+                              </button>
+                            </div>
+                            {token ? (
+                              <div
+                                className="ao-workflows-token"
+                                data-testid={`workflow-token-value-${definition.id}`}
+                              >
+                                <span>Webhook Token</span>
+                                <code>{token}</code>
+                              </div>
+                            ) : null}
+                            {tokenError ? (
+                              <p
+                                className="ao-workflows-field-error"
+                                role="alert"
+                                data-testid={`workflow-token-error-${definition.id}`}
+                              >
+                                {tokenError}
+                              </p>
+                            ) : null}
+                            {confirmingRotate ? (
+                              <div
+                                className="ao-workflows-confirm"
+                                data-testid={`workflow-token-confirm-${definition.id}`}
+                              >
+                                <span>轮换后旧 Token 立即失效，现有外部 Webhook 需要更新。</span>
+                                <div className="ao-workflows-form-actions">
+                                  <button
+                                    type="button"
+                                    className="ao-workflows-button"
+                                    disabled={tokenLoading}
+                                    onClick={() => setConfirmRotateId('')}
+                                  >
+                                    取消
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="ao-workflows-button is-primary"
+                                    data-testid={`workflow-token-confirm-button-${definition.id}`}
+                                    disabled={tokenLoading}
+                                    aria-busy={tokenLoading || undefined}
+                                    onClick={() => {
+                                      void handleRotateToken(definition);
+                                    }}
+                                  >
+                                    {tokenLoading
+                                      ? '轮换中…'
+                                      : tokenError
+                                        ? '重试轮换'
+                                        : '确认轮换'}
+                                  </button>
+                                </div>
+                              </div>
+                            ) : null}
+                            {confirmingDelete ? (
+                              <div
+                                className="ao-workflows-confirm is-danger"
+                                data-testid={`workflow-delete-confirm-${definition.id}`}
+                              >
+                                <span>
+                                  确认删除这个定义？历史运行会保留，已有活动运行时无法删除。
+                                </span>
+                                <div className="ao-workflows-form-actions">
+                                  <button
+                                    type="button"
+                                    className="ao-workflows-button"
+                                    disabled={deleting}
+                                    onClick={() => setConfirmDeleteId('')}
+                                  >
+                                    取消
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="ao-workflows-button is-danger"
+                                    data-testid={`workflow-delete-confirm-button-${definition.id}`}
+                                    disabled={deleting}
+                                    aria-busy={deleting || undefined}
+                                    onClick={() => {
+                                      void handleDelete(definition);
+                                    }}
+                                  >
+                                    {deleting ? '删除中…' : deleteError ? '重试删除' : '确认删除'}
+                                  </button>
+                                </div>
+                              </div>
+                            ) : null}
+                            {deleteError ? (
+                              <p
+                                className="ao-workflows-field-error"
+                                role="alert"
+                                data-testid={`workflow-delete-error-${definition.id}`}
+                              >
+                                {deleteError}
+                              </p>
+                            ) : null}
                             {startError ? (
                               <p
                                 className="ao-workflows-field-error"
@@ -669,6 +1079,14 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                             </div>
                             <div className="ao-workflows-meta">
                               <span>{workflowTriggerLabel(run.trigger)}</span>
+                              {run.trigger?.repo ? (
+                                <span>
+                                  {run.trigger.repo}
+                                  {run.trigger.prNumbers?.length
+                                    ? ` #${run.trigger.prNumbers.join(', #')}`
+                                    : ''}
+                                </span>
+                              ) : null}
                               {run.createdAt ? (
                                 <time dateTime={run.createdAt}>{formatTime(run.createdAt)}</time>
                               ) : null}
@@ -678,6 +1096,39 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                               <p className="ao-workflows-steps">
                                 当前步骤：<code>{run.currentStepId}</code>
                               </p>
+                            ) : null}
+                            {Array.isArray(run.stepStates) && run.stepStates.length ? (
+                              <div
+                                className="ao-workflows-run-steps"
+                                aria-label={`${run.workflowName || run.id} 步骤状态`}
+                              >
+                                {run.stepStates.map((state) => (
+                                  <div
+                                    key={state.stepId}
+                                    className="ao-workflows-run-step"
+                                    data-testid={`workflow-run-step-${run.id}-${state.stepId}`}
+                                  >
+                                    <code>{state.stepId}</code>
+                                    <span
+                                      className={`ao-workflows-badge is-${workflowStatusTone(
+                                        state.status
+                                      )}`}
+                                    >
+                                      {workflowStatusLabel(state.status)}
+                                    </span>
+                                    {Array.isArray(state.children) && state.children.length ? (
+                                      <span className="ao-workflows-run-children">
+                                        {state.children
+                                          .map(
+                                            (child) =>
+                                              `${child.stepId}:${workflowStatusLabel(child.status)}`
+                                          )
+                                          .join(' · ')}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                ))}
+                              </div>
                             ) : null}
                             {run.error ? (
                               <p className="ao-workflows-field-error">{run.error}</p>

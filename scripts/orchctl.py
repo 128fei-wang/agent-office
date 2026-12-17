@@ -617,7 +617,60 @@ def main():
     p.add_argument("--summary", default="")
     _add_source_option(p)
 
+    p = sub.add_parser(
+        "migrate", help="export/import durable run migration packages")
+    migrate_sub = p.add_subparsers(dest="migrate_command", required=True)
+    export = migrate_sub.add_parser(
+        "export", help="export a run, offline queue and optional Git changes")
+    export.add_argument("--state", required=True,
+                        help="explicit source BRIDGE_STATE_DIR (never implicit)")
+    export.add_argument("--run-id", required=True)
+    export.add_argument("--out", required=True,
+                        help="explicit migration package JSON path")
+    export.add_argument("--repo", default="")
+    export.add_argument("--request-id", dest="migrate_request_id", default="")
+    export.add_argument("--no-git", action="store_true")
+    export.add_argument("--force", action="store_true")
+    imp = migrate_sub.add_parser(
+        "import", help="import into an explicit target state and repository")
+    imp.add_argument("--state", required=True,
+                     help="explicit target BRIDGE_STATE_DIR (never implicit)")
+    imp.add_argument("--package", required=True)
+    imp.add_argument("--repo", default="")
+    imp.add_argument("--request-id", dest="migrate_request_id", default="")
+
     args = parser.parse_args()
+    if args.command == "migrate":
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        import machine_migration
+        try:
+            if args.migrate_command == "export":
+                result = machine_migration.export_migration_package(
+                    args.state,
+                    args.run_id,
+                    args.out,
+                    repo_path=args.repo,
+                    include_git=not args.no_git,
+                    request_id=(
+                        args.migrate_request_id or args.request_id or ""),
+                    force=args.force,
+                )
+            else:
+                result = machine_migration.import_migration_package(
+                    args.state,
+                    args.package,
+                    repo_path=args.repo,
+                    request_id=(
+                        args.migrate_request_id or args.request_id or ""),
+                )
+        except machine_migration.MigrationError as exc:
+            print(json.dumps(
+                exc.public(), ensure_ascii=False, indent=2), file=sys.stderr)
+            return 1
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
     if not args.token:
         raise SystemExit("--token or AO_ORCH_TOKEN is required")
 
@@ -1054,7 +1107,8 @@ def main():
 
     result = call(args.url, scope_run, args.token, action, payload)
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

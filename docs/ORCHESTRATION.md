@@ -32,7 +32,7 @@
 - `task-add` 支持 `--spec` 或 `--spec-file <path|->`（`-` 从 stdin 读取，覆盖 `--spec`）。`--deps` 同时支持 JSON 数组（如 `'["otask-a","otask-b"]'`）和逗号分隔的任务 ID，并校验依赖存在于同一 Run。
 - `state` 返回 Run / Task / Dispatch / Message / Gate 快照，但不带 diff 和 tests；`inbox` 带 diff / tests，供验收前检查。
 
-全局参数 `--url`、`--run`、`--token`、`--request-id` 写在子命令之前。`--request-id` 是协调者写操作的幂等键：同一 Run 内重放相同 ID 会返回首次成功的状态码和响应体，不会重复创建任务、派发或修改状态；仅 2xx 响应会写入缓存，每个 Run 最多保留 200 条。HTTP 接口等价接受请求体 `requestId` 或请求头 `X-Orchestration-Request-Id`。
+全局参数 `--url`、`--run`、`--token`、`--request-id` 写在子命令之前。`--request-id` 是协调者写操作的幂等键：同一 Run、调用方与路由下重放相同 ID 会返回首次成功的状态码和响应体，不会重复创建任务、派发或修改状态；同 ID 不同 payload 返回 `409 idempotency_conflict`。仅 2xx 响应会写入缓存，每个 Run 最多保留 200 条。HTTP 接口等价接受请求头 `X-Agent-Office-Request-Id`、`X-Orchestration-Request-Id`、`Idempotency-Key`，或请求体 `requestId` / `idempotencyKey`；见 [API_CONTRACTS.md](API_CONTRACTS.md)。
 
 ### 协调者 HTTP 接口
 
@@ -194,6 +194,13 @@ POST /orchestration/dispatches/<id>/stop | /retry
 POST /orchestration/runs/<id>/messages
 ```
 
+### 契约版本与浏览器写接口幂等（v1）
+
+- `GET /api/contract` 与 `GET /orchestration/contract`（浏览器会话鉴权）只读返回 `contractVersion: 1`、`schemaVersion: 1`、统一错误码摘要与幂等头说明。
+- 关键写路由接入统一 `requestId` 幂等：runs 创建/use/start/pause、tasks 创建、dispatch/accept、gates resolve、messages send/queue、dispatches stop/retry，以及 `/pr-watches`、`/multi-repo/task-folders/.../{commit,release,pr-rollup}`、`/workflows...`。同调用方/方法/路径/requestId 且同 payload 时重放首次 2xx 状态与响应体；payload 不同返回 409；缓存只保留 2xx，最多 200 条，持久化到 `<state>/api-idempotency.json`（0600）。
+- 协调者 `/orchestration/coordinator/<runId>/<action>` 继续复用 Run 内 `coordinatorRequests` 缓存，不重复写第二份；缓存条目新增调用方摘要、路由和 payload 指纹以支持冲突检测。
+- SSE `/orchestration/runs/<id>/stream` 与 transcript、核心事件顶层增加只增字段 `schemaVersion: 1`、`contractVersion: 1`；旧字段和旧客户端兼容。
+
 `GET /orchestration/runs/<id>/transcript` 返回 `run`、`tasks`、`dispatches`、`messages`、`gates`、`coordinatorLog`、`coordinatorThread`、`coordinatorText` 和 `workers`，并额外通过 `coordinatorEvents` 返回由 `log_events.parse_coordinator_output` 解析后的协调者执行过程事件（如 Bash 命令、输出与耗时等工具调用块）；Worker 条目包含 `toolCalls`、`events`、`permissionMode` 与 `parentDispatchId`；gate 条目包含 `kind`（question/approval/push）、`agentName`、`parentDispatchId`、`depth`。该接口供会话页展示执行过程，按浏览器会话鉴权，公开响应不包含协调者或 Worker token。
 
 ## 权限模式、审批上浮与推送确认（P2-6）
@@ -261,14 +268,14 @@ orchctl --token "$SERVER_ORCH_TOKEN" host revoke \
   --device <deviceId> --reason "lost laptop"
 ```
 
-- `pairing-code` 返回一次性码与 `qrPayload`（`agent-office://pair?...`）；码只存哈希，默认 300 秒有效（可配置 1–3600 秒），首次 claim 即消费，重复使用/过期/未知分别返回 `pairing_code_used` / `pairing_code_expired` / `pairing_code_invalid`。
+- `pairing-code` 返回一次性码与 `qrPayload`（`agent-office://pair?...`），载荷携带 `expiresAt`；码只存哈希，默认 300 秒有效（可配置 1–3600 秒），首次 claim 即消费，重复使用/过期/未知分别返回 `pairing_code_used` / `pairing_code_expired` / `pairing_code_invalid`。客户端 `host pair` 会先检查载荷过期（`pairing_payload_expired`），服务端 claim 再次校验。
 - 设备状态机为 `pending → approved → revoked`。claim 后未审批兑换会话返回 `device_pending`；审批后兑换 30 天（2592000 秒）session token，服务端只存哈希；撤销立即吊销该设备全部会话。
 - scope 顺序为 `read < supervised < full`，服务端逐请求校验：
   - `read`：主机信息、会话信息和 relay 任务状态/结果/事件；
   - `supervised`：发起/停止远程 Worker、查询；
   - `full`：在 `read`/`supervised` 之外可读取远程维护状态（`GET /remote/admin/status`）；配对码签发、设备审批/撤销与 enable 开关仍由本机浏览器/coordinator token 控制，不因远程 token 扩大权限。
   - 越权返回 `403 remote_scope_denied`，无效/过期/撤销会话分别返回 `remote_unauthorized` / `remote_session_expired` / `remote_session_revoked`。
-- 配对码、poll secret、session token、认证头不会写入日志、公开主机/设备响应、错误消息或 orchestration transcript；桥接递归脱敏已知凭据与 `ao_pair_*` / `ao_sess_*` / `ao_poll_*` / `Bearer ...` 形态字符串。
+- 配对码、poll secret、session token、认证头不会写入日志、公开主机/设备响应、错误消息或 orchestration transcript；桥接递归脱敏已知凭据与 `ao_pair_*` / `ao_sess_*` / `ao_poll_*` / `Bearer ...`、`token=...`、`password: ...` 等形态字符串。HTTP/SSH 传输不跟随重定向，SSH 请求凭据只走 stdin，不进入 argv。
 
 ### 主机放置与项目 setup
 
@@ -283,8 +290,8 @@ orchctl project setup --project <workspaceId> --on build \
   --mode run --command "npm ci" --path "/srv/repo"
 ```
 
-- 放置优先级：本次请求的 `--on` / `--environment` > 父/重试/续作 dispatch > Run 默认 > `local`。缺省本机路径完全兼容。
-- 未知主机返回 `host_not_found`；离线/配置关闭返回 `remote_host_offline` / `remote_disabled`；网络不可达返回 `remote_host_unreachable`；认证或授权失败返回对应 `remote_*` 错误。任何失败都不会静默回退本机。
+- Run 创建/更新、Task 创建、Dispatch、race 与 start-group 都可携带 `--on`/`--environment`（或 `hostId`/`environment`/`transport`）；Task 上的已校验放置会被后续 Dispatch 继承，React 工作台 NewRun 的“Worker 放置主机”选择会随 Run 创建请求发送。放置优先级：本次请求（含 start-group 共享设置）> 父/重试/续作 dispatch > Task > Run 默认 > `local`。缺省本机路径完全兼容。
+- 未知主机返回 `host_not_found`，重名主机返回 `host_ambiguous`；离线/配置关闭返回 `remote_host_offline` / `remote_disabled`；网络不可达返回 `remote_host_unreachable`；认证或授权失败返回对应 `remote_*` 错误。这些错误统一携带 `failedStage`、`retryable`、`automaticRetry` 与安全 `details`，任何失败都不会静默回退本机。
 - 项目 setup 按 `(projectId, hostId)` 保存，在目标主机创建 worktree 后执行；`host show` 的 `setups[].lastRun` 记录 dispatch、状态、是否真实执行、退出码与安全截断输出。dispatch 上保留 `environment`、`hostId`、`transport`、`hostSetupApplied`、`setupStatus`、`setupExecuted` 等字段。
 
 ### 远程 Dispatch 中继与失败语义
@@ -299,12 +306,14 @@ orchctl project setup --project <workspaceId> --on build \
 
 ### 当前限制（未伪装完成）
 
-- 本任务不包含 `work.html` UI；主机/设备视图后续单独做。
+- React 工作台的 NewRun 与“主机、配对与放置”弹窗已接入主机选择/状态展示；旧 `work.html` 不新增该功能。
 - 远程 Worker 的 `/ask` / `/approval` gate 目前留在中继主机，尚未转发到发起端协调者；跨机人工审批属于后续任务。
-- 跨主机验收只记录任务完成与远端结果，不自动把远端分支合回本机；多机负载均衡/迁移属于 P4。
+- 跨主机验收只记录任务完成与远端结果，不自动把远端分支合回本机；多机负载均衡未实现。
+- 单 Run 多机迁移与离线队列 MVP 已提供显式导出/导入（见 `docs/MIGRATION.md`）：导入后 Run 默认暂停、活动 Dispatch 标为 `superseded`，不会自动重连远端任务、自动发送消息或自动 push/merge。
 - 远程 `new-child` worktree 尚未支持，会返回 `remote_worktree_unsupported`；远程 `reuse` 需目标主机存在对应 worktree/branch。
+- 移动端 E2EE、APNs/FCM/Web Push 与离线审批签名未实现，当前仅有一次性配对码、scoped session、设备撤销与服务端哈希存储；边界详见 `docs/PAIRING.md`。
 
-自动化验证位于 `tests/test_remote_hosts.py`：确定性单测覆盖二维码载荷、单次消费/过期、设备审批/撤销、30 天会话、scope、递归脱敏、SSH 命令适配器与主机解析；双桥接 loopback E2E 覆盖真实远程 Worker、主机 setup、成功/运行失败/启动失败/停止证明、只读越权、离线、撤销与日志/transcript 不泄密。所有测试只使用临时 state，不触碰真实 `~/.agent-office`。
+自动化验证位于 `tests/test_remote_hosts.py`、`tests/test_remote_placement.py` 与 `tests/test_migration.py`：确定性单测覆盖二维码载荷过期、SSH 命令适配器与凭据拒绝、主机歧义、无重定向、任务/运行放置继承、setup/readiness 传递、失败不自动重试、递归脱敏与主机解析；双桥接 loopback E2E 覆盖真实远程 Worker、主机 setup、成功/运行失败/启动失败/停止证明、只读越权、离线、撤销与日志/transcript 不泄密；迁移测试使用临时 state 与临时 Git 仓库验证导出/导入、冲突拒绝、幂等与离线队列恢复。所有测试不触碰真实 `~/.agent-office`。
 
 ## 多 Run、路由群发与线程邮箱（P3-2a 后端/CLI）
 

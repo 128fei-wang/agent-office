@@ -50,6 +50,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import handoff
 import run_stream
+import api_contracts
 try:
     import updater
 except Exception:  # keep the bridge usable if the updater module is missing
@@ -154,6 +155,14 @@ try:
 except Exception:  # GitHub Issues integration is optional on older installs
     github_issues = None
 try:
+    import automations
+except Exception:  # Automations are optional on older installations
+    automations = None
+try:
+    import extensions
+except Exception:  # Extension catalog / MCP registry is optional
+    extensions = None
+try:
     import session_host as session_host_module
 except Exception:  # Standalone process host is optional on older installations
     session_host_module = None
@@ -168,6 +177,10 @@ except Exception:  # interactive PTY is optional on older installations / Window
 
 STATE_DIR = Path(os.environ.get("BRIDGE_STATE_DIR") or (Path.home() / ".agent-office")).expanduser()
 STATE_FILE = Path(os.environ.get("BRIDGE_STATE") or (STATE_DIR / "bridge-state.json")).expanduser()
+API_IDEMPOTENCY = api_contracts.RequestReplayCache(
+    api_contracts.state_path(STATE_DIR),
+    max_entries=api_contracts.REPLAY_MAX_ENTRIES,
+)
 
 try:  # 人 ↔ 助手绑定层（独立 SQLite，失败不影响 bridge 启动）
     PB = people_bindings.connect(STATE_DIR / "people.db")
@@ -352,6 +365,24 @@ if checkpoints_module and ORCHESTRATION:
         )
     except Exception as exc:
         print("Checkpoints disabled: " + str(exc)[:300], file=sys.stderr)
+
+
+def _forward_pr_event_to_workflows(event):
+    if not WORKFLOWS or not workflows:
+        return
+    try:
+        WORKFLOWS.trigger_pr_event(event)
+    except Exception as exc:
+        try:
+            print(
+                "Workflow PR trigger skipped: " +
+                workflows.redact_text(str(exc), 200),
+                file=sys.stderr,
+            )
+        except Exception:
+            pass
+
+
 PR_WATCHES = None
 if pr_watch and ORCHESTRATION:
     try:
@@ -361,6 +392,7 @@ if pr_watch and ORCHESTRATION:
             code_workspaces=CODE_WORKSPACES,
             wake_coordinator=lambda run_id: _spawn_coordinator_thread(run_id),
             secret_values=lambda run_id: _orchestration_secret_values(run_id),
+            webhook_observer=_forward_pr_event_to_workflows,
         )
     except Exception as exc:
         print("PR watch disabled: " +
@@ -384,6 +416,50 @@ if github_issues and ORCHESTRATION:
     except Exception as exc:
         print("GitHub Issues disabled: " +
               github_issues.redact_text(str(exc), 300), file=sys.stderr)
+
+
+def _raise_missing_backend(message):
+    raise RuntimeError(message)
+
+
+AUTOMATIONS = None
+if automations:
+    try:
+        AUTOMATIONS = automations.AutomationStore(
+            STATE_DIR,
+            start_workflow=lambda wid, payload, key: (
+                WORKFLOWS.start_workflow(
+                    wid, payload, idempotency_key=key)
+                if WORKFLOWS else _raise_missing_backend(
+                    "workflow backend is unavailable")),
+            create_run=lambda body: (
+                ORCHESTRATION.create_run(body)
+                if ORCHESTRATION else _raise_missing_backend(
+                    "orchestration is unavailable")),
+            redact=lambda text: _redact_secrets(
+                str(text), _all_remote_secret_values()),
+        )
+    except Exception as exc:
+        print("Automations disabled: " +
+              automations.basic_redact(str(exc), 300), file=sys.stderr)
+EXTENSIONS = None
+if extensions:
+    try:
+        def _extension_workspace_path(workspace_id):
+            if not CODE_WORKSPACES:
+                return ""
+            try:
+                return str((CODE_WORKSPACES.get_workspace(workspace_id) or {}).get("path") or "")
+            except Exception:
+                return ""
+
+        EXTENSIONS = extensions.ExtensionStore(
+            STATE_DIR,
+            home_dir=os.path.expanduser("~"),
+            workspace_path=_extension_workspace_path,
+        )
+    except Exception as exc:
+        print("Extensions disabled: " + str(exc)[:300], file=sys.stderr)
 HOSTS = None
 if remote_hosts_module:
     try:
@@ -2625,6 +2701,35 @@ def _decorate_code_run_comments(run):
     return run
 
 
+def _multi_repo_for_code_run(run):
+    if not MULTI_REPOS or not isinstance(run, dict):
+        return None
+    if (run.get("projectMode") != "folder" and
+            run.get("worktreeMode") != "folder"):
+        return None
+    return MULTI_REPOS.find_task_folder_by_workspace(
+        run.get("workspaceId") or "")
+
+
+def _decorate_code_run_multi_repo(run):
+    if not isinstance(run, dict):
+        return run
+    folder = _multi_repo_for_code_run(run)
+    if not folder:
+        return run
+    out = dict(run)
+    out["taskFolderId"] = folder.get("id") or ""
+    out["taskFolder"] = {
+        "id": folder.get("id") or "",
+        "projectId": folder.get("projectId") or "",
+        "branch": folder.get("branch") or "",
+        "path": folder.get("path") or "",
+        "workspaceId": folder.get("workspaceId") or "",
+        "status": folder.get("status") or "",
+    }
+    return out
+
+
 def _review_line_content(run, comment):
     content = str(comment.get("lineContent") or "")
     if content:
@@ -3812,7 +3917,7 @@ ORCH_DISPATCH_PAYLOAD_KEYS = (
     "parentDispatchId", "parentWorktree", "testCommand", "expectedPaths",
     "allowedTools", "timeout", "keepOpen", "handoffId", "handoffReason",
     "newInstruction", "handoffTokenBudget", "providerSwitched",
-    "autoReleaseAt", "autoReleaseSeconds",
+    "autoReleaseAt", "autoReleaseSeconds", "autoReleasePolicy",
     "previousProviderId", "source", "from", "environment", "env", "on",
     "host", "hostId", "targetHost", "transport", "hostSetupApplied",
 )
@@ -3901,23 +4006,22 @@ def _prepare_host_placement(body, run=None, task=None, default_host="",
         body.get("targetHost"), 160)
     environment = _text(
         body.get("environment") or body.get("env"), 160)
-    if direct and environment and not _same_host_selector(
-            direct, environment):
-        # One may be a host id and the other its environment label.  Resolve
-        # both and compare canonical ids before deciding there is a conflict.
-        left = _resolve_host_connection(
-            direct, required_scope=required_scope, probe=False)
-        right = _resolve_host_connection(
-            environment, required_scope=required_scope, probe=False)
-        if left.get("id") != right.get("id"):
+    if direct and environment and direct.lower() != environment.lower():
+        # Compare host identities without consulting the cached online flag:
+        # a transient failure may mark a host offline, but an explicit retry
+        # must still be able to probe it again and recover.
+        left_id = _host_selector_id(direct)
+        right_id = _host_selector_id(environment)
+        if left_id != right_id:
             raise orchestration_module.OrchestrationError(
                 "--on/--hostId and --environment select different hosts",
                 "conflicting_host_placement", 400)
     selector = (
         direct or environment or _text(default_host, 160) or
+        _text(task.get("hostId"), 160) or
+        _text(task.get("environment"), 160) or
         _text(run.get("hostId"), 160) or
-        _text(run.get("environment"), 160) or
-        _text(task.get("hostId"), 160) or "local")
+        _text(run.get("environment"), 160) or "local")
     if selector.lower() in ("local", "local:default"):
         selector = "local"
     connection = _resolve_host_connection(
@@ -3933,20 +4037,41 @@ def _prepare_host_placement(body, run=None, task=None, default_host="",
     return connection
 
 
-def _same_host_selector(left, right):
-    left = _text(left, 160).lower()
-    right = _text(right, 160).lower()
-    if left == right:
-        return True
+def _host_selector_id(identifier):
+    ident = _text(identifier, 160)
+    if ident.lower() in ("", "local", "local:default", "this",
+                         "self", "localhost"):
+        return "local"
     if not HOSTS:
-        return left in ("local", "local:default") and right in (
-            "local", "local:default")
+        raise orchestration_module.OrchestrationError(
+            "remote host support is not available", "remote_unavailable", 503)
     try:
-        a = HOSTS.resolve_host(left, required_scope="read", probe=False)
-        b = HOSTS.resolve_host(right, required_scope="read", probe=False)
-        return a.get("id") == b.get("id")
-    except Exception:
-        return False
+        host = HOSTS.host_detail(ident)
+    except remote_hosts_module.RemoteHostError as exc:
+        raise _remote_as_orchestration_error(exc)
+    return _text(host.get("id"), 160) or "local"
+
+
+def _has_host_placement(body):
+    body = body if isinstance(body, dict) else {}
+    return any(key in body for key in HOST_PLACEMENT_PAYLOAD_KEYS)
+
+
+def _persist_task_placement(task_id, body):
+    """Keep a validated task-level host override for later dispatches."""
+    if not ORCHESTRATION:
+        return None
+    body = body if isinstance(body, dict) else {}
+    with ORCHESTRATION.lock:
+        task = ORCHESTRATION._task(task_id)
+        if not task:
+            return None
+        for key in ("hostId", "environment", "transport"):
+            if body.get(key) is not None:
+                task[key] = _text(body.get(key), 160)
+        task["updatedAt"] = orchestration_module._now()
+        ORCHESTRATION._save()
+        return ORCHESTRATION.public_task(task)
 
 
 def _host_setup_for_run(host_id, run):
@@ -4408,6 +4533,7 @@ def _remote_relay_start_handler(body, base_url):
         "concurrency": 4,
         "autoReleaseSeconds": body.get("autoReleaseSeconds"),
         "autoReleaseAt": body.get("autoReleaseAt") or "",
+        "autoReleasePolicy": body.get("autoReleasePolicy") or "",
         "auto": False,
     }
     try:
@@ -4418,6 +4544,7 @@ def _remote_relay_start_handler(body, base_url):
             "spec": _text(body.get("taskSpec"), 12000),
             "autoReleaseSeconds": body.get("autoReleaseSeconds"),
             "autoReleaseAt": body.get("autoReleaseAt") or "",
+            "autoReleasePolicy": body.get("autoReleasePolicy") or "",
         })
     except Exception as exc:
         return int(getattr(exc, "status", 400) or 400), {
@@ -4434,7 +4561,7 @@ def _remote_relay_start_handler(body, base_url):
             "setupCommand", "setupMode", "setupKey", "worktreeMode",
             "readinessCommand", "readinessTimeout", "testCommand",
             "expectedPaths", "allowedTools", "timeout", "keepOpen",
-            "autoReleaseAt", "autoReleaseSeconds",
+            "autoReleaseAt", "autoReleaseSeconds", "autoReleasePolicy",
             "newInstruction", "handoffId", "handoffReason",
             "handoffTokenBudget", "contextSummary"):
         if key in body and body.get(key) not in (None, ""):
@@ -4681,6 +4808,7 @@ def _start_remote_orchestration_worker(private, run, task, base_url=""):
         "keepOpen": bool(private.get("keepOpen")),
         "autoReleaseAt": private.get("autoReleaseAt") or "",
         "autoReleaseSeconds": private.get("autoReleaseSeconds"),
+        "autoReleasePolicy": private.get("autoReleasePolicy") or "",
         "newInstruction": private.get("newInstruction") or "",
         "handoffId": private.get("handoffId") or "",
         "handoffReason": private.get("handoffReason") or "",
@@ -4824,6 +4952,8 @@ def _poll_remote_dispatch(dispatch, base_url=""):
         sync["autoReleaseAt"] = remote_dispatch.get("autoReleaseAt") or ""
     if "autoReleaseSeconds" in remote_dispatch:
         sync["autoReleaseSeconds"] = remote_dispatch.get("autoReleaseSeconds")
+    if "autoReleasePolicy" in remote_dispatch:
+        sync["autoReleasePolicy"] = remote_dispatch.get("autoReleasePolicy") or ""
     if "keepOpen" in remote_dispatch:
         sync["keepOpen"] = bool(remote_dispatch.get("keepOpen"))
     for key in (
@@ -5065,6 +5195,7 @@ def _start_orchestration_worker(dispatch, base_url=""):
         "keepOpen": bool(dispatch.get("keepOpen")),
         "autoReleaseAt": dispatch.get("autoReleaseAt") or "",
         "autoReleaseSeconds": dispatch.get("autoReleaseSeconds"),
+        "autoReleasePolicy": dispatch.get("autoReleasePolicy") or "safe",
         "parentRunId": parent_code_run_id or str(
             private.get("continuedFromCodeRunId") or ""),
         "env": {
@@ -5360,6 +5491,39 @@ def _path_within(child, parent):
         return False
 
 
+def _branch_resource_default(branch="", reason=""):
+    reasons = [reason] if reason else []
+    return {
+        "name": _text(branch, 200),
+        "exists": False,
+        "head": "",
+        "merged": False,
+        "pushed": False,
+        "unpushed": bool(branch),
+        "pushStatus": "unknown",
+        "remote": "",
+        "remoteTrackingRef": "",
+        "aheadOfRemote": None,
+        "inUse": False,
+        "deleteSafe": False,
+        "reclaimable": False,
+        "retainReasons": reasons,
+        "retainDetail": "",
+    }
+
+
+def _dispatch_auto_release_policy(dispatch):
+    dispatch = dispatch or {}
+    raw = dispatch.get("autoReleasePolicy")
+    if not raw:
+        return orchestration_module.DEFAULT_AUTO_RELEASE_POLICY
+    try:
+        return orchestration_module._validate_auto_release_policy(
+            raw, orchestration_module.DEFAULT_AUTO_RELEASE_POLICY)
+    except Exception:
+        return orchestration_module.DEFAULT_AUTO_RELEASE_POLICY
+
+
 def _dispatch_worktree_view(dispatch, cache=None):
     """Build the actual worktree ledger entry for one dispatch."""
     cache = cache if isinstance(cache, dict) else {}
@@ -5405,8 +5569,12 @@ def _dispatch_worktree_view(dispatch, cache=None):
         "codeRunId": code_run_id,
         "error": "",
         "sharedRefs": [],
+        "branchResource": _branch_resource_default(branch),
     }
     if remote:
+        branch_resource = _branch_resource_default(
+            branch, "remote_branch_unmanaged")
+        branch_resource["pushStatus"] = "remote"
         view.update({
             "state": "remote",
             "retainReason": "remote_worktree_unmanaged",
@@ -5415,6 +5583,7 @@ def _dispatch_worktree_view(dispatch, cache=None):
                 "worktree is managed on the paired host; local cleanup is not attempted"),
             "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "remote": True,
+            "branchResource": branch_resource,
         })
         return view
     if code_run_id and CODE_WORKSPACES:
@@ -5493,6 +5662,11 @@ def _dispatch_worktree_view(dispatch, cache=None):
             "codeRunId": code_run_id,
             "error": cached.get("error") or "",
             "sharedRefs": list(cached.get("sharedRefs") or []),
+            "branchResource": (
+                dict(cached.get("branchResource"))
+                if isinstance(cached.get("branchResource"), dict)
+                else _branch_resource_default(str(cached.get("branch") or branch))
+            ),
         })
         if view["projectMode"] == "folder":
             view["state"] = "folder"
@@ -5512,6 +5686,8 @@ def _dispatch_worktree_view(dispatch, cache=None):
             "retainReasons": ["folder_project"],
             "retainDetail": "folder projects run in place",
             "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "branchResource": _branch_resource_default(
+                "", "folder_project"),
         })
         return view
     if code_run_id and not CODE_WORKSPACES:
@@ -5611,6 +5787,41 @@ def _dispatch_resource_view(dispatch, cache=None):
     status = _text(dispatch.get("status"), 40).lower()
     terminal = status in orchestration_module.DISPATCH_TERMINAL
     released = bool(dispatch.get("releasedAt") or dispatch.get("released"))
+    cleanup_policy = _dispatch_auto_release_policy(dispatch)
+    worktree["cleanupPolicy"] = cleanup_policy
+    cleanup_eligible = bool(
+        terminal and liveness.get("state") == "exited" and
+        not released and not dispatch.get("keepOpen") and
+        not dispatch.get("abandoned") and
+        worktree.get("safeToRelease"))
+    worktree["cleanupEligible"] = cleanup_eligible
+    worktree["reclaimable"] = bool(
+        cleanup_eligible and cleanup_policy == "safe")
+    branch_resource = (
+        dict(worktree.get("branchResource"))
+        if isinstance(worktree.get("branchResource"), dict)
+        else _branch_resource_default(worktree.get("branch") or ""))
+    branch_reasons = list(branch_resource.get("retainReasons") or [])
+
+    def branch_retain(reason):
+        if reason and reason not in branch_reasons:
+            branch_reasons.append(reason)
+
+    if not terminal:
+        branch_retain("worker_active")
+    elif liveness.get("state") != "exited":
+        branch_retain("release_unknown")
+    if dispatch.get("keepOpen"):
+        branch_retain("keep_open")
+    if dispatch.get("abandoned"):
+        branch_retain("abandoned")
+    branch_resource["retainReasons"] = branch_reasons
+    branch_resource["deleteSafe"] = bool(
+        branch_resource.get("exists") and not branch_reasons)
+    branch_resource["reclaimable"] = bool(
+        terminal and liveness.get("state") == "exited" and
+        branch_resource["deleteSafe"])
+    worktree["branchResource"] = branch_resource
     state = _dispatch_resource_runtime_state(dispatch, liveness, worktree)
     helpers = []
     for child in sorted(
@@ -5680,6 +5891,11 @@ def _dispatch_resource_view(dispatch, cache=None):
         "autoReleaseAt": dispatch.get("autoReleaseAt") or "",
         "autoReleaseSeconds": seconds,
         "autoReleaseSource": dispatch.get("autoReleaseSource") or "",
+        "autoReleasePolicy": cleanup_policy,
+        "autoReleasePolicySource":
+            dispatch.get("autoReleasePolicySource") or "",
+        "reclaimable": state == "reclaimable",
+        "cleanupEligible": cleanup_eligible,
         "releaseState": dispatch.get("releaseState") or "",
         "releaseRetainReason": dispatch.get("releaseRetainReason") or "",
         "retainReason": retain_reason,
@@ -5715,6 +5931,7 @@ def _dispatch_resource_view(dispatch, cache=None):
         "remoteCodeRunId": dispatch.get("remoteCodeRunId") or "",
         "remoteStatus": dispatch.get("remoteStatus") or "",
         "worktree": worktree,
+        "branchResource": branch_resource,
         "helpers": helpers,
         "helperCount": len(helpers),
         "lifecycle": {
@@ -5775,6 +5992,17 @@ def _resource_ledger_payload(run_id="", include_remote=True, state_filter=""):
         "summary": {
             "total": len(resources),
             "byState": counts,
+            "reclaimable": sum(
+                1 for item in resources if item.get("state") == "reclaimable"),
+            "cleanupEligible": sum(
+                1 for item in resources if item.get("cleanupEligible")),
+            "reclaimableBranches": sum(
+                1 for item in resources
+                if (item.get("branchResource") or {}).get("reclaimable")),
+            "protectedBranches": sum(
+                1 for item in resources
+                if (item.get("branchResource") or {}).get("exists") and
+                not (item.get("branchResource") or {}).get("deleteSafe")),
             "inconsistent": sum(
                 1 for item in resources if not item.get("consistent")),
         },
@@ -5825,7 +6053,7 @@ def _worktree_release_summary(result):
     }
 
 
-def _release_dispatch_worktree(dispatch, helpers, reason, actor):
+def _release_dispatch_worktree(dispatch, helpers, reason, actor, auto=False):
     """Attempt one safe worktree cleanup and return a truthful summary."""
     dispatch = dispatch or {}
     code_run_id = str(dispatch.get("codeRunId") or "")
@@ -5860,6 +6088,8 @@ def _release_dispatch_worktree(dispatch, helpers, reason, actor):
         })
     if code_run_id and CODE_WORKSPACES:
         extra = []
+        if auto and _dispatch_auto_release_policy(dispatch) == "retain":
+            extra.append("cleanup_policy_retain")
         parent_path = dispatch.get("worktree") or ""
         if not parent_path:
             try:
@@ -5967,6 +6197,8 @@ def _release_orchestration_dispatch(dispatch_id, mode="manual", reason="",
         retry_worktree = bool(
             dispatch.get("codeRunId") and
             dispatch.get("worktreeState") == "retained" and
+            (mode != "auto" or
+             _dispatch_auto_release_policy(dispatch) == "safe") and
             dispatch.get("projectMode") != "folder" and
             dispatch.get("worktreeMode") != "folder" and
             not dispatch.get("remoteJobId") and CODE_WORKSPACES)
@@ -5989,7 +6221,8 @@ def _release_orchestration_dispatch(dispatch_id, mode="manual", reason="",
             }
         helpers = ORCHESTRATION.descendants(dispatch_id)
         result = _release_dispatch_worktree(
-            dispatch, helpers, reason or "release_retry", actor)
+            dispatch, helpers, reason or "release_retry", actor,
+            auto=(mode == "auto"))
         if not result.get("ok"):
             ORCHESTRATION.mark_dispatch_release_failed(
                 dispatch_id, result.get("error") or
@@ -6062,7 +6295,8 @@ def _release_orchestration_dispatch(dispatch_id, mode="manual", reason="",
     worktree_result = _release_dispatch_worktree(
         dispatch, helpers, reason or (
             "auto_release" if mode == "auto" else "release_requested"),
-        actor or ("auto-release" if mode == "auto" else "coordinator"))
+        actor or ("auto-release" if mode == "auto" else "coordinator"),
+        auto=(mode == "auto"))
     if not worktree_result.get("ok"):
         error_text = worktree_result.get("error") or (
             "worktree cleanup failed")
@@ -6183,6 +6417,223 @@ def _orchestration_release_tick(now_epoch=None):
                     _all_remote_secret_values())[:300]),
                 file=sys.stderr)
     return results
+
+
+def _orchestration_cleanup_resources(run_id, body, actor="user"):
+    """Explicitly reclaim safe runtime/worktree resources for one run."""
+    body = body if isinstance(body, dict) else {}
+    if body.get("confirm") is not True:
+        return 409, {
+            "error": "explicit confirmation is required",
+            "code": "confirmation_required",
+        }
+    delete_branches = body.get("deleteBranches", False)
+    if not isinstance(delete_branches, bool):
+        return 400, {
+            "error": "deleteBranches must be a boolean",
+            "code": "bad_delete_branches",
+        }
+    if not ORCHESTRATION._run(run_id):
+        return 404, {
+            "error": "run not found",
+            "code": "not_found",
+        }
+    raw_ids = body.get("dispatchIds")
+    if raw_ids is not None:
+        if not isinstance(raw_ids, list):
+            return 400, {
+                "error": "dispatchIds must be an array",
+                "code": "bad_dispatch_ids",
+            }
+        if len(raw_ids) > 200:
+            return 400, {
+                "error": "dispatchIds supports at most 200 items",
+                "code": "too_many_dispatches",
+            }
+        requested = []
+        for raw in raw_ids:
+            dispatch_id = _text(raw, 80)
+            if not dispatch_id:
+                return 400, {
+                    "error": "dispatchIds must contain non-empty strings",
+                    "code": "bad_dispatch_ids",
+                }
+            if dispatch_id not in requested:
+                requested.append(dispatch_id)
+        for dispatch_id in requested:
+            dispatch = ORCHESTRATION._dispatch(dispatch_id)
+            if not dispatch or dispatch.get("runId") != run_id:
+                return 404, {
+                    "error": "dispatch not found in this run: " + dispatch_id,
+                    "code": "dispatch_not_found",
+                    "dispatchId": dispatch_id,
+                }
+    else:
+        requested = [
+            dispatch.get("id") for dispatch in ORCHESTRATION._all_dispatches()
+            if dispatch.get("runId") == run_id and dispatch.get("id")
+        ][:200]
+
+    results = []
+    status_code = 200
+    for dispatch_id in requested:
+        dispatch = ORCHESTRATION._dispatch(dispatch_id)
+        if not dispatch:
+            results.append({
+                "dispatchId": dispatch_id,
+                "status": "skipped",
+                "released": False,
+                "retained": False,
+                "reason": "dispatch_not_found",
+            })
+            continue
+        status = _text(dispatch.get("status"), 40).lower()
+        liveness = _dispatch_liveness(dispatch)
+        if status not in orchestration_module.DISPATCH_TERMINAL:
+            results.append({
+                "dispatchId": dispatch_id,
+                "status": "retained",
+                "released": False,
+                "runtimeReleased": False,
+                "worktreeReleased": False,
+                "retained": True,
+                "reason": "worker_active",
+                "liveness": liveness,
+                "resource": _dispatch_resource_view(dispatch),
+            })
+            status_code = max(status_code, 409)
+            continue
+        if dispatch.get("keepOpen"):
+            results.append({
+                "dispatchId": dispatch_id,
+                "status": "retained",
+                "released": False,
+                "runtimeReleased": False,
+                "worktreeReleased": False,
+                "retained": True,
+                "reason": "keep_open",
+                "liveness": liveness,
+                "resource": _dispatch_resource_view(dispatch),
+            })
+            status_code = max(status_code, 409)
+            continue
+        try:
+            code, payload = _release_orchestration_dispatch(
+                dispatch_id, mode="manual", reason="resource_cleanup",
+                actor=actor)
+        except Exception as exc:
+            code = 502
+            payload = {
+                "error": _redact_secrets(
+                    str(exc), _all_remote_secret_values())[:500],
+                "code": "resource_cleanup_failed",
+            }
+        if code >= 500:
+            status_code = 502
+        elif code >= 400:
+            status_code = max(status_code, int(code))
+        worktree_result = (
+            payload.get("worktree")
+            if isinstance(payload.get("worktree"), dict) else {})
+        resource = (
+            payload.get("resource")
+            if isinstance(payload.get("resource"), dict)
+            else _dispatch_resource_view(
+                ORCHESTRATION._dispatch(dispatch_id) or dispatch))
+        worktree_meta = resource.get("worktree") or worktree_result
+        item = {
+            "dispatchId": dispatch_id,
+            "status": (
+                "released" if code == 200 and worktree_meta.get("released")
+                else "retained" if code in (200, 409)
+                else "failed"),
+            "released": bool(payload.get("released")),
+            "runtimeReleased": bool(payload.get("runtimeReleased")),
+            "worktreeReleased": bool(worktree_meta.get("released")),
+            "retained": bool(
+                payload.get("retained") or code == 409),
+            "already": bool(payload.get("already")),
+            "code": payload.get("code") or "",
+            "error": payload.get("error") or "",
+            "reason": (
+                (payload.get("retainReason") or payload.get("code"))
+                if code >= 400 else
+                worktree_meta.get("retainReason") or ""),
+            "worktree": worktree_result or worktree_meta,
+            "resource": resource,
+        }
+        should_delete_branch = bool(
+            delete_branches and code == 200 and
+            worktree_meta.get("state") == "released")
+        if should_delete_branch:
+            code_run_id = str(dispatch.get("codeRunId") or "")
+            if code_run_id and CODE_WORKSPACES:
+                try:
+                    branch_result = CODE_WORKSPACES.delete_run_branch(
+                        code_run_id, released_by=actor)
+                except Exception as exc:
+                    branch_result = {
+                        "ok": False,
+                        "deleted": False,
+                        "state": "release_failed",
+                        "reason": "branch_release_failed",
+                        "error": _redact_secrets(
+                            str(exc), _all_remote_secret_values())[:500],
+                    }
+                item["branch"] = branch_result
+                if not branch_result.get("ok"):
+                    item["status"] = "failed"
+                    status_code = 502
+            else:
+                item["branch"] = {
+                    "ok": False,
+                    "deleted": False,
+                    "state": "unmanaged",
+                    "reason": "no_code_run",
+                }
+                item["status"] = "failed"
+                status_code = 502
+        elif delete_branches:
+            item["branch"] = {
+                "ok": True,
+                "deleted": False,
+                "already": False,
+                "retained": True,
+                "state": "skipped",
+                "reason": (
+                    (worktree_meta.get("retainReason") or
+                     "worktree_retained") if code == 200 else
+                    payload.get("code") or "cleanup_blocked"),
+            }
+        results.append(item)
+
+    ledger = _resource_ledger_payload(run_id)
+    released_count = sum(1 for row in results if row.get("released"))
+    retained_count = sum(1 for row in results if row.get("retained"))
+    failed_count = sum(
+        1 for row in results if row.get("status") in ("failed", "retained")
+        and not row.get("released"))
+    payload = {
+        "ok": status_code == 200,
+        "partial": bool(
+            results and (retained_count or failed_count) and
+            released_count),
+        "runId": run_id,
+        "deleteBranches": delete_branches,
+        "results": results,
+        "releasedCount": released_count,
+        "retainedCount": retained_count,
+        "resources": ledger.get("resources") or [],
+        "summary": ledger.get("summary") or {},
+        "reconciliation": ledger.get("reconciliation") or {},
+    }
+    if status_code >= 400:
+        payload["error"] = (
+            "one or more resources were retained or could not be cleaned up")
+        payload["code"] = (
+            "resource_cleanup_failed" if status_code >= 500 else
+            "resource_cleanup_blocked")
+    return status_code, payload
 
 
 def _worker_detail_payload(dispatch):
@@ -10557,6 +11008,8 @@ def _workbench_terminal_available():
 
 
 def _workbench_terminal_hosted():
+    # Single routing switch for both legacy workbench.html and React callers;
+    # only fall back to TERMINALS when the hosted path is unavailable.
     return bool(
         session_host_module is not None
         and terminal_module is not None
@@ -13358,6 +13811,8 @@ def add_event(payload: dict) -> dict:
             "durationMs": int(payload.get("durationMs") or 0),
             "model": payload.get("model") or agent.get("model") or "external-agent",
             "external": True,
+            "schemaVersion": api_contracts.SCHEMA_VERSION,
+            "contractVersion": api_contracts.CONTRACT_VERSION,
         }
         STATE["nextEvent"] += 1
         STATE["events"].append(event)
@@ -13367,6 +13822,13 @@ def add_event(payload: dict) -> dict:
         agent["lastSeenTs"] = time.time()
         save_state()
         return event
+
+
+def _event_contract_payload(row):
+    out = dict(row) if isinstance(row, dict) else {}
+    out.setdefault("schemaVersion", api_contracts.SCHEMA_VERSION)
+    out.setdefault("contractVersion", api_contracts.CONTRACT_VERSION)
+    return out
 
 
 def record_read(resource: str, caller: str, resource_id: str = "", detail: str = ""):
@@ -13387,6 +13849,8 @@ def record_read(resource: str, caller: str, resource_id: str = "", detail: str =
             "taskId": str(resource_id or ""),
             "note": str(detail or "")[:500],
             "external": False,
+            "schemaVersion": api_contracts.SCHEMA_VERSION,
+            "contractVersion": api_contracts.CONTRACT_VERSION,
         }
         STATE["nextEvent"] += 1
         STATE["events"].append(event)
@@ -14281,12 +14745,16 @@ class Handler(BaseHTTPRequestHandler):
                     r"([?&]session=)[^&\s]*", r"\1[redacted]", str(arg))
                 text = re.sub(
                     r"(/workflows/webhook/)[^/\s?]+", r"\1[redacted]", text)
+                text = re.sub(
+                    r"(/automations/webhook/)[^/\s?]+", r"\1[redacted]", text)
                 safe_args.append(text)
             safe_args = tuple(safe_args)
             super().log_message(fmt, *safe_args)
 
     def request_gate(self):
         """Reject non-local Host/Origin pairs before touching bridge state."""
+        self._idempotency_claim = None
+        self._contract_request_id = ""
         host = self.headers.get("Host") or ""
         origin = self.headers.get("Origin") or ""
         if not host_allowed(host):
@@ -14302,7 +14770,8 @@ class Handler(BaseHTTPRequestHandler):
             scoped_surface = (
                 path.startswith("/remote/") or
                 path == "/pr-watches/webhook" or
-                path.startswith("/pr-watches/webhook/")
+                path.startswith("/pr-watches/webhook/") or
+                path.startswith("/automations/webhook/")
             )
             if not scoped_surface:
                 supplied = (self.headers.get("Authorization") or "").strip()
@@ -14397,6 +14866,71 @@ class Handler(BaseHTTPRequestHandler):
                         "code": "forbidden"}, 403)
         return False
 
+    def _contract_caller_key(self, namespace="browser", credential=""):
+        supplied = str(credential or "").strip()
+        if not supplied:
+            supplied = (self.headers.get("X-Agent-Office-Session") or "").strip()
+        if not supplied:
+            try:
+                supplied = (
+                    parse_qs(urlparse(self.path).query).get("session") or
+                    [""])[0].strip()
+            except ValueError:
+                supplied = ""
+        if not supplied:
+            supplied = (self.headers.get("Authorization") or "").strip()
+        if supplied.lower().startswith("bearer "):
+            supplied = supplied[7:].strip()
+        if not supplied:
+            supplied = (
+                self.headers.get("X-Agent-Office-Token") or "").strip()
+        return api_contracts.caller_digest(supplied or "local", namespace)
+
+    def _send_contract_error(self, exc):
+        request_id = getattr(self, "_contract_request_id", "")
+        status, payload = api_contracts.error_from_exception(
+            exc, request_id=request_id)
+        self.send_json(payload, status)
+
+    def _abort_pending_idempotency(self):
+        claim = getattr(self, "_idempotency_claim", None)
+        if claim is None:
+            return
+        API_IDEMPOTENCY.abort(claim)
+        self._idempotency_claim = None
+
+    def _begin_contract_request(self, method, path, body=None):
+        """Validate and claim an idempotent write, or send replay/409."""
+        if not api_contracts.is_idempotent_route(method, path):
+            return body if isinstance(body, dict) else {}
+        try:
+            request_id = api_contracts.extract_request_id(
+                self.headers, body if isinstance(body, dict) else {})
+            self._contract_request_id = request_id
+            normalized = api_contracts.validate_route_request(
+                method, path, body)
+            if not request_id:
+                return normalized
+            caller = self._contract_caller_key("browser")
+            claim = API_IDEMPOTENCY.begin(
+                caller,
+                method,
+                path,
+                request_id,
+                body if isinstance(body, dict) else {},
+            )
+        except api_contracts.ContractError as exc:
+            self._send_contract_error(exc)
+            return None
+        if claim.cached is not None:
+            self.send_json(
+                claim.cached.get("body"),
+                int(claim.cached.get("status") or 200),
+            )
+            return None
+        self._idempotency_claim = claim
+        return normalized
+
     def handle_multi_repo(self, method, path, body=None):
         if not self.browser:
             self.send_json({
@@ -14409,6 +14943,9 @@ class Handler(BaseHTTPRequestHandler):
                 "error": "multi-repo backend is not available",
                 "code": "no_multi_repo",
             }, 503)
+            return
+        body = self._begin_contract_request(method, path, body)
+        if body is None:
             return
         try:
             if method == "GET":
@@ -14448,6 +14985,9 @@ class Handler(BaseHTTPRequestHandler):
                 "error": "PR watch is not available",
                 "code": "no_pr_watch",
             }, 503)
+            return
+        body = self._begin_contract_request(method, path, body)
+        if body is None:
             return
         qs = qs or {}
         parts = [part for part in path.split("/") if part]
@@ -14554,6 +15094,9 @@ class Handler(BaseHTTPRequestHandler):
                 "code": "no_workflows",
             }, 503)
             return
+        body = self._begin_contract_request(method, path, body)
+        if body is None:
+            return
         qs = qs or {}
         parts = [part for part in path.split("/") if part]
         status = 200
@@ -14588,6 +15131,11 @@ class Handler(BaseHTTPRequestHandler):
                         "asks": WORKFLOWS.list_asks(
                             status=ask_status, workflow_id=workflow_id),
                     }
+                elif (len(parts) == 3 and parts[0] == "workflows" and
+                      parts[2] == "webhook-token"):
+                    payload = {
+                        "webhook": WORKFLOWS.get_webhook_token(parts[1]),
+                    }
                 else:
                     raise workflows.WorkflowError(
                         "not found", "not_found", 404)
@@ -14597,6 +15145,9 @@ class Handler(BaseHTTPRequestHandler):
                         "workflow": WORKFLOWS.create_definition(body or {}),
                     }
                     status = 201
+                elif path == "/workflows/pr-events":
+                    payload = WORKFLOWS.trigger_pr_event(body or {})
+                    status = 202 if payload.get("created") else 200
                 elif (len(parts) == 3 and parts[0] == "workflows" and
                       parts[2] == "start"):
                     run, created = WORKFLOWS.start_workflow(
@@ -14612,6 +15163,12 @@ class Handler(BaseHTTPRequestHandler):
                       parts[1] == "runs" and parts[3] == "cancel"):
                     payload = {
                         "run": WORKFLOWS.cancel_run(parts[2]),
+                    }
+                elif (len(parts) == 4 and parts[0] == "workflows" and
+                      parts[2] == "webhook-token" and
+                      parts[3] == "rotate"):
+                    payload = {
+                        "webhook": WORKFLOWS.rotate_webhook_token(parts[1]),
                     }
                 elif (len(parts) == 6 and parts[0] == "workflows" and
                       parts[1] == "runs" and parts[3] == "ask" and
@@ -14822,6 +15379,224 @@ class Handler(BaseHTTPRequestHandler):
             pass
         self.send_json(payload, status)
 
+    def handle_automations(self, method, path, qs=None, body=None,
+                         idempotency_key=""):
+        if not self.browser:
+            self.send_json({
+                "error": "browser session required",
+                "code": "unauthorized",
+            }, 401)
+            return
+        if not AUTOMATIONS or not automations:
+            self.send_json({
+                "error": "automation backend is not available",
+                "code": "no_automations",
+            }, 503)
+            return
+        qs = qs or {}
+        parts = [part for part in path.split("/") if part]
+        try:
+            if method == "GET":
+                if path == "/automations":
+                    payload = AUTOMATIONS.list_automations()
+                elif path == "/automations/runs":
+                    automation_id = str(
+                        (qs.get("automationId") or [""])[0] or "")
+                    limit = (qs.get("limit") or ["50"])[0]
+                    payload = AUTOMATIONS.list_runs(
+                        automation_id=automation_id, limit=limit)
+                elif len(parts) == 2 and parts[0] == "automations":
+                    payload = AUTOMATIONS.get_automation(parts[1])
+                else:
+                    raise automations.AutomationError(
+                        "not found", "not_found", 404)
+            elif method == "POST":
+                if path == "/automations":
+                    payload = AUTOMATIONS.create_automation(body or {})
+                elif (len(parts) == 3 and parts[0] == "automations" and
+                      parts[2] == "run-now"):
+                    payload = AUTOMATIONS.run_now(parts[1])
+                elif (len(parts) == 3 and parts[0] == "automations" and
+                      parts[2] == "rotate-webhook"):
+                    payload = AUTOMATIONS.rotate_webhook(parts[1])
+                else:
+                    raise automations.AutomationError(
+                        "not found", "not_found", 404)
+            elif method == "PATCH":
+                if len(parts) == 2 and parts[0] == "automations":
+                    payload = AUTOMATIONS.update_automation(
+                        parts[1], body or {})
+                else:
+                    raise automations.AutomationError(
+                        "not found", "not_found", 404)
+            elif method == "DELETE":
+                if len(parts) == 2 and parts[0] == "automations":
+                    payload = AUTOMATIONS.delete_automation(parts[1])
+                else:
+                    raise automations.AutomationError(
+                        "not found", "not_found", 404)
+            else:
+                raise automations.AutomationError(
+                    "method not allowed", "method_not_allowed", 405)
+        except automations.AutomationError as exc:
+            payload = {"error": str(exc), "code": exc.code}
+            self.send_json(_redact_secrets(
+                payload, _all_remote_secret_values()), exc.status)
+            return
+        except Exception:
+            self.send_json({
+                "error": "automation operation failed",
+                "code": "automation_failed",
+            }, 500)
+            return
+        self.send_json(_redact_secrets(payload, _all_remote_secret_values()))
+
+    def handle_automation_webhook_request(self, path):
+        if not AUTOMATIONS or not automations:
+            self.send_json({
+                "error": "automation backend is not available",
+                "code": "no_automations",
+            }, 503)
+            return
+        token = path[len("/automations/webhook/"):]
+        if not token or "/" in token or len(token) > 200:
+            self.send_json({
+                "error": "invalid webhook token",
+                "code": "invalid_webhook",
+            }, 404)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = -1
+        if length < 0:
+            self.send_json({
+                "error": "invalid webhook body length",
+                "code": "bad_webhook_payload",
+            }, 400)
+            return
+        if length > automations.MAX_PAYLOAD_BYTES:
+            self.send_json({
+                "error": "webhook request body is too large",
+                "code": "webhook_body_too_large",
+            }, 413)
+            return
+        raw = b""
+        if length > 0:
+            try:
+                raw = self.rfile.read(length)
+            except Exception:
+                raw = b""
+            if len(raw) != length:
+                self.send_json({
+                    "error": "webhook body ended early",
+                    "code": "bad_webhook_payload",
+                }, 400)
+                return
+        body = {}
+        if raw:
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self.send_json({
+                    "error": "webhook body must be valid JSON",
+                    "code": "bad_webhook_payload",
+                }, 400)
+                return
+        if body is not None and not isinstance(body, dict):
+            body = {"value": body}
+        idempotency_key = (
+            (self.headers.get("Idempotency-Key") or "").strip() or
+            str((body or {}).get("requestId") or
+                (body or {}).get("idempotencyKey") or "").strip())
+        try:
+            result, created = AUTOMATIONS.trigger_webhook(
+                token, body or {}, idempotency_key=idempotency_key)
+        except automations.AutomationError as exc:
+            self.send_json(_redact_secrets(
+                {"error": str(exc), "code": exc.code},
+                _all_remote_secret_values()), exc.status)
+            return
+        except Exception:
+            self.send_json({
+                "error": "automation webhook failed",
+                "code": "automation_webhook_failed",
+            }, 500)
+            return
+        payload = _redact_secrets(result, _all_remote_secret_values())
+        self.send_json(payload, 202 if created else 200)
+
+    def handle_extensions(self, method, path, qs=None, body=None):
+        if not self.browser:
+            self.send_json({
+                "error": "browser session required",
+                "code": "unauthorized",
+            }, 401)
+            return
+        if not EXTENSIONS or not extensions:
+            self.send_json({
+                "error": "extension backend is not available",
+                "code": "no_extensions",
+            }, 503)
+            return
+        qs = qs or {}
+        parts = [part for part in path.split("/") if part]
+        try:
+            if method == "GET":
+                if path == "/extensions/catalog":
+                    workspace_id = str(
+                        (qs.get("workspaceId") or [""])[0] or "")
+                    payload = EXTENSIONS.catalog(workspace_id=workspace_id)
+                elif (len(parts) == 3 and parts[0] == "extensions" and
+                      parts[1] == "skills"):
+                    payload = EXTENSIONS.get_builtin_skill(parts[2])
+                elif path == "/extensions/mcp-servers":
+                    workspace_id = str(
+                        (qs.get("workspaceId") or [""])[0] or "")
+                    payload = EXTENSIONS.list_servers(workspace_id)
+                elif (len(parts) == 3 and parts[0] == "extensions" and
+                      parts[1] == "mcp-servers"):
+                    payload = EXTENSIONS.get_server(parts[2])
+                else:
+                    raise extensions.ExtensionError(
+                        "not found", "not_found", 404)
+            elif method == "POST":
+                if (len(parts) == 4 and parts[0] == "extensions" and
+                        parts[1] == "skills" and parts[3] == "install"):
+                    payload = EXTENSIONS.install_builtin_skill(parts[2])
+                elif path == "/extensions/mcp-servers":
+                    payload = EXTENSIONS.create_server(body or {})
+                else:
+                    raise extensions.ExtensionError(
+                        "not found", "not_found", 404)
+            elif method == "PATCH":
+                if (len(parts) == 3 and parts[0] == "extensions" and
+                        parts[1] == "mcp-servers"):
+                    payload = EXTENSIONS.update_server(parts[2], body or {})
+                else:
+                    raise extensions.ExtensionError(
+                        "not found", "not_found", 404)
+            elif method == "DELETE":
+                if (len(parts) == 3 and parts[0] == "extensions" and
+                        parts[1] == "mcp-servers"):
+                    payload = EXTENSIONS.delete_server(parts[2])
+                else:
+                    raise extensions.ExtensionError(
+                        "not found", "not_found", 404)
+            else:
+                raise extensions.ExtensionError(
+                    "method not allowed", "method_not_allowed", 405)
+        except extensions.ExtensionError as exc:
+            self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+            return
+        except Exception:
+            self.send_json({
+                "error": "extension operation failed",
+                "code": "extension_failed",
+            }, 500)
+            return
+        self.send_json(_redact_secrets(payload, _all_remote_secret_values()))
+
     def _browser_run_binding_handles(self):
         """Stable browser-session handles for persisted current-Run binding."""
         session = (self.headers.get("X-Agent-Office-Session") or "").strip()
@@ -14859,12 +15634,27 @@ class Handler(BaseHTTPRequestHandler):
             "Content-Type, Authorization, X-Agent-Office-Token, X-Update-Token, X-Filename, "
             "X-Mime, X-Mission-Id, X-Conversation-Id, X-Uploaded-By, X-Agent-Id, "
             "X-Agent-Signature, X-Agent-Timestamp, X-Agent-Office-Session, Idempotency-Key, "
+            "X-Agent-Office-Request-Id, X-Orchestration-Request-Id, "
             "X-Agent-Office-Webhook-Token, X-Hub-Signature-256, X-GitHub-Event, X-GitHub-Delivery",
         )
         if cache_control:
             self.send_header("Cache-Control", cache_control)
 
     def send_json(self, data, status=200):
+        claim = getattr(self, "_idempotency_claim", None)
+        request_id = getattr(self, "_contract_request_id", "")
+        if (isinstance(data, dict) and int(status) >= 400 and
+                request_id and "code" in data and "requestId" not in data):
+            data = dict(data)
+            data["requestId"] = request_id
+        if claim is not None:
+            try:
+                if 200 <= int(status) < 300:
+                    API_IDEMPOTENCY.complete(claim, int(status), data)
+                else:
+                    API_IDEMPOTENCY.abort(claim)
+            finally:
+                self._idempotency_claim = None
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.cors()
@@ -15619,15 +16409,39 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "invalid coordinator token",
                                 "code": "unauthorized"}, 403)
                 return
-        request_id = str(body.get("requestId") or
-                         self.headers.get("X-Orchestration-Request-Id") or "").strip()[:160]
+        try:
+            fingerprint = api_contracts.payload_fingerprint(body)
+            request_id = api_contracts.extract_request_id(
+                self.headers, body)
+            self._contract_request_id = request_id
+            body = api_contracts.validate_coordinator_request(action, body)
+        except api_contracts.ContractError as exc:
+            self._send_contract_error(exc)
+            return
+        caller_key = api_contracts.caller_digest(supplied, "coordinator")
+        coordinator_route = "coordinator:" + action
+        cache_scope = api_contracts.scope_key(
+            caller_key, "POST", coordinator_route, request_id
+        ) if request_id else ""
         cache_lookup_id = run_id
         if not cache_lookup_id and action in management_actions and token_run:
             cache_lookup_id = _text(token_run.get("id"), 80)
         if request_id and cache_lookup_id:
             cached = ORCHESTRATION.get_coordinator_request(
-                cache_lookup_id, request_id)
+                cache_lookup_id, request_id, scope_key=cache_scope)
             if cached:
+                if api_contracts.replay_conflict(
+                        cached,
+                        caller=caller_key,
+                        method="POST",
+                        route=coordinator_route,
+                        fingerprint=fingerprint):
+                    self.send_json(api_contracts.error_payload(
+                        "request id was already used with a different payload",
+                        "idempotency_conflict",
+                        request_id=request_id,
+                    ), 409)
+                    return
                 self.send_json(cached.get("payload") or {},
                                int(cached.get("status") or 200))
                 return
@@ -15639,7 +16453,15 @@ class Handler(BaseHTTPRequestHandler):
                         target_cache, include_removed=True)):
                 ORCHESTRATION.remember_coordinator_request(
                     target_cache, request_id, {
-                    "action": action, "status": int(code), "payload": payload})
+                        "requestId": request_id,
+                        "action": action,
+                        "method": "POST",
+                        "route": coordinator_route,
+                        "caller": caller_key,
+                        "fingerprint": fingerprint,
+                        "status": int(code),
+                        "payload": payload,
+                    }, scope_key=cache_scope)
             self.send_json(payload, int(code))
 
         try:
@@ -15861,6 +16683,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if action == "task-add":
                 _validate_provider_fields(body, "providerId", "provider")
+                has_placement = _has_host_placement(body)
+                if has_placement:
+                    _prepare_host_placement(body, run=run)
                 task_payload = {
                     "title": body.get("title") or "",
                     "spec": body.get("spec") or "",
@@ -15872,11 +16697,15 @@ class Handler(BaseHTTPRequestHandler):
                         "readinessCommand", "readinessTimeout",
                         "parentDispatchId", "parentTaskId", "parentId",
                         "parent", "source", "from",
-                        "autoReleaseAt", "autoReleaseSeconds"):
+                        "autoReleaseAt", "autoReleaseSeconds",
+                        "autoReleasePolicy"):
                     if key in body:
                         task_payload[key] = body.get(key)
                 _validate_dispatch_selection(run, {}, task_payload)
                 task = ORCHESTRATION.add_task(run_id, task_payload)
+                if has_placement:
+                    task = _persist_task_placement(
+                        task.get("id") or "", body) or task
                 reply(201, {"task": task})
                 return
             if action == "task-list":
@@ -15907,6 +16736,8 @@ class Handler(BaseHTTPRequestHandler):
             if action == "run-update":
                 _validate_provider_fields(body, "providerId", "provider")
                 _validate_dispatch_selection(run, {}, body)
+                if _has_host_placement(body):
+                    _prepare_host_placement(body, run=run)
                 patch = _prepare_coordinator_body(body, run)
                 source = _audit_source(body)
                 if source:
@@ -15937,7 +16768,8 @@ class Handler(BaseHTTPRequestHandler):
                 patch = {}
                 for key in (
                         "status", "result", "note",
-                        "autoReleaseAt", "autoReleaseSeconds"):
+                        "autoReleaseAt", "autoReleaseSeconds",
+                        "autoReleasePolicy"):
                     if key in body:
                         patch[key] = body[key]
                 if source:
@@ -16333,7 +17165,7 @@ class Handler(BaseHTTPRequestHandler):
                     patch = {}
                     for key in (
                             "keepOpen", "autoReleaseAt",
-                            "autoReleaseSeconds"):
+                            "autoReleaseSeconds", "autoReleasePolicy"):
                         if key in body:
                             patch[key] = body.get(key)
                     if "keepOpen" not in patch and "off" in body:
@@ -16429,6 +17261,10 @@ class Handler(BaseHTTPRequestHandler):
                         "autoReleaseAt": public.get("autoReleaseAt") or "",
                         "autoReleaseSeconds":
                             public.get("autoReleaseSeconds"),
+                        "autoReleasePolicy":
+                            public.get("autoReleasePolicy") or "safe",
+                        "autoReleasePolicySource":
+                            public.get("autoReleasePolicySource") or "",
                         "keepOpen": bool(public.get("keepOpen")),
                         "releaseState": public.get("releaseState") or "",
                         "releaseRetainReason":
@@ -16504,9 +17340,11 @@ class Handler(BaseHTTPRequestHandler):
                             "run": finished_run})
                 return
         except orchestration_module.OrchestrationError as exc:
-            self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+            self.send_json(_redact_secrets(
+                _orchestration_error_payload(exc),
+                _all_remote_secret_values()), exc.status)
             return
-        self.send_json({"error": "not found"}, 404)
+        self.send_json({"error": "not found", "code": "not_found"}, 404)
         return
 
     def handle_orchestration_post(self, path, body):
@@ -16524,6 +17362,9 @@ class Handler(BaseHTTPRequestHandler):
             if header_source:
                 body = dict(body)
                 body["source"] = header_source
+        body = self._begin_contract_request("POST", path, body)
+        if body is None:
+            return
         try:
             if path == "/orchestration/runs":
                 _validate_provider_fields(body, "providerId", "provider")
@@ -16539,6 +17380,15 @@ class Handler(BaseHTTPRequestHandler):
             parts = [part for part in path.split("/") if part]
             if len(parts) >= 3 and parts[1] == "runs":
                 run_id = parts[2]
+                if (len(parts) == 5 and parts[3] == "resources" and
+                        parts[4] == "cleanup"):
+                    status, payload = _orchestration_cleanup_resources(
+                        run_id, body,
+                        actor=_audit_source(body) or "browser")
+                    self.send_json(_redact_secrets(
+                        payload, _orchestration_secret_values(run_id)),
+                        status)
+                    return
                 if len(parts) == 4 and parts[3] == "goal":
                     goal = ORCHESTRATION.set_goal(run_id, body)
                     self.send_json(_redact_secrets(
@@ -16643,7 +17493,12 @@ class Handler(BaseHTTPRequestHandler):
                     current = ORCHESTRATION._run(run_id)
                     if current:
                         _validate_dispatch_selection(current, {}, body)
+                        if _has_host_placement(body):
+                            _prepare_host_placement(body, run=current)
                     task = ORCHESTRATION.add_task(run_id, body)
+                    if current and _has_host_placement(body):
+                        task = _persist_task_placement(
+                            task.get("id") or "", body) or task
                     self.send_json({"task": task}, 201)
                     return
                 if len(parts) == 4 and parts[3] == "plan":
@@ -16898,7 +17753,10 @@ class Handler(BaseHTTPRequestHandler):
                 dispatch_id, action = parts[2], parts[3]
                 dispatch = ORCHESTRATION._dispatch(dispatch_id)
                 if not dispatch:
-                    self.send_json({"error": "dispatch not found"}, 404)
+                    self.send_json({
+                        "error": "dispatch not found",
+                        "code": "not_found",
+                    }, 404)
                     return
                 if action == "stop":
                     result = _stop_dispatch_verified(dispatch_id)
@@ -16927,7 +17785,7 @@ class Handler(BaseHTTPRequestHandler):
                         patch = {}
                         for key in (
                                 "keepOpen", "autoReleaseAt",
-                                "autoReleaseSeconds"):
+                                "autoReleaseSeconds", "autoReleasePolicy"):
                             if key in body:
                                 patch[key] = body.get(key)
                         if "keepOpen" not in patch and "off" in body:
@@ -16953,12 +17811,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send_remote_error(exc)
             return
         except orchestration_module.OrchestrationError as exc:
-            payload = {"error": str(exc), "code": exc.code}
-            if getattr(exc, "stage", ""):
-                payload["failedStage"] = exc.stage
-            if getattr(exc, "details", None):
-                payload["details"] = dict(exc.details)
-            self.send_json(payload, exc.status)
+            self.send_json(_redact_secrets(
+                _orchestration_error_payload(exc),
+                _all_remote_secret_values()), exc.status)
             return
         self.send_json({"error": "not found"}, 404)
 
@@ -17361,7 +18216,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
-            self._write_run_stream_frame(run_stream.format_sse(
+            self._write_run_stream_frame(run_stream.versioned_sse(
                 "ready",
                 {"runId": run_id, "seq": seq},
                 event_id=seq,
@@ -17369,7 +18224,7 @@ class Handler(BaseHTTPRequestHandler):
             while True:
                 now = time.monotonic()
                 if now >= deadline:
-                    self._write_run_stream_frame(run_stream.format_sse(
+                    self._write_run_stream_frame(run_stream.versioned_sse(
                         "end",
                         {"runId": run_id, "reason": "timeout"},
                     ))
@@ -17385,7 +18240,7 @@ class Handler(BaseHTTPRequestHandler):
                         elif current != last_signature:
                             last_signature = current
                             seq += 1
-                            self._write_run_stream_frame(run_stream.format_sse(
+                            self._write_run_stream_frame(run_stream.versioned_sse(
                                 "update",
                                 {
                                     "runId": run_id,
@@ -17419,6 +18274,15 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
+        if path in ("/api/contract", "/orchestration/contract"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            self.send_json(api_contracts.contract_document())
+            return
         if path == "/integrations/github" or path.startswith(
                 "/integrations/github/"):
             self.handle_github_issues("GET", path, qs=qs)
@@ -17431,6 +18295,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/workflows" or path.startswith("/workflows/"):
             self.handle_workflows("GET", path, qs=qs)
+            return
+        if path == "/automations" or path.startswith("/automations/"):
+            self.handle_automations("GET", path, qs=qs)
+            return
+        if path == "/extensions" or path.startswith("/extensions/"):
+            self.handle_extensions("GET", path, qs=qs)
             return
         if (path.startswith(("/remote/", "/hosts", "/projects/"))):
             self.handle_remote_get(path, qs)
@@ -17488,6 +18358,21 @@ class Handler(BaseHTTPRequestHandler):
                     "error": EVIDENCE_ERROR,
                 },
             })
+            return
+        if path == "/system/agent-catalog":
+            if not self.browser:
+                self.send_json({"error": "browser session required",
+                                "code": "unauthorized"}, 401)
+                return
+            if not local_agents:
+                self.send_json({
+                    "error": "local agent tools are not installed",
+                    "code": "system_tools_missing",
+                }, 503)
+                return
+            force = str((qs.get("refresh") or [""])[0]).lower() in (
+                "1", "true", "yes")
+            self.send_json({"ok": True, **local_agents.catalog(force=force)})
             return
         if path == "/system/local-agents":
             if not self.browser:
@@ -17574,13 +18459,17 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if path == "/code/runs":
                     workspace_id = (qs.get("workspaceId") or [""])[0]
-                    self.send_json({"runs": CODE_WORKSPACES.list_runs(workspace_id)})
+                    self.send_json({"runs": [
+                        _decorate_code_run_multi_repo(run)
+                        for run in CODE_WORKSPACES.list_runs(workspace_id)
+                    ]})
                     return
                 parts = path.split("/")
                 if len(parts) == 4 and parts[2] == "runs":
                     self.send_json({
-                        "run": _decorate_code_run_comments(
-                            CODE_WORKSPACES.get_run(parts[3]))
+                        "run": _decorate_code_run_multi_repo(
+                            _decorate_code_run_comments(
+                                CODE_WORKSPACES.get_run(parts[3])))
                     })
                     return
                 if (len(parts) == 5 and parts[2] == "runs" and
@@ -17597,6 +18486,26 @@ class Handler(BaseHTTPRequestHandler):
                         limit=(qs.get("limit") or ["50"])[0])
                     payload["reviewComments"] = _decorate_review_comments(
                         parts[3], payload.get("reviewComments") or [])
+                    if payload.get("projectMode") == "folder" and MULTI_REPOS:
+                        folder = MULTI_REPOS.find_task_folder_by_workspace(
+                            payload.get("workspaceId") or "")
+                        if folder:
+                            payload["taskFolderId"] = folder.get("id") or ""
+                            payload["taskFolder"] = {
+                                "id": folder.get("id") or "",
+                                "branch": folder.get("branch") or "",
+                                "path": folder.get("path") or "",
+                                "status": folder.get("status") or "",
+                            }
+                            try:
+                                payload["multiRepo"] = (
+                                    MULTI_REPOS.get_task_folder_diff(
+                                        folder.get("id") or ""))
+                            except multi_repo.MultiRepoError as exc:
+                                payload["multiRepoError"] = {
+                                    "code": exc.code,
+                                    "error": str(exc),
+                                }
                     self.send_json(payload)
                     return
                 if (len(parts) == 5 and parts[2] == "runs" and
@@ -17894,8 +18803,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(_redact_secrets(
                         payload, _orchestration_secret_values(parts[2])))
                 except orchestration_module.OrchestrationError as exc:
-                    self.send_json({
-                        "error": str(exc), "code": exc.code}, exc.status)
+                    self.send_json(_redact_secrets(
+                        _orchestration_error_payload(exc),
+                        _all_remote_secret_values()), exc.status)
                 return
             if (len(parts) == 5 and parts[1] == "runs" and
                     parts[3] == "handoffs"):
@@ -18118,6 +19028,8 @@ class Handler(BaseHTTPRequestHandler):
                                 transcript_code_runs[item["codeRunId"]] = code_run
                         workers.append(item)
                     transcript_payload = {
+                        "schemaVersion": api_contracts.SCHEMA_VERSION,
+                        "contractVersion": api_contracts.CONTRACT_VERSION,
                         "run": snap["run"], "tasks": snap["tasks"],
                         "dispatches": snap.get("dispatches") or [],
                         "messages": snap["messages"],
@@ -18638,13 +19550,21 @@ class Handler(BaseHTTPRequestHandler):
                     since = int((qs.get("since") or ["0"])[0])
                 except ValueError:
                     since = 0
-                events = [e for e in STATE["events"] if int(e["id"]) > since]
-                self.send_json({"events": events, "lastEventId": STATE["nextEvent"] - 1})
+                events = [
+                    _event_contract_payload(e)
+                    for e in STATE["events"] if int(e["id"]) > since
+                ]
+                self.send_json({
+                    "schemaVersion": api_contracts.SCHEMA_VERSION,
+                    "contractVersion": api_contracts.CONTRACT_VERSION,
+                    "events": events,
+                    "lastEventId": STATE["nextEvent"] - 1,
+                })
                 return
             if path == "/":
                 self.send_json({
                     "service": "agent-office-bridge",
-                    "endpoints": ["/health", "/data/health", "/update/check", "/update/status", "/update/apply", "/update/rollback", "/update/manual/token", "/update/manual", "/execution/capabilities", "/missions", "/missions/overview", "/missions/agents", "/missions/<id>", "/missions/<id>/discuss", "/missions/<id>/autorun", "/missions/<id>/autorun/stop", "/missions/<id>/budget", "/missions/<id>/tasks/<taskId>/run", "/missions/<id>/tasks/<taskId>/verify", "/missions/<id>/tasks/<taskId>/run-tests", "/missions/<id>/evidence", "/missions/<id>/evidence/bundle", "/missions/<id>/evidence/verify", "/mission-tasks", "/mission-tasks/<id>", "/conversations", "/conversations/search", "/conversations/<id>/messages", "/conversations/<id>/messages/<messageId>", "/conversations/<id>/messages/<messageId>/react", "/approvals", "/approvals/<id>/resolve", "/files", "/files/<id>", "/files/<id>/raw", "/files/<id>/vision", "/missions/stream", "/mcp", "/company", "/rooms", "/messages", "/stream", "/agents", "/providers", "/assignments", "/assignments/<id>", "/events?since=N", "/pair/code", "/pairs", "/pair/<code>/claim", "/providers/<id>/configure", "/providers/<id>/connect", "/providers/<id>/test", "/providers/<id>/run", "/agents/<id>/signing-key", "/runs/<id>/merge", "/runs/<id>/kill", "/code/workspaces", "/code/runs", "/code/runs/<id>", "/code/runs/<id>/diff", "/code/runs/<id>/commits", "/code/runs/<id>/comments", "/code/runs/<id>/comments/<commentId>/send", "/code/runs/<id>/commit", "/code/runs/<id>/push", "/code/runs/<id>/pr", "/code/runs/<id>/stop", "/orchestration/runs/<id>/workers/<dispatchId>/diff", "/orchestration/runs/<id>/workers/<dispatchId>/commits", "/demo/start", "/demo/stop"],
+                    "endpoints": ["/health", "/api/contract", "/data/health", "/update/check", "/update/status", "/update/apply", "/update/rollback", "/update/manual/token", "/update/manual", "/execution/capabilities", "/missions", "/missions/overview", "/missions/agents", "/missions/<id>", "/missions/<id>/discuss", "/missions/<id>/autorun", "/missions/<id>/autorun/stop", "/missions/<id>/budget", "/missions/<id>/tasks/<taskId>/run", "/missions/<id>/tasks/<taskId>/verify", "/missions/<id>/tasks/<taskId>/run-tests", "/missions/<id>/evidence", "/missions/<id>/evidence/bundle", "/missions/<id>/evidence/verify", "/mission-tasks", "/mission-tasks/<id>", "/conversations", "/conversations/search", "/conversations/<id>/messages", "/conversations/<id>/messages/<messageId>", "/conversations/<id>/messages/<messageId>/react", "/approvals", "/approvals/<id>/resolve", "/files", "/files/<id>", "/files/<id>/raw", "/files/<id>/vision", "/missions/stream", "/mcp", "/company", "/rooms", "/messages", "/stream", "/agents", "/providers", "/assignments", "/assignments/<id>", "/events?since=N", "/pair/code", "/pairs", "/pair/<code>/claim", "/providers/<id>/configure", "/providers/<id>/connect", "/providers/<id>/test", "/providers/<id>/run", "/agents/<id>/signing-key", "/runs/<id>/merge", "/runs/<id>/kill", "/code/workspaces", "/code/runs", "/code/runs/<id>", "/code/runs/<id>/diff", "/code/runs/<id>/commits", "/code/runs/<id>/comments", "/code/runs/<id>/comments/<commentId>/send", "/code/runs/<id>/commit", "/code/runs/<id>/push", "/code/runs/<id>/pr", "/code/runs/<id>/stop", "/orchestration/runs/<id>/workers/<dispatchId>/diff", "/orchestration/runs/<id>/workers/<dispatchId>/commits", "/demo/start", "/demo/stop"],
                 })
                 return
         self.send_json({"error": "not found"}, 404)
@@ -18686,7 +19606,10 @@ class Handler(BaseHTTPRequestHandler):
                     "code": "bad_request",
                 }, 400)
                 return
-            self.handle_multi_repo("POST", path, body)
+            try:
+                self.handle_multi_repo("POST", path, body)
+            finally:
+                self._abort_pending_idempotency()
             return
         if (path == "/pr-watches/webhook" or
                 path.startswith("/pr-watches/webhook/")):
@@ -18707,7 +19630,50 @@ class Handler(BaseHTTPRequestHandler):
                     "code": "bad_request",
                 }, 400)
                 return
-            self.handle_pr_watches("POST", path, body=body)
+            try:
+                self.handle_pr_watches("POST", path, body=body)
+            finally:
+                self._abort_pending_idempotency()
+            return
+        if path.startswith("/automations/webhook/"):
+            self.handle_automation_webhook_request(path)
+            return
+        if path == "/automations" or path.startswith("/automations/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_automations(
+                "POST", path, body=body,
+                idempotency_key=(
+                    self.headers.get("Idempotency-Key") or "").strip())
+            return
+        if path == "/extensions" or path.startswith("/extensions/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_extensions("POST", path, body=body)
             return
         if path.startswith("/workflows/webhook/"):
             self.handle_workflow_webhook_request(path)
@@ -18727,13 +19693,16 @@ class Handler(BaseHTTPRequestHandler):
                     "code": "bad_request",
                 }, 400)
                 return
-            self.handle_workflows(
-                "POST",
-                path,
-                body=body,
-                idempotency_key=(
-                    self.headers.get("Idempotency-Key") or "").strip(),
-            )
+            try:
+                self.handle_workflows(
+                    "POST",
+                    path,
+                    body=body,
+                    idempotency_key=(
+                        self.headers.get("Idempotency-Key") or "").strip(),
+                )
+            finally:
+                self._abort_pending_idempotency()
             return
         if path == "/update/manual":
             if not self._require_browser_write():
@@ -18761,7 +19730,10 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_orchestration_worker(path, body)
             return
         if path.startswith("/orchestration"):
-            self.handle_orchestration_post(path, body)
+            try:
+                self.handle_orchestration_post(path, body)
+            finally:
+                self._abort_pending_idempotency()
             return
         if path == "/mcp":
             query = parse_qs(parsed.query)
@@ -18876,7 +19848,9 @@ class Handler(BaseHTTPRequestHandler):
                     })
                 except missions.MissionError:
                     pass
-            self.send_json({"run": run}, 201)
+            self.send_json({
+                "run": _decorate_code_run_multi_repo(run)
+            }, 201)
             return
         if path.startswith("/code/runs/"):
             if not CODE_WORKSPACES:
@@ -19565,6 +20539,40 @@ class Handler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if path == "/automations" or path.startswith("/automations/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_automations("PATCH", path, body=body)
+            return
+        if path == "/extensions" or path.startswith("/extensions/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_extensions("PATCH", path, body=body)
+            return
         if path == "/workflows" or path.startswith("/workflows/"):
             if not self.browser:
                 self.send_json({
@@ -19580,7 +20588,10 @@ class Handler(BaseHTTPRequestHandler):
                     "code": "bad_request",
                 }, 400)
                 return
-            self.handle_workflows("PATCH", path, body=body)
+            try:
+                self.handle_workflows("PATCH", path, body=body)
+            finally:
+                self._abort_pending_idempotency()
             return
         if not self._require_browser_write():
             return
@@ -19723,10 +20734,19 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_multi_repo("DELETE", path)
             return
         if path == "/pr-watches" or path.startswith("/pr-watches/"):
-            self.handle_pr_watches("DELETE", path)
+            try:
+                self.handle_pr_watches("DELETE", path)
+            finally:
+                self._abort_pending_idempotency()
             return
         if path == "/workflows" or path.startswith("/workflows/"):
             self.handle_workflows("DELETE", path)
+            return
+        if path == "/automations" or path.startswith("/automations/"):
+            self.handle_automations("DELETE", path)
+            return
+        if path == "/extensions" or path.startswith("/extensions/"):
+            self.handle_extensions("DELETE", path)
             return
         if not self._require_browser_write():
             return
@@ -20351,6 +21371,12 @@ def main():
         except Exception as exc:
             print("Workflow background recovery failed: " +
                   workflows.redact_text(str(exc), 300), file=sys.stderr)
+    if AUTOMATIONS:
+        try:
+            AUTOMATIONS.start_background()
+        except Exception as exc:
+            print("Automation background failed: " +
+                  automations.basic_redact(str(exc), 300), file=sys.stderr)
     previous_handlers = {}
 
     def request_shutdown(_signum, _frame):
@@ -20380,6 +21406,11 @@ def main():
         if WORKFLOWS:
             try:
                 WORKFLOWS.stop_background()
+            except Exception:
+                pass
+        if AUTOMATIONS:
+            try:
+                AUTOMATIONS.stop_background()
             except Exception:
                 pass
         if TERMINALS and not _workbench_terminal_hosted():

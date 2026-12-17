@@ -11,6 +11,8 @@ import math
 import os
 import re
 
+import api_contracts
+
 
 RUN_ID_MAX_LENGTH = 80
 RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")
@@ -59,6 +61,19 @@ def format_sse(event, data, event_id=None):
     )
     lines.append("data: " + payload)
     return "\n".join(lines) + "\n\n"
+
+
+def versioned_event_payload(data):
+    """Return a copy with additive contract metadata for SSE consumers."""
+    out = dict(data) if isinstance(data, dict) else {}
+    out.setdefault("schemaVersion", api_contracts.SCHEMA_VERSION)
+    out.setdefault("contractVersion", api_contracts.CONTRACT_VERSION)
+    return out
+
+
+def versioned_sse(event, data, event_id=None):
+    """Encode an SSE frame with the current event-contract version."""
+    return format_sse(event, versioned_event_payload(data), event_id=event_id)
 
 
 def format_comment(text):

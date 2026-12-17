@@ -5,13 +5,15 @@
 `workflows.py` 提供一个仅依赖 Python 3.9 标准库的本机持久工作流子系统：
 
 - 保存工作流定义、运行与人工问题；bridge 重启后继续未完成运行。
-- `agent`、`code`、`ask` 三种步骤，步骤完成后写入 checkpoint。
-- 手动启动、定时间隔触发、每定义独立 Webhook token。
+- `agent`、`code`、`ask`、`parallel` 四种步骤，步骤/子步骤完成后写入 checkpoint。
+- 条件跳过、显式 `next`/`onFailure` 分支跳转，以及有界 `parallel` 子步骤组。
+- 手动启动、定时间隔、每定义独立 Webhook token，以及 PR 事件过滤触发。
 - 幂等启动、运行超时、步骤超时、重试上限、取消、全局与工作流级并发池。
 - 浏览器 API 与最小 React 面板；所有写操作均走现有浏览器会话鉴权。
 
 本模块不引入第三方依赖，不执行未经鉴权的定义写入，不保存原始环境变量，不返回
-Webhook token。PR 看护仍由独立的 `pr_watch.py` 提供，工作流 MVP 不包含 PR 触发。
+列表/详情响应中的 Webhook token；token 只能通过鉴权的专用端点读取或轮换。PR
+看护仍由独立的 `pr_watch.py` 提供，工作流仅消费其去重后的脱敏事件元数据。
 
 ## 文件与模块
 
@@ -20,6 +22,8 @@ Webhook token。PR 看护仍由独立的 `pr_watch.py` 提供，工作流 MVP �
 | `workflows.py` | 定义校验、原子状态文件、运行状态机、执行器、触发、恢复、后台 tick |
 | `bridge.py` | `/workflows*` 路由、Webhook 64KB 前置限流、鉴权、启动/关闭生命周期 |
 | `tests/test_workflows.py` | 直接 store 测试 + 临时真实 bridge API 集成测试 |
+| `tests/test_workflow_branching.py` | 条件跳转、`onFailure`、并行组、超时/取消级联与恢复测试 |
+| `tests/test_workflow_pr_trigger.py` | PR 事件过滤/幂等、PR Watch 观察钩子、token 轮换测试 |
 | `web/src/components/workflows/*` | 懒加载面板、纯函数工具、组件与入口测试 |
 | `web/src/api/client.ts` / `types.ts` | 统一前端 API 客户端与类型契约 |
 
@@ -91,12 +95,14 @@ Webhook token。PR 看护仍由独立的 `pr_watch.py` 提供，工作流 MVP �
 通用约束：
 
 - `name` 必填，最长 120 字符；`description` 最长 2000 字符。
-- `steps` 必须是 1–50 个对象；步骤 `id` 只允许
-  `[A-Za-z0-9._:-]`，最长 64 字符；未提供时自动生成 `step-1`、`step-2`。
+- `steps` 必须是 1–50 个对象（并行子步骤也计入总数）；步骤 `id` 只允许
+  `[A-Za-z0-9._:-]`，最长 64 字符；全局 ID 不可重复，未提供时自动生成
+  `step-1`、`step-2`。
 - `maxConcurrency` 为 1–16，默认 `1`。
 - `timeoutSeconds` 为整个运行的总时限，默认 `3600`，范围 `0.05`–`604800` 秒。
 - `everySeconds` 可省略或为 `null`；提供时为 `0.05`–`604800` 秒的正数。定时首次
   触发时间为创建/修改时间加上该间隔。
+- `prTrigger` 可省略；对象形态见下文“PR 触发定义”，缺省为关闭。
 - `workspace` 可省略。提供时必须是本机已存在目录，会解析为绝对路径；未提供时
   每个 code/agent 步骤使用 `<state>/workflow-tmp/<runId>/` 临时目录。
 - 每个步骤可配置 `timeoutSeconds`、`maxRetries`（0–10）和
@@ -189,6 +195,116 @@ Webhook token。PR 看护仍由独立的 `pr_watch.py` 提供，工作流 MVP �
 - ask 可使用整体运行 `timeoutSeconds`；若步骤显式配置 `timeoutSeconds`，该问题也
   会在等待超时后使运行进入 `timed_out`，问题标记为 `expired`。
 
+### 条件与分支控制
+
+顶层步骤可选配置 `when`、`next` 和 `onFailure`，未配置时保持顺序执行：
+
+```json
+{
+  "id": "verify",
+  "type": "code",
+  "argv": ["python3", "-m", "unittest"],
+  "when": {
+    "path": "payload.mode",
+    "operator": "equals",
+    "value": "full"
+  },
+  "next": "release",
+  "onFailure": "recover"
+}
+```
+
+- `when` 是声明式条件，不执行用户代码或表达式：
+  - `path` 支持 `payload`、`payload.<field>...`，以及
+    `steps.<stepId>.output|answer|status|exitCode`；步骤引用只能指向之前已定义的
+    顶层步骤。
+  - `operator` 支持 `equals`、`notEquals`、`contains`、`notContains`、`exists`、
+    `truthy`、`falsy`、`in`、`gt`、`lt`。
+  - 除 `exists`/`truthy`/`falsy` 外必须提供 `value`；`in` 的 `value` 为数组，
+    `gt`/`lt` 的 `value` 为数字，值最大 4096 字节。
+  - 条件为假时该步骤持久化为 `skipped`，`skipReason="when_false"`，然后继续执行
+    该步骤配置的 `next` 或顺序后继。
+- `next` 在步骤成功或条件跳过后指定下一个顶层步骤 ID；`"end"` 立即正常结束，
+  中间未走到的步骤记为 `skipped` / `skipReason="branch_not_taken"`。
+- `onFailure` 在步骤重试耗尽后把运行路由到指定顶层步骤继续；目标为 `"end"` 或
+  未配置时保持失败终态。运行级超时、取消不会走 `onFailure`。
+- 静态控制图包含顺序边、`next` 和 `onFailure`；任意环或自跳转在定义写入时返回
+  `400 workflow_cycle`。循环不是本版本能力。
+- 曾走过失败步骤但被 `onFailure` 恢复的运行最终可为 `succeeded`，同时
+  `partialFailure=true`，失败步骤仍保留在 `stepStates` 中。
+
+### `parallel` 并行子步骤组
+
+```json
+{
+  "id": "checks",
+  "type": "parallel",
+  "maxConcurrency": 2,
+  "failureMode": "collect",
+  "timeoutSeconds": 120,
+  "steps": [
+    {
+      "id": "lint",
+      "type": "code",
+      "argv": ["python3", "-m", "compileall", "."]
+    },
+    {
+      "id": "test",
+      "type": "code",
+      "argv": ["python3", "-m", "unittest"],
+      "maxRetries": 1
+    }
+  ]
+}
+```
+
+- 并行组一次计入 1 个顶层步骤，子步骤 1–20 个，总步骤数仍不超过 50；子步骤只
+  支持 `agent`/`code`，可带 `when`，不支持 `ask`、嵌套 `parallel`、`next` 或
+  `onFailure`。
+- `maxConcurrency` 为 1–16，默认 `min(4, 子步骤数)`，由组内有界线程池执行；
+  子步骤继承工作流 workspace、运行总超时与 `maxOutputBytes` 上限。
+- `failureMode`：
+  - `failFast`（默认）：任一子步骤重试耗尽后取消尚未完成的兄弟进程，组失败；
+  - `collect`：等待全部子步骤收敛并保留成功/失败/跳过输出，只要有失败则组失败。
+- 每个子步骤独立维护 `attempts`、`maxRetries`、`output` 与错误；父步骤的
+  `children` 返回子步骤状态，`result` 汇总 `total`、`succeeded`、`failed`、
+  `skipped`、`cancelled`；后续步骤可通过 `{{steps.<childId>.output}}` 引用子步骤
+  输出。
+- 组超时、运行超时和用户取消会终止组内所有子进程组；子步骤进程以
+  `<runId>:parallel:<childId>` 登记，`cancel` 与关闭时统一级联清理。
+- 桥重启恢复时，已成功/跳过的子步骤 checkpoint 直接复用；中断时正在运行的子
+  步骤按各自重试预算重置为 `pending` 并增加 `recoveryCount`。任一子步骤预算
+  耗尽且未被 `onFailure` 接管时，运行以失败收敛。
+
+### PR 触发定义
+
+```json
+{
+  "prTrigger": {
+    "enabled": true,
+    "events": ["pull_request", "check_run"],
+    "actions": [],
+    "signals": ["failure", "update", "recovery"],
+    "repositories": ["acme/demo"],
+    "branches": ["main"]
+  }
+}
+```
+
+- `events` 支持 `pull_request`、`check_run`、`check_suite`、`issue_comment`、
+  `pull_request_review`、`pull_request_review_comment`、`status`、
+  `workflow_run`；空数组或 `"*"` 表示任意事件。
+- `actions` / `signals` / `repositories` / `branches` 均可为空（任意）；`signals`
+  仅允许 `update`、`failure`、`recovery`。
+- 命中定义时创建 `trigger.type="pr"` 的运行，payload 只包含白名单元数据：
+  `payload.pr.event`、`payload.pr.action`、`payload.pr.signal`、
+  `payload.pr.repo`、`payload.pr.number`、`payload.pr.numbers`、
+  `payload.pr.branch`、`payload.pr.branches`、`payload.pr.deliveryId` 与
+  `payload.pr.fingerprint`；不会保存原始 Webhook payload、评论正文或检查日志。
+- 去重键使用 `pr:<workflowId>:delivery:<deliveryId>`；缺少 delivery ID 时使用
+  `pr:<workflowId>:event:<fingerprint>`。重复投递返回同一运行，不重复执行，
+  响应含 `matched/created/existing/runs`。
+
 ## 运行状态机
 
 ```text
@@ -207,6 +323,8 @@ pending -> running -> succeeded
                     ├-> retrying -> running
                     ├-> failed
                     └-> waiting_ask -> succeeded（回答后）
+pending -> skipped（when=false / branch_not_taken）
+parallel: running -> waiting children -> succeeded | failed（含 children/result）
 ```
 
 运行终态：`succeeded`、`failed`、`cancelled`、`timed_out`。终态写入
@@ -270,8 +388,8 @@ POST /workflows/webhook/<token>
 
 该端点不需要浏览器会话，但仍经过 bridge 的 localhost Host/Origin 检查，且请求体
 上限为 64KB（`413 payload_too_large`）。每个定义创建时生成一个 64 位十六进制
-token；token 只保存在 `0600` 状态文件中，不在任何 API 响应、错误或 verbose 请求
-日志中返回。
+token；token 保存在 `0600` 状态文件中，定义列表/详情与错误/verbose 请求日志均
+不返回 token。只有鉴权的专用 token 端点可显式读取或轮换。
 
 请求支持两种形态：
 
@@ -295,6 +413,19 @@ workflow + key 的重复 Webhook 返回同一运行（首次 `202`，重复 `200
 `"existing": true`）；未提供时每次都创建新运行。无效/未知 token 统一返回
 `404 invalid_webhook`，不泄露定义是否存在。
 
+### PR 事件触发与 PR 看护交叉
+
+- `pr_watch.py` 的 Webhook 在通过 HMAC/token 鉴权并完成原始事件归类后，通过可选
+  `webhook_observer` 回调把以下脱敏字段交给 `WorkflowsStore.trigger_pr_event()`：
+  `event`、`action`、`signal`、`repo`、`prNumbers`、`branches`、`deliveryId`、
+  `fingerprint`。不传原始 JSON、评论正文、检查输出或 secret。
+- 观察钩子异常不会使 PR 看护 Webhook 失败；当前 PR Watch 的匹配与提醒逻辑保持
+  独立、不自动 push/merge。
+- 另提供鉴权内部入口 `POST /workflows/pr-events`，请求体字段与上述事件模型一致，
+  供测试或已鉴权本地集成回调使用；它与 PR Watch 钩子共享同一过滤和幂等逻辑。
+- PR 事件只创建并调度工作流运行，不执行外部 GitHub 请求；`deliveryId` 优先用于
+  重放去重，无 `deliveryId` 时使用事件内容指纹。
+
 ## Bridge API
 
 下列 `/workflows*` 端点（Webhook 除外）均要求浏览器会话：
@@ -312,17 +443,22 @@ HTTP 状态码 `401`。错误体统一为扁平 `{"error": "...", "code": "..."}
 | `POST /workflows` | 创建定义并生成 Webhook token | `201 {"workflow":{...}}` |
 | `PATCH /workflows/<id>` | 局部更新定义；修改 `everySeconds` 时重置下次定时 | `200 {"workflow":{...}}` |
 | `DELETE /workflows/<id>` | 删除无活动运行的定义；历史运行保留 | `200 {"ok":true,"removed":true}` |
+| `GET /workflows/<id>/webhook-token` | 鉴权读取当前 Webhook token | `200 {"webhook":{...}}` |
+| `POST /workflows/<id>/webhook-token/rotate` | 生成新 token，旧 token 立即失效 | `200 {"webhook":{...}}` |
 | `POST /workflows/<id>/start` | 幂等创建并调度手动运行 | `201` / `200 {"run":...}` |
 | `GET /workflows/runs` | 运行列表，支持 `workflowId`、`status`、`limit` | `200 {"runs":[...]}` |
 | `GET /workflows/runs/<runId>` | 运行详情（含步骤输出摘要） | `200 {"run":{...}}` |
 | `POST /workflows/runs/<runId>/cancel` | 取消运行并终止活动进程组 | `200 {"run":{...}}` |
 | `GET /workflows/asks` | 问题列表，默认 `status=pending`，支持 `status=all` 与 `workflowId` | `200 {"asks":[...]}` |
 | `POST /workflows/runs/<runId>/ask/<stepId>/resolve` | 回答问题并继续运行 | `200 {"ask":...,"run":...}` |
+| `POST /workflows/pr-events` | 鉴权本地 PR 事件回调（白名单字段、过滤 + 幂等） | `202`（新运行）/ `200`（已有运行） |
 | `POST /workflows/webhook/<token>` | 无会话 Webhook 触发 | `202` / `200 {"run":...}` |
 
 `GET /workflows/runs` 只返回运行摘要，不包含完整步骤输出；详情端点才包含
-`stepStates[*].output`。公开响应不会返回 `webhookToken`、完整进程环境或原始
-敏感 payload 值；匹配敏感键名的 payload 字段统一显示为 `[redacted]`。
+`stepStates[*].output`、并行 `children[*].output` 与 `result` 汇总。定义列表/
+详情与运行响应不会返回 `webhookToken`、完整进程环境或原始敏感 payload 值；匹配
+敏感键名的 payload 字段统一显示为 `[redacted]`。专用 token 端点只在浏览器会话
+鉴权通过后返回 token，不写日志。
 
 删除存在 `queued`、`running` 或 `waiting_ask` 运行的定义返回
 `409 workflow_active`。
@@ -339,13 +475,16 @@ bridge 每次启动都会调用 `WORKFLOWS.recover_runs()` 后再启动后台 ti
      `recoveryCount`，在剩余重试预算内安全重跑。
    - 若重试预算已耗尽，则运行以 `failed` / `step_interrupted: retry budget
      exhausted after restart` 收敛，避免无界重试。
-5. 正常关闭时 `stop_background()` 会终止活动进程组并保留 `running` checkpoint，
+5. 并行组恢复时逐个检查 `children`：成功的子步骤直接复用，运行中的子步骤按各自
+   重试预算重置或判定耗尽；父步骤回退为 `pending` 重入调度，不重复已完成子步骤。
+6. 正常关闭时 `stop_background()` 会终止活动进程组并保留 `running` checkpoint，
    下一次启动按以上规则恢复。
 
 ## 安全边界
 
-- **鉴权**：定义 CRUD、启动、取消、问题处理与查询均要求现有浏览器会话。Webhook
-  以每定义独立 token 作为 bearer 等价凭据，token 不出现在响应与日志中。
+- **鉴权**：定义 CRUD、启动、取消、问题处理、查询、token 读取/轮换与 PR 内部回调
+  均要求现有浏览器会话。公共 Webhook 以每定义独立 token 作为 bearer 等价凭据；
+  列表/详情/运行/错误/日志不返回 token，仅鉴权 token 端点显式返回。
 - **输入校验**：定义、步骤、payload、回答、理由与 idempotency key 均有类型、
   长度、范围与路径边界校验；非法请求返回 4xx。
 - **命令注入**：code 步骤只接受 `argv` 且 `shell=False`；payload 仅渲染到 argv
@@ -357,14 +496,34 @@ bridge 每次启动都会调用 `WORKFLOWS.recover_runs()` 后再启动后台 ti
 - **环境隔离**：code 进程只获得安全环境白名单；agent 进程为兼容本机 CLI 登录态
   会继承 bridge 环境，但环境内容不落盘、不返回。
 - **停止边界**：超时/取消/正常关闭会终止整个子进程组；不发送外部网络请求。
+- **PR 触发边界**：只接收 PR Watch 鉴权后的事件摘要或浏览器会话鉴权的内部回调；
+  不保存原始 Webhook body，不自动 push/merge，不调用 GitHub API。
+
+## 移动离线队列与本地通知边界
+
+- Composer 在断网或发送失败后除保留草稿外，还提供显式“加入离线队列”动作。
+  队列按 Run 保存在 `localStorage`（`agent-office.offline-send-queue.v1`），每个
+  Run 最多 20 条、单条最多 20000 字符，最多保留 50 个 Run；损坏 JSON、非法字段
+  与不可写存储均安全降级并显示错误。
+- 重连后不会自动发送；待发送列表逐条提供“发送/取消”（队列为空时不生成任何
+  假记录）。发送沿用入队时生成的 `requestId`，重复点击被禁用，失败保留同一条目
+  并可原 `requestId` 重试，成功或取消后立即从本地移除并触发既有会话刷新。
+- 浏览器本地通知默认关闭，只有用户在顶部“更多操作”中显式开启、浏览器权限为
+  `granted` 且页面 `visibilityState === "visible"` 时，才为当前 transcript 中新
+  出现的 open Gate 或未关联 Gate 的等待 Worker 发送 Notification。正文只包含
+  通用提示，不带 Gate 问题原文或日志；已通知键持久化去重，权限拒绝、API 不存在、
+  页面不可见或构造失败均不伪造通知。
+- 这不是完整 Web Push：没有服务端推送基础设施、Service Worker 后台唤醒、移动
+  原生推送或跨设备订阅；页面关闭/隐藏后不会补发系统通知。
 
 ## 已知限制
 
-- 本 MVP 为顺序步骤；不支持条件分支、循环、并行 fan-out 或跨工作流调用。
-- PR 触发尚未接入本模块；现有 PR 看护由 `pr_watch.py` 独立处理。
-- React 面板提供定义列表/创建、手动启动、运行列表/取消与待回答处理；定义编辑、
-  删除和查看/轮换 Webhook token 目前只提供后端 API 或直接读取 `0600` 状态文件，
-  面板尚未暴露 token。
+- 不支持循环或回跳；`when` 只引用之前顶层步骤，不能引用同一并行组内并发执行的
+  兄弟步骤结果。`parallel` 子步骤不支持 `ask`，也不支持嵌套并行。
+- 工作流 PR 触发不替代 PR 看护：它只按脱敏事件元数据调度工作流，不查询 PR 权威
+  状态、不投递协调者提醒、不自动修代码或合并。
+- 浏览器本地通知仅覆盖当前已加载的 Run transcript 中的 open Gate 与等待人工的
+  Worker；Workflows 面板中的待回答项与 Web Push/后台推送不在本模块通知范围内。
 - 运行中的步骤在 bridge 硬崩溃（如 `SIGKILL`）时，旧子进程可能继续运行；恢复
   逻辑只依赖持久化 checkpoint 与重试预算，不做跨重启 PID 身份接管。因此含外部
   副作用的 code 步骤应设计为幂等，或在无法安全重试时设置 `maxRetries=0`。
@@ -375,14 +534,20 @@ bridge 每次启动都会调用 `WORKFLOWS.recover_runs()` 后再启动后台 ti
 ## 验证
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_workflows -v
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
+  tests.test_workflows \
+  tests.test_workflow_branching \
+  tests.test_workflow_pr_trigger -v
 
 export PATH="$HOME/.local/node-v24.22.3-darwin-arm64/bin:$HOME/.local/bin:$PATH"
 cd web
 pnpm typecheck
 pnpm exec vitest run src/components/workflows/workflowUtils.test.ts \
   src/components/workflows/WorkflowsPanel.test.tsx \
-  src/components/workflows/WorkflowsHeaderEntry.test.tsx
+  src/components/workflows/WorkflowsHeaderEntry.test.tsx \
+  src/utils/offlineQueue.test.ts \
+  src/components/composer/Composer.test.tsx \
+  src/utils/notifications.test.ts
 ```
 
 后端测试使用临时 `BRIDGE_STATE_DIR`、临时 HOME/工作区、临时端口和真实 bridge

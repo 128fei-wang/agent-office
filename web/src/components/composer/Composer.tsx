@@ -17,7 +17,14 @@ import {
   MAX_COMPOSER_DRAFT_TEXT_LENGTH,
   type ComposerDraft
 } from '../../utils/drafts';
-import { statusLabel } from '../../utils/format';
+import { errorMessage, statusLabel } from '../../utils/format';
+import {
+  enqueueOfflineItem,
+  loadOfflineQueue,
+  offlineQueueItemToInput,
+  removeOfflineItem,
+  type OfflineQueueItem
+} from '../../utils/offlineQueue';
 import type { ComposerProps, ComposerSendInput } from '../contracts';
 import './composer.css';
 
@@ -136,6 +143,13 @@ function detectOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
+function removeRecordKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
 export function Composer(props: ComposerProps) {
   const providers = useWorkspaceStore((state) => state.providers);
   const [text, setText] = useState('');
@@ -157,6 +171,12 @@ export function Composer(props: ComposerProps) {
   const [draftRestored, setDraftRestored] = useState(false);
   const [offline, setOffline] = useState(detectOffline);
   const [onlineRecovered, setOnlineRecovered] = useState(false);
+  const [lastSendFailed, setLastSendFailed] = useState(false);
+  const [offlineItems, setOfflineItems] = useState<OfflineQueueItem[]>([]);
+  const [offlineSendId, setOfflineSendId] = useState('');
+  const [offlineItemErrors, setOfflineItemErrors] = useState<Record<string, string>>({});
+  const [offlineQueueNotice, setOfflineQueueNotice] = useState('');
+  const [offlineQueueError, setOfflineQueueError] = useState('');
 
   const pendingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -172,6 +192,7 @@ export function Composer(props: ComposerProps) {
   const targetsRef = useRef<TargetOption[]>([]);
   const validatedTargetRunIdRef = useRef('');
   const offlineRef = useRef(offline);
+  const offlineSendingRef = useRef('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const routeValueRef = useRef<HTMLInputElement>(null);
   const appliedPrefillNonceRef = useRef<number | null>(null);
@@ -304,6 +325,11 @@ export function Composer(props: ComposerProps) {
       }
     }
     activeRunIdRef.current = runId;
+    setOfflineItems(runId ? loadOfflineQueue(runId) : []);
+    setOfflineItemErrors({});
+    setOfflineQueueNotice('');
+    setOfflineQueueError('');
+    setLastSendFailed(false);
 
     setReplyContext(EMPTY_REPLY_CONTEXT);
     setRouteKind('');
@@ -406,7 +432,7 @@ export function Composer(props: ComposerProps) {
     persistDraftChange({ text: nextText, target: nextTarget, priority: nextPriority }, true);
   }, [props.prefill, targets, persistDraftChange]);
 
-  const busy = props.sending || pending;
+  const busy = props.sending || pending || Boolean(offlineSendId);
   const hasExplicitRoute = routeKind !== '';
   const isBroadcastRoute = routeKind === '@all' || routeKind === '@idle';
   const routePreview =
@@ -437,23 +463,16 @@ export function Composer(props: ComposerProps) {
   const selectedProvider = providerRows.find((provider) => provider.id === providerId);
   const providerModels = Array.isArray(selectedProvider?.models) ? selectedProvider.models : [];
 
-  async function submit() {
-    if (pendingRef.current || props.sending) return;
-    if (offlineRef.current) {
-      setOnlineRecovered(false);
-      return;
-    }
+  function prepareSendInput(): ComposerSendInput | null {
     const trimmedText = text.trim();
-    if (!trimmedText) return;
-
+    if (!trimmedText) return null;
     const resolution = resolveRouteSelection(routeKind, routeAgent, routeWorktree);
     if (resolution.error) {
       setRouteError(resolution.error);
       routeValueRef.current?.focus();
-      return;
+      return null;
     }
     setRouteError('');
-
     const input: ComposerSendInput = {
       text: trimmedText,
       ...(resolution.route ? { route: resolution.route } : { target: safeTarget }),
@@ -468,9 +487,22 @@ export function Composer(props: ComposerProps) {
     if (trimmedEffort) input.effort = trimmedEffort;
     if (replyContext.threadId) input.threadId = replyContext.threadId;
     if (replyContext.parentMessageId) input.parentMessageId = replyContext.parentMessageId;
+    return input;
+  }
+
+  async function submit() {
+    if (pendingRef.current || props.sending) return;
+    if (offlineRef.current) {
+      setOnlineRecovered(false);
+      return;
+    }
+    const input = prepareSendInput();
+    if (!input) return;
 
     const submittedRunId = activeRunIdRef.current;
     setOnlineRecovered(false);
+    setLastSendFailed(false);
+    setOfflineQueueError('');
     pendingRef.current = true;
     setPending(true);
     try {
@@ -495,6 +527,7 @@ export function Composer(props: ComposerProps) {
         props.onClearPrefill?.();
       }
     } catch {
+      setLastSendFailed(true);
       // Keep the draft so the user can retry after props.error is shown.
       if (submittedRunId && activeRunIdRef.current === submittedRunId) {
         flushActiveDraft();
@@ -502,6 +535,97 @@ export function Composer(props: ComposerProps) {
     } finally {
       pendingRef.current = false;
       if (mountedRef.current) setPending(false);
+    }
+  }
+
+  function resetAfterDraftConsumed(runId: string): void {
+    cancelDraftTimer();
+    clearDraft(runId);
+    if (!mountedRef.current || activeRunIdRef.current !== runId) return;
+    setText('');
+    latestDraftRef.current = {
+      ...latestDraftRef.current,
+      text: '',
+      updatedAt: Date.now()
+    };
+    setDraftRestored(false);
+    setReplyContext(EMPTY_REPLY_CONTEXT);
+    setRouteKind('');
+    setRouteAgent('');
+    setRouteWorktree('');
+    setRouteError('');
+    props.onClearPrefill?.();
+  }
+
+  function handleEnqueueOffline(): void {
+    const runId = activeRunIdRef.current;
+    if (!runId || !text.trim()) return;
+    const input = prepareSendInput();
+    if (!input) return;
+    const result = enqueueOfflineItem(runId, input);
+    if (!result.ok) {
+      setOfflineQueueError(
+        result.error === 'queue_full'
+          ? '该运行的离线发送队列已满，请先发送或取消已有消息'
+          : '无法写入本地离线队列，请检查浏览器存储权限'
+      );
+      return;
+    }
+    setOfflineItems(loadOfflineQueue(runId));
+    setOfflineQueueError('');
+    setOfflineQueueNotice('已加入离线发送队列；恢复网络后需手动发送');
+    setLastSendFailed(false);
+    resetAfterDraftConsumed(runId);
+  }
+
+  async function handleSendOfflineItem(item: OfflineQueueItem): Promise<void> {
+    if (offlineRef.current || offlineSendingRef.current || props.sending) return;
+    offlineSendingRef.current = item.requestId;
+    setOfflineSendId(item.requestId);
+    setOfflineQueueError('');
+    setOfflineQueueNotice('');
+    setOfflineItemErrors((current) => removeRecordKey(current, item.requestId));
+    try {
+      await props.onSend(offlineQueueItemToInput(item));
+      const removed = removeOfflineItem(item.runId, item.requestId);
+      if (activeRunIdRef.current === item.runId) {
+        const remaining = loadOfflineQueue(item.runId);
+        setOfflineItems(remaining);
+        if (!remaining.length) setOnlineRecovered(false);
+      }
+      if (!removed) {
+        throw new Error('消息已提交，但更新本地队列失败，请刷新后确认');
+      }
+      if (activeRunIdRef.current === item.runId) {
+        setOfflineQueueNotice('离线队列消息已发送');
+      }
+    } catch (err) {
+      if (activeRunIdRef.current === item.runId) {
+        setOfflineItemErrors((current) => ({
+          ...current,
+          [item.requestId]: errorMessage(err).trim() || '发送失败，请重试'
+        }));
+      }
+    } finally {
+      offlineSendingRef.current = '';
+      if (mountedRef.current) setOfflineSendId('');
+    }
+  }
+
+  function handleCancelOfflineItem(item: OfflineQueueItem): void {
+    if (offlineSendingRef.current === item.requestId) return;
+    const removed = removeOfflineItem(item.runId, item.requestId);
+    if (!removed) {
+      setOfflineQueueError('取消离线消息失败，请重试');
+      return;
+    }
+    if (activeRunIdRef.current === item.runId) {
+      const remaining = loadOfflineQueue(item.runId);
+      setOfflineItems(remaining);
+      if (!remaining.length) setOnlineRecovered(false);
+      setOfflineItemErrors((current) => removeRecordKey(current, item.requestId));
+      setOfflineQueueNotice('已取消待发送消息');
+      setOfflineQueueError('');
     }
   }
 
@@ -572,7 +696,7 @@ export function Composer(props: ComposerProps) {
           data-testid="composer-offline"
           role="status"
         >
-          当前离线：草稿会保存在本机，恢复网络后可继续发送
+          当前离线：草稿会保存在本机，可继续输入或加入离线发送队列
         </p>
       ) : onlineRecovered ? (
         <p
@@ -580,7 +704,9 @@ export function Composer(props: ComposerProps) {
           data-testid="composer-online"
           role="status"
         >
-          网络已恢复，草稿已保留，可继续发送
+          {offlineItems.length
+            ? '网络已恢复，待发送队列不会自动提交，请手动发送或取消'
+            : '网络已恢复，草稿已保留，可继续发送'}
         </p>
       ) : null}
 
@@ -592,6 +718,95 @@ export function Composer(props: ComposerProps) {
         >
           已恢复上次未发送的草稿
         </p>
+      ) : null}
+
+      {offlineQueueNotice ? (
+        <p
+          className="ao-composer-feedback ao-composer-notice"
+          data-testid="composer-offline-queue-notice"
+          role="status"
+        >
+          {offlineQueueNotice}
+        </p>
+      ) : null}
+      {offlineQueueError ? (
+        <p
+          className="ao-composer-feedback ao-composer-error"
+          data-testid="composer-offline-queue-error"
+          role="alert"
+        >
+          {offlineQueueError}
+        </p>
+      ) : null}
+
+      {offlineItems.length ? (
+        <section
+          className="ao-composer-offline-queue"
+          data-testid="composer-offline-queue"
+          aria-label="离线待发送消息"
+        >
+          <div className="ao-composer-offline-queue-head">
+            <strong>待发送 {offlineItems.length}</strong>
+            <span>逐条确认后发送，不会自动提交</span>
+          </div>
+          <ul className="ao-composer-offline-queue-list">
+            {offlineItems.map((item) => {
+              const sending = offlineSendId === item.requestId;
+              const itemError = offlineItemErrors[item.requestId] || '';
+              const targetLabelText = item.route
+                ? `路由 ${item.route}`
+                : item.target === 'coordinator'
+                  ? '协调者'
+                  : `目标 ${item.target}`;
+              return (
+                <li
+                  key={item.requestId}
+                  className="ao-composer-offline-queue-item"
+                  data-testid={`composer-offline-item-${item.requestId}`}
+                >
+                  <div className="ao-composer-offline-queue-copy">
+                    <p>{item.text}</p>
+                    <span>
+                      {targetLabelText} · {item.mode || 'immediate'} · {item.priority || 'normal'}
+                    </span>
+                  </div>
+                  <div className="ao-composer-offline-queue-actions">
+                    <button
+                      type="button"
+                      className="ao-composer-offline-send"
+                      data-testid={`composer-offline-send-${item.requestId}`}
+                      disabled={offline || Boolean(offlineSendId) || props.sending}
+                      aria-busy={sending || undefined}
+                      onClick={() => {
+                        void handleSendOfflineItem(item);
+                      }}
+                    >
+                      {sending ? '发送中…' : itemError ? '重试发送' : '发送'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ao-composer-offline-cancel"
+                      data-testid={`composer-offline-cancel-${item.requestId}`}
+                      disabled={Boolean(offlineSendId)}
+                      onClick={() => handleCancelOfflineItem(item)}
+                    >
+                      取消
+                    </button>
+                  </div>
+                  {itemError ? (
+                    <p
+                      className="ao-composer-inline-error"
+                      role="alert"
+                      data-testid={`composer-offline-error-${item.requestId}`}
+                    >
+                      {itemError}
+                    </p>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
       ) : null}
 
       <div className="ao-composer-controls">
@@ -911,16 +1126,29 @@ export function Composer(props: ComposerProps) {
           onChange={(event) => handleTextChange(event.target.value)}
           onKeyDown={handleTextareaKeyDown}
         />
-        <button
-          type="submit"
-          className="ao-composer-send"
-          data-testid="composer-send"
-          aria-busy={busy || undefined}
-          disabled={busy || offline || !text.trim()}
-          title={offline ? '当前离线，恢复网络后可继续发送' : undefined}
-        >
-          {busy ? '发送中…' : '发送'}
-        </button>
+        <div className="ao-composer-input-actions">
+          {(offline || lastSendFailed) && text.trim() ? (
+            <button
+              type="button"
+              className="ao-composer-queue-add"
+              data-testid="composer-offline-enqueue"
+              disabled={busy}
+              onClick={handleEnqueueOffline}
+            >
+              加入离线队列
+            </button>
+          ) : null}
+          <button
+            type="submit"
+            className="ao-composer-send"
+            data-testid="composer-send"
+            aria-busy={busy || undefined}
+            disabled={busy || offline || !text.trim()}
+            title={offline ? '当前离线，恢复网络后可继续发送' : undefined}
+          >
+            {busy ? (offlineSendId ? '发送队列中…' : '发送中…') : '发送'}
+          </button>
+        </div>
       </div>
 
       {props.error ? (

@@ -4,6 +4,7 @@ import type {
   MessagePriority,
   PermissionMode,
   ProviderInfo,
+  RemoteHost,
   RunSummary,
   Transcript,
   Workspace
@@ -21,6 +22,7 @@ export interface ComposerSendInput {
   providerId?: string;
   model?: string;
   effort?: string;
+  requestId?: string;
 }
 
 export interface ComposerPrefill {
@@ -59,6 +61,9 @@ export interface CreateRunInput {
   providerId?: string;
   model?: string;
   effort?: string;
+  hostId?: string;
+  environment?: string;
+  transport?: string;
 }
 
 export interface SidebarProps {
@@ -126,6 +131,7 @@ export interface NewRunModalProps {
   workspaces: Workspace[];
   agents: AgentOption[];
   providers: ProviderInfo[];
+  hosts?: RemoteHost[];
   creating: boolean;
   error: string;
   onClose: () => void;

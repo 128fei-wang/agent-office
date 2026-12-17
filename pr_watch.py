@@ -840,7 +840,7 @@ class PrWatchStore:
 
     def __init__(self, state_dir, orchestration=None, code_workspaces=None,
                  wake_coordinator=None, secret_values=None, clock=None,
-                 default_interval=None):
+                 default_interval=None, webhook_observer=None):
         self.state_dir = Path(state_dir).expanduser().resolve()
         self.file = self.state_dir / STATE_FILENAME
         self.global_webhook_secret_file = (
@@ -851,6 +851,8 @@ class PrWatchStore:
         self.code_workspaces = code_workspaces
         self.wake_coordinator = wake_coordinator
         self.secret_values = secret_values
+        self.webhook_observer = (
+            webhook_observer if callable(webhook_observer) else None)
         self._clock = clock if callable(clock) else time.time
         self._runtime_interval = (
             float(default_interval)
@@ -2257,6 +2259,34 @@ class PrWatchStore:
         except queue.Full:
             return False
 
+    def _observe_webhook_event(self, info, headers):
+        if not self.webhook_observer:
+            return
+        delivery_id = _safe_event_word(
+            self._header_value(headers, "X-GitHub-Delivery"))
+        event = {
+            "event": info.get("event", ""),
+            "action": info.get("action", ""),
+            "signal": info.get("signal", "update"),
+            "repo": info.get("repo", ""),
+            "prNumbers": list(info.get("numbers") or [])[:20],
+            "branches": list(info.get("branches") or [])[:20],
+            "deliveryId": delivery_id,
+        }
+        event["fingerprint"] = _fingerprint({
+            "event": event["event"],
+            "action": event["action"],
+            "signal": event["signal"],
+            "repo": event["repo"],
+            "prNumbers": event["prNumbers"],
+            "branches": event["branches"],
+        })
+        try:
+            self.webhook_observer(event)
+        except Exception:
+            # PR 看护仍应成功接收 Webhook；工作流触发的错误由自身状态/日志处理。
+            return
+
     def _webhook_worker_loop(self):
         while not self._webhook_stop.is_set():
             try:
@@ -2332,6 +2362,7 @@ class PrWatchStore:
         info = self._classify_webhook_event(event, payload)
         matches = self._matching_watches(info, watch_id=watch_id)
         if not matches:
+            self._observe_webhook_event(info, headers)
             return 202, {
                 "ok": True,
                 "event": event,
@@ -2396,6 +2427,7 @@ class PrWatchStore:
         for watch_id_to_queue in queue_ids:
             if self._queue_webhook_check(watch_id_to_queue):
                 queued += 1
+        self._observe_webhook_event(info, headers)
         return 202, {
             "ok": True,
             "event": event,

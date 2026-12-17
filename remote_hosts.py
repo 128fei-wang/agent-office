@@ -17,6 +17,7 @@ Security invariants:
 """
 from __future__ import annotations
 
+import datetime
 import hashlib
 import hmac
 import ipaddress
@@ -33,7 +34,7 @@ import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 SCOPES = ("read", "supervised", "full")
 SCOPE_RANK = {scope: rank for rank, scope in enumerate(SCOPES)}
@@ -53,6 +54,30 @@ _CREDENTIAL_RE = re.compile(
     r"(?<![A-Za-z0-9_-])ao_(?:pair|poll|sess)_[A-Za-z0-9_-]{8,}")
 _BEARER_RE = re.compile(
     r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}")
+_KEY_VALUE_SECRET_RE = re.compile(
+    r"(?i)([\"']?(?:--)?(?:access[_-]?token|session[_-]?token|"
+    r"poll[_-]?token|pairing[_-]?token|api[_-]?key|token|secret|"
+    r"password|passwd|authorization|credential)[\"']?\s*[=:]\s*)"
+    r"([\"']?)([^\"'\s,;&}]+)\2")
+_FLAG_SECRET_RE = re.compile(
+    r"(?i)((?:--?)(?:access[_-]?token|session[_-]?token|poll[_-]?token|"
+    r"pairing[_-]?token|api[_-]?key|token|secret|password|passwd|"
+    r"authorization|credential)\s+)([^\s,;&]+)")
+_COMMAND_SECRET_FLAG_RE = re.compile(
+    r"(?i)(?:^|[\s=])(?:--?)?(?:access[_-]?token|session[_-]?token|"
+    r"poll[_-]?token|pairing[_-]?token|api[_-]?key|token|secret|password|"
+    r"passwd|authorization|credential)(?:=|\s|$)")
+_COMMAND_ENV_SECRET_RE = re.compile(
+    r"(?i)(?:^|\s)[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|"
+    r"CREDENTIAL)=[^\s]+")
+_SSH_ALIAS_RE = re.compile(r"[A-Za-z0-9@\[][A-Za-z0-9._:@%\[\]-]{0,252}")
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    """Never follow redirects: bearer tokens stay on the configured host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def now_iso(timestamp=None):
@@ -70,6 +95,38 @@ def _token(prefix, size=24):
 
 def _secret_hash(value):
     return hashlib.sha256(str(value or "").encode("utf-8")).hexdigest()
+
+
+def _timestamp_seconds(value):
+    raw = _text(value, 120)
+    if not raw:
+        return 0.0
+    try:
+        seconds = float(raw)
+        if seconds != seconds or abs(seconds) == float("inf"):
+            raise ValueError("non-finite timestamp")
+        return seconds
+    except ValueError:
+        parsed = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+        return parsed.timestamp()
+
+
+def _timeout_seconds(value, default=8.0, strict=False):
+    if value in (None, ""):
+        return float(default)
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        seconds = float("nan")
+    if seconds != seconds or seconds < 0.5 or seconds > 120.0:
+        if strict:
+            raise RemoteHostError(
+                "transport timeout must be between 0.5 and 120 seconds",
+                "bad_transport_config", 400, stage="host_placement")
+        return float(default)
+    return seconds
 
 
 def _scope(value, default="read"):
@@ -137,7 +194,11 @@ def _safe_command(value):
         value = _text(value, 1000)
         if not value:
             return []
-        if _CREDENTIAL_RE.search(value) or _BEARER_RE.search(value):
+        if (_CREDENTIAL_RE.search(value) or _BEARER_RE.search(value) or
+                _KEY_VALUE_SECRET_RE.search(value) or
+                _FLAG_SECRET_RE.search(value) or
+                _COMMAND_SECRET_FLAG_RE.search(value) or
+                _COMMAND_ENV_SECRET_RE.search(value)):
             raise RemoteHostError(
                 "transport command must not contain credentials",
                 "bad_transport_config", 400, stage="host_placement")
@@ -155,7 +216,11 @@ def _safe_command(value):
     out = [_text(item, 1000) for item in value]
     out = [item for item in out if item]
     for item in out:
-        if _CREDENTIAL_RE.search(item) or _BEARER_RE.search(item):
+        if (_CREDENTIAL_RE.search(item) or _BEARER_RE.search(item) or
+                _KEY_VALUE_SECRET_RE.search(item) or
+                _FLAG_SECRET_RE.search(item) or
+                _COMMAND_SECRET_FLAG_RE.search(item) or
+                _COMMAND_ENV_SECRET_RE.search(item)):
             raise RemoteHostError(
                 "transport command must not contain credentials",
                 "bad_transport_config", 400, stage="host_placement")
@@ -199,7 +264,7 @@ def _validate_endpoint(value, transport_kind="lan", required=True):
     if transport_kind == "ssh":
         # SSH endpoints are host aliases, not URLs.  The actual command is
         # supplied explicitly through transportConfig.command.
-        if any(char.isspace() for char in endpoint):
+        if not _SSH_ALIAS_RE.fullmatch(endpoint):
             raise RemoteHostError(
                 "SSH endpoint must be a host alias without whitespace",
                 "bad_endpoint", 400, stage="host_placement")
@@ -228,6 +293,10 @@ def _validate_endpoint(value, transport_kind="lan", required=True):
 def _transport_entry(body, default_kind="lan"):
     body = body if isinstance(body, dict) else {}
     kind = _transport(body.get("kind") or body.get("transport"), default_kind)
+    if kind == "local":
+        raise RemoteHostError(
+            "pairing server transport cannot be local",
+            "bad_transport", 400, stage="host_placement")
     endpoint = body.get("endpoint") or body.get("url") or body.get("baseUrl") or ""
     command = body.get("command") or body.get("sshCommand") or body.get("args")
     endpoint = _validate_endpoint(
@@ -245,12 +314,8 @@ def _transport_entry(body, default_kind="lan"):
     if command:
         entry["command"] = command
     if body.get("timeout") is not None:
-        try:
-            entry["timeout"] = max(0.5, min(120.0, float(body.get("timeout"))))
-        except (TypeError, ValueError):
-            raise RemoteHostError(
-                "transport timeout must be between 0.5 and 120 seconds",
-                "bad_transport_config", 400, stage="host_placement")
+        entry["timeout"] = _timeout_seconds(
+            body.get("timeout"), 8.0, strict=True)
     return entry
 
 
@@ -262,6 +327,11 @@ def redact_text(value, secrets_list=()):
         text = text.replace(secret, "[redacted]")
     text = _CREDENTIAL_RE.sub("[redacted]", text)
     text = _BEARER_RE.sub(lambda match: match.group(1) + "[redacted]", text)
+    text = _FLAG_SECRET_RE.sub(
+        lambda match: match.group(1) + "[redacted]", text)
+    text = _KEY_VALUE_SECRET_RE.sub(
+        lambda match: match.group(1) + match.group(2) + "[redacted]" +
+        match.group(2), text)
     return text
 
 
@@ -333,10 +403,18 @@ def build_pairing_payload(info):
     if command:
         query["command"] = json.dumps(command, ensure_ascii=False,
                                       separators=(",", ":"))
+    expires_at = _text(info.get("expiresAt"), 80)
+    if not expires_at and info.get("expiresAtTs") is not None:
+        try:
+            expires_at = now_iso(_timestamp_seconds(info.get("expiresAtTs")))
+        except (OverflowError, OSError, ValueError):
+            expires_at = ""
+    if expires_at:
+        query["expiresAt"] = expires_at
     return "agent-office://pair?" + urlencode(query)
 
 
-def parse_pairing_payload(raw):
+def parse_pairing_payload(raw, now=None, enforce_expiry=False):
     """Parse an agent-office pairing URI or JSON QR payload.
 
     Error messages intentionally do not echo the supplied credential.
@@ -373,10 +451,11 @@ def parse_pairing_payload(raw):
         raise RemoteHostError("pairing code is required",
                               "pairing_payload_invalid", 400, stage="pairing")
     transport = _transport(data.get("transport"), "lan")
+    if transport == "local":
+        raise RemoteHostError(
+            "pairing payload transport cannot be local",
+            "bad_transport", 400, stage="pairing")
     endpoint = _text(data.get("endpoint") or data.get("baseUrl"), 1000)
-    if transport in ("lan", "tailscale") and not endpoint:
-        raise RemoteHostError("pairing payload is missing its endpoint",
-                              "pairing_payload_invalid", 400, stage="pairing")
     command = data.get("command") or data.get("transportCommand") or []
     if isinstance(command, str) and command.strip().startswith("["):
         try:
@@ -386,6 +465,29 @@ def parse_pairing_payload(raw):
                                   "pairing_payload_invalid", 400,
                                   stage="pairing")
     command = _safe_command(command)
+    endpoint = _validate_endpoint(
+        endpoint, transport, required=transport in ("lan", "tailscale"))
+    if transport == "ssh" and not command:
+        raise RemoteHostError(
+            "SSH pairing payload is missing its transport command",
+            "remote_transport_config", 400, stage="pairing")
+    expires_raw = data.get("expiresAt") or data.get("expiresAtTs") or ""
+    expires_ts = 0.0
+    expires_at = ""
+    if expires_raw:
+        try:
+            expires_ts = _timestamp_seconds(expires_raw)
+        except (OverflowError, OSError, ValueError):
+            raise RemoteHostError(
+                "pairing payload expiry is invalid",
+                "pairing_payload_invalid", 400, stage="pairing")
+        if expires_ts > 0:
+            expires_at = now_iso(expires_ts)
+    if (enforce_expiry and expires_ts > 0 and
+            expires_ts <= (time.time() if now is None else float(now))):
+        raise RemoteHostError(
+            "pairing payload has expired",
+            "pairing_payload_expired", 410, stage="pairing")
     return {
         "code": code,
         "hostId": _text(data.get("hostId") or data.get("host"), 120),
@@ -396,6 +498,8 @@ def parse_pairing_payload(raw):
         "command": command,
         "scopes": _scope_list(data.get("scopes"),
                               ("read", "supervised")),
+        "expiresAt": expires_at,
+        "expiresAtTs": expires_ts,
     }
 
 
@@ -405,7 +509,7 @@ class HostTransport:
     def __init__(self, host, timeout=8.0):
         self.host = dict(host or {})
         self.kind = _transport(self.host.get("transport"), "lan")
-        self.timeout = max(0.5, min(120.0, float(timeout or 8.0)))
+        self.timeout = _timeout_seconds(timeout, 8.0, strict=False)
         config = self.host.get("transportConfig")
         self.config = dict(config) if isinstance(config, dict) else {}
 
@@ -427,7 +531,8 @@ class HostTransport:
             headers["Authorization"] = "Bearer " + str(token)
         request = Request(url, method=method, data=data, headers=headers)
         try:
-            with urlopen(request, timeout=self.timeout) as response:
+            opener = build_opener(_NoRedirect())
+            with opener.open(request, timeout=self.timeout) as response:
                 raw = response.read().decode("utf-8", "replace")
                 try:
                     body = json.loads(raw) if raw else {}
@@ -501,7 +606,8 @@ class HostTransport:
             "token": str(token or ""),
             "endpoint": self._endpoint(),
         }
-        timeout = float(self.config.get("timeout") or self.timeout)
+        timeout = _timeout_seconds(
+            self.config.get("timeout"), self.timeout, strict=False)
         try:
             result = subprocess.run(
                 command, input=json.dumps(request_payload, ensure_ascii=False),
@@ -543,15 +649,17 @@ class HostTransport:
         if status >= 400:
             code = _text(body.get("code"), 80) or "remote_http_error"
             raise RemoteHostError(
-                _text(body.get("error"), 600) or
-                ("remote host returned HTTP %s" % status),
+                redact_text(
+                    _text(body.get("error"), 600) or
+                    ("remote host returned HTTP %s" % status), [token]),
                 code, status,
                 stage="remote_auth" if status in (401, 403)
                       else "remote_transport",
                 retryable=status >= 500 and code != "remote_disabled",
                 automatic_retry=False,
-                details=body.get("details") if isinstance(
-                    body.get("details"), dict) else {})
+                details=redact_secrets(
+                    body.get("details") if isinstance(
+                        body.get("details"), dict) else {}, [token]))
         return body
 
     def request(self, method, path, payload=None, token="",
@@ -817,6 +925,10 @@ class HostStore:
         if requested or endpoint:
             kind = _transport(requested or (
                 configured[0].get("kind") if configured else "lan"))
+            if kind == "local":
+                raise RemoteHostError(
+                    "pairing transport cannot be local",
+                    "bad_transport", 400, stage="host_placement")
             chosen = next(
                 (row for row in configured if row.get("kind") == kind), {})
             chosen_endpoint = (
@@ -854,6 +966,10 @@ class HostStore:
                 stage="host_placement")
         row = configured[0]
         kind = _transport(row.get("kind"), "lan")
+        if kind == "local":
+            raise RemoteHostError(
+                "pairing transport cannot be local",
+                "bad_transport", 400, stage="host_placement")
         endpoint_value = _validate_endpoint(
             row.get("endpoint"), kind, required=kind in ("lan", "tailscale"))
         return {
@@ -915,6 +1031,7 @@ class HostStore:
                 "command": row["command"],
                 "code": code,
                 "scopes": scopes,
+                "expiresAt": row["expiresAt"],
             })
             self._save()
             return {
@@ -1274,12 +1391,28 @@ class HostStore:
             if str(row.get("id") or "") == ident:
                 return row
         lowered = ident.lower()
-        for row in self.data.get("hosts") or []:
-            if str(row.get("environment") or "").lower() == lowered:
-                return row
-        for row in self.data.get("hosts") or []:
-            if str(row.get("name") or "").lower() == lowered:
-                return row
+        env_matches = [
+            row for row in self.data.get("hosts") or []
+            if str(row.get("environment") or "").lower() == lowered]
+        if len(env_matches) == 1:
+            return env_matches[0]
+        if len(env_matches) > 1:
+            raise RemoteHostError(
+                "host environment selector is ambiguous",
+                "environment_conflict", 409, stage="host_placement",
+                details={"hostIds": [
+                    str(row.get("id") or "") for row in env_matches]})
+        name_matches = [
+            row for row in self.data.get("hosts") or []
+            if str(row.get("name") or "").lower() == lowered]
+        if len(name_matches) == 1:
+            return name_matches[0]
+        if len(name_matches) > 1:
+            raise RemoteHostError(
+                "host name selector is ambiguous",
+                "host_ambiguous", 409, stage="host_placement",
+                details={"hostIds": [
+                    str(row.get("id") or "") for row in name_matches]})
         return None
 
     def _find_host_exact_id(self, host_id):
@@ -1318,6 +1451,9 @@ class HostStore:
             config["command"] = _safe_command(config.get("command"))
         if body.get("timeout") is not None and "timeout" not in config:
             config["timeout"] = body.get("timeout")
+        if config.get("timeout") is not None:
+            config["timeout"] = _timeout_seconds(
+                config.get("timeout"), 8.0, strict=True)
         if kind == "ssh":
             config["command"] = _safe_command(config.get("command"))
             if not config["command"]:
@@ -1427,7 +1563,8 @@ class HostStore:
                 if not row.get("manualOffline"):
                     row["status"] = "online"
             if "transport" in body or "endpoint" in body or (
-                    "transportConfig" in body or "command" in body):
+                    "transportConfig" in body or "command" in body or
+                    "timeout" in body):
                 kind = _transport(
                     body.get("transport") or row.get("transport"), "lan")
                 config = body.get("transportConfig")
@@ -1437,6 +1574,12 @@ class HostStore:
                     config["command"] = _safe_command(body.get("command"))
                 elif config.get("command") is not None:
                     config["command"] = _safe_command(config.get("command"))
+                if "timeout" in body:
+                    config["timeout"] = _timeout_seconds(
+                        body.get("timeout"), 8.0, strict=True)
+                elif config.get("timeout") is not None:
+                    config["timeout"] = _timeout_seconds(
+                        config.get("timeout"), 8.0, strict=True)
                 endpoint = _validate_endpoint(
                     body.get("endpoint") or row.get("endpoint"),
                     kind, required=kind in ("lan", "tailscale"))
@@ -1683,7 +1826,8 @@ class HostStore:
         body = body if isinstance(body, dict) else {}
         raw = body.get("qrPayload") or body.get("pairingUri") or body.get("uri")
         if raw:
-            info = parse_pairing_payload(raw)
+            info = parse_pairing_payload(
+                raw, now=self.now(), enforce_expiry=True)
         else:
             code = _text(body.get("code") or body.get("pairingCode"), 300)
             if not code:

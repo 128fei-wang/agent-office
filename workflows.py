@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import datetime
+import hashlib
 import hmac
 import json
 import math
@@ -21,6 +22,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 try:
@@ -48,6 +50,8 @@ MAX_MAX_OUTPUT_BYTES = 64 * 1024
 DEFAULT_MAX_RETRIES = 0
 MAX_RETRIES = 10
 MAX_STEPS = 50
+MAX_PARALLEL_CHILDREN = 20
+MAX_PARALLEL_CONCURRENCY = 16
 MAX_ARGV = 100
 MAX_TEXT = 4000
 MAX_PROMPT = 16000
@@ -72,6 +76,10 @@ ASK_ID_RE = re.compile(r"^wa-[0-9a-f]{12}$")
 STEP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 PROVIDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 WEBHOOK_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
+PR_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+PR_WORD_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+PR_DELIVERY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+PR_BRANCH_RE = re.compile(r"^[^\s\x00-\x1f\x7f-\x9f]{1,200}$")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]+")
 SENSITIVE_KEY_RE = re.compile(
     r"(?i)(?:token|secret|password|passwd|api[_-]?key|authorization|"
@@ -99,7 +107,23 @@ _TEMPLATE_RE = re.compile(
 TERMINAL_RUN_STATUSES = {"succeeded", "failed", "cancelled", "timed_out"}
 ACTIVE_RUN_STATUSES = {"queued", "running", "waiting_ask"}
 ASK_STATUSES = {"pending", "resolved", "cancelled", "expired"}
-STEP_TYPES = {"agent", "code", "ask"}
+STEP_TYPES = {"agent", "code", "ask", "parallel"}
+PARALLEL_CHILD_TYPES = {"agent", "code"}
+PARALLEL_FAILURE_MODES = {"failFast", "collect"}
+CONDITION_OPERATORS = {
+    "equals", "notEquals", "contains", "notContains",
+    "exists", "truthy", "falsy", "in", "gt", "lt",
+}
+CONDITION_VALUE_OPERATORS = {
+    "equals", "notEquals", "contains", "notContains", "in", "gt", "lt",
+}
+PR_EVENTS = {
+    "pull_request", "check_run", "check_suite", "issue_comment",
+    "pull_request_review", "pull_request_review_comment", "status",
+    "workflow_run",
+}
+PR_SIGNALS = {"update", "failure", "recovery"}
+TERMINAL_STEP_STATUSES = {"succeeded", "failed", "skipped", "cancelled"}
 SAFE_CODE_ENV_KEYS = (
     "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "LC_CTYPE",
     "TZ", "SYSTEMROOT", "COMSPEC", "PYTHONPATH", "PYTHONHOME",
@@ -354,6 +378,509 @@ def _normalize_cwd(value, workspace):
     return "" if normalized == "." else normalized
 
 
+def _normalize_condition_operator(raw):
+    value = str(raw or "equals").strip()
+    aliases = {
+        "equal": "equals",
+        "not_equals": "notEquals",
+        "notequals": "notEquals",
+        "not_contains": "notContains",
+        "notcontains": "notContains",
+    }
+    normalized = aliases.get(value, value)
+    if normalized not in CONDITION_OPERATORS:
+        raise WorkflowError(
+            "when operator is not supported", "bad_when", 400)
+    return normalized
+
+
+def _normalize_when(raw, step_id):
+    if raw in (None, ""):
+        return None
+    if not isinstance(raw, dict):
+        raise WorkflowError(
+            "step %s when must be an object" % step_id,
+            "bad_when",
+            400,
+        )
+    path = raw.get("path")
+    if not isinstance(path, str):
+        raise WorkflowError(
+            "step %s when.path is required" % step_id, "bad_when", 400)
+    path = path.strip()
+    if not path or len(path) > 300 or CONTROL_RE.search(path):
+        raise WorkflowError(
+            "step %s when.path is invalid" % step_id, "bad_when", 400)
+    if path != "payload" and not re.fullmatch(
+            r"payload(?:\.[A-Za-z0-9_-]+)+", path):
+        if path.startswith("steps."):
+            remainder = path[6:]
+            marker = remainder.rfind(".")
+            ref = remainder[:marker] if marker > 0 else ""
+            field = remainder[marker + 1:] if marker > 0 else ""
+            if (not STEP_ID_RE.fullmatch(ref) or
+                    field not in {"output", "answer", "status", "exitCode"}):
+                raise WorkflowError(
+                    "step %s when.path must reference payload or a previous "
+                    "step result" % step_id,
+                    "bad_when",
+                    400,
+                )
+        else:
+            raise WorkflowError(
+                "step %s when.path must reference payload or a previous "
+                "step result" % step_id,
+                "bad_when",
+                400,
+            )
+    operator = _normalize_condition_operator(
+        raw.get("operator", raw.get("op", "equals")))
+    condition = {"path": path, "operator": operator}
+    if operator in CONDITION_VALUE_OPERATORS:
+        if "value" not in raw:
+            raise WorkflowError(
+                "step %s when.value is required" % step_id,
+                "bad_when",
+                400,
+            )
+        value = copy.deepcopy(raw.get("value"))
+        try:
+            if _json_size(value) > 4096:
+                raise WorkflowError(
+                    "step %s when.value is too large" % step_id,
+                    "bad_when",
+                    400,
+                )
+        except (TypeError, ValueError):
+            raise WorkflowError(
+                "step %s when.value must be JSON serializable" % step_id,
+                "bad_when",
+                400,
+            )
+        if operator == "in" and not isinstance(value, list):
+            raise WorkflowError(
+                "step %s when.value must be an array for in" % step_id,
+                "bad_when",
+                400,
+            )
+        if (operator in {"gt", "lt"} and
+                (isinstance(value, bool) or
+                 not isinstance(value, (int, float)))):
+            raise WorkflowError(
+                "step %s when.value must be a number for %s" %
+                (step_id, operator),
+                "bad_when",
+                400,
+            )
+        condition["value"] = value
+    return condition
+
+
+def _condition_step_ref(condition):
+    path = str((condition or {}).get("path") or "")
+    if not path.startswith("steps."):
+        return ""
+    remainder = path[6:]
+    marker = remainder.rfind(".")
+    return remainder[:marker] if marker > 0 else ""
+
+
+def _allocate_step_id(raw_id, index, used_ids, fallback_base=""):
+    if raw_id in (None, ""):
+        if fallback_base:
+            prefix = fallback_base[:46].rstrip("._:-") or "step"
+            base_id = "%s-%d" % (prefix, index)
+        else:
+            base_id = "step-%d" % index
+        step_id = base_id
+        suffix = 2
+        while step_id in used_ids:
+            step_id = "%s-%d" % (base_id, suffix)
+            suffix += 1
+    else:
+        if not isinstance(raw_id, str) or not STEP_ID_RE.fullmatch(raw_id):
+            raise WorkflowError(
+                "step %d id is invalid" % index, "bad_step_id", 400)
+        step_id = raw_id
+    if step_id in used_ids:
+        raise WorkflowError(
+            "duplicate step id: " + step_id, "duplicate_step_id", 400)
+    return step_id
+
+
+def _normalize_parallel_failure_mode(raw):
+    value = str(raw or "failFast").strip()
+    normalized = {
+        "fail_fast": "failFast",
+        "fail-fast": "failFast",
+        "failfast": "failFast",
+        "collectall": "collect",
+        "collect_all": "collect",
+        "collect-all": "collect",
+    }.get(value, value)
+    if normalized not in PARALLEL_FAILURE_MODES:
+        raise WorkflowError(
+            "parallel failureMode must be failFast or collect",
+            "bad_parallel_failure_mode",
+            400,
+        )
+    return normalized
+
+
+def _normalize_one_step(
+    raw,
+    index,
+    workspace,
+    used_ids,
+    allow_parallel=True,
+    allow_flow=True,
+    fallback_base="",
+):
+    if not isinstance(raw, dict):
+        raise WorkflowError(
+            "step %d must be an object" % index, "bad_steps", 400)
+    step_type = str(raw.get("type") or "").strip().lower()
+    if step_type not in STEP_TYPES:
+        raise WorkflowError(
+            "step %d type must be agent, code, ask, or parallel" % index,
+            "bad_step_type",
+            400,
+        )
+    if not allow_parallel and step_type == "parallel":
+        raise WorkflowError(
+            "parallel steps cannot be nested",
+            "bad_parallel_step",
+            400,
+        )
+    if not allow_parallel and step_type not in PARALLEL_CHILD_TYPES:
+        raise WorkflowError(
+            "parallel child steps must be agent or code",
+            "bad_parallel_step",
+            400,
+        )
+    raw_id = raw.get("id", raw.get("stepId"))
+    step_id = _allocate_step_id(
+        raw_id, index, used_ids, fallback_base=fallback_base)
+    used_ids.add(step_id)
+
+    step = {"id": step_id, "type": step_type}
+    if raw.get("name") not in (None, ""):
+        step["name"] = _clean_text(raw.get("name"), "name", 120)
+    if step_type in ("agent", "code", "parallel"):
+        step["timeoutSeconds"] = _bounded_number(
+            raw.get("timeoutSeconds"),
+            "timeoutSeconds",
+            DEFAULT_STEP_TIMEOUT,
+            MIN_TIMEOUT,
+            MAX_TIMEOUT,
+        )
+    elif raw.get("timeoutSeconds") not in (None, ""):
+        step["timeoutSeconds"] = _bounded_number(
+            raw.get("timeoutSeconds"),
+            "timeoutSeconds",
+            DEFAULT_STEP_TIMEOUT,
+            MIN_TIMEOUT,
+            MAX_TIMEOUT,
+        )
+    step["maxRetries"] = _bounded_int(
+        raw.get("maxRetries"),
+        "maxRetries",
+        DEFAULT_MAX_RETRIES,
+        0,
+        MAX_RETRIES,
+    )
+    step["maxOutputBytes"] = _bounded_int(
+        raw.get("maxOutputBytes"),
+        "maxOutputBytes",
+        DEFAULT_MAX_OUTPUT_BYTES,
+        MIN_MAX_OUTPUT_BYTES,
+        MAX_MAX_OUTPUT_BYTES,
+    )
+
+    if allow_flow:
+        condition = _normalize_when(raw.get("when"), step_id)
+        if condition:
+            step["when"] = condition
+        for field in ("next", "onFailure"):
+            value = raw.get(field)
+            if value in (None, ""):
+                continue
+            if not isinstance(value, str):
+                raise WorkflowError(
+                    "step %s %s must be a step id or end" %
+                    (step_id, field),
+                    "bad_" + field,
+                    400,
+                )
+            target = value.strip()
+            if target != "end" and not STEP_ID_RE.fullmatch(target):
+                raise WorkflowError(
+                    "step %s %s is invalid" % (step_id, field),
+                    "bad_" + field,
+                    400,
+                )
+            step[field] = target
+    else:
+        condition = _normalize_when(raw.get("when"), step_id)
+        if condition:
+            step["when"] = condition
+        if raw.get("next") not in (None, "") or raw.get(
+                "onFailure") not in (None, ""):
+            raise WorkflowError(
+                "parallel child steps cannot define next or onFailure",
+                "bad_parallel_step",
+                400,
+            )
+
+    if step_type == "parallel":
+        if raw.get("cwd") not in (None, ""):
+            raise WorkflowError(
+                "parallel steps do not accept cwd",
+                "bad_parallel_step",
+                400,
+            )
+        raw_children = raw.get("steps")
+        if not isinstance(raw_children, list) or not raw_children:
+            raise WorkflowError(
+                "parallel step %s requires at least one child step" % step_id,
+                "bad_parallel_steps",
+                400,
+            )
+        if len(raw_children) > MAX_PARALLEL_CHILDREN:
+            raise WorkflowError(
+                "parallel step %s exceeds %d child steps" %
+                (step_id, MAX_PARALLEL_CHILDREN),
+                "bad_parallel_steps",
+                400,
+            )
+        default_workers = min(4, len(raw_children))
+        step["maxConcurrency"] = _bounded_int(
+            raw.get("maxConcurrency"),
+            "maxConcurrency",
+            default_workers,
+            1,
+            MAX_PARALLEL_CONCURRENCY,
+        )
+        step["failureMode"] = _normalize_parallel_failure_mode(
+            raw.get("failureMode"))
+        step["steps"] = [
+            _normalize_one_step(
+                child,
+                child_index,
+                workspace,
+                used_ids,
+                allow_parallel=False,
+                allow_flow=False,
+                fallback_base=step_id + "-child",
+            )
+            for child_index, child in enumerate(raw_children, start=1)
+        ]
+        return step
+
+    cwd = _normalize_cwd(raw.get("cwd"), workspace)
+    if cwd:
+        step["cwd"] = cwd
+
+    if step_type == "agent":
+        prompt = raw.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise WorkflowError(
+                "agent step %s prompt is required" % step_id,
+                "bad_prompt",
+                400,
+            )
+        if len(prompt) > MAX_PROMPT or "\x00" in prompt:
+            raise WorkflowError(
+                "agent step %s prompt is invalid" % step_id,
+                "bad_prompt",
+                400,
+            )
+        step["prompt"] = prompt.strip()
+        command = raw.get("command")
+        if command not in (None, ""):
+            if (not isinstance(command, str) or len(command) > MAX_COMMAND
+                    or "\x00" in command):
+                raise WorkflowError(
+                    "agent step %s command is invalid" % step_id,
+                    "bad_command",
+                    400,
+                )
+            step["command"] = command.strip()
+        else:
+            provider = raw.get("providerId")
+            if provider in (None, ""):
+                provider = "codex"
+            if (not isinstance(provider, str) or
+                    not PROVIDER_RE.fullmatch(provider.strip())):
+                raise WorkflowError(
+                    "agent step %s providerId is invalid" % step_id,
+                    "bad_provider",
+                    400,
+                )
+            step["providerId"] = provider.strip()
+    elif step_type == "code":
+        argv = raw.get("argv")
+        if not isinstance(argv, list) or not argv:
+            raise WorkflowError(
+                "code step %s requires a non-empty argv array" % step_id,
+                "bad_argv",
+                400,
+            )
+        if len(argv) > MAX_ARGV:
+            raise WorkflowError(
+                "code step %s argv exceeds %d items" % (step_id, MAX_ARGV),
+                "bad_argv",
+                400,
+            )
+        clean_argv = []
+        for arg in argv:
+            if not isinstance(arg, str):
+                raise WorkflowError(
+                    "code step %s argv must contain strings" % step_id,
+                    "bad_argv",
+                    400,
+                )
+            if len(arg) > MAX_TEXT or "\x00" in arg:
+                raise WorkflowError(
+                    "code step %s argv argument is invalid" % step_id,
+                    "bad_argv",
+                    400,
+                )
+            clean_argv.append(arg)
+        step["argv"] = clean_argv
+    else:
+        question = raw.get("question")
+        if not isinstance(question, str) or not question.strip():
+            raise WorkflowError(
+                "ask step %s question is required" % step_id,
+                "bad_question",
+                400,
+            )
+        if len(question) > MAX_TEXT or "\x00" in question:
+            raise WorkflowError(
+                "ask step %s question is invalid" % step_id,
+                "bad_question",
+                400,
+            )
+        step["question"] = question.strip()
+        options = raw.get("options")
+        clean_options = []
+        if options is not None:
+            if not isinstance(options, list) or len(options) > 20:
+                raise WorkflowError(
+                    "ask step %s options must be an array" % step_id,
+                    "bad_options",
+                    400,
+                )
+            for option in options:
+                if (not isinstance(option, str) or not option.strip()
+                        or len(option) > 500 or "\x00" in option):
+                    raise WorkflowError(
+                        "ask step %s options must be non-empty strings" %
+                        step_id,
+                        "bad_options",
+                        400,
+                    )
+                cleaned = option.strip()
+                if cleaned not in clean_options:
+                    clean_options.append(cleaned)
+        step["options"] = clean_options
+        required_reason = raw.get("requiredReason", False)
+        if not isinstance(required_reason, bool):
+            raise WorkflowError(
+                "ask step %s requiredReason must be a boolean" % step_id,
+                "bad_required_reason",
+                400,
+            )
+        step["requiredReason"] = required_reason
+    return step
+
+
+def _count_steps(steps):
+    total = 0
+    for step in steps:
+        total += 1
+        if step.get("type") == "parallel":
+            total += len(step.get("steps") or [])
+    return total
+
+
+def _validate_step_references(steps):
+    top_by_id = {step.get("id"): index for index, step in enumerate(steps)}
+    for index, step in enumerate(steps):
+        if step.get("type") == "parallel":
+            for child in step.get("steps") or []:
+                condition = child.get("when")
+                ref = _condition_step_ref(condition)
+                if ref and (
+                        ref not in top_by_id or top_by_id[ref] >= index):
+                    raise WorkflowError(
+                        "step %s when may only reference payload or previous "
+                        "top-level steps" % child.get("id"),
+                        "bad_when_step",
+                        400,
+                    )
+        else:
+            condition = step.get("when")
+            ref = _condition_step_ref(condition)
+            if ref and (ref not in top_by_id or top_by_id[ref] >= index):
+                raise WorkflowError(
+                    "step %s when may only reference payload or previous "
+                    "steps" % step.get("id"),
+                    "bad_when_step",
+                    400,
+                )
+        for field in ("next", "onFailure"):
+            target = step.get(field)
+            if target and target != "end" and target not in top_by_id:
+                raise WorkflowError(
+                    "step %s %s target does not exist" %
+                    (step.get("id"), field),
+                    "bad_" + field,
+                    400,
+                )
+            if target == step.get("id"):
+                raise WorkflowError(
+                    "step %s cannot jump to itself" % step.get("id"),
+                    "workflow_cycle",
+                    400,
+                )
+
+    adjacency = {index: [] for index in range(len(steps))}
+    for index, step in enumerate(steps):
+        next_target = step.get("next")
+        if next_target == "end":
+            pass
+        elif next_target:
+            adjacency[index].append(top_by_id[next_target])
+        elif index + 1 < len(steps):
+            adjacency[index].append(index + 1)
+        failure_target = step.get("onFailure")
+        if failure_target and failure_target != "end":
+            adjacency[index].append(top_by_id[failure_target])
+
+    visiting = set()
+    visited = set()
+
+    def visit(node):
+        if node in visiting:
+            raise WorkflowError(
+                "workflow control flow must not contain cycles",
+                "workflow_cycle",
+                400,
+            )
+        if node in visited:
+            return
+        visiting.add(node)
+        for target in adjacency[node]:
+            visit(target)
+        visiting.remove(node)
+        visited.add(node)
+
+    for node in range(len(steps)):
+        visit(node)
+
+
 def _normalize_steps(raw_steps, workspace):
     if not isinstance(raw_steps, list):
         raise WorkflowError("steps must be an array", "bad_steps", 400)
@@ -363,195 +890,107 @@ def _normalize_steps(raw_steps, workspace):
     if len(raw_steps) > MAX_STEPS:
         raise WorkflowError(
             "steps exceeds %d items" % MAX_STEPS, "bad_steps", 400)
-    out = []
     used_ids = set()
-    for index, raw in enumerate(raw_steps):
-        if not isinstance(raw, dict):
-            raise WorkflowError(
-                "step %d must be an object" % (index + 1),
-                "bad_steps",
-                400,
-            )
-        step_type = str(raw.get("type") or "").strip().lower()
-        if step_type not in STEP_TYPES:
-            raise WorkflowError(
-                "step %d type must be agent, code, or ask" % (index + 1),
-                "bad_step_type",
-                400,
-            )
-        raw_id = raw.get("id", raw.get("stepId"))
-        if raw_id in (None, ""):
-            base_id = "step-%d" % (index + 1)
-            step_id = base_id
-            suffix = 2
-            while step_id in used_ids:
-                step_id = "%s-%d" % (base_id, suffix)
-                suffix += 1
-        else:
-            if not isinstance(raw_id, str) or not STEP_ID_RE.fullmatch(raw_id):
-                raise WorkflowError(
-                    "step %d id is invalid" % (index + 1),
-                    "bad_step_id",
-                    400,
-                )
-            step_id = raw_id
-        if step_id in used_ids:
-            raise WorkflowError(
-                "duplicate step id: " + step_id, "duplicate_step_id", 400)
-        used_ids.add(step_id)
-
-        step = {"id": step_id, "type": step_type}
-        if raw.get("name") not in (None, ""):
-            step["name"] = _clean_text(raw.get("name"), "name", 120)
-        if step_type in ("agent", "code"):
-            step["timeoutSeconds"] = _bounded_number(
-                raw.get("timeoutSeconds"),
-                "timeoutSeconds",
-                DEFAULT_STEP_TIMEOUT,
-                MIN_TIMEOUT,
-                MAX_TIMEOUT,
-            )
-        elif raw.get("timeoutSeconds") not in (None, ""):
-            step["timeoutSeconds"] = _bounded_number(
-                raw.get("timeoutSeconds"),
-                "timeoutSeconds",
-                DEFAULT_STEP_TIMEOUT,
-                MIN_TIMEOUT,
-                MAX_TIMEOUT,
-            )
-        step["maxRetries"] = _bounded_int(
-            raw.get("maxRetries"),
-            "maxRetries",
-            DEFAULT_MAX_RETRIES,
-            0,
-            MAX_RETRIES,
+    out = [
+        _normalize_one_step(
+            raw,
+            index,
+            workspace,
+            used_ids,
+            allow_parallel=True,
+            allow_flow=True,
         )
-        step["maxOutputBytes"] = _bounded_int(
-            raw.get("maxOutputBytes"),
-            "maxOutputBytes",
-            DEFAULT_MAX_OUTPUT_BYTES,
-            MIN_MAX_OUTPUT_BYTES,
-            MAX_MAX_OUTPUT_BYTES,
+        for index, raw in enumerate(raw_steps, start=1)
+    ]
+    if _count_steps(out) > MAX_STEPS:
+        raise WorkflowError(
+            "steps and parallel children exceed %d total items" % MAX_STEPS,
+            "bad_steps",
+            400,
         )
-
-        cwd = _normalize_cwd(raw.get("cwd"), workspace)
-        if cwd:
-            step["cwd"] = cwd
-
-        if step_type == "agent":
-            prompt = raw.get("prompt")
-            if not isinstance(prompt, str) or not prompt.strip():
-                raise WorkflowError(
-                    "agent step %s prompt is required" % step_id,
-                    "bad_prompt",
-                    400,
-                )
-            if len(prompt) > MAX_PROMPT or "\x00" in prompt:
-                raise WorkflowError(
-                    "agent step %s prompt is invalid" % step_id,
-                    "bad_prompt",
-                    400,
-                )
-            step["prompt"] = prompt.strip()
-            command = raw.get("command")
-            if command not in (None, ""):
-                if (not isinstance(command, str) or len(command) > MAX_COMMAND
-                        or "\x00" in command):
-                    raise WorkflowError(
-                        "agent step %s command is invalid" % step_id,
-                        "bad_command",
-                        400,
-                    )
-                step["command"] = command.strip()
-            else:
-                provider = raw.get("providerId")
-                if provider in (None, ""):
-                    provider = "codex"
-                if (not isinstance(provider, str) or
-                        not PROVIDER_RE.fullmatch(provider.strip())):
-                    raise WorkflowError(
-                        "agent step %s providerId is invalid" % step_id,
-                        "bad_provider",
-                        400,
-                    )
-                step["providerId"] = provider.strip()
-        elif step_type == "code":
-            argv = raw.get("argv")
-            if not isinstance(argv, list) or not argv:
-                raise WorkflowError(
-                    "code step %s requires a non-empty argv array" % step_id,
-                    "bad_argv",
-                    400,
-                )
-            if len(argv) > MAX_ARGV:
-                raise WorkflowError(
-                    "code step %s argv exceeds %d items" % (step_id, MAX_ARGV),
-                    "bad_argv",
-                    400,
-                )
-            clean_argv = []
-            for arg in argv:
-                if not isinstance(arg, str):
-                    raise WorkflowError(
-                        "code step %s argv must contain strings" % step_id,
-                        "bad_argv",
-                        400,
-                    )
-                if len(arg) > MAX_TEXT or "\x00" in arg:
-                    raise WorkflowError(
-                        "code step %s argv argument is invalid" % step_id,
-                        "bad_argv",
-                        400,
-                    )
-                clean_argv.append(arg)
-            step["argv"] = clean_argv
-        else:
-            question = raw.get("question")
-            if not isinstance(question, str) or not question.strip():
-                raise WorkflowError(
-                    "ask step %s question is required" % step_id,
-                    "bad_question",
-                    400,
-                )
-            if len(question) > MAX_TEXT or "\x00" in question:
-                raise WorkflowError(
-                    "ask step %s question is invalid" % step_id,
-                    "bad_question",
-                    400,
-                )
-            step["question"] = question.strip()
-            options = raw.get("options")
-            clean_options = []
-            if options is not None:
-                if not isinstance(options, list) or len(options) > 20:
-                    raise WorkflowError(
-                        "ask step %s options must be an array" % step_id,
-                        "bad_options",
-                        400,
-                    )
-                for option in options:
-                    if (not isinstance(option, str) or not option.strip()
-                            or len(option) > 500 or "\x00" in option):
-                        raise WorkflowError(
-                            "ask step %s options must be non-empty strings" %
-                            step_id,
-                            "bad_options",
-                            400,
-                        )
-                    cleaned = option.strip()
-                    if cleaned not in clean_options:
-                        clean_options.append(cleaned)
-            step["options"] = clean_options
-            required_reason = raw.get("requiredReason", False)
-            if not isinstance(required_reason, bool):
-                raise WorkflowError(
-                    "ask step %s requiredReason must be a boolean" % step_id,
-                    "bad_required_reason",
-                    400,
-                )
-            step["requiredReason"] = required_reason
-        out.append(step)
+    _validate_step_references(out)
     return out
+
+
+def _empty_pr_trigger():
+    return {
+        "enabled": False,
+        "events": [],
+        "actions": [],
+        "signals": [],
+        "repositories": [],
+        "branches": [],
+    }
+
+
+def _normalize_filter_list(raw, field, max_items, pattern=None, allowed=None):
+    if raw in (None, ""):
+        return []
+    if not isinstance(raw, list):
+        raise WorkflowError(
+            "prTrigger.%s must be an array" % field,
+            "bad_pr_trigger",
+            400,
+        )
+    if len(raw) > max_items:
+        raise WorkflowError(
+            "prTrigger.%s exceeds %d items" % (field, max_items),
+            "bad_pr_trigger",
+            400,
+        )
+    out = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise WorkflowError(
+                "prTrigger.%s must contain strings" % field,
+                "bad_pr_trigger",
+                400,
+            )
+        value = item.strip()
+        if not value or (allowed and value != "*" and value not in allowed):
+            raise WorkflowError(
+                "prTrigger.%s contains an unsupported value" % field,
+                "bad_pr_trigger",
+                400,
+            )
+        if pattern and value != "*" and not pattern.fullmatch(value):
+            raise WorkflowError(
+                "prTrigger.%s contains an invalid value" % field,
+                "bad_pr_trigger",
+                400,
+            )
+        if value not in out:
+            out.append(value)
+    return out
+
+
+def _normalize_pr_trigger(raw):
+    if raw in (None, "", False):
+        return _empty_pr_trigger()
+    if not isinstance(raw, dict):
+        raise WorkflowError(
+            "prTrigger must be an object", "bad_pr_trigger", 400)
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise WorkflowError(
+            "prTrigger.enabled must be a boolean",
+            "bad_pr_trigger",
+            400,
+        )
+    return {
+        "enabled": enabled,
+        "events": _normalize_filter_list(
+            raw.get("events"), "events", 20, allowed=PR_EVENTS),
+        "actions": _normalize_filter_list(
+            raw.get("actions"), "actions", 30, pattern=PR_WORD_RE),
+        "signals": _normalize_filter_list(
+            raw.get("signals"), "signals", 3, allowed=PR_SIGNALS),
+        "repositories": _normalize_filter_list(
+            raw.get("repositories"), "repositories", 30,
+            pattern=PR_REPO_RE),
+        "branches": _normalize_filter_list(
+            raw.get("branches"), "branches", 30, pattern=PR_BRANCH_RE),
+    }
 
 
 def _normalize_definition_payload(body, existing=None):
@@ -603,6 +1042,12 @@ def _normalize_definition_payload(body, existing=None):
     else:
         raise WorkflowError(
             "steps must contain at least one step", "bad_steps", 400)
+    if "prTrigger" in body:
+        pr_trigger = _normalize_pr_trigger(body.get("prTrigger"))
+    elif existing.get("prTrigger") is not None:
+        pr_trigger = _normalize_pr_trigger(existing.get("prTrigger"))
+    else:
+        pr_trigger = _empty_pr_trigger()
 
     return {
         "name": name,
@@ -612,6 +1057,7 @@ def _normalize_definition_payload(body, existing=None):
         "timeoutSeconds": timeout_seconds,
         "everySeconds": every_seconds,
         "steps": steps,
+        "prTrigger": pr_trigger,
     }
 
 
@@ -681,8 +1127,59 @@ def _normalize_loaded_definition(raw):
     row.setdefault("timeoutSeconds", DEFAULT_RUN_TIMEOUT)
     row.setdefault("everySeconds", None)
     row.setdefault("scheduleNextAt", "")
+    try:
+        row["prTrigger"] = _normalize_pr_trigger(row.get("prTrigger"))
+    except WorkflowError:
+        row["prTrigger"] = _empty_pr_trigger()
     row.setdefault("createdAt", "")
     row.setdefault("updatedAt", row.get("createdAt", ""))
+    return row
+
+
+def _normalize_loaded_step_state(raw, fallback_step=None):
+    if not isinstance(raw, dict):
+        return None
+    fallback_step = fallback_step if isinstance(fallback_step, dict) else {}
+    row = copy.deepcopy(raw)
+    row.setdefault("stepId", fallback_step.get("id", ""))
+    row.setdefault("type", fallback_step.get("type", ""))
+    row.setdefault("name", fallback_step.get("name", ""))
+    row.setdefault("status", "pending")
+    row.setdefault("attempts", 0)
+    row.setdefault("startedAt", "")
+    row.setdefault("endedAt", "")
+    row.setdefault("output", "")
+    row.setdefault("error", "")
+    row.setdefault("exitCode", None)
+    row.setdefault("outputTruncated", False)
+    row.setdefault("recoveryCount", 0)
+    row.setdefault("skipReason", "")
+    if row.get("type") == "parallel" or isinstance(row.get("children"), list):
+        source_steps = fallback_step.get("steps")
+        source_steps = source_steps if isinstance(source_steps, list) else []
+        source_by_id = {
+            step.get("id"): step for step in source_steps
+            if isinstance(step, dict)
+        }
+        children = []
+        raw_children = row.get("children")
+        if not isinstance(raw_children, list) and row.get("type") == "parallel":
+            row["children"] = [
+                _new_step_state(step) for step in source_steps
+            ]
+            raw_children = row["children"]
+        for index, child in enumerate(raw_children or []):
+            fallback = source_by_id.get(
+                child.get("stepId") if isinstance(child, dict) else "",
+                source_steps[index] if index < len(source_steps) else {},
+            )
+            normalized = _normalize_loaded_step_state(child, fallback)
+            if normalized:
+                children.append(normalized)
+        row["children"] = children
+        row.setdefault("result", {})
+        row.setdefault(
+            "failureMode", fallback_step.get("failureMode", "failFast"))
     return row
 
 
@@ -700,6 +1197,7 @@ def _normalize_loaded_run(raw):
         row["error"] = row.get("error") or "invalid_persisted_status"
     row.setdefault("steps", [])
     row.setdefault("stepStates", [])
+    source_steps = row.get("steps") if isinstance(row.get("steps"), list) else []
     row.setdefault("payload", {})
     row.setdefault("cancelRequested", False)
     row.setdefault("currentStepIndex", 0)
@@ -707,10 +1205,25 @@ def _normalize_loaded_run(raw):
     row.setdefault("startedAt", "")
     row.setdefault("finishedAt", "")
     row.setdefault("error", "")
+    row.setdefault("partialFailure", False)
     row.setdefault("lastCheckpointAt", row.get("updatedAt", ""))
     row.setdefault("trigger", {"type": "manual", "at": row.get("createdAt", "")})
     if not isinstance(row.get("stepStates"), list):
         row["stepStates"] = []
+    else:
+        normalized_states = []
+        for index, state in enumerate(row.get("stepStates") or []):
+            fallback_step = (
+                source_steps[index] if index < len(source_steps) else {})
+            normalized = _normalize_loaded_step_state(state, fallback_step)
+            if normalized:
+                normalized_states.append(normalized)
+        row["stepStates"] = normalized_states
+    if row.get("currentStepIndex") is None:
+        row["currentStepIndex"] = 0
+    if not isinstance(row.get("currentStepIndex"), int):
+        row["currentStepIndex"] = 0
+    row["partialFailure"] = bool(row.get("partialFailure", False))
     return row
 
 
@@ -769,14 +1282,24 @@ def _render_template(text, variables):
 
 def _template_variables(run):
     steps = {}
-    for item in run.get("stepStates") or []:
+
+    def add_state(item):
         if not isinstance(item, dict):
-            continue
+            return
         step_id = str(item.get("stepId") or "")
-        if not step_id:
-            continue
-        output = str(item.get("output") or "")
-        steps[step_id] = {"output": output, "answer": output}
+        if step_id:
+            output = str(item.get("output") or "")
+            steps[step_id] = {
+                "output": output,
+                "answer": output,
+                "status": str(item.get("status") or ""),
+                "exitCode": item.get("exitCode"),
+            }
+        for child in item.get("children") or []:
+            add_state(child)
+
+    for item in run.get("stepStates") or []:
+        add_state(item)
     return {
         "payload": copy.deepcopy(run.get("payload") or {}),
         "run": {"id": str(run.get("id") or "")},
@@ -822,6 +1345,268 @@ def _terminate_process(proc):
         proc.wait(timeout=1.0)
     except (subprocess.TimeoutExpired, OSError):
         pass
+
+
+def _new_step_state(step):
+    state = {
+        "stepId": step.get("id", ""),
+        "type": step.get("type", ""),
+        "name": step.get("name", ""),
+        "status": "pending",
+        "attempts": 0,
+        "startedAt": "",
+        "endedAt": "",
+        "output": "",
+        "error": "",
+        "exitCode": None,
+        "outputTruncated": False,
+        "recoveryCount": 0,
+        "skipReason": "",
+    }
+    if step.get("type") == "parallel":
+        state["children"] = [
+            _new_step_state(child) for child in step.get("steps") or []
+        ]
+        state["result"] = {}
+        state["failureMode"] = step.get("failureMode", "failFast")
+    return state
+
+
+def _find_step_state(states, step_id):
+    for state in states or []:
+        if not isinstance(state, dict):
+            continue
+        if state.get("stepId") == step_id:
+            return state
+        nested = _find_step_state(state.get("children") or [], step_id)
+        if nested is not None:
+            return nested
+    return None
+
+
+def _parallel_result(state):
+    children = [
+        child for child in (state.get("children") or [])
+        if isinstance(child, dict)
+    ]
+    counts = {
+        "total": len(children),
+        "succeeded": sum(
+            1 for child in children if child.get("status") == "succeeded"),
+        "failed": sum(
+            1 for child in children if child.get("status") == "failed"),
+        "skipped": sum(
+            1 for child in children if child.get("status") == "skipped"),
+        "cancelled": sum(
+            1 for child in children if child.get("status") == "cancelled"),
+    }
+    summary = {
+        "status": state.get("status", ""),
+        "failureMode": state.get("failureMode", ""),
+        **counts,
+        "children": [
+            {
+                "stepId": child.get("stepId", ""),
+                "status": child.get("status", "pending"),
+                "attempts": int(child.get("attempts") or 0),
+                "exitCode": child.get("exitCode"),
+                "error": child.get("error", ""),
+            }
+            for child in children
+        ],
+    }
+    return summary
+
+
+def _condition_path_value(run, path):
+    if path == "payload":
+        return True, copy.deepcopy(run.get("payload") or {})
+    if path.startswith("payload."):
+        value = run.get("payload") or {}
+        for part in path.split(".")[1:]:
+            if not isinstance(value, dict) or part not in value:
+                return False, None
+            value = value[part]
+        return True, copy.deepcopy(value)
+    ref = _condition_step_ref({"path": path})
+    field = path.rsplit(".", 1)[-1]
+    state = _find_step_state(run.get("stepStates") or [], ref)
+    if state is None:
+        return False, None
+    if field == "output":
+        return True, str(state.get("output") or "")
+    if field == "answer":
+        return True, str(state.get("output") or "")
+    if field == "status":
+        return True, str(state.get("status") or "")
+    if field == "exitCode":
+        return True, state.get("exitCode")
+    return False, None
+
+
+def _json_equal(left, right):
+    if isinstance(left, bool) or isinstance(right, bool):
+        return type(left) is type(right) and left == right
+    if (isinstance(left, (int, float)) and
+            isinstance(right, (int, float))):
+        return float(left) == float(right)
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(
+            _json_equal(a, b) for a, b in zip(left, right))
+    if isinstance(left, dict) and isinstance(right, dict):
+        return (
+            set(left.keys()) == set(right.keys()) and
+            all(_json_equal(left[key], right[key]) for key in left)
+        )
+    return left == right
+
+
+def _evaluate_when(step, run):
+    condition = step.get("when")
+    if not condition:
+        return True
+    found, actual = _condition_path_value(run, condition.get("path", ""))
+    operator = condition.get("operator", "equals")
+    expected = condition.get("value")
+    if operator == "exists":
+        return found and actual is not None
+    if operator == "truthy":
+        return found and bool(actual)
+    if operator == "falsy":
+        return not found or not bool(actual)
+    if not found:
+        return False
+    if operator == "equals":
+        return _json_equal(actual, expected)
+    if operator == "notEquals":
+        return not _json_equal(actual, expected)
+    if operator in ("contains", "notContains"):
+        if isinstance(actual, str):
+            needle = expected if isinstance(expected, str) else str(expected)
+            result = needle in actual
+        elif isinstance(actual, list):
+            result = any(_json_equal(item, expected) for item in actual)
+        elif isinstance(actual, dict):
+            result = str(expected) in actual
+        else:
+            result = False
+        return result if operator == "contains" else not result
+    if operator == "in":
+        return any(_json_equal(actual, item) for item in expected or [])
+    if operator in ("gt", "lt"):
+        if (isinstance(actual, bool) or
+                not isinstance(actual, (int, float))):
+            return False
+        return actual > expected if operator == "gt" else actual < expected
+    return False
+
+
+def _normalize_pr_event(raw):
+    if not isinstance(raw, dict):
+        raise WorkflowError(
+            "PR event must be an object", "bad_pr_event", 400)
+    event = str(raw.get("event") or "").strip().lower()
+    if event not in PR_EVENTS:
+        raise WorkflowError(
+            "PR event name is not supported", "bad_pr_event", 400)
+    action = str(raw.get("action") or "").strip()
+    if action and not PR_WORD_RE.fullmatch(action):
+        raise WorkflowError(
+            "PR event action is invalid", "bad_pr_event", 400)
+    signal = str(raw.get("signal") or "update").strip().lower()
+    if signal not in PR_SIGNALS:
+        raise WorkflowError(
+            "PR event signal is invalid", "bad_pr_event", 400)
+    repo = str(raw.get("repo") or "").strip().lower()
+    if repo and not PR_REPO_RE.fullmatch(repo):
+        raise WorkflowError(
+            "PR event repository is invalid", "bad_pr_event", 400)
+
+    numbers_source = []
+    if raw.get("prNumber") not in (None, "", 0):
+        numbers_source.append(raw.get("prNumber"))
+    if isinstance(raw.get("prNumbers"), list):
+        numbers_source.extend(raw.get("prNumbers") or [])
+    numbers = []
+    for item in numbers_source:
+        if isinstance(item, bool):
+            continue
+        try:
+            number = int(item)
+        except (TypeError, ValueError):
+            continue
+        if 1 <= number <= 999999999999 and number not in numbers:
+            numbers.append(number)
+        if len(numbers) >= 20:
+            break
+
+    branches = []
+    raw_branches = raw.get("branches")
+    if isinstance(raw_branches, list):
+        for item in raw_branches:
+            if not isinstance(item, str):
+                continue
+            branch = item.strip()
+            if branch and PR_BRANCH_RE.fullmatch(branch) and branch not in branches:
+                branches.append(branch)
+            if len(branches) >= 20:
+                break
+    if not branches and isinstance(raw.get("branch"), str):
+        branch = raw.get("branch").strip()
+        if branch and PR_BRANCH_RE.fullmatch(branch):
+            branches.append(branch)
+
+    delivery_id = str(raw.get("deliveryId") or "").strip()
+    if delivery_id and not PR_DELIVERY_RE.fullmatch(delivery_id):
+        raise WorkflowError(
+            "PR event deliveryId is invalid", "bad_pr_event", 400)
+    fingerprint = str(raw.get("fingerprint") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{16,64}", fingerprint or ""):
+        fingerprint = hashlib.sha256(_canonical_json({
+            "event": event,
+            "action": action,
+            "signal": signal,
+            "repo": repo,
+            "prNumbers": numbers,
+            "branches": branches,
+        }).encode("utf-8")).hexdigest()[:24]
+    return {
+        "event": event,
+        "action": action,
+        "signal": signal,
+        "repo": repo,
+        "prNumbers": numbers,
+        "branches": branches,
+        "deliveryId": delivery_id,
+        "fingerprint": fingerprint,
+    }
+
+
+def _filter_matches(values, candidate):
+    if not values or "*" in values:
+        return True
+    return candidate in values
+
+
+def _pr_trigger_matches(trigger, event):
+    if not isinstance(trigger, dict) or not trigger.get("enabled"):
+        return False
+    if not _filter_matches(trigger.get("events") or [], event["event"]):
+        return False
+    if not _filter_matches(trigger.get("actions") or [], event["action"]):
+        return False
+    if not _filter_matches(trigger.get("signals") or [], event["signal"]):
+        return False
+    repositories = trigger.get("repositories") or []
+    if not repositories or "*" in repositories:
+        pass
+    elif event.get("repo") not in repositories:
+        return False
+    branches = trigger.get("branches") or []
+    if branches and "*" not in branches:
+        if not any(branch in branches for branch in event.get("branches") or []):
+            return False
+    return True
 
 
 class WorkflowsStore:
@@ -972,6 +1757,8 @@ class WorkflowsStore:
             "webhookEnabled": bool(definition.get("webhookEnabled", True)),
             "webhookConfigured": bool(definition.get("webhookToken")),
             "steps": copy.deepcopy(definition.get("steps") or []),
+            "prTrigger": copy.deepcopy(
+                definition.get("prTrigger") or _empty_pr_trigger()),
             "createdAt": definition.get("createdAt", ""),
             "updatedAt": definition.get("updatedAt", ""),
         }
@@ -980,10 +1767,10 @@ class WorkflowsStore:
     def public_run(self, run, detail=True):
         run = run if isinstance(run, dict) else {}
         secrets_list = self._run_secret_values(run)
-        step_states = []
-        for state in run.get("stepStates") or []:
+
+        def public_state(state):
             if not isinstance(state, dict):
-                continue
+                return None
             row = {
                 "stepId": state.get("stepId", ""),
                 "type": state.get("type", ""),
@@ -995,6 +1782,7 @@ class WorkflowsStore:
                 "exitCode": state.get("exitCode"),
                 "outputTruncated": bool(state.get("outputTruncated")),
                 "recoveryCount": int(state.get("recoveryCount") or 0),
+                "skipReason": state.get("skipReason", ""),
             }
             error = redact_text(state.get("error", ""), 500, secrets_list)
             if error:
@@ -1002,7 +1790,22 @@ class WorkflowsStore:
             if detail:
                 row["output"] = redact_text(
                     state.get("output", ""), None, secrets_list)
-            step_states.append(row)
+            if isinstance(state.get("children"), list):
+                row["children"] = [
+                    child for child in (
+                        public_state(item) for item in state.get("children") or []
+                    ) if child is not None
+                ]
+            if isinstance(state.get("result"), dict):
+                row["result"] = _redact_public_value(
+                    copy.deepcopy(state.get("result")), secrets_list)
+            return row
+
+        step_states = []
+        for state in run.get("stepStates") or []:
+            public = public_state(state)
+            if public is not None:
+                step_states.append(public)
         trigger_raw = run.get("trigger") if isinstance(
             run.get("trigger"), dict) else {}
         trigger = {
@@ -1011,6 +1814,12 @@ class WorkflowsStore:
         }
         if trigger_raw.get("scheduledFor"):
             trigger["scheduledFor"] = trigger_raw.get("scheduledFor")
+        for key in (
+            "event", "action", "signal", "repo", "prNumbers", "branches",
+            "deliveryId", "fingerprint",
+        ):
+            if key in trigger_raw:
+                trigger[key] = copy.deepcopy(trigger_raw.get(key))
         row = {
             "id": run.get("id", ""),
             "workflowId": run.get("workflowId", ""),
@@ -1021,6 +1830,7 @@ class WorkflowsStore:
             "currentStepIndex": int(run.get("currentStepIndex") or 0),
             "currentStepId": run.get("currentStepId", ""),
             "cancelRequested": bool(run.get("cancelRequested")),
+            "partialFailure": bool(run.get("partialFailure", False)),
             "error": redact_text(run.get("error", ""), 500, secrets_list),
             "createdAt": run.get("createdAt", ""),
             "startedAt": run.get("startedAt", ""),
@@ -1135,6 +1945,38 @@ class WorkflowsStore:
             self._save()
             return existing.get("id", "")
 
+    def get_webhook_token(self, workflow_id):
+        with self.lock:
+            definition = self._require_definition_locked(workflow_id)
+            token = str(definition.get("webhookToken") or "")
+            if not WEBHOOK_TOKEN_RE.fullmatch(token):
+                token = secrets.token_hex(WEBHOOK_TOKEN_LENGTH // 2)
+                definition["webhookToken"] = token
+                definition["updatedAt"] = _iso_from_timestamp(self.clock())
+                self._save()
+            return {
+                "configured": True,
+                "token": token,
+                "webhookEnabled": bool(
+                    definition.get("webhookEnabled", True)),
+            }
+
+    def rotate_webhook_token(self, workflow_id):
+        with self.lock:
+            definition = self._require_definition_locked(workflow_id)
+            now = _iso_from_timestamp(self.clock())
+            token = secrets.token_hex(WEBHOOK_TOKEN_LENGTH // 2)
+            definition["webhookToken"] = token
+            definition["updatedAt"] = now
+            self._save()
+            return {
+                "configured": True,
+                "token": token,
+                "rotatedAt": now,
+                "webhookEnabled": bool(
+                    definition.get("webhookEnabled", True)),
+            }
+
     # ------------------------------------------------------------------- runs
 
     def _find_run_locked(self, run_id):
@@ -1170,6 +2012,7 @@ class WorkflowsStore:
         idempotency_key="",
         dedupe_key="",
         scheduled_for="",
+        trigger_extra=None,
     ):
         if dedupe_key:
             existing = next(
@@ -1181,25 +2024,12 @@ class WorkflowsStore:
                 return existing, False
         now = _iso_from_timestamp(self.clock())
         steps = copy.deepcopy(definition.get("steps") or [])
-        step_states = []
-        for step in steps:
-            step_states.append({
-                "stepId": step.get("id", ""),
-                "type": step.get("type", ""),
-                "name": step.get("name", ""),
-                "status": "pending",
-                "attempts": 0,
-                "startedAt": "",
-                "endedAt": "",
-                "output": "",
-                "error": "",
-                "exitCode": None,
-                "outputTruncated": False,
-                "recoveryCount": 0,
-            })
+        step_states = [_new_step_state(step) for step in steps]
         trigger = {"type": trigger_type, "at": now}
         if scheduled_for:
             trigger["scheduledFor"] = scheduled_for
+        if isinstance(trigger_extra, dict):
+            trigger.update(copy.deepcopy(trigger_extra))
         run = {
             "id": "wr-" + secrets.token_hex(6),
             "workflowId": definition.get("id", ""),
@@ -1219,6 +2049,7 @@ class WorkflowsStore:
             "currentStepIndex": 0,
             "currentStepId": step_states[0].get("stepId", "") if step_states else "",
             "cancelRequested": False,
+            "partialFailure": False,
             "error": "",
             "createdAt": now,
             "startedAt": "",
@@ -1287,7 +2118,7 @@ class WorkflowsStore:
             return self.public_run(self._require_run_locked(run_id), detail=True)
 
     def cancel_run(self, run_id):
-        proc = None
+        procs = []
         with self.lock:
             run = self._require_run_locked(run_id)
             if run.get("status") in TERMINAL_RUN_STATUSES:
@@ -1301,12 +2132,20 @@ class WorkflowsStore:
                 if ask.get("runId") == run_id and ask.get("status") == "pending":
                     ask["status"] = "cancelled"
                     ask["resolvedAt"] = now
-            proc = self._processes.get(run_id)
+            for key, proc in list(self._processes.items()):
+                if key == run_id or key.startswith(run_id + ":"):
+                    procs.append(proc)
             self._save()
-        if proc is not None:
+        for proc in procs:
             _terminate_process(proc)
         with self.lock:
             return self.public_run(run, detail=True)
+
+    def _processes_for_run_locked(self, run_id):
+        return [
+            proc for key, proc in list(self._processes.items())
+            if key == run_id or key.startswith(str(run_id) + ":")
+        ]
 
     # ------------------------------------------------------------------- asks
 
@@ -1423,6 +2262,73 @@ class WorkflowsStore:
             self._schedule_locked()
             return self.public_run(run, detail=True), created
 
+    def trigger_pr_event(self, event):
+        normalized = _normalize_pr_event(event)
+        event_key = (
+            "delivery:" + normalized["deliveryId"]
+            if normalized.get("deliveryId")
+            else "event:" + normalized["fingerprint"]
+        )
+        pr_payload = {
+            "event": normalized["event"],
+            "action": normalized["action"],
+            "signal": normalized["signal"],
+            "repo": normalized["repo"],
+            "number": normalized["prNumbers"][0]
+            if normalized["prNumbers"] else 0,
+            "numbers": copy.deepcopy(normalized["prNumbers"]),
+            "branch": normalized["branches"][0]
+            if normalized["branches"] else "",
+            "branches": copy.deepcopy(normalized["branches"]),
+            "deliveryId": normalized["deliveryId"],
+            "fingerprint": normalized["fingerprint"],
+        }
+        payload = _normalize_payload({"pr": pr_payload})
+        trigger_extra = {
+            "event": normalized["event"],
+            "action": normalized["action"],
+            "signal": normalized["signal"],
+            "repo": normalized["repo"],
+            "prNumbers": copy.deepcopy(normalized["prNumbers"]),
+            "branches": copy.deepcopy(normalized["branches"]),
+            "deliveryId": normalized["deliveryId"],
+            "fingerprint": normalized["fingerprint"],
+        }
+        matched = 0
+        created_count = 0
+        rows = []
+        with self.lock:
+            for definition in self.data.get("definitions", []):
+                trigger = definition.get("prTrigger") or _empty_pr_trigger()
+                if not _pr_trigger_matches(trigger, normalized):
+                    continue
+                matched += 1
+                dedupe_key = "pr:%s:%s" % (definition.get("id", ""), event_key)
+                run, created = self._create_run_locked(
+                    definition,
+                    "pr",
+                    payload,
+                    dedupe_key=dedupe_key,
+                    trigger_extra=trigger_extra,
+                )
+                if created:
+                    created_count += 1
+                rows.append({
+                    "workflowId": definition.get("id", ""),
+                    "run": self.public_run(run, detail=True),
+                    "created": created,
+                })
+            if created_count:
+                self._save()
+            if matched:
+                self._schedule_locked()
+        return {
+            "matched": matched,
+            "created": created_count,
+            "existing": matched - created_count,
+            "runs": rows,
+        }
+
     def tick(self):
         """Advance due schedules, enforce deadlines, and fill concurrency slots."""
         now_ts = float(self.clock())
@@ -1506,22 +2412,85 @@ class WorkflowsStore:
                 if run.get("status") not in ("queued", "running"):
                     continue
                 run["status"] = "queued"
-                for state in run.get("stepStates", []):
+                run_failed = False
+                for index, state in enumerate(run.get("stepStates", [])):
                     if state.get("status") != "running":
                         continue
                     step = self._step_definition(run, state.get("stepId"))
+                    now = _iso_from_timestamp(self.clock())
+                    if (step or {}).get("type") == "parallel":
+                        child_defs = {
+                            child.get("id"): child
+                            for child in (step or {}).get("steps") or []
+                        }
+                        exhausted = False
+                        interrupted_child = False
+                        for child_state in state.get("children") or []:
+                            if child_state.get("status") != "running":
+                                continue
+                            child_step = child_defs.get(
+                                child_state.get("stepId"))
+                            max_retries = int(
+                                (child_step or {}).get("maxRetries") or 0)
+                            attempts = int(
+                                child_state.get("attempts") or 0)
+                            if attempts >= 1 + max_retries:
+                                child_state["status"] = "failed"
+                                child_state["endedAt"] = now
+                                child_state["error"] = (
+                                    "step_interrupted: retry budget "
+                                    "exhausted after restart")
+                                exhausted = True
+                            else:
+                                child_state["status"] = "pending"
+                                child_state["error"] = (
+                                    "interrupted; queued for safe retry")
+                                child_state["recoveryCount"] = int(
+                                    child_state.get("recoveryCount") or 0
+                                ) + 1
+                                interrupted_child = True
+                                recovered += 1
+                        if exhausted:
+                            state["status"] = "failed"
+                            state["endedAt"] = now
+                            state["error"] = (
+                                "step_interrupted: parallel child retry "
+                                "budget exhausted after restart")
+                            if not self._route_after_step_locked(
+                                    run, index, False, now):
+                                run["status"] = "failed"
+                                run["error"] = state["error"]
+                                run["finishedAt"] = now
+                                run["updatedAt"] = now
+                                run_failed = True
+                        else:
+                            state["status"] = "pending"
+                            state["error"] = (
+                                "interrupted; queued for safe retry")
+                            state["recoveryCount"] = int(
+                                state.get("recoveryCount") or 0) + 1
+                            if interrupted_child:
+                                run["lastCheckpointAt"] = now
+                            run["updatedAt"] = now
+                        if run_failed:
+                            break
+                        continue
+
                     max_retries = int((step or {}).get("maxRetries") or 0)
                     attempts = int(state.get("attempts") or 0)
-                    now = _iso_from_timestamp(self.clock())
                     if attempts >= 1 + max_retries:
                         state["status"] = "failed"
                         state["endedAt"] = now
                         state["error"] = (
                             "step_interrupted: retry budget exhausted after restart")
-                        run["status"] = "failed"
-                        run["error"] = state["error"]
-                        run["finishedAt"] = now
-                        run["updatedAt"] = now
+                        if not self._route_after_step_locked(
+                                run, index, False, now):
+                            run["status"] = "failed"
+                            run["error"] = state["error"]
+                            run["finishedAt"] = now
+                            run["updatedAt"] = now
+                            run_failed = True
+                            break
                     else:
                         state["status"] = "pending"
                         state["error"] = "interrupted; queued for safe retry"
@@ -1530,6 +2499,9 @@ class WorkflowsStore:
                         run["lastCheckpointAt"] = now
                         run["updatedAt"] = now
                         recovered += 1
+                if not run_failed and self._state_tree_has_failure(
+                        run.get("stepStates") or []):
+                    run["partialFailure"] = True
                 run.setdefault("trigger", {"type": "manual", "at": run.get("createdAt", "")})
                 changed = True
             if changed:
@@ -1698,26 +2670,103 @@ class WorkflowsStore:
         run["error"] = redact_text(reason, 300)
         run["finishedAt"] = now
         run["updatedAt"] = now
-        for state in run.get("stepStates", []):
+
+        def mark_state(state):
+            if not isinstance(state, dict):
+                return
             if state.get("status") in ("running", "waiting_ask", "retrying"):
                 state["status"] = "failed"
                 state["endedAt"] = now
                 state["error"] = redact_text(reason, 300)
+            for child in state.get("children") or []:
+                mark_state(child)
+
+        for state in run.get("stepStates", []):
+            mark_state(state)
         for ask in self.data.get("asks", []):
             if ask.get("runId") == run.get("id") and ask.get("status") == "pending":
                 ask["status"] = "expired"
                 ask["expiredAt"] = now
-        proc = self._processes.get(run.get("id"))
-        if proc is not None:
+        for proc in self._processes_for_run_locked(run.get("id")):
             _terminate_process(proc)
 
     # -------------------------------------------------------------- execution
 
-    def _find_index(self, run):
-        for index, state in enumerate(run.get("stepStates") or []):
-            if state.get("status") != "succeeded":
+    def _step_index_for_id(self, run, step_id):
+        for index, step in enumerate(run.get("steps") or []):
+            if step.get("id") == step_id:
                 return index
-        return len(run.get("stepStates") or [])
+        return -1
+
+    def _mark_skipped_range_locked(self, run, start, end, reason, now):
+        states = run.get("stepStates") or []
+        for index in range(max(0, start), min(len(states), end)):
+            state = states[index]
+            if state.get("status") in ("pending", "retrying"):
+                state["status"] = "skipped"
+                state["skipReason"] = reason
+                state["startedAt"] = state.get("startedAt") or now
+                state["endedAt"] = now
+                state["error"] = ""
+
+    def _state_tree_has_failure(self, states):
+        for state in states or []:
+            if not isinstance(state, dict):
+                continue
+            if state.get("status") == "failed":
+                return True
+            if self._state_tree_has_failure(state.get("children") or []):
+                return True
+        return False
+
+    def _route_after_step_locked(self, run, index, ok, now):
+        step = (run.get("steps") or [])[index]
+        if not ok:
+            target = step.get("onFailure")
+            if not target or target == "end":
+                return False
+            target_index = self._step_index_for_id(run, target)
+            if target_index < 0:
+                return False
+            if target_index > index + 1:
+                self._mark_skipped_range_locked(
+                    run, index + 1, target_index, "branch_not_taken", now)
+            run["currentStepIndex"] = target_index
+            run["currentStepId"] = target
+            run["partialFailure"] = True
+            return True
+
+        next_target = step.get("next")
+        if next_target == "end":
+            self._mark_skipped_range_locked(
+                run, index + 1, len(run.get("steps") or []),
+                "branch_not_taken", now)
+            run["currentStepIndex"] = len(run.get("steps") or [])
+            run["currentStepId"] = ""
+            return True
+        if next_target:
+            target_index = self._step_index_for_id(run, next_target)
+            if target_index < 0:
+                return False
+            if target_index > index + 1:
+                self._mark_skipped_range_locked(
+                    run, index + 1, target_index, "branch_not_taken", now)
+            run["currentStepIndex"] = target_index
+            run["currentStepId"] = next_target
+            return True
+        run["currentStepIndex"] = index + 1
+        run["currentStepId"] = ""
+        return True
+
+    def _next_step_index(self, run):
+        states = run.get("stepStates") or []
+        start = int(run.get("currentStepIndex") or 0)
+        start = max(0, min(len(states), start))
+        for index in range(start, len(states)):
+            state = states[index]
+            if state.get("status") not in TERMINAL_STEP_STATUSES:
+                return index
+        return len(states)
 
     def _run_worker(self, run_id):
         try:
@@ -1746,8 +2795,17 @@ class WorkflowsStore:
                         run["startedAt"] = now
                     run["status"] = "running"
                     run["updatedAt"] = now
-                    index = self._find_index(run)
+                    index = self._next_step_index(run)
                     if index >= len(run.get("steps") or []):
+                        self._mark_skipped_range_locked(
+                            run,
+                            int(run.get("currentStepIndex") or 0),
+                            len(run.get("steps") or []),
+                            "branch_not_taken",
+                            now,
+                        )
+                        run["partialFailure"] = self._state_tree_has_failure(
+                            run.get("stepStates") or [])
                         run["status"] = "succeeded"
                         run["finishedAt"] = now
                         run["lastCheckpointAt"] = now
@@ -1757,11 +2815,28 @@ class WorkflowsStore:
                     state = run["stepStates"][index]
                     run["currentStepIndex"] = index
                     run["currentStepId"] = step.get("id", "")
-                    if state.get("status") == "succeeded":
+                    if state.get("status") in TERMINAL_STEP_STATUSES:
+                        continue
+                    if not _evaluate_when(step, run):
+                        state["status"] = "skipped"
+                        state["skipReason"] = "when_false"
+                        state["startedAt"] = state.get("startedAt") or now
+                        state["endedAt"] = now
+                        state["error"] = ""
+                        self._route_after_step_locked(
+                            run, index, True, now)
+                        run["updatedAt"] = now
+                        run["lastCheckpointAt"] = now
+                        self._save()
                         continue
                     if step.get("type") == "ask":
                         next_action = self._prepare_ask_locked(run, step, state, now)
                         if next_action == "continue":
+                            self._route_after_step_locked(
+                                run, index, True, now)
+                            run["updatedAt"] = now
+                            run["lastCheckpointAt"] = now
+                            self._save()
                             continue
                         return
                     if self._shutting_down.is_set():
@@ -1790,8 +2865,18 @@ class WorkflowsStore:
                         "trigger": copy.deepcopy(run.get("trigger") or {}),
                     }
                     variables = _template_variables(run_copy)
-                result = self._execute_step(
-                    run_copy, step_copy, variables, attempts)
+                if step_copy.get("type") == "parallel":
+                    result = self._execute_parallel_step(
+                        run_id,
+                        index,
+                        step_copy,
+                        run_copy,
+                        variables,
+                        attempts,
+                    )
+                else:
+                    result = self._execute_step(
+                        run_copy, step_copy, variables, attempts)
                 with self.lock:
                     run = self._find_run_locked(run_id)
                     if not run:
@@ -1812,12 +2897,18 @@ class WorkflowsStore:
                     state["exitCode"] = result.get("exitCode")
                     state["outputTruncated"] = bool(
                         result.get("outputTruncated"))
+                    if isinstance(result.get("result"), dict):
+                        state["result"] = copy.deepcopy(result["result"])
                     run["updatedAt"] = now
                     run["lastCheckpointAt"] = now
                     if result.get("ok"):
                         state["status"] = "succeeded"
                         state["output"] = result.get("output", "")
                         state["error"] = ""
+                        self._route_after_step_locked(
+                            run, index, True, now)
+                        run["partialFailure"] = self._state_tree_has_failure(
+                            run.get("stepStates") or [])
                         self._save()
                         continue
                     kind = result.get("kind") or "failed"
@@ -1828,6 +2919,7 @@ class WorkflowsStore:
                         state["output"] = result.get("output", "")
                     state["error"] = error
                     if kind == "run_timeout":
+                        state["status"] = "failed"
                         run["status"] = "timed_out"
                         run["cancelRequested"] = True
                         run["error"] = error or "run_timeout"
@@ -1840,6 +2932,10 @@ class WorkflowsStore:
                         self._save()
                         continue
                     state["status"] = "failed"
+                    if self._route_after_step_locked(
+                            run, index, False, now):
+                        self._save()
+                        continue
                     run["status"] = "failed"
                     run["error"] = error or "step_failed"
                     run["finishedAt"] = now
@@ -1853,6 +2949,380 @@ class WorkflowsStore:
                     self._threads.pop(run_id, None)
                 if not self._shutting_down.is_set():
                     self._schedule_locked()
+
+    def _execute_parallel_child(
+        self,
+        run_id,
+        parent_index,
+        parent_step,
+        child_step,
+        variables,
+        cancel_event,
+        deadline_ts,
+    ):
+        child_id = child_step.get("id", "")
+        process_key = run_id + ":parallel:" + child_id
+        max_retries = int(child_step.get("maxRetries") or 0)
+        attempts = 0
+        while True:
+            if cancel_event.is_set() or self._shutting_down.is_set():
+                with self.lock:
+                    run = self._find_run_locked(run_id)
+                    if not run or parent_index >= len(
+                            run.get("stepStates") or []):
+                        return "cancelled"
+                    child_state = _find_step_state(
+                        (run.get("stepStates") or [])[parent_index].get(
+                            "children") or [],
+                        child_id,
+                    )
+                    if child_state and child_state.get("status") not in (
+                            "succeeded", "skipped", "failed"):
+                        now = _iso_from_timestamp(self.clock())
+                        child_state["status"] = "cancelled"
+                        child_state["endedAt"] = now
+                        child_state["error"] = "parallel_cancelled"
+                        self._save()
+                return "cancelled"
+            with self.lock:
+                run = self._find_run_locked(run_id)
+                if not run or run.get("status") != "running":
+                    return "cancelled"
+                child_state = _find_step_state(
+                    (run.get("stepStates") or [])[parent_index].get(
+                        "children") or [],
+                    child_id,
+                )
+                if not child_state:
+                    return "failed"
+                if child_state.get("status") == "succeeded":
+                    return "succeeded"
+                if child_state.get("status") == "skipped":
+                    return "skipped"
+                now = _iso_from_timestamp(self.clock())
+                attempts = int(child_state.get("attempts") or 0) + 1
+                child_state["status"] = "running"
+                child_state["attempts"] = attempts
+                child_state["startedAt"] = (
+                    child_state.get("startedAt") or now)
+                child_state["endedAt"] = ""
+                child_state["error"] = ""
+                child_state["outputTruncated"] = False
+                run["lastCheckpointAt"] = now
+                run["updatedAt"] = now
+                self._save()
+                run_copy = {
+                    "id": run.get("id", ""),
+                    "workflowId": run.get("workflowId", ""),
+                    "workflowName": run.get("workflowName", ""),
+                    "payload": copy.deepcopy(run.get("payload") or {}),
+                    "workspace": run.get("workspace", ""),
+                    "timeoutSeconds": run.get(
+                        "timeoutSeconds", DEFAULT_RUN_TIMEOUT),
+                    "startedAt": run.get("startedAt", ""),
+                    "createdAt": run.get("createdAt", ""),
+                    "stepStates": copy.deepcopy(
+                        run.get("stepStates") or []),
+                    "trigger": copy.deepcopy(run.get("trigger") or {}),
+                }
+                child_variables = _template_variables(run_copy)
+            result = self._execute_step(
+                run_copy,
+                child_step,
+                child_variables or variables,
+                attempts,
+                deadline_ts=deadline_ts,
+                cancel_event=cancel_event,
+                process_key=process_key,
+                deadline_kind="group_timeout",
+            )
+            with self.lock:
+                run = self._find_run_locked(run_id)
+                if not run or parent_index >= len(
+                        run.get("stepStates") or []):
+                    return "failed"
+                parent_state = (run.get("stepStates") or [])[parent_index]
+                child_state = _find_step_state(
+                    parent_state.get("children") or [], child_id)
+                if not child_state:
+                    return "failed"
+                now = _iso_from_timestamp(self.clock())
+                if self._shutting_down.is_set():
+                    return "interrupted"
+                if (run.get("status") in TERMINAL_RUN_STATUSES or
+                        run.get("cancelRequested")):
+                    if child_state.get("status") != "succeeded":
+                        child_state["status"] = "cancelled"
+                        child_state["endedAt"] = now
+                        child_state["error"] = "cancelled"
+                        self._save()
+                    return "cancelled"
+                child_state["endedAt"] = now
+                child_state["exitCode"] = result.get("exitCode")
+                child_state["outputTruncated"] = bool(
+                    result.get("outputTruncated"))
+                if result.get("ok"):
+                    child_state["status"] = "succeeded"
+                    child_state["output"] = result.get("output", "")
+                    child_state["error"] = ""
+                    run["lastCheckpointAt"] = now
+                    run["updatedAt"] = now
+                    self._save()
+                    return "succeeded"
+                kind = result.get("kind") or "failed"
+                error = redact_text(
+                    result.get("error") or kind, 500,
+                    self._extra_secrets_for_run(run))
+                if result.get("output"):
+                    child_state["output"] = result.get("output", "")
+                child_state["error"] = error
+                if kind == "cancelled":
+                    child_state["status"] = "cancelled"
+                    self._save()
+                    return "cancelled"
+                if kind in ("run_timeout", "group_timeout"):
+                    child_state["status"] = "failed"
+                    self._save()
+                    return "timeout"
+                if attempts <= max_retries:
+                    child_state["status"] = "retrying"
+                    self._save()
+                    continue
+                child_state["status"] = "failed"
+                run["lastCheckpointAt"] = now
+                run["updatedAt"] = now
+                self._save()
+                return "failed"
+
+    def _execute_parallel_step(
+        self,
+        run_id,
+        parent_index,
+        step,
+        run_copy,
+        variables,
+        parent_attempts,
+    ):
+        children = [
+            child for child in step.get("steps") or []
+            if isinstance(child, dict)
+        ]
+        with self.lock:
+            run = self._find_run_locked(run_id)
+            if not run or parent_index >= len(run.get("stepStates") or []):
+                return {
+                    "ok": False,
+                    "kind": "cancelled",
+                    "exitCode": None,
+                    "error": "parallel_run_unavailable",
+                }
+            parent_state = run["stepStates"][parent_index]
+            for child in children:
+                child_state = _find_step_state(
+                    parent_state.get("children") or [], child.get("id"))
+                if not child_state:
+                    continue
+                if child_state.get("status") in (
+                        "failed", "cancelled", "retrying", "running"):
+                    child_state["status"] = "pending"
+                    child_state["endedAt"] = ""
+                    child_state["error"] = ""
+                if not _evaluate_when(child, run):
+                    child_state["status"] = "skipped"
+                    child_state["skipReason"] = "when_false"
+                    child_state["startedAt"] = (
+                        child_state.get("startedAt") or
+                        _iso_from_timestamp(self.clock()))
+                    child_state["endedAt"] = _iso_from_timestamp(
+                        self.clock())
+                    child_state["error"] = ""
+            self._save()
+            runnable = []
+            for child in children:
+                child_state = _find_step_state(
+                    parent_state.get("children") or [], child.get("id"))
+                if child_state and child_state.get("status") not in (
+                        "succeeded", "skipped"):
+                    runnable.append(child)
+
+        if not runnable:
+            with self.lock:
+                run = self._find_run_locked(run_id)
+                if not run:
+                    return {
+                        "ok": False,
+                        "kind": "cancelled",
+                        "exitCode": None,
+                        "error": "parallel_run_unavailable",
+                    }
+                parent_state = run["stepStates"][parent_index]
+                summary = _parallel_result(parent_state)
+                failed = summary.get("failed", 0) + summary.get(
+                    "cancelled", 0)
+                summary["status"] = "failed" if failed else "succeeded"
+                parent_state["result"] = summary
+                return {
+                    "ok": failed == 0,
+                    "kind": "parallel_failed" if failed else "ok",
+                    "exitCode": None,
+                    "error": (
+                        "parallel_partial_failure" if failed else ""),
+                    "result": summary,
+                    "output": _canonical_json(summary),
+                }
+
+        group_timeout = float(
+            step.get("timeoutSeconds") or DEFAULT_STEP_TIMEOUT)
+        clock_now = float(self.clock())
+        deadline_ts = clock_now + group_timeout
+        start_ts = _parse_timestamp(
+            run_copy.get("startedAt") or run_copy.get("createdAt"))
+        run_timeout = float(
+            run_copy.get("timeoutSeconds") or DEFAULT_RUN_TIMEOUT)
+        if start_ts is not None:
+            deadline_ts = min(deadline_ts, start_ts + run_timeout)
+        concurrency = max(
+            1,
+            min(
+                MAX_PARALLEL_CONCURRENCY,
+                int(step.get("maxConcurrency") or 1),
+            ),
+        )
+        cancel_event = threading.Event()
+        outcomes = []
+        with ThreadPoolExecutor(
+                max_workers=min(concurrency, len(runnable)),
+                thread_name_prefix="ao-workflow-parallel") as executor:
+            future_map = {
+                executor.submit(
+                    self._execute_parallel_child,
+                    run_id,
+                    parent_index,
+                    step,
+                    copy.deepcopy(child),
+                    copy.deepcopy(variables),
+                    cancel_event,
+                    deadline_ts,
+                ): child.get("id", "")
+                for child in runnable
+            }
+            for future in as_completed(future_map):
+                try:
+                    outcome = future.result()
+                except Exception:
+                    outcome = "failed"
+                outcomes.append(outcome)
+                if (
+                    outcome in ("failed", "timeout") and
+                    step.get("failureMode", "failFast") == "failFast"
+                ):
+                    cancel_event.set()
+
+        with self.lock:
+            run = self._find_run_locked(run_id)
+            if not run or parent_index >= len(run.get("stepStates") or []):
+                return {
+                    "ok": False,
+                    "kind": "cancelled",
+                    "exitCode": None,
+                    "error": "parallel_run_unavailable",
+                }
+            if self._shutting_down.is_set():
+                return {
+                    "ok": False,
+                    "kind": "interrupted",
+                    "exitCode": None,
+                    "error": "interrupted",
+                }
+            parent_state = run["stepStates"][parent_index]
+            summary = _parallel_result(parent_state)
+            failed_count = int(summary.get("failed") or 0)
+            cancelled_count = int(summary.get("cancelled") or 0)
+            settled_count = sum(
+                int(summary.get(key) or 0)
+                for key in ("succeeded", "failed", "skipped", "cancelled")
+            )
+            unfinished_count = max(
+                0, int(summary.get("total") or 0) - settled_count)
+            if failed_count or cancelled_count or unfinished_count:
+                failed_count += unfinished_count
+                summary["status"] = "failed"
+                summary["failed"] = failed_count
+                parent_state["result"] = summary
+                first_error = ""
+                for wanted_status in ("failed", "cancelled"):
+                    for child_state in parent_state.get("children") or []:
+                        if child_state.get("status") != wanted_status:
+                            continue
+                        first_error = str(child_state.get("error") or "")
+                        if first_error:
+                            break
+                    if first_error:
+                        break
+                if step.get("failureMode", "failFast") == "collect":
+                    error = (
+                        "parallel_partial_failure: %d/%d succeeded, "
+                        "%d failed, %d cancelled" % (
+                            int(summary.get("succeeded") or 0),
+                            int(summary.get("total") or 0),
+                            failed_count,
+                            cancelled_count,
+                        )
+                    )
+                else:
+                    error = (
+                        "parallel_fail_fast: %s" %
+                        (first_error or "child step failed")
+                    )
+                output = _canonical_json(summary)
+                max_output = max(
+                    MIN_MAX_OUTPUT_BYTES,
+                    min(
+                        MAX_MAX_OUTPUT_BYTES,
+                        int(
+                            step.get("maxOutputBytes") or
+                            DEFAULT_MAX_OUTPUT_BYTES
+                        ),
+                    ),
+                )
+                safe_output, truncated = _decode_limited(
+                    output.encode("utf-8"), max_output)
+                return {
+                    "ok": False,
+                    "kind": (
+                        "parallel_timeout"
+                        if any(outcome == "timeout" for outcome in outcomes)
+                        else "parallel_failed"
+                    ),
+                    "exitCode": None,
+                    "error": redact_text(
+                        error, 500, self._extra_secrets_for_run(run)),
+                    "output": safe_output,
+                    "outputTruncated": truncated,
+                    "result": summary,
+                }
+            summary["status"] = "succeeded"
+            parent_state["result"] = summary
+            output = _canonical_json(summary)
+            max_output = max(
+                MIN_MAX_OUTPUT_BYTES,
+                min(
+                    MAX_MAX_OUTPUT_BYTES,
+                    int(
+                        step.get("maxOutputBytes") or
+                        DEFAULT_MAX_OUTPUT_BYTES
+                    ),
+                ),
+            )
+            safe_output, truncated = _decode_limited(
+                output.encode("utf-8"), max_output)
+            return {
+                "ok": True,
+                "exitCode": 0,
+                "output": safe_output,
+                "outputTruncated": truncated,
+                "result": summary,
+            }
 
     def _prepare_ask_locked(self, run, step, state, now):
         ask = self._find_ask_locked(run.get("id"), step.get("id"))
@@ -2007,7 +3477,17 @@ class WorkflowsStore:
             env["AGENT_OFFICE_PROMPT"] = prompt
         return env
 
-    def _execute_step(self, run, step, variables, attempts):
+    def _execute_step(
+        self,
+        run,
+        step,
+        variables,
+        attempts,
+        deadline_ts=None,
+        cancel_event=None,
+        process_key="",
+        deadline_kind="group_timeout",
+    ):
         step_type = step.get("type")
         prompt = ""
         try:
@@ -2069,6 +3549,29 @@ class WorkflowsStore:
             }
         step_timeout = float(step.get("timeoutSeconds") or DEFAULT_STEP_TIMEOUT)
         effective_timeout = max(MIN_TIMEOUT, min(step_timeout, remaining))
+        timeout_kind = "step_timeout"
+        if remaining < step_timeout:
+            timeout_kind = "run_timeout"
+        if deadline_ts is not None:
+            group_remaining = float(deadline_ts) - start_now
+            if group_remaining <= 0:
+                return {
+                    "ok": False,
+                    "kind": deadline_kind,
+                    "exitCode": None,
+                    "error": "%s: workflow group deadline exceeded" %
+                    deadline_kind,
+                }
+            if group_remaining < min(step_timeout, remaining):
+                effective_timeout = max(MIN_TIMEOUT, group_remaining)
+                timeout_kind = deadline_kind
+        if effective_timeout <= MIN_TIMEOUT and timeout_kind == "run_timeout":
+            return {
+                "ok": False,
+                "kind": "run_timeout",
+                "exitCode": None,
+                "error": "run_timeout: workflow deadline exceeded",
+            }
         env = self._process_environment(run, step, prompt)
         secrets_list = self._extra_secrets_for_run(run)
         max_output = max(
@@ -2077,6 +3580,7 @@ class WorkflowsStore:
                 step.get("maxOutputBytes") or DEFAULT_MAX_OUTPUT_BYTES)),
         )
         run_id = str(run.get("id") or "")
+        active_process_key = process_key or run_id
         with tempfile.TemporaryFile() as out_file, \
                 tempfile.TemporaryFile() as err_file:
             popen_kwargs = {
@@ -2100,31 +3604,60 @@ class WorkflowsStore:
                         str(exc), 300, secrets_list),
                 }
             with self.lock:
-                self._processes[run_id] = proc
+                self._processes[active_process_key] = proc
                 halted = (
                     self._shutting_down.is_set() or
+                    (cancel_event is not None and cancel_event.is_set()) or
                     self._find_run_locked(run_id) is None or
                     self._find_run_locked(run_id).get("status") != "running"
                 )
             timed_out = False
+            cancelled_wait = False
             try:
                 if halted:
                     _terminate_process(proc)
-                    return {"ok": False, "kind": "cancelled", "exitCode": None,
-                            "error": "cancelled"}
-                try:
-                    returncode = proc.wait(timeout=effective_timeout)
-                except subprocess.TimeoutExpired:
-                    timed_out = True
-                    _terminate_process(proc)
-                    returncode = proc.poll()
+                    return {
+                        "ok": False,
+                        "kind": "cancelled",
+                        "exitCode": None,
+                        "error": "cancelled",
+                    }
+                deadline = time.monotonic() + effective_timeout
+                returncode = None
+                while True:
+                    if (self._shutting_down.is_set() or
+                            (cancel_event is not None and
+                             cancel_event.is_set())):
+                        cancelled_wait = True
+                        _terminate_process(proc)
+                        returncode = proc.poll()
+                        break
+                    remaining_wall = deadline - time.monotonic()
+                    if remaining_wall <= 0:
+                        timed_out = True
+                        _terminate_process(proc)
+                        returncode = proc.poll()
+                        break
+                    try:
+                        returncode = proc.wait(
+                            timeout=min(0.05, remaining_wall))
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
             finally:
                 with self.lock:
-                    if self._processes.get(run_id) is proc:
-                        self._processes.pop(run_id, None)
+                    if self._processes.get(active_process_key) is proc:
+                        self._processes.pop(active_process_key, None)
             if self._shutting_down.is_set():
                 return {"ok": False, "kind": "interrupted", "exitCode": None,
                         "error": "interrupted"}
+            if cancelled_wait:
+                return {
+                    "ok": False,
+                    "kind": "cancelled",
+                    "exitCode": returncode,
+                    "error": "cancelled",
+                }
             with self.lock:
                 current = self._find_run_locked(run_id)
                 cancelled = (
@@ -2145,10 +3678,12 @@ class WorkflowsStore:
             safe_error_text = redact_text(
                 stderr_text or stdout, 500, secrets_list)
             if timed_out:
-                elapsed = float(self.clock()) - start_now
-                if self.clock() >= run_deadline() or elapsed >= remaining:
+                if timeout_kind == "run_timeout":
                     kind = "run_timeout"
                     error = "run_timeout: workflow deadline exceeded"
+                elif timeout_kind == "group_timeout":
+                    kind = "group_timeout"
+                    error = "group_timeout: parallel group timed out"
                 else:
                     kind = "step_timeout"
                     error = "step_timeout: step timed out after %ss" % (

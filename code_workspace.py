@@ -1262,15 +1262,16 @@ class CodeWorkspaceStore:
 
     # ------------------------------------------------------------------ runs
 
-    def list_runs(self, workspace_id=""):
+    def list_runs(self, workspace_id="", reconcile=True):
         with self.lock:
             changed = False
-            for row in self.data["runs"]:
-                if not workspace_id or row.get("workspaceId") == workspace_id:
-                    try:
-                        changed = self._reconcile(row) or changed
-                    except Exception:
-                        pass
+            if reconcile:
+                for row in self.data["runs"]:
+                    if not workspace_id or row.get("workspaceId") == workspace_id:
+                        try:
+                            changed = self._reconcile(row) or changed
+                        except Exception:
+                            pass
             if changed:
                 self._save()
             rows = [
@@ -1345,6 +1346,20 @@ class CodeWorkspaceStore:
             project_settings = loaded_config.get("config") or {}
             project_defaults = project_config.config_defaults_for_run(
                 project_settings, body)
+            run_command = _text(
+                body.get("runCommand")
+                if "runCommand" in body else
+                project_defaults.get("runCommand"), 4000)
+            save_policy_raw = (
+                body.get("savePolicy")
+                if "savePolicy" in body else
+                project_defaults.get("savePolicy"))
+            save_policy = _text(save_policy_raw, 20).lower() or "manual"
+            if save_policy not in project_config.SAVE_POLICIES:
+                raise CodeWorkspaceError(
+                    "savePolicy must be one of: " +
+                    ", ".join(project_config.SAVE_POLICIES),
+                    "bad_save_policy", 400, stage="project_config")
             executor = "native" if str(body.get("executor") or "") == "native" else "cli"
             provider_id = _validate_provider_id(
                 body.get("providerId") or body.get("provider") or "nvidia") \
@@ -1865,6 +1880,8 @@ class CodeWorkspaceStore:
                 "feedback": "" if body.get("feedback") is None else str(
                     body.get("feedback")),
                 "setupCommand": setup_command,
+                "runCommand": run_command,
+                "savePolicy": save_policy,
                 "setupMode": setup_mode,
                 "setupKey": setup_key,
                 "setupStatus": setup_status,
@@ -2404,6 +2421,163 @@ class CodeWorkspaceStore:
             return "refs/heads/" + branch, branch
         return "HEAD", "HEAD"
 
+    def _inspect_branch_resource(self, repo, worktree, branch,
+                                 merge_target_ref, merge_target_branch,
+                                 shared_refs, project_mode):
+        """Inspect local branch safety without network calls or force deletion."""
+        name = _text(branch, 200)
+        out = {
+            "name": name,
+            "exists": False,
+            "head": "",
+            "merged": False,
+            "pushed": False,
+            "unpushed": False,
+            "pushStatus": "no_branch",
+            "remote": "",
+            "remoteTrackingRef": "",
+            "aheadOfRemote": None,
+            "inUse": False,
+            "deleteSafe": False,
+            "reclaimable": False,
+            "retainReasons": [],
+            "retainDetail": "",
+        }
+        if project_mode == "folder":
+            out["pushStatus"] = "folder"
+            out["retainReasons"] = ["folder_project"]
+            out["retainDetail"] = "folder projects have no branch resource"
+            return out
+        if not name:
+            out["retainReasons"] = ["detached_head"]
+            out["retainDetail"] = "worker is not on a named local branch"
+            return out
+        if not repo:
+            out["retainReasons"] = ["workspace_missing"]
+            out["retainDetail"] = "workspace repository is unavailable"
+            return out
+        try:
+            _safe_branch_name(name)
+        except CodeWorkspaceError:
+            out["retainReasons"] = ["invalid_branch"]
+            out["retainDetail"] = "branch name is invalid"
+            return out
+
+        branch_ref = "refs/heads/" + name
+        resolved = self._git(
+            repo, "rev-parse", "--verify", branch_ref + "^{commit}")
+        branch_head = (
+            resolved.stdout.strip()
+            if resolved.returncode == 0 else "")
+        out["exists"] = bool(branch_head)
+        out["head"] = branch_head
+        if not branch_head:
+            out["retainReasons"] = ["branch_missing"]
+            out["retainDetail"] = "local branch no longer exists"
+            return out
+
+        if merge_target_ref:
+            merged = self._git(
+                repo, "merge-base", "--is-ancestor",
+                branch_head, merge_target_ref)
+            out["merged"] = merged.returncode == 0
+
+        try:
+            remotes_result = self._git(repo, "remote")
+            remotes = [
+                line.strip() for line in
+                (remotes_result.stdout or "").splitlines()
+                if line.strip()
+            ][:20] if remotes_result.returncode == 0 else []
+        except CodeWorkspaceError:
+            remotes = []
+        valid_remotes = []
+        for remote in remotes:
+            try:
+                valid_remotes.append(_safe_remote(remote))
+            except CodeWorkspaceError:
+                continue
+        candidates = []
+        for remote in valid_remotes:
+            remote_ref = "refs/remotes/%s/%s" % (remote, name)
+            resolved_remote = self._git(
+                repo, "rev-parse", "--verify",
+                remote_ref + "^{commit}")
+            if resolved_remote.returncode == 0 and \
+                    resolved_remote.stdout.strip():
+                candidates.append((remote, remote_ref))
+        selected = None
+        for remote, remote_ref in candidates:
+            contained = self._git(
+                repo, "merge-base", "--is-ancestor",
+                branch_head, remote_ref)
+            if contained.returncode == 0:
+                selected = (remote, remote_ref, True)
+                break
+        if selected is None and candidates:
+            selected = (candidates[0][0], candidates[0][1], False)
+        if selected:
+            remote, remote_ref, pushed = selected
+            out["remote"] = remote
+            out["remoteTrackingRef"] = remote_ref
+            out["pushed"] = bool(pushed)
+            out["pushStatus"] = "pushed" if pushed else "not_pushed"
+            ahead = self._git(
+                repo, "rev-list", "--count",
+                remote_ref + ".." + branch_ref)
+            if ahead.returncode == 0:
+                try:
+                    out["aheadOfRemote"] = max(
+                        0, int((ahead.stdout or "0").strip()))
+                except ValueError:
+                    out["aheadOfRemote"] = None
+        else:
+            out["pushStatus"] = "not_pushed" if valid_remotes else "no_remote"
+        out["unpushed"] = not out["pushed"]
+
+        try:
+            registered = self._find_worktree_for_branch(repo, name)
+        except CodeWorkspaceError:
+            registered = None
+        current_path = self._resolved_path(worktree) if worktree else None
+        registered_path = (
+            self._resolved_path(registered.get("path"))
+            if registered else None)
+        out["inUse"] = bool(registered)
+        reasons = []
+
+        def retain(reason, detail=""):
+            if reason not in reasons:
+                reasons.append(reason)
+            if detail and not out["retainDetail"]:
+                out["retainDetail"] = detail
+
+        if merge_target_branch and name == merge_target_branch:
+            retain(
+                "base_branch_protected",
+                "merge target branch is never deleted by cleanup")
+        if not out["merged"]:
+            retain(
+                "unmerged_commits",
+                "branch HEAD is not contained in the merge target")
+        if out["unpushed"]:
+            retain(
+                "unpushed_commits",
+                "branch HEAD is not present in a local remote-tracking ref")
+        if shared_refs:
+            retain(
+                "shared_worktree",
+                "%d shared reference(s)" % len(shared_refs))
+        if registered_path and (
+                not current_path or registered_path != current_path):
+            retain(
+                "branch_in_use",
+                "branch is checked out by another worktree")
+        out["retainReasons"] = reasons
+        out["deleteSafe"] = not reasons
+        out["reclaimable"] = bool(out["deleteSafe"])
+        return out
+
     def _inspect_worktree_locked(self, run):
         """Compare persisted run metadata with the actual worktree and Git."""
         now = _now()
@@ -2525,6 +2699,9 @@ class CodeWorkspaceStore:
                 "branch": branch,
                 "reason": "reused_worktree",
             })
+        branch_resource = self._inspect_branch_resource(
+            repo, path, branch, merge_target_ref, merge_target_branch,
+            shared_refs, project_mode)
 
         reasons = []
         details = []
@@ -2597,6 +2774,7 @@ class CodeWorkspaceStore:
             "uncommittedPaths": uncommitted_paths,
             "unmerged": unmerged,
             "sharedRefs": shared_refs,
+            "branchResource": branch_resource,
             "processAlive": process_alive,
             "processProof": process_proof,
             "activeRunState": active_state,
@@ -2782,6 +2960,172 @@ class CodeWorkspaceStore:
                 "path": str(path),
                 "branch": inspection.get("branch") or "",
             }
+
+    def delete_run_branch(self, run_id, released_by=""):
+        """Delete a merged, pushed branch only after non-force safety checks."""
+        with self.lock:
+            run = self._find_run(run_id)
+            if not run:
+                raise CodeWorkspaceError(
+                    "run not found", "not_found", 404)
+            self._reconcile(run)
+            inspection = self._inspect_worktree_locked(run)
+            branch_resource = (
+                inspection.get("branchResource")
+                if isinstance(inspection.get("branchResource"), dict)
+                else {})
+            branch = _text(branch_resource.get("name"), 200)
+            base = {
+                "ok": True,
+                "deleted": False,
+                "already": False,
+                "retained": False,
+                "state": "not_deleted",
+                "reason": "",
+                "reasons": list(
+                    branch_resource.get("retainReasons") or []),
+                "branch": branch,
+                "path": inspection.get("path") or "",
+                "inspection": inspection,
+                "branchResource": branch_resource,
+            }
+            if inspection.get("projectMode") == "folder":
+                base.update({
+                    "retained": True,
+                    "state": "folder",
+                    "reason": "folder_project",
+                    "reasons": ["folder_project"],
+                })
+                return base
+            if not branch_resource.get("exists"):
+                base.update({
+                    "already": True,
+                    "state": "absent",
+                    "reason": (base["reasons"][0]
+                               if base["reasons"] else "branch_missing"),
+                })
+                return base
+            if inspection.get("exists") or inspection.get("registered"):
+                reasons = ["worktree_present"]
+                for reason in branch_resource.get("retainReasons") or []:
+                    if reason not in reasons:
+                        reasons.append(reason)
+                base.update({
+                    "retained": True,
+                    "state": "retained",
+                    "reason": "worktree_present",
+                    "reasons": reasons,
+                })
+                return base
+            if base["reasons"]:
+                base.update({
+                    "retained": True,
+                    "state": "retained",
+                    "reason": base["reasons"][0],
+                })
+                return base
+            repo, repo_error = self._workspace_repo_for_run(run)
+            if not repo or repo_error:
+                base.update({
+                    "ok": False,
+                    "retained": True,
+                    "state": "release_failed",
+                    "reason": repo_error or "workspace_missing",
+                    "code": "branch_release_failed",
+                    "error": repo_error or "workspace repository is unavailable",
+                })
+                return base
+            try:
+                registered = self._find_worktree_for_branch(repo, branch)
+            except CodeWorkspaceError as exc:
+                base.update({
+                    "ok": False,
+                    "retained": True,
+                    "state": "release_failed",
+                    "reason": "branch_inspect_failed",
+                    "code": "branch_release_failed",
+                    "error": _text(str(exc), 500),
+                })
+                return base
+            if registered:
+                base.update({
+                    "retained": True,
+                    "state": "retained",
+                    "reason": "branch_in_use",
+                    "reasons": ["branch_in_use"],
+                })
+                return base
+            try:
+                deleted = self._git(repo, "branch", "-d", branch)
+            except CodeWorkspaceError as exc:
+                deleted = None
+                error_text = _text(str(exc), 500)
+            if deleted is None or deleted.returncode != 0:
+                if deleted is not None:
+                    error_text = (
+                        deleted.stderr or deleted.stdout or
+                        "git branch -d failed")[:500]
+                now = _now()
+                run["branchCleanupState"] = "release_failed"
+                run["branchCleanupAt"] = now
+                run["branchCleanupDetail"] = error_text
+                run["updatedAt"] = now
+                self._save()
+                base.update({
+                    "ok": False,
+                    "retained": True,
+                    "state": "release_failed",
+                    "reason": "branch_delete_failed",
+                    "code": "branch_delete_failed",
+                    "error": error_text,
+                })
+                return base
+            try:
+                resolved = self._git(
+                    repo, "rev-parse", "--verify", "refs/heads/" + branch)
+                branch_still_exists = resolved.returncode == 0
+            except CodeWorkspaceError:
+                branch_still_exists = True
+            if branch_still_exists:
+                error_text = "branch remains after git branch -d"
+                now = _now()
+                run["branchCleanupState"] = "release_failed"
+                run["branchCleanupAt"] = now
+                run["branchCleanupDetail"] = error_text
+                run["updatedAt"] = now
+                self._save()
+                base.update({
+                    "ok": False,
+                    "retained": True,
+                    "state": "release_failed",
+                    "reason": "branch_delete_unverified",
+                    "code": "branch_delete_unverified",
+                    "error": error_text,
+                })
+                return base
+            now = _now()
+            run["branchCleanupState"] = "deleted"
+            run["branchCleanupAt"] = now
+            run["branchCleanupBy"] = _text(released_by, 160) or "system"
+            run["branchCleanupDetail"] = ""
+            run["updatedAt"] = now
+            self._save()
+            branch_resource = dict(branch_resource)
+            branch_resource.update({
+                "exists": False,
+                "reclaimable": False,
+                "deleteSafe": False,
+                "retainReasons": [],
+                "retainDetail": "",
+            })
+            base.update({
+                "ok": True,
+                "deleted": True,
+                "state": "deleted",
+                "path": str(repo),
+                "branchResource": branch_resource,
+            })
+            return base
 
     def list_orphan_worktree_directories(self):
         """List AO-owned worktree directories that no run record references."""
@@ -3001,6 +3345,8 @@ class CodeWorkspaceStore:
                 stats = _diff_stats(diff)
                 return {
                     "ok": True, "runId": run_id, "scope": scope,
+                    "workspaceId": public.get("workspaceId") or "",
+                    "projectMode": "folder",
                     "scopeLabel": {
                         "turn": "本轮改动", "uncommitted": "未提交",
                         "branch": "分支", "commit": "Commit",
@@ -3267,6 +3613,10 @@ class CodeWorkspaceStore:
             "worktreeRetainReason": run.get("worktreeRetainReason") or "",
             "worktreeRetainDetail": run.get("worktreeRetainDetail") or "",
             "worktreeCheckedAt": run.get("worktreeCheckedAt") or "",
+            "branchCleanupState": run.get("branchCleanupState") or "",
+            "branchCleanupAt": run.get("branchCleanupAt") or "",
+            "branchCleanupBy": run.get("branchCleanupBy") or "",
+            "branchCleanupDetail": run.get("branchCleanupDetail") or "",
             "runnerRunId": run.get("runnerRunId") or "",
             "status": run.get("status") or "starting",
             "prompt": run.get("prompt") or "",
@@ -3326,6 +3676,8 @@ class CodeWorkspaceStore:
             "parentRunId": run.get("parentRunId") or "",
             "feedback": run.get("feedback") or "",
             "setupCommand": run.get("setupCommand") or "",
+            "runCommand": run.get("runCommand") or "",
+            "savePolicy": run.get("savePolicy") or "manual",
             "setupMode": run.get("setupMode") or "run",
             "setupKey": run.get("setupKey") or "",
             "setupStatus": run.get("setupStatus") or "not_configured",

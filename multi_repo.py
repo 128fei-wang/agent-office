@@ -32,6 +32,11 @@ MAX_BRANCH_LENGTH = 120
 MAX_COMMIT_MESSAGE_LENGTH = 500
 MAX_DIRTY_FILES = 200
 MAX_DIFF_STAT = 4000
+MAX_CHANGED_FILES = 200
+MAX_FOLDER_DIFF_BYTES = 96 * 1024
+MAX_FOLDER_REPO_DIFF_BYTES = 32 * 1024
+MAX_PATH_OUTPUT_BYTES = 256 * 1024
+MAX_NUMSTAT_OUTPUT_BYTES = 1024 * 1024
 MAX_COMMITS = 50
 MAX_CHANGE_ITEMS = 200
 MAX_PR_TITLE_LENGTH = 160
@@ -129,6 +134,18 @@ def _clean_diff_text(value, limit=MAX_DIFF_STAT):
     if limit and len(text) > limit:
         text = text[:limit]
     return text.strip()
+
+
+def _clip_utf8(text, limit):
+    """Bound text by UTF-8 bytes while ending at a complete line when possible."""
+    raw = str(text or "").encode("utf-8")
+    if len(raw) <= limit:
+        return str(text or ""), False
+    clipped = raw[:max(0, int(limit))].decode("utf-8", errors="ignore")
+    newline = clipped.rfind("\n")
+    if newline >= 0:
+        clipped = clipped[:newline + 1]
+    return clipped, True
 
 
 def _validate_pr_url(value):
@@ -350,6 +367,48 @@ def _git(cwd, *args, timeout=GIT_TIMEOUT):
     except OSError:
         raise MultiRepoError(
             "could not run Git", "git_unavailable", 503)
+
+
+def _git_bounded(cwd, *args, limit=MAX_FOLDER_REPO_DIFF_BYTES,
+                 cut_lines=True, timeout=GIT_TIMEOUT):
+    """Run Git with file-backed output so large diffs stay bounded in memory."""
+    try:
+        with tempfile.TemporaryFile() as stdout_file, \
+                tempfile.TemporaryFile() as stderr_file:
+            result = subprocess.run(
+                ["git", "-C", str(cwd)] + list(args),
+                stdout=stdout_file,
+                stderr=stderr_file,
+                timeout=timeout,
+                env=_git_env(),
+            )
+            stdout_file.seek(0)
+            raw = stdout_file.read(max(1, int(limit)) + 1)
+            stderr_file.seek(0)
+            raw_error = stderr_file.read(ERROR_TEXT_LIMIT * 2 + 1)
+    except subprocess.TimeoutExpired:
+        raise MultiRepoError(
+            "Git command timed out", "git_timeout", 504,
+            details={"timeoutSeconds": timeout})
+    except OSError:
+        raise MultiRepoError(
+            "could not run Git", "git_unavailable", 503)
+    truncated = len(raw) > max(1, int(limit))
+    if truncated:
+        raw = raw[:max(1, int(limit))]
+        if cut_lines:
+            newline = raw.rfind(b"\n")
+            if newline >= 0:
+                raw = raw[:newline + 1]
+            else:
+                # A single output line longer than the cap cannot be safely
+                # redacted after truncation, so return no partial content.
+                raw = b""
+    text = raw.decode("utf-8", errors="replace")
+    error = redact_text(
+        raw_error.decode("utf-8", errors="replace"),
+        ERROR_TEXT_LIMIT, tail=True)
+    return result.returncode, text, truncated, error
 
 
 def _require_object(value):
@@ -837,6 +896,17 @@ class MultiRepoStore:
         if row.get("lastCommitMessage"):
             out["lastCommitMessage"] = row.get("lastCommitMessage")
         return out
+
+    def find_task_folder_by_workspace(self, workspace_id):
+        """Return the newest Task Folder registered for a folder workspace."""
+        wanted = str(workspace_id or "").strip()
+        if not wanted:
+            return None
+        with self.lock:
+            for row in reversed(self.data.get("taskFolders") or []):
+                if row.get("workspaceId") == wanted:
+                    return self._public_task_folder(copy.deepcopy(row))
+        return None
 
     # --------------------------------------------------------------- 扫描
 
@@ -1690,6 +1760,212 @@ class MultiRepoStore:
         return {
             "taskFolder": self._public_task_folder(snapshot),
             "inspect": inspect,
+            "runs": self._runs_for_task_folder(snapshot),
+        }
+
+    def _runs_for_task_folder(self, row):
+        workspace_id = str(row.get("workspaceId") or "")
+        if not workspace_id or not self.code_workspaces:
+            return []
+        try:
+            runs = self.code_workspaces.list_runs(
+                workspace_id, reconcile=False)
+        except Exception:
+            return []
+        rows = []
+        for run in (runs or [])[:50]:
+            if not isinstance(run, dict):
+                continue
+            rows.append({
+                "id": str(run.get("id") or ""),
+                "status": str(run.get("status") or ""),
+                "projectMode": str(run.get("projectMode") or ""),
+                "worktreeMode": str(run.get("worktreeMode") or ""),
+                "runnerRunId": str(run.get("runnerRunId") or ""),
+                "createdAt": str(run.get("createdAt") or ""),
+                "endedAt": str(run.get("endedAt") or ""),
+            })
+        return rows
+
+    def get_task_folder_diff(self, folder_id):
+        """Return a bounded, read-only diff view across every Task Folder member."""
+        _validate_task_folder_id(folder_id)
+        with self.lock:
+            row = self._find_task_folder_locked(folder_id)
+            if not row:
+                raise MultiRepoError(
+                    "Task Folder not found", "not_found", 404)
+            snapshot = copy.deepcopy(row)
+        inspect, _internal = self._inspect_record(snapshot)
+        inspect_by_name = {
+            item.get("name"): item for item in inspect.get("members") or []
+        }
+        members = []
+        aggregate_parts = []
+        aggregate_size = 0
+        aggregate_truncated = False
+        summary = {
+            "total": 0,
+            "git": 0,
+            "dir": 0,
+            "dirty": 0,
+            "missing": 0,
+            "commits": 0,
+            "changedFiles": 0,
+            "additions": 0,
+            "deletions": 0,
+            "binary": 0,
+            "diffBytes": 0,
+            "diffTruncated": False,
+            "changedFilesTruncated": False,
+        }
+        for member in snapshot.get("members") or []:
+            name = member.get("name") or ""
+            kind = member.get("kind") or "dir"
+            inspected = inspect_by_name.get(name) or {}
+            path = str(inspected.get("path") or member.get("path") or "")
+            item = {
+                "name": name,
+                "kind": kind,
+                "path": path,
+                "status": inspected.get("status") or "missing",
+                "exists": bool(inspected.get("exists")),
+                "branch": inspected.get("branch") or "",
+                "baseBranch": member.get("baseBranch") or "",
+                "baseCommit": member.get("baseCommit") or "",
+                "head": inspected.get("head") or "",
+                "ahead": max(0, int(inspected.get("ahead") or 0)),
+                "dirty": bool(inspected.get("dirty")),
+                "dirtyFiles": [],
+                "changedFiles": [],
+                "trackedChangedFiles": [],
+                "untrackedFiles": [],
+                "changedFilesTruncated": False,
+                "changedFilesIgnored": 0,
+                "diffStat": "",
+                "stats": {
+                    "files": 0,
+                    "additions": 0,
+                    "deletions": 0,
+                    "binary": 0,
+                    "ignoredPaths": 0,
+                    "truncated": False,
+                },
+                "diff": "",
+                "diffTruncated": False,
+                "error": "",
+            }
+            for raw_path in inspected.get("dirtyFiles") or []:
+                safe_path = _safe_change_path(raw_path)
+                if safe_path and len(item["dirtyFiles"]) < MAX_DIRTY_FILES:
+                    item["dirtyFiles"].append(safe_path)
+
+            if kind == "git" and item["exists"] and item["status"] != "missing":
+                repo_path = Path(path)
+                current_branch = _scan_current_branch(repo_path)
+                if current_branch:
+                    item["branch"] = current_branch
+                change_stats = self._member_change_stats(
+                    repo_path, item["baseCommit"])
+                changed = self._member_changed_files(
+                    repo_path, item["baseCommit"], item["dirtyFiles"])
+                diff_result = self._member_diff_text(
+                    repo_path, item["baseCommit"])
+                item["stats"] = {
+                    "files": int(change_stats.get("files") or 0),
+                    "additions": int(change_stats.get("additions") or 0),
+                    "deletions": int(change_stats.get("deletions") or 0),
+                    "binary": int(change_stats.get("binary") or 0),
+                    "ignoredPaths": int(
+                        change_stats.get("ignoredPaths") or 0) +
+                        int(changed.get("ignoredPaths") or 0),
+                    "truncated": bool(
+                        change_stats.get("truncated") or
+                        changed.get("truncated")),
+                }
+                item["diffStat"] = str(
+                    change_stats.get("diffStat") or
+                    inspected.get("diffStat") or "")
+                item["changedFiles"] = list(changed.get("paths") or [])
+                item["trackedChangedFiles"] = list(
+                    changed.get("tracked") or [])
+                item["untrackedFiles"] = list(
+                    changed.get("untracked") or [])
+                item["changedFilesTruncated"] = bool(
+                    changed.get("truncated"))
+                item["changedFilesIgnored"] = int(
+                    changed.get("ignoredPaths") or 0)
+                item["diff"] = diff_result.get("text") or ""
+                item["diffTruncated"] = bool(diff_result.get("truncated"))
+                item["error"] = diff_result.get("error") or ""
+                if item["diff"]:
+                    header = "=== %s (%s) ===\n" % (
+                        name, item["branch"] or "detached")
+                    part = header + item["diff"]
+                    if not part.endswith("\n"):
+                        part += "\n"
+                    remaining = MAX_FOLDER_DIFF_BYTES - aggregate_size
+                    if remaining <= 0:
+                        aggregate_truncated = True
+                    else:
+                        if len(part.encode("utf-8")) > remaining:
+                            raw_part = part.encode("utf-8")[:remaining]
+                            part = raw_part.decode(
+                                "utf-8", errors="ignore")
+                            aggregate_truncated = True
+                            item["diffTruncated"] = True
+                        aggregate_parts.append(part)
+                        aggregate_size += len(part.encode("utf-8"))
+            if item["diffTruncated"]:
+                summary["diffTruncated"] = True
+            if item["changedFilesTruncated"]:
+                summary["changedFilesTruncated"] = True
+
+            summary["total"] += 1
+            if kind == "git":
+                summary["git"] += 1
+            else:
+                summary["dir"] += 1
+            if item["dirty"]:
+                summary["dirty"] += 1
+            if item["status"] == "missing":
+                summary["missing"] += 1
+            summary["commits"] += item["ahead"]
+            summary["changedFiles"] += len(item["changedFiles"])
+            summary["additions"] += item["stats"]["additions"]
+            summary["deletions"] += item["stats"]["deletions"]
+            summary["binary"] += item["stats"]["binary"]
+            members.append(item)
+
+        aggregate = _clean_diff_text("".join(aggregate_parts), 0)
+        aggregate, clipped = _clip_utf8(
+            aggregate, MAX_FOLDER_DIFF_BYTES)
+        if clipped:
+            aggregate_truncated = True
+        summary["diffBytes"] = len(aggregate.encode("utf-8"))
+        summary["diffTruncated"] = bool(
+            summary["diffTruncated"] or aggregate_truncated)
+        return {
+            "ok": True,
+            "taskFolderId": snapshot.get("id") or "",
+            "projectId": snapshot.get("projectId") or "",
+            "branch": snapshot.get("branch") or "",
+            "path": str(inspect.get("path") or snapshot.get("path") or ""),
+            "status": snapshot.get("status") or "",
+            "releasedAt": snapshot.get("releasedAt") or "",
+            "clean": bool(inspect.get("clean")),
+            "summary": summary,
+            "members": members,
+            "diff": aggregate,
+            "diffTruncated": bool(summary["diffTruncated"]),
+            "changedFilesTruncated": bool(
+                summary["changedFilesTruncated"]),
+            "runs": self._runs_for_task_folder(snapshot),
+            "limits": {
+                "changedFilesPerRepo": MAX_CHANGED_FILES,
+                "diffBytesTotal": MAX_FOLDER_DIFF_BYTES,
+                "diffBytesPerRepo": MAX_FOLDER_REPO_DIFF_BYTES,
+            },
         }
 
     # ---------------------------------------------------------- PR rollup
@@ -1697,6 +1973,92 @@ class MultiRepoStore:
     def _valid_commit(self, value):
         text = str(value or "").strip()
         return text if COMMIT_SHA_RE.fullmatch(text) else ""
+
+    def _member_changed_files(self, repo_path, base_commit, dirty_files=None):
+        """Collect sanitized changed paths without reading untracked contents."""
+        result = {
+            "paths": [],
+            "tracked": [],
+            "untracked": [],
+            "ignoredPaths": 0,
+            "truncated": False,
+        }
+        seen = set()
+
+        def add_path(raw, bucket):
+            safe = _safe_change_path(raw)
+            if not safe:
+                result["ignoredPaths"] += 1
+                return
+            if safe in seen:
+                return
+            if len(result["paths"]) >= MAX_CHANGED_FILES:
+                result["truncated"] = True
+                return
+            seen.add(safe)
+            result["paths"].append(safe)
+            if bucket == "untracked":
+                result["untracked"].append(safe)
+            else:
+                result["tracked"].append(safe)
+
+        base = self._valid_commit(base_commit)
+        if base:
+            code, output, truncated, _error = _git_bounded(
+                repo_path, "diff", "--no-ext-diff", "--no-color",
+                "--name-only", "-z", base, "--",
+                limit=MAX_PATH_OUTPUT_BYTES, cut_lines=False)
+            if code in (0, 1):
+                result["truncated"] = bool(
+                    result["truncated"] or truncated)
+                parts = output.split("\x00")
+                if truncated and parts and parts[-1]:
+                    parts = parts[:-1]
+                for raw in parts:
+                    if raw:
+                        add_path(raw, "tracked")
+        code, output, truncated, _error = _git_bounded(
+            repo_path, "ls-files", "--others", "--exclude-standard", "-z",
+            limit=MAX_PATH_OUTPUT_BYTES, cut_lines=False)
+        if code == 0:
+            result["truncated"] = bool(result["truncated"] or truncated)
+            parts = output.split("\x00")
+            if truncated and parts and parts[-1]:
+                parts = parts[:-1]
+            for raw in parts:
+                if raw:
+                    add_path(raw, "untracked")
+        for raw in dirty_files or []:
+            text = str(raw or "")
+            if " -> " in text:
+                for part in text.split(" -> ", 1):
+                    add_path(part, "tracked")
+            else:
+                add_path(text, "tracked")
+        return result
+
+    def _member_diff_text(self, repo_path, base_commit):
+        base = self._valid_commit(base_commit)
+        if not base:
+            return {"text": "", "truncated": False, "error": ""}
+        code, output, truncated, error = _git_bounded(
+            repo_path, "diff", "--no-ext-diff", "--no-color", base, "--",
+            limit=MAX_FOLDER_REPO_DIFF_BYTES, cut_lines=True)
+        if code not in (0, 1):
+            return {
+                "text": "",
+                "truncated": False,
+                "error": error or "git diff failed",
+            }
+        text = _clean_diff_text(output, 0)
+        text, clipped = _clip_utf8(
+            text, MAX_FOLDER_REPO_DIFF_BYTES)
+        truncated = bool(truncated or clipped)
+        return {
+            "text": text,
+            "truncated": bool(truncated),
+            "error": "",
+        }
 
     def _member_commits(self, repo_path, base_commit):
         base = self._valid_commit(base_commit)
@@ -1738,14 +2100,17 @@ class MultiRepoStore:
         base = self._valid_commit(base_commit)
         if not base:
             return empty
-        numstat = _git(
+        (numstat_code, numstat_output,
+         numstat_truncated, _error) = _git_bounded(
             repo_path, "diff", "--no-ext-diff", "--no-color",
-            "--numstat", base, "--")
-        if numstat.returncode != 0:
+            "--numstat", base, "--",
+            limit=MAX_NUMSTAT_OUTPUT_BYTES, cut_lines=True)
+        if numstat_code != 0:
             return empty
         stats = dict(empty)
         stats["items"] = []
-        for index, line in enumerate(numstat.stdout.splitlines()):
+        stats["truncated"] = bool(numstat_truncated)
+        for index, line in enumerate(numstat_output.splitlines()):
             if index >= 4000:
                 stats["truncated"] = True
                 break
@@ -1777,12 +2142,13 @@ class MultiRepoStore:
                 })
             else:
                 stats["truncated"] = True
-        stat = _git(
+        stat_code, stat_output, _stat_truncated, _stat_error = _git_bounded(
             repo_path, "diff", "--no-ext-diff", "--no-color",
-            "--stat", base, "--")
-        if stat.returncode == 0:
+            "--stat", base, "--",
+            limit=MAX_DIFF_STAT + 1024, cut_lines=True)
+        if stat_code == 0:
             stats["diffStat"] = _clean_diff_text(
-                stat.stdout.strip(), MAX_DIFF_STAT)
+                stat_output.strip(), MAX_DIFF_STAT)
         return stats
 
     def _remote_branch_status(self, repo_path, remote, branch):
@@ -1846,6 +2212,11 @@ class MultiRepoStore:
             "dirtyFiles": [],
             "ahead": max(0, int(inspect_member.get("ahead") or 0)),
             "commits": [],
+            "commitsTruncated": False,
+            "commitCount": max(
+                0, int(inspect_member.get("ahead") or 0)),
+            "changedFiles": [],
+            "changedFilesTruncated": False,
             "remote": member.get("remote") or "",
             "remoteStatus": "no_remote",
             "remoteBranchExists": False,
@@ -1894,6 +2265,13 @@ class MultiRepoStore:
             item["head"] = item["head"] or item["headSha"][:7]
         item["commits"] = self._member_commits(
             repo_path, item["baseCommit"])
+        item["commitCount"] = item["ahead"]
+        item["commitsTruncated"] = bool(
+            item["ahead"] > len(item["commits"]))
+        changed = self._member_changed_files(
+            repo_path, item["baseCommit"], inspect_member.get("dirtyFiles"))
+        item["changedFiles"] = list(changed.get("paths") or [])
+        item["changedFilesTruncated"] = bool(changed.get("truncated"))
         stats = self._member_change_stats(repo_path, item["baseCommit"])
         item["changes"] = stats
         item["diffStat"] = stats.get("diffStat") or ""
@@ -1962,6 +2340,8 @@ class MultiRepoStore:
             "commits": sum(
                 max(0, int(row.get("ahead") or 0)) for row in members
                 if row.get("kind") == "git"),
+            "changedFiles": sum(
+                len(row.get("changedFiles") or []) for row in members),
             "files": sum(
                 int((row.get("changes") or {}).get("files") or 0)
                 for row in members),
@@ -2800,6 +3180,9 @@ class MultiRepoStore:
                 parts[1] == "task-folders" and
                 parts[3] == "pr-rollup"):
             return 200, self.get_pr_rollup(parts[2])
+        if (len(parts) == 4 and parts[0] == "multi-repo" and
+                parts[1] == "task-folders" and parts[3] == "diff"):
+            return 200, self.get_task_folder_diff(parts[2])
         return 404, {"error": "not found", "code": "not_found"}
 
     def dispatch_post(self, path, body):

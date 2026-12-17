@@ -45,6 +45,8 @@ class ProjectConfigParsingTest(unittest.TestCase):
             "  - 'printf two'\n"
             "setupMode: skip\n"
             "baseBranch: \"release/1.0\"\n"
+            "runCommand: \"npm run dev\"\n"
+            "savePolicy: never\n"
             "testCommand: 'python3 -m unittest'\n"
             "readinessCommand: \"printf 'http://127.0.0.1:8080/#ok'\"\n"
             "readinessTimeout: 12.5\n"
@@ -63,6 +65,8 @@ class ProjectConfigParsingTest(unittest.TestCase):
             "set -e\nprintf one\nprintf two")
         self.assertEqual(config["setupMode"], "skip")
         self.assertEqual(config["baseBranch"], "release/1.0")
+        self.assertEqual(config["runCommand"], "npm run dev")
+        self.assertEqual(config["savePolicy"], "never")
         self.assertEqual(config["testCommand"], "python3 -m unittest")
         self.assertEqual(
             config["readinessCommand"],
@@ -171,6 +175,8 @@ class ProjectConfigParsingTest(unittest.TestCase):
             ("baseBranch: \"bad branch;rm\"\n", "bad_base_branch"),
             ("baseBranch: -bad\n", "bad_base_branch"),
             ("setupMode: reuse\n", "bad_setup_mode"),
+            ("savePolicy: automatic\n", "bad_save_policy"),
+            ("runCommand: [echo, ok]\n", "bad_config_type"),
             ("readinessTimeout: \"fast\"\n", "bad_config_type"),
             ("readinessTimeout: 0\n", "bad_readiness_timeout"),
             ("readinessTimeout: true\n", "bad_config_type"),
@@ -192,6 +198,8 @@ class ProjectConfigParsingTest(unittest.TestCase):
             "setupCommand": "echo config",
             "setupMode": "run",
             "baseBranch": "release",
+            "runCommand": "npm run dev",
+            "savePolicy": "on_accept",
             "testCommand": "config-test",
             "readinessCommand": "config-ready",
             "readinessTimeout": 5.0,
@@ -201,6 +209,8 @@ class ProjectConfigParsingTest(unittest.TestCase):
             "setupCommand": "",
             "setup": "skip",
             "base_branch": "main",
+            "runCommand": "",
+            "savePolicy": "manual",
             "testCommand": "",
             "readyCommand": "",
             "readyTimeout": 9,

@@ -7,6 +7,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent
 } from 'react';
 import type { HeaderProps } from '../contracts';
+import type { LocalNotificationPermission } from '../../utils/notifications';
 import {
   coordinatorStatusLabel,
   normalizePermissionMode,
@@ -271,6 +272,11 @@ function WorkflowsIcon() {
 interface WorkspaceHeaderProps extends HeaderProps {
   onOpenWorkbench?: () => void;
   onOpenIssues?: () => void;
+  notificationsEnabled?: boolean;
+  notificationPermission?: LocalNotificationPermission;
+  notificationBusy?: boolean;
+  notificationError?: string;
+  onToggleNotifications?: () => void;
 }
 
 export function WorkspaceHeader(props: WorkspaceHeaderProps) {
@@ -294,7 +300,12 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
     onOpenWorkbench,
     onOpenIssues,
     onRemoveRun,
-    onTogglePause
+    onTogglePause,
+    notificationsEnabled = false,
+    notificationPermission = 'unsupported',
+    notificationBusy = false,
+    notificationError = '',
+    onToggleNotifications
   } = props;
   const [moreOpen, setMoreOpen] = useState(false);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
@@ -312,6 +323,15 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
   const needsYouLabel =
     normalizedNeedsYou > 0 ? `需要你处理（${normalizedNeedsYou} 项）` : '需要你处理';
   const needsYouBadge = normalizedNeedsYou > 99 ? '99+' : String(normalizedNeedsYou);
+  const notificationLabel = notificationBusy
+    ? '正在请求通知权限…'
+    : notificationPermission === 'unsupported'
+      ? '浏览器不支持本地通知'
+      : notificationPermission === 'denied'
+        ? '本地通知权限已拒绝'
+        : notificationsEnabled
+          ? '关闭本地通知'
+          : '开启本地通知';
   const pauseLabel = pauseBusy ? '处理中…' : paused ? '继续调度' : '暂停调度';
   const coordinatorStatus = run?.coordinatorStatus
     ? coordinatorStatusLabel(run.coordinatorStatus)
@@ -668,6 +688,41 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
                     <CommandIcon />
                     <span>快速打开</span>
                   </button>
+                ) : null}
+                {onToggleNotifications ? (
+                  <>
+                    <button
+                      className="ao-header-menu-item"
+                      type="button"
+                      role="menuitem"
+                      aria-label={notificationLabel}
+                      title={notificationLabel}
+                      data-testid="toggle-local-notifications"
+                      disabled={notificationPermission === 'unsupported'}
+                      aria-disabled={notificationBusy || undefined}
+                      aria-busy={notificationBusy || undefined}
+                      onClick={() => {
+                        if (notificationBusy || notificationPermission === 'unsupported') return;
+                        onToggleNotifications();
+                      }}
+                    >
+                      {notificationBusy ? (
+                        <span className="ao-spinner" aria-hidden="true" />
+                      ) : (
+                        <AttentionIcon />
+                      )}
+                      <span>{notificationLabel}</span>
+                    </button>
+                    {notificationError ? (
+                      <p
+                        className="ao-header-menu-note"
+                        role="alert"
+                        data-testid="notification-error"
+                      >
+                        {notificationError}
+                      </p>
+                    ) : null}
+                  </>
                 ) : null}
                 <a
                   className="ao-header-menu-item"

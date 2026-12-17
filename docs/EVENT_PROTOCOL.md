@@ -1,5 +1,33 @@
 # Event Protocol
 
+## Contract versioning (v1)
+
+Agent Office event surfaces are additive within `contractVersion = 1` /
+`schemaVersion = 1`:
+
+- Run SSE frames from `GET /orchestration/runs/<id>/stream` include
+  `schemaVersion` and `contractVersion` at the top level of `ready`, `update`,
+  and `end` JSON payloads.
+- `GET /orchestration/runs/<id>/transcript` includes both fields at the top
+  level while keeping `run`, `tasks`, `dispatches`, `workers`, and existing
+  coordinator fields unchanged.
+- `GET /events` includes both fields in the response envelope, and every
+  returned event object includes them (newly written events persist them).
+
+Example SSE frame:
+
+```text
+id: 1
+event: ready
+data: {"runId":"run-abc123","seq":1,"schemaVersion":1,"contractVersion":1}
+```
+
+Old clients must ignore unknown fields. Clients that need strict validation can
+read `contractVersion`; see [API_CONTRACTS.md](API_CONTRACTS.md) for the
+complete contract, error shape, idempotency headers, and migration rules.
+Within v1, fields may only be added; a breaking rename/removal requires a new
+`contractVersion`.
+
 ## Agent identity
 
 ```json
@@ -57,6 +85,8 @@ Content-Type: application/json
 ```
 
 The bridge adds `id`, `ts`, `agentName`, `runtime`, `provider` (when known) and `external: true`.
+Events also carry `schemaVersion: 1` and `contractVersion: 1`; legacy stored
+events receive these additive fields when read from `GET /events`.
 
 ## Mapping into Agent Office
 

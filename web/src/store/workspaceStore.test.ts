@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   listWorkspaces: vi.fn(),
   listLocalAgents: vi.fn(),
   listProviders: vi.fn(),
+  getHosts: vi.fn(),
   sendMessage: vi.fn(),
   resolveGate: vi.fn(),
   retryDispatch: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock('../api/client', () => ({
     listWorkspaces: mocks.listWorkspaces,
     listLocalAgents: mocks.listLocalAgents,
     listProviders: mocks.listProviders,
+    getHosts: mocks.getHosts,
     sendMessage: mocks.sendMessage,
     resolveGate: mocks.resolveGate,
     retryDispatch: mocks.retryDispatch,
@@ -87,11 +89,13 @@ function deferred<T>() {
 
 beforeEach(() => {
   Object.values(mocks).forEach((mock) => mock.mockReset());
+  mocks.getHosts.mockResolvedValue({ hosts: [] });
   window.history.replaceState(null, '', '/');
   useWorkspaceStore.setState({
     runs: [],
     selectedRunId: 'run-a',
     transcript: transcriptFor('run-a'),
+    hosts: [],
     loadingTranscript: false,
     loadingRuns: false,
     error: '',
@@ -597,6 +601,27 @@ describe('workspaceStore.buildSendPayload reply context', () => {
     expect(payload.priority).toBe('normal');
     expect(payload.requestId).toMatch(/^web-/);
   });
+
+  it('preserves an explicit offline requestId for idempotent retries', async () => {
+    const input = {
+      text: '离线重试',
+      target: 'coordinator',
+      requestId: 'offline-request-1'
+    };
+    expect(buildSendPayload(input)).toMatchObject({
+      text: '离线重试',
+      target: 'coordinator',
+      requestId: 'offline-request-1'
+    });
+    mocks.sendMessage.mockResolvedValue({ action: 'delivered' });
+    mocks.listRuns.mockResolvedValue({ runs: [runFor()] });
+    mocks.getTranscript.mockResolvedValue(transcriptFor('run-a'));
+    await useWorkspaceStore.getState().sendMessage(input);
+    expect(mocks.sendMessage).toHaveBeenCalledWith(
+      'run-a',
+      expect.objectContaining({ requestId: 'offline-request-1' })
+    );
+  });
 });
 
 describe('workspaceStore.buildSendPayload route', () => {
@@ -793,6 +818,33 @@ describe('workspaceStore.createRun unread reset', () => {
     expect(useWorkspaceStore.getState().unreadCount).toBe(0);
     expect(useWorkspaceStore.getState().error).toBe('');
   });
+
+  it('forwards selected remote host placement in the create-run payload', async () => {
+    const created = runFor({ id: 'run-remote', objective: '远程运行', unreadCount: 0 });
+    mocks.createRun.mockResolvedValue({ run: created });
+    mocks.useRun.mockResolvedValue({ ok: true });
+    mocks.listRuns.mockResolvedValue({ runs: [created] });
+    mocks.getTranscript.mockResolvedValue(transcriptFor('run-remote'));
+    mocks.getMailbox.mockResolvedValue({ unreadCount: 0 });
+
+    await useWorkspaceStore.getState().createRun({
+      objective: '远程运行',
+      workspaceId: 'workspace-1',
+      hostId: 'host-office',
+      environment: 'office',
+      transport: 'lan'
+    });
+
+    expect(mocks.createRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        objective: '远程运行',
+        workspaceId: 'workspace-1',
+        hostId: 'host-office',
+        environment: 'office',
+        transport: 'lan'
+      })
+    );
+  });
 });
 
 describe('workspaceStore refresh loading and concurrency', () => {
@@ -961,6 +1013,43 @@ describe('workspaceStore refresh loading and concurrency', () => {
 
     expect(useWorkspaceStore.getState().metaLoaded).toBe(true);
     expect(useWorkspaceStore.getState().transcript?.run.id).toBe('run-a');
+  });
+
+  it('loads paired hosts during metadata init and refreshes them explicitly', async () => {
+    useWorkspaceStore.setState({
+      runs: [],
+      selectedRunId: '',
+      transcript: null,
+      metaLoaded: false,
+      hosts: []
+    });
+    mocks.listRuns.mockResolvedValue({ runs: [] });
+    mocks.listWorkspaces.mockResolvedValue({ workspaces: [] });
+    mocks.listLocalAgents.mockResolvedValue({ agents: [] });
+    mocks.listProviders.mockResolvedValue({ providers: [] });
+    mocks.getHosts.mockResolvedValueOnce({
+      hosts: [
+        {
+          id: 'host-office',
+          name: 'Office Mac',
+          environment: 'office',
+          transport: 'lan',
+          status: 'online',
+          scope: 'supervised',
+          authorized: true,
+          enabled: true
+        }
+      ]
+    });
+
+    await useWorkspaceStore.getState().init();
+    expect(useWorkspaceStore.getState().hosts[0].id).toBe('host-office');
+
+    mocks.getHosts.mockResolvedValueOnce({
+      hosts: [{ id: 'host-office', status: 'offline', scope: 'supervised' }]
+    });
+    await useWorkspaceStore.getState().refreshHosts();
+    expect(useWorkspaceStore.getState().hosts[0].status).toBe('offline');
   });
 
   it('falls back to the first active run when ?run= points at a removed run', async () => {

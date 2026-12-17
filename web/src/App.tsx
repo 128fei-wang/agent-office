@@ -23,6 +23,18 @@ import { WorkspaceSidebar } from './components/sidebar/WorkspaceSidebar';
 import { useWorkspaceStore } from './store/workspaceStore';
 import { RunUpdateStream, type RunStreamStatus } from './utils/eventStream';
 import { errorMessage } from './utils/format';
+import {
+  collectLocalNotificationCandidates,
+  dispatchLocalNotifications,
+  getBrowserNotificationApi,
+  getNotificationPermission,
+  loadNotificationEnabled,
+  loadSeenNotificationKeys,
+  requestNotificationPermission,
+  saveNotificationEnabled,
+  saveSeenNotificationKeys,
+  type LocalNotificationPermission
+} from './utils/notifications';
 import { hasOpenPollingModal, isRunPollingActive, PollScheduler } from './utils/polling';
 
 const ACTIVE_REMOVE_COORDINATOR_STATUSES = new Set(['working', 'waking']);
@@ -122,6 +134,7 @@ export default function App() {
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const agents = useWorkspaceStore((s) => s.agents);
   const providers = useWorkspaceStore((s) => s.providers);
+  const hosts = useWorkspaceStore((s) => s.hosts);
   const loadingRuns = useWorkspaceStore((s) => s.loadingRuns);
   const loadingTranscript = useWorkspaceStore((s) => s.loadingTranscript);
   const error = useWorkspaceStore((s) => s.error);
@@ -139,6 +152,7 @@ export default function App() {
 
   const init = useWorkspaceStore((s) => s.init);
   const refreshAll = useWorkspaceStore((s) => s.refreshAll);
+  const refreshHosts = useWorkspaceStore((s) => s.refreshHosts);
   const refreshTranscript = useWorkspaceStore((s) => s.refreshTranscript);
   const selectRun = useWorkspaceStore((s) => s.selectRun);
   const sendMessage = useWorkspaceStore((s) => s.sendMessage);
@@ -173,6 +187,19 @@ export default function App() {
   const healthRequestRef = useRef(0);
   const [composerPrefill, setComposerPrefill] = useState<ComposerPrefill | null>(null);
   const [streamStatus, setStreamStatus] = useState<RunStreamStatus>('stopped');
+  const [notificationsEnabled, setNotificationsEnabled] = useState(
+    () => loadNotificationEnabled() && getNotificationPermission() === 'granted'
+  );
+  const [notificationPermission, setNotificationPermission] = useState<LocalNotificationPermission>(
+    () => getNotificationPermission()
+  );
+  const [notificationBusy, setNotificationBusy] = useState(false);
+  const [notificationError, setNotificationError] = useState('');
+  const [notificationVisibility, setNotificationVisibility] = useState(() =>
+    typeof document === 'undefined' ? 'hidden' : document.visibilityState
+  );
+  const notificationBusyRef = useRef(false);
+  const seenNotificationKeysRef = useRef<Set<string>>(loadSeenNotificationKeys());
   const prefillNonceRef = useRef(0);
 
   const selectedRun = transcript?.run ?? runs.find((row) => row.id === selectedRunId) ?? null;
@@ -222,6 +249,39 @@ export default function App() {
   useEffect(() => {
     void init();
   }, [init]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    function handleVisibilityChange() {
+      setNotificationVisibility(document.visibilityState);
+      setNotificationPermission(getNotificationPermission());
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, []);
+
+  useEffect(() => {
+    if (
+      !notificationsEnabled ||
+      notificationPermission !== 'granted' ||
+      notificationVisibility !== 'visible'
+    ) {
+      return;
+    }
+    const candidates = collectLocalNotificationCandidates(transcript);
+    if (!candidates.length) return;
+    const result = dispatchLocalNotifications(candidates, {
+      enabled: notificationsEnabled,
+      permission: notificationPermission,
+      visibilityState: notificationVisibility,
+      seenKeys: seenNotificationKeysRef.current,
+      notificationApi: getBrowserNotificationApi()
+    });
+    if (result.delivered.length) {
+      seenNotificationKeysRef.current = new Set(result.seenKeys);
+      saveSeenNotificationKeys(seenNotificationKeysRef.current);
+    }
+  }, [transcript, notificationsEnabled, notificationPermission, notificationVisibility]);
 
   useEffect(() => {
     const scheduler = new PollScheduler({
@@ -326,6 +386,7 @@ export default function App() {
 
   function openNewRun() {
     clearCreateError();
+    void refreshHosts();
     setNewRunOpen(true);
   }
 
@@ -346,6 +407,48 @@ export default function App() {
 
   function manualRefresh() {
     void refreshAll().finally(() => schedulerRef.current?.notify());
+  }
+
+  async function toggleLocalNotifications(): Promise<void> {
+    if (notificationBusyRef.current) return;
+    if (notificationsEnabled && notificationPermission === 'granted') {
+      saveNotificationEnabled(false);
+      setNotificationsEnabled(false);
+      setNotificationError('');
+      return;
+    }
+    notificationBusyRef.current = true;
+    setNotificationBusy(true);
+    setNotificationError('');
+    try {
+      const permission = await requestNotificationPermission();
+      setNotificationPermission(permission);
+      if (permission === 'granted') {
+        if (!saveNotificationEnabled(true)) {
+          setNotificationsEnabled(false);
+          setNotificationError('无法保存本地通知设置，请检查浏览器存储权限');
+          return;
+        }
+        setNotificationsEnabled(true);
+        setNotificationError('');
+      } else {
+        saveNotificationEnabled(false);
+        setNotificationsEnabled(false);
+        setNotificationError(
+          permission === 'denied'
+            ? '浏览器已拒绝本地通知权限，请在站点设置中允许后重试'
+            : permission === 'unsupported'
+              ? '当前浏览器不支持本地通知'
+              : '未授予本地通知权限'
+        );
+      }
+    } catch {
+      setNotificationPermission(getNotificationPermission());
+      setNotificationError('请求通知权限失败，请重试');
+    } finally {
+      notificationBusyRef.current = false;
+      setNotificationBusy(false);
+    }
   }
 
   async function loadHealth() {
@@ -572,6 +675,13 @@ export default function App() {
           onOpenMultiRepo={() => setMultiRepoOpen(true)}
           onOpenWorkbench={() => openWorkbench()}
           onRemoveRun={selectedRun ? openRemoveRun : undefined}
+          notificationsEnabled={notificationsEnabled}
+          notificationPermission={notificationPermission}
+          notificationBusy={notificationBusy}
+          notificationError={notificationError}
+          onToggleNotifications={() => {
+            void toggleLocalNotifications();
+          }}
           needsYouCount={needsYouCount}
           unreadCount={unreadCount}
           pauseBusy={switchingPause && pausingRunId === selectedRun?.id}
@@ -652,6 +762,7 @@ export default function App() {
           workspaces={workspaces}
           agents={agents}
           providers={providers}
+          hosts={hosts}
           creating={creating}
           error={createError}
           onClose={closeNewRun}
@@ -659,7 +770,14 @@ export default function App() {
         />
       </LazyModalBoundary>
       <LazyModalBoundary open={remoteOpen}>
-        <LazyRemoteHostsModal open workspaces={workspaces} onClose={() => setRemoteOpen(false)} />
+        <LazyRemoteHostsModal
+          open
+          workspaces={workspaces}
+          onClose={() => {
+            setRemoteOpen(false);
+            void refreshHosts();
+          }}
+        />
       </LazyModalBoundary>
       <LazyModalBoundary open={multiRepoOpen}>
         <LazyMultiRepoModal open onClose={() => setMultiRepoOpen(false)} />

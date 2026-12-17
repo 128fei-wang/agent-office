@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MessagePriority, Transcript } from '../../api/types';
 import { COMPOSER_DRAFTS_STORAGE_KEY, loadDraft, readDrafts, saveDraft } from '../../utils/drafts';
+import { loadOfflineQueue } from '../../utils/offlineQueue';
 import type { ComposerProps, ComposerSendInput } from '../contracts';
 import { Composer } from './Composer';
 
@@ -49,7 +50,7 @@ function makeTranscript(overrides: Partial<Transcript> = {}): Transcript {
 }
 
 function setup(overrides: Partial<ComposerProps> = {}) {
-  const onSend = vi.fn(async (_input: ComposerSendInput) => undefined);
+  const onSend = vi.fn(async (_input: ComposerSendInput): Promise<void> => undefined);
   const props: ComposerProps = {
     transcript: makeTranscript(),
     sending: false,
@@ -1026,7 +1027,7 @@ describe('Composer', () => {
   });
 
   it('发送成功后清除草稿并取消待执行的防抖保存', async () => {
-    const onSend = vi.fn(async (_input: ComposerSendInput) => undefined);
+    const onSend = vi.fn(async (_input: ComposerSendInput): Promise<void> => undefined);
     setup({ onSend });
 
     fireEvent.change(screen.getByTestId('composer-input'), { target: { value: '成功即清除' } });
@@ -1070,7 +1071,9 @@ describe('Composer', () => {
 
     const offlineHint = screen.getByTestId('composer-offline');
     expect(offlineHint).toHaveAttribute('role', 'status');
-    expect(offlineHint).toHaveTextContent('当前离线：草稿会保存在本机，恢复网络后可继续发送');
+    expect(offlineHint).toHaveTextContent(
+      '当前离线：草稿会保存在本机，可继续输入或加入离线发送队列'
+    );
 
     const input = screen.getByTestId('composer-input');
     const sendButton = screen.getByTestId('composer-send');
@@ -1119,6 +1122,149 @@ describe('Composer', () => {
     await waitFor(() => expect(input).toHaveValue(''));
     expect(screen.queryByTestId('composer-online')).not.toBeInTheDocument();
     expect(loadDraft('run-1')).toBeNull();
+  });
+
+  it('离线可加入队列，重连不自动发送，手动发送使用稳定 requestId 并移除', async () => {
+    setNavigatorOnline(false);
+    const onSend = vi.fn(async (_input: ComposerSendInput) => undefined);
+    setup({ onSend });
+    const input = screen.getByTestId('composer-input');
+    fireEvent.change(input, { target: { value: '离线队列消息' } });
+    expect(screen.queryByTestId('composer-offline-enqueue')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('composer-offline-enqueue'));
+    expect(screen.queryByTestId('composer-offline-enqueue')).not.toBeInTheDocument();
+    expect(input).toHaveValue('');
+    expect(loadDraft('run-1')).toBeNull();
+    expect(screen.getByTestId('composer-offline-queue-notice')).toHaveTextContent(
+      '恢复网络后需手动发送'
+    );
+    const queued = loadOfflineQueue('run-1');
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toMatchObject({
+      text: '离线队列消息',
+      target: 'coordinator'
+    });
+    expect(queued[0].requestId).toMatch(/^offline-/);
+    expect(screen.getByTestId(`composer-offline-item-${queued[0].requestId}`)).toHaveTextContent(
+      '离线队列消息'
+    );
+    expect(onSend).not.toHaveBeenCalled();
+
+    setNavigatorOnline(true);
+    fireEvent(window, new Event('online'));
+    await waitFor(() => expect(screen.queryByTestId('composer-offline')).not.toBeInTheDocument());
+    expect(screen.getByTestId('composer-online')).toHaveTextContent('不会自动提交');
+    expect(onSend).not.toHaveBeenCalled();
+
+    let resolveQueueSend!: (value: undefined) => void;
+    onSend.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolveQueueSend = resolve;
+        })
+    );
+    const send = screen.getByTestId(`composer-offline-send-${queued[0].requestId}`);
+    fireEvent.click(send);
+    expect(send).toBeDisabled();
+    expect(send).toHaveTextContent('发送中…');
+    expect(send).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByTestId(`composer-offline-cancel-${queued[0].requestId}`)).toBeDisabled();
+    fireEvent.click(send);
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: '离线队列消息',
+        requestId: queued[0].requestId
+      })
+    );
+    await act(async () => {
+      resolveQueueSend(undefined);
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId('composer-offline-queue')).not.toBeInTheDocument()
+    );
+    expect(loadOfflineQueue('run-1')).toEqual([]);
+    expect(screen.getByTestId('composer-offline-queue-notice')).toHaveTextContent(
+      '离线队列消息已发送'
+    );
+  });
+
+  it('发送失败后可显式入队，并支持逐条失败重试与取消', async () => {
+    const onSend = vi
+      .fn(async (_input: ComposerSendInput): Promise<void> => undefined)
+      .mockRejectedValueOnce(new Error('network down'));
+    setup({ onSend });
+    const input = screen.getByTestId('composer-input');
+    fireEvent.change(input, { target: { value: '失败后入队' } });
+    fireEvent.click(screen.getByTestId('composer-send'));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId('composer-offline-enqueue')).toBeInTheDocument();
+    expect(input).toHaveValue('失败后入队');
+    expect(loadDraft('run-1')).toMatchObject({ text: '失败后入队' });
+
+    fireEvent.click(screen.getByTestId('composer-offline-enqueue'));
+    expect(loadOfflineQueue('run-1')).toHaveLength(1);
+    expect(input).toHaveValue('');
+    const first = loadOfflineQueue('run-1')[0];
+
+    setNavigatorOnline(false);
+    fireEvent(window, new Event('offline'));
+    fireEvent.change(input, { target: { value: '稍后取消' } });
+    fireEvent.click(screen.getByTestId('composer-offline-enqueue'));
+    const second = loadOfflineQueue('run-1').find((item) => item.requestId !== first.requestId)!;
+    expect(second.text).toBe('稍后取消');
+    setNavigatorOnline(true);
+    fireEvent(window, new Event('online'));
+
+    let rejectSend!: (reason?: unknown) => void;
+    onSend.mockImplementationOnce(
+      (_input: ComposerSendInput) =>
+        new Promise<undefined>((_resolve, reject) => {
+          rejectSend = reject;
+        })
+    );
+    const sendFirst = screen.getByTestId(`composer-offline-send-${first.requestId}`);
+    fireEvent.click(sendFirst);
+    expect(sendFirst).toHaveTextContent('发送中…');
+    await act(async () => {
+      rejectSend(new Error('server down'));
+      await Promise.resolve();
+    });
+    expect(
+      await screen.findByTestId(`composer-offline-error-${first.requestId}`)
+    ).toHaveTextContent('server down');
+    expect(sendFirst).toHaveTextContent('重试发送');
+    expect(screen.getByTestId(`composer-offline-cancel-${second.requestId}`)).toBeEnabled();
+
+    fireEvent.click(screen.getByTestId(`composer-offline-cancel-${second.requestId}`));
+    expect(loadOfflineQueue('run-1').map((item) => item.requestId)).toEqual([first.requestId]);
+
+    onSend.mockResolvedValueOnce(undefined);
+    fireEvent.click(sendFirst);
+    await waitFor(() => expect(loadOfflineQueue('run-1')).toEqual([]));
+    expect(onSend).toHaveBeenCalledTimes(3);
+    expect(onSend.mock.calls[1][0].requestId).toBe(first.requestId);
+    expect(onSend.mock.calls[2][0].requestId).toBe(first.requestId);
+  });
+
+  it('离线队列按 Run 持久化，切换 Run 不串消息', () => {
+    setNavigatorOnline(false);
+    const first = setup();
+    fireEvent.change(screen.getByTestId('composer-input'), {
+      target: { value: '运行一待发送' }
+    });
+    fireEvent.click(screen.getByTestId('composer-offline-enqueue'));
+    expect(loadOfflineQueue('run-1')).toHaveLength(1);
+    first.unmount();
+
+    const second = setup();
+    expect(screen.getByTestId('composer-offline-queue')).toHaveTextContent('运行一待发送');
+    second.rerender(
+      <Composer {...second.props} transcript={makeTranscript({ run: { id: 'run-2' } })} />
+    );
+    expect(screen.queryByTestId('composer-offline-queue')).not.toBeInTheDocument();
+    expect(loadOfflineQueue('run-2')).toEqual([]);
   });
 
   it('加载已有草稿时恢复选项并显示非阻断提示', async () => {

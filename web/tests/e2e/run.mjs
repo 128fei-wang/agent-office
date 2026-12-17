@@ -944,9 +944,33 @@ function installBridgeMocks() {
       });
       return;
     }
-    if (pathname === '/remote/hosts' && method === 'GET') {
+    if ((pathname === '/hosts' || pathname === '/remote/hosts') && method === 'GET') {
       await fulfillJson(route, {
-        hosts: [{ id: 'local', name: '本机', kind: 'local', status: 'online' }]
+        ok: true,
+        hosts: [
+          {
+            id: 'local',
+            name: '本机',
+            environment: 'local',
+            kind: 'local',
+            transport: 'local',
+            status: 'online',
+            isLocal: true,
+            authorized: true,
+            enabled: true
+          }
+        ],
+        remoteServer: {
+          enabled: false,
+          hostId: '',
+          name: '',
+          environment: '',
+          transports: [],
+          pairingEnabled: false,
+          createdAt: '',
+          updatedAt: ''
+        },
+        pendingPairings: []
       });
       return;
     }

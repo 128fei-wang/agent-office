@@ -616,11 +616,17 @@ class RunStreamBridgeTest(unittest.TestCase):
                 stream.headers.get("access-control-allow-origin"), origin)
             ready = stream.next_event("ready", timeout=3.0)
             self.assertEqual(ready["id"], "1")
-            self.assertEqual(ready["data"], {"runId": run_id, "seq": 1})
+            self.assertEqual(ready["data"], {
+                "runId": run_id,
+                "seq": 1,
+                "schemaVersion": 1,
+                "contractVersion": 1,
+            })
             self.assertEqual(
                 ready["raw"],
                 'id: 1\nevent: ready\n'
-                'data: {"runId":"%s","seq":1}\n\n' % run_id,
+                'data: {"runId":"%s","seq":1,'
+                '"schemaVersion":1,"contractVersion":1}\n\n' % run_id,
             )
             self.assertNotIn(self.session, stream.raw_text())
             self.assertNotIn(
@@ -649,7 +655,12 @@ class RunStreamBridgeTest(unittest.TestCase):
         with self._open_stream(run_id) as stream:
             self.assertEqual(stream.status, 200)
             ready = stream.next_event("ready", timeout=3.0)
-            self.assertEqual(ready["data"], {"runId": run_id, "seq": 1})
+            self.assertEqual(ready["data"], {
+                "runId": run_id,
+                "seq": 1,
+                "schemaVersion": 1,
+                "contractVersion": 1,
+            })
 
             status, _headers, raw = self._http(
                 "/orchestration/runs/%s/messages" % run_id,
@@ -665,7 +676,8 @@ class RunStreamBridgeTest(unittest.TestCase):
             first = stream.next_event("update", timeout=3.0)
             self.assertEqual(first["id"], "2")
             self.assertEqual(set(first["data"]), {
-                "runId", "seq", "updatedAt"})
+                "runId", "seq", "updatedAt",
+                "schemaVersion", "contractVersion"})
             self.assertEqual(first["data"]["runId"], run_id)
             self.assertEqual(first["data"]["seq"], 2)
             self.assertRegex(
@@ -683,7 +695,8 @@ class RunStreamBridgeTest(unittest.TestCase):
             second = stream.next_event("update", timeout=3.0)
             self.assertEqual(second["id"], "3")
             self.assertEqual(set(second["data"]), {
-                "runId", "seq", "updatedAt"})
+                "runId", "seq", "updatedAt",
+                "schemaVersion", "contractVersion"})
             self.assertEqual(second["data"]["seq"], 3)
 
             response_text = stream.raw_text()
@@ -694,7 +707,9 @@ class RunStreamBridgeTest(unittest.TestCase):
                 self.assertNotIn(forbidden, response_text)
             for frame in stream.frames:
                 if frame["event"] in ("ready", "update"):
-                    expected = {"runId", "seq"}
+                    expected = {
+                        "runId", "seq",
+                        "schemaVersion", "contractVersion"}
                     if frame["event"] == "update":
                         expected.add("updatedAt")
                     self.assertEqual(set(frame["data"]), expected)
@@ -714,11 +729,14 @@ class RunStreamBridgeTest(unittest.TestCase):
             self.assertEqual(end["data"], {
                 "runId": run_id,
                 "reason": "timeout",
+                "schemaVersion": 1,
+                "contractVersion": 1,
             })
             self.assertEqual(
                 end["raw"],
                 'event: end\ndata: {"runId":"%s",'
-                '"reason":"timeout"}\n\n' % run_id,
+                '"reason":"timeout","schemaVersion":1,'
+                '"contractVersion":1}\n\n' % run_id,
             )
             self.assertTrue(
                 stream.wait_closed(timeout=2.0),

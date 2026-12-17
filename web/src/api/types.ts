@@ -412,9 +412,16 @@ export interface ReviewComment {
 export interface RemoteHost {
   id: string;
   name?: string;
+  environment?: string;
   kind?: string;
   status?: string;
   transport?: string;
+  scope?: string;
+  scopes?: string[];
+  authorized?: boolean;
+  enabled?: boolean;
+  isLocal?: boolean;
+  lastError?: string;
   [key: string]: unknown;
 }
 
@@ -910,9 +917,35 @@ export interface ReleaseResult {
   remaining?: string[];
 }
 
+export interface WorkflowCondition {
+  path: string;
+  operator:
+    | 'equals'
+    | 'notEquals'
+    | 'contains'
+    | 'notContains'
+    | 'exists'
+    | 'truthy'
+    | 'falsy'
+    | 'in'
+    | 'gt'
+    | 'lt'
+    | string;
+  value?: unknown;
+}
+
+export interface WorkflowPrTrigger {
+  enabled?: boolean;
+  events?: string[];
+  actions?: string[];
+  signals?: string[];
+  repositories?: string[];
+  branches?: string[];
+}
+
 export interface WorkflowStep {
   id?: string;
-  type: 'agent' | 'code' | 'ask' | string;
+  type: 'agent' | 'code' | 'ask' | 'parallel' | string;
   name?: string;
   prompt?: string;
   command?: string;
@@ -925,6 +958,12 @@ export interface WorkflowStep {
   timeoutSeconds?: number;
   maxRetries?: number;
   maxOutputBytes?: number;
+  when?: WorkflowCondition;
+  next?: string;
+  onFailure?: string;
+  steps?: WorkflowStep[];
+  maxConcurrency?: number;
+  failureMode?: 'failFast' | 'collect' | string;
   [key: string]: unknown;
 }
 
@@ -940,6 +979,7 @@ export interface WorkflowDefinition {
   webhookEnabled?: boolean;
   webhookConfigured?: boolean;
   steps: WorkflowStep[];
+  prTrigger?: WorkflowPrTrigger;
   createdAt?: string;
   updatedAt?: string;
   [key: string]: unknown;
@@ -958,6 +998,9 @@ export interface WorkflowStepState {
   recoveryCount?: number;
   output?: string;
   error?: string;
+  skipReason?: string;
+  children?: WorkflowStepState[];
+  result?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -970,12 +1013,21 @@ export interface WorkflowRun {
     type?: string;
     at?: string;
     scheduledFor?: string;
+    event?: string;
+    action?: string;
+    signal?: string;
+    repo?: string;
+    prNumbers?: number[];
+    branches?: string[];
+    deliveryId?: string;
+    fingerprint?: string;
     [key: string]: unknown;
   };
   payload?: Record<string, unknown>;
   currentStepIndex?: number;
   currentStepId?: string;
   cancelRequested?: boolean;
+  partialFailure?: boolean;
   error?: string;
   createdAt?: string;
   startedAt?: string;
@@ -1020,6 +1072,7 @@ export interface CreateWorkflowBody {
   timeoutSeconds?: number;
   everySeconds?: number | null;
   steps: WorkflowStep[];
+  prTrigger?: WorkflowPrTrigger | null;
 }
 
 export interface UpdateWorkflowBody {
@@ -1030,6 +1083,7 @@ export interface UpdateWorkflowBody {
   timeoutSeconds?: number;
   everySeconds?: number | null;
   steps?: WorkflowStep[];
+  prTrigger?: WorkflowPrTrigger | null;
 }
 
 export interface StartWorkflowBody {
@@ -1067,6 +1121,43 @@ export interface ResolveWorkflowAskResponse {
 export interface DeleteWorkflowResponse {
   ok: boolean;
   removed?: boolean;
+}
+
+export interface WorkflowWebhookToken {
+  configured: boolean;
+  token: string;
+  webhookEnabled?: boolean;
+  rotatedAt?: string;
+}
+
+export interface WorkflowWebhookTokenResponse {
+  webhook: WorkflowWebhookToken;
+}
+
+export interface WorkflowPrEventBody {
+  event: string;
+  action?: string;
+  signal?: 'update' | 'failure' | 'recovery' | string;
+  repo?: string;
+  prNumber?: number;
+  prNumbers?: number[];
+  branch?: string;
+  branches?: string[];
+  deliveryId?: string;
+  fingerprint?: string;
+}
+
+export interface WorkflowPrEventRun {
+  workflowId: string;
+  run: WorkflowRun;
+  created: boolean;
+}
+
+export interface WorkflowPrEventResponse {
+  matched: number;
+  created: number;
+  existing: number;
+  runs: WorkflowPrEventRun[];
 }
 
 export interface MultiRepoPrCommitSummary {

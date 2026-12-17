@@ -65,8 +65,11 @@ import type {
   WorkflowAsksResponse,
   WorkflowDefinitionResponse,
   WorkflowDefinitionsResponse,
+  WorkflowPrEventBody,
+  WorkflowPrEventResponse,
   WorkflowRunResponse,
   WorkflowRunsResponse,
+  WorkflowWebhookTokenResponse,
   Workspace
 } from './types';
 
@@ -319,7 +322,7 @@ export const api = {
       `/orchestration/dispatches/${encodeURIComponent(dispatchId)}/retry`,
       { method: 'POST', body }
     ),
-  listRemoteHosts: () => request<{ hosts: RemoteHost[] }>('/remote/hosts', { timeoutMs: 10000 }),
+  listRemoteHosts: () => request<{ hosts: RemoteHost[] }>('/hosts', { timeoutMs: 10000 }),
   editQueueMessage: (runId: string, messageId: string, text: string) =>
     request<Record<string, unknown>>(
       `/orchestration/runs/${encodeURIComponent(runId)}/queue/${encodeURIComponent(messageId)}`,
@@ -447,7 +450,7 @@ export const api = {
   getHosts: () =>
     request<{
       ok?: boolean;
-      hosts?: Array<Record<string, unknown>>;
+      hosts?: RemoteHost[];
       remoteServer?: Record<string, unknown>;
       pendingPairings?: unknown[];
     }>('/hosts', { timeoutMs: 12000 }),
@@ -599,6 +602,24 @@ export const api = {
     request<DeleteWorkflowResponse>(`/workflows/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       timeoutMs: 15000
+    }),
+  getWorkflowWebhookToken: (id: string) =>
+    request<WorkflowWebhookTokenResponse>(`/workflows/${encodeURIComponent(id)}/webhook-token`, {
+      timeoutMs: 15000
+    }),
+  rotateWorkflowWebhookToken: (id: string) =>
+    request<WorkflowWebhookTokenResponse>(
+      `/workflows/${encodeURIComponent(id)}/webhook-token/rotate`,
+      {
+        method: 'POST',
+        body: {},
+        timeoutMs: 15000
+      }
+    ),
+  triggerWorkflowPrEvent: (body: WorkflowPrEventBody) =>
+    request<WorkflowPrEventResponse>('/workflows/pr-events', {
+      method: 'POST',
+      body
     }),
   startWorkflow: (id: string, body: StartWorkflowBody = {}) =>
     request<StartWorkflowResponse>(`/workflows/${encodeURIComponent(id)}/start`, {

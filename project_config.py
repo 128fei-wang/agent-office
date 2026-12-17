@@ -31,11 +31,14 @@ MAX_WORKTREE_COPY_TOTAL_BYTES = 50 * 1024 * 1024
 WORKTREE_INCLUDE_SUMMARY_LIMIT = 100
 
 SETUP_MODES = ("run", "inherit", "skip")
+SAVE_POLICIES = ("manual", "on_accept", "never")
 KNOWN_PROJECT_CONFIG_KEYS = (
     "setup",
     "setupCommand",
     "setupMode",
     "baseBranch",
+    "runCommand",
+    "savePolicy",
     "testCommand",
     "readinessCommand",
     "readinessTimeout",
@@ -646,7 +649,8 @@ def _normalize_project_config(raw):
                 config["baseBranch"] = branch
 
     for field, limit in (
-            ("testCommand", 600), ("readinessCommand", 4000)):
+            ("runCommand", 4000), ("testCommand", 600),
+            ("readinessCommand", 4000)):
         if field not in raw:
             continue
         value = raw.get(field)
@@ -665,6 +669,20 @@ def _normalize_project_config(raw):
                 "%s must be at most %s characters" % (field, limit)))
             continue
         config[field] = text
+
+    if "savePolicy" in raw:
+        value = raw.get("savePolicy")
+        if not isinstance(value, str):
+            errors.append(_error(
+                "bad_config_type", "savePolicy must be a string"))
+        else:
+            policy = value.strip().lower()
+            if policy not in SAVE_POLICIES:
+                errors.append(_error(
+                    "bad_save_policy",
+                    "savePolicy must be one of: " + ", ".join(SAVE_POLICIES)))
+            else:
+                config["savePolicy"] = policy
 
     if "readinessTimeout" in raw:
         value = raw.get("readinessTimeout")
@@ -890,6 +908,8 @@ def config_defaults_for_run(config, body):
         "setupCommand": ("setupCommand",),
         "setupMode": ("setupMode", "setup"),
         "baseBranch": ("baseBranch", "base_branch"),
+        "runCommand": ("runCommand",),
+        "savePolicy": ("savePolicy",),
         "testCommand": ("testCommand",),
         "readinessCommand": ("readinessCommand", "readyCommand"),
         "readinessTimeout": ("readinessTimeout", "readyTimeout"),

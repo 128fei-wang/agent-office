@@ -503,7 +503,9 @@ bridge 对外的兼容接口保持原路径：
 | `GET /code/runs/{id}/terminal?cursor=N&wait=W&terminalId=...` | 增量读取；响应 `{"terminal": ...}` 与旧接口兼容 |
 | `GET /code/runs/{id}/terminals` | 列出仍可接管的终端 |
 
-所有终端路径仍只接受浏览器会话，且位于 code run 路由下。`stop` 在宿主无法确认停止时返回 502 `stop_unconfirmed` 并附 `stopProof`；旧字段成功响应仍包含 `ok: true` 与 `alive: false`。若环境缺少 `terminal.py`/POSIX PTY，旧 `terminal.TerminalManager` 回退路径保留，但正常支持的平台优先走 session host。
+旧 `workbench.html` 与 React Workbench 共用上述 `/code/runs/{id}/terminal*` 路由，bridge 内部统一经 `_workbench_terminal_*` 适配层：只要 `session_host.py` 与 POSIX PTY 可用，`start/list/attach/read/input/resize/stop` 全部走 session host 托管路径，不因调用的是旧入口还是新入口而分叉。仅在 `session_host.py` 缺失或平台不支持 PTY 时才回退旧 `terminal.TerminalManager`；已经托管过的终端若 owner 丢失会明确返回 `terminal_lost`，不会静默降级成新的非托管 shell。
+
+所有终端路径仍只接受浏览器会话，且位于 code run 路由下。`stop` 在宿主无法确认停止时返回 502 `stop_unconfirmed` 并附 `stopProof`；旧字段成功响应仍包含 `ok: true` 与 `alive: false`。`tests/test_workbench_session_host.py` 覆盖托管生命周期与 bridge/session-host 重启 reattach，`tests/test_workbench_terminal_compat.py` 额外覆盖旧接口统一托管及 session host 不可用时的 `TerminalManager` 回退。
 
 **reattach 边界**：
 
