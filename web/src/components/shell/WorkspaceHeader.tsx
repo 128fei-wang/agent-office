@@ -248,7 +248,11 @@ function WorkflowsIcon() {
   );
 }
 
-export function WorkspaceHeader(props: HeaderProps) {
+interface WorkspaceHeaderProps extends HeaderProps {
+  onOpenWorkbench?: () => void;
+}
+
+export function WorkspaceHeader(props: WorkspaceHeaderProps) {
   const {
     run,
     loading,
@@ -266,6 +270,7 @@ export function WorkspaceHeader(props: HeaderProps) {
     onOpenHealth,
     onOpenMultiRepo,
     onOpenWorkflows,
+    onOpenWorkbench,
     onRemoveRun,
     onTogglePause
   } = props;
@@ -653,6 +658,20 @@ export function WorkspaceHeader(props: HeaderProps) {
                   <WorkbenchIcon />
                   <span>Workbench</span>
                 </a>
+                {onOpenWorkbench ? (
+                  <button
+                    className="ao-header-menu-item"
+                    type="button"
+                    role="menuitem"
+                    aria-label="打开工作台编辑器与终端"
+                    title="打开工作台编辑器与终端"
+                    data-testid="open-workbench-modal"
+                    onClick={() => runMoreAction(onOpenWorkbench)}
+                  >
+                    <PanelIcon />
+                    <span>编辑器与终端…</span>
+                  </button>
+                ) : null}
                 {onOpenRemote ? (
                   <button
                     className="ao-header-menu-item"

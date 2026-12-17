@@ -69,7 +69,11 @@ function InspectorPanelFallback() {
   );
 }
 
-export function Inspector({ transcript }: InspectorProps) {
+interface InspectorLocalProps extends InspectorProps {
+  onOpenWorkbench?: (codeRunId?: string) => void;
+}
+
+export function Inspector({ transcript, onOpenWorkbench }: InspectorLocalProps) {
   const [activeTab, setActiveTab] = useState<InspectorTab>('files');
   const [selectedWorkerKey, setSelectedWorkerKey] = useState('');
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
@@ -121,9 +125,24 @@ export function Inspector({ transcript }: InspectorProps) {
       <header className="ao-inspector__head">
         <div className="ao-inspector__title">
           <span>Inspector</span>
-          {selectedWorker ? (
-            <span className="ao-badge ao-badge--neutral">{statusLabel(selectedWorker.status)}</span>
-          ) : null}
+          <div className="ao-inspector__title-actions">
+            {selectedWorker?.codeRunId && onOpenWorkbench ? (
+              <button
+                type="button"
+                className="ao-inspector__workbench"
+                onClick={() => onOpenWorkbench(selectedWorker.codeRunId)}
+                aria-label="打开工作台编辑器与终端"
+                title="打开工作台编辑器与终端"
+              >
+                工作台
+              </button>
+            ) : null}
+            {selectedWorker ? (
+              <span className="ao-badge ao-badge--neutral">
+                {statusLabel(selectedWorker.status)}
+              </span>
+            ) : null}
+          </div>
         </div>
         <div className="ao-inspector__tabs" role="tablist" aria-label="Inspector 页签">
           {TABS.map((tab) => {

@@ -22,17 +22,25 @@ the Workbench falls back to the agent log.
 from __future__ import annotations
 
 import base64
+import ctypes
 import errno
 import fcntl
+import hmac
+import json
 import os
 import pty
+import secrets
 import signal
 import struct
 import subprocess
+import sys
+import tempfile
 import termios
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 MAX_BUFFER = 400_000
 MAX_READ = 65_536
@@ -40,7 +48,13 @@ MAX_INPUT = 65_536
 MAX_SESSIONS = 12
 MAX_PER_RUN = 4
 DEFAULT_WAIT = 10.0
+MAX_WAIT = 20.0
+MAX_STOP_GRACE = 5.0
+MAX_BODY_BYTES = 1024 * 1024
 SHELLS = ("/bin/zsh", "/bin/bash", "/bin/sh", "/usr/bin/zsh", "/usr/bin/bash")
+_LIBPROC = None
+_LIBPROC_LOADED = False
+_LIBPROC_LOCK = threading.Lock()
 
 
 def available() -> bool:
@@ -89,6 +103,238 @@ def _minimal_env(shell, cwd):
     return env
 
 
+def _now_iso(timestamp=None):
+    value = time.time() if timestamp is None else float(timestamp)
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(value))
+
+
+def _pid_alive(pid):
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _libproc():
+    global _LIBPROC, _LIBPROC_LOADED
+    if not _LIBPROC_LOADED:
+        with _LIBPROC_LOCK:
+            if not _LIBPROC_LOADED:
+                try:
+                    library = ctypes.CDLL(
+                        "/usr/lib/libproc.dylib", use_errno=True)
+                    library.proc_pidinfo.argtypes = [
+                        ctypes.c_int,
+                        ctypes.c_int,
+                        ctypes.c_uint64,
+                        ctypes.c_void_p,
+                        ctypes.c_int,
+                    ]
+                    library.proc_pidinfo.restype = ctypes.c_int
+                    library.proc_listchildpids.argtypes = [
+                        ctypes.c_int,
+                        ctypes.c_void_p,
+                        ctypes.c_int,
+                    ]
+                    library.proc_listchildpids.restype = ctypes.c_int
+                    _LIBPROC = library
+                except (OSError, AttributeError):
+                    _LIBPROC = None
+                finally:
+                    _LIBPROC_LOADED = True
+    return _LIBPROC
+
+
+def _darwin_proc_identity(pid):
+    library = _libproc()
+    if library is None:
+        return None
+    buffer = ctypes.create_string_buffer(136)
+    try:
+        size = library.proc_pidinfo(int(pid), 3, 0, buffer, 136)
+    except (OSError, ValueError):
+        return None
+    if size < 136:
+        return None
+    seconds, micros = struct.unpack_from("<QQ", buffer.raw, 120)
+    if seconds <= 0:
+        return None
+    return "darwin:%d.%06d" % (seconds, micros)
+
+
+def _darwin_children(pid):
+    library = _libproc()
+    if library is None:
+        return []
+    buffer = ctypes.create_string_buffer(4096 * 4)
+    try:
+        count = library.proc_listchildpids(
+            int(pid), buffer, ctypes.sizeof(buffer))
+    except (OSError, ValueError):
+        return []
+    if count <= 0:
+        return []
+    count = min(count, 4096)
+    values = ctypes.cast(
+        buffer, ctypes.POINTER(ctypes.c_int))
+    return [
+        int(values[index]) for index in range(count)
+        if int(values[index]) > 0
+    ]
+
+
+def _linux_children_map():
+    children = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return children
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            raw = Path("/proc/%s/stat" % name).read_text(encoding="utf-8")
+        except OSError:
+            continue
+        close_paren = raw.rfind(")")
+        if close_paren < 0:
+            continue
+        fields = raw[close_paren + 1:].split()
+        if len(fields) < 2:
+            continue
+        try:
+            children.setdefault(int(fields[1]), []).append(int(name))
+        except ValueError:
+            continue
+    return children
+
+
+def _child_pids(pid):
+    if sys.platform == "darwin":
+        return _darwin_children(pid)
+    if sys.platform.startswith("linux"):
+        return list(_linux_children_map().get(int(pid), []))
+    try:
+        result = subprocess.run(
+            ["ps", "-axo", "pid=,ppid="],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    children = {}
+    for line in (result.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        try:
+            child_pid, parent_pid = int(parts[0]), int(parts[1])
+        except ValueError:
+            continue
+        children.setdefault(parent_pid, []).append(child_pid)
+    return list(children.get(int(pid), []))
+
+
+def _proc_start(pid):
+    """Best-effort process identity used to distinguish PID reuse."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    if sys.platform == "darwin":
+        value = _darwin_proc_identity(pid)
+        if value:
+            return value
+    if sys.platform.startswith("linux") and os.path.isfile("/proc/%d/stat" % pid):
+        try:
+            raw = Path("/proc/%d/stat" % pid).read_text(encoding="utf-8")
+        except OSError:
+            return None
+        close_paren = raw.rfind(")")
+        if close_paren >= 0:
+            fields = raw[close_paren + 1:].split()
+            if len(fields) > 19:
+                return "linux:" + fields[19]
+    try:
+        result = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "lstart="],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.0,
+            env={
+                "PATH": os.environ.get("PATH") or "/usr/bin:/bin",
+                "LC_ALL": "C",
+                "LANG": "C",
+            },
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = " ".join((result.stdout or "").split())
+    return ("ps:" + value) if value else None
+
+
+def _pid_identity_alive(pid, stored_start):
+    if not _pid_alive(pid):
+        return False
+    if not stored_start:
+        return True
+    observed = _proc_start(pid)
+    if not observed:
+        return True
+    return observed == stored_start
+
+
+def _atomic_write_json(path, payload, mode=0o600):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    data = text.encode("utf-8")
+    fd, temp_name = tempfile.mkstemp(prefix=".tmp-", dir=str(path.parent))
+    try:
+        os.fchmod(fd, mode)
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+        try:
+            os.fsync(fd)
+        except OSError:
+            pass
+        os.close(fd)
+        fd = -1
+        os.replace(temp_name, str(path))
+        try:
+            os.chmod(str(path), mode)
+        except OSError:
+            pass
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+
+
 class TerminalError(RuntimeError):
     def __init__(self, message, code="terminal_error", status=400):
         super().__init__(message)
@@ -121,6 +367,7 @@ class PtySession:
         self._lock = threading.Condition()
         self._reader = None
         self._pid = 0
+        self._proc_start = None
         self._fd = -1
         self._fork()
 
@@ -143,6 +390,7 @@ class PtySession:
             except BaseException:
                 os._exit(126)
         self._pid = pid
+        self._proc_start = _proc_start(pid)
         self._fd = fd
         try:
             self._set_winsize(fd, self.cols, self.rows)
@@ -207,6 +455,9 @@ class PtySession:
             "alive": self.alive,
             "exitCode": self._exit_code,
             "createdAt": self.created_at,
+            "lastActiveAt": self.last_active,
+            "status": "running" if self.alive else "exited",
+            "hostedBy": "terminal_owner",
         }
 
     # ---------------------------------------------------------------- stream
@@ -259,6 +510,8 @@ class PtySession:
 
     def resize(self, cols, rows):
         self.cols, self.rows = _clamp_size(cols, rows)
+        if not self.alive:
+            raise TerminalError("terminal has exited", "terminal_exited", 409)
         try:
             self._set_winsize(self._fd, self.cols, self.rows)
         except OSError as exc:
@@ -266,7 +519,7 @@ class PtySession:
                                 "resize_failed", 409)
         return {"cols": self.cols, "rows": self.rows}
 
-    def _tree_pids(self):
+    def _tree_pids(self, root_pid=None):
         """The shell and every descendant, including foreground jobs.
 
         An interactive shell puts a foreground job in its own process group, so
@@ -274,33 +527,133 @@ class PtySession:
         behind and keeps the PTY slave open. macOS ``ps sess`` reports 0 for
         these processes, so walk the parent/child tree instead.
         """
-        if self._pid <= 0:
+        root = self._pid if root_pid is None else root_pid
+        if root <= 0:
             return []
+        pids, stack, seen = [], [root], set()
+        while stack and len(seen) < 4096:
+            pid = stack.pop()
+            if pid in seen:
+                continue
+            seen.add(pid)
+            pids.append(pid)
+            stack.extend(_child_pids(pid))
+        return [pid for pid in pids if pid > 0 and pid != os.getpid()]
+
+    def _capture_process_tree(self):
+        captured = []
+        seen = set()
+        for pid in self._tree_pids():
+            if pid <= 0 or pid == os.getpid() or pid in seen:
+                continue
+            seen.add(pid)
+            captured.append((pid, _proc_start(pid)))
+        return captured
+
+    def snapshot(self):
+        with self._lock:
+            return {
+                "buffer": base64.b64encode(bytes(self._buffer)).decode("ascii"),
+                "total": int(self._total),
+                "alive": bool(self._alive),
+                "exitCode": self._exit_code,
+                "cols": self.cols,
+                "rows": self.rows,
+                "shell": Path(self.shell).name,
+                "cwd": self.cwd,
+            }
+
+    def terminate(self, grace=2.0):
+        """Stop the shell and its descendants, returning verified evidence."""
         try:
-            out = subprocess.run(
-                ["ps", "-axo", "pid=,ppid="], capture_output=True,
-                text=True, timeout=2)
-            children = {}
-            for line in (out.stdout or "").splitlines():
-                parts = line.split()
-                if len(parts) < 2:
+            grace = max(0.0, min(float(grace), MAX_STOP_GRACE))
+        except (TypeError, ValueError):
+            grace = 2.0
+        requested_at = _now_iso()
+        captured = self._capture_process_tree()
+        sequence = []
+        forced = False
+        already_gone = not self.alive and not any(
+            _pid_identity_alive(pid, start) for pid, start in captured)
+        if not already_gone:
+            written = set()
+            for pid, start in captured:
+                if pid <= 0 or pid == os.getpid() or pid in written:
+                    continue
+                if not _pid_identity_alive(pid, start):
                     continue
                 try:
-                    pid, ppid = int(parts[0]), int(parts[1])
-                except ValueError:
-                    continue
-                children.setdefault(ppid, []).append(pid)
-            pids, stack, seen = [], [self._pid], set()
-            while stack:
-                pid = stack.pop()
-                if pid in seen:
-                    continue
-                seen.add(pid)
-                pids.append(pid)
-                stack.extend(children.get(pid, []))
-            return [pid for pid in pids if pid > 0 and pid != os.getpid()]
-        except (OSError, subprocess.SubprocessError):
-            return [self._pid] if self._pid > 0 else []
+                    os.kill(pid, signal.SIGTERM)
+                    written.add(pid)
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
+            if written:
+                sequence.append("SIGTERM")
+            deadline = time.monotonic() + grace
+            while time.monotonic() < deadline:
+                if not self.alive and not any(
+                        _pid_identity_alive(pid, start)
+                        for pid, start in captured):
+                    break
+                time.sleep(0.04)
+            current = self._capture_process_tree()
+            known = {(pid, start) for pid, start in captured}
+            for pid, start in current:
+                if (pid, start) not in known:
+                    captured.append((pid, start))
+            if self.alive or any(
+                    _pid_identity_alive(pid, start)
+                    for pid, start in captured):
+                killed = False
+                for pid, start in captured:
+                    if pid <= 0 or pid == os.getpid():
+                        continue
+                    if not _pid_identity_alive(pid, start):
+                        continue
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                        killed = True
+                    except (ProcessLookupError, PermissionError, OSError):
+                        pass
+                if killed:
+                    sequence.append("SIGKILL")
+                    forced = True
+                kill_deadline = time.monotonic() + 3.0
+                while time.monotonic() < kill_deadline:
+                    if not self.alive and not any(
+                            _pid_identity_alive(pid, start)
+                            for pid, start in captured):
+                        break
+                    time.sleep(0.04)
+        reader = self._reader
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(timeout=1.0)
+        remaining = [
+            pid for pid, start in captured
+            if _pid_identity_alive(pid, start)
+        ]
+        shell_alive = self.alive or _pid_identity_alive(
+            self._pid, self._proc_start)
+        reader_alive = bool(reader and reader.is_alive())
+        confirmed = (not shell_alive) and (not remaining) and (not reader_alive)
+        proof = {
+            "requestedAt": requested_at,
+            "endedAt": _now_iso(),
+            "reason": "stop",
+            "confirmed": bool(confirmed),
+            "signaled": bool(sequence),
+            "signalSequence": sequence,
+            "pid": self._pid,
+            "pgid": self._pid,
+            "exitCode": self._exit_code,
+            "forced": bool(forced),
+            "pidAlive": bool(shell_alive),
+            "groupAlive": bool(remaining),
+            "alreadyGone": bool(already_gone),
+            "descendantsChecked": True,
+            "groupVerifiedGone": bool(not remaining),
+        }
+        return proof
 
     def stop(self):
         with self._lock:
@@ -456,6 +809,280 @@ class TerminalManager:
             session.force_kill()
 
 
+class _PtyOwnerServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address, session, token, metadata_path):
+        self.session = session
+        self.auth_token = token
+        self.metadata_path = Path(metadata_path)
+        self.stop_event = threading.Event()
+        super().__init__(address, _PtyOwnerHandler)
+
+
+class _PtyOwnerHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = 30.0
+
+    def log_message(self, fmt, *args):
+        return
+
+    def _send_json(self, status, payload):
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(int(status))
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+            self.wfile.flush()
+        except OSError:
+            pass
+
+    def _authorized(self):
+        supplied = self.headers.get("Authorization", "")
+        if not supplied.startswith("Bearer "):
+            return False
+        supplied = supplied[len("Bearer "):]
+        try:
+            return hmac.compare_digest(
+                supplied.encode("utf-8"),
+                str(self.server.auth_token).encode("utf-8"),
+            )
+        except (TypeError, UnicodeEncodeError):
+            return False
+
+    def _read_body(self):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            raise TerminalError("invalid Content-Length", "bad_request", 400)
+        if length < 0 or length > MAX_BODY_BYTES:
+            raise TerminalError("request body is too large", "payload_too_large", 413)
+        if length == 0:
+            return {}
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise TerminalError("incomplete request body", "bad_request", 400)
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise TerminalError("request body must be valid JSON", "invalid_json", 400)
+        if not isinstance(payload, dict):
+            raise TerminalError("request body must be an object", "bad_request", 400)
+        return payload
+
+    def _persist_final(self, proof):
+        session = self.server.session
+        descriptor = session.describe()
+        snapshot = session.snapshot()
+        owner_proc_start = None
+        try:
+            existing = json.loads(
+                self.server.metadata_path.read_text(encoding="utf-8"))
+            if isinstance(existing, dict):
+                owner_proc_start = existing.get("ownerProcStart")
+        except (OSError, ValueError):
+            pass
+        meta = {
+            "id": session.id,
+            "runId": session.run_id,
+            "cwd": session.cwd,
+            "shell": descriptor["shell"],
+            "cols": descriptor["cols"],
+            "rows": descriptor["rows"],
+            "alive": False,
+            "exitCode": descriptor["exitCode"],
+            "createdAt": descriptor["createdAt"],
+            "lastActiveAt": time.time(),
+            "status": "stopped" if proof.get("confirmed") else "running",
+            "hostedBy": "session_host",
+            "ownerPid": os.getpid(),
+            "ownerProcStart": owner_proc_start,
+            "pid": session._pid,
+            "stopProof": proof,
+            "snapshot": snapshot if proof.get("confirmed") else None,
+        }
+        try:
+            _atomic_write_json(self.server.metadata_path, meta)
+        except OSError:
+            pass
+
+    def _handle(self, method):
+        try:
+            parsed = urlsplit(self.path)
+            path = parsed.path
+            if not self._authorized():
+                self._send_json(401, {
+                    "error": "unauthorized",
+                    "code": "unauthorized",
+                })
+                return
+            session = self.server.session
+            if method == "GET" and path == "/status":
+                descriptor = session.describe()
+                self._send_json(200, descriptor)
+                return
+            if method == "POST" and path == "/read":
+                body = self._read_body()
+                cursor = body.get("cursor", 0)
+                wait = body.get("wait", DEFAULT_WAIT)
+                try:
+                    cursor = max(0, int(cursor or 0))
+                except (TypeError, ValueError):
+                    raise TerminalError("cursor must be an integer",
+                                        "bad_request", 400)
+                try:
+                    wait = max(0.0, min(float(wait or 0), MAX_WAIT))
+                except (TypeError, ValueError):
+                    wait = DEFAULT_WAIT
+                result = session.read(cursor, wait)
+                result.update({
+                    "id": session.id,
+                    "createdAt": session.created_at,
+                    "status": "running" if result.get("alive") else "exited",
+                    "hostedBy": "session_host",
+                })
+                self._send_json(200, result)
+                return
+            if method == "POST" and path == "/input":
+                body = self._read_body()
+                session.write(body.get("data"))
+                self._send_json(200, {"ok": True})
+                return
+            if method == "POST" and path == "/resize":
+                body = self._read_body()
+                size = session.resize(body.get("cols"), body.get("rows"))
+                self._send_json(200, {"ok": True, **size})
+                return
+            if method == "POST" and path == "/stop":
+                body = self._read_body()
+                grace = body.get("graceSeconds", 2.0)
+                proof = session.terminate(grace)
+                self._persist_final(proof)
+                if not proof.get("confirmed"):
+                    self._send_json(502, {
+                        "error": "terminal stop could not be verified",
+                        "code": "stop_unconfirmed",
+                        "stopProof": proof,
+                        "terminal": session.describe(),
+                    })
+                    return
+                self._send_json(200, {
+                    "ok": True,
+                    "alive": False,
+                    "stopped": True,
+                    "stopProof": proof,
+                    "terminal": session.describe(),
+                })
+                self.server.stop_event.set()
+                threading.Thread(
+                    target=self.server.shutdown,
+                    name="agent-office-pty-owner-shutdown",
+                    daemon=True,
+                ).start()
+                return
+            self._send_json(404, {"error": "not found", "code": "not_found"})
+        except TerminalError as exc:
+            self._send_json(exc.status, {"error": str(exc), "code": exc.code})
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception:
+            self._send_json(500, {
+                "error": "terminal host error",
+                "code": "terminal_host_error",
+            })
+
+    def do_GET(self):
+        self._handle("GET")
+
+    def do_POST(self):
+        self._handle("POST")
+
+
+def _serve_pty_owner(spec_path):
+    try:
+        spec = json.loads(Path(spec_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 2
+    try:
+        os.unlink(str(spec_path))
+    except OSError:
+        pass
+    session_id = str(spec.get("id") or "")
+    run_id = str(spec.get("runId") or "")
+    cwd = str(spec.get("cwd") or "")
+    token = str(spec.get("token") or "")
+    metadata_path = str(spec.get("metadataPath") or "")
+    if (not session_id or not run_id or not token
+            or not metadata_path or not cwd):
+        return 2
+    try:
+        session = PtySession(
+            session_id,
+            run_id,
+            cwd,
+            str(spec.get("shell") or default_shell()),
+            spec.get("cols"),
+            spec.get("rows"),
+        )
+    except TerminalError:
+        return 1
+
+    server = None
+    stopped = False
+    try:
+        server = _PtyOwnerServer(
+            ("127.0.0.1", 0), session, token, metadata_path)
+        port = int(server.server_address[1])
+        descriptor = session.describe()
+        meta = {
+            **descriptor,
+            "hostedBy": "session_host",
+            "ownerPid": os.getpid(),
+            "pid": session._pid,
+            "port": port,
+            "token": token,
+            "lastActiveAt": time.time(),
+        }
+        _atomic_write_json(metadata_path, meta)
+
+        def _interrupt(_signum, _frame):
+            raise KeyboardInterrupt
+
+        previous = {}
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                previous[sig] = signal.signal(sig, _interrupt)
+            except (ValueError, OSError):
+                pass
+        try:
+            server.serve_forever(poll_interval=0.2)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            for sig, handler in previous.items():
+                try:
+                    signal.signal(sig, handler)
+                except (ValueError, OSError):
+                    pass
+        stopped = server.stop_event.is_set()
+    finally:
+        if server is not None:
+            try:
+                server.server_close()
+            except Exception:
+                pass
+        if not stopped and session.alive:
+            session.terminate(1.0)
+    return 0
+
+
 if __name__ == "__main__":  # pragma: no cover - manual probe
+    if len(sys.argv) == 3 and sys.argv[1] == "_pty_host":
+        sys.exit(_serve_pty_owner(sys.argv[2]))
     print("terminal available:", available())
     print("default shell:", default_shell())

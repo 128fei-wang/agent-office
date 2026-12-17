@@ -443,6 +443,74 @@ export interface CodeRunDetail {
   [key: string]: unknown;
 }
 
+export interface TerminalDescriptor {
+  id: string;
+  runId?: string;
+  cwd?: string;
+  shell?: string;
+  cols?: number;
+  rows?: number;
+  alive?: boolean;
+  exitCode?: number | null;
+  createdAt?: number | string;
+  lastActiveAt?: number;
+  status?: string;
+  hostedBy?: string;
+  attached?: boolean;
+}
+
+export interface TerminalReadChunk extends TerminalDescriptor {
+  cursor: number;
+  data: string;
+  reset?: boolean;
+  alive: boolean;
+}
+
+export interface TerminalListResult {
+  ok?: boolean;
+  terminals: TerminalDescriptor[];
+}
+
+export interface TerminalStartResult {
+  ok?: boolean;
+  replayed?: boolean;
+  terminal: TerminalDescriptor;
+  terminals: TerminalDescriptor[];
+}
+
+export interface TerminalReadResult {
+  ok?: boolean;
+  terminal: TerminalReadChunk;
+}
+
+export interface TerminalStopProof {
+  confirmed: boolean;
+  pid?: number;
+  pidAlive?: boolean;
+  groupAlive?: boolean;
+  signalSequence?: string[];
+  forced?: boolean;
+  exitCode?: number | null;
+  alreadyGone?: boolean;
+  detail?: string;
+  [key: string]: unknown;
+}
+
+export interface TerminalStopResult {
+  ok?: boolean;
+  alive?: boolean;
+  stopped?: boolean;
+  stopProof?: TerminalStopProof | null;
+  stopProofs?: TerminalStopProof[];
+  terminals?: TerminalDescriptor[];
+}
+
+export interface TerminalResizeResult {
+  ok?: boolean;
+  cols: number;
+  rows: number;
+}
+
 export interface CommitRunResult {
   ok?: boolean;
   run?: CodeRunDetail;
