@@ -49,6 +49,13 @@ export function runStatusTone(run: RunSummary | null): StatusTone {
   if (coordinator === 'paused') return 'warning';
   if (coordinator === 'done') return 'success';
   if (runHasActiveWork(run) && !ACTIVE_OVERRIDE_EXEMPT.has(status)) return 'running';
+  if (
+    Number(run.reviewCount ?? 0) > 0 &&
+    !TERMINAL_RUN_STATUSES.has(status) &&
+    !ACTIVE_OVERRIDE_EXEMPT.has(status)
+  ) {
+    return 'warning';
+  }
   if (status === 'running') return coordinator === 'idle' ? 'idle' : 'running';
   if (status === 'starting' || status === 'dispatched' || status === 'queued') return 'running';
   if (status === 'paused' || status === 'review' || status === 'blocked' || status === 'racing') {
@@ -63,6 +70,13 @@ export function runStatusText(run: RunSummary | null): string {
   if (!status) return coordinatorStatusLabel(run.coordinatorStatus);
   if (runHasActiveWork(run) && !ACTIVE_OVERRIDE_EXEMPT.has(status)) {
     return statusLabel('running');
+  }
+  if (
+    Number(run.reviewCount ?? 0) > 0 &&
+    !TERMINAL_RUN_STATUSES.has(status) &&
+    !ACTIVE_OVERRIDE_EXEMPT.has(status)
+  ) {
+    return '待验收';
   }
   return statusLabel(run.status);
 }

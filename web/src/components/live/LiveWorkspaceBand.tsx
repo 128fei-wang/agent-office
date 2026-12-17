@@ -50,6 +50,15 @@ function ActivityRow({ item, now }: { item: ActivityItem; now: number }) {
       <span className="ao-live-activity-main">
         <span className="ao-live-activity-title">{item.title}</span>
         {item.detail ? <span className="ao-live-activity-detail">{item.detail}</span> : null}
+        {item.snippet ? (
+          <span
+            className="ao-live-activity-snippet"
+            data-testid="live-activity-snippet"
+            title={item.snippet}
+          >
+            {item.snippet}
+          </span>
+        ) : null}
         {showDuration ? (
           <span className="ao-live-activity-duration">
             {item.active
@@ -97,6 +106,7 @@ export function LiveWorkspaceBand(props: LiveWorkspaceBandProps) {
     : '暂无可用的运行时间';
 
   const doneWidth = progress.total > 0 ? (progress.done / progress.total) * 100 : 0;
+  const reviewWidth = progress.total > 0 ? (progress.review / progress.total) * 100 : 0;
   const failedWidth = progress.total > 0 ? (progress.failed / progress.total) * 100 : 0;
   const activeWidth = progress.total > 0 ? (progress.active / progress.total) * 100 : 0;
 
@@ -105,6 +115,7 @@ export function LiveWorkspaceBand(props: LiveWorkspaceBandProps) {
       ? '暂无任务'
       : [
           `完成 ${progress.done}/${progress.total}`,
+          progress.review > 0 ? `待验收 ${progress.review}` : '',
           progress.failed > 0 ? `失败 ${progress.failed}` : '',
           progress.active > 0 ? `进行中 ${progress.active}` : '',
           progress.pending > 0 ? `待处理 ${progress.pending}` : ''
@@ -115,8 +126,8 @@ export function LiveWorkspaceBand(props: LiveWorkspaceBandProps) {
     progress.total === 0
       ? '任务进度：暂无任务'
       : `任务进度 ${progress.percent}%：完成 ${progress.done}/${progress.total}${
-          progress.failed ? `，失败 ${progress.failed}` : ''
-        }`;
+          progress.review ? `，待验收 ${progress.review}` : ''
+        }${progress.failed ? `，失败 ${progress.failed}` : ''}`;
 
   let currentTone: 'accent' | 'warning' | 'muted' = 'muted';
   let currentLabel = '当前状态';
@@ -132,7 +143,8 @@ export function LiveWorkspaceBand(props: LiveWorkspaceBandProps) {
         : first.status === 'queued'
           ? 'Worker 排队中'
           : '正在执行';
-    currentText = `${first.taskTitle ? `${first.label} · ${first.taskTitle}` : first.label}${more}`;
+    const action = first.actionTitle ? ` · ${first.actionTitle}` : '';
+    currentText = `${first.label}${action}${first.taskTitle ? ` · ${first.taskTitle}` : ''}${more}`;
     if (first.elapsedMs !== null) currentTime = formatElapsed(first.elapsedMs);
   } else if (openGates > 0) {
     currentTone = 'warning';
@@ -144,13 +156,34 @@ export function LiveWorkspaceBand(props: LiveWorkspaceBandProps) {
       .toLowerCase();
     const idleWhileRunning =
       rawStatus === 'running' && String(run.coordinatorStatus ?? '').toLowerCase() === 'idle';
+    const settledRun =
+      rawStatus === 'done' ||
+      rawStatus === 'completed' ||
+      rawStatus === 'failed' ||
+      rawStatus === 'stopped';
     currentLabel = '当前状态';
-    currentText = idleWhileRunning ? '待命' : statusLabel(run.status);
+    if (progress.review > 0 && !settledRun) {
+      currentTone = 'warning';
+      currentText = `待验收 ${progress.review} 项`;
+    } else {
+      currentText = idleWhileRunning ? '待命' : statusLabel(run.status);
+    }
   }
 
-  const latestTime = latest ? formatRelativeTime(latest.timeMs, now) : '';
+  const latestTime = latest
+    ? latest.active
+      ? '进行中'
+      : formatRelativeTime(latest.timeMs, now)
+    : '';
   const visibleHistory = activity.history.slice(0, VISIBLE_HISTORY_LIMIT);
   const visibleCount = activity.live.length + visibleHistory.length;
+  const panelSummary = [
+    activity.live.length > 0 ? `进行中 ${activity.live.length}` : '',
+    `共 ${activity.total} 条`,
+    '实时更新'
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   if (!run) {
     return (
@@ -228,6 +261,11 @@ export function LiveWorkspaceBand(props: LiveWorkspaceBandProps) {
               aria-hidden="true"
             />
             <span
+              className="ao-live-progress-segment is-review"
+              style={{ width: `${reviewWidth}%` }}
+              aria-hidden="true"
+            />
+            <span
               className="ao-live-progress-segment is-failed"
               style={{ width: `${failedWidth}%` }}
               aria-hidden="true"
@@ -248,7 +286,9 @@ export function LiveWorkspaceBand(props: LiveWorkspaceBandProps) {
         <span
           className={`ao-live-current is-${currentTone}`}
           data-testid="live-current-work"
-          title={`${currentLabel}：${currentText}${currentTime ? ` · 已执行 ${currentTime}` : ''}`}
+          title={`${currentLabel}：${currentText}${
+            activeWork[0]?.actionSnippet ? `（${activeWork[0].actionSnippet}）` : ''
+          }${currentTime ? ` · 已执行 ${currentTime}` : ''}`}
         >
           <span className="ao-live-current-dot" aria-hidden="true" />
           <span className="ao-live-current-label">{currentLabel}</span>
@@ -263,7 +303,9 @@ export function LiveWorkspaceBand(props: LiveWorkspaceBandProps) {
           data-testid="live-latest-activity"
           title={
             latest
-              ? `${latest.title}${latest.detail ? ` · ${latest.detail}` : ''} · ${formatAbsoluteTime(latest.timeMs)}`
+              ? `${latest.title}${latest.snippet ? `：${latest.snippet}` : ''}${
+                  latest.detail ? ` · ${latest.detail}` : ''
+                } · ${latest.active ? '进行中' : formatAbsoluteTime(latest.timeMs)}`
               : '暂无任务动态'
           }
         >
@@ -272,7 +314,11 @@ export function LiveWorkspaceBand(props: LiveWorkspaceBandProps) {
             <>
               <span className="ao-live-ticker-text">
                 {latest.title}
-                {latest.detail ? ` · ${latest.detail}` : ''}
+                {latest.snippet
+                  ? `：${latest.snippet}`
+                  : latest.detail
+                    ? ` · ${latest.detail}`
+                    : ''}
               </span>
               <span className="ao-live-ticker-time">{latestTime}</span>
             </>
@@ -305,7 +351,7 @@ export function LiveWorkspaceBand(props: LiveWorkspaceBandProps) {
         >
           <div className="ao-live-activity-head">
             <strong>任务动态</strong>
-            <span>真实事件 · 实时更新</span>
+            <span data-testid="live-activity-summary">{panelSummary}</span>
           </div>
           {activity.live.length > 0 ? (
             <ul className="ao-live-activity-list is-live" aria-label="进行中的任务">

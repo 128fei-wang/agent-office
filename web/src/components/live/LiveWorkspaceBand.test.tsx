@@ -144,7 +144,7 @@ describe('LiveWorkspaceBand', () => {
     const latest = screen.getByTestId('live-latest-activity');
     expect(latest).toHaveTextContent('Worker 正在执行');
     expect(latest).toHaveTextContent('Codex · 运行中任务');
-    expect(latest).toHaveTextContent('1 分钟前');
+    expect(latest).toHaveTextContent('进行中');
 
     const toggle = screen.getByTestId('live-activity-toggle');
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
@@ -209,7 +209,8 @@ describe('LiveWorkspaceBand', () => {
 
     const panel = screen.getByTestId('live-activity-panel');
     expect(panel).toBeInTheDocument();
-    expect(within(panel).getByText('真实事件 · 实时更新')).toBeInTheDocument();
+    expect(screen.getByTestId('live-activity-summary')).toHaveTextContent('进行中 1');
+    expect(screen.getByTestId('live-activity-summary')).toHaveTextContent('实时更新');
 
     const liveList = within(panel).getByRole('list', { name: '进行中的任务' });
     expect(within(liveList).getAllByTestId('live-activity-item')).toHaveLength(1);
@@ -233,6 +234,90 @@ describe('LiveWorkspaceBand', () => {
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('live-activity-panel')).not.toBeInTheDocument();
+  });
+
+  it('shows worker action snippets, review progress and live ticker updates', () => {
+    const richRun: RunSummary = { ...run, status: 'ready', activeCount: 1 };
+    const rich: Transcript = {
+      run: richRun,
+      tasks: [
+        {
+          id: 't1',
+          title: '包A',
+          status: 'review',
+          createdAt: '2026-12-17T10:00:00Z',
+          updatedAt: '2026-12-17T10:05:00Z'
+        },
+        {
+          id: 't2',
+          title: '包B',
+          status: 'dispatched',
+          createdAt: '2026-12-17T10:00:00Z',
+          updatedAt: '2026-12-17T10:00:01Z'
+        },
+        {
+          id: 't3',
+          title: '包C',
+          status: 'pending',
+          createdAt: '2026-12-17T10:00:00Z'
+        },
+        {
+          id: 't4',
+          title: '包D',
+          status: 'running',
+          createdAt: '2026-12-17T10:00:00Z'
+        }
+      ],
+      workers: [
+        {
+          id: 'w1',
+          taskId: 't2',
+          agentName: 'Codex CLI',
+          status: 'running',
+          startedAt: '2026-12-17T10:07:00Z',
+          events: [
+            {
+              kind: 'tool',
+              name: 'Bash',
+              command:
+                '/bin/zsh -lc \'export PATH="$HOME/.local/bin:$PATH"; cd web && pnpm exec vitest run src/a.test.ts\'',
+              output: 'ok'
+            }
+          ]
+        }
+      ],
+      gates: []
+    };
+    const { container } = render(
+      <LiveWorkspaceBand
+        run={richRun}
+        transcript={rich}
+        streamStatus="live"
+        lastUpdatedAt={Date.parse(NOW_ISO)}
+      />
+    );
+    expect(screen.getByTestId('live-progress-percent')).toHaveTextContent('25%');
+    expect(screen.getByTestId('live-progress-counts')).toHaveTextContent(
+      '完成 0/4 · 待验收 1 · 进行中 2 · 待处理 1'
+    );
+    expect(screen.getByRole('progressbar', { name: '任务进度' })).toHaveAttribute(
+      'aria-valuetext',
+      '任务进度 25%：完成 0/4，待验收 1'
+    );
+    expect(container.querySelector('.ao-live-progress-segment.is-review')).not.toBeNull();
+    const current = screen.getByTestId('live-current-work');
+    expect(current).toHaveTextContent('Codex CLI · 运行 Bash · 包B');
+    const latest = screen.getByTestId('live-latest-activity');
+    expect(latest).toHaveTextContent('运行 Bash');
+    expect(latest).toHaveTextContent('cd web && pnpm exec vitest run');
+    expect(latest).toHaveTextContent('进行中');
+
+    fireEvent.click(screen.getByTestId('live-activity-toggle'));
+    expect(screen.getByTestId('live-activity-snippet')).toHaveTextContent(
+      'cd web && pnpm exec vitest run'
+    );
+    const panel = screen.getByTestId('live-activity-panel');
+    expect(panel).toHaveTextContent('任务待验收');
   });
 
   it('shows open gates when no worker is active and updates after transcript changes', () => {
