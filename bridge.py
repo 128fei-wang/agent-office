@@ -14075,7 +14075,11 @@ class Handler(BaseHTTPRequestHandler):
         remote_authed = False
         if BRIDGE_TOKEN and client not in LOOPBACK_HOSTS:
             path = urlparse(self.path).path
-            scoped_surface = path.startswith("/remote/")
+            scoped_surface = (
+                path.startswith("/remote/") or
+                path == "/pr-watches/webhook" or
+                path.startswith("/pr-watches/webhook/")
+            )
             if not scoped_surface:
                 supplied = (self.headers.get("Authorization") or "").strip()
                 if supplied.lower().startswith("bearer "):
@@ -14234,6 +14238,11 @@ class Handler(BaseHTTPRequestHandler):
                     }
                 elif len(parts) == 2 and parts[0] == "pr-watches":
                     payload = {"watch": PR_WATCHES.get_watch(parts[1])}
+                elif (len(parts) == 3 and parts[0] == "pr-watches" and
+                      parts[2] == "webhook"):
+                    payload = {
+                        "webhook": PR_WATCHES.get_webhook_status(parts[1]),
+                    }
                 else:
                     raise pr_watch.PrWatchError(
                         "not found", "not_found", 404)
@@ -14255,6 +14264,16 @@ class Handler(BaseHTTPRequestHandler):
                 elif (len(parts) == 3 and parts[0] == "pr-watches" and
                       parts[2] == "check"):
                     payload = PR_WATCHES.run_check(parts[1])
+                elif (len(parts) == 3 and parts[0] == "pr-watches" and
+                      parts[2] == "policy"):
+                    payload = {
+                        "watch": PR_WATCHES.update_recheck_policy(
+                            parts[1], body or {}),
+                    }
+                elif (len(parts) == 3 and parts[0] == "pr-watches" and
+                      parts[2] == "webhook-secret"):
+                    payload = PR_WATCHES.set_webhook_secret(
+                        parts[1], body or {})
                 else:
                     raise pr_watch.PrWatchError(
                         "not found", "not_found", 404)
@@ -14262,6 +14281,9 @@ class Handler(BaseHTTPRequestHandler):
                 if len(parts) == 2 and parts[0] == "pr-watches":
                     PR_WATCHES.delete_watch(parts[1])
                     payload = {"ok": True, "removed": True}
+                elif (len(parts) == 3 and parts[0] == "pr-watches" and
+                      parts[2] == "webhook-secret"):
+                    payload = PR_WATCHES.clear_webhook_secret(parts[1])
                 else:
                     raise pr_watch.PrWatchError(
                         "not found", "not_found", 404)
@@ -14290,6 +14312,79 @@ class Handler(BaseHTTPRequestHandler):
                 secrets_list.extend(_orchestration_secret_values(run_id))
         try:
             payload = _redact_secrets(payload, secrets_list)
+        except Exception:
+            pass
+        self.send_json(payload, status)
+
+    def handle_pr_watch_webhook(self, path):
+        if not PR_WATCHES or not pr_watch:
+            self.send_json({
+                "error": "PR watch is not available",
+                "code": "no_pr_watch",
+            }, 503)
+            return
+        parts = [part for part in path.split("/") if part]
+        if parts == ["pr-watches", "webhook"]:
+            watch_id = ""
+        elif (len(parts) == 3 and parts[0] == "pr-watches" and
+              parts[1] == "webhook"):
+            watch_id = parts[2]
+        else:
+            self.send_json({
+                "error": "not found",
+                "code": "not_found",
+            }, 404)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = -1
+        if length < 0:
+            self.send_json({
+                "error": "invalid webhook body length",
+                "code": "bad_webhook_payload",
+            }, 400)
+            return
+        if length > pr_watch.MAX_WEBHOOK_BODY_BYTES:
+            self.send_json({
+                "error": "webhook request body is too large",
+                "code": "webhook_body_too_large",
+            }, 413)
+            return
+        if length <= 0:
+            self.send_json({
+                "error": "webhook body is empty",
+                "code": "bad_webhook_payload",
+            }, 400)
+            return
+        try:
+            raw_body = self.rfile.read(length)
+        except Exception:
+            raw_body = b""
+        if len(raw_body) != length:
+            self.send_json({
+                "error": "webhook body ended early",
+                "code": "bad_webhook_payload",
+            }, 400)
+            return
+        try:
+            status, payload = PR_WATCHES.ingest_webhook(
+                raw_body, self.headers, watch_id=watch_id)
+        except pr_watch.PrWatchError as exc:
+            self.send_json({
+                "error": str(exc),
+                "code": exc.code,
+            }, exc.status)
+            return
+        except Exception:
+            self.send_json({
+                "error": "webhook processing failed",
+                "code": "pr_watch_webhook_failed",
+            }, 500)
+            return
+        try:
+            payload = _redact_secrets(
+                payload, _all_remote_secret_values())
         except Exception:
             pass
         self.send_json(payload, status)
@@ -14330,7 +14425,8 @@ class Handler(BaseHTTPRequestHandler):
             "Access-Control-Allow-Headers",
             "Content-Type, Authorization, X-Agent-Office-Token, X-Update-Token, X-Filename, "
             "X-Mime, X-Mission-Id, X-Conversation-Id, X-Uploaded-By, X-Agent-Id, "
-            "X-Agent-Signature, X-Agent-Timestamp, X-Agent-Office-Session, Idempotency-Key",
+            "X-Agent-Signature, X-Agent-Timestamp, X-Agent-Office-Session, Idempotency-Key, "
+            "X-Agent-Office-Webhook-Token, X-Hub-Signature-256, X-GitHub-Event, X-GitHub-Delivery",
         )
         if cache_control:
             self.send_header("Cache-Control", cache_control)
@@ -18116,6 +18212,10 @@ class Handler(BaseHTTPRequestHandler):
                 }, 400)
                 return
             self.handle_multi_repo("POST", path, body)
+            return
+        if (path == "/pr-watches/webhook" or
+                path.startswith("/pr-watches/webhook/")):
+            self.handle_pr_watch_webhook(path)
             return
         if path == "/pr-watches" or path.startswith("/pr-watches/"):
             if not self.browser:

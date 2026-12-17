@@ -498,6 +498,28 @@ export interface PrWatchActionInfo {
   [key: string]: unknown;
 }
 
+export interface PrWatchRecheckPolicy {
+  failureImmediate: boolean;
+  periodicSeconds: number;
+  recoveryReset: boolean;
+  backoffSeconds: number;
+  backoffMultiplier: number;
+  maxBackoffSeconds: number;
+  [key: string]: unknown;
+}
+
+export interface PrWatchWebhookStatus {
+  configured: boolean;
+  hasWatchSecret: boolean;
+  hasGlobalSecret: boolean;
+  endpoint: string;
+  watchEndpoint: string;
+  globalEndpoint: string;
+  authMethods: string[];
+  events: string[];
+  [key: string]: unknown;
+}
+
 export interface PrWatchHistoryEntry {
   at?: string;
   ok?: boolean;
@@ -524,6 +546,16 @@ export interface PrWatch {
   lastActionInfo?: PrWatchActionInfo | null;
   lastError?: string;
   lastErrorCode?: string;
+  recheckPolicy?: PrWatchRecheckPolicy;
+  webhook?: PrWatchWebhookStatus;
+  nextCheckAt?: string;
+  consecutiveFailures?: number;
+  actionBackoffLevel?: number;
+  lastWebhookAt?: string;
+  lastWebhookEvent?: string;
+  lastWebhookAction?: string;
+  lastWebhookSignal?: string;
+  lastWebhookStatus?: string;
   history?: PrWatchHistoryEntry[];
   [key: string]: unknown;
 }
@@ -721,4 +753,121 @@ export interface ReleaseResult {
   residual?: boolean;
   removed?: string[];
   remaining?: string[];
+}
+
+export interface MultiRepoPrCommitSummary {
+  sha: string;
+  shortSha: string;
+  subject: string;
+}
+
+export interface MultiRepoChangeItem {
+  path: string;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+export interface MultiRepoChangeStats {
+  files: number;
+  additions: number;
+  deletions: number;
+  binary: number;
+  items: MultiRepoChangeItem[];
+  ignoredPaths: number;
+  truncated: boolean;
+  diffStat: string;
+}
+
+export interface MultiRepoPrRollupMember {
+  name: string;
+  kind: MultiRepoMemberKind;
+  path: string;
+  status: string;
+  exists: boolean;
+  branch: string;
+  baseBranch: string;
+  baseCommit: string;
+  head: string;
+  headSha: string;
+  dirty: boolean;
+  dirtyFiles: string[];
+  ahead: number;
+  commits: MultiRepoPrCommitSummary[];
+  remote: string;
+  remoteStatus: string;
+  remoteBranchExists: boolean;
+  remoteHead: string;
+  remoteMatchesHead: boolean;
+  changes: MultiRepoChangeStats;
+  diffStat: string;
+  prState: string;
+  createable: boolean;
+  reason: string;
+  prUrl: string;
+}
+
+export interface MultiRepoPrRollupSummary {
+  total: number;
+  git: number;
+  dir: number;
+  dirty: number;
+  missing: number;
+  createable: number;
+  existing: number;
+  blocked: number;
+  commits: number;
+  files: number;
+  additions: number;
+  deletions: number;
+}
+
+export interface MultiRepoPrRollupResult {
+  name: string;
+  kind: MultiRepoMemberKind;
+  status: 'created' | 'existing' | 'failed' | 'skipped' | string;
+  branch?: string;
+  head?: string;
+  shortHead?: string;
+  reason?: string;
+  prState?: string;
+  error?: string;
+  prUrl?: string;
+}
+
+export interface MultiRepoPrRollupRecord {
+  id: string;
+  taskFolderId: string;
+  branch: string;
+  createdAt: string;
+  completedAt: string;
+  results: MultiRepoPrRollupResult[];
+}
+
+export interface MultiRepoPrRollup {
+  taskFolderId: string;
+  branch: string;
+  path: string;
+  clean: boolean;
+  summary: MultiRepoPrRollupSummary;
+  members: MultiRepoPrRollupMember[];
+  lastRollup: MultiRepoPrRollupRecord | null;
+  history: MultiRepoPrRollupRecord[];
+}
+
+export interface MultiRepoPrRollupResponse {
+  rollup: MultiRepoPrRollup;
+}
+
+export interface CreateMultiRepoPrRollupBody {
+  confirm: true;
+  title?: string;
+  body?: string;
+  draft?: boolean;
+}
+
+export interface CreateMultiRepoPrRollupResult {
+  rollup: MultiRepoPrRollup;
+  record: MultiRepoPrRollupRecord;
+  results: MultiRepoPrRollupResult[];
 }
