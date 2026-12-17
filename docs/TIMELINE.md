@@ -6,16 +6,20 @@
 
 - Header「更多操作」菜单 →「协作时间线…」
 - 命令面板（⌘K / Ctrl+K）→「协作时间线」
-- 打开后默认加载当前选中的 Run 时间线（`GET /timeline/runs/<runId>`），并列出已导入/回执持久化的会话；可在顶部「会话」下拉切换当前运行、已存会话或示例对话。
+- 打开后默认加载当前选中的 Run 时间线（`GET /timeline/runs/<runId>`），并列出已导入/回执持久化的会话；左侧「回放源」卡片切换当前运行、已存会话或示例回放。
 
-面板能力：
+面板能力（视觉方案与 GitHub 对标见 `docs/TIMELINE_REDESIGN.md`）：
 
-- **时间线画布**：头像、卡片、气泡、竖直时间轴与 SVG 贝塞尔连线；绿色=已回复/已送达，红虚线=未送达（✕），蓝=对方发来，灰虚线=子会话；已回复连线带耗时标签（如 `10 分钟`）。
-- **筛选**：全部 / 已回复 / 未送达 / 进行中 / 待回复。
-- **原始对话侧栏**：与时间线双向点击定位（桌面端显示；≤860px 自动隐藏）。
+- **Mission Replay 表面**：极光渐变 + 点阵背景、轨道徽标、4 个统计瓦片（事件 / 已回复 / 未送达 / 总用时）、玻璃质感卡片；只用 `tokens.css` 变量，浅色/深色主题一致。
+- **时间线画布**：中央发光轴 + 左右交替卡片（≤860px 单列），每个 Agent 一个色相（头像、卡片顶部渐变色条、时间轴节点、连线、概览圆点统一）；状态徽标（已回复/已送达/进行中/未送达/待回复/起点）、动作 chips 与 diff、子会话虚线卡片。
+- **时间概览条（ribbon）**：按时间顺序分布的 Agent 彩色圆点，点击跳转并打开详情；左右显示起止时间。
+- **连线**：贝塞尔曲线连接卡片内缘；`replied` 绿色实线 + 流动虚线 + 耗时胶囊，`failed` 红虚线，`child` 灰点线，`inbound/delivered` 短连接；选中事件时相关连线加亮加速、无关连线淡化。
+- **筛选**：全部 / 已回复 / 未送达 / 进行中 / 待回复（带计数）+ 搜索框（标题/正文/Agent/动作/失败原因）+ 「参与者」图例点击聚焦（可与筛选、搜索叠加）。
+- **事件详情检查器**：点击卡片/ribbon 圆点/关联连线打开右侧滑出面板（宽屏为并排侧栏，≤1120px 为覆盖抽屉 + 遮罩），展示完整正文、未送达原因、气泡、全部动作、关联连线跳转与元数据；Esc 先关检查器再关弹窗。
+- **对话记录抽屉**：工具栏「对话记录」打开原始消息列表，点击消息定位到对应卡片并高亮。
 - **导入 JSONL**：选择 `.jsonl/.json/.txt` 文件后调用 `POST /timeline/sessions/import`（自动识别 Claude Code / Codex，持久化到 `timeline.json`，服务端脱敏、0600 权限）。
 - **示例**：客户端内置示例对话（不写状态）。
-- **汇总条**：当前会话标题/项目、消息数、已回复、未送达、待处理、总用时。
+- **响应式**：≤900px 左侧栏折叠为顶部横向回放源条；≤860px 隐藏 SVG 连线改单列卡片；390px 无横向溢出。`prefers-reduced-motion` 下关闭动画。
 
 ## 当前运行时间线适配
 
@@ -75,8 +79,9 @@
 ## 测试
 
 - `python3 -m unittest tests.test_timeline -v`：10 项（Claude/Codex 适配器、存储持久化/损坏备份/0600、状态机/耗时/连线/汇总、脱敏、限额、Run 适配器、真实 bridge 路由导入/回执/Run 时间线/401/404/422）。
-- `web/src/components/timeline/TimelinePanel.test.tsx` 7 项、`timelineUtils.test.ts` 4 项、`TimelineHeaderEntry.test.tsx` 2 项。
-- `node web/tests/e2e/real-bridge-timeline.mjs`：真实 bridge + 浏览器 E2E（当前运行时间线、broker 回执/连线/耗时、UI 导入 JSONL 持久化 0600、示例切换、390px 无溢出、零错误）。
+- `web/src/components/timeline/TimelinePanel.test.tsx` 10 项、`timelineUtils.test.ts` 6 项、`TimelineHeaderEntry.test.tsx` 2 项。
+- `node web/tests/e2e/real-bridge-timeline.mjs`：真实 bridge + 浏览器 E2E（当前运行时间线、broker 回执/流动连线/耗时胶囊、事件详情检查器、对话记录抽屉、UI 导入 JSONL 持久化 0600、示例切换、390px 无溢出、零错误）。
+- 视觉对标与设计预算：`docs/TIMELINE_REDESIGN.md`（AgentPrism / React Flow / Langfuse / react-chrono / vis-timeline）。
 
 ## 已知边界
 
