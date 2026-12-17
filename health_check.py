@@ -3596,8 +3596,8 @@ def _network_check(provider_info, check_network):
         "%d/%d 个端点 TCP 可达（未发送密钥或 HTTP 请求）" % (
             len(results) - len(failures), len(results))
         if not failures else
-        "%d/%d 个端点 TCP 不可达" % (
-            len(results) - len(failures), len(results)))
+        "%d/%d 个端点 TCP 可达，%d 个不可达" % (
+            len(results) - len(failures), len(results), len(failures)))
     details = {"endpoints": results}
     if failures:
         details["failures"] = failures

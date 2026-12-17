@@ -990,6 +990,41 @@ class HealthCheckCLITest(unittest.TestCase):
             listener.close()
             thread.join(timeout=2)
 
+    def test_network_check_summary_reports_reachable_and_unreachable_counts(self):
+        provider_info = {
+            "entries": {
+                "one": {"baseUrl": "http://127.0.0.1:18081/v1"},
+                "two": {"baseUrl": "http://127.0.0.1:18082/v1"},
+                "three": {"baseUrl": "https://127.0.0.1:18083/v1"},
+            }
+        }
+        calls = []
+
+        def fake_connection(address, timeout=None):
+            calls.append(address)
+            if len(calls) == 1:
+                return mock.Mock()
+            raise ConnectionRefusedError("refused")
+
+        with mock.patch(
+                "health_check.socket.create_connection",
+                side_effect=fake_connection):
+            check = health_check._network_check(provider_info, True)
+        self.assertEqual(check["status"], "warn")
+        self.assertEqual(
+            check["summary"], "1/3 个端点 TCP 可达，2 个不可达")
+        self.assertEqual(len(check["details"]["failures"]), 2)
+        self.assertEqual(len(check["details"]["endpoints"]), 3)
+
+        with mock.patch(
+                "health_check.socket.create_connection",
+                side_effect=lambda address, timeout=None: mock.Mock()):
+            healthy = health_check._network_check(provider_info, True)
+        self.assertEqual(healthy["status"], "ok")
+        self.assertEqual(
+            healthy["summary"],
+            "3/3 个端点 TCP 可达（未发送密钥或 HTTP 请求）")
+
     def test_bridge_health_uses_optional_session_header_without_printing_it(self):
         observed = {}
 

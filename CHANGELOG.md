@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.77.1] - 2026-12-17
+
+### Accurate network-probe summary for data-source validation
+
+- **Fix**: `scripts/verify-data.py --check-network` (and the `/data/health` sources section) previously reported the reachable count as the unreachable count when any provider endpoint refused or timed out — for example “1/3 个端点 TCP 不可达” when 1 of 3 endpoints was reachable and 2 were not. The warning summary now reads “X/Y 个端点 TCP 可达，Z 个不可达” with the correct counts; the all-reachable wording is unchanged. Endpoint probing still only performs a ≤3s TCP connection and never sends keys or HTTP requests.
+- **Test**: new `test_network_check_summary_reports_reachable_and_unreachable_counts` covers mixed reachable/unreachable and all-reachable summaries; health-check tests 33/33 pass.
+- **Test fixture stability**: `tests/test_transcript_cache.py` now mirrors the runner DB row's `started_at`/`ended_at` on DB-backed code-run fixtures. Previously the DB row and the outer fixture each sampled the current second, so a second-boundary crossing let the first transcript read reconcile and save workspace state, changing the source fingerprint and legitimately skipping that cache fill — making `test_cache_hit_and_source_invalidations` flaky (`miss` instead of `hit`) under the full suite. Product cache behavior is unchanged (a state drift during a read still rebuilds and does not cache stale content). Deterministic boundary-crossing reproduction passes 3/3 after the fix.
+- **Verification**: patch release re-verified with the full 08:00 checks — `scripts/check-web.sh` (50 files / 588 Vitest tests + 9 browser suites), `release-gate.sh` **PASS 3/3** (704 Python tests per round, 45/45 self-check pages per round), read-only data/data-source validation, and installed-app read-only browser walkthrough; evidence recorded in `docs/GLOBAL_CHECK.md` / `docs/OVERNIGHT_20261216_REPORT.md`.
+
 ## [1.77.0] - 2026-12-16
 
 ### PR watch: poll PR checks/conflicts/comments and wake the coordinator
