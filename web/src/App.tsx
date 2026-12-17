@@ -186,6 +186,7 @@ export default function App() {
       commandPaletteOpen
     });
   const runActive = isRunPollingActive(selectedRun);
+  const selectedRunExists = Boolean(selectedRunId && runs.some((row) => row.id === selectedRunId));
   const modalOpenRef = useRef(modalOpen);
   const runActiveRef = useRef(runActive);
   const schedulerRef = useRef<PollScheduler | null>(null);
@@ -236,7 +237,9 @@ export default function App() {
   }, [refreshAll]);
 
   useEffect(() => {
-    if (!selectedRunId) {
+    // Wait until the run list confirms the selected run still exists: a stale
+    // ?run= from a removed/archived run would otherwise spool 404 SSE requests.
+    if (!selectedRunId || !selectedRunExists) {
       runStreamRef.current?.stop();
       runStreamRef.current = null;
       setStreamStatus('stopped');
@@ -262,7 +265,7 @@ export default function App() {
       stream.stop();
       if (runStreamRef.current === stream) runStreamRef.current = null;
     };
-  }, [selectedRunId]);
+  }, [selectedRunId, selectedRunExists]);
 
   useEffect(() => {
     const wasOpen = previousModalOpenRef.current;

@@ -11,9 +11,30 @@ export function displayRunTitle(run: RunSummary | null): string {
   return title || '未命名运行';
 }
 
+const TERMINAL_RUN_STATUSES = new Set([
+  'done',
+  'completed',
+  'failed',
+  'stopped',
+  'cancelled',
+  'canceled',
+  'removed'
+]);
+
+// Statuses that keep their own label even while a worker is still active
+// (e.g. a paused run whose worker has not exited yet).
+const ACTIVE_OVERRIDE_EXEMPT = new Set(['paused', 'review', 'blocked', 'racing']);
+
 export function isRunSchedulingPaused(run: RunSummary | null | undefined): boolean {
   if (!run) return false;
   return run.status === 'paused' || run.auto === false;
+}
+
+export function runHasActiveWork(run: RunSummary | null | undefined): boolean {
+  if (!run) return false;
+  const status = String(run.status ?? '').toLowerCase();
+  if (TERMINAL_RUN_STATUSES.has(status)) return false;
+  return Number(run.activeCount ?? 0) > 0;
 }
 
 export function runStatusTone(run: RunSummary | null): StatusTone {
@@ -27,6 +48,7 @@ export function runStatusTone(run: RunSummary | null): StatusTone {
   if (coordinator === 'working' || coordinator === 'waking') return 'running';
   if (coordinator === 'paused') return 'warning';
   if (coordinator === 'done') return 'success';
+  if (runHasActiveWork(run) && !ACTIVE_OVERRIDE_EXEMPT.has(status)) return 'running';
   if (status === 'running') return coordinator === 'idle' ? 'idle' : 'running';
   if (status === 'starting' || status === 'dispatched' || status === 'queued') return 'running';
   if (status === 'paused' || status === 'review' || status === 'blocked' || status === 'racing') {
@@ -37,6 +59,10 @@ export function runStatusTone(run: RunSummary | null): StatusTone {
 
 export function runStatusText(run: RunSummary | null): string {
   if (!run) return statusLabel();
-  if (run.status) return statusLabel(run.status);
-  return coordinatorStatusLabel(run.coordinatorStatus);
+  const status = String(run.status ?? '').toLowerCase();
+  if (!status) return coordinatorStatusLabel(run.coordinatorStatus);
+  if (runHasActiveWork(run) && !ACTIVE_OVERRIDE_EXEMPT.has(status)) {
+    return statusLabel('running');
+  }
+  return statusLabel(run.status);
 }
