@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.80.0] - 2026-12-17
 
 ### S2–S5 closeout: API contracts, multi-repo/resource policy, workflow branching/offline queue, remote placement and migration
 
