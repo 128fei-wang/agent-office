@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### S6 ecosystem groundwork: automations, extension catalog and agent capability catalog
+
+- **Automations / webhooks (S6-2)**: `automations.py` binds interval or per-automation webhook triggers to safe actions (`start_workflow`, board `create_run` with `{{field}}` objective templates), persists `0600` state, supports `Idempotency-Key` webhook replay, token rotation, enable/disable and a bounded 200-entry audit log; browser-session CRUD API `/automations*` plus public `/automations/webhook/<token>` with 64KB body cap and redacted logs.
+- **Extension catalog and MCP registry (S6-3)**: `extensions.py` ships three versioned built-in skill guides (installable to `state/skills`), read-only inventory of `~/.claude/skills`, project skills and installed plugins metadata, and a `0600` MCP server registry with global/workspace override resolution and masked header/env secrets (`***` preserves on update). Browser-session API `/extensions/*`.
+- **Agent capability catalog (S6-5)**: `local_agents.catalog()` + `GET /system/agent-catalog` expose installed/missing agents, model/effort/permission capabilities, structured resume support vs terminal fallback metadata and failure reasons.
+- **Tests/docs**: `tests/test_s6_automations.py`, `tests/test_s6_extensions.py`, `docs/AUTOMATIONS.md`, `docs/EXTENSIONS.md`. S6-4 (embedded browser / Design Mode / snapshots / desktop automation), plugin marketplace install, MCP process lifecycle and UI panels remain future work.
+
 ## [1.79.0] - 2026-12-17
 
 ### Four-package parallel delivery: Durable Workflows, Workbench editor/terminal, PR rollup/webhooks and GitHub Issues

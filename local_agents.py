@@ -913,6 +913,69 @@ def probe_agent(agent_id: str, force: bool = False) -> dict:
     return dict(detected) if detected else _missing_entry(item)
 
 
+_AGENT_ADAPTERS = {
+    "claude": {
+        "structured": True, "streamFormat": "stream-json", "resume": True,
+        "fallback": "cli",
+    },
+    "codex": {
+        "structured": True, "streamFormat": "jsonl", "resume": True,
+        "fallback": "cli",
+    },
+    "gemini": {
+        "structured": False, "streamFormat": "text", "resume": False,
+        "fallback": "cli",
+    },
+    "opencode": {
+        "structured": False, "streamFormat": "text", "resume": False,
+        "fallback": "cli",
+    },
+    "aider": {
+        "structured": False, "streamFormat": "text", "resume": False,
+        "fallback": "cli",
+    },
+    "goose": {
+        "structured": False, "streamFormat": "text", "resume": False,
+        "fallback": "cli",
+    },
+    "cursor-agent": {
+        "structured": False, "streamFormat": "text", "resume": False,
+        "fallback": "cli",
+    },
+}
+
+
+def catalog(force: bool = False) -> dict:
+    """Stable capability catalog for known local Agents (S6-5).
+
+    Includes detected agents, known-but-missing candidates and per-agent
+    adapter metadata (structured resume support vs terminal fallback), model
+    flag, supported effort values, permission modes and unavailable reasons.
+    Read-only and safe to call from the browser.
+    """
+    data = summary(force=force)
+    found = {row.get("id"): row for row in data.get("agents") or []}
+    missing = {row.get("id"): row for row in data.get("missing") or []}
+    rows = []
+    for item in _CANDIDATES:
+        source = found.get(item["id"]) or missing.get(item["id"])
+        entry = dict(source) if source else _missing_entry(item)
+        adapter = dict(_AGENT_ADAPTERS.get(item["id"], {
+            "structured": False, "streamFormat": "text", "resume": False,
+            "fallback": "cli",
+        }))
+        adapter["terminalFallback"] = True
+        entry["adapter"] = adapter
+        entry["available"] = bool(entry.get("available"))
+        rows.append(entry)
+    return {
+        "agents": rows,
+        "knownCount": len(rows),
+        "availableCount": sum(1 for row in rows if row.get("available")),
+        "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+
+
 def pick_folder() -> dict:
     """Open the native macOS folder chooser. Returns a safe result dict.
 

@@ -154,6 +154,14 @@ try:
 except Exception:  # GitHub Issues integration is optional on older installs
     github_issues = None
 try:
+    import automations
+except Exception:  # Automations are optional on older installations
+    automations = None
+try:
+    import extensions
+except Exception:  # Extension catalog / MCP registry is optional
+    extensions = None
+try:
     import session_host as session_host_module
 except Exception:  # Standalone process host is optional on older installations
     session_host_module = None
@@ -384,6 +392,50 @@ if github_issues and ORCHESTRATION:
     except Exception as exc:
         print("GitHub Issues disabled: " +
               github_issues.redact_text(str(exc), 300), file=sys.stderr)
+
+
+def _raise_missing_backend(message):
+    raise RuntimeError(message)
+
+
+AUTOMATIONS = None
+if automations:
+    try:
+        AUTOMATIONS = automations.AutomationStore(
+            STATE_DIR,
+            start_workflow=lambda wid, payload, key: (
+                WORKFLOWS.start_workflow(
+                    wid, payload, idempotency_key=key)
+                if WORKFLOWS else _raise_missing_backend(
+                    "workflow backend is unavailable")),
+            create_run=lambda body: (
+                ORCHESTRATION.create_run(body)
+                if ORCHESTRATION else _raise_missing_backend(
+                    "orchestration is unavailable")),
+            redact=lambda text: _redact_secrets(
+                str(text), _all_remote_secret_values()),
+        )
+    except Exception as exc:
+        print("Automations disabled: " +
+              automations.basic_redact(str(exc), 300), file=sys.stderr)
+EXTENSIONS = None
+if extensions:
+    try:
+        def _extension_workspace_path(workspace_id):
+            if not CODE_WORKSPACES:
+                return ""
+            try:
+                return str((CODE_WORKSPACES.get_workspace(workspace_id) or {}).get("path") or "")
+            except Exception:
+                return ""
+
+        EXTENSIONS = extensions.ExtensionStore(
+            STATE_DIR,
+            home_dir=os.path.expanduser("~"),
+            workspace_path=_extension_workspace_path,
+        )
+    except Exception as exc:
+        print("Extensions disabled: " + str(exc)[:300], file=sys.stderr)
 HOSTS = None
 if remote_hosts_module:
     try:
@@ -14281,6 +14333,8 @@ class Handler(BaseHTTPRequestHandler):
                     r"([?&]session=)[^&\s]*", r"\1[redacted]", str(arg))
                 text = re.sub(
                     r"(/workflows/webhook/)[^/\s?]+", r"\1[redacted]", text)
+                text = re.sub(
+                    r"(/automations/webhook/)[^/\s?]+", r"\1[redacted]", text)
                 safe_args.append(text)
             safe_args = tuple(safe_args)
             super().log_message(fmt, *safe_args)
@@ -14302,7 +14356,8 @@ class Handler(BaseHTTPRequestHandler):
             scoped_surface = (
                 path.startswith("/remote/") or
                 path == "/pr-watches/webhook" or
-                path.startswith("/pr-watches/webhook/")
+                path.startswith("/pr-watches/webhook/") or
+                path.startswith("/automations/webhook/")
             )
             if not scoped_surface:
                 supplied = (self.headers.get("Authorization") or "").strip()
@@ -14821,6 +14876,224 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             pass
         self.send_json(payload, status)
+
+    def handle_automations(self, method, path, qs=None, body=None,
+                         idempotency_key=""):
+        if not self.browser:
+            self.send_json({
+                "error": "browser session required",
+                "code": "unauthorized",
+            }, 401)
+            return
+        if not AUTOMATIONS or not automations:
+            self.send_json({
+                "error": "automation backend is not available",
+                "code": "no_automations",
+            }, 503)
+            return
+        qs = qs or {}
+        parts = [part for part in path.split("/") if part]
+        try:
+            if method == "GET":
+                if path == "/automations":
+                    payload = AUTOMATIONS.list_automations()
+                elif path == "/automations/runs":
+                    automation_id = str(
+                        (qs.get("automationId") or [""])[0] or "")
+                    limit = (qs.get("limit") or ["50"])[0]
+                    payload = AUTOMATIONS.list_runs(
+                        automation_id=automation_id, limit=limit)
+                elif len(parts) == 2 and parts[0] == "automations":
+                    payload = AUTOMATIONS.get_automation(parts[1])
+                else:
+                    raise automations.AutomationError(
+                        "not found", "not_found", 404)
+            elif method == "POST":
+                if path == "/automations":
+                    payload = AUTOMATIONS.create_automation(body or {})
+                elif (len(parts) == 3 and parts[0] == "automations" and
+                      parts[2] == "run-now"):
+                    payload = AUTOMATIONS.run_now(parts[1])
+                elif (len(parts) == 3 and parts[0] == "automations" and
+                      parts[2] == "rotate-webhook"):
+                    payload = AUTOMATIONS.rotate_webhook(parts[1])
+                else:
+                    raise automations.AutomationError(
+                        "not found", "not_found", 404)
+            elif method == "PATCH":
+                if len(parts) == 2 and parts[0] == "automations":
+                    payload = AUTOMATIONS.update_automation(
+                        parts[1], body or {})
+                else:
+                    raise automations.AutomationError(
+                        "not found", "not_found", 404)
+            elif method == "DELETE":
+                if len(parts) == 2 and parts[0] == "automations":
+                    payload = AUTOMATIONS.delete_automation(parts[1])
+                else:
+                    raise automations.AutomationError(
+                        "not found", "not_found", 404)
+            else:
+                raise automations.AutomationError(
+                    "method not allowed", "method_not_allowed", 405)
+        except automations.AutomationError as exc:
+            payload = {"error": str(exc), "code": exc.code}
+            self.send_json(_redact_secrets(
+                payload, _all_remote_secret_values()), exc.status)
+            return
+        except Exception:
+            self.send_json({
+                "error": "automation operation failed",
+                "code": "automation_failed",
+            }, 500)
+            return
+        self.send_json(_redact_secrets(payload, _all_remote_secret_values()))
+
+    def handle_automation_webhook_request(self, path):
+        if not AUTOMATIONS or not automations:
+            self.send_json({
+                "error": "automation backend is not available",
+                "code": "no_automations",
+            }, 503)
+            return
+        token = path[len("/automations/webhook/"):]
+        if not token or "/" in token or len(token) > 200:
+            self.send_json({
+                "error": "invalid webhook token",
+                "code": "invalid_webhook",
+            }, 404)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = -1
+        if length < 0:
+            self.send_json({
+                "error": "invalid webhook body length",
+                "code": "bad_webhook_payload",
+            }, 400)
+            return
+        if length > automations.MAX_PAYLOAD_BYTES:
+            self.send_json({
+                "error": "webhook request body is too large",
+                "code": "webhook_body_too_large",
+            }, 413)
+            return
+        raw = b""
+        if length > 0:
+            try:
+                raw = self.rfile.read(length)
+            except Exception:
+                raw = b""
+            if len(raw) != length:
+                self.send_json({
+                    "error": "webhook body ended early",
+                    "code": "bad_webhook_payload",
+                }, 400)
+                return
+        body = {}
+        if raw:
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self.send_json({
+                    "error": "webhook body must be valid JSON",
+                    "code": "bad_webhook_payload",
+                }, 400)
+                return
+        if body is not None and not isinstance(body, dict):
+            body = {"value": body}
+        idempotency_key = (
+            (self.headers.get("Idempotency-Key") or "").strip() or
+            str((body or {}).get("requestId") or
+                (body or {}).get("idempotencyKey") or "").strip())
+        try:
+            result, created = AUTOMATIONS.trigger_webhook(
+                token, body or {}, idempotency_key=idempotency_key)
+        except automations.AutomationError as exc:
+            self.send_json(_redact_secrets(
+                {"error": str(exc), "code": exc.code},
+                _all_remote_secret_values()), exc.status)
+            return
+        except Exception:
+            self.send_json({
+                "error": "automation webhook failed",
+                "code": "automation_webhook_failed",
+            }, 500)
+            return
+        payload = _redact_secrets(result, _all_remote_secret_values())
+        self.send_json(payload, 202 if created else 200)
+
+    def handle_extensions(self, method, path, qs=None, body=None):
+        if not self.browser:
+            self.send_json({
+                "error": "browser session required",
+                "code": "unauthorized",
+            }, 401)
+            return
+        if not EXTENSIONS or not extensions:
+            self.send_json({
+                "error": "extension backend is not available",
+                "code": "no_extensions",
+            }, 503)
+            return
+        qs = qs or {}
+        parts = [part for part in path.split("/") if part]
+        try:
+            if method == "GET":
+                if path == "/extensions/catalog":
+                    workspace_id = str(
+                        (qs.get("workspaceId") or [""])[0] or "")
+                    payload = EXTENSIONS.catalog(workspace_id=workspace_id)
+                elif (len(parts) == 3 and parts[0] == "extensions" and
+                      parts[1] == "skills"):
+                    payload = EXTENSIONS.get_builtin_skill(parts[2])
+                elif path == "/extensions/mcp-servers":
+                    workspace_id = str(
+                        (qs.get("workspaceId") or [""])[0] or "")
+                    payload = EXTENSIONS.list_servers(workspace_id)
+                elif (len(parts) == 3 and parts[0] == "extensions" and
+                      parts[1] == "mcp-servers"):
+                    payload = EXTENSIONS.get_server(parts[2])
+                else:
+                    raise extensions.ExtensionError(
+                        "not found", "not_found", 404)
+            elif method == "POST":
+                if (len(parts) == 4 and parts[0] == "extensions" and
+                        parts[1] == "skills" and parts[3] == "install"):
+                    payload = EXTENSIONS.install_builtin_skill(parts[2])
+                elif path == "/extensions/mcp-servers":
+                    payload = EXTENSIONS.create_server(body or {})
+                else:
+                    raise extensions.ExtensionError(
+                        "not found", "not_found", 404)
+            elif method == "PATCH":
+                if (len(parts) == 3 and parts[0] == "extensions" and
+                        parts[1] == "mcp-servers"):
+                    payload = EXTENSIONS.update_server(parts[2], body or {})
+                else:
+                    raise extensions.ExtensionError(
+                        "not found", "not_found", 404)
+            elif method == "DELETE":
+                if (len(parts) == 3 and parts[0] == "extensions" and
+                        parts[1] == "mcp-servers"):
+                    payload = EXTENSIONS.delete_server(parts[2])
+                else:
+                    raise extensions.ExtensionError(
+                        "not found", "not_found", 404)
+            else:
+                raise extensions.ExtensionError(
+                    "method not allowed", "method_not_allowed", 405)
+        except extensions.ExtensionError as exc:
+            self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+            return
+        except Exception:
+            self.send_json({
+                "error": "extension operation failed",
+                "code": "extension_failed",
+            }, 500)
+            return
+        self.send_json(_redact_secrets(payload, _all_remote_secret_values()))
 
     def _browser_run_binding_handles(self):
         """Stable browser-session handles for persisted current-Run binding."""
@@ -17432,6 +17705,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/workflows" or path.startswith("/workflows/"):
             self.handle_workflows("GET", path, qs=qs)
             return
+        if path == "/automations" or path.startswith("/automations/"):
+            self.handle_automations("GET", path, qs=qs)
+            return
+        if path == "/extensions" or path.startswith("/extensions/"):
+            self.handle_extensions("GET", path, qs=qs)
+            return
         if (path.startswith(("/remote/", "/hosts", "/projects/"))):
             self.handle_remote_get(path, qs)
             return
@@ -17488,6 +17767,21 @@ class Handler(BaseHTTPRequestHandler):
                     "error": EVIDENCE_ERROR,
                 },
             })
+            return
+        if path == "/system/agent-catalog":
+            if not self.browser:
+                self.send_json({"error": "browser session required",
+                                "code": "unauthorized"}, 401)
+                return
+            if not local_agents:
+                self.send_json({
+                    "error": "local agent tools are not installed",
+                    "code": "system_tools_missing",
+                }, 503)
+                return
+            force = str((qs.get("refresh") or [""])[0]).lower() in (
+                "1", "true", "yes")
+            self.send_json({"ok": True, **local_agents.catalog(force=force)})
             return
         if path == "/system/local-agents":
             if not self.browser:
@@ -18709,6 +19003,46 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.handle_pr_watches("POST", path, body=body)
             return
+        if path.startswith("/automations/webhook/"):
+            self.handle_automation_webhook_request(path)
+            return
+        if path == "/automations" or path.startswith("/automations/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_automations(
+                "POST", path, body=body,
+                idempotency_key=(
+                    self.headers.get("Idempotency-Key") or "").strip())
+            return
+        if path == "/extensions" or path.startswith("/extensions/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_extensions("POST", path, body=body)
+            return
         if path.startswith("/workflows/webhook/"):
             self.handle_workflow_webhook_request(path)
             return
@@ -19565,6 +19899,40 @@ class Handler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if path == "/automations" or path.startswith("/automations/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_automations("PATCH", path, body=body)
+            return
+        if path == "/extensions" or path.startswith("/extensions/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_extensions("PATCH", path, body=body)
+            return
         if path == "/workflows" or path.startswith("/workflows/"):
             if not self.browser:
                 self.send_json({
@@ -19727,6 +20095,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/workflows" or path.startswith("/workflows/"):
             self.handle_workflows("DELETE", path)
+            return
+        if path == "/automations" or path.startswith("/automations/"):
+            self.handle_automations("DELETE", path)
+            return
+        if path == "/extensions" or path.startswith("/extensions/"):
+            self.handle_extensions("DELETE", path)
             return
         if not self._require_browser_write():
             return
@@ -20351,6 +20725,12 @@ def main():
         except Exception as exc:
             print("Workflow background recovery failed: " +
                   workflows.redact_text(str(exc), 300), file=sys.stderr)
+    if AUTOMATIONS:
+        try:
+            AUTOMATIONS.start_background()
+        except Exception as exc:
+            print("Automation background failed: " +
+                  automations.basic_redact(str(exc), 300), file=sys.stderr)
     previous_handlers = {}
 
     def request_shutdown(_signum, _frame):
@@ -20380,6 +20760,11 @@ def main():
         if WORKFLOWS:
             try:
                 WORKFLOWS.stop_background()
+            except Exception:
+                pass
+        if AUTOMATIONS:
+            try:
+                AUTOMATIONS.stop_background()
             except Exception:
                 pass
         if TERMINALS and not _workbench_terminal_hosted():
