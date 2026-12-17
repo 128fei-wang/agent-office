@@ -103,6 +103,7 @@ pnpm dev
 `/` 提供 `web/` 构建出的 React 工作台，主要能力如下。
 
 - **会话流与操作面**：会话流、Composer、Inspector、Queue、Retry、History、Mailbox、Remote、Pairing、Devices、Project setups 和主题切换集中在同一工作台。文件树、Diff、Commits、行内审阅评论、审批 Gate、Worker 日志和协调者消息直接来自真实 Run/Transcript 数据。
+- **实时工作区状态带**：顶栏下方常驻显示实时同步/轮询状态与最近更新时间、按真实时间戳每秒更新的会话计时、分段任务进度（完成/失败/进行中/待处理）与百分比、当前执行 Worker/协调者及耗时、最新动态与可展开的任务动态面板（真实任务、Worker、Gate 事件）。
 - **Composer 与路由**：支持目标、优先级、排队/立即/打断、回复上下文、Provider/模型/Effort 覆盖，以及 `@all`、`@idle`、`@agent:<name>`、`@worktree:<branch|path>` 等显式路由和逐目标回执。
 - **Quick Open**：按 `⌘/Ctrl+K` 打开命令面板，搜索并切换 Run，或直接打开 Needs You、审查、邮箱、远程主机、健康面板、刷新、Workbench 和经典版。
 - **Needs You 收件箱**：集中处理未解决 Gate（回答、拒绝及必要的二次确认）、失败的 Worker（重试）和等待中的本地活动 Worker（二次确认后停止）。停止只有在 `stopProof.confirmed` 且 Worker 进入 `stopped` 后才算成功，请求过程中有忙碌态和防重复提交。
