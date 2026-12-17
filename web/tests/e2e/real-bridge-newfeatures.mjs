@@ -870,6 +870,71 @@ async function main() {
     assert.equal(injection.token, sessionToken, 'serve.py 未注入临时 session token');
     assert.equal(injection.bridgeUrl, bridge.baseUrl, 'serve.py 未注入临时 bridge URL');
     await assertNoHorizontalOverflow(page, '1440px 初始页面', 1440);
+
+    const liveBand = page.getByTestId('live-workspace-band');
+    await liveBand.waitFor({ state: 'visible', timeout: 5000 });
+    await page.getByTestId('stream-toolbar').waitFor({ state: 'visible', timeout: 15_000 });
+    await page.waitForFunction(
+      () =>
+        (
+          globalThis.document.querySelector('[data-testid="live-sync-label"]')?.textContent || ''
+        ).trim() === '实时同步',
+      null,
+      { timeout: 8000 }
+    );
+    const timerBefore = (
+      (await page.getByTestId('live-session-timer-value').textContent()) || ''
+    ).trim();
+    assert.match(
+      timerBefore,
+      /^(?:\d+天 )?(?:\d{2}:){1,2}\d{2}$/,
+      `会话计时格式异常：${timerBefore}`
+    );
+    await page.waitForFunction(
+      (previous) =>
+        ((
+          globalThis.document.querySelector('[data-testid="live-session-timer-value"]')
+            ?.textContent || ''
+        ).trim() || '') !== previous,
+      timerBefore,
+      { timeout: 5000 }
+    );
+    const progressText = (await page.getByTestId('live-progress-percent').textContent()) || '0%';
+    const progressPercent = Number(progressText.replace('%', '').trim());
+    assert.ok(
+      Number.isFinite(progressPercent) && progressPercent >= 0 && progressPercent <= 100,
+      `任务进度百分比异常：${progressText}`
+    );
+    const progressBar = page.getByRole('progressbar', { name: '任务进度' });
+    assert.equal(await progressBar.getAttribute('aria-valuenow'), String(progressPercent));
+    assert.ok(
+      ((await progressBar.getAttribute('aria-valuetext')) || '').startsWith('任务进度'),
+      '任务进度缺少 aria-valuetext'
+    );
+    assert.ok(
+      ((await page.getByTestId('live-progress-counts').textContent()) || '').length > 0,
+      '任务进度计数缺失'
+    );
+    assert.equal(await page.getByTestId('live-current-work').isVisible(), true);
+    assert.equal(await page.getByTestId('live-latest-activity').isVisible(), true);
+    const activityToggle = page.getByTestId('live-activity-toggle');
+    await activityToggle.click();
+    const activityPanel = page.getByTestId('live-activity-panel');
+    await waitForVisibleText(activityPanel, '任务动态面板');
+    await page.waitForFunction(
+      () => globalThis.document.querySelectorAll('[data-testid="live-activity-item"]').length > 0,
+      null,
+      { timeout: 15_000 }
+    );
+    const activityItemCount = await page.getByTestId('live-activity-item').count();
+    assert.ok(activityItemCount > 0, '任务动态面板应显示真实任务/Worker/Gate 事件');
+    assert.ok(
+      /真实事件 · 实时更新/.test((await activityPanel.textContent()) || ''),
+      '任务动态面板缺少来源说明'
+    );
+    await activityToggle.click();
+    await activityPanel.waitFor({ state: 'hidden', timeout: 5000 });
+
     await page.waitForFunction(
       (id) => Boolean(globalThis.document.querySelector(`.ao-run-item[data-run-id="${id}"]`)),
       secondaryRun.id,
