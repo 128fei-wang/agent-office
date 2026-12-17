@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'vitest';
+import type { WorkflowRun } from '../../api/types';
+import {
+  answerFromWorkflowForm,
+  formatWorkflowSchedule,
+  isActiveWorkflowRun,
+  isTerminalWorkflowStatus,
+  mergeWorkflowRun,
+  parseWorkflowCreateForm,
+  parseWorkflowStepsJson,
+  summarizeWorkflowSteps,
+  workflowErrorText,
+  workflowStatusLabel,
+  workflowStatusTone,
+  workflowTriggerLabel
+} from './workflowUtils';
+
+describe('workflowUtils', () => {
+  it('maps statuses, tones, triggers, and step summaries', () => {
+    expect(workflowStatusLabel('waiting_ask')).toBe('等待回答');
+    expect(workflowStatusLabel('timed_out')).toBe('已超时');
+    expect(workflowStatusTone('running')).toBe('busy');
+    expect(workflowStatusTone('failed')).toBe('danger');
+    expect(isTerminalWorkflowStatus('succeeded')).toBe(true);
+    expect(isTerminalWorkflowStatus('waiting_ask')).toBe(false);
+    expect(
+      isActiveWorkflowRun({
+        id: 'wr-a',
+        workflowId: 'wf-a',
+        status: 'queued'
+      })
+    ).toBe(true);
+    expect(workflowTriggerLabel({ type: 'schedule' })).toBe('定时');
+    expect(workflowTriggerLabel({ type: 'webhook' })).toBe('Webhook');
+    expect(workflowTriggerLabel({ type: 'manual' })).toBe('手动');
+    expect(
+      summarizeWorkflowSteps([
+        { id: 'a', type: 'ask', question: 'Q?' },
+        { id: 'b', type: 'code', argv: ['true'] },
+        { id: 'c', type: 'agent', prompt: 'do' }
+      ])
+    ).toBe('人工问答 → 代码 → Agent');
+    expect(formatWorkflowSchedule(null)).toBe('仅手动触发');
+    expect(formatWorkflowSchedule(30)).toBe('每 30 秒');
+    expect(formatWorkflowSchedule(120)).toBe('每 2 分钟');
+  });
+
+  it('maps API error codes to Chinese while preserving diagnostic detail', () => {
+    const error = Object.assign(new Error('workflow_failed (500)'), {
+      code: 'workflow_failed',
+      status: 500
+    });
+    expect(workflowErrorText(error)).toContain('工作流操作失败');
+    expect(workflowErrorText(error)).toContain('workflow_failed');
+    expect(
+      workflowErrorText(
+        Object.assign(new Error('reason_required (400)'), {
+          code: 'reason_required'
+        })
+      )
+    ).toContain('必须填写理由');
+  });
+
+  it('parses valid JSON steps and rejects shell code strings or missing fields', () => {
+    const valid = parseWorkflowStepsJson(
+      JSON.stringify([
+        { id: 'ask', type: 'ask', question: '确认？', options: ['是', '否'] },
+        { id: 'code', type: 'code', argv: ['python3', '-V'] },
+        { id: 'agent', type: 'agent', prompt: '检查仓库' }
+      ])
+    );
+    expect(valid.ok).toBe(true);
+    if (valid.ok) expect(valid.steps).toHaveLength(3);
+
+    expect(parseWorkflowStepsJson('{bad').ok).toBe(false);
+    expect(parseWorkflowStepsJson('[]').ok).toBe(false);
+    expect(parseWorkflowStepsJson(JSON.stringify([{ type: 'unknown' }])).ok).toBe(false);
+    expect(parseWorkflowStepsJson(JSON.stringify([{ type: 'code', command: 'echo hi' }])).ok).toBe(
+      false
+    );
+    expect(parseWorkflowStepsJson(JSON.stringify([{ type: 'agent', prompt: ' ' }])).ok).toBe(false);
+    expect(
+      parseWorkflowStepsJson(JSON.stringify([{ type: 'ask', question: 'Q', options: [1] }])).ok
+    ).toBe(false);
+    expect(
+      parseWorkflowStepsJson(
+        JSON.stringify([{ type: 'ask', question: 'Q', requiredReason: 'yes' }])
+      ).ok
+    ).toBe(false);
+  });
+
+  it('parses create form defaults and bounds optional numeric fields', () => {
+    const result = parseWorkflowCreateForm({
+      name: '  发布检查  ',
+      description: ' 检查主分支 ',
+      workspace: ' /workspace ',
+      everySeconds: '60',
+      timeoutSeconds: '120',
+      maxConcurrency: '2',
+      stepsJson: JSON.stringify([{ type: 'ask', question: '继续？' }])
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.body).toMatchObject({
+        name: '发布检查',
+        description: '检查主分支',
+        workspace: '/workspace',
+        everySeconds: 60,
+        timeoutSeconds: 120,
+        maxConcurrency: 2
+      });
+    }
+    expect(
+      parseWorkflowCreateForm({
+        name: '',
+        description: '',
+        workspace: '',
+        everySeconds: '',
+        timeoutSeconds: '',
+        maxConcurrency: '',
+        stepsJson: '[]'
+      }).ok
+    ).toBe(false);
+    const badNumber = parseWorkflowCreateForm({
+      name: 'x',
+      description: '',
+      workspace: '',
+      everySeconds: 'abc',
+      timeoutSeconds: '',
+      maxConcurrency: '',
+      stepsJson: JSON.stringify([{ type: 'ask', question: 'Q' }])
+    });
+    expect(badNumber.ok).toBe(false);
+    if (!badNumber.ok) expect(badNumber.error).toContain('整数');
+  });
+
+  it('resolves custom answers with precedence and merges runs by id', () => {
+    expect(answerFromWorkflowForm('选项', '  自定义  ')).toBe('自定义');
+    expect(answerFromWorkflowForm('选项', '   ')).toBe('选项');
+    const original: WorkflowRun[] = [
+      { id: 'wr-1', workflowId: 'wf-1', status: 'queued' },
+      { id: 'wr-2', workflowId: 'wf-1', status: 'running' }
+    ];
+    const updated = mergeWorkflowRun(original, {
+      id: 'wr-1',
+      workflowId: 'wf-1',
+      status: 'succeeded'
+    });
+    expect(updated).toHaveLength(2);
+    expect(updated[0].status).toBe('succeeded');
+    const inserted = mergeWorkflowRun(updated, {
+      id: 'wr-3',
+      workflowId: 'wf-2',
+      status: 'queued'
+    });
+    expect(inserted[0].id).toBe('wr-3');
+  });
+});

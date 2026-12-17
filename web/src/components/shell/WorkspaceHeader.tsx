@@ -229,6 +229,25 @@ function RepoIcon() {
   );
 }
 
+function WorkflowsIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 3.5h3v3H3zM10 9.5h3v3h-3z" />
+      <path d="M6 5h1.8A2.2 2.2 0 0 1 10 7.2v2.3" />
+      <path d="m8.2 8.2 1.8 1.3 1.8-1.3" />
+    </svg>
+  );
+}
+
 export function WorkspaceHeader(props: HeaderProps) {
   const {
     run,
@@ -246,6 +265,7 @@ export function WorkspaceHeader(props: HeaderProps) {
     onOpenCommandPalette,
     onOpenHealth,
     onOpenMultiRepo,
+    onOpenWorkflows,
     onRemoveRun,
     onTogglePause
   } = props;
@@ -665,9 +685,23 @@ export function WorkspaceHeader(props: HeaderProps) {
                   )}
                   <span>{loading ? '刷新中…' : '刷新'}</span>
                 </button>
-                {onOpenMultiRepo || onOpenHealth ? (
+                {onOpenMultiRepo || onOpenHealth || onOpenWorkflows ? (
                   <>
                     <div className="ao-header-menu-separator" role="separator" />
+                    {onOpenWorkflows ? (
+                      <button
+                        className="ao-header-menu-item"
+                        type="button"
+                        role="menuitem"
+                        aria-label="工作流…"
+                        title="工作流…"
+                        data-testid="open-workflows"
+                        onClick={() => runMoreAction(onOpenWorkflows)}
+                      >
+                        <WorkflowsIcon />
+                        <span>工作流…</span>
+                      </button>
+                    ) : null}
                     {onOpenMultiRepo ? (
                       <button
                         className="ao-header-menu-item"

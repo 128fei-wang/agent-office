@@ -146,6 +146,10 @@ try:
 except Exception:  # PR watch polling is optional for older installations
     pr_watch = None
 try:
+    import workflows
+except Exception:  # Durable workflows are optional for older installations
+    workflows = None
+try:
     import session_host as session_host_module
 except Exception:  # Standalone process host is optional on older installations
     session_host_module = None
@@ -357,6 +361,13 @@ if pr_watch and ORCHESTRATION:
     except Exception as exc:
         print("PR watch disabled: " +
               pr_watch.redact_text(str(exc), 300), file=sys.stderr)
+WORKFLOWS = None
+if workflows:
+    try:
+        WORKFLOWS = workflows.WorkflowsStore(STATE_DIR)
+    except Exception as exc:
+        print("Workflows disabled: " +
+              workflows.redact_text(str(exc), 300), file=sys.stderr)
 HOSTS = None
 if remote_hosts_module:
     try:
@@ -14059,10 +14070,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):  # quieter logs
         if os.environ.get("BRIDGE_VERBOSE"):
-            safe_args = tuple(
-                re.sub(r"([?&]session=)[^&\s]*", r"\1[redacted]", str(arg))
-                for arg in args
-            )
+            safe_args = []
+            for arg in args:
+                text = re.sub(
+                    r"([?&]session=)[^&\s]*", r"\1[redacted]", str(arg))
+                text = re.sub(
+                    r"(/workflows/webhook/)[^/\s?]+", r"\1[redacted]", text)
+                safe_args.append(text)
+            safe_args = tuple(safe_args)
             super().log_message(fmt, *safe_args)
 
     def request_gate(self):
@@ -14294,6 +14309,187 @@ class Handler(BaseHTTPRequestHandler):
                 secrets_list.extend(_orchestration_secret_values(run_id))
         try:
             payload = _redact_secrets(payload, secrets_list)
+        except Exception:
+            pass
+        self.send_json(payload, status)
+
+    def handle_workflows(self, method, path, qs=None, body=None,
+                         idempotency_key=""):
+        if not self.browser:
+            self.send_json({
+                "error": "browser session required",
+                "code": "unauthorized",
+            }, 401)
+            return
+        if not WORKFLOWS or not workflows:
+            self.send_json({
+                "error": "workflow backend is not available",
+                "code": "no_workflows",
+            }, 503)
+            return
+        qs = qs or {}
+        parts = [part for part in path.split("/") if part]
+        status = 200
+        payload = {}
+        try:
+            if method == "GET":
+                if path == "/workflows":
+                    payload = {
+                        "workflows": WORKFLOWS.list_definitions(),
+                    }
+                elif path == "/workflows/runs":
+                    workflow_id = str(
+                        (qs.get("workflowId") or [""])[0] or "")
+                    run_status = str((qs.get("status") or [""])[0] or "")
+                    limit = (qs.get("limit") or ["100"])[0]
+                    payload = {
+                        "runs": WORKFLOWS.list_runs(
+                            workflow_id=workflow_id,
+                            status=run_status,
+                            limit=limit,
+                        ),
+                    }
+                elif (len(parts) == 3 and parts[0] == "workflows" and
+                      parts[1] == "runs"):
+                    payload = {"run": WORKFLOWS.get_run(parts[2])}
+                elif path == "/workflows/asks":
+                    ask_status = str(
+                        (qs.get("status") or ["pending"])[0] or "pending")
+                    workflow_id = str(
+                        (qs.get("workflowId") or [""])[0] or "")
+                    payload = {
+                        "asks": WORKFLOWS.list_asks(
+                            status=ask_status, workflow_id=workflow_id),
+                    }
+                else:
+                    raise workflows.WorkflowError(
+                        "not found", "not_found", 404)
+            elif method == "POST":
+                if path == "/workflows":
+                    payload = {
+                        "workflow": WORKFLOWS.create_definition(body or {}),
+                    }
+                    status = 201
+                elif (len(parts) == 3 and parts[0] == "workflows" and
+                      parts[2] == "start"):
+                    run, created = WORKFLOWS.start_workflow(
+                        parts[1],
+                        body or {},
+                        idempotency_key=idempotency_key,
+                    )
+                    payload = {"run": run}
+                    if not created:
+                        payload["existing"] = True
+                    status = 201 if created else 200
+                elif (len(parts) == 4 and parts[0] == "workflows" and
+                      parts[1] == "runs" and parts[3] == "cancel"):
+                    payload = {
+                        "run": WORKFLOWS.cancel_run(parts[2]),
+                    }
+                elif (len(parts) == 6 and parts[0] == "workflows" and
+                      parts[1] == "runs" and parts[3] == "ask" and
+                      parts[5] == "resolve"):
+                    ask, run = WORKFLOWS.resolve_ask(
+                        parts[2], parts[4], body or {})
+                    payload = {"ask": ask, "run": run}
+                else:
+                    raise workflows.WorkflowError(
+                        "not found", "not_found", 404)
+            elif method == "PATCH":
+                if len(parts) == 2 and parts[0] == "workflows":
+                    payload = {
+                        "workflow": WORKFLOWS.update_definition(
+                            parts[1], body or {}),
+                    }
+                else:
+                    raise workflows.WorkflowError(
+                        "not found", "not_found", 404)
+            elif method == "DELETE":
+                if len(parts) == 2 and parts[0] == "workflows":
+                    WORKFLOWS.delete_definition(parts[1])
+                    payload = {"ok": True, "removed": True}
+                else:
+                    raise workflows.WorkflowError(
+                        "not found", "not_found", 404)
+            else:
+                raise workflows.WorkflowError(
+                    "not found", "not_found", 404)
+        except workflows.WorkflowError as exc:
+            payload = {"error": str(exc), "code": exc.code}
+            status = exc.status
+        except Exception:
+            payload = {
+                "error": "workflow operation failed",
+                "code": "workflow_failed",
+            }
+            status = 500
+        try:
+            payload = _redact_secrets(
+                payload, _all_remote_secret_values())
+        except Exception:
+            pass
+        self.send_json(payload, status)
+
+    def handle_workflow_webhook_request(self, path):
+        if not WORKFLOWS or not workflows:
+            self.send_json({
+                "error": "workflow backend is not available",
+                "code": "no_workflows",
+            }, 503)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self.send_json({
+                "error": "invalid content length",
+                "code": "bad_request",
+            }, 400)
+            return
+        if length < 0 or length > workflows.WEBHOOK_BODY_LIMIT:
+            self.close_connection = True
+            self.send_json({
+                "error": "webhook body too large",
+                "code": "payload_too_large",
+            }, 413)
+            return
+        try:
+            body = self.read_json()
+        except Exception:
+            self.send_json({
+                "error": "invalid request body",
+                "code": "bad_request",
+            }, 400)
+            return
+        token = path[len("/workflows/webhook/"):]
+        if not token or "/" in token:
+            self.send_json({
+                "error": "invalid webhook token",
+                "code": "invalid_webhook",
+            }, 404)
+            return
+        try:
+            run, created = WORKFLOWS.trigger_webhook(
+                token,
+                body or {},
+                idempotency_key=(
+                    self.headers.get("Idempotency-Key") or "").strip(),
+            )
+            payload = {"run": run}
+            if not created:
+                payload["existing"] = True
+            status = 202 if created else 200
+        except workflows.WorkflowError as exc:
+            payload = {"error": str(exc), "code": exc.code}
+            status = exc.status
+        except Exception:
+            payload = {
+                "error": "workflow webhook operation failed",
+                "code": "workflow_failed",
+            }
+            status = 500
+        try:
+            payload = _redact_secrets(
+                payload, _all_remote_secret_values())
         except Exception:
             pass
         self.send_json(payload, status)
@@ -16900,6 +17096,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/pr-watches" or path.startswith("/pr-watches/"):
             self.handle_pr_watches("GET", path, qs=qs)
             return
+        if path == "/workflows" or path.startswith("/workflows/"):
+            self.handle_workflows("GET", path, qs=qs)
+            return
         if (path.startswith(("/remote/", "/hosts", "/projects/"))):
             self.handle_remote_get(path, qs)
             return
@@ -18138,6 +18337,32 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.handle_pr_watches("POST", path, body=body)
             return
+        if path.startswith("/workflows/webhook/"):
+            self.handle_workflow_webhook_request(path)
+            return
+        if path == "/workflows" or path.startswith("/workflows/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_workflows(
+                "POST",
+                path,
+                body=body,
+                idempotency_key=(
+                    self.headers.get("Idempotency-Key") or "").strip(),
+            )
+            return
         if path == "/update/manual":
             if not self._require_browser_write():
                 return
@@ -18943,10 +19168,27 @@ class Handler(BaseHTTPRequestHandler):
     def do_PATCH(self):
         if not self.request_gate():
             return
-        if not self._require_browser_write():
-            return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if path == "/workflows" or path.startswith("/workflows/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_workflows("PATCH", path, body=body)
+            return
+        if not self._require_browser_write():
+            return
         try:
             body = self.read_json()
         except Exception as exc:
@@ -19087,6 +19329,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/pr-watches" or path.startswith("/pr-watches/"):
             self.handle_pr_watches("DELETE", path)
+            return
+        if path == "/workflows" or path.startswith("/workflows/"):
+            self.handle_workflows("DELETE", path)
             return
         if not self._require_browser_write():
             return
@@ -19704,6 +19949,13 @@ def main():
         except Exception as exc:
             print("PR watch autopoll failed: " +
                   pr_watch.redact_text(str(exc), 300), file=sys.stderr)
+    if WORKFLOWS:
+        try:
+            WORKFLOWS.recover_runs()
+            WORKFLOWS.start_background()
+        except Exception as exc:
+            print("Workflow background recovery failed: " +
+                  workflows.redact_text(str(exc), 300), file=sys.stderr)
     previous_handlers = {}
 
     def request_shutdown(_signum, _frame):
@@ -19728,6 +19980,11 @@ def main():
         if PR_WATCHES:
             try:
                 PR_WATCHES.stop_autopoll()
+            except Exception:
+                pass
+        if WORKFLOWS:
+            try:
+                WORKFLOWS.stop_background()
             except Exception:
                 pass
         if TERMINALS:

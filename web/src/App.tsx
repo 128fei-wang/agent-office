@@ -71,6 +71,11 @@ const LazyRemoveRunDialog = lazy(() =>
 const LazyHealthPanel = lazy(() =>
   import('./components/health/HealthPanel').then((module) => ({ default: module.HealthPanel }))
 );
+const LazyWorkflowsPanel = lazy(() =>
+  import('./components/workflows/WorkflowsPanel').then((module) => ({
+    default: module.WorkflowsPanel
+  }))
+);
 
 function normalizeRunStatus(value: unknown): string {
   return String(value ?? '')
@@ -148,6 +153,7 @@ export default function App() {
   const [removeRunTargetId, setRemoveRunTargetId] = useState('');
   const [removeRunError, setRemoveRunError] = useState('');
   const [healthOpen, setHealthOpen] = useState(false);
+  const [workflowsOpen, setWorkflowsOpen] = useState(false);
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState('');
   const [healthReport, setHealthReport] = useState<HealthReport | null>(null);
@@ -176,6 +182,7 @@ export default function App() {
   const modalOpen =
     removeRunOpen ||
     healthOpen ||
+    workflowsOpen ||
     multiRepoOpen ||
     hasOpenPollingModal({
       newRunOpen,
@@ -407,6 +414,13 @@ export default function App() {
       run: openHealth
     },
     {
+      id: 'workflows',
+      label: '工作流',
+      keywords: ['workflow', 'durable', 'schedule', 'webhook', 'ask'],
+      group: '操作',
+      run: () => setWorkflowsOpen(true)
+    },
+    {
       id: 'workbench',
       label: '打开 Workbench',
       keywords: ['workbench', 'terminal', 'editor', 'code'],
@@ -514,6 +528,7 @@ export default function App() {
           onOpenNeedsYou={openNeedsYou}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onOpenHealth={openHealth}
+          onOpenWorkflows={() => setWorkflowsOpen(true)}
           onOpenMultiRepo={() => setMultiRepoOpen(true)}
           onRemoveRun={selectedRun ? openRemoveRun : undefined}
           needsYouCount={needsYouCount}
@@ -666,6 +681,9 @@ export default function App() {
           onRefresh={loadHealth}
           onClose={closeHealth}
         />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={workflowsOpen}>
+        <LazyWorkflowsPanel open onClose={() => setWorkflowsOpen(false)} />
       </LazyModalBoundary>
     </div>
   );

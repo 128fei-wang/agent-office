@@ -726,3 +726,162 @@ export interface ReleaseResult {
   removed?: string[];
   remaining?: string[];
 }
+
+export interface WorkflowStep {
+  id?: string;
+  type: 'agent' | 'code' | 'ask' | string;
+  name?: string;
+  prompt?: string;
+  command?: string;
+  providerId?: string;
+  argv?: string[];
+  cwd?: string;
+  question?: string;
+  options?: string[];
+  requiredReason?: boolean;
+  timeoutSeconds?: number;
+  maxRetries?: number;
+  maxOutputBytes?: number;
+  [key: string]: unknown;
+}
+
+export interface WorkflowDefinition {
+  id: string;
+  name: string;
+  description?: string;
+  workspace?: string;
+  maxConcurrency?: number;
+  timeoutSeconds?: number;
+  everySeconds?: number | null;
+  scheduleNextAt?: string;
+  webhookEnabled?: boolean;
+  webhookConfigured?: boolean;
+  steps: WorkflowStep[];
+  createdAt?: string;
+  updatedAt?: string;
+  [key: string]: unknown;
+}
+
+export interface WorkflowStepState {
+  stepId: string;
+  type: string;
+  name?: string;
+  status: string;
+  attempts: number;
+  startedAt?: string;
+  endedAt?: string;
+  exitCode?: number | null;
+  outputTruncated?: boolean;
+  recoveryCount?: number;
+  output?: string;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface WorkflowRun {
+  id: string;
+  workflowId: string;
+  workflowName?: string;
+  status: string;
+  trigger?: {
+    type?: string;
+    at?: string;
+    scheduledFor?: string;
+    [key: string]: unknown;
+  };
+  payload?: Record<string, unknown>;
+  currentStepIndex?: number;
+  currentStepId?: string;
+  cancelRequested?: boolean;
+  error?: string;
+  createdAt?: string;
+  startedAt?: string;
+  updatedAt?: string;
+  finishedAt?: string;
+  lastCheckpointAt?: string;
+  stepStates?: WorkflowStepState[];
+  [key: string]: unknown;
+}
+
+export interface WorkflowAsk {
+  id: string;
+  runId: string;
+  workflowId: string;
+  workflowName?: string;
+  stepId: string;
+  question: string;
+  options?: string[];
+  requiredReason?: boolean;
+  status: string;
+  answer?: string;
+  reason?: string;
+  createdAt?: string;
+  resolvedAt?: string;
+  expiredAt?: string;
+  [key: string]: unknown;
+}
+
+export interface WorkflowDefinitionsResponse {
+  workflows: WorkflowDefinition[];
+}
+
+export interface WorkflowDefinitionResponse {
+  workflow: WorkflowDefinition;
+}
+
+export interface CreateWorkflowBody {
+  name: string;
+  description?: string;
+  workspace?: string;
+  maxConcurrency?: number;
+  timeoutSeconds?: number;
+  everySeconds?: number | null;
+  steps: WorkflowStep[];
+}
+
+export interface UpdateWorkflowBody {
+  name?: string;
+  description?: string;
+  workspace?: string;
+  maxConcurrency?: number;
+  timeoutSeconds?: number;
+  everySeconds?: number | null;
+  steps?: WorkflowStep[];
+}
+
+export interface StartWorkflowBody {
+  idempotencyKey?: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface StartWorkflowResponse {
+  run: WorkflowRun;
+  existing?: boolean;
+}
+
+export interface WorkflowRunResponse {
+  run: WorkflowRun;
+}
+
+export interface WorkflowRunsResponse {
+  runs: WorkflowRun[];
+}
+
+export interface WorkflowAsksResponse {
+  asks: WorkflowAsk[];
+}
+
+export interface ResolveWorkflowAskBody {
+  answer: string;
+  reason?: string;
+}
+
+export interface ResolveWorkflowAskResponse {
+  ask: WorkflowAsk;
+  run: WorkflowRun;
+}
+
+export interface DeleteWorkflowResponse {
+  ok: boolean;
+  removed?: boolean;
+}

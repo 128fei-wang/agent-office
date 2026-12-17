@@ -4,11 +4,13 @@ import type {
   CommitEntry,
   CommitResult,
   CommitTaskFolderBody,
+  CreateWorkflowBody,
   CreateMultiRepoProjectBody,
   CreateMultiRepoTaskFolderBody,
   CreatePrWatchBody,
   CreateCheckpointResponse,
   CreateTaskFolderResult,
+  DeleteWorkflowResponse,
   DeleteMultiRepoProjectResponse,
   DeleteCheckpointResponse,
   DiffResponse,
@@ -33,6 +35,8 @@ import type {
   RemoteDevice,
   RemoteHost,
   RemoveRunResult,
+  ResolveWorkflowAskBody,
+  ResolveWorkflowAskResponse,
   RestoreCheckpointResponse,
   ReviewComment,
   RunSummary,
@@ -41,6 +45,14 @@ import type {
   TaskFolderDetail,
   TaskFolderListResponse,
   Transcript,
+  StartWorkflowBody,
+  StartWorkflowResponse,
+  UpdateWorkflowBody,
+  WorkflowAsksResponse,
+  WorkflowDefinitionResponse,
+  WorkflowDefinitionsResponse,
+  WorkflowRunResponse,
+  WorkflowRunsResponse,
   Workspace
 } from './types';
 
@@ -470,5 +482,58 @@ export const api = {
       method: 'POST',
       body,
       timeoutMs: 120000
-    })
+    }),
+  listWorkflows: () => request<WorkflowDefinitionsResponse>('/workflows', { timeoutMs: 15000 }),
+  createWorkflow: (body: CreateWorkflowBody) =>
+    request<WorkflowDefinitionResponse>('/workflows', {
+      method: 'POST',
+      body,
+      timeoutMs: 15000
+    }),
+  updateWorkflow: (id: string, body: UpdateWorkflowBody) =>
+    request<WorkflowDefinitionResponse>(`/workflows/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body,
+      timeoutMs: 15000
+    }),
+  deleteWorkflow: (id: string) =>
+    request<DeleteWorkflowResponse>(`/workflows/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      timeoutMs: 15000
+    }),
+  startWorkflow: (id: string, body: StartWorkflowBody = {}) =>
+    request<StartWorkflowResponse>(`/workflows/${encodeURIComponent(id)}/start`, {
+      method: 'POST',
+      body,
+      timeoutMs: 15000
+    }),
+  listWorkflowRuns: (params: { workflowId?: string; limit?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (params.workflowId) query.set('workflowId', params.workflowId);
+    if (params.limit) query.set('limit', String(params.limit));
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<WorkflowRunsResponse>(`/workflows/runs${suffix}`, {
+      timeoutMs: 15000
+    });
+  },
+  getWorkflowRun: (runId: string) =>
+    request<WorkflowRunResponse>(`/workflows/runs/${encodeURIComponent(runId)}`, {
+      timeoutMs: 15000
+    }),
+  cancelWorkflowRun: (runId: string) =>
+    request<WorkflowRunResponse>(`/workflows/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 15000
+    }),
+  listWorkflowAsks: () => request<WorkflowAsksResponse>('/workflows/asks', { timeoutMs: 15000 }),
+  resolveWorkflowAsk: (runId: string, stepId: string, body: ResolveWorkflowAskBody) =>
+    request<ResolveWorkflowAskResponse>(
+      `/workflows/runs/${encodeURIComponent(runId)}/ask/${encodeURIComponent(stepId)}/resolve`,
+      {
+        method: 'POST',
+        body,
+        timeoutMs: 15000
+      }
+    )
 };
