@@ -35,6 +35,34 @@
   font-weight: 600;
 }
 
+.ao-inspector__title-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--ao-space-1);
+  min-width: 0;
+}
+
+.ao-inspector__workbench {
+  min-height: 24px;
+  padding: 0 var(--ao-space-2);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface-raised);
+  color: var(--ao-accent);
+  font-size: var(--ao-text-xs);
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.ao-inspector__workbench:hover {
+  background: var(--ao-accent-soft);
+}
+
+.ao-inspector__workbench:focus-visible {
+  outline: none;
+  box-shadow: var(--ao-focus-ring);
+}
+
 .ao-inspector .ao-badge {
   display: inline-flex;
   align-items: center;

@@ -4,23 +4,34 @@ import type {
   CommitEntry,
   CommitResult,
   CommitTaskFolderBody,
+  CreateWorkflowBody,
+  CreateMultiRepoPrRollupBody,
+  CreateMultiRepoPrRollupResult,
+  CreateGitHubIssueRunBody,
+  CreateGitHubIssueRunResponse,
   CreateMultiRepoProjectBody,
   CreateMultiRepoTaskFolderBody,
   CreatePrWatchBody,
   CreateCheckpointResponse,
   CreateTaskFolderResult,
+  DeleteWorkflowResponse,
   DeleteMultiRepoProjectResponse,
   DeleteCheckpointResponse,
   DiffResponse,
   FilePreview,
   FileTree,
   Gate,
+  GitHubIssueLinksResponse,
+  GitHubIssueResponse,
+  GitHubIssuesResponse,
   GoalResponse,
   HistoryResponse,
   MailboxResponse,
   MessagePriority,
+  ListGitHubIssuesParams,
   MultiRepoProjectResponse,
   MultiRepoProjectsResponse,
+  MultiRepoPrRollupResponse,
   ProviderInfo,
   PrWatchCheckResult,
   PrWatchCreateResponse,
@@ -33,6 +44,8 @@ import type {
   RemoteDevice,
   RemoteHost,
   RemoveRunResult,
+  ResolveWorkflowAskBody,
+  ResolveWorkflowAskResponse,
   RestoreCheckpointResponse,
   ReviewComment,
   RunSummary,
@@ -40,7 +53,20 @@ import type {
   SetRunGoalPayload,
   TaskFolderDetail,
   TaskFolderListResponse,
+  TerminalListResult,
+  TerminalReadResult,
+  TerminalResizeResult,
+  TerminalStartResult,
+  TerminalStopResult,
   Transcript,
+  StartWorkflowBody,
+  StartWorkflowResponse,
+  UpdateWorkflowBody,
+  WorkflowAsksResponse,
+  WorkflowDefinitionResponse,
+  WorkflowDefinitionsResponse,
+  WorkflowRunResponse,
+  WorkflowRunsResponse,
   Workspace
 } from './types';
 
@@ -201,6 +227,63 @@ export const api = {
     request<{ file: FilePreview }>(
       `/code/runs/${encodeURIComponent(codeRunId)}/file?path=${encodeURIComponent(path)}`
     ),
+  writeRunFile: (codeRunId: string, path: string, content: string) =>
+    request<{ file: FilePreview }>(
+      `/code/runs/${encodeURIComponent(codeRunId)}/file?path=${encodeURIComponent(path)}`,
+      {
+        method: 'POST',
+        body: { content },
+        timeoutMs: 20000
+      }
+    ),
+  listRunTerminals: (codeRunId: string) =>
+    request<TerminalListResult>(`/code/runs/${encodeURIComponent(codeRunId)}/terminal`, {
+      method: 'POST',
+      body: { op: 'list' }
+    }),
+  startRunTerminal: (
+    codeRunId: string,
+    params: { cols?: number; rows?: number; terminalId?: string } = {}
+  ) =>
+    request<TerminalStartResult>(`/code/runs/${encodeURIComponent(codeRunId)}/terminal`, {
+      method: 'POST',
+      body: { op: 'start', ...params }
+    }),
+  attachRunTerminal: (codeRunId: string, terminalId: string) =>
+    request<TerminalStartResult>(`/code/runs/${encodeURIComponent(codeRunId)}/terminal`, {
+      method: 'POST',
+      body: { op: 'attach', terminalId }
+    }),
+  readRunTerminal: (
+    codeRunId: string,
+    params: { cursor?: number; wait?: number; terminalId?: string } = {}
+  ) => {
+    const query = new URLSearchParams();
+    query.set('cursor', String(params.cursor ?? 0));
+    query.set('wait', String(params.wait ?? 10));
+    if (params.terminalId) query.set('terminalId', params.terminalId);
+    const waitSeconds = Math.max(0, Math.min(20, Number(params.wait ?? 10) || 0));
+    return request<TerminalReadResult>(
+      `/code/runs/${encodeURIComponent(codeRunId)}/terminal?${query.toString()}`,
+      { timeoutMs: Math.max(8000, (waitSeconds + 6) * 1000) }
+    );
+  },
+  sendRunTerminalInput: (codeRunId: string, terminalId: string, data: string) =>
+    request<{ ok?: boolean }>(`/code/runs/${encodeURIComponent(codeRunId)}/terminal`, {
+      method: 'POST',
+      body: { op: 'input', terminalId, data }
+    }),
+  resizeRunTerminal: (codeRunId: string, terminalId: string, cols: number, rows: number) =>
+    request<TerminalResizeResult>(`/code/runs/${encodeURIComponent(codeRunId)}/terminal`, {
+      method: 'POST',
+      body: { op: 'resize', terminalId, cols, rows }
+    }),
+  stopRunTerminal: (codeRunId: string, terminalId?: string, graceSeconds = 2) =>
+    request<TerminalStopResult>(`/code/runs/${encodeURIComponent(codeRunId)}/terminal`, {
+      method: 'POST',
+      body: { op: 'stop', terminalId: terminalId || '', graceSeconds },
+      timeoutMs: 30000
+    }),
   getRunDiff: (
     codeRunId: string,
     params: { scope?: string; commit?: string; ignoreWhitespace?: boolean } = {}
@@ -422,6 +505,34 @@ export const api = {
     request<{ ok?: boolean; report?: unknown; [key: string]: unknown }>('/data/health', {
       timeoutMs: 45000
     }),
+  listGitHubIssues: (params: ListGitHubIssuesParams) => {
+    const query = new URLSearchParams();
+    query.set('repo', params.repo);
+    if (params.state) query.set('state', params.state);
+    if (params.label) query.set('label', params.label);
+    if (params.limit) query.set('limit', String(params.limit));
+    if (params.q) query.set('q', params.q);
+    if (params.page) query.set('page', String(params.page));
+    return request<GitHubIssuesResponse>(`/integrations/github/issues?${query.toString()}`, {
+      timeoutMs: 20000
+    });
+  },
+  getGitHubIssue: (repo: string, number: number) =>
+    request<GitHubIssueResponse>(
+      `/integrations/github/issues/${encodeURIComponent(
+        String(number)
+      )}?repo=${encodeURIComponent(repo)}`,
+      { timeoutMs: 20000 }
+    ),
+  createGitHubIssueRun: (number: number, body: CreateGitHubIssueRunBody) =>
+    request<CreateGitHubIssueRunResponse>(
+      `/integrations/github/issues/${encodeURIComponent(String(number))}/run`,
+      { method: 'POST', body, timeoutMs: 30000 }
+    ),
+  listGitHubIssueLinks: () =>
+    request<GitHubIssueLinksResponse>('/integrations/github/links', {
+      timeoutMs: 15000
+    }),
   scanMultiRepo: (root: string) =>
     request<ScanResult>('/multi-repo/scan', {
       method: 'POST',
@@ -470,5 +581,68 @@ export const api = {
       method: 'POST',
       body,
       timeoutMs: 120000
-    })
+    }),
+  listWorkflows: () => request<WorkflowDefinitionsResponse>('/workflows', { timeoutMs: 15000 }),
+  createWorkflow: (body: CreateWorkflowBody) =>
+    request<WorkflowDefinitionResponse>('/workflows', {
+      method: 'POST',
+      body,
+      timeoutMs: 15000
+    }),
+  updateWorkflow: (id: string, body: UpdateWorkflowBody) =>
+    request<WorkflowDefinitionResponse>(`/workflows/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body,
+      timeoutMs: 15000
+    }),
+  deleteWorkflow: (id: string) =>
+    request<DeleteWorkflowResponse>(`/workflows/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      timeoutMs: 15000
+    }),
+  startWorkflow: (id: string, body: StartWorkflowBody = {}) =>
+    request<StartWorkflowResponse>(`/workflows/${encodeURIComponent(id)}/start`, {
+      method: 'POST',
+      body,
+      timeoutMs: 15000
+    }),
+  listWorkflowRuns: (params: { workflowId?: string; limit?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (params.workflowId) query.set('workflowId', params.workflowId);
+    if (params.limit) query.set('limit', String(params.limit));
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<WorkflowRunsResponse>(`/workflows/runs${suffix}`, {
+      timeoutMs: 15000
+    });
+  },
+  getWorkflowRun: (runId: string) =>
+    request<WorkflowRunResponse>(`/workflows/runs/${encodeURIComponent(runId)}`, {
+      timeoutMs: 15000
+    }),
+  cancelWorkflowRun: (runId: string) =>
+    request<WorkflowRunResponse>(`/workflows/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 15000
+    }),
+  listWorkflowAsks: () => request<WorkflowAsksResponse>('/workflows/asks', { timeoutMs: 15000 }),
+  resolveWorkflowAsk: (runId: string, stepId: string, body: ResolveWorkflowAskBody) =>
+    request<ResolveWorkflowAskResponse>(
+      `/workflows/runs/${encodeURIComponent(runId)}/ask/${encodeURIComponent(stepId)}/resolve`,
+      {
+        method: 'POST',
+        body,
+        timeoutMs: 15000
+      }
+    ),
+  getMultiRepoPrRollup: (id: string) =>
+    request<MultiRepoPrRollupResponse>(
+      `/multi-repo/task-folders/${encodeURIComponent(id)}/pr-rollup`,
+      { timeoutMs: 60000 }
+    ),
+  createMultiRepoPrRollup: (id: string, body: CreateMultiRepoPrRollupBody) =>
+    request<CreateMultiRepoPrRollupResult>(
+      `/multi-repo/task-folders/${encodeURIComponent(id)}/pr-rollup`,
+      { method: 'POST', body, timeoutMs: 180000 }
+    )
 };

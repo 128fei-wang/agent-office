@@ -646,6 +646,79 @@ describe('PrWatchPanel', () => {
     expect((globalThis as { __prWatchXss?: boolean }).__prWatchXss).toBeUndefined();
   });
 
+  it('展示 Webhook 配置、鉴权方式、复检策略与最近 webhook 摘要', async () => {
+    vi.mocked(api.listPrWatches).mockResolvedValue({
+      watches: [
+        makeWatch({
+          webhook: {
+            configured: true,
+            hasWatchSecret: true,
+            hasGlobalSecret: true,
+            endpoint: '/pr-watches/webhook/watch-1',
+            watchEndpoint: '/pr-watches/webhook/watch-1',
+            globalEndpoint: '/pr-watches/webhook',
+            authMethods: ['hmac-sha256', 'token'],
+            events: ['pull_request', 'check_run']
+          },
+          recheckPolicy: {
+            failureImmediate: true,
+            periodicSeconds: 120,
+            recoveryReset: true,
+            backoffSeconds: 5,
+            backoffMultiplier: 2,
+            maxBackoffSeconds: 300
+          },
+          nextCheckAt: '2026-12-16T04:05:00Z',
+          lastWebhookAt: '2026-12-16T04:01:00Z',
+          lastWebhookEvent: 'check_run',
+          lastWebhookAction: 'completed',
+          lastWebhookSignal: 'failure',
+          lastWebhookStatus: 'queued'
+        })
+      ]
+    });
+    renderPanel();
+
+    const webhook = await screen.findByTestId('pr-watch-webhook');
+    expect(webhook).toHaveTextContent('已配置');
+    expect(webhook).toHaveTextContent('/pr-watches/webhook/watch-1');
+    expect(screen.getByTestId('pr-watch-config')).toHaveTextContent('单 watch secret');
+    expect(screen.getByTestId('pr-watch-config')).toHaveTextContent('全局 secret');
+    expect(screen.getByTestId('pr-watch-config')).toHaveTextContent('HMAC-SHA256 / Token');
+    expect(screen.getByTestId('pr-watch-policy')).toHaveTextContent('失败立即复检');
+    expect(screen.getByTestId('pr-watch-policy')).toHaveTextContent('每 120 秒强制复检');
+    expect(screen.getByTestId('pr-watch-policy')).toHaveTextContent('恢复后重置');
+    expect(screen.getByTestId('pr-watch-policy')).toHaveTextContent('退避 5 秒 → 300 秒');
+    expect(screen.getByTestId('pr-watch-next-check')).toBeInTheDocument();
+    const lastWebhook = screen.getByTestId('pr-watch-last-webhook');
+    expect(lastWebhook).toHaveTextContent('check_run · completed');
+  });
+
+  it('未配置 Webhook 时展示仅轮询回退状态与默认复检策略', async () => {
+    vi.mocked(api.listPrWatches).mockResolvedValue({
+      watches: [
+        makeWatch({
+          webhook: {
+            configured: false,
+            hasWatchSecret: false,
+            hasGlobalSecret: false,
+            endpoint: '',
+            watchEndpoint: '/pr-watches/webhook/watch-1',
+            globalEndpoint: '/pr-watches/webhook',
+            authMethods: [],
+            events: []
+          }
+        })
+      ]
+    });
+    renderPanel();
+
+    const webhook = await screen.findByTestId('pr-watch-webhook');
+    expect(webhook).toHaveTextContent('未配置（仅轮询）');
+    expect(screen.getByTestId('pr-watch-config')).toHaveTextContent('未配置，仍可手动或周期轮询');
+    expect(screen.getByTestId('pr-watch-policy')).toHaveTextContent('按默认间隔周期复检');
+  });
+
   it('390px 结构下操作区与长文本均处于可收缩容器并保留按钮类型', async () => {
     const originalWidth = window.innerWidth;
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });

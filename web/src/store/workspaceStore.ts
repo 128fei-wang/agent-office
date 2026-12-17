@@ -569,26 +569,49 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     unreadRequestSeq += 1;
     set({ unreadCount: 0 });
     await get().refreshRuns();
-    const state = get();
-    if (state.currentBridgeRunId && state.runs.length) {
-      const stillExists = state.runs.some((row) => row.id === state.currentBridgeRunId);
-      if (!stillExists) {
-        writeStoredCurrentRunId('');
-        set({ currentBridgeRunId: '' });
-      }
+    let state = get();
+    if (
+      state.currentBridgeRunId &&
+      !state.runs.some((row) => row.id === state.currentBridgeRunId)
+    ) {
+      writeStoredCurrentRunId('');
+      set({ currentBridgeRunId: '' });
+      state = get();
+    }
+    if (state.selectedRunId && !state.runs.some((row) => row.id === state.selectedRunId)) {
+      // The ?run= URL can point at a run that was removed/archived; fall back to
+      // the first active run instead of polling a dead run forever.
+      unreadRequestSeq += 1;
+      const fallback = state.runs[0]?.id || '';
+      writeRunId(fallback);
+      set({
+        selectedRunId: fallback,
+        transcript: null,
+        unreadCount: 0,
+        error: ''
+      });
+      state = get();
     }
     if (!state.selectedRunId && state.runs.length) {
       unreadRequestSeq += 1;
       set({ selectedRunId: state.runs[0].id, unreadCount: 0 });
       writeRunId(state.runs[0].id);
+      state = get();
     }
-    if (!state.metaLoaded) {
-      if (get().selectedRunId) set({ loadingTranscript: true });
-      const [workspaces, agents, providers] = await Promise.allSettled([
-        api.listWorkspaces(),
-        api.listLocalAgents(),
-        api.listProviders()
-      ]);
+    const runId = state.selectedRunId;
+    let startedUnread = false;
+    if (runId && hasUnreadCapability(state, runId)) {
+      startedUnread = true;
+      void get().refreshUnread();
+    }
+    // Metadata probes (local agent detection etc.) can be slow; start them in
+    // parallel instead of keeping "正在读取会话…" on screen until they finish.
+    const metaPending = !state.metaLoaded
+      ? Promise.allSettled([api.listWorkspaces(), api.listLocalAgents(), api.listProviders()])
+      : null;
+    if (runId) await get().refreshTranscript(true);
+    if (metaPending) {
+      const [workspaces, agents, providers] = await metaPending;
       set({
         workspaces: workspaces.status === 'fulfilled' ? workspaces.value.workspaces || [] : [],
         agents: agents.status === 'fulfilled' ? agents.value.agents || [] : [],
@@ -596,18 +619,9 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
         metaLoaded: true
       });
     }
-    if (get().selectedRunId) {
-      const runId = get().selectedRunId;
-      let startedUnread = false;
-      if (hasUnreadCapability(get(), runId)) {
-        startedUnread = true;
-        void get().refreshUnread();
-      }
-      await get().refreshTranscript(true);
-      if (!startedUnread && hasUnreadCapability(get(), runId)) {
-        // Older/mock bridges omit unreadCount from run summaries and may not expose /mailbox.
-        void get().refreshUnread();
-      }
+    if (runId && !startedUnread && hasUnreadCapability(get(), runId)) {
+      // Older/mock bridges omit unreadCount from run summaries and may not expose /mailbox.
+      void get().refreshUnread();
     }
   },
 
@@ -622,7 +636,28 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     try {
       const data = await api.listRuns();
       if (seq !== runsRequestSeq) return;
-      set({ runs: data.runs || [], lastUpdatedAt: Date.now() });
+      const runs = data.runs || [];
+      set({ runs, lastUpdatedAt: Date.now() });
+      const state = get();
+      if (state.currentBridgeRunId && !runs.some((row) => row.id === state.currentBridgeRunId)) {
+        writeStoredCurrentRunId('');
+        set({ currentBridgeRunId: '' });
+      }
+      if (state.selectedRunId && !runs.some((row) => row.id === state.selectedRunId)) {
+        // Selected run disappeared (removed/archived elsewhere): select the next active run.
+        unreadRequestSeq += 1;
+        transcriptRequestSeq += 1;
+        const fallback = runs[0]?.id || '';
+        writeRunId(fallback);
+        set({
+          selectedRunId: fallback,
+          transcript: null,
+          loadingTranscript: false,
+          unreadCount: 0,
+          error: ''
+        });
+        if (fallback) void get().refreshTranscript(true);
+      }
     } catch (err) {
       if (seq === runsRequestSeq && !get().runs.length) set({ error: errorMessage(err) });
     } finally {
@@ -650,6 +685,13 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       set({ transcript: data, error: '', lastUpdatedAt: Date.now() });
     } catch (err) {
       if (seq !== transcriptRequestSeq || get().selectedRunId !== runId) return;
+      if (isNotFoundError(err)) {
+        // The selected run vanished behind our back; refresh the list so the
+        // store can fall back to another active run.
+        set({ transcript: null, error: '' });
+        void get().refreshRuns(true);
+        return;
+      }
       set({ error: errorMessage(err) });
     } finally {
       if (visible && transcriptVisibleLoadingSeq === seq) {

@@ -1,0 +1,832 @@
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { api } from '../../api/client';
+import type { WorkflowAsk, WorkflowDefinition, WorkflowRun } from '../../api/types';
+import { formatTime } from '../../utils/format';
+import { Modal } from '../modal/Modal';
+import {
+  answerFromWorkflowForm,
+  createWorkflowIdempotencyKey,
+  DEFAULT_WORKFLOW_STEPS_JSON,
+  formatWorkflowSchedule,
+  isTerminalWorkflowStatus,
+  mergeWorkflowRun,
+  parseWorkflowCreateForm,
+  summarizeWorkflowSteps,
+  workflowErrorText,
+  workflowStatusLabel,
+  workflowStatusTone,
+  workflowTriggerLabel,
+  type WorkflowFormValues
+} from './workflowUtils';
+import './workflows.css';
+
+export interface WorkflowsPanelProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+interface AskDraft {
+  selected: string;
+  custom: string;
+  reason: string;
+}
+
+const EMPTY_FORM: WorkflowFormValues = {
+  name: '',
+  description: '',
+  workspace: '',
+  everySeconds: '',
+  timeoutSeconds: '',
+  maxConcurrency: '1',
+  stepsJson: DEFAULT_WORKFLOW_STEPS_JSON
+};
+
+const EMPTY_ASK_DRAFT: AskDraft = {
+  selected: '',
+  custom: '',
+  reason: ''
+};
+
+function removeKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
+function runProgressText(run: WorkflowRun): string {
+  const steps = Array.isArray(run.stepStates) ? run.stepStates : [];
+  if (!steps.length) return '';
+  const done = steps.filter((step) => step.status === 'succeeded').length;
+  const failed = steps.filter((step) => step.status === 'failed').length;
+  const suffix = failed ? ` · 失败 ${failed}` : '';
+  return `${done}/${steps.length} 步已完成${suffix}`;
+}
+
+export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
+  const baseId = useId();
+  const titleId = `${baseId}-title`;
+  const descriptionId = `${baseId}-description`;
+  const formId = `${baseId}-form`;
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+
+  const [definitions, setDefinitions] = useState<WorkflowDefinition[]>([]);
+  const [runs, setRuns] = useState<WorkflowRun[]>([]);
+  const [asks, setAsks] = useState<WorkflowAsk[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [form, setForm] = useState<WorkflowFormValues>(EMPTY_FORM);
+  const [createBusy, setCreateBusy] = useState(false);
+  const [createError, setCreateError] = useState('');
+  const createBusyRef = useRef(false);
+
+  const [startingIds, setStartingIds] = useState<Record<string, boolean>>({});
+  const [startErrors, setStartErrors] = useState<Record<string, string>>({});
+  const startingIdsRef = useRef<Set<string>>(new Set());
+  const startKeysRef = useRef<Record<string, string>>({});
+
+  const [cancellingIds, setCancellingIds] = useState<Record<string, boolean>>({});
+  const [cancelErrors, setCancelErrors] = useState<Record<string, string>>({});
+  const cancellingIdsRef = useRef<Set<string>>(new Set());
+
+  const [askDrafts, setAskDrafts] = useState<Record<string, AskDraft>>({});
+  const [askBusy, setAskBusy] = useState<Record<string, boolean>>({});
+  const [askErrors, setAskErrors] = useState<Record<string, string>>({});
+  const askBusyRef = useRef<Set<string>>(new Set());
+
+  const mountedRef = useRef(true);
+  const loadInFlightRef = useRef(false);
+  const loadRequestRef = useRef(0);
+
+  function supersedePendingLoad(): void {
+    loadRequestRef.current += 1;
+    loadInFlightRef.current = false;
+    if (mountedRef.current) {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const loadAll = useCallback(async (silent = false) => {
+    if (loadInFlightRef.current) return;
+    loadInFlightRef.current = true;
+    const requestId = loadRequestRef.current + 1;
+    loadRequestRef.current = requestId;
+    if (!silent) setRefreshing(true);
+    setLoadError('');
+    try {
+      const [definitionResponse, runResponse, askResponse] = await Promise.all([
+        api.listWorkflows(),
+        api.listWorkflowRuns({ limit: 100 }),
+        api.listWorkflowAsks()
+      ]);
+      if (!mountedRef.current || !openRef.current || requestId !== loadRequestRef.current) return;
+      setDefinitions(
+        Array.isArray(definitionResponse.workflows) ? definitionResponse.workflows : []
+      );
+      setRuns(Array.isArray(runResponse.runs) ? runResponse.runs : []);
+      setAsks(Array.isArray(askResponse.asks) ? askResponse.asks : []);
+      setLoaded(true);
+    } catch (err) {
+      if (!mountedRef.current || !openRef.current || requestId !== loadRequestRef.current) return;
+      setLoadError(workflowErrorText(err));
+    } finally {
+      if (requestId === loadRequestRef.current) {
+        loadInFlightRef.current = false;
+        if (mountedRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    setLoading(true);
+    setLoaded(false);
+    setLoadError('');
+    setNotice('');
+    setCreateError('');
+    setStartErrors({});
+    setCancelErrors({});
+    setAskErrors({});
+    void loadAll(false);
+  }, [open, loadAll]);
+
+  useEffect(() => {
+    if (!open) return;
+    const timer = window.setInterval(() => {
+      void loadAll(true);
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [open, loadAll]);
+
+  function openCreateForm(): void {
+    setCreateOpen((current) => !current);
+    setCreateError('');
+    setNotice('');
+  }
+
+  function updateForm<K extends keyof WorkflowFormValues>(
+    key: K,
+    value: WorkflowFormValues[K]
+  ): void {
+    setForm((current) => ({ ...current, [key]: value }));
+    if (createError) setCreateError('');
+  }
+
+  async function handleCreate(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (createBusyRef.current) return;
+    const parsed = parseWorkflowCreateForm(form);
+    if (!parsed.ok) {
+      setCreateError(parsed.error);
+      return;
+    }
+    createBusyRef.current = true;
+    setCreateBusy(true);
+    setCreateError('');
+    setNotice('');
+    try {
+      const response = await api.createWorkflow(parsed.body);
+      if (!mountedRef.current || !openRef.current) return;
+      supersedePendingLoad();
+      setDefinitions((current) => [
+        response.workflow,
+        ...current.filter((item) => item.id !== response.workflow.id)
+      ]);
+      setForm(EMPTY_FORM);
+      setCreateOpen(false);
+      setNotice(`已创建工作流「${response.workflow.name}」`);
+    } catch (err) {
+      if (!mountedRef.current || !openRef.current) return;
+      setCreateError(workflowErrorText(err));
+    } finally {
+      createBusyRef.current = false;
+      if (mountedRef.current) setCreateBusy(false);
+    }
+  }
+
+  async function handleStart(definition: WorkflowDefinition): Promise<void> {
+    if (startingIdsRef.current.has(definition.id)) return;
+    startingIdsRef.current.add(definition.id);
+    setStartingIds((current) => ({ ...current, [definition.id]: true }));
+    setStartErrors((current) => removeKey(current, definition.id));
+    setNotice('');
+    const idempotencyKey =
+      startKeysRef.current[definition.id] || createWorkflowIdempotencyKey('ui-start');
+    startKeysRef.current[definition.id] = idempotencyKey;
+    try {
+      const response = await api.startWorkflow(definition.id, { idempotencyKey });
+      if (!mountedRef.current || !openRef.current) return;
+      supersedePendingLoad();
+      delete startKeysRef.current[definition.id];
+      setRuns((current) => mergeWorkflowRun(current, response.run));
+      setNotice(`已启动「${definition.name}」`);
+    } catch (err) {
+      if (!mountedRef.current || !openRef.current) return;
+      setStartErrors((current) => ({
+        ...current,
+        [definition.id]: workflowErrorText(err)
+      }));
+    } finally {
+      startingIdsRef.current.delete(definition.id);
+      if (mountedRef.current) {
+        setStartingIds((current) => removeKey(current, definition.id));
+      }
+    }
+  }
+
+  async function handleCancel(run: WorkflowRun): Promise<void> {
+    if (cancellingIdsRef.current.has(run.id)) return;
+    cancellingIdsRef.current.add(run.id);
+    setCancellingIds((current) => ({ ...current, [run.id]: true }));
+    setCancelErrors((current) => removeKey(current, run.id));
+    setNotice('');
+    try {
+      const response = await api.cancelWorkflowRun(run.id);
+      if (!mountedRef.current || !openRef.current) return;
+      supersedePendingLoad();
+      setRuns((current) => mergeWorkflowRun(current, response.run));
+      setNotice(`已取消运行 ${run.id}`);
+    } catch (err) {
+      if (!mountedRef.current || !openRef.current) return;
+      setCancelErrors((current) => ({
+        ...current,
+        [run.id]: workflowErrorText(err)
+      }));
+    } finally {
+      cancellingIdsRef.current.delete(run.id);
+      if (mountedRef.current) {
+        setCancellingIds((current) => removeKey(current, run.id));
+      }
+    }
+  }
+
+  function askDraft(askId: string): AskDraft {
+    return askDrafts[askId] || EMPTY_ASK_DRAFT;
+  }
+
+  function updateAskDraft<K extends keyof AskDraft>(
+    askId: string,
+    key: K,
+    value: AskDraft[K]
+  ): void {
+    setAskDrafts((current) => ({
+      ...current,
+      [askId]: {
+        ...(current[askId] || EMPTY_ASK_DRAFT),
+        [key]: value
+      }
+    }));
+    if (askErrors[askId]) {
+      setAskErrors((current) => removeKey(current, askId));
+    }
+  }
+
+  async function handleResolveAsk(ask: WorkflowAsk): Promise<void> {
+    if (askBusyRef.current.has(ask.id)) return;
+    const draft = askDraft(ask.id);
+    const answer = answerFromWorkflowForm(draft.selected, draft.custom);
+    const reason = draft.reason.trim();
+    if (!answer) {
+      setAskErrors((current) => ({ ...current, [ask.id]: '请选择选项或填写回答' }));
+      return;
+    }
+    if (ask.requiredReason && !reason) {
+      setAskErrors((current) => ({ ...current, [ask.id]: '请填写理由' }));
+      return;
+    }
+    askBusyRef.current.add(ask.id);
+    setAskBusy((current) => ({ ...current, [ask.id]: true }));
+    setAskErrors((current) => removeKey(current, ask.id));
+    setNotice('');
+    try {
+      const response = await api.resolveWorkflowAsk(ask.runId, ask.stepId, {
+        answer,
+        reason: reason || undefined
+      });
+      if (!mountedRef.current || !openRef.current) return;
+      supersedePendingLoad();
+      setAsks((current) => current.filter((item) => item.id !== ask.id));
+      setRuns((current) => mergeWorkflowRun(current, response.run));
+      setAskDrafts((current) => removeKey(current, ask.id));
+      setNotice(`已回答「${ask.workflowName || ask.workflowId}」的问题`);
+      void loadAll(true);
+    } catch (err) {
+      if (!mountedRef.current || !openRef.current) return;
+      setAskErrors((current) => ({
+        ...current,
+        [ask.id]: workflowErrorText(err)
+      }));
+    } finally {
+      askBusyRef.current.delete(ask.id);
+      if (mountedRef.current) {
+        setAskBusy((current) => removeKey(current, ask.id));
+      }
+    }
+  }
+
+  const busy = loading || refreshing;
+  const initialLoading = open && loading && !loaded;
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      labelledBy={titleId}
+      describedBy={descriptionId}
+      initialFocusRef={closeButtonRef}
+      dialogClassName="ao-workflows-dialog ao-modal--lg"
+      overlayClassName="ao-workflows-overlay"
+      ariaBusy={busy || undefined}
+      testId="workflows-panel"
+      overlayTestId="workflows-overlay"
+    >
+      <div className="ao-workflows-shell">
+        <header className="ao-workflows-header">
+          <div className="ao-workflows-heading">
+            <h2 id={titleId}>工作流</h2>
+            <p id={descriptionId}>持久运行、人工问答与触发记录</p>
+          </div>
+          <button
+            ref={closeButtonRef}
+            type="button"
+            className="ao-workflows-close"
+            aria-label="关闭工作流面板"
+            title="关闭工作流面板"
+            data-testid="workflows-close"
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </header>
+
+        <div className="ao-workflows-body">
+          <div className="ao-workflows-toolbar">
+            <div className="ao-workflows-toolbar-actions">
+              <button
+                type="button"
+                className="ao-workflows-button"
+                data-testid="workflows-refresh"
+                disabled={busy}
+                aria-busy={busy || undefined}
+                onClick={() => {
+                  void loadAll(false);
+                }}
+              >
+                {busy ? '刷新中…' : '刷新'}
+              </button>
+              <button
+                type="button"
+                className="ao-workflows-button is-primary"
+                data-testid="workflow-create-toggle"
+                aria-expanded={createOpen}
+                onClick={openCreateForm}
+              >
+                {createOpen ? '收起表单' : '新建工作流'}
+              </button>
+            </div>
+            <div className="ao-workflows-counts" aria-live="polite">
+              <span>{definitions.length} 个定义</span>
+              <span>{runs.length} 条运行</span>
+              <span>{asks.length} 个待回答</span>
+            </div>
+          </div>
+
+          {notice ? (
+            <p className="ao-workflows-notice" role="status" data-testid="workflows-notice">
+              {notice}
+            </p>
+          ) : null}
+
+          {loadError ? (
+            <div className="ao-workflows-alert" role="alert" data-testid="workflows-error">
+              <span>加载工作流失败：{loadError}</span>
+              <button
+                type="button"
+                className="ao-workflows-button"
+                disabled={busy}
+                onClick={() => {
+                  void loadAll(false);
+                }}
+              >
+                {busy ? '重试中…' : '重试'}
+              </button>
+            </div>
+          ) : null}
+
+          {initialLoading ? (
+            <div className="ao-workflows-loading" role="status" data-testid="workflows-loading">
+              <span className="ao-spinner" aria-hidden="true" />
+              正在加载工作流…
+            </div>
+          ) : null}
+
+          {createOpen ? (
+            <form
+              className="ao-workflows-create"
+              data-testid="workflow-create-form"
+              onSubmit={(event) => {
+                void handleCreate(event);
+              }}
+            >
+              <div className="ao-workflows-section-head">
+                <h3>新建工作流</h3>
+              </div>
+              <div className="ao-workflows-field">
+                <label htmlFor={`${formId}-name`}>名称</label>
+                <input
+                  id={`${formId}-name`}
+                  data-testid="workflow-create-name"
+                  type="text"
+                  value={form.name}
+                  maxLength={120}
+                  disabled={createBusy}
+                  onChange={(event) => updateForm('name', event.target.value)}
+                />
+              </div>
+              <div className="ao-workflows-field">
+                <label htmlFor={`${formId}-description`}>描述</label>
+                <textarea
+                  id={`${formId}-description`}
+                  data-testid="workflow-create-description"
+                  rows={2}
+                  value={form.description}
+                  disabled={createBusy}
+                  onChange={(event) => updateForm('description', event.target.value)}
+                />
+              </div>
+              <div className="ao-workflows-field">
+                <label htmlFor={`${formId}-workspace`}>工作区目录（可选）</label>
+                <input
+                  id={`${formId}-workspace`}
+                  data-testid="workflow-create-workspace"
+                  type="text"
+                  value={form.workspace}
+                  disabled={createBusy}
+                  onChange={(event) => updateForm('workspace', event.target.value)}
+                />
+              </div>
+              <div className="ao-workflows-form-grid">
+                <div className="ao-workflows-field">
+                  <label htmlFor={`${formId}-every`}>定时间隔（秒）</label>
+                  <input
+                    id={`${formId}-every`}
+                    data-testid="workflow-create-every"
+                    type="text"
+                    inputMode="numeric"
+                    value={form.everySeconds}
+                    disabled={createBusy}
+                    onChange={(event) => updateForm('everySeconds', event.target.value)}
+                  />
+                </div>
+                <div className="ao-workflows-field">
+                  <label htmlFor={`${formId}-timeout`}>运行超时（秒）</label>
+                  <input
+                    id={`${formId}-timeout`}
+                    data-testid="workflow-create-timeout"
+                    type="text"
+                    inputMode="numeric"
+                    value={form.timeoutSeconds}
+                    disabled={createBusy}
+                    onChange={(event) => updateForm('timeoutSeconds', event.target.value)}
+                  />
+                </div>
+                <div className="ao-workflows-field">
+                  <label htmlFor={`${formId}-concurrency`}>工作流并发</label>
+                  <input
+                    id={`${formId}-concurrency`}
+                    data-testid="workflow-create-concurrency"
+                    type="text"
+                    inputMode="numeric"
+                    value={form.maxConcurrency}
+                    disabled={createBusy}
+                    onChange={(event) => updateForm('maxConcurrency', event.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="ao-workflows-field">
+                <label htmlFor={`${formId}-steps`}>步骤 JSON</label>
+                <textarea
+                  id={`${formId}-steps`}
+                  data-testid="workflow-create-steps"
+                  className="ao-workflows-json"
+                  rows={11}
+                  spellCheck={false}
+                  value={form.stepsJson}
+                  disabled={createBusy}
+                  onChange={(event) => updateForm('stepsJson', event.target.value)}
+                />
+              </div>
+              {createError ? (
+                <p
+                  className="ao-workflows-field-error"
+                  role="alert"
+                  data-testid="workflow-create-error"
+                >
+                  {createError}
+                </p>
+              ) : null}
+              <div className="ao-workflows-form-actions">
+                <button
+                  type="button"
+                  className="ao-workflows-button"
+                  disabled={createBusy}
+                  onClick={() => {
+                    setForm(EMPTY_FORM);
+                    setCreateError('');
+                  }}
+                >
+                  重置
+                </button>
+                <button
+                  type="submit"
+                  className="ao-workflows-button is-primary"
+                  data-testid="workflow-create-submit"
+                  disabled={createBusy}
+                  aria-busy={createBusy || undefined}
+                >
+                  {createBusy ? '创建中…' : createError ? '重试创建' : '创建工作流'}
+                </button>
+              </div>
+            </form>
+          ) : null}
+
+          {!initialLoading && loaded ? (
+            <div className="ao-workflows-layout">
+              <div className="ao-workflows-column">
+                <section className="ao-workflows-section" aria-labelledby={`${baseId}-defs`}>
+                  <div className="ao-workflows-section-head">
+                    <h3 id={`${baseId}-defs`}>工作流定义</h3>
+                  </div>
+                  {definitions.length ? (
+                    <div className="ao-workflows-list">
+                      {definitions.map((definition) => {
+                        const starting = Boolean(startingIds[definition.id]);
+                        const startError = startErrors[definition.id] || '';
+                        return (
+                          <article
+                            key={definition.id}
+                            className="ao-workflows-item"
+                            data-testid={`workflow-definition-${definition.id}`}
+                          >
+                            <div className="ao-workflows-item-head">
+                              <div className="ao-workflows-item-title">
+                                <strong>{definition.name}</strong>
+                                <code>{definition.id}</code>
+                              </div>
+                              <button
+                                type="button"
+                                className="ao-workflows-button is-primary"
+                                data-testid={`start-workflow-${definition.id}`}
+                                aria-label={`启动工作流 ${definition.name}`}
+                                disabled={starting}
+                                aria-busy={starting || undefined}
+                                onClick={() => {
+                                  void handleStart(definition);
+                                }}
+                              >
+                                {starting ? '启动中…' : startError ? '重试启动' : '启动'}
+                              </button>
+                            </div>
+                            {definition.description ? (
+                              <p className="ao-workflows-description">{definition.description}</p>
+                            ) : null}
+                            <div className="ao-workflows-meta">
+                              <span>{formatWorkflowSchedule(definition.everySeconds)}</span>
+                              <span>并发 {definition.maxConcurrency || 1}</span>
+                              <span>
+                                {definition.webhookConfigured === false
+                                  ? 'Webhook 未配置'
+                                  : 'Webhook 已配置'}
+                              </span>
+                            </div>
+                            <p className="ao-workflows-steps">
+                              {summarizeWorkflowSteps(definition.steps)}
+                            </p>
+                            {startError ? (
+                              <p
+                                className="ao-workflows-field-error"
+                                role="alert"
+                                data-testid={`workflow-start-error-${definition.id}`}
+                              >
+                                {startError}
+                              </p>
+                            ) : null}
+                          </article>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="ao-workflows-empty" data-testid="workflows-empty">
+                      暂无工作流定义
+                    </p>
+                  )}
+                </section>
+
+                <section className="ao-workflows-section" aria-labelledby={`${baseId}-runs`}>
+                  <div className="ao-workflows-section-head">
+                    <h3 id={`${baseId}-runs`}>运行</h3>
+                  </div>
+                  {runs.length ? (
+                    <div className="ao-workflows-list">
+                      {runs.map((run) => {
+                        const tone = workflowStatusTone(run.status);
+                        const active = !isTerminalWorkflowStatus(run.status);
+                        const cancelling = Boolean(cancellingIds[run.id]);
+                        const cancelError = cancelErrors[run.id] || '';
+                        return (
+                          <article
+                            key={run.id}
+                            className="ao-workflows-item"
+                            data-testid={`workflow-run-${run.id}`}
+                            data-status={run.status}
+                          >
+                            <div className="ao-workflows-item-head">
+                              <div className="ao-workflows-item-title">
+                                <strong>{run.workflowName || run.workflowId}</strong>
+                                <code>{run.id}</code>
+                              </div>
+                              <span className={`ao-workflows-badge is-${tone}`}>
+                                {workflowStatusLabel(run.status)}
+                              </span>
+                            </div>
+                            <div className="ao-workflows-meta">
+                              <span>{workflowTriggerLabel(run.trigger)}</span>
+                              {run.createdAt ? (
+                                <time dateTime={run.createdAt}>{formatTime(run.createdAt)}</time>
+                              ) : null}
+                              {runProgressText(run) ? <span>{runProgressText(run)}</span> : null}
+                            </div>
+                            {run.currentStepId ? (
+                              <p className="ao-workflows-steps">
+                                当前步骤：<code>{run.currentStepId}</code>
+                              </p>
+                            ) : null}
+                            {run.error ? (
+                              <p className="ao-workflows-field-error">{run.error}</p>
+                            ) : null}
+                            {active ? (
+                              <div className="ao-workflows-item-actions">
+                                <button
+                                  type="button"
+                                  className="ao-workflows-button is-danger"
+                                  data-testid={`cancel-workflow-run-${run.id}`}
+                                  aria-label={`取消运行 ${run.id}`}
+                                  disabled={cancelling}
+                                  aria-busy={cancelling || undefined}
+                                  onClick={() => {
+                                    void handleCancel(run);
+                                  }}
+                                >
+                                  {cancelling ? '取消中…' : cancelError ? '重试取消' : '取消'}
+                                </button>
+                              </div>
+                            ) : null}
+                            {cancelError ? (
+                              <p
+                                className="ao-workflows-field-error"
+                                role="alert"
+                                data-testid={`workflow-cancel-error-${run.id}`}
+                              >
+                                {cancelError}
+                              </p>
+                            ) : null}
+                          </article>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="ao-workflows-empty">暂无运行记录</p>
+                  )}
+                </section>
+              </div>
+
+              <section className="ao-workflows-section" aria-labelledby={`${baseId}-asks`}>
+                <div className="ao-workflows-section-head">
+                  <h3 id={`${baseId}-asks`}>待处理问题</h3>
+                </div>
+                {asks.length ? (
+                  <div className="ao-workflows-list">
+                    {asks.map((ask) => {
+                      const draft = askDraft(ask.id);
+                      const busyAsk = Boolean(askBusy[ask.id]);
+                      const error = askErrors[ask.id] || '';
+                      const options = Array.isArray(ask.options) ? ask.options : [];
+                      return (
+                        <article
+                          key={ask.id}
+                          className="ao-workflows-ask"
+                          data-testid={`workflow-ask-${ask.id}`}
+                        >
+                          <div className="ao-workflows-item-head">
+                            <div className="ao-workflows-item-title">
+                              <strong>{ask.workflowName || ask.workflowId}</strong>
+                              <code>{ask.runId}</code>
+                            </div>
+                            <span className="ao-workflows-badge is-warn">等待回答</span>
+                          </div>
+                          <p className="ao-workflows-question">{ask.question}</p>
+                          {options.length ? (
+                            <div className="ao-workflows-field">
+                              <label htmlFor={`${baseId}-option-${ask.id}`}>选项</label>
+                              <select
+                                id={`${baseId}-option-${ask.id}`}
+                                data-testid={`workflow-ask-option-${ask.id}`}
+                                value={draft.selected}
+                                disabled={busyAsk}
+                                onChange={(event) =>
+                                  updateAskDraft(ask.id, 'selected', event.target.value)
+                                }
+                              >
+                                <option value="">请选择</option>
+                                {options.map((option) => (
+                                  <option key={option} value={option}>
+                                    {option}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          ) : null}
+                          <div className="ao-workflows-field">
+                            <label htmlFor={`${baseId}-custom-${ask.id}`}>自定义回答</label>
+                            <input
+                              id={`${baseId}-custom-${ask.id}`}
+                              data-testid={`workflow-ask-custom-${ask.id}`}
+                              type="text"
+                              value={draft.custom}
+                              disabled={busyAsk}
+                              onChange={(event) =>
+                                updateAskDraft(ask.id, 'custom', event.target.value)
+                              }
+                            />
+                          </div>
+                          <div className="ao-workflows-field">
+                            <label htmlFor={`${baseId}-reason-${ask.id}`}>
+                              {ask.requiredReason ? '理由（必填）' : '理由（可选）'}
+                            </label>
+                            <textarea
+                              id={`${baseId}-reason-${ask.id}`}
+                              data-testid={`workflow-ask-reason-${ask.id}`}
+                              rows={2}
+                              value={draft.reason}
+                              disabled={busyAsk}
+                              onChange={(event) =>
+                                updateAskDraft(ask.id, 'reason', event.target.value)
+                              }
+                            />
+                          </div>
+                          {error ? (
+                            <p
+                              className="ao-workflows-field-error"
+                              role="alert"
+                              data-testid={`workflow-ask-error-${ask.id}`}
+                            >
+                              {error}
+                            </p>
+                          ) : null}
+                          <div className="ao-workflows-form-actions">
+                            <button
+                              type="button"
+                              className="ao-workflows-button is-primary"
+                              data-testid={`workflow-ask-submit-${ask.id}`}
+                              disabled={busyAsk}
+                              aria-busy={busyAsk || undefined}
+                              onClick={() => {
+                                void handleResolveAsk(ask);
+                              }}
+                            >
+                              {busyAsk ? '提交中…' : error ? '重试提交' : '提交回答'}
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="ao-workflows-empty">暂无待处理问题</p>
+                )}
+              </section>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </Modal>
+  );
+}

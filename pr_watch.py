@@ -9,8 +9,10 @@ from __future__ import annotations
 import copy
 import datetime
 import hashlib
+import hmac
 import json
 import os
+import queue
 import re
 import secrets
 import shutil
@@ -25,6 +27,8 @@ from urllib.parse import urlsplit
 
 STATE_VERSION = 1
 STATE_FILENAME = "pr-watches.json"
+WEBHOOK_SECRETS_FILENAME = "pr-watch-webhook-secrets.json"
+WEBHOOK_SECRET_FILENAME = "pr-watch-webhook.secret"
 HISTORY_LIMIT = 20
 ERROR_TEXT_LIMIT = 300
 MAX_PR_URL_LENGTH = 500
@@ -33,11 +37,25 @@ MAX_CHECK_NAME_LENGTH = 120
 MAX_FAILING_CHECKS = 40
 MAX_GH_STDOUT_BYTES = 2 * 1024 * 1024
 MAX_GH_STDERR_BYTES = 16 * 1024
+MAX_WEBHOOK_BODY_BYTES = 256 * 1024
+MAX_WEBHOOK_SECRET_LENGTH = 256
+MIN_WEBHOOK_SECRET_LENGTH = 16
 GH_TIMEOUT_SECONDS = 30
 DEFAULT_POLL_INTERVAL = 120.0
 MIN_POLL_INTERVAL = 1.0
 MAX_POLL_INTERVAL = 3600.0
+DEFAULT_BACKOFF_SECONDS = 5.0
+MIN_BACKOFF_SECONDS = 1.0
+MAX_BACKOFF_SECONDS = 3600.0
+DEFAULT_MAX_BACKOFF_SECONDS = 300.0
+DEFAULT_BACKOFF_MULTIPLIER = 2.0
+MAX_BACKOFF_MULTIPLIER = 10.0
 AUTOPOLL_DISABLED_VALUES = {"0", "false", "off"}
+WEBHOOK_EVENTS = (
+    "pull_request", "check_run", "check_suite", "issue_comment",
+    "pull_request_review", "pull_request_review_comment", "status",
+    "workflow_run",
+)
 
 WATCH_ID_RE = re.compile(r"^pw-[0-9a-f]{6,64}$")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$")
@@ -48,6 +66,9 @@ PR_URL_HOST_RE = re.compile(
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 HTML_TAG_RE = re.compile(r"<[^>]*>")
 WHITESPACE_RE = re.compile(r"\s+")
+SAFE_EVENT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+REPO_FULL_NAME_RE = re.compile(
+    r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 _URL_CREDENTIAL_RE = re.compile(r"(https?://)([^/\s:@]+):([^/\s@]+)@")
 _BEARER_RE = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+")
@@ -100,6 +121,147 @@ def utc_now():
     return datetime.datetime.now(
         datetime.timezone.utc).replace(microsecond=0).isoformat().replace(
             "+00:00", "Z")
+
+
+def _iso_from_timestamp(value):
+    try:
+        stamp = float(value)
+    except (TypeError, ValueError):
+        stamp = time.time()
+    return datetime.datetime.fromtimestamp(
+        stamp, tz=datetime.timezone.utc).replace(
+            microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _parse_iso_timestamp(value):
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.timestamp()
+
+
+def _env_bool(name, default):
+    raw = str(os.environ.get(name) or "").strip().lower()
+    if not raw:
+        return bool(default)
+    return raw not in AUTOPOLL_DISABLED_VALUES
+
+
+def _env_float(name, default, minimum, maximum):
+    raw = str(os.environ.get(name) or "").strip()
+    if not raw:
+        return float(default)
+    try:
+        value = float(raw)
+    except ValueError:
+        return float(default)
+    return max(float(minimum), min(float(maximum), value))
+
+
+def _stored_policy(raw):
+    policy = {
+        "failureImmediate": True,
+        "periodicSeconds": DEFAULT_POLL_INTERVAL,
+        "recoveryReset": True,
+        "backoffSeconds": DEFAULT_BACKOFF_SECONDS,
+        "backoffMultiplier": DEFAULT_BACKOFF_MULTIPLIER,
+        "maxBackoffSeconds": DEFAULT_MAX_BACKOFF_SECONDS,
+    }
+    if not isinstance(raw, dict):
+        return policy
+    for key in ("failureImmediate", "recoveryReset"):
+        if isinstance(raw.get(key), bool):
+            policy[key] = raw[key]
+    numeric = (
+        ("periodicSeconds", 0.0, MAX_POLL_INTERVAL),
+        ("backoffSeconds", MIN_BACKOFF_SECONDS, MAX_BACKOFF_SECONDS),
+        ("backoffMultiplier", 1.0, MAX_BACKOFF_MULTIPLIER),
+        ("maxBackoffSeconds", MIN_BACKOFF_SECONDS, MAX_BACKOFF_SECONDS),
+    )
+    for key, minimum, maximum in numeric:
+        value = raw.get(key)
+        if isinstance(value, bool) or value is None:
+            continue
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            continue
+        if parsed == parsed:
+            policy[key] = max(minimum, min(maximum, parsed))
+    if policy["maxBackoffSeconds"] < policy["backoffSeconds"]:
+        policy["maxBackoffSeconds"] = policy["backoffSeconds"]
+    return policy
+
+
+def _validate_policy_update(raw, fallback, require_one=True):
+    if raw is None:
+        return dict(fallback)
+    if not isinstance(raw, dict):
+        raise PrWatchError(
+            "recheckPolicy must be an object", "bad_recheck_policy", 400)
+    policy = _stored_policy(fallback)
+    recognized = False
+    for key in ("failureImmediate", "recoveryReset"):
+        if key in raw:
+            recognized = True
+            if not isinstance(raw.get(key), bool):
+                raise PrWatchError(
+                    key + " must be a boolean",
+                    "bad_recheck_policy", 400)
+            policy[key] = raw[key]
+    numeric = (
+        ("periodicSeconds", 0.0, MAX_POLL_INTERVAL),
+        ("backoffSeconds", MIN_BACKOFF_SECONDS, MAX_BACKOFF_SECONDS),
+        ("backoffMultiplier", 1.0, MAX_BACKOFF_MULTIPLIER),
+        ("maxBackoffSeconds", MIN_BACKOFF_SECONDS, MAX_BACKOFF_SECONDS),
+    )
+    for key, minimum, maximum in numeric:
+        if key not in raw:
+            continue
+        recognized = True
+        value = raw.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise PrWatchError(
+                key + " must be a number", "bad_recheck_policy", 400)
+        parsed = float(value)
+        if parsed != parsed or parsed < minimum or parsed > maximum:
+            raise PrWatchError(
+                "%s must be between %s and %s" % (key, minimum, maximum),
+                "bad_recheck_policy", 400)
+        policy[key] = parsed
+    if policy["maxBackoffSeconds"] < policy["backoffSeconds"]:
+        raise PrWatchError(
+            "maxBackoffSeconds must be at least backoffSeconds",
+            "bad_recheck_policy", 400)
+    if require_one and not recognized:
+        raise PrWatchError(
+            "recheckPolicy must include at least one setting",
+            "bad_recheck_policy", 400)
+    return policy
+
+
+def _safe_event_word(value, limit=80):
+    text = str(value or "").strip().lower()
+    if not text or not SAFE_EVENT_RE.fullmatch(text):
+        return ""
+    return text[:limit]
+
+
+def _valid_webhook_secret(value):
+    if not isinstance(value, str):
+        return ""
+    secret = value.strip()
+    if (len(secret) < MIN_WEBHOOK_SECRET_LENGTH or
+            len(secret) > MAX_WEBHOOK_SECRET_LENGTH or
+            CONTROL_RE.search(secret)):
+        return ""
+    return secret
 
 
 def _replacement(match):
@@ -238,7 +400,8 @@ def _empty_action_info():
     }
 
 
-def _new_watch(watch_id, run_id, code_run_id, pr_url, branch, now):
+def _new_watch(watch_id, run_id, code_run_id, pr_url, branch, now,
+               policy=None):
     return {
         "id": watch_id,
         "runId": run_id,
@@ -258,6 +421,15 @@ def _new_watch(watch_id, run_id, code_run_id, pr_url, branch, now):
         "lastActionInfo": _empty_action_info(),
         "lastError": "",
         "lastErrorCode": "",
+        "recheckPolicy": _stored_policy(policy),
+        "nextCheckAt": now,
+        "consecutiveFailures": 0,
+        "actionBackoffLevel": 0,
+        "lastWebhookAt": "",
+        "lastWebhookEvent": "",
+        "lastWebhookAction": "",
+        "lastWebhookSignal": "",
+        "lastWebhookStatus": "",
         "history": [],
     }
 
@@ -372,6 +544,13 @@ def _normalize_watch(raw):
     code_run_id = str(raw.get("codeRunId") or "")
     if code_run_id and not RUN_ID_RE.fullmatch(code_run_id):
         code_run_id = ""
+    created_at = redact_text(raw.get("createdAt"), 80)
+    has_next_check = (
+        "nextCheckAt" in raw and raw.get("nextCheckAt") is not None)
+    next_check_at = redact_text(raw.get("nextCheckAt"), 80)
+    if not has_next_check:
+        # 旧状态没有调度字段时沿用 createdAt，视为已到期。
+        next_check_at = created_at
     return {
         "id": watch_id,
         "runId": run_id,
@@ -379,7 +558,7 @@ def _normalize_watch(raw):
         "prUrl": pr_url,
         "branch": _clean_branch(raw.get("branch")),
         "enabled": _normalize_bool(raw.get("enabled"), True),
-        "createdAt": redact_text(raw.get("createdAt"), 80),
+        "createdAt": created_at,
         "updatedAt": redact_text(raw.get("updatedAt"), 80),
         "lastPollAt": redact_text(raw.get("lastPollAt"), 80),
         "polls": _normalize_nonnegative_int(raw.get("polls")),
@@ -392,6 +571,19 @@ def _normalize_watch(raw):
         "lastActionInfo": _normalize_action_info(raw.get("lastActionInfo")),
         "lastError": redact_text(raw.get("lastError"), ERROR_TEXT_LIMIT),
         "lastErrorCode": redact_text(raw.get("lastErrorCode"), 80),
+        "recheckPolicy": (
+            _stored_policy(raw.get("recheckPolicy"))
+            if isinstance(raw.get("recheckPolicy"), dict) else {}),
+        "nextCheckAt": next_check_at,
+        "consecutiveFailures": _normalize_nonnegative_int(
+            raw.get("consecutiveFailures")),
+        "actionBackoffLevel": _normalize_nonnegative_int(
+            raw.get("actionBackoffLevel")),
+        "lastWebhookAt": redact_text(raw.get("lastWebhookAt"), 80),
+        "lastWebhookEvent": _safe_event_word(raw.get("lastWebhookEvent")),
+        "lastWebhookAction": _safe_event_word(raw.get("lastWebhookAction")),
+        "lastWebhookSignal": _safe_event_word(raw.get("lastWebhookSignal")),
+        "lastWebhookStatus": _safe_event_word(raw.get("lastWebhookStatus")),
         "history": _normalize_history(raw.get("history")),
     }
 
@@ -647,21 +839,37 @@ class PrWatchStore:
     """持久化 PR 看护记录并执行串行轮询、动作判定与协调者提醒。"""
 
     def __init__(self, state_dir, orchestration=None, code_workspaces=None,
-                 wake_coordinator=None, secret_values=None):
+                 wake_coordinator=None, secret_values=None, clock=None,
+                 default_interval=None):
         self.state_dir = Path(state_dir).expanduser().resolve()
         self.file = self.state_dir / STATE_FILENAME
+        self.global_webhook_secret_file = (
+            self.state_dir / WEBHOOK_SECRET_FILENAME)
+        self.webhook_secrets_file = (
+            self.state_dir / WEBHOOK_SECRETS_FILENAME)
         self.orchestration = orchestration
         self.code_workspaces = code_workspaces
         self.wake_coordinator = wake_coordinator
         self.secret_values = secret_values
+        self._clock = clock if callable(clock) else time.time
+        self._runtime_interval = (
+            float(default_interval)
+            if default_interval is not None else None)
         self.lock = threading.RLock()
         self._save_version = 0
+        self._webhook_secret_version = 0
         self._check_locks = {}
         self._check_locks_guard = threading.Lock()
         self._autopoll_lock = threading.Lock()
         self._autopoll_stop = None
         self._autopoll_thread = None
+        self._autopoll_wake = threading.Event()
+        self._webhook_queue = queue.Queue(maxsize=512)
+        self._webhook_worker_lock = threading.Lock()
+        self._webhook_stop = threading.Event()
+        self._webhook_thread = None
         self.data = self._load()
+        self.webhook_secrets = self._load_webhook_secrets()
 
     # ---------------------------------------------------------------- 存储
 
@@ -721,6 +929,217 @@ class PrWatchStore:
             except OSError:
                 pass
             raise
+
+    def _load_webhook_secrets(self):
+        if not self.webhook_secrets_file.exists():
+            return {}
+        try:
+            os.chmod(self.webhook_secrets_file, 0o600)
+        except OSError:
+            pass
+        try:
+            raw = json.loads(
+                self.webhook_secrets_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        rows = raw.get("secrets")
+        if not isinstance(rows, dict):
+            return {}
+        out = {}
+        for watch_id, secret in rows.items():
+            clean = _valid_webhook_secret(secret)
+            if WATCH_ID_RE.fullmatch(str(watch_id or "")) and clean:
+                out[str(watch_id)] = clean
+        return out
+
+    def _save_webhook_secrets(self):
+        self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with self.lock:
+            self._webhook_secret_version += 1
+            version = self._webhook_secret_version
+            payload = json.dumps({
+                "version": 1,
+                "secrets": self.webhook_secrets,
+            }, ensure_ascii=False, indent=2)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(self.state_dir),
+            prefix=".pr-watch-webhook-secrets-",
+            suffix=".json")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            with self.lock:
+                if version != self._webhook_secret_version:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                    return
+                os.replace(tmp_name, self.webhook_secrets_file)
+            try:
+                os.chmod(self.webhook_secrets_file, 0o600)
+            except OSError:
+                pass
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def _global_webhook_secret(self):
+        env_secret = _valid_webhook_secret(
+            os.environ.get("AO_PR_WATCH_WEBHOOK_SECRET"))
+        if env_secret:
+            return env_secret
+        try:
+            if not self.global_webhook_secret_file.exists():
+                return ""
+            try:
+                os.chmod(self.global_webhook_secret_file, 0o600)
+            except OSError:
+                pass
+            with self.global_webhook_secret_file.open(
+                    "r", encoding="utf-8") as handle:
+                value = handle.read(4096).splitlines()
+            return _valid_webhook_secret(value[0] if value else "")
+        except OSError:
+            return ""
+
+    def _webhook_status(self, watch):
+        watch_id = str(watch.get("id") or "")
+        has_watch = bool(self.webhook_secrets.get(watch_id))
+        has_global = bool(self._global_webhook_secret())
+        configured = has_watch or has_global
+        endpoint = ""
+        if has_watch:
+            endpoint = "/pr-watches/webhook/" + watch_id
+        elif has_global:
+            endpoint = "/pr-watches/webhook"
+        return {
+            "configured": configured,
+            "hasWatchSecret": has_watch,
+            "hasGlobalSecret": has_global,
+            "endpoint": endpoint,
+            "watchEndpoint": "/pr-watches/webhook/" + watch_id,
+            "globalEndpoint": "/pr-watches/webhook",
+            "authMethods": ["hmac-sha256", "token"] if configured else [],
+            "events": list(WEBHOOK_EVENTS),
+        }
+
+    def _now_timestamp(self):
+        return float(self._clock())
+
+    def _now_iso(self, timestamp=None):
+        return _iso_from_timestamp(
+            self._now_timestamp() if timestamp is None else timestamp)
+
+    def _default_policy(self):
+        periodic = None
+        if self._runtime_interval is not None:
+            periodic = self._runtime_interval
+        if periodic is None:
+            raw = str(os.environ.get(
+                "AO_PR_WATCH_RECHECK_INTERVAL") or "").strip()
+            if not raw:
+                raw = str(os.environ.get(
+                    "AO_PR_WATCH_INTERVAL") or "").strip()
+            if raw:
+                try:
+                    periodic = float(raw)
+                except ValueError:
+                    periodic = None
+        if periodic is None:
+            periodic = DEFAULT_POLL_INTERVAL
+        return {
+            "failureImmediate": _env_bool(
+                "AO_PR_WATCH_FAILURE_IMMEDIATE", True),
+            "periodicSeconds": max(
+                0.0, min(MAX_POLL_INTERVAL, float(periodic))),
+            "recoveryReset": _env_bool(
+                "AO_PR_WATCH_RECOVERY_RESET", True),
+            "backoffSeconds": _env_float(
+                "AO_PR_WATCH_BACKOFF_SECONDS",
+                DEFAULT_BACKOFF_SECONDS,
+                MIN_BACKOFF_SECONDS,
+                MAX_BACKOFF_SECONDS),
+            "backoffMultiplier": _env_float(
+                "AO_PR_WATCH_BACKOFF_MULTIPLIER",
+                DEFAULT_BACKOFF_MULTIPLIER,
+                1.0,
+                MAX_BACKOFF_MULTIPLIER),
+            "maxBackoffSeconds": _env_float(
+                "AO_PR_WATCH_MAX_BACKOFF_SECONDS",
+                DEFAULT_MAX_BACKOFF_SECONDS,
+                MIN_BACKOFF_SECONDS,
+                MAX_BACKOFF_SECONDS),
+        }
+
+    def _effective_policy(self, watch):
+        policy = _stored_policy(watch.get("recheckPolicy"))
+        if not watch.get("recheckPolicy"):
+            return self._default_policy()
+        defaults = self._default_policy()
+        for key, value in defaults.items():
+            if key not in (watch.get("recheckPolicy") or {}):
+                policy[key] = value
+        if policy["maxBackoffSeconds"] < policy["backoffSeconds"]:
+            policy["maxBackoffSeconds"] = policy["backoffSeconds"]
+        return policy
+
+    @staticmethod
+    def _backoff_delay(policy, level):
+        failures = max(1, int(level or 1))
+        base = float(policy.get("backoffSeconds") or
+                     DEFAULT_BACKOFF_SECONDS)
+        multiplier = float(policy.get("backoffMultiplier") or
+                           DEFAULT_BACKOFF_MULTIPLIER)
+        maximum = float(policy.get("maxBackoffSeconds") or
+                        DEFAULT_MAX_BACKOFF_SECONDS)
+        delay = min(maximum, base * (multiplier ** (failures - 1)))
+        periodic = float(policy.get("periodicSeconds") or 0.0)
+        if periodic > 0:
+            delay = min(delay, periodic)
+        return max(0.05, delay)
+
+    def _schedule_after_check_locked(self, watch, now_timestamp, outcome,
+                                     changed_fingerprint=False):
+        policy = self._effective_policy(watch)
+        periodic = float(policy.get("periodicSeconds") or 0.0)
+        if outcome == "failure":
+            level = int(watch.get("consecutiveFailures") or 0) + 1
+            watch["consecutiveFailures"] = level
+            watch["actionBackoffLevel"] = 0
+            delay = self._backoff_delay(policy, level)
+            watch["nextCheckAt"] = self._now_iso(
+                float(now_timestamp) + delay)
+            return
+        if outcome == "action":
+            watch["consecutiveFailures"] = 0
+            if changed_fingerprint:
+                level = 1
+            else:
+                level = max(
+                    1, int(watch.get("actionBackoffLevel") or 0) + 1)
+            watch["actionBackoffLevel"] = level
+            delay = self._backoff_delay(policy, level)
+            watch["nextCheckAt"] = self._now_iso(
+                float(now_timestamp) + delay)
+            return
+        watch["consecutiveFailures"] = 0
+        watch["actionBackoffLevel"] = 0
+        watch["nextCheckAt"] = (
+            self._now_iso(float(now_timestamp) + periodic)
+            if periodic > 0 else "")
+
+    def _notify_background(self):
+        if self._autopoll_thread and self._autopoll_thread.is_alive():
+            self._autopoll_wake.set()
 
     def _find_watch_locked(self, watch_id):
         return next((row for row in self.data.get("watches", [])
@@ -812,11 +1231,19 @@ class PrWatchStore:
     # ---------------------------------------------------------------- 公开
 
     def public_watch(self, watch):
-        return copy.deepcopy(watch)
+        out = copy.deepcopy(watch)
+        out["recheckPolicy"] = self._effective_policy(watch)
+        with self.lock:
+            out["webhook"] = self._webhook_status(out)
+        return out
 
     def create_watch(self, body):
         body = body if isinstance(body, dict) else {}
         run_id = _validate_run_id(body.get("runId"), "runId")
+        policy = self._default_policy()
+        if "recheckPolicy" in body:
+            policy = _validate_policy_update(
+                body.get("recheckPolicy"), policy, require_one=False)
         run = self._raw_run(run_id)
         if not run:
             raise PrWatchError("run not found", "not_found", 404)
@@ -879,7 +1306,7 @@ class PrWatchStore:
             )
             if existing:
                 return self.public_watch(existing), True
-            now = utc_now()
+            now = self._now_iso()
             watch = _new_watch(
                 "pw-" + secrets.token_hex(6),
                 run_id,
@@ -887,9 +1314,11 @@ class PrWatchStore:
                 pr_url,
                 branch,
                 now,
+                policy=policy,
             )
             self.data["watches"].append(watch)
             self._save()
+            self._notify_background()
             return self.public_watch(watch), False
 
     def list_watches(self, run_id=""):
@@ -927,18 +1356,99 @@ class PrWatchStore:
                 raise PrWatchError("watch not found", "not_found", 404)
             if watch.get("enabled") != enabled:
                 watch["enabled"] = enabled
-                watch["updatedAt"] = utc_now()
+                watch["updatedAt"] = self._now_iso()
+                if enabled:
+                    watch["nextCheckAt"] = watch["updatedAt"]
                 self._save()
+                if enabled:
+                    self._notify_background()
             return self.public_watch(watch)
 
     def delete_watch(self, watch_id):
+        removed = False
         with self.lock:
             for index, watch in enumerate(self.data["watches"]):
                 if watch.get("id") == watch_id:
                     self.data["watches"].pop(index)
                     self._save()
-                    return
-        raise PrWatchError("watch not found", "not_found", 404)
+                    removed = True
+                    break
+        if not removed:
+            raise PrWatchError("watch not found", "not_found", 404)
+        if watch_id in self.webhook_secrets:
+            self.webhook_secrets.pop(watch_id, None)
+            try:
+                self._save_webhook_secrets()
+            except Exception:
+                pass
+
+    def get_webhook_status(self, watch_id):
+        with self.lock:
+            watch = self._find_watch_locked(watch_id)
+            if not watch:
+                raise PrWatchError("watch not found", "not_found", 404)
+            return self._webhook_status(watch)
+
+    def set_webhook_secret(self, watch_id, body):
+        body = body if isinstance(body, dict) else {}
+        secret = _valid_webhook_secret(body.get("secret"))
+        if not secret:
+            raise PrWatchError(
+                "webhook secret must be %d..%d printable characters" % (
+                    MIN_WEBHOOK_SECRET_LENGTH,
+                    MAX_WEBHOOK_SECRET_LENGTH),
+                "bad_webhook_secret", 400)
+        with self.lock:
+            watch = self._find_watch_locked(watch_id)
+            if not watch:
+                raise PrWatchError("watch not found", "not_found", 404)
+            previous = self.webhook_secrets.get(watch_id)
+            self.webhook_secrets[watch_id] = secret
+            try:
+                self._save_webhook_secrets()
+            except Exception:
+                if previous is None:
+                    self.webhook_secrets.pop(watch_id, None)
+                else:
+                    self.webhook_secrets[watch_id] = previous
+                raise PrWatchError(
+                    "could not save webhook secret",
+                    "state_write_failed", 500)
+            return {
+                "watch": self.public_watch(watch),
+                "webhook": self._webhook_status(watch),
+            }
+
+    def clear_webhook_secret(self, watch_id):
+        with self.lock:
+            watch = self._find_watch_locked(watch_id)
+            if not watch:
+                raise PrWatchError("watch not found", "not_found", 404)
+            previous = self.webhook_secrets.pop(watch_id, None)
+            if previous is not None:
+                try:
+                    self._save_webhook_secrets()
+                except Exception:
+                    self.webhook_secrets[watch_id] = previous
+                    raise PrWatchError(
+                        "could not save webhook secret",
+                        "state_write_failed", 500)
+            return {
+                "watch": self.public_watch(watch),
+                "webhook": self._webhook_status(watch),
+            }
+
+    def update_recheck_policy(self, watch_id, body):
+        with self.lock:
+            watch = self._find_watch_locked(watch_id)
+            if not watch:
+                raise PrWatchError("watch not found", "not_found", 404)
+            policy = _validate_policy_update(
+                body, self._effective_policy(watch), require_one=True)
+            watch["recheckPolicy"] = policy
+            watch["updatedAt"] = self._now_iso()
+            self._save()
+            return self.public_watch(watch)
 
     # ---------------------------------------------------------------- 轮询
 
@@ -1019,6 +1529,11 @@ class PrWatchStore:
             "actionTriggered": False,
             "error": safe_error or code,
         })
+        now_timestamp = _parse_iso_timestamp(now)
+        if now_timestamp is None:
+            now_timestamp = self._now_timestamp()
+        self._schedule_after_check_locked(
+            watch, now_timestamp, "failure")
         self._save()
         action = {"triggered": False, "reason": code}
         return {
@@ -1051,7 +1566,7 @@ class PrWatchStore:
                     watch = self._find_watch_locked(watch_id)
                     if not watch:
                         raise PrWatchError("watch not found", "not_found", 404)
-                    now = utc_now()
+                    now = self._now_iso()
                     return self._fail_check_locked(
                         watch, now, int(watch.get("polls") or 0) + 1,
                         "gh_missing",
@@ -1073,7 +1588,7 @@ class PrWatchStore:
                     watch = self._find_watch_locked(watch_id)
                     if not watch:
                         raise PrWatchError("watch not found", "not_found", 404)
-                    now = utc_now()
+                    now = self._now_iso()
                     return self._fail_check_locked(
                         watch, now, int(watch.get("polls") or 0) + 1,
                         code, error, secret_list)
@@ -1084,7 +1599,7 @@ class PrWatchStore:
                     watch = self._find_watch_locked(watch_id)
                     if not watch:
                         raise PrWatchError("watch not found", "not_found", 404)
-                    now = utc_now()
+                    now = self._now_iso()
                     return self._fail_check_locked(
                         watch, now, int(watch.get("polls") or 0) + 1,
                         exc.code, str(exc), secret_list)
@@ -1095,7 +1610,10 @@ class PrWatchStore:
                 watch = self._find_watch_locked(watch_id)
                 if not watch:
                     raise PrWatchError("watch not found", "not_found", 404)
-                now = utc_now()
+                now = self._now_iso()
+                now_timestamp = _parse_iso_timestamp(now)
+                if now_timestamp is None:
+                    now_timestamp = self._now_timestamp()
                 next_polls = int(watch.get("polls") or 0) + 1
                 watch["polls"] = next_polls
                 watch["lastPollAt"] = now
@@ -1104,6 +1622,7 @@ class PrWatchStore:
                 watch["lastErrorCode"] = ""
                 watch["lastStatus"] = status
                 watch["lastFingerprint"] = _observation_fingerprint(status)
+                previous_action_fp = watch.get("lastActionFingerprint") or ""
 
                 checks = status.get("checks") or _empty_checks()
                 failing_names = [
@@ -1148,6 +1667,8 @@ class PrWatchStore:
                         "status": _status_summary(status),
                         "actionTriggered": False,
                     })
+                    self._schedule_after_check_locked(
+                        watch, now_timestamp, "recovery")
                     self._save()
                     result = {
                         "watch": self.public_watch(watch),
@@ -1186,6 +1707,10 @@ class PrWatchStore:
                             "status": _status_summary(status),
                             "actionTriggered": False,
                         })
+                        self._schedule_after_check_locked(
+                            watch, now_timestamp, "action",
+                            changed_fingerprint=(
+                                action_fp != previous_action_fp))
                         self._save()
                         result = {
                             "watch": self.public_watch(watch),
@@ -1212,6 +1737,10 @@ class PrWatchStore:
                             "status": _status_summary(status),
                             "actionTriggered": False,
                         })
+                        self._schedule_after_check_locked(
+                            watch, now_timestamp, "action",
+                            changed_fingerprint=(
+                                action_fp != previous_action_fp))
                         self._save()
                         result = {
                             "watch": self.public_watch(watch),
@@ -1240,6 +1769,9 @@ class PrWatchStore:
                             "status": _status_summary(status),
                             "actionTriggered": False,
                         })
+                        self._schedule_after_check_locked(
+                            watch, now_timestamp, "action",
+                            changed_fingerprint=False)
                         self._save()
                         result = {
                             "watch": self.public_watch(watch),
@@ -1268,6 +1800,10 @@ class PrWatchStore:
                                 "status": _status_summary(status),
                                 "actionTriggered": False,
                             })
+                            self._schedule_after_check_locked(
+                                watch, now_timestamp, "action",
+                                changed_fingerprint=(
+                                    action_fp != previous_action_fp))
                             self._save()
                             result = {
                                 "watch": self.public_watch(watch),
@@ -1327,6 +1863,10 @@ class PrWatchStore:
                                         "status": _status_summary(status),
                                         "actionTriggered": False,
                                     })
+                                    self._schedule_after_check_locked(
+                                        watch, now_timestamp, "action",
+                                        changed_fingerprint=(
+                                            action_fp != previous_action_fp))
                                     self._save()
                                     result = {
                                         "watch": self.public_watch(watch),
@@ -1363,6 +1903,8 @@ class PrWatchStore:
                                         "actionTriggered": False,
                                         "error": safe_error,
                                     })
+                                    self._schedule_after_check_locked(
+                                        watch, now_timestamp, "failure")
                                     self._save()
                                     result = {
                                         "watch": self.public_watch(watch),
@@ -1419,6 +1961,10 @@ class PrWatchStore:
                                     "status": _status_summary(status),
                                     "actionTriggered": not replayed,
                                 })
+                                self._schedule_after_check_locked(
+                                    watch, now_timestamp, "action",
+                                    changed_fingerprint=(
+                                        action_fp != previous_action_fp))
                                 self._save()
                                 result = {
                                     "watch": self.public_watch(watch),
@@ -1435,35 +1981,504 @@ class PrWatchStore:
                     pass
             return result
 
+    # --------------------------------------------------------------- webhook
+
+    @staticmethod
+    def _header_value(headers, name):
+        if headers is None:
+            return ""
+        try:
+            value = headers.get(name)
+        except Exception:
+            value = None
+        if value is None:
+            wanted = name.lower()
+            try:
+                items = headers.items()
+            except Exception:
+                items = ()
+            for key, item in items:
+                if str(key).lower() == wanted:
+                    value = item
+                    break
+        return str(value or "").strip()
+
+    @staticmethod
+    def _verify_webhook_auth(raw_body, headers, secrets_list):
+        token = PrWatchStore._header_value(
+            headers, "X-Agent-Office-Webhook-Token")
+        if not token:
+            token = PrWatchStore._header_value(headers, "X-Webhook-Token")
+        if not token:
+            auth = PrWatchStore._header_value(headers, "Authorization")
+            if auth.lower().startswith("bearer "):
+                token = auth[7:].strip()
+        signature = PrWatchStore._header_value(
+            headers, "X-Hub-Signature-256")
+        for secret in secrets_list:
+            if token and hmac.compare_digest(token, secret):
+                return True
+            if signature:
+                expected = "sha256=" + hmac.new(
+                    secret.encode("utf-8"),
+                    raw_body,
+                    hashlib.sha256).hexdigest()
+                if hmac.compare_digest(signature.lower(), expected):
+                    return True
+        return False
+
+    @staticmethod
+    def _pr_number(value):
+        if isinstance(value, bool):
+            return 0
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            return 0
+        return number if 1 <= number <= 999999999999 else 0
+
+    @staticmethod
+    def _pr_number_from_url(value):
+        if not isinstance(value, str):
+            return 0
+        try:
+            parts = [part for part in urlsplit(value).path.split("/") if part]
+        except ValueError:
+            return 0
+        if len(parts) >= 4 and parts[-2] == "pull":
+            return PrWatchStore._pr_number(parts[-1])
+        return 0
+
+    @staticmethod
+    def _repo_from_payload(payload):
+        repository = payload.get("repository")
+        if not isinstance(repository, dict):
+            return ""
+        raw = str(repository.get("full_name") or "").strip()
+        if not REPO_FULL_NAME_RE.fullmatch(raw):
+            return ""
+        owner, repo = raw.split("/", 1)
+        if owner in (".", "..") or repo in (".", ".."):
+            return ""
+        return raw.lower()
+
+    @staticmethod
+    def _branch_name(value):
+        raw = str(value or "").strip()
+        if (not raw or len(raw) > MAX_BRANCH_LENGTH or
+                CONTROL_RE.search(raw) or WHITESPACE_RE.search(raw)):
+            return ""
+        return raw
+
+    def _classify_webhook_event(self, event, payload):
+        info = {
+            "event": event,
+            "action": "",
+            "signal": "update",
+            "resetFingerprint": False,
+            "repo": self._repo_from_payload(payload),
+            "numbers": [],
+            "branches": [],
+        }
+
+        def add_number(value):
+            number = self._pr_number(value)
+            if number and number not in info["numbers"]:
+                info["numbers"].append(number)
+
+        def add_branch(value):
+            branch = self._branch_name(value)
+            if branch and branch not in info["branches"]:
+                info["branches"].append(branch)
+
+        def add_pull_requests(container):
+            if not isinstance(container, list):
+                return
+            for row in container[:20]:
+                if isinstance(row, dict):
+                    add_number(row.get("number"))
+
+        raw_action = _safe_event_word(payload.get("action"))
+        info["action"] = raw_action
+        pr = payload.get("pull_request")
+        pr = pr if isinstance(pr, dict) else {}
+        issue = payload.get("issue")
+        issue = issue if isinstance(issue, dict) else {}
+        review = payload.get("review")
+        review = review if isinstance(review, dict) else {}
+        check_run = payload.get("check_run")
+        check_run = check_run if isinstance(check_run, dict) else {}
+        check_suite = payload.get("check_suite")
+        check_suite = check_suite if isinstance(check_suite, dict) else {}
+        workflow_run = payload.get("workflow_run")
+        workflow_run = workflow_run if isinstance(workflow_run, dict) else {}
+
+        if event == "pull_request":
+            add_number(pr.get("number"))
+            head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+            add_branch(head.get("ref"))
+            if raw_action in ("synchronize", "reopened", "ready_for_review"):
+                info["signal"] = "recovery"
+                info["resetFingerprint"] = True
+        elif event == "issue_comment":
+            if issue.get("pull_request"):
+                add_number(issue.get("number"))
+                info["signal"] = "update"
+        elif event == "check_run":
+            add_pull_requests(check_run.get("pull_requests"))
+            add_branch(check_run.get("head_branch"))
+            nested_suite = payload.get("check_suite")
+            if isinstance(nested_suite, dict):
+                add_branch(nested_suite.get("head_branch"))
+            conclusion = str(
+                check_run.get("conclusion") or "").strip().upper()
+            status = str(check_run.get("status") or "").strip().upper()
+            if conclusion in FAIL_CHECK_VALUES:
+                info["signal"] = "failure"
+            elif conclusion in (PASS_CHECK_VALUES | SKIPPED_CHECK_VALUES):
+                info["signal"] = "recovery"
+            elif status in CHECK_STATUS_VALUES:
+                info["signal"] = "update"
+        elif event == "check_suite":
+            add_pull_requests(check_suite.get("pull_requests"))
+            add_branch(check_suite.get("head_branch"))
+            conclusion = str(
+                check_suite.get("conclusion") or "").strip().upper()
+            if conclusion in FAIL_CHECK_VALUES:
+                info["signal"] = "failure"
+            elif conclusion in (PASS_CHECK_VALUES | SKIPPED_CHECK_VALUES):
+                info["signal"] = "recovery"
+        elif event == "pull_request_review":
+            add_number(self._pr_number_from_url(payload.get("pull_request_url")))
+            add_number(pr.get("number"))
+            head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+            add_branch(head.get("ref"))
+            state = str(review.get("state") or "").strip().upper()
+            if state == "CHANGES_REQUESTED":
+                info["signal"] = "failure"
+            elif state == "APPROVED":
+                info["signal"] = "recovery"
+        elif event == "pull_request_review_comment":
+            add_number(self._pr_number_from_url(payload.get("pull_request_url")))
+            add_number(pr.get("number"))
+            head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+            add_branch(head.get("ref"))
+        elif event == "workflow_run":
+            add_pull_requests(workflow_run.get("pull_requests"))
+            add_branch(workflow_run.get("head_branch"))
+            conclusion = str(
+                workflow_run.get("conclusion") or "").strip().upper()
+            if conclusion in FAIL_CHECK_VALUES:
+                info["signal"] = "failure"
+            elif conclusion == "SUCCESS":
+                info["signal"] = "recovery"
+        elif event == "status":
+            branches = payload.get("branches")
+            if isinstance(branches, list):
+                for row in branches[:20]:
+                    if isinstance(row, dict):
+                        add_branch(row.get("name"))
+            state = str(payload.get("state") or "").strip().upper()
+            if state in ("FAILURE", "ERROR"):
+                info["signal"] = "failure"
+            elif state == "SUCCESS":
+                info["signal"] = "recovery"
+        if event != "pull_request":
+            add_branch(
+                pr.get("head", {}).get("ref")
+                if isinstance(pr.get("head"), dict) else "")
+        return info
+
+    @staticmethod
+    def _watch_pr_target(watch):
+        try:
+            parsed = urlsplit(str(watch.get("prUrl") or ""))
+        except ValueError:
+            return "", 0
+        match = PR_URL_PATH_RE.fullmatch(parsed.path)
+        if not match:
+            return "", 0
+        return (match.group(1) + "/" + match.group(2)).lower(), \
+            int(match.group(3))
+
+    def _matching_watches(self, info, watch_id=""):
+        with self.lock:
+            rows = [
+                copy.deepcopy(row) for row in self.data.get("watches", [])
+                if not watch_id or row.get("id") == watch_id
+            ]
+        matches = []
+        for row in rows:
+            repo, number = self._watch_pr_target(row)
+            if watch_id:
+                if info["repo"] and repo != info["repo"]:
+                    continue
+                if info["numbers"] and number not in info["numbers"]:
+                    continue
+                if (not info["numbers"] and info["branches"] and
+                        row.get("branch") and
+                        row.get("branch") not in info["branches"]):
+                    continue
+                matches.append(row)
+                continue
+            if not info["repo"]:
+                continue
+            if repo != info["repo"]:
+                continue
+            if info["numbers"]:
+                if number in info["numbers"]:
+                    matches.append(row)
+            elif info["branches"]:
+                if row.get("branch") in info["branches"]:
+                    matches.append(row)
+        return matches
+
+    def _ensure_webhook_worker(self):
+        with self._webhook_worker_lock:
+            if self._webhook_thread and self._webhook_thread.is_alive():
+                return
+            self._webhook_stop.clear()
+            thread = threading.Thread(
+                target=self._webhook_worker_loop,
+                name="ao-pr-watch-webhook",
+                daemon=True,
+            )
+            self._webhook_thread = thread
+            thread.start()
+
+    def _queue_webhook_check(self, watch_id):
+        if self._autopoll_thread and self._autopoll_thread.is_alive():
+            self._autopoll_wake.set()
+            return True
+        self._ensure_webhook_worker()
+        try:
+            self._webhook_queue.put_nowait(watch_id)
+            return True
+        except queue.Full:
+            return False
+
+    def _webhook_worker_loop(self):
+        while not self._webhook_stop.is_set():
+            try:
+                watch_id = self._webhook_queue.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            if watch_id is None:
+                break
+            try:
+                self.run_check(watch_id)
+            except PrWatchError:
+                continue
+            except Exception as exc:
+                self._record_autopoll_error(watch_id, exc)
+
+    def ingest_webhook(self, raw_body, headers, watch_id=""):
+        raw = raw_body
+        if isinstance(raw, str):
+            raw = raw.encode("utf-8")
+        if not isinstance(raw, bytes):
+            raw = b""
+        if len(raw) > MAX_WEBHOOK_BODY_BYTES:
+            raise PrWatchError(
+                "webhook request body is too large",
+                "webhook_body_too_large", 413)
+        if watch_id and not WATCH_ID_RE.fullmatch(str(watch_id)):
+            raise PrWatchError("invalid watch id", "bad_id", 400)
+        with self.lock:
+            scoped_watch = (
+                self._find_watch_locked(watch_id) if watch_id else None)
+            secrets_list = []
+            if watch_id:
+                watch_secret = self.webhook_secrets.get(watch_id)
+                if watch_secret:
+                    secrets_list.append(watch_secret)
+            global_secret = self._global_webhook_secret()
+            if global_secret and global_secret not in secrets_list:
+                secrets_list.append(global_secret)
+        if not secrets_list or not self._verify_webhook_auth(
+                raw, headers, secrets_list):
+            raise PrWatchError(
+                "missing or invalid webhook authentication",
+                "webhook_unauthorized", 401)
+        if watch_id and not scoped_watch:
+            raise PrWatchError("watch not found", "not_found", 404)
+        if not raw:
+            raise PrWatchError(
+                "webhook body is empty", "bad_webhook_payload", 400)
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise PrWatchError(
+                "webhook body must be valid JSON",
+                "bad_webhook_payload", 400)
+        if not isinstance(payload, dict):
+            raise PrWatchError(
+                "webhook body must be a JSON object",
+                "bad_webhook_payload", 400)
+        event = _safe_event_word(
+            self._header_value(headers, "X-GitHub-Event"))
+        if not event:
+            raise PrWatchError(
+                "X-GitHub-Event header is required",
+                "bad_webhook_event", 400)
+        if event == "ping":
+            return 200, {
+                "ok": True,
+                "event": "ping",
+                "pong": True,
+                "matched": 0,
+                "queued": 0,
+            }
+        info = self._classify_webhook_event(event, payload)
+        matches = self._matching_watches(info, watch_id=watch_id)
+        if not matches:
+            return 202, {
+                "ok": True,
+                "event": event,
+                "action": info["action"],
+                "signal": info["signal"],
+                "matched": 0,
+                "queued": 0,
+            }
+        now_timestamp = self._now_timestamp()
+        now_iso = self._now_iso(now_timestamp)
+        queue_ids = []
+        matched_count = 0
+        with self.lock:
+            for candidate in matches:
+                watch = self._find_watch_locked(candidate.get("id"))
+                if not watch:
+                    continue
+                matched_count += 1
+                watch["lastWebhookAt"] = now_iso
+                watch["lastWebhookEvent"] = event
+                watch["lastWebhookAction"] = info["action"]
+                watch["lastWebhookSignal"] = info["signal"]
+                watch["updatedAt"] = now_iso
+                if not watch.get("enabled", True):
+                    watch["lastWebhookStatus"] = "watch_paused"
+                    continue
+                policy = self._effective_policy(watch)
+                if info["signal"] == "recovery" and policy.get(
+                        "recoveryReset"):
+                    watch["consecutiveFailures"] = 0
+                    watch["actionBackoffLevel"] = 0
+                    if info["resetFingerprint"]:
+                        watch["lastActionFingerprint"] = ""
+                immediate = (
+                    info["signal"] != "failure" or
+                    bool(policy.get("failureImmediate")))
+                if immediate:
+                    watch["nextCheckAt"] = now_iso
+                    watch["lastWebhookStatus"] = "queued"
+                    queue_ids.append(watch["id"])
+                else:
+                    if not watch.get("nextCheckAt"):
+                        periodic = float(
+                            policy.get("periodicSeconds") or 0.0)
+                        if periodic > 0:
+                            delay = periodic
+                        else:
+                            delay = self._backoff_delay(
+                                policy,
+                                max(1, int(
+                                    watch.get("consecutiveFailures") or 0) + 1))
+                        watch["nextCheckAt"] = self._now_iso(
+                            now_timestamp + delay)
+                    watch["lastWebhookStatus"] = "scheduled"
+            try:
+                self._save()
+            except Exception:
+                raise PrWatchError(
+                    "could not persist webhook trigger",
+                    "state_write_failed", 500)
+        queued = 0
+        for watch_id_to_queue in queue_ids:
+            if self._queue_webhook_check(watch_id_to_queue):
+                queued += 1
+        return 202, {
+            "ok": True,
+            "event": event,
+            "action": info["action"],
+            "signal": info["signal"],
+            "matched": matched_count,
+            "queued": queued,
+        }
+
     # ------------------------------------------------------------ 后台轮询
+
+    def process_due_checks(self, now=None, gh_bin=None, runner=None,
+                           timeout=None):
+        now_timestamp = (
+            self._now_timestamp() if now is None else float(now))
+        with self.lock:
+            due_ids = []
+            for row in self.data.get("watches", []):
+                if not row.get("enabled"):
+                    continue
+                next_text = str(row.get("nextCheckAt") or "").strip()
+                if not next_text:
+                    continue
+                next_timestamp = _parse_iso_timestamp(next_text)
+                if next_timestamp is None or next_timestamp <= now_timestamp:
+                    due_ids.append(row.get("id"))
+        results = []
+        for watch_id in due_ids:
+            if not watch_id:
+                continue
+            try:
+                results.append(self.run_check(
+                    watch_id, gh_bin=gh_bin, runner=runner,
+                    timeout=timeout))
+            except PrWatchError as exc:
+                results.append({
+                    "watchId": watch_id,
+                    "ok": False,
+                    "code": exc.code,
+                })
+            except Exception as exc:
+                self._record_autopoll_error(watch_id, exc)
+                results.append({
+                    "watchId": watch_id,
+                    "ok": False,
+                    "code": "autopoll_failed",
+                })
+        return results
 
     def _autopoll_loop(self, stop_event, interval):
         while not stop_event.is_set():
-            with self.lock:
-                ids = [
-                    row.get("id") for row in self.data.get("watches", [])
-                    if row.get("enabled")
-                ]
-            for watch_id in ids:
-                if stop_event.is_set():
-                    break
-                if not watch_id:
-                    continue
-                try:
-                    self.run_check(watch_id)
-                except PrWatchError:
-                    continue
-                except Exception as exc:
-                    self._record_autopoll_error(watch_id, exc)
-            if stop_event.wait(interval):
+            if stop_event.is_set():
                 break
+            self.process_due_checks()
+            with self.lock:
+                now_timestamp = self._now_timestamp()
+                delays = []
+                for row in self.data.get("watches", []):
+                    if not row.get("enabled"):
+                        continue
+                    next_text = str(row.get("nextCheckAt") or "").strip()
+                    if not next_text:
+                        continue
+                    next_timestamp = _parse_iso_timestamp(next_text)
+                    if next_timestamp is None:
+                        delays.append(0.0)
+                    else:
+                        delays.append(max(
+                            0.0, next_timestamp - now_timestamp))
+            if delays:
+                wait_seconds = min(interval, min(delays))
+                wait_seconds = max(0.05, wait_seconds)
+            else:
+                wait_seconds = interval
+            self._autopoll_wake.wait(wait_seconds)
+            self._autopoll_wake.clear()
 
     def _record_autopoll_error(self, watch_id, exc):
         with self.lock:
             watch = self._find_watch_locked(watch_id)
             if not watch:
                 return
-            now = utc_now()
+            now = self._now_iso()
             message = redact_text(
                 "autopoll_failed: " + str(exc),
                 ERROR_TEXT_LIMIT,
@@ -1478,6 +2493,11 @@ class PrWatchStore:
                 "actionTriggered": False,
                 "error": message,
             })
+            now_timestamp = _parse_iso_timestamp(now)
+            if now_timestamp is None:
+                now_timestamp = self._now_timestamp()
+            self._schedule_after_check_locked(
+                watch, now_timestamp, "failure")
             try:
                 self._save()
             except Exception:
@@ -1503,10 +2523,12 @@ class PrWatchStore:
         if interval is None:
             interval = self.autopoll_interval_from_env()
         interval = max(MIN_POLL_INTERVAL, min(MAX_POLL_INTERVAL, float(interval)))
+        self._runtime_interval = interval
         with self._autopoll_lock:
             if self._autopoll_thread and self._autopoll_thread.is_alive():
                 return self._autopoll_thread
             stop_event = threading.Event()
+            self._autopoll_wake.clear()
             thread = threading.Thread(
                 target=self._autopoll_loop,
                 args=(stop_event, interval),
@@ -1524,6 +2546,7 @@ class PrWatchStore:
             thread = self._autopoll_thread
             if stop_event is not None:
                 stop_event.set()
+            self._autopoll_wake.set()
         if (thread is not None and thread.is_alive() and
                 thread is not threading.current_thread()):
             thread.join(timeout=max(0.0, float(timeout)))
@@ -1531,4 +2554,17 @@ class PrWatchStore:
             if self._autopoll_thread is thread:
                 self._autopoll_thread = None
                 self._autopoll_stop = None
+        with self._webhook_worker_lock:
+            webhook_thread = self._webhook_thread
+            self._webhook_stop.set()
+            try:
+                self._webhook_queue.put_nowait(None)
+            except queue.Full:
+                pass
+        if (webhook_thread is not None and webhook_thread.is_alive() and
+                webhook_thread is not threading.current_thread()):
+            webhook_thread.join(timeout=max(0.0, float(timeout)))
+        with self._webhook_worker_lock:
+            if self._webhook_thread is webhook_thread:
+                self._webhook_thread = None
 

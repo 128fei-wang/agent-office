@@ -500,9 +500,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
                           const selected = run.id === selectedRunId;
                           const tone = runStatusTone(run);
                           const title = displayRunTitle(run);
-                          const runStatus = run.status
-                            ? statusLabel(run.status)
-                            : coordinatorStatusLabel(run.coordinatorStatus);
+                          const runStatus = runStatusText(run);
                           const permissionMode = normalizePermissionMode(run.permissionMode);
                           const permission = permissionLabel(run.permissionMode);
                           const unread = normalizeUnreadCount(run.unreadCount);

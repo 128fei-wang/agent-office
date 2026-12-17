@@ -13,12 +13,15 @@ import datetime
 import json
 import os
 import re
+import shutil
+import signal
 import stat
 import subprocess
 import tempfile
 import threading
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 STATE_VERSION = 1
@@ -29,8 +32,17 @@ MAX_BRANCH_LENGTH = 120
 MAX_COMMIT_MESSAGE_LENGTH = 500
 MAX_DIRTY_FILES = 200
 MAX_DIFF_STAT = 4000
+MAX_COMMITS = 50
+MAX_CHANGE_ITEMS = 200
+MAX_PR_TITLE_LENGTH = 160
+MAX_PR_BODY_LENGTH = 8000
+MAX_PR_URL_LENGTH = 500
+MAX_GH_STDOUT_BYTES = 1024 * 1024
+MAX_GH_STDERR_BYTES = 16 * 1024
+PR_ROLLUP_HISTORY_LIMIT = 100
 GIT_TIMEOUT = 30
 WORKTREE_TIMEOUT = 60
+GH_TIMEOUT = 60
 ERROR_TEXT_LIMIT = 300
 
 SKIP_SCAN_NAMES = {"node_modules", "__pycache__"}
@@ -39,6 +51,15 @@ REMOTE_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
 PROJECT_ID_RE = re.compile(r"^mp-[0-9a-f]{32}$")
 TASK_FOLDER_ID_RE = re.compile(r"^tf-[0-9a-f]{32}$")
+ROLLUP_ID_RE = re.compile(r"^prr-[0-9a-f]{32}$")
+COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
+PR_URL_PATH_RE = re.compile(
+    r"^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([1-9][0-9]{0,11})$")
+PR_URL_HOST_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?$")
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+WHITESPACE_RE = re.compile(r"\s+")
+GH_URL_RE = re.compile(r"https://[^\s<>\"']+/pull/[1-9][0-9]{0,11}")
 
 _URL_CREDENTIAL_RE = re.compile(r"(https?://)([^/\s:@]+):([^/\s@]+)@")
 _CREDENTIAL_RE = re.compile(
@@ -87,6 +108,213 @@ def redact_text(value, limit=ERROR_TEXT_LIMIT, tail=False):
         text = text[-limit:] if tail else text[:limit]
         text = text.strip()
     return text
+
+
+def _clean_text(value, limit=ERROR_TEXT_LIMIT):
+    text = str(value or "").replace("\x00", "")
+    text = CONTROL_RE.sub(" ", text)
+    text = WHITESPACE_RE.sub(" ", text).strip()
+    text = _URL_CREDENTIAL_RE.sub(r"\1[redacted]@", text)
+    text = _CREDENTIAL_RE.sub(_credential_replacement, text)
+    if limit and len(text) > limit:
+        text = text[:limit].rstrip()
+    return text
+
+
+def _clean_diff_text(value, limit=MAX_DIFF_STAT):
+    text = str(value or "").replace("\x00", "")
+    text = re.sub(r"[\x01-\x08\x0b-\x1f\x7f-\x9f]+", "", text)
+    text = _URL_CREDENTIAL_RE.sub(r"\1[redacted]@", text)
+    text = _CREDENTIAL_RE.sub(_credential_replacement, text)
+    if limit and len(text) > limit:
+        text = text[:limit]
+    return text.strip()
+
+
+def _validate_pr_url(value):
+    """校验安全的 GitHub PR URL，拒绝非 https、凭据、查询串和片段。"""
+    if not isinstance(value, str) or not value:
+        raise MultiRepoError(
+            "pull request URL must be a safe https URL",
+            "unsafe_pr_url", 400)
+    if len(value) > MAX_PR_URL_LENGTH:
+        raise MultiRepoError(
+            "pull request URL is too long", "unsafe_pr_url", 400)
+    if (value != value.strip() or CONTROL_RE.search(value) or
+            WHITESPACE_RE.search(value) or "\\" in value or
+            "?" in value or "#" in value):
+        raise MultiRepoError(
+            "pull request URL contains unsafe characters",
+            "unsafe_pr_url", 400)
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        raise MultiRepoError(
+            "pull request URL is malformed", "unsafe_pr_url", 400)
+    if parsed.scheme != "https" or not parsed.netloc or not parsed.hostname:
+        raise MultiRepoError(
+            "pull request URL must use https with a valid host",
+            "unsafe_pr_url", 400)
+    if (parsed.username is not None or parsed.password is not None or
+            "@" in parsed.netloc):
+        raise MultiRepoError(
+            "pull request URL must not include credentials",
+            "unsafe_pr_url", 400)
+    if parsed.query or parsed.fragment:
+        raise MultiRepoError(
+            "pull request URL must not include a query or fragment",
+            "unsafe_pr_url", 400)
+    if not PR_URL_HOST_RE.fullmatch(parsed.netloc):
+        raise MultiRepoError(
+            "pull request URL host is invalid", "unsafe_pr_url", 400)
+    if port is not None and not (1 <= port <= 65535):
+        raise MultiRepoError(
+            "pull request URL port is invalid", "unsafe_pr_url", 400)
+    match = PR_URL_PATH_RE.fullmatch(parsed.path)
+    if not match:
+        raise MultiRepoError(
+            "pull request URL must point to /<owner>/<repo>/pull/<number>",
+            "unsafe_pr_url", 400)
+    owner, repo, _number = match.groups()
+    if owner in (".", "..") or repo in (".", ".."):
+        raise MultiRepoError(
+            "pull request URL repository path is invalid",
+            "unsafe_pr_url", 400)
+    return value
+
+
+def _safe_change_path(value):
+    """仅保留仓库相对展示路径，绝不把绝对路径或穿越片段返回给前端。"""
+    raw = str(value or "").strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] == '"':
+        raw = raw[1:-1]
+    raw = raw.replace("\\", "/")
+    raw = raw.replace("\x00", "")
+    raw = CONTROL_RE.sub("", raw).strip()
+    if not raw or len(raw) > 500:
+        return ""
+    if raw.startswith("/") or re.match(r"^[A-Za-z]:/", raw):
+        return ""
+    parts = [part for part in raw.split("/") if part not in ("", ".")]
+    if not parts or any(part == ".." for part in parts):
+        return ""
+    safe = "/".join(parts)
+    safe = _URL_CREDENTIAL_RE.sub(r"\1[redacted]@", safe)
+    safe = _CREDENTIAL_RE.sub(_credential_replacement, safe)
+    return safe[:400]
+
+
+def _gh_environment():
+    """仅为 gh 保留运行所需变量，不转发 provider/GitHub token 环境。"""
+    allowed = (
+        "HOME", "PATH", "GH_CONFIG_DIR", "XDG_CONFIG_HOME",
+        "XDG_CONFIG_DIRS", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+        "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+        "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE", "TMPDIR", "LANG", "LC_ALL",
+    )
+    env = {}
+    for key in allowed:
+        value = os.environ.get(key)
+        if value:
+            env[key] = value
+    env.setdefault("PATH", os.defpath)
+    env.setdefault("HOME", str(Path.home()))
+    env.setdefault("LANG", "C")
+    env.setdefault("LC_ALL", "C")
+    env["GH_PROMPT_DISABLED"] = "1"
+    env["GH_NO_UPDATE_NOTIFIER"] = "1"
+    env["NO_COLOR"] = "1"
+    env["CLICOLOR"] = "0"
+    return env
+
+
+def _kill_process(proc):
+    if proc.poll() is not None:
+        return
+    if os.name != "nt":
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            return
+        except (OSError, ProcessLookupError):
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def _decode_output(value):
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def _run_gh_command(args, cwd, timeout=GH_TIMEOUT):
+    """执行无 shell 的 gh 命令并返回 (ok, stdout, code, error)。"""
+    timeout = max(0.05, float(timeout))
+    popen_kwargs = {
+        "stdin": subprocess.DEVNULL,
+        "cwd": str(cwd),
+        "env": _gh_environment(),
+        "close_fds": True,
+    }
+    if os.name != "nt":
+        popen_kwargs["start_new_session"] = True
+    try:
+        with tempfile.TemporaryFile() as out_file, \
+                tempfile.TemporaryFile() as err_file:
+            popen_kwargs["stdout"] = out_file
+            popen_kwargs["stderr"] = err_file
+            try:
+                proc = subprocess.Popen(list(args), **popen_kwargs)
+            except OSError:
+                return (False, "", "gh_failed",
+                        "gh_failed: could not start GitHub CLI")
+            try:
+                returncode = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                _kill_process(proc)
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+                return (
+                    False, "", "gh_timeout",
+                    "gh_timeout: GitHub CLI timed out after %ss" % (
+                        int(timeout) if timeout >= 1 else timeout),
+                )
+            out_file.seek(0)
+            raw_out = out_file.read(MAX_GH_STDOUT_BYTES + 1)
+            err_file.seek(0)
+            raw_err = err_file.read(MAX_GH_STDERR_BYTES)
+    except Exception:
+        return False, "", "gh_failed", "gh_failed: GitHub CLI execution failed"
+    if len(raw_out) > MAX_GH_STDOUT_BYTES:
+        return (False, "", "gh_output_too_large",
+                "gh_output_too_large: GitHub CLI response exceeded limit")
+    stdout = _decode_output(raw_out)
+    stderr = _decode_output(raw_err)
+    if returncode != 0:
+        detail = redact_text(stderr or stdout, ERROR_TEXT_LIMIT, tail=True)
+        return (
+            False, "", "gh_failed",
+            "gh_failed" + (": " + detail if detail else ""),
+        )
+    return True, stdout, "", ""
+
+
+def _extract_safe_pr_url(output):
+    for match in GH_URL_RE.finditer(str(output or "")):
+        candidate = match.group(0).rstrip(".,);]")
+        try:
+            return _validate_pr_url(candidate)
+        except MultiRepoError:
+            continue
+    return ""
 
 
 def _safe_git_error(result):
@@ -268,6 +496,70 @@ def _default_project_remote(repo):
     return remotes[0] if remotes else ""
 
 
+def _normalize_rollup_result(raw):
+    if not isinstance(raw, dict):
+        return None
+    name = str(raw.get("name") or "")
+    kind = str(raw.get("kind") or "")
+    if (not MEMBER_NAME_RE.fullmatch(name) or name in (".", "..") or
+            kind not in ("git", "dir")):
+        return None
+    status = str(raw.get("status") or "")
+    if status not in ("created", "existing", "failed", "skipped"):
+        return None
+    result = {
+        "name": name,
+        "kind": kind,
+        "status": status,
+        "branch": _clean_text(raw.get("branch"), MAX_BRANCH_LENGTH),
+        "head": _clean_text(raw.get("head"), 80),
+        "shortHead": _clean_text(raw.get("shortHead"), 20),
+        "reason": _clean_text(raw.get("reason"), 80),
+        "prState": _clean_text(raw.get("prState"), 40).upper(),
+        "error": _clean_text(raw.get("error"), ERROR_TEXT_LIMIT),
+    }
+    raw_url = raw.get("prUrl")
+    if raw_url:
+        try:
+            result["prUrl"] = _validate_pr_url(raw_url)
+        except MultiRepoError:
+            result["error"] = redact_text(
+                result.get("error") or "unsafe pull request URL discarded",
+                ERROR_TEXT_LIMIT)
+    return result
+
+
+def _normalize_pr_rollup(raw):
+    if not isinstance(raw, dict):
+        return None
+    rollup_id = str(raw.get("id") or "")
+    folder_id = str(raw.get("taskFolderId") or "")
+    if (not ROLLUP_ID_RE.fullmatch(rollup_id) or
+            not TASK_FOLDER_ID_RE.fullmatch(folder_id)):
+        return None
+    branch = str(raw.get("branch") or "")
+    try:
+        branch = _validate_branch(branch)
+    except MultiRepoError:
+        return None
+    raw_results = raw.get("results")
+    if not isinstance(raw_results, list):
+        return None
+    results = []
+    for item in raw_results[:MAX_PROJECT_MEMBERS]:
+        normalized = _normalize_rollup_result(item)
+        if normalized:
+            results.append(normalized)
+    return {
+        "id": rollup_id,
+        "taskFolderId": folder_id,
+        "branch": branch,
+        "createdAt": _clean_text(raw.get("createdAt"), 80),
+        "completedAt": _clean_text(raw.get("completedAt"), 80),
+        "results": results,
+    }
+
+
 class MultiRepoStore:
     """多仓项目与 Task Folder 的私有状态存储和 Git 生命周期管理。"""
 
@@ -277,6 +569,8 @@ class MultiRepoStore:
         self.multi_root = self.state_dir / "multi"
         self.code_workspaces = code_workspaces
         self.lock = threading.RLock()
+        self._rollup_locks = {}
+        self._rollup_locks_guard = threading.Lock()
         self._save_version = 0
         self.data = self._load()
 
@@ -287,6 +581,7 @@ class MultiRepoStore:
             "version": STATE_VERSION,
             "projects": [],
             "taskFolders": [],
+            "prRollups": [],
         }
 
     def _load(self):
@@ -307,6 +602,12 @@ class MultiRepoStore:
             row = self._normalize_task_folder(item)
             if row:
                 out["taskFolders"].append(row)
+        for item in raw.get("prRollups") or []:
+            row = _normalize_pr_rollup(item)
+            if row:
+                out["prRollups"].append(row)
+        if len(out["prRollups"]) > PR_ROLLUP_HISTORY_LIMIT:
+            out["prRollups"] = out["prRollups"][-PR_ROLLUP_HISTORY_LIMIT:]
         return out
 
     def _normalize_project(self, item):
@@ -468,6 +769,14 @@ class MultiRepoStore:
             if row.get("id") == folder_id:
                 return row
         return None
+
+    def _rollup_lock(self, folder_id):
+        with self._rollup_locks_guard:
+            lock = self._rollup_locks.get(folder_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._rollup_locks[folder_id] = lock
+            return lock
 
     # ------------------------------------------------------------- 公开输出
 
@@ -1383,6 +1692,672 @@ class MultiRepoStore:
             "inspect": inspect,
         }
 
+    # ---------------------------------------------------------- PR rollup
+
+    def _valid_commit(self, value):
+        text = str(value or "").strip()
+        return text if COMMIT_SHA_RE.fullmatch(text) else ""
+
+    def _member_commits(self, repo_path, base_commit):
+        base = self._valid_commit(base_commit)
+        if not base:
+            return []
+        result = _git(
+            repo_path, "log", "--format=%H%x00%h%x00%s",
+            "-n", str(MAX_COMMITS), base + "..HEAD", "--")
+        if result.returncode != 0:
+            return []
+        rows = []
+        for line in result.stdout.splitlines():
+            cells = line.split("\x00", 2)
+            if len(cells) < 3:
+                continue
+            sha = self._valid_commit(cells[0])
+            if not sha:
+                continue
+            rows.append({
+                "sha": sha,
+                "shortSha": _clean_text(cells[1], 20),
+                "subject": _clean_text(cells[2], 200),
+            })
+            if len(rows) >= MAX_COMMITS:
+                break
+        return rows
+
+    def _member_change_stats(self, repo_path, base_commit):
+        empty = {
+            "files": 0,
+            "additions": 0,
+            "deletions": 0,
+            "binary": 0,
+            "items": [],
+            "ignoredPaths": 0,
+            "truncated": False,
+            "diffStat": "",
+        }
+        base = self._valid_commit(base_commit)
+        if not base:
+            return empty
+        numstat = _git(
+            repo_path, "diff", "--no-ext-diff", "--no-color",
+            "--numstat", base, "--")
+        if numstat.returncode != 0:
+            return empty
+        stats = dict(empty)
+        stats["items"] = []
+        for index, line in enumerate(numstat.stdout.splitlines()):
+            if index >= 4000:
+                stats["truncated"] = True
+                break
+            cells = line.split("\t", 2)
+            if len(cells) != 3:
+                continue
+            raw_path = _safe_change_path(cells[2])
+            if not raw_path:
+                stats["ignoredPaths"] += 1
+                continue
+            raw_add = cells[0]
+            raw_del = cells[1]
+            is_binary = raw_add == "-" or raw_del == "-"
+            additions = (
+                int(raw_add) if raw_add.isdigit() else 0)
+            deletions = (
+                int(raw_del) if raw_del.isdigit() else 0)
+            stats["files"] += 1
+            stats["additions"] += additions
+            stats["deletions"] += deletions
+            if is_binary:
+                stats["binary"] += 1
+            if len(stats["items"]) < MAX_CHANGE_ITEMS:
+                stats["items"].append({
+                    "path": raw_path,
+                    "additions": additions,
+                    "deletions": deletions,
+                    "binary": bool(is_binary),
+                })
+            else:
+                stats["truncated"] = True
+        stat = _git(
+            repo_path, "diff", "--no-ext-diff", "--no-color",
+            "--stat", base, "--")
+        if stat.returncode == 0:
+            stats["diffStat"] = _clean_diff_text(
+                stat.stdout.strip(), MAX_DIFF_STAT)
+        return stats
+
+    def _remote_branch_status(self, repo_path, remote, branch):
+        if not remote:
+            return "no_remote", False, ""
+        try:
+            _validate_remote(remote)
+        except MultiRepoError:
+            return "unavailable", False, ""
+        if not branch:
+            return "no_branch", False, ""
+        try:
+            result = _git(
+                repo_path, "ls-remote", "--heads", remote,
+                "refs/heads/" + branch)
+        except MultiRepoError:
+            return "unavailable", False, ""
+        if result.returncode != 0:
+            return "unavailable", False, ""
+        target_ref = "refs/heads/" + branch
+        for line in result.stdout.splitlines():
+            parts = line.split(None, 1)
+            if len(parts) != 2:
+                continue
+            sha = self._valid_commit(parts[0])
+            if sha and parts[1].strip() == target_ref:
+                return "present", True, sha.lower()
+        return "missing", False, ""
+
+    def _rollup_existing_record(self, records, folder_id, branch,
+                                member_name, head_sha):
+        if not head_sha:
+            return None
+        for record in reversed(records or []):
+            if record.get("taskFolderId") != folder_id:
+                continue
+            for result in record.get("results") or []:
+                if (result.get("name") == member_name and
+                        result.get("kind") == "git" and
+                        result.get("head") == head_sha and
+                        result.get("branch") == branch and
+                        result.get("status") in ("created", "existing") and
+                        result.get("prUrl")):
+                    return copy.deepcopy(result)
+        return None
+
+    def _rollup_member(self, row, inspect_member, member, records):
+        kind = member.get("kind") or "dir"
+        item = {
+            "name": member.get("name") or "",
+            "kind": kind,
+            "path": str(inspect_member.get("path") or ""),
+            "status": inspect_member.get("status") or "missing",
+            "exists": bool(inspect_member.get("exists")),
+            "branch": inspect_member.get("branch") or "",
+            "baseBranch": member.get("baseBranch") or "",
+            "baseCommit": member.get("baseCommit") or "",
+            "head": inspect_member.get("head") or "",
+            "headSha": "",
+            "dirty": bool(inspect_member.get("dirty")),
+            "dirtyFiles": [],
+            "ahead": max(0, int(inspect_member.get("ahead") or 0)),
+            "commits": [],
+            "remote": member.get("remote") or "",
+            "remoteStatus": "no_remote",
+            "remoteBranchExists": False,
+            "remoteHead": "",
+            "remoteMatchesHead": False,
+            "changes": {
+                "files": 0,
+                "additions": 0,
+                "deletions": 0,
+                "binary": 0,
+                "items": [],
+                "ignoredPaths": 0,
+                "truncated": False,
+                "diffStat": "",
+            },
+            "diffStat": "",
+            "prState": "",
+            "createable": False,
+            "reason": "",
+            "prUrl": "",
+        }
+        for raw_path in inspect_member.get("dirtyFiles") or []:
+            safe_path = _safe_change_path(raw_path)
+            if safe_path and len(item["dirtyFiles"]) < MAX_DIRTY_FILES:
+                item["dirtyFiles"].append(safe_path)
+
+        if kind != "git":
+            linked = item["status"] == "linked"
+            item["prState"] = "non_git" if linked else "missing"
+            item["reason"] = "non_git" if linked else "missing"
+            return item
+
+        if item["status"] == "missing" or not item["exists"]:
+            item["prState"] = "missing"
+            item["reason"] = "missing"
+            return item
+
+        repo_path = Path(item["path"])
+        item["branch"] = (
+            _scan_current_branch(repo_path) or item["branch"] or "")
+        head_result = _git(
+            repo_path, "rev-parse", "--verify", "HEAD^{commit}")
+        if head_result.returncode == 0:
+            item["headSha"] = self._valid_commit(head_result.stdout)
+        if item["headSha"]:
+            item["head"] = item["head"] or item["headSha"][:7]
+        item["commits"] = self._member_commits(
+            repo_path, item["baseCommit"])
+        stats = self._member_change_stats(repo_path, item["baseCommit"])
+        item["changes"] = stats
+        item["diffStat"] = stats.get("diffStat") or ""
+        remote_status, remote_exists, remote_head = self._remote_branch_status(
+            repo_path, item["remote"], item["branch"])
+        item["remoteStatus"] = remote_status
+        item["remoteBranchExists"] = bool(remote_exists)
+        item["remoteHead"] = remote_head
+        item["remoteMatchesHead"] = bool(
+            remote_head and item["headSha"] and
+            remote_head == item["headSha"].lower())
+
+        existing = self._rollup_existing_record(
+            records, row.get("id") or "", item["branch"], item["name"],
+            item["headSha"])
+        if existing:
+            item["prState"] = "existing"
+            item["reason"] = "existing_pr"
+            item["prUrl"] = existing.get("prUrl") or ""
+            item["createable"] = False
+            return item
+
+        if item["dirty"]:
+            reason = "dirty_worktree"
+        elif not item["branch"]:
+            reason = "detached_head"
+        elif not item["headSha"]:
+            reason = "head_unresolved"
+        elif item["ahead"] <= 0:
+            reason = "no_commits"
+        elif item["branch"] == item["baseBranch"]:
+            reason = "same_as_base"
+        elif not item["remote"]:
+            reason = "no_remote"
+        elif item["remoteStatus"] == "unavailable":
+            reason = "remote_unavailable"
+        elif item["remoteStatus"] == "missing":
+            reason = "not_pushed"
+        elif not item["remoteMatchesHead"]:
+            reason = "not_pushed"
+        else:
+            reason = ""
+
+        item["reason"] = reason
+        if not reason:
+            item["prState"] = "ready"
+            item["createable"] = True
+        else:
+            item["prState"] = "blocked"
+        return item
+
+    @staticmethod
+    def _rollup_summary(members):
+        return {
+            "total": len(members),
+            "git": sum(1 for row in members if row.get("kind") == "git"),
+            "dir": sum(1 for row in members if row.get("kind") == "dir"),
+            "dirty": sum(1 for row in members if row.get("dirty")),
+            "missing": sum(
+                1 for row in members if row.get("status") == "missing"),
+            "createable": sum(1 for row in members if row.get("createable")),
+            "existing": sum(
+                1 for row in members if row.get("prState") == "existing"),
+            "blocked": sum(
+                1 for row in members if row.get("prState") == "blocked"),
+            "commits": sum(
+                max(0, int(row.get("ahead") or 0)) for row in members
+                if row.get("kind") == "git"),
+            "files": sum(
+                int((row.get("changes") or {}).get("files") or 0)
+                for row in members),
+            "additions": sum(
+                int((row.get("changes") or {}).get("additions") or 0)
+                for row in members),
+            "deletions": sum(
+                int((row.get("changes") or {}).get("deletions") or 0)
+                for row in members),
+        }
+
+    def _build_rollup(self, folder_id):
+        _validate_task_folder_id(folder_id)
+        with self.lock:
+            row = self._find_task_folder_locked(folder_id)
+            if not row:
+                raise MultiRepoError(
+                    "Task Folder not found", "not_found", 404)
+            snapshot = copy.deepcopy(row)
+            records = copy.deepcopy(self.data.get("prRollups") or [])
+        inspect, _internal = self._inspect_record(snapshot)
+        inspect_by_name = {
+            item.get("name"): item for item in inspect.get("members") or []
+        }
+        members = []
+        for member in snapshot.get("members") or []:
+            item = inspect_by_name.get(member.get("name")) or {
+                "name": member.get("name") or "",
+                "kind": member.get("kind") or "dir",
+                "path": member.get("path") or "",
+                "branch": member.get("branch") or "",
+                "exists": False,
+                "dirty": False,
+                "dirtyFiles": [],
+                "status": "missing",
+            }
+            members.append(
+                self._rollup_member(snapshot, item, member, records))
+        history = [
+            copy.deepcopy(record) for record in records
+            if record.get("taskFolderId") == folder_id
+        ][-10:]
+        rollup = {
+            "taskFolderId": folder_id,
+            "branch": snapshot.get("branch") or "",
+            "path": str(snapshot.get("path") or ""),
+            "clean": bool(inspect.get("clean")),
+            "summary": self._rollup_summary(members),
+            "members": members,
+            "lastRollup": copy.deepcopy(history[-1]) if history else None,
+            "history": history,
+        }
+        return snapshot, rollup
+
+    def get_pr_rollup(self, folder_id):
+        _folder, rollup = self._build_rollup(folder_id)
+        return {"rollup": rollup}
+
+    def _pr_title(self, value, branch):
+        raw = ("Agent Office: " + branch) if value is None else value
+        if not isinstance(raw, str):
+            raise MultiRepoError(
+                "PR title must be a string", "bad_title", 400)
+        title = raw.strip()
+        if (not title or len(title) > MAX_PR_TITLE_LENGTH or
+                "\x00" in title or
+                re.search(r"[\x00-\x1f\x7f]", title)):
+            raise MultiRepoError(
+                "PR title must be 1..%d single-line characters" %
+                MAX_PR_TITLE_LENGTH, "bad_title", 400)
+        return title
+
+    def _pr_body(self, value, branch, folder_id):
+        raw = value
+        if raw is None:
+            raw = (
+                "Created from Agent Office multi-repo PR rollup.\n\n"
+                "Task Folder: `%s`\nBranch: `%s`" % (folder_id, branch))
+        if not isinstance(raw, str):
+            raise MultiRepoError(
+                "PR body must be a string", "bad_body", 400)
+        body = raw.strip()
+        if (not body or len(body) > MAX_PR_BODY_LENGTH or
+                "\x00" in body or
+                re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", body)):
+            raise MultiRepoError(
+                "PR body must be 1..%d safe characters" %
+                MAX_PR_BODY_LENGTH, "bad_body", 400)
+        return body
+
+    def _resolve_gh_path(self):
+        requested = str(os.environ.get("AO_GH_BIN") or "").strip()
+        found = shutil.which(requested) if requested else shutil.which("gh")
+        return found or ""
+
+    def _find_existing_pr(self, gh_path, repo_path, branch):
+        command = [
+            gh_path, "pr", "list", "--head", branch, "--state", "all",
+            "--json", "url,state,headRefName,baseRefName,number",
+            "--limit", "10",
+        ]
+        ok, stdout, code, error = _run_gh_command(
+            command, repo_path, timeout=GH_TIMEOUT)
+        if not ok:
+            return None, code, error
+        try:
+            rows = json.loads(stdout.strip() or "[]")
+        except ValueError:
+            return (
+                None, "gh_invalid_json",
+                "gh_invalid_json: GitHub CLI returned invalid JSON")
+        if not isinstance(rows, list):
+            return (
+                None, "gh_invalid_json",
+                "gh_invalid_json: GitHub CLI response was not an array")
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            head_name = str(row.get("headRefName") or "").strip()
+            if head_name and head_name != branch:
+                continue
+            try:
+                url = _validate_pr_url(row.get("url"))
+            except MultiRepoError:
+                continue
+            state = _clean_text(row.get("state"), 40).upper()
+            if state not in ("OPEN", "CLOSED", "MERGED"):
+                state = "UNKNOWN"
+            return {
+                "prUrl": url,
+                "prState": state,
+                "reason": "existing_pr",
+            }, "", ""
+        return None, "", ""
+
+    def _create_pr(self, gh_path, repo_path, branch, base_branch,
+                   title, body_text, draft):
+        command = [
+            gh_path, "pr", "create",
+            "--title", title,
+            "--body", body_text,
+            "--head", branch,
+        ]
+        if base_branch and base_branch != "HEAD":
+            _validate_branch(base_branch)
+            command.extend(["--base", base_branch])
+        if draft:
+            command.append("--draft")
+        ok, stdout, code, error = _run_gh_command(
+            command, repo_path, timeout=GH_TIMEOUT)
+        if not ok:
+            return None, code, error
+        url = _extract_safe_pr_url(stdout)
+        if not url:
+            return (
+                None, "unsafe_pr_url",
+                "gh pr create did not return a safe https pull request URL")
+        return {
+            "prUrl": url,
+            "prState": "OPEN",
+            "reason": "created",
+        }, "", ""
+
+    def _rollup_result_entry(self, member, status, reason="", pr_url="",
+                             pr_state="", error=""):
+        entry = {
+            "name": member.get("name") or "",
+            "kind": member.get("kind") or "",
+            "status": status,
+            "branch": member.get("branch") or "",
+            "head": member.get("headSha") or "",
+            "shortHead": member.get("head") or "",
+            "reason": _clean_text(reason, 80),
+            "prState": _clean_text(pr_state, 40).upper(),
+            "error": _clean_text(error, ERROR_TEXT_LIMIT),
+        }
+        if pr_url:
+            entry["prUrl"] = _validate_pr_url(pr_url)
+        return entry
+
+    @staticmethod
+    def _apply_rollup_results(rollup, results):
+        by_name = {row.get("name"): row for row in results}
+        for member in rollup.get("members") or []:
+            result = by_name.get(member.get("name"))
+            if not result:
+                continue
+            member["reason"] = result.get("reason") or member.get("reason") or ""
+            if result.get("status") in ("created", "existing"):
+                member["prState"] = "existing"
+                member["createable"] = False
+                if result.get("prUrl"):
+                    member["prUrl"] = result["prUrl"]
+            elif result.get("status") == "failed":
+                # 保留原可创建性与刷新入口，允许处理失败原因后重试。
+                member["reason"] = result.get("reason") or member.get("reason") or ""
+            elif result.get("status") == "skipped":
+                member["createable"] = False
+        rollup["summary"] = MultiRepoStore._rollup_summary(
+            rollup.get("members") or [])
+        return rollup
+
+    def create_pr_rollup(self, folder_id, body):
+        _validate_task_folder_id(folder_id)
+        with self._rollup_lock(folder_id):
+            return self._create_pr_rollup_serialized(folder_id, body)
+
+    def _create_pr_rollup_serialized(self, folder_id, body):
+        _validate_task_folder_id(folder_id)
+        body = _require_object(body)
+        if body.get("confirm") is not True:
+            raise MultiRepoError(
+                "explicit confirmation is required",
+                "confirmation_required", 409)
+        draft = body.get("draft", False)
+        if not isinstance(draft, bool):
+            raise MultiRepoError(
+                "draft must be a boolean", "bad_draft", 400)
+        with self.lock:
+            row = self._find_task_folder_locked(folder_id)
+            if not row:
+                raise MultiRepoError(
+                    "Task Folder not found", "not_found", 404)
+            if row.get("status") == "released":
+                raise MultiRepoError(
+                    "Task Folder has been released",
+                    "task_folder_released", 409)
+        title = self._pr_title(body.get("title"), row.get("branch") or "")
+        body_text = self._pr_body(
+            body.get("body"), row.get("branch") or "", folder_id)
+
+        _snapshot, rollup = self._build_rollup(folder_id)
+        member_by_name = {
+            member.get("name"): member for member in rollup["members"]
+        }
+        with self.lock:
+            current = self._find_task_folder_locked(folder_id)
+            if not current or current.get("status") != "active":
+                raise MultiRepoError(
+                    "Task Folder has been released",
+                    "task_folder_released", 409)
+            rollup_records = copy.deepcopy(
+                self.data.get("prRollups") or [])
+        gh_path = self._resolve_gh_path()
+        results = []
+        for member_row in row.get("members") or []:
+            name = member_row.get("name") or ""
+            member = member_by_name.get(name) or {}
+            kind = member_row.get("kind") or "dir"
+            if kind != "git":
+                results.append(self._rollup_result_entry(
+                    member, "skipped", "non_git"))
+                continue
+            if member.get("status") == "missing":
+                results.append(self._rollup_result_entry(
+                    member, "skipped", "missing"))
+                continue
+            branch = member.get("branch") or ""
+            head_sha = member.get("headSha") or ""
+            existing_replay = self._rollup_existing_record(
+                rollup_records,
+                folder_id, branch, name, head_sha)
+            if existing_replay:
+                results.append(self._rollup_result_entry(
+                    member, "existing", "idempotent_replay",
+                    existing_replay.get("prUrl") or "",
+                    existing_replay.get("prState") or "UNKNOWN"))
+                continue
+            if member.get("dirty"):
+                results.append(self._rollup_result_entry(
+                    member, "skipped", "dirty_worktree"))
+                continue
+            if not branch:
+                results.append(self._rollup_result_entry(
+                    member, "skipped", "detached_head"))
+                continue
+            if not head_sha:
+                results.append(self._rollup_result_entry(
+                    member, "skipped", "head_unresolved"))
+                continue
+            if int(member.get("ahead") or 0) <= 0:
+                results.append(self._rollup_result_entry(
+                    member, "skipped", "no_commits"))
+                continue
+            if branch == (member.get("baseBranch") or ""):
+                results.append(self._rollup_result_entry(
+                    member, "skipped", "same_as_base"))
+                continue
+            if not member.get("remote"):
+                results.append(self._rollup_result_entry(
+                    member, "skipped", "no_remote"))
+                continue
+            if member.get("remoteStatus") == "unavailable":
+                results.append(self._rollup_result_entry(
+                    member, "failed", "remote_unavailable",
+                    error="remote branch state could not be checked"))
+                continue
+            if member.get("remoteStatus") == "missing":
+                results.append(self._rollup_result_entry(
+                    member, "skipped", "not_pushed"))
+                continue
+            if not gh_path:
+                results.append(self._rollup_result_entry(
+                    member, "failed", "gh_missing",
+                    error="GitHub CLI (gh) is not installed"))
+                continue
+
+            repo_path = Path(member.get("path") or "")
+            try:
+                existing_pr, code, error = self._find_existing_pr(
+                    gh_path, repo_path, branch)
+            except MultiRepoError as exc:
+                existing_pr, code, error = None, exc.code, str(exc)
+            if code:
+                results.append(self._rollup_result_entry(
+                    member, "failed", code, error=error))
+                continue
+            if existing_pr:
+                results.append(self._rollup_result_entry(
+                    member, "existing", existing_pr.get("reason") or "existing_pr",
+                    existing_pr["prUrl"], existing_pr.get("prState") or "UNKNOWN"))
+                continue
+            if not member.get("remoteMatchesHead"):
+                results.append(self._rollup_result_entry(
+                    member, "skipped", "not_pushed"))
+                continue
+
+            try:
+                created, code, error = self._create_pr(
+                    gh_path, repo_path, branch,
+                    member.get("baseBranch") or "",
+                    title, body_text, draft)
+            except MultiRepoError as exc:
+                created, code, error = None, exc.code, str(exc)
+            if code:
+                results.append(self._rollup_result_entry(
+                    member, "failed", code, error=error))
+            else:
+                results.append(self._rollup_result_entry(
+                    member, "created", created.get("reason") or "created",
+                    created["prUrl"], created.get("prState") or "OPEN"))
+
+        self._apply_rollup_results(rollup, results)
+        now = _now()
+        record = {
+            "id": "prr-" + uuid.uuid4().hex,
+            "taskFolderId": folder_id,
+            "branch": row.get("branch") or "",
+            "createdAt": now,
+            "completedAt": now,
+            "results": results,
+        }
+        with self.lock:
+            self.data.setdefault("prRollups", []).append(record)
+            if len(self.data["prRollups"]) > PR_ROLLUP_HISTORY_LIMIT:
+                self.data["prRollups"] = self.data["prRollups"][
+                    -PR_ROLLUP_HISTORY_LIMIT:]
+            try:
+                self._save()
+            except Exception as exc:
+                try:
+                    self.data["prRollups"].remove(record)
+                except ValueError:
+                    pass
+                raise MultiRepoError(
+                    "could not save PR rollup record: " +
+                    redact_text(str(exc)),
+                    "state_write_failed", 500,
+                    payload={"rollup": rollup, "results": results})
+        rollup["lastRollup"] = copy.deepcopy(record)
+        history = [
+            copy.deepcopy(item)
+            for item in self.data.get("prRollups") or []
+            if item.get("taskFolderId") == folder_id
+        ][-10:]
+        rollup["history"] = history
+        failed = [
+            row.get("name") for row in results
+            if row.get("status") == "failed"
+        ]
+        if failed:
+            raise MultiRepoError(
+                "one or more repositories could not create pull requests",
+                "pr_rollup_failed", 409,
+                details={"members": failed},
+                payload={
+                    "rollup": rollup,
+                    "record": record,
+                    "results": results,
+                })
+        return {
+            "rollup": rollup,
+            "record": record,
+            "results": results,
+        }
+
     # -------------------------------------------------------------- Commit
 
     def _commit_message(self, value, branch):
@@ -1821,6 +2796,10 @@ class MultiRepoStore:
         if (len(parts) == 3 and parts[0] == "multi-repo" and
                 parts[1] == "task-folders"):
             return 200, self.get_task_folder(parts[2])
+        if (len(parts) == 4 and parts[0] == "multi-repo" and
+                parts[1] == "task-folders" and
+                parts[3] == "pr-rollup"):
+            return 200, self.get_pr_rollup(parts[2])
         return 404, {"error": "not found", "code": "not_found"}
 
     def dispatch_post(self, path, body):
@@ -1839,6 +2818,10 @@ class MultiRepoStore:
         if (len(parts) == 4 and parts[0] == "multi-repo" and
                 parts[1] == "task-folders" and parts[3] == "release"):
             return 200, self.release_task_folder(parts[2], body)
+        if (len(parts) == 4 and parts[0] == "multi-repo" and
+                parts[1] == "task-folders" and
+                parts[3] == "pr-rollup"):
+            return 200, self.create_pr_rollup(parts[2], body)
         return 404, {"error": "not found", "code": "not_found"}
 
     def dispatch_delete(self, path):

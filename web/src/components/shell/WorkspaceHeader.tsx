@@ -11,8 +11,7 @@ import {
   coordinatorStatusLabel,
   normalizePermissionMode,
   PERMISSION_HINTS,
-  permissionLabel,
-  statusLabel
+  permissionLabel
 } from '../../utils/format';
 import { displayRunTitle, isRunSchedulingPaused, runStatusText, runStatusTone } from './statusMeta';
 import './shell.css';
@@ -210,6 +209,26 @@ function HealthIcon() {
   );
 }
 
+function IssuesIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="8" cy="8" r="5.6" />
+      <circle cx="8" cy="5.5" r="0.6" fill="currentColor" stroke="none" />
+      <path d="M8 7.3v3.4" />
+      <circle cx="8" cy="11.4" r="0.6" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 function RepoIcon() {
   return (
     <svg
@@ -230,7 +249,31 @@ function RepoIcon() {
   );
 }
 
-export function WorkspaceHeader(props: HeaderProps) {
+function WorkflowsIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 3.5h3v3H3zM10 9.5h3v3h-3z" />
+      <path d="M6 5h1.8A2.2 2.2 0 0 1 10 7.2v2.3" />
+      <path d="m8.2 8.2 1.8 1.3 1.8-1.3" />
+    </svg>
+  );
+}
+
+interface WorkspaceHeaderProps extends HeaderProps {
+  onOpenWorkbench?: () => void;
+  onOpenIssues?: () => void;
+}
+
+export function WorkspaceHeader(props: WorkspaceHeaderProps) {
   const {
     run,
     loading,
@@ -247,6 +290,9 @@ export function WorkspaceHeader(props: HeaderProps) {
     onOpenCommandPalette,
     onOpenHealth,
     onOpenMultiRepo,
+    onOpenWorkflows,
+    onOpenWorkbench,
+    onOpenIssues,
     onRemoveRun,
     onTogglePause
   } = props;
@@ -276,9 +322,7 @@ export function WorkspaceHeader(props: HeaderProps) {
   const permissionTitle = `权限模式：${permission}。${PERMISSION_HINTS[permissionMode]}`;
   const routeSummary = run ? buildRouteSummary(run) : '';
   const statusTitle = run
-    ? `运行状态：${statusLabel(run.status)}${
-        coordinatorStatus ? `；协调者状态：${coordinatorStatus}` : ''
-      }`
+    ? `运行状态：${runStatus}${coordinatorStatus ? `；协调者状态：${coordinatorStatus}` : ''}`
     : '未选择运行';
   const detailTitle = run
     ? [title, statusTitle, permissionTitle, routeSummary ? `路由：${routeSummary}` : '']
@@ -636,6 +680,20 @@ export function WorkspaceHeader(props: HeaderProps) {
                   <WorkbenchIcon />
                   <span>Workbench</span>
                 </a>
+                {onOpenWorkbench ? (
+                  <button
+                    className="ao-header-menu-item"
+                    type="button"
+                    role="menuitem"
+                    aria-label="打开工作台编辑器与终端"
+                    title="打开工作台编辑器与终端"
+                    data-testid="open-workbench-modal"
+                    onClick={() => runMoreAction(onOpenWorkbench)}
+                  >
+                    <PanelIcon />
+                    <span>编辑器与终端…</span>
+                  </button>
+                ) : null}
                 {onOpenRemote ? (
                   <button
                     className="ao-header-menu-item"
@@ -668,9 +726,37 @@ export function WorkspaceHeader(props: HeaderProps) {
                   )}
                   <span>{loading ? '刷新中…' : '刷新'}</span>
                 </button>
-                {onOpenMultiRepo || onOpenHealth ? (
+                {onOpenMultiRepo || onOpenHealth || onOpenWorkflows || onOpenIssues ? (
                   <>
                     <div className="ao-header-menu-separator" role="separator" />
+                    {onOpenWorkflows ? (
+                      <button
+                        className="ao-header-menu-item"
+                        type="button"
+                        role="menuitem"
+                        aria-label="工作流…"
+                        title="工作流…"
+                        data-testid="open-workflows"
+                        onClick={() => runMoreAction(onOpenWorkflows)}
+                      >
+                        <WorkflowsIcon />
+                        <span>工作流…</span>
+                      </button>
+                    ) : null}
+                    {onOpenIssues ? (
+                      <button
+                        className="ao-header-menu-item"
+                        type="button"
+                        role="menuitem"
+                        aria-label="GitHub Issues…"
+                        title="GitHub Issues…"
+                        data-testid="open-issues"
+                        onClick={() => runMoreAction(onOpenIssues)}
+                      >
+                        <IssuesIcon />
+                        <span>GitHub Issues…</span>
+                      </button>
+                    ) : null}
                     {onOpenMultiRepo ? (
                       <button
                         className="ao-header-menu-item"

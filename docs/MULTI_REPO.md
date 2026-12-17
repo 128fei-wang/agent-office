@@ -7,15 +7,18 @@
 - 每个 Git 成员在 Task Folder 根目录下生成同分支 linked worktree；
 - 每个非 Git 成员以符号链接接入 Task Folder 根目录，不复制文件；
 - Task Folder 根目录自动注册为现有 Code Workspace 的 `projectMode="folder"` 工作区，使 NewRun、协调者与 Worker 可以直接在该目录运行；
-- 提供统一的只读 inspect、批量 commit 与安全 release 后端能力。
+- 提供统一的只读 inspect、批量 commit、安全 release 与 PR rollup 后端能力；
+- `MultiRepoModal` 提供 PR rollup 查看、二次确认创建、逐仓结果与安全 PR 链接。
 
 实现文件：
 
 - `multi_repo.py`：状态存储、扫描、项目/Task Folder 生命周期、Git 操作与安全检查；
 - `bridge.py`：`/multi-repo/*` 浏览器会话鉴权路由；
 - `tests/test_multi_repo.py`：真实临时 Git 仓库 + 真实 bridge HTTP 集成测试。
+- `tests/test_multi_repo_pr_rollup.py`：真实临时仓库、本地 bare remote、假 `gh` 与 bridge 的 PR rollup 集成测试。
 
-本阶段不包含前端 UI、自动合并、推送、PR 汇总或跨仓 `orca.yaml` 配置同步。
+PR rollup 只创建 Pull Request，不自动 push、不自动 merge、不改写历史；跨仓
+`orca.yaml` 配置同步仍在后续范围。
 
 ## 2. 概念
 
@@ -76,9 +79,14 @@ folder workspace 的语义保持不变：
 {
   "version": 1,
   "projects": [],
-  "taskFolders": []
+  "taskFolders": [],
+  "prRollups": []
 }
 ```
+
+`prRollups` 仅保存最近 100 条已确认的创建/检查记录，字段包含
+`id`、`taskFolderId`、`branch`、`createdAt`、`completedAt` 和脱敏后的逐仓
+`results`；不保存 PR 标题/正文、评论正文、检查日志或 `gh` 原始输出。
 
 ### 3.1 Project 记录
 
@@ -423,10 +431,117 @@ curl -sS -X POST "$BASE/multi-repo/task-folders/$FOLDER/release" \
 }
 ```
 
+### 5.8 PR Rollup（查看与创建）
+
+PR rollup 以 Task Folder 为单位检查所有成员仓库。只读查看：
+
+```bash
+curl -sS "$BASE/multi-repo/task-folders/$FOLDER/pr-rollup" \
+  -H "Origin: $ORIGIN" -H "X-Agent-Office-Session: $TOKEN"
+```
+
+响应 `200 {"rollup": {...}}`。`rollup.members` 对每个成员返回：
+
+- `kind`、`path`、`status`、`exists`、`branch`、`baseBranch`、`baseCommit`；
+- `head`（短 SHA）、`headSha`（完整 SHA）、`ahead`、`commits`（最多 50 条，含
+  `sha` / `shortSha` / `subject`）；
+- `dirty`、`dirtyFiles`（最多 200 项）、`remote`、`remoteStatus`、
+  `remoteBranchExists`、`remoteHead`、`remoteMatchesHead`；
+- `changes`：`git diff --numstat <baseCommit>` 与 `--stat` 解析出的
+  `files` / `additions` / `deletions` / `binary` / `items` / `ignoredPaths` /
+  `truncated` / `diffStat`；
+- `prState` 为 `ready`、`existing`、`blocked`、`non_git` 或 `missing`，
+  `createable` 为布尔值，`reason` 为稳定原因码，已有记录时附安全 `prUrl`。
+
+只读检查使用参数列表调用 Git，不使用 shell；变更路径只用于展示，拒绝绝对路径、
+`..` 穿越片段和控制字符，不读取未跟踪文件内容。`remoteStatus` 通过
+`git ls-remote --heads <remote> refs/heads/<branch>` 读取，可能为 `present`、
+`missing`、`unavailable`、`no_remote` 或 `no_branch`。只读请求不会调用 `gh`，
+也不会写状态文件；已持久化的同分支/HEAD 成功记录会显示为 `existing`。
+远端分支存在但与本地 HEAD 不一致时 `remoteMatchesHead=false`，按 `not_pushed`
+阻断（创建请求仍会先用 `gh pr list` 检查该分支是否已有 PR）。
+
+常见阻断原因：`dirty_worktree`、`detached_head`、`head_unresolved`、
+`no_commits`、`same_as_base`、`no_remote`、`remote_unavailable`、`not_pushed`、
+`existing_pr`、`non_git`、`missing`。顶部 `summary` 汇总成员数、Git/目录数、
+脏工作树数、缺失数、可创建/已有/阻断数、提交数及增删行统计。
+
+创建 PR：
+
+```bash
+curl -sS -X POST "$BASE/multi-repo/task-folders/$FOLDER/pr-rollup" \
+  -H "Origin: $ORIGIN" \
+  -H "X-Agent-Office-Session: $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"confirm":true,"title":"Implement multi-repo task"}'
+```
+
+请求体支持 `confirm`（必须严格为 JSON `true`，否则 `409 confirmation_required`）、
+可选 `title`（1..160 单行字符）、`body`（1..8000 字符）与 `draft`（布尔值）。
+已释放 Task Folder 返回 `409 task_folder_released`。
+
+创建语义：
+
+1. 非 Git、缺失工作树、未提交改动、detached HEAD、无新提交、与基线同分支、无
+   remote、分支未 push 到远端（`not_pushed`）均逐仓记为 `skipped` 与原因；
+   `remote_unavailable` 记为 `failed`，不会猜测远端状态。
+2. 幂等键为已有 rollup 记录中的 `(taskFolderId, member, branch, head)`。同一
+   folder/branch/head 重复请求且已有安全 PR URL 时直接返回 `existing` /
+   `idempotent_replay`，不再调用 `gh`。
+3. 无本地成功记录时先调用
+   `gh pr list --head <branch> --state all --json url,state,headRefName,baseRefName,number --limit 10`
+   检查已有 PR；找到安全 URL 时返回 `existing` / `existing_pr`，不重复创建。
+   查询失败时记 `failed`，不会退回盲创建。
+4. 可创建成员调用
+   `gh pr create --title ... --body ... --head ... [--base ...] [--draft]`，不
+   自动执行 `git push`、`git merge`、hook 或历史改写。`gh` 只接收最小环境变量
+   白名单与 `GH_PROMPT_DISABLED=1`，不传递 `GH_TOKEN` / `GITHUB_TOKEN` 或
+   provider 密钥；可通过 `AO_GH_BIN` 覆盖路径（测试/高级部署）。
+5. 子进程无 shell、带 60 秒超时；stdout/stderr 有上限，错误脱敏后截断到 300
+   字符。只接受无 userinfo、无 query/fragment、无控制字符的 `https` PR URL，
+   路径必须为 `/<owner>/<repo>/pull/<正整数>`；不安全的输出记为
+   `failed` / `unsafe_pr_url`，不回显或持久化危险链接。
+6. 每个成员记录 `created` / `existing` / `failed` / `skipped`、原因、短/长 HEAD
+   与安全 `prUrl`。结果写入 `prRollups`；任一失败时返回
+   `409 pr_rollup_failed`，带完整 `results`、`record` 与 `rollup`，已成功的 PR
+   不会回滚或重复创建。
+
+成功响应示例：
+
+```json
+{
+  "rollup": {"taskFolderId": "tf-...", "summary": {"createable": 0, "existing": 2}},
+  "record": {
+    "id": "prr-...",
+    "taskFolderId": "tf-...",
+    "branch": "feature/multi-task",
+    "results": [
+      {"name": "service-a", "status": "created", "prUrl": "https://github.com/acme/service-a/pull/41"},
+      {"name": "shared-docs", "status": "skipped", "reason": "non_git"}
+    ]
+  },
+  "results": [
+    {"name": "service-a", "status": "created", "prUrl": "https://github.com/acme/service-a/pull/41"},
+    {"name": "shared-docs", "status": "skipped", "reason": "non_git"}
+  ]
+}
+```
+
+前端 `MultiRepoModal` 在选中 Task Folder 后提供“查看 PR Rollup”，展示逐仓
+分支/提交/统计/远端/阻断原因与安全链接；“创建 PR”需要再次确认，处理中禁用
+重复提交，失败时保留逐仓失败原因并支持刷新重试。窄屏（含 390px）按钮与结果
+列表换行，不依赖固定宽度。
+
 ## 6. 安全、回滚与并发边界
 
 - 所有端点要求浏览器会话；未认证统一返回 `401 unauthorized`；
 - 所有 Git 调用不使用 shell、不存在 `shell=True`，参数以列表传递并使用超时；
+- `gh` 调用同样不使用 shell，使用参数列表、60 秒超时、最小环境变量白名单与
+  输出大小上限；`AO_GH_BIN` 只用于测试/高级部署覆盖；
+- PR rollup 只读 diff/统计不读取未跟踪文件内容，路径只作为展示字段并过滤绝对
+  路径、`..` 穿越与控制字符；
+- 创建 PR 必须显式 `confirm:true`，不自动 push、不自动 merge、不改写历史、
+  不执行仓库 hooks；已有 PR URL 与幂等记录避免重复建 PR；
 - 只清理本次 Task Folder 新建的路径、worktree 与分支；源仓库、源目录、用户文件不会被递归删除；
 - 创建失败的回滚是 best-effort：如果 worktree 被锁定或目录中出现并发用户文件，清理不会使用 `rmtree` 强删，而会在 `details.rollbackErrors` 中如实报告；
 - Task Folder 创建与释放全程在该项目的 store 锁内串行执行，避免同一项目/分支并发创建重复 worktree；inspect 与 scan 不持有长时间写锁；
@@ -436,8 +551,11 @@ curl -sS -X POST "$BASE/multi-repo/task-folders/$FOLDER/release" \
 
 ## 7. 已知限制
 
-- 不提供前端 UI；仅交付后端 API，供后续页面与 NewRun 接入；
-- 不自动 merge、push、创建 PR 或做 PR rollup；
+- PR rollup 以 Task Folder 为入口；未创建 Task Folder 的源项目不能直接跨仓建 PR；
+- 不自动 merge、不自动 push；创建 PR 前必须由用户/现有流程把分支 push 到远端；
+- 只读统计基于 `git diff <baseCommit>`，未跟踪文件只在 `dirtyFiles` 中列出，不计入
+  `changes` 增删行；PR 已有状态查询依赖本机 `gh` 登录与权限；
+- 前端 PR rollup 面板属于 `MultiRepoModal`，真实浏览器截图/全站门禁由主线程收口时执行；
 - release 后保留分支，因此同一项目再次创建同 branch 的 Task Folder 会被 `branch_exists` 拒绝，直到用户明确删除/处理该分支；
 - folder 模式的 Code Workspace 运行不产生单仓 diff/commit，也不产生跨仓 merge；统一提交需调用本文的 commit 端点；
 - 仅支持本机已存在的父目录与直接子目录；不克隆远端仓库、不扫描递归嵌套仓库、不发现 submodule；

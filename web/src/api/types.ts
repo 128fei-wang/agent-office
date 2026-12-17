@@ -59,6 +59,10 @@ export interface RunSummary {
   model?: string;
   effort?: string;
   goal?: RunGoal | null;
+  activeCount?: number;
+  taskCount?: number;
+  doneCount?: number;
+  reviewCount?: number;
   [key: string]: unknown;
 }
 
@@ -234,6 +238,89 @@ export interface Workspace {
   base?: string;
   remote?: string;
   [key: string]: unknown;
+}
+
+export interface GitHubIssueLabel {
+  name: string;
+  color?: string;
+}
+
+export interface GitHubIssue {
+  repo: string;
+  number: number;
+  title: string;
+  body: string;
+  excerpt: string;
+  state: string;
+  labels: GitHubIssueLabel[];
+  url: string;
+  createdAt?: string;
+  updatedAt?: string;
+  untrusted?: boolean;
+  untrustedNotice?: string;
+}
+
+export interface ListGitHubIssuesParams {
+  repo: string;
+  state?: 'open' | 'closed' | 'all';
+  label?: string;
+  limit?: number;
+  q?: string;
+  page?: number;
+}
+
+export interface GitHubIssuesResponse {
+  ok?: boolean;
+  repo: string;
+  issues: GitHubIssue[];
+  state?: string;
+  label?: string;
+  q?: string;
+  page: number;
+  limit: number;
+  hasMore: boolean;
+  nextPage?: number | null;
+  nextHint?: string;
+  totalCount?: number | null;
+}
+
+export interface GitHubIssueResponse {
+  ok?: boolean;
+  issue: GitHubIssue;
+}
+
+export interface GitHubIssueLink {
+  id?: string;
+  repo: string;
+  issueNumber: number;
+  workspaceId: string;
+  baseBranch: string;
+  runId: string;
+  issueTitle?: string;
+  issueUrl?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface GitHubIssueLinksResponse {
+  ok?: boolean;
+  links: GitHubIssueLink[];
+}
+
+export interface CreateGitHubIssueRunBody {
+  repo: string;
+  workspaceId: string;
+  baseBranch?: string;
+  title?: string;
+  description?: string;
+}
+
+export interface CreateGitHubIssueRunResponse {
+  ok?: boolean;
+  run: RunSummary;
+  link: GitHubIssueLink;
+  existing?: boolean;
+  idempotent?: boolean;
 }
 
 export interface AgentOption {
@@ -439,6 +526,74 @@ export interface CodeRunDetail {
   [key: string]: unknown;
 }
 
+export interface TerminalDescriptor {
+  id: string;
+  runId?: string;
+  cwd?: string;
+  shell?: string;
+  cols?: number;
+  rows?: number;
+  alive?: boolean;
+  exitCode?: number | null;
+  createdAt?: number | string;
+  lastActiveAt?: number;
+  status?: string;
+  hostedBy?: string;
+  attached?: boolean;
+}
+
+export interface TerminalReadChunk extends TerminalDescriptor {
+  cursor: number;
+  data: string;
+  reset?: boolean;
+  alive: boolean;
+}
+
+export interface TerminalListResult {
+  ok?: boolean;
+  terminals: TerminalDescriptor[];
+}
+
+export interface TerminalStartResult {
+  ok?: boolean;
+  replayed?: boolean;
+  terminal: TerminalDescriptor;
+  terminals: TerminalDescriptor[];
+}
+
+export interface TerminalReadResult {
+  ok?: boolean;
+  terminal: TerminalReadChunk;
+}
+
+export interface TerminalStopProof {
+  confirmed: boolean;
+  pid?: number;
+  pidAlive?: boolean;
+  groupAlive?: boolean;
+  signalSequence?: string[];
+  forced?: boolean;
+  exitCode?: number | null;
+  alreadyGone?: boolean;
+  detail?: string;
+  [key: string]: unknown;
+}
+
+export interface TerminalStopResult {
+  ok?: boolean;
+  alive?: boolean;
+  stopped?: boolean;
+  stopProof?: TerminalStopProof | null;
+  stopProofs?: TerminalStopProof[];
+  terminals?: TerminalDescriptor[];
+}
+
+export interface TerminalResizeResult {
+  ok?: boolean;
+  cols: number;
+  rows: number;
+}
+
 export interface CommitRunResult {
   ok?: boolean;
   run?: CodeRunDetail;
@@ -498,6 +653,28 @@ export interface PrWatchActionInfo {
   [key: string]: unknown;
 }
 
+export interface PrWatchRecheckPolicy {
+  failureImmediate: boolean;
+  periodicSeconds: number;
+  recoveryReset: boolean;
+  backoffSeconds: number;
+  backoffMultiplier: number;
+  maxBackoffSeconds: number;
+  [key: string]: unknown;
+}
+
+export interface PrWatchWebhookStatus {
+  configured: boolean;
+  hasWatchSecret: boolean;
+  hasGlobalSecret: boolean;
+  endpoint: string;
+  watchEndpoint: string;
+  globalEndpoint: string;
+  authMethods: string[];
+  events: string[];
+  [key: string]: unknown;
+}
+
 export interface PrWatchHistoryEntry {
   at?: string;
   ok?: boolean;
@@ -524,6 +701,16 @@ export interface PrWatch {
   lastActionInfo?: PrWatchActionInfo | null;
   lastError?: string;
   lastErrorCode?: string;
+  recheckPolicy?: PrWatchRecheckPolicy;
+  webhook?: PrWatchWebhookStatus;
+  nextCheckAt?: string;
+  consecutiveFailures?: number;
+  actionBackoffLevel?: number;
+  lastWebhookAt?: string;
+  lastWebhookEvent?: string;
+  lastWebhookAction?: string;
+  lastWebhookSignal?: string;
+  lastWebhookStatus?: string;
   history?: PrWatchHistoryEntry[];
   [key: string]: unknown;
 }
@@ -721,4 +908,280 @@ export interface ReleaseResult {
   residual?: boolean;
   removed?: string[];
   remaining?: string[];
+}
+
+export interface WorkflowStep {
+  id?: string;
+  type: 'agent' | 'code' | 'ask' | string;
+  name?: string;
+  prompt?: string;
+  command?: string;
+  providerId?: string;
+  argv?: string[];
+  cwd?: string;
+  question?: string;
+  options?: string[];
+  requiredReason?: boolean;
+  timeoutSeconds?: number;
+  maxRetries?: number;
+  maxOutputBytes?: number;
+  [key: string]: unknown;
+}
+
+export interface WorkflowDefinition {
+  id: string;
+  name: string;
+  description?: string;
+  workspace?: string;
+  maxConcurrency?: number;
+  timeoutSeconds?: number;
+  everySeconds?: number | null;
+  scheduleNextAt?: string;
+  webhookEnabled?: boolean;
+  webhookConfigured?: boolean;
+  steps: WorkflowStep[];
+  createdAt?: string;
+  updatedAt?: string;
+  [key: string]: unknown;
+}
+
+export interface WorkflowStepState {
+  stepId: string;
+  type: string;
+  name?: string;
+  status: string;
+  attempts: number;
+  startedAt?: string;
+  endedAt?: string;
+  exitCode?: number | null;
+  outputTruncated?: boolean;
+  recoveryCount?: number;
+  output?: string;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface WorkflowRun {
+  id: string;
+  workflowId: string;
+  workflowName?: string;
+  status: string;
+  trigger?: {
+    type?: string;
+    at?: string;
+    scheduledFor?: string;
+    [key: string]: unknown;
+  };
+  payload?: Record<string, unknown>;
+  currentStepIndex?: number;
+  currentStepId?: string;
+  cancelRequested?: boolean;
+  error?: string;
+  createdAt?: string;
+  startedAt?: string;
+  updatedAt?: string;
+  finishedAt?: string;
+  lastCheckpointAt?: string;
+  stepStates?: WorkflowStepState[];
+  [key: string]: unknown;
+}
+
+export interface WorkflowAsk {
+  id: string;
+  runId: string;
+  workflowId: string;
+  workflowName?: string;
+  stepId: string;
+  question: string;
+  options?: string[];
+  requiredReason?: boolean;
+  status: string;
+  answer?: string;
+  reason?: string;
+  createdAt?: string;
+  resolvedAt?: string;
+  expiredAt?: string;
+  [key: string]: unknown;
+}
+
+export interface WorkflowDefinitionsResponse {
+  workflows: WorkflowDefinition[];
+}
+
+export interface WorkflowDefinitionResponse {
+  workflow: WorkflowDefinition;
+}
+
+export interface CreateWorkflowBody {
+  name: string;
+  description?: string;
+  workspace?: string;
+  maxConcurrency?: number;
+  timeoutSeconds?: number;
+  everySeconds?: number | null;
+  steps: WorkflowStep[];
+}
+
+export interface UpdateWorkflowBody {
+  name?: string;
+  description?: string;
+  workspace?: string;
+  maxConcurrency?: number;
+  timeoutSeconds?: number;
+  everySeconds?: number | null;
+  steps?: WorkflowStep[];
+}
+
+export interface StartWorkflowBody {
+  idempotencyKey?: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface StartWorkflowResponse {
+  run: WorkflowRun;
+  existing?: boolean;
+}
+
+export interface WorkflowRunResponse {
+  run: WorkflowRun;
+}
+
+export interface WorkflowRunsResponse {
+  runs: WorkflowRun[];
+}
+
+export interface WorkflowAsksResponse {
+  asks: WorkflowAsk[];
+}
+
+export interface ResolveWorkflowAskBody {
+  answer: string;
+  reason?: string;
+}
+
+export interface ResolveWorkflowAskResponse {
+  ask: WorkflowAsk;
+  run: WorkflowRun;
+}
+
+export interface DeleteWorkflowResponse {
+  ok: boolean;
+  removed?: boolean;
+}
+
+export interface MultiRepoPrCommitSummary {
+  sha: string;
+  shortSha: string;
+  subject: string;
+}
+
+export interface MultiRepoChangeItem {
+  path: string;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+export interface MultiRepoChangeStats {
+  files: number;
+  additions: number;
+  deletions: number;
+  binary: number;
+  items: MultiRepoChangeItem[];
+  ignoredPaths: number;
+  truncated: boolean;
+  diffStat: string;
+}
+
+export interface MultiRepoPrRollupMember {
+  name: string;
+  kind: MultiRepoMemberKind;
+  path: string;
+  status: string;
+  exists: boolean;
+  branch: string;
+  baseBranch: string;
+  baseCommit: string;
+  head: string;
+  headSha: string;
+  dirty: boolean;
+  dirtyFiles: string[];
+  ahead: number;
+  commits: MultiRepoPrCommitSummary[];
+  remote: string;
+  remoteStatus: string;
+  remoteBranchExists: boolean;
+  remoteHead: string;
+  remoteMatchesHead: boolean;
+  changes: MultiRepoChangeStats;
+  diffStat: string;
+  prState: string;
+  createable: boolean;
+  reason: string;
+  prUrl: string;
+}
+
+export interface MultiRepoPrRollupSummary {
+  total: number;
+  git: number;
+  dir: number;
+  dirty: number;
+  missing: number;
+  createable: number;
+  existing: number;
+  blocked: number;
+  commits: number;
+  files: number;
+  additions: number;
+  deletions: number;
+}
+
+export interface MultiRepoPrRollupResult {
+  name: string;
+  kind: MultiRepoMemberKind;
+  status: 'created' | 'existing' | 'failed' | 'skipped' | string;
+  branch?: string;
+  head?: string;
+  shortHead?: string;
+  reason?: string;
+  prState?: string;
+  error?: string;
+  prUrl?: string;
+}
+
+export interface MultiRepoPrRollupRecord {
+  id: string;
+  taskFolderId: string;
+  branch: string;
+  createdAt: string;
+  completedAt: string;
+  results: MultiRepoPrRollupResult[];
+}
+
+export interface MultiRepoPrRollup {
+  taskFolderId: string;
+  branch: string;
+  path: string;
+  clean: boolean;
+  summary: MultiRepoPrRollupSummary;
+  members: MultiRepoPrRollupMember[];
+  lastRollup: MultiRepoPrRollupRecord | null;
+  history: MultiRepoPrRollupRecord[];
+}
+
+export interface MultiRepoPrRollupResponse {
+  rollup: MultiRepoPrRollup;
+}
+
+export interface CreateMultiRepoPrRollupBody {
+  confirm: true;
+  title?: string;
+  body?: string;
+  draft?: boolean;
+}
+
+export interface CreateMultiRepoPrRollupResult {
+  rollup: MultiRepoPrRollup;
+  record: MultiRepoPrRollupRecord;
+  results: MultiRepoPrRollupResult[];
 }

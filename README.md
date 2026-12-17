@@ -31,7 +31,7 @@
 
 Agent Office 是本地优先的多 Agent 编排工作台。协调者负责任务拆解、派工和验收，Worker 在隔离 worktree 中执行真实改动；你可以查看会话流、回答审批与问题、审阅 diff，并完成 commit、push 和创建 PR。
 
-默认入口 `/` 是位于 `web/` 的 **React 18 + TypeScript + Vite 6 + pnpm + Zustand** 工作台。`pnpm build` 产出 `web/dist/`，`serve.py` 在 `/` 提供它，并注入浏览器会话、bridge 地址和版本信息。后端是 **Python 3.9 标准库**实现，包含 `bridge.py`、`orchestration.py`、`session_host.py`、`runner.py`、`code_workspace.py`、`health_check.py`、`checkpoints.py`、`run_stream.py`、`multi_repo.py` 等模块。
+默认入口 `/` 是位于 `web/` 的 **React 18 + TypeScript + Vite 6 + pnpm + Zustand** 工作台。`pnpm build` 产出 `web/dist/`，`serve.py` 在 `/` 提供它，并注入浏览器会话、bridge 地址和版本信息。后端是 **Python 3.9 标准库**实现，包含 `bridge.py`、`orchestration.py`、`session_host.py`、`runner.py`、`code_workspace.py`、`health_check.py`、`checkpoints.py`、`run_stream.py`、`multi_repo.py`、`workflows.py`、`github_issues.py` 等模块。
 
 传统零构建演示页面仍保留，包括像素办公室、Trace Lab、Mission Control、Workbench 和星环大屏。它们仍可作为旧入口、书签、兼容页面和本地模拟使用；主产品则必须按下面的步骤安装依赖并构建 React 工作台，“零构建”不再符合当前默认入口的实际情况。
 
@@ -103,14 +103,17 @@ pnpm dev
 `/` 提供 `web/` 构建出的 React 工作台，主要能力如下。
 
 - **会话流与操作面**：会话流、Composer、Inspector、Queue、Retry、History、Mailbox、Remote、Pairing、Devices、Project setups 和主题切换集中在同一工作台。文件树、Diff、Commits、行内审阅评论、审批 Gate、Worker 日志和协调者消息直接来自真实 Run/Transcript 数据。
-- **实时工作区状态带**：顶栏下方常驻显示实时同步/轮询状态与最近更新时间、按真实时间戳每秒更新的会话计时、分段任务进度（完成/失败/进行中/待处理）与百分比、当前执行 Worker/协调者及耗时、最新动态与可展开的任务动态面板（真实任务、Worker、Gate 事件）。
+- **实时工作区状态带**：顶栏下方常驻显示实时同步/轮询状态与最近更新时间、按真实时间戳每秒更新的会话计时、分段任务进度（完成/待验收/失败/进行中/待处理）与百分比、当前执行 Worker/协调者及耗时、最新动态与可展开的任务动态面板（真实任务、Worker 工具命令与进展摘要、Gate 事件；还原 Worker 起止时间与耗时）。
+- **Durable Workflows**：`workflows.py` 提供标准库持久工作流（`agent` / `code` / `ask` 步骤、checkpoint 与重启恢复、幂等启动、超时/重试/并发池、定时与 Webhook 触发）；Header 更多菜单与命令面板打开「工作流…」面板管理定义、运行与待回答的人工问题。详见 [docs/WORKFLOWS.md](docs/WORKFLOWS.md)。
+- **工作台内编辑器与终端**：Header 更多菜单「编辑器与终端…」或 Inspector「工作台」打开 React 面板，查看 code run 文件树、编辑保存文本文件并使用交互式终端；PTY 由 `session_host` 托管，bridge 重启后可 reattach，停止返回进程证明。详见 [docs/WORKBENCH_IN_WORKSPACE.md](docs/WORKBENCH_IN_WORKSPACE.md)。
+- **GitHub Issues → Run**：Header 更多菜单「GitHub Issues…」列出/搜索仓库 Issue、查看详情并幂等创建关联的 board Run；token 仅从 `0600` 配置或环境变量读取并脱敏。详见 [docs/GITHUB_ISSUES.md](docs/GITHUB_ISSUES.md)。
 - **Composer 与路由**：支持目标、优先级、排队/立即/打断、回复上下文、Provider/模型/Effort 覆盖，以及 `@all`、`@idle`、`@agent:<name>`、`@worktree:<branch|path>` 等显式路由和逐目标回执。
 - **Quick Open**：按 `⌘/Ctrl+K` 打开命令面板，搜索并切换 Run，或直接打开 Needs You、审查、邮箱、远程主机、健康面板、刷新、Workbench 和经典版。
 - **Needs You 收件箱**：集中处理未解决 Gate（回答、拒绝及必要的二次确认）、失败的 Worker（重试）和等待中的本地活动 Worker（二次确认后停止）。停止只有在 `stopProof.confirmed` 且 Worker 进入 `stopped` 后才算成功，请求过程中有忙碌态和防重复提交。
 - **Goal 完成标准**：可在 Inspector 的目标页设置完成标准、验证命令和最大自动继续次数；支持验证命令返回 0，或无验证命令时由协调者最终回复的独立 `GOAL_MET` 行判定。未满足时按上限自动继续，支持暂停、继续和清除，并在 bridge 重启后恢复状态。
 - **检查点与安全恢复**：Inspector 的检查点页可创建、恢复和删除检查点。快照保存在私有 Git 引用中；恢复前若工作树有差异，会先自动创建 safety 检查点，活动 Run 返回 `run_busy`，共享 worktree 返回 `worktree_shared`。
 - **Composer 离线草稿**：按 Run 在浏览器 localStorage 保存草稿；断网时阻止发送并显示提示，保留可编辑草稿，重连后只提示恢复，不会自动发送。草稿留在当前浏览器 origin，不跨设备同步。
-- **审阅闭环**：Changes 面板可审核通过并提交、经二次确认 Push，以及填写标题、正文、base 和 draft 后创建 PR。成功后保留可安全打开的 http(s) PR 链接；失败保留表单并显示可重试错误。PR 创建后可在审阅面板开启 PR 看护：轮询本机 `gh pr view` 的失败检查、合并冲突、要求修改与新增评论数量，需要处理时给协调者入队提醒并唤醒；不会自动 push 或合并 PR。
+- **审阅闭环**：Changes 面板可审核通过并提交、经二次确认 Push，以及填写标题、正文、base 和 draft 后创建 PR。成功后保留可安全打开的 http(s) PR 链接；失败保留表单并显示可重试错误。PR 创建后可在审阅面板开启 PR 看护：轮询本机 `gh pr view` 的失败检查、合并冲突、要求修改与新增评论数量（并支持签名 Webhook 接收与可配置复检策略/退避），需要处理时给协调者入队提醒并唤醒；不会自动 push 或合并 PR。多仓 Task Folder 支持逐仓 PR rollup（显式 `confirm: true`、幂等、不自动 push/merge）。
 - **Run 归档与移除**：可从桌面和移动端“更多”菜单移除当前 Run；活跃中的协调者或 Worker 会被阻止，确认移除后切换到下一个 Run 或清空选中状态。
 - **系统健康面板**：读取需要浏览器会话的 `GET /data/health`，展示真实数据验证与数据源验证结果；报告经白名单投影和脱敏，支持刷新、错误和空态。
 - **主题、响应式与可访问性**：支持跟随系统、浅色和深色主题，并提供 390px 移动端、350–1440 多宽度响应式回归。界面包含跳到主要内容 skip link、焦点管理、`aria-current`、`prefers-reduced-motion` 降级、模态框焦点陷阱和显式 `aria-busy` 状态。
@@ -278,14 +281,14 @@ agent-office/
 
 ## 已知边界
 
-- **多仓 Task Folder 仍是 MVP**：只支持本地父目录直接子成员，不递归、不发现 submodule、不克隆远端仓库；没有 PR rollup 或自动 merge；release 后保留分支，因此再次使用同名分支前需要先处理旧分支。folder 模式的 Run 不生成单仓 Code Workspace diff/commit/merge，Windows 符号链接行为未验证。
+- **多仓 Task Folder 仍是 MVP**：只支持本地父目录直接子成员，不递归、不发现 submodule、不克隆远端仓库；PR rollup 可为各仓创建 PR（显式确认、幂等），但不自动 push 或 merge；release 后保留分支，因此再次使用同名分支前需要先处理旧分支。folder 模式的 Run 不生成单仓 Code Workspace diff/commit/merge，Windows 符号链接行为未验证。
 - **检查点只绑定单个最新 worktree**：不会打包并行 dispatch 的多个 worktree，也不支持跨仓恢复；忽略文件不进入快照，只暂存且与工作树不同的差异不会单独保存。恢复要求 Run 空闲且 worktree 未被其他活动 Run 共享。
 - **SSE 只通知状态变化**：`/orchestration/runs/<id>/stream` 需要浏览器会话，只发送 `ready` / `update` / `end`，不携带消息、任务、文件或密钥，也不做历史补发；默认 25 秒后发送 `end` 由客户端重连，轮询回退保留。新版 Run 流强制执行浏览器会话鉴权，与旧群聊/公司的 `/stream` 是不同链路，不能混为一谈。
-- **Agent resume 范围有限**：Claude 与 Codex 协调者已启用持久 resume，但真实模型 smoke 是最小验证，尚未覆盖长期多轮、所有模型/provider 或复杂工作区；Worker 仍为一次性会话。PTY 和 `workbench.html` 终端尚未接入 session_host，session_host 当前面向 macOS/Linux POSIX。
-- **PR 看护边界**：可轮询本机已登录 `gh` 能访问的 GitHub/企业 GitHub PR 的失败检查、合并冲突、要求修改与新增评论数量并提醒协调者；不解析评论或检查日志正文、不提供 Webhook、不直接修改代码、不自动 push/merge，也没有 PR rollup。
-- **Durable Workflows 未完成**：已有队列、重试、Handoff、Goal、检查点和 Run 恢复，但标准库持久工作流、定时/Webhook/PR 触发、人工 Ask 节点和完整工作流运行列表尚未交付。
+- **Agent resume 范围有限**：Claude 与 Codex 协调者已启用持久 resume，但真实模型 smoke 是最小验证，尚未覆盖长期多轮、所有模型/provider 或复杂工作区；Worker 仍为一次性会话。PTY 已由 session_host 托管并支持 bridge 重启 warm reattach；旧 `/workbench.html` 终端仍走原有非托管路径，session_host 当前面向 macOS/Linux POSIX。
+- **PR 看护边界**：可轮询本机已登录 `gh` 能访问的 GitHub/企业 GitHub PR，并通过签名 Webhook（HMAC-SHA256 或 token）接收事件、按 `recheckPolicy` 复检与退避；不保存评论正文或原始日志、不直接修改代码、不自动 push/merge。多仓 PR rollup 仅覆盖本地直接子仓且需显式确认。
+- **Durable Workflows 为 MVP**：已交付标准库持久工作流、`agent`/`code`/`ask` 步骤、checkpoint/恢复、定时与 Webhook 触发和 React 面板；暂不支持条件分支、并行 fan-out、循环和 PR 触发，定义方式较简，Webhook token 不在面板展示，外部副作用步骤需保持幂等。
 - **远程与移动端未完成闭环**：React 提供响应式 390px 布局、Remote/Pairing/Devices/Project setups 和本地离线草稿；但没有移动推送、端到端加密（E2EE）、跨设备离线队列同步，也没有完整的远程 Worker 派发、迁移和多机 federation。Worker 放置页当前用于配对服务配置和目标能力参考，不执行实际派发。
-- **第三方集成有限**：已有本地 MCP 服务，但 GitHub/Linear/Jira 原生任务集成、Webhook 自动化、深度 MCP 宿主/插件生态和外部身份公钥验证尚未完成。本机 HMAC 证据不等同外部身份签名。
+- **第三方集成有限**：已有本地 MCP 服务与 GitHub Issues → Run MVP（仅离线假 HTTP 测试，未做真实凭据联调）；Linear/Jira 原生任务、Webhook 自动化、深度 MCP 宿主/插件生态和外部身份公钥验证尚未完成。本机 HMAC 证据不等同外部身份签名。
 - **可访问性与平台未完全验收**：已有 skip link、焦点陷阱、`aria-current`、reduced-motion 降级和多宽度回归，但尚未完成完整 WCAG 认证、读屏器全流程或 Windows 符号链接验证。
 - **旧入口继续兼容**：`/index.html`、`/classic/`、`/work.html`、`/workbench.html` 和 `/starring.html` 保留，不应删除；旧版并非所有功能都在 React 默认工作台中有等价实现，详见 [Web Parity 审计](docs/WEB_PARITY_AUDIT.md)。旧演示中的模拟证据会明确标注，不能当作真实 Agent 或真实模型遥测。
 - **模型、凭据与观测**：Provider API 是单次调用适配器，不会主动认领任务；token 取决于 Provider usage 或外部 Agent 上报，成本仅在用户配置价格表后计算，不会自动抓取厂商价格。自动升级不后台自动安装，且依赖可访问 GitHub Release 或本地升级包。
@@ -303,4 +306,4 @@ agent-office/
 - 发布清单：[docs/OPEN_SOURCE_CHECKLIST.md](docs/OPEN_SOURCE_CHECKLIST.md)
 - Roadmap 与已知缺口：[docs/ROADMAP.md](docs/ROADMAP.md)
 
-仓库当前版本是 **1.76.0**，历史变更见 [CHANGELOG.md](CHANGELOG.md)。
+仓库当前版本是 **1.79.0**，历史变更见 [CHANGELOG.md](CHANGELOG.md)。

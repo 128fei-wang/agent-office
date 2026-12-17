@@ -929,7 +929,7 @@ async function main() {
     const activityItemCount = await page.getByTestId('live-activity-item').count();
     assert.ok(activityItemCount > 0, '任务动态面板应显示真实任务/Worker/Gate 事件');
     assert.ok(
-      /真实事件 · 实时更新/.test((await activityPanel.textContent()) || ''),
+      /共 \d+ 条 · 实时更新/.test((await activityPanel.textContent()) || ''),
       '任务动态面板缺少来源说明'
     );
     await activityToggle.click();

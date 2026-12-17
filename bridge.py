@@ -146,6 +146,14 @@ try:
 except Exception:  # PR watch polling is optional for older installations
     pr_watch = None
 try:
+    import workflows
+except Exception:  # Durable workflows are optional for older installations
+    workflows = None
+try:
+    import github_issues
+except Exception:  # GitHub Issues integration is optional on older installs
+    github_issues = None
+try:
     import session_host as session_host_module
 except Exception:  # Standalone process host is optional on older installations
     session_host_module = None
@@ -357,6 +365,25 @@ if pr_watch and ORCHESTRATION:
     except Exception as exc:
         print("PR watch disabled: " +
               pr_watch.redact_text(str(exc), 300), file=sys.stderr)
+WORKFLOWS = None
+if workflows:
+    try:
+        WORKFLOWS = workflows.WorkflowsStore(STATE_DIR)
+    except Exception as exc:
+        print("Workflows disabled: " +
+              workflows.redact_text(str(exc), 300), file=sys.stderr)
+GITHUB_ISSUES = None
+if github_issues and ORCHESTRATION:
+    try:
+        GITHUB_ISSUES = github_issues.GitHubIssueService(
+            STATE_DIR,
+            orchestration=ORCHESTRATION,
+            code_workspaces=CODE_WORKSPACES,
+            worker_preset=lambda: _github_issue_worker_preset(),
+        )
+    except Exception as exc:
+        print("GitHub Issues disabled: " +
+              github_issues.redact_text(str(exc), 300), file=sys.stderr)
 HOSTS = None
 if remote_hosts_module:
     try:
@@ -376,6 +403,10 @@ class _TerminalDisabled(Exception):
 
 
 TERMINAL_ERROR = terminal_module.TerminalError if terminal_module else _TerminalDisabled
+SESSION_HOST_ERROR = (
+    session_host_module.SessionHostError
+    if session_host_module else _TerminalDisabled
+)
 
 MISSION_DISCUSS_LOCK = threading.Lock()
 MISSION_AUTORUN_LOCK = threading.Lock()
@@ -3028,6 +3059,40 @@ def _validate_worker_creation_selection(body):
                 body.get("permissionMode") or "auto-edits"),
             executor=(body.get("executor") or "cli"),
             strict=True, provider_switch=False)
+
+
+def _github_issue_worker_preset():
+    """Server-only built-in Worker preset for issue-created board Runs."""
+    rows = []
+    if local_agents:
+        try:
+            rows = local_agents.summary().get("agents") or []
+        except Exception:
+            rows = []
+    runnable = [
+        row for row in rows
+        if isinstance(row, dict) and str(row.get("command") or "").strip()
+    ]
+    selected = None
+    for wanted in ("codex", "claude"):
+        selected = next(
+            (row for row in runnable if row.get("id") == wanted), None)
+        if selected:
+            break
+    if not selected and runnable:
+        selected = runnable[0]
+    if not selected:
+        return {}
+    return {
+        "agentName": _text(
+            selected.get("name") or selected.get("id") or "worker", 80),
+        "agentCmd": _text(selected.get("command"), 4000),
+        "providerId": _text(selected.get("id") or "nvidia", 80),
+        "model": "",
+        "effort": "",
+        "permissionMode": "auto-edits",
+        "executor": "cli",
+    }
 
 
 def _validate_message_selection(run, body):
@@ -8264,7 +8329,11 @@ def _send_transcript_json(handler, body, cache_status):
     handler.send_header("Content-Length", str(len(body)))
     handler.send_header(_TRANSCRIPT_CACHE_HEADER, cache_status)
     handler.end_headers()
-    handler.wfile.write(body)
+    try:
+        handler.wfile.write(body)
+    except (BrokenPipeError, ConnectionResetError):
+        # The browser navigated away or aborted a poll; this is not an error.
+        pass
 
 
 def _diff_stat_text(diff):
@@ -10456,6 +10525,11 @@ def _shutdown_coordinator_session_host_if_idle():
         return
     state_dir = _coordinator_session_state_dir()
     try:
+        if session_host_module.pty_has_active(state_dir=state_dir):
+            return
+    except Exception:
+        pass
+    try:
         listing = session_host_module.list_sessions(
             state_dir=state_dir,
             include_released=True,
@@ -10473,6 +10547,152 @@ def _shutdown_coordinator_session_host_if_idle():
         session_host_module.shutdown_daemon(state_dir=state_dir)
     except Exception:
         pass
+
+
+def _workbench_terminal_available():
+    if (session_host_module is not None and terminal_module is not None
+            and terminal_module.available()):
+        return True
+    return bool(TERMINALS and TERMINALS.available())
+
+
+def _workbench_terminal_hosted():
+    return bool(
+        session_host_module is not None
+        and terminal_module is not None
+        and terminal_module.available()
+    )
+
+
+def _workbench_terminal_state_dir():
+    return _coordinator_session_state_dir()
+
+
+def _workbench_terminal_start(run_id, cwd, cols, rows, terminal_id=""):
+    if _workbench_terminal_hosted():
+        return session_host_module.start_pty(
+            run_id,
+            cwd,
+            cols=cols,
+            rows=rows,
+            terminal_id=terminal_id,
+            state_dir=_workbench_terminal_state_dir(),
+            autostart=True,
+        )
+    session = TERMINALS.start(
+        run_id, cwd, cols, rows, terminal_id)
+    return {
+        "ok": True,
+        "terminal": session.describe(),
+        "terminals": TERMINALS.list(run_id),
+    }
+
+
+def _workbench_terminal_list(run_id):
+    if _workbench_terminal_hosted():
+        result = session_host_module.list_pty(
+            run_id,
+            state_dir=_workbench_terminal_state_dir(),
+            autostart=True,
+        )
+        return list(result.get("terminals") or [])
+    return TERMINALS.list(run_id)
+
+
+def _workbench_terminal_attach(run_id, terminal_id=""):
+    if _workbench_terminal_hosted():
+        return session_host_module.attach_pty(
+            run_id,
+            terminal_id=terminal_id,
+            state_dir=_workbench_terminal_state_dir(),
+            autostart=True,
+        )
+    session = TERMINALS.get(run_id, terminal_id)
+    return {
+        "ok": True,
+        "terminal": session.describe(),
+        "terminals": TERMINALS.list(run_id),
+    }
+
+
+def _workbench_terminal_read(run_id, cursor=0, wait=10.0, terminal_id=""):
+    if _workbench_terminal_hosted():
+        result = session_host_module.read_pty(
+            run_id,
+            cursor=cursor,
+            wait=wait,
+            terminal_id=terminal_id,
+            state_dir=_workbench_terminal_state_dir(),
+            autostart=True,
+        )
+        return result.get("terminal") or {}
+    return TERMINALS.read(run_id, cursor, wait, terminal_id)
+
+
+def _workbench_terminal_write(run_id, data, terminal_id=""):
+    if _workbench_terminal_hosted():
+        return session_host_module.write_pty(
+            run_id,
+            data,
+            terminal_id=terminal_id,
+            state_dir=_workbench_terminal_state_dir(),
+            autostart=True,
+        )
+    TERMINALS.write(run_id, data, terminal_id)
+    return {"ok": True}
+
+
+def _workbench_terminal_resize(run_id, cols, rows, terminal_id=""):
+    if _workbench_terminal_hosted():
+        return session_host_module.resize_pty(
+            run_id,
+            cols,
+            rows,
+            terminal_id=terminal_id,
+            state_dir=_workbench_terminal_state_dir(),
+            autostart=True,
+        )
+    return TERMINALS.resize(run_id, cols, rows, terminal_id)
+
+
+def _workbench_terminal_stop(run_id, terminal_id="", grace_seconds=None):
+    if _workbench_terminal_hosted():
+        result = session_host_module.stop_pty(
+            run_id,
+            terminal_id=terminal_id,
+            grace_seconds=grace_seconds,
+            state_dir=_workbench_terminal_state_dir(),
+            autostart=True,
+        )
+        proofs = result.get("stopProofs")
+        if isinstance(proofs, list):
+            for proof in proofs:
+                if not isinstance(proof, dict) or proof.get("confirmed") is not True:
+                    raise session_host_module.SessionHostError(
+                        "terminal stop could not be verified",
+                        "stop_unconfirmed",
+                        502,
+                        {"stopProof": proof if isinstance(proof, dict) else {
+                            "confirmed": False}},
+                    )
+        return result
+    stopped = TERMINALS.stop(run_id, terminal_id)
+    return {
+        "ok": True,
+        "alive": False,
+        "stopped": bool(stopped),
+        "terminals": TERMINALS.list(run_id),
+    }
+
+
+def _workbench_terminal_error_payload(exc):
+    payload = {"error": str(exc), "code": str(exc.code)}
+    extra = getattr(exc, "payload", None)
+    if isinstance(extra, dict):
+        for key in ("stopProof", "stopProofs"):
+            if key in extra:
+                payload[key] = extra[key]
+    return payload
 
 
 def _now_iso():
@@ -14055,10 +14275,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):  # quieter logs
         if os.environ.get("BRIDGE_VERBOSE"):
-            safe_args = tuple(
-                re.sub(r"([?&]session=)[^&\s]*", r"\1[redacted]", str(arg))
-                for arg in args
-            )
+            safe_args = []
+            for arg in args:
+                text = re.sub(
+                    r"([?&]session=)[^&\s]*", r"\1[redacted]", str(arg))
+                text = re.sub(
+                    r"(/workflows/webhook/)[^/\s?]+", r"\1[redacted]", text)
+                safe_args.append(text)
+            safe_args = tuple(safe_args)
             super().log_message(fmt, *safe_args)
 
     def request_gate(self):
@@ -14075,7 +14299,11 @@ class Handler(BaseHTTPRequestHandler):
         remote_authed = False
         if BRIDGE_TOKEN and client not in LOOPBACK_HOSTS:
             path = urlparse(self.path).path
-            scoped_surface = path.startswith("/remote/")
+            scoped_surface = (
+                path.startswith("/remote/") or
+                path == "/pr-watches/webhook" or
+                path.startswith("/pr-watches/webhook/")
+            )
             if not scoped_surface:
                 supplied = (self.headers.get("Authorization") or "").strip()
                 if supplied.lower().startswith("bearer "):
@@ -14234,6 +14462,11 @@ class Handler(BaseHTTPRequestHandler):
                     }
                 elif len(parts) == 2 and parts[0] == "pr-watches":
                     payload = {"watch": PR_WATCHES.get_watch(parts[1])}
+                elif (len(parts) == 3 and parts[0] == "pr-watches" and
+                      parts[2] == "webhook"):
+                    payload = {
+                        "webhook": PR_WATCHES.get_webhook_status(parts[1]),
+                    }
                 else:
                     raise pr_watch.PrWatchError(
                         "not found", "not_found", 404)
@@ -14255,6 +14488,16 @@ class Handler(BaseHTTPRequestHandler):
                 elif (len(parts) == 3 and parts[0] == "pr-watches" and
                       parts[2] == "check"):
                     payload = PR_WATCHES.run_check(parts[1])
+                elif (len(parts) == 3 and parts[0] == "pr-watches" and
+                      parts[2] == "policy"):
+                    payload = {
+                        "watch": PR_WATCHES.update_recheck_policy(
+                            parts[1], body or {}),
+                    }
+                elif (len(parts) == 3 and parts[0] == "pr-watches" and
+                      parts[2] == "webhook-secret"):
+                    payload = PR_WATCHES.set_webhook_secret(
+                        parts[1], body or {})
                 else:
                     raise pr_watch.PrWatchError(
                         "not found", "not_found", 404)
@@ -14262,6 +14505,9 @@ class Handler(BaseHTTPRequestHandler):
                 if len(parts) == 2 and parts[0] == "pr-watches":
                     PR_WATCHES.delete_watch(parts[1])
                     payload = {"ok": True, "removed": True}
+                elif (len(parts) == 3 and parts[0] == "pr-watches" and
+                      parts[2] == "webhook-secret"):
+                    payload = PR_WATCHES.clear_webhook_secret(parts[1])
                 else:
                     raise pr_watch.PrWatchError(
                         "not found", "not_found", 404)
@@ -14289,6 +14535,288 @@ class Handler(BaseHTTPRequestHandler):
             if run_id:
                 secrets_list.extend(_orchestration_secret_values(run_id))
         try:
+            payload = _redact_secrets(payload, secrets_list)
+        except Exception:
+            pass
+        self.send_json(payload, status)
+
+    def handle_workflows(self, method, path, qs=None, body=None,
+                         idempotency_key=""):
+        if not self.browser:
+            self.send_json({
+                "error": "browser session required",
+                "code": "unauthorized",
+            }, 401)
+            return
+        if not WORKFLOWS or not workflows:
+            self.send_json({
+                "error": "workflow backend is not available",
+                "code": "no_workflows",
+            }, 503)
+            return
+        qs = qs or {}
+        parts = [part for part in path.split("/") if part]
+        status = 200
+        payload = {}
+        try:
+            if method == "GET":
+                if path == "/workflows":
+                    payload = {
+                        "workflows": WORKFLOWS.list_definitions(),
+                    }
+                elif path == "/workflows/runs":
+                    workflow_id = str(
+                        (qs.get("workflowId") or [""])[0] or "")
+                    run_status = str((qs.get("status") or [""])[0] or "")
+                    limit = (qs.get("limit") or ["100"])[0]
+                    payload = {
+                        "runs": WORKFLOWS.list_runs(
+                            workflow_id=workflow_id,
+                            status=run_status,
+                            limit=limit,
+                        ),
+                    }
+                elif (len(parts) == 3 and parts[0] == "workflows" and
+                      parts[1] == "runs"):
+                    payload = {"run": WORKFLOWS.get_run(parts[2])}
+                elif path == "/workflows/asks":
+                    ask_status = str(
+                        (qs.get("status") or ["pending"])[0] or "pending")
+                    workflow_id = str(
+                        (qs.get("workflowId") or [""])[0] or "")
+                    payload = {
+                        "asks": WORKFLOWS.list_asks(
+                            status=ask_status, workflow_id=workflow_id),
+                    }
+                else:
+                    raise workflows.WorkflowError(
+                        "not found", "not_found", 404)
+            elif method == "POST":
+                if path == "/workflows":
+                    payload = {
+                        "workflow": WORKFLOWS.create_definition(body or {}),
+                    }
+                    status = 201
+                elif (len(parts) == 3 and parts[0] == "workflows" and
+                      parts[2] == "start"):
+                    run, created = WORKFLOWS.start_workflow(
+                        parts[1],
+                        body or {},
+                        idempotency_key=idempotency_key,
+                    )
+                    payload = {"run": run}
+                    if not created:
+                        payload["existing"] = True
+                    status = 201 if created else 200
+                elif (len(parts) == 4 and parts[0] == "workflows" and
+                      parts[1] == "runs" and parts[3] == "cancel"):
+                    payload = {
+                        "run": WORKFLOWS.cancel_run(parts[2]),
+                    }
+                elif (len(parts) == 6 and parts[0] == "workflows" and
+                      parts[1] == "runs" and parts[3] == "ask" and
+                      parts[5] == "resolve"):
+                    ask, run = WORKFLOWS.resolve_ask(
+                        parts[2], parts[4], body or {})
+                    payload = {"ask": ask, "run": run}
+                else:
+                    raise workflows.WorkflowError(
+                        "not found", "not_found", 404)
+            elif method == "PATCH":
+                if len(parts) == 2 and parts[0] == "workflows":
+                    payload = {
+                        "workflow": WORKFLOWS.update_definition(
+                            parts[1], body or {}),
+                    }
+                else:
+                    raise workflows.WorkflowError(
+                        "not found", "not_found", 404)
+            elif method == "DELETE":
+                if len(parts) == 2 and parts[0] == "workflows":
+                    WORKFLOWS.delete_definition(parts[1])
+                    payload = {"ok": True, "removed": True}
+                else:
+                    raise workflows.WorkflowError(
+                        "not found", "not_found", 404)
+            else:
+                raise workflows.WorkflowError(
+                    "not found", "not_found", 404)
+        except workflows.WorkflowError as exc:
+            payload = {"error": str(exc), "code": exc.code}
+            status = exc.status
+        except Exception:
+            payload = {
+                "error": "workflow operation failed",
+                "code": "workflow_failed",
+            }
+            status = 500
+        try:
+            payload = _redact_secrets(
+                payload, _all_remote_secret_values())
+        except Exception:
+            pass
+        self.send_json(payload, status)
+
+    def handle_workflow_webhook_request(self, path):
+        if not WORKFLOWS or not workflows:
+            self.send_json({
+                "error": "workflow backend is not available",
+                "code": "no_workflows",
+            }, 503)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self.send_json({
+                "error": "invalid content length",
+                "code": "bad_request",
+            }, 400)
+            return
+        if length < 0 or length > workflows.WEBHOOK_BODY_LIMIT:
+            self.close_connection = True
+            self.send_json({
+                "error": "webhook body too large",
+                "code": "payload_too_large",
+            }, 413)
+            return
+        try:
+            body = self.read_json()
+        except Exception:
+            self.send_json({
+                "error": "invalid request body",
+                "code": "bad_request",
+            }, 400)
+            return
+        token = path[len("/workflows/webhook/"):]
+        if not token or "/" in token:
+            self.send_json({
+                "error": "invalid webhook token",
+                "code": "invalid_webhook",
+            }, 404)
+            return
+        try:
+            run, created = WORKFLOWS.trigger_webhook(
+                token,
+                body or {},
+                idempotency_key=(
+                    self.headers.get("Idempotency-Key") or "").strip(),
+            )
+            payload = {"run": run}
+            if not created:
+                payload["existing"] = True
+            status = 202 if created else 200
+        except workflows.WorkflowError as exc:
+            payload = {"error": str(exc), "code": exc.code}
+            status = exc.status
+        except Exception:
+            payload = {
+                "error": "workflow webhook operation failed",
+                "code": "workflow_failed",
+            }
+            status = 500
+
+        try:
+            payload = _redact_secrets(
+                payload, _all_remote_secret_values())
+        except Exception:
+            pass
+        self.send_json(payload, status)
+
+    def handle_pr_watch_webhook(self, path):
+        if not PR_WATCHES or not pr_watch:
+            self.send_json({
+                "error": "PR watch is not available",
+                "code": "no_pr_watch",
+            }, 503)
+            return
+        parts = [part for part in path.split("/") if part]
+        if parts == ["pr-watches", "webhook"]:
+            watch_id = ""
+        elif (len(parts) == 3 and parts[0] == "pr-watches" and
+              parts[1] == "webhook"):
+            watch_id = parts[2]
+        else:
+            self.send_json({
+                "error": "not found",
+                "code": "not_found",
+            }, 404)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = -1
+        if length < 0:
+            self.send_json({
+                "error": "invalid webhook body length",
+                "code": "bad_webhook_payload",
+            }, 400)
+            return
+        if length > pr_watch.MAX_WEBHOOK_BODY_BYTES:
+            self.send_json({
+                "error": "webhook request body is too large",
+                "code": "webhook_body_too_large",
+            }, 413)
+            return
+        if length <= 0:
+            self.send_json({
+                "error": "webhook body is empty",
+                "code": "bad_webhook_payload",
+            }, 400)
+            return
+        try:
+            raw_body = self.rfile.read(length)
+        except Exception:
+            raw_body = b""
+        if len(raw_body) != length:
+            self.send_json({
+                "error": "webhook body ended early",
+                "code": "bad_webhook_payload",
+            }, 400)
+            return
+        try:
+            status, payload = PR_WATCHES.ingest_webhook(
+                raw_body, self.headers, watch_id=watch_id)
+        except pr_watch.PrWatchError as exc:
+            self.send_json({
+                "error": str(exc),
+                "code": exc.code,
+            }, exc.status)
+            return
+        except Exception:
+            self.send_json({
+                "error": "webhook processing failed",
+                "code": "pr_watch_webhook_failed",
+            }, 500)
+            return
+        try:
+            payload = _redact_secrets(
+                payload, _all_remote_secret_values())
+        except Exception:
+            pass
+        self.send_json(payload, status)
+
+    def handle_github_issues(self, method, path, qs=None, body=None):
+        if not self.browser:
+            self.send_json({
+                "error": "browser session required",
+                "code": "unauthorized",
+            }, 401)
+            return
+        if not GITHUB_ISSUES or not github_issues:
+            self.send_json({
+                "error": "GitHub Issues 集成不可用",
+                "code": "no_github_issues",
+            }, 503)
+            return
+        status, payload = GITHUB_ISSUES.handle_request(
+            method, path, query=qs or {}, body=body)
+        secrets_list = _all_remote_secret_values()
+        try:
+            secrets_list.extend(GITHUB_ISSUES.redaction_secrets())
+            run = payload.get("run") if isinstance(payload, dict) else None
+            if isinstance(run, dict) and run.get("id"):
+                secrets_list.extend(
+                    _orchestration_secret_values(str(run["id"])))
             payload = _redact_secrets(payload, secrets_list)
         except Exception:
             pass
@@ -14330,7 +14858,8 @@ class Handler(BaseHTTPRequestHandler):
             "Access-Control-Allow-Headers",
             "Content-Type, Authorization, X-Agent-Office-Token, X-Update-Token, X-Filename, "
             "X-Mime, X-Mission-Id, X-Conversation-Id, X-Uploaded-By, X-Agent-Id, "
-            "X-Agent-Signature, X-Agent-Timestamp, X-Agent-Office-Session, Idempotency-Key",
+            "X-Agent-Signature, X-Agent-Timestamp, X-Agent-Office-Session, Idempotency-Key, "
+            "X-Agent-Office-Webhook-Token, X-Hub-Signature-256, X-GitHub-Event, X-GitHub-Delivery",
         )
         if cache_control:
             self.send_header("Cache-Control", cache_control)
@@ -16890,11 +17419,18 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
+        if path == "/integrations/github" or path.startswith(
+                "/integrations/github/"):
+            self.handle_github_issues("GET", path, qs=qs)
+            return
         if path == "/multi-repo" or path.startswith("/multi-repo/"):
             self.handle_multi_repo("GET", path)
             return
         if path == "/pr-watches" or path.startswith("/pr-watches/"):
             self.handle_pr_watches("GET", path, qs=qs)
+            return
+        if path == "/workflows" or path.startswith("/workflows/"):
+            self.handle_workflows("GET", path, qs=qs)
             return
         if (path.startswith(("/remote/", "/hosts", "/projects/"))):
             self.handle_remote_get(path, qs)
@@ -17080,8 +17616,25 @@ class Handler(BaseHTTPRequestHandler):
                     })
                     return
                 if (len(parts) == 5 and parts[2] == "runs" and
+                        parts[4] == "terminals"):
+                    if not _workbench_terminal_available():
+                        self.send_json({"error": "interactive terminal is not "
+                                        "available on this host",
+                                        "code": "terminal_unsupported"}, 501)
+                        return
+                    try:
+                        self.send_json({
+                            "ok": True,
+                            "terminals": _workbench_terminal_list(parts[3]),
+                        })
+                    except (TERMINAL_ERROR, SESSION_HOST_ERROR) as exc:
+                        self.send_json(
+                            _workbench_terminal_error_payload(exc),
+                            exc.status)
+                    return
+                if (len(parts) == 5 and parts[2] == "runs" and
                         parts[4] == "terminal"):
-                    if not TERMINALS or not TERMINALS.available():
+                    if not _workbench_terminal_available():
                         self.send_json({"error": "interactive terminal is not "
                                         "available on this host",
                                         "code": "terminal_unsupported"}, 501)
@@ -17096,12 +17649,13 @@ class Handler(BaseHTTPRequestHandler):
                         wait = 10.0
                     terminal_id = (qs.get("terminalId") or qs.get("id") or [""])[0]
                     try:
-                        self.send_json({"terminal": TERMINALS.read(
+                        self.send_json({"terminal": _workbench_terminal_read(
                             parts[3], cursor, max(0.0, min(20.0, wait)),
                             terminal_id)})
-                    except TERMINAL_ERROR as exc:
-                        self.send_json({"error": str(exc), "code": exc.code},
-                                       exc.status)
+                    except (TERMINAL_ERROR, SESSION_HOST_ERROR) as exc:
+                        self.send_json(
+                            _workbench_terminal_error_payload(exc),
+                            exc.status)
                     return
                 if (len(parts) == 5 and parts[2] == "runs" and
                         parts[4] in ("files", "file")):
@@ -18100,6 +18654,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if path.startswith("/integrations/github/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_github_issues("POST", path, body=body)
+            return
         if path == "/multi-repo" or path.startswith("/multi-repo/"):
             if not self.browser:
                 self.send_json({
@@ -18117,6 +18688,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.handle_multi_repo("POST", path, body)
             return
+        if (path == "/pr-watches/webhook" or
+                path.startswith("/pr-watches/webhook/")):
+            self.handle_pr_watch_webhook(path)
+            return
         if path == "/pr-watches" or path.startswith("/pr-watches/"):
             if not self.browser:
                 self.send_json({
@@ -18133,6 +18708,32 @@ class Handler(BaseHTTPRequestHandler):
                 }, 400)
                 return
             self.handle_pr_watches("POST", path, body=body)
+            return
+        if path.startswith("/workflows/webhook/"):
+            self.handle_workflow_webhook_request(path)
+            return
+        if path == "/workflows" or path.startswith("/workflows/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_workflows(
+                "POST",
+                path,
+                body=body,
+                idempotency_key=(
+                    self.headers.get("Idempotency-Key") or "").strip(),
+            )
             return
         if path == "/update/manual":
             if not self._require_browser_write():
@@ -18425,7 +19026,7 @@ class Handler(BaseHTTPRequestHandler):
                     })
                     return
                 if action == "terminal":
-                    if not TERMINALS or not TERMINALS.available():
+                    if not _workbench_terminal_available():
                         self.send_json({"error": "interactive terminal is not "
                                         "available on this host",
                                         "code": "terminal_unsupported"}, 501)
@@ -18433,35 +19034,58 @@ class Handler(BaseHTTPRequestHandler):
                     op = str(body.get("op") or "start").strip()
                     terminal_id = str(body.get("terminalId") or "").strip()
                     if op == "start":
-                        session = TERMINALS.start(
-                            run_id, run.get("worktree") or "",
+                        payload = _workbench_terminal_start(
+                            run_id, str(run_worktree(run)),
                             body.get("cols"), body.get("rows"), terminal_id)
-                        self.send_json({"ok": True, "terminal": session.describe(),
-                                        "terminals": TERMINALS.list(run_id)})
+                        self.send_json(payload)
                         return
                     if op == "list":
-                        self.send_json({"ok": True,
-                                        "terminals": TERMINALS.list(run_id)})
+                        self.send_json({
+                            "ok": True,
+                            "terminals": _workbench_terminal_list(run_id),
+                        })
+                        return
+                    if op == "attach":
+                        self.send_json(
+                            _workbench_terminal_attach(run_id, terminal_id))
+                        return
+                    if op == "read":
+                        try:
+                            cursor = int(body.get("cursor") or 0)
+                        except (TypeError, ValueError):
+                            cursor = 0
+                        try:
+                            wait = float(body.get("wait", 10) or 0)
+                        except (TypeError, ValueError):
+                            wait = 10.0
+                        self.send_json({
+                            "ok": True,
+                            "terminal": _workbench_terminal_read(
+                                run_id, cursor,
+                                max(0.0, min(20.0, wait)), terminal_id),
+                        })
                         return
                     if op == "input":
-                        TERMINALS.write(run_id, body.get("data"), terminal_id)
-                        self.send_json({"ok": True})
+                        self.send_json(_workbench_terminal_write(
+                            run_id, body.get("data"), terminal_id))
                         return
                     if op == "resize":
-                        size = TERMINALS.resize(run_id, body.get("cols"),
-                                                body.get("rows"), terminal_id)
+                        size = _workbench_terminal_resize(
+                            run_id, body.get("cols"), body.get("rows"),
+                            terminal_id)
                         self.send_json({"ok": True, **size})
                         return
                     if op == "stop":
-                        TERMINALS.stop(run_id, terminal_id)
-                        self.send_json({"ok": True, "alive": False,
-                                        "terminals": TERMINALS.list(run_id)})
+                        self.send_json(_workbench_terminal_stop(
+                            run_id, terminal_id,
+                            grace_seconds=body.get("graceSeconds")))
                         return
                     self.send_json({"error": "unknown terminal op",
                                     "code": "bad_op"}, 400)
                     return
-            except TERMINAL_ERROR as exc:
-                self.send_json({"error": str(exc), "code": exc.code}, exc.status)
+            except (TERMINAL_ERROR, SESSION_HOST_ERROR) as exc:
+                self.send_json(
+                    _workbench_terminal_error_payload(exc), exc.status)
                 return
             except code_workspace_module.CodeWorkspaceError as exc:
                 self.send_json({"error": str(exc), "code": exc.code}, exc.status)
@@ -18939,10 +19563,27 @@ class Handler(BaseHTTPRequestHandler):
     def do_PATCH(self):
         if not self.request_gate():
             return
-        if not self._require_browser_write():
-            return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if path == "/workflows" or path.startswith("/workflows/"):
+            if not self.browser:
+                self.send_json({
+                    "error": "browser session required",
+                    "code": "unauthorized",
+                }, 401)
+                return
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({
+                    "error": "invalid request body",
+                    "code": "bad_request",
+                }, 400)
+                return
+            self.handle_workflows("PATCH", path, body=body)
+            return
+        if not self._require_browser_write():
+            return
         try:
             body = self.read_json()
         except Exception as exc:
@@ -19083,6 +19724,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/pr-watches" or path.startswith("/pr-watches/"):
             self.handle_pr_watches("DELETE", path)
+            return
+        if path == "/workflows" or path.startswith("/workflows/"):
+            self.handle_workflows("DELETE", path)
             return
         if not self._require_browser_write():
             return
@@ -19700,6 +20344,13 @@ def main():
         except Exception as exc:
             print("PR watch autopoll failed: " +
                   pr_watch.redact_text(str(exc), 300), file=sys.stderr)
+    if WORKFLOWS:
+        try:
+            WORKFLOWS.recover_runs()
+            WORKFLOWS.start_background()
+        except Exception as exc:
+            print("Workflow background recovery failed: " +
+                  workflows.redact_text(str(exc), 300), file=sys.stderr)
     previous_handlers = {}
 
     def request_shutdown(_signum, _frame):
@@ -19726,7 +20377,12 @@ def main():
                 PR_WATCHES.stop_autopoll()
             except Exception:
                 pass
-        if TERMINALS:
+        if WORKFLOWS:
+            try:
+                WORKFLOWS.stop_background()
+            except Exception:
+                pass
+        if TERMINALS and not _workbench_terminal_hosted():
             TERMINALS.stop_all()
         server.server_close()
         _shutdown_coordinator_session_host_if_idle()

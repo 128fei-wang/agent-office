@@ -1,7 +1,14 @@
 import type {
   CommitMemberResult,
+  CreateMultiRepoPrRollupResult,
+  MultiRepoChangeStats,
   MultiRepoMember,
   MultiRepoProject,
+  MultiRepoPrRollup,
+  MultiRepoPrRollupMember,
+  MultiRepoPrRollupRecord,
+  MultiRepoPrRollupResult,
+  MultiRepoPrRollupSummary,
   ReleaseResult,
   ScanResult,
   TaskFolderDetail,
@@ -51,6 +58,15 @@ export const MULTI_REPO_ERROR_COPY: Record<string, string> = {
   git_unavailable: '本机未找到可用的 Git',
   git_identity_missing: 'Git 提交身份未配置，请先设置 user.name 和 user.email',
   commit_failed: '一个或多个仓库提交失败，已成功的提交不会回滚',
+  pr_rollup_failed: '一个或多个仓库创建 PR 失败，已成功或已存在的 PR 不会重复创建',
+  bad_title: 'PR 标题必须为 1..160 个单行字符',
+  bad_body: 'PR 描述必须为 1..8000 个安全字符',
+  bad_draft: '草稿参数必须是布尔值',
+  gh_missing: '未检测到 GitHub CLI (gh) 或未登录',
+  gh_failed: 'GitHub CLI 执行失败',
+  gh_timeout: 'GitHub CLI 执行超时',
+  gh_invalid_json: 'GitHub CLI 返回了无法解析的结果',
+  unsafe_pr_url: 'GitHub 返回的 PR 链接不安全，已拒绝展示',
   worktree_dirty: '以下成员有未提交改动，已拒绝释放',
   unmerged_commits: '有未合并提交，请先处理或勾选强制释放（保留分支）',
   release_failed: '释放 Task Folder 失败，已移除的部分不会自动恢复',
@@ -75,6 +91,27 @@ const SKIPPED_REASON_LABELS: Record<string, string> = {
   clean: '干净',
   non_git: '非 Git',
   missing: '缺失'
+};
+
+const ROLLUP_REASON_LABELS: Record<string, string> = {
+  non_git: '非 Git 成员，不创建 PR',
+  missing: '工作树缺失',
+  dirty_worktree: '存在未提交改动',
+  detached_head: '当前不在分支上',
+  head_unresolved: '无法读取当前 HEAD',
+  no_commits: '相对基线没有新提交',
+  same_as_base: '当前分支与基线分支相同',
+  no_remote: '未配置 remote',
+  remote_unavailable: '无法确认远端分支状态',
+  not_pushed: '分支尚未 push 到远端',
+  existing_pr: '已存在 PR',
+  idempotent_replay: '同一分支与 HEAD 已创建过 PR',
+  created: '已创建 PR',
+  gh_missing: '未检测到 GitHub CLI (gh)',
+  gh_timeout: 'GitHub CLI 执行超时',
+  gh_failed: 'GitHub CLI 执行失败',
+  gh_invalid_json: 'GitHub CLI 返回格式无效',
+  unsafe_pr_url: 'PR 链接不安全，已拒绝'
 };
 
 export interface MultiRepoInspectSummary {
@@ -603,4 +640,291 @@ export function formatInspectMember(member: TaskFolderInspectMember): FormattedI
 export function skippedReasonLabel(reason: unknown): string {
   const raw = asString(reason).trim();
   return SKIPPED_REASON_LABELS[raw] || raw || '未提交';
+}
+
+export function safePrUrl(value: unknown): string {
+  const raw = asString(value).trim();
+  const hasUnsafeChar = Array.from(raw).some((char) => {
+    const code = char.codePointAt(0) || 0;
+    return /\s/.test(char) || code < 32 || code === 127;
+  });
+  if (!raw || raw.length > 500 || hasUnsafeChar || raw.includes('\\')) {
+    return '';
+  }
+  try {
+    const parsed = new URL(raw);
+    if (
+      parsed.protocol !== 'https:' ||
+      !parsed.hostname ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return '';
+    }
+    if (!/^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9]\d{0,11}$/.test(parsed.pathname)) {
+      return '';
+    }
+    return raw;
+  } catch {
+    return '';
+  }
+}
+
+export function rollupReasonLabel(reason: unknown): string {
+  const raw = asString(reason).trim();
+  if (!raw) return '';
+  return ROLLUP_REASON_LABELS[raw] || raw;
+}
+
+function normalizePrCommit(value: unknown) {
+  const row = asRecord(value);
+  if (!row) return null;
+  const sha = asString(row.sha).trim();
+  if (!sha) return null;
+  return {
+    sha,
+    shortSha: asString(row.shortSha).trim() || sha.slice(0, 7),
+    subject: asString(row.subject).trim()
+  };
+}
+
+function normalizeChangeStats(value: unknown): MultiRepoChangeStats {
+  const row = asRecord(value) || {};
+  const items = (Array.isArray(row.items) ? row.items : [])
+    .map((item) => {
+      const entry = asRecord(item);
+      if (!entry) return null;
+      const path = asString(entry.path).trim();
+      if (!path) return null;
+      return {
+        path,
+        additions: Math.max(0, Math.floor(asNumber(entry.additions, 0))),
+        deletions: Math.max(0, Math.floor(asNumber(entry.deletions, 0))),
+        binary: asBoolean(entry.binary)
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+  return {
+    files: Math.max(0, Math.floor(asNumber(row.files, items.length))),
+    additions: Math.max(0, Math.floor(asNumber(row.additions, 0))),
+    deletions: Math.max(0, Math.floor(asNumber(row.deletions, 0))),
+    binary: Math.max(0, Math.floor(asNumber(row.binary, 0))),
+    items,
+    ignoredPaths: Math.max(0, Math.floor(asNumber(row.ignoredPaths, 0))),
+    truncated: asBoolean(row.truncated),
+    diffStat: asString(row.diffStat)
+  };
+}
+
+function normalizePrRollupMember(value: unknown): MultiRepoPrRollupMember | null {
+  const row = asRecord(value);
+  if (!row) return null;
+  const name = asString(row.name).trim();
+  if (!name) return null;
+  const kind = row.kind === 'git' ? 'git' : 'dir';
+  const dirtyFiles = asStringArray(row.dirtyFiles);
+  const commits = (Array.isArray(row.commits) ? row.commits : [])
+    .map(normalizePrCommit)
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+  const changes = normalizeChangeStats(row.changes);
+  const createable = asBoolean(row.createable);
+  const status = asString(row.status).trim().toLowerCase() || 'missing';
+  return {
+    name,
+    kind,
+    path: asString(row.path),
+    status,
+    exists: row.exists === undefined ? status !== 'missing' : asBoolean(row.exists),
+    branch: asString(row.branch),
+    baseBranch: asString(row.baseBranch),
+    baseCommit: asString(row.baseCommit),
+    head: asString(row.head),
+    headSha: asString(row.headSha),
+    dirty: asBoolean(row.dirty),
+    dirtyFiles,
+    ahead: Math.max(0, Math.floor(asNumber(row.ahead, commits.length))),
+    commits,
+    remote: asString(row.remote),
+    remoteStatus:
+      asString(row.remoteStatus).trim().toLowerCase() || (row.remote ? 'unavailable' : 'no_remote'),
+    remoteBranchExists: asBoolean(row.remoteBranchExists),
+    remoteHead: asString(row.remoteHead),
+    remoteMatchesHead: asBoolean(row.remoteMatchesHead),
+    changes,
+    diffStat: asString(row.diffStat) || changes.diffStat,
+    prState: asString(row.prState).trim().toLowerCase() || (createable ? 'ready' : 'blocked'),
+    createable,
+    reason: asString(row.reason).trim(),
+    prUrl: safePrUrl(row.prUrl)
+  };
+}
+
+function normalizePrRollupSummary(
+  value: unknown,
+  members: MultiRepoPrRollupMember[]
+): MultiRepoPrRollupSummary {
+  const row = asRecord(value) || {};
+  return {
+    total: Math.max(0, Math.floor(asNumber(row.total, members.length))),
+    git: Math.max(0, Math.floor(asNumber(row.git, members.filter((m) => m.kind === 'git').length))),
+    dir: Math.max(0, Math.floor(asNumber(row.dir, members.filter((m) => m.kind === 'dir').length))),
+    dirty: Math.max(0, Math.floor(asNumber(row.dirty, members.filter((m) => m.dirty).length))),
+    missing: Math.max(
+      0,
+      Math.floor(asNumber(row.missing, members.filter((m) => m.status === 'missing').length))
+    ),
+    createable: Math.max(
+      0,
+      Math.floor(asNumber(row.createable, members.filter((m) => m.createable).length))
+    ),
+    existing: Math.max(
+      0,
+      Math.floor(asNumber(row.existing, members.filter((m) => m.prState === 'existing').length))
+    ),
+    blocked: Math.max(
+      0,
+      Math.floor(asNumber(row.blocked, members.filter((m) => m.prState === 'blocked').length))
+    ),
+    commits: Math.max(
+      0,
+      Math.floor(
+        asNumber(
+          row.commits,
+          members.reduce((sum, item) => sum + item.ahead, 0)
+        )
+      )
+    ),
+    files: Math.max(
+      0,
+      Math.floor(
+        asNumber(
+          row.files,
+          members.reduce((sum, item) => sum + item.changes.files, 0)
+        )
+      )
+    ),
+    additions: Math.max(
+      0,
+      Math.floor(
+        asNumber(
+          row.additions,
+          members.reduce((sum, item) => sum + item.changes.additions, 0)
+        )
+      )
+    ),
+    deletions: Math.max(
+      0,
+      Math.floor(
+        asNumber(
+          row.deletions,
+          members.reduce((sum, item) => sum + item.changes.deletions, 0)
+        )
+      )
+    )
+  };
+}
+
+export function normalizePrRollupResults(value: unknown): MultiRepoPrRollupResult[] {
+  const record = asRecord(value);
+  const raw = Array.isArray(value)
+    ? value
+    : record && Array.isArray(record.results)
+      ? record.results
+      : [];
+  return raw
+    .map((item) => {
+      const row = asRecord(item);
+      if (!row) return null;
+      const name = asString(row.name).trim();
+      if (!name) return null;
+      const rawStatus = asString(row.status).trim().toLowerCase();
+      const status = ['created', 'existing', 'failed', 'skipped'].includes(rawStatus)
+        ? rawStatus
+        : 'failed';
+      const result: MultiRepoPrRollupResult = {
+        name,
+        kind: row.kind === 'git' ? 'git' : 'dir',
+        status,
+        reason: asString(row.reason).trim(),
+        error: asString(row.error).trim()
+      };
+      const branch = asString(row.branch).trim();
+      const head = asString(row.head).trim();
+      const shortHead = asString(row.shortHead).trim();
+      const prState = asString(row.prState).trim().toUpperCase();
+      const prUrl = safePrUrl(row.prUrl);
+      if (branch) result.branch = branch;
+      if (head) result.head = head;
+      if (shortHead) result.shortHead = shortHead;
+      if (prState) result.prState = prState;
+      if (prUrl) result.prUrl = prUrl;
+      if (!result.reason) delete result.reason;
+      if (!result.error) delete result.error;
+      return result;
+    })
+    .filter((item): item is MultiRepoPrRollupResult => Boolean(item));
+}
+
+export function extractPrRollupResults(err: unknown): MultiRepoPrRollupResult[] {
+  const payload = extractErrorPayload(err);
+  if (!payload) return [];
+  const record = asRecord(payload.record);
+  return normalizePrRollupResults(payload.results ?? record?.results);
+}
+
+function normalizePrRollupRecord(value: unknown): MultiRepoPrRollupRecord | null {
+  const row = asRecord(value);
+  if (!row) return null;
+  const id = asString(row.id).trim();
+  const taskFolderId = asString(row.taskFolderId).trim();
+  if (!id || !taskFolderId) return null;
+  return {
+    id,
+    taskFolderId,
+    branch: asString(row.branch),
+    createdAt: asString(row.createdAt),
+    completedAt: asString(row.completedAt),
+    results: normalizePrRollupResults(row.results)
+  };
+}
+
+export function normalizeMultiRepoPrRollup(value: unknown): MultiRepoPrRollup | null {
+  const outer = asRecord(value);
+  if (!outer) return null;
+  const row = asRecord(outer.rollup) || outer;
+  const members = (Array.isArray(row.members) ? row.members : [])
+    .map(normalizePrRollupMember)
+    .filter((item): item is MultiRepoPrRollupMember => Boolean(item));
+  if (!members.length && !asString(row.taskFolderId)) return null;
+  const summary = normalizePrRollupSummary(row.summary, members);
+  const history = (Array.isArray(row.history) ? row.history : [])
+    .map(normalizePrRollupRecord)
+    .filter((item): item is MultiRepoPrRollupRecord => Boolean(item));
+  return {
+    taskFolderId: asString(row.taskFolderId),
+    branch: asString(row.branch),
+    path: asString(row.path),
+    clean: asBoolean(row.clean),
+    summary,
+    members,
+    lastRollup: normalizePrRollupRecord(row.lastRollup) || history[history.length - 1] || null,
+    history
+  };
+}
+
+export function normalizeCreatePrRollupResult(
+  value: unknown
+): CreateMultiRepoPrRollupResult | null {
+  const row = asRecord(value);
+  if (!row) return null;
+  const rollup = normalizeMultiRepoPrRollup(row.rollup);
+  const record = normalizePrRollupRecord(row.record) || rollup?.lastRollup || null;
+  if (!rollup || !record) return null;
+  return {
+    rollup,
+    record,
+    results: normalizePrRollupResults(row.results ?? record.results)
+  };
 }

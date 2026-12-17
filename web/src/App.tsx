@@ -71,6 +71,21 @@ const LazyRemoveRunDialog = lazy(() =>
 const LazyHealthPanel = lazy(() =>
   import('./components/health/HealthPanel').then((module) => ({ default: module.HealthPanel }))
 );
+const LazyWorkflowsPanel = lazy(() =>
+  import('./components/workflows/WorkflowsPanel').then((module) => ({
+    default: module.WorkflowsPanel
+  }))
+);
+const LazyWorkbenchModal = lazy(() =>
+  import('./components/code/WorkbenchModal').then((module) => ({
+    default: module.WorkbenchModal
+  }))
+);
+const LazyIssuesPanel = lazy(() =>
+  import('./components/issues/IssuesPanel').then((module) => ({
+    default: module.IssuesPanel
+  }))
+);
 
 function normalizeRunStatus(value: unknown): string {
   return String(value ?? '')
@@ -148,6 +163,10 @@ export default function App() {
   const [removeRunTargetId, setRemoveRunTargetId] = useState('');
   const [removeRunError, setRemoveRunError] = useState('');
   const [healthOpen, setHealthOpen] = useState(false);
+  const [workflowsOpen, setWorkflowsOpen] = useState(false);
+  const [workbenchOpen, setWorkbenchOpen] = useState(false);
+  const [workbenchCodeRunId, setWorkbenchCodeRunId] = useState('');
+  const [issuesOpen, setIssuesOpen] = useState(false);
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState('');
   const [healthReport, setHealthReport] = useState<HealthReport | null>(null);
@@ -176,6 +195,9 @@ export default function App() {
   const modalOpen =
     removeRunOpen ||
     healthOpen ||
+    workflowsOpen ||
+    workbenchOpen ||
+    issuesOpen ||
     multiRepoOpen ||
     hasOpenPollingModal({
       newRunOpen,
@@ -186,6 +208,7 @@ export default function App() {
       commandPaletteOpen
     });
   const runActive = isRunPollingActive(selectedRun);
+  const selectedRunExists = Boolean(selectedRunId && runs.some((row) => row.id === selectedRunId));
   const modalOpenRef = useRef(modalOpen);
   const runActiveRef = useRef(runActive);
   const schedulerRef = useRef<PollScheduler | null>(null);
@@ -236,7 +259,9 @@ export default function App() {
   }, [refreshAll]);
 
   useEffect(() => {
-    if (!selectedRunId) {
+    // Wait until the run list confirms the selected run still exists: a stale
+    // ?run= from a removed/archived run would otherwise spool 404 SSE requests.
+    if (!selectedRunId || !selectedRunExists) {
       runStreamRef.current?.stop();
       runStreamRef.current = null;
       setStreamStatus('stopped');
@@ -262,7 +287,7 @@ export default function App() {
       stream.stop();
       if (runStreamRef.current === stream) runStreamRef.current = null;
     };
-  }, [selectedRunId]);
+  }, [selectedRunId, selectedRunExists]);
 
   useEffect(() => {
     const wasOpen = previousModalOpenRef.current;
@@ -307,6 +332,16 @@ export default function App() {
   function openNeedsYou() {
     setNeedsYouMounted(true);
     setNeedsYouOpen(true);
+  }
+
+  function openWorkbench(codeRunId = '') {
+    setWorkbenchCodeRunId(codeRunId);
+    setWorkbenchOpen(true);
+  }
+
+  function closeWorkbench() {
+    setWorkbenchOpen(false);
+    setWorkbenchCodeRunId('');
   }
 
   function manualRefresh() {
@@ -383,6 +418,13 @@ export default function App() {
       run: () => setInspectorOpen(true)
     },
     {
+      id: 'workbench-in-workspace',
+      label: '工作台编辑器与终端',
+      keywords: ['workbench', 'editor', 'terminal', 'code'],
+      group: '操作',
+      run: () => openWorkbench()
+    },
+    {
       id: 'remote',
       label: '主机、配对与放置',
       keywords: ['host', 'remote', 'pair', 'device'],
@@ -402,6 +444,20 @@ export default function App() {
       keywords: ['health', 'diagnose', 'system', '数据', '数据源'],
       group: '操作',
       run: openHealth
+    },
+    {
+      id: 'workflows',
+      label: '工作流',
+      keywords: ['workflow', 'durable', 'schedule', 'webhook', 'ask'],
+      group: '操作',
+      run: () => setWorkflowsOpen(true)
+    },
+    {
+      id: 'github-issues',
+      label: 'GitHub Issues',
+      keywords: ['github', 'issue', 'issues', 'integration', '生态'],
+      group: '操作',
+      run: () => setIssuesOpen(true)
     },
     {
       id: 'workbench',
@@ -511,7 +567,10 @@ export default function App() {
           onOpenNeedsYou={openNeedsYou}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onOpenHealth={openHealth}
+          onOpenWorkflows={() => setWorkflowsOpen(true)}
+          onOpenIssues={() => setIssuesOpen(true)}
           onOpenMultiRepo={() => setMultiRepoOpen(true)}
+          onOpenWorkbench={() => openWorkbench()}
           onRemoveRun={selectedRun ? openRemoveRun : undefined}
           needsYouCount={needsYouCount}
           unreadCount={unreadCount}
@@ -575,7 +634,7 @@ export default function App() {
             >
               <span aria-hidden="true">×</span>
             </button>
-            <Inspector transcript={transcript} />
+            <Inspector transcript={transcript} onOpenWorkbench={openWorkbench} />
           </div>
         </div>
         <StatusBar
@@ -662,6 +721,27 @@ export default function App() {
           report={healthReport}
           onRefresh={loadHealth}
           onClose={closeHealth}
+        />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={workflowsOpen}>
+        <LazyWorkflowsPanel open onClose={() => setWorkflowsOpen(false)} />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={workbenchOpen}>
+        <LazyWorkbenchModal
+          open
+          transcript={transcript}
+          initialCodeRunId={workbenchCodeRunId}
+          onClose={closeWorkbench}
+        />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={issuesOpen}>
+        <LazyIssuesPanel
+          open
+          workspaces={workspaces}
+          onClose={() => setIssuesOpen(false)}
+          onCreated={() => {
+            void refreshAll();
+          }}
         />
       </LazyModalBoundary>
     </div>
