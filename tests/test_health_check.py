@@ -698,7 +698,7 @@ class HealthCheckTest(unittest.TestCase):
             self.state, home=self.home, skip_git=True)
         check = _find_check(
             report, "sources", "sources.local-agents")
-        self.assertEqual(check["status"], "ok")
+        self.assertEqual(check["status"], "ok", check)
         agent = next(
             item for item in check["details"]["agents"]
             if item["id"] == "claude")
