@@ -13,6 +13,8 @@ import { normalizeHealthReport, type HealthReport } from './components/health/he
 import { Inspector } from './components/inspector/Inspector';
 import { LazyModalBoundary } from './components/lazy/LazyModalBoundary';
 import { LiveWorkspaceBand } from './components/live/LiveWorkspaceBand';
+import { WorkspaceNav, type WorkspaceView } from './components/shell/WorkspaceNav';
+import { NextActionCenter } from './components/shell/NextActionCenter';
 import { collectAttention, countAttention } from './components/needsyou/attention';
 import { QueuePanel } from './components/queue/QueuePanel';
 import { SessionStream } from './components/stream/SessionStream';
@@ -662,6 +664,21 @@ export default function App() {
     setComposerPrefill({ ...prefill, nonce: prefillNonceRef.current });
   }
 
+  const workspaceView: WorkspaceView = timelineOpen
+    ? 'timeline'
+    : workflowsOpen
+      ? 'workflows'
+      : ecosystemOpen
+        ? 'ecosystem'
+        : 'run';
+
+  function selectWorkspaceView(view: WorkspaceView) {
+    setTimelineOpen(view === 'timeline');
+    setWorkflowsOpen(view === 'workflows');
+    setEcosystemOpen(view === 'ecosystem');
+    setSidebarOpen(false);
+  }
+
   return (
     <div className="ao-app" data-testid="workspace-shell">
       <a className="ao-skip-link" href="#ao-main-content">
@@ -723,12 +740,18 @@ export default function App() {
               : undefined
           }
         />
+        <WorkspaceNav activeView={workspaceView} onSelect={selectWorkspaceView} />
         <LiveWorkspaceBand
           run={selectedRun}
           transcript={transcript}
           streamStatus={streamStatus}
           lastUpdatedAt={lastUpdatedAt}
           error={error}
+        />
+        <NextActionCenter
+          transcript={transcript}
+          onOpenNeedsYou={openNeedsYou}
+          onOpenAcceptance={() => setInspectorOpen(true)}
         />
         <div className="ao-content">
           <section className="ao-center" aria-label="会话与执行流">

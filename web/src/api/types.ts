@@ -1564,3 +1564,26 @@ export interface CreateMcpServerBody {
   env?: Record<string, string>;
   enabled?: boolean;
 }
+
+export interface BaseMergeResult {
+  ok?: boolean;
+  status?: number;
+  branch?: string;
+  mergeCommit?: string;
+  rebased?: boolean;
+  code?: string;
+  error?: string;
+  skipped?: boolean;
+  reason?: string;
+  [key: string]: unknown;
+}
+
+export interface AcceptTaskResult {
+  task?: Task;
+  mergeCommit?: string;
+  mergedToBase?: boolean;
+  baseMerge?: BaseMergeResult;
+  error?: string;
+  code?: string;
+  [key: string]: unknown;
+}

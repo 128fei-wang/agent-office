@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { api, type CreateRunPayload, type SendMessagePayload } from '../api/client';
 import type {
+  AcceptTaskResult,
   AgentOption,
   DeleteCheckpointResponse,
   MessagePriority,
@@ -49,6 +50,9 @@ export interface WorkspaceState {
   switchingPause: boolean;
   pausingRunId: string;
   removingRunId: string;
+  acceptingTaskId: string;
+  acceptTaskError: string;
+  acceptTaskResults: Record<string, AcceptTaskResult>;
   lastUpdatedAt: number;
   init: () => Promise<void>;
   refreshRuns: (silent?: boolean) => Promise<void>;
@@ -63,6 +67,7 @@ export interface WorkspaceState {
   resolveGate: (gateId: string, resolution: string) => Promise<void>;
   retryDispatch: (dispatchId: string) => Promise<void>;
   stopDispatch: (dispatchId: string) => Promise<void>;
+  acceptTask: (taskId: string, dispatchId?: string) => Promise<AcceptTaskResult>;
   createRun: (input: CreateRunInput) => Promise<RunSummary>;
   setRunGoal: (runId: string, body: SetRunGoalPayload) => Promise<RunGoal>;
   toggleRunGoalPause: (runId: string, paused?: boolean) => Promise<RunGoal>;
@@ -573,6 +578,9 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   switchingPause: false,
   pausingRunId: '',
   removingRunId: '',
+  acceptingTaskId: '',
+  acceptTaskError: '',
+  acceptTaskResults: {},
   lastUpdatedAt: 0,
 
   init: async () => {
@@ -966,6 +974,27 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       assertDispatchStopped(response);
       await get().refreshTranscript(true, true);
     });
+  },
+
+  acceptTask: async (taskId: string, dispatchId = '') => {
+    if (!taskId || get().acceptingTaskId) {
+      throw new Error('任务正在验收中或任务 ID 无效');
+    }
+    set({ acceptingTaskId: taskId, acceptTaskError: '' });
+    try {
+      const result = await api.acceptTask(taskId, dispatchId);
+      set((state) => ({
+        acceptTaskResults: { ...state.acceptTaskResults, [taskId]: result }
+      }));
+      await Promise.all([get().refreshTranscript(true, true), get().refreshRuns()]);
+      return result;
+    } catch (err) {
+      const message = errorMessage(err);
+      set({ acceptTaskError: message });
+      throw err;
+    } finally {
+      set({ acceptingTaskId: '' });
+    }
   },
 
   createRun: async (input: CreateRunInput) => {
