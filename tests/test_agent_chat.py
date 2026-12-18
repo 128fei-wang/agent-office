@@ -386,6 +386,34 @@ class AgentChatUnitTest(unittest.TestCase):
         denied = [e for e in payload["events"] if e["type"] == "permission_resolved"][-1]
         self.assertEqual(denied["requestId"], second["requestId"])
 
+    def test_allow_always_auto_approves_same_tool_for_session(self):
+        sid = self.create()["id"]
+        agent_chat._send_message(sid, {"text": "APPROVE first", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: any(e["type"] == "permission_request" for e in data["events"]))
+        first = next(e for e in payload["events"] if e["type"] == "permission_request")
+        agent_chat._respond_permission(sid, first["requestId"],
+                                       {"decision": "allow_always"})
+        payload = self.wait_events(
+            sid, lambda data: any(
+                e["type"] == "permission_resolved" and e.get("decision") == "allow_always"
+                for e in data["events"]))
+        done_one = self.wait_events(
+            sid, lambda data: sum(
+                1 for e in data["events"] if e["type"] == "turn_complete") >= 1)
+        self.assertEqual(done_one["session"]["status"], "idle")
+        agent_chat._send_message(sid, {"text": "APPROVE second", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: sum(
+                1 for e in data["events"] if e["type"] == "permission_resolved"
+                and e.get("auto")) >= 1 and sum(
+                1 for e in data["events"] if e["type"] == "turn_complete") >= 2)
+        auto_events = [e for e in payload["events"]
+                       if e["type"] == "permission_resolved" and e.get("auto")]
+        self.assertEqual(len(auto_events), 1)
+        self.assertEqual(auto_events[0]["decision"], "allow_always")
+        self.assertEqual(payload["session"]["status"], "idle")
+
     def test_queue_while_running_and_interrupt(self):
         sid = self.create()["id"]
         first = agent_chat._send_message(sid, {"text": "SLOW first", "mode": "immediate"})

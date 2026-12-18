@@ -1,0 +1,181 @@
+"""Tests for the scheduled, lock-aware retention service."""
+import json
+import os
+import stat
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import retention_service
+
+
+def _run(run_id, status, created):
+    return {
+        "id": run_id, "objective": "Run " + run_id, "workspaceId": "ws-1",
+        "status": status, "createdAt": created, "updatedAt": created,
+        "coordinatorStatus": "idle", "coordinatorSessionActive": False,
+        "coordinatorEvents": [], "messageQueue": [], "messageQueueSeq": 0,
+        "removed": False, "archived": False,
+    }
+
+
+class FakeOrchestration:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.data = {"runs": []}
+        self._save_version = 0
+        self.reloads = 0
+
+    def _load(self):
+        self.reloads += 1
+        return {"runs": ["reloaded"]}
+
+
+class RetentionServiceTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ao-retention-service-"))
+        self.state = self.tmp / "state"
+        self.logs = self.state / "code" / "logs"
+        self.state.mkdir(mode=0o700)
+        self.logs.mkdir(parents=True, mode=0o700)
+        data = {
+            "version": 1,
+            "runs": [
+                _run("run-old", "done", "2026-01-01T00:00:00Z"),
+                _run("run-new", "done", "2026-12-01T00:00:00Z"),
+            ],
+            "tasks": [], "dispatches": [], "messages": [], "gates": [],
+            "handoffs": [], "queue": [], "coordinatorBindings": {},
+            "next": 1,
+        }
+        self.state_file = self.state / "orchestration.json"
+        self.state_file.write_text(json.dumps(data), encoding="utf-8")
+        self.state_file.chmod(0o600)
+        self.log_file = self.logs / "agent.log"
+        self.log_file.write_bytes(b"x" * 4096)
+        self.log_file.chmod(0o600)
+        self.orchestration = FakeOrchestration()
+        retention_service._THREAD = None
+        env = {
+            "AO_RETENTION_ENABLED": "1",
+            "AO_RETENTION_KEEP_RUNS": "1",
+            "AO_RETENTION_INITIAL_DELAY_SEC": "9999",
+            "AO_RETENTION_INTERVAL_SEC": "21600",
+            "AO_RETENTION_LOG_MAX_BYTES": "1024",
+            "AO_RETENTION_LOG_BACKUPS": "2",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            retention_service.configure(
+                self.state,
+                orchestration_getter=lambda: self.orchestration)
+        retention_service._STATE.update(
+            {"lastRunAt": "", "lastReport": None, "lastError": ""})
+
+    def tearDown(self):
+        retention_service._CONFIG.clear()
+
+    def test_status_reports_storage_and_disabled_thread(self):
+        payload = retention_service.status_payload()
+        self.assertTrue(payload["configured"])
+        self.assertTrue(payload["enabled"])
+        self.assertEqual(payload["policy"]["keepRuns"], 1)
+        self.assertEqual(payload["stateBytes"], self.state_file.stat().st_size)
+        self.assertGreaterEqual(payload["logBytes"], 4096)
+        self.assertEqual(payload["archiveFileCount"], 0)
+        self.assertFalse(payload["threadAlive"])
+
+    def test_dry_run_and_confirmation_do_not_write(self):
+        before = self.state_file.read_bytes()
+        with self.assertRaises(retention_service.RetentionServiceError) as ctx:
+            retention_service.run_once(dry_run=False, confirm=False)
+        self.assertEqual(ctx.exception.code, "confirmation_required")
+        summary = retention_service.run_once(dry_run=True)
+        self.assertTrue(summary["dryRun"])
+        self.assertEqual(summary["archivedRuns"], 1)
+        self.assertEqual(summary["keptRuns"], 1)
+        self.assertEqual(self.state_file.read_bytes(), before)
+        self.assertEqual(list((self.state / "archive").glob("*")) if (self.state / "archive").exists() else [], [])
+        self.assertIsNotNone(retention_service.status_payload()["lastReport"])
+
+    def test_apply_archives_reloads_orchestration_and_rotates_logs(self):
+        summary = retention_service.run_once(dry_run=False, confirm=True)
+        self.assertTrue(summary["ok"])
+        self.assertTrue(summary["changed"])
+        self.assertEqual(summary["archivedRuns"], 1)
+        self.assertEqual(self.orchestration.reloads, 1)
+        self.assertEqual(self.orchestration._save_version, 1)
+        self.assertEqual(self.orchestration.data, {"runs": ["reloaded"]})
+        remaining = json.loads(self.state_file.read_text("utf-8"))
+        self.assertEqual([row["id"] for row in remaining["runs"]], ["run-new"])
+        archives = list((self.state / "archive").glob("orchestration-*.json"))
+        self.assertEqual(len(archives), 1)
+        self.assertEqual(stat.S_IMODE(archives[0].stat().st_mode), 0o600)
+        rotated = self.logs / "agent.log.1"
+        self.assertTrue(rotated.is_file())
+        self.assertEqual(rotated.stat().st_size, 4096)
+        active = self.logs / "agent.log"
+        self.assertTrue((not active.exists()) or active.stat().st_size == 0)
+        self.assertGreaterEqual(summary["logsRotated"], 1)
+
+    def test_start_background_respects_enabled_and_is_idempotent(self):
+        self.assertTrue(retention_service.start_background())
+        self.assertTrue(retention_service.status_payload()["threadAlive"])
+        self.assertFalse(retention_service.start_background())
+        thread = retention_service._THREAD
+        with mock.patch.dict(os.environ, {"AO_RETENTION_ENABLED": "0"}):
+            retention_service.configure(
+                self.state, orchestration_getter=lambda: self.orchestration)
+        self.assertFalse(retention_service.start_background())
+        if thread is not None:
+            self.assertIsInstance(thread, threading.Thread)
+            self.assertTrue(thread.daemon)
+
+    def test_http_routes_auth_preview_and_confirm(self):
+        class Handler:
+            browser = True
+
+            def __init__(self, body=None):
+                self.body = body or {}
+                self.sent = []
+
+            def send_json(self, payload, status=200):
+                self.sent.append((status, payload))
+
+            def read_json(self):
+                return self.body
+
+        unauth = Handler()
+        unauth.browser = False
+        retention_service.handle_http(unauth, "GET", "/data/retention")
+        self.assertEqual(unauth.sent[-1][0], 401)
+
+        handler = Handler()
+        retention_service.handle_http(handler, "GET", "/data/retention")
+        status, payload = handler.sent[-1]
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["retention"]["policy"]["keepRuns"], 1)
+
+        preview = Handler({"dryRun": True})
+        retention_service.handle_http(preview, "POST", "/data/retention/run")
+        status, payload = preview.sent[-1]
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["report"]["dryRun"])
+
+        refused = Handler({})
+        retention_service.handle_http(refused, "POST", "/data/retention/run")
+        status, payload = refused.sent[-1]
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["code"], "confirmation_required")
+
+        applied = Handler({"confirm": True})
+        retention_service.handle_http(applied, "POST", "/data/retention/run")
+        status, payload = applied.sent[-1]
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["report"]["changed"])
+        self.assertEqual(payload["report"]["archivedRuns"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

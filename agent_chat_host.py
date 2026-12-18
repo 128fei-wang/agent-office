@@ -168,6 +168,7 @@ class SessionOwner:
         self.agent_session_id = str(self.spec.get("resumeSessionId") or "")
         self.queued: List[Dict[str, Any]] = []
         self.pending: Dict[str, Dict[str, Any]] = {}
+        self.always_allow: set = set()
         self.proc: Optional[subprocess.Popen] = None
         self.proc_generation = 0
         self.turn_active = False
@@ -646,12 +647,28 @@ class SessionOwner:
                 "input": tool_input,
                 "description": str(request.get("description") or ""),
             }
+            tool_key = str(request.get("tool_name") or tool_name)
+            self._append_event_locked("permission_request", public)
+            if tool_key and tool_key in self.always_allow:
+                ok = self._write_claude_line({
+                    "type": "control_response",
+                    "response": {
+                        "subtype": "success",
+                        "request_id": request_id,
+                        "response": {"behavior": "allow",
+                                     "updatedInput": tool_input},
+                    },
+                })
+                if ok:
+                    self._append_event_locked("permission_resolved", {
+                        "requestId": request_id,
+                        "decision": "allow_always", "auto": True})
+                    return
             self.pending[request_id] = {
                 "public": public,
-                "toolName": str(request.get("tool_name") or tool_name),
+                "toolName": tool_key,
                 "input": tool_input,
             }
-            self._append_event_locked("permission_request", public)
             self.set_status_locked("waiting_permission")
             return
         if kind == "result":
@@ -880,6 +897,8 @@ class SessionOwner:
             })
             if not ok:
                 return {"ok": False, "error": "无法写入审批结果", "code": "send_failed", "httpStatus": 502}
+            if decision == "allow_always" and pending.get("toolName"):
+                self.always_allow.add(str(pending.get("toolName")))
             self.pending.pop(request_id, None)
             self._append_event_locked("permission_resolved", {
                 "requestId": request_id, "decision": decision})
