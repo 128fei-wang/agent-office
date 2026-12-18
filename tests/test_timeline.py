@@ -82,6 +82,50 @@ def free_port():
         return sock.getsockname()[1]
 
 
+class FakeTimelineHandler:
+    def __init__(self, headers=None, browser=True):
+        self.browser = browser
+        self.headers = headers or {}
+        self.calls = []
+
+    def send_json(self, payload, status=200):
+        self.calls.append((status, payload))
+
+    @property
+    def status(self):
+        return self.calls[-1][0]
+
+    @property
+    def payload(self):
+        return self.calls[-1][1]
+
+
+def timeline_http(store, gateway, method, path, qs=None, body=None,
+                  handler=None, orchestration=None, redact=None):
+    handler = handler or FakeTimelineHandler()
+
+    def scrub(payload, secrets):
+        if callable(redact):
+            return redact(payload, secrets)
+        if isinstance(payload, str):
+            for secret in secrets:
+                payload = payload.replace(str(secret), "[redacted]")
+            return payload
+        if isinstance(payload, list):
+            return [scrub(item, secrets) for item in payload]
+        if isinstance(payload, dict):
+            return {key: scrub(value, secrets)
+                    for key, value in payload.items()}
+        return payload
+
+    timeline.handle_http(
+        handler, method, path, qs=qs, body=body, store=store,
+        gateway=gateway, orchestration=orchestration,
+        all_secrets=lambda: ["all-secret"], run_secrets=lambda _run_id: [
+            "run-secret"], redact=scrub)
+    return handler
+
+
 def sanitized_environment():
     env = {}
     for key, value in os.environ.items():
@@ -316,6 +360,112 @@ class TimelineStoreTest(unittest.TestCase):
         finally:
             timeline.MAX_SESSIONS = old_cap
 
+    def test_session_rename_delete_and_isolation(self):
+        self.broker.handle("outbound", "sess-a", {
+            "messageId": "a1", "target": "codex", "ts": 1000})
+        self.broker.handle("outbound", "sess-b", {
+            "messageId": "b1", "target": "claude", "ts": 2000})
+
+        renamed = self.store.rename_session("sess-a", "  登录回跳  ")
+        self.assertEqual(renamed["title"], "登录回跳")
+        self.assertEqual(
+            stat.S_IMODE((self.state / "timeline.json").stat().st_mode),
+            0o600)
+        for bad_title in ("", "   ", "x" * 81, None, 123):
+            with self.assertRaises(timeline.TimelineError) as raised:
+                self.store.rename_session("sess-a", bad_title)
+            self.assertEqual(raised.exception.status, 400)
+            self.assertEqual(raised.exception.code, "invalid_title")
+        with self.assertRaises(timeline.TimelineError) as missing_rename:
+            self.store.rename_session("sess-missing", "不存在")
+        self.assertEqual(missing_rename.exception.status, 404)
+
+        secret_named = self.store.rename_session(
+            "sess-b", "token top-secret-token")
+        self.assertNotIn("top-secret-token", json.dumps(secret_named))
+        self.assertEqual(secret_named["title"], "token [redacted]")
+
+        reloaded = timeline.TimelineStore(
+            self.state, redact=self.redact, clock=self.clock)
+        self.assertEqual(reloaded.get_session("sess-a")["title"], "登录回跳")
+
+        removed = self.store.delete_session("sess-a")
+        self.assertTrue(removed["ok"])
+        self.assertEqual(removed["deleted"], "sess-a")
+        self.assertIsNone(self.store.get_session("sess-a"))
+        self.assertEqual(self.store.nodes_of_session("sess-a"), [])
+        self.assertEqual(self.store.edges_of_session("sess-a"), [])
+        self.assertIsNotNone(self.store.get_session("sess-b"))
+        self.assertEqual(len(self.store.nodes_of_session("sess-b")), 1)
+        self.assertTrue((self.state / "timeline.json").exists())
+        self.assertEqual(
+            stat.S_IMODE((self.state / "timeline.json").stat().st_mode),
+            0o600)
+
+        reloaded_after_delete = timeline.TimelineStore(
+            self.state, redact=self.redact, clock=self.clock)
+        self.assertIsNone(reloaded_after_delete.get_session("sess-a"))
+        self.assertIsNotNone(reloaded_after_delete.get_session("sess-b"))
+        with self.assertRaises(timeline.TimelineError) as missing_delete:
+            self.store.delete_session("sess-a")
+        self.assertEqual(missing_delete.exception.status, 404)
+
+        self.store.ensure_session("sess-a")
+        self.assertIsNotNone(self.store.get_session("sess-a"))
+
+    def test_export_json_markdown_and_redaction(self):
+        # Simulate legacy stored content that bypassed ingress redaction.
+        raw_store = timeline.TimelineStore(self.state, clock=self.clock)
+        raw_broker = timeline.BrokerGateway(raw_store)
+        raw_broker.handle("outbound", "sess-export", {
+            "messageId": "m1",
+            "from": "claude",
+            "target": "codex",
+            "title": "发给 Codex",
+            "body": "Authorization: Bearer abcdefgh12345678 "
+                    "and top-secret-token",
+            "ts": 1000,
+        })
+        raw_broker.handle("reply", "sess-export", {
+            "messageId": "m1",
+            "from": "codex",
+            "title": "Codex 回复",
+            "body": "收到 top-secret-token",
+            "ts": 61000,
+        })
+        store = timeline.TimelineStore(
+            self.state, redact=self.redact, clock=self.clock)
+
+        json_text = store.export_session("sess-export", "json")
+        self.assertIsInstance(json_text, str)
+        exported = json.loads(json_text)
+        self.assertEqual(exported["session"]["id"], "sess-export")
+        self.assertEqual(len(exported["nodes"]), 2)
+        self.assertEqual(len(exported["edges"]), 1)
+        self.assertIn("summary", exported)
+        self.assertNotIn("abcdefgh12345678", json_text)
+        self.assertNotIn("top-secret-token", json_text)
+        self.assertIn("[redacted]", json_text)
+
+        markdown = store.export_session("sess-export", "markdown")
+        self.assertIsInstance(markdown, str)
+        self.assertIn("# 协作时间线：", markdown)
+        self.assertIn("## 统计", markdown)
+        self.assertIn("事件数：2", markdown)
+        self.assertIn("已回复：1", markdown)
+        self.assertIn("## 节点", markdown)
+        self.assertIn("## 边关系", markdown)
+        self.assertIn("`m1` →", markdown)
+        self.assertNotIn("abcdefgh12345678", markdown)
+        self.assertNotIn("top-secret-token", markdown)
+
+        with self.assertRaises(timeline.TimelineError) as bad_format:
+            store.export_session("sess-export", "yaml")
+        self.assertEqual(bad_format.exception.status, 400)
+        with self.assertRaises(timeline.TimelineError) as missing:
+            store.export_session("sess-missing", "json")
+        self.assertEqual(missing.exception.status, 404)
+
 
 class RunTimelineAdapterTest(unittest.TestCase):
     def snapshot(self):
@@ -453,6 +603,257 @@ class RunTimelineAdapterTest(unittest.TestCase):
             timeline.adapt_run_timeline({"run": {"id": ""}})
 
 
+class StaticOrchestration:
+    def __init__(self, snapshot):
+        self.value = snapshot
+
+    def snapshot(self, run_id, include_diff=False):
+        if not self.value or run_id != self.value["run"]["id"]:
+            raise timeline.TimelineError(
+                "run not found", "run_not_found", 404)
+        return self.value
+
+
+class TimelineHttpRoutesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="ao-timeline-http-")
+        self.state = Path(self.tmp.name) / "state"
+        self.state.mkdir(mode=0o700)
+        self.store = timeline.TimelineStore(
+            self.state,
+            redact=lambda text: text.replace("top-secret-token", "[redacted]"),
+            clock=FakeClock())
+        self.gateway = timeline.BrokerGateway(self.store)
+        self.gateway.handle("outbound", "sess-a", {
+            "messageId": "a1",
+            "target": "codex",
+            "body": "top-secret-token all-secret",
+            "ts": 1000,
+        })
+        self.gateway.handle("outbound", "sess-b", {
+            "messageId": "b1",
+            "target": "claude",
+            "body": "保留会话",
+            "ts": 2000,
+        })
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_patch_delete_and_export_routes(self):
+        handler = timeline_http(
+            self.store, self.gateway, "PATCH",
+            "/timeline/sessions/sess-a", body={"title": "  登录回跳  "})
+        self.assertEqual(handler.status, 200, handler.payload)
+        self.assertEqual(handler.payload["session"]["title"], "登录回跳")
+
+        empty = timeline_http(
+            self.store, self.gateway, "PATCH",
+            "/timeline/sessions/sess-a", body={"title": "   "})
+        self.assertEqual(empty.status, 400)
+        self.assertEqual(empty.payload["code"], "invalid_title")
+        missing_title = timeline_http(
+            self.store, self.gateway, "PATCH",
+            "/timeline/sessions/sess-a", body={})
+        self.assertEqual(missing_title.status, 400)
+        too_long = timeline_http(
+            self.store, self.gateway, "PATCH",
+            "/timeline/sessions/sess-a", body={"title": "长" * 81})
+        self.assertEqual(too_long.status, 400)
+        missing = timeline_http(
+            self.store, self.gateway, "PATCH",
+            "/timeline/sessions/missing", body={"title": "新标题"})
+        self.assertEqual(missing.status, 404)
+
+        exported = timeline_http(
+            self.store, self.gateway, "GET",
+            "/timeline/sessions/sess-a/export",
+            qs={"format": ["json"]})
+        self.assertEqual(exported.status, 200)
+        self.assertEqual(exported.payload["format"], "json")
+        raw_content = exported.payload["content"]
+        self.assertIsInstance(raw_content, str)
+        self.assertNotIn("top-secret-token", raw_content)
+        self.assertNotIn("all-secret", raw_content)
+        parsed = json.loads(raw_content)
+        self.assertEqual(parsed["session"]["id"], "sess-a")
+        self.assertEqual(len(parsed["nodes"]), 1)
+
+        markdown_handler = FakeTimelineHandler(
+            headers={"Accept": "text/markdown"})
+        markdown = timeline_http(
+            self.store, self.gateway, "GET",
+            "/timeline/sessions/sess-a/export",
+            handler=markdown_handler)
+        self.assertEqual(markdown.status, 200)
+        self.assertEqual(markdown.payload["format"], "markdown")
+        self.assertIn("## 节点", markdown.payload["content"])
+        self.assertIn("## 边关系", markdown.payload["content"])
+        self.assertNotIn("top-secret-token", markdown.payload["content"])
+
+        suffix_json = timeline_http(
+            self.store, self.gateway, "GET",
+            "/timeline/sessions/sess-a/export.json")
+        self.assertEqual(suffix_json.status, 200)
+        self.assertEqual(suffix_json.payload["format"], "json")
+        invalid_format = timeline_http(
+            self.store, self.gateway, "GET",
+            "/timeline/sessions/sess-a/export",
+            qs={"format": ["yaml"]})
+        self.assertEqual(invalid_format.status, 400)
+        self.assertEqual(invalid_format.payload["code"], "invalid_format")
+        missing_export = timeline_http(
+            self.store, self.gateway, "GET",
+            "/timeline/sessions/missing/export",
+            qs={"format": ["json"]})
+        self.assertEqual(missing_export.status, 404)
+
+        removed = timeline_http(
+            self.store, self.gateway, "DELETE",
+            "/timeline/sessions/sess-b")
+        self.assertEqual(removed.status, 200, removed.payload)
+        self.assertTrue(removed.payload["ok"])
+        self.assertIsNone(self.store.get_session("sess-b"))
+        self.assertIsNotNone(self.store.get_session("sess-a"))
+        missing_delete = timeline_http(
+            self.store, self.gateway, "DELETE",
+            "/timeline/sessions/sess-b")
+        self.assertEqual(missing_delete.status, 404)
+        unauthorized = timeline_http(
+            self.store, self.gateway, "GET", "/timeline/sessions",
+            handler=FakeTimelineHandler(browser=False))
+        self.assertEqual(unauthorized.status, 401)
+
+    def test_receipt_route_and_run_version_fields(self):
+        created = timeline_http(
+            self.store, self.gateway, "POST",
+            "/timeline/sessions/sess-receipt/receipt", body={
+                "event": "outbound",
+                "messageId": "r1",
+                "from": "claude",
+                "target": "codex",
+                "body": "需要确认",
+                "ts": 1000,
+            })
+        self.assertEqual(created.status, 200, created.payload)
+        self.assertEqual(created.payload["node"]["status"], "waiting")
+        self.assertTrue(created.payload["result"]["ok"])
+
+        invalid_event = timeline_http(
+            self.store, self.gateway, "POST",
+            "/timeline/sessions/sess-receipt/receipt", body={
+                "event": "bogus", "messageId": "r1"})
+        self.assertEqual(invalid_event.status, 400)
+        self.assertEqual(invalid_event.payload["code"], "invalid_event")
+
+        reply = timeline_http(
+            self.store, self.gateway, "POST",
+            "/timeline/sessions/sess-receipt/receipt", body={
+                "event": "reply",
+                "messageId": "r1",
+                "from": "codex",
+                "body": "已确认",
+                "ts": 61000,
+            })
+        self.assertEqual(reply.status, 200, reply.payload)
+        self.assertEqual(reply.payload["result"]["durationSec"], 60)
+        self.assertEqual(
+            reply.payload["result"]["outbound"]["status"], "replied")
+        self.assertEqual(
+            reply.payload["result"]["replyNode"]["body"], "已确认")
+        duplicate = timeline_http(
+            self.store, self.gateway, "POST",
+            "/timeline/sessions/sess-receipt/receipt", body={
+                "event": "reply", "messageId": "r1", "body": "重复"})
+        self.assertEqual(duplicate.status, 422)
+        self.assertEqual(duplicate.payload["code"], "broker_rejected")
+
+        self.gateway.handle("outbound", "sess-receipt", {
+            "messageId": "r2", "target": "codex", "ts": 2000})
+        missing_reason = timeline_http(
+            self.store, self.gateway, "POST",
+            "/timeline/sessions/sess-receipt/receipt", body={
+                "event": "failed", "messageId": "r2"})
+        self.assertEqual(missing_reason.status, 422)
+        failed = timeline_http(
+            self.store, self.gateway, "POST",
+            "/timeline/sessions/sess-receipt/receipt", body={
+                "event": "failed",
+                "messageId": "r2",
+                "reason": "进程未启动",
+            })
+        self.assertEqual(failed.status, 200, failed.payload)
+        self.assertEqual(failed.payload["node"]["status"], "failed")
+        self.assertEqual(failed.payload["node"]["failReason"], "进程未启动")
+
+        self.gateway.handle("outbound", "sess-receipt", {
+            "messageId": "r3", "target": "codex", "ts": 3000})
+        delivered = timeline_http(
+            self.store, self.gateway, "POST",
+            "/timeline/sessions/sess-receipt/receipt", body={
+                "event": "delivered", "messageId": "r3"})
+        self.assertEqual(delivered.status, 200, delivered.payload)
+        self.assertEqual(delivered.payload["node"]["status"], "delivered")
+
+        snapshot = {
+            "run": {
+                "id": "run-version",
+                "objective": "包含 run-secret 的旧目标",
+                "workspaceId": "ws-demo",
+                "createdAt": "2026-12-17T06:00:00Z",
+                "updatedAt": "2026-12-17T06:10:00Z",
+            },
+            "tasks": [{"id": "t1", "title": "任务一"}],
+            "dispatches": [{
+                "id": "d1",
+                "taskId": "t1",
+                "agentName": "Codex CLI",
+                "status": "running",
+                "startedAt": "2026-12-17T06:01:00Z",
+            }],
+            "messages": [],
+            "gates": [],
+        }
+        orchestration = StaticOrchestration(snapshot)
+        first = timeline_http(
+            self.store, self.gateway, "GET",
+            "/timeline/runs/run-version", qs={"since": ["0"]},
+            orchestration=orchestration)
+        self.assertEqual(first.status, 200, first.payload)
+        self.assertIsInstance(first.payload["updatedAt"], int)
+        self.assertEqual(len(first.payload["fingerprint"]), 64)
+        self.assertEqual(
+            first.payload["timeline"]["fingerprint"],
+            first.payload["fingerprint"])
+        self.assertEqual(
+            first.payload["timeline"]["updatedAt"],
+            first.payload["updatedAt"])
+        self.assertTrue(first.payload["timeline"]["nodes"])
+        self.assertNotIn("run-secret", json.dumps(first.payload))
+
+        second = timeline_http(
+            self.store, self.gateway, "GET",
+            "/timeline/runs/run-version", orchestration=orchestration)
+        self.assertEqual(
+            second.payload["fingerprint"], first.payload["fingerprint"])
+        self.assertEqual(
+            second.payload["updatedAt"], first.payload["updatedAt"])
+
+        snapshot["run"]["objective"] = "新的目标"
+        snapshot["run"]["updatedAt"] = "2026-12-17T06:11:00Z"
+        changed = timeline_http(
+            self.store, self.gateway, "GET",
+            "/timeline/runs/run-version", orchestration=orchestration)
+        self.assertNotEqual(
+            changed.payload["fingerprint"], first.payload["fingerprint"])
+        self.assertGreater(
+            changed.payload["updatedAt"], first.payload["updatedAt"])
+        objective = next(
+            node for node in changed.payload["timeline"]["nodes"]
+            if node["id"] == "run-objective")
+        self.assertEqual(objective["body"], "新的目标")
+
+
 class TimelineBridgeTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="ao-timeline-bridge-")
@@ -579,6 +980,23 @@ class TimelineBridgeTest(unittest.TestCase):
         self.assertEqual(
             timeline_data["timeline"]["summary"]["messageCount"], 4)
 
+        status, exported_json, _ = self.request(
+            "/timeline/sessions/sess-claude-001/export?format=json")
+        self.assertEqual(status, 200, exported_json)
+        self.assertEqual(exported_json["format"], "json")
+        exported_data = json.loads(exported_json["content"])
+        self.assertEqual(exported_data["session"]["id"], "sess-claude-001")
+        self.assertEqual(len(exported_data["nodes"]), 4)
+        self.assertNotIn("abcdefgh12345678", exported_json["content"])
+        status, exported_md, _ = self.request(
+            "/timeline/sessions/sess-claude-001/export",
+            headers={"Accept": "text/markdown"})
+        self.assertEqual(status, 200, exported_md)
+        self.assertEqual(exported_md["format"], "markdown")
+        self.assertIn("## 节点", exported_md["content"])
+        self.assertIn("## 边关系", exported_md["content"])
+        self.assertNotIn("abcdefgh12345678", exported_md["content"])
+
         latest_ts = max(node["ts"]
                         for node in timeline_data["timeline"]["nodes"])
         status, events, _ = self.request(
@@ -631,6 +1049,37 @@ class TimelineBridgeTest(unittest.TestCase):
         self.assertEqual(
             len(broker_timeline["timeline"]["nodes"]), 2)
 
+        # Session-scoped convenience receipt route forwards to the gateway.
+        status, receipt_out, _ = self.request(
+            "/timeline/sessions/sess-receipt/receipt", "POST", {
+                "event": "outbound",
+                "messageId": "rr1",
+                "from": "claude",
+                "target": "codex",
+                "body": "回执录入测试",
+                "ts": 1000,
+            })
+        self.assertEqual(status, 200, receipt_out)
+        self.assertEqual(receipt_out["node"]["status"], "waiting")
+        status, receipt_reply, _ = self.request(
+            "/timeline/sessions/sess-receipt/receipt", "POST", {
+                "event": "reply",
+                "messageId": "rr1",
+                "from": "codex",
+                "body": "收到",
+                "ts": 61000,
+            })
+        self.assertEqual(status, 200, receipt_reply)
+        self.assertEqual(receipt_reply["result"]["durationSec"], 60)
+        status, receipt_duplicate, _ = self.request(
+            "/timeline/sessions/sess-receipt/receipt", "POST", {
+                "event": "reply",
+                "messageId": "rr1",
+                "body": "重复",
+            })
+        self.assertEqual(status, 422)
+        self.assertEqual(receipt_duplicate["code"], "broker_rejected")
+
         # Live run timeline adapter through a real orchestration run.
         status, created, _ = self.request("/orchestration/runs", "POST", {
             "objective": "Timeline run bridge test",
@@ -650,6 +1099,16 @@ class TimelineBridgeTest(unittest.TestCase):
             node["type"] == "user" and
             "Timeline run bridge test" in node["body"]
             for node in data["nodes"]))
+        self.assertIsInstance(run_timeline["updatedAt"], int)
+        self.assertEqual(len(run_timeline["fingerprint"]), 64)
+        self.assertEqual(data["fingerprint"], run_timeline["fingerprint"])
+        self.assertEqual(data["updatedAt"], run_timeline["updatedAt"])
+        status, run_timeline_again, _ = self.request(
+            "/timeline/runs/%s" % run_id)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(run_timeline_again["fingerprint"]), 64)
+        self.assertGreaterEqual(
+            run_timeline_again["updatedAt"], run_timeline["updatedAt"])
 
         status, wrong_method, _ = self.request(
             "/timeline/sessions", "POST", {})

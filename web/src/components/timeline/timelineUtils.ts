@@ -1,6 +1,72 @@
-import type { TimelineData, TimelineEdge, TimelineNode } from '../../api/types';
+import type {
+  TimelineData,
+  TimelineEdge,
+  TimelineNode,
+  TimelineSessionSummary,
+  TimelineSummary
+} from '../../api/types';
 
 export type TimelineFilter = 'all' | 'replied' | 'failed' | 'active' | 'in';
+export type TimelineExportFormat = 'markdown' | 'json';
+export type TimelineReceiptEvent = 'outbound' | 'delivered' | 'reply' | 'failed' | 'inbound';
+
+export interface TimelineVersionedData extends TimelineData {
+  updatedAt?: number | string;
+  fingerprint?: string;
+}
+
+export interface TimelineVersionedResponse {
+  ok?: boolean;
+  timeline?: TimelineVersionedData;
+  updatedAt?: number | string;
+  fingerprint?: string;
+}
+
+export interface TimelineExportPayload {
+  session: TimelineSessionSummary | null;
+  summary: TimelineSummary;
+  nodes: TimelineNode[];
+  edges: TimelineEdge[];
+}
+
+export interface SessionTitleValidation {
+  title: string;
+  error: string;
+}
+
+export interface TimelineReceiptPayload {
+  messageId?: string;
+  body?: string;
+  reason?: string;
+  from?: string;
+  target?: string;
+  title?: string;
+  ts?: number;
+  [key: string]: unknown;
+}
+
+export interface TimelineReceiptResult {
+  node?: TimelineNode;
+  outbound?: TimelineNode;
+  replyNode?: TimelineNode;
+  durationSec?: number;
+  [key: string]: unknown;
+}
+
+export interface TimelineReceiptResponse {
+  ok?: boolean;
+  node?: TimelineNode;
+  result?: TimelineReceiptResult;
+  [key: string]: unknown;
+}
+
+export interface TimelineReceiptDraft {
+  body?: string;
+  reason?: string;
+  from?: string;
+}
+
+export const MAX_SESSION_TITLE_LENGTH = 80;
 
 export interface AgentMeta {
   key: string;
@@ -181,6 +247,289 @@ export function formatTotalDuration(seconds?: number): string {
   const hours = Math.floor(value / 3600);
   const minutes = Math.round((value % 3600) / 60);
   return minutes ? `${hours} 小时 ${minutes} 分钟` : `${hours} 小时`;
+}
+
+function stableValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableValue);
+  if (value && typeof value === 'object') {
+    const source = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    Object.keys(source)
+      .sort()
+      .forEach((key) => {
+        out[key] = stableValue(source[key]);
+      });
+    return out;
+  }
+  return value;
+}
+
+export function stableTimelineJson(value: unknown): string {
+  return JSON.stringify(stableValue(value)) || '';
+}
+
+export function timelineVersionOf(
+  response: TimelineVersionedResponse | TimelineVersionedData | null | undefined
+): string {
+  if (!response) return '';
+  const wrapper = response as TimelineVersionedResponse;
+  const timeline = wrapper.timeline ?? (response as TimelineVersionedData);
+  const fingerprint = wrapper.fingerprint ?? timeline.fingerprint;
+  if (typeof fingerprint === 'string' && fingerprint) {
+    return `fingerprint:${fingerprint}`;
+  }
+  const updatedAt = wrapper.updatedAt ?? timeline.updatedAt;
+  if (typeof updatedAt === 'number' && Number.isFinite(updatedAt)) {
+    return `updatedAt:${updatedAt}`;
+  }
+  if (typeof updatedAt === 'string' && updatedAt.trim()) {
+    return `updatedAt:${updatedAt.trim()}`;
+  }
+  return `json:${stableTimelineJson(timeline)}`;
+}
+
+const EXPORT_SECRET_PATTERNS: Array<[RegExp, string]> = [
+  [/(\bbearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[redacted]'],
+  [/\b(?:sk|pk|ghp|gho|ghu|ghs|ghr|xox[baprs])[-_][A-Za-z0-9_-]{8,}/g, '[redacted]']
+];
+
+export function redactTimelineText(value: string): string {
+  let out = String(value || '');
+  for (const [pattern, replacement] of EXPORT_SECRET_PATTERNS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
+}
+
+function redactExportValue(value: unknown): unknown {
+  if (typeof value === 'string') return redactTimelineText(value);
+  if (Array.isArray(value)) return value.map(redactExportValue);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    Object.entries(value as Record<string, unknown>).forEach(([key, item]) => {
+      out[redactTimelineText(key)] = redactExportValue(item);
+    });
+    return out;
+  }
+  return value;
+}
+
+export function timelineSummary(data: TimelineData): TimelineSummary {
+  if (data.summary) return data.summary;
+  const nodes = Array.isArray(data.nodes) ? data.nodes : [];
+  const totalSec = nodes.reduce((total, node) => {
+    if (node.status !== 'replied') return total;
+    const value = Number(node.durationSec || 0);
+    return Number.isFinite(value) ? total + value : total;
+  }, 0);
+  return {
+    messageCount: nodes.length,
+    waitingCount: nodes.filter((node) => ['active', 'waiting', 'in'].includes(String(node.status)))
+      .length,
+    repliedCount: nodes.filter((node) => node.type === 'outbound' && node.status === 'replied')
+      .length,
+    failedCount: nodes.filter((node) => node.status === 'failed').length,
+    totalSec: Math.round(totalSec)
+  };
+}
+
+export function timelineExportPayload(data: TimelineData): TimelineExportPayload {
+  const payload: TimelineExportPayload = {
+    session: data.session,
+    summary: timelineSummary(data),
+    nodes: Array.isArray(data.nodes) ? data.nodes : [],
+    edges: Array.isArray(data.edges) ? data.edges : []
+  };
+  return redactExportValue(payload) as TimelineExportPayload;
+}
+
+function markdownInline(value: unknown): string {
+  return String(value ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(' ');
+}
+
+function markdownCode(value: unknown): string {
+  const text = markdownInline(value).replace(/`/g, "'");
+  return `\`${text || '—'}\``;
+}
+
+function markdownBodyLines(value: unknown): string[] {
+  const lines = String(value ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n');
+  while (lines.length && !lines[0].trim()) lines.shift();
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  return lines.map((line) => (line.trim() ? `> ${line.trimEnd()}` : '>'));
+}
+
+export function timelineToMarkdown(data: TimelineData): string {
+  const exported = timelineExportPayload(data);
+  const session: Partial<TimelineSessionSummary> = exported.session || {};
+  const summary = exported.summary;
+  const nodes = exported.nodes;
+  const edges = exported.edges;
+  const title = markdownInline(session.title || session.id || '未命名会话');
+  const lines: string[] = [`# 协作时间线：${title}`, ''];
+  lines.push(`- 会话 ID：${markdownCode(session.id || '—')}`);
+  if (session.project) lines.push(`- 项目：${markdownInline(session.project)}`);
+  if (session.adapter) lines.push(`- 适配器：${markdownInline(session.adapter)}`);
+  if (session.source) lines.push(`- 来源：${markdownInline(session.source)}`);
+  lines.push(
+    '',
+    '## 统计',
+    '',
+    `- 事件数：${summary.messageCount ?? nodes.length}`,
+    `- 等待中：${summary.waitingCount ?? 0}`,
+    `- 已回复：${summary.repliedCount ?? 0}`,
+    `- 未送达：${summary.failedCount ?? 0}`,
+    `- 总用时：${formatTotalDuration(summary.totalSec) || '0 秒'}`,
+    '',
+    '## 节点',
+    ''
+  );
+  if (!nodes.length) {
+    lines.push('- 暂无节点', '');
+  }
+  nodes.forEach((node, index) => {
+    lines.push(
+      `### ${index + 1}. ${node.time || '—'} · ${markdownInline(node.title || node.type || '事件')}`
+    );
+    lines.push(
+      `- 类型：${markdownInline(node.type || 'event')} · 状态：${markdownInline(node.status || 'none')}`
+    );
+    const agentName = markdownInline(node.agentLabel || node.agent || '—');
+    const targetName = markdownInline(node.target || '');
+    if (targetName) {
+      lines.push(`- 关系：${agentName} → ${targetName}`);
+    } else {
+      lines.push(`- Agent：${agentName}`);
+    }
+    const duration = node.duration || node.durationText;
+    if (duration) lines.push(`- 用时：${markdownInline(duration)}`);
+    if (node.body) {
+      lines.push('- 内容：', '');
+      lines.push(...markdownBodyLines(node.body));
+      lines.push('');
+    }
+    if (node.failReason) lines.push(`- 未送达原因：${markdownInline(node.failReason)}`);
+    const actions = (node.actions || [])
+      .map((action) => {
+        const label = markdownInline(
+          [action.icon || '', action.text || ''].filter(Boolean).join(' ')
+        );
+        return action.diff ? `${label}（${markdownInline(action.diff)}）`.trim() : label;
+      })
+      .filter(Boolean);
+    if (actions.length) {
+      lines.push('- 动作：');
+      actions.slice(0, 40).forEach((action) => lines.push(`  - ${action}`));
+    }
+    lines.push('');
+  });
+  lines.push('## 边关系', '');
+  if (!edges.length) {
+    lines.push('- 暂无连线');
+  } else {
+    edges.forEach((edge) => {
+      let detail = `- ${markdownCode(edge.from || '—')} → ${markdownCode(
+        edge.to || '（未送达）'
+      )} · ${markdownInline(edge.kind || 'related')}`;
+      if (edge.label) detail += ` · ${markdownInline(edge.label)}`;
+      lines.push(detail);
+    });
+  }
+  return `${lines.join('\n').trimEnd()}\n`;
+}
+
+export function timelineToJson(data: TimelineData): string {
+  return `${JSON.stringify(timelineExportPayload(data), null, 2)}\n`;
+}
+
+export function buildTimelineExport(data: TimelineData, format: TimelineExportFormat): string {
+  return format === 'json' ? timelineToJson(data) : timelineToMarkdown(data);
+}
+
+export function timelineExportFilename(data: TimelineData, format: TimelineExportFormat): string {
+  const raw = String(data.session?.title || data.session?.id || 'timeline');
+  const invalidChars = new Set(['\\', '/', ':', '*', '?', '"', '<', '>', '|']);
+  const safe = Array.from(raw)
+    .map((character) => {
+      const code = character.codePointAt(0) || 0;
+      return code < 32 || code === 127 || invalidChars.has(character) ? '-' : character;
+    })
+    .join('')
+    .replace(/\s+/g, ' ')
+    .replace(/-+/g, '-')
+    .replace(/^[.\s-]+|[.\s-]+$/g, '');
+  const base = Array.from(safe || 'timeline')
+    .slice(0, 60)
+    .join('');
+  return `${base}.${format === 'json' ? 'json' : 'md'}`;
+}
+
+export function validateSessionTitle(value: string): SessionTitleValidation {
+  const title = String(value ?? '').trim();
+  if (!title) {
+    return { title: '', error: '会话标题不能为空（1–80 字）' };
+  }
+  if (Array.from(title).length > MAX_SESSION_TITLE_LENGTH) {
+    return { title: '', error: '会话标题不能超过 80 字' };
+  }
+  return { title, error: '' };
+}
+
+export function canRecordReceipt(node: TimelineNode | null | undefined): boolean {
+  return Boolean(
+    node && node.type === 'outbound' && (node.status === 'waiting' || node.status === 'delivered')
+  );
+}
+
+export function buildReceiptPayload(
+  event: TimelineReceiptEvent,
+  node: TimelineNode,
+  draft: TimelineReceiptDraft = {}
+): TimelineReceiptPayload {
+  const payload: TimelineReceiptPayload = { messageId: node.id };
+  if (event === 'delivered') {
+    return payload;
+  }
+  if (event === 'reply') {
+    payload.body = String(draft.body ?? '').trim();
+    return payload;
+  }
+  if (event === 'failed') {
+    payload.reason = String(draft.reason ?? '').trim() || '没有送达';
+    return payload;
+  }
+  if (event === 'inbound') {
+    payload.from = String(draft.from ?? node.agent ?? 'worker').trim() || 'worker';
+    payload.body = String(draft.body ?? '').trim();
+    return payload;
+  }
+  payload.target = String(node.target ?? '').trim();
+  payload.body = String(node.body ?? '').trim();
+  payload.from = String(node.agent ?? 'you').trim() || 'you';
+  if (node.title) payload.title = node.title;
+  return payload;
+}
+
+export function receiptResultNode(
+  response: TimelineReceiptResponse | void | null | undefined
+): TimelineNode | null {
+  if (!response) return null;
+  return (
+    response.node ||
+    response.result?.outbound ||
+    response.result?.node ||
+    response.result?.replyNode ||
+    null
+  );
 }
 
 export interface NodeTimeInfo {
