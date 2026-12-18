@@ -21,6 +21,8 @@ import threading
 from pathlib import Path
 from urllib.parse import urlparse
 
+import plugins as _plugins
+
 VERSION = 1
 MAX_SERVERS = 100
 MAX_NAME = 80
@@ -531,6 +533,38 @@ class ExtensionStore:
         entries.sort(key=lambda row: row["name"].lower())
         return entries
 
+    # ------------------------------------------------------ local plugins
+    def _plugin_call(self, operation):
+        try:
+            return operation(_plugins.PluginManager(self.state_dir))
+        except _plugins.PluginError as exc:
+            raise ExtensionError(
+                str(exc), code=exc.code, status=exc.status) from exc
+
+    def local_plugins(self, include_removed=False):
+        return self._plugin_call(
+            lambda manager: manager.list_plugins(
+                include_removed=include_removed)["plugins"])
+
+    def get_local_plugin(self, plugin_id):
+        return self._plugin_call(
+            lambda manager: manager.get_plugin(plugin_id))["plugin"]
+
+    def install_local_plugin(self, path):
+        return self._plugin_call(
+            lambda manager: manager.install_from_path(path))
+
+    def enable_local_plugin(self, plugin_id, enabled=True):
+        if not isinstance(enabled, bool):
+            raise ExtensionError(
+                "enabled must be a boolean", "bad_input", 400)
+        return self._plugin_call(
+            lambda manager: manager.enable(plugin_id, enabled))
+
+    def uninstall_local_plugin(self, plugin_id):
+        return self._plugin_call(
+            lambda manager: manager.uninstall(plugin_id))
+
     def catalog(self, workspace_id="", include_plugins=True):
         workspace_id = str(workspace_id or "").strip()
         installed_builtin = self._installed_builtin_ids()
@@ -552,6 +586,7 @@ class ExtensionStore:
         }
         if include_plugins:
             payload["plugins"] = self._installed_plugins()
+            payload["localPlugins"] = self.local_plugins()
         return payload
 
     def get_builtin_skill(self, skill_id):
