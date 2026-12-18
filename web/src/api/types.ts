@@ -1587,3 +1587,118 @@ export interface AcceptTaskResult {
   code?: string;
   [key: string]: unknown;
 }
+
+export type AgentSessionStatus =
+  'starting' | 'idle' | 'running' | 'waiting_permission' | 'exited' | 'failed' | 'stopped';
+
+export type AgentPermissionMode = 'supervised' | 'auto-edits' | 'auto';
+
+export interface AgentSessionSummary {
+  id: string;
+  workspaceId: string;
+  workspaceName?: string;
+  workspacePath?: string;
+  title: string;
+  agentKind: string;
+  agentName: string;
+  model?: string;
+  effort?: string;
+  permissionMode: AgentPermissionMode | string;
+  status: AgentSessionStatus | string;
+  agentSessionId?: string;
+  lastSeq: number;
+  queuedCount?: number;
+  lastError?: string;
+  ownerAlive?: boolean;
+  createdAt: string;
+  updatedAt: string;
+  [key: string]: unknown;
+}
+
+export interface AgentEvent {
+  seq: number;
+  ts: string;
+  type: string;
+  [key: string]: unknown;
+}
+
+export interface AgentSessionDiffFile {
+  path: string;
+  status?: string;
+  additions?: number | null;
+  deletions?: number | null;
+  [key: string]: unknown;
+}
+
+export interface AgentSessionDiff {
+  summary?: string;
+  stat?: string;
+  patch?: string;
+  truncated?: boolean;
+  files: AgentSessionDiffFile[];
+  [key: string]: unknown;
+}
+
+export interface AgentSessionDiffResponse {
+  ok?: boolean;
+  diff: AgentSessionDiff;
+}
+
+export interface AgentRuntimeInfo {
+  id: string;
+  name: string;
+  found?: boolean;
+  available?: boolean;
+  version?: string;
+  path?: string;
+  reason?: string;
+  supportsModel?: boolean;
+  supportsEffort?: boolean;
+  supportedEfforts?: string[];
+  permissionModes?: string[];
+  [key: string]: unknown;
+}
+
+export interface AgentSessionAgentsResponse {
+  ok?: boolean;
+  agents: AgentRuntimeInfo[];
+  defaultAgentKind?: string;
+}
+
+export interface AgentSessionListResponse {
+  ok?: boolean;
+  sessions: AgentSessionSummary[];
+}
+
+export interface AgentSessionResponse {
+  ok?: boolean;
+  session: AgentSessionSummary;
+}
+
+export interface AgentSessionEventsResponse {
+  ok?: boolean;
+  session: AgentSessionSummary;
+  events: AgentEvent[];
+  nextSeq: number;
+  hasMore?: boolean;
+}
+
+export interface CreateAgentSessionInput {
+  workspaceId: string;
+  agentKind: string;
+  title?: string;
+  model?: string;
+  effort?: string;
+  permissionMode?: AgentPermissionMode | string;
+}
+
+export interface SendAgentSessionMessageInput {
+  text: string;
+  mode?: 'queue' | 'immediate' | 'interrupt';
+  requestId?: string;
+}
+
+export interface AgentPermissionResponseInput {
+  decision: 'allow' | 'allow_always' | 'deny';
+  reason?: string;
+}

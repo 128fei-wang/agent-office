@@ -85,7 +85,16 @@ import type {
   WorkflowRunResponse,
   WorkflowRunsResponse,
   WorkflowWebhookTokenResponse,
-  Workspace
+  Workspace,
+  AgentEvent,
+  AgentPermissionResponseInput,
+  AgentSessionAgentsResponse,
+  AgentSessionDiffResponse,
+  AgentSessionEventsResponse,
+  AgentSessionListResponse,
+  AgentSessionResponse,
+  CreateAgentSessionInput,
+  SendAgentSessionMessageInput
 } from './types';
 
 const BRIDGE_KEY = 'agent-office.bridge-url';
@@ -770,5 +779,64 @@ export const api = {
       method: 'POST',
       body,
       timeoutMs: 30000
+    }),
+  listAgentSessions: (workspaceId = '') => {
+    const suffix = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
+    return request<AgentSessionListResponse>(`/agent-sessions${suffix}`, { timeoutMs: 15000 });
+  },
+  listAgentSessionAgents: (refresh = false) =>
+    request<AgentSessionAgentsResponse>(`/agent-sessions/agents${refresh ? '?refresh=1' : ''}`, {
+      timeoutMs: 20000
+    }),
+  createAgentSession: (body: CreateAgentSessionInput) =>
+    request<AgentSessionResponse>('/agent-sessions', {
+      method: 'POST',
+      body,
+      timeoutMs: 45000
+    }),
+  getAgentSession: (id: string) =>
+    request<AgentSessionResponse>(`/agent-sessions/${encodeURIComponent(id)}`, {
+      timeoutMs: 15000
+    }),
+  getAgentSessionEvents: (id: string, since = 0) =>
+    request<AgentSessionEventsResponse>(
+      `/agent-sessions/${encodeURIComponent(id)}/events?since=${encodeURIComponent(String(since))}`,
+      { timeoutMs: 20000 }
+    ),
+  sendAgentSessionMessage: (id: string, body: SendAgentSessionMessageInput) =>
+    request<AgentSessionResponse & { accepted?: boolean; event?: AgentEvent }>(
+      `/agent-sessions/${encodeURIComponent(id)}/messages`,
+      { method: 'POST', body, timeoutMs: 20000 }
+    ),
+  respondAgentSessionPermission: (
+    id: string,
+    requestId: string,
+    body: AgentPermissionResponseInput
+  ) =>
+    request<AgentSessionResponse>(
+      `/agent-sessions/${encodeURIComponent(id)}/permissions/${encodeURIComponent(requestId)}`,
+      { method: 'POST', body, timeoutMs: 15000 }
+    ),
+  interruptAgentSession: (id: string) =>
+    request<AgentSessionResponse>(`/agent-sessions/${encodeURIComponent(id)}/interrupt`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 15000
+    }),
+  stopAgentSession: (id: string) =>
+    request<AgentSessionResponse>(`/agent-sessions/${encodeURIComponent(id)}/stop`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 20000
+    }),
+  resumeAgentSession: (id: string) =>
+    request<AgentSessionResponse>(`/agent-sessions/${encodeURIComponent(id)}/resume`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 45000
+    }),
+  getAgentSessionDiff: (id: string) =>
+    request<AgentSessionDiffResponse>(`/agent-sessions/${encodeURIComponent(id)}/diff`, {
+      timeoutMs: 20000
     })
 };
