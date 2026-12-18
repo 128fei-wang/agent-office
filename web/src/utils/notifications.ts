@@ -1,12 +1,17 @@
-import type { Transcript } from '../api/types';
+import type { AgentEvent, AgentSessionSummary, Transcript, WorkflowAsk } from '../api/types';
 import { collectAttention, findLinkedOpenGate } from '../components/needsyou/attention';
 
 export const LOCAL_NOTIFICATION_PREFERENCE_KEY = 'agent-office.local-notifications.enabled.v1';
 export const LOCAL_NOTIFICATION_SEEN_KEY = 'agent-office.local-notifications.seen.v1';
 export const MAX_SEEN_NOTIFICATION_KEYS = 200;
+export const MAX_LOCAL_NOTIFICATION_CANDIDATES = 20;
+export const MAX_NOTIFICATION_LABEL_LENGTH = 36;
 export const NOTIFICATION_BODY = '有新的待处理事项，请打开 Agent Office 处理。';
+const MAX_NOTIFICATION_TITLE_LENGTH = 80;
+const MAX_NOTIFICATION_BODY_LENGTH = 180;
 
 export type LocalNotificationPermission = 'unsupported' | 'default' | 'granted' | 'denied';
+export type NotificationKind = 'gate' | 'waiting' | 'workflow_ask' | 'session_permission';
 
 export interface LocalNotificationStorage {
   getItem(key: string): string | null;
@@ -27,9 +32,29 @@ export interface NotificationConstructorLike {
 
 export interface NotificationCandidate {
   key: string;
-  kind: 'gate' | 'waiting';
+  kind: NotificationKind;
   title: string;
   body: string;
+  sessionId?: string;
+}
+
+export interface NotificationCollectionOptions {
+  maxCandidates?: number;
+}
+
+export interface WorkflowAskNotificationSource {
+  asks?: readonly WorkflowAsk[] | null;
+}
+
+export interface LocalNotificationSnapshot {
+  transcript?: Transcript | null;
+  workflowAsks?: readonly WorkflowAsk[] | WorkflowAskNotificationSource | null;
+  mainSessions?: readonly AgentSessionSummary[] | null;
+  sessionEvents?:
+    | ReadonlyMap<string, readonly AgentEvent[]>
+    | Readonly<Record<string, readonly AgentEvent[] | undefined>>
+    | null;
+  maxCandidates?: number;
 }
 
 export interface NotificationDeliveryPolicy {
@@ -43,6 +68,114 @@ export interface NotificationDispatchResult {
   delivered: string[];
   skipped: string[];
   seenKeys: string[];
+}
+
+export interface NotificationDispatchOptions {
+  enabled: boolean;
+  permission: LocalNotificationPermission;
+  visibilityState: string;
+  seenKeys: Iterable<string>;
+  notificationApi?: NotificationConstructorLike | null;
+  maxDeliveries?: number;
+  onClick?: (candidate: NotificationCandidate) => void;
+}
+
+const TERMINAL_WORKFLOW_ASK_STATUSES = new Set([
+  'answered',
+  'resolved',
+  'expired',
+  'cancelled',
+  'canceled',
+  'failed',
+  'completed',
+  'timed_out',
+  'timeout',
+  'closed',
+  'done'
+]);
+
+const NOTIFICATION_REDACTION_RULES: ReadonlyArray<{
+  pattern: RegExp;
+  replacement: string;
+}> = [
+  {
+    pattern: /\b((?:authorization|cookie|set-cookie)\s*[:=]\s*)(?:bearer\s+)?([^\s,;]+)/gi,
+    replacement: '$1[redacted]'
+  },
+  {
+    pattern:
+      /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd)\b(\s*[:=]\s*)([^\s,;]+)/gi,
+    replacement: '$1$2[redacted]'
+  },
+  {
+    pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}\b/gi,
+    replacement: 'Bearer [redacted]'
+  },
+  {
+    pattern: /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}\b/g,
+    replacement: '[redacted]'
+  },
+  {
+    pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,})\b/g,
+    replacement: '[redacted]'
+  },
+  {
+    pattern: /\bxox[abprs]-[A-Za-z0-9-]{8,}\b/g,
+    replacement: '[redacted]'
+  },
+  {
+    pattern: /\bAKIA[0-9A-Z]{16}\b/g,
+    replacement: '[redacted]'
+  },
+  {
+    pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+    replacement: '[redacted-email]'
+  }
+];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function trimmedText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function normalizeCandidateLimit(value: number | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.min(MAX_SEEN_NOTIFICATION_KEYS, Math.floor(value)));
+}
+
+function replaceControlCharacters(value: string): string {
+  let output = '';
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    output += code < 32 || code === 127 ? ' ' : character;
+  }
+  return output;
+}
+
+export function sanitizeNotificationText(
+  value: unknown,
+  maxLength = MAX_NOTIFICATION_LABEL_LENGTH
+): string {
+  if (typeof value !== 'string' || !Number.isFinite(maxLength) || maxLength < 1) return '';
+  const limit = Math.min(160, Math.floor(maxLength));
+  let normalized = replaceControlCharacters(value.replace(/<[^>]*>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) return '';
+  for (const rule of NOTIFICATION_REDACTION_RULES) {
+    normalized = normalized.replace(rule.pattern, rule.replacement);
+  }
+  const characters = Array.from(normalized);
+  if (characters.length <= limit) return normalized;
+  if (limit === 1) return '…';
+  return `${characters
+    .slice(0, limit - 1)
+    .join('')
+    .trimEnd()}…`;
 }
 
 function resolveStorage(
@@ -181,8 +314,40 @@ export function canDeliverLocalNotification(input: {
   return { allowed: true, reason: '' };
 }
 
+export function limitNotificationCandidates(
+  candidates: readonly NotificationCandidate[] | null | undefined,
+  maxCandidates = MAX_LOCAL_NOTIFICATION_CANDIDATES
+): NotificationCandidate[] {
+  const limit = normalizeCandidateLimit(maxCandidates, MAX_LOCAL_NOTIFICATION_CANDIDATES);
+  if (!Array.isArray(candidates) || limit === 0) return [];
+  const seen = new Set<string>();
+  const limited: NotificationCandidate[] = [];
+  for (const raw of candidates) {
+    if (!isRecord(raw)) continue;
+    const key = trimmedText(raw.key);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const title =
+      sanitizeNotificationText(raw.title, MAX_NOTIFICATION_TITLE_LENGTH) || 'Agent Office';
+    const body =
+      sanitizeNotificationText(raw.body, MAX_NOTIFICATION_BODY_LENGTH) || NOTIFICATION_BODY;
+    const candidate: NotificationCandidate = {
+      key,
+      kind: raw.kind as NotificationKind,
+      title,
+      body
+    };
+    const sessionId = trimmedText(raw.sessionId);
+    if (sessionId) candidate.sessionId = sessionId;
+    limited.push(candidate);
+    if (limited.length >= limit) break;
+  }
+  return limited;
+}
+
 export function collectLocalNotificationCandidates(
-  transcript: Transcript | null
+  transcript: Transcript | null,
+  options: NotificationCollectionOptions = {}
 ): NotificationCandidate[] {
   const attention = collectAttention(transcript);
   const candidates: NotificationCandidate[] = [];
@@ -206,18 +371,185 @@ export function collectLocalNotificationCandidates(
       body: NOTIFICATION_BODY
     });
   }
-  return candidates;
+  return limitNotificationCandidates(candidates, options.maxCandidates);
+}
+
+function workflowAskRows(
+  input: readonly WorkflowAsk[] | WorkflowAskNotificationSource | null | undefined
+): readonly WorkflowAsk[] {
+  if (Array.isArray(input)) return input as readonly WorkflowAsk[];
+  if (!isRecord(input) || !Array.isArray(input.asks)) return [];
+  return input.asks as readonly WorkflowAsk[];
+}
+
+function isOpenWorkflowAsk(ask: WorkflowAsk): boolean {
+  if (!isRecord(ask) || !trimmedText(ask.id)) return false;
+  if (trimmedText(ask.answer) || trimmedText(ask.resolvedAt) || trimmedText(ask.expiredAt)) {
+    return false;
+  }
+  return !TERMINAL_WORKFLOW_ASK_STATUSES.has(trimmedText(ask.status).toLowerCase());
+}
+
+export function collectWorkflowAskNotificationCandidates(
+  input: readonly WorkflowAsk[] | WorkflowAskNotificationSource | null | undefined,
+  options: NotificationCollectionOptions = {}
+): NotificationCandidate[] {
+  const candidates: NotificationCandidate[] = [];
+  for (const ask of workflowAskRows(input)) {
+    if (!isOpenWorkflowAsk(ask)) continue;
+    const id = trimmedText(ask.id);
+    const workflowLabel = sanitizeNotificationText(
+      trimmedText(ask.workflowName) || trimmedText(ask.workflowId),
+      MAX_NOTIFICATION_LABEL_LENGTH
+    );
+    candidates.push({
+      key: `workflow-ask:${id}`,
+      kind: 'workflow_ask',
+      title: 'Agent Office：工作流等待回答',
+      body: workflowLabel
+        ? `工作流「${workflowLabel}」正在等待你的回答，请打开 Agent Office 处理。`
+        : '有工作流正在等待你的回答，请打开 Agent Office 处理。'
+    });
+  }
+  return limitNotificationCandidates(candidates, options.maxCandidates);
+}
+
+function finiteEventSeq(value: unknown): number | null {
+  const parsed =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim()
+        ? Number(value)
+        : Number.NaN;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function orderedUniqueAgentEvents(events: readonly AgentEvent[] | null | undefined): AgentEvent[] {
+  if (!Array.isArray(events)) return [];
+  const bySeq = new Map<number, AgentEvent>();
+  const withoutSeq: AgentEvent[] = [];
+  for (const raw of events) {
+    if (!isRecord(raw)) continue;
+    const event = raw as AgentEvent;
+    const seq = finiteEventSeq(event.seq);
+    if (seq === null) withoutSeq.push(event);
+    else bySeq.set(seq, event);
+  }
+  const ordered = Array.from(bySeq.entries())
+    .sort(([left], [right]) => left - right)
+    .map(([, event]) => event);
+  return [...ordered, ...withoutSeq];
+}
+
+function pendingPermissionRequestIds(events: readonly AgentEvent[] | null | undefined): {
+  requestIds: string[];
+  hasPermissionLifecycle: boolean;
+} {
+  const pending = new Map<string, AgentEvent>();
+  const resolved = new Set<string>();
+  let hasPermissionLifecycle = false;
+  for (const event of orderedUniqueAgentEvents(events)) {
+    const type = trimmedText(event.type).toLowerCase();
+    const requestId = trimmedText(event.requestId);
+    if (type === 'permission_resolved') {
+      if (!requestId) continue;
+      hasPermissionLifecycle = true;
+      resolved.add(requestId);
+      pending.delete(requestId);
+      continue;
+    }
+    if (type !== 'permission_request' || !requestId) continue;
+    hasPermissionLifecycle = true;
+    if (resolved.has(requestId) || pending.has(requestId)) continue;
+    pending.set(requestId, event);
+  }
+  return { requestIds: Array.from(pending.keys()), hasPermissionLifecycle };
+}
+
+export function collectMainSessionNotificationCandidates(
+  session: AgentSessionSummary | null | undefined,
+  events: readonly AgentEvent[] | null | undefined = [],
+  options: NotificationCollectionOptions = {}
+): NotificationCandidate[] {
+  if (!isRecord(session)) return [];
+  const sessionId = trimmedText(session.id);
+  if (!sessionId) return [];
+  const status = trimmedText(session.status).toLowerCase();
+
+  const activity = pendingPermissionRequestIds(events);
+  const sessionLabel =
+    sanitizeNotificationText(trimmedText(session.title), MAX_NOTIFICATION_LABEL_LENGTH) ||
+    sanitizeNotificationText(trimmedText(session.agentName), MAX_NOTIFICATION_LABEL_LENGTH);
+  const body = sessionLabel
+    ? `主会话「${sessionLabel}」正在等待审批或权限确认，请打开 Agent Office 处理。`
+    : '有主会话正在等待审批或权限确认，请打开 Agent Office 处理。';
+  const candidates: NotificationCandidate[] = [];
+
+  for (const requestId of activity.requestIds) {
+    candidates.push({
+      key: `session-permission:${sessionId}:${requestId}`,
+      kind: 'session_permission',
+      title: 'Agent Office：主会话等待审批',
+      body,
+      sessionId
+    });
+  }
+
+  if (!candidates.length && status === 'waiting_permission' && !activity.hasPermissionLifecycle) {
+    candidates.push({
+      key: `session-permission:${sessionId}:status`,
+      kind: 'session_permission',
+      title: 'Agent Office：主会话等待审批',
+      body,
+      sessionId
+    });
+  }
+
+  return limitNotificationCandidates(candidates, options.maxCandidates);
+}
+
+function sessionEventsFor(
+  source: LocalNotificationSnapshot['sessionEvents'],
+  sessionId: string
+): readonly AgentEvent[] {
+  if (!source || !sessionId) return [];
+  if (source instanceof Map) {
+    const events = source.get(sessionId);
+    return Array.isArray(events) ? events : [];
+  }
+  if (!isRecord(source)) return [];
+  const events = source[sessionId];
+  return Array.isArray(events) ? events : [];
+}
+
+export function collectAllLocalNotificationCandidates(
+  snapshot: LocalNotificationSnapshot | null | undefined
+): NotificationCandidate[] {
+  if (!snapshot || typeof snapshot !== 'object') return [];
+  const limit = normalizeCandidateLimit(snapshot.maxCandidates, MAX_LOCAL_NOTIFICATION_CANDIDATES);
+  if (limit === 0) return [];
+
+  const basic = collectLocalNotificationCandidates(snapshot.transcript ?? null, {
+    maxCandidates: limit
+  });
+  const workflow = collectWorkflowAskNotificationCandidates(snapshot.workflowAsks ?? null, {
+    maxCandidates: limit
+  });
+  const sessions = Array.isArray(snapshot.mainSessions) ? snapshot.mainSessions : [];
+  const sessionCandidates = sessions.flatMap((session) =>
+    collectMainSessionNotificationCandidates(
+      session,
+      sessionEventsFor(snapshot.sessionEvents, trimmedText(session?.id)),
+      { maxCandidates: limit }
+    )
+  );
+
+  return limitNotificationCandidates([...basic, ...workflow, ...sessionCandidates], limit);
 }
 
 export function dispatchLocalNotifications(
   candidates: NotificationCandidate[],
-  options: {
-    enabled: boolean;
-    permission: LocalNotificationPermission;
-    visibilityState: string;
-    seenKeys: Iterable<string>;
-    notificationApi?: NotificationConstructorLike | null;
-  }
+  options: NotificationDispatchOptions
 ): NotificationDispatchResult {
   const policy = canDeliverLocalNotification({
     enabled: options.enabled,
@@ -249,17 +581,30 @@ export function dispatchLocalNotifications(
       seenKeys: Array.from(seen)
     };
   }
+  const maxDeliveries = normalizeCandidateLimit(
+    options.maxDeliveries,
+    MAX_LOCAL_NOTIFICATION_CANDIDATES
+  );
   const delivered: string[] = [];
   const skipped: string[] = [];
   for (const candidate of candidates) {
-    if (!candidate.key || seen.has(candidate.key)) {
-      skipped.push(candidate.key);
+    const key = trimmedText(candidate?.key);
+    if (!key || seen.has(key)) {
+      skipped.push(key);
+      continue;
+    }
+    if (delivered.length >= maxDeliveries) {
+      skipped.push(key);
       continue;
     }
     try {
-      const notification = new api(candidate.title, {
-        body: candidate.body,
-        tag: candidate.key
+      const title =
+        sanitizeNotificationText(candidate.title, MAX_NOTIFICATION_TITLE_LENGTH) || 'Agent Office';
+      const body =
+        sanitizeNotificationText(candidate.body, MAX_NOTIFICATION_BODY_LENGTH) || NOTIFICATION_BODY;
+      const notification = new api(title, {
+        body,
+        tag: key
       });
       notification.onclick = () => {
         try {
@@ -268,11 +613,18 @@ export function dispatchLocalNotifications(
           // Closing a browser notification is best effort.
         }
         if (typeof window !== 'undefined') window.focus();
+        if (options.onClick) {
+          try {
+            options.onClick(candidate.key === key ? candidate : { ...candidate, key });
+          } catch {
+            // Navigation callbacks must not break notification cleanup.
+          }
+        }
       };
-      seen.add(candidate.key);
-      delivered.push(candidate.key);
+      seen.add(key);
+      delivered.push(key);
     } catch {
-      skipped.push(candidate.key);
+      skipped.push(key);
     }
   }
   return {
