@@ -37,8 +37,13 @@ const WORKFLOW_ERROR_MESSAGES: Record<string, string> = {
   unauthorized: '浏览器会话无效或已过期，请刷新页面后重试',
   bad_request: '请求格式无效，请检查后重试',
   bad_name: '请填写工作流名称',
+  bad_description: '用途说明格式不正确或内容过长',
+  bad_workspace: '工作区目录不存在或格式不正确',
+  bad_everySeconds: '自动运行间隔填写不正确',
+  bad_timeoutSeconds: '单次超时时间填写不正确',
+  bad_maxConcurrency: '最多同时运行数填写不正确',
   bad_steps: '请至少添加一个有效步骤',
-  bad_step_type: '步骤类型只支持 agent、code、ask 或 parallel',
+  bad_step_type: '步骤类型只支持智能体（agent）、代码（code）、人工确认（ask）或并行组（parallel）',
   bad_step_id: '步骤 ID 只能包含字母、数字及 ._:-',
   duplicate_step_id: '步骤 ID 不能重复',
   bad_when: '条件格式无效，请检查 path、operator 和 value',
@@ -47,16 +52,19 @@ const WORKFLOW_ERROR_MESSAGES: Record<string, string> = {
   bad_onFailure: 'onFailure 必须指向存在的工作流步骤或 end',
   workflow_cycle: '步骤跳转不能形成循环',
   bad_parallel_steps: '并行组至少需要一个子步骤',
-  bad_parallel_step: '并行子步骤只支持 Agent/代码，且不能嵌套或再跳转',
-  bad_parallel_failure_mode: '并行失败策略只支持 failFast 或 collect',
-  bad_pr_trigger: 'PR 触发配置无效',
-  bad_pr_event: 'PR 事件字段无效',
-  bad_argv: '代码步骤需要非空 argv 字符串数组，不能使用 shell 字符串',
-  bad_cwd: '步骤工作目录必须位于工作流工作区内',
-  bad_workspace: '工作区必须是已存在的目录',
-  bad_prompt: 'Agent 步骤需要填写提示词',
-  bad_question: '人工问答步骤需要填写问题',
-  bad_options: '选项必须是若干非空文本',
+  bad_parallel_step: '并行组里的子步骤只支持智能体或代码，且不能嵌套或跳转',
+  bad_parallel_failure_mode:
+    '并行组的失败处理方式只支持 failFast（任一失败就停止）或 collect（等待全部结束）',
+  bad_pr_trigger: 'PR 自动响应规则不正确',
+  bad_pr_event: 'PR 自动响应的触发事件不支持',
+  bad_argv: '代码步骤需要填写命令参数列表（argv），不能直接写一整段命令',
+  bad_command: 'Agent 启动命令格式不正确',
+  bad_provider: 'Agent 提供方名称不正确',
+  bad_required_reason: '“是否必须填写理由”只能填写 true 或 false',
+  bad_cwd: '步骤工作目录必须位于当前工作区内',
+  bad_prompt: '智能体步骤需要填写提示词',
+  bad_question: '人工确认步骤需要填写问题',
+  bad_options: '选项需要填写为若干非空文本',
   reason_required: '这个回答必须填写理由',
   bad_answer: '请填写回答',
   ask_not_pending: '问题已经处理，请刷新列表',
@@ -65,6 +73,9 @@ const WORKFLOW_ERROR_MESSAGES: Record<string, string> = {
   workflow_active: '工作流仍有进行中的运行，暂时不能删除',
   no_workflows: '工作流服务暂不可用，请确认 bridge 正常运行',
   workflow_failed: '工作流操作失败，请稍后重试',
+  bad_status: '工作流状态不正确',
+  bad_reason: '填写理由格式不正确',
+  bad_idempotency_key: '重复提交标识格式不正确',
   payload_too_large: '请求内容过大',
   timeout: '请求超时，请检查服务状态后重试'
 };
@@ -72,9 +83,9 @@ const WORKFLOW_ERROR_MESSAGES: Record<string, string> = {
 const TERMINAL_RUN_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'timed_out']);
 const ACTIVE_RUN_STATUSES = new Set(['queued', 'running', 'waiting_ask']);
 const STEP_TYPE_LABELS: Record<string, string> = {
-  agent: 'Agent',
+  agent: '智能体',
   code: '代码',
-  ask: '人工问答',
+  ask: '人工确认',
   parallel: '并行组'
 };
 
@@ -101,6 +112,23 @@ const PR_EVENT_NAMES = new Set([
   'status',
   'workflow_run'
 ]);
+
+const PR_EVENT_LABELS: Record<string, string> = {
+  pull_request: 'PR 更新',
+  check_run: '检查运行',
+  check_suite: '检查套件',
+  issue_comment: 'PR 评论',
+  pull_request_review: 'PR 审阅',
+  pull_request_review_comment: '审阅评论',
+  status: '状态更新',
+  workflow_run: '关联工作流运行'
+};
+
+const PR_SIGNAL_LABELS: Record<string, string> = {
+  update: '有新更新',
+  failure: '检查失败',
+  recovery: '从失败恢复'
+};
 
 export interface WorkflowFormValues {
   name: string;
@@ -173,10 +201,10 @@ export function workflowTriggerLabel(trigger?: WorkflowRun['trigger']): string {
   const type = String(trigger?.type || 'manual')
     .trim()
     .toLowerCase();
-  if (type === 'schedule') return '定时';
-  if (type === 'webhook') return 'Webhook';
-  if (type === 'pr') return 'PR 事件';
-  return '手动';
+  if (type === 'schedule') return '定时运行';
+  if (type === 'webhook') return 'Webhook 触发';
+  if (type === 'pr') return 'PR 自动响应';
+  return '手动启动';
 }
 
 export function workflowStepTypeLabel(type?: string): string {
@@ -202,24 +230,24 @@ export function summarizeWorkflowSteps(steps: WorkflowStep[] | undefined): strin
 }
 
 export function summarizePrTrigger(trigger?: WorkflowPrTrigger | null): string {
-  if (!trigger || trigger.enabled === false) return 'PR 触发未开启';
+  if (!trigger || trigger.enabled === false) return '未开启 PR 自动响应';
   const events =
     Array.isArray(trigger.events) && trigger.events.length
-      ? trigger.events.join(' / ')
+      ? trigger.events.map((event) => PR_EVENT_LABELS[event] || event).join(' / ')
       : '任意事件';
   const signals =
     Array.isArray(trigger.signals) && trigger.signals.length
-      ? trigger.signals.join(' / ')
+      ? trigger.signals.map((signal) => PR_SIGNAL_LABELS[signal] || signal).join(' / ')
       : '任意信号';
   const repos =
     Array.isArray(trigger.repositories) && trigger.repositories.length
       ? ` · ${trigger.repositories.join(' / ')}`
       : '';
-  return `PR 触发：${events} · ${signals}${repos}`;
+  return `PR 自动响应：${events} · ${signals}${repos}`;
 }
 
 export function formatWorkflowSchedule(everySeconds?: number | null): string {
-  if (!everySeconds || everySeconds <= 0) return '仅手动触发';
+  if (!everySeconds || everySeconds <= 0) return '仅手动启动';
   if (everySeconds < 60) return `每 ${everySeconds} 秒`;
   if (everySeconds < 3600) return `每 ${Math.round(everySeconds / 60)} 分钟`;
   return `每 ${Math.round(everySeconds / 3600)} 小时`;
@@ -246,18 +274,26 @@ export function workflowErrorText(err: unknown): string {
           raw === candidate ||
           raw.startsWith(`${candidate} `) ||
           raw.startsWith(`${candidate}(`) ||
-          raw.startsWith(`${candidate} (`)
+          raw.startsWith(`${candidate} (`) ||
+          raw.startsWith(`${candidate}:`)
       ) || '';
   }
-  const friendly = code ? WORKFLOW_ERROR_MESSAGES[code] : '';
+  const networkFriendly = /failed to fetch|load failed|networkerror/i.test(raw)
+    ? '无法连接本地服务，请确认 bridge 正在运行'
+    : /abort|timed out|timeout/i.test(raw)
+      ? '请求超时，请检查服务状态后重试'
+      : '';
+  const friendly =
+    (code ? WORKFLOW_ERROR_MESSAGES[code] || '操作没有完成，请检查填写内容后重试' : '') ||
+    networkFriendly;
   if (!friendly) return raw || '工作流操作失败，请重试';
-  const diagnostic = raw.includes(code) ? raw : `${code}: ${raw}`;
+  const diagnostic = code ? (raw.includes(code) ? raw : `${code}: ${raw}`) : raw;
   return `${friendly}（${diagnostic}）`;
 }
 
 function validateCondition(raw: unknown, label: string): string {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return `${label}的 when 必须是对象`;
+    return `${label}的条件（when）格式不正确，应填写为 { ... }`;
   }
   const condition = raw as Record<string, unknown>;
   const path = typeof condition.path === 'string' ? condition.path.trim() : '';
@@ -267,26 +303,26 @@ function validateCondition(raw: unknown, label: string): string {
       !/^payload(?:\.[A-Za-z0-9_-]+)+$/.test(path) &&
       !/^steps\.[A-Za-z0-9][A-Za-z0-9._:-]{0,63}\.(?:output|answer|status|exitCode)$/.test(path))
   ) {
-    return `${label}的 when.path 必须引用 payload 或前序步骤结果`;
+    return `${label}的条件引用了不存在的值（when.path），可填写 payload 或前序步骤结果`;
   }
   const operator = String(condition.operator || condition.op || 'equals').trim();
   if (!CONDITION_OPERATORS.has(operator)) {
-    return `${label}的 when.operator 不受支持`;
+    return `${label}的条件判断方式不受支持（when.operator）`;
   }
   if (
     ['equals', 'notEquals', 'contains', 'notContains', 'in', 'gt', 'lt'].includes(operator) &&
     !Object.prototype.hasOwnProperty.call(condition, 'value')
   ) {
-    return `${label}的 when.value 不能为空`;
+    return `${label}的条件还缺少要比较的值（when.value）`;
   }
   if (operator === 'in' && !Array.isArray(condition.value)) {
-    return `${label}的 when.value 在 in 运算下必须是数组`;
+    return `${label}在使用 in 判断时，比较值（when.value）需要写成数组`;
   }
   if (
     (operator === 'gt' || operator === 'lt') &&
     (typeof condition.value !== 'number' || !Number.isFinite(condition.value))
   ) {
-    return `${label}的 when.value 在数值比较下必须是数字`;
+    return `${label}在做大小比较时，比较值（when.value）需要填写数字`;
   }
   return '';
 }
@@ -298,19 +334,19 @@ function validateStepList(raw: unknown[], prefix: string): string {
     const item = raw[index];
     const label = `${prefix}第 ${index + 1} 个步骤`;
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      return `${label}必须是 JSON 对象`;
+      return `${label}格式不正确，应填写为 { ... }`;
     }
     const record = item as Record<string, unknown>;
     const id = typeof record.id === 'string' ? record.id.trim() : '';
     if (id) {
-      if (topIds.has(id) || childIds.has(id)) return `步骤 ID 不能重复：${id}`;
+      if (topIds.has(id) || childIds.has(id)) return `步骤编号（id）不能重复：${id}`;
       topIds.add(id);
     }
     const type = String(record.type || '')
       .trim()
       .toLowerCase();
     if (!['agent', 'code', 'ask', 'parallel'].includes(type)) {
-      return `${label} type 只能是 agent、code、ask 或 parallel`;
+      return `${label}的类型不支持，请填写 agent（智能体）、code（代码）、ask（人工确认）或 parallel（并行组）`;
     }
     if (record.when !== undefined) {
       const error = validateCondition(record.when, label);
@@ -321,7 +357,8 @@ function validateStepList(raw: unknown[], prefix: string): string {
         record[field] !== undefined &&
         (typeof record[field] !== 'string' || !String(record[field]).trim())
       ) {
-        return `${label}的 ${field} 必须是步骤 ID 或 end`;
+        const fieldLabel = field === 'next' ? '下一步（next）' : '失败后跳转（onFailure）';
+        return `${label}的${fieldLabel}需要填写步骤编号或 end`;
       }
     }
     if (type === 'parallel') {
@@ -337,26 +374,26 @@ function validateStepList(raw: unknown[], prefix: string): string {
           record.maxConcurrency < 1 ||
           record.maxConcurrency > 16)
       ) {
-        return `${label}的 maxConcurrency 必须在 1 到 16 之间`;
+        return `${label}的并行数量（maxConcurrency）需要填写 1 到 16 的整数`;
       }
       if (
         record.failureMode !== undefined &&
         !['failFast', 'collect'].includes(String(record.failureMode))
       ) {
-        return `${label}的 failureMode 只支持 failFast 或 collect`;
+        return `${label}的失败处理方式（failureMode）只能填写 failFast（任一失败就停止）或 collect（等待全部结束）`;
       }
       const localChildIds = new Set<string>();
       for (let childIndex = 0; childIndex < children.length; childIndex += 1) {
         const child = children[childIndex];
         const childLabel = `${label}的子步骤 ${childIndex + 1}`;
         if (!child || typeof child !== 'object' || Array.isArray(child)) {
-          return `${childLabel}必须是 JSON 对象`;
+          return `${childLabel}格式不正确，应填写为 { ... }`;
         }
         const childRecord = child as Record<string, unknown>;
         const childId = typeof childRecord.id === 'string' ? childRecord.id.trim() : '';
         if (childId) {
           if (topIds.has(childId) || childIds.has(childId) || localChildIds.has(childId)) {
-            return `步骤 ID 不能重复：${childId}`;
+            return `步骤编号（id）不能重复：${childId}`;
           }
           localChildIds.add(childId);
         }
@@ -364,10 +401,10 @@ function validateStepList(raw: unknown[], prefix: string): string {
           .trim()
           .toLowerCase();
         if (!['agent', 'code'].includes(childType)) {
-          return `${childLabel}只支持 agent 或 code，且不支持嵌套并行`;
+          return `${childLabel}只支持 agent（智能体）或 code（代码），不能嵌套并行组`;
         }
         if (childRecord.next !== undefined || childRecord.onFailure !== undefined) {
-          return `${childLabel}不能设置 next 或 onFailure`;
+          return `${childLabel}不能设置下一步（next）或失败跳转（onFailure）`;
         }
         if (childRecord.when !== undefined) {
           const error = validateCondition(childRecord.when, childLabel);
@@ -382,7 +419,8 @@ function validateStepList(raw: unknown[], prefix: string): string {
     for (const field of ['next', 'onFailure'] as const) {
       const target = typeof record[field] === 'string' ? String(record[field]).trim() : '';
       if (target && target !== 'end' && !topIds.has(target)) {
-        return `步骤 ${String(record.id || '')} 的 ${field} 指向不存在的步骤 ${target}`;
+        const fieldLabel = field === 'next' ? '下一步（next）' : '失败后跳转（onFailure）';
+        return `步骤 ${String(record.id || '')} 的${fieldLabel}指向了不存在的步骤 ${target}`;
       }
     }
   }
@@ -394,16 +432,16 @@ export function parseWorkflowStepsJson(raw: string): WorkflowStepsParseResult {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return { ok: false, error: '步骤 JSON 无法解析，请检查括号、引号和逗号' };
+    return { ok: false, error: '执行步骤无法读取，请检查括号、引号和逗号' };
   }
   if (!Array.isArray(parsed) || !parsed.length) {
-    return { ok: false, error: '步骤必须是至少包含一项的 JSON 数组' };
+    return { ok: false, error: '至少需要填写一个执行步骤，整体格式应为 [ ... ]' };
   }
   const steps: WorkflowStep[] = [];
   for (let index = 0; index < parsed.length; index += 1) {
     const item = parsed[index];
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      return { ok: false, error: `第 ${index + 1} 个步骤必须是 JSON 对象` };
+      return { ok: false, error: `第 ${index + 1} 个步骤格式不正确，应填写为 { ... }` };
     }
     const record = item as Record<string, unknown>;
     const type = String(record.type || '')
@@ -412,11 +450,11 @@ export function parseWorkflowStepsJson(raw: string): WorkflowStepsParseResult {
     if (!['agent', 'code', 'ask', 'parallel'].includes(type)) {
       return {
         ok: false,
-        error: `第 ${index + 1} 个步骤 type 只能是 agent、code、ask 或 parallel`
+        error: `第 ${index + 1} 个步骤的类型不支持，请填写 agent（智能体）、code（代码）、ask（人工确认）或 parallel（并行组）`
       };
     }
     if (type === 'agent' && !String(record.prompt || '').trim()) {
-      return { ok: false, error: `第 ${index + 1} 个 Agent 步骤缺少 prompt` };
+      return { ok: false, error: `第 ${index + 1} 个智能体步骤缺少提示词（prompt）` };
     }
     if (type === 'code') {
       const argv = record.argv;
@@ -427,22 +465,25 @@ export function parseWorkflowStepsJson(raw: string): WorkflowStepsParseResult {
       ) {
         return {
           ok: false,
-          error: `第 ${index + 1} 个代码步骤需要非空 argv 字符串数组`
+          error: `第 ${index + 1} 个代码步骤需要填写命令参数列表（argv），例如 ["python3", "script.py"]`
         };
       }
     }
     if (type === 'ask' && !String(record.question || '').trim()) {
-      return { ok: false, error: `第 ${index + 1} 个人工问答步骤缺少 question` };
+      return { ok: false, error: `第 ${index + 1} 个人工确认步骤缺少问题（question）` };
     }
     if (
       record.options !== undefined &&
       (!Array.isArray(record.options) ||
         record.options.some((option) => typeof option !== 'string' || !option.trim()))
     ) {
-      return { ok: false, error: `第 ${index + 1} 个步骤的 options 必须是字符串数组` };
+      return { ok: false, error: `第 ${index + 1} 个步骤的选项（options）需要填写为文本列表` };
     }
     if (record.requiredReason !== undefined && typeof record.requiredReason !== 'boolean') {
-      return { ok: false, error: `第 ${index + 1} 个步骤的 requiredReason 必须是布尔值` };
+      return {
+        ok: false,
+        error: `第 ${index + 1} 个步骤的“是否必须填写理由”（requiredReason）只能填写 true 或 false`
+      };
     }
     steps.push(record as WorkflowStep);
   }
@@ -460,31 +501,39 @@ export function parseWorkflowPrTrigger(
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    return { ok: false, error: 'PR 触发 JSON 无法解析，请检查括号和引号' };
+    return { ok: false, error: 'PR 自动响应规则无法读取，请检查括号和引号' };
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ok: false, error: 'PR 触发配置必须是 JSON 对象' };
+    return { ok: false, error: 'PR 自动响应规则需要填写为 { ... } 格式' };
   }
   const record = parsed as Record<string, unknown>;
   if (record.enabled !== undefined && typeof record.enabled !== 'boolean') {
-    return { ok: false, error: 'PR 触发的 enabled 必须是布尔值' };
+    return { ok: false, error: '“启用 PR 自动响应”（enabled）只能填写 true 或 false' };
   }
+  const fieldLabels: Record<string, string> = {
+    events: '触发事件（events）',
+    signals: '触发信号（signals）',
+    actions: '动作类型（actions）',
+    repositories: '仓库范围（repositories）',
+    branches: '分支范围（branches）'
+  };
   const checkList = (
     key: string,
     allowed?: Set<string>
   ): { ok: true; value?: string[] } | { ok: false; error: string } => {
     if (record[key] === undefined) return { ok: true };
+    const fieldLabel = fieldLabels[key] || key;
     if (!Array.isArray(record[key])) {
-      return { ok: false, error: `PR 触发的 ${key} 必须是字符串数组` };
+      return { ok: false, error: `PR 自动响应的${fieldLabel}需要填写为文本列表` };
     }
     const values: string[] = [];
     for (const item of record[key] as unknown[]) {
       if (typeof item !== 'string' || !item.trim()) {
-        return { ok: false, error: `PR 触发的 ${key} 必须是非空字符串数组` };
+        return { ok: false, error: `PR 自动响应的${fieldLabel}里不能有空值` };
       }
       const value = item.trim();
       if (allowed && value !== '*' && !allowed.has(value)) {
-        return { ok: false, error: `PR 触发的 ${key} 包含不支持的值 ${value}` };
+        return { ok: false, error: `PR 自动响应的${fieldLabel}包含不支持的取值 ${value}` };
       }
       if (!values.includes(value)) values.push(value);
     }
@@ -520,11 +569,11 @@ function parseOptionalInteger(
   const trimmed = value.trim();
   if (!trimmed) return { ok: true };
   if (!/^\d+$/.test(trimmed)) {
-    return { ok: false, error: `${label}必须是整数` };
+    return { ok: false, error: `${label}需要填写整数` };
   }
   const number = Number(trimmed);
   if (!Number.isSafeInteger(number) || number < minimum || number > maximum) {
-    return { ok: false, error: `${label}必须在 ${minimum} 到 ${maximum} 之间` };
+    return { ok: false, error: `${label}需要在 ${minimum} 到 ${maximum} 之间` };
   }
   return { ok: true, value: number };
 }
@@ -538,11 +587,11 @@ export function parseWorkflowCreateForm(
   if (name.length > 120) return { ok: false, error: '工作流名称不能超过 120 个字符' };
   const parsedSteps = parseWorkflowStepsJson(values.stepsJson);
   if (!parsedSteps.ok) return parsedSteps;
-  const concurrency = parseOptionalInteger(values.maxConcurrency, '最大并发', 1, 16);
+  const concurrency = parseOptionalInteger(values.maxConcurrency, '最多同时运行数', 1, 16);
   if (!concurrency.ok) return concurrency;
-  const timeout = parseOptionalInteger(values.timeoutSeconds, '运行超时（秒）', 1, 604800);
+  const timeout = parseOptionalInteger(values.timeoutSeconds, '单次超时时间（秒）', 1, 604800);
   if (!timeout.ok) return timeout;
-  const every = parseOptionalInteger(values.everySeconds, '定时秒数', 1, 604800);
+  const every = parseOptionalInteger(values.everySeconds, '自动运行间隔（秒）', 1, 604800);
   if (!every.ok) return every;
   const body: CreateWorkflowBody = {
     name,

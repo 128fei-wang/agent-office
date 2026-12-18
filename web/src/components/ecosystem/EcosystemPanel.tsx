@@ -13,7 +13,12 @@ import type {
 import { Modal } from '../modal/Modal';
 import {
   actionLabel,
+  automationRunActionLabel,
+  automationRunStatusLabel,
+  automationRunTriggerLabel,
+  ecosystemErrorText,
   formatDateTime,
+  formatInterval,
   mcpSecretKeys,
   mcpTransportSummary,
   parseArgLines,
@@ -79,9 +84,37 @@ const EMPTY_MCP_FORM: McpFormState = {
   headersText: ''
 };
 
-function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return String(error || '操作失败');
+function defaultAutomationForm(workspaceId = ''): AutomationFormState {
+  return { ...EMPTY_AUTOMATION_FORM, workspaceId };
+}
+
+function automationFormFromAutomation(
+  automation: Automation,
+  workspaces: Workspace[]
+): AutomationFormState {
+  const interval = Number(automation.trigger?.everySeconds);
+  return {
+    name: automation.name || '',
+    description: automation.description || '',
+    triggerType: automation.trigger?.type === 'webhook' ? 'webhook' : 'interval',
+    everySeconds:
+      Number.isFinite(interval) && interval > 0
+        ? String(interval)
+        : EMPTY_AUTOMATION_FORM.everySeconds,
+    actionType: automation.action?.type === 'start_workflow' ? 'start_workflow' : 'create_run',
+    workflowId:
+      automation.action?.type === 'start_workflow'
+        ? String(automation.action.workflowId || '')
+        : '',
+    workspaceId:
+      automation.action?.type === 'start_workflow'
+        ? ''
+        : String(automation.action?.workspaceId || workspaces[0]?.id || ''),
+    baseBranch:
+      automation.action?.type === 'create_run' ? String(automation.action.baseBranch || '') : '',
+    objective:
+      automation.action?.type === 'create_run' ? String(automation.action.objective || '') : ''
+  };
 }
 
 function TabsIcon({ name }: { name: 'automations' | 'extensions' | 'agents' }) {
@@ -166,6 +199,7 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
   const [busy, setBusy] = useState<Record<string, boolean>>({});
 
   const [automationFormOpen, setAutomationFormOpen] = useState(false);
+  const [automationEditingId, setAutomationEditingId] = useState('');
   const [automationForm, setAutomationForm] = useState<AutomationFormState>(EMPTY_AUTOMATION_FORM);
   const [automationFormError, setAutomationFormError] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState('');
@@ -174,6 +208,8 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
   const [mcpFormOpen, setMcpFormOpen] = useState(false);
   const [mcpForm, setMcpForm] = useState<McpFormState>(EMPTY_MCP_FORM);
   const [mcpFormError, setMcpFormError] = useState('');
+  const automationSubmittingRef = useRef(false);
+  const mcpSubmittingRef = useRef(false);
 
   const loadAll = useCallback(async (silent = false) => {
     const seq = ++requestSeq.current;
@@ -191,7 +227,7 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
       if (automationsRes.status === 'fulfilled') {
         setAutomations(automationsRes.value.automations || []);
       } else {
-        failures.push(`自动化：${errorMessage(automationsRes.reason)}`);
+        failures.push(`自动化：${ecosystemErrorText(automationsRes.reason)}`);
       }
       if (runsRes.status === 'fulfilled') setRuns(runsRes.value.runs || []);
       if (catalogRes.status === 'fulfilled') {
@@ -204,12 +240,12 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
           plugins: value.plugins || []
         });
       } else {
-        failures.push(`扩展目录：${errorMessage(catalogRes.reason)}`);
+        failures.push(`扩展目录：${ecosystemErrorText(catalogRes.reason)}`);
       }
       if (agentsRes.status === 'fulfilled') {
         setAgentCatalog(agentsRes.value);
       } else {
-        failures.push(`Agent 目录：${errorMessage(agentsRes.reason)}`);
+        failures.push(`Agent 目录：${ecosystemErrorText(agentsRes.reason)}`);
       }
       if (failures.length) setError(failures.join('；'));
     } finally {
@@ -226,6 +262,8 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
     setConfirmDeleteId('');
     setWebhookUrls({});
     setAutomationFormOpen(false);
+    setAutomationEditingId('');
+    setAutomationForm(EMPTY_AUTOMATION_FORM);
     setMcpFormOpen(false);
     void loadAll();
   }, [open, loadAll]);
@@ -248,6 +286,38 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
     setBusy((previous) => ({ ...previous, [key]: value }));
   }
 
+  function resetAutomationForm(workspaceId = workspaces[0]?.id || '') {
+    setAutomationEditingId('');
+    setAutomationForm(defaultAutomationForm(workspaceId));
+    setAutomationFormOpen(false);
+    setAutomationFormError('');
+  }
+
+  function toggleAutomationForm() {
+    if (automationFormOpen) {
+      resetAutomationForm(workspaces[0]?.id || '');
+      return;
+    }
+    setAutomationEditingId('');
+    setAutomationForm(defaultAutomationForm(workspaces[0]?.id || ''));
+    setAutomationFormError('');
+    setAutomationFormOpen(true);
+  }
+
+  function openAutomationEdit(automation: Automation) {
+    setAutomationEditingId(automation.id);
+    setAutomationForm(automationFormFromAutomation(automation, workspaces));
+    setAutomationFormOpen(true);
+    setAutomationFormError('');
+    setNotice('');
+    setConfirmDeleteId('');
+  }
+
+  function cancelAutomationEdit() {
+    if (automationSubmittingRef.current) return;
+    resetAutomationForm(workspaces[0]?.id || automationForm.workspaceId);
+  }
+
   async function toggleAutomation(automation: Automation) {
     setBusyKey(`auto:${automation.id}`, true);
     setError('');
@@ -258,7 +328,7 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
       );
       await loadAll(true);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(ecosystemErrorText(err));
     } finally {
       setBusyKey(`auto:${automation.id}`, false);
     }
@@ -273,7 +343,7 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
       setNotice(`已触发「${automation.name}」`);
       await loadAll(true);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(ecosystemErrorText(err));
     } finally {
       setBusyKey(`run:${automation.id}`, false);
     }
@@ -290,7 +360,7 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
       setNotice(`已轮换「${automation.name}」的 Webhook 地址（仅显示一次）`);
       await loadAll(true);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(ecosystemErrorText(err));
     } finally {
       setBusyKey(`rotate:${automation.id}`, false);
     }
@@ -302,10 +372,13 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
     try {
       await api.deleteAutomation(automation.id);
       setConfirmDeleteId('');
+      if (automationEditingId === automation.id) {
+        resetAutomationForm(workspaces[0]?.id || '');
+      }
       setNotice(`已删除「${automation.name}」`);
       await loadAll(true);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(ecosystemErrorText(err));
     } finally {
       setBusyKey(`auto:${automation.id}`, false);
     }
@@ -313,29 +386,54 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
 
   async function submitAutomation(event: FormEvent) {
     event.preventDefault();
+    if (automationSubmittingRef.current) return;
     setAutomationFormError('');
     try {
+      const editingId = automationEditingId;
+      const editingAutomation = editingId
+        ? automations.find((item) => item.id === editingId)
+        : undefined;
       const name = automationForm.name.trim();
       if (!name) throw new Error('请填写自动化名称');
+      if (name.length > 120) throw new Error('自动化名称不能超过 120 个字符');
+      if (automationForm.description.trim().length > 500) {
+        throw new Error('描述不能超过 500 个字符');
+      }
+      if (automationForm.triggerType !== 'interval' && automationForm.triggerType !== 'webhook') {
+        throw new Error('请选择定时运行或 Webhook 触发');
+      }
+      const intervalSeconds = Number(automationForm.everySeconds);
+      if (
+        automationForm.triggerType === 'interval' &&
+        (!Number.isInteger(intervalSeconds) || intervalSeconds < 1 || intervalSeconds > 604800)
+      ) {
+        throw new Error('运行间隔必须是 1 到 604800 之间的整数秒数');
+      }
       const trigger: CreateAutomationBody['trigger'] =
         automationForm.triggerType === 'webhook'
           ? { type: 'webhook' }
-          : { type: 'interval', everySeconds: Number(automationForm.everySeconds) };
+          : { type: 'interval', everySeconds: intervalSeconds };
       if (
-        automationForm.triggerType === 'interval' &&
-        (!Number.isFinite(Number(automationForm.everySeconds)) ||
-          Number(automationForm.everySeconds) <= 0)
+        automationForm.actionType !== 'start_workflow' &&
+        automationForm.actionType !== 'create_run'
       ) {
-        throw new Error('间隔秒数必须是正整数');
+        throw new Error('请选择有效的自动化动作');
       }
       let action: CreateAutomationBody['action'];
       if (automationForm.actionType === 'start_workflow') {
         const workflowId = automationForm.workflowId.trim();
-        if (!workflowId) throw new Error('请填写工作流 ID');
-        action = { type: 'start_workflow', workflowId };
+        if (!workflowId) throw new Error('请填写要启动的工作流编号');
+        action = {
+          type: 'start_workflow',
+          workflowId,
+          ...(editingAutomation?.action?.type === 'start_workflow' &&
+          editingAutomation.action.payload
+            ? { payload: editingAutomation.action.payload }
+            : {})
+        };
       } else {
         const workspaceId = automationForm.workspaceId.trim();
-        if (!workspaceId) throw new Error('请选择或填写工作区');
+        if (!workspaceId) throw new Error('请选择或填写要创建运行的工作区');
         action = {
           type: 'create_run',
           workspaceId,
@@ -345,27 +443,41 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
           ...(automationForm.objective.trim() ? { objective: automationForm.objective.trim() } : {})
         };
       }
+      automationSubmittingRef.current = true;
       setBusyKey('automation:form', true);
-      const response = await api.createAutomation({
+      const payload = {
         name,
         description: automationForm.description.trim(),
-        enabled: true,
         trigger,
         action
-      });
-      if (response.webhookUrl) {
-        setWebhookUrls((previous) => ({
-          ...previous,
-          [response.automation.id]: response.webhookUrl || ''
-        }));
+      };
+      if (editingId) {
+        await api.updateAutomation(editingId, payload);
+        if (trigger.type !== 'webhook') {
+          setWebhookUrls((previous) => {
+            if (!(editingId in previous)) return previous;
+            const next = { ...previous };
+            delete next[editingId];
+            return next;
+          });
+        }
+        setNotice(`已更新自动化「${name}」`);
+      } else {
+        const response = await api.createAutomation({ ...payload, enabled: true });
+        if (response.webhookUrl) {
+          setWebhookUrls((previous) => ({
+            ...previous,
+            [response.automation.id]: response.webhookUrl || ''
+          }));
+        }
+        setNotice(`已创建自动化「${name}」`);
       }
-      setAutomationForm({ ...EMPTY_AUTOMATION_FORM, workspaceId: automationForm.workspaceId });
-      setAutomationFormOpen(false);
-      setNotice(`已创建自动化「${name}」`);
+      resetAutomationForm(workspaces[0]?.id || automationForm.workspaceId);
       await loadAll(true);
     } catch (err) {
-      setAutomationFormError(errorMessage(err));
+      setAutomationFormError(ecosystemErrorText(err));
     } finally {
+      automationSubmittingRef.current = false;
       setBusyKey('automation:form', false);
     }
   }
@@ -378,7 +490,7 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
       setNotice(`已安装内置 Skill「${skillName}」`);
       await loadAll(true);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(ecosystemErrorText(err));
     } finally {
       setBusyKey(`skill:${skillId}`, false);
     }
@@ -392,7 +504,7 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
       setNotice(server.enabled ? `已停用 MCP「${server.name}」` : `已启用 MCP「${server.name}」`);
       await loadAll(true);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(ecosystemErrorText(err));
     } finally {
       setBusyKey(`mcp:${server.id}`, false);
     }
@@ -407,7 +519,7 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
       setNotice(`已删除 MCP「${server.name}」`);
       await loadAll(true);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(ecosystemErrorText(err));
     } finally {
       setBusyKey(`mcp:${server.id}`, false);
     }
@@ -415,10 +527,12 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
 
   async function submitMcp(event: FormEvent) {
     event.preventDefault();
+    if (mcpSubmittingRef.current) return;
     setMcpFormError('');
     try {
       const name = mcpForm.name.trim();
       if (!name) throw new Error('请填写 MCP 服务器名称');
+      if (name.length > 80) throw new Error('MCP 服务器名称不能超过 80 个字符');
       const body: CreateMcpServerBody = {
         name,
         description: mcpForm.description.trim(),
@@ -428,23 +542,27 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
       };
       if (mcpForm.scope === 'workspace') {
         const workspaceId = mcpForm.workspaceId.trim();
-        if (!workspaceId) throw new Error('请选择或填写工作区');
+        if (!workspaceId) throw new Error('请选择要应用这个 MCP 服务器的工作区');
         body.workspaceId = workspaceId;
       }
       if (mcpForm.transport === 'http') {
         const url = mcpForm.url.trim();
-        if (!url) throw new Error('请填写 HTTP URL');
+        if (!url) throw new Error('请填写 HTTP 服务地址（URL）');
+        if (!/^https?:\/\//i.test(url)) {
+          throw new Error('HTTP 服务地址（URL）需以 http:// 或 https:// 开头');
+        }
         body.url = url;
       } else {
         const command = mcpForm.command.trim();
-        if (!command) throw new Error('请填写 stdio 命令');
+        if (!command) throw new Error('请填写本地启动命令（例如 npx 或 python3）');
         body.command = command;
         body.args = parseArgLines(mcpForm.argsText);
       }
-      const env = parseKeyValueLines(mcpForm.envText, '=');
-      if (Object.keys(env).length) body.env = env;
       const headers = parseKeyValueLines(mcpForm.headersText, ':');
       if (Object.keys(headers).length) body.headers = headers;
+      const env = parseKeyValueLines(mcpForm.envText, '=');
+      if (Object.keys(env).length) body.env = env;
+      mcpSubmittingRef.current = true;
       setBusyKey('mcp:form', true);
       await api.createMcpServer(body);
       setMcpForm({ ...EMPTY_MCP_FORM, workspaceId: mcpForm.workspaceId });
@@ -452,8 +570,9 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
       setNotice(`已创建 MCP 服务器「${name}」`);
       await loadAll(true);
     } catch (err) {
-      setMcpFormError(errorMessage(err));
+      setMcpFormError(ecosystemErrorText(err));
     } finally {
+      mcpSubmittingRef.current = false;
       setBusyKey('mcp:form', false);
     }
   }
@@ -461,6 +580,14 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
   const installedBuiltin = catalog.builtinSkills.filter((skill) => skill.installed).length;
   const mcpCount = catalog.mcpServers.length;
   const busyAny = loading || Object.values(busy).some(Boolean);
+  const intervalValue = Number(automationForm.everySeconds);
+  const intervalPreview =
+    automationForm.triggerType === 'interval' &&
+    Number.isInteger(intervalValue) &&
+    intervalValue >= 1 &&
+    intervalValue <= 604800
+      ? formatInterval(intervalValue)
+      : '';
 
   return (
     <Modal
@@ -580,16 +707,14 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
               <div className="ao-eco-section-head">
                 <div>
                   <h3>自动化</h3>
-                  <p>把定时或 Webhook 触发绑定到安全动作（启动工作流 / 创建 board Run）</p>
+                  <p>按固定时间自动执行，或在收到 Webhook 时创建工作区任务、启动已有工作流</p>
                 </div>
                 <button
                   type="button"
                   className="ao-eco-button is-primary"
                   data-testid="ecosystem-new-automation"
-                  onClick={() => {
-                    setAutomationFormOpen((value) => !value);
-                    setAutomationFormError('');
-                  }}
+                  aria-expanded={automationFormOpen}
+                  onClick={toggleAutomationForm}
                 >
                   {automationFormOpen ? '收起表单' : '新建自动化'}
                 </button>
@@ -597,20 +722,28 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
 
               {automationFormOpen ? (
                 <form
-                  className="ao-eco-form"
+                  className={`ao-eco-form${automationEditingId ? ' is-editing' : ''}`}
                   data-testid="automation-form"
                   onSubmit={(event) => {
                     void submitAutomation(event);
                   }}
                 >
+                  <div className="ao-eco-form-head">
+                    <strong>{automationEditingId ? '编辑自动化' : '新建自动化'}</strong>
+                    <span>
+                      {automationEditingId
+                        ? '修改后会立即更新这条自动化，启用状态保持不变。'
+                        : '先选择何时触发，再选择要执行的动作。'}
+                    </span>
+                  </div>
                   <div className="ao-eco-form-grid">
                     <label>
-                      <span>名称</span>
+                      <span>自动化名称</span>
                       <input
                         data-testid="automation-name"
                         value={automationForm.name}
                         aria-required="true"
-                        placeholder="例如：夜间回归触发"
+                        placeholder="例如：每晚发布前检查"
                         onChange={(event) =>
                           setAutomationForm({ ...automationForm, name: event.target.value })
                         }
@@ -621,14 +754,14 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                       <input
                         data-testid="automation-description"
                         value={automationForm.description}
-                        placeholder="用途说明"
+                        placeholder="简单说明这条自动化的用途"
                         onChange={(event) =>
                           setAutomationForm({ ...automationForm, description: event.target.value })
                         }
                       />
                     </label>
                     <label>
-                      <span>触发器</span>
+                      <span>什么时候运行</span>
                       <select
                         data-testid="automation-trigger-type"
                         value={automationForm.triggerType}
@@ -639,19 +772,20 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                           })
                         }
                       >
-                        <option value="interval">定时（间隔秒数）</option>
-                        <option value="webhook">Webhook</option>
+                        <option value="interval">定时运行（按固定间隔）</option>
+                        <option value="webhook">收到 Webhook 请求时运行</option>
                       </select>
                     </label>
                     {automationForm.triggerType === 'interval' ? (
                       <label>
-                        <span>间隔秒数</span>
+                        <span>运行间隔（秒）</span>
                         <input
                           data-testid="automation-every-seconds"
                           type="number"
                           min={1}
                           max={604800}
                           value={automationForm.everySeconds}
+                          placeholder="3600"
                           onChange={(event) =>
                             setAutomationForm({
                               ...automationForm,
@@ -659,40 +793,55 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                             })
                           }
                         />
+                        <small className="ao-eco-form-help">
+                          按秒填写，例如每 1 小时填 3600。
+                          {intervalPreview
+                            ? `当前将每 ${intervalPreview}运行一次。`
+                            : '可填写 1 到 604800 之间的整数。'}
+                        </small>
                       </label>
                     ) : null}
                     <label>
-                      <span>动作</span>
+                      <span>要执行的动作</span>
                       <select
                         data-testid="automation-action-type"
                         value={automationForm.actionType}
-                        onChange={(event) =>
+                        onChange={(event) => {
+                          const actionType = event.target
+                            .value as AutomationFormState['actionType'];
                           setAutomationForm({
                             ...automationForm,
-                            actionType: event.target.value as AutomationFormState['actionType']
-                          })
-                        }
+                            actionType,
+                            workspaceId:
+                              actionType === 'create_run' && !automationForm.workspaceId
+                                ? workspaces[0]?.id || ''
+                                : automationForm.workspaceId
+                          });
+                        }}
                       >
-                        <option value="create_run">创建 board Run</option>
-                        <option value="start_workflow">启动工作流</option>
+                        <option value="create_run">创建一条新的运行任务</option>
+                        <option value="start_workflow">启动已保存的工作流</option>
                       </select>
                     </label>
                     {automationForm.actionType === 'start_workflow' ? (
                       <label>
-                        <span>工作流 ID</span>
+                        <span>要启动的工作流编号</span>
                         <input
                           data-testid="automation-workflow-id"
                           value={automationForm.workflowId}
-                          placeholder="wf-..."
+                          placeholder="例如：wf-111111111111"
                           onChange={(event) =>
                             setAutomationForm({ ...automationForm, workflowId: event.target.value })
                           }
                         />
+                        <small className="ao-eco-form-help">
+                          可在「工作流」面板的已保存流程中找到。
+                        </small>
                       </label>
                     ) : (
                       <>
                         <label>
-                          <span>工作区</span>
+                          <span>目标工作区</span>
                           {workspaces.length ? (
                             <select
                               data-testid="automation-workspace"
@@ -710,6 +859,14 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                                   {workspace.name || workspace.id}
                                 </option>
                               ))}
+                              {automationForm.workspaceId &&
+                              !workspaces.some(
+                                (workspace) => workspace.id === automationForm.workspaceId
+                              ) ? (
+                                <option value={automationForm.workspaceId}>
+                                  {automationForm.workspaceId}（当前）
+                                </option>
+                              ) : null}
                             </select>
                           ) : (
                             <input
@@ -724,13 +881,16 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                               }
                             />
                           )}
+                          <small className="ao-eco-form-help">
+                            默认使用第一个工作区，可在上面修改。
+                          </small>
                         </label>
                         <label>
-                          <span>基线分支（可选）</span>
+                          <span>从哪个分支开始（可选）</span>
                           <input
                             data-testid="automation-base-branch"
                             value={automationForm.baseBranch}
-                            placeholder="dev"
+                            placeholder="例如：dev"
                             onChange={(event) =>
                               setAutomationForm({
                                 ...automationForm,
@@ -738,12 +898,14 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                               })
                             }
                           />
+                          <small className="ao-eco-form-help">留空则使用工作区默认分支。</small>
                         </label>
                         <label className="ao-eco-form-wide">
-                          <span>目标模板（可选，支持 {'{{field}}'} 占位符）</span>
+                          <span>任务目标模板（可选）</span>
                           <input
                             data-testid="automation-objective"
                             value={automationForm.objective}
+                            placeholder="例如：检查 {{title}} 的回归结果"
                             onChange={(event) =>
                               setAutomationForm({
                                 ...automationForm,
@@ -751,6 +913,9 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                               })
                             }
                           />
+                          <small className="ao-eco-form-help">
+                            支持 {'{{title}}'} 等占位符；Webhook 触发时会替换为请求里的同名字段。
+                          </small>
                         </label>
                       </>
                     )}
@@ -770,17 +935,26 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                       className="ao-eco-button is-primary"
                       data-testid="automation-submit"
                       disabled={Boolean(busy['automation:form'])}
+                      aria-busy={busy['automation:form'] || undefined}
                     >
-                      {busy['automation:form'] ? '创建中…' : '创建自动化'}
+                      {busy['automation:form']
+                        ? automationEditingId
+                          ? '保存中…'
+                          : '创建中…'
+                        : automationFormError
+                          ? automationEditingId
+                            ? '重试保存'
+                            : '重试创建'
+                          : automationEditingId
+                            ? '保存修改'
+                            : '创建自动化'}
                     </button>
                     <button
                       type="button"
                       className="ao-eco-button"
                       data-testid="automation-cancel"
-                      onClick={() => {
-                        setAutomationFormOpen(false);
-                        setAutomationFormError('');
-                      }}
+                      disabled={Boolean(busy['automation:form'])}
+                      onClick={cancelAutomationEdit}
                     >
                       取消
                     </button>
@@ -796,10 +970,14 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                       Boolean(busy[`run:${automation.id}`]) ||
                       Boolean(busy[`rotate:${automation.id}`]);
                     const confirming = confirmDeleteId === `auto:${automation.id}`;
+                    const editing = automationEditingId === automation.id;
+                    const deleting = confirming && Boolean(busy[`auto:${automation.id}`]);
                     return (
                       <article
                         key={automation.id}
-                        className={`ao-eco-card${automation.enabled ? '' : ' is-disabled'}`}
+                        className={`ao-eco-card${automation.enabled ? '' : ' is-disabled'}${
+                          editing ? ' is-editing' : ''
+                        }`}
                         data-testid={`automation-card-${automation.id}`}
                       >
                         <div className="ao-eco-card-head">
@@ -859,6 +1037,16 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                           <button
                             type="button"
                             className="ao-eco-button"
+                            data-testid={`automation-edit-${automation.id}`}
+                            aria-label={`编辑自动化 ${automation.name}`}
+                            disabled={itemBusy || Boolean(busy['automation:form'])}
+                            onClick={() => openAutomationEdit(automation)}
+                          >
+                            编辑
+                          </button>
+                          <button
+                            type="button"
+                            className="ao-eco-button"
                             data-testid={`automation-toggle-${automation.id}`}
                             disabled={itemBusy}
                             onClick={() => {
@@ -903,11 +1091,12 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                                   void deleteAutomation(automation);
                                 }}
                               >
-                                确认删除
+                                {deleting ? '删除中…' : '确认删除自动化'}
                               </button>
                               <button
                                 type="button"
                                 className="ao-eco-button"
+                                disabled={itemBusy}
                                 onClick={() => setConfirmDeleteId('')}
                               >
                                 取消
@@ -954,13 +1143,15 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                                 : ' ao-eco-badge--muted'
                           }`}
                         >
-                          {run.status || 'unknown'}
+                          {automationRunStatusLabel(run.status)}
                         </span>
                         <span className="ao-eco-run-name">
                           {run.automationName || run.automationId}
                         </span>
                         <span className="ao-eco-run-meta">
-                          {run.trigger} · {run.actionType} · {formatDateTime(run.createdAt)}
+                          {automationRunTriggerLabel(run.trigger)} ·{' '}
+                          {automationRunActionLabel(run.actionType)} ·{' '}
+                          {formatDateTime(run.createdAt)}
                         </span>
                         {run.error ? <span className="ao-eco-run-error">{run.error}</span> : null}
                       </div>
@@ -1069,13 +1260,14 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
 
               <div className="ao-eco-section-head">
                 <div>
-                  <h3>MCP 服务器注册表</h3>
-                  <p>全局 / 工作区覆盖；headers 与 env 密钥只显示 ***，不会回显明文</p>
+                  <h3>MCP 服务器</h3>
+                  <p>连接外部工具服务；密钥只保存在本机，列表里只显示 ***</p>
                 </div>
                 <button
                   type="button"
                   className="ao-eco-button is-primary"
                   data-testid="ecosystem-new-mcp"
+                  aria-expanded={mcpFormOpen}
                   onClick={() => {
                     setMcpFormOpen((value) => !value);
                     setMcpFormError('');
@@ -1093,14 +1285,18 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                     void submitMcp(event);
                   }}
                 >
+                  <div className="ao-eco-form-head">
+                    <strong>新增 MCP 服务器</strong>
+                    <span>连接远程 HTTP 服务，或在本机启动一个命令作为工具服务。</span>
+                  </div>
                   <div className="ao-eco-form-grid">
                     <label>
-                      <span>名称</span>
+                      <span>服务器名称</span>
                       <input
                         data-testid="mcp-name"
                         value={mcpForm.name}
                         aria-required="true"
-                        placeholder="例如：github"
+                        placeholder="例如：github、local-browser"
                         onChange={(event) => setMcpForm({ ...mcpForm, name: event.target.value })}
                       />
                     </label>
@@ -1109,13 +1305,14 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                       <input
                         data-testid="mcp-description"
                         value={mcpForm.description}
+                        placeholder="说明这个服务能做什么（可选）"
                         onChange={(event) =>
                           setMcpForm({ ...mcpForm, description: event.target.value })
                         }
                       />
                     </label>
                     <label>
-                      <span>作用域</span>
+                      <span>使用范围</span>
                       <select
                         data-testid="mcp-scope"
                         value={mcpForm.scope}
@@ -1126,13 +1323,13 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                           })
                         }
                       >
-                        <option value="global">全局</option>
-                        <option value="workspace">工作区覆盖</option>
+                        <option value="global">全局（所有工作区可用）</option>
+                        <option value="workspace">仅指定工作区（覆盖同名全局配置）</option>
                       </select>
                     </label>
                     {mcpForm.scope === 'workspace' ? (
                       <label>
-                        <span>工作区</span>
+                        <span>应用到哪个工作区</span>
                         {workspaces.length ? (
                           <select
                             data-testid="mcp-workspace"
@@ -1147,6 +1344,14 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                                 {workspace.name || workspace.id}
                               </option>
                             ))}
+                            {mcpForm.workspaceId &&
+                            !workspaces.some(
+                              (workspace) => workspace.id === mcpForm.workspaceId
+                            ) ? (
+                              <option value={mcpForm.workspaceId}>
+                                {mcpForm.workspaceId}（当前）
+                              </option>
+                            ) : null}
                           </select>
                         ) : (
                           <input
@@ -1161,7 +1366,7 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                       </label>
                     ) : null}
                     <label>
-                      <span>传输方式</span>
+                      <span>连接方式</span>
                       <select
                         data-testid="mcp-transport"
                         value={mcpForm.transport}
@@ -1172,70 +1377,108 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                           })
                         }
                       >
-                        <option value="http">HTTP</option>
-                        <option value="stdio">stdio</option>
+                        <option value="http">HTTP（用网址连接服务）</option>
+                        <option value="stdio">stdio（在本机启动命令）</option>
                       </select>
+                      <small className="ao-eco-form-help">
+                        {mcpForm.transport === 'http'
+                          ? '填写已经运行的 MCP 服务网址，例如 http://127.0.0.1:3000/mcp。'
+                          : '填写本机可执行命令，系统会在当前工作区启动它并交换数据。'}
+                      </small>
                     </label>
                     {mcpForm.transport === 'http' ? (
                       <label className="ao-eco-form-wide">
-                        <span>URL</span>
+                        <span>服务地址（URL）</span>
                         <input
                           data-testid="mcp-url"
                           value={mcpForm.url}
-                          placeholder="https://mcp.example.test/mcp"
+                          placeholder="https://example.com/mcp"
                           onChange={(event) => setMcpForm({ ...mcpForm, url: event.target.value })}
                         />
+                        <small className="ao-eco-form-help">
+                          需要以 http:// 或 https:// 开头；不要把账号密码直接写进网址。
+                        </small>
                       </label>
                     ) : (
-                      <>
-                        <label className="ao-eco-form-wide">
-                          <span>命令</span>
-                          <input
-                            data-testid="mcp-command"
-                            value={mcpForm.command}
-                            placeholder="npx"
-                            onChange={(event) =>
-                              setMcpForm({ ...mcpForm, command: event.target.value })
-                            }
-                          />
-                        </label>
-                        <label className="ao-eco-form-wide">
-                          <span>参数（每行一个）</span>
-                          <textarea
-                            data-testid="mcp-args"
-                            rows={2}
-                            value={mcpForm.argsText}
-                            onChange={(event) =>
-                              setMcpForm({ ...mcpForm, argsText: event.target.value })
-                            }
-                          />
-                        </label>
-                      </>
+                      <label className="ao-eco-form-wide">
+                        <span>本地启动命令</span>
+                        <input
+                          data-testid="mcp-command"
+                          value={mcpForm.command}
+                          placeholder="例如：npx 或 python3"
+                          onChange={(event) =>
+                            setMcpForm({ ...mcpForm, command: event.target.value })
+                          }
+                        />
+                        <small className="ao-eco-form-help">
+                          命令参数在下方「凭据与高级设置」中填写，每行一个。
+                        </small>
+                      </label>
                     )}
-                    <label>
-                      <span>Headers（每行 Name: Value）</span>
-                      <textarea
-                        data-testid="mcp-headers"
-                        rows={2}
-                        value={mcpForm.headersText}
-                        placeholder="Authorization: Bearer ..."
-                        onChange={(event) =>
-                          setMcpForm({ ...mcpForm, headersText: event.target.value })
-                        }
-                      />
-                    </label>
-                    <label>
-                      <span>Env（每行 KEY=VALUE）</span>
-                      <textarea
-                        data-testid="mcp-env"
-                        rows={2}
-                        value={mcpForm.envText}
-                        placeholder="GITHUB_TOKEN=..."
-                        onChange={(event) =>
-                          setMcpForm({ ...mcpForm, envText: event.target.value })
-                        }
-                      />
-                    </label>
+                    <div
+                      className="ao-eco-form-section ao-eco-form-wide"
+                      data-testid="mcp-advanced-settings"
+                    >
+                      <div className="ao-eco-form-section-head">
+                        <strong>凭据与高级设置（可选）</strong>
+                        <span>密钥只用于本地连接，保存后仅显示 ***，不会回显明文。</span>
+                      </div>
+                      <div className="ao-eco-form-grid">
+                        {mcpForm.transport === 'stdio' ? (
+                          <label className="ao-eco-form-wide">
+                            <span>启动参数（每行一个）</span>
+                            <textarea
+                              data-testid="mcp-args"
+                              rows={2}
+                              value={mcpForm.argsText}
+                              placeholder={'-y\n@modelcontextprotocol/server-github'}
+                              onChange={(event) =>
+                                setMcpForm({ ...mcpForm, argsText: event.target.value })
+                              }
+                            />
+                            <small className="ao-eco-form-help">
+                              每行填写一个参数，不需要额外加引号。
+                            </small>
+                          </label>
+                        ) : null}
+                        <label>
+                          <span>
+                            {mcpForm.transport === 'http'
+                              ? '请求头 Headers（每行 Name: Value）'
+                              : '请求头 Headers（仅 HTTP 使用）'}
+                          </span>
+                          <textarea
+                            data-testid="mcp-headers"
+                            rows={2}
+                            value={mcpForm.headersText}
+                            placeholder="Authorization: Bearer your-token"
+                            onChange={(event) =>
+                              setMcpForm({ ...mcpForm, headersText: event.target.value })
+                            }
+                          />
+                          <small className="ao-eco-form-help">
+                            {mcpForm.transport === 'http'
+                              ? '用于 HTTP 请求头，例如 Authorization: Bearer your-token。'
+                              : 'stdio 连接不会发送请求头；切换为 HTTP 后才会使用。'}
+                          </small>
+                        </label>
+                        <label>
+                          <span>环境变量 Env（每行 KEY=VALUE）</span>
+                          <textarea
+                            data-testid="mcp-env"
+                            rows={2}
+                            value={mcpForm.envText}
+                            placeholder="GITHUB_TOKEN=your-token"
+                            onChange={(event) =>
+                              setMcpForm({ ...mcpForm, envText: event.target.value })
+                            }
+                          />
+                          <small className="ao-eco-form-help">
+                            每行一条，等号后填写值，例如 GITHUB_TOKEN=your-token。
+                          </small>
+                        </label>
+                      </div>
+                    </div>
                   </div>
                   {mcpFormError ? (
                     <p className="ao-eco-form-error" role="alert" data-testid="mcp-form-error">
@@ -1248,13 +1491,15 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                       className="ao-eco-button is-primary"
                       data-testid="mcp-submit"
                       disabled={Boolean(busy['mcp:form'])}
+                      aria-busy={busy['mcp:form'] || undefined}
                     >
-                      {busy['mcp:form'] ? '创建中…' : '创建 MCP 服务器'}
+                      {busy['mcp:form'] ? '创建中…' : mcpFormError ? '重试创建' : '创建 MCP 服务器'}
                     </button>
                     <button
                       type="button"
                       className="ao-eco-button"
                       data-testid="mcp-cancel"
+                      disabled={Boolean(busy['mcp:form'])}
                       onClick={() => {
                         setMcpFormOpen(false);
                         setMcpFormError('');
@@ -1271,6 +1516,7 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                   {catalog.mcpServers.map((server) => {
                     const itemBusy = Boolean(busy[`mcp:${server.id}`]);
                     const confirming = confirmDeleteId === `mcp:${server.id}`;
+                    const deleting = confirming && itemBusy;
                     const secretKeys = mcpSecretKeys(server);
                     return (
                       <article
@@ -1336,11 +1582,12 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                                   void deleteMcp(server);
                                 }}
                               >
-                                确认删除
+                                {deleting ? '删除中…' : '确认删除 MCP 服务器'}
                               </button>
                               <button
                                 type="button"
                                 className="ao-eco-button"
+                                disabled={itemBusy}
                                 onClick={() => setConfirmDeleteId('')}
                               >
                                 取消
@@ -1365,7 +1612,7 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
               ) : (
                 <div className="ao-eco-empty" data-testid="mcp-empty">
                   <span aria-hidden="true">🔌</span>
-                  <p>还没有 MCP 服务器。点击「新增 MCP」注册 HTTP 或 stdio 服务器。</p>
+                  <p>还没有 MCP 服务器。点击「新增 MCP」连接外部工具服务。</p>
                 </div>
               )}
             </section>

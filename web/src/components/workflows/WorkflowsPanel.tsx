@@ -338,7 +338,7 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
         [definition.id]: response.webhook.token
       }));
       setConfirmRotateId('');
-      setNotice(`已轮换「${definition.name}」的 Webhook Token，旧 Token 已失效`);
+      setNotice(`已轮换「${definition.name}」的 Webhook 访问令牌，旧令牌已失效`);
     } catch (err) {
       if (!mountedRef.current || !openRef.current) return;
       setTokenErrors((current) => ({
@@ -521,7 +521,7 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
         <header className="ao-workflows-header">
           <div className="ao-workflows-heading">
             <h2 id={titleId}>工作流</h2>
-            <p id={descriptionId}>持久运行、人工问答与触发记录</p>
+            <p id={descriptionId}>保存可重复执行的流程，支持人工确认、定时和 PR 自动触发</p>
           </div>
           <button
             ref={closeButtonRef}
@@ -562,8 +562,8 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
               </button>
             </div>
             <div className="ao-workflows-counts" aria-live="polite">
-              <span>{definitions.length} 个定义</span>
-              <span>{runs.length} 条运行</span>
+              <span>{definitions.length} 个工作流</span>
+              <span>{runs.length} 条运行记录</span>
               <span>{asks.length} 个待回答</span>
             </div>
           </div>
@@ -607,26 +607,32 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
             >
               <div className="ao-workflows-section-head">
                 <h3>{editingId ? '编辑工作流' : '新建工作流'}</h3>
+                <p className="ao-workflows-section-note">
+                  带“可选”的项目可以留空，稍后也能回来编辑。
+                </p>
               </div>
               <div className="ao-workflows-field">
-                <label htmlFor={`${formId}-name`}>名称</label>
+                <label htmlFor={`${formId}-name`}>工作流名称</label>
                 <input
                   id={`${formId}-name`}
                   data-testid="workflow-create-name"
                   type="text"
                   value={form.name}
                   maxLength={120}
+                  placeholder="例如：发布前检查"
+                  aria-required="true"
                   disabled={createBusy}
                   onChange={(event) => updateForm('name', event.target.value)}
                 />
               </div>
               <div className="ao-workflows-field">
-                <label htmlFor={`${formId}-description`}>描述</label>
+                <label htmlFor={`${formId}-description`}>用途说明（可选）</label>
                 <textarea
                   id={`${formId}-description`}
                   data-testid="workflow-create-description"
                   rows={2}
                   value={form.description}
+                  placeholder="说明什么时候要运行，以及完成后会做什么"
                   disabled={createBusy}
                   onChange={(event) => updateForm('description', event.target.value)}
                 />
@@ -638,51 +644,63 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                   data-testid="workflow-create-workspace"
                   type="text"
                   value={form.workspace}
+                  placeholder="/path/to/project"
                   disabled={createBusy}
                   onChange={(event) => updateForm('workspace', event.target.value)}
                 />
+                <p className="ao-workflows-field-hint">
+                  留空则使用默认工作区；执行步骤会在这个目录下运行。
+                </p>
               </div>
               <div className="ao-workflows-form-grid">
                 <div className="ao-workflows-field">
-                  <label htmlFor={`${formId}-every`}>定时间隔（秒）</label>
+                  <label htmlFor={`${formId}-every`}>自动运行间隔（秒，可选）</label>
                   <input
                     id={`${formId}-every`}
                     data-testid="workflow-create-every"
                     type="text"
                     inputMode="numeric"
                     value={form.everySeconds}
+                    placeholder="3600"
                     disabled={createBusy}
                     onChange={(event) => updateForm('everySeconds', event.target.value)}
                   />
+                  <p className="ao-workflows-field-hint">
+                    留空表示仅手动启动；例如每 1 小时填写 3600。
+                  </p>
                 </div>
                 <div className="ao-workflows-field">
-                  <label htmlFor={`${formId}-timeout`}>运行超时（秒）</label>
+                  <label htmlFor={`${formId}-timeout`}>单次超时时间（秒，可选）</label>
                   <input
                     id={`${formId}-timeout`}
                     data-testid="workflow-create-timeout"
                     type="text"
                     inputMode="numeric"
                     value={form.timeoutSeconds}
+                    placeholder="3600"
                     disabled={createBusy}
                     onChange={(event) => updateForm('timeoutSeconds', event.target.value)}
                   />
+                  <p className="ao-workflows-field-hint">超过时间会自动停止并标记失败。</p>
                 </div>
                 <div className="ao-workflows-field">
-                  <label htmlFor={`${formId}-concurrency`}>工作流并发</label>
+                  <label htmlFor={`${formId}-concurrency`}>最多同时运行数</label>
                   <input
                     id={`${formId}-concurrency`}
                     data-testid="workflow-create-concurrency"
                     type="text"
                     inputMode="numeric"
                     value={form.maxConcurrency}
+                    placeholder="1"
                     disabled={createBusy}
                     onChange={(event) => updateForm('maxConcurrency', event.target.value)}
                   />
+                  <p className="ao-workflows-field-hint">填写 1 到 16；建议保持 1。</p>
                 </div>
               </div>
               <div className="ao-workflows-field">
                 <div className="ao-workflows-field-head">
-                  <label htmlFor={`${formId}-steps`}>步骤 JSON</label>
+                  <label htmlFor={`${formId}-steps`}>执行步骤（JSON）</label>
                   <div className="ao-workflows-template-actions">
                     <button
                       type="button"
@@ -691,7 +709,7 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                       disabled={createBusy}
                       onClick={() => updateForm('stepsJson', BRANCH_WORKFLOW_STEPS_TEMPLATE)}
                     >
-                      分支模板
+                      填入分支示例
                     </button>
                     <button
                       type="button"
@@ -700,7 +718,7 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                       disabled={createBusy}
                       onClick={() => updateForm('stepsJson', PARALLEL_WORKFLOW_STEPS_TEMPLATE)}
                     >
-                      并行模板
+                      填入并行示例
                     </button>
                     <button
                       type="button"
@@ -723,10 +741,14 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                         )
                       }
                     >
-                      追加步骤
+                      追加代码步骤
                     </button>
                   </div>
                 </div>
+                <p className="ao-workflows-field-hint">
+                  每个步骤描述一个操作；类型可选 agent（智能体）、code（代码）、ask（人工确认）或
+                  parallel（并行组）。
+                </p>
                 <textarea
                   id={`${formId}-steps`}
                   data-testid="workflow-create-steps"
@@ -740,7 +762,7 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
               </div>
               <div className="ao-workflows-field">
                 <div className="ao-workflows-field-head">
-                  <label htmlFor={`${formId}-pr-trigger`}>PR 触发 JSON（可选）</label>
+                  <label htmlFor={`${formId}-pr-trigger`}>PR 自动响应规则（JSON，可选）</label>
                   <button
                     type="button"
                     className="ao-workflows-button is-compact"
@@ -748,9 +770,12 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                     disabled={createBusy}
                     onClick={() => updateForm('prTriggerJson', PR_TRIGGER_TEMPLATE)}
                   >
-                    填入 PR 模板
+                    填入示例
                   </button>
                 </div>
+                <p className="ao-workflows-field-hint">
+                  需要 PR 更新或失败时自动启动时填写；不需要时留空即可。
+                </p>
                 <textarea
                   id={`${formId}-pr-trigger`}
                   data-testid="workflow-create-pr-trigger"
@@ -783,7 +808,7 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                     setCreateError('');
                   }}
                 >
-                  {editingId ? '取消编辑' : '重置'}
+                  {editingId ? '取消编辑' : '清空表单'}
                 </button>
                 <button
                   type="submit"
@@ -813,7 +838,7 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
               <div className="ao-workflows-column">
                 <section className="ao-workflows-section" aria-labelledby={`${baseId}-defs`}>
                   <div className="ao-workflows-section-head">
-                    <h3 id={`${baseId}-defs`}>工作流定义</h3>
+                    <h3 id={`${baseId}-defs`}>已保存工作流</h3>
                   </div>
                   {definitions.length ? (
                     <div className="ao-workflows-list">
@@ -887,8 +912,8 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                                 data-testid={`workflow-token-toggle-${definition.id}`}
                                 aria-label={
                                   token
-                                    ? `隐藏 ${definition.name} 的 Webhook Token`
-                                    : `查看 ${definition.name} 的 Webhook Token`
+                                    ? `隐藏 ${definition.name} 的 Webhook 访问令牌`
+                                    : `查看 ${definition.name} 的 Webhook 访问令牌`
                                 }
                                 disabled={tokenLoading || deleting}
                                 aria-busy={tokenLoading || undefined}
@@ -899,16 +924,16 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                                 {tokenLoading
                                   ? '读取中…'
                                   : token
-                                    ? '隐藏 Token'
+                                    ? '隐藏访问令牌'
                                     : tokenError
-                                      ? '重试查看 Token'
-                                      : '查看 Token'}
+                                      ? '重试获取令牌'
+                                      : '查看访问令牌'}
                               </button>
                               <button
                                 type="button"
                                 className="ao-workflows-button"
                                 data-testid={`workflow-token-rotate-${definition.id}`}
-                                aria-label={`轮换 ${definition.name} 的 Webhook Token`}
+                                aria-label={`轮换 ${definition.name} 的 Webhook 访问令牌`}
                                 disabled={tokenLoading || deleting}
                                 aria-busy={tokenLoading || undefined}
                                 onClick={() => {
@@ -918,7 +943,7 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                                   setTokenErrors((current) => removeKey(current, definition.id));
                                 }}
                               >
-                                {confirmingRotate ? '取消轮换' : '轮换 Token'}
+                                {confirmingRotate ? '取消轮换' : '轮换访问令牌'}
                               </button>
                               <button
                                 type="button"
@@ -942,7 +967,7 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                                 className="ao-workflows-token"
                                 data-testid={`workflow-token-value-${definition.id}`}
                               >
-                                <span>Webhook Token</span>
+                                <span>Webhook 访问令牌</span>
                                 <code>{token}</code>
                               </div>
                             ) : null}
@@ -960,7 +985,9 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                                 className="ao-workflows-confirm"
                                 data-testid={`workflow-token-confirm-${definition.id}`}
                               >
-                                <span>轮换后旧 Token 立即失效，现有外部 Webhook 需要更新。</span>
+                                <span>
+                                  轮换后旧令牌立即失效，现有外部 Webhook 需要更新为新令牌。
+                                </span>
                                 <div className="ao-workflows-form-actions">
                                   <button
                                     type="button"
@@ -1045,14 +1072,14 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                     </div>
                   ) : (
                     <p className="ao-workflows-empty" data-testid="workflows-empty">
-                      暂无工作流定义
+                      还没有工作流，点击「新建工作流」开始创建
                     </p>
                   )}
                 </section>
 
                 <section className="ao-workflows-section" aria-labelledby={`${baseId}-runs`}>
                   <div className="ao-workflows-section-head">
-                    <h3 id={`${baseId}-runs`}>运行</h3>
+                    <h3 id={`${baseId}-runs`}>运行记录</h3>
                   </div>
                   {runs.length ? (
                     <div className="ao-workflows-list">
@@ -1131,7 +1158,9 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                               </div>
                             ) : null}
                             {run.error ? (
-                              <p className="ao-workflows-field-error">{run.error}</p>
+                              <p className="ao-workflows-field-error">
+                                {workflowErrorText(run.error)}
+                              </p>
                             ) : null}
                             {active ? (
                               <div className="ao-workflows-item-actions">
@@ -1164,14 +1193,14 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                       })}
                     </div>
                   ) : (
-                    <p className="ao-workflows-empty">暂无运行记录</p>
+                    <p className="ao-workflows-empty">还没有运行记录</p>
                   )}
                 </section>
               </div>
 
               <section className="ao-workflows-section" aria-labelledby={`${baseId}-asks`}>
                 <div className="ao-workflows-section-head">
-                  <h3 id={`${baseId}-asks`}>待处理问题</h3>
+                  <h3 id={`${baseId}-asks`}>需要你回答</h3>
                 </div>
                 {asks.length ? (
                   <div className="ao-workflows-list">
@@ -1216,7 +1245,7 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                             </div>
                           ) : null}
                           <div className="ao-workflows-field">
-                            <label htmlFor={`${baseId}-custom-${ask.id}`}>自定义回答</label>
+                            <label htmlFor={`${baseId}-custom-${ask.id}`}>自定义回答（可选）</label>
                             <input
                               id={`${baseId}-custom-${ask.id}`}
                               data-testid={`workflow-ask-custom-${ask.id}`}
@@ -1230,7 +1259,7 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                           </div>
                           <div className="ao-workflows-field">
                             <label htmlFor={`${baseId}-reason-${ask.id}`}>
-                              {ask.requiredReason ? '理由（必填）' : '理由（可选）'}
+                              {ask.requiredReason ? '理由（必填）' : '补充说明（可选）'}
                             </label>
                             <textarea
                               id={`${baseId}-reason-${ask.id}`}
@@ -1271,7 +1300,7 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                     })}
                   </div>
                 ) : (
-                  <p className="ao-workflows-empty">暂无待处理问题</p>
+                  <p className="ao-workflows-empty">目前没有需要回答的问题</p>
                 )}
               </section>
             </div>
