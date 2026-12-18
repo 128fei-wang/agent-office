@@ -24,6 +24,13 @@ export interface RefreshOptions {
   silent?: boolean;
 }
 
+export interface FeedbackItem {
+  id: string;
+  tone: 'info' | 'success' | 'warning' | 'danger';
+  title: string;
+  detail?: string;
+}
+
 export interface RemoveRunOutcome {
   alreadyRemoved: boolean;
 }
@@ -53,6 +60,8 @@ export interface WorkspaceState {
   acceptingTaskId: string;
   acceptTaskError: string;
   acceptTaskResults: Record<string, AcceptTaskResult>;
+  lastAcceptTaskId: string;
+  feedbackItems: FeedbackItem[];
   lastUpdatedAt: number;
   init: () => Promise<void>;
   refreshRuns: (silent?: boolean) => Promise<void>;
@@ -68,6 +77,9 @@ export interface WorkspaceState {
   retryDispatch: (dispatchId: string) => Promise<void>;
   stopDispatch: (dispatchId: string) => Promise<void>;
   acceptTask: (taskId: string, dispatchId?: string) => Promise<AcceptTaskResult>;
+  clearAcceptFeedback: () => void;
+  pushFeedback: (item: Omit<FeedbackItem, 'id'> & { id?: string }) => string;
+  dismissFeedback: (id: string) => void;
   createRun: (input: CreateRunInput) => Promise<RunSummary>;
   setRunGoal: (runId: string, body: SetRunGoalPayload) => Promise<RunGoal>;
   toggleRunGoalPause: (runId: string, paused?: boolean) => Promise<RunGoal>;
@@ -80,6 +92,7 @@ export interface WorkspaceState {
 
 const MESSAGE_PRIORITIES = new Set<MessagePriority>(['low', 'normal', 'high', 'urgent']);
 let unreadRequestSeq = 0;
+let feedbackSeq = 0;
 // Newest response wins when a manual refresh overlaps a silent background poll.
 let runsRequestSeq = 0;
 let transcriptRequestSeq = 0;
@@ -581,6 +594,8 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   acceptingTaskId: '',
   acceptTaskError: '',
   acceptTaskResults: {},
+  lastAcceptTaskId: '',
+  feedbackItems: [],
   lastUpdatedAt: 0,
 
   init: async () => {
@@ -956,6 +971,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
 
   resolveGate: async (gateId: string, resolution: string) => {
     await api.resolveGate(gateId, resolution);
+    get().pushFeedback({ tone: 'success', title: '已提交处理结果' });
     await get().refreshTranscript();
   },
 
@@ -983,18 +999,66 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     set({ acceptingTaskId: taskId, acceptTaskError: '' });
     try {
       const result = await api.acceptTask(taskId, dispatchId);
+      const stored: AcceptTaskResult = {
+        ...result,
+        taskId: String(result.taskId || taskId),
+        dispatchId: String(result.dispatchId || dispatchId || '')
+      };
       set((state) => ({
-        acceptTaskResults: { ...state.acceptTaskResults, [taskId]: result }
+        acceptTaskResults: { ...state.acceptTaskResults, [taskId]: stored },
+        lastAcceptTaskId: taskId
       }));
+      const title = String(stored.task?.title || '任务');
+      if (stored.mergedToBase) {
+        const branch = String(stored.baseMerge?.branch || stored.baseMerge?.mergeCommit || '');
+        get().pushFeedback({
+          tone: 'success',
+          title: branch ? `已验收并合入 ${branch}` : '已验收并合入项目',
+          detail: title
+        });
+      } else {
+        get().pushFeedback({
+          tone: 'warning',
+          title: '已验收，但未合入',
+          detail: `${title}${stored.baseMerge?.code ? `（${String(stored.baseMerge.code)}）` : ''}`
+        });
+      }
       await Promise.all([get().refreshTranscript(true, true), get().refreshRuns()]);
-      return result;
+      return stored;
     } catch (err) {
       const message = errorMessage(err);
       set({ acceptTaskError: message });
+      get().pushFeedback({ tone: 'danger', title: '验收失败', detail: message });
       throw err;
     } finally {
       set({ acceptingTaskId: '' });
     }
+  },
+
+  clearAcceptFeedback: () => {
+    if (!get().acceptingTaskId) {
+      set({ acceptTaskError: '', lastAcceptTaskId: '' });
+    }
+  },
+
+  pushFeedback: (item) => {
+    const id = String(item.id || `feedback-${Date.now()}-${++feedbackSeq}`);
+    const entry: FeedbackItem = {
+      id,
+      tone: item.tone,
+      title: String(item.title || '').trim() || '提示',
+      detail: String(item.detail || '').trim() || undefined
+    };
+    set((state) => ({
+      feedbackItems: [...state.feedbackItems.filter((row) => row.id !== id), entry].slice(-4)
+    }));
+    return id;
+  },
+
+  dismissFeedback: (id) => {
+    set((state) => ({
+      feedbackItems: state.feedbackItems.filter((row) => row.id !== id)
+    }));
   },
 
   createRun: async (input: CreateRunInput) => {
@@ -1031,6 +1095,11 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       if (!startedUnread && hasUnreadCapability(get(), run.id)) {
         void get().refreshUnread();
       }
+      get().pushFeedback({
+        tone: 'success',
+        title: '已创建运行',
+        detail: excerpt(String(run.objective || input.objective || ''), 80)
+      });
       return run;
     } catch (err) {
       set({ createError: errorMessage(err) });

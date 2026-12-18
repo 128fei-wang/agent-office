@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   resolveGate: vi.fn(),
   retryDispatch: vi.fn(),
   stopDispatch: vi.fn(),
+  acceptTask: vi.fn(),
   createRun: vi.fn(),
   pauseRun: vi.fn(),
   startRun: vi.fn(),
@@ -40,6 +41,7 @@ vi.mock('../api/client', () => ({
     resolveGate: mocks.resolveGate,
     retryDispatch: mocks.retryDispatch,
     stopDispatch: mocks.stopDispatch,
+    acceptTask: mocks.acceptTask,
     createRun: mocks.createRun,
     pauseRun: mocks.pauseRun,
     startRun: mocks.startRun,
@@ -1480,5 +1482,48 @@ describe('workspaceStore dispatch actions', () => {
     await Promise.all([first, second]);
 
     expect(mocks.getTranscript).toHaveBeenCalledTimes(1);
+  });
+
+  it('acceptTask stores the result, refreshes transcript and exposes feedback', async () => {
+    mocks.acceptTask.mockResolvedValue({
+      task: { id: 'task-review', status: 'done' },
+      mergedToBase: true,
+      mergeCommit: 'abc123',
+      baseMerge: { ok: true, branch: 'dev', mergeCommit: 'abc123' }
+    });
+    mocks.getTranscript.mockResolvedValue(transcriptFor('run-a'));
+    mocks.listRuns.mockResolvedValue({ runs: [] });
+
+    const result = await useWorkspaceStore.getState().acceptTask('task-review', 'disp-1');
+
+    expect(mocks.acceptTask).toHaveBeenCalledWith('task-review', 'disp-1');
+    expect(result.taskId).toBe('task-review');
+    expect(result.dispatchId).toBe('disp-1');
+    const state = useWorkspaceStore.getState();
+    expect(state.acceptingTaskId).toBe('');
+    expect(state.acceptTaskError).toBe('');
+    expect(state.lastAcceptTaskId).toBe('task-review');
+    expect(state.acceptTaskResults['task-review'].mergedToBase).toBe(true);
+    expect(mocks.getTranscript).toHaveBeenCalled();
+    expect(mocks.listRuns).toHaveBeenCalled();
+
+    state.clearAcceptFeedback();
+    expect(useWorkspaceStore.getState().lastAcceptTaskId).toBe('');
+    expect(useWorkspaceStore.getState().acceptTaskResults['task-review']).toBeDefined();
+  });
+
+  it('acceptTask exposes readable errors and clears busy state', async () => {
+    mocks.acceptTask.mockRejectedValue(
+      apiFailure({ error: 'run cannot be merged cleanly', code: 'merge_conflict' }, 409)
+    );
+
+    await expect(useWorkspaceStore.getState().acceptTask('task-review', 'disp-1')).rejects.toThrow(
+      /run cannot be merged cleanly/
+    );
+
+    const state = useWorkspaceStore.getState();
+    expect(state.acceptingTaskId).toBe('');
+    expect(state.acceptTaskError).toMatch(/run cannot be merged cleanly/);
+    expect(state.lastAcceptTaskId).toBe('');
   });
 });

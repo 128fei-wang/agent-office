@@ -5,7 +5,7 @@ import { statusLabel } from '../../utils/format';
 import { FileBrowser } from './FileBrowser';
 import './inspector.css';
 
-type InspectorTab = 'files' | 'changes' | 'goal' | 'checkpoints';
+export type InspectorTab = 'files' | 'changes' | 'goal' | 'checkpoints';
 
 const LazyChangesPane = lazy(() =>
   import('./ChangesPane').then((module) => ({ default: module.ChangesPane }))
@@ -69,13 +69,21 @@ function InspectorPanelFallback() {
   );
 }
 
-interface InspectorLocalProps extends InspectorProps {
-  onOpenWorkbench?: (codeRunId?: string) => void;
+export interface InspectorFocusRequest {
+  codeRunId: string;
+  tab?: InspectorTab;
+  nonce: number;
 }
 
-export function Inspector({ transcript, onOpenWorkbench }: InspectorLocalProps) {
-  const [activeTab, setActiveTab] = useState<InspectorTab>('files');
+interface InspectorLocalProps extends InspectorProps {
+  onOpenWorkbench?: (codeRunId?: string) => void;
+  focusRequest?: InspectorFocusRequest | null;
+}
+
+export function Inspector({ transcript, onOpenWorkbench, focusRequest }: InspectorLocalProps) {
+  const [activeTab, setActiveTab] = useState<InspectorTab>(focusRequest?.tab || 'files');
   const [selectedWorkerKey, setSelectedWorkerKey] = useState('');
+  const appliedFocusNonceRef = useRef(0);
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
     files: null,
     changes: null,
@@ -94,6 +102,21 @@ export function Inspector({ transcript, onOpenWorkbench }: InspectorLocalProps) 
       setSelectedWorkerKey(workerOptions[0].key);
     }
   }, [selectedWorkerKey, workerOptions]);
+
+  useEffect(() => {
+    if (!focusRequest || focusRequest.nonce === appliedFocusNonceRef.current) return;
+    const codeRunId = String(focusRequest.codeRunId || '').trim();
+    const match = codeRunId
+      ? workerOptions.find((option) => String(option.worker.codeRunId || '') === codeRunId)
+      : undefined;
+    if (match) {
+      appliedFocusNonceRef.current = focusRequest.nonce;
+      setSelectedWorkerKey(match.key);
+    } else if (!codeRunId) {
+      appliedFocusNonceRef.current = focusRequest.nonce;
+    }
+    setActiveTab(focusRequest.tab || 'changes');
+  }, [focusRequest, workerOptions]);
 
   const selectedOption =
     workerOptions.find((option) => option.key === selectedWorkerKey) || workerOptions[0] || null;
