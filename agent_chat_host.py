@@ -110,6 +110,38 @@ def _extract_result_content(content: Any) -> str:
     return str(content if content is not None else "")
 
 
+def _git_cmd(workspace_dir: str, args: List[str], timeout: float = 10.0,
+             identity: bool = False) -> subprocess.CompletedProcess:
+    argv = ["git"]
+    if identity:
+        argv.extend(["-c", "user.name=Agent Office",
+                     "-c", "user.email=agent-office@local"])
+    argv.extend(["-C", workspace_dir] + list(args))
+    return subprocess.run(
+        argv, capture_output=True, text=True, timeout=timeout,
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+
+
+def _git_status_entries(workspace_dir: str) -> List[Dict[str, str]]:
+    try:
+        proc = _git_cmd(workspace_dir, ["status", "--porcelain=v1", "-uall"])
+    except Exception:
+        return []
+    if proc.returncode != 0:
+        return []
+    rows: List[Dict[str, str]] = []
+    for line in (proc.stdout or "").splitlines():
+        if len(line) < 4:
+            continue
+        code_text = line[:2]
+        path = line[3:].strip()
+        if " -> " in path:
+            path = path.split(" -> ", 1)[1].strip()
+        rows.append({"status": code_text.strip() or "M", "path": path,
+                     "untracked": code_text == "??"})
+    return rows
+
+
 class SessionOwner:
     def __init__(self, spec: Dict[str, Any], spec_path: Path) -> None:
         self.spec = dict(spec or {})
@@ -354,6 +386,7 @@ class SessionOwner:
         return proc
 
     def _spawn_codex_turn_locked(self, text: str) -> bool:
+        self._checkpoint_locked()
         argv = self._codex_parent_args()
         if self.agent_session_id:
             argv.extend(["resume", self.agent_session_id, "-"])
@@ -464,6 +497,39 @@ class SessionOwner:
             else:
                 self.set_status_locked("exited")
             self.queued = []
+
+    def _checkpoint_locked(self) -> Optional[str]:
+        workspace = self.workspace_dir
+        if not workspace or not os.path.isdir(workspace):
+            return None
+        try:
+            inside = _git_cmd(workspace, ["rev-parse", "--is-inside-work-tree"])
+        except Exception:
+            return None
+        if inside.returncode != 0 or (inside.stdout or "").strip() != "true":
+            return None
+        rows = _git_status_entries(workspace)
+        untracked = [row["path"] for row in rows if row.get("untracked")]
+        snapshot = ""
+        try:
+            proc = _git_cmd(
+                workspace, ["stash", "create"], identity=True, timeout=15.0)
+            if proc.returncode == 0:
+                snapshot = (proc.stdout or "").strip()
+        except Exception:
+            snapshot = ""
+        has_changes = bool(snapshot) or bool(untracked) or bool(rows)
+        checkpoint_id = "chk-" + secrets.token_hex(4)
+        summary = ("回合前检查点" if not rows
+                   else "%d 个文件存在未提交改动" % len(rows))
+        self._append_event_locked("checkpoint", {
+            "checkpointId": checkpoint_id,
+            "snapshot": snapshot,
+            "untracked": untracked,
+            "hasChanges": has_changes,
+            "summary": summary,
+        })
+        return checkpoint_id
 
     def _fail_pending_locked(self, reason: str) -> None:
         if not self.pending:
@@ -602,6 +668,7 @@ class SessionOwner:
             self.turn_active = False
             if self.queued and self.proc is not None and self.proc.poll() is None:
                 next_item = self.queued.pop(0)
+                self._checkpoint_locked()
                 if self._send_claude_text_locked(str(next_item.get("text") or "")):
                     return
             self.set_status_locked("idle")
@@ -771,6 +838,7 @@ class SessionOwner:
                     self._send_interrupt_locked()
                 return {"ok": True, "accepted": True, "queued": True,
                         **self.summary_locked()}
+            self._checkpoint_locked()
             self._append_event_locked("user_message", {
                 "text": text, "requestId": request_id, "queued": False})
             ok = self._send_claude_text_locked(text)

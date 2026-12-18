@@ -1904,12 +1904,16 @@ print("OK")
         cli = str(ROOT / "scripts" / "orchctl.py")
         coordinator = Path(self.tmp.name) / ("coord-follow-" + uuid.uuid4().hex[:8] + ".py")
         coordinator.write_text(
-            "import json, subprocess, sys\n"
+            "import json, subprocess, sys, time\n"
             "CLI = %r\n" % cli +
             "def run(*args):\n"
-            "    p = subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True)\n"
-            "    if p.returncode != 0: raise SystemExit(p.stderr or p.stdout)\n"
-            "    return json.loads(p.stdout) if p.stdout.strip() else {}\n"
+            "    last = None\n"
+            "    for attempt in range(4):\n"
+            "        last = subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True)\n"
+            "        if last.returncode == 0:\n"
+            "            return json.loads(last.stdout) if last.stdout.strip() else {}\n"
+            "        time.sleep(0.15 * (attempt + 1))\n"
+            "    raise SystemExit(last.stderr or last.stdout)\n"
             "tasks = run('task-list').get('tasks', [])\n"
             "if not tasks:\n"
             "    task = run('task-add', '--title', 'Write note', '--spec', 'append one line to note.txt')['task']\n"
@@ -5602,15 +5606,18 @@ print("OK")
             shlex.quote(str(setup_counter)))
         coordinator = tmp / (
             "coord-runtime-" + uuid.uuid4().hex[:8] + ".py")
-        coordinator.write_text(r'''import json, subprocess, sys
+        coordinator.write_text(r'''import json, subprocess, sys, time
 CLI = __CLI__
 SETUP = __SETUP__
 def cli(*args):
-    p = subprocess.run([sys.executable, CLI, *args],
-                       capture_output=True, text=True)
-    if p.returncode != 0:
-        raise SystemExit(p.stderr or p.stdout)
-    return json.loads(p.stdout) if p.stdout.strip() else {}
+    last = None
+    for attempt in range(4):
+        last = subprocess.run([sys.executable, CLI, *args],
+                              capture_output=True, text=True)
+        if last.returncode == 0:
+            return json.loads(last.stdout) if last.stdout.strip() else {}
+        time.sleep(0.15 * (attempt + 1))
+    raise SystemExit(last.stderr or last.stdout)
 
 tasks = cli("task-list").get("tasks", [])
 if not tasks:

@@ -20,6 +20,8 @@ import type {
 } from '../../api/types';
 import { createRequestId } from '../../utils/format';
 import { SessionThread, type PermissionDecision } from './SessionThread';
+import { MainSessionSetupPanel } from './MainSessionSetupPanel';
+import { MainSessionChangesPanel } from './MainSessionChangesPanel';
 import {
   buildSessionDiffOverview,
   extractPermissionEntries,
@@ -43,6 +45,20 @@ import {
 import './mainsession.css';
 
 const POLL_INTERVAL_MS = 1000;
+const PROVIDER_AGENT_MAP: Record<string, string> = {
+  anthropic: 'claude',
+  claude: 'claude',
+  openai: 'codex',
+  codex: 'codex'
+};
+
+function storedProviderFor(agentKind: string): string {
+  try {
+    return window.localStorage.getItem(`agent-office.main-session.provider.${agentKind}`) || '';
+  } catch {
+    return '';
+  }
+}
 const SELECTED_SESSION_STORAGE_KEY = 'agent-office.main-session.selected';
 
 const PERMISSION_MODES: ReadonlyArray<AgentPermissionMode> = ['supervised', 'auto-edits', 'auto'];
@@ -180,6 +196,8 @@ export function MainSessionView({
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffError, setDiffError] = useState('');
   const [diffData, setDiffData] = useState<AgentSessionDiff | null>(null);
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [changesOpen, setChangesOpen] = useState(false);
 
   const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>({});
   const [sendingBySession, setSendingBySession] = useState<Record<string, boolean>>({});
@@ -732,6 +750,21 @@ export function MainSessionView({
     void submitMessage();
   }
 
+  function handleProviderChanged(providerId: string): void {
+    const mapped =
+      PROVIDER_AGENT_MAP[
+        String(providerId || '')
+          .trim()
+          .toLowerCase()
+      ];
+    if (!mapped) return;
+    try {
+      window.localStorage.setItem(`agent-office.main-session.provider.${mapped}`, providerId);
+    } catch {
+      // localStorage is optional; session creation still works without a provider preset.
+    }
+  }
+
   async function handleCreateSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (createInFlightRef.current) return;
@@ -750,6 +783,8 @@ export function MainSessionView({
     if (title) payload.title = title;
     if (model) payload.model = model;
     if (effort) payload.effort = effort;
+    const providerId = storedProviderFor(agent.id);
+    if (providerId) payload.providerId = providerId;
 
     createInFlightRef.current = true;
     setCreateBusy(true);
@@ -993,6 +1028,14 @@ export function MainSessionView({
                   <span className="ao-main-session-eyebrow">主 Agent 会话</span>
                   <h1 id={onboardingTitleId}>创建主会话</h1>
                   <p>选择工作区和本机 Agent，直接在当前工作区开展开发、测试与委派。</p>
+                  <button
+                    type="button"
+                    className="ao-main-session-button is-quiet"
+                    data-testid="main-session-onboarding-setup"
+                    onClick={() => setSetupOpen(true)}
+                  >
+                    Agent 与 API Key 设置
+                  </button>
                 </div>
 
                 {agentsError ? (
@@ -1258,6 +1301,22 @@ export function MainSessionView({
                         {resumeBusy ? '恢复中…' : '恢复会话'}
                       </button>
                     ) : null}
+                    <button
+                      type="button"
+                      className="ao-main-session-button is-quiet"
+                      data-testid="main-session-setup-open"
+                      onClick={() => setSetupOpen(true)}
+                    >
+                      设置
+                    </button>
+                    <button
+                      type="button"
+                      className="ao-main-session-button"
+                      data-testid="main-session-changes-open"
+                      onClick={() => setChangesOpen(true)}
+                    >
+                      提交 / 回滚
+                    </button>
                     <button
                       type="button"
                       className={`ao-main-session-button${
@@ -1580,6 +1639,28 @@ export function MainSessionView({
           ) : null}
         </div>
       )}
+      {setupOpen ? (
+        <MainSessionSetupPanel
+          open
+          onClose={() => setSetupOpen(false)}
+          onProviderChanged={handleProviderChanged}
+        />
+      ) : null}
+      {changesOpen && selectedSession ? (
+        <MainSessionChangesPanel
+          sessionId={selectedSession.id}
+          open
+          onClose={() => setChangesOpen(false)}
+          onChanged={() => {
+            if (diffOpen) void loadDiff(selectedSession.id);
+          }}
+          onSessionUpdated={(session) =>
+            setSessions((previous) =>
+              previous.map((item) => (item.id === session.id ? session : item))
+            )
+          }
+        />
+      ) : null}
     </section>
   );
 }

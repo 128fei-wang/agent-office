@@ -94,7 +94,13 @@ import type {
   AgentSessionListResponse,
   AgentSessionResponse,
   CreateAgentSessionInput,
-  SendAgentSessionMessageInput
+  SendAgentSessionMessageInput,
+  AgentCheckpointsResponse,
+  AgentCommitResponse,
+  AgentRollbackResponse,
+  ConfigureProviderInput,
+  ProviderConfigureResponse,
+  ProviderTestResponse
 } from './types';
 
 const BRIDGE_KEY = 'agent-office.bridge-url';
@@ -838,5 +844,33 @@ export const api = {
   getAgentSessionDiff: (id: string) =>
     request<AgentSessionDiffResponse>(`/agent-sessions/${encodeURIComponent(id)}/diff`, {
       timeoutMs: 20000
+    }),
+  listAgentSessionCheckpoints: (id: string) =>
+    request<AgentCheckpointsResponse>(`/agent-sessions/${encodeURIComponent(id)}/checkpoints`, {
+      timeoutMs: 15000
+    }),
+  rollbackAgentSession: (id: string, body: { checkpointId?: string; confirm: boolean }) =>
+    request<AgentRollbackResponse>(`/agent-sessions/${encodeURIComponent(id)}/rollback`, {
+      method: 'POST',
+      body,
+      timeoutMs: 30000
+    }),
+  commitAgentSession: (id: string, body: { message: string }) =>
+    request<AgentCommitResponse>(`/agent-sessions/${encodeURIComponent(id)}/commit`, {
+      method: 'POST',
+      body,
+      timeoutMs: 30000
+    }),
+  configureProvider: (providerId: string, body: ConfigureProviderInput) =>
+    request<ProviderConfigureResponse>(`/providers/${encodeURIComponent(providerId)}/configure`, {
+      method: 'POST',
+      body,
+      timeoutMs: 60000
+    }),
+  testProvider: (providerId: string, body: Record<string, unknown> = {}) =>
+    request<ProviderTestResponse>(`/providers/${encodeURIComponent(providerId)}/test`, {
+      method: 'POST',
+      body,
+      timeoutMs: 45000
     })
 };
