@@ -261,3 +261,11 @@ bash scripts/deep-check.sh
 - 三轮发布门禁：`RELEASE GATE: PASS (1.84.0)` **3/3 轮**；S1 仓库/语法/必需文件/行数预算通过；S2–S4 全量 Python 测试 **824 项 OK（1 项按环境跳过）**（584.2s）；S2 隔离 bridge 与 S5 安装副本基本流程通过（各 3/3 浏览器页）；S6 三轮每轮 Python **824 项 OK（1 项按环境跳过）**（574.5s / 578.6s / 582.2s）+ **45/45 浏览器自检页**（52.9s / 53.4s / 58.4s）；S7 无密钥样式字符串；S8 `/health` `ok=true`、`version=1.84.0`（bootId `70dd7e5f`）；S9 交付验收通过。首次门禁一次 coordinator 契约测试瞬态失败（单测 8/8 通过），已为两个 coordinator 测试脚本的 `orchctl` 调用增加退避重试后 3/3 通过。
 - 部署与只读真实页面验证（1.84.0）：同步安装副本（VERSION 1.84.0）并重启服务（bridge pid 9705、serve pid 9708）；`/health` 返回 `ok=true version=1.84.0 bootId=d0c3e861`；真实只读走查主导航四项、「主会话」Onboarding（Claude Code 2.1.352 / Codex CLI 0.179.0 均可用）、「Agent 与 API Key 设置」弹窗（Agent 就绪 + Provider 列表，Claude 已检测环境变量）、时间线/工作流/生态/新建运行模板、1440/1024/390 无溢出、控制台 0 错误、真实 state 四文件 SHA-256 前后一致。未在真实 state 保存 Provider 或创建主会话（只读）；该链路由单测/真实 bridge E2E 覆盖。
 - 1.84.0 尚未完成：工作台内一键安装/登录 Agent CLI（OAuth）、`allow_always` 持久化、主会话内建任务/派 Worker UI、多 Run 绑定、历史分页/归档、External Attach、retention 自动接线、`bridge.py` 深度拆分，以及夜间长任务的 U7–U10/U12–U14 与打磨/瘦身。
+
+最近一次本机结果（2026-12-18，1.85.0）：__GATE_LINE__
+- 新增（1.85.0，夜间 Wave 1）：**Timeline 2.0**（Codex A：重命名/删除/导出、自动刷新、回执录入、`timelineApi.ts`、PATCH/DELETE 路由转发）；**retention 调度接线**（`retention_service.py` 后台线程 + `/data/retention` 状态/预览/确认执行 + orchestration 锁内重载，默认 300s 初始延迟/6h 周期/可关闭）；**MCP 进程生命周期 + 本地插件 manifest 后端**（Codex B：`mcp_runtime.py`、`plugins.py`、`extensions.py` 整合）；**通知候选与质量脚本**（Codex C：Workflow/主会话通知候选、`a11y-audit.mjs`、`perf-budget.mjs`）；**会话级 `allow_always`**（同工具自动批准，owner 重启重置）。
+- 前端独立检查 `bash scripts/check-web.sh` 全绿（typecheck、**83 个测试文件 / 870 项 Vitest**、lint、format:check、build、mock E2E + **11 套真实 bridge E2E**）。
+- Python 全量：`python3 -m unittest discover -s tests` **848 项 OK（1 项按环境跳过）**（426.3s）。
+- 三轮发布门禁：__GATE_DETAIL__
+- 部署与只读真实页面验证（1.85.0）：__DEPLOY__
+- 1.85.0 尚未完成：MCP/插件 bridge 路由与 UI、通知候选 App 接线、主会话 P1（会话管理/多 Run/运行中切换/权限审计）、Agent CLI 一键安装/登录、U8 自动化闭环、前端 bundle 瘦身与 bridge 深度拆分、事件日志轮转/分页、External Attach，以及夜间 Wave 2–4 其余项。

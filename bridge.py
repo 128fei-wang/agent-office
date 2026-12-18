@@ -20629,6 +20629,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if path.startswith("/timeline/"):
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({"error": "invalid request body", "code": "bad_request"}, 400)
+                return
+            self.handle_timeline("PATCH", path, body=body)
+            return
         if path == "/automations" or path.startswith("/automations/"):
             if not self.browser:
                 self.send_json({
@@ -20837,6 +20845,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/extensions" or path.startswith("/extensions/"):
             self.handle_extensions("DELETE", path)
+            return
+        if path.startswith("/timeline/"):
+            self.handle_timeline("DELETE", path)
             return
         if not self._require_browser_write():
             return
