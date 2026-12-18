@@ -232,7 +232,7 @@ ROUNDS=3 CHROME_BIN=/path/to/chromium bash scripts/release-gate.sh
 python3 scripts/verify-data.py --state-dir ~/.agent-office --json
 ```
 
-- `scripts/check-web.sh` 执行 typecheck、Vitest、lint、format:check、build、mock E2E，以及 **10 个真实 bridge 浏览器 E2E 脚本**：基础、写入、控制面、黄金流程、路由/群发、审阅闭环、新功能（Quick Open / Needs You / Goals / Checkpoints / SSE / 系统健康）、多仓 Task Folder、协作时间线和生态中心。连同 mock 共 11 套浏览器 E2E。缺少 Node/pnpm 或浏览器时它会明确 SKIP；要作为发布证据必须实际跑过、不能把 SKIP 当通过。1.76.0 的发布记录为 49 个前端测试文件、547 项 Vitest；1.77.0 为 50 个测试文件、588 项；1.79.0 为 61 个测试文件、674 项；1.80.0 为 63 个测试文件、699 项；1.81.0 为 69 个测试文件、728 项。
+- `scripts/check-web.sh` 执行 typecheck、Vitest、lint、format:check、build、mock E2E，以及 **10 个真实 bridge 浏览器 E2E 脚本**：基础、写入、控制面、黄金流程、路由/群发、审阅闭环、新功能（Quick Open / Needs You / Goals / Checkpoints / SSE / 系统健康）、多仓 Task Folder、协作时间线和生态中心。连同 mock 共 11 套浏览器 E2E。缺少 Node/pnpm 或浏览器时它会明确 SKIP；要作为发布证据必须实际跑过、不能把 SKIP 当通过。1.76.0 的发布记录为 49 个前端测试文件、547 项 Vitest；1.77.0 为 50 个测试文件、588 项；1.79.0 为 61 个测试文件、674 项；1.80.0 为 63 个测试文件、699 项；1.81.0 为 69 个测试文件、728 项；1.82.0 为 76 个测试文件、777 项。
 - `python3 -m unittest discover -s tests` 运行 Python 单元与集成测试，包含真实 bridge 进程、临时 Git 仓库、session_host、resume、workers 恢复、检查点、Goals、数据健康和 SSE 测试；测试默认使用隔离 state。
 - `bash scripts/check.sh` 检查仓库必需文件、Python 语法和现有 JS 语法；它不是完整浏览器回归。
 - `bash scripts/global-check.sh` 是一条命令的全局检查入口：仓库必需文件与语法、全部 Python 测试和旧版浏览器自检页（含星环等）；有 Chromium 时执行浏览器部分，也可用 `--no-browser` 跳过。详细说明与历史记录见 [docs/GLOBAL_CHECK.md](docs/GLOBAL_CHECK.md)。
@@ -306,4 +306,4 @@ agent-office/
 - 发布清单：[docs/OPEN_SOURCE_CHECKLIST.md](docs/OPEN_SOURCE_CHECKLIST.md)
 - Roadmap 与已知缺口：[docs/ROADMAP.md](docs/ROADMAP.md)
 
-仓库当前版本是 **1.81.0**，历史变更见 [CHANGELOG.md](CHANGELOG.md)。
+仓库当前版本是 **1.82.0**，历史变更见 [CHANGELOG.md](CHANGELOG.md)。

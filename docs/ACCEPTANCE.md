@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.81.0 · 更新：2026-12-17
+> 版本：1.82.0 · 更新：2026-12-18
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,19 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.82.0 验收证据（2026-12-18）
+
+- **好用化第一轮 P0（工作台 4 路 Codex + 主线程）**：工作台 `run-a6e39b92c2f1` 在 4 个独立 worktree 并行交付，主线程逐包审查 diff（无共享文件越界、无硬编码颜色/密钥）、在工作台独立复跑定向测试后通过 `accept` 合入 `feature/shell-usability`：
+  - **A｜U2 新建运行引导**：`NewRunModal` 重组为「目标 / 项目与执行 / 校验与交付」三个可见分区，4 个中文模板（修 Bug / 加功能 / 补测试 / 调研）只填目标、不覆盖用户选择；首个工作区默认选中与空工作区引导；保留全部旧 `data-testid` 与高级路由折叠。新增 `runTemplates.ts/.test.ts`，newrun 2 文件 26 项测试通过。
+  - **B｜U4 审阅与验收一屏决策**：`AcceptanceReview.tsx` + `acceptanceUtils.ts`（待验收识别与排序、改动/测试/耗时摘要、候选派发分歧、结果映射；`worktree_dirty`/`merge_conflict`/`base_mismatch`/`folder_not_git` 中文原因与下一步；失败重试；`role=alert`、键盘可达、390px）。主线程新增 `AcceptanceReviewModal` 并接入 NextActionCenter「去验收」、`acceptTask` store action、全局 Toast 与 `Inspector` 改动聚焦（`查看改动` 跳到对应 Worker 的 Changes）。review 目录 9 文件 101 项测试通过。
+  - **C｜U5 表单降门槛 + 自动化编辑**：Automations 编辑（PATCH 预填、取消、中文校验、Webhook 不二次回显）、人话触发/动作选项与 `{{title}}` 说明、`create_run` 默认工作区、MCP 传输说明与键值解析行号错误、高级设置分区（字段保持可见）、工作流中文文案/报错。ecosystem + workflows 6 文件 37 项测试通过；真实 bridge 生态 E2E 通过。
+  - **D｜U11 数据/日志瘦身模块**：`retention.py`（仅归档/轮转不删除；旧终态 Run 独占行归档到 0600 原子 `archive/orchestration-*.json`；引用完整性保守保留；`dry_run`；损坏 JSON 明确报错不改文件；日志 `.1/.2/.3` 有界轮转、符号链接跳过；`apply_retention` 错误隔离）+ `tests/test_retention.py` 12 项通过；`docs/RETENTION.md` 说明策略与接线。临时副本预览：默认策略（keepRuns=80）下现有 13 个 Run 归档 0 个；收紧到 keepRuns=5 可归档 8 Run/17 任务/27 派发/193 消息、节省约 0.46MiB，说明体积主要在保留的近期 Run 内，后续需 run 内消息级别压缩。
+- **主线程交付**：`WorkspaceNav` 固定四项主导航（运行 / 协作时间线 / 流程与自动化 / 生态中心）；`NextActionCenter` 聚合待处理 Gate/等待项与待验收任务 CTA；`GlobalFeedback` 全局 Toast（创建运行、Gate 处理、验收成功/未合入/失败，自动消失、可关闭、最多 4 条、`aria-live`）；修复新 shell 行导致 `.ao-main` 4 行 grid 错位（改为 flex 列，mock E2E 拦截点击用例回归通过）。
+- **独立复验**：`bash scripts/check-web.sh` 全绿（typecheck、**76 个测试文件 / 777 项 Vitest**、lint、format:check、build、mock + 10 套真实 bridge E2E）；`python3 -m unittest discover -s tests` **815 项 OK（1 项按环境跳过）**（589.9s）。
+- **门禁加固**：首轮 `release-gate.sh` S6 第 1 轮出现 `test_orchestration_resource_auto_release_keep_open_and_dirty_guard` 偶发失败（同一 `worker-list` 响应里资源账本快照早于 dispatch 行，`resource.state` 为 `reclaimable` 而行内 `releasedAt` 已写入）；已把等待条件改为同时满足 `releasedAt` 与 `resource.state == "released"`（持久释放态下下一轮询即一致），单测连续 5 次通过。
+- **发布门禁与部署**：`RELEASE GATE: PASS (1.82.0)` **3/3 轮**（S2–S4 815 项 OK 568.4s；S6 三轮 815 项 OK 555.6s / 558.7s / 558.5s + 45/45 浏览器自检页 51.9s / 51.8s / 54.4s；S7 无密钥样式字符串；S8 `/health` `ok=true version=1.82.0 bootId=3efa4153`；S9 通过）。安装副本同步到 `AgentOffice.app/Contents/Resources/app` 并重启（bridge pid 58774、serve pid 58777）；`/health` 返回 `ok=true version=1.82.0 bootId=bc491727`。真实只读走查：主导航四项可见（运行 / 协作时间线 / 流程与自动化 / 生态中心），协作时间线显示当前 Run 16 事件/4 已回复/7 未送达，工作流与生态中心面板可打开关闭，新建运行弹窗「修 Bug」模板正确填充目标且默认选中工作区；1440 / 1024 / 390 宽度 `scrollWidth == innerWidth`；真实 state 四个文件 SHA-256 前后一致。走查出现 1 条既有 409 控制台错误（真实状态里陈旧失败 Code Run `cr-96c954271b` 的 `worktree_missing`，由 Inspector 自动请求文件树触发，非本次改动，未写任何状态）；真实状态当前没有待验收/待处理项，因此 `AcceptanceReview` 弹窗未在真实只读走查中触发，其行为由 RTL 测试、store 测试、Inspector 聚焦测试以及本轮通过工作台真实 `accept` API 完成 4 次验收/合入覆盖。
+- **尚未完成（如实列出）**：第二轮 U7–U10/U12–U14（时间线 2.0、自动化与工作流闭环、生态中心 MCP 进程生命周期/本地插件、通知与质量基线、`bridge.py` 拆分第一批、Smoke/Full 发布门禁脚本）；U11 `retention.py` 的 bridge 启动/定时自动接线因 `bridge.py` 恰在 21564 行预算上延后（接线片段见 `docs/RETENTION.md`）；现有状态体积主要来自近期 Run 的会话内容，深度压缩需后续 schema 级策略；远端 push 未执行。
 
 ## 1.81.0 验收证据（2026-12-17）
 

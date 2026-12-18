@@ -399,6 +399,11 @@
   background: var(--ao-surface-muted);
 }
 
+.ao-eco-card.is-editing {
+  border-color: var(--ao-accent-border);
+  box-shadow: var(--ao-shadow-sm);
+}
+
 .ao-eco-card-head {
   display: flex;
   align-items: flex-start;
@@ -606,6 +611,31 @@
   background: var(--ao-surface-muted);
 }
 
+.ao-eco-form.is-editing {
+  border-color: var(--ao-accent);
+}
+
+.ao-eco-form-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--ao-space-1) var(--ao-space-2);
+  min-width: 0;
+}
+
+.ao-eco-form-head strong {
+  color: var(--ao-text);
+  font-size: var(--ao-text-base);
+  line-height: 1.4;
+}
+
+.ao-eco-form-head span {
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .ao-eco-form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -627,6 +657,47 @@
 
 .ao-eco-form-wide {
   grid-column: 1 / -1;
+}
+
+.ao-eco-form-help {
+  display: block;
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+  font-weight: 400;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ao-eco-form-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ao-space-3);
+  min-width: 0;
+  padding: var(--ao-space-3);
+  border: 1px solid var(--ao-border-soft);
+  border-radius: var(--ao-radius-md);
+  background: var(--ao-surface);
+}
+
+.ao-eco-form-section-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--ao-space-1) var(--ao-space-2);
+  min-width: 0;
+}
+
+.ao-eco-form-section-head strong {
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-sm);
+  line-height: 1.4;
+}
+
+.ao-eco-form-section-head span {
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .ao-eco-form input,

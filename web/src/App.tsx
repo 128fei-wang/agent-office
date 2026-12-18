@@ -10,9 +10,12 @@ import type {
   MailboxReplyPrefill
 } from './components/contracts';
 import { normalizeHealthReport, type HealthReport } from './components/health/healthUtils';
-import { Inspector } from './components/inspector/Inspector';
+import { Inspector, type InspectorFocusRequest } from './components/inspector/Inspector';
 import { LazyModalBoundary } from './components/lazy/LazyModalBoundary';
 import { LiveWorkspaceBand } from './components/live/LiveWorkspaceBand';
+import { WorkspaceNav, type WorkspaceView } from './components/shell/WorkspaceNav';
+import { NextActionCenter } from './components/shell/NextActionCenter';
+import { GlobalFeedback } from './components/shell/GlobalFeedback';
 import { collectAttention, countAttention } from './components/needsyou/attention';
 import { QueuePanel } from './components/queue/QueuePanel';
 import { SessionStream } from './components/stream/SessionStream';
@@ -108,6 +111,11 @@ const LazyEcosystemPanel = lazy(() =>
     default: module.EcosystemPanel
   }))
 );
+const LazyAcceptanceReviewModal = lazy(() =>
+  import('./components/review/AcceptanceReviewModal').then((module) => ({
+    default: module.AcceptanceReviewModal
+  }))
+);
 
 function normalizeRunStatus(value: unknown): string {
   return String(value ?? '')
@@ -159,6 +167,10 @@ export default function App() {
   const pausingRunId = useWorkspaceStore((s) => s.pausingRunId);
   const removingRunId = useWorkspaceStore((s) => s.removingRunId);
   const lastUpdatedAt = useWorkspaceStore((s) => s.lastUpdatedAt);
+  const acceptingTaskId = useWorkspaceStore((s) => s.acceptingTaskId);
+  const acceptTaskError = useWorkspaceStore((s) => s.acceptTaskError);
+  const acceptTaskResults = useWorkspaceStore((s) => s.acceptTaskResults);
+  const lastAcceptTaskId = useWorkspaceStore((s) => s.lastAcceptTaskId);
 
   const init = useWorkspaceStore((s) => s.init);
   const refreshAll = useWorkspaceStore((s) => s.refreshAll);
@@ -173,6 +185,8 @@ export default function App() {
   const removeRun = useWorkspaceStore((s) => s.removeRun);
   const toggleRunPaused = useWorkspaceStore((s) => s.toggleRunPaused);
   const clearCreateError = useWorkspaceStore((s) => s.clearCreateError);
+  const acceptTask = useWorkspaceStore((s) => s.acceptTask);
+  const clearAcceptFeedback = useWorkspaceStore((s) => s.clearAcceptFeedback);
 
   const [newRunOpen, setNewRunOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -193,6 +207,8 @@ export default function App() {
   const [issuesOpen, setIssuesOpen] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [ecosystemOpen, setEcosystemOpen] = useState(false);
+  const [acceptanceOpen, setAcceptanceOpen] = useState(false);
+  const [inspectorFocus, setInspectorFocus] = useState<InspectorFocusRequest | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthError, setHealthError] = useState('');
   const [healthReport, setHealthReport] = useState<HealthReport | null>(null);
@@ -239,6 +255,7 @@ export default function App() {
     issuesOpen ||
     timelineOpen ||
     ecosystemOpen ||
+    acceptanceOpen ||
     multiRepoOpen ||
     hasOpenPollingModal({
       newRunOpen,
@@ -407,6 +424,29 @@ export default function App() {
   function openNeedsYou() {
     setNeedsYouMounted(true);
     setNeedsYouOpen(true);
+  }
+
+  function openAcceptance() {
+    clearAcceptFeedback();
+    setAcceptanceOpen(true);
+  }
+
+  function closeAcceptance() {
+    setAcceptanceOpen(false);
+    clearAcceptFeedback();
+  }
+
+  function openAcceptanceDiff(taskId: string, dispatchId: string) {
+    const rows = transcript?.dispatches || [];
+    const match =
+      (dispatchId ? rows.find((row) => row.id === dispatchId) : undefined) ||
+      rows.find((row) => row.taskId === taskId && row.codeRunId);
+    const codeRunId = String(match?.codeRunId || '').trim();
+    if (!codeRunId) return;
+    setAcceptanceOpen(false);
+    clearAcceptFeedback();
+    setInspectorFocus({ codeRunId, tab: 'changes', nonce: Date.now() });
+    setInspectorOpen(true);
   }
 
   function openWorkbench(codeRunId = '') {
@@ -662,6 +702,21 @@ export default function App() {
     setComposerPrefill({ ...prefill, nonce: prefillNonceRef.current });
   }
 
+  const workspaceView: WorkspaceView = timelineOpen
+    ? 'timeline'
+    : workflowsOpen
+      ? 'workflows'
+      : ecosystemOpen
+        ? 'ecosystem'
+        : 'run';
+
+  function selectWorkspaceView(view: WorkspaceView) {
+    setTimelineOpen(view === 'timeline');
+    setWorkflowsOpen(view === 'workflows');
+    setEcosystemOpen(view === 'ecosystem');
+    setSidebarOpen(false);
+  }
+
   return (
     <div className="ao-app" data-testid="workspace-shell">
       <a className="ao-skip-link" href="#ao-main-content">
@@ -723,12 +778,18 @@ export default function App() {
               : undefined
           }
         />
+        <WorkspaceNav activeView={workspaceView} onSelect={selectWorkspaceView} />
         <LiveWorkspaceBand
           run={selectedRun}
           transcript={transcript}
           streamStatus={streamStatus}
           lastUpdatedAt={lastUpdatedAt}
           error={error}
+        />
+        <NextActionCenter
+          transcript={transcript}
+          onOpenNeedsYou={openNeedsYou}
+          onOpenAcceptance={openAcceptance}
         />
         <div className="ao-content">
           <section className="ao-center" aria-label="会话与执行流">
@@ -774,7 +835,11 @@ export default function App() {
             >
               <span aria-hidden="true">×</span>
             </button>
-            <Inspector transcript={transcript} onOpenWorkbench={openWorkbench} />
+            <Inspector
+              transcript={transcript}
+              onOpenWorkbench={openWorkbench}
+              focusRequest={inspectorFocus}
+            />
           </div>
         </div>
         <StatusBar
@@ -902,6 +967,21 @@ export default function App() {
       <LazyModalBoundary open={ecosystemOpen}>
         <LazyEcosystemPanel open workspaces={workspaces} onClose={() => setEcosystemOpen(false)} />
       </LazyModalBoundary>
+      <LazyModalBoundary open={acceptanceOpen}>
+        <LazyAcceptanceReviewModal
+          open
+          transcript={transcript}
+          busyTaskId={acceptingTaskId}
+          lastResult={lastAcceptTaskId ? acceptTaskResults[lastAcceptTaskId] || null : null}
+          error={acceptTaskError}
+          onAccept={async (taskId, dispatchId) => {
+            await acceptTask(taskId, dispatchId);
+          }}
+          onOpenDiff={openAcceptanceDiff}
+          onClose={closeAcceptance}
+        />
+      </LazyModalBoundary>
+      <GlobalFeedback />
     </div>
   );
 }

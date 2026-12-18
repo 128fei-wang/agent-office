@@ -1527,7 +1527,8 @@ class BridgeTest(unittest.TestCase):
             self.wait_orchestration_dispatch(run_id, clean_id)
             clean_row, _ = self.wait_resource_row(
                 run_id, clean_id,
-                lambda row, data: bool(row.get("releasedAt")))
+                lambda row, data: bool(row.get("releasedAt")) and
+                (row.get("resource") or {}).get("state") == "released")
             self.assertTrue(clean_row.get("autoReleaseAt"))
             self.assertTrue(clean_row.get("releasedAt"))
             self.assertEqual(clean_row["resource"]["state"], "released")

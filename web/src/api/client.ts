@@ -1,4 +1,5 @@
 import type {
+  AcceptTaskResult,
   AgentCatalogResponse,
   AgentOption,
   AutomationResponse,
@@ -336,6 +337,12 @@ export const api = {
       `/orchestration/dispatches/${encodeURIComponent(dispatchId)}/retry`,
       { method: 'POST', body }
     ),
+  acceptTask: (taskId: string, dispatchId = '') =>
+    request<AcceptTaskResult>(`/orchestration/tasks/${encodeURIComponent(taskId)}/accept`, {
+      method: 'POST',
+      body: dispatchId ? { dispatchId } : {},
+      timeoutMs: 120000
+    }),
   listRemoteHosts: () => request<{ hosts: RemoteHost[] }>('/hosts', { timeoutMs: 10000 }),
   editQueueMessage: (runId: string, messageId: string, text: string) =>
     request<Record<string, unknown>>(

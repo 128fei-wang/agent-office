@@ -37,6 +37,16 @@ const automation: Automation = {
   lastTriggeredAt: '2026-12-17T06:00:00Z'
 };
 
+const intervalAutomation: Automation = {
+  id: 'auto-2',
+  name: '定时发布',
+  description: '每小时检查一次',
+  enabled: true,
+  trigger: { type: 'interval', everySeconds: 3600 },
+  action: { type: 'start_workflow', workflowId: 'wf-1', payload: { branch: 'dev' } },
+  triggerCount: 0
+};
+
 const run: AutomationRun = {
   id: 'arun-1',
   automationId: 'auto-1',
@@ -207,7 +217,15 @@ describe('EcosystemPanel', () => {
   });
 
   it('creates a webhook automation and displays the one-time URL', async () => {
-    apiMocks.listAutomations.mockResolvedValue({ automations: [], count: 0 });
+    const createdAutomation: Automation = {
+      ...automation,
+      id: 'auto-new',
+      name: '新自动化',
+      trigger: { type: 'webhook', webhookConfigured: true }
+    };
+    apiMocks.listAutomations
+      .mockResolvedValueOnce({ automations: [], count: 0 })
+      .mockResolvedValue({ automations: [createdAutomation], count: 1 });
     renderPanel();
     await waitFor(() => expect(screen.getByTestId('automation-empty')).toBeTruthy());
     fireEvent.click(screen.getByTestId('ecosystem-new-automation'));
@@ -229,8 +247,118 @@ describe('EcosystemPanel', () => {
       action: { type: 'start_workflow', workflowId: 'wf-1' }
     });
     await waitFor(() =>
+      expect(screen.getByTestId('automation-webhook-auto-new').textContent).toContain(
+        '/automations/webhook/token-new'
+      )
+    );
+    await waitFor(() =>
       expect(screen.getByTestId('ecosystem-notice').textContent).toContain('已创建自动化')
     );
+  });
+
+  it('edits an automation with prefilled fields and submits a PATCH without re-showing the URL', async () => {
+    renderPanel();
+    await waitFor(() => expect(screen.getByTestId('automation-card-auto-1')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('automation-edit-auto-1'));
+    expect(screen.getByTestId('automation-name')).toHaveValue('夜间回归');
+    expect(screen.getByTestId('automation-description')).toHaveValue('每晚触发回归');
+    expect(screen.getByTestId('automation-trigger-type')).toHaveValue('webhook');
+    expect(screen.getByTestId('automation-action-type')).toHaveValue('create_run');
+    expect(screen.getByTestId('automation-workspace')).toHaveValue('ws-1');
+
+    apiMocks.updateAutomation.mockResolvedValueOnce({
+      automation: {
+        ...automation,
+        name: '夜间回归 v2',
+        trigger: { type: 'interval', everySeconds: 3600 },
+        action: { type: 'start_workflow', workflowId: 'wf-2' }
+      },
+      webhookUrl: '/automations/webhook/should-not-show'
+    });
+    fireEvent.change(screen.getByTestId('automation-name'), {
+      target: { value: '夜间回归 v2' }
+    });
+    fireEvent.change(screen.getByTestId('automation-trigger-type'), {
+      target: { value: 'interval' }
+    });
+    fireEvent.change(screen.getByTestId('automation-every-seconds'), {
+      target: { value: '3600' }
+    });
+    fireEvent.change(screen.getByTestId('automation-action-type'), {
+      target: { value: 'start_workflow' }
+    });
+    fireEvent.change(screen.getByTestId('automation-workflow-id'), {
+      target: { value: 'wf-2' }
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('automation-submit'));
+    });
+    await waitFor(() =>
+      expect(apiMocks.updateAutomation).toHaveBeenCalledWith('auto-1', {
+        name: '夜间回归 v2',
+        description: '每晚触发回归',
+        trigger: { type: 'interval', everySeconds: 3600 },
+        action: { type: 'start_workflow', workflowId: 'wf-2' }
+      })
+    );
+    expect(apiMocks.createAutomation).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.getByTestId('ecosystem-notice').textContent).toContain('已更新自动化')
+    );
+    expect(apiMocks.listAutomations).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId('automation-webhook-auto-1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('automation-form')).not.toBeInTheDocument();
+  });
+
+  it('prefills both trigger/action shapes, supports cancel, and defaults new create_run to the first workspace', async () => {
+    apiMocks.listAutomations.mockResolvedValue({
+      automations: [automation, intervalAutomation],
+      count: 2
+    });
+    renderPanel();
+    await waitFor(() => expect(screen.getByTestId('automation-card-auto-2')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('automation-edit-auto-2'));
+    expect(screen.getByTestId('automation-trigger-type')).toHaveValue('interval');
+    expect(screen.getByTestId('automation-every-seconds')).toHaveValue(3600);
+    expect(screen.getByTestId('automation-action-type')).toHaveValue('start_workflow');
+    expect(screen.getByTestId('automation-workflow-id')).toHaveValue('wf-1');
+    fireEvent.change(screen.getByTestId('automation-action-type'), {
+      target: { value: 'create_run' }
+    });
+    expect(screen.getByTestId('automation-workspace')).toHaveValue('ws-1');
+    fireEvent.change(screen.getByTestId('automation-name'), { target: { value: '未保存' } });
+    fireEvent.click(screen.getByTestId('automation-cancel'));
+    expect(screen.queryByTestId('automation-form')).not.toBeInTheDocument();
+    expect(apiMocks.updateAutomation).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('automation-edit-auto-1'));
+    expect(screen.getByTestId('automation-trigger-type')).toHaveValue('webhook');
+    expect(screen.getByTestId('automation-action-type')).toHaveValue('create_run');
+    fireEvent.click(screen.getByTestId('automation-cancel'));
+
+    fireEvent.click(screen.getByTestId('ecosystem-new-automation'));
+    expect(screen.getByTestId('automation-name')).toHaveValue('');
+    expect(screen.getByTestId('automation-workspace')).toHaveValue('ws-1');
+  });
+
+  it('shows Chinese name and action validation errors while editing', async () => {
+    renderPanel();
+    await waitFor(() => expect(screen.getByTestId('automation-card-auto-1')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('automation-edit-auto-1'));
+    fireEvent.change(screen.getByTestId('automation-name'), { target: { value: '   ' } });
+    fireEvent.click(screen.getByTestId('automation-submit'));
+    expect(screen.getByTestId('automation-form-error')).toHaveTextContent('请填写自动化名称');
+    expect(apiMocks.updateAutomation).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByTestId('automation-name'), { target: { value: '夜间回归' } });
+    fireEvent.change(screen.getByTestId('automation-action-type'), {
+      target: { value: 'start_workflow' }
+    });
+    fireEvent.click(screen.getByTestId('automation-submit'));
+    expect(screen.getByTestId('automation-form-error')).toHaveTextContent(
+      '请填写要启动的工作流编号'
+    );
+    expect(apiMocks.updateAutomation).not.toHaveBeenCalled();
   });
 
   it('shows validation errors in the automation form', async () => {
@@ -304,6 +432,31 @@ describe('EcosystemPanel', () => {
       fireEvent.click(screen.getByTestId('mcp-confirm-delete-mcp-1'));
     });
     await waitFor(() => expect(apiMocks.deleteMcpServer).toHaveBeenCalledWith('mcp-1'));
+  });
+
+  it('shows line-numbered MCP parsing errors without echoing entered secrets', async () => {
+    renderPanel();
+    await waitFor(() => expect(screen.getByTestId('automation-card-auto-1')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('ecosystem-tab-extensions'));
+    fireEvent.click(screen.getByTestId('ecosystem-new-mcp'));
+    expect(screen.getByTestId('mcp-advanced-settings')).toBeVisible();
+    expect(screen.getByTestId('mcp-headers')).toBeVisible();
+    expect(screen.getByTestId('mcp-env')).toBeVisible();
+    fireEvent.change(screen.getByTestId('mcp-name'), { target: { value: 'bad-format' } });
+    fireEvent.change(screen.getByTestId('mcp-url'), {
+      target: { value: 'https://mcp.example.test/mcp' }
+    });
+    fireEvent.change(screen.getByTestId('mcp-headers'), {
+      target: { value: 'Authorization: Bearer super-secret-value\nbroken-header' }
+    });
+    fireEvent.click(screen.getByTestId('mcp-submit'));
+    const error = screen.getByTestId('mcp-form-error');
+    expect(error).toHaveTextContent('第 2 行格式不正确');
+    expect(error).toHaveTextContent('Headers 每行请填写 Name: Value');
+    expect(error.textContent).not.toContain('super-secret-value');
+    expect(error.textContent).not.toContain('broken-header');
+    expect(apiMocks.createMcpServer).not.toHaveBeenCalled();
+    expect(screen.getByTestId('mcp-submit')).toHaveTextContent('重试创建');
   });
 
   it('renders the agent capability catalog', async () => {

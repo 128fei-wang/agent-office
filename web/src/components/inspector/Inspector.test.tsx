@@ -970,4 +970,29 @@ describe('Inspector', () => {
       'pushConfirmedAt：2026-12-16T01:02:03Z'
     );
   });
+
+  it('focusRequest jumps to the requested worker and Changes tab', async () => {
+    (api.listRunCommits as ReturnType<typeof vi.fn>).mockResolvedValue({ commits: [] });
+    (api.listComments as ReturnType<typeof vi.fn>).mockResolvedValue({ comments: [] });
+    (api.getRunDiff as ReturnType<typeof vi.fn>).mockResolvedValue({
+      diff: '',
+      files: [],
+      range: 'turn'
+    });
+    const transcript = makeTranscript([workerOne, workerTwo]);
+    const { rerender } = render(<Inspector transcript={transcript} />);
+    expect(screen.getByTestId('inspector')).toHaveAttribute('data-active-tab', 'files');
+
+    rerender(
+      <Inspector
+        transcript={transcript}
+        focusRequest={{ codeRunId: 'cr-2', tab: 'changes', nonce: 10 }}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('inspector')).toHaveAttribute('data-active-tab', 'changes');
+    });
+    expect(screen.getByLabelText('选择 Worker')).toHaveValue('worker-2');
+  });
 });

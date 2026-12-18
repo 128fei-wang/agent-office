@@ -1,0 +1,102 @@
+import type { ReactNode } from 'react';
+import './workspaceNav.css';
+
+export type WorkspaceView = 'run' | 'timeline' | 'workflows' | 'ecosystem';
+
+export interface WorkspaceNavProps {
+  activeView: WorkspaceView;
+  onSelect: (view: WorkspaceView) => void;
+}
+
+interface NavItem {
+  id: WorkspaceView;
+  label: string;
+  hint: string;
+  icon: ReactNode;
+}
+
+function RunIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <path d="M3.2 4.2h9.6v7.6H3.2z" rx="1.5" />
+      <path d="M5.4 8h5.2M8 5.4v5.2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function TimelineIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <path d="M4 3v10" strokeLinecap="round" />
+      <circle cx="4" cy="5" r="1.4" />
+      <circle cx="11" cy="8" r="1.4" />
+      <circle cx="4" cy="11" r="1.4" />
+      <path d="M5.4 5h2.2A2 2 0 0 1 9.6 7M9.4 8H5.4v3" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function WorkflowIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <rect x="2.4" y="2.4" width="4.2" height="4.2" rx="1" />
+      <rect x="9.4" y="9.4" width="4.2" height="4.2" rx="1" />
+      <path d="M6.6 4.5h1.8a2 2 0 0 1 2 2v2.9" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function EcosystemIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <rect x="2" y="2" width="4.4" height="4.4" rx="1" />
+      <rect x="9.6" y="2" width="4.4" height="4.4" rx="1" />
+      <rect x="2" y="9.6" width="4.4" height="4.4" rx="1" />
+      <path d="M11.8 9.6v4.4M9.6 11.8h4.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+const NAV_ITEMS: NavItem[] = [
+  { id: 'run', label: '运行', hint: '当前运行的会话、任务与审阅', icon: <RunIcon /> },
+  { id: 'timeline', label: '协作时间线', hint: '多 Agent 协作回放与回执', icon: <TimelineIcon /> },
+  {
+    id: 'workflows',
+    label: '流程与自动化',
+    hint: 'Durable Workflows 与触发记录',
+    icon: <WorkflowIcon />
+  },
+  {
+    id: 'ecosystem',
+    label: '生态中心',
+    hint: '自动化、Skills/MCP 与 Agent 目录',
+    icon: <EcosystemIcon />
+  }
+];
+
+export function WorkspaceNav({ activeView, onSelect }: WorkspaceNavProps) {
+  return (
+    <nav className="ao-workspace-nav" aria-label="工作区主导航" data-testid="workspace-nav">
+      {NAV_ITEMS.map((item) => {
+        const active = activeView === item.id;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            className={`ao-workspace-nav-item${active ? ' is-active' : ''}`}
+            aria-current={active ? 'page' : undefined}
+            title={item.hint}
+            data-testid={`nav-${item.id}`}
+            onClick={() => onSelect(item.id)}
+          >
+            <span className="ao-workspace-nav-icon">{item.icon}</span>
+            <span className="ao-workspace-nav-label">{item.label}</span>
+          </button>
+        );
+      })}
+      <span className="ao-workspace-nav-note" aria-hidden="true">
+        一个工作区，四个入口
+      </span>
+    </nav>
+  );
+}

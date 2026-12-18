@@ -1,0 +1,108 @@
+.ao-next-action {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin: 10px var(--ao-space-4) 0;
+  padding: 9px 12px;
+  border: 1px solid var(--ao-border);
+  border-radius: 14px;
+  background: linear-gradient(120deg, var(--ao-surface), var(--ao-surface-muted));
+  box-shadow: var(--ao-shadow-sm);
+}
+
+.ao-next-action--attention {
+  border-color: var(--ao-warning-soft);
+  background: linear-gradient(120deg, var(--ao-warning-soft), var(--ao-surface) 62%);
+}
+
+.ao-next-action--review {
+  border-color: var(--ao-success-soft);
+  background: linear-gradient(120deg, var(--ao-success-soft), var(--ao-surface) 62%);
+}
+
+.ao-next-action-pulse {
+  flex: 0 0 9px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ao-warning);
+  box-shadow: 0 0 0 5px var(--ao-warning-soft);
+}
+
+.ao-next-action--review .ao-next-action-pulse {
+  background: var(--ao-success);
+  box-shadow: 0 0 0 5px var(--ao-success-soft);
+}
+
+.ao-next-action-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+
+.ao-next-action-eyebrow {
+  color: var(--ao-muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.ao-next-action-copy strong {
+  color: var(--ao-text);
+  font-size: var(--ao-text-base);
+  line-height: 1.35;
+}
+
+.ao-next-action-detail {
+  flex: 1 1 100%;
+  overflow: hidden;
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ao-next-action-cta {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--ao-accent);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-accent);
+  color: var(--ao-surface);
+  font-size: var(--ao-text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ao-next-action-cta:hover {
+  background: var(--ao-accent-hover);
+}
+
+.ao-next-action-cta:focus-visible {
+  outline: none;
+  box-shadow: var(--ao-focus-ring);
+}
+
+@media (max-width: 640px) {
+  .ao-next-action {
+    margin: 8px 12px 0;
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .ao-next-action-detail {
+    white-space: normal;
+  }
+}

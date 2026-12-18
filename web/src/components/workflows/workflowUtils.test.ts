@@ -36,18 +36,18 @@ describe('workflowUtils', () => {
         status: 'queued'
       })
     ).toBe(true);
-    expect(workflowTriggerLabel({ type: 'schedule' })).toBe('定时');
-    expect(workflowTriggerLabel({ type: 'webhook' })).toBe('Webhook');
-    expect(workflowTriggerLabel({ type: 'pr' })).toBe('PR 事件');
-    expect(workflowTriggerLabel({ type: 'manual' })).toBe('手动');
+    expect(workflowTriggerLabel({ type: 'schedule' })).toBe('定时运行');
+    expect(workflowTriggerLabel({ type: 'webhook' })).toBe('Webhook 触发');
+    expect(workflowTriggerLabel({ type: 'pr' })).toBe('PR 自动响应');
+    expect(workflowTriggerLabel({ type: 'manual' })).toBe('手动启动');
     expect(
       summarizeWorkflowSteps([
         { id: 'a', type: 'ask', question: 'Q?' },
         { id: 'b', type: 'code', argv: ['true'] },
         { id: 'c', type: 'agent', prompt: 'do' }
       ])
-    ).toBe('人工问答 → 代码 → Agent');
-    expect(formatWorkflowSchedule(null)).toBe('仅手动触发');
+    ).toBe('人工确认 → 代码 → 智能体');
+    expect(formatWorkflowSchedule(null)).toBe('仅手动启动');
     expect(formatWorkflowSchedule(30)).toBe('每 30 秒');
     expect(formatWorkflowSchedule(120)).toBe('每 2 分钟');
     expect(
@@ -79,6 +79,15 @@ describe('workflowUtils', () => {
         })
       )
     ).toContain('必须填写理由');
+    expect(
+      workflowErrorText(
+        Object.assign(new Error('unknown_code (500)：internal detail'), {
+          code: 'unknown_code'
+        })
+      )
+    ).toMatch(/^操作没有完成/);
+    expect(workflowErrorText(new Error('Failed to fetch'))).toMatch(/^无法连接本地服务/);
+    expect(workflowErrorText('workflow_failed: persisted failure')).toContain('工作流操作失败');
   });
 
   it('parses valid JSON steps and rejects shell code strings or missing fields', () => {
@@ -98,6 +107,10 @@ describe('workflowUtils', () => {
     expect(parseWorkflowStepsJson(JSON.stringify([{ type: 'code', command: 'echo hi' }])).ok).toBe(
       false
     );
+    const badCodeStep = parseWorkflowStepsJson(
+      JSON.stringify([{ type: 'code', command: 'echo hi' }])
+    );
+    expect(!badCodeStep.ok && badCodeStep.error).toContain('命令参数列表（argv）');
     expect(parseWorkflowStepsJson(JSON.stringify([{ type: 'agent', prompt: ' ' }])).ok).toBe(false);
     expect(
       parseWorkflowStepsJson(JSON.stringify([{ type: 'ask', question: 'Q', options: [1] }])).ok
@@ -191,11 +204,16 @@ describe('workflowUtils', () => {
       });
     }
     expect(parseWorkflowPrTrigger('{bad').ok).toBe(false);
-    expect(parseWorkflowPrTrigger(JSON.stringify({ events: ['not_real'] })).ok).toBe(false);
-    expect(summarizePrTrigger({ enabled: false })).toBe('PR 触发未开启');
+    const badPrEvent = parseWorkflowPrTrigger(JSON.stringify({ events: ['not_real'] }));
+    expect(!badPrEvent.ok && badPrEvent.error).toContain('触发事件（events）');
+    expect(!badPrEvent.ok && badPrEvent.error).toContain('不支持');
+    expect(summarizePrTrigger({ enabled: false })).toBe('未开启 PR 自动响应');
     expect(
       summarizePrTrigger({ enabled: true, events: ['pull_request'], signals: ['failure'] })
-    ).toContain('pull_request');
+    ).toContain('PR 更新');
+    expect(
+      summarizePrTrigger({ enabled: true, events: ['pull_request'], signals: ['failure'] })
+    ).toContain('检查失败');
 
     const form = workflowDefinitionToForm({
       id: 'wf-a',

@@ -354,17 +354,21 @@ describe('WorkflowsPanel', () => {
     apiMocks.listWorkflowRuns.mockResolvedValue({ runs: [] });
     apiMocks.listWorkflowAsks.mockResolvedValue({ asks: [] });
     renderPanel();
-    expect(await screen.findByTestId('workflows-empty')).toHaveTextContent('暂无工作流定义');
+    expect(await screen.findByTestId('workflows-empty')).toHaveTextContent('还没有工作流');
 
     fireEvent.click(screen.getByTestId('workflow-create-toggle'));
     const createForm = screen.getByTestId('workflow-create-form');
+    expect(within(createForm).getByText('执行步骤（JSON）')).toBeInTheDocument();
+    expect(within(createForm).getByText('PR 自动响应规则（JSON，可选）')).toBeInTheDocument();
     const nameInput = within(createForm).getByTestId('workflow-create-name');
     const stepsInput = within(createForm).getByTestId('workflow-create-steps');
     const submit = within(createForm).getByTestId('workflow-create-submit');
     fireEvent.change(nameInput, { target: { value: '夜间检查' } });
     fireEvent.change(stepsInput, { target: { value: '[{"type":"code","command":"echo bad"}]' } });
     fireEvent.click(submit);
-    expect(within(createForm).getByTestId('workflow-create-error')).toHaveTextContent('argv');
+    expect(within(createForm).getByTestId('workflow-create-error')).toHaveTextContent(
+      '命令参数列表（argv）'
+    );
     expect(apiMocks.createWorkflow).not.toHaveBeenCalled();
 
     fireEvent.change(stepsInput, {
@@ -522,7 +526,7 @@ describe('WorkflowsPanel', () => {
 
     fireEvent.click(screen.getByTestId(`workflow-token-rotate-${definition.id}`));
     expect(screen.getByTestId(`workflow-token-confirm-${definition.id}`)).toHaveTextContent(
-      '旧 Token 立即失效'
+      '旧令牌立即失效'
     );
     const firstRotate = deferred<{
       webhook: { configured: boolean; token: string };
@@ -559,7 +563,7 @@ describe('WorkflowsPanel', () => {
         'b'.repeat(64)
       )
     );
-    expect(screen.getByTestId('workflows-notice')).toHaveTextContent('旧 Token 已失效');
+    expect(screen.getByTestId('workflows-notice')).toHaveTextContent('旧令牌已失效');
     expect(screen.queryByTestId(`workflow-token-confirm-${definition.id}`)).not.toBeInTheDocument();
   });
 

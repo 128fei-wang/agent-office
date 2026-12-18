@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentOption, ProviderInfo, RemoteHost, Workspace } from '../../api/types';
 import type { CreateRunInput, NewRunModalProps } from '../contracts';
 import { NewRunModal } from './NewRunModal';
+import { getRunTemplate } from './runTemplates';
 
 const workspaces: Workspace[] = [
   { id: 'ws-1', name: 'Alpha', path: '/tmp/alpha' },
@@ -153,6 +154,103 @@ describe('NewRunModal', () => {
     expect(screen.getByLabelText('Worker 命令')).toHaveValue('claude -p');
   });
 
+  it('展示三段式引导，全部主字段保持可见，高级选项仍默认折叠', () => {
+    setup();
+
+    expect(screen.getByRole('heading', { level: 3, name: '目标' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 3, name: '项目与执行' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 3, name: '校验与交付' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: '模板' })).toBeInTheDocument();
+
+    [
+      'new-run-objective',
+      'new-run-workspace',
+      'new-run-host',
+      'new-run-coordinator',
+      'new-run-worker',
+      'new-run-worker-command',
+      'new-run-concurrency',
+      'new-run-permission',
+      'new-run-test-command',
+      'new-run-allowed-paths'
+    ].forEach((testId) => {
+      expect(screen.getByTestId(testId)).toBeVisible();
+    });
+    expect(screen.getByTestId('new-run-advanced-toggle')).toBeVisible();
+    expect(screen.getByTestId('new-run-advanced-panel')).toHaveAttribute('hidden');
+  });
+
+  it('选择模板填入目标并标出选中态，同时保留用户已选仓库与高级路由', async () => {
+    const { onCreate } = setup();
+    const workspace = screen.getByLabelText('项目');
+    fireEvent.change(workspace, { target: { value: 'ws-2' } });
+    fireEvent.click(screen.getByTestId('new-run-advanced-toggle'));
+    fireEvent.change(screen.getByLabelText('Worker Provider'), { target: { value: 'openai' } });
+    fireEvent.change(screen.getByLabelText('Worker 模型'), { target: { value: 'gpt-5.2' } });
+    fireEvent.change(screen.getByLabelText('Worker Effort'), { target: { value: 'high' } });
+
+    const bugTemplate = screen.getByTestId('new-run-template-bug');
+    const researchTemplate = screen.getByTestId('new-run-template-research');
+    expect(screen.getByTestId('new-run-template-feature')).toBeVisible();
+    expect(screen.getByTestId('new-run-template-tests')).toBeVisible();
+    expect(bugTemplate).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(bugTemplate);
+
+    const objective = screen.getByLabelText('目标');
+    expect(objective).toHaveValue(getRunTemplate('bug').objective);
+    expect(objective).toHaveFocus();
+    expect(bugTemplate).toHaveAttribute('aria-pressed', 'true');
+    expect(workspace).toHaveValue('ws-2');
+    expect(screen.getByLabelText('协调者')).toHaveValue('claude');
+    expect(screen.getByLabelText('Worker')).toHaveValue('codex');
+    expect(screen.getByLabelText('并发数')).toHaveValue('2');
+    expect(screen.getByLabelText('权限模式')).toHaveValue('auto-edits');
+    expect(screen.getByLabelText('Worker Provider')).toHaveValue('openai');
+    expect(screen.getByLabelText('Worker 模型')).toHaveValue('gpt-5.2');
+    expect(screen.getByLabelText('Worker Effort')).toHaveValue('high');
+
+    fireEvent.click(researchTemplate);
+    expect(objective).toHaveValue(getRunTemplate('research').objective);
+    expect(bugTemplate).toHaveAttribute('aria-pressed', 'false');
+    expect(researchTemplate).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.change(objective, {
+      target: { value: '调研支付网关方案并给出推荐结论' }
+    });
+    expect(researchTemplate).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(screen.getByTestId('new-run-submit'));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
+    expect(onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        objective: '调研支付网关方案并给出推荐结论',
+        workspaceId: 'ws-2',
+        providerId: 'openai',
+        model: 'gpt-5.2',
+        effort: 'high'
+      })
+    );
+  });
+
+  it('工作区延迟加载后默认选第一个，并保留用户随后手动选择的仓库', async () => {
+    const { props, rerender } = setup({ workspaces: [] });
+    const workspace = screen.getByLabelText('项目');
+    expect(workspace).toHaveValue('');
+
+    rerender(<NewRunModal {...props} workspaces={workspaces} />);
+    await waitFor(() => expect(screen.getByLabelText('项目')).toHaveValue('ws-1'));
+
+    fireEvent.change(screen.getByLabelText('项目'), { target: { value: 'ws-2' } });
+    rerender(
+      <NewRunModal
+        {...props}
+        workspaces={[workspaces[1], workspaces[0], { id: 'ws-3', name: 'Gamma' }]}
+      />
+    );
+    await waitFor(() => expect(screen.getByLabelText('项目')).toHaveValue('ws-2'));
+  });
+
   it('选择已配对远程主机时把 hostId/environment/transport 随运行创建请求发送', async () => {
     const { onCreate } = setup({ hosts: remoteHosts });
 
@@ -230,6 +328,17 @@ describe('NewRunModal', () => {
   it('校验 objective、workspaceId、coordinator 与 workerCmd 必填', () => {
     const { onCreate } = setup({ workspaces: [], agents: [] });
 
+    const workspace = screen.getByLabelText('项目');
+    expect(workspace).toHaveValue('');
+    expect(screen.getByText('还没有可用的项目工作区')).toBeInTheDocument();
+    expect(screen.getByText(/主机\/工作区\/多仓/)).toBeInTheDocument();
+    expect(screen.getByText(/前往添加工作区/)).toBeInTheDocument();
+    expect(workspace).toHaveAttribute('aria-describedby', expect.stringContaining('-hint'));
+    expect(screen.getByTestId('new-run-submit')).toHaveAttribute(
+      'title',
+      '请先添加项目工作区，再创建运行。'
+    );
+
     fireEvent.click(screen.getByRole('button', { name: '创建运行' }));
 
     expect(onCreate).not.toHaveBeenCalled();
@@ -238,6 +347,7 @@ describe('NewRunModal', () => {
     expect(screen.getByText('请选择协调者 Agent')).toBeInTheDocument();
     expect(screen.getByText('请填写 Worker 命令')).toBeInTheDocument();
     expect(screen.getByLabelText('目标')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByTestId('new-run-workspace')).toHaveAttribute('aria-invalid', 'true');
     expect(screen.getByLabelText('Worker 命令')).toHaveAttribute('aria-invalid', 'true');
   });
 
