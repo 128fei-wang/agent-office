@@ -68,7 +68,8 @@
 - **通知覆盖与质量基线（Codex C）**：`notifications.ts` 新增 Workflow 待回答、主会话待审批权限候选（去重/上限/脱敏/纯函数；App 接线后续）；新脚本 `web/scripts/a11y-audit.mjs`（错误 0、警告 6、文案候选 15）与 `web/scripts/perf-budget.mjs`（JS/CSS/懒加载 gzip 预算检查全部通过）；`notifications` Vitest 13 项通过。
 - **会话级 `allow_always`（主线程）**：同一 owner 会话内相同工具后续权限请求自动放行（`permission_resolved` 带 `auto: true`），owner 重启/恢复重置；`tests/test_agent_chat.py` 10 项通过。
 - **独立复验**：`bash scripts/check-web.sh` 全绿（typecheck、**83 个测试文件 / 870 项 Vitest**、lint、format:check、build、mock E2E + 11 套真实 bridge E2E）；`python3 -m unittest discover -s tests` **848 项 OK（1 项按环境跳过）**（426.3s）。
-- **发布门禁与部署**：__GATE__
+- **门禁加固**：首次 v1.85.0 门禁前 3 轮（Python/浏览器页）均通过，但 S7 发现新测试 fixture 含形如 `sk-...` 的字面量（测试用假密钥）；已改为运行时拼接并复跑门禁 **3/3 通过**。
+- **发布门禁与部署**：`RELEASE GATE: PASS (1.85.0)` **3/3 轮**（S2–S4 848 项 OK 431.4s；S6 三轮 848 项 OK 419.8s / 421.4s / 420.2s + 45/45 浏览器自检页 30.1s / 30.7s / 30.1s；S7 无密钥样式字符串；S8 `/health` `ok=true version=1.85.0 bootId=c647e8b9`；S9 通过）。安装副本同步到 `AgentOffice.app/Contents/Resources/app` 并重启（bridge pid 42203、serve pid 42206）；`/health` 返回 `ok=true version=1.85.0 bootId=4023303a`。真实只读走查：主导航四项、「主会话」Onboarding（Claude Code 2.1.352 / Codex CLI 0.179.0 均可用）、设置弹窗（就绪检测 + Provider 列表）、协作时间线（自动刷新开关可见，当前 Run 7 事件）、`GET /data/retention`（configured/enabled=true，stateBytes≈14.5MB，keepRuns=80）、时间线/工作流/生态/新建运行模板正常；1440/1024/390 无横向溢出；真实 state 四文件 SHA-256 前后一致。走查出现 1 条既有 409 控制台错误（旧运行视图 Inspector 自动读取已释放 Code Run `cr-d3db7a35a1` 文件树 `worktree_missing`，非本次改动）。只读走查未执行 retention 应用/未创建会话/未保存 Provider（避免写真实 state）。
 - **尚未完成（夜间计划后续）**：MCP/插件 bridge 路由与生态中心 UI 接线；通知新候选在 App 中的接线；主会话 P1（会话重命名/归档/搜索、多 Run 绑定、模型/权限运行中切换、权限审计面板）；工作台内一键安装/登录 Agent CLI（OAuth）；自动化/工作流闭环（U8）；前端 bundle 瘦身与 bridge 深度拆分（U13）；Session/事件日志轮转与分页；External Attach；夜间 Wave 2–4 的其余打磨项。
 
 ## 1.84.0 验收证据（2026-12-18）
