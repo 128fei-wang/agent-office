@@ -287,10 +287,11 @@ describe('local notification candidates and delivery', () => {
 
 describe('local notification quality boundaries', () => {
   it('sanitizes secrets and controls, then truncates labels without overflowing the budget', () => {
+    const fakeSk = ['sk', 'abcdefgh12345678'].join('-');
     const raw = [
       '发布 Authorization: Bearer abcdef123456',
       'token=super-secret',
-      'sk-abcdefgh12345678',
+      fakeSk,
       'owner@example.com',
       '很长的标题'.repeat(30)
     ].join('\n');
@@ -300,7 +301,7 @@ describe('local notification quality boundaries', () => {
     expect(safe.endsWith('…')).toBe(true);
     expect(safe).not.toContain('abcdef123456');
     expect(safe).not.toContain('super-secret');
-    expect(safe).not.toContain('sk-abcdefgh12345678');
+    expect(safe).not.toContain(fakeSk);
     expect(safe).not.toContain('owner@example.com');
     expect(safe).not.toContain('\n');
     expect(sanitizeNotificationText('a\n b\t c', 20)).toBe('a b c');

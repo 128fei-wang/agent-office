@@ -180,6 +180,7 @@ describe('timelineUtils', () => {
   });
 
   it('exports redacted JSON and readable Markdown summaries', () => {
+    const fakeSk = ['sk', '1234567890abcdef'].join('-');
     const data: TimelineData = {
       session: {
         id: 'sess-1',
@@ -196,7 +197,7 @@ describe('timelineUtils', () => {
           agent: 'you',
           target: 'codex',
           title: '发给 Codex',
-          body: 'Authorization: Bearer abcdefgh12345678\n第二行 sk-1234567890abcdef',
+          body: `Authorization: Bearer abcdefgh12345678\n第二行 ${fakeSk}`,
           status: 'replied',
           duration: '1 分钟',
           actions: [{ icon: '✎', text: '编辑 redirect.ts', diff: '+2 -1' }]
@@ -235,7 +236,7 @@ describe('timelineUtils', () => {
     expect(parsed.nodes).toHaveLength(2);
     expect(parsed.edges).toHaveLength(1);
     expect(json).not.toContain('abcdefgh12345678');
-    expect(json).not.toContain('sk-1234567890abcdef');
+    expect(json).not.toContain(fakeSk);
     expect(json).toContain('[redacted]');
 
     const markdown = timelineToMarkdown(data);
