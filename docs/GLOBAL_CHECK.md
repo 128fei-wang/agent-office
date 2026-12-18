@@ -237,3 +237,11 @@ bash scripts/deep-check.sh
 - 三轮发布门禁：`RELEASE GATE: PASS (1.81.0)` **3/3 轮**；S1 仓库/语法/必需文件/行数预算通过；S2–S4 全量 Python 测试 **803 项 OK**（433.7s）；S2 隔离 bridge 基本路径与 S5 安装副本基本流程通过；S6 三轮每轮 Python **803 项 OK（1 项按环境跳过）**（417.4s / 422.7s / 426.5s）+ **45/45 浏览器自检页**（32.3s / 30.6s / 30.3s）；S7 无密钥样式字符串；S8 `/health` `ok=true`、`version=1.81.0`（bootId `89e6ebbb`）；S9 交付验收通过。
 - 部署与只读真实页面验证（1.81.0）：同步安装副本（VERSION 1.81.0），重启 bridge/serve；`/health` `version=1.81.0`；真实只读走查 Header 更多菜单 → 生态中心（三个分区加载、无写操作）与协作时间线（当前 Run 13 事件/6 条连线/耗时胶囊、详情与对话抽屉）；1440/1920/390、浅色/深色截图通过；控制台/页面错误 0；真实 state 文件 SHA-256 未变。
 - 1.81.0 尚未完成（后续列表）：S6-4 内嵌浏览器 / Design Mode / Snapshots / 桌面自动化、MCP 进程生命周期与本地插件安装、Automations PR 触发/记忆注入、S7-2 Golden E2E 扩展与截图 fixture、S7-3 性能预算/日志上限/可访问性与 i18n、S7-1 `bridge.py` 实际拆分（当前仅建立行数门禁）、多 PR 自动合并策略、S5-3 原生移动 E2EE/推送及平台型外部依赖项（Windows 沙箱/公钥身份/多租户/真实第二台机）。
+
+最近一次本机结果（2026-12-18，1.82.0）：__GATE_LINE__
+- 新增/修复（1.82.0）：**好用化第一轮** — `WorkspaceNav` 四项主导航；`NextActionCenter` 待处理/待验收 CTA；`AcceptanceReview` + `AcceptanceReviewModal` 一屏审阅验收（接通 `acceptTask` store、`Inspector.focusRequest` 跳转 Changes、全局 Toast；未合入原因中文映射与重试）；`NewRunModal` 三段式 + 4 模板 + 默认工作区/空工作区引导（Codex A）；Automations 编辑与 MCP/Workflows 表单降门槛（Codex C）；`GlobalFeedback` Toast + 创建运行/Gate/验收反馈；`retention.py` 状态归档与日志上限轮转模块 + 12 项测试 + `docs/RETENTION.md`（Codex D，bridge 自动接线因行数预算延后）；`.ao-main` 改 flex 列修复新 shell 行与内容重叠（mock E2E 回归发现）。工作台运行 `run-a6e39b92c2f1` 四路 worker 均经主线程审查/定向复测后 accept 合入。
+- 前端独立检查 `bash scripts/check-web.sh` 全绿：typecheck、**76 个测试文件 / 777 项 Vitest**、lint、format:check、build、mock E2E + 10 套真实 bridge E2E（基础、写入、控制面、黄金流程、路由/群发、审阅闭环、新功能、多仓 Task Folder、协作时间线、生态中心）。
+- Python 全量：__PY_FULL__
+- 三轮发布门禁：__GATE_DETAIL__
+- 部署与只读真实页面验证（1.82.0）：__DEPLOY__
+- 1.82.0 尚未完成：第二轮 U7–U10/U12–U14（时间线 2.0、自动化/工作流闭环、MCP 进程生命周期/本地插件安装、通知覆盖/可访问性/i18n/性能预算、`bridge.py` 拆分第一批、Smoke/Full 门禁脚本）；`retention.py` 在 bridge 中的自动定时接线（待拆分腾出行预算后接入，片段见 `docs/RETENTION.md`）；run 内消息级深度压缩；远端 push 未执行；1.81.0 未完成项中的 S6-4、插件市场、S5-3 等平台项继续冻结。

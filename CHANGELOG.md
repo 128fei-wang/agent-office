@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.82.0] - 2026-12-18
+
+### Usability round 1 (P0): primary nav, next-action center, review/accept, templates, global feedback
+
+- **Workspace primary navigation (`WorkspaceNav`, U1)**: fixed top-level entries 运行 / 协作时间线 / 流程与自动化 / 生态中心 using `tokens.css` variables; active view reflects the open panel, switching closes the other panels and the mobile sidebar, and the header menu stays available for secondary actions.
+- **Next-action center (`NextActionCenter`, U3)**: surfaces the highest-priority pending item above the workspace — open gates/attention items ("有 N 项需要你处理") first, then tasks awaiting acceptance ("有 N 个任务待验收") — with a one-click CTA into Needs You or the acceptance surface; hidden when nothing needs the user.
+- **One-screen review & acceptance (`AcceptanceReview` + `AcceptanceReviewModal`, U4)**: Codex B delivered pending-item detection (review tasks / completed dispatches), diff/test summary, candidate divergence hints, busy state, expandable details, and defensive result mapping ("已验收并合入 <branch>" / "已验收，但未合入" with Chinese reason + advice for `worktree_dirty`, `merge_conflict`, `base_mismatch`, `folder_not_git`, and failure + retry). Main thread wired it to the modal launched from NextActionCenter, the `acceptTask` store action, `Inspector` Changes focus (`focusRequest` jumps to the matching worker/code run), and the `查看改动` action.
+- **New-run guidance & templates (U2)**: Codex A rebuilt `NewRunModal` into three visible sections (目标 / 项目与执行 / 校验与交付) with four quick templates (修 Bug / 加功能 / 补测试 / 调研) that only fill the objective and preserve user selections; added default first-workspace selection, empty-workspace guidance, and kept every existing `data-testid`, validation and advanced route toggle.
+- **Lower-friction forms & automation editing (U5)**: Codex C added the Automations edit form (`PATCH /automations/<id>`, prefilled, Chinese validation, cancel, webhook URL never re-shown), plain-language trigger/action options with `{{title}}` help, create-run default workspace, MCP transport explanations and line-numbered key/value parse errors, collapsible advanced MCP settings (fields stay visible to existing E2E), and clearer workflow copy/errors.
+- **Global feedback (U6)**: `GlobalFeedback` toast stack plus store feedback for run creation, gate resolution and acceptance (success / not-merged warning / failure), auto-dismiss, manual close, accessible live regions, max 4 items, 390px full-width layout.
+- **Retention module (U11)**: Codex D delivered `retention.py` (state archival under `archive/` with 0600 atomic writes and reference-integrity guards, bounded log rotation, `dry_run`, combined `apply_retention` with error isolation) and `tests/test_retention.py` (12 tests). Documented in `docs/RETENTION.md`; bridge auto-wiring is deferred because `bridge.py` is at its 21564-line budget (wiring snippet included in the doc).
+- **Layout fix**: `.ao-main` switched from a fixed 4-row grid to a flex column so the two new shell rows (nav + next-action) never overlap the live band/content; caught by the mock E2E `live-activity-toggle` pointer-interception check.
+- **Tests**: new/updated `WorkspaceNav.test.tsx`, `NextActionCenter.test.tsx`, `AcceptanceReviewModal.test.tsx`, `GlobalFeedback.test.tsx`, `Inspector.test.tsx` focus test, `workspaceStore.test.ts` acceptance/feedback tests, `NewRunModal.test.tsx` + `runTemplates.test.ts`, `AcceptanceReview.test.tsx` + `acceptanceUtils.test.ts`, `EcosystemPanel`/`ecosystemUtils`/`WorkflowsPanel`/`workflowUtils` tests, `tests/test_retention.py`.
+- **Verification (1.82.0)**: `bash scripts/check-web.sh` green (typecheck, 76 test files / 777 Vitest tests, lint, format:check, build, mock E2E + 10 real-bridge E2E suites including the golden path on rerun after one transient composer-send timeout); `python3 -m unittest discover -s tests` 815 tests OK (1 skipped, 589.9s); release gate and deployment evidence recorded in `docs/ACCEPTANCE.md` / `docs/GLOBAL_CHECK.md`.
+
 ## [1.81.0] - 2026-12-17
 
 ### Ecosystem center, timeline visual redesign and static gates
