@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.83.0 · 更新：2026-12-18
+> 版本：1.84.0 · 更新：2026-12-18
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,14 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.84.0 验收证据（2026-12-18）
+
+- **工作台内 Agent/Provider 设置（P0-4 部分）**：新增 `MainSessionSetupPanel`（Codex A：Agent 就绪检测/刷新、Provider 列表与掩码状态、API Key/Base URL/模型保存并测试连接、测试连接、清空密钥、中文错误、390px）；主线程接通 Provider 运行时：`POST /agent-sessions` 支持 `providerId`（`anthropic`→`claude`、`openai`→`codex`，未配置/不匹配 400），密钥只经子进程环境变量注入（Claude `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN` + `ANTHROPIC_BASE_URL` 去尾部 `/v1`；Codex `OPENAI_API_KEY`/`OPENAI_BASE_URL`），不写入 `session.json`/事件日志；空 `model` 采用 Provider 默认模型；设置面板保存后按 Agent 记住 Provider，新会话自动携带 `providerId`。
+- **直接改动收口**：owner 在每轮开始前抓取 Git 检查点（`checkpoint` 事件，快照哈希不下发）；新增 `GET /checkpoints`、`POST /rollback`（必须 `confirm:true`，恢复已跟踪文件到检查点、移除检查点后新建的未跟踪文件、报告 tracked/removed）、`POST /commit`（提交说明校验、拒绝 `.env`/`providers.json`/`*.pem`/`*.key` 等疑似密钥文件 400 `protected_files`、无改动 409 `no_changes`、返回 hash/shortHash/subject/files）。新增 `MainSessionChangesPanel`（Codex B：当前改动/文件/补丁、提交表单与成功/失败、检查点列表、两步回滚确认、刷新/重试）接入主会话头部「提交 / 回滚」。
+- **独立复验**：`tests/test_agent_chat.py` 9 项通过（含检查点/回滚/提交/保护文件、Provider 环境与校验、真实 bridge 路由含 commit/checkpoints）；新增 SetupPanel/ChangesPanel 及 utils 共 46 项测试；`MainSessionView.test.tsx` 18 项仍通过；`bash scripts/check-web.sh` 全绿（typecheck、**82 个测试文件 / 848 项 Vitest**、lint、format:check、build、mock E2E + 11 套真实 bridge E2E）；`real-bridge-main-session.mjs` 扩展覆盖设置弹窗（Agent 检测 + Provider 列表）与改动收口面板真实提交；`python3 -m unittest discover -s tests` **824 项 OK（1 项按环境跳过）**（605.0s）。
+- **发布门禁与部署**：__GATE__
+- **尚未完成（如实列出）**：工作台内一键安装 Agent CLI/账号登录（OAuth）尚未实现（当前为检测/原因/手动安装登录后刷新 + Provider API Key 配置）；`allow_always` 仍只对当前请求生效；主会话内建任务/派 Worker UI、多 Run 绑定、会话历史分页/归档、External Attach（MCP/CLI/手机）、`bridge.py` 深度拆分、retention 自动接线属于后续；已有 Run 的工作区打开仍默认旧运行视图。
 
 ## 1.83.0 验收证据（2026-12-18）
 

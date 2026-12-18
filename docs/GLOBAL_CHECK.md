@@ -253,3 +253,11 @@ bash scripts/deep-check.sh
 - 三轮发布门禁：`RELEASE GATE: PASS (1.83.0)` **3/3 轮**；S1 仓库/语法/必需文件/行数预算通过；S2–S4 全量 Python 测试 **822 项 OK（1 项按环境跳过）**（583.8s）；S2 隔离 bridge 与 S5 安装副本基本流程通过（各 3/3 浏览器页）；S6 三轮每轮 Python **822 项 OK（1 项按环境跳过）**（568.7s / 586.2s / 568.6s）+ **45/45 浏览器自检页**（53.1s / 55.5s / 53.8s）；S7 无密钥样式字符串；S8 `/health` `ok=true`、`version=1.83.0`（bootId `b95072b0`）；S9 交付验收通过。
 - 部署与只读真实页面验证（1.83.0）：同步安装副本（VERSION 1.83.0）并重启服务（bridge pid 70437、serve pid 70440）；`/health` 返回 `ok=true version=1.83.0 bootId=4a46aca9`；真实只读走查主导航四项、点击「主会话」进入 Onboarding（真实工作区、Claude Code 2.1.352 与 Codex CLI 0.179.0 均可用）、时间线/工作流/生态/新建运行模板正常；1440/1024/390 无横向溢出；真实 state 四文件 SHA-256 前后一致；有 1 条既有 409 控制台错误（旧运行视图 Inspector 自动读取已释放 Code Run `cr-0311434c27` 文件树 `worktree_missing`，非本次改动）。只读走查未在真实 state 创建主会话；主会话全链路由真实浏览器 E2E（fake CLI）与真实 Claude/Codex 临时工作区冒烟覆盖。
 - 1.83.0 尚未完成：工作台内 Agent 一键安装/登录与主会话 Provider/Key 配置；主会话直接改动检查点/回滚/提交与权限审计；`allow_always` 持久化；主会话内建任务/派 Worker UI；多 Run 绑定、历史分页/归档（接 retention）、External Attach（MCP/CLI/手机）；`bridge.py` 深度拆分；平台型冻结项与远端 push。
+
+最近一次本机结果（2026-12-18，1.84.0）：__GATE_LINE__
+- 新增（1.84.0）：**主会话收口** — `MainSessionSetupPanel`（Agent 检测/Provider 列表/API Key 保存并测试/测试连接，Codex A）+ `MainSessionChangesPanel`（diff/提交/检查点/回滚确认，Codex B）；主线程实现 Provider 运行时环境注入（`providerId` 校验、密钥不入盘）、每轮 Git 检查点、`/checkpoints` `/rollback` `/commit` API（拒绝疑似密钥文件、无改动/确认校验、git 身份兜底）；主会话头部接入「设置」「提交 / 回滚」，Onboarding 接入「Agent 与 API Key 设置」；`docs/AGENT_SESSION_API.md` 更新；`real-bridge-main-session.mjs` 扩展设置弹窗与真实提交。
+- 前端独立检查 `bash scripts/check-web.sh` 全绿（typecheck、**82 个测试文件 / 848 项 Vitest**、lint、format:check、build、mock E2E + **11 套真实 bridge E2E**）。
+- Python 全量：`python3 -m unittest discover -s tests` **824 项 OK（1 项按环境跳过）**（605.0s）。
+- 三轮发布门禁：__GATE_DETAIL__
+- 部署与只读真实页面验证（1.84.0）：__DEPLOY__
+- 1.84.0 尚未完成：工作台内一键安装/登录 Agent CLI（OAuth）、`allow_always` 持久化、主会话内建任务/派 Worker UI、多 Run 绑定、历史分页/归档、External Attach、retention 自动接线、`bridge.py` 深度拆分，以及夜间长任务的 U7–U10/U12–U14 与打磨/瘦身。
