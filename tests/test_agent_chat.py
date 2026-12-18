@@ -116,6 +116,29 @@ for raw in sys.stdin:
 '''
 
 
+FAKE_CODEX_SOURCE = r"""
+import json, sys
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+if "--version" in sys.argv[1:]:
+    print("codex-cli 0.179.0")
+    sys.exit(0)
+
+args = sys.argv[1:]
+prompt = sys.stdin.read().strip()
+thread_id = "codex-thread-1" if "resume" in args else "codex-thread-1"
+emit({"type": "thread.started", "thread_id": thread_id})
+emit({"type": "item.completed", "item": {"id": "item-1", "type": "agent_message",
+     "text": "codex:" + prompt}})
+emit({"type": "item.completed", "item": {"id": "item-2", "type": "command_execution",
+     "command": "echo hi", "aggregated_output": "hi\n", "exit_code": 0}})
+emit({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 2}})
+"""
+
+
 def free_port():
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
@@ -136,18 +159,19 @@ def make_git_repo(path):
     return path
 
 
-def write_fake_cli(directory, name="claude"):
+def write_fake_cli(directory, name="claude", source=FAKE_CLI_SOURCE):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     script = directory / name
-    script.write_text("#!" + sys.executable + "\n" + FAKE_CLI_SOURCE, encoding="utf-8")
+    script.write_text("#!" + sys.executable + "\n" + source, encoding="utf-8")
     script.chmod(0o755)
     return script
 
 
 class StubLocalAgents:
-    def __init__(self, claude_path=""):
+    def __init__(self, claude_path="", codex_path=""):
         self.claude_path = claude_path
+        self.codex_path = codex_path
 
     def detect(self, force=False, include_missing=False):
         if self.claude_path:
@@ -165,11 +189,21 @@ class StubLocalAgents:
                 "executable": False, "available": False, "versionOk": False,
                 "version": "", "path": "", "reason": "not installed",
             }
-        codex = {
-            "id": "codex", "name": "Codex CLI", "found": False,
-            "executable": False, "available": False, "versionOk": False,
-            "version": "", "path": "", "reason": "not installed",
-        }
+        if self.codex_path:
+            codex = {
+                "id": "codex", "name": "Codex CLI", "found": True,
+                "executable": True, "available": True, "versionOk": True,
+                "version": "codex-cli 0.179.0", "path": str(self.codex_path),
+                "reason": "", "supportsModel": True, "supportsEffort": True,
+                "supportedEfforts": ["low", "medium", "high"],
+                "capabilities": {"permissionModes": ["auto-edits"]},
+            }
+        else:
+            codex = {
+                "id": "codex", "name": "Codex CLI", "found": False,
+                "executable": False, "available": False, "versionOk": False,
+                "version": "", "path": "", "reason": "not installed",
+            }
         return [claude, codex]
 
     def path_env(self):
@@ -367,6 +401,44 @@ class AgentChatUnitTest(unittest.TestCase):
         # interrupt endpoint on an idle session is harmless.
         result = agent_chat._interrupt_session(sid)
         self.assertTrue(result["ok"])
+
+    def test_codex_turn_mode_events_and_resume_identifier(self):
+        fake_codex = write_fake_cli(self.root / "bin", "codex", FAKE_CODEX_SOURCE)
+        self.local_agents.codex_path = fake_codex
+        session = agent_chat._create_session({
+            "workspaceId": "ws-test", "agentKind": "codex",
+            "title": "Codex 主会话", "permissionMode": "auto-edits"})
+        self.created_ids.append(session["id"])
+        sid = session["id"]
+        self.assertEqual(session["agentName"], "Codex CLI")
+        self.assertEqual(session["status"], "idle")
+
+        sent = agent_chat._send_message(sid, {"text": "第一轮", "mode": "immediate"})
+        self.assertTrue(sent["accepted"])
+        payload = self.wait_events(
+            sid, lambda data: any(e["type"] == "turn_complete" for e in data["events"]))
+        events = payload["events"]
+        ready = next(e for e in events if e["type"] == "session_ready")
+        self.assertEqual(ready["agentSessionId"], "codex-thread-1")
+        self.assertTrue(any(e.get("text") == "codex:第一轮"
+                            for e in events if e["type"] == "assistant_text"))
+        tool = next(e for e in events if e["type"] == "tool_use")
+        self.assertEqual(tool["name"], "Bash")
+        self.assertEqual(tool["input"]["command"], "echo hi")
+        result = next(e for e in events if e["type"] == "tool_result")
+        self.assertIn("hi", result["content"])
+        self.assertFalse(result["isError"])
+        self.assertEqual(payload["session"]["status"], "idle")
+        self.assertEqual(payload["session"]["agentSessionId"], "codex-thread-1")
+
+        agent_chat._send_message(sid, {"text": "第二轮", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: sum(
+                1 for e in data["events"] if e["type"] == "turn_complete") >= 2)
+        self.assertTrue(any(e.get("text") == "codex:第二轮"
+                            for e in payload["events"] if e["type"] == "assistant_text"))
+        self.assertEqual(payload["session"]["agentSessionId"], "codex-thread-1")
+        self.assertEqual(payload["session"]["status"], "idle")
 
     def test_stop_and_resume_keeps_session_history(self):
         sid = self.create()["id"]

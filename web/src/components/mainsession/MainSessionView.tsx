@@ -1421,7 +1421,7 @@ export function MainSessionView({
                             ? `已排队，等待当前回合结束（${
                                 Number(selectedSession.queuedCount) || 0
                               } 条）`
-                            : '已排队，等待当前回合结束'}
+                            : '主 Agent 运行中，发送的消息会排队等待当前回合结束'}
                       </span>
                     ) : null}
                     <span className="ao-main-session-composer__hint">
