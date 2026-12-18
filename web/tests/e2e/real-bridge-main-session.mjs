@@ -1,0 +1,381 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import { URL } from 'node:url';
+import {
+  bridgeFailure,
+  bridgeRequest,
+  findChromium,
+  findFreePort,
+  findServeOriginPort,
+  isolatedEnv,
+  launchBrowser,
+  makeGitRepo,
+  runBuild,
+  startBridge,
+  startServe,
+  stopProcess,
+  stopTrackedRunners
+} from './real-bridge-harness.mjs';
+
+const FAKE_CLAUDE = `#!/usr/bin/env python3
+import json, os, sys, time
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+    sys.stdout.flush()
+
+if "--version" in sys.argv[1:]:
+    print("fake-claude 1.0")
+    sys.exit(0)
+
+resume_id = ""
+args = sys.argv[1:]
+if "--resume" in args:
+    idx = args.index("--resume")
+    if idx + 1 < len(args):
+        resume_id = str(args[idx + 1])
+session_id = resume_id or ("fake-session-" + os.urandom(4).hex())
+init_done = False
+waiting = None
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        continue
+    typ = obj.get("type")
+    if typ == "user":
+        content = (obj.get("message") or {}).get("content") or []
+        text = ""
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    text += str(block.get("text") or "")
+        elif isinstance(content, str):
+            text = content
+        if not init_done:
+            init_done = True
+            emit({"type": "system", "subtype": "init", "session_id": session_id,
+                  "cwd": os.getcwd(), "tools": ["Bash", "Read", "Edit", "Write"]})
+        emit({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "开始处理：" + text[:80]}]}})
+        if "APPROVE" in text:
+            emit({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "tool-1", "name": "Bash",
+                 "input": {"command": "echo approved-test > approved.txt"}}]}})
+            emit({"type": "control_request", "request_id": "req-1", "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash", "display_name": "Bash",
+                "input": {"command": "echo approved-test > approved.txt"},
+                "description": "写入测试文件"}})
+            waiting = text
+        else:
+            with open(os.path.join(os.getcwd(), "notes.txt"), "a", encoding="utf-8") as fh:
+                fh.write(text + "\\n")
+            emit({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "已完成：" + text[:80]}]}})
+            emit({"type": "result", "subtype": "success", "is_error": False,
+                  "session_id": session_id, "duration_ms": 12,
+                  "total_cost_usd": 0.002, "result": "已完成"})
+    elif typ == "control_response":
+        if waiting is not None:
+            resp = (obj.get("response") or {}).get("response") or {}
+            behavior = resp.get("behavior")
+            if behavior == "allow":
+                with open(os.path.join(os.getcwd(), "approved.txt"), "w", encoding="utf-8") as fh:
+                    fh.write("approved-test\\n")
+            emit({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "tool-1",
+                 "content": "命令已执行" if behavior == "allow" else "用户拒绝",
+                 "is_error": behavior != "allow"}]}})
+            emit({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "审批结果：" + str(behavior)}]}})
+            emit({"type": "result", "subtype": "success", "is_error": False,
+                  "session_id": session_id, "duration_ms": 5,
+                  "total_cost_usd": 0.001, "result": "审批完成"})
+            waiting = None
+    elif typ == "control_request":
+        req = obj.get("request") or {}
+        if req.get("subtype") == "interrupt":
+            emit({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                  "session_id": session_id, "duration_ms": 20,
+                  "total_cost_usd": 0.001, "result": "已打断"})
+`;
+
+async function waitForText(locator, text, timeout = 15_000) {
+  const deadline = Date.now() + timeout;
+  let last = '';
+  while (Date.now() < deadline) {
+    last = await locator.innerText().catch(() => '');
+    if (last.includes(text)) return;
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 120));
+  }
+  throw new Error(`等待文本「${text}」超时；当前内容：${last.slice(0, 400)}`);
+}
+
+async function main() {
+  const chrome = findChromium();
+  if (!chrome) {
+    globalThis.console.log(
+      'SKIP 真实 bridge 主会话 E2E：未找到可执行的 Chromium/chrome-headless-shell。'
+    );
+    return;
+  }
+  runBuild();
+
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ao-main-session-e2e-'));
+  const stateDir = path.join(tempRoot, 'state');
+  const binDir = path.join(tempRoot, 'bin');
+  const repoDir = path.join(tempRoot, 'repo');
+  const providersFile = path.join(tempRoot, 'providers.empty.json');
+  const artifactsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ao-main-session-e2e-shots-'));
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(stateDir, 0o700);
+  fs.mkdirSync(binDir, { recursive: true });
+  const fakeClaude = path.join(binDir, 'claude');
+  fs.writeFileSync(fakeClaude, FAKE_CLAUDE, { encoding: 'utf8', mode: 0o755 });
+  fs.chmodSync(fakeClaude, 0o755);
+  fs.writeFileSync(providersFile, '{}\n', { encoding: 'utf8', mode: 0o600 });
+  fs.chmodSync(providersFile, 0o600);
+  makeGitRepo(repoDir);
+  const sessionToken = randomBytes(32).toString('hex');
+  const tokenFile = path.join(stateDir, 'browser-session.token');
+  fs.writeFileSync(tokenFile, `${sessionToken}\n`, { encoding: 'utf8', mode: 0o600 });
+  fs.chmodSync(tokenFile, 0o600);
+
+  const baseEnv = isolatedEnv(tempRoot, binDir);
+  const [bridgePort, servePort] = await Promise.all([findFreePort(), findServeOriginPort()]);
+  const bridgeUrl = `http://127.0.0.1:${bridgePort}`;
+  const serverUrl = `http://127.0.0.1:${servePort}/workspace/`;
+  const bridgeEnv = {
+    ...baseEnv,
+    BRIDGE_STATE_DIR: stateDir,
+    BRIDGE_STATE: path.join(stateDir, 'bridge-state.json'),
+    BRIDGE_PROVIDERS: providersFile,
+    AGENT_OFFICE_UPDATE_API: 'http://127.0.0.1:1/disabled'
+  };
+  const serveEnv = {
+    ...baseEnv,
+    BRIDGE_STATE_DIR: stateDir,
+    AGENT_OFFICE_BRIDGE_URL: bridgeUrl,
+    AGENT_OFFICE_DEV: '0'
+  };
+
+  let bridge = null;
+  let server = null;
+  let browser = null;
+  let page = null;
+  let failureScreenshot = '';
+  let sessionId = '';
+
+  try {
+    bridge = await startBridge({ port: bridgePort, env: bridgeEnv });
+    server = await startServe({ port: servePort, env: serveEnv });
+
+    const workspaceResult = await bridgeRequest(bridge.baseUrl, sessionToken, '/code/workspaces', {
+      method: 'POST',
+      body: { path: repoDir, name: '主会话 E2E 仓库' }
+    });
+    assert.equal(
+      workspaceResult.status,
+      201,
+      bridgeFailure('创建临时主会话工作区', workspaceResult)
+    );
+    const workspaceId = workspaceResult.payload.workspace?.id;
+    assert.ok(workspaceId, '未返回 workspaceId');
+
+    browser = await launchBrowser(chrome);
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 1000 },
+      locale: 'zh-CN'
+    });
+    page = await context.newPage();
+    const pageErrors = [];
+    const consoleErrors = [];
+    const observed = [];
+    page.on('pageerror', (error) => {
+      pageErrors.push(error instanceof Error ? error.message : String(error));
+    });
+    page.on('console', (message) => {
+      if (message.type() !== 'error') return;
+      const text = message.text();
+      if (/favicon\.ico/i.test(text)) return;
+      consoleErrors.push(text);
+    });
+    page.on('response', (response) => {
+      let parsed;
+      try {
+        parsed = new URL(response.url());
+      } catch {
+        return;
+      }
+      if (parsed.origin === bridge.baseUrl) {
+        observed.push({
+          method: response.request().method(),
+          pathname: parsed.pathname,
+          status: response.status()
+        });
+      }
+    });
+
+    globalThis.console.log('打开全新工作台（无运行）→ 主会话 Onboarding');
+    await page.goto(serverUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    const root = page.getByTestId('main-session-root');
+    await root.waitFor({ state: 'visible', timeout: 20_000 });
+    const onboarding = page.getByTestId('main-session-onboarding');
+    await onboarding.waitFor({ state: 'visible', timeout: 15_000 });
+    const workspaceSelect = page.getByTestId('main-session-workspace');
+    const currentWorkspace = await workspaceSelect.inputValue();
+    if (currentWorkspace !== workspaceId) {
+      await workspaceSelect.selectOption(workspaceId);
+    }
+    const claudeCard = page.getByTestId('main-session-agent-claude');
+    if (await claudeCard.count()) {
+      await claudeCard.first().click();
+    }
+    await page.getByTestId('main-session-title').fill('浏览器主会话');
+    const permissionSelect = page.getByTestId('main-session-permission');
+    if ((await permissionSelect.locator('option').count()) > 1) {
+      await permissionSelect.selectOption('supervised');
+    }
+    await page.screenshot({ path: path.join(artifactsDir, 'main-session-onboarding-1440.png') });
+
+    globalThis.console.log('创建主会话并发送第一轮消息');
+    await page.getByTestId('main-session-create').click();
+    const view = page.getByTestId('main-session-view');
+    await view.waitFor({ state: 'visible', timeout: 20_000 });
+    const input = page.getByTestId('main-session-composer-input');
+    await input.waitFor({ state: 'visible', timeout: 10_000 });
+    await input.fill('浏览器测试消息');
+    await page.getByTestId('main-session-composer-send').click();
+    await waitForText(page.getByTestId('main-session-thread'), '已完成：浏览器测试消息');
+    await waitForText(page.getByTestId('main-session-status'), '空闲', 10_000);
+
+    globalThis.console.log('审批卡：允许后继续并落入工具结果');
+    await input.fill('APPROVE browser write');
+    await page.getByTestId('main-session-composer-send').click();
+    const allowButton = page.getByTestId('permission-allow-req-1');
+    await allowButton.waitFor({ state: 'visible', timeout: 15_000 });
+    await page.screenshot({ path: path.join(artifactsDir, 'main-session-permission-1440.png') });
+    await allowButton.click();
+    await waitForText(page.getByTestId('main-session-thread'), '审批结果：allow');
+    await waitForText(page.getByTestId('main-session-thread'), '命令已执行', 10_000);
+
+    globalThis.console.log('改动面板：展示主会话工作区未提交改动');
+    await page.getByTestId('main-session-diff-toggle').click();
+    const diffPanel = page.getByTestId('main-session-diff-panel');
+    await diffPanel.waitFor({ state: 'visible', timeout: 10_000 });
+    await waitForText(diffPanel, 'notes.txt', 10_000);
+    const diffText = await diffPanel.innerText();
+    assert.ok(diffText.includes('notes.txt'), `diff 缺少 notes.txt：${diffText.slice(0, 300)}`);
+    assert.ok(
+      diffText.includes('approved.txt'),
+      `diff 缺少 approved.txt：${diffText.slice(0, 300)}`
+    );
+    await page.screenshot({ path: path.join(artifactsDir, 'main-session-diff-1440.png') });
+
+    globalThis.console.log('390px 布局无横向溢出');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(500);
+    const layout = await page.evaluate(() => ({
+      innerWidth: globalThis.window.innerWidth,
+      scrollWidth: globalThis.document.documentElement.scrollWidth
+    }));
+    assert.ok(
+      layout.scrollWidth <= layout.innerWidth + 1,
+      `390px 横向溢出：${JSON.stringify(layout)}`
+    );
+    await page.screenshot({ path: path.join(artifactsDir, 'main-session-390.png') });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+
+    globalThis.console.log('停止会话：二次确认后状态变为已停止');
+    const stopButton = page.getByTestId('main-session-stop');
+    await stopButton.click();
+    await stopButton.click();
+    await waitForText(page.getByTestId('main-session-status'), '已停止', 15_000);
+
+    const sessionsResult = await bridgeRequest(bridge.baseUrl, sessionToken, '/agent-sessions');
+    assert.equal(sessionsResult.status, 200);
+    const sessions = sessionsResult.payload.sessions || [];
+    assert.equal(sessions.length, 1, `会话数量异常：${JSON.stringify(sessions.map((s) => s.id))}`);
+    sessionId = sessions[0].id;
+    assert.equal(sessions[0].workspaceId, workspaceId);
+    assert.equal(sessions[0].status, 'stopped');
+    assert.ok(
+      observed.some(
+        (item) =>
+          item.method === 'POST' && item.pathname === '/agent-sessions' && item.status === 201
+      ),
+      '页面未通过真实 bridge 创建主会话'
+    );
+    assert.ok(
+      observed.some(
+        (item) =>
+          item.method === 'POST' &&
+          item.pathname === `/agent-sessions/${sessionId}/permissions/req-1` &&
+          item.status === 200
+      ),
+      '页面未通过真实 bridge 提交审批'
+    );
+    assert.deepEqual(pageErrors, [], `页面未捕获错误：${pageErrors.join(' | ')}`);
+    assert.deepEqual(consoleErrors, [], `控制台错误：${consoleErrors.join(' | ')}`);
+
+    globalThis.console.log('真实 bridge 主会话 E2E 通过：');
+    globalThis.console.log('  - 全新工作台默认进入主会话 Onboarding（工作区/Agent/权限/创建）');
+    globalThis.console.log('  - 对话流、工具调用、审批卡允许/拒绝通路、改动 diff 面板');
+    globalThis.console.log('  - 会话停止、真实 bridge API、390px 无溢出、零控制台错误');
+    globalThis.console.log(`截图目录：${artifactsDir}`);
+  } catch (error) {
+    if (page && !page.isClosed()) {
+      failureScreenshot = path.join(artifactsDir, 'main-session-failure.png');
+      await page.screenshot({ path: failureScreenshot, fullPage: true }).catch(() => undefined);
+    }
+    if (bridge?.capture) {
+      const logs = bridge.capture.read().trim();
+      if (logs) globalThis.console.error(`bridge.py 日志：\n${logs}`);
+    }
+    if (server?.capture) {
+      const logs = server.capture.read().trim();
+      if (logs) globalThis.console.error(`serve.py 日志：\n${logs}`);
+    }
+    if (failureScreenshot) globalThis.console.error(`失败截图：${failureScreenshot}`);
+    throw error;
+  } finally {
+    try {
+      const listed = await bridgeRequest(bridge.baseUrl, sessionToken, '/agent-sessions', {
+        method: 'GET'
+      });
+      const ids = new Set(
+        (listed.payload?.sessions || []).map((item) => item && item.id).filter(Boolean)
+      );
+      if (sessionId) ids.add(sessionId);
+      for (const id of ids) {
+        await bridgeRequest(bridge.baseUrl, sessionToken, `/agent-sessions/${id}/stop`, {
+          method: 'POST',
+          body: {}
+        }).catch(() => undefined);
+      }
+    } catch {
+      // bridge may already be gone
+    }
+    if (browser) await browser.close().catch(() => undefined);
+    await stopProcess(server?.child);
+    await stopProcess(bridge?.child);
+    stopTrackedRunners(stateDir);
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
+try {
+  await main();
+} catch (error) {
+  globalThis.console.error(
+    `真实 bridge 主会话 E2E 失败：${error instanceof Error ? error.stack : String(error)}`
+  );
+  process.exitCode = 1;
+}

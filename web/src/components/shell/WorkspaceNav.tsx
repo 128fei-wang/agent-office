@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import './workspaceNav.css';
 
-export type WorkspaceView = 'run' | 'timeline' | 'workflows' | 'ecosystem';
+export type WorkspaceView = 'main' | 'timeline' | 'workflows' | 'ecosystem';
 
 export interface WorkspaceNavProps {
   activeView: WorkspaceView;
@@ -58,7 +58,7 @@ function EcosystemIcon() {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { id: 'run', label: '运行', hint: '当前运行的会话、任务与审阅', icon: <RunIcon /> },
+  { id: 'main', label: '主会话', hint: '和主 Agent 对话，直接完成或协调任务', icon: <RunIcon /> },
   { id: 'timeline', label: '协作时间线', hint: '多 Agent 协作回放与回执', icon: <TimelineIcon /> },
   {
     id: 'workflows',

@@ -14,7 +14,7 @@
 ![pnpm](https://img.shields.io/badge/package_manager-pnpm-f69220.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.82.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.83.0-55d6c2.svg)
 
 > **See the AI team. Ship the work.**<br>
 > Who's on it · How far · What shipped.
@@ -232,7 +232,7 @@ ROUNDS=3 CHROME_BIN=/path/to/chromium bash scripts/release-gate.sh
 python3 scripts/verify-data.py --state-dir ~/.agent-office --json
 ```
 
-- `scripts/check-web.sh` runs typecheck, Vitest, lint, format:check, build, mock E2E and **ten real-bridge browser E2E scripts**: basic, writes, controls, golden path, routing/broadcast, review closure, new features (Quick Open / Needs You / Goals / Checkpoints / SSE / system health), multi-repo Task Folder, the collaboration timeline and the ecosystem center. Together with the mock suite, that is eleven browser E2E suites. It prints an explicit SKIP when Node/pnpm or a browser is missing; a release claim requires an actual run, never a skipped one. The 1.76.0 release record reports 49 frontend test files and 547 Vitest tests; 1.77.0 reports 50 files and 588 tests; 1.79.0 reports 61 files and 674 tests; 1.80.0 reports 63 files and 699 tests; 1.81.0 reports 69 files and 728 tests. 1.82.0 reports 76 files and 777 tests.
+- `scripts/check-web.sh` runs typecheck, Vitest, lint, format:check, build, mock E2E and **eleven real-bridge browser E2E scripts**: basic, writes, controls, golden path, routing/broadcast, review closure, new features (Quick Open / Needs You / Goals / Checkpoints / SSE / system health), multi-repo Task Folder, the collaboration timeline, the ecosystem center and the main session. Together with the mock suite, that is twelve browser E2E suites. It prints an explicit SKIP when Node/pnpm or a browser is missing; a release claim requires an actual run, never a skipped one. The 1.76.0 release record reports 49 frontend test files and 547 Vitest tests; 1.77.0 reports 50 files and 588 tests; 1.79.0 reports 61 files and 674 tests; 1.80.0 reports 63 files and 699 tests; 1.81.0 reports 69 files and 728 tests. 1.82.0 reports 76 files and 777 tests. 1.83.0 reports 78 files and 802 tests.
 - `python3 -m unittest discover -s tests` runs Python unit and integration tests covering real bridge processes, temporary Git repositories, session_host, resume, worker recovery, checkpoints, Goals, data health and SSE. Tests use isolated state by default.
 - `bash scripts/check.sh` checks required repository files, Python syntax and existing JS syntax; it is not a full browser regression run.
 - `bash scripts/global-check.sh` is the legacy one-command global check: required repository files and syntax, the full Python suite and the classic browser self-check pages (including the star-ring pages); it runs the browser part when Chromium is available and accepts `--no-browser` to skip it. See [docs/GLOBAL_CHECK.md](docs/GLOBAL_CHECK.md) for details and recorded runs.
@@ -306,4 +306,4 @@ agent-office/
 - Release checklist: [docs/OPEN_SOURCE_CHECKLIST.md](docs/OPEN_SOURCE_CHECKLIST.md)
 - Roadmap and known gaps: [docs/ROADMAP.md](docs/ROADMAP.md)
 
-The repository is currently at **1.82.0**; see [CHANGELOG.md](CHANGELOG.md) for history.
+The repository is currently at **1.83.0**; see [CHANGELOG.md](CHANGELOG.md) for history.

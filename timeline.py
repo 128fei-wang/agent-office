@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import unquote
 
 VERSION = 1
 MAX_SESSIONS = 50
@@ -1606,6 +1607,113 @@ def run_self_test():
     assert result.get("ok"), result
     assert store.find_node("sess-test", "m1")["status"] == "replied"
     print("timeline self-test ok")
+
+
+def handle_http(handler, method, path, qs=None, body=None, store=None,
+                gateway=None, orchestration=None, all_secrets=None,
+                run_secrets=None, redact=None):
+    """HTTP route adapter used by bridge.py for /timeline/* endpoints."""
+    if not getattr(handler, "browser", False):
+        handler.send_json({
+            "error": "browser session required",
+            "code": "unauthorized",
+        }, 401)
+        return
+    if not store or not gateway:
+        handler.send_json({
+            "error": "timeline backend is not available",
+            "code": "no_timeline",
+        }, 503)
+        return
+    qs = qs or {}
+    parts = [part for part in path.split("/") if part]
+    all_secrets = list(all_secrets() if callable(all_secrets) else [])
+    extra_secrets = []
+    redact = redact if callable(redact) else (lambda payload, secrets: payload)
+    try:
+        if method == "GET":
+            if path == "/timeline/sessions":
+                payload = {"ok": True, "sessions": store.list_sessions()}
+            elif (len(parts) == 4 and parts[0] == "timeline" and
+                  parts[1] == "sessions" and parts[3] == "timeline"):
+                session_id = unquote(parts[2])
+                if not store.get_session(session_id):
+                    raise TimelineError(
+                        "session not found", "not_found", 404)
+                payload = {"ok": True,
+                           "timeline": store.timeline(session_id)}
+            elif (len(parts) == 4 and parts[0] == "timeline" and
+                  parts[1] == "sessions" and parts[3] == "events"):
+                session_id = unquote(parts[2])
+                if not store.get_session(session_id):
+                    raise TimelineError(
+                        "session not found", "not_found", 404)
+                since = (qs.get("since") or ["0"])[0]
+                data = store.events(session_id, since)
+                payload = {"ok": True, "nodes": data["nodes"],
+                           "edges": data["edges"]}
+            elif (len(parts) == 3 and parts[0] == "timeline" and
+                  parts[1] == "runs"):
+                if not orchestration:
+                    raise TimelineError(
+                        "orchestration is unavailable",
+                        "no_orchestration", 503)
+                run_id = unquote(parts[2])
+                snapshot = orchestration.snapshot(
+                    run_id, include_diff=False)
+                if callable(run_secrets):
+                    extra_secrets = list(run_secrets(run_id) or [])
+                payload = {"ok": True,
+                           "timeline": adapt_run_timeline(snapshot)}
+            else:
+                raise TimelineError("not found", "not_found", 404)
+        elif method == "POST":
+            if path == "/timeline/sessions/import":
+                payload = {
+                    "ok": True,
+                    "timeline": import_jsonl(store, gateway, body or {}),
+                }
+            elif (len(parts) == 3 and parts[0] == "timeline" and
+                  parts[1] == "broker" and
+                  parts[2] in ("outbound", "delivered", "reply",
+                               "failed", "inbound")):
+                body = body if isinstance(body, dict) else {}
+                session_id = str(body.get("sessionId") or "")
+                receipt = (body.get("receipt")
+                           if isinstance(body.get("receipt"), dict)
+                           else body)
+                result = gateway.handle(parts[2], session_id, receipt)
+                if not result.get("ok"):
+                    errors = result.get("errors") or [
+                        result.get("reason") or "broker failed"]
+                    raise TimelineError(
+                        "; ".join(str(item) for item in errors),
+                        "broker_rejected", 422)
+                payload = {"ok": True, "result": result}
+            else:
+                raise TimelineError("not found", "not_found", 404)
+        else:
+            raise TimelineError(
+                "method not allowed", "method_not_allowed", 405)
+    except TimelineError as exc:
+        handler.send_json(redact(
+            {"error": str(exc), "code": exc.code},
+            all_secrets + extra_secrets), exc.status)
+        return
+    except Exception as exc:
+        status = int(getattr(exc, "status", 0) or 0)
+        code = str(getattr(exc, "code", "") or "")
+        if status and code:
+            handler.send_json(redact(
+                {"error": str(exc), "code": code},
+                all_secrets + extra_secrets), status)
+            return
+        handler.send_json(redact(
+            {"error": "timeline operation failed",
+             "code": "timeline_failed"},
+            all_secrets + extra_secrets), 500)
+        return
+    handler.send_json(redact(payload, all_secrets + extra_secrets))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.82.0 · 更新：2026-12-18
+> 版本：1.83.0 · 更新：2026-12-18
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,15 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.83.0 验收证据（2026-12-18）
+
+- **主会话运行时（P0）**：新增 `agent_chat_host.py`（独立 owner 持有 Agent 进程，归一化事件写入 0600 `events.jsonl`，loopback Bearer token 控制面，bridge 重启后 warm reattach）+ `agent_chat.py`（`/agent-sessions*` 路由：Agent 检测、创建/列表/详情、增量事件、消息排队/立即/打断、审批响应、打断、停止、恢复、工作区 diff；浏览器会话鉴权与脱敏）；`bridge.py` 薄挂载（21492 行 ≤ 21564 预算），`timeline` HTTP 路由已抽至 `timeline.py` 控制行数。
+- **真实 Agent CLI 协议**：Claude Code 2.1.352 流式双工（`--input-format stream-json --output-format stream-json --permission-prompt-tool stdio`，`can_use_tool` 审批卡允许后继续、停止后 `--resume` 续聊）与 Codex CLI 0.179.0（`codex exec --json` + `resume <thread>` 两轮续聊）均通过临时工作区/临时 state 真实冒烟；审批/工具/恢复链路已用 fake CLI 纳入自动化测试。
+- **工作台主会话视图**（Codex worker 交付 + 主线程接线）：`web/src/components/mainsession/`（`MainSessionView`、`SessionThread`、`sessionUtils`、仅 tokens 的 `mainsession.css`）；Onboarding 创建面板（工作区/本机 Agent 就绪度/模型/Effort/权限模式/标题）、会话列表与状态、流式事件线程（用户/助手 Markdown、工具卡与可展开输入、配对工具结果、审批卡允许/始终允许/拒绝、回合完成、错误/退出）、Composer（Enter 发送、运行中排队或打断后发送、打断按钮）、停止二次确认、恢复会话、改动 diff 面板、390px 单列。空工作区默认进入主会话；已有 Run 保留旧运行视图，主导航「主会话」（`nav-main`）与「任务板 / Run…」可互相切换。
+- **独立复验**：`tests/test_agent_chat.py` 7 项（fake Claude/Codex、权限允许/拒绝、排队/打断、停止/恢复、0600/0700 文件权限、diff、真实 bridge 路由与 bridge 重启续聊）通过；`MainSessionView.test.tsx` 18 项 + `sessionUtils.test.ts` 7 项；`bash scripts/check-web.sh` 全绿（typecheck、**78 个测试文件 / 802 项 Vitest**、lint、format:check、build、mock E2E + **11 套真实 bridge E2E** 含新增主会话）；`python3 -m unittest discover -s tests` **822 项 OK（1 项按环境跳过）**（597.9s）；真实浏览器 `real-bridge-main-session.mjs`（空白工作台 Onboarding → 创建会话 → 发消息 → 审批允许 → 工具结果 → diff → 390px → 停止，零控制台错误）通过。
+- **发布门禁与部署**：`RELEASE GATE: PASS (1.83.0)` **3/3 轮**（S2–S4 822 项 OK 583.8s；S6 三轮 822 项 OK 568.7s / 586.2s / 568.6s + 45/45 浏览器自检页 53.1s / 55.5s / 53.8s；S7 无密钥样式字符串；S8 `/health` `ok=true version=1.83.0 bootId=b95072b0`；S9 通过）。安装副本同步到 `AgentOffice.app/Contents/Resources/app` 并重启（bridge pid 70437、serve pid 70440）；`/health` 返回 `ok=true version=1.83.0 bootId=4a46aca9`。真实只读走查：主导航四项（主会话/协作时间线/流程与自动化/生态中心）可见；点击主会话进入 Onboarding，工作区选择显示真实工作区，Claude Code 2.1.352 与 Codex CLI 0.179.0 均显示「可用」；时间线可打开（当前 Run 3 事件）；新建运行弹窗「修 Bug」模板正常；1440/1024/390 无横向溢出；真实 state 四文件 SHA-256 前后一致。走查出现 1 条既有 409 控制台错误（真实状态里已释放 Code Run `cr-0311434c27` 的 `worktree_missing`，由旧运行视图 Inspector 自动请求文件树触发，非本次改动，未写状态）。真实只读走查未创建主会话（避免改写真实 state）；主会话完整创建/对话/审批/diff 链路由真实浏览器 E2E 与真实 Claude/Codex 临时工作区冒烟覆盖。
+- **尚未完成（如实列出）**：P0-4 的工作台内一键安装/登录 Agent、主会话 Provider/API Key 配置面板仍需接现有 AI Setup/CLI 登录；主会话直接改动的检查点/回滚/提交按钮与权限审计面板、`allow_always` 持久化、主会话内创建任务/派 Worker UI 联动、多 Run 绑定、历史归档/搜索/分页、External Attach（MCP/CLI/手机）与 `bridge.py` 深度拆分属于后续；已有 Run 的工作区默认仍显示旧运行视图。
 
 ## 1.82.0 验收证据（2026-12-18）
 

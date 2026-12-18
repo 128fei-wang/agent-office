@@ -247,3 +247,21 @@ pre {
     scroll-behavior: auto !important;
   }
 }
+
+.ao-main-session-slot {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ao-main-session-fallback {
+  flex: 1 1 auto;
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  color: var(--ao-muted);
+  font-size: var(--ao-text-sm);
+}
