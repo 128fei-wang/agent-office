@@ -1,0 +1,50 @@
+# 主会话（Main Session）：在工作台内和主 Agent 完成全部工作
+
+> 版本：1.83.0（P0）· 相关：`docs/WORKBENCH_MAIN_SESSION_STRATEGY.md`、`docs/AGENT_SESSION_API.md`、`docs/ORCA_ANATOMY.md`
+
+## 1. 它是什么
+
+主会话把 Orca 的核心工作方式搬进 Agent Office：**用户面对一个持久的 Agent 对话；Agent 本身在工作区里读代码、改文件、跑测试、申请权限并汇报结果；任务/Worker/改动/审批都在同一个工作台里。**
+
+- 全新工作区（没有任何 Run）打开工作台时，默认进入「主会话」：选择工作区、本机 Agent（Claude Code / Codex CLI）、权限模式后即可创建会话并对话。
+- 已有 Run 的工作区仍默认显示旧运行/任务板；点击顶部主导航「主会话」进入；主会话里「任务板 / Run…」可切回旧视图。旧视图与原有收件箱/验收/时间线/生态中心全部保留。
+- 每次用户消息是一次原生对话 turn：Agent 进程常驻（Claude 通过 `stream-json` 双向流；Codex 用每轮 `exec --json` + `resume` 续接同一 thread），不是每句重新拼一大段 prompt。
+- 会话与 Agent 进程由独立 owner 进程（`agent_chat_host.py`）持有，**bridge 重启后会话继续**（warm reattach）；Agent 自身 session id 持久化，进程退出后可点「恢复会话」用 `--resume` 续接。
+- 权限：`supervised`（每次操作前确认）、`auto-edits`（自动接受文件编辑，危险操作前确认，推荐）、`auto`。需要确认的操作在对话中以审批卡出现（允许 / 始终允许 / 拒绝），`supervised`/`auto-edits` 下的 `can_use_tool` 请求由 Claude 的 `--permission-prompt-tool stdio` 协议送回工作台。
+- 直接改动审阅：会话头部「查看改动」展示当前工作区未提交改动（`git status`/`git diff`，截断保护）；Worker 验收仍沿用独立 worktree + review/accept 门禁。
+- 全局反馈/状态：已有「待处理/待验收」行动中心、Needs You、时间线、全局 Toast 继续生效。
+
+## 2. 使用流程
+
+1. 打开工作台（首屏为旧运行视图时点顶部「主会话」）。
+2. 在创建面板选择工作区、Agent、权限（可选模型/Effort/标题），点「创建会话」。
+3. 在底部输入框描述任务（Enter 发送，Shift+Enter 换行）；运行中可继续输入排队，或勾选「打断当前回合后发送」。
+4. 需要审批时点击卡片上的「允许 / 始终允许 / 拒绝」；Agent 完成后在同一线程汇报，点「查看改动」审阅。
+5. 停止会话二次确认；进程异常退出时点「恢复会话」续接同一对话。
+
+## 3. 架构
+
+- **后端**：
+  - `agent_chat_host.py`：每会话一个 detached owner，持有 Agent 子进程 stdin/stdout，解析并归一化事件到 `<state>/agent-sessions/<id>/events.jsonl`（0600、带 seq、0600 目录），在 `127.0.0.1` 随机端口提供带 Bearer token 的控制面（`/status`、`/events`、`/send`、`/permission`、`/interrupt`、`/stop`、`/resume`），`owner.json` 0600 供 bridge 发现。
+  - `agent_chat.py`：会话存储（`session.json` 0600）、Agent 检测（复用 `local_agents.detect`）、owner 启动/重连/resume/停止、事件增量/落盘回退、工作区 diff、HTTP 路由 `/agent-sessions*`（浏览器会话鉴权 + 脱敏）。`bridge.py` 仅薄挂载（`handle_http`），`timeline` 路由已抽到 `timeline.py` 以控制行数预算。
+  - **Claude 适配**：`claude -p --input-format stream-json --output-format stream-json --verbose --permission-mode <manual|acceptEdits|auto> --permission-prompt-tool stdio --append-system-prompt <AO 指南> [--model] [--effort] [--resume <id>]`；stdin 写入用户消息/审批响应/打断；stdout 过滤 `thinking_tokens` 等噪声，归一化为 `user_message/assistant_text/tool_use/tool_result/permission_request/permission_resolved/turn_complete/error/exited/status`。
+  - **Codex 适配**：每轮 `codex exec --json --sandbox workspace-write -c sandbox_workspace_write.network_access=true [--model/-c effort] [resume <thread>] -`（prompt 走 stdin），解析 `thread.started` / `item.completed` / `turn.completed`；已用真实 Codex 0.179.0 两轮对话验证。
+- **前端**：`web/src/components/mainsession/`（`MainSessionView`、`SessionThread`、`sessionUtils`、`mainsession.css`，仅 tokens 变量）由 `App.tsx` 懒加载：`mainSessionMode` 为真时替代旧工作区内容，保留 Header/Nav/StatusBar；`WorkspaceNav` 第一项为「主会话」（`nav-main`）。
+- **API 契约**：见 `docs/AGENT_SESSION_API.md`。
+
+## 4. 验证证据（1.83.0）
+
+- `tests/test_agent_chat.py`（7 项）：Agent 检测/校验/缺失引导、Claude fake CLI 多轮事件/文件权限/diff、审批允许/拒绝/非法请求、运行中排队与打断、停止/恢复保留历史、Codex fake CLI 回合与 resume、真实 bridge HTTP 路由 + 409/401 + **bridge 重启后 owner 存活续聊**。
+- `web/tests/e2e/real-bridge-main-session.mjs`：临时 state/端口/仓库 + fake Claude CLI，真实浏览器从无 Run 的空工作台进入主会话 Onboarding → 创建会话 → 发送消息 → 审批卡允许 → 工具结果 → 改动 diff 面板 → 390px 无溢出 → 停止会话；401/201 等真实 bridge 请求与零控制台错误断言。
+- 真实 CLI 手工冒烟（临时工作区/临时 state，不碰真实 `~/.agent-office`）：真实 Claude Code 2.1.352 主会话（supervised 审批写入文件 + 停止/恢复续聊）与真实 Codex CLI 0.179.0 两轮对话通过。
+- 前端测试：`MainSessionView.test.tsx` 18 项 + `sessionUtils.test.ts` 7 项；全量 Vitest 78 文件/802 项。
+
+## 5. 当前边界（如实）
+
+- Onboarding 目前提供工作区/Agent 检测、不可用原因、刷新检测与中文引导；**工作台内一键安装/登录 Agent、Provider/API Key 配置尚未接入主会话**——用户仍需本机已安装并登录 Claude Code 或 Codex CLI（沿用现有 AI Setup/CLI 登录）。这是 P0-4 的剩余部分。
+- 主会话直接改动目前只展示未提交 diff，**检查点/回滚/提交按钮与权限审计面板**尚未实现（可用 git 命令/Workbench 处理）。
+- `allow_always` 目前与 `allow` 等效（仅在本次请求放行，不写入 Agent 设置文件）。
+- 主会话尚未支持内置创建任务/派 Worker 的 UI 联动（使用旧任务板/「新建运行」或通过 Agent 调用本地接口）；一个主会话多 Run 绑定、历史会话归档/搜索、External Attach（MCP/CLI/手机）属于 P1。
+- 事件接口单页最多返回 1000 条（`hasMore` 标记）；完整历史分页/清理（接入 `retention.py`）与旧事件展开为后续工作。
+- 已有 Run 的工作区打开时仍默认旧运行视图（兼容既有 E2E 与旧工作流）；可在主导航一键切到主会话。
+- 真实浏览器自动化以 fake Claude CLI 跑通确定性链路；真实 Claude/Codex 为手工冒烟（未纳入默认 CI，避免消耗模型额度）。

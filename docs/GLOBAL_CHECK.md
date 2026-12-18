@@ -245,3 +245,11 @@ bash scripts/deep-check.sh
 - 三轮发布门禁：`RELEASE GATE: PASS (1.82.0)` **3/3 轮**；S1 仓库/语法/必需文件/行数预算通过；S2–S4 全量 Python 测试 **815 项 OK（1 项按环境跳过）**（568.4s）；S2 隔离 bridge 与 S5 安装副本基本流程通过（各 3/3 浏览器页）；S6 三轮每轮 Python **815 项 OK（1 项按环境跳过）**（555.6s / 558.7s / 558.5s）+ **45/45 浏览器自检页**（51.9s / 51.8s / 54.4s）；S7 无密钥样式字符串；S8 `/health` `ok=true`、`version=1.82.0`（bootId `3efa4153`）；S9 交付验收通过。
 - 部署与只读真实页面验证（1.82.0）：同步安装副本（VERSION 1.82.0）并重启服务（bridge pid 58774、serve pid 58777）；`/health` 返回 `ok=true version=1.82.0 bootId=bc491727`；真实只读走查主导航四项（运行 / 协作时间线 / 流程与自动化 / 生态中心）、协作时间线 16 事件、工作流/生态面板、新建运行弹窗「修 Bug」模板填充与默认工作区均正常；1440/1024/390 无横向溢出；真实 state 四文件 SHA-256 前后一致；仅有 1 条既有 409 控制台错误（陈旧失败 Code Run `cr-96c954271b` 的 `worktree_missing`，Inspector 自动读文件树触发，非本次改动）。真实状态无待验收项，验收弹窗未在只读走查触发，由单测与真实 accept API 覆盖。
 - 1.82.0 尚未完成：第二轮 U7–U10/U12–U14（时间线 2.0、自动化/工作流闭环、MCP 进程生命周期/本地插件安装、通知覆盖/可访问性/i18n/性能预算、`bridge.py` 拆分第一批、Smoke/Full 门禁脚本）；`retention.py` 在 bridge 中的自动定时接线（待拆分腾出行预算后接入，片段见 `docs/RETENTION.md`）；run 内消息级深度压缩；远端 push 未执行；1.81.0 未完成项中的 S6-4、插件市场、S5-3 等平台项继续冻结。
+
+最近一次本机结果（2026-12-18，1.83.0）：__GATE_LINE__
+- 新增（1.83.0）：**工作台主会话 P0** — `agent_chat_host.py` 独立 owner + `agent_chat.py` `/agent-sessions*` API；Claude Code `stream-json` 双工与审批 host 协议、Codex `exec --json` + `resume` 适配；`MainSessionView`（Onboarding/会话列表/事件流/审批卡/Composer 排队与打断/停止恢复/diff/390px）接入工作台主导航「主会话」（`nav-main`），空工作区默认进入主会话，已有 Run 保留旧视图；`bridge.py` 行数 21492 ≤ 21564（timeline HTTP 路由抽到 `timeline.py`）；`docs/MAIN_SESSION.md`、`docs/AGENT_SESSION_API.md`、`docs/WORKBENCH_MAIN_SESSION_STRATEGY.md`；新增 `tests/test_agent_chat.py`、`web/tests/e2e/real-bridge-main-session.mjs`。
+- 前端独立检查 `bash scripts/check-web.sh` 全绿（typecheck、**78 个测试文件 / 802 项 Vitest**、lint、format:check、build、mock E2E + **11 套真实 bridge E2E** 含新增主会话）。
+- Python 全量：`python3 -m unittest discover -s tests` **822 项 OK（1 项按环境跳过）**（597.9s；首轮全量一次 `test_orchctl_runtime_options_setup_and_keep_open_contract` 瞬态失败，单测独立 3/3 通过后全量复跑通过）。
+- 三轮发布门禁：__GATE_DETAIL__
+- 部署与只读真实页面验证（1.83.0）：__DEPLOY__
+- 1.83.0 尚未完成：工作台内 Agent 一键安装/登录与主会话 Provider/Key 配置；主会话直接改动检查点/回滚/提交与权限审计；`allow_always` 持久化；主会话内建任务/派 Worker UI；多 Run 绑定、历史分页/归档（接 retention）、External Attach（MCP/CLI/手机）；`bridge.py` 深度拆分；平台型冻结项与远端 push。
