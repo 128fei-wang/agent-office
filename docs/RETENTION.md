@@ -20,7 +20,7 @@
 
 ## 接线说明（主线程 / 后续）
 
-`retention.py` 本轮只作为独立模块交付并带 12 项临时目录单测；`bridge.py` 当前刚好顶在 `scripts/check-lines.sh` 的 21564 行预算上，因此 **尚未在 bridge 启动时自动接入**。后续从 `bridge.py` 抽出模块、腾出行预算后，建议在启动流程末尾增加后台定时器：
+`retention.py` 及调度封装 `retention_service.py` 已交付并带临时目录单测；`bridge.py` 在抽出 timeline HTTP 路由后腾出行预算，启动时会自动启动后台调度线程（默认初始延迟 300s、每 21600s 一次，默认启用，可用 `AO_RETENTION_ENABLED=0` 关闭；默认策略 keepRuns=80 对当前真实 state 不会产生归档）。同时提供浏览器会话鉴权接口：`GET /data/retention` 查看配置/存储体积/上次报告，`POST /data/retention/run` `{dryRun?: true}` 预览或 `{confirm: true}` 执行归档/轮转（在 `ORCHESTRATION.lock` 内执行并在 `changed` 时重新加载状态）。早期接线说明保留如下：
 
 ```python
 import retention

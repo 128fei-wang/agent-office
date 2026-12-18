@@ -43,7 +43,7 @@
 
 - Onboarding 与主会话头部已有「设置」面板（`MainSessionSetupPanel`）：检测 Agent 就绪度、列出 Provider、保存并测试 API Key/Base URL/模型、测试连接；保存的 Provider 按 Agent 记住并随新建会话传入 `providerId`（Claude/Codex 通过子进程环境变量使用，不写入会话记录）。**工作台内一键安装/登录 Agent CLI（OAuth）仍未实现**——用户仍需本机已安装并登录 Claude Code/Codex CLI，或为对应 Provider 配置 API Key。
 - 主会话改动收口已接入 `MainSessionChangesPanel`（头部「提交 / 回滚」）：查看当前 diff/文件/补丁、提交（拒绝疑似密钥文件）、按回合检查点列表与两步确认回滚。权限审计面板尚未做（审批记录仍可在事件流查看）。
-- `allow_always` 目前与 `allow` 等效（仅在本次请求放行，不写入 Agent 设置文件）。
+- `allow_always` 为会话级自动批准：同一会话内后续相同工具的权限请求自动放行（`permission_resolved` 带 `auto: true`）；不写入 Agent 设置文件，owner 重启/恢复后规则重置。
 - 主会话尚未支持内置创建任务/派 Worker 的 UI 联动（使用旧任务板/「新建运行」或通过 Agent 调用本地接口）；一个主会话多 Run 绑定、历史会话归档/搜索、External Attach（MCP/CLI/手机）属于 P1。
 - 事件接口单页最多返回 1000 条（`hasMore` 标记）；完整历史分页/清理（接入 `retention.py`）与旧事件展开为后续工作。
 - 已有 Run 的工作区打开时仍默认旧运行视图（兼容既有 E2E 与旧工作流）；可在主导航一键切到主会话。
