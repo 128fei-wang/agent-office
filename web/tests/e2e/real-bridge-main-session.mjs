@@ -245,6 +245,16 @@ async function main() {
     }
     await page.screenshot({ path: path.join(artifactsDir, 'main-session-onboarding-1440.png') });
 
+    globalThis.console.log('设置面板：检测 Agent 与 Provider 列表');
+    await page.getByTestId('main-session-onboarding-setup').click();
+    const setupModal = page.getByTestId('main-session-setup-modal');
+    await setupModal.waitFor({ state: 'visible', timeout: 10_000 });
+    await waitForText(setupModal, 'Claude Code', 10_000);
+    await waitForText(setupModal, 'Claude', 10_000);
+    await page.screenshot({ path: path.join(artifactsDir, 'main-session-setup-1440.png') });
+    await page.getByTestId('setup-close').click();
+    await setupModal.waitFor({ state: 'hidden', timeout: 5000 });
+
     globalThis.console.log('创建主会话并发送第一轮消息');
     await page.getByTestId('main-session-create').click();
     const view = page.getByTestId('main-session-view');
@@ -278,6 +288,27 @@ async function main() {
       `diff 缺少 approved.txt：${diffText.slice(0, 300)}`
     );
     await page.screenshot({ path: path.join(artifactsDir, 'main-session-diff-1440.png') });
+    await page.getByTestId('main-session-diff-toggle').click();
+
+    globalThis.console.log('改动收口面板：检查点列表与提交');
+    await page.getByTestId('main-session-changes-open').click();
+    const changesModal = page.getByTestId('main-session-changes-modal');
+    await changesModal.waitFor({ state: 'visible', timeout: 10_000 });
+    await waitForText(changesModal, 'notes.txt', 10_000);
+    await page.getByTestId('changes-commit-message').fill('test: e2e main session commit');
+    await page.getByTestId('changes-commit-submit').click();
+    const commitSuccess = page.getByTestId('changes-commit-success');
+    await commitSuccess.waitFor({ state: 'visible', timeout: 15_000 });
+    const commitText = await commitSuccess.innerText();
+    assert.ok(
+      commitText.includes('e2e main session commit'),
+      `提交成功提示缺少说明：${commitText.slice(0, 200)}`
+    );
+    const checkpointsSection = await page.getByTestId('changes-checkpoints-section').innerText();
+    assert.ok(checkpointsSection.length > 0, '检查点区域为空');
+    await page.screenshot({ path: path.join(artifactsDir, 'main-session-changes-1440.png') });
+    await page.getByTestId('changes-close').click();
+    await changesModal.waitFor({ state: 'hidden', timeout: 5000 });
 
     globalThis.console.log('390px 布局无横向溢出');
     await page.setViewportSize({ width: 390, height: 844 });
@@ -328,6 +359,7 @@ async function main() {
     globalThis.console.log('真实 bridge 主会话 E2E 通过：');
     globalThis.console.log('  - 全新工作台默认进入主会话 Onboarding（工作区/Agent/权限/创建）');
     globalThis.console.log('  - 对话流、工具调用、审批卡允许/拒绝通路、改动 diff 面板');
+    globalThis.console.log('  - 设置面板（Agent 检测 + Provider 列表）、检查点列表与真实提交');
     globalThis.console.log('  - 会话停止、真实 bridge API、390px 无溢出、零控制台错误');
     globalThis.console.log(`截图目录：${artifactsDir}`);
   } catch (error) {
