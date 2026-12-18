@@ -171,6 +171,10 @@ try:
 except Exception:  # Main-session agent chat is optional on older installs
     agent_chat = None
 try:
+    import retention_service
+except Exception:  # Scheduled retention is optional on older installs
+    retention_service = None
+try:
     import session_host as session_host_module
 except Exception:  # Standalone process host is optional on older installations
     session_host_module = None
@@ -496,6 +500,16 @@ if agent_chat:
         AGENT_CHAT = True
     except Exception as exc:
         print("Agent chat disabled: " + str(exc)[:200], file=sys.stderr)
+RETENTION_SERVICE = None
+if retention_service:
+    try:
+        retention_service.configure(
+            STATE_DIR, orchestration_getter=lambda: ORCHESTRATION,
+            path_env=local_agents.path_env)
+        RETENTION_SERVICE = retention_service
+    except Exception as exc:
+        print("Retention service disabled: " + str(exc)[:200],
+              file=sys.stderr)
 HOSTS = None
 if remote_hosts_module:
     try:
@@ -18352,6 +18366,9 @@ class Handler(BaseHTTPRequestHandler):
         if AGENT_CHAT and (path == "/agent-sessions" or path.startswith("/agent-sessions/")):
             agent_chat.handle_http(self, "GET", path, qs=qs)
             return
+        if RETENTION_SERVICE and (path == "/data/retention" or path.startswith("/data/retention/")):
+            RETENTION_SERVICE.handle_http(self, "GET", path)
+            return
         if (path.startswith(("/remote/", "/hosts", "/projects/"))):
             self.handle_remote_get(path, qs)
             return
@@ -19745,6 +19762,9 @@ class Handler(BaseHTTPRequestHandler):
         if AGENT_CHAT and (path == "/agent-sessions" or path.startswith("/agent-sessions/")):
             agent_chat.handle_http(self, "POST", path)
             return
+        if RETENTION_SERVICE and (path == "/data/retention" or path.startswith("/data/retention/")):
+            RETENTION_SERVICE.handle_http(self, "POST", path)
+            return
         if path.startswith("/workflows/webhook/"):
             self.handle_workflow_webhook_request(path)
             return
@@ -20609,6 +20629,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if path.startswith("/timeline/"):
+            try:
+                body = self.read_json()
+            except Exception:
+                self.send_json({"error": "invalid request body", "code": "bad_request"}, 400)
+                return
+            self.handle_timeline("PATCH", path, body=body)
+            return
         if path == "/automations" or path.startswith("/automations/"):
             if not self.browser:
                 self.send_json({
@@ -20817,6 +20845,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/extensions" or path.startswith("/extensions/"):
             self.handle_extensions("DELETE", path)
+            return
+        if path.startswith("/timeline/"):
+            self.handle_timeline("DELETE", path)
             return
         if not self._require_browser_write():
             return
@@ -21428,6 +21459,12 @@ def main():
     except Exception as exc:
         print("coordinator recovery failed: " + str(exc)[:300], file=sys.stderr)
     threading.Thread(target=_orchestration_loop, daemon=True).start()
+    if RETENTION_SERVICE:
+        try:
+            RETENTION_SERVICE.start_background()
+        except Exception as exc:
+            print("Retention scheduler failed: " + str(exc)[:200],
+                  file=sys.stderr)
     if PR_WATCHES:
         try:
             PR_WATCHES.start_autopoll()

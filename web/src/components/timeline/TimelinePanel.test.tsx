@@ -1,8 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TimelineData, TimelineSessionSummary } from '../../api/types';
-import { DEMO_TIMELINE } from './timelineUtils';
-import { TimelinePanel } from './TimelinePanel';
+import {
+  DEMO_TIMELINE,
+  type TimelineExportFormat,
+  type TimelineReceiptResponse
+} from './timelineUtils';
+import { TimelinePanel, type TimelinePanelProps } from './TimelinePanel';
 
 const apiMocks = vi.hoisted(() => ({
   listTimelineSessions: vi.fn(),
@@ -130,14 +134,160 @@ const storedTimeline: TimelineData = {
   summary: { messageCount: 2, waitingCount: 0, repliedCount: 0, failedCount: 0, totalSec: 0 }
 };
 
-function renderPanel(onClose = vi.fn(), runId = 'run-1') {
+const waitingReceiptNode = {
+  id: 'm1',
+  ts: 3000,
+  time: '14:20',
+  type: 'outbound',
+  agent: 'you',
+  target: 'codex',
+  title: '发给 Codex',
+  body: '需要确认',
+  status: 'waiting'
+};
+
+const receiptTimeline: TimelineData = {
+  session: storedSession,
+  nodes: [storedTimeline.nodes[0], waitingReceiptNode],
+  edges: [],
+  summary: { messageCount: 2, waitingCount: 1, repliedCount: 0, failedCount: 0, totalSec: 0 }
+};
+
+const deliveredReceiptTimeline: TimelineData = {
+  session: storedSession,
+  nodes: [storedTimeline.nodes[0], { ...waitingReceiptNode, status: 'delivered' }],
+  edges: [{ id: 'edge-del-m1', from: 'm1', kind: 'delivered', target: 'codex' }],
+  summary: { messageCount: 2, waitingCount: 0, repliedCount: 0, failedCount: 0, totalSec: 0 }
+};
+
+const repliedReceiptTimeline: TimelineData = {
+  session: storedSession,
+  nodes: [
+    storedTimeline.nodes[0],
+    {
+      ...waitingReceiptNode,
+      status: 'replied',
+      durationSec: 60,
+      durationText: '1 分钟',
+      duration: '1 分钟'
+    },
+    {
+      id: 'reply-m1',
+      ts: 63000,
+      time: '14:21',
+      type: 'reply',
+      agent: 'codex',
+      target: 'you',
+      parentId: 'm1',
+      title: 'Codex 回复',
+      body: '已确认',
+      status: 'replied'
+    }
+  ],
+  edges: [
+    {
+      id: 'edge-reply-m1',
+      from: 'm1',
+      to: 'reply-m1',
+      kind: 'replied',
+      label: '1 分钟',
+      target: 'codex'
+    }
+  ],
+  summary: { messageCount: 3, waitingCount: 0, repliedCount: 1, failedCount: 0, totalSec: 60 }
+};
+
+function renderPanel(
+  onClose = vi.fn(),
+  runId = 'run-1',
+  overrides: Partial<TimelinePanelProps> = {}
+) {
   return {
-    ...render(<TimelinePanel open onClose={onClose} runId={runId} />),
+    ...render(<TimelinePanel open onClose={onClose} runId={runId} {...overrides} />),
     onClose
   };
 }
 
+function setDocumentVisibility(state: 'visible' | 'hidden'): void {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: state
+  });
+  Object.defineProperty(document, 'hidden', {
+    configurable: true,
+    value: state === 'hidden'
+  });
+}
+
+async function flushPromises(turns = 8): Promise<void> {
+  for (let index = 0; index < turns; index += 1) {
+    await Promise.resolve();
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const ORIGINAL_CREATE_OBJECT_URL = URL.createObjectURL;
+const ORIGINAL_REVOKE_OBJECT_URL = URL.revokeObjectURL;
+
+function restoreUrlMethod(name: 'createObjectURL' | 'revokeObjectURL', original: unknown): void {
+  if (typeof original === 'function') {
+    Object.defineProperty(URL, name, {
+      configurable: true,
+      writable: true,
+      value: original
+    });
+  } else {
+    delete (URL as unknown as Record<string, unknown>)[name];
+  }
+}
+
+function stubDownloadApis() {
+  const blobs: Array<{ parts: BlobPart[]; options?: BlobPropertyBag }> = [];
+  class FakeBlob {
+    parts: BlobPart[];
+    options?: BlobPropertyBag;
+
+    constructor(parts: BlobPart[], options?: BlobPropertyBag) {
+      this.parts = parts;
+      this.options = options;
+    }
+  }
+  vi.stubGlobal('Blob', FakeBlob);
+  const createObjectURL = vi.fn((blob: Blob) => {
+    blobs.push(blob as unknown as { parts: BlobPart[]; options?: BlobPropertyBag });
+    return 'blob:timeline-export';
+  });
+  const revokeObjectURL = vi.fn();
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    writable: true,
+    value: createObjectURL
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    writable: true,
+    value: revokeObjectURL
+  });
+  const downloads: Array<{ download: string; href: string }> = [];
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+    this: HTMLAnchorElement
+  ) {
+    downloads.push({ download: this.download, href: this.href });
+  });
+  return { blobs, createObjectURL, revokeObjectURL, downloads };
+}
+
 beforeEach(() => {
+  setDocumentVisibility('visible');
   apiMocks.listTimelineSessions.mockResolvedValue({ sessions: [storedSession] });
   apiMocks.getRunTimeline.mockResolvedValue({ ok: true, timeline: runTimeline });
   apiMocks.getTimelineSession.mockResolvedValue({ ok: true, timeline: storedTimeline });
@@ -146,7 +296,13 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
+  restoreUrlMethod('createObjectURL', ORIGINAL_CREATE_OBJECT_URL);
+  restoreUrlMethod('revokeObjectURL', ORIGINAL_REVOKE_OBJECT_URL);
+  setDocumentVisibility('visible');
   document.body.innerHTML = '';
   document.body.style.overflow = '';
   document.body.style.paddingRight = '';
@@ -370,5 +526,466 @@ describe('TimelinePanel', () => {
     expect(screen.getByTestId('timeline-source-sess-claude-001').getAttribute('aria-pressed')).toBe(
       'true'
     );
+  });
+
+  it('polls the current run, updates only on version changes and preserves view state', async () => {
+    vi.useFakeTimers();
+    const sameVersionTimeline: TimelineData = {
+      ...runTimeline,
+      nodes: runTimeline.nodes.map((node) =>
+        node.id === 'dispatch:d2' ? { ...node, body: '不应覆盖现有内容' } : node
+      )
+    };
+    const changedTimeline: TimelineData = {
+      ...runTimeline,
+      nodes: [
+        ...runTimeline.nodes.map((node) =>
+          node.id === 'dispatch:d2' ? { ...node, body: '限流检查完成' } : node
+        ),
+        {
+          id: 'dispatch:d3',
+          ts: 14000,
+          time: '14:18',
+          type: 'outbound',
+          agent: 'you',
+          target: 'claude',
+          title: '发给 Claude',
+          body: '限流复测',
+          status: 'failed',
+          failReason: '再次失败'
+        }
+      ],
+      edges: [
+        ...runTimeline.edges,
+        { id: 'edge-fail-d3', from: 'dispatch:d3', kind: 'failed', target: 'claude' }
+      ],
+      summary: {
+        messageCount: 5,
+        waitingCount: 0,
+        repliedCount: 1,
+        failedCount: 2,
+        totalSec: 600
+      }
+    };
+    apiMocks.getRunTimeline
+      .mockResolvedValueOnce({
+        ok: true,
+        timeline: runTimeline,
+        fingerprint: 'fp-1',
+        updatedAt: 1000
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        timeline: sameVersionTimeline,
+        fingerprint: 'fp-1',
+        updatedAt: 1000
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        timeline: changedTimeline,
+        fingerprint: 'fp-2',
+        updatedAt: 14000
+      });
+
+    renderPanel();
+    await act(async () => {
+      await flushPromises(12);
+    });
+    expect(screen.getByTestId('timeline-node-dispatch:d1')).toBeTruthy();
+    expect(screen.getByTestId('timeline-auto-refresh')).toHaveAttribute('aria-checked', 'true');
+    expect(apiMocks.getRunTimeline).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('timeline-filter-failed'));
+    fireEvent.change(screen.getByTestId('timeline-search'), { target: { value: '限流' } });
+    fireEvent.click(screen.getByTestId('timeline-agent-you'));
+    const card = screen
+      .getByTestId('timeline-node-dispatch:d2')
+      .querySelector<HTMLElement>('.ao-tl-card');
+    expect(card).toBeTruthy();
+    fireEvent.click(card as HTMLElement);
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(screen.getByTestId('timeline-inspector').textContent).toContain('检查限流');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+      await flushPromises();
+    });
+    expect(apiMocks.getRunTimeline).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('timeline-refresh-status').textContent).toContain('已是最新');
+    expect(screen.getByTestId('timeline-inspector').textContent).toContain('检查限流');
+    expect(screen.getByTestId('timeline-inspector').textContent).not.toContain('不应覆盖');
+    expect((screen.getByTestId('timeline-search') as HTMLInputElement).value).toBe('限流');
+    expect(screen.getByTestId('timeline-filter-failed')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('timeline-agent-you')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('timeline-node-dispatch:d2').className).toContain('is-selected');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+      await flushPromises();
+    });
+    expect(apiMocks.getRunTimeline).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId('timeline-refresh-status').textContent).toContain('已更新');
+    expect(screen.getByTestId('timeline-node-dispatch:d3')).toBeTruthy();
+    expect(screen.getByTestId('timeline-inspector').textContent).toContain('限流检查完成');
+    expect((screen.getByTestId('timeline-search') as HTMLInputElement).value).toBe('限流');
+    expect(screen.getByTestId('timeline-filter-failed')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('timeline-agent-you')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('timeline-node-dispatch:d2').className).toContain('is-selected');
+  });
+
+  it('pauses auto refresh when toggled off or hidden and stops polling on unmount', async () => {
+    vi.useFakeTimers();
+    apiMocks.getRunTimeline.mockResolvedValue({
+      ok: true,
+      timeline: runTimeline,
+      fingerprint: 'fp-1',
+      updatedAt: 1000
+    });
+    const { unmount } = renderPanel();
+    await act(async () => {
+      await flushPromises(12);
+    });
+    expect(apiMocks.getRunTimeline).toHaveBeenCalledTimes(1);
+
+    const toggle = screen.getByTestId('timeline-auto-refresh');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByTestId('timeline-refresh-status').textContent).toContain('自动刷新已关闭');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+      await flushPromises();
+    });
+    expect(apiMocks.getRunTimeline).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(toggle);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+      await flushPromises();
+    });
+    expect(apiMocks.getRunTimeline).toHaveBeenCalledTimes(2);
+
+    setDocumentVisibility('hidden');
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(screen.getByTestId('timeline-refresh-status').textContent).toContain('已暂停');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+      await flushPromises();
+    });
+    expect(apiMocks.getRunTimeline).toHaveBeenCalledTimes(2);
+
+    setDocumentVisibility('visible');
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await act(async () => {
+      await flushPromises(12);
+    });
+    expect(apiMocks.getRunTimeline).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+      await flushPromises();
+    });
+    expect(apiMocks.getRunTimeline).toHaveBeenCalledTimes(4);
+
+    unmount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+      await flushPromises();
+    });
+    expect(apiMocks.getRunTimeline).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps existing data when auto refresh fails and recovers on retry', async () => {
+    vi.useFakeTimers();
+    apiMocks.getRunTimeline
+      .mockResolvedValueOnce({
+        ok: true,
+        timeline: runTimeline,
+        fingerprint: 'fp-1',
+        updatedAt: 1000
+      })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        ok: true,
+        timeline: runTimeline,
+        fingerprint: 'fp-1',
+        updatedAt: 1000
+      });
+    renderPanel();
+    await act(async () => {
+      await flushPromises(12);
+    });
+    expect(screen.getByTestId('timeline-node-dispatch:d1')).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+      await flushPromises();
+    });
+    expect(screen.getByTestId('timeline-refresh-status').textContent).toContain(
+      '自动刷新失败，将重试'
+    );
+    expect(screen.getByTestId('timeline-refresh-status').textContent).toContain('offline');
+    expect(screen.queryByTestId('timeline-error')).toBeNull();
+    expect(screen.getByTestId('timeline-node-dispatch:d1')).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+      await flushPromises();
+    });
+    expect(screen.getByTestId('timeline-refresh-status').textContent).toContain('已是最新');
+    expect(screen.getByTestId('timeline-node-dispatch:d1')).toBeTruthy();
+  });
+
+  it('renames a stored session inline with validation, failure and retry states', async () => {
+    const pending = deferred<TimelineSessionSummary>();
+    const onRenameSession = vi
+      .fn()
+      .mockImplementationOnce(() => pending.promise)
+      .mockResolvedValueOnce({ ...storedSession, title: '登录回跳' });
+    renderPanel(vi.fn(), '', { onRenameSession });
+    await waitFor(() => expect(screen.getByTestId('timeline-node-u1')).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId('timeline-rename-sess-claude-001'));
+    const input = screen.getByTestId('timeline-rename-input-sess-claude-001') as HTMLInputElement;
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: '   ' } });
+    fireEvent.click(screen.getByTestId('timeline-rename-save-sess-claude-001'));
+    expect(screen.getByTestId('timeline-session-error-sess-claude-001').textContent).toContain(
+      '不能为空'
+    );
+    expect(onRenameSession).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: '  登录回跳  ' } });
+    fireEvent.click(screen.getByTestId('timeline-rename-save-sess-claude-001'));
+    const saving = screen.getByTestId('timeline-rename-save-sess-claude-001');
+    expect(saving).toBeDisabled();
+    expect(saving).toHaveAttribute('aria-busy', 'true');
+    expect(saving.textContent).toContain('保存中');
+    await act(async () => {
+      pending.reject(new Error('disk busy'));
+      await flushPromises();
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('timeline-session-error-sess-claude-001').textContent).toContain(
+        '重命名失败'
+      )
+    );
+    expect(
+      (screen.getByTestId('timeline-rename-input-sess-claude-001') as HTMLInputElement).value
+    ).toBe('  登录回跳  ');
+
+    fireEvent.click(screen.getByTestId('timeline-rename-save-sess-claude-001'));
+    await waitFor(() =>
+      expect(screen.getByTestId('timeline-source-sess-claude-001').textContent).toContain(
+        '登录回跳'
+      )
+    );
+    expect(onRenameSession).toHaveBeenLastCalledWith('sess-claude-001', '登录回跳');
+    expect(document.querySelector('.ao-tl-hero-session')?.textContent).toBe('登录回跳');
+    expect(screen.getByTestId('timeline-notice').textContent).toContain('已重命名会话');
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByTestId('timeline-source-sess-claude-001'))
+    );
+  });
+
+  it('confirms session deletion with processing and retry states', async () => {
+    const pending = deferred<void>();
+    const onDeleteSession = vi
+      .fn()
+      .mockImplementationOnce(() => pending.promise)
+      .mockResolvedValueOnce(undefined);
+    renderPanel(vi.fn(), '', { onDeleteSession });
+    await waitFor(() => expect(screen.getByTestId('timeline-node-u1')).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId('timeline-delete-sess-claude-001'));
+    const confirm = screen.getByTestId(
+      'timeline-delete-confirm-sess-claude-001'
+    ) as HTMLButtonElement;
+    expect(document.activeElement).toBe(confirm);
+    fireEvent.click(confirm);
+    expect(confirm).toBeDisabled();
+    expect(confirm).toHaveAttribute('aria-busy', 'true');
+    expect(confirm.textContent).toContain('删除中');
+    await act(async () => {
+      pending.reject(new Error('storage busy'));
+      await flushPromises();
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('timeline-session-error-sess-claude-001').textContent).toContain(
+        '删除失败'
+      )
+    );
+    expect(screen.getByTestId('timeline-delete-confirm-sess-claude-001')).not.toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('timeline-delete-confirm-sess-claude-001'));
+    await waitFor(() => expect(screen.getByTestId('timeline-node-n1')).toBeTruthy());
+    expect(onDeleteSession).toHaveBeenCalledTimes(2);
+    expect(onDeleteSession).toHaveBeenLastCalledWith('sess-claude-001');
+    expect(screen.queryByTestId('timeline-source-sess-claude-001')).toBeNull();
+    expect(screen.getByTestId('timeline-notice').textContent).toContain('已删除会话');
+  });
+
+  it('exports the current run locally as a downloaded Blob', async () => {
+    const { blobs, createObjectURL, downloads } = stubDownloadApis();
+    renderPanel();
+    await waitFor(() => expect(screen.getByTestId('timeline-node-dispatch:d1')).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId('timeline-export'));
+    await waitFor(() =>
+      expect(screen.getByTestId('timeline-notice').textContent).toContain('已导出 Markdown')
+    );
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(downloads[0].download).toBe('修复登录回跳.md');
+    expect(downloads[0].href).toBe('blob:timeline-export');
+    expect(blobs[0].parts.join('')).toContain('# 协作时间线：修复登录回跳');
+    expect(blobs[0].options?.type).toContain('text/markdown');
+  });
+
+  it('exports a stored session with processing, failure and retry states', async () => {
+    const { blobs, downloads } = stubDownloadApis();
+    const first = deferred<{ format: TimelineExportFormat; content: string }>();
+    const second = deferred<{ format: TimelineExportFormat; content: string }>();
+    const onExportSession = vi
+      .fn()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    renderPanel(vi.fn(), '', { onExportSession });
+    await waitFor(() => expect(screen.getByTestId('timeline-node-u1')).toBeTruthy());
+
+    fireEvent.change(screen.getByTestId('timeline-export-format'), {
+      target: { value: 'json' }
+    });
+    fireEvent.click(screen.getByTestId('timeline-export'));
+    const exporting = screen.getByTestId('timeline-export');
+    expect(exporting).toBeDisabled();
+    expect(exporting).toHaveAttribute('aria-busy', 'true');
+    expect(exporting.textContent).toContain('导出中');
+    expect(screen.getByTestId('timeline-export-format')).toBeDisabled();
+    await act(async () => {
+      first.reject(new Error('export failed'));
+      await flushPromises();
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('timeline-error').textContent).toContain('导出失败')
+    );
+    expect(screen.getByTestId('timeline-node-u1')).toBeTruthy();
+    expect(screen.getByTestId('timeline-export')).not.toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('timeline-export'));
+    expect(screen.getByTestId('timeline-export').textContent).toContain('导出中');
+    await act(async () => {
+      second.resolve({ format: 'json', content: '{"session":{"id":"sess-claude-001"}}\n' });
+      await flushPromises();
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('timeline-notice').textContent).toContain('已导出 JSON')
+    );
+    expect(onExportSession).toHaveBeenCalledTimes(2);
+    expect(onExportSession).toHaveBeenLastCalledWith('sess-claude-001', 'json');
+    expect(downloads[0].download).toBe('login.jsonl.json');
+    expect(blobs[0].parts.join('')).toContain('"sess-claude-001"');
+    expect(blobs[0].options?.type).toContain('application/json');
+  });
+
+  it('records a delivered receipt with immediate processing and refreshes the timeline', async () => {
+    const pending = deferred<TimelineReceiptResponse>();
+    const onRecordReceipt = vi.fn(() => pending.promise);
+    apiMocks.getTimelineSession
+      .mockResolvedValueOnce({ ok: true, timeline: receiptTimeline })
+      .mockResolvedValueOnce({ ok: true, timeline: deliveredReceiptTimeline });
+    renderPanel(vi.fn(), '', { onRecordReceipt });
+    await waitFor(() => expect(screen.getByTestId('timeline-node-m1')).toBeTruthy());
+
+    const card = screen.getByTestId('timeline-node-m1').querySelector<HTMLElement>('.ao-tl-card');
+    fireEvent.click(card as HTMLElement);
+    await waitFor(() => expect(screen.getByTestId('timeline-receipt')).toBeTruthy());
+    expect(screen.getByTestId('timeline-receipt-delivered')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('timeline-receipt-delivered'));
+    const delivering = screen.getByTestId('timeline-receipt-delivered');
+    expect(delivering).toBeDisabled();
+    expect(delivering).toHaveAttribute('aria-busy', 'true');
+    expect(delivering.textContent).toContain('提交中');
+    await act(async () => {
+      pending.resolve({ ok: true, node: { ...waitingReceiptNode, status: 'delivered' } });
+      await flushPromises(12);
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('timeline-notice').textContent).toContain('已录入送达回执')
+    );
+    expect(onRecordReceipt).toHaveBeenCalledWith('sess-claude-001', 'delivered', {
+      messageId: 'm1'
+    });
+    expect(apiMocks.getTimelineSession).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId('timeline-receipt-delivered')).toBeNull();
+    expect(screen.getByTestId('timeline-receipt-reply')).toBeTruthy();
+    expect(screen.getByTestId('timeline-receipt-failed')).toBeTruthy();
+  });
+
+  it('validates and retries reply receipts without losing the draft', async () => {
+    const first = deferred<TimelineReceiptResponse>();
+    const second = deferred<TimelineReceiptResponse>();
+    const onRecordReceipt = vi
+      .fn()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    apiMocks.getTimelineSession
+      .mockResolvedValueOnce({ ok: true, timeline: receiptTimeline })
+      .mockResolvedValueOnce({ ok: true, timeline: repliedReceiptTimeline });
+    renderPanel(vi.fn(), '', { onRecordReceipt });
+    await waitFor(() => expect(screen.getByTestId('timeline-node-m1')).toBeTruthy());
+
+    const card = screen.getByTestId('timeline-node-m1').querySelector<HTMLElement>('.ao-tl-card');
+    fireEvent.click(card as HTMLElement);
+    await waitFor(() => expect(screen.getByTestId('timeline-receipt')).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId('timeline-receipt-failed'));
+    expect(screen.getByLabelText('失败原因')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('timeline-receipt-reply'));
+    expect(screen.getByLabelText('回复内容')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('timeline-receipt-submit'));
+    expect(screen.getByTestId('timeline-receipt-error').textContent).toContain('请输入回复内容');
+    expect(onRecordReceipt).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByTestId('timeline-receipt-text'), {
+      target: { value: '已确认' }
+    });
+    fireEvent.click(screen.getByTestId('timeline-receipt-submit'));
+    expect(screen.getByTestId('timeline-receipt-submit').textContent).toContain('提交中');
+    expect(screen.getByTestId('timeline-receipt-submit')).toBeDisabled();
+    await act(async () => {
+      first.reject(new Error('gateway 422'));
+      await flushPromises();
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('timeline-receipt-error').textContent).toContain('回执录入失败')
+    );
+    expect((screen.getByTestId('timeline-receipt-text') as HTMLTextAreaElement).value).toBe(
+      '已确认'
+    );
+    expect(onRecordReceipt).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('timeline-receipt-submit'));
+    await act(async () => {
+      second.resolve({
+        ok: true,
+        result: {
+          outbound: { ...waitingReceiptNode, status: 'replied' },
+          replyNode: repliedReceiptTimeline.nodes[2]
+        }
+      });
+      await flushPromises(12);
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('timeline-notice').textContent).toContain('已录入回复回执')
+    );
+    expect(onRecordReceipt).toHaveBeenLastCalledWith('sess-claude-001', 'reply', {
+      messageId: 'm1',
+      body: '已确认'
+    });
+    expect(screen.queryByTestId('timeline-receipt')).toBeNull();
   });
 });

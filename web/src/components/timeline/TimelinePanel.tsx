@@ -18,7 +18,16 @@ import type {
 } from '../../api/types';
 import { Modal } from '../modal/Modal';
 import {
+  deleteTimelineSession,
+  exportTimelineSession,
+  recordTimelineReceipt,
+  renameTimelineSession
+} from './timelineApi';
+import {
   agentMeta,
+  buildReceiptPayload,
+  buildTimelineExport,
+  canRecordReceipt,
   DEMO_TIMELINE,
   edgeKindClass,
   EMPTY_TIMELINE,
@@ -26,11 +35,20 @@ import {
   formatTotalDuration,
   nodeTypeGlyph,
   nodeTypeLabel,
+  receiptResultNode,
   ribbonDots,
   statusView,
   timelineAgentCounts,
+  timelineExportFilename,
+  timelineVersionOf,
   timelineTimeInfo,
+  validateSessionTitle,
   type AgentMeta,
+  type TimelineExportFormat,
+  type TimelineReceiptEvent,
+  type TimelineReceiptPayload,
+  type TimelineReceiptResponse,
+  type TimelineVersionedResponse,
   type TimelineFilter
 } from './timelineUtils';
 import './timeline.css';
@@ -39,10 +57,41 @@ export interface TimelinePanelProps {
   open: boolean;
   onClose: () => void;
   runId?: string;
+  onRenameSession?: (sessionId: string, title: string) => Promise<TimelineSessionSummary | void>;
+  onDeleteSession?: (sessionId: string) => Promise<void | { ok?: boolean; deleted?: string }>;
+  onExportSession?: (
+    sessionId: string,
+    format: TimelineExportFormat
+  ) => Promise<{ format?: TimelineExportFormat; content: string }>;
+  onRecordReceipt?: (
+    sessionId: string,
+    event: TimelineReceiptEvent,
+    payload: TimelineReceiptPayload
+  ) => Promise<TimelineReceiptResponse | void>;
 }
 
 type TimelineSource = '__run__' | '__demo__' | string;
 type InspectorMode = 'detail' | 'chat';
+type ReceiptComposer = '' | 'reply' | 'failed';
+
+interface SourceItem {
+  id: TimelineSource;
+  label: string;
+  subtitle: string;
+  icon: 'bolt' | 'spark' | 'file';
+  adapter?: string;
+  count?: number;
+}
+
+interface RefreshIndicator {
+  tone: 'idle' | 'ok' | 'busy' | 'error';
+  text: string;
+}
+
+interface SessionActionError {
+  id: string;
+  message: string;
+}
 
 interface DrawnEdge {
   id: string;
@@ -68,6 +117,7 @@ const FILTERS: Array<{ id: TimelineFilter; label: string }> = [
 ];
 
 const MAX_IMPORT_CHARS = 1_000_000;
+const AUTO_REFRESH_MS = 2000;
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
@@ -84,6 +134,38 @@ function readFileText(file: File): Promise<string> {
     reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
     reader.readAsText(file);
   });
+}
+
+function refreshClock(): string {
+  const now = new Date();
+  return [now.getHours(), now.getMinutes(), now.getSeconds()]
+    .map((value) => String(value).padStart(2, '0'))
+    .join(':');
+}
+
+function isDocumentHidden(): boolean {
+  return document.visibilityState === 'hidden' || document.hidden;
+}
+
+function downloadTextFile(filename: string, content: string, format: TimelineExportFormat): void {
+  if (typeof URL.createObjectURL !== 'function') {
+    throw new Error('当前浏览器不支持文件下载');
+  }
+  const mimeType =
+    format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8';
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => {
+    if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
+  }, 0);
 }
 
 function agentVars(meta: AgentMeta, extra: Record<string, string | number> = {}): CSSProperties {
@@ -210,6 +292,33 @@ function Icon({ name, size = 16 }: { name: string; size?: number }) {
       </svg>
     );
   }
+  if (name === 'download') {
+    return (
+      <svg {...common}>
+        <path d="M8 5.5v7.2" />
+        <path d="m5 10.6 3 3 3-3" />
+        <path d="M2.8 13.4h10.4" />
+      </svg>
+    );
+  }
+  if (name === 'edit') {
+    return (
+      <svg {...common}>
+        <path d="m3.2 10.8-.6 2.6 2.6-.6 7-7-2-2z" />
+        <path d="m9.2 4.8 2 2" />
+      </svg>
+    );
+  }
+  if (name === 'trash') {
+    return (
+      <svg {...common}>
+        <path d="M3.3 4.7h9.4" />
+        <path d="M6 4.7V3.2h4v1.5" />
+        <path d="m4.5 4.7.6 8.1h5.8l.6-8.1" />
+        <path d="M6.7 7v3.5M9.3 7v3.5" />
+      </svg>
+    );
+  }
   if (name === 'spark') {
     return (
       <svg {...common}>
@@ -241,7 +350,15 @@ function OrbitMark() {
   );
 }
 
-export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps) {
+export function TimelinePanel({
+  open,
+  onClose,
+  runId = '',
+  onRenameSession,
+  onDeleteSession,
+  onExportSession,
+  onRecordReceipt
+}: TimelinePanelProps) {
   const baseId = useId();
   const titleId = `${baseId}-title`;
   const descriptionId = `${baseId}-description`;
@@ -250,7 +367,12 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
   const contentRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const chatRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const sourceButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const deleteConfirmRef = useRef<HTMLButtonElement>(null);
+  const timelineVersionRef = useRef('');
   const requestSeq = useRef(0);
+  const loadingRef = useRef(false);
 
   const [sessions, setSessions] = useState<TimelineSessionSummary[]>([]);
   const [source, setSource] = useState<TimelineSource>('__demo__');
@@ -265,6 +387,27 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
   const [activeNodeId, setActiveNodeId] = useState('');
   const [inspectorMode, setInspectorMode] = useState<InspectorMode | null>(null);
   const [drawnEdges, setDrawnEdges] = useState<DrawnEdge[]>([]);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [refreshIndicator, setRefreshIndicator] = useState<RefreshIndicator>({
+    tone: 'idle',
+    text: '每 2 秒自动刷新'
+  });
+  const [exportFormat, setExportFormat] = useState<TimelineExportFormat>('markdown');
+  const [exporting, setExporting] = useState(false);
+  const [renamingId, setRenamingId] = useState('');
+  const [renameDraft, setRenameDraft] = useState('');
+  const [deletingId, setDeletingId] = useState('');
+  const [sessionActionBusy, setSessionActionBusy] = useState('');
+  const [sessionActionError, setSessionActionError] = useState<SessionActionError>({
+    id: '',
+    message: ''
+  });
+  const [focusSourceId, setFocusSourceId] = useState('');
+  const [receiptComposer, setReceiptComposer] = useState<ReceiptComposer>('');
+  const [receiptText, setReceiptText] = useState('');
+  const [receiptBusy, setReceiptBusy] = useState<'' | TimelineReceiptEvent>('');
+  const [receiptError, setReceiptError] = useState('');
+  loadingRef.current = loading;
 
   const timeInfo = useMemo(() => timelineTimeInfo(timeline.nodes), [timeline.nodes]);
   const visibleNodes = useMemo(
@@ -306,21 +449,27 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
   );
   const inspectorOpen =
     inspectorMode !== null && (inspectorMode === 'chat' || Boolean(selectedNode));
-  const busy = loading || importing;
+  const busy =
+    loading || importing || exporting || Boolean(sessionActionBusy) || Boolean(receiptBusy);
+  const storedSource = source !== '__run__' && source !== '__demo__';
+  const receiptEligible = storedSource && canRecordReceipt(selectedNode);
+  const panelBusy = busy;
+  const refreshText = !runId
+    ? ''
+    : source !== '__run__'
+      ? '仅当前运行启用自动刷新'
+      : !autoRefresh
+        ? '自动刷新已关闭'
+        : refreshIndicator.text;
+  const refreshTone: RefreshIndicator['tone'] =
+    source !== '__run__' || !autoRefresh ? 'idle' : refreshIndicator.tone;
   const firstTime = ribbon.length ? timeInfo.get(ribbon[0].node.id)?.label || '' : '';
   const lastTime = ribbon.length
     ? timeInfo.get(ribbon[ribbon.length - 1].node.id)?.label || ''
     : '';
 
   const sources = useMemo(() => {
-    const rows: Array<{
-      id: TimelineSource;
-      label: string;
-      subtitle: string;
-      icon: 'bolt' | 'spark' | 'file';
-      adapter?: string;
-      count?: number;
-    }> = [];
+    const rows: SourceItem[] = [];
     if (runId) {
       rows.push({
         id: '__run__',
@@ -364,9 +513,18 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
   const loadSource = useCallback(
     async (next: TimelineSource) => {
       const seq = ++requestSeq.current;
+      setRenamingId('');
+      setRenameDraft('');
+      setDeletingId('');
+      setSessionActionBusy('');
+      setSessionActionError({ id: '', message: '' });
+      setReceiptComposer('');
+      setReceiptText('');
+      setReceiptError('');
       if (next === '__demo__') {
         setSource('__demo__');
         setTimeline(DEMO_TIMELINE);
+        timelineVersionRef.current = timelineVersionOf(DEMO_TIMELINE);
         setFilter('all');
         setQuery('');
         setAgentFocus('');
@@ -392,6 +550,9 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
         const response =
           next === '__run__' ? await api.getRunTimeline(runId) : await api.getTimelineSession(next);
         if (seq !== requestSeq.current) return;
+        timelineVersionRef.current = timelineVersionOf(
+          response as unknown as TimelineVersionedResponse
+        );
         setTimeline(response.timeline || EMPTY_TIMELINE);
         setSource(next);
       } catch (err) {
@@ -408,9 +569,19 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
     if (!open) return;
     const seq = ++requestSeq.current;
     let cancelled = false;
+    setAutoRefresh(true);
+    setRefreshIndicator({ tone: 'idle', text: '每 2 秒自动刷新' });
     setLoading(true);
     setError('');
     setNotice('');
+    setRenamingId('');
+    setRenameDraft('');
+    setDeletingId('');
+    setSessionActionBusy('');
+    setSessionActionError({ id: '', message: '' });
+    setReceiptComposer('');
+    setReceiptText('');
+    setReceiptError('');
     setFilter('all');
     setQuery('');
     setAgentFocus('');
@@ -418,12 +589,16 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
     setInspectorMode(null);
     void (async () => {
       let runError = '';
+      let runVersion = '';
       const [sessionsResult, runResult] = await Promise.all([
         api.listTimelineSessions().catch(() => null),
         runId
           ? api
               .getRunTimeline(runId)
-              .then((response) => response.timeline || null)
+              .then((response) => {
+                runVersion = timelineVersionOf(response as unknown as TimelineVersionedResponse);
+                return response.timeline || null;
+              })
               .catch((err) => {
                 runError = errorMessage(err);
                 return null;
@@ -434,6 +609,7 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
       const nextSessions = Array.isArray(sessionsResult?.sessions) ? sessionsResult.sessions : [];
       setSessions(nextSessions);
       if (runResult && runResult.session) {
+        timelineVersionRef.current = runVersion || timelineVersionOf(runResult);
         setTimeline(runResult);
         setSource('__run__');
         setLoading(false);
@@ -443,6 +619,9 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
         try {
           const response = await api.getTimelineSession(nextSessions[0].id);
           if (cancelled || seq !== requestSeq.current) return;
+          timelineVersionRef.current = timelineVersionOf(
+            response as unknown as TimelineVersionedResponse
+          );
           setTimeline(response.timeline || EMPTY_TIMELINE);
           setSource(nextSessions[0].id);
           if (runError) setNotice(`当前运行时间线不可用：${runError}`);
@@ -454,6 +633,7 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
         }
       }
       if (cancelled || seq !== requestSeq.current) return;
+      timelineVersionRef.current = timelineVersionOf(DEMO_TIMELINE);
       setTimeline(DEMO_TIMELINE);
       setSource('__demo__');
       if (runError) setNotice(`当前运行时间线不可用：${runError}，已显示示例`);
@@ -477,6 +657,7 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
     if (seq !== requestSeq.current) return;
     if (source === '__demo__') {
       setTimeline(DEMO_TIMELINE);
+      timelineVersionRef.current = timelineVersionOf(DEMO_TIMELINE);
       return;
     }
     setLoading(true);
@@ -486,14 +667,110 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
           ? await api.getRunTimeline(runId)
           : await api.getTimelineSession(source);
       if (seq !== requestSeq.current) return;
-      setTimeline(response.timeline || EMPTY_TIMELINE);
+      const nextTimeline = response.timeline || EMPTY_TIMELINE;
+      const nextVersion = timelineVersionOf(response as unknown as TimelineVersionedResponse);
+      const changed = nextVersion !== timelineVersionRef.current;
+      timelineVersionRef.current = nextVersion;
+      if (source !== '__run__' || changed) setTimeline(nextTimeline);
+      if (source === '__run__') {
+        setRefreshIndicator({
+          tone: changed ? 'ok' : 'idle',
+          text: `${changed ? '已更新' : '已是最新'} · ${refreshClock()}`
+        });
+      }
     } catch (err) {
       if (seq !== requestSeq.current) return;
       setError(errorMessage(err));
+      if (source === '__run__') {
+        setRefreshIndicator({
+          tone: 'error',
+          text: `刷新失败：${errorMessage(err)}`
+        });
+      }
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
   }, [runId, source]);
+
+  useEffect(() => {
+    if (!open || !runId || source !== '__run__' || !autoRefresh) return;
+    let disposed = false;
+    let timer: number | null = null;
+    let inFlight = false;
+
+    const stopTimer = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    const poll = async () => {
+      if (disposed || inFlight || loadingRef.current || isDocumentHidden()) return;
+      const seq = requestSeq.current;
+      inFlight = true;
+      setRefreshIndicator({ tone: 'busy', text: '正在刷新…' });
+      try {
+        const response = await api.getRunTimeline(runId);
+        if (disposed || seq !== requestSeq.current) return;
+        if (isDocumentHidden()) {
+          setRefreshIndicator({ tone: 'idle', text: '页面不可见，已暂停自动刷新' });
+          return;
+        }
+        const nextTimeline = response.timeline || EMPTY_TIMELINE;
+        const nextVersion = timelineVersionOf(response as unknown as TimelineVersionedResponse);
+        const changed = nextVersion !== timelineVersionRef.current;
+        if (changed) {
+          timelineVersionRef.current = nextVersion;
+          setTimeline(nextTimeline);
+        }
+        setRefreshIndicator({
+          tone: changed ? 'ok' : 'idle',
+          text: `${changed ? '已更新' : '已是最新'} · ${refreshClock()}`
+        });
+      } catch (err) {
+        if (disposed || seq !== requestSeq.current) return;
+        setRefreshIndicator({
+          tone: 'error',
+          text: `自动刷新失败，将重试：${errorMessage(err)}`
+        });
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const startTimer = () => {
+      stopTimer();
+      if (disposed || isDocumentHidden()) return;
+      timer = window.setInterval(() => {
+        void poll();
+      }, AUTO_REFRESH_MS);
+    };
+
+    const handleVisibility = () => {
+      if (disposed) return;
+      if (isDocumentHidden()) {
+        stopTimer();
+        setRefreshIndicator({ tone: 'idle', text: '页面不可见，已暂停自动刷新' });
+        return;
+      }
+      if (!inFlight) void poll();
+      startTimer();
+    };
+
+    if (isDocumentHidden()) {
+      setRefreshIndicator({ tone: 'idle', text: '页面不可见，已暂停自动刷新' });
+    } else {
+      setRefreshIndicator({ tone: 'idle', text: '每 2 秒自动刷新' });
+      startTimer();
+    }
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      disposed = true;
+      stopTimer();
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [open, runId, source, autoRefresh]);
 
   const handleFile = useCallback(async (file: File | null | undefined) => {
     if (!file) return;
@@ -508,8 +785,15 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
       const response = await api.importTimeline({ content, agent: 'auto', fileName: file.name });
       const imported = response.timeline || EMPTY_TIMELINE;
       requestSeq.current += 1;
+      timelineVersionRef.current = timelineVersionOf(imported);
       setTimeline(imported);
       setSource(imported.session?.id || '__demo__');
+      setRenamingId('');
+      setDeletingId('');
+      setSessionActionError({ id: '', message: '' });
+      setReceiptComposer('');
+      setReceiptText('');
+      setReceiptError('');
       setFilter('all');
       setQuery('');
       setAgentFocus('');
@@ -555,6 +839,230 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
     setQuery('');
     setAgentFocus('');
   }, []);
+
+  const handleExport = useCallback(async () => {
+    if (exporting || !timeline.nodes.length) return;
+    setExporting(true);
+    setError('');
+    setNotice('');
+    try {
+      let content = '';
+      let actualFormat = exportFormat;
+      if (storedSource) {
+        const handler = onExportSession ?? exportTimelineSession;
+        const result = await handler(source, exportFormat);
+        content = String(result?.content || '');
+        if (result?.format) actualFormat = result.format;
+        if (!content) throw new Error('导出内容为空');
+      } else {
+        content = buildTimelineExport(timeline, exportFormat);
+      }
+      const filename = timelineExportFilename(timeline, actualFormat);
+      downloadTextFile(filename, content, actualFormat);
+      setNotice(`已导出 ${actualFormat === 'json' ? 'JSON' : 'Markdown'}：${filename}`);
+    } catch (err) {
+      setError(`导出失败：${errorMessage(err)}`);
+    } finally {
+      setExporting(false);
+    }
+  }, [exportFormat, exporting, onExportSession, source, storedSource, timeline]);
+
+  const startRename = useCallback((item: SourceItem) => {
+    setRenamingId(item.id);
+    setRenameDraft(item.label);
+    setDeletingId('');
+    setSessionActionError({ id: '', message: '' });
+  }, []);
+
+  const cancelRename = useCallback(
+    (sessionId: string) => {
+      if (sessionActionBusy) return;
+      setRenamingId('');
+      setRenameDraft('');
+      setSessionActionError({ id: '', message: '' });
+      setFocusSourceId(sessionId);
+    },
+    [sessionActionBusy]
+  );
+
+  const submitRename = useCallback(
+    async (sessionId: string) => {
+      if (sessionActionBusy) return;
+      const validation = validateSessionTitle(renameDraft);
+      if (validation.error) {
+        setSessionActionError({ id: sessionId, message: validation.error });
+        return;
+      }
+      setSessionActionError({ id: '', message: '' });
+      setSessionActionBusy(`rename:${sessionId}`);
+      try {
+        const handler = onRenameSession ?? renameTimelineSession;
+        const result = await handler(sessionId, validation.title);
+        const updated = result && typeof result === 'object' ? result : null;
+        const nextTitle = updated?.title || validation.title;
+        setSessions((previous) =>
+          previous.map((row) =>
+            row.id === sessionId
+              ? { ...row, ...(updated || {}), id: sessionId, title: nextTitle }
+              : row
+          )
+        );
+        setTimeline((previous) =>
+          previous.session?.id === sessionId
+            ? {
+                ...previous,
+                session: {
+                  ...previous.session,
+                  ...(updated || {}),
+                  id: sessionId,
+                  title: nextTitle
+                }
+              }
+            : previous
+        );
+        setRenamingId('');
+        setRenameDraft('');
+        setFocusSourceId(sessionId);
+        setNotice(`已重命名会话：${nextTitle}`);
+      } catch (err) {
+        setSessionActionError({
+          id: sessionId,
+          message: `重命名失败：${errorMessage(err)}`
+        });
+      } finally {
+        setSessionActionBusy('');
+      }
+    },
+    [onRenameSession, renameDraft, sessionActionBusy]
+  );
+
+  const cancelDelete = useCallback(
+    (sessionId: string) => {
+      if (sessionActionBusy) return;
+      setDeletingId('');
+      setSessionActionError({ id: '', message: '' });
+      setFocusSourceId(sessionId);
+    },
+    [sessionActionBusy]
+  );
+
+  const confirmDelete = useCallback(
+    async (sessionId: string, label: string) => {
+      if (sessionActionBusy) return;
+      setSessionActionBusy(`delete:${sessionId}`);
+      setSessionActionError({ id: '', message: '' });
+      try {
+        const handler = onDeleteSession ?? deleteTimelineSession;
+        await handler(sessionId);
+        const remaining = sessions.filter((row) => row.id !== sessionId);
+        setSessions(remaining);
+        setDeletingId('');
+        if (source === sessionId) {
+          const nextSource: TimelineSource = remaining.length ? remaining[0].id : '__demo__';
+          await loadSource(nextSource);
+          setFocusSourceId(remaining[0]?.id || '');
+        } else {
+          setFocusSourceId(remaining[0]?.id || sessionId);
+        }
+        setNotice(`已删除会话：${label}`);
+      } catch (err) {
+        setSessionActionError({
+          id: sessionId,
+          message: `删除失败：${errorMessage(err)}`
+        });
+      } finally {
+        setSessionActionBusy('');
+      }
+    },
+    [loadSource, onDeleteSession, sessionActionBusy, sessions, source]
+  );
+
+  const submitReceipt = useCallback(
+    async (event: 'delivered' | 'reply' | 'failed') => {
+      if (!selectedNode || !receiptEligible || receiptBusy) return;
+      if (event === 'reply' && !receiptText.trim()) {
+        setReceiptError('请输入回复内容');
+        return;
+      }
+      if (event === 'failed' && !receiptText.trim()) {
+        setReceiptError('请输入失败原因');
+        return;
+      }
+      setReceiptBusy(event);
+      setReceiptError('');
+      try {
+        const payload = buildReceiptPayload(event, selectedNode, {
+          body: receiptText,
+          reason: receiptText
+        });
+        const handler = onRecordReceipt ?? recordTimelineReceipt;
+        const result = await handler(source, event, payload);
+        const optimisticNode = receiptResultNode(result);
+        if (optimisticNode) {
+          setTimeline((previous) => ({
+            ...previous,
+            nodes: previous.nodes.map((node) =>
+              node.id === optimisticNode.id ? { ...node, ...optimisticNode } : node
+            )
+          }));
+        }
+        let refreshed = false;
+        try {
+          const response = await api.getTimelineSession(source);
+          timelineVersionRef.current = timelineVersionOf(
+            response as unknown as TimelineVersionedResponse
+          );
+          setTimeline(response.timeline || EMPTY_TIMELINE);
+          refreshed = true;
+        } catch {
+          /* Keep the optimistic node if the follow-up read is unavailable. */
+        }
+        setReceiptComposer('');
+        setReceiptText('');
+        if (!refreshed) {
+          setNotice(
+            optimisticNode
+              ? '回执已记录，但时间线刷新失败，请手动刷新'
+              : '回执已提交，但时间线刷新失败，请手动刷新'
+          );
+        } else {
+          setNotice(
+            event === 'delivered'
+              ? '已录入送达回执'
+              : event === 'reply'
+                ? '已录入回复回执'
+                : '已录入失败回执'
+          );
+        }
+      } catch (err) {
+        setReceiptError(`回执录入失败：${errorMessage(err)}`);
+      } finally {
+        setReceiptBusy('');
+      }
+    },
+    [onRecordReceipt, receiptBusy, receiptEligible, receiptText, selectedNode, source]
+  );
+
+  useEffect(() => {
+    if (renamingId) {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+      return;
+    }
+    if (deletingId) deleteConfirmRef.current?.focus();
+  }, [renamingId, deletingId]);
+
+  useEffect(() => {
+    if (!focusSourceId || renamingId || deletingId) return;
+    sourceButtonRefs.current[focusSourceId]?.focus();
+    setFocusSourceId('');
+  }, [focusSourceId, renamingId, deletingId]);
+
+  useEffect(() => {
+    setReceiptComposer('');
+    setReceiptText('');
+    setReceiptError('');
+  }, [activeNodeId]);
 
   useLayoutEffect(() => {
     if (!open) {
@@ -879,6 +1387,113 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
             </span>
           ) : null}
         </div>
+        {receiptEligible ? (
+          <section className="ao-tl-inspector-section ao-tl-receipt" data-testid="timeline-receipt">
+            <h4>回执录入</h4>
+            <div className="ao-tl-receipt-actions">
+              {selectedNode.status === 'waiting' ? (
+                <button
+                  type="button"
+                  className="ao-tl-receipt-btn is-ok"
+                  data-testid="timeline-receipt-delivered"
+                  disabled={Boolean(receiptBusy)}
+                  aria-busy={receiptBusy === 'delivered' || undefined}
+                  onClick={() => {
+                    void submitReceipt('delivered');
+                  }}
+                >
+                  {receiptBusy === 'delivered' ? '提交中…' : '录入已送达'}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="ao-tl-receipt-btn"
+                data-testid="timeline-receipt-reply"
+                aria-expanded={receiptComposer === 'reply'}
+                disabled={Boolean(receiptBusy)}
+                onClick={() => {
+                  setReceiptComposer(receiptComposer === 'reply' ? '' : 'reply');
+                  setReceiptText('');
+                  setReceiptError('');
+                }}
+              >
+                回复
+              </button>
+              <button
+                type="button"
+                className="ao-tl-receipt-btn is-danger"
+                data-testid="timeline-receipt-failed"
+                aria-expanded={receiptComposer === 'failed'}
+                disabled={Boolean(receiptBusy)}
+                onClick={() => {
+                  setReceiptComposer(receiptComposer === 'failed' ? '' : 'failed');
+                  setReceiptText('');
+                  setReceiptError('');
+                }}
+              >
+                失败
+              </button>
+            </div>
+            {receiptComposer ? (
+              <form
+                className="ao-tl-receipt-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void submitReceipt(receiptComposer);
+                }}
+              >
+                <label htmlFor={`${baseId}-receipt-text`}>
+                  {receiptComposer === 'reply' ? '回复内容' : '失败原因'}
+                </label>
+                <textarea
+                  id={`${baseId}-receipt-text`}
+                  data-testid="timeline-receipt-text"
+                  rows={3}
+                  maxLength={4000}
+                  value={receiptText}
+                  disabled={Boolean(receiptBusy)}
+                  placeholder={
+                    receiptComposer === 'reply' ? '输入已收到的回复…' : '说明为何没有送达…'
+                  }
+                  onChange={(event) => {
+                    setReceiptText(event.target.value);
+                    if (receiptError) setReceiptError('');
+                  }}
+                />
+                <div className="ao-tl-receipt-form-actions">
+                  <button
+                    type="submit"
+                    className="ao-tl-button is-primary"
+                    data-testid="timeline-receipt-submit"
+                    disabled={Boolean(receiptBusy)}
+                    aria-busy={receiptBusy === receiptComposer || undefined}
+                  >
+                    {receiptBusy === receiptComposer ? '提交中…' : '确认提交'}
+                  </button>
+                  <button
+                    type="button"
+                    className="ao-tl-button"
+                    data-testid="timeline-receipt-cancel"
+                    disabled={Boolean(receiptBusy)}
+                    onClick={() => {
+                      setReceiptComposer('');
+                      setReceiptText('');
+                      setReceiptError('');
+                    }}
+                  >
+                    取消
+                  </button>
+                </div>
+              </form>
+            ) : null}
+            {receiptError ? (
+              <p className="ao-tl-receipt-error" role="alert" data-testid="timeline-receipt-error">
+                {receiptError}
+              </p>
+            ) : null}
+            <p className="ao-tl-receipt-hint">回执将写入当前会话的协作时间线</p>
+          </section>
+        ) : null}
         {selectedNode.body ? (
           <section className="ao-tl-inspector-section">
             <h4>内容</h4>
@@ -975,7 +1590,7 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
       initialFocusRef={closeButtonRef}
       dialogClassName="ao-timeline-dialog ao-modal--lg"
       overlayClassName="ao-timeline-overlay"
-      ariaBusy={busy || undefined}
+      ariaBusy={panelBusy || undefined}
       closeOnEscape={!inspectorOpen}
       testId="timeline-panel"
       overlayTestId="timeline-overlay"
@@ -1066,7 +1681,62 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
               onChange={(event) => setQuery(event.target.value)}
             />
           </label>
+          {runId ? (
+            <div className="ao-tl-auto-refresh">
+              <button
+                type="button"
+                role="switch"
+                className={`ao-tl-switch${autoRefresh ? ' is-on' : ''}`}
+                aria-checked={autoRefresh}
+                aria-label="自动刷新当前运行时间线"
+                data-testid="timeline-auto-refresh"
+                disabled={source !== '__run__'}
+                onClick={() => setAutoRefresh((value) => !value)}
+              >
+                <span className="ao-tl-switch-track" aria-hidden="true">
+                  <span className="ao-tl-switch-thumb" />
+                </span>
+                <span>自动刷新</span>
+              </button>
+              <span
+                className={`ao-tl-refresh-status is-${refreshTone}`}
+                role="status"
+                aria-live="polite"
+                data-testid="timeline-refresh-status"
+              >
+                {refreshText}
+              </span>
+            </div>
+          ) : null}
           <div className="ao-tl-toolbar-actions">
+            <div className="ao-tl-export-group">
+              <select
+                className="ao-tl-export-format"
+                aria-label="导出格式"
+                data-testid="timeline-export-format"
+                value={exportFormat}
+                disabled={exporting || !timeline.nodes.length}
+                onChange={(event) =>
+                  setExportFormat(event.target.value === 'json' ? 'json' : 'markdown')
+                }
+              >
+                <option value="markdown">Markdown</option>
+                <option value="json">JSON</option>
+              </select>
+              <button
+                type="button"
+                className="ao-tl-button"
+                data-testid="timeline-export"
+                disabled={!timeline.nodes.length || busy}
+                aria-busy={exporting || undefined}
+                onClick={() => {
+                  void handleExport();
+                }}
+              >
+                <Icon name="download" />
+                <span>{exporting ? '导出中…' : '导出'}</span>
+              </button>
+            </div>
             <button
               type="button"
               className="ao-tl-button"
@@ -1084,7 +1754,7 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
               type="button"
               className="ao-tl-button is-primary"
               data-testid="timeline-import"
-              disabled={importing}
+              disabled={busy}
               aria-busy={importing || undefined}
               onClick={() => fileInputRef.current?.click()}
             >
@@ -1148,30 +1818,172 @@ export function TimelinePanel({ open, onClose, runId = '' }: TimelinePanelProps)
               <section className="ao-tl-rail-section">
                 <h3>回放源</h3>
                 <div className="ao-tl-source-list">
-                  {sources.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={`ao-tl-source${source === item.id ? ' is-active' : ''}`}
-                      aria-pressed={source === item.id}
-                      data-testid={`timeline-source-${item.id}`}
-                      disabled={busy && source !== item.id}
-                      onClick={() => {
-                        if (source !== item.id) void loadSource(item.id);
-                      }}
-                    >
-                      <span className="ao-tl-source-icon" aria-hidden="true">
-                        <Icon name={item.icon} />
-                      </span>
-                      <span className="ao-tl-source-copy">
-                        <strong>{item.label}</strong>
-                        <small>{item.subtitle}</small>
-                      </span>
-                      {source === item.id ? (
-                        <span className="ao-tl-source-live" aria-hidden="true" />
-                      ) : null}
-                    </button>
-                  ))}
+                  {sources.map((item) => {
+                    const stored = item.id !== '__run__' && item.id !== '__demo__';
+                    const isRenaming = renamingId === item.id;
+                    const isDeleting = deletingId === item.id;
+                    const renameBusy = sessionActionBusy === `rename:${item.id}`;
+                    const deleteBusy = sessionActionBusy === `delete:${item.id}`;
+                    const itemError =
+                      sessionActionError.id === item.id ? sessionActionError.message : '';
+                    const actionsDisabled =
+                      busy ||
+                      Boolean(sessionActionBusy) ||
+                      Boolean(renamingId) ||
+                      Boolean(deletingId);
+                    return (
+                      <div
+                        key={item.id}
+                        className={`ao-tl-source-row${source === item.id ? ' is-active' : ''}`}
+                      >
+                        {isRenaming ? (
+                          <form
+                            className="ao-tl-session-edit"
+                            data-testid={`timeline-rename-form-${item.id}`}
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              void submitRename(item.id);
+                            }}
+                          >
+                            <input
+                              ref={renameInputRef}
+                              type="text"
+                              value={renameDraft}
+                              maxLength={80}
+                              aria-label="会话标题"
+                              placeholder="会话标题（1–80 字）"
+                              data-testid={`timeline-rename-input-${item.id}`}
+                              disabled={renameBusy}
+                              onChange={(event) => {
+                                setRenameDraft(event.target.value);
+                                if (itemError) {
+                                  setSessionActionError({ id: '', message: '' });
+                                }
+                              }}
+                            />
+                            <div className="ao-tl-session-edit-actions">
+                              <button
+                                type="submit"
+                                className="ao-tl-mini-btn is-primary"
+                                data-testid={`timeline-rename-save-${item.id}`}
+                                disabled={renameBusy}
+                                aria-busy={renameBusy || undefined}
+                              >
+                                {renameBusy ? '保存中…' : '保存'}
+                              </button>
+                              <button
+                                type="button"
+                                className="ao-tl-mini-btn"
+                                data-testid={`timeline-rename-cancel-${item.id}`}
+                                disabled={renameBusy}
+                                onClick={() => cancelRename(item.id)}
+                              >
+                                取消
+                              </button>
+                            </div>
+                          </form>
+                        ) : isDeleting ? (
+                          <div
+                            className="ao-tl-session-confirm"
+                            role="group"
+                            aria-label={`确认删除 ${item.label}`}
+                          >
+                            <span>删除「{item.label}」？</span>
+                            <div className="ao-tl-session-edit-actions">
+                              <button
+                                ref={deleteConfirmRef}
+                                type="button"
+                                className="ao-tl-mini-btn is-danger"
+                                data-testid={`timeline-delete-confirm-${item.id}`}
+                                disabled={deleteBusy}
+                                aria-busy={deleteBusy || undefined}
+                                onClick={() => {
+                                  void confirmDelete(item.id, item.label);
+                                }}
+                              >
+                                {deleteBusy ? '删除中…' : '确认删除'}
+                              </button>
+                              <button
+                                type="button"
+                                className="ao-tl-mini-btn"
+                                data-testid={`timeline-delete-cancel-${item.id}`}
+                                disabled={deleteBusy}
+                                onClick={() => cancelDelete(item.id)}
+                              >
+                                取消
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <button
+                              ref={(element) => {
+                                sourceButtonRefs.current[item.id] = element;
+                              }}
+                              type="button"
+                              className={`ao-tl-source${source === item.id ? ' is-active' : ''}`}
+                              aria-pressed={source === item.id}
+                              data-testid={`timeline-source-${item.id}`}
+                              disabled={(busy || Boolean(sessionActionBusy)) && source !== item.id}
+                              onClick={() => {
+                                if (source !== item.id) void loadSource(item.id);
+                              }}
+                            >
+                              <span className="ao-tl-source-icon" aria-hidden="true">
+                                <Icon name={item.icon} />
+                              </span>
+                              <span className="ao-tl-source-copy">
+                                <strong>{item.label}</strong>
+                                <small>{item.subtitle}</small>
+                              </span>
+                              {source === item.id ? (
+                                <span className="ao-tl-source-live" aria-hidden="true" />
+                              ) : null}
+                            </button>
+                            {stored ? (
+                              <div className="ao-tl-source-actions">
+                                <button
+                                  type="button"
+                                  className="ao-tl-source-action"
+                                  aria-label={`重命名会话 ${item.label}`}
+                                  title="重命名会话"
+                                  data-testid={`timeline-rename-${item.id}`}
+                                  disabled={actionsDisabled}
+                                  onClick={() => startRename(item)}
+                                >
+                                  <Icon name="edit" size={14} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ao-tl-source-action"
+                                  aria-label={`删除会话 ${item.label}`}
+                                  title="删除会话"
+                                  data-testid={`timeline-delete-${item.id}`}
+                                  disabled={actionsDisabled}
+                                  onClick={() => {
+                                    setDeletingId(item.id);
+                                    setRenamingId('');
+                                    setSessionActionError({ id: '', message: '' });
+                                  }}
+                                >
+                                  <Icon name="trash" size={14} />
+                                </button>
+                              </div>
+                            ) : null}
+                          </>
+                        )}
+                        {itemError && (isRenaming || isDeleting) ? (
+                          <p
+                            className="ao-tl-session-error"
+                            role="alert"
+                            data-testid={`timeline-session-error-${item.id}`}
+                          >
+                            {itemError}
+                          </p>
+                        ) : null}
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
 

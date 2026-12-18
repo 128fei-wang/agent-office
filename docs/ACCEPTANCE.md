@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.84.0 · 更新：2026-12-18
+> 版本：1.85.0 · 更新：2026-12-18
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,18 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.85.0 验收证据（2026-12-18，夜间 Wave 1）
+
+- **时间线 2.0（Codex A）**：`timeline.py` 会话重命名/删除/导出（JSON/Markdown，脱敏）、增量快照指纹、`PATCH/DELETE /timeline/sessions/<id>`、`GET /timeline/sessions/<id>/export`、`POST /timeline/sessions/<id>/receipt`；`bridge.py` 增加 PATCH/DELETE `/timeline/*` 转发（21530/21564 行）；`TimelinePanel` 自动刷新开关（2s、页面隐藏暂停/清理、保留筛选与选中）、会话重命名/删除确认/导出、broker 会话回执录入；新增 `timelineApi.ts`；测试 `tests/test_timeline.py` 14 项、timeline Vitest 33 项。
+- **Retention 定时接线（主线程）**：新增 `retention_service.py`（在 `ORCHESTRATION.lock` 内调用 `retention.apply_retention`，changed 时重载状态；默认启动后台调度线程，初始延迟 300s、周期 6h、可通过 `AO_RETENTION_ENABLED=0` 等环境变量关闭/调参；不删除文件）；新 `/data/retention` 状态与 `/data/retention/run`（dryRun / confirm）浏览器会话接口；`tests/test_retention_service.py` 5 项通过（dry-run 不落盘、归档+重载+日志轮转、0600、HTTP 鉴权/确认）。
+- **MCP 进程生命周期 + 本地插件 manifest 后端（Codex B）**：新增 `mcp_runtime.py`（stdio 进程启动/停止/重启/状态/日志/对账；有界脱敏日志 0600；进程组停止证明与 PID 身份校验；拒绝未知/重复启动；HTTP 仅回环探测）、`plugins.py`（manifest 校验、安全目录/zip 安装、路径穿越/符号链接/大小限制、列表/启停/卸载、0600 registry、不自动执行）；`extensions.py` 整合；`test_mcp_runtime.py`/`test_plugins.py`/`test_s6_extensions.py` 共 17 项通过。bridge 路由与生态中心 UI 接线列为后续。
+- **通知覆盖与质量基线（Codex C）**：`notifications.ts` 新增 Workflow 待回答、主会话待审批权限候选（去重/上限/脱敏/纯函数；App 接线后续）；新脚本 `web/scripts/a11y-audit.mjs`（错误 0、警告 6、文案候选 15）与 `web/scripts/perf-budget.mjs`（JS/CSS/懒加载 gzip 预算检查全部通过）；`notifications` Vitest 13 项通过。
+- **会话级 `allow_always`（主线程）**：同一 owner 会话内相同工具后续权限请求自动放行（`permission_resolved` 带 `auto: true`），owner 重启/恢复重置；`tests/test_agent_chat.py` 10 项通过。
+- **独立复验**：`bash scripts/check-web.sh` 全绿（typecheck、**83 个测试文件 / 870 项 Vitest**、lint、format:check、build、mock E2E + 11 套真实 bridge E2E）；`python3 -m unittest discover -s tests` **848 项 OK（1 项按环境跳过）**（426.3s）。
+- **门禁加固**：首次 v1.85.0 门禁前 3 轮（Python/浏览器页）均通过，但 S7 发现新测试 fixture 含形如 `sk-...` 的字面量（测试用假密钥）；已改为运行时拼接并复跑门禁 **3/3 通过**。
+- **发布门禁与部署**：`RELEASE GATE: PASS (1.85.0)` **3/3 轮**（S2–S4 848 项 OK 431.4s；S6 三轮 848 项 OK 419.8s / 421.4s / 420.2s + 45/45 浏览器自检页 30.1s / 30.7s / 30.1s；S7 无密钥样式字符串；S8 `/health` `ok=true version=1.85.0 bootId=c647e8b9`；S9 通过）。安装副本同步到 `AgentOffice.app/Contents/Resources/app` 并重启（bridge pid 42203、serve pid 42206）；`/health` 返回 `ok=true version=1.85.0 bootId=4023303a`。真实只读走查：主导航四项、「主会话」Onboarding（Claude Code 2.1.352 / Codex CLI 0.179.0 均可用）、设置弹窗（就绪检测 + Provider 列表）、协作时间线（自动刷新开关可见，当前 Run 7 事件）、`GET /data/retention`（configured/enabled=true，stateBytes≈14.5MB，keepRuns=80）、时间线/工作流/生态/新建运行模板正常；1440/1024/390 无横向溢出；真实 state 四文件 SHA-256 前后一致。走查出现 1 条既有 409 控制台错误（旧运行视图 Inspector 自动读取已释放 Code Run `cr-d3db7a35a1` 文件树 `worktree_missing`，非本次改动）。只读走查未执行 retention 应用/未创建会话/未保存 Provider（避免写真实 state）。
+- **尚未完成（夜间计划后续）**：MCP/插件 bridge 路由与生态中心 UI 接线；通知新候选在 App 中的接线；主会话 P1（会话重命名/归档/搜索、多 Run 绑定、模型/权限运行中切换、权限审计面板）；工作台内一键安装/登录 Agent CLI（OAuth）；自动化/工作流闭环（U8）；前端 bundle 瘦身与 bridge 深度拆分（U13）；Session/事件日志轮转与分页；External Attach；夜间 Wave 2–4 的其余打磨项。
 
 ## 1.84.0 验收证据（2026-12-18）
 

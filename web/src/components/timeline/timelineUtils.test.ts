@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { TimelineNode } from '../../api/types';
+import type { TimelineData, TimelineNode } from '../../api/types';
 import {
   agentMeta,
+  buildReceiptPayload,
+  buildTimelineExport,
+  canRecordReceipt,
   DEMO_TIMELINE,
   edgeKindClass,
   filterTimelineNodes,
@@ -9,9 +12,16 @@ import {
   nodeSearchText,
   nodeTypeGlyph,
   nodeTypeLabel,
+  receiptResultNode,
+  redactTimelineText,
   ribbonDots,
   statusView,
   timelineAgentCounts,
+  timelineExportFilename,
+  timelineToJson,
+  timelineToMarkdown,
+  timelineVersionOf,
+  validateSessionTitle,
   timelineTimeInfo
 } from './timelineUtils';
 
@@ -137,5 +147,156 @@ describe('timelineUtils', () => {
     expect(DEMO_TIMELINE.edges.map((edge) => edge.kind)).toContain('failed');
     expect(DEMO_TIMELINE.nodes.some((node) => node.type === 'child_node')).toBe(true);
     expect(DEMO_TIMELINE.nodes.find((node) => node.id === 'n5')?.parentId).toBe('n4');
+  });
+
+  it('derives stable timeline versions from fingerprint, timestamp or JSON', () => {
+    expect(timelineVersionOf({ fingerprint: 'fp-1', updatedAt: 10 })).toBe('fingerprint:fp-1');
+    expect(timelineVersionOf({ updatedAt: 1200 })).toBe('updatedAt:1200');
+    expect(
+      timelineVersionOf({
+        timeline: {
+          session: null,
+          nodes: [],
+          edges: [],
+          updatedAt: '2026-12-18T10:00:00Z'
+        }
+      })
+    ).toBe('updatedAt:2026-12-18T10:00:00Z');
+
+    const left: TimelineData = {
+      session: { id: 's1', title: '登录' },
+      nodes: [{ id: 'n1', type: 'user', status: 'none' }],
+      edges: []
+    };
+    const right: TimelineData = {
+      session: { title: '登录', id: 's1' },
+      nodes: [{ status: 'none', id: 'n1', type: 'user' }],
+      edges: []
+    };
+    expect(timelineVersionOf(left)).toBe(timelineVersionOf(right));
+    expect(timelineVersionOf({ ...left, fingerprint: 'a' })).not.toBe(
+      timelineVersionOf({ ...right, fingerprint: 'b' })
+    );
+  });
+
+  it('exports redacted JSON and readable Markdown summaries', () => {
+    const fakeSk = ['sk', '1234567890abcdef'].join('-');
+    const data: TimelineData = {
+      session: {
+        id: 'sess-1',
+        title: '登录/回跳:实验?',
+        project: 'my-app',
+        adapter: 'codex',
+        source: 'import'
+      },
+      nodes: [
+        {
+          id: 'm1',
+          time: '14:05',
+          type: 'outbound',
+          agent: 'you',
+          target: 'codex',
+          title: '发给 Codex',
+          body: `Authorization: Bearer abcdefgh12345678\n第二行 ${fakeSk}`,
+          status: 'replied',
+          duration: '1 分钟',
+          actions: [{ icon: '✎', text: '编辑 redirect.ts', diff: '+2 -1' }]
+        },
+        {
+          id: 'r1',
+          time: '14:06',
+          type: 'reply',
+          agent: 'codex',
+          title: 'Codex 回复',
+          body: '已完成',
+          status: 'replied'
+        }
+      ],
+      edges: [
+        {
+          id: 'e1',
+          from: 'm1',
+          to: 'r1',
+          kind: 'replied',
+          label: '1 分钟'
+        }
+      ],
+      summary: {
+        messageCount: 2,
+        waitingCount: 0,
+        repliedCount: 1,
+        failedCount: 0,
+        totalSec: 60
+      }
+    };
+
+    const json = timelineToJson(data);
+    const parsed = JSON.parse(json) as TimelineData;
+    expect(parsed.session?.id).toBe('sess-1');
+    expect(parsed.nodes).toHaveLength(2);
+    expect(parsed.edges).toHaveLength(1);
+    expect(json).not.toContain('abcdefgh12345678');
+    expect(json).not.toContain(fakeSk);
+    expect(json).toContain('[redacted]');
+
+    const markdown = timelineToMarkdown(data);
+    expect(markdown).toContain('# 协作时间线：登录/回跳:实验?');
+    expect(markdown).toContain('## 统计');
+    expect(markdown).toContain('事件数：2');
+    expect(markdown).toContain('已回复：1');
+    expect(markdown).toContain('总用时：1 分钟');
+    expect(markdown).toContain('## 节点');
+    expect(markdown).toContain('### 1. 14:05 · 发给 Codex');
+    expect(markdown).toContain('- 内容：');
+    expect(markdown).toContain('> 第二行 [redacted]');
+    expect(markdown).toContain('## 边关系');
+    expect(markdown).toContain('`m1` → `r1` · replied · 1 分钟');
+    expect(markdown).not.toContain('abcdefgh12345678');
+    expect(buildTimelineExport(data, 'markdown')).toBe(markdown);
+    expect(buildTimelineExport(data, 'json')).toBe(json);
+    expect(timelineExportFilename(data, 'markdown')).toBe('登录-回跳-实验.md');
+    expect(timelineExportFilename(data, 'json')).toBe('登录-回跳-实验.json');
+    expect(redactTimelineText('Bearer abcdefgh1234 sk-abcdefgh1234')).toBe(
+      'Bearer [redacted] [redacted]'
+    );
+  });
+
+  it('validates session titles and builds receipt payloads', () => {
+    expect(validateSessionTitle('  会话标题  ')).toEqual({
+      title: '会话标题',
+      error: ''
+    });
+    expect(validateSessionTitle('   ').error).toContain('不能为空');
+    expect(validateSessionTitle('长'.repeat(81)).error).toContain('80');
+    expect(validateSessionTitle('长'.repeat(80)).error).toBe('');
+
+    const waiting: TimelineNode = {
+      id: 'm1',
+      type: 'outbound',
+      agent: 'you',
+      target: 'codex',
+      body: '需要确认',
+      status: 'waiting'
+    };
+    expect(canRecordReceipt(waiting)).toBe(true);
+    expect(canRecordReceipt({ ...waiting, status: 'delivered' })).toBe(true);
+    expect(canRecordReceipt({ ...waiting, status: 'replied' })).toBe(false);
+    expect(canRecordReceipt({ ...waiting, type: 'reply' })).toBe(false);
+    expect(buildReceiptPayload('delivered', waiting)).toEqual({ messageId: 'm1' });
+    expect(buildReceiptPayload('reply', waiting, { body: ' 已确认 ' })).toEqual({
+      messageId: 'm1',
+      body: '已确认'
+    });
+    expect(buildReceiptPayload('failed', waiting, { reason: ' 超时 ' })).toEqual({
+      messageId: 'm1',
+      reason: '超时'
+    });
+    expect(receiptResultNode({ node: { ...waiting, status: 'delivered' } })?.status).toBe(
+      'delivered'
+    );
+    expect(
+      receiptResultNode({ result: { outbound: { ...waiting, status: 'replied' } } })?.status
+    ).toBe('replied');
+    expect(receiptResultNode(undefined)).toBeNull();
   });
 });

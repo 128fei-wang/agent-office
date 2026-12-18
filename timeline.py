@@ -42,6 +42,9 @@ MAX_ACTION_TEXT = 400
 MAX_ACTIONS = 40
 MAX_ID_CHARS = 160
 MAX_LABEL_CHARS = 120
+MAX_SESSION_TITLE_CHARS = 80
+EXPORT_FORMATS = ("json", "markdown")
+RECEIPT_EVENTS = ("outbound", "delivered", "reply", "failed", "inbound")
 
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$")
 _MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$")
@@ -218,6 +221,70 @@ def _validate_message_id(value):
     if out and not _MESSAGE_ID_RE.match(out):
         raise TimelineError("invalid messageId", "invalid_message_id", 400)
     return out
+
+
+def _query_first(qs, key, default=""):
+    if not isinstance(qs, dict):
+        return default
+    value = qs.get(key, default)
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else default
+    if value is None:
+        return default
+    return str(value)
+
+
+def _header_value(handler, name):
+    headers = getattr(handler, "headers", None)
+    if headers is None:
+        return ""
+    value = None
+    try:
+        value = headers.get(name)
+        if value is None:
+            value = headers.get(str(name).lower())
+    except Exception:
+        value = None
+    if value is None and hasattr(headers, "keys"):
+        try:
+            for key in headers.keys():
+                if str(key).lower() == str(name).lower():
+                    value = headers.get(key)
+                    break
+        except Exception:
+            value = None
+    return str(value or "")
+
+
+def _normalize_export_format(value, default="json"):
+    text = str(value or default).strip().lower()
+    if text in ("", "json", ".json"):
+        return "json"
+    if text in ("md", "markdown", ".md", ".markdown"):
+        return "markdown"
+    raise TimelineError(
+        "format must be json or markdown", "invalid_format", 400)
+
+
+def _optional_ts(value):
+    if value is None or value == "" or isinstance(value, bool):
+        return 0
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return int(number) if math.isfinite(number) else 0
+    text = str(value).strip()
+    if re.fullmatch(r"\d+(\.\d+)?", text):
+        try:
+            return int(float(text))
+        except (TypeError, ValueError, OverflowError):
+            return 0
+    try:
+        parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+        return int(parsed.timestamp() * 1000)
+    except Exception:
+        return 0
 
 
 # ----------------------------------------------------------- log adapters
@@ -922,6 +989,186 @@ def summarize_nodes(nodes):
     }
 
 
+def _canonical_json(value):
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        default=str)
+
+
+def _run_snapshot_version(snapshot, adapted=None):
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    run = snapshot.get("run") if isinstance(snapshot.get("run"), dict) else {}
+    stamps = [
+        int(node.get("ts") or 0)
+        for node in (adapted or {}).get("nodes") or []
+        if isinstance(node, dict)
+    ]
+    stamps.extend([
+        _optional_ts(run.get("updatedAt")),
+        _optional_ts(run.get("createdAt")),
+    ])
+    updated_at = max(stamps or [0])
+    if updated_at <= 0:
+        updated_at = _now_ms()
+    if isinstance(adapted, dict):
+        stable_value = {
+            "session": adapted.get("session"),
+            "summary": adapted.get("summary"),
+            "nodes": adapted.get("nodes"),
+            "edges": adapted.get("edges"),
+        }
+    else:
+        stable_value = snapshot
+    fingerprint = hashlib.sha256(
+        _canonical_json(stable_value).encode("utf-8")).hexdigest()
+    return updated_at, fingerprint
+
+
+def _redact_export_value(value, redact):
+    if isinstance(value, str):
+        limit = max(len(value), MAX_FIELD_CHARS)
+        out = basic_redact(value, limit=limit)
+        if callable(redact):
+            try:
+                out = str(redact(out))
+            except Exception:
+                pass
+            out = basic_redact(out, limit=max(len(out), MAX_FIELD_CHARS))
+        return out
+    if isinstance(value, list):
+        return [_redact_export_value(item, redact) for item in value]
+    if isinstance(value, tuple):
+        return [_redact_export_value(item, redact) for item in value]
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            safe_key = (_redact_export_value(key, redact)
+                        if isinstance(key, str) else key)
+            out[safe_key] = _redact_export_value(item, redact)
+        return out
+    return value
+
+
+def _markdown_inline(value):
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    return " ".join(line.strip() for line in text.split("\n") if line.strip())
+
+
+def _markdown_code(value):
+    text = _markdown_inline(value).replace("`", "'")
+    return "`" + (text or "—") + "`"
+
+
+def _markdown_body_lines(value):
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.split("\n")
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return [
+        ("> " + line.rstrip()) if line.strip() else ">"
+        for line in lines
+    ]
+
+
+def _markdown_export(data):
+    session = data.get("session") if isinstance(
+        data.get("session"), dict) else {}
+    nodes = data.get("nodes") if isinstance(data.get("nodes"), list) else []
+    edges = data.get("edges") if isinstance(data.get("edges"), list) else []
+    summary = data.get("summary") if isinstance(
+        data.get("summary"), dict) else summarize_nodes(nodes)
+    title = _markdown_inline(
+        session.get("title") or session.get("id") or "未命名会话")
+    lines = ["# 协作时间线：" + title, ""]
+    lines.append("- 会话 ID：" + _markdown_code(session.get("id") or "—"))
+    if session.get("project"):
+        lines.append("- 项目：" + _markdown_inline(session.get("project")))
+    if session.get("adapter"):
+        lines.append("- 适配器：" + _markdown_inline(session.get("adapter")))
+    if session.get("source"):
+        lines.append("- 来源：" + _markdown_inline(session.get("source")))
+
+    total_duration = duration_text(summary.get("totalSec") or 0) or "0 秒"
+    lines.extend([
+        "",
+        "## 统计",
+        "",
+        "- 事件数：" + str(summary.get("messageCount", len(nodes)) or 0),
+        "- 等待中：" + str(summary.get("waitingCount", 0) or 0),
+        "- 已回复：" + str(summary.get("repliedCount", 0) or 0),
+        "- 未送达：" + str(summary.get("failedCount", 0) or 0),
+        "- 总用时：" + total_duration,
+        "",
+        "## 节点",
+        "",
+    ])
+    if not nodes:
+        lines.append("- 暂无节点")
+        lines.append("")
+    for index, node in enumerate(nodes, 1):
+        if not isinstance(node, dict):
+            continue
+        node_title = _markdown_inline(
+            node.get("title") or node.get("type") or "事件")
+        lines.append("### %d. %s · %s" % (
+            index, node.get("time") or "—", node_title))
+        lines.append("- 类型：%s · 状态：%s" % (
+            _markdown_inline(node.get("type") or "event"),
+            _markdown_inline(node.get("status") or "none")))
+        agent_name = _markdown_inline(
+            node.get("agentLabel") or node.get("agent") or "—")
+        target_name = _markdown_inline(node.get("target") or "")
+        if target_name:
+            lines.append("- 关系：%s → %s" % (agent_name, target_name))
+        else:
+            lines.append("- Agent：" + agent_name)
+        duration = node.get("duration") or node.get("durationText")
+        if duration:
+            lines.append("- 用时：" + _markdown_inline(duration))
+        if node.get("body"):
+            lines.extend(["- 内容：", ""])
+            lines.extend(_markdown_body_lines(node.get("body")))
+            lines.append("")
+        if node.get("failReason"):
+            lines.append("- 未送达原因：" +
+                         _markdown_inline(node.get("failReason")))
+        action_lines = []
+        for action in node.get("actions") or []:
+            if not isinstance(action, dict):
+                continue
+            text = _markdown_inline(" ".join(part for part in [
+                str(action.get("icon") or ""),
+                str(action.get("text") or "")] if part))
+            if action.get("diff"):
+                text = (text + "（" + _markdown_inline(action.get("diff")) +
+                        "）").strip()
+            if text:
+                action_lines.append(text)
+        if action_lines:
+            lines.append("- 动作：")
+            for action_text in action_lines[:MAX_ACTIONS]:
+                lines.append("  - " + action_text)
+        lines.append("")
+
+    lines.extend(["## 边关系", ""])
+    edge_lines = []
+    for edge in edges:
+        if not isinstance(edge, dict):
+            continue
+        from_id = edge.get("from") or "—"
+        to_id = edge.get("to") or "（未送达）"
+        detail = "- %s → %s · %s" % (
+            _markdown_code(from_id), _markdown_code(to_id),
+            _markdown_inline(edge.get("kind") or "related"))
+        if edge.get("label"):
+            detail += " · " + _markdown_inline(edge.get("label"))
+        edge_lines.append(detail)
+    lines.extend(edge_lines or ["- 暂无连线"])
+    return "\n".join(lines).rstrip() + "\n"
+
+
 # ------------------------------------------------------------------ store
 class TimelineStore:
     def __init__(self, state_dir, redact=None, clock=None):
@@ -1089,6 +1336,81 @@ class TimelineStore:
                 key=lambda row: int(row.get("lastEventAt") or 0),
                 reverse=True)
             return rows
+
+    def rename_session(self, session_id, title):
+        session_id = _validate_session_id(session_id)
+        if not isinstance(title, str):
+            raise TimelineError(
+                "title must be a string", "invalid_title", 400)
+        clean = title.strip()
+        if not clean or len(clean) > MAX_SESSION_TITLE_CHARS:
+            raise TimelineError(
+                "title must be 1..80 characters", "invalid_title", 400)
+        with self.lock:
+            previous = self.data["sessions"].get(session_id)
+            if not isinstance(previous, dict):
+                raise TimelineError("session not found", "not_found", 404)
+            row = copy.deepcopy(previous)
+            safe_title = self._redact(clean)
+            if not isinstance(safe_title, str):
+                safe_title = str(safe_title)
+            safe_title = _text(
+                safe_title, MAX_SESSION_TITLE_CHARS).strip()
+            row["title"] = safe_title or session_id[:MAX_SESSION_TITLE_CHARS]
+            self.data["sessions"][session_id] = row
+            try:
+                self._save_locked()
+            except Exception:
+                self.data["sessions"][session_id] = previous
+                raise TimelineError(
+                    "failed to save timeline",
+                    "timeline_save_failed", 500)
+            return copy.deepcopy(row)
+
+    def delete_session(self, session_id):
+        session_id = _validate_session_id(session_id)
+        with self.lock:
+            if session_id not in self.data["sessions"]:
+                raise TimelineError("session not found", "not_found", 404)
+            snapshot = {
+                "session": copy.deepcopy(
+                    self.data["sessions"].get(session_id)),
+                "nodes": copy.deepcopy(
+                    self.data["nodes"].get(session_id)),
+                "edges": copy.deepcopy(
+                    self.data["edges"].get(session_id)),
+            }
+            self._drop_session_locked(session_id)
+            try:
+                self._save_locked()
+            except Exception:
+                self.data["sessions"][session_id] = snapshot["session"]
+                if snapshot["nodes"] is not None:
+                    self.data["nodes"][session_id] = snapshot["nodes"]
+                if snapshot["edges"] is not None:
+                    self.data["edges"][session_id] = snapshot["edges"]
+                raise TimelineError(
+                    "failed to save timeline",
+                    "timeline_save_failed", 500)
+            return {"ok": True, "deleted": session_id}
+
+    def export_session(self, session_id, fmt="json"):
+        session_id = _validate_session_id(session_id)
+        fmt = _normalize_export_format(fmt)
+        data = self.timeline(session_id)
+        if not data.get("session"):
+            raise TimelineError("session not found", "not_found", 404)
+        exported = _redact_export_value({
+            "session": data.get("session"),
+            "summary": data.get("summary") or summarize_nodes(
+                data.get("nodes") or []),
+            "nodes": data.get("nodes") or [],
+            "edges": data.get("edges") or [],
+        }, self.redact)
+        if fmt == "json":
+            return json.dumps(
+                exported, ensure_ascii=False, indent=2) + "\n"
+        return _markdown_export(exported)
 
     def _sanitize_node(self, session_id, node):
         if not isinstance(node, dict):
@@ -1625,14 +1947,15 @@ def handle_http(handler, method, path, qs=None, body=None, store=None,
             "code": "no_timeline",
         }, 503)
         return
-    qs = qs or {}
+    qs = qs if isinstance(qs, dict) else {}
     parts = [part for part in path.split("/") if part]
     all_secrets = list(all_secrets() if callable(all_secrets) else [])
     extra_secrets = []
     redact = redact if callable(redact) else (lambda payload, secrets: payload)
     try:
         if method == "GET":
-            if path == "/timeline/sessions":
+            if (len(parts) == 2 and parts[0] == "timeline" and
+                    parts[1] == "sessions"):
                 payload = {"ok": True, "sessions": store.list_sessions()}
             elif (len(parts) == 4 and parts[0] == "timeline" and
                   parts[1] == "sessions" and parts[3] == "timeline"):
@@ -1648,10 +1971,37 @@ def handle_http(handler, method, path, qs=None, body=None, store=None,
                 if not store.get_session(session_id):
                     raise TimelineError(
                         "session not found", "not_found", 404)
-                since = (qs.get("since") or ["0"])[0]
+                since = _query_first(qs, "since", "0")
                 data = store.events(session_id, since)
                 payload = {"ok": True, "nodes": data["nodes"],
                            "edges": data["edges"]}
+            elif (len(parts) == 4 and parts[0] == "timeline" and
+                  parts[1] == "sessions" and
+                  parts[3] in ("export", "export.json", "export.md",
+                               "export.markdown")):
+                session_id = unquote(parts[2])
+                suffix_format = {
+                    "export.json": "json",
+                    "export.md": "markdown",
+                    "export.markdown": "markdown",
+                }.get(parts[3], "")
+                requested_format = _query_first(qs, "format", "")
+                if not requested_format:
+                    requested_format = suffix_format
+                if not requested_format:
+                    accept = _header_value(handler, "Accept").lower()
+                    if "text/markdown" in accept or "text/x-markdown" in accept:
+                        requested_format = "markdown"
+                    elif "application/json" in accept:
+                        requested_format = "json"
+                export_format = _normalize_export_format(
+                    requested_format or "json")
+                payload = {
+                    "ok": True,
+                    "format": export_format,
+                    "content": store.export_session(
+                        session_id, export_format),
+                }
             elif (len(parts) == 3 and parts[0] == "timeline" and
                   parts[1] == "runs"):
                 if not orchestration:
@@ -1663,25 +2013,36 @@ def handle_http(handler, method, path, qs=None, body=None, store=None,
                     run_id, include_diff=False)
                 if callable(run_secrets):
                     extra_secrets = list(run_secrets(run_id) or [])
-                payload = {"ok": True,
-                           "timeline": adapt_run_timeline(snapshot)}
+                adapted = adapt_run_timeline(snapshot)
+                updated_at, fingerprint = _run_snapshot_version(
+                    snapshot, adapted)
+                adapted["updatedAt"] = updated_at
+                adapted["fingerprint"] = fingerprint
+                payload = {
+                    "ok": True,
+                    "timeline": adapted,
+                    "updatedAt": updated_at,
+                    "fingerprint": fingerprint,
+                }
             else:
                 raise TimelineError("not found", "not_found", 404)
         elif method == "POST":
-            if path == "/timeline/sessions/import":
+            if (len(parts) == 3 and parts[0] == "timeline" and
+                    parts[1] == "sessions" and parts[2] == "import"):
                 payload = {
                     "ok": True,
-                    "timeline": import_jsonl(store, gateway, body or {}),
+                    "timeline": import_jsonl(
+                        store, gateway,
+                        body if isinstance(body, dict) else {}),
                 }
             elif (len(parts) == 3 and parts[0] == "timeline" and
                   parts[1] == "broker" and
-                  parts[2] in ("outbound", "delivered", "reply",
-                               "failed", "inbound")):
-                body = body if isinstance(body, dict) else {}
-                session_id = str(body.get("sessionId") or "")
-                receipt = (body.get("receipt")
-                           if isinstance(body.get("receipt"), dict)
-                           else body)
+                  parts[2] in RECEIPT_EVENTS):
+                raw_body = body if isinstance(body, dict) else {}
+                session_id = str(raw_body.get("sessionId") or "")
+                receipt = (raw_body.get("receipt")
+                           if isinstance(raw_body.get("receipt"), dict)
+                           else raw_body)
                 result = gateway.handle(parts[2], session_id, receipt)
                 if not result.get("ok"):
                     errors = result.get("errors") or [
@@ -1690,6 +2051,49 @@ def handle_http(handler, method, path, qs=None, body=None, store=None,
                         "; ".join(str(item) for item in errors),
                         "broker_rejected", 422)
                 payload = {"ok": True, "result": result}
+            elif (len(parts) == 4 and parts[0] == "timeline" and
+                  parts[1] == "sessions" and parts[3] == "receipt"):
+                raw_body = body if isinstance(body, dict) else {}
+                event_type = str(raw_body.get("event") or "").strip().lower()
+                if event_type not in RECEIPT_EVENTS:
+                    raise TimelineError(
+                        "event must be one of " + ", ".join(RECEIPT_EVENTS),
+                        "invalid_event", 400)
+                session_id = unquote(parts[2])
+                if isinstance(raw_body.get("receipt"), dict):
+                    receipt = dict(raw_body["receipt"])
+                else:
+                    receipt = dict(raw_body)
+                receipt.pop("event", None)
+                result = gateway.handle(event_type, session_id, receipt)
+                if not result.get("ok"):
+                    errors = result.get("errors") or [
+                        result.get("reason") or "broker failed"]
+                    raise TimelineError(
+                        "; ".join(str(item) for item in errors),
+                        "broker_rejected", 422)
+                payload = {"ok": True, "result": result}
+                if isinstance(result.get("node"), dict):
+                    payload["node"] = result["node"]
+            else:
+                raise TimelineError("not found", "not_found", 404)
+        elif method == "PATCH":
+            if (len(parts) == 3 and parts[0] == "timeline" and
+                    parts[1] == "sessions"):
+                raw_body = body if isinstance(body, dict) else {}
+                if "title" not in raw_body:
+                    raise TimelineError(
+                        "title is required", "invalid_title", 400)
+                row = store.rename_session(
+                    unquote(parts[2]), raw_body.get("title"))
+                payload = {"ok": True, "session": row}
+            else:
+                raise TimelineError("not found", "not_found", 404)
+        elif method == "DELETE":
+            if (len(parts) == 3 and parts[0] == "timeline" and
+                    parts[1] == "sessions"):
+                result = store.delete_session(unquote(parts[2]))
+                payload = {"ok": True, **result}
             else:
                 raise TimelineError("not found", "not_found", 404)
         else:

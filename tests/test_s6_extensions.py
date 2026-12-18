@@ -155,6 +155,7 @@ class ExtensionStoreTest(unittest.TestCase):
         self.assertEqual(installed["proj-skill"]["source"], "project")
         self.assertEqual(catalog["plugins"][0]["name"], "demo@market")
         self.assertEqual(catalog["plugins"][0]["version"], "1.2.3")
+        self.assertEqual(catalog["localPlugins"], [])
         self.assertNotIn(str(self.home), json.dumps(catalog))
 
         skill = store.get_builtin_skill("agent-office-orchestration")["skill"]
@@ -182,6 +183,63 @@ class ExtensionStoreTest(unittest.TestCase):
         self.assertTrue(any(
             name.startswith("mcp-servers.json.corrupt-")
             for name in os.listdir(self.state)))
+
+    def test_local_plugin_catalog_and_delegation(self):
+        store = self.make_store()
+        source = self.root / "local-plugin-source"
+        (source / "skills").mkdir(parents=True, mode=0o700)
+        (source / "main.py").write_text(
+            "print('never executed')\n", encoding="utf-8")
+        (source / "skills" / "demo.md").write_text(
+            "# Demo\n", encoding="utf-8")
+        (source / "agent-office-plugin.json").write_text(json.dumps({
+            "id": "local-demo",
+            "name": "Local Demo",
+            "version": "1.0.0",
+            "description": "本地插件",
+            "entry": "main.py",
+            "skills": ["skills/demo.md"],
+            "permissions": ["filesystem:read"],
+        }), encoding="utf-8")
+
+        installed = store.install_local_plugin(source)
+        self.assertTrue(installed["ok"])
+        self.assertEqual(installed["plugin"]["id"], "local-demo")
+        self.assertEqual(
+            installed["plugin"]["installPath"], "local-demo/1.0.0")
+        self.assertNotIn(str(self.root), json.dumps(installed))
+
+        local = store.local_plugins()
+        self.assertEqual(len(local), 1)
+        self.assertEqual(local[0]["name"], "Local Demo")
+        self.assertTrue(local[0]["enabled"])
+        fetched = store.get_local_plugin("local-demo")
+        self.assertEqual(fetched["version"], "1.0.0")
+
+        catalog = store.catalog(workspace_id="ws-1")
+        self.assertEqual(catalog["localPlugins"][0]["id"], "local-demo")
+        self.assertEqual(catalog["plugins"][0]["name"], "demo@market")
+
+        disabled = store.enable_local_plugin("local-demo", False)
+        self.assertFalse(disabled["plugin"]["enabled"])
+        with self.assertRaises(extensions.ExtensionError) as bad:
+            store.enable_local_plugin("local-demo", "false")
+        self.assertEqual(bad.exception.code, "bad_input")
+
+        removed = store.uninstall_local_plugin("local-demo")
+        self.assertTrue(removed["removed"])
+        self.assertTrue((source / "main.py").is_file())
+        self.assertEqual(store.local_plugins(), [])
+        self.assertEqual(
+            len(store.local_plugins(include_removed=True)), 1)
+        with self.assertRaises(extensions.ExtensionError) as missing:
+            store.get_local_plugin("local-demo")
+        self.assertEqual(missing.exception.code, "not_found")
+        self.assertEqual(missing.exception.status, 404)
+
+        with self.assertRaises(extensions.ExtensionError) as missing_source:
+            store.install_local_plugin(self.root / "missing-plugin")
+        self.assertEqual(missing_source.exception.code, "not_found")
 
 
 class AgentCatalogTest(unittest.TestCase):

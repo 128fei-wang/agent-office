@@ -1,15 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Transcript } from '../api/types';
+import type { AgentEvent, AgentSessionSummary, Transcript, WorkflowAsk } from '../api/types';
 import {
   canDeliverLocalNotification,
+  collectAllLocalNotificationCandidates,
   collectLocalNotificationCandidates,
+  collectMainSessionNotificationCandidates,
+  collectWorkflowAskNotificationCandidates,
   dispatchLocalNotifications,
   getNotificationPermission,
+  limitNotificationCandidates,
   loadNotificationEnabled,
   loadSeenNotificationKeys,
+  MAX_LOCAL_NOTIFICATION_CANDIDATES,
   LOCAL_NOTIFICATION_PREFERENCE_KEY,
   LOCAL_NOTIFICATION_SEEN_KEY,
   requestNotificationPermission,
+  sanitizeNotificationText,
   saveNotificationEnabled,
   saveSeenNotificationKeys,
   type NotificationConstructorLike,
@@ -30,6 +36,49 @@ class FakeNotification implements NotificationLike {
     this.options = options;
     FakeNotification.instances.push(this);
   }
+}
+
+function makeSession(overrides: Partial<AgentSessionSummary> = {}): AgentSessionSummary {
+  return {
+    id: 'session-1',
+    workspaceId: 'workspace-1',
+    title: '修复登录审批',
+    agentKind: 'codex',
+    agentName: 'Codex',
+    permissionMode: 'auto-edits',
+    status: 'waiting_permission',
+    lastSeq: 6,
+    createdAt: '2026-12-17T08:00:00Z',
+    updatedAt: '2026-12-17T08:01:00Z',
+    ...overrides
+  };
+}
+
+function makeAsk(overrides: Partial<WorkflowAsk> = {}): WorkflowAsk {
+  return {
+    id: 'ask-1',
+    runId: 'workflow-run-1',
+    workflowId: 'workflow-1',
+    workflowName: '发布检查',
+    stepId: 'confirm',
+    question: '是否继续发布？',
+    status: 'pending',
+    createdAt: '2026-12-17T08:00:00Z',
+    ...overrides
+  };
+}
+
+function makeSessionEvent(
+  seq: number,
+  type: string,
+  details: Record<string, unknown> = {}
+): AgentEvent {
+  return {
+    seq,
+    ts: `2026-12-17T08:00:0${seq}Z`,
+    type,
+    ...details
+  };
 }
 
 beforeEach(() => {
@@ -233,5 +282,273 @@ describe('local notification candidates and delivery', () => {
     notification.onclick?.();
     expect(focus).toHaveBeenCalledTimes(1);
     expect(notification.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('local notification quality boundaries', () => {
+  it('sanitizes secrets and controls, then truncates labels without overflowing the budget', () => {
+    const fakeSk = ['sk', 'abcdefgh12345678'].join('-');
+    const raw = [
+      '发布 Authorization: Bearer abcdef123456',
+      'token=super-secret',
+      fakeSk,
+      'owner@example.com',
+      '很长的标题'.repeat(30)
+    ].join('\n');
+    const safe = sanitizeNotificationText(raw, 32);
+
+    expect(Array.from(safe).length).toBeLessThanOrEqual(32);
+    expect(safe.endsWith('…')).toBe(true);
+    expect(safe).not.toContain('abcdef123456');
+    expect(safe).not.toContain('super-secret');
+    expect(safe).not.toContain(fakeSk);
+    expect(safe).not.toContain('owner@example.com');
+    expect(safe).not.toContain('\n');
+    expect(sanitizeNotificationText('a\n b\t c', 20)).toBe('a b c');
+    expect(sanitizeNotificationText(null)).toBe('');
+    expect(sanitizeNotificationText('abc', 0)).toBe('');
+  });
+
+  it('deduplicates candidates, applies explicit limits, and defaults to the candidate budget', () => {
+    const many = Array.from({ length: 30 }, (_, index) => ({
+      key: `gate:${index}`,
+      kind: 'gate' as const,
+      title: 'Agent Office',
+      body: '待处理事项'
+    }));
+
+    expect(limitNotificationCandidates(many)).toHaveLength(MAX_LOCAL_NOTIFICATION_CANDIDATES);
+    expect(limitNotificationCandidates(many, 3).map((item) => item.key)).toEqual([
+      'gate:0',
+      'gate:1',
+      'gate:2'
+    ]);
+    expect(
+      limitNotificationCandidates(
+        [many[0], many[0], { ...many[1], key: ' gate:1 ' }, many[2]],
+        2
+      ).map((item) => item.key)
+    ).toEqual(['gate:0', 'gate:1']);
+    expect(limitNotificationCandidates(many, 0)).toEqual([]);
+  });
+
+  it('collects only pending workflow asks, deduplicates ids, and never leaks questions or secrets', () => {
+    const pending = makeAsk({
+      workflowName: '发布 token=workflow-secret',
+      question: '敏感问题：是否公开密钥？'
+    });
+    const asks: WorkflowAsk[] = [
+      pending,
+      pending,
+      makeAsk({
+        id: 'ask-resolved',
+        status: 'resolved',
+        answer: '同意',
+        resolvedAt: '2026-12-17T08:02:00Z'
+      }),
+      makeAsk({ id: 'ask-expired', status: 'expired', expiredAt: '2026-12-17T08:03:00Z' }),
+      makeAsk({ id: 'ask-answered', status: 'pending', answer: '已回答' }),
+      makeAsk({ id: '', status: 'pending' }),
+      makeAsk({ id: 'ask-2', workflowName: '', workflowId: 'workflow-2' })
+    ];
+
+    const candidates = collectWorkflowAskNotificationCandidates({ asks });
+    expect(candidates.map((item) => item.key)).toEqual([
+      'workflow-ask:ask-1',
+      'workflow-ask:ask-2'
+    ]);
+    expect(candidates[0]).toMatchObject({
+      kind: 'workflow_ask',
+      title: 'Agent Office：工作流等待回答'
+    });
+    expect(candidates[0].body).toContain('[redacted]');
+    expect(candidates[1].body).toContain('workflow-2');
+    expect(JSON.stringify(candidates)).not.toContain('敏感问题');
+    expect(JSON.stringify(candidates)).not.toContain('workflow-secret');
+    expect(collectWorkflowAskNotificationCandidates(asks, { maxCandidates: 1 })).toHaveLength(1);
+    expect(collectWorkflowAskNotificationCandidates(null)).toEqual([]);
+    expect(collectWorkflowAskNotificationCandidates({ asks: null })).toEqual([]);
+  });
+
+  it('filters resolved or duplicate approval events and keeps only pending permission requests', () => {
+    const session = makeSession({
+      title: '修复 token=session-secret 审批'
+    });
+    const events: AgentEvent[] = [
+      makeSessionEvent(1, 'permission_request', {
+        requestId: 'perm-1',
+        toolName: 'Bash',
+        input: { command: 'curl token=command-secret' },
+        description: '敏感描述'
+      }),
+      makeSessionEvent(2, 'permission_request', {
+        requestId: 'perm-2',
+        toolName: 'Edit',
+        input: { file_path: '/secret/path' }
+      }),
+      makeSessionEvent(3, 'permission_request', { requestId: 'perm-3' }),
+      makeSessionEvent(4, 'permission_resolved', {
+        requestId: 'perm-1',
+        decision: 'allow'
+      }),
+      makeSessionEvent(5, 'permission_resolved', {
+        requestId: 'perm-3',
+        decision: 'deny'
+      }),
+      makeSessionEvent(6, 'permission_request', { requestId: 'perm-2' }),
+      makeSessionEvent(6, 'permission_request', { requestId: 'perm-2' })
+    ];
+
+    const candidates = collectMainSessionNotificationCandidates(session, events);
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]).toMatchObject({
+      key: 'session-permission:session-1:perm-2',
+      kind: 'session_permission',
+      title: 'Agent Office：主会话等待审批',
+      sessionId: 'session-1'
+    });
+    expect(JSON.stringify(candidates)).not.toContain('command-secret');
+    expect(JSON.stringify(candidates)).not.toContain('敏感描述');
+    expect(JSON.stringify(candidates)).not.toContain('/secret/path');
+    expect(JSON.stringify(candidates)).not.toContain('session-secret');
+
+    const allResolved = events.filter((event) => event.seq !== 2 && event.seq !== 6);
+    expect(
+      collectMainSessionNotificationCandidates(
+        makeSession({ status: 'waiting_permission' }),
+        allResolved
+      )
+    ).toEqual([]);
+  });
+
+  it('falls back to waiting status without lifecycle evidence and respects pending events and empty inputs', () => {
+    const waiting = makeSession({ status: 'waiting_permission' });
+    expect(collectMainSessionNotificationCandidates(waiting, [])).toEqual([
+      expect.objectContaining({
+        key: 'session-permission:session-1:status',
+        sessionId: 'session-1',
+        kind: 'session_permission'
+      })
+    ]);
+    expect(
+      collectMainSessionNotificationCandidates(makeSession({ status: 'running' }), [])
+    ).toEqual([]);
+    expect(
+      collectMainSessionNotificationCandidates(makeSession({ status: 'running' }), [
+        makeSessionEvent(1, 'permission_request', { requestId: 'perm-1' })
+      ])
+    ).toEqual([
+      expect.objectContaining({
+        key: 'session-permission:session-1:perm-1',
+        sessionId: 'session-1'
+      })
+    ]);
+    expect(collectMainSessionNotificationCandidates(null, [])).toEqual([]);
+    expect(collectMainSessionNotificationCandidates(makeSession({ id: '' }), [])).toEqual([]);
+
+    const multiple = [
+      makeSessionEvent(1, 'permission_request', { requestId: 'perm-1' }),
+      makeSessionEvent(2, 'permission_request', { requestId: 'perm-2' })
+    ];
+    expect(
+      collectMainSessionNotificationCandidates(waiting, multiple, { maxCandidates: 1 })
+    ).toHaveLength(1);
+  });
+
+  it('aggregates all sources with deterministic priority and a shared candidate budget', () => {
+    const transcript: Transcript = {
+      run: { id: 'run-all' },
+      gates: [{ id: 'gate-1', status: 'open' }]
+    };
+    const ask = makeAsk({ id: 'ask-all' });
+    const session = makeSession({ id: 'session-all' });
+    const sessionEvents = new Map<string, AgentEvent[]>([
+      ['session-all', [makeSessionEvent(1, 'permission_request', { requestId: 'perm-all' })]]
+    ]);
+
+    const candidates = collectAllLocalNotificationCandidates({
+      transcript,
+      workflowAsks: { asks: [ask] },
+      mainSessions: [session],
+      sessionEvents,
+      maxCandidates: 3
+    });
+    expect(candidates.map((item) => item.key)).toEqual([
+      'gate:gate-1',
+      'workflow-ask:ask-all',
+      'session-permission:session-all:perm-all'
+    ]);
+    expect(
+      collectAllLocalNotificationCandidates({
+        transcript,
+        workflowAsks: { asks: [ask] },
+        mainSessions: [session],
+        sessionEvents,
+        maxCandidates: 2
+      }).map((item) => item.key)
+    ).toEqual(['gate:gate-1', 'workflow-ask:ask-all']);
+    expect(
+      collectAllLocalNotificationCandidates({
+        mainSessions: [session],
+        sessionEvents: {
+          'session-all': [makeSessionEvent(1, 'permission_request', { requestId: 'perm-all' })]
+        }
+      }).map((item) => item.key)
+    ).toEqual(['session-permission:session-all:perm-all']);
+    expect(collectAllLocalNotificationCandidates(null)).toEqual([]);
+    expect(collectAllLocalNotificationCandidates({ maxCandidates: 0 })).toEqual([]);
+  });
+
+  it('enforces delivery budgets and passes the clicked candidate target to the caller', () => {
+    const focus = vi.spyOn(window, 'focus').mockImplementation(() => undefined);
+    const onClick = vi.fn();
+    const candidates = [
+      {
+        key: 'session-permission:session-1:perm-1',
+        kind: 'session_permission' as const,
+        title: 'Agent Office：主会话等待审批',
+        body: '请处理审批',
+        sessionId: 'session-1'
+      },
+      {
+        key: 'workflow-ask:ask-1',
+        kind: 'workflow_ask' as const,
+        title: 'Agent Office：工作流等待回答',
+        body: '请回答问题'
+      }
+    ];
+
+    const first = dispatchLocalNotifications(candidates, {
+      enabled: true,
+      permission: 'granted',
+      visibilityState: 'visible',
+      seenKeys: [],
+      notificationApi: FakeNotification,
+      maxDeliveries: 1,
+      onClick
+    });
+    expect(first.delivered).toEqual(['session-permission:session-1:perm-1']);
+    expect(first.skipped).toEqual(['workflow-ask:ask-1']);
+    expect(FakeNotification.instances).toHaveLength(1);
+
+    FakeNotification.instances[0].onclick?.();
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(onClick).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: 'session-permission:session-1:perm-1',
+        sessionId: 'session-1'
+      })
+    );
+
+    const second = dispatchLocalNotifications(candidates, {
+      enabled: true,
+      permission: 'granted',
+      visibilityState: 'visible',
+      seenKeys: first.seenKeys,
+      notificationApi: FakeNotification,
+      maxDeliveries: 1
+    });
+    expect(second.delivered).toEqual(['workflow-ask:ask-1']);
+    expect(second.seenKeys).toEqual(['session-permission:session-1:perm-1', 'workflow-ask:ask-1']);
   });
 });
