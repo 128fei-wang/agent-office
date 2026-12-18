@@ -17,6 +17,14 @@
 | POST | `/agent-sessions/<id>/stop` | `{}` | `{ok, session}`（终止会话进程，status=`stopped`） |
 | POST | `/agent-sessions/<id>/resume` | `{}` | `{ok, session}`（owner 存活则尝试重启 Agent 进程并 `resume` 同一个 `agentSessionId`；owner 已退出则重新拉起） |
 | GET | `/agent-sessions/<id>/diff` | — | `{ok, diff: AgentSessionDiff}`（工作区当前 `git status` / `git diff`；非 git 目录返回空 diff 不报错） |
+| GET | `/agent-sessions/<id>/checkpoints` | — | `{ok, checkpoints: AgentCheckpoint[]}`（按 `seq` 倒序，最新在前；不返回内部 snapshot 哈希） |
+| POST | `/agent-sessions/<id>/rollback` | `{checkpointId?, confirm: true}` | `{ok, session, restored: {tracked, removed[], checkpointId}}`：恢复已跟踪文件到检查点状态并移除检查点后新建的未跟踪文件；`confirm` 必须为 `true`，否则 400 `confirmation_required`；无检查点 404；非 Git 400 `not_git` |
+| POST | `/agent-sessions/<id>/commit` | `{message}` | `{ok, session, commit: {hash, shortHash, subject, files[]}}`：提交当前工作区全部未提交改动；空说明/超 200 字 400 `invalid_commit_message`；无改动 409 `no_changes`；检测到 `.env`/`providers.json`/`*.pem`/`*.key` 等疑似密钥文件 400 `protected_files` 并拒绝 |
+| GET | `/providers`（已有） | — | `{providers: ProviderInfo[]}`（Provider 列表，密钥不回显） |
+| POST | `/providers/<id>/configure`（已有） | `{apiKey?, baseUrl?, model?, useEnvironment?, clearKey?, confirmBaseUrlChange?}` | 测试并保存 Provider 配置到 0600 `providers.json`，密钥不回显 |
+| POST | `/providers/<id>/test`（已有） | `{}` | 用已保存配置做一次最小模型调用测试连接 |
+
+主会话创建（`POST /agent-sessions`）可选 `providerId`：仅接受能映射到所选 Agent 的 Provider（`anthropic`→`claude`、`openai`→`codex`），且必须已配置（否则 400 `provider_not_configured`）；配置的 API Key/Base URL 只通过子进程环境变量注入，不写入 `session.json` 或事件日志；`model` 留空时默认采用 Provider 配置的模型。
 
 ## 类型（`web/src/api/types.ts`）
 
@@ -50,6 +58,7 @@ interface AgentEvent { seq: number; ts: string; type: string; [key: string]: unk
 | `turn_complete` | `subtype?`, `isError?`, `resultText?`, `durationMs?`, `costUsd?` | 一轮结束 |
 | `error` | `message`, `code?` | 可读错误（启动失败/进程异常等），UI 显示并允许重试/恢复 |
 | `exited` | `code?`, `signal?` | Agent 进程退出（非 `stopped` 时用户可点「恢复会话」） |
+| `checkpoint` | `checkpointId`, `snapshot`, `untracked[]`, `hasChanges`, `summary` | 回合开始前的 Git 检查点（内部事件，`snapshot` 不返回给浏览器；供检查点/回滚接口使用） |
 
 待审批项推导：存在 `permission_request` 且没有对应 `permission_resolved`（requestId 相同）的，即为当前待处理审批；通常同一时刻最多一个。
 

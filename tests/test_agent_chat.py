@@ -209,6 +209,12 @@ class StubLocalAgents:
     def path_env(self):
         return os.environ.get("PATH") or "/usr/bin:/bin"
 
+    @staticmethod
+    def provider_agent_id(provider_id):
+        return {"anthropic": "claude", "claude": "claude",
+                "openai": "codex", "codex": "codex"}.get(
+                    str(provider_id or "").lower(), "")
+
 
 class AgentChatUnitTest(unittest.TestCase):
     def setUp(self):
@@ -440,6 +446,152 @@ class AgentChatUnitTest(unittest.TestCase):
         self.assertEqual(payload["session"]["agentSessionId"], "codex-thread-1")
         self.assertEqual(payload["session"]["status"], "idle")
 
+    def test_checkpoints_rollback_and_commit(self):
+        sid = self.create()["id"]
+        agent_chat._send_message(sid, {"text": "第一轮写文件", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: any(e["type"] == "turn_complete" for e in data["events"]))
+        self.assertTrue(any(e["type"] == "checkpoint" for e in payload["events"]))
+
+        checkpoints = agent_chat._checkpoints_for(sid)["checkpoints"]
+        self.assertGreaterEqual(len(checkpoints), 1)
+        latest = checkpoints[0]
+        self.assertEqual(latest["id"].split("-")[0], "chk")
+        self.assertFalse(latest["hasChanges"])
+        self.assertEqual(latest["untracked"], [])
+        self.assertNotIn("snapshot", latest)
+
+        # Rollback requires explicit confirmation.
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            agent_chat._rollback_session(sid, {})
+        self.assertEqual(ctx.exception.code, "confirmation_required")
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            agent_chat._rollback_session(sid, {"confirm": True,
+                                               "checkpointId": "chk-missing"})
+        self.assertEqual(ctx.exception.code, "checkpoint_not_found")
+
+        # Simulate tracked + untracked modifications after the checkpoint.
+        (self.workspace / "README.md").write_text("agent changed\n", encoding="utf-8")
+        (self.workspace / "extra.txt").write_text("new untracked\n", encoding="utf-8")
+        self.assertIn("notes.txt", [row["path"] for row in
+                                    agent_chat._session_diff(sid)["diff"]["files"]])
+        rolled = agent_chat._rollback_session(sid, {
+            "confirm": True, "checkpointId": latest["id"]})
+        self.assertTrue(rolled["ok"])
+        self.assertEqual(rolled["restored"]["checkpointId"], latest["id"])
+        self.assertIn("notes.txt", rolled["restored"]["removed"])
+        self.assertIn("extra.txt", rolled["restored"]["removed"])
+        self.assertGreaterEqual(rolled["restored"]["tracked"], 1)
+        self.assertEqual((self.workspace / "README.md").read_text(encoding="utf-8"), "base\n")
+        self.assertFalse((self.workspace / "notes.txt").exists())
+        self.assertFalse((self.workspace / "extra.txt").exists())
+        diff_after = agent_chat._session_diff(sid)["diff"]
+        self.assertEqual(diff_after["files"], [])
+
+        # Commit rejects empty messages, protected files and no-change commits.
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            agent_chat._commit_session(sid, {"message": "   "})
+        self.assertEqual(ctx.exception.code, "invalid_commit_message")
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            agent_chat._commit_session(sid, {"message": "no changes here"})
+        self.assertEqual(ctx.exception.code, "no_changes")
+        (self.workspace / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (self.workspace / "notes.txt").write_text("commit me\n", encoding="utf-8")
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            agent_chat._commit_session(sid, {"message": "should reject secrets"})
+        self.assertEqual(ctx.exception.code, "protected_files")
+        self.assertIn(".env", str(ctx.exception))
+        (self.workspace / ".env").unlink()
+        committed = agent_chat._commit_session(sid, {"message": "feat: 提交主会话改动"})
+        self.assertTrue(committed["ok"])
+        commit = committed["commit"]
+        self.assertGreaterEqual(len(commit["shortHash"]), 7)
+        self.assertEqual(commit["subject"], "feat: 提交主会话改动")
+        self.assertIn("notes.txt", commit["files"])
+        self.assertEqual(agent_chat._session_diff(sid)["diff"]["files"], [])
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            agent_chat._commit_session(sid, {"message": "again"})
+        self.assertEqual(ctx.exception.code, "no_changes")
+
+        # A second turn captures a checkpoint with the committed clean state.
+        agent_chat._send_message(sid, {"text": "第二轮", "mode": "immediate"})
+        self.wait_events(
+            sid, lambda data: sum(
+                1 for e in data["events"] if e["type"] == "turn_complete") >= 2)
+        self.assertGreaterEqual(len(agent_chat._checkpoints_for(sid)["checkpoints"]), 2)
+
+    def test_provider_env_and_session_validation(self):
+        self.local_agents.codex_path = write_fake_cli(
+            self.root / "bin", "codex", FAKE_CODEX_SOURCE)
+        settings = {
+            "anthropic": {
+                "id": "anthropic", "name": "Claude", "configured": True,
+                "apiKey": "sk-ant-test-secret", "keyEnv": "ANTHROPIC_API_KEY",
+                "authType": "x-api-key", "baseUrl": "https://gateway.example.com/v1",
+                "baseSource": "file", "model": "claude-sonnet-test",
+                "keySource": "file",
+            },
+            "openai": {
+                "id": "openai", "name": "OpenAI", "configured": False,
+                "apiKey": "", "keyEnv": "OPENAI_API_KEY", "baseUrl": "https://api.openai.com/v1",
+                "baseSource": "default", "model": "gpt-4.1-mini", "keySource": "none",
+            },
+        }
+        agent_chat.configure(
+            state_dir=self.state, root=ROOT, local_agents=self.local_agents,
+            workspace_getter=lambda wid: (
+                {"id": wid, "name": "测试工作区", "path": str(self.workspace)}
+                if wid == "ws-test" else None),
+            bridge_url=lambda: "http://127.0.0.1:1",
+            path_env=self.local_agents.path_env,
+            provider_settings_getter=lambda pid: settings.get(pid),
+        )
+        env = agent_chat._provider_env({"providerId": "anthropic", "agentKind": "claude"})
+        self.assertEqual(env["ANTHROPIC_API_KEY"], "sk-ant-test-secret")
+        self.assertEqual(env["ANTHROPIC_BASE_URL"], "https://gateway.example.com")
+        token_settings = dict(settings["anthropic"], keyEnv="ANTHROPIC_AUTH_TOKEN", authType="bearer")
+        agent_chat.configure(
+            state_dir=self.state, root=ROOT, local_agents=self.local_agents,
+            workspace_getter=lambda wid: (
+                {"id": wid, "name": "测试工作区", "path": str(self.workspace)}
+                if wid == "ws-test" else None),
+            bridge_url=lambda: "http://127.0.0.1:1",
+            path_env=self.local_agents.path_env,
+            provider_settings_getter=lambda pid: token_settings if pid == "anthropic" else settings.get(pid),
+        )
+        token_env = agent_chat._provider_env({"providerId": "anthropic", "agentKind": "claude"})
+        self.assertEqual(token_env["ANTHROPIC_AUTH_TOKEN"], "sk-ant-test-secret")
+        self.assertNotIn("ANTHROPIC_API_KEY", token_env)
+        agent_chat.configure(
+            state_dir=self.state, root=ROOT, local_agents=self.local_agents,
+            workspace_getter=lambda wid: (
+                {"id": wid, "name": "测试工作区", "path": str(self.workspace)}
+                if wid == "ws-test" else None),
+            bridge_url=lambda: "http://127.0.0.1:1",
+            path_env=self.local_agents.path_env,
+            provider_settings_getter=lambda pid: settings.get(pid),
+        )
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            agent_chat._create_session({
+                "workspaceId": "ws-test", "agentKind": "codex",
+                "providerId": "anthropic"})
+        self.assertEqual(ctx.exception.code, "provider_mismatch")
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            agent_chat._create_session({
+                "workspaceId": "ws-test", "agentKind": "codex",
+                "providerId": "openai"})
+        self.assertEqual(ctx.exception.code, "provider_not_configured")
+        session = self.create(providerId="anthropic", model="")
+        self.assertEqual(session["providerId"], "anthropic")
+        self.assertEqual(session["model"], "claude-sonnet-test")
+        spec = agent_chat._build_spec(
+            agent_chat._read_session(session["id"]), "token-test")
+        self.assertEqual(spec["env"]["ANTHROPIC_API_KEY"], "sk-ant-test-secret")
+        self.assertEqual(spec["env"]["ANTHROPIC_BASE_URL"], "https://gateway.example.com")
+        stored = (self.state / "agent-sessions" / session["id"] / "session.json").read_text(
+            encoding="utf-8")
+        self.assertNotIn("sk-ant-test-secret", stored)
+
     def test_stop_and_resume_keeps_session_history(self):
         sid = self.create()["id"]
         agent_chat._send_message(sid, {"text": "first turn", "mode": "immediate"})
@@ -633,6 +785,25 @@ class AgentChatBridgeTest(unittest.TestCase):
         status, diff = self.request("/agent-sessions/%s/diff" % sid)
         self.assertEqual(status, 200)
         self.assertIn("notes.txt", [row["path"] for row in diff["diff"]["files"]])
+
+        status, checkpoints = self.request("/agent-sessions/%s/checkpoints" % sid)
+        self.assertEqual(status, 200, checkpoints)
+        self.assertGreaterEqual(len(checkpoints["checkpoints"]), 1)
+        checkpoint_id = checkpoints["checkpoints"][-1]["id"]
+        status, refused = self.request(
+            "/agent-sessions/%s/rollback" % sid, method="POST", body={})
+        self.assertEqual(status, 400)
+        self.assertEqual(refused["code"], "confirmation_required")
+        status, committed = self.request(
+            "/agent-sessions/%s/commit" % sid, method="POST",
+            body={"message": "feat: bridge commit main session"})
+        self.assertEqual(status, 200, committed)
+        self.assertEqual(committed["commit"]["subject"], "feat: bridge commit main session")
+        self.assertIn("notes.txt", committed["commit"]["files"])
+        status, clean_diff = self.request("/agent-sessions/%s/diff" % sid)
+        self.assertEqual(status, 200)
+        self.assertEqual(clean_diff["diff"]["files"], [])
+        self.assertTrue(checkpoint_id)
 
         # Owner must survive a bridge restart; events and conversation continue.
         self.stop_bridge()

@@ -491,7 +491,8 @@ if agent_chat:
             redact=lambda value: _redact_secrets(
                 value, _all_remote_secret_values()),
             bridge_url=lambda: BRIDGE_BASE_URL,
-            path_env=local_agents.path_env)
+            path_env=local_agents.path_env,
+            provider_settings_getter=lambda pid: provider_settings(pid))
         AGENT_CHAT = True
     except Exception as exc:
         print("Agent chat disabled: " + str(exc)[:200], file=sys.stderr)

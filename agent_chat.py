@@ -45,6 +45,7 @@ _CONFIG: Dict[str, Any] = {
     "redact": None,
     "bridge_url": None,
     "path_env": None,
+    "provider_settings_getter": None,
 }
 _LOCK = threading.RLock()
 
@@ -69,6 +70,7 @@ def configure(
     redact: Optional[Callable[[Any], Any]] = None,
     bridge_url: Optional[Callable[[], str]] = None,
     path_env: Optional[Callable[[], str]] = None,
+    provider_settings_getter: Optional[Callable[[str], Any]] = None,
 ) -> None:
     _CONFIG["state_dir"] = Path(state_dir).expanduser()
     _CONFIG["root"] = Path(root).expanduser()
@@ -77,6 +79,7 @@ def configure(
     _CONFIG["redact"] = redact
     _CONFIG["bridge_url"] = bridge_url
     _CONFIG["path_env"] = path_env
+    _CONFIG["provider_settings_getter"] = provider_settings_getter
 
 
 def _state_root() -> Path:
@@ -167,7 +170,7 @@ def _public_session(record: Dict[str, Any]) -> Dict[str, Any]:
         "id", "workspaceId", "workspaceName", "workspacePath", "title",
         "agentKind", "agentName", "model", "effort", "permissionMode",
         "status", "agentSessionId", "lastSeq", "queuedCount", "lastError",
-        "ownerAlive", "createdAt", "updatedAt",
+        "providerId", "ownerAlive", "createdAt", "updatedAt",
     )
     return {key: record.get(key) for key in keys if record.get(key) is not None}
 
@@ -255,6 +258,45 @@ def _workspace_for(workspace_id: str) -> Dict[str, Any]:
         raise AgentChatError("工作区目录不存在或不可访问", "bad_workspace", 400)
     return workspace
 
+
+def _provider_settings(provider_id: str) -> Optional[Dict[str, Any]]:
+    getter = _CONFIG.get("provider_settings_getter")
+    if callable(getter):
+        try:
+            settings = getter(provider_id)
+            return settings if isinstance(settings, dict) else None
+        except Exception:
+            return None
+    return None
+
+
+def _provider_env(record: Dict[str, Any]) -> Dict[str, str]:
+    provider_id = str(record.get("providerId") or "").strip().lower()
+    if not provider_id:
+        return {}
+    settings = _provider_settings(provider_id)
+    if not settings:
+        return {}
+    env: Dict[str, str] = {}
+    api_key = str(settings.get("apiKey") or "").strip()
+    base_url = str(settings.get("baseUrl") or "").strip().rstrip("/")
+    kind = str(record.get("agentKind") or "").lower()
+    if kind == "claude":
+        if api_key:
+            key_env = str(settings.get("keyEnv") or "ANTHROPIC_API_KEY")
+            env[key_env] = api_key
+            if key_env != "ANTHROPIC_API_KEY" and settings.get("authType") == "x-api-key":
+                env["ANTHROPIC_API_KEY"] = api_key
+        if base_url:
+            if base_url.endswith("/v1"):
+                base_url = base_url[:-3]
+            env["ANTHROPIC_BASE_URL"] = base_url
+    elif kind == "codex":
+        if api_key:
+            env["OPENAI_API_KEY"] = api_key
+        if base_url:
+            env["OPENAI_BASE_URL"] = base_url
+    return env
 
 def _path_env() -> str:
     path_fn = _CONFIG.get("path_env")
@@ -475,6 +517,7 @@ def _build_spec(
             "PATH": _path_env(),
             "AO_BRIDGE_URL": _bridge_url(),
             "AO_AGENT_SESSION_ID": record["id"],
+            **_provider_env(record),
         },
     }
 
@@ -562,6 +605,29 @@ def _create_session(body: Dict[str, Any]) -> Dict[str, Any]:
         raise AgentChatError("Agent 不可用：" + str(reason), "agent_unavailable", 400)
     permission_mode = _permission_mode(body.get("permissionMode"))
     model, effort = _validate_model_effort(body.get("model"), body.get("effort"))
+    provider_id = str(body.get("providerId") or "").strip().lower()
+    if provider_id:
+        la = _local_agents_module()
+        mapped = ""
+        if la is not None and hasattr(la, "provider_agent_id"):
+            try:
+                mapped = str(la.provider_agent_id(provider_id) or "")
+            except Exception:
+                mapped = ""
+        if not mapped:
+            raise AgentChatError("未知的 Provider: " + provider_id, "unknown_provider", 400)
+        if mapped != agent_kind:
+            raise AgentChatError("Provider 与所选 Agent 不匹配", "provider_mismatch", 400)
+        settings = _provider_settings(provider_id)
+        if not settings:
+            raise AgentChatError("Provider 配置不可读: " + provider_id, "unknown_provider", 400)
+        if not settings.get("configured"):
+            raise AgentChatError(
+                str(settings.get("name") or provider_id) + " 尚未配置 API Key，请先在设置中配置并测试连接",
+                "provider_not_configured", 400)
+        default_model = str(settings.get("model") or "").strip()
+        if not model and default_model and MODEL_RE.match(default_model):
+            model = default_model
     if model and not entry.get("supportsModel", True):
         raise AgentChatError("该 Agent 不支持指定模型", "model_not_supported", 400)
     if effort:
@@ -589,6 +655,7 @@ def _create_session(body: Dict[str, Any]) -> Dict[str, Any]:
             "model": model,
             "effort": effort,
             "permissionMode": permission_mode,
+            "providerId": provider_id,
             "status": "starting",
             "agentSessionId": "",
             "lastSeq": 0,
@@ -843,7 +910,7 @@ def _session_diff(session_id: str) -> Dict[str, Any]:
     if code != 0 or out.strip() != "true":
         empty["summary"] = "当前工作区不是 Git 仓库，无法显示 Git 改动"
         return {"ok": True, "diff": empty}
-    _, status_out, _ = _git(path, ["status", "--porcelain=v1"])
+    _, status_out, _ = _git(path, ["status", "--porcelain=v1", "-uall"])
     files: List[Dict[str, Any]] = []
     for line in status_out.splitlines():
         if len(line) < 4:
@@ -869,6 +936,222 @@ def _session_diff(session_id: str) -> Dict[str, Any]:
         "files": files,
     }}
 
+
+PROTECTED_COMMIT_NAMES = {
+    ".env", "providers.json", "credentials.json", ".npmrc", ".netrc",
+    "id_rsa", "id_ed25519", ".claude.json",
+}
+PROTECTED_COMMIT_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore", ".jks")
+
+
+def _is_protected_commit_path(path: str) -> bool:
+    name = Path(str(path or "")).name
+    lower = name.lower()
+    if lower == ".env.example":
+        return False
+    if lower in PROTECTED_COMMIT_NAMES or lower.startswith(".env."):
+        return True
+    return any(lower.endswith(suffix) for suffix in PROTECTED_COMMIT_SUFFIXES)
+
+
+def _git_run(path: str, args: List[str], timeout: float = 15.0,
+             identity: bool = False) -> Tuple[int, str, str]:
+    argv = ["git"]
+    if identity:
+        argv.extend(["-c", "user.name=Agent Office",
+                     "-c", "user.email=agent-office@local"])
+    argv.extend(["-C", path] + list(args))
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                              env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+        return proc.returncode, proc.stdout or "", proc.stderr or ""
+    except Exception as exc:
+        return 1, "", str(exc)
+
+
+def _status_rows(path: str) -> List[Dict[str, Any]]:
+    code, out, _ = _git_run(path, ["status", "--porcelain=v1", "-uall"])
+    if code != 0:
+        return []
+    rows: List[Dict[str, Any]] = []
+    for line in out.splitlines():
+        if len(line) < 4:
+            continue
+        code_text = line[:2]
+        file_path = line[3:].strip()
+        if " -> " in file_path:
+            file_path = file_path.split(" -> ", 1)[1].strip()
+        rows.append({"status": code_text.strip() or "M", "path": file_path,
+                     "untracked": code_text == "??"})
+    return rows
+
+
+def _is_git_worktree(path: str) -> bool:
+    if not path or not Path(path).is_dir():
+        return False
+    code, out, _ = _git_run(path, ["rev-parse", "--is-inside-work-tree"])
+    return code == 0 and out.strip() == "true"
+
+
+def _session_events_all(session_id: str) -> List[Dict[str, Any]]:
+    record = _read_session(session_id)
+    session_dir = _session_dir(session_id)
+    try:
+        payload = _owner_request(
+            session_dir, "GET", "/events?since=0&limit=2000", timeout=3.0)
+        events = payload.get("events")
+        if isinstance(events, list):
+            return [row for row in events if isinstance(row, dict)]
+    except (OwnerUnavailable, AgentChatError):
+        pass
+    events = _events_from_disk(session_dir)
+    _apply_events_to_record(record, events)
+    return events
+
+
+def _checkpoint_events(session_id: str) -> List[Dict[str, Any]]:
+    rows = [row for row in _session_events_all(session_id)
+            if row.get("type") == "checkpoint" and row.get("checkpointId")]
+    rows.sort(key=lambda row: int(row.get("seq") or 0), reverse=True)
+    return rows
+
+
+def _public_checkpoint(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": str(row.get("checkpointId") or ""),
+        "createdAt": str(row.get("ts") or ""),
+        "seq": int(row.get("seq") or 0),
+        "hasChanges": bool(row.get("hasChanges")),
+        "untracked": list(row.get("untracked") or []),
+        "summary": str(row.get("summary") or ""),
+    }
+
+
+def _checkpoints_for(session_id: str) -> Dict[str, Any]:
+    _read_session(session_id)
+    return {"ok": True, "checkpoints": [
+        _public_checkpoint(row) for row in _checkpoint_events(session_id)]}
+
+
+def _rollback_session(session_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    record = _read_session(session_id)
+    if body.get("confirm") is not True:
+        raise AgentChatError("回滚需要明确确认（confirm: true）", "confirmation_required", 400)
+    rows = _checkpoint_events(session_id)
+    if not rows:
+        raise AgentChatError("没有可回滚的检查点", "checkpoint_not_found", 404)
+    requested = str(body.get("checkpointId") or "").strip()
+    chosen = None
+    if requested:
+        chosen = next((row for row in rows
+                       if str(row.get("checkpointId")) == requested), None)
+        if not chosen:
+            raise AgentChatError("检查点不存在", "checkpoint_not_found", 404)
+    else:
+        chosen = rows[0]
+    workspace = str(record.get("workspacePath") or "")
+    if not _is_git_worktree(workspace):
+        raise AgentChatError("当前工作区不是 Git 仓库，无法回滚", "not_git", 400)
+    checkpoint_untracked = {
+        str(item) for item in (chosen.get("untracked") or []) if item}
+    current_rows = _status_rows(workspace)
+    removed: List[str] = []
+    root = Path(workspace).resolve()
+    for row in current_rows:
+        if not row.get("untracked"):
+            continue
+        rel = str(row.get("path") or "")
+        if not rel or rel in checkpoint_untracked:
+            continue
+        try:
+            candidate = (root / rel).resolve()
+            candidate.relative_to(root)
+        except Exception:
+            continue
+        try:
+            if candidate.is_file() or candidate.is_symlink():
+                candidate.unlink()
+                removed.append(rel)
+        except OSError:
+            continue
+    tracked_count = sum(1 for row in current_rows if not row.get("untracked"))
+    snapshot = str(chosen.get("snapshot") or "").strip()
+    if snapshot:
+        code, _, err = _git_run(workspace, ["checkout", snapshot, "--", "."])
+        if code != 0:
+            raise AgentChatError("回滚失败: " + (err.strip()[:200] or "git checkout failed"),
+                                 "rollback_failed", 409)
+        _git_run(workspace, ["reset", "-q"])
+    else:
+        _git_run(workspace, ["reset", "-q"])
+        code, _, err = _git_run(workspace, ["checkout", "--", "."])
+        if code != 0:
+            raise AgentChatError("回滚失败: " + (err.strip()[:200] or "git checkout failed"),
+                                 "rollback_failed", 409)
+    record["updatedAt"] = _now_iso()
+    _write_session(record)
+    return {
+        "ok": True,
+        "session": _public_session(record),
+        "restored": {
+            "tracked": tracked_count,
+            "removed": removed,
+            "checkpointId": str(chosen.get("checkpointId") or ""),
+        },
+    }
+
+
+def _commit_session(session_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    record = _read_session(session_id)
+    message = " ".join(str(body.get("message") or "").split()).strip()
+    if not message:
+        raise AgentChatError("请填写提交说明", "invalid_commit_message", 400)
+    if len(message) > 200:
+        raise AgentChatError("提交说明不能超过 200 个字符", "invalid_commit_message", 400)
+    workspace = str(record.get("workspacePath") or "")
+    if not _is_git_worktree(workspace):
+        raise AgentChatError("当前工作区不是 Git 仓库，无法提交", "not_git", 400)
+    rows = _status_rows(workspace)
+    if not rows:
+        raise AgentChatError("工作区没有可提交的改动", "no_changes", 409)
+    protected = [str(row["path"]) for row in rows
+                 if _is_protected_commit_path(str(row.get("path") or ""))]
+    if protected:
+        raise AgentChatError(
+            "检测到可能包含密钥的文件，已拒绝提交：" + "、".join(protected[:5]),
+            "protected_files", 400)
+    files = [str(row["path"]) for row in rows]
+    code, _, err = _git_run(workspace, ["add", "-A", "--", "."])
+    if code != 0:
+        raise AgentChatError("暂存改动失败: " + err.strip()[:200], "commit_failed", 500)
+    needs_identity = False
+    for key in ("user.name", "user.email"):
+        rc, out, _ = _git_run(workspace, ["config", "--get", key])
+        if rc != 0 or not out.strip():
+            needs_identity = True
+            break
+    code, out, err = _git_run(
+        workspace, ["commit", "-m", message], identity=needs_identity)
+    if code != 0:
+        _git_run(workspace, ["reset", "-q"])
+        raise AgentChatError("提交失败: " + (err.strip() or out.strip())[:240],
+                             "commit_failed", 409)
+    _, hash_out, _ = _git_run(workspace, ["rev-parse", "HEAD"])
+    _, short_out, _ = _git_run(workspace, ["rev-parse", "--short", "HEAD"])
+    _, subject_out, _ = _git_run(workspace, ["log", "-1", "--format=%s"])
+    commit_hash = hash_out.strip()
+    record["updatedAt"] = _now_iso()
+    _write_session(record)
+    return {
+        "ok": True,
+        "session": _public_session(record),
+        "commit": {
+            "hash": commit_hash,
+            "shortHash": short_out.strip() or commit_hash[:7],
+            "subject": subject_out.strip() or message,
+            "files": files,
+        },
+    }
 
 def _read_body(handler: Any) -> Dict[str, Any]:
     try:
@@ -920,6 +1203,9 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
             if len(parts) == 3 and parts[2] == "diff":
                 send(_session_diff(parts[1]))
                 return
+            if len(parts) == 3 and parts[2] == "checkpoints":
+                send(_checkpoints_for(parts[1]))
+                return
             raise AgentChatError("not found", "not_found", 404)
         if method == "POST":
             body = _read_body(handler)
@@ -940,6 +1226,12 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
                 return
             if len(parts) == 3 and parts[2] == "resume":
                 send(_resume_session(parts[1]))
+                return
+            if len(parts) == 3 and parts[2] == "commit":
+                send(_commit_session(parts[1], body))
+                return
+            if len(parts) == 3 and parts[2] == "rollback":
+                send(_rollback_session(parts[1], body))
                 return
             raise AgentChatError("not found", "not_found", 404)
         raise AgentChatError("method not allowed", "method_not_allowed", 405)
