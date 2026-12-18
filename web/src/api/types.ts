@@ -1609,6 +1609,7 @@ export interface AgentSessionSummary {
   lastSeq: number;
   queuedCount?: number;
   lastError?: string;
+  providerId?: string;
   ownerAlive?: boolean;
   createdAt: string;
   updatedAt: string;
@@ -1690,6 +1691,73 @@ export interface CreateAgentSessionInput {
   model?: string;
   effort?: string;
   permissionMode?: AgentPermissionMode | string;
+  providerId?: string;
+}
+
+export interface AgentCheckpoint {
+  id: string;
+  createdAt: string;
+  seq?: number;
+  hasChanges: boolean;
+  untracked: string[];
+  summary?: string;
+}
+
+export interface AgentCheckpointsResponse {
+  ok?: boolean;
+  checkpoints: AgentCheckpoint[];
+}
+
+export interface AgentRollbackResponse {
+  ok?: boolean;
+  session?: AgentSessionSummary;
+  restored?: {
+    tracked: number;
+    removed: string[];
+    checkpointId?: string;
+  };
+  error?: string;
+  code?: string;
+}
+
+export interface AgentCommitInfo {
+  hash: string;
+  shortHash: string;
+  subject: string;
+  files: string[];
+}
+
+export interface AgentCommitResponse {
+  ok?: boolean;
+  session?: AgentSessionSummary;
+  commit?: AgentCommitInfo;
+  error?: string;
+  code?: string;
+}
+
+export interface ConfigureProviderInput {
+  apiKey?: string;
+  baseUrl?: string;
+  model?: string;
+  useEnvironment?: boolean;
+  clearKey?: boolean;
+  confirmBaseUrlChange?: boolean;
+}
+
+export interface ProviderConfigureResponse {
+  ok?: boolean;
+  provider?: ProviderInfo;
+  error?: string;
+  code?: string;
+}
+
+export interface ProviderTestResponse {
+  ok?: boolean;
+  provider?: string;
+  model?: string;
+  text?: string;
+  error?: string;
+  code?: string;
 }
 
 export interface SendAgentSessionMessageInput {
