@@ -1,4 +1,4 @@
-import { lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api/client';
 import type { Transcript } from './api/types';
 import type { CommandAction } from './components/commandpalette/CommandPalette';
@@ -116,6 +116,11 @@ const LazyAcceptanceReviewModal = lazy(() =>
     default: module.AcceptanceReviewModal
   }))
 );
+const LazyMainSessionView = lazy(() =>
+  import('./components/mainsession/MainSessionView').then((module) => ({
+    default: module.MainSessionView
+  }))
+);
 
 function normalizeRunStatus(value: unknown): string {
   return String(value ?? '')
@@ -154,6 +159,7 @@ export default function App() {
   const providers = useWorkspaceStore((s) => s.providers);
   const hosts = useWorkspaceStore((s) => s.hosts);
   const loadingRuns = useWorkspaceStore((s) => s.loadingRuns);
+  const metaLoaded = useWorkspaceStore((s) => s.metaLoaded);
   const loadingTranscript = useWorkspaceStore((s) => s.loadingTranscript);
   const error = useWorkspaceStore((s) => s.error);
   const sending = useWorkspaceStore((s) => s.sending);
@@ -194,6 +200,7 @@ export default function App() {
   const [multiRepoOpen, setMultiRepoOpen] = useState(false);
   const [mailboxOpen, setMailboxOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [mainSessionMode, setMainSessionMode] = useState(false);
   const [needsYouOpen, setNeedsYouOpen] = useState(false);
   const [needsYouMounted, setNeedsYouMounted] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -229,6 +236,7 @@ export default function App() {
   const notificationBusyRef = useRef(false);
   const seenNotificationKeysRef = useRef<Set<string>>(loadSeenNotificationKeys());
   const prefillNonceRef = useRef(0);
+  const mainModeDecidedRef = useRef(false);
 
   const selectedRun = transcript?.run ?? runs.find((row) => row.id === selectedRunId) ?? null;
   const removeRunTarget =
@@ -280,6 +288,12 @@ export default function App() {
   useEffect(() => {
     void init();
   }, [init]);
+
+  useEffect(() => {
+    if (mainModeDecidedRef.current || !metaLoaded) return;
+    mainModeDecidedRef.current = true;
+    if (!runs.length) setMainSessionMode(true);
+  }, [metaLoaded, runs.length]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -687,6 +701,7 @@ export default function App() {
       await createRun(input);
       setComposerPrefill(null);
       setNewRunOpen(false);
+      setMainSessionMode(false);
     } catch {
       // createError in the store renders inside the modal.
     }
@@ -708,12 +723,16 @@ export default function App() {
       ? 'workflows'
       : ecosystemOpen
         ? 'ecosystem'
-        : 'run';
+        : 'main';
 
   function selectWorkspaceView(view: WorkspaceView) {
     setTimelineOpen(view === 'timeline');
     setWorkflowsOpen(view === 'workflows');
     setEcosystemOpen(view === 'ecosystem');
+    if (view === 'main') {
+      mainModeDecidedRef.current = true;
+      setMainSessionMode(true);
+    }
     setSidebarOpen(false);
   }
 
@@ -732,6 +751,8 @@ export default function App() {
           onSelectRun={(runId) => {
             setComposerPrefill(null);
             setSidebarOpen(false);
+            mainModeDecidedRef.current = true;
+            setMainSessionMode(false);
             void selectRun(runId);
           }}
           onNewRun={openNewRun}
@@ -779,69 +800,92 @@ export default function App() {
           }
         />
         <WorkspaceNav activeView={workspaceView} onSelect={selectWorkspaceView} />
-        <LiveWorkspaceBand
-          run={selectedRun}
-          transcript={transcript}
-          streamStatus={streamStatus}
-          lastUpdatedAt={lastUpdatedAt}
-          error={error}
-        />
-        <NextActionCenter
-          transcript={transcript}
-          onOpenNeedsYou={openNeedsYou}
-          onOpenAcceptance={openAcceptance}
-        />
-        <div className="ao-content">
-          <section className="ao-center" aria-label="会话与执行流">
-            <QueuePanel transcript={transcript} />
-            <SessionStream
-              transcript={transcript}
-              loading={loadingTranscript}
-              error={error}
-              onRetry={() => {
-                void refreshTranscript(true);
-              }}
-              onResolveGate={resolveGate}
-            />
-            <Composer
-              transcript={transcript}
-              sending={sending}
-              error={composerError}
-              notice={composerNotice}
-              onSend={handleSend}
-              prefill={composerPrefill}
-              onClearPrefill={() => setComposerPrefill(null)}
-            />
-          </section>
-          {inspectorOpen ? (
-            <button
-              className="ao-inspector-backdrop"
-              type="button"
-              aria-label="关闭审查面板"
-              title="关闭审查面板"
-              onClick={() => setInspectorOpen(false)}
-            />
-          ) : null}
-          <div
-            className={`ao-inspector-slot${inspectorOpen ? ' is-mobile-open' : ''}`}
-            data-testid="inspector-slot"
-          >
-            <button
-              className="ao-inspector-mobile-close"
-              type="button"
-              aria-label="关闭审查面板"
-              title="关闭审查面板"
-              onClick={() => setInspectorOpen(false)}
+        {mainSessionMode ? (
+          <div className="ao-main-session-slot" data-testid="main-session-slot">
+            <Suspense
+              fallback={
+                <div className="ao-main-session-fallback" role="status">
+                  正在加载主会话…
+                </div>
+              }
             >
-              <span aria-hidden="true">×</span>
-            </button>
-            <Inspector
-              transcript={transcript}
-              onOpenWorkbench={openWorkbench}
-              focusRequest={inspectorFocus}
-            />
+              <LazyMainSessionView
+                workspaces={workspaces}
+                active={!timelineOpen && !workflowsOpen && !ecosystemOpen && !modalOpen}
+                onOpenLegacyRun={() => {
+                  mainModeDecidedRef.current = true;
+                  setMainSessionMode(false);
+                }}
+              />
+            </Suspense>
           </div>
-        </div>
+        ) : (
+          <>
+            <LiveWorkspaceBand
+              run={selectedRun}
+              transcript={transcript}
+              streamStatus={streamStatus}
+              lastUpdatedAt={lastUpdatedAt}
+              error={error}
+            />
+            <NextActionCenter
+              transcript={transcript}
+              onOpenNeedsYou={openNeedsYou}
+              onOpenAcceptance={openAcceptance}
+            />
+            <div className="ao-content">
+              <section className="ao-center" aria-label="会话与执行流">
+                <QueuePanel transcript={transcript} />
+                <SessionStream
+                  transcript={transcript}
+                  loading={loadingTranscript}
+                  error={error}
+                  onRetry={() => {
+                    void refreshTranscript(true);
+                  }}
+                  onResolveGate={resolveGate}
+                />
+                <Composer
+                  transcript={transcript}
+                  sending={sending}
+                  error={composerError}
+                  notice={composerNotice}
+                  onSend={handleSend}
+                  prefill={composerPrefill}
+                  onClearPrefill={() => setComposerPrefill(null)}
+                />
+              </section>
+              {inspectorOpen ? (
+                <button
+                  className="ao-inspector-backdrop"
+                  type="button"
+                  aria-label="关闭审查面板"
+                  title="关闭审查面板"
+                  onClick={() => setInspectorOpen(false)}
+                />
+              ) : null}
+              <div
+                className={`ao-inspector-slot${inspectorOpen ? ' is-mobile-open' : ''}`}
+                data-testid="inspector-slot"
+              >
+                <button
+                  className="ao-inspector-mobile-close"
+                  type="button"
+                  aria-label="关闭审查面板"
+                  title="关闭审查面板"
+                  onClick={() => setInspectorOpen(false)}
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
+                <Inspector
+                  transcript={transcript}
+                  onOpenWorkbench={openWorkbench}
+                  focusRequest={inspectorFocus}
+                />
+              </div>
+            </div>
+          </>
+        )}
         <StatusBar
           run={selectedRun}
           transcript={transcript}

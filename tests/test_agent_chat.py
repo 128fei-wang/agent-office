@@ -1,0 +1,595 @@
+"""Tests for the main-session agent runtime (agent_chat + agent_chat_host)."""
+import http.client
+import json
+import os
+import secrets
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BRIDGE = ROOT / "bridge.py"
+sys.path.insert(0, str(ROOT))
+
+import agent_chat  # noqa: E402
+
+DEFAULT_ORIGIN = "http://127.0.0.1:5173"
+
+FAKE_CLI_SOURCE = r'''
+import json, os, sys, time
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+if "--version" in sys.argv[1:]:
+    print("fake-claude 1.0")
+    sys.exit(0)
+
+resume_id = ""
+args = sys.argv[1:]
+if "--resume" in args:
+    idx = args.index("--resume")
+    if idx + 1 < len(args):
+        resume_id = str(args[idx + 1])
+session_id = resume_id or ("fake-session-" + os.urandom(4).hex())
+init_done = False
+waiting = None
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        continue
+    typ = obj.get("type")
+    if typ == "user":
+        content = (obj.get("message") or {}).get("content") or []
+        text = ""
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    text += str(block.get("text") or "")
+        elif isinstance(content, str):
+            text = content
+        if not init_done:
+            init_done = True
+            emit({"type": "system", "subtype": "init", "session_id": session_id,
+                  "cwd": os.getcwd(), "tools": ["Bash", "Read", "Edit", "Write"]})
+            emit({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 1})
+        emit({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "开始处理：" + text[:80]}]}})
+        if "APPROVE" in text:
+            emit({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "tool-1", "name": "Bash",
+                 "input": {"command": "echo approved-test > approved.txt"}}]}})
+            emit({"type": "control_request", "request_id": "req-1", "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash", "display_name": "Bash",
+                "input": {"command": "echo approved-test > approved.txt"},
+                "description": "写入测试文件"}})
+            waiting = text
+        elif "SLOW" in text:
+            time.sleep(0.45)
+            emit({"type": "result", "subtype": "success", "is_error": False,
+                  "session_id": session_id, "duration_ms": 450,
+                  "total_cost_usd": 0.001, "result": "慢任务完成"})
+        elif "FAILTURN" in text:
+            emit({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                  "session_id": session_id, "duration_ms": 8,
+                  "total_cost_usd": 0.001, "result": "模拟失败"})
+        else:
+            with open(os.path.join(os.getcwd(), "notes.txt"), "a", encoding="utf-8") as fh:
+                fh.write(text + "\n")
+            emit({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "已完成：" + text[:80]}]}})
+            emit({"type": "result", "subtype": "success", "is_error": False,
+                  "session_id": session_id, "duration_ms": 12,
+                  "total_cost_usd": 0.002, "result": "已完成"})
+    elif typ == "control_response":
+        if waiting is not None:
+            resp = (obj.get("response") or {}).get("response") or {}
+            behavior = resp.get("behavior")
+            emit({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "tool-1",
+                 "content": "命令已执行" if behavior == "allow" else "用户拒绝",
+                 "is_error": behavior != "allow"}]}})
+            emit({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "审批结果：" + str(behavior)}]}})
+            emit({"type": "result", "subtype": "success", "is_error": False,
+                  "session_id": session_id, "duration_ms": 5,
+                  "total_cost_usd": 0.001, "result": "审批完成"})
+            waiting = None
+    elif typ == "control_request":
+        req = obj.get("request") or {}
+        if req.get("subtype") == "interrupt":
+            emit({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                  "session_id": session_id, "duration_ms": 30,
+                  "total_cost_usd": 0.001, "result": "已打断"})
+'''
+
+
+def free_port():
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return port
+
+
+def make_git_repo(path):
+    path = Path(path)
+    path.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "t@example.com",
+           "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "t@example.com"}
+    subprocess.run(["git", "-C", str(path), "init", "-q"], check=True, env=env)
+    (path / "README.md").write_text("base\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(path), "add", "README.md"], check=True, env=env)
+    subprocess.run(["git", "-C", str(path), "commit", "-q", "-m", "base"], check=True, env=env)
+    return path
+
+
+def write_fake_cli(directory, name="claude"):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    script = directory / name
+    script.write_text("#!" + sys.executable + "\n" + FAKE_CLI_SOURCE, encoding="utf-8")
+    script.chmod(0o755)
+    return script
+
+
+class StubLocalAgents:
+    def __init__(self, claude_path=""):
+        self.claude_path = claude_path
+
+    def detect(self, force=False, include_missing=False):
+        if self.claude_path:
+            claude = {
+                "id": "claude", "name": "Claude Code", "found": True,
+                "executable": True, "available": True, "versionOk": True,
+                "version": "fake-claude 1.0", "path": str(self.claude_path),
+                "reason": "", "supportsModel": True, "supportsEffort": True,
+                "supportedEfforts": ["low", "medium", "high"],
+                "capabilities": {"permissionModes": ["supervised", "auto-edits", "auto"]},
+            }
+        else:
+            claude = {
+                "id": "claude", "name": "Claude Code", "found": False,
+                "executable": False, "available": False, "versionOk": False,
+                "version": "", "path": "", "reason": "not installed",
+            }
+        codex = {
+            "id": "codex", "name": "Codex CLI", "found": False,
+            "executable": False, "available": False, "versionOk": False,
+            "version": "", "path": "", "reason": "not installed",
+        }
+        return [claude, codex]
+
+    def path_env(self):
+        return os.environ.get("PATH") or "/usr/bin:/bin"
+
+
+class AgentChatUnitTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="ao-agent-chat-unit-")
+        self.root = Path(self.tmp.name)
+        self.state = self.root / "state"
+        self.state.mkdir(mode=0o700)
+        self.workspace = make_git_repo(self.root / "repo")
+        self.fake_cli = write_fake_cli(self.root / "bin")
+        self.local_agents = StubLocalAgents(str(self.fake_cli))
+        agent_chat.configure(
+            state_dir=self.state,
+            root=ROOT,
+            local_agents=self.local_agents,
+            workspace_getter=lambda wid: (
+                {"id": wid, "name": "测试工作区", "path": str(self.workspace)}
+                if wid == "ws-test" else None),
+            bridge_url=lambda: "http://127.0.0.1:1",
+            path_env=self.local_agents.path_env,
+        )
+        self.created_ids = []
+
+    def tearDown(self):
+        for sid in self.created_ids:
+            try:
+                agent_chat._stop_session(sid)
+            except Exception:
+                pass
+        time.sleep(0.1)
+        self.tmp.cleanup()
+
+    def wait_events(self, sid, predicate, timeout=10.0):
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            last = agent_chat._events_for(sid, 0)
+            if predicate(last):
+                return last
+            time.sleep(0.05)
+        self.fail("condition not reached; events=%r" % (
+            [(row.get("seq"), row.get("type")) for row in (last or {}).get("events", [])],))
+
+    def create(self, **extra):
+        body = {"workspaceId": "ws-test", "agentKind": "claude", "title": "测试主会话",
+                "permissionMode": "supervised"}
+        body.update(extra)
+        session = agent_chat._create_session(body)
+        self.created_ids.append(session["id"])
+        return session
+
+    def test_agents_listing_validation_and_missing_guidance(self):
+        entries = agent_chat._agent_entries(force=True)
+        self.assertEqual([row["id"] for row in entries], ["claude", "codex"])
+        self.assertTrue(entries[0]["available"])
+        self.assertFalse(entries[1]["available"])
+        self.assertIn("未检测到", entries[1]["reason"])
+        self.assertEqual(agent_chat._default_agent_kind(entries), "claude")
+
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            agent_chat._create_session({"workspaceId": "", "agentKind": "claude"})
+        self.assertEqual(ctx.exception.code, "workspace_required")
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            agent_chat._create_session({"workspaceId": "missing", "agentKind": "claude"})
+        self.assertEqual(ctx.exception.code, "workspace_not_found")
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            agent_chat._create_session(
+                {"workspaceId": "ws-test", "agentKind": "codex"})
+        self.assertEqual(ctx.exception.code, "agent_unavailable")
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            self.create(permissionMode="yolo")
+        self.assertEqual(ctx.exception.code, "invalid_permission_mode")
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            self.create(model="bad model; rm -rf /")
+        self.assertEqual(ctx.exception.code, "invalid_model")
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            self.create(effort="extreme")
+        self.assertEqual(ctx.exception.code, "invalid_effort")
+
+        self.local_agents.claude_path = ""
+        missing = agent_chat._agent_entries(force=True)
+        self.assertFalse(missing[0]["available"])
+        self.assertIn("未检测到 Claude Code", missing[0]["reason"])
+        self.assertEqual(agent_chat._default_agent_kind(missing), "")
+
+    def test_turn_events_file_permissions_and_diff(self):
+        session = self.create()
+        sid = session["id"]
+        self.assertEqual(session["status"], "idle")
+        self.assertTrue(session["ownerAlive"])
+        session_dir = self.state / "agent-sessions" / sid
+        self.assertEqual(stat.S_IMODE(os.stat(session_dir).st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.stat(session_dir / "session.json").st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(session_dir / "owner.json").st_mode), 0o600)
+
+        sent = agent_chat._send_message(sid, {"text": "hello 主会话", "mode": "immediate"})
+        self.assertTrue(sent["accepted"])
+        self.assertEqual(sent["session"]["status"], "running")
+        payload = self.wait_events(
+            sid, lambda data: any(e["type"] == "turn_complete" for e in data["events"]))
+        events = payload["events"]
+        types = [e["type"] for e in events]
+        self.assertIn("user_message", types)
+        self.assertIn("assistant_text", types)
+        ready = next(e for e in events if e["type"] == "session_ready")
+        self.assertTrue(ready["agentSessionId"].startswith("fake-session-"))
+        self.assertTrue(any("开始处理：hello" in str(e.get("text") or "")
+                            for e in events if e["type"] == "assistant_text"))
+        self.assertEqual(payload["session"]["status"], "idle")
+        self.assertEqual(payload["session"]["agentSessionId"], ready["agentSessionId"])
+        self.assertGreater(payload["nextSeq"], 0)
+        # Incremental since cursor only returns newer events.
+        since = payload["nextSeq"]
+        tail = agent_chat._events_for(sid, since)
+        self.assertEqual(tail["events"], [])
+
+        diff = agent_chat._session_diff(sid)["diff"]
+        self.assertIn("notes.txt", [row["path"] for row in diff["files"]])
+        self.assertIn("1 个文件有未提交改动", diff["summary"])
+        self.assertEqual(diff["files"][0]["status"], "??")
+
+        session_list = agent_chat._list_sessions("ws-test")
+        self.assertEqual([row["id"] for row in session_list], [sid])
+        self.assertEqual(agent_chat._list_sessions("other"), [])
+
+    def test_permission_request_allow_and_deny(self):
+        sid = self.create()["id"]
+        agent_chat._send_message(sid, {"text": "APPROVE write file", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: any(e["type"] == "permission_request" for e in data["events"]))
+        request = next(e for e in payload["events"] if e["type"] == "permission_request")
+        self.assertEqual(request["requestId"], "req-1")
+        self.assertEqual(request["toolName"], "Bash")
+        self.assertIn("approved.txt", request["input"]["command"])
+        self.assertEqual(payload["session"]["status"], "waiting_permission")
+        # Unknown permission id is rejected.
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            agent_chat._respond_permission(sid, "missing", {"decision": "allow"})
+        self.assertEqual(ctx.exception.code, "permission_not_found")
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            agent_chat._respond_permission(sid, "req-1", {"decision": "maybe"})
+        self.assertEqual(ctx.exception.code, "invalid_decision")
+
+        resolved = agent_chat._respond_permission(sid, "req-1", {"decision": "allow"})
+        self.assertTrue(resolved["ok"])
+        payload = self.wait_events(
+            sid, lambda data: any(
+                e["type"] == "turn_complete" and e["seq"] > request["seq"]
+                for e in data["events"]))
+        events = payload["events"]
+        resolved_event = next(e for e in events if e["type"] == "permission_resolved")
+        self.assertEqual(resolved_event["decision"], "allow")
+        result = next(e for e in events if e["type"] == "tool_result")
+        self.assertEqual(result["toolUseId"], "tool-1")
+        self.assertIn("命令已执行", result["content"])
+        self.assertEqual(payload["session"]["status"], "idle")
+
+        # Deny path.
+        agent_chat._send_message(sid, {"text": "APPROVE again", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: sum(
+                1 for e in data["events"] if e["type"] == "permission_request") >= 2)
+        second = [e for e in payload["events"] if e["type"] == "permission_request"][-1]
+        agent_chat._respond_permission(sid, second["requestId"],
+                                       {"decision": "deny", "reason": "不允许"})
+        payload = self.wait_events(
+            sid, lambda data: any(
+                e["type"] == "permission_resolved" and e.get("decision") == "deny"
+                for e in data["events"]))
+        denied = [e for e in payload["events"] if e["type"] == "permission_resolved"][-1]
+        self.assertEqual(denied["requestId"], second["requestId"])
+
+    def test_queue_while_running_and_interrupt(self):
+        sid = self.create()["id"]
+        first = agent_chat._send_message(sid, {"text": "SLOW first", "mode": "immediate"})
+        self.assertFalse(first["queued"])
+        queued = agent_chat._send_message(sid, {"text": "second queued", "mode": "queue"})
+        self.assertTrue(queued["queued"])
+        self.assertEqual(queued["session"]["queuedCount"], 1)
+        payload = self.wait_events(
+            sid, lambda data: sum(
+                1 for e in data["events"] if e["type"] == "turn_complete") >= 2,
+            timeout=12)
+        user_events = [e for e in payload["events"] if e["type"] == "user_message"]
+        self.assertEqual([e["queued"] for e in user_events], [False, True])
+        self.assertTrue(any("已完成：second queued" in str(e.get("text") or "")
+                            for e in payload["events"] if e["type"] == "assistant_text"))
+        self.assertEqual(payload["session"]["status"], "idle")
+        self.assertEqual(payload["session"]["queuedCount"], 0)
+
+        # interrupt endpoint on an idle session is harmless.
+        result = agent_chat._interrupt_session(sid)
+        self.assertTrue(result["ok"])
+
+    def test_stop_and_resume_keeps_session_history(self):
+        sid = self.create()["id"]
+        agent_chat._send_message(sid, {"text": "first turn", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: any(e["type"] == "turn_complete" for e in data["events"]))
+        agent_session_id = payload["session"]["agentSessionId"]
+        self.assertTrue(agent_session_id)
+        stopped = agent_chat._stop_session(sid)
+        self.assertEqual(stopped["session"]["status"], "stopped")
+        self.assertFalse(stopped["session"]["ownerAlive"])
+        time.sleep(0.3)
+        resumed = agent_chat._resume_session(sid)
+        self.assertTrue(resumed["ok"])
+        self.assertEqual(resumed["session"]["status"], "idle")
+        self.assertTrue(resumed["session"]["ownerAlive"])
+        self.assertEqual(resumed["session"]["agentSessionId"], agent_session_id)
+        agent_chat._send_message(sid, {"text": "after resume", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: sum(
+                1 for e in data["events"] if e["type"] == "turn_complete") >= 2)
+        self.assertTrue(any("已完成：after resume" in str(e.get("text") or "")
+                            for e in payload["events"] if e["type"] == "assistant_text"))
+        events_path = self.state / "agent-sessions" / sid / "events.jsonl"
+        self.assertTrue(events_path.is_file())
+        seqs = [e["seq"] for e in payload["events"]]
+        self.assertEqual(seqs, sorted(seqs))
+        self.assertEqual(len(seqs), len(set(seqs)))
+
+
+class AgentChatBridgeTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="ao-agent-chat-bridge-")
+        self.root = Path(self.tmp.name).resolve()
+        self.state = self.root / "state"
+        self.state.mkdir(mode=0o700)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.workspace = make_git_repo(self.root / "repo")
+        self.bin = self.root / "bin"
+        write_fake_cli(self.bin, "claude")
+        self.session_token = secrets.token_hex(32)
+        token_path = self.state / "browser-session.token"
+        token_path.write_text(self.session_token + "\n", encoding="utf-8")
+        token_path.chmod(0o600)
+        self.providers = self.state / "providers.json"
+        self.providers.write_text("{}", encoding="utf-8")
+        self.providers.chmod(0o600)
+        self.port = free_port()
+        self.proc = None
+        self.log = self.root / "bridge.log"
+        self.created_ids = []
+        self.start_bridge()
+
+    def env(self):
+        env = {
+            "HOME": str(self.home),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "BRIDGE_STATE_DIR": str(self.state),
+            "BRIDGE_STATE": str(self.state / "bridge-state.json"),
+            "BRIDGE_PROVIDERS": str(self.providers),
+            "AGENT_OFFICE_BRIDGE_URL": "http://127.0.0.1:%d" % self.port,
+            "AO_PR_WATCH_AUTOPOLL": "0",
+            "PATH": str(self.bin) + ":/usr/bin:/bin",
+        }
+        return env
+
+    def start_bridge(self):
+        with self.log.open("ab") as handle:
+            self.proc = subprocess.Popen(
+                [sys.executable, "-B", "-I", str(BRIDGE), "--port", str(self.port)],
+                cwd=str(self.root), env=self.env(),
+                stdout=handle, stderr=subprocess.STDOUT)
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            try:
+                status, _ = self.request("/health", session=False, origin=None)
+                if status == 200:
+                    return
+            except Exception:
+                pass
+            time.sleep(0.05)
+        self.fail("bridge did not start rc=%r: %s" % (
+            self.proc.poll() if self.proc else None,
+            self.log.read_text(encoding="utf-8", errors="replace")[-1800:]))
+
+    def stop_bridge(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=6)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=4)
+        self.proc = None
+
+    def tearDown(self):
+        for sid in self.created_ids:
+            try:
+                self.request("/agent-sessions/%s/stop" % sid, method="POST", body={})
+            except Exception:
+                pass
+        self.stop_bridge()
+        time.sleep(0.25)
+        self.tmp.cleanup()
+
+    def request(self, path, method="GET", body=None, session=True, origin=DEFAULT_ORIGIN):
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"}
+        if session:
+            headers["X-Agent-Office-Session"] = self.session_token
+        if origin:
+            headers["Origin"] = origin
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        try:
+            conn.request(method, path, body=data, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", "replace")
+            payload = json.loads(raw) if raw else None
+            return resp.status, payload
+        finally:
+            conn.close()
+
+    def wait_http(self, path, predicate, timeout=12.0):
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            status, payload = self.request(path)
+            last = (status, payload)
+            if status == 200 and predicate(payload):
+                return payload
+            time.sleep(0.1)
+        self.fail("condition not reached: %r" % (last,))
+
+    def test_bridge_routes_main_session_lifecycle(self):
+        status, payload = self.request("/agent-sessions/agents", session=False)
+        self.assertEqual(status, 401)
+        self.assertEqual(payload["code"], "unauthorized")
+
+        status, agents = self.request("/agent-sessions/agents")
+        self.assertEqual(status, 200)
+        by_id = {row["id"]: row for row in agents["agents"]}
+        self.assertTrue(by_id["claude"]["available"])
+        self.assertEqual(agents["defaultAgentKind"], "claude")
+
+        status, workspace = self.request("/code/workspaces", method="POST", body={
+            "path": str(self.workspace), "name": "主会话测试仓库"})
+        self.assertEqual(status, 201, workspace)
+        workspace_id = workspace["workspace"]["id"]
+
+        status, created = self.request("/agent-sessions", method="POST", body={
+            "workspaceId": workspace_id, "agentKind": "claude",
+            "title": "桥接主会话", "permissionMode": "supervised"})
+        self.assertEqual(status, 201, created)
+        session = created["session"]
+        sid = session["id"]
+        self.created_ids.append(sid)
+        self.assertEqual(session["workspaceId"], workspace_id)
+        self.assertEqual(session["status"], "idle")
+        self.assertTrue(session["ownerAlive"])
+
+        status, sent = self.request(
+            "/agent-sessions/%s/messages" % sid, method="POST",
+            body={"text": "桥接第一轮", "mode": "immediate"})
+        self.assertEqual(status, 200, sent)
+        events = self.wait_http(
+            "/agent-sessions/%s/events?since=0" % sid,
+            lambda data: any(e["type"] == "turn_complete" for e in data["events"]))
+        self.assertTrue(any("已完成：桥接第一轮" in str(e.get("text") or "")
+                            for e in events["events"] if e["type"] == "assistant_text"))
+        self.assertEqual(events["session"]["status"], "idle")
+
+        # Permission round-trip through the bridge.
+        status, _ = self.request(
+            "/agent-sessions/%s/messages" % sid, method="POST",
+            body={"text": "APPROVE bridge write", "mode": "immediate"})
+        self.assertEqual(status, 200)
+        perm_events = self.wait_http(
+            "/agent-sessions/%s/events?since=0" % sid,
+            lambda data: any(e["type"] == "permission_request" for e in data["events"]))
+        request_id = [e for e in perm_events["events"]
+                      if e["type"] == "permission_request"][-1]["requestId"]
+        self.assertEqual(perm_events["session"]["status"], "waiting_permission")
+        status, resolved = self.request(
+            "/agent-sessions/%s/permissions/%s" % (sid, request_id),
+            method="POST", body={"decision": "allow"})
+        self.assertEqual(status, 200, resolved)
+        self.wait_http(
+            "/agent-sessions/%s/events?since=0" % sid,
+            lambda data: any(e["type"] == "permission_resolved" for e in data["events"]))
+
+        status, diff = self.request("/agent-sessions/%s/diff" % sid)
+        self.assertEqual(status, 200)
+        self.assertIn("notes.txt", [row["path"] for row in diff["diff"]["files"]])
+
+        # Owner must survive a bridge restart; events and conversation continue.
+        self.stop_bridge()
+        time.sleep(0.3)
+        self.start_bridge()
+        status, fetched = self.request("/agent-sessions/%s" % sid)
+        self.assertEqual(status, 200)
+        self.assertTrue(fetched["session"]["ownerAlive"])
+        self.assertEqual(fetched["session"]["status"], "idle")
+        status, sent2 = self.request(
+            "/agent-sessions/%s/messages" % sid, method="POST",
+            body={"text": "桥接重启后继续", "mode": "immediate"})
+        self.assertEqual(status, 200, sent2)
+        after = self.wait_http(
+            "/agent-sessions/%s/events?since=0" % sid,
+            lambda data: any("已完成：桥接重启后继续" in str(e.get("text") or "")
+                             for e in data["events"] if e["type"] == "assistant_text"))
+        self.assertGreater(after["nextSeq"], events["nextSeq"])
+
+        # Stop and confirm the session shows as stopped.
+        status, stopped = self.request(
+            "/agent-sessions/%s/stop" % sid, method="POST", body={})
+        self.assertEqual(status, 200, stopped)
+        self.assertEqual(stopped["session"]["status"], "stopped")
+        status, listed = self.request("/agent-sessions?workspaceId=%s" % workspace_id)
+        self.assertEqual(status, 200)
+        row = next(item for item in listed["sessions"] if item["id"] == sid)
+        self.assertEqual(row["status"], "stopped")
+
+
+if __name__ == "__main__":
+    unittest.main()
