@@ -803,6 +803,25 @@ class CodeWorkspacePlacementTest(unittest.TestCase):
             })
         self.assertEqual(empty.exception.code, "empty_selection")
 
+    def test_git_inspection_never_takes_optional_locks(self):
+        seen = []
+        original = subprocess.run
+
+        def spy(cmd, *args, **kwargs):
+            if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "git":
+                env = kwargs.get("env") or {}
+                seen.append((list(cmd), env.get("GIT_OPTIONAL_LOCKS")))
+            return original(cmd, *args, **kwargs)
+
+        with mock.patch.object(subprocess, "run", side_effect=spy):
+            status = self.store._git(self.repo, "status", "--porcelain")
+            self.assertEqual(status.returncode, 0)
+            code_workspace.CodeWorkspaceStore._git_diff_text(
+                self.repo, ["--stat"])
+        self.assertGreaterEqual(len(seen), 2)
+        for cmd, optional_locks in seen:
+            self.assertEqual(optional_locks, "0", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

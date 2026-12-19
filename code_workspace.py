@@ -777,10 +777,15 @@ class CodeWorkspaceStore:
     # ------------------------------------------------------------------- git
 
     def _git(self, cwd, *args, timeout=30):
+        env = os.environ.copy()
+        # Read-only inspection (git status etc.) must never take Git's
+        # optional index lock while a worker inside the worktree is running
+        # git add/commit; otherwise the worker fails with index.lock.
+        env["GIT_OPTIONAL_LOCKS"] = "0"
         try:
             return subprocess.run(
                 ["git", "-C", str(cwd), *args], capture_output=True, text=True,
-                timeout=timeout)
+                timeout=timeout, env=env)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise CodeWorkspaceError("git failed: " + str(exc)[:200], "git_failed", 500)
 
@@ -3172,8 +3177,10 @@ class CodeWorkspaceStore:
         if ignore_whitespace:
             cmd.append("--ignore-all-space")
         cmd.extend(args)
+        env = os.environ.copy()
+        env["GIT_OPTIONAL_LOCKS"] = "0"
         result = subprocess.run(cmd, capture_output=True, text=True,
-                                timeout=45)
+                                timeout=45, env=env)
         return result.stdout if result.returncode in (0, 1) else ""
 
     def _untracked_diff(self, worktree):

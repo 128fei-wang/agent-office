@@ -14474,10 +14474,11 @@ def run_file_path(worktree, rel):
 
 
 def worktree_git_status(worktree):
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
     try:
         result = subprocess.run(
             ["git", "-C", str(worktree), "status", "--porcelain", "-z"],
-            capture_output=True, text=True, timeout=10)
+            capture_output=True, text=True, timeout=10, env=env)
     except (OSError, subprocess.TimeoutExpired):
         return {}
     if result.returncode != 0:

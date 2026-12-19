@@ -7,6 +7,7 @@
 - **主会话成为默认首屏**：无论工作区是否已有 Run，打开工作台先进入「主会话」；旧运行视图保留在侧栏 Run 点击、主会话头部「任务板 / Run…」或 `?legacy=1` 参数，11 套真实 E2E 与 mock E2E 已显式走 legacy 参数保持覆盖。
 - **Onboarding 一步开始**：创建主会话面板新增「第一句话（可选）」输入与 4 个快捷模板（修 Bug/加功能/补测试/调研）；点模板填入、可直接改，创建后自动发送给主 Agent（按钮变为「创建并开始」），不用创建后再输入一次；发送失败显示逐会话错误可重试。
 - **改动面板文案**：仅含未跟踪文件/无文本补丁时不再显示「工作区暂无未提交改动」，改为说明「当前改动没有文本补丁（例如仅涉及未跟踪文件）；可直接填写说明提交。」
+- **Worktree 只读检查不再抢 Git 可选锁**：`code_workspace.py` 的 `_git` / `_git_diff_text` 与 bridge `worktree_git_status` 统一设置 `GIT_OPTIONAL_LOCKS=0`，避免轮询 worker 详情/文件时 `git status` 刷新索引与 worker 在 worktree 内 `git commit` 争抢 `index.lock`；资源清理测试补充每次 dispatch 必须 `completed` 的断言与失败诊断信息。
 - **后台 tick 与 HTTP 发送的队列投递竞态修复**：同一 Worker 续作消息被 `_orchestration_tick` 与 HTTP 发送并发投递时，HTTP 端现在等待并返回实际已投递的 followup 结果（含 task/dispatch），不再返回误导性的 409/queued（否则 coordinator CLI 重试会重复入队）；幂等重放同样返回已投递的 followup 结果。新增 `queue_delivery.py` 与 `tests/test_queue_delivery.py`（3 项），coordinator 契约测试脚本的写操作带 `--request-id`。
 - **Verification (1.86.0)**: check-web 全绿（83 文件 / 870 项 Vitest + mock + 11 套真实 bridge E2E；主会话 E2E 走新模板+第一句话一步创建）；release gate 与部署见 `docs/ACCEPTANCE.md` / `docs/GLOBAL_CHECK.md`。
 

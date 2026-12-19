@@ -462,7 +462,7 @@ class ResourceCleanupBridgeTest(unittest.TestCase):
             "printf 'clean\\n' > clean.txt && "
             "git add clean.txt && git commit -m clean")
         clean = self.wait_dispatch(run_id, clean_id)
-        self.assertEqual(clean["dispatch"]["status"], "completed")
+        self.assertEqual(clean["dispatch"]["status"], "completed", clean)
         clean_branch = self.resources(run_id)
         clean_resource = next(
             item for item in clean_branch["resources"]
@@ -533,7 +533,8 @@ class ResourceCleanupBridgeTest(unittest.TestCase):
 
         dirty_id = self.start_dispatch(
             run_id, "Dirty guard", "printf 'keep me\\n' > dirty.txt")
-        self.wait_dispatch(run_id, dirty_id)
+        dirty = self.wait_dispatch(run_id, dirty_id)
+        self.assertEqual(dirty["dispatch"]["status"], "completed", dirty)
         dirty_resource = next(
             item for item in self.resources(run_id)["resources"]
             if item["dispatchId"] == dirty_id)
@@ -552,7 +553,9 @@ class ResourceCleanupBridgeTest(unittest.TestCase):
             run_id, "Unmerged guard",
             "printf 'unmerged\\n' > unmerged.txt && "
             "git add unmerged.txt && git commit -m unmerged")
-        self.wait_dispatch(run_id, unmerged_id)
+        unmerged_run = self.wait_dispatch(run_id, unmerged_id)
+        self.assertEqual(
+            unmerged_run["dispatch"]["status"], "completed", unmerged_run)
         unmerged_resource = next(
             item for item in self.resources(run_id)["resources"]
             if item["dispatchId"] == unmerged_id)
@@ -567,7 +570,7 @@ class ResourceCleanupBridgeTest(unittest.TestCase):
         result = payload["results"][0]
         self.assertFalse(result["worktreeReleased"])
         self.assertTrue(result["retained"])
-        self.assertEqual(result["reason"], "unmerged_changes")
+        self.assertEqual(result["reason"], "unmerged_changes", payload)
         self.assertTrue((unmerged_tree / "unmerged.txt").is_file())
         still_branch = self.git(
             repo, "show-ref", "--verify", "--quiet",
@@ -578,7 +581,9 @@ class ResourceCleanupBridgeTest(unittest.TestCase):
             run_id, "Merged but unpushed guard",
             "printf 'local-only\\n' > local.txt && "
             "git add local.txt && git commit -m local-only")
-        self.wait_dispatch(run_id, unpushed_id)
+        unpushed_run = self.wait_dispatch(run_id, unpushed_id)
+        self.assertEqual(
+            unpushed_run["dispatch"]["status"], "completed", unpushed_run)
         unpushed_resource = next(
             item for item in self.resources(run_id)["resources"]
             if item["dispatchId"] == unpushed_id)
@@ -594,9 +599,9 @@ class ResourceCleanupBridgeTest(unittest.TestCase):
         })
         self.assertEqual(status, 200, payload)
         result = payload["results"][0]
-        self.assertTrue(result["worktreeReleased"])
-        self.assertTrue(result["branch"]["retained"])
-        self.assertEqual(result["branch"]["reason"], "unpushed_commits")
+        self.assertTrue(result["worktreeReleased"], payload)
+        self.assertTrue(result["branch"]["retained"], payload)
+        self.assertEqual(result["branch"]["reason"], "unpushed_commits", payload)
         self.assertFalse(unpushed_tree.exists())
         kept_branch = self.git(
             repo, "show-ref", "--verify", "--quiet",
