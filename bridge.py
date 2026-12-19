@@ -503,6 +503,14 @@ def _session_worker_hooks_bundle():
             _validate_worker_creation_selection(body),
             _prepare_host_placement(body)),
         "record_failure": lambda dispatch, exc: _record_orchestration_start_failure(dispatch, exc),
+        "terminal_available": _workbench_terminal_available,
+        "terminal_start": _workbench_terminal_start,
+        "terminal_list": _workbench_terminal_list,
+        "terminal_attach": _workbench_terminal_attach,
+        "terminal_read": _workbench_terminal_read,
+        "terminal_write": _workbench_terminal_write,
+        "terminal_resize": _workbench_terminal_resize,
+        "terminal_stop": _workbench_terminal_stop,
     }
 
 

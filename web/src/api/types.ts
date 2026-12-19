@@ -1629,6 +1629,8 @@ export interface AgentSessionDiffFile {
   status?: string;
   additions?: number | null;
   deletions?: number | null;
+  patch?: string;
+  patchTruncated?: boolean;
   [key: string]: unknown;
 }
 
@@ -1782,6 +1784,66 @@ export interface AgentCommitResponse {
   commit?: AgentCommitInfo;
   error?: string;
   code?: string;
+}
+
+export interface AgentSessionFileEntry {
+  path: string;
+  name: string;
+  kind: 'dir' | 'file' | string;
+  size?: number;
+}
+
+export interface AgentSessionFilesResponse {
+  ok?: boolean;
+  sessionId: string;
+  path: string;
+  entries: AgentSessionFileEntry[];
+  truncated?: boolean;
+  limit?: number;
+}
+
+export interface AgentSessionFileContent {
+  path: string;
+  content: string;
+  size: number;
+  hash: string;
+  language?: string;
+}
+
+export interface AgentSessionFileResponse {
+  ok?: boolean;
+  sessionId?: string;
+  file: AgentSessionFileContent;
+}
+
+export interface AgentSessionFileWriteResponse {
+  ok?: boolean;
+  sessionId?: string;
+  file: { path: string; size: number; hash: string };
+}
+
+export interface AgentSessionCommand {
+  id: string;
+  label: string;
+  command: string;
+}
+
+export interface AgentSessionConfigError {
+  code?: string;
+  message?: string;
+  [key: string]: unknown;
+}
+
+export interface AgentSessionCommandsResponse {
+  ok?: boolean;
+  sessionId?: string;
+  source: string;
+  configFile: string;
+  commands: AgentSessionCommand[];
+  errors: AgentSessionConfigError[];
+  errorMessage: string;
+  unknownKeys?: string[];
+  setupCommand?: string;
 }
 
 export interface AgentSessionWorkerGate {

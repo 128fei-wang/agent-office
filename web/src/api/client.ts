@@ -95,6 +95,10 @@ import type {
   AgentSessionResponse,
   AgentSessionWorkResponse,
   AgentSessionWorkersResponse,
+  AgentSessionCommandsResponse,
+  AgentSessionFileResponse,
+  AgentSessionFilesResponse,
+  AgentSessionFileWriteResponse,
   AgentSessionWorkerDetailResponse,
   AgentSessionWorkerEventsResponse,
   DispatchAgentSessionWorkerInput,
@@ -874,6 +878,88 @@ export const api = {
       `/orchestration/dispatches/${encodeURIComponent(dispatchId)}/release`,
       { method: 'POST', body: reason ? { reason } : {}, timeoutMs: 30000 }
     ),
+  listAgentSessionFiles: (id: string, path = '', depth = 1) => {
+    const query = new URLSearchParams();
+    if (path) query.set('path', path);
+    query.set('depth', String(depth));
+    return request<AgentSessionFilesResponse>(
+      `/agent-sessions/${encodeURIComponent(id)}/files?${query.toString()}`,
+      { timeoutMs: 15000 }
+    );
+  },
+  readAgentSessionFile: (id: string, path: string) =>
+    request<AgentSessionFileResponse>(
+      `/agent-sessions/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`,
+      { timeoutMs: 15000 }
+    ),
+  writeAgentSessionFile: (
+    id: string,
+    body: { path: string; content: string; expectedHash?: string }
+  ) =>
+    request<AgentSessionFileWriteResponse>(`/agent-sessions/${encodeURIComponent(id)}/file`, {
+      method: 'POST',
+      body,
+      timeoutMs: 20000
+    }),
+  getAgentSessionCommands: (id: string) =>
+    request<AgentSessionCommandsResponse>(`/agent-sessions/${encodeURIComponent(id)}/commands`, {
+      timeoutMs: 15000
+    }),
+  startAgentSessionTerminal: (
+    id: string,
+    params: { cols?: number; rows?: number; terminalId?: string } = {}
+  ) =>
+    request<TerminalStartResult>(`/agent-sessions/${encodeURIComponent(id)}/terminal`, {
+      method: 'POST',
+      body: { op: 'start', ...params },
+      timeoutMs: 20000
+    }),
+  listAgentSessionTerminals: (id: string) =>
+    request<TerminalListResult>(`/agent-sessions/${encodeURIComponent(id)}/terminal`, {
+      method: 'POST',
+      body: { op: 'list' },
+      timeoutMs: 15000
+    }),
+  attachAgentSessionTerminal: (id: string, terminalId: string) =>
+    request<TerminalStartResult>(`/agent-sessions/${encodeURIComponent(id)}/terminal`, {
+      method: 'POST',
+      body: { op: 'attach', terminalId },
+      timeoutMs: 15000
+    }),
+  readAgentSessionTerminal: (
+    id: string,
+    params: { cursor?: number; wait?: number; terminalId?: string } = {}
+  ) => {
+    const waitSeconds = Math.max(0, Math.min(20, Number(params.wait ?? 10) || 0));
+    return request<TerminalReadResult>(`/agent-sessions/${encodeURIComponent(id)}/terminal`, {
+      method: 'POST',
+      body: {
+        op: 'read',
+        cursor: params.cursor ?? 0,
+        wait: params.wait ?? 10,
+        terminalId: params.terminalId || ''
+      },
+      timeoutMs: Math.max(8000, (waitSeconds + 6) * 1000)
+    });
+  },
+  writeAgentSessionTerminal: (id: string, terminalId: string, data: string) =>
+    request<{ ok?: boolean }>(`/agent-sessions/${encodeURIComponent(id)}/terminal`, {
+      method: 'POST',
+      body: { op: 'input', terminalId, data },
+      timeoutMs: 15000
+    }),
+  resizeAgentSessionTerminal: (id: string, terminalId: string, cols: number, rows: number) =>
+    request<TerminalResizeResult>(`/agent-sessions/${encodeURIComponent(id)}/terminal`, {
+      method: 'POST',
+      body: { op: 'resize', terminalId, cols, rows },
+      timeoutMs: 15000
+    }),
+  stopAgentSessionTerminal: (id: string, terminalId?: string, graceSeconds = 2) =>
+    request<TerminalStopResult>(`/agent-sessions/${encodeURIComponent(id)}/terminal`, {
+      method: 'POST',
+      body: { op: 'stop', terminalId: terminalId || '', graceSeconds },
+      timeoutMs: 30000
+    }),
   listAgentSessionAgents: (refresh = false) =>
     request<AgentSessionAgentsResponse>(`/agent-sessions/agents${refresh ? '?refresh=1' : ''}`, {
       timeoutMs: 20000

@@ -19,6 +19,7 @@ from urllib.parse import unquote
 
 import agent_permissions
 import session_workers
+import session_files
 
 SESSION_ID_RE = re.compile(r"^ags-[a-f0-9]{8,32}$")
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,160}$")
@@ -1075,6 +1076,31 @@ def _git(path: str, args: List[str], timeout: float = 10.0) -> Tuple[int, str, s
         return 1, "", str(exc)
 
 
+MAX_FILE_DIFF_PATCH = 60000
+
+
+def _untracked_file_patch(workspace: str, rel_path: str, limit: int = 60000) -> str:
+    safe = Path(str(rel_path or "")).as_posix()
+    if not safe or safe.startswith("/") or ".." in safe.split("/"):
+        return ""
+    target = Path(workspace) / safe
+    try:
+        raw = target.read_bytes()
+    except OSError:
+        return ""
+    if b"\x00" in raw[:8192]:
+        return "diff --git a/%s b/%s\n二进制文件（未跟踪，不显示内容）\n" % (safe, safe)
+    text = raw.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    body = "\n".join("+" + line for line in lines)
+    patch = (
+        "diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n"
+        "@@ -0,0 +1,%d @@\n%s\n" % (safe, safe, safe, max(1, len(lines)), body))
+    if len(patch) > limit:
+        patch = patch[:limit] + "\n…（该文件 diff 过长已截断）"
+    return patch
+
+
 def _session_diff(session_id: str) -> Dict[str, Any]:
     record = _read_session(session_id)
     path = str(record.get("workspacePath") or "")
@@ -1102,6 +1128,25 @@ def _session_diff(session_id: str) -> Dict[str, Any]:
     truncated = len(diff_out) > MAX_DIFF_PATCH
     if truncated:
         diff_out = diff_out[:MAX_DIFF_PATCH] + "\n…（diff 过长已截断）"
+    for row in files:
+        rel_file = str(row.get("path") or "")
+        patch_text = ""
+        if rel_file and not rel_file.startswith(".."):
+            if str(row.get("status") or "").startswith("?"):
+                patch_text = _untracked_file_patch(path, rel_file)
+            else:
+                _, file_diff, _ = _git(
+                    path, ["diff", "--no-color", "--no-ext-diff", "--", rel_file])
+                if not file_diff.strip():
+                    _, file_diff, _ = _git(
+                        path, ["diff", "--cached", "--no-color", "--no-ext-diff",
+                               "--", rel_file])
+                patch_text = file_diff
+        file_truncated = len(patch_text) > MAX_FILE_DIFF_PATCH
+        if file_truncated:
+            patch_text = patch_text[:MAX_FILE_DIFF_PATCH] + "\n…（该文件 diff 过长已截断）"
+        row["patch"] = patch_text
+        row["patchTruncated"] = file_truncated
     summary = ("工作区暂无未提交改动" if not files
                else "%d 个文件有未提交改动" % len(files))
     return {"ok": True, "diff": {
@@ -1404,6 +1449,140 @@ def _session_worker_dispatch(session_id: str, body: Dict[str, Any]) -> Dict[str,
         provider_ready_fn=_agent_provider_ready))
 
 
+def _session_workspace_path(record: Dict[str, Any]) -> str:
+    path = str(record.get("workspacePath") or "").strip()
+    if not path:
+        raise AgentChatError("当前会话未关联工作区", "workspace_required", 400)
+    return path
+
+
+def _session_file_call(fn: Callable[[], Any]) -> Any:
+    try:
+        return fn()
+    except session_files.SessionFileError as exc:
+        raise AgentChatError(str(exc), exc.code, exc.status)
+
+
+def _session_files_list(session_id: str, path: str = "",
+                        depth: Any = 1) -> Dict[str, Any]:
+    record = _read_session(session_id)
+    workspace = _session_workspace_path(record)
+    result = _session_file_call(
+        lambda: session_files.list_tree(workspace, path, depth))
+    return {"sessionId": session_id, **result}
+
+
+def _session_file_read(session_id: str, path: str) -> Dict[str, Any]:
+    record = _read_session(session_id)
+    workspace = _session_workspace_path(record)
+    result = _session_file_call(
+        lambda: session_files.read_file(workspace, path))
+    return {"sessionId": session_id, **result}
+
+
+def _session_file_write(session_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    record = _read_session(session_id)
+    if str(record.get("archivedAt") or ""):
+        raise AgentChatError(
+            "会话已归档，取消归档后才能保存文件", "session_archived", 409)
+    workspace = _session_workspace_path(record)
+    expected = body.get("expectedHash", body.get("expected_hash", ""))
+    result = _session_file_call(lambda: session_files.write_file(
+        workspace, body.get("path"), body.get("content"), expected))
+    return {"sessionId": session_id, **result}
+
+
+def _session_file_commands(session_id: str) -> Dict[str, Any]:
+    record = _read_session(session_id)
+    workspace = _session_workspace_path(record)
+    result = _session_file_call(
+        lambda: session_files.project_commands(workspace))
+    return {"sessionId": session_id, **result}
+
+
+def _session_terminal(session_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    record = _read_session(session_id)
+    archived = bool(str(record.get("archivedAt") or ""))
+    op = str(body.get("op") or "").strip().lower()
+    if op not in ("start", "list", "attach", "read", "input", "resize", "stop"):
+        raise AgentChatError("未知的终端操作", "bad_op", 400)
+    hooks = _session_worker_hooks()
+    available = hooks.get("terminal_available")
+    if callable(available) and not available():
+        raise AgentChatError(
+            "当前环境不支持交互式终端", "terminal_unsupported", 501)
+    terminal_id = str(body.get("terminalId") or "").strip()
+    try:
+        if op == "list":
+            fn = hooks.get("terminal_list")
+            if not callable(fn):
+                raise AgentChatError("终端服务暂不可用", "terminal_unsupported", 503)
+            return {"ok": True, "terminals": fn(session_id) or []}
+        if op == "read":
+            fn = hooks.get("terminal_read")
+            if not callable(fn):
+                raise AgentChatError("终端服务暂不可用", "terminal_unsupported", 503)
+            try:
+                cursor = max(0, int(body.get("cursor") or 0))
+            except (TypeError, ValueError):
+                cursor = 0
+            try:
+                wait = float(body.get("wait", 10) or 0)
+            except (TypeError, ValueError):
+                wait = 10.0
+            return {"ok": True, "terminal": fn(
+                session_id, cursor, max(0.0, min(20.0, wait)), terminal_id)}
+        if op == "attach":
+            fn = hooks.get("terminal_attach")
+            if not callable(fn):
+                raise AgentChatError("终端服务暂不可用", "terminal_unsupported", 503)
+            return fn(session_id, terminal_id)
+        if archived:
+            raise AgentChatError(
+                "会话已归档，取消归档后才能操作终端", "session_archived", 409)
+        if op == "start":
+            workspace = _session_workspace_path(record)
+            if not Path(workspace).is_dir():
+                raise AgentChatError("工作区目录不存在", "workspace_missing", 404)
+            workspace = str(Path(workspace).resolve())
+            try:
+                cols = max(20, min(300, int(body.get("cols") or 100)))
+            except (TypeError, ValueError):
+                cols = 100
+            try:
+                rows = max(5, min(120, int(body.get("rows") or 30)))
+            except (TypeError, ValueError):
+                rows = 30
+            fn = hooks.get("terminal_start")
+            if not callable(fn):
+                raise AgentChatError("终端服务暂不可用", "terminal_unsupported", 503)
+            return fn(session_id, workspace, cols, rows, terminal_id)
+        if op == "input":
+            fn = hooks.get("terminal_write")
+            if not callable(fn):
+                raise AgentChatError("终端服务暂不可用", "terminal_unsupported", 503)
+            return fn(session_id, body.get("data"), terminal_id)
+        if op == "resize":
+            fn = hooks.get("terminal_resize")
+            if not callable(fn):
+                raise AgentChatError("终端服务暂不可用", "terminal_unsupported", 503)
+            return {"ok": True, **(fn(
+                session_id, body.get("cols"), body.get("rows"), terminal_id) or {})}
+        fn = hooks.get("terminal_stop")
+        if not callable(fn):
+            raise AgentChatError("终端服务暂不可用", "terminal_unsupported", 503)
+        return fn(session_id, terminal_id,
+                  grace_seconds=body.get("graceSeconds"))
+    except AgentChatError:
+        raise
+    except Exception as exc:
+        status = int(getattr(exc, "status", 0) or 0)
+        code = str(getattr(exc, "code", "") or "")
+        if status and code and 400 <= status <= 599:
+            raise AgentChatError(str(exc)[:300] or "terminal error", code, status)
+        raise AgentChatError("终端操作失败：" + str(exc)[:200], "terminal_failed", 500)
+
+
 def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any]] = None) -> None:
     def send(payload: Dict[str, Any], status: int = 200) -> None:
         handler.send_json(_redacted(payload), status)
@@ -1471,6 +1650,22 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
                 limit = _int_query(qs or {}, "limit", 60)
                 send(_session_work(parts[1], limit))
                 return
+            if len(parts) == 3 and parts[2] in ("files", "file", "commands"):
+                params = qs or {}
+                def _query(key: str) -> str:
+                    raw = params.get(key)
+                    if isinstance(raw, list):
+                        return str(raw[0] or "") if raw else ""
+                    return str(raw or "")
+                if parts[2] == "files":
+                    send(_session_files_list(
+                        parts[1], _query("path"), _query("depth") or 1))
+                    return
+                if parts[2] == "file":
+                    send(_session_file_read(parts[1], _query("path")))
+                    return
+                send(_session_file_commands(parts[1]))
+                return
             if len(parts) == 3 and parts[2] == "workers":
                 send(_session_workers_list(parts[1]))
                 return
@@ -1497,6 +1692,12 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
                 return
             if len(parts) == 3 and parts[2] == "messages":
                 send(_send_message(parts[1], body))
+                return
+            if len(parts) == 3 and parts[2] == "file":
+                send(_session_file_write(parts[1], body))
+                return
+            if len(parts) == 3 and parts[2] == "terminal":
+                send(_session_terminal(parts[1], body))
                 return
             if len(parts) == 3 and parts[2] == "workers":
                 send(_session_worker_dispatch(parts[1], body), 201)
