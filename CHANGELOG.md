@@ -11,7 +11,7 @@
 - **主会话通知接线**：`App.tsx` 改为 `collectAllLocalNotificationCandidates({ transcript, mainSessions, sessionEvents, maxCandidates: 5 })`，点击主会话通知跳转 `/?view=main&session=<id>`；`mainSessionActivityStore` 同步 sessions/events 供通知候选。
 - **Onboarding 渐进展开**：首屏前置「工作区 / Agent / 第一句话与快捷模板」，标题/模型/推理强度/权限移入可展开「更多设置」；创建中显示「创建工作区会话 → 启动 Agent → 发送第一句话」阶段提示。
 - **对标文档**：`docs/research/GITHUB_BENCHMARK_SESSIONS.md`（A）、`GITHUB_BENCHMARK_AGENTS_PERMISSIONS.md`（B）、`GITHUB_BENCHMARK_WORKFLOWS_MCP.md`（C）落盘，含固定提交链接、源码路径与实现计划。
-- **Verification (1.87.0)**: pending gate details — see `docs/ACCEPTANCE.md` / `docs/GLOBAL_CHECK.md`.
+- **Verification (1.87.0)**: `bash scripts/check-web.sh` green (typecheck, 88 test files / 913 Vitest tests, lint, format:check, build, mock E2E + 11 real-bridge E2E suites; main-session E2E extended with search/rename/work drawer/bound run/archive read-only & unarchive/390px drawer); `python3 -m unittest discover -s tests` 857 OK (1 skipped, 629.8s); `ROUNDS=3 bash scripts/release-gate.sh` PASS 3/3 (857 tests and 45/45 browser pages each round; S8 health version=1.87.0); installed copy synced/restarted at 1.87.0 with read-only walkthrough (default home main session, progressive onboarding, session search/archive controls, setup modal, timeline auto-refresh 5 events, retention configured/enabled ~15MB, 1440/1024/390 no overflow, 0 console errors, walkthrough state hashes unchanged). Details in `docs/ACCEPTANCE.md` / `docs/GLOBAL_CHECK.md`.
 
 ## [1.86.0] - 2026-12-19
 
