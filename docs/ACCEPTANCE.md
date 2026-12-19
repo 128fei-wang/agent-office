@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.86.0 · 更新：2026-12-19
+> 版本：1.87.0 · 更新：2026-12-19
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,14 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.87.0 验收证据（2026-12-19）
+
+- **会话中心 + 任务与活动抽屉 + 通知/游标修复**：按对标文档实现会话搜索/分组/内联重命名/归档/取消归档/`?session=` 深链与只读归档态；后端 rename/archive/unarchive/work API、Run `mainSessionId` 绑定与 `session_work` 聚合；`nextSeq`/`latestSeq` 拆分与分页补齐；App 主会话通知候选与点击跳转；Onboarding 渐进展开与启动阶段提示。
+- **测试**：`tests/test_agent_chat_v187.py` 5 项（改名校验/归档列表过滤/运行中归档 409/1500 事件游标/绑定与活动聚合）；前端新增 5 个测试文件（`MainSessionList`、`sessionListUtils`、`MainSessionWorkPanel`、`sessionWorkUtils`、`mainSessionActivityStore`），`MainSessionView.test.tsx` 扩到 23 项。
+- **独立复验**：`bash scripts/check-web.sh` 全绿（typecheck、88 文件 / 913 项 Vitest、lint、format:check、build、mock E2E + 11 套真实 bridge E2E；主会话 E2E 扩展搜索/重命名/任务与活动抽屉/绑定 Run/新建 Run 带入会话/归档只读与取消归档/390px 抽屉无溢出）；`python3 -m unittest discover -s tests` 857 项 OK（1 项按环境跳过，629.8s；新增 `tests/test_agent_chat_v187.py` 5 项）。
+- **发布门禁与部署**：`RELEASE GATE: PASS (1.87.0)` **3/3 轮**（S2–S4 857 项 OK 629.8s；S6 三轮 857 项 OK 601.0s / 593.8s / 607.0s + 45/45 浏览器自检页 53.7s / 53.8s / 56.7s；S8 `/health` `ok=true version=1.87.0 bootId=b7c5ec30`；S9 通过）。安装副本同步到 `AgentOffice.app/Contents/Resources/app` 并重启（bridge pid 15060、serve pid 15063）；`/health` 返回 `ok=true version=1.87.0 bootId=954eba294c830ac0`。真实只读走查：默认主会话 Onboarding（4 个快捷模板、第一句话输入、「更多设置」折叠摘要「自动接受文件编辑」）、侧栏会话搜索/全部-已归档切换、设置弹窗、时间线自动刷新与当前 Run 5 事件、`GET /data/retention`（configured/enabled=true，stateBytes=15029405，keepRuns=80）、1440/1024/390 无横向溢出、控制台/页面错误 0；只读走查前后真实 state 四文件 SHA-256 一致（部署重启时 bridge 启动会对 orchestration.json 做一次归一化写入）。
+- **尚未完成**：v1.88+（Agent 安装登录/Provider 草稿测试/权限审计与 allow_always 作用域、MCP/插件生态中心 UI、通知中心/工作流执行优先、U8 自动化闭环、bundle 瘦身/bridge 深度拆分、事件日志轮转/External Attach/retention UI、竞品长期观察与学习 Agent）。
 
 ## 1.86.0 验收证据（2026-12-19）
 

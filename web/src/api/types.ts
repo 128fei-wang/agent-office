@@ -1611,6 +1611,7 @@ export interface AgentSessionSummary {
   lastError?: string;
   providerId?: string;
   ownerAlive?: boolean;
+  archivedAt?: string;
   createdAt: string;
   updatedAt: string;
   [key: string]: unknown;
@@ -1681,7 +1682,45 @@ export interface AgentSessionEventsResponse {
   session: AgentSessionSummary;
   events: AgentEvent[];
   nextSeq: number;
+  latestSeq?: number;
   hasMore?: boolean;
+}
+
+export interface AgentSessionWorkRun {
+  id: string;
+  objective: string;
+  status: string;
+  taskCount: number;
+  activeCount: number;
+  reviewCount: number;
+  updatedAt: string;
+}
+
+export interface AgentSessionWorkActivity {
+  id: string;
+  kind: string;
+  runId: string;
+  taskId: string;
+  dispatchId: string;
+  label: string;
+  detail: string;
+  status: string;
+  at: string;
+}
+
+export interface AgentSessionWorkSummary {
+  activeRuns: number;
+  activeWorkers: number;
+  waitingGates: number;
+  failedWorkers: number;
+}
+
+export interface AgentSessionWorkResponse {
+  ok?: boolean;
+  sessionId: string;
+  runs: AgentSessionWorkRun[];
+  activity: AgentSessionWorkActivity[];
+  summary: AgentSessionWorkSummary;
 }
 
 export interface CreateAgentSessionInput {

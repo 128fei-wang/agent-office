@@ -46,6 +46,7 @@ _CONFIG: Dict[str, Any] = {
     "bridge_url": None,
     "path_env": None,
     "provider_settings_getter": None,
+    "orchestration_getter": None,
 }
 _LOCK = threading.RLock()
 
@@ -71,6 +72,7 @@ def configure(
     bridge_url: Optional[Callable[[], str]] = None,
     path_env: Optional[Callable[[], str]] = None,
     provider_settings_getter: Optional[Callable[[str], Any]] = None,
+    orchestration_getter: Optional[Callable[[str, int], Any]] = None,
 ) -> None:
     _CONFIG["state_dir"] = Path(state_dir).expanduser()
     _CONFIG["root"] = Path(root).expanduser()
@@ -80,6 +82,7 @@ def configure(
     _CONFIG["bridge_url"] = bridge_url
     _CONFIG["path_env"] = path_env
     _CONFIG["provider_settings_getter"] = provider_settings_getter
+    _CONFIG["orchestration_getter"] = orchestration_getter
 
 
 def _state_root() -> Path:
@@ -170,7 +173,7 @@ def _public_session(record: Dict[str, Any]) -> Dict[str, Any]:
         "id", "workspaceId", "workspaceName", "workspacePath", "title",
         "agentKind", "agentName", "model", "effort", "permissionMode",
         "status", "agentSessionId", "lastSeq", "queuedCount", "lastError",
-        "providerId", "ownerAlive", "createdAt", "updatedAt",
+        "providerId", "ownerAlive", "archivedAt", "createdAt", "updatedAt",
     )
     return {key: record.get(key) for key in keys if record.get(key) is not None}
 
@@ -662,6 +665,7 @@ def _create_session(body: Dict[str, Any]) -> Dict[str, Any]:
             "queuedCount": 0,
             "lastError": "",
             "ownerAlive": False,
+            "archivedAt": "",
             "createdAt": now,
             "updatedAt": now,
             "_binary": str(entry.get("path") or ""),
@@ -683,10 +687,12 @@ def _create_session(body: Dict[str, Any]) -> Dict[str, Any]:
         return _public_session(record)
 
 
-def _list_sessions(workspace_id: str = "") -> List[Dict[str, Any]]:
+def _list_sessions(workspace_id: str = "", include_archived: bool = False,
+                   query: str = "") -> List[Dict[str, Any]]:
     root = _sessions_root()
     if not root.is_dir():
         return []
+    needle = str(query or "").strip().lower()
     sessions: List[Dict[str, Any]] = []
     for child in root.iterdir():
         if not child.is_dir() or not SESSION_ID_RE.match(child.name):
@@ -696,13 +702,89 @@ def _list_sessions(workspace_id: str = "") -> List[Dict[str, Any]]:
             continue
         if workspace_id and str(record.get("workspaceId") or "") != workspace_id:
             continue
+        if not include_archived and str(record.get("archivedAt") or ""):
+            continue
+        if needle:
+            haystack = " ".join(str(record.get(key) or "") for key in (
+                "title", "workspaceName", "agentName")).lower()
+            if needle not in haystack:
+                continue
         try:
             record = _refresh_record(record)
         except AgentChatError:
             pass
+        if not include_archived and str(record.get("archivedAt") or ""):
+            continue
         sessions.append(_public_session(record))
     sessions.sort(key=lambda row: str(row.get("updatedAt") or ""), reverse=True)
     return sessions
+
+
+def _rename_session(session_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    title = str((body or {}).get("title") or "").strip()
+    if not title:
+        raise AgentChatError("会话标题不能为空", "invalid_title", 400)
+    if len(title) > 120:
+        raise AgentChatError("会话标题不能超过 120 个字符", "invalid_title", 400)
+    with _LOCK:
+        record = _read_session(session_id)
+        if str(record.get("title") or "") == title:
+            return _public_session(record)
+        record["title"] = title
+        record["updatedAt"] = _now_iso()
+        _write_session(record)
+        return _public_session(record)
+
+
+def _archive_session(session_id: str, archived: bool) -> Dict[str, Any]:
+    record = _read_session(session_id)
+    try:
+        record = _refresh_record(record)
+    except AgentChatError:
+        pass
+    with _LOCK:
+        record = _read_session(session_id)
+        if archived:
+            if str(record.get("archivedAt") or ""):
+                return _public_session(record)
+            status = str(record.get("status") or "").strip().lower()
+            if status in ("starting", "running", "waiting_permission"):
+                raise AgentChatError(
+                    "会话仍在执行，停止或等待完成后再归档",
+                    "session_active", 409)
+            record["archivedAt"] = _now_iso()
+        else:
+            if not str(record.get("archivedAt") or ""):
+                return _public_session(record)
+            record["archivedAt"] = ""
+        record["updatedAt"] = _now_iso()
+        _write_session(record)
+        return _public_session(record)
+
+
+def _session_work(session_id: str, limit: int = 60) -> Dict[str, Any]:
+    _read_session(session_id)
+    getter = _CONFIG.get("orchestration_getter")
+    if not callable(getter):
+        raise AgentChatError("编排服务暂不可用", "orchestration_unavailable", 503)
+    limit = max(20, min(200, int(limit or 60)))
+    try:
+        work = getter(session_id, limit)
+    except AgentChatError:
+        raise
+    except Exception as exc:
+        raise AgentChatError("编排服务暂不可用: " + str(exc)[:160],
+                             "orchestration_unavailable", 503)
+    if not isinstance(work, dict):
+        raise AgentChatError("编排服务暂不可用", "orchestration_unavailable", 503)
+    return {
+        "ok": True,
+        "sessionId": session_id,
+        "runs": work.get("runs") if isinstance(work.get("runs"), list) else [],
+        "activity": (
+            work.get("activity") if isinstance(work.get("activity"), list) else []),
+        "summary": work.get("summary") if isinstance(work.get("summary"), dict) else {},
+    }
 
 
 def _get_session(session_id: str) -> Dict[str, Any]:
@@ -721,11 +803,13 @@ def _events_for(session_id: str, since: int) -> Dict[str, Any]:
             timeout=3.0)
         events = payload.get("events") if isinstance(payload.get("events"), list) else []
         next_seq = int(payload.get("nextSeq") or since)
+        if events:
+            next_seq = max(
+                [int(row.get("seq") or 0) for row in events] + [since])
+        latest_seq = int(payload.get("latestSeq") or record.get("lastSeq") or next_seq)
         _record_from_summary(record, payload)
-        record["lastSeq"] = max(int(record.get("lastSeq") or 0), next_seq)
+        record["lastSeq"] = max(int(record.get("lastSeq") or 0), latest_seq)
         record["ownerAlive"] = True
-        if record.get("lastError") and record.get("status") not in ("failed", "exited"):
-            pass
         record["updatedAt"] = record.get("updatedAt") or _now_iso()
         _write_session(record)
         return {
@@ -733,6 +817,7 @@ def _events_for(session_id: str, since: int) -> Dict[str, Any]:
             "session": _public_session(record),
             "events": events,
             "nextSeq": next_seq,
+            "latestSeq": latest_seq,
             "hasMore": bool(payload.get("hasMore")),
         }
     except OwnerUnavailable:
@@ -746,13 +831,15 @@ def _events_for(session_id: str, since: int) -> Dict[str, Any]:
     filtered = [row for row in events if int(row.get("seq") or 0) > since]
     has_more = len(filtered) > MAX_EVENTS_RESPONSE
     filtered = filtered[:MAX_EVENTS_RESPONSE]
-    last_seq = max([int(row.get("seq") or 0) for row in events] or [since])
-    record["lastSeq"] = max(int(record.get("lastSeq") or 0), last_seq)
+    latest_seq = max([int(row.get("seq") or 0) for row in events] or [since])
+    next_seq = max([int(row.get("seq") or 0) for row in filtered] or [since])
+    record["lastSeq"] = max(int(record.get("lastSeq") or 0), latest_seq)
     return {
         "ok": True,
         "session": _public_session(record),
         "events": filtered,
-        "nextSeq": last_seq,
+        "nextSeq": next_seq,
+        "latestSeq": latest_seq,
         "hasMore": has_more,
     }
 
@@ -1183,8 +1270,17 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
             raise AgentChatError("not found", "not_found", 404)
         if method == "GET":
             if len(parts) == 1:
-                workspace_id = str(((qs or {}).get("workspaceId") or [""])[0] or "")
-                sessions = _list_sessions(workspace_id)
+                params = qs or {}
+                def _q(key: str) -> str:
+                    raw = params.get(key)
+                    if isinstance(raw, list):
+                        return str(raw[0] or "") if raw else ""
+                    return str(raw or "")
+                include_archived = _q("includeArchived").lower() in (
+                    "1", "true", "yes")
+                sessions = _list_sessions(
+                    _q("workspaceId"), include_archived=include_archived,
+                    query=_q("query"))
                 send({"ok": True, "sessions": sessions})
                 return
             if len(parts) == 2 and parts[1] == "agents":
@@ -1205,6 +1301,10 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
                 return
             if len(parts) == 3 and parts[2] == "checkpoints":
                 send(_checkpoints_for(parts[1]))
+                return
+            if len(parts) == 3 and parts[2] == "work":
+                limit = _int_query(qs or {}, "limit", 60)
+                send(_session_work(parts[1], limit))
                 return
             raise AgentChatError("not found", "not_found", 404)
         if method == "POST":
@@ -1232,6 +1332,15 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
                 return
             if len(parts) == 3 and parts[2] == "rollback":
                 send(_rollback_session(parts[1], body))
+                return
+            if len(parts) == 3 and parts[2] == "rename":
+                send({"ok": True, "session": _rename_session(parts[1], body)})
+                return
+            if len(parts) == 3 and parts[2] == "archive":
+                send({"ok": True, "session": _archive_session(parts[1], True)})
+                return
+            if len(parts) == 3 and parts[2] == "unarchive":
+                send({"ok": True, "session": _archive_session(parts[1], False)})
                 return
             raise AgentChatError("not found", "not_found", 404)
         raise AgentChatError("method not allowed", "method_not_allowed", 405)

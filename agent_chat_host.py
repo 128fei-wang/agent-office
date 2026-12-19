@@ -285,11 +285,14 @@ class SessionOwner:
             rows = [row for row in self.events if int(row.get("seq") or 0) > since]
             has_more = len(rows) > limit
             rows = rows[:limit]
+            next_seq = max(
+                [int(row.get("seq") or 0) for row in rows] or [since])
             payload = self.summary_locked()
             payload.update({
                 "ok": True,
                 "events": rows,
-                "nextSeq": self.seq,
+                "nextSeq": next_seq,
+                "latestSeq": self.seq,
                 "hasMore": has_more,
             })
             return payload

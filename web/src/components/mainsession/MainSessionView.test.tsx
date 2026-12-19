@@ -20,7 +20,11 @@ const apiMocks = vi.hoisted(() => ({
   interruptAgentSession: vi.fn(),
   stopAgentSession: vi.fn(),
   resumeAgentSession: vi.fn(),
-  getAgentSessionDiff: vi.fn()
+  getAgentSessionDiff: vi.fn(),
+  renameAgentSession: vi.fn(),
+  archiveAgentSession: vi.fn(),
+  unarchiveAgentSession: vi.fn(),
+  getAgentSessionWork: vi.fn()
 }));
 
 vi.mock('../../api/client', () => ({
@@ -150,6 +154,7 @@ beforeEach(() => {
     configurable: true,
     value: createMemoryStorage()
   });
+  window.history.replaceState({}, '', '/');
   apiMocks.listAgentSessionAgents.mockResolvedValue({
     ok: true,
     agents: baseAgents,
@@ -189,6 +194,25 @@ beforeEach(() => {
     ok: true,
     diff: { files: [] }
   });
+  apiMocks.renameAgentSession.mockResolvedValue({
+    ok: true,
+    session: makeSession()
+  });
+  apiMocks.archiveAgentSession.mockResolvedValue({
+    ok: true,
+    session: makeSession({ archivedAt: '2026-12-19T00:00:00Z' })
+  });
+  apiMocks.unarchiveAgentSession.mockResolvedValue({
+    ok: true,
+    session: makeSession({ archivedAt: '' })
+  });
+  apiMocks.getAgentSessionWork.mockResolvedValue({
+    ok: true,
+    sessionId: 'sess-1',
+    runs: [],
+    activity: [],
+    summary: { activeRuns: 0, activeWorkers: 0, waitingGates: 0, failedWorkers: 0 }
+  });
 });
 
 afterEach(() => {
@@ -206,7 +230,7 @@ describe('MainSessionView', () => {
     render(<MainSessionView workspaces={workspaces} />);
 
     expect(apiMocks.listAgentSessionAgents).toHaveBeenCalledTimes(1);
-    expect(apiMocks.listAgentSessions).toHaveBeenCalledWith('');
+    expect(apiMocks.listAgentSessions).toHaveBeenCalledWith({ includeArchived: true });
     expect(screen.getByTestId('main-session-loading')).toHaveTextContent('正在加载主会话');
 
     agentsDeferred.resolve({ ok: true, agents: baseAgents, defaultAgentKind: 'claude' });
@@ -1004,5 +1028,175 @@ describe('MainSessionView', () => {
     fireEvent.click(screen.getByTestId('main-session-diff-retry'));
     const empty = await screen.findByTestId('main-session-diff-empty');
     expect(empty).toHaveTextContent('工作区暂无未提交改动');
+  });
+
+  it('重命名会话：菜单打开内联编辑，保存后更新头部标题', async () => {
+    const renamed = makeSession({ id: 'sess-1', title: '新标题' });
+    apiMocks.renameAgentSession.mockResolvedValue({ ok: true, session: renamed });
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    fireEvent.click(screen.getByTestId('main-session-item-menu-sess-1'));
+    fireEvent.click(screen.getByTestId('main-session-rename-sess-1'));
+    const input = await screen.findByTestId('main-session-rename-input-sess-1');
+    fireEvent.change(input, { target: { value: '新标题' } });
+    fireEvent.click(screen.getByTestId('main-session-rename-save-sess-1'));
+    await waitFor(() =>
+      expect(apiMocks.renameAgentSession).toHaveBeenCalledWith('sess-1', '新标题')
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('main-session-view').querySelector('h1')).toHaveTextContent(
+        '新标题'
+      )
+    );
+  });
+
+  it('归档当前会话后切到下一个活跃会话；已归档会话只读并可取消归档', async () => {
+    const active = makeSession({ id: 'sess-1', title: '活跃会话' });
+    const archived = makeSession({
+      id: 'sess-2',
+      title: '旧会话',
+      archivedAt: '2026-12-18T09:00:00Z',
+      updatedAt: '2026-12-18T08:00:00Z'
+    });
+    apiMocks.listAgentSessions.mockResolvedValue({ ok: true, sessions: [active, archived] });
+    apiMocks.archiveAgentSession.mockResolvedValue({
+      ok: true,
+      session: { ...active, archivedAt: '2026-12-19T00:00:00Z' }
+    });
+    apiMocks.unarchiveAgentSession.mockResolvedValue({
+      ok: true,
+      session: { ...archived, archivedAt: '' }
+    });
+    window.history.replaceState({}, '', '/?session=sess-2');
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    expect(screen.getByTestId('main-session-archived-badge')).toBeInTheDocument();
+    expect(screen.getByTestId('main-session-archived-note')).toBeInTheDocument();
+    expect(screen.queryByTestId('main-session-composer')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('main-session-unarchive'));
+    await waitFor(() => expect(apiMocks.unarchiveAgentSession).toHaveBeenCalledWith('sess-2'));
+    await waitFor(() =>
+      expect(screen.queryByTestId('main-session-archived-badge')).not.toBeInTheDocument()
+    );
+    expect(screen.getByTestId('main-session-composer')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('main-session-item-menu-sess-1'));
+    fireEvent.click(screen.getByTestId('main-session-archive-sess-1'));
+    await waitFor(() => expect(apiMocks.archiveAgentSession).toHaveBeenCalledWith('sess-1'));
+  });
+
+  it('任务与活动抽屉：展示绑定 Run 与活动、打开任务板、新建 Run 传入会话绑定', async () => {
+    const onOpenLegacyRun = vi.fn();
+    const onCreateRun = vi.fn();
+    apiMocks.getAgentSessionWork.mockResolvedValue({
+      ok: true,
+      sessionId: 'sess-1',
+      runs: [
+        {
+          id: 'run-1',
+          objective: '实现会话中心',
+          status: 'running',
+          taskCount: 2,
+          activeCount: 1,
+          reviewCount: 1,
+          updatedAt: '2026-12-19T00:00:00Z'
+        }
+      ],
+      activity: [
+        {
+          id: 'tool:1',
+          kind: 'worker_tool',
+          runId: 'run-1',
+          taskId: 'task-1',
+          dispatchId: 'disp-1',
+          label: 'Bash',
+          detail: 'echo hi',
+          status: 'ok',
+          at: '2026-12-19T00:00:00Z'
+        }
+      ],
+      summary: { activeRuns: 1, activeWorkers: 1, waitingGates: 0, failedWorkers: 0 }
+    });
+    render(
+      <MainSessionView
+        workspaces={workspaces}
+        onOpenLegacyRun={onOpenLegacyRun}
+        onCreateRun={onCreateRun}
+      />
+    );
+    await screen.findByTestId('main-session-view');
+    const toggle = screen.getByTestId('main-session-work-toggle');
+    await waitFor(() => expect(toggle).toHaveTextContent('任务与活动'));
+    fireEvent.click(toggle);
+    const panel = await screen.findByTestId('main-session-work-panel');
+    expect(panel).toHaveTextContent('实现会话中心');
+    expect(panel).toHaveTextContent('Bash');
+    fireEvent.click(screen.getByTestId('main-session-work-open-run-run-1'));
+    expect(onOpenLegacyRun).toHaveBeenCalledWith('run-1');
+    fireEvent.click(screen.getByTestId('main-session-work-create-run'));
+    expect(onCreateRun).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      mainSessionId: 'sess-1'
+    });
+  });
+
+  it('历史事件超过一页时按 nextSeq 连续补齐，不跳过中间事件', async () => {
+    const session = makeSession({ id: 'sess-1', lastSeq: 5 });
+    apiMocks.listAgentSessions.mockResolvedValue({ ok: true, sessions: [session] });
+    apiMocks.getAgentSessionEvents.mockImplementation((_id: string, since: number) => {
+      if (since === 0) {
+        return Promise.resolve({
+          ok: true,
+          session,
+          events: [
+            makeEvent(1, 'user_message', { text: '一' }),
+            makeEvent(2, 'assistant_text', { text: '二' }),
+            makeEvent(3, 'assistant_text', { text: '三' })
+          ],
+          nextSeq: 3,
+          latestSeq: 5,
+          hasMore: true
+        });
+      }
+      if (since === 3) {
+        return Promise.resolve({
+          ok: true,
+          session,
+          events: [
+            makeEvent(4, 'assistant_text', { text: '四' }),
+            makeEvent(5, 'assistant_text', { text: '五' })
+          ],
+          nextSeq: 5,
+          latestSeq: 5,
+          hasMore: false
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        session,
+        events: [],
+        nextSeq: since,
+        latestSeq: 5,
+        hasMore: false
+      });
+    });
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    await waitFor(() => expect(apiMocks.getAgentSessionEvents).toHaveBeenCalledWith('sess-1', 3));
+    expect(screen.getByTestId('main-event-user-1')).toBeInTheDocument();
+    expect(screen.getByTestId('main-event-assistant-5')).toBeInTheDocument();
+  });
+
+  it('URL ?session= 优先恢复指定会话', async () => {
+    const first = makeSession({ id: 'sess-1', title: '第一会话' });
+    const second = makeSession({ id: 'sess-2', title: '第二会话' });
+    apiMocks.listAgentSessions.mockResolvedValue({ ok: true, sessions: [first, second] });
+    window.history.replaceState({}, '', '/?session=sess-2');
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    expect(screen.getByTestId('main-session-item-sess-2')).toHaveAttribute('aria-current', 'true');
+    expect(screen.getByTestId('main-session-view').querySelector('h1')).toHaveTextContent(
+      '第二会话'
+    );
   });
 });

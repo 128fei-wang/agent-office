@@ -48,3 +48,12 @@
 - 事件接口单页最多返回 1000 条（`hasMore` 标记）；完整历史分页/清理（接入 `retention.py`）与旧事件展开为后续工作。
 - 已有 Run 的工作区打开时仍默认旧运行视图（兼容既有 E2E 与旧工作流）；可在主导航一键切到主会话。
 - 真实浏览器自动化以 fake Claude CLI 跑通确定性链路；真实 Claude/Codex 为手工冒烟（未纳入默认 CI，避免消耗模型额度）。
+
+## v1.87 更新（2026-12-19）
+
+- **会话中心**：`MainSessionList` + `sessionListUtils` 提供搜索（标题/工作区/Agent）、全部/已归档切换、工作区分组、内联重命名、归档/取消归档；归档会话只读展示，Composer 替换为「取消归档并继续」提示；`?session=<id>` 深链恢复，选中变化用 `history.replaceState` 写入 URL。
+- **任务与活动抽屉**：`MainSessionWorkPanel` + `sessionWorkUtils` + `mainSessionActivityStore`；头部「任务与活动」按钮带待处理/运行中/失败摘要徽标；宽屏右抽屉、900px 以下覆盖层、640px 以下全宽；展示绑定 Run、任务/Worker 工具/Gate 活动，可展开工具详情、在任务板打开、新建 Run（带入 `mainSessionId` 与当前工作区）。主会话每 2s（抽屉打开）/5s（后台徽标）刷新 `/work`，页面隐藏且抽屉关闭时暂停。
+- **事件分页**：初始加载按 `nextSeq` 逐页补齐（最多 10 页，合并窗口 2000 条）；超过 1000 条历史不再跳过中间事件。
+- **通知**：`App.tsx` 使用 `collectAllLocalNotificationCandidates({ transcript, mainSessions, sessionEvents, maxCandidates: 5 })`，主会话通知点击跳转 `/?view=main&session=<id>`。
+- **Onboarding**：工作区/Agent/第一句话前置，标题/模型/推理强度/权限折叠到「更多设置」；创建中显示启动阶段提示。
+- 验证与门禁见 `docs/ACCEPTANCE.md`、`docs/GLOBAL_CHECK.md`。

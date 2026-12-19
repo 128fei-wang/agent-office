@@ -14,7 +14,7 @@
 ![pnpm](https://img.shields.io/badge/package_manager-pnpm-f69220.svg)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 ![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)
-![Version](https://img.shields.io/badge/version-1.86.0-55d6c2.svg)
+![Version](https://img.shields.io/badge/version-1.87.0-55d6c2.svg)
 
 > **See the AI team. Ship the work.**<br>
 > Who's on it · How far · What shipped.
@@ -306,4 +306,4 @@ agent-office/
 - Release checklist: [docs/OPEN_SOURCE_CHECKLIST.md](docs/OPEN_SOURCE_CHECKLIST.md)
 - Roadmap and known gaps: [docs/ROADMAP.md](docs/ROADMAP.md)
 
-The repository is currently at **1.86.0**; see [CHANGELOG.md](CHANGELOG.md) for history.
+The repository is currently at **1.87.0**; see [CHANGELOG.md](CHANGELOG.md) for history.

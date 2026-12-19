@@ -13,6 +13,7 @@ import { normalizeHealthReport, type HealthReport } from './components/health/he
 import { Inspector, type InspectorFocusRequest } from './components/inspector/Inspector';
 import { LazyModalBoundary } from './components/lazy/LazyModalBoundary';
 import { LiveWorkspaceBand } from './components/live/LiveWorkspaceBand';
+import { useMainSessionActivityStore } from './components/mainsession/mainSessionActivityStore';
 import { WorkspaceNav, type WorkspaceView } from './components/shell/WorkspaceNav';
 import { NextActionCenter } from './components/shell/NextActionCenter';
 import { GlobalFeedback } from './components/shell/GlobalFeedback';
@@ -27,7 +28,7 @@ import { useWorkspaceStore } from './store/workspaceStore';
 import { RunUpdateStream, type RunStreamStatus } from './utils/eventStream';
 import { errorMessage } from './utils/format';
 import {
-  collectLocalNotificationCandidates,
+  collectAllLocalNotificationCandidates,
   dispatchLocalNotifications,
   getBrowserNotificationApi,
   getNotificationPermission,
@@ -186,6 +187,9 @@ export default function App() {
   const acceptTaskError = useWorkspaceStore((s) => s.acceptTaskError);
   const acceptTaskResults = useWorkspaceStore((s) => s.acceptTaskResults);
   const lastAcceptTaskId = useWorkspaceStore((s) => s.lastAcceptTaskId);
+  const mainSessions = useMainSessionActivityStore((s) => s.sessions);
+  const sessionEvents = useMainSessionActivityStore((s) => s.eventsBySession);
+  const selectedSessionId = useMainSessionActivityStore((s) => s.selectedSessionId);
 
   const init = useWorkspaceStore((s) => s.init);
   const refreshAll = useWorkspaceStore((s) => s.refreshAll);
@@ -204,6 +208,10 @@ export default function App() {
   const clearAcceptFeedback = useWorkspaceStore((s) => s.clearAcceptFeedback);
 
   const [newRunOpen, setNewRunOpen] = useState(false);
+  const [newRunDefaults, setNewRunDefaults] = useState<{
+    workspaceId?: string;
+    mainSessionId?: string;
+  }>({});
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [multiRepoOpen, setMultiRepoOpen] = useState(false);
@@ -316,20 +324,39 @@ export default function App() {
     ) {
       return;
     }
-    const candidates = collectLocalNotificationCandidates(transcript);
+    if (!transcript && mainSessions.length === 0 && !selectedSessionId) return;
+    const candidates = collectAllLocalNotificationCandidates({
+      transcript,
+      mainSessions,
+      sessionEvents,
+      maxCandidates: 5
+    });
     if (!candidates.length) return;
     const result = dispatchLocalNotifications(candidates, {
       enabled: notificationsEnabled,
       permission: notificationPermission,
       visibilityState: notificationVisibility,
       seenKeys: seenNotificationKeysRef.current,
-      notificationApi: getBrowserNotificationApi()
+      notificationApi: getBrowserNotificationApi(),
+      onClick: (candidate) => {
+        const targetSessionId = candidate.sessionId?.trim();
+        if (!targetSessionId) return;
+        window.location.href = `/?view=main&session=${encodeURIComponent(targetSessionId)}`;
+      }
     });
     if (result.delivered.length) {
       seenNotificationKeysRef.current = new Set(result.seenKeys);
       saveSeenNotificationKeys(seenNotificationKeysRef.current);
     }
-  }, [transcript, notificationsEnabled, notificationPermission, notificationVisibility]);
+  }, [
+    transcript,
+    mainSessions,
+    sessionEvents,
+    selectedSessionId,
+    notificationsEnabled,
+    notificationPermission,
+    notificationVisibility
+  ]);
 
   useEffect(() => {
     const scheduler = new PollScheduler({
@@ -435,6 +462,7 @@ export default function App() {
   function openNewRun() {
     clearCreateError();
     void refreshHosts();
+    setNewRunDefaults({});
     setNewRunOpen(true);
   }
 
@@ -704,7 +732,7 @@ export default function App() {
       await createRun(input);
       setComposerPrefill(null);
       setNewRunOpen(false);
-      setMainSessionMode(false);
+      if (!input.mainSessionId) setMainSessionMode(false);
     } catch {
       // createError in the store renders inside the modal.
     }
@@ -815,9 +843,16 @@ export default function App() {
               <LazyMainSessionView
                 workspaces={workspaces}
                 active={!timelineOpen && !workflowsOpen && !ecosystemOpen && !modalOpen}
-                onOpenLegacyRun={() => {
+                onOpenLegacyRun={(runId) => {
+                  if (runId) void selectRun(runId);
                   mainModeDecidedRef.current = true;
                   setMainSessionMode(false);
+                }}
+                onCreateRun={(input) => {
+                  clearCreateError();
+                  void refreshHosts();
+                  setNewRunDefaults(input);
+                  setNewRunOpen(true);
                 }}
               />
             </Suspense>
@@ -907,6 +942,7 @@ export default function App() {
           hosts={hosts}
           creating={creating}
           error={createError}
+          defaults={newRunDefaults}
           onClose={closeNewRun}
           onCreate={handleCreate}
         />

@@ -787,7 +787,7 @@ def _fill_defaults(record, defaults):
 
 def _run_defaults():
     return {
-        "objective": "", "workspaceId": "",
+        "objective": "", "workspaceId": "", "mainSessionId": "",
         "environment": "local", "hostId": "local", "transport": "local",
         "permissionMode": DEFAULT_PERMISSION_MODE, "mode": "board",
         "coordinatorCmd": "", "coordinatorAgent": "coordinator",
@@ -1696,6 +1696,9 @@ class OrchestrationStore:
             raise OrchestrationError("objective is required", "objective_required")
         if not workspace_id:
             raise OrchestrationError("workspaceId is required", "workspace_required")
+        main_session_id = _text(body.get("mainSessionId"), 120)
+        if main_session_id and not re.match(r"^[A-Za-z0-9._:-]{1,120}$", main_session_id):
+            raise OrchestrationError("invalid mainSessionId", "bad_main_session", 400)
         concurrency = body.get("concurrency", 4)
         try:
             concurrency = max(1, min(4, int(concurrency)))
@@ -1747,6 +1750,7 @@ class OrchestrationStore:
                 "id": _mid("run"),
                 "objective": objective,
                 "workspaceId": workspace_id,
+                "mainSessionId": main_session_id,
                 "environment": placement["environment"],
                 "hostId": placement["hostId"],
                 "transport": placement["transport"],
@@ -5617,6 +5621,186 @@ class OrchestrationStore:
             self._save()
             return self.public_run(run)
 
+    def session_work(self, session_id, limit=60):
+        """Read-only run/task/worker activity bound to one main session."""
+        session_id = _text(session_id, 120)
+        try:
+            limit = max(20, min(200, int(limit or 60)))
+        except (TypeError, ValueError):
+            limit = 60
+        with self.lock:
+            runs = [
+                run for run in self.data["runs"]
+                if _text(run.get("mainSessionId"), 120) == session_id and
+                not run.get("removed")
+            ] if session_id else []
+            runs.sort(
+                key=lambda row: str(row.get("updatedAt") or row.get("createdAt") or ""),
+                reverse=True)
+            run_rows = []
+            activity = []
+            summary = {
+                "activeRuns": 0, "activeWorkers": 0,
+                "waitingGates": 0, "failedWorkers": 0,
+            }
+            for run in runs:
+                run_id = str(run.get("id") or "")
+                run_status = str(run.get("status") or "")
+                tasks = [
+                    task for task in self.data["tasks"]
+                    if task.get("runId") == run_id and not task.get("removed")
+                ]
+                dispatches = [
+                    row for row in self.data["dispatches"]
+                    if row.get("runId") == run_id and not row.get("removed")
+                ]
+                gates = [
+                    gate for gate in self.data.get("gates", [])
+                    if gate.get("runId") == run_id
+                ]
+                active = [
+                    row for row in dispatches
+                    if row.get("status") in DISPATCH_ACTIVE
+                ]
+                review = [
+                    task for task in tasks if task.get("status") == "review"
+                ]
+                if run_status == "running":
+                    summary["activeRuns"] += 1
+                summary["activeWorkers"] += len(active)
+                summary["waitingGates"] += len([
+                    gate for gate in gates if gate.get("status") == "open"])
+                summary["failedWorkers"] += len([
+                    row for row in dispatches if row.get("status") == "failed"])
+                updated = str(run.get("updatedAt") or run.get("createdAt") or "")
+                run_rows.append({
+                    "id": run_id,
+                    "objective": _text(run.get("objective"), 200),
+                    "status": run_status,
+                    "taskCount": len(tasks),
+                    "activeCount": len(active),
+                    "reviewCount": len(review),
+                    "updatedAt": updated,
+                })
+                created = str(run.get("createdAt") or updated)
+                activity.append({
+                    "id": "run:%s:created" % run_id,
+                    "kind": "run_created",
+                    "runId": run_id, "taskId": "", "dispatchId": "",
+                    "label": "创建 Run",
+                    "detail": _text(run.get("objective"), 500),
+                    "status": run_status, "at": created,
+                })
+                if run_status and run_status != "ready":
+                    activity.append({
+                        "id": "run:%s:%s" % (run_id, run_status),
+                        "kind": "run_status",
+                        "runId": run_id, "taskId": "", "dispatchId": "",
+                        "label": "Run " + run_status,
+                        "detail": _text(run.get("objective"), 500),
+                        "status": run_status, "at": updated,
+                    })
+                for task in tasks:
+                    task_status = str(task.get("status") or "")
+                    activity.append({
+                        "id": "task:%s:%s" % (task.get("id"), task_status),
+                        "kind": "task_status",
+                        "runId": run_id, "taskId": str(task.get("id") or ""),
+                        "dispatchId": "",
+                        "label": _text(task.get("title"), 120) or "任务",
+                        "detail": ("状态：" + task_status)[:500],
+                        "status": task_status,
+                        "at": str(task.get("updatedAt") or task.get("createdAt") or ""),
+                    })
+                for gate in gates:
+                    gate_status = str(gate.get("status") or "")
+                    approval = str(gate.get("kind") or "") in ("approval", "push")
+                    activity.append({
+                        "id": "gate:%s" % gate.get("id"),
+                        "kind": "worker_approval" if approval else "worker_ask",
+                        "runId": run_id,
+                        "taskId": str(gate.get("taskId") or ""),
+                        "dispatchId": str(gate.get("dispatchId") or ""),
+                        "label": "等待审批" if approval else "Worker 提问",
+                        "detail": _text(gate.get("question"), 500),
+                        "status": gate_status,
+                        "at": str(
+                            gate.get("createdAt") if gate_status == "open"
+                            else (gate.get("resolvedAt") or
+                                  gate.get("createdAt") or "")),
+                    })
+                for dispatch in dispatches:
+                    dispatch_status = str(dispatch.get("status") or "")
+                    worker_name = _text(dispatch.get("agentName"), 80) or "Worker"
+                    for call in list(dispatch.get("toolCalls") or [])[-5:]:
+                        args = call.get("args")
+                        try:
+                            args_text = (
+                                json.dumps(args, ensure_ascii=False)
+                                if args is not None else "")
+                        except Exception:
+                            args_text = str(args)
+                        result_text = str(call.get("result") or "")
+                        detail = args_text
+                        if result_text:
+                            detail = (args_text + " → " + result_text) if args_text else result_text
+                        activity.append({
+                            "id": "tool:%s" % (call.get("id") or ""),
+                            "kind": "worker_tool",
+                            "runId": run_id,
+                            "taskId": str(dispatch.get("taskId") or ""),
+                            "dispatchId": str(dispatch.get("id") or ""),
+                            "label": _text(call.get("tool"), 80) or "Worker 工具",
+                            "detail": detail[:500],
+                            "status": "ok" if call.get("ok", True) else "failed",
+                            "at": str(call.get("at") or dispatch.get("startedAt") or ""),
+                        })
+                    if dispatch_status in DISPATCH_TERMINAL:
+                        detail = _text(
+                            dispatch.get("summary") or dispatch.get("error") or
+                            dispatch.get("outcome") or "", 500)
+                        activity.append({
+                            "id": "dispatch:%s:%s" % (
+                                dispatch.get("id"), dispatch_status),
+                            "kind": ("worker_done"
+                                     if dispatch_status == "completed"
+                                     else "worker_status"),
+                            "runId": run_id,
+                            "taskId": str(dispatch.get("taskId") or ""),
+                            "dispatchId": str(dispatch.get("id") or ""),
+                            "label": worker_name,
+                            "detail": detail,
+                            "status": dispatch_status,
+                            "at": str(
+                                dispatch.get("endedAt") or
+                                dispatch.get("updatedAt") or
+                                dispatch.get("startedAt") or ""),
+                        })
+                    elif dispatch_status in DISPATCH_ACTIVE:
+                        activity.append({
+                            "id": "dispatch:%s:%s" % (
+                                dispatch.get("id"), dispatch_status),
+                            "kind": "worker_status",
+                            "runId": run_id,
+                            "taskId": str(dispatch.get("taskId") or ""),
+                            "dispatchId": str(dispatch.get("id") or ""),
+                            "label": worker_name,
+                            "detail": dispatch_status,
+                            "status": dispatch_status,
+                            "at": str(
+                                dispatch.get("startedAt") or
+                                dispatch.get("createdAt") or updated),
+                        })
+            activity.sort(
+                key=lambda row: (str(row.get("at") or ""),
+                                 str(row.get("id") or "")),
+                reverse=True)
+            return {
+                "runs": run_rows,
+                "activity": activity[:limit],
+                "summary": summary,
+            }
+
     def public_run(self, run):
         if not run:
             return None
@@ -5624,6 +5808,7 @@ class OrchestrationStore:
         dispatches = [d for d in self.data["dispatches"] if d["runId"] == run["id"]]
         out = dict(run)
         _fill_defaults(out, _run_defaults())
+        out["mainSessionId"] = _text(out.get("mainSessionId"), 120)
         out["goal"] = self._public_goal(out.get("goal"))
         out.pop("goalRevision", None)
         out.pop("goalScheduleSeq", None)

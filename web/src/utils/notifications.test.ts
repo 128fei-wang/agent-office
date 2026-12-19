@@ -499,6 +499,44 @@ describe('local notification quality boundaries', () => {
     expect(collectAllLocalNotificationCandidates({ maxCandidates: 0 })).toEqual([]);
   });
 
+  it('caps App notification candidates at five while preserving main-session targets', () => {
+    const transcript: Transcript = {
+      run: { id: 'run-cap' },
+      gates: [
+        { id: 'gate-cap-1', status: 'open' },
+        { id: 'gate-cap-2', status: 'open' }
+      ]
+    };
+    const sessions = Array.from({ length: 5 }, (_, index) =>
+      makeSession({
+        id: `session-cap-${index + 1}`,
+        title: `待审批会话 ${index + 1}`,
+        status: 'waiting_permission'
+      })
+    );
+
+    const candidates = collectAllLocalNotificationCandidates({
+      transcript,
+      mainSessions: sessions,
+      sessionEvents: {},
+      maxCandidates: 5
+    });
+
+    expect(candidates).toHaveLength(5);
+    expect(candidates.map((item) => item.key)).toEqual([
+      'gate:gate-cap-1',
+      'gate:gate-cap-2',
+      'session-permission:session-cap-1:status',
+      'session-permission:session-cap-2:status',
+      'session-permission:session-cap-3:status'
+    ]);
+    expect(candidates.slice(2).map((item) => item.sessionId)).toEqual([
+      'session-cap-1',
+      'session-cap-2',
+      'session-cap-3'
+    ]);
+  });
+
   it('enforces delivery budgets and passes the clicked candidate target to the caller', () => {
     const focus = vi.spyOn(window, 'focus').mockImplementation(() => undefined);
     const onClick = vi.fn();
