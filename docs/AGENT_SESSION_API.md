@@ -74,3 +74,13 @@ interface MainSessionViewProps {
 }
 export function MainSessionView(props: MainSessionViewProps): JSX.Element
 ```
+
+## v1.87 会话管理与工作绑定契约
+
+- `GET /agent-sessions?workspaceId=&includeArchived=1&query=`：默认不返回已归档；`query` 对标题/工作区名/Agent 名做大小写不敏感匹配；先过滤再刷新 owner。
+- `POST /agent-sessions/<id>/rename` `{title}`：1..120 字符，去首尾空白；同名幂等；空/超长返回 400 `invalid_title`。
+- `POST /agent-sessions/<id>/archive` `{}`：`starting/running/waiting_permission` 返回 409 `session_active`；已归档幂等；写入 `archivedAt` 并更新 `updatedAt`。
+- `POST /agent-sessions/<id>/unarchive` `{}`：清空 `archivedAt`；未归档幂等。
+- `GET /agent-sessions/<id>/work?limit=60`：`limit` 夹在 20..200；返回 `{ ok, sessionId, runs: [{id, objective, status, taskCount, activeCount, reviewCount, updatedAt}], activity: [{id, kind, runId, taskId, dispatchId, label, detail, status, at}], summary: {activeRuns, activeWorkers, waitingGates, failedWorkers} }`；活动 detail 截断 500 字符，不返回 token/diff/原始密钥；编排不可用返回 503 `orchestration_unavailable`。
+- 事件游标：`GET /agent-sessions/<id>/events?since=` 返回 `{events, nextSeq, latestSeq, hasMore}`；`nextSeq` 是本页最后事件序号（无事件时回退为 `since`），`latestSeq` 是全局最新序号，仅用于展示；前端必须按 `nextSeq` 继续补页。
+- Run 绑定：`POST /orchestration/runs` 可传 `mainSessionId`（`[A-Za-z0-9._:-]{1,120}`），`public_run` 返回该字段；`OrchestrationStore.session_work(session_id, limit)` 只读聚合该主会话绑定的 Run/Task/Worker 工具/Gate 活动。

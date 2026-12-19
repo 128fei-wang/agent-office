@@ -238,6 +238,7 @@ async function main() {
     if (await claudeCard.count()) {
       await claudeCard.first().click();
     }
+    await page.getByTestId('main-session-advanced').locator('summary').click();
     await page.getByTestId('main-session-title').fill('浏览器主会话');
     const permissionSelect = page.getByTestId('main-session-permission');
     if ((await permissionSelect.locator('option').count()) > 1) {
@@ -267,6 +268,54 @@ async function main() {
     await input.waitFor({ state: 'visible', timeout: 10_000 });
     await waitForText(page.getByTestId('main-session-thread'), '已完成：浏览器测试消息');
     await waitForText(page.getByTestId('main-session-status'), '空闲', 10_000);
+
+    const listItem = page.locator('[data-testid^="main-session-list-item-"]').first();
+    await listItem.waitFor({ state: 'visible', timeout: 10_000 });
+    const uiSessionId = String((await listItem.getAttribute('data-testid')) || '').replace(
+      'main-session-list-item-',
+      ''
+    );
+    assert.ok(uiSessionId, '会话列表项缺少会话 ID');
+
+    globalThis.console.log('会话中心：搜索、重命名');
+    const searchInput = page.getByTestId('main-session-search');
+    await searchInput.fill('zzz-没有这个会话');
+    await page.getByTestId('main-session-list-empty').waitFor({ state: 'visible', timeout: 5000 });
+    await page.getByTestId('main-session-search-clear').click();
+    await page.getByTestId(`main-session-list-item-${uiSessionId}`).waitFor({ state: 'visible' });
+    await page.getByTestId(`main-session-item-menu-${uiSessionId}`).click();
+    await page.getByTestId(`main-session-rename-${uiSessionId}`).click();
+    await page.getByTestId(`main-session-rename-input-${uiSessionId}`).fill('浏览器主会话·改名');
+    await page.getByTestId(`main-session-rename-save-${uiSessionId}`).click();
+    await waitForText(page.getByTestId('main-session-view').locator('h1'), '浏览器主会话·改名');
+
+    globalThis.console.log('任务与活动抽屉：显示绑定 Run，新建 Run 带入会话绑定');
+    const boundRun = await bridgeRequest(bridge.baseUrl, sessionToken, '/orchestration/runs', {
+      method: 'POST',
+      headers: { Origin: new URL(serverUrl).origin },
+      body: {
+        objective: 'E2E 主会话绑定 Run',
+        workspaceId,
+        mainSessionId: uiSessionId,
+        workerCmd: 'true',
+        agentName: 'E2E Worker',
+        permissionMode: 'auto-edits',
+        concurrency: 1
+      }
+    });
+    assert.equal(boundRun.status, 201, bridgeFailure('创建绑定 Run', boundRun));
+    await page.getByTestId('main-session-work-toggle').click();
+    const workPanel = page.getByTestId('main-session-work-panel');
+    await workPanel.waitFor({ state: 'visible', timeout: 10_000 });
+    await waitForText(workPanel, 'E2E 主会话绑定 Run', 10_000);
+    await page.screenshot({ path: path.join(artifactsDir, 'main-session-work-panel-1440.png') });
+    await page.getByTestId('main-session-work-create-run').click();
+    const boundNewRun = page.getByTestId('new-run-modal');
+    await boundNewRun.waitFor({ state: 'visible', timeout: 10_000 });
+    await page.getByTestId('new-run-close').click();
+    await boundNewRun.waitFor({ state: 'hidden', timeout: 5000 });
+    await page.getByTestId('main-session-work-close').click();
+    await workPanel.waitFor({ state: 'hidden', timeout: 5000 });
 
     globalThis.console.log('审批卡：允许后继续并落入工具结果');
     await input.fill('APPROVE browser write');
@@ -324,6 +373,21 @@ async function main() {
       `390px 横向溢出：${JSON.stringify(layout)}`
     );
     await page.screenshot({ path: path.join(artifactsDir, 'main-session-390.png') });
+    await page.getByTestId('main-session-work-toggle').click();
+    const narrowWorkPanel = page.getByTestId('main-session-work-panel');
+    await narrowWorkPanel.waitFor({ state: 'visible', timeout: 5000 });
+    await page.waitForTimeout(250);
+    const narrowPanelLayout = await page.evaluate(() => ({
+      innerWidth: globalThis.window.innerWidth,
+      scrollWidth: globalThis.document.documentElement.scrollWidth
+    }));
+    assert.ok(
+      narrowPanelLayout.scrollWidth <= narrowPanelLayout.innerWidth + 1,
+      `390px 活动抽屉横向溢出：${JSON.stringify(narrowPanelLayout)}`
+    );
+    await page.screenshot({ path: path.join(artifactsDir, 'main-session-work-panel-390.png') });
+    await page.getByTestId('main-session-work-close').click();
+    await narrowWorkPanel.waitFor({ state: 'hidden', timeout: 5000 });
     await page.setViewportSize({ width: 1440, height: 1000 });
 
     globalThis.console.log('停止会话：二次确认后状态变为已停止');
@@ -331,6 +395,27 @@ async function main() {
     await stopButton.click();
     await stopButton.click();
     await waitForText(page.getByTestId('main-session-status'), '已停止', 15_000);
+
+    globalThis.console.log('归档 / 取消归档：归档后只读，取消归档恢复输入');
+    await page.getByTestId(`main-session-item-menu-${uiSessionId}`).click();
+    await page.getByTestId(`main-session-archive-${uiSessionId}`).click();
+    await page
+      .getByTestId('main-session-onboarding')
+      .waitFor({ state: 'visible', timeout: 10_000 });
+    await page.getByTestId('main-session-archived-toggle').click();
+    await page.getByTestId(`main-session-item-${uiSessionId}`).waitFor({ state: 'visible' });
+    await page.getByTestId(`main-session-item-${uiSessionId}`).click();
+    const archivedBadge = page.getByTestId('main-session-archived-badge');
+    await archivedBadge.waitFor({ state: 'visible', timeout: 10_000 });
+    await page.getByTestId('main-session-archived-note').waitFor({ state: 'visible' });
+    assert.equal(
+      await page.getByTestId('main-session-composer').count(),
+      0,
+      '已归档会话不应显示可输入 Composer'
+    );
+    await page.getByTestId('main-session-unarchive').click();
+    await archivedBadge.waitFor({ state: 'hidden', timeout: 10_000 });
+    await page.getByTestId('main-session-composer').waitFor({ state: 'visible', timeout: 10_000 });
 
     const sessionsResult = await bridgeRequest(bridge.baseUrl, sessionToken, '/agent-sessions');
     assert.equal(sessionsResult.status, 200);

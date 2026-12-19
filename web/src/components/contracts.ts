@@ -64,6 +64,7 @@ export interface CreateRunInput {
   hostId?: string;
   environment?: string;
   transport?: string;
+  mainSessionId?: string;
 }
 
 export interface SidebarProps {
@@ -136,6 +137,7 @@ export interface NewRunModalProps {
   hosts?: RemoteHost[];
   creating: boolean;
   error: string;
+  defaults?: { workspaceId?: string; mainSessionId?: string };
   onClose: () => void;
   onCreate: (input: CreateRunInput) => Promise<void>;
 }

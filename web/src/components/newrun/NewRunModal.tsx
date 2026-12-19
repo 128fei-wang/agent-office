@@ -278,13 +278,19 @@ function preferredAgent(agents: NewRunModalProps['agents'], preferredId: string)
 
 function initialForm(
   agents: NewRunModalProps['agents'],
-  workspaces: NewRunModalProps['workspaces']
+  workspaces: NewRunModalProps['workspaces'],
+  defaults?: NewRunModalProps['defaults']
 ): FormState {
   const coordinator = preferredAgent(agents, 'claude');
   const worker = preferredAgent(agents, 'codex');
+  const preferredWorkspace = String(defaults?.workspaceId || '').trim();
+  const workspaceId =
+    preferredWorkspace && workspaces.some((workspace) => workspace.id === preferredWorkspace)
+      ? preferredWorkspace
+      : workspaces[0]?.id || '';
   return {
     objective: '',
-    workspaceId: workspaces[0]?.id || '',
+    workspaceId,
     coordinatorAgentId: coordinator?.id || '',
     workerAgentId: worker?.id || '',
     workerCmd: worker?.command || '',
@@ -391,7 +397,9 @@ function selectedHostFrom(hosts: RemoteHost[], hostId: string): RemoteHost | nul
 export function NewRunModal(props: NewRunModalProps) {
   const { open, creating, onClose, workspaces, agents } = props;
   const hosts = props.hosts || EMPTY_HOSTS;
-  const [form, setForm] = useState<FormState>(() => initialForm(agents, workspaces));
+  const [form, setForm] = useState<FormState>(() =>
+    initialForm(agents, workspaces, props.defaults)
+  );
   const [errors, setErrors] = useState<FormErrors>({});
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [pending, setPending] = useState(false);
@@ -511,7 +519,7 @@ export function NewRunModal(props: NewRunModalProps) {
     }
     const opening = !wasOpenRef.current;
     wasOpenRef.current = true;
-    let next = opening ? initialForm(agents, workspaces) : formRef.current;
+    let next = opening ? initialForm(agents, workspaces, props.defaults) : formRef.current;
     if (opening) {
       setErrors({});
       setAdvancedOpen(false);
@@ -560,7 +568,7 @@ export function NewRunModal(props: NewRunModalProps) {
     setForm(next);
     formRef.current = next;
     setPermissionNotice(notice);
-  }, [open, workspaces, agents, hosts]);
+  }, [open, workspaces, agents, hosts, props.defaults]);
 
   useEffect(() => {
     if (open && displayedServerError?.permissionRelated) {
@@ -709,6 +717,8 @@ export function NewRunModal(props: NewRunModalProps) {
       testCommand: form.testCommand.trim(),
       allowedPaths: parseAllowedPaths(form.allowedPathsText)
     };
+    const mainSessionId = String(props.defaults?.mainSessionId || '').trim();
+    if (mainSessionId) input.mainSessionId = mainSessionId;
 
     const coordinatorProviderId = form.coordinatorProviderId.trim();
     const coordinatorModel = form.coordinatorModel.trim();

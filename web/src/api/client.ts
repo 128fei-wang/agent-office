@@ -93,6 +93,7 @@ import type {
   AgentSessionEventsResponse,
   AgentSessionListResponse,
   AgentSessionResponse,
+  AgentSessionWorkResponse,
   CreateAgentSessionInput,
   SendAgentSessionMessageInput,
   AgentCheckpointsResponse,
@@ -786,10 +787,43 @@ export const api = {
       body,
       timeoutMs: 30000
     }),
-  listAgentSessions: (workspaceId = '') => {
-    const suffix = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
+  listAgentSessions: (
+    params: string | { workspaceId?: string; includeArchived?: boolean; query?: string } = ''
+  ) => {
+    const query = new URLSearchParams();
+    if (typeof params === 'string') {
+      if (params) query.set('workspaceId', params);
+    } else {
+      if (params.workspaceId) query.set('workspaceId', params.workspaceId);
+      if (params.includeArchived) query.set('includeArchived', '1');
+      if (params.query) query.set('query', params.query);
+    }
+    const suffix = query.toString() ? `?${query.toString()}` : '';
     return request<AgentSessionListResponse>(`/agent-sessions${suffix}`, { timeoutMs: 15000 });
   },
+  renameAgentSession: (id: string, title: string) =>
+    request<AgentSessionResponse>(`/agent-sessions/${encodeURIComponent(id)}/rename`, {
+      method: 'POST',
+      body: { title },
+      timeoutMs: 15000
+    }),
+  archiveAgentSession: (id: string) =>
+    request<AgentSessionResponse>(`/agent-sessions/${encodeURIComponent(id)}/archive`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 15000
+    }),
+  unarchiveAgentSession: (id: string) =>
+    request<AgentSessionResponse>(`/agent-sessions/${encodeURIComponent(id)}/unarchive`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 15000
+    }),
+  getAgentSessionWork: (id: string, limit = 60) =>
+    request<AgentSessionWorkResponse>(
+      `/agent-sessions/${encodeURIComponent(id)}/work?limit=${encodeURIComponent(String(limit))}`,
+      { timeoutMs: 15000 }
+    ),
   listAgentSessionAgents: (refresh = false) =>
     request<AgentSessionAgentsResponse>(`/agent-sessions/agents${refresh ? '?refresh=1' : ''}`, {
       timeoutMs: 20000

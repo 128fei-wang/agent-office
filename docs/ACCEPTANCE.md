@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.86.0 · 更新：2026-12-19
+> 版本：1.87.0 · 更新：2026-12-19
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,14 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.87.0 验收证据（2026-12-19）
+
+- **会话中心 + 任务与活动抽屉 + 通知/游标修复**：按对标文档实现会话搜索/分组/内联重命名/归档/取消归档/`?session=` 深链与只读归档态；后端 rename/archive/unarchive/work API、Run `mainSessionId` 绑定与 `session_work` 聚合；`nextSeq`/`latestSeq` 拆分与分页补齐；App 主会话通知候选与点击跳转；Onboarding 渐进展开与启动阶段提示。
+- **测试**：`tests/test_agent_chat_v187.py` 5 项（改名校验/归档列表过滤/运行中归档 409/1500 事件游标/绑定与活动聚合）；前端新增 5 个测试文件（`MainSessionList`、`sessionListUtils`、`MainSessionWorkPanel`、`sessionWorkUtils`、`mainSessionActivityStore`），`MainSessionView.test.tsx` 扩到 23 项。
+- **独立复验**：__VERIFY_187__
+- **发布门禁与部署**：__GATE_187__
+- **尚未完成**：v1.88+（Agent 安装登录/Provider 草稿测试/权限审计与 allow_always 作用域、MCP/插件生态中心 UI、通知中心/工作流执行优先、U8 自动化闭环、bundle 瘦身/bridge 深度拆分、事件日志轮转/External Attach/retention UI、竞品长期观察与学习 Agent）。
 
 ## 1.86.0 验收证据（2026-12-19）
 

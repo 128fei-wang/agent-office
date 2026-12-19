@@ -15,6 +15,7 @@ import type {
   AgentRuntimeInfo,
   AgentSessionDiff,
   AgentSessionSummary,
+  AgentSessionWorkResponse,
   CreateAgentSessionInput,
   Workspace
 } from '../../api/types';
@@ -22,14 +23,15 @@ import { createRequestId } from '../../utils/format';
 import { SessionThread, type PermissionDecision } from './SessionThread';
 import { MainSessionSetupPanel } from './MainSessionSetupPanel';
 import { MainSessionChangesPanel } from './MainSessionChangesPanel';
+import MainSessionList from './MainSessionList';
+import { MainSessionWorkPanel } from './MainSessionWorkPanel';
+import { useMainSessionActivityStore } from './mainSessionActivityStore';
 import {
   buildSessionDiffOverview,
-  extractPermissionEntries,
   formatActionError,
   formatAgentAvailability,
   formatAgentReason,
   formatPermissionMode,
-  formatRelativeOrLocalTime,
   formatSessionAgentMeta,
   formatSessionStatus,
   formatSessionTitle,
@@ -104,6 +106,30 @@ function readStoredSelectedSessionId(): string {
   }
 }
 
+function readUrlSessionId(): string {
+  try {
+    return normalizeText(new URLSearchParams(window.location.search).get('session'));
+  } catch {
+    return '';
+  }
+}
+
+function writeUrlSessionId(sessionId: string): void {
+  try {
+    const url = new URL(window.location.href);
+    if (sessionId) {
+      if (url.searchParams.get('session') === sessionId) return;
+      url.searchParams.set('session', sessionId);
+    } else {
+      if (!url.searchParams.has('session')) return;
+      url.searchParams.delete('session');
+    }
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  } catch {
+    // History API may be unavailable in tests or sandboxed frames.
+  }
+}
+
 function storeSelectedSessionId(sessionId: string): void {
   try {
     if (sessionId) window.localStorage.setItem(SELECTED_SESSION_STORAGE_KEY, sessionId);
@@ -128,11 +154,16 @@ function selectInitialAgent(
   return preferred?.id || available[0]?.id || '';
 }
 
-function pickSessionId(sessions: AgentSessionSummary[], currentId: string): string {
+function pickSessionId(
+  sessions: AgentSessionSummary[],
+  currentId: string,
+  urlId = readUrlSessionId()
+): string {
+  if (urlId && sessions.some((session) => session.id === urlId)) return urlId;
   if (currentId && sessions.some((session) => session.id === currentId)) return currentId;
   const stored = readStoredSelectedSessionId();
   if (stored && sessions.some((session) => session.id === stored)) return stored;
-  return sessions[0]?.id || '';
+  return sessions.find((session) => !session.archivedAt)?.id || sessions[0]?.id || '';
 }
 
 function statusTone(status: string): string {
@@ -146,13 +177,15 @@ function statusTone(status: string): string {
 
 export interface MainSessionViewProps {
   workspaces: Workspace[];
-  onOpenLegacyRun?: () => void;
+  onOpenLegacyRun?: (runId?: string) => void;
+  onCreateRun?: (input: { workspaceId: string; mainSessionId: string }) => void;
   active?: boolean;
 }
 
 export function MainSessionView({
   workspaces,
   onOpenLegacyRun,
+  onCreateRun,
   active = true
 }: MainSessionViewProps) {
   const baseId = useId();
@@ -172,6 +205,11 @@ export function MainSessionView({
   const pollInFlightRef = useRef(false);
   const lastSeqRef = useRef(0);
   const diffTokenRef = useRef(0);
+  const renameInFlightRef = useRef<Set<string>>(new Set());
+  const archiveInFlightRef = useRef<Set<string>>(new Set());
+  const workInFlightRef = useRef(false);
+  const workTokenRef = useRef(0);
+  const workLoadedForRef = useRef('');
 
   const [agents, setAgents] = useState<AgentRuntimeInfo[]>([]);
   const [agentsLoading, setAgentsLoading] = useState(true);
@@ -215,6 +253,15 @@ export function MainSessionView({
   const [diffData, setDiffData] = useState<AgentSessionDiff | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [changesOpen, setChangesOpen] = useState(false);
+  const [createAdvancedOpen, setCreateAdvancedOpen] = useState(false);
+  const [renameBusyId, setRenameBusyId] = useState('');
+  const [renameErrorById, setRenameErrorById] = useState<Record<string, string>>({});
+  const [archiveBusyIds, setArchiveBusyIds] = useState<string[]>([]);
+  const [archiveErrorById, setArchiveErrorById] = useState<Record<string, string>>({});
+  const [workOpen, setWorkOpen] = useState(false);
+  const [workLoading, setWorkLoading] = useState(false);
+  const [workError, setWorkError] = useState('');
+  const [workData, setWorkData] = useState<AgentSessionWorkResponse | null>(null);
 
   const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>({});
   const [sendingBySession, setSendingBySession] = useState<Record<string, boolean>>({});
@@ -233,14 +280,6 @@ export function MainSessionView({
   );
   const supportedEfforts = useMemo(() => supportedEffortsFor(selectedAgent), [selectedAgent]);
   const availableAgents = useMemo(() => agents.filter(isAgentAvailable), [agents]);
-  const permissionEntries = useMemo(() => extractPermissionEntries(events), [events]);
-  const pendingPermissions = useMemo(
-    () =>
-      permissionEntries.filter(
-        (entry) => !entry.resolved && !localPermissionDecisions[entry.requestId]
-      ),
-    [localPermissionDecisions, permissionEntries]
-  );
   const diffOverview = useMemo(
     () => (diffData ? buildSessionDiffOverview(diffData) : null),
     [diffData]
@@ -267,7 +306,7 @@ export function MainSessionView({
 
     const [agentsResult, sessionsResult] = await Promise.all([
       wrapperResult(api.listAgentSessionAgents()),
-      wrapperResult(api.listAgentSessions(''))
+      wrapperResult(api.listAgentSessions({ includeArchived: true }))
     ]);
 
     if (!mountedRef.current || generation !== loadGenerationRef.current) return;
@@ -358,8 +397,25 @@ export function MainSessionView({
   }, [draftEffort, supportedEfforts]);
 
   useEffect(() => {
-    if (selectedSessionId) storeSelectedSessionId(selectedSessionId);
+    if (selectedSessionId) {
+      storeSelectedSessionId(selectedSessionId);
+      writeUrlSessionId(selectedSessionId);
+    }
   }, [selectedSessionId]);
+
+  useEffect(() => {
+    useMainSessionActivityStore.getState().setSessions(sessions);
+  }, [sessions]);
+
+  useEffect(() => {
+    useMainSessionActivityStore.getState().setSelectedSessionId(selectedSessionId);
+  }, [selectedSessionId]);
+
+  useEffect(() => {
+    if (selectedSessionId) {
+      useMainSessionActivityStore.getState().setSessionEvents(selectedSessionId, events);
+    }
+  }, [events, selectedSessionId]);
 
   useEffect(() => {
     setStopConfirming(false);
@@ -408,24 +464,38 @@ export function MainSessionView({
 
     async function loadInitialEvents(): Promise<void> {
       try {
-        const response = await api.getAgentSessionEvents(sessionId, 0);
-        if (
-          !mountedRef.current ||
-          !effectActive ||
-          generation !== pollGenerationRef.current ||
-          selectedIdRef.current !== sessionId
-        ) {
-          return;
+        let cursor = 0;
+        let merged: AgentEvent[] = [];
+        let lastNextSeq = 0;
+        let lastSession: AgentSessionSummary | null = null;
+        let sawResponse = false;
+        for (let page = 0; page < 10; page += 1) {
+          const response = await api.getAgentSessionEvents(sessionId, cursor);
+          if (
+            !mountedRef.current ||
+            !effectActive ||
+            generation !== pollGenerationRef.current ||
+            selectedIdRef.current !== sessionId
+          ) {
+            return;
+          }
+          sawResponse = true;
+          if (response.session?.id) lastSession = response.session;
+          const incoming = Array.isArray(response.events) ? response.events : [];
+          merged = mergeEvents(merged, incoming);
+          const responseNextSeq = Number(response.nextSeq);
+          const nextCursor =
+            Number.isFinite(responseNextSeq) && responseNextSeq >= cursor
+              ? responseNextSeq
+              : Math.max(cursor, latestEventSeq(incoming));
+          lastNextSeq = Math.max(lastNextSeq, nextCursor);
+          if (!response.hasMore || incoming.length === 0 || nextCursor <= cursor) break;
+          cursor = nextCursor;
         }
-        const incoming = Array.isArray(response.events) ? response.events : [];
-        setEvents((previous) => mergeEvents(previous, incoming));
-        if (response.session?.id) applySessionSummary(response.session);
-        const responseNextSeq = Number(response.nextSeq);
-        lastSeqRef.current = Math.max(
-          Number.isFinite(responseNextSeq) && responseNextSeq >= 0 ? responseNextSeq : 0,
-          latestEventSeq(incoming),
-          Number(response.session?.lastSeq) || 0
-        );
+        if (!sawResponse) return;
+        if (lastSession) applySessionSummary(lastSession);
+        setEvents((previous) => mergeEvents(previous, merged));
+        lastSeqRef.current = Math.max(latestEventSeq(merged), lastNextSeq);
         setEventsReadyFor(sessionId);
         setEventsError('');
       } catch (err: unknown) {
@@ -499,8 +569,7 @@ export function MainSessionView({
           lastSeqRef.current = Math.max(
             since,
             Number.isFinite(responseNextSeq) && responseNextSeq >= 0 ? responseNextSeq : 0,
-            latestEventSeq(incoming),
-            Number(response.session?.lastSeq) || 0
+            latestEventSeq(incoming)
           );
           setEventsError('');
         })
@@ -528,9 +597,174 @@ export function MainSessionView({
     };
   }, [active, applySessionSummary, creatingMode, eventsReadyFor, selectedSessionId]);
 
+  const loadWork = useCallback(async (sessionId: string, silent = false) => {
+    if (!sessionId) return;
+    if (workInFlightRef.current) return;
+    workInFlightRef.current = true;
+    const token = ++workTokenRef.current;
+    if (!silent) {
+      setWorkLoading(true);
+      setWorkError('');
+    }
+    try {
+      const response = await api.getAgentSessionWork(sessionId, 60);
+      if (
+        !mountedRef.current ||
+        token !== workTokenRef.current ||
+        selectedIdRef.current !== sessionId
+      ) {
+        return;
+      }
+      setWorkData(response);
+      workLoadedForRef.current = sessionId;
+      setWorkError('');
+    } catch (err: unknown) {
+      if (
+        !mountedRef.current ||
+        token !== workTokenRef.current ||
+        selectedIdRef.current !== sessionId
+      ) {
+        return;
+      }
+      setWorkError(formatActionError(err, '加载任务与活动失败，请重试'));
+    } finally {
+      if (token === workTokenRef.current) {
+        workInFlightRef.current = false;
+        if (mountedRef.current) setWorkLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    workTokenRef.current += 1;
+    workInFlightRef.current = false;
+    workLoadedForRef.current = '';
+    setWorkData(null);
+    setWorkError('');
+    setWorkLoading(false);
+  }, [selectedSessionId]);
+
+  useEffect(() => {
+    if (!active || !selectedSessionId) return;
+    let cancelled = false;
+    void loadWork(selectedSessionId, workLoadedForRef.current === selectedSessionId);
+    const timer = window.setInterval(
+      () => {
+        if (cancelled || !mountedRef.current) return;
+        if (!workOpen && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          return;
+        }
+        void loadWork(selectedSessionId, true);
+      },
+      workOpen ? 2000 : 5000
+    );
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [active, loadWork, selectedSessionId, workOpen]);
+
   function retryThread(): void {
     setEventsError('');
     setEventsReloadNonce((current) => current + 1);
+  }
+
+  async function handleRenameSession(sessionId: string, title: string): Promise<void> {
+    const nextTitle = title.trim();
+    if (!sessionId || !nextTitle || renameInFlightRef.current.has(sessionId)) return;
+    renameInFlightRef.current.add(sessionId);
+    setRenameBusyId(sessionId);
+    setRenameErrorById((previous) => {
+      if (!(sessionId in previous)) return previous;
+      const next = { ...previous };
+      delete next[sessionId];
+      return next;
+    });
+    try {
+      const response = await api.renameAgentSession(sessionId, nextTitle);
+      if (!mountedRef.current) return;
+      if (response.session?.id) applySessionSummary(response.session);
+    } catch (err: unknown) {
+      if (!mountedRef.current) return;
+      setRenameErrorById((previous) => ({
+        ...previous,
+        [sessionId]: formatActionError(err, '重命名失败，请重试')
+      }));
+    } finally {
+      renameInFlightRef.current.delete(sessionId);
+      if (mountedRef.current) {
+        setRenameBusyId((current) => (current === sessionId ? '' : current));
+      }
+    }
+  }
+
+  async function handleArchiveSession(sessionId: string): Promise<void> {
+    if (!sessionId || archiveInFlightRef.current.has(sessionId)) return;
+    archiveInFlightRef.current.add(sessionId);
+    setArchiveBusyIds((previous) =>
+      previous.includes(sessionId) ? previous : [...previous, sessionId]
+    );
+    setArchiveErrorById((previous) => {
+      if (!(sessionId in previous)) return previous;
+      const next = { ...previous };
+      delete next[sessionId];
+      return next;
+    });
+    try {
+      const response = await api.archiveAgentSession(sessionId);
+      if (!mountedRef.current) return;
+      if (response.session?.id) applySessionSummary(response.session);
+      if (selectedIdRef.current === sessionId) {
+        const remaining = sessions.filter((item) => item.id !== sessionId && !item.archivedAt);
+        if (remaining.length > 0) {
+          selectSession(remaining[0].id);
+        } else {
+          setSelectedSessionId('');
+          setCreatingMode(true);
+        }
+      }
+    } catch (err: unknown) {
+      if (!mountedRef.current) return;
+      setArchiveErrorById((previous) => ({
+        ...previous,
+        [sessionId]: formatActionError(err, '归档失败，请重试')
+      }));
+    } finally {
+      archiveInFlightRef.current.delete(sessionId);
+      if (mountedRef.current) {
+        setArchiveBusyIds((previous) => previous.filter((id) => id !== sessionId));
+      }
+    }
+  }
+
+  async function handleUnarchiveSession(sessionId: string): Promise<void> {
+    if (!sessionId || archiveInFlightRef.current.has(sessionId)) return;
+    archiveInFlightRef.current.add(sessionId);
+    setArchiveBusyIds((previous) =>
+      previous.includes(sessionId) ? previous : [...previous, sessionId]
+    );
+    setArchiveErrorById((previous) => {
+      if (!(sessionId in previous)) return previous;
+      const next = { ...previous };
+      delete next[sessionId];
+      return next;
+    });
+    try {
+      const response = await api.unarchiveAgentSession(sessionId);
+      if (!mountedRef.current) return;
+      if (response.session?.id) applySessionSummary(response.session);
+    } catch (err: unknown) {
+      if (!mountedRef.current) return;
+      setArchiveErrorById((previous) => ({
+        ...previous,
+        [sessionId]: formatActionError(err, '取消归档失败，请重试')
+      }));
+    } finally {
+      archiveInFlightRef.current.delete(sessionId);
+      if (mountedRef.current) {
+        setArchiveBusyIds((previous) => previous.filter((id) => id !== sessionId));
+      }
+    }
   }
 
   async function performStop(sessionId: string): Promise<void> {
@@ -887,7 +1121,6 @@ export function MainSessionView({
 
   const noAvailableAgents = !agentsLoading && !agentsError && availableAgents.length === 0;
 
-  const selectedPendingCount = eventsReadyFor === selectedSessionId ? pendingPermissions.length : 0;
   const composerText = selectedSessionId ? composerDrafts[selectedSessionId] || '' : '';
   const composerSending = Boolean(selectedSessionId && sendingBySession[selectedSessionId]);
   const composerError = selectedSessionId ? sendErrorsBySession[selectedSessionId] || '' : '';
@@ -897,6 +1130,14 @@ export function MainSessionView({
   const canCreate = Boolean(
     draftWorkspaceId && selectedAgent && isAgentAvailable(selectedAgent) && !createBusy
   );
+  const selectedArchived = Boolean(selectedSession?.archivedAt);
+  const workSummaryParts = workData?.summary
+    ? [
+        workData.summary.waitingGates > 0 ? `${workData.summary.waitingGates} 待处理` : '',
+        workData.summary.activeWorkers > 0 ? `${workData.summary.activeWorkers} 运行中` : '',
+        workData.summary.failedWorkers > 0 ? `${workData.summary.failedWorkers} 失败` : ''
+      ].filter(Boolean)
+    : [];
 
   const selectedLastError = normalizeText(selectedSession?.lastError);
   const selectedLastErrorKey =
@@ -979,84 +1220,21 @@ export function MainSessionView({
               </button>
             </div>
 
-            <div className="ao-main-session__list" data-testid="main-session-list">
-              {sessionsError ? (
-                <div
-                  className="ao-main-session-list-error"
-                  role="alert"
-                  data-testid="main-session-list-error"
-                >
-                  <span>{sessionsError}</span>
-                  <button
-                    type="button"
-                    className="ao-main-session-inline-button"
-                    disabled={sessionsLoading}
-                    data-testid="main-session-list-retry"
-                    onClick={() => void loadAll()}
-                  >
-                    {sessionsLoading ? '加载中…' : '重试'}
-                  </button>
-                </div>
-              ) : sessions.length === 0 ? (
-                <p className="ao-main-session-list-empty">
-                  {sessionsLoading ? '正在加载会话…' : '还没有会话'}
-                </p>
-              ) : (
-                sessions.map((session) => {
-                  const selected = session.id === selectedSessionId && !creatingMode;
-                  const queuedCount = Number(session.queuedCount) || 0;
-                  const selectedIsPending = session.id === selectedSessionId;
-                  const selectedEventsReady =
-                    selectedIsPending && eventsReadyFor === selectedSessionId;
-                  const hasSelectedPermissionEvents =
-                    selectedIsPending && permissionEntries.length > 0;
-                  const showPending = selectedEventsReady
-                    ? selectedPendingCount > 0 ||
-                      (!hasSelectedPermissionEvents && session.status === 'waiting_permission')
-                    : session.status === 'waiting_permission';
-                  const title = formatSessionTitle(session);
-                  const workspaceName = formatWorkspaceName(session);
-                  const timeLabel = formatRelativeOrLocalTime(session.updatedAt);
-                  return (
-                    <button
-                      key={session.id}
-                      type="button"
-                      className={`ao-main-session-list-item${selected ? ' is-selected' : ''}`}
-                      aria-current={selected ? 'true' : undefined}
-                      data-testid={`main-session-item-${session.id}`}
-                      onClick={() => selectSession(session.id)}
-                    >
-                      <span className="ao-main-session-list-item__top">
-                        <strong>{title}</strong>
-                        <span
-                          className="ao-main-session-status-badge"
-                          data-tone={statusTone(session.status)}
-                        >
-                          {formatSessionStatus(session.status)}
-                        </span>
-                      </span>
-                      <span className="ao-main-session-list-item__agent">
-                        {formatSessionAgentMeta(session)}
-                      </span>
-                      <span className="ao-main-session-list-item__meta">
-                        <span>{workspaceName}</span>
-                        {timeLabel ? <span>{timeLabel}</span> : null}
-                      </span>
-                      {queuedCount > 0 || showPending ? (
-                        <span className="ao-main-session-list-item__flags">
-                          {queuedCount > 0 ? (
-                            <span className="ao-main-session-flag">排队 {queuedCount}</span>
-                          ) : null}
-                          {showPending ? (
-                            <span className="ao-main-session-flag is-warning">待审批</span>
-                          ) : null}
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                })
-              )}
-            </div>
+            <MainSessionList
+              sessions={sessions}
+              selectedId={creatingMode ? '' : selectedSessionId}
+              loading={sessionsLoading}
+              error={sessionsError}
+              renameBusyId={renameBusyId}
+              renameErrorById={renameErrorById}
+              archiveBusyIds={archiveBusyIds}
+              archiveErrorById={archiveErrorById}
+              onSelect={selectSession}
+              onRename={(id, title) => void handleRenameSession(id, title)}
+              onArchive={(id) => void handleArchiveSession(id)}
+              onUnarchive={(id) => void handleUnarchiveSession(id)}
+              onRetryLoad={() => void loadAll()}
+            />
           </aside>
 
           <main className="ao-main-session__stage">
@@ -1119,18 +1297,6 @@ export function MainSessionView({
                           ))
                         )}
                       </select>
-                    </label>
-
-                    <label className="ao-main-session-field">
-                      <span>标题（可选）</span>
-                      <input
-                        type="text"
-                        data-testid="main-session-title"
-                        value={draftTitle}
-                        disabled={createBusy}
-                        placeholder="例如：修复登录回跳"
-                        onChange={(event) => setDraftTitle(event.target.value)}
-                      />
                     </label>
                   </div>
 
@@ -1260,65 +1426,106 @@ export function MainSessionView({
                     />
                   </div>
 
-                  <div className="ao-main-session-form-grid is-three">
-                    <label className="ao-main-session-field">
-                      <span>模型（可选）</span>
-                      <input
-                        type="text"
-                        data-testid="main-session-model"
-                        value={draftModel}
-                        disabled={createBusy}
-                        placeholder="留空使用默认模型"
-                        onChange={(event) => setDraftModel(event.target.value)}
-                      />
-                    </label>
-
-                    <label className="ao-main-session-field">
-                      <span>推理强度（可选）</span>
-                      {supportedEfforts.length > 0 ? (
-                        <select
-                          data-testid="main-session-effort"
-                          value={draftEffort}
+                  <details
+                    className="ao-main-session-advanced"
+                    open={createAdvancedOpen}
+                    data-testid="main-session-advanced"
+                    onToggle={(event) =>
+                      setCreateAdvancedOpen((event.currentTarget as HTMLDetailsElement).open)
+                    }
+                  >
+                    <summary>
+                      <span>更多设置</span>
+                      <span className="ao-main-session-advanced__summary">
+                        {formatPermissionMode(draftPermissionMode, true)}
+                        {draftModel.trim() ? ` · 模型 ${draftModel.trim()}` : ''}
+                        {draftEffort ? ` · ${draftEffort}` : ''}
+                      </span>
+                    </summary>
+                    <div className="ao-main-session-form-grid is-three">
+                      <label className="ao-main-session-field">
+                        <span>标题（可选）</span>
+                        <input
+                          type="text"
+                          data-testid="main-session-title"
+                          value={draftTitle}
                           disabled={createBusy}
-                          onChange={(event) => setDraftEffort(event.target.value)}
+                          placeholder="例如：修复登录回跳"
+                          onChange={(event) => setDraftTitle(event.target.value)}
+                        />
+                      </label>
+
+                      <label className="ao-main-session-field">
+                        <span>模型（可选）</span>
+                        <input
+                          type="text"
+                          data-testid="main-session-model"
+                          value={draftModel}
+                          disabled={createBusy}
+                          placeholder="留空使用默认模型"
+                          onChange={(event) => setDraftModel(event.target.value)}
+                        />
+                      </label>
+
+                      <label className="ao-main-session-field">
+                        <span>推理强度（可选）</span>
+                        {supportedEfforts.length > 0 ? (
+                          <select
+                            data-testid="main-session-effort"
+                            value={draftEffort}
+                            disabled={createBusy}
+                            onChange={(event) => setDraftEffort(event.target.value)}
+                          >
+                            <option value="">默认</option>
+                            {supportedEfforts.map((effort) => (
+                              <option key={effort} value={effort}>
+                                {effort}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            type="text"
+                            data-testid="main-session-effort"
+                            value={draftEffort}
+                            disabled={createBusy}
+                            placeholder="例如 low / medium / high"
+                            onChange={(event) => setDraftEffort(event.target.value)}
+                          />
+                        )}
+                      </label>
+
+                      <label className="ao-main-session-field">
+                        <span>权限模式</span>
+                        <select
+                          data-testid="main-session-permission"
+                          value={draftPermissionMode}
+                          disabled={createBusy}
+                          onChange={(event) =>
+                            setDraftPermissionMode(event.target.value as AgentPermissionMode)
+                          }
                         >
-                          <option value="">默认</option>
-                          {supportedEfforts.map((effort) => (
-                            <option key={effort} value={effort}>
-                              {effort}
+                          {PERMISSION_MODES.map((mode) => (
+                            <option key={mode} value={mode}>
+                              {formatPermissionMode(mode)}
                             </option>
                           ))}
                         </select>
-                      ) : (
-                        <input
-                          type="text"
-                          data-testid="main-session-effort"
-                          value={draftEffort}
-                          disabled={createBusy}
-                          placeholder="例如 low / medium / high"
-                          onChange={(event) => setDraftEffort(event.target.value)}
-                        />
-                      )}
-                    </label>
+                      </label>
+                    </div>
+                  </details>
 
-                    <label className="ao-main-session-field">
-                      <span>权限模式</span>
-                      <select
-                        data-testid="main-session-permission"
-                        value={draftPermissionMode}
-                        disabled={createBusy}
-                        onChange={(event) =>
-                          setDraftPermissionMode(event.target.value as AgentPermissionMode)
-                        }
-                      >
-                        {PERMISSION_MODES.map((mode) => (
-                          <option key={mode} value={mode}>
-                            {formatPermissionMode(mode)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
+                  {createBusy ? (
+                    <div
+                      className="ao-main-session-starting"
+                      role="status"
+                      aria-live="polite"
+                      data-testid="main-session-starting"
+                    >
+                      <span className="ao-main-session-spinner" aria-hidden="true" />
+                      <span>正在启动会话：创建工作区会话 → 启动 Agent → 发送第一句话…</span>
+                    </div>
+                  ) : null}
 
                   {createError ? (
                     <div
@@ -1361,6 +1568,14 @@ export function MainSessionView({
                       >
                         {formatSessionStatus(selectedSession.status)}
                       </span>
+                      {selectedArchived ? (
+                        <span
+                          className="ao-main-session-archived-badge"
+                          data-testid="main-session-archived-badge"
+                        >
+                          已归档
+                        </span>
+                      ) : null}
                     </div>
                     <div className="ao-main-session-header__meta">
                       <span>{formatWorkspaceName(selectedSession)}</span>
@@ -1371,7 +1586,20 @@ export function MainSessionView({
                     </div>
                   </div>
                   <div className="ao-main-session-header__actions">
-                    {selectedSession.status === 'exited' || selectedSession.status === 'failed' ? (
+                    {selectedArchived ? (
+                      <button
+                        type="button"
+                        className="ao-main-session-button is-primary"
+                        disabled={archiveBusyIds.includes(selectedSession.id)}
+                        aria-busy={archiveBusyIds.includes(selectedSession.id) || undefined}
+                        data-testid="main-session-unarchive"
+                        onClick={() => void handleUnarchiveSession(selectedSession.id)}
+                      >
+                        {archiveBusyIds.includes(selectedSession.id) ? '处理中…' : '取消归档'}
+                      </button>
+                    ) : null}
+                    {!selectedArchived &&
+                    (selectedSession.status === 'exited' || selectedSession.status === 'failed') ? (
                       <button
                         type="button"
                         className="ao-main-session-button is-primary"
@@ -1391,32 +1619,50 @@ export function MainSessionView({
                     >
                       设置
                     </button>
+                    {!selectedArchived ? (
+                      <button
+                        type="button"
+                        className="ao-main-session-button"
+                        data-testid="main-session-changes-open"
+                        onClick={() => setChangesOpen(true)}
+                      >
+                        提交 / 回滚
+                      </button>
+                    ) : null}
+                    {!selectedArchived ? (
+                      <button
+                        type="button"
+                        className={`ao-main-session-button${
+                          stopConfirming ? ' is-danger-solid' : ''
+                        }`}
+                        disabled={selectedSession.status === 'stopped' || stopBusy}
+                        aria-busy={stopBusy || undefined}
+                        data-confirming={stopConfirming || undefined}
+                        data-testid="main-session-stop"
+                        onClick={handleStopClick}
+                      >
+                        {stopBusy
+                          ? '停止中…'
+                          : selectedSession.status === 'stopped'
+                            ? '已停止'
+                            : stopConfirming
+                              ? '确认停止'
+                              : '停止会话'}
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       className="ao-main-session-button"
-                      data-testid="main-session-changes-open"
-                      onClick={() => setChangesOpen(true)}
+                      aria-expanded={workOpen}
+                      data-testid="main-session-work-toggle"
+                      onClick={() => setWorkOpen((current) => !current)}
                     >
-                      提交 / 回滚
-                    </button>
-                    <button
-                      type="button"
-                      className={`ao-main-session-button${
-                        stopConfirming ? ' is-danger-solid' : ''
-                      }`}
-                      disabled={selectedSession.status === 'stopped' || stopBusy}
-                      aria-busy={stopBusy || undefined}
-                      data-confirming={stopConfirming || undefined}
-                      data-testid="main-session-stop"
-                      onClick={handleStopClick}
-                    >
-                      {stopBusy
-                        ? '停止中…'
-                        : selectedSession.status === 'stopped'
-                          ? '已停止'
-                          : stopConfirming
-                            ? '确认停止'
-                            : '停止会话'}
+                      任务与活动
+                      {workSummaryParts.length > 0 ? (
+                        <span className="ao-main-session-work-badge">
+                          {workSummaryParts.join(' · ')}
+                        </span>
+                      ) : null}
                     </button>
                     <button
                       type="button"
@@ -1433,7 +1679,7 @@ export function MainSessionView({
                         type="button"
                         className="ao-main-session-button is-quiet"
                         data-testid="main-session-legacy"
-                        onClick={onOpenLegacyRun}
+                        onClick={() => onOpenLegacyRun()}
                       >
                         任务板 / Run…
                       </button>
@@ -1499,105 +1745,127 @@ export function MainSessionView({
                   onRespondPermission={respondPermission}
                 />
 
-                <form
-                  className="ao-main-session-composer"
-                  data-testid="main-session-composer"
-                  onSubmit={handleComposerSubmit}
-                >
-                  <div className="ao-main-session-composer__top">
-                    <label className="ao-main-session-composer__label" htmlFor={`${baseId}-input`}>
-                      发消息给主 Agent
-                    </label>
-                    {selectedSession.status === 'running' ||
-                    selectedSession.status === 'waiting_permission' ? (
-                      <label className="ao-main-session-mode-toggle">
-                        <input
-                          type="checkbox"
-                          data-testid="main-session-mode-interrupt"
-                          checked={interruptAfterSend}
-                          disabled={composerSending}
-                          onChange={(event) => setInterruptAfterSend(event.target.checked)}
-                        />
-                        <span>打断当前回合后发送</span>
-                      </label>
-                    ) : null}
-                  </div>
-                  <textarea
-                    id={`${baseId}-input`}
-                    data-testid="main-session-composer-input"
-                    value={composerText}
-                    disabled={composerSending}
-                    rows={3}
-                    placeholder="给主 Agent 发消息…（Enter 发送，Shift+Enter 换行）"
-                    onChange={(event) => updateComposerDraft(event.target.value)}
-                    onKeyDown={handleComposerKeyDown}
-                  />
-
-                  {composerError ? (
-                    <div
-                      className="ao-main-session-inline-error"
-                      role="alert"
-                      data-testid="main-session-composer-error"
-                    >
-                      <span>{composerError}</span>
-                      <button
-                        type="button"
-                        className="ao-main-session-inline-button"
-                        disabled={composerSending}
-                        data-testid="main-session-composer-retry"
-                        onClick={() => void submitMessage()}
-                      >
-                        重试
-                      </button>
-                    </div>
-                  ) : null}
-
-                  <div className="ao-main-session-composer__status">
-                    {Number(selectedSession.queuedCount) > 0 ||
-                    selectedSession.status === 'running' ? (
-                      <span className="ao-main-session-queue-note" role="status">
-                        {interruptAfterSend
-                          ? '发送将先打断当前回合'
-                          : Number(selectedSession.queuedCount) > 0
-                            ? `已排队，等待当前回合结束（${
-                                Number(selectedSession.queuedCount) || 0
-                              } 条）`
-                            : '主 Agent 运行中，发送的消息会排队等待当前回合结束'}
-                      </span>
-                    ) : null}
-                    <span className="ao-main-session-composer__hint">
-                      权限：{formatPermissionMode(selectedSession.permissionMode, true)} · 模型：
-                      {selectedSession.model || '默认'}
-                      {selectedSession.effort ? ` · ${selectedSession.effort}` : ''}
-                    </span>
-                  </div>
-
-                  <div className="ao-main-session-composer__actions">
-                    {selectedSession.status === 'running' ? (
-                      <button
-                        type="button"
-                        className="ao-main-session-button is-danger"
-                        disabled={interruptBusy}
-                        aria-busy={interruptBusy || undefined}
-                        data-testid="main-session-interrupt"
-                        onClick={() => void performInterrupt(selectedSession.id)}
-                      >
-                        {interruptBusy ? '打断中…' : '打断当前回合'}
-                      </button>
-                    ) : (
-                      <span />
-                    )}
+                {selectedArchived ? (
+                  <div
+                    className="ao-main-session-archived-note"
+                    role="status"
+                    data-testid="main-session-archived-note"
+                  >
+                    <span>会话已归档，取消归档后可继续发送消息。</span>
                     <button
-                      type="submit"
+                      type="button"
                       className="ao-main-session-button is-primary"
-                      disabled={composerSending || !composerText.trim()}
-                      aria-busy={composerSending || undefined}
-                      data-testid="main-session-composer-send"
+                      disabled={archiveBusyIds.includes(selectedSession.id)}
+                      aria-busy={archiveBusyIds.includes(selectedSession.id) || undefined}
+                      onClick={() => void handleUnarchiveSession(selectedSession.id)}
                     >
-                      {composerSending ? '发送中…' : '发送'}
+                      {archiveBusyIds.includes(selectedSession.id) ? '处理中…' : '取消归档并继续'}
                     </button>
                   </div>
-                </form>
+                ) : (
+                  <form
+                    className="ao-main-session-composer"
+                    data-testid="main-session-composer"
+                    onSubmit={handleComposerSubmit}
+                  >
+                    <div className="ao-main-session-composer__top">
+                      <label
+                        className="ao-main-session-composer__label"
+                        htmlFor={`${baseId}-input`}
+                      >
+                        发消息给主 Agent
+                      </label>
+                      {selectedSession.status === 'running' ||
+                      selectedSession.status === 'waiting_permission' ? (
+                        <label className="ao-main-session-mode-toggle">
+                          <input
+                            type="checkbox"
+                            data-testid="main-session-mode-interrupt"
+                            checked={interruptAfterSend}
+                            disabled={composerSending}
+                            onChange={(event) => setInterruptAfterSend(event.target.checked)}
+                          />
+                          <span>打断当前回合后发送</span>
+                        </label>
+                      ) : null}
+                    </div>
+                    <textarea
+                      id={`${baseId}-input`}
+                      data-testid="main-session-composer-input"
+                      value={composerText}
+                      disabled={composerSending}
+                      rows={3}
+                      placeholder="给主 Agent 发消息…（Enter 发送，Shift+Enter 换行）"
+                      onChange={(event) => updateComposerDraft(event.target.value)}
+                      onKeyDown={handleComposerKeyDown}
+                    />
+
+                    {composerError ? (
+                      <div
+                        className="ao-main-session-inline-error"
+                        role="alert"
+                        data-testid="main-session-composer-error"
+                      >
+                        <span>{composerError}</span>
+                        <button
+                          type="button"
+                          className="ao-main-session-inline-button"
+                          disabled={composerSending}
+                          data-testid="main-session-composer-retry"
+                          onClick={() => void submitMessage()}
+                        >
+                          重试
+                        </button>
+                      </div>
+                    ) : null}
+
+                    <div className="ao-main-session-composer__status">
+                      {Number(selectedSession.queuedCount) > 0 ||
+                      selectedSession.status === 'running' ? (
+                        <span className="ao-main-session-queue-note" role="status">
+                          {interruptAfterSend
+                            ? '发送将先打断当前回合'
+                            : Number(selectedSession.queuedCount) > 0
+                              ? `已排队，等待当前回合结束（${
+                                  Number(selectedSession.queuedCount) || 0
+                                } 条）`
+                              : '主 Agent 运行中，发送的消息会排队等待当前回合结束'}
+                        </span>
+                      ) : null}
+                      <span className="ao-main-session-composer__hint">
+                        权限：{formatPermissionMode(selectedSession.permissionMode, true)} · 模型：
+                        {selectedSession.model || '默认'}
+                        {selectedSession.effort ? ` · ${selectedSession.effort}` : ''}
+                      </span>
+                    </div>
+
+                    <div className="ao-main-session-composer__actions">
+                      {selectedSession.status === 'running' ? (
+                        <button
+                          type="button"
+                          className="ao-main-session-button is-danger"
+                          disabled={interruptBusy}
+                          aria-busy={interruptBusy || undefined}
+                          data-testid="main-session-interrupt"
+                          onClick={() => void performInterrupt(selectedSession.id)}
+                        >
+                          {interruptBusy ? '打断中…' : '打断当前回合'}
+                        </button>
+                      ) : (
+                        <span />
+                      )}
+                      <button
+                        type="submit"
+                        className="ao-main-session-button is-primary"
+                        disabled={composerSending || !composerText.trim()}
+                        aria-busy={composerSending || undefined}
+                        data-testid="main-session-composer-send"
+                      >
+                        {composerSending ? '发送中…' : '发送'}
+                      </button>
+                    </div>
+                  </form>
+                )}
               </section>
             ) : (
               <div className="ao-main-session-state" role="status">
@@ -1728,7 +1996,7 @@ export function MainSessionView({
           onProviderChanged={handleProviderChanged}
         />
       ) : null}
-      {changesOpen && selectedSession ? (
+      {changesOpen && selectedSession && !selectedArchived ? (
         <MainSessionChangesPanel
           sessionId={selectedSession.id}
           open
@@ -1740,6 +2008,27 @@ export function MainSessionView({
             setSessions((previous) =>
               previous.map((item) => (item.id === session.id ? session : item))
             )
+          }
+        />
+      ) : null}
+      {selectedSession ? (
+        <MainSessionWorkPanel
+          open={workOpen}
+          sessionId={selectedSession.id}
+          work={workData}
+          loading={workLoading}
+          error={workError}
+          onClose={() => setWorkOpen(false)}
+          onRetry={() => void loadWork(selectedSession.id, false)}
+          onOpenRun={(runId) => onOpenLegacyRun?.(runId)}
+          onCreateRun={
+            onCreateRun
+              ? () =>
+                  onCreateRun({
+                    workspaceId: selectedSession.workspaceId,
+                    mainSessionId: selectedSession.id
+                  })
+              : undefined
           }
         />
       ) : null}

@@ -257,7 +257,8 @@ function buildCreateRunPayload(input: CreateRunInput): CreateRunPayload {
     ['effort', 'effort'],
     ['hostId', 'hostId'],
     ['environment', 'environment'],
-    ['transport', 'transport']
+    ['transport', 'transport'],
+    ['mainSessionId', 'mainSessionId']
   ];
   for (const [inputKey, outputKey] of optional) {
     const value = input[inputKey];

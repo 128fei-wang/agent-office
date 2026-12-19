@@ -277,3 +277,10 @@ bash scripts/deep-check.sh
 - 三轮发布门禁：`RELEASE GATE: PASS (1.86.0)` **3/3 轮**；S1 仓库/语法/必需文件/行数预算通过（bridge.py 21549 ≤ 21564）；S2–S4 全量 Python 测试 **852 项 OK（1 项按环境跳过）**（620.5s）；S2 隔离 bridge 与 S5 安装副本基本流程通过（各 3/3 浏览器页，2.0s）；S6 三轮每轮 Python **852 项 OK（1 项按环境跳过）**（605.0s / 596.5s / 600.4s）+ **45/45 浏览器自检页**（63.6s / 52.3s / 52.2s）；S7 无密钥样式字符串；S8 `/health` `ok=true`、`version=1.86.0`（bootId `c0ee34ac`）；S9 交付验收通过。
 - 部署与只读真实页面验证（1.86.0）：同步安装副本（VERSION 1.86.0）并重启服务（bridge pid 18549、serve pid 18552）；`/health` 返回 `ok=true version=1.86.0 bootId=2fe6eb85799af582`；真实只读走查：打开 `/` 默认直接进入主会话（无需点击导航；旧运行视图仍可从侧栏 Run、主会话头部任务板入口或 `?legacy=1` 进入），Onboarding 显示 4 个快捷模板（点「修 Bug」自动填入「帮我定位并修复 [问题现象]，说明根因并补充回归测试。」）、第一句话输入与「创建并开始」，设置弹窗（Agent 就绪区 + Provider/API Key 区）、协作时间线自动刷新开关与当前 Run 7 事件、`GET /data/retention`（configured/enabled=true，stateBytes=14473817，keepRuns=80）、新建运行模板正常；1440/1024/390 无横向溢出；控制台/页面错误 0、无 4xx/5xx 请求；真实 state 四文件 SHA-256 前后一致。只读走查未在真实 state 创建会话/保存 Provider。
 - 1.86.0 尚未完成：夜间 Wave 2–4（MCP/插件 route+UI、通知 App 接线、主会话 P1、Agent CLI 一键安装/登录、U8 自动化闭环、bundle 瘦身/bridge 深度拆分、事件日志轮转/分页、External Attach、retention UI 等）。
+
+最近一次本机结果（2026-12-19，1.87.0）：__GATE_LINE_187__
+- 新增（1.87.0，主会话 P1）：按 GitHub 对标（OpenHands/Cline/Roo Code/Continue/Goose）实现**会话中心**（搜索/工作区 group/全部-归档切换/内联改名/归档-取消归档/`?session=` 深链/归档只读态）、**任务与活动抽屉**（Run `mainSessionId` 绑定、`session_work` 聚合 Run/Task/Worker 工具/Gate、摘要徽标、在任务板打开、新建 Run 带绑定）、**事件游标修复**（`nextSeq`/`latestSeq` 拆分与分页补齐）、**主会话通知接入 App**（点击跳转会话）、**Onboarding 渐进展开**（更多设置折叠、启动阶段提示）；三份对标调研文档落盘 `docs/research/`，三路 Codex Worker 通过工作台 Run `run-9b1a18e52025` 产出前端组件，主线程做后端/API/集成/E2E/发布。
+- 前端独立检查 `bash scripts/check-web.sh` 结果：__CHECKWEB_187__
+- 三轮发布门禁：__GATE_DETAIL_187__
+- 部署与只读真实页面验证（1.87.0）：__DEPLOY_187__
+- 1.87.0 尚未完成：v1.88+（Agent 安装登录/Provider 草稿测试/权限审计与 allow_always 作用域、MCP/插件生态中心 UI、通知中心/工作流执行优先、U8 自动化闭环、bundle 瘦身/bridge 深度拆分、事件日志轮转/External Attach/retention UI、竞品长期观察与学习 Agent）。
