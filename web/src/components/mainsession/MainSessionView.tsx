@@ -45,6 +45,21 @@ import {
 import './mainsession.css';
 
 const POLL_INTERVAL_MS = 1000;
+const QUICK_PROMPTS: Array<{ id: string; label: string; prompt: string }> = [
+  { id: 'bug', label: '修 Bug', prompt: '帮我定位并修复 [问题现象]，说明根因并补充回归测试。' },
+  {
+    id: 'feature',
+    label: '加功能',
+    prompt: '为 [模块/页面] 新增 [功能名称]，补齐测试并说明改动。'
+  },
+  {
+    id: 'tests',
+    label: '补测试',
+    prompt: '为 [模块/功能] 补充测试，覆盖主流程、边界情况和失败路径。'
+  },
+  { id: 'research', label: '调研', prompt: '调研 [主题/方案] 的可行性与取舍，给出推荐结论。' }
+];
+
 const PROVIDER_AGENT_MAP: Record<string, string> = {
   anthropic: 'claude',
   claude: 'claude',
@@ -173,6 +188,8 @@ export function MainSessionView({
   const [draftModel, setDraftModel] = useState('');
   const [draftEffort, setDraftEffort] = useState('');
   const [draftPermissionMode, setDraftPermissionMode] = useState<AgentPermissionMode>('auto-edits');
+  const [draftPrompt, setDraftPrompt] = useState('');
+  const initialPromptRef = useRef<HTMLTextAreaElement | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
   const [createError, setCreateError] = useState('');
 
@@ -785,6 +802,7 @@ export function MainSessionView({
     if (effort) payload.effort = effort;
     const providerId = storedProviderFor(agent.id);
     if (providerId) payload.providerId = providerId;
+    const initialPrompt = draftPrompt.trim();
 
     createInFlightRef.current = true;
     setCreateBusy(true);
@@ -806,7 +824,30 @@ export function MainSessionView({
       setDraftTitle('');
       setDraftModel('');
       setDraftEffort('');
+      setDraftPrompt('');
       setHeaderError(null);
+      if (initialPrompt) {
+        setSendingBySession((previous) => ({ ...previous, [session.id]: true }));
+        try {
+          const sent = await api.sendAgentSessionMessage(session.id, {
+            text: initialPrompt,
+            mode: 'immediate',
+            requestId: createRequestId('main-session')
+          });
+          if (mountedRef.current && sent.session?.id) applySessionSummary(sent.session);
+        } catch (sendErr: unknown) {
+          if (mountedRef.current) {
+            setSendErrorsBySession((previous) => ({
+              ...previous,
+              [session.id]: formatActionError(sendErr, '发送第一句话失败，请重试')
+            }));
+          }
+        } finally {
+          if (mountedRef.current) {
+            setSendingBySession((previous) => ({ ...previous, [session.id]: false }));
+          }
+        }
+      }
     } catch (err: unknown) {
       if (!mountedRef.current) return;
       setCreateError(formatActionError(err, '创建会话失败，请重试'));
@@ -824,6 +865,7 @@ export function MainSessionView({
     setDraftTitle('');
     setDraftModel('');
     setDraftEffort('');
+    setDraftPrompt('');
   }
 
   function selectSession(sessionId: string): void {
@@ -1178,6 +1220,46 @@ export function MainSessionView({
                     </div>
                   ) : null}
 
+                  <div className="ao-main-session-prompt-block">
+                    <div className="ao-main-session-prompt-head">
+                      <label htmlFor={`${baseId}-initial-prompt`}>第一句话（可选）</label>
+                      <span>点击模板快速填入，创建后会自动发送给主 Agent。</span>
+                    </div>
+                    <div
+                      className="ao-main-session-prompt-chips"
+                      role="group"
+                      aria-label="常用任务模板"
+                    >
+                      {QUICK_PROMPTS.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className="ao-main-session-button is-compact"
+                          data-testid={`main-session-prompt-${item.id}`}
+                          disabled={createBusy}
+                          aria-pressed={draftPrompt.trim() === item.prompt}
+                          onClick={() => {
+                            setDraftPrompt(item.prompt);
+                            initialPromptRef.current?.focus();
+                          }}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                    <textarea
+                      id={`${baseId}-initial-prompt`}
+                      ref={initialPromptRef}
+                      className="ao-main-session-prompt-input"
+                      data-testid="main-session-initial-prompt"
+                      rows={2}
+                      value={draftPrompt}
+                      disabled={createBusy}
+                      placeholder="例如：帮我修复登录按钮点击无响应，并补上回归测试（可留空，创建后再输入）"
+                      onChange={(event) => setDraftPrompt(event.target.value)}
+                    />
+                  </div>
+
                   <div className="ao-main-session-form-grid is-three">
                     <label className="ao-main-session-field">
                       <span>模型（可选）</span>
@@ -1257,7 +1339,7 @@ export function MainSessionView({
                       aria-busy={createBusy || undefined}
                       data-testid="main-session-create"
                     >
-                      {createBusy ? '创建中…' : '创建会话'}
+                      {createBusy ? '创建中…' : draftPrompt.trim() ? '创建并开始' : '创建会话'}
                     </button>
                   </div>
                 </form>

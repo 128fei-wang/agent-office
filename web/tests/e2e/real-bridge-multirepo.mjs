@@ -563,7 +563,7 @@ async function main() {
     observeBridgeRequests(page, bridge.baseUrl, observedRequests);
 
     globalThis.console.log('1/7 打开工作台、扫描父目录并创建多仓项目');
-    await page.goto(serverUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await page.goto(`${serverUrl}?legacy=1`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await waitForVisibleText(page.getByTestId('workspace-shell'), '工作区壳层');
     const injection = await page.evaluate(() => ({
       token: globalThis.window.AGENT_OFFICE_SESSION || '',

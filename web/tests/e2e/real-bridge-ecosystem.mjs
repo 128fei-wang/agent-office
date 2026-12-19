@@ -119,7 +119,7 @@ async function main() {
       }
     });
 
-    await page.goto(serverUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await page.goto(`${serverUrl}?legacy=1`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await waitForVisibleText(page.getByTestId('workspace-shell'), '工作区壳层');
 
     globalThis.console.log('打开 Header 更多菜单 → 生态中心');

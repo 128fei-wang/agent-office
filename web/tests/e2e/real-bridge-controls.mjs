@@ -311,7 +311,7 @@ function countObserved(observedResponses, method, matcher) {
 }
 
 async function openRun(page, serverUrl, runId) {
-  await page.goto(`${serverUrl}?run=${encodeURIComponent(runId)}`, {
+  await page.goto(`${serverUrl}?run=${encodeURIComponent(runId)}&legacy=1`, {
     waitUntil: 'domcontentloaded',
     timeout: 30_000
   });

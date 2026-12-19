@@ -255,14 +255,16 @@ async function main() {
     await page.getByTestId('setup-close').click();
     await setupModal.waitFor({ state: 'hidden', timeout: 5000 });
 
-    globalThis.console.log('创建主会话并发送第一轮消息');
+    globalThis.console.log('用快捷模板 + 第一句话一步创建主会话');
+    await page.getByTestId('main-session-prompt-bug').click();
+    const initialPrompt = page.getByTestId('main-session-initial-prompt');
+    assert.match(await initialPrompt.inputValue(), /修复/);
+    await initialPrompt.fill('浏览器测试消息');
     await page.getByTestId('main-session-create').click();
     const view = page.getByTestId('main-session-view');
     await view.waitFor({ state: 'visible', timeout: 20_000 });
     const input = page.getByTestId('main-session-composer-input');
     await input.waitFor({ state: 'visible', timeout: 10_000 });
-    await input.fill('浏览器测试消息');
-    await page.getByTestId('main-session-composer-send').click();
     await waitForText(page.getByTestId('main-session-thread'), '已完成：浏览器测试消息');
     await waitForText(page.getByTestId('main-session-status'), '空闲', 10_000);
 
@@ -357,7 +359,9 @@ async function main() {
     assert.deepEqual(consoleErrors, [], `控制台错误：${consoleErrors.join(' | ')}`);
 
     globalThis.console.log('真实 bridge 主会话 E2E 通过：');
-    globalThis.console.log('  - 全新工作台默认进入主会话 Onboarding（工作区/Agent/权限/创建）');
+    globalThis.console.log(
+      '  - 全新/已有工作台默认进入主会话；Onboarding 快捷模板 + 第一句话一步创建'
+    );
     globalThis.console.log('  - 对话流、工具调用、审批卡允许/拒绝通路、改动 diff 面板');
     globalThis.console.log('  - 设置面板（Agent 检测 + Provider 列表）、检查点列表与真实提交');
     globalThis.console.log('  - 会话停止、真实 bridge API、390px 无溢出、零控制台错误');
