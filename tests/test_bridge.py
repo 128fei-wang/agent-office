@@ -1904,12 +1904,18 @@ print("OK")
         cli = str(ROOT / "scripts" / "orchctl.py")
         coordinator = Path(self.tmp.name) / ("coord-follow-" + uuid.uuid4().hex[:8] + ".py")
         coordinator.write_text(
-            "import json, subprocess, sys, time\n"
+            "import json, subprocess, sys, time, uuid\n"
             "CLI = %r\n" % cli +
+            "READS = ('task-list', 'inbox', 'worker-read', 'state', 'run-show')\n"
             "def run(*args):\n"
+            "    rid = '' if args and args[0] in READS else uuid.uuid4().hex\n"
+            "    cmd = [sys.executable, CLI]\n"
+            "    if rid:\n"
+            "        cmd += ['--request-id', rid]\n"
+            "    cmd += list(args)\n"
             "    last = None\n"
             "    for attempt in range(4):\n"
-            "        last = subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True)\n"
+            "        last = subprocess.run(cmd, capture_output=True, text=True)\n"
             "        if last.returncode == 0:\n"
             "            return json.loads(last.stdout) if last.stdout.strip() else {}\n"
             "        time.sleep(0.15 * (attempt + 1))\n"
@@ -5606,14 +5612,19 @@ print("OK")
             shlex.quote(str(setup_counter)))
         coordinator = tmp / (
             "coord-runtime-" + uuid.uuid4().hex[:8] + ".py")
-        coordinator.write_text(r'''import json, subprocess, sys, time
+        coordinator.write_text(r'''import json, subprocess, sys, time, uuid
 CLI = __CLI__
 SETUP = __SETUP__
+READS = ("task-list", "worker-list", "worker-show", "state", "run-show")
 def cli(*args):
+    rid = "" if args and args[0] in READS else uuid.uuid4().hex
+    cmd = [sys.executable, CLI]
+    if rid:
+        cmd += ["--request-id", rid]
+    cmd += list(args)
     last = None
     for attempt in range(4):
-        last = subprocess.run([sys.executable, CLI, *args],
-                              capture_output=True, text=True)
+        last = subprocess.run(cmd, capture_output=True, text=True)
         if last.returncode == 0:
             return json.loads(last.stdout) if last.stdout.strip() else {}
         time.sleep(0.15 * (attempt + 1))

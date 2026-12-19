@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.85.0 · 更新：2026-12-18
+> 版本：1.86.0 · 更新：2026-12-19
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,14 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.86.0 验收证据（2026-12-19）
+
+- **默认主会话 + 一步开始**：`App.tsx` 默认进入主会话（`?legacy=1`/`view=legacy` 保留旧运行视图；所有既有真实/mock E2E 显式带 legacy 参数）；主会话创建面板增加快捷模板与第一句话输入，创建后自动发送（`main-session-prompt-*`、`main-session-initial-prompt`）；改动面板无补丁但存在未跟踪文件时文案更准确。
+- **稳定性修复与测试加固**：新增 `queue_delivery.py`，当 worker 续作消息被后台 `_orchestration_tick` 与 HTTP 发送并发投递时，HTTP 端等待并返回实际已投递的 followup 结果（含 task/dispatch），幂等重放同样返回已投递 followup，避免 coordinator CLI 收到误导性 409/queued 后重试重复入队（`tests/test_queue_delivery.py` 3 项）；`code_workspace.py` 的 `_git` / `_git_diff_text` 与 bridge `worktree_git_status` 设置 `GIT_OPTIONAL_LOCKS=0`，避免轮询 worker 详情/文件时 `git status` 刷新索引与 worker 内 `git commit` 争抢 `index.lock`（新增 `test_git_inspection_never_takes_optional_locks`，并为资源清理测试补齐每次 dispatch `completed` 断言与诊断信息）；coordinator 契约测试脚本写操作带 `--request-id`；`dev-features.html` 的 MCP 连接测试从固定 3.2s 等待改为最多 12s 轮询结果。
+- **独立复验**：`bash scripts/check-web.sh` 全绿（83 文件 / 870 项 Vitest、lint、format:check、build、mock + 11 套真实 bridge E2E，含主会话 E2E 新模板+第一句话一步创建；后端修复后复跑首次黄金流程在系统高负载下 20s 响应等待超时，单独复跑 13.9s 通过后全套复跑全绿）；`python3 -m unittest discover -s tests` **852 项 OK（1 项按环境跳过）**（620.5s；新增 4 项回归测试）。
+- **发布门禁与部署**：`RELEASE GATE: PASS (1.86.0)` **3/3 轮**（S2–S4 852 项 OK 620.5s；S6 三轮 852 项 OK 605.0s / 596.5s / 600.4s + 45/45 浏览器自检页 63.6s / 52.3s / 52.2s；S8 `/health` `ok=true version=1.86.0 bootId=c0ee34ac`；S9 通过）。安装副本同步到 `AgentOffice.app/Contents/Resources/app` 并重启（bridge pid 18549、serve pid 18552）；`/health` 返回 `ok=true version=1.86.0 bootId=2fe6eb85799af582`。真实只读走查：打开 `/` 默认直接进入主会话（无需点击导航，旧运行视图仍可从侧栏 Run、任务板入口或 `?legacy=1` 进入）；Onboarding 4 个快捷模板（点「修 Bug」填入「帮我定位并修复 [问题现象]，说明根因并补充回归测试。」）、第一句话输入与「创建并开始」；设置弹窗（Agent 就绪区 + Provider/API Key 区）；协作时间线自动刷新开关与当前 Run 7 事件；`GET /data/retention`（configured/enabled=true，stateBytes=14473817，keepRuns=80）；时间线/工作流/生态/新建运行模板正常；1440/1024/390 无横向溢出；控制台/页面错误 0、无 4xx/5xx 请求；真实 state 四文件 SHA-256 前后一致（只读走查未创建会话/保存 Provider）。
+- **尚未完成**：夜间 Wave 2–4（MCP/插件 route+UI、通知 App 接线、主会话 P1、Agent CLI 一键安装/登录、U8 自动化闭环、bundle 瘦身/bridge 深度拆分、事件日志轮转/分页、External Attach、retention UI 面板与其它体验打磨）。
 
 ## 1.85.0 验收证据（2026-12-18，夜间 Wave 1）
 

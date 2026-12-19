@@ -122,6 +122,16 @@ const LazyMainSessionView = lazy(() =>
   }))
 );
 
+function legacyViewRequested(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('legacy') === '1' || params.get('view') === 'legacy';
+  } catch {
+    return false;
+  }
+}
+
 function normalizeRunStatus(value: unknown): string {
   return String(value ?? '')
     .trim()
@@ -159,7 +169,6 @@ export default function App() {
   const providers = useWorkspaceStore((s) => s.providers);
   const hosts = useWorkspaceStore((s) => s.hosts);
   const loadingRuns = useWorkspaceStore((s) => s.loadingRuns);
-  const metaLoaded = useWorkspaceStore((s) => s.metaLoaded);
   const loadingTranscript = useWorkspaceStore((s) => s.loadingTranscript);
   const error = useWorkspaceStore((s) => s.error);
   const sending = useWorkspaceStore((s) => s.sending);
@@ -200,7 +209,7 @@ export default function App() {
   const [multiRepoOpen, setMultiRepoOpen] = useState(false);
   const [mailboxOpen, setMailboxOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [mainSessionMode, setMainSessionMode] = useState(false);
+  const [mainSessionMode, setMainSessionMode] = useState(() => !legacyViewRequested());
   const [needsYouOpen, setNeedsYouOpen] = useState(false);
   const [needsYouMounted, setNeedsYouMounted] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -236,7 +245,7 @@ export default function App() {
   const notificationBusyRef = useRef(false);
   const seenNotificationKeysRef = useRef<Set<string>>(loadSeenNotificationKeys());
   const prefillNonceRef = useRef(0);
-  const mainModeDecidedRef = useRef(false);
+  const mainModeDecidedRef = useRef(legacyViewRequested());
 
   const selectedRun = transcript?.run ?? runs.find((row) => row.id === selectedRunId) ?? null;
   const removeRunTarget =
@@ -288,12 +297,6 @@ export default function App() {
   useEffect(() => {
     void init();
   }, [init]);
-
-  useEffect(() => {
-    if (mainModeDecidedRef.current || !metaLoaded) return;
-    mainModeDecidedRef.current = true;
-    if (!runs.length) setMainSessionMode(true);
-  }, [metaLoaded, runs.length]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;

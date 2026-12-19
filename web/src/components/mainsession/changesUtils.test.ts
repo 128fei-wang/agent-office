@@ -108,7 +108,9 @@ describe('changesUtils', () => {
     };
     expect(diffHasChanges(changed)).toBe(true);
     expect(isNonGitDiff(changed)).toBe(false);
-    expect(emptyPatchMessage(changed)).toBe('工作区暂无未提交改动');
+    expect(emptyPatchMessage(changed)).toBe(
+      '当前改动没有文本补丁（例如仅涉及未跟踪文件）；可直接填写说明提交。'
+    );
 
     const empty: AgentSessionDiff = { files: [] };
     expect(diffHasChanges(empty)).toBe(false);

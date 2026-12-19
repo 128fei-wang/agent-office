@@ -49,6 +49,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import handoff
+import queue_delivery
 import run_stream
 import api_contracts
 try:
@@ -7356,6 +7357,11 @@ def _deliver_enqueued_message(run_id, run, message, base_url=""):
         }
     outcome = _deliver_worker_queue_once(
         run_id, target, base_url=base_url, message_id=message_id)
+    raced = queue_delivery.resolve_delivered_outcome(
+        ORCHESTRATION, run_id, outcome, message_id, target, mode=mode,
+        status_code=201)
+    if raced:
+        return raced
     if outcome is None:
         current = ORCHESTRATION.get_queue_message(run_id, message_id)
         return 202, {
@@ -7578,6 +7584,13 @@ def _send_orchestration_message(run_id, body, base_url="", created_by="user"):
                 ORCHESTRATION.set_coordinator(
                     run_id, auto=True, status="running")
             _spawn_coordinator_thread(run_id)
+        replayed = queue_delivery.replay_worker_message(
+            ORCHESTRATION, run_id, message,
+            lambda row: _deliver_enqueued_message(
+                run_id, ORCHESTRATION._run(run_id) or run, row,
+                base_url=base_url))
+        if replayed:
+            return replayed
         return 200, {
             "ok": True, "action": "replayed", "idempotent": True,
             "message": message, "queueMessage": message,
@@ -7740,6 +7753,11 @@ def _queue_action_response(run_id, message_id, action, body, base_url=""):
         }
     outcome = _deliver_worker_queue_once(
         run_id, target, base_url=base_url, message_id=message_id)
+    raced = queue_delivery.resolve_delivered_outcome(
+        ORCHESTRATION, run_id, outcome, message_id, target,
+        mode=message.get("mode") or "", status_code=201)
+    if raced:
+        return raced
     if outcome is None:
         current = ORCHESTRATION.get_queue_message(run_id, message_id)
         return 202, {"ok": True, "action": "send_now_queued",
@@ -14456,10 +14474,11 @@ def run_file_path(worktree, rel):
 
 
 def worktree_git_status(worktree):
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
     try:
         result = subprocess.run(
             ["git", "-C", str(worktree), "status", "--porcelain", "-z"],
-            capture_output=True, text=True, timeout=10)
+            capture_output=True, text=True, timeout=10, env=env)
     except (OSError, subprocess.TimeoutExpired):
         return {}
     if result.returncode != 0:

@@ -589,7 +589,7 @@ async function main() {
     });
     observeBridgeRequests(page, bridge.baseUrl, observedRequests);
 
-    const startUrl = `${serverUrl}?run=${encodeURIComponent(replyRun.id)}`;
+    const startUrl = `${serverUrl}?run=${encodeURIComponent(replyRun.id)}&legacy=1`;
     globalThis.console.log(`打开真实页面：${startUrl}`);
     await page.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await waitForVisibleText(page.getByTestId('workspace-shell'), '工作区壳层');

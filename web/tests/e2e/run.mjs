@@ -1470,7 +1470,7 @@ async function runChecks(page, baseUrl, state, artifactDir) {
     }
   }
 
-  await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+  await page.goto(`${baseUrl}?legacy=1`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
 
   await checkTestIds(page, [
     'workspace-shell',

@@ -218,7 +218,12 @@ export function emptyDiffMessage(diff: AgentSessionDiff): string {
 }
 
 export function emptyPatchMessage(diff: AgentSessionDiff): string {
-  return isNonGitDiff(diff) ? '非 Git 工作区' : '工作区暂无未提交改动';
+  if (isNonGitDiff(diff)) return '非 Git 工作区';
+  const normalized = normalizeAgentSessionDiff(diff);
+  if (normalized.files.length > 0) {
+    return '当前改动没有文本补丁（例如仅涉及未跟踪文件）；可直接填写说明提交。';
+  }
+  return '工作区暂无未提交改动';
 }
 
 export function formatChangesError(

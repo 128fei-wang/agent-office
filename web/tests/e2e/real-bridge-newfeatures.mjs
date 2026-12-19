@@ -455,7 +455,7 @@ async function openRun(page, serverUrl, bridgeBase, runId, label = 'Run') {
     return response;
   });
   streamResponsePromise.catch(() => undefined);
-  await page.goto(`${serverUrl}?run=${encodeURIComponent(runId)}`, {
+  await page.goto(`${serverUrl}?run=${encodeURIComponent(runId)}&legacy=1`, {
     waitUntil: 'domcontentloaded',
     timeout: 30_000
   });
@@ -2838,7 +2838,7 @@ async function main() {
     assert.ok(mobileGate?.id, '移动端 Gate 缺少 id');
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`${serverUrl}?run=${encodeURIComponent(runId)}`, {
+    await page.goto(`${serverUrl}?run=${encodeURIComponent(runId)}&legacy=1`, {
       waitUntil: 'domcontentloaded',
       timeout: 30_000
     });
