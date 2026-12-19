@@ -17,6 +17,7 @@ import type {
   AgentSessionSummary,
   AgentSessionWorkResponse,
   CreateAgentSessionInput,
+  DispatchAgentSessionWorkerResponse,
   PermissionScope,
   Workspace
 } from '../../api/types';
@@ -28,6 +29,9 @@ import MainSessionList from './MainSessionList';
 import { MainSessionWorkPanel } from './MainSessionWorkPanel';
 import { PermissionPolicyModal } from './PermissionPolicyModal';
 import { PermissionAuditPanel } from './PermissionAuditPanel';
+import { MainSessionWorkerBar } from './MainSessionWorkerBar';
+import { WorkerDetailDrawer } from './WorkerDetailDrawer';
+import { WorkerDispatchPanel } from './WorkerDispatchPanel';
 import { useMainSessionActivityStore } from './mainSessionActivityStore';
 import {
   buildSessionDiffOverview,
@@ -264,6 +268,13 @@ export function MainSessionView({
   const [workOpen, setWorkOpen] = useState(false);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
+  const [workerRefreshKey, setWorkerRefreshKey] = useState(0);
+  const [dispatchOpen, setDispatchOpen] = useState(false);
+  const [workerDrawer, setWorkerDrawer] = useState<{
+    dispatchId: string;
+    title: string;
+    focusGateId?: string;
+  } | null>(null);
   const [workLoading, setWorkLoading] = useState(false);
   const [workError, setWorkError] = useState('');
   const [workData, setWorkData] = useState<AgentSessionWorkResponse | null>(null);
@@ -274,6 +285,11 @@ export function MainSessionView({
   const [interruptAfterSend, setInterruptAfterSend] = useState(false);
 
   selectedIdRef.current = selectedSessionId;
+
+  useEffect(() => {
+    setDispatchOpen(false);
+    setWorkerDrawer(null);
+  }, [selectedSessionId]);
 
   const selectedSession = useMemo(
     () => sessions.find((session) => session.id === selectedSessionId) || null,
@@ -1650,6 +1666,16 @@ export function MainSessionView({
                       <button
                         type="button"
                         className="ao-main-session-button"
+                        data-testid="main-session-dispatch-open"
+                        onClick={() => setDispatchOpen(true)}
+                      >
+                        派 Worker
+                      </button>
+                    ) : null}
+                    {!selectedArchived ? (
+                      <button
+                        type="button"
+                        className="ao-main-session-button"
                         data-testid="main-session-changes-open"
                         onClick={() => setChangesOpen(true)}
                       >
@@ -1760,6 +1786,26 @@ export function MainSessionView({
                     </span>
                   </div>
                 ) : null}
+
+                <MainSessionWorkerBar
+                  sessionId={selectedSession.id}
+                  refreshKey={workerRefreshKey}
+                  pollMs={active ? 3000 : 0}
+                  onOpenWorker={(worker) => {
+                    if (worker.dispatchId) {
+                      setWorkerDrawer({
+                        dispatchId: worker.dispatchId,
+                        title: worker.title,
+                        focusGateId: worker.gates?.[0]?.id
+                      });
+                    } else if (worker.runId) {
+                      onOpenLegacyRun?.(worker.runId);
+                    }
+                  }}
+                  onOpenDispatch={selectedArchived ? undefined : () => setDispatchOpen(true)}
+                  onOpenBoard={(runId) => onOpenLegacyRun?.(runId)}
+                  onChanged={() => setWorkerRefreshKey((key) => key + 1)}
+                />
 
                 <SessionThread
                   key={selectedSession.id}
@@ -2036,6 +2082,42 @@ export function MainSessionView({
           open={auditOpen}
           sessionId={selectedSession.id}
           onClose={() => setAuditOpen(false)}
+        />
+      ) : null}
+      {selectedSession && !selectedArchived ? (
+        <WorkerDispatchPanel
+          open={dispatchOpen}
+          sessionId={selectedSession.id}
+          workspaceName={selectedSession.workspaceName || selectedSession.workspaceId}
+          defaultAgentKind={draftAgentKind || selectedSession.agentKind}
+          onClose={() => setDispatchOpen(false)}
+          onDispatched={(result: DispatchAgentSessionWorkerResponse) => {
+            setDispatchOpen(false);
+            setWorkerRefreshKey((key) => key + 1);
+            const dispatchId = String(result.dispatch?.id || '');
+            if (dispatchId) {
+              setWorkerDrawer({
+                dispatchId,
+                title: result.task?.title || result.run?.objective || ''
+              });
+            }
+          }}
+        />
+      ) : null}
+      {selectedSession ? (
+        <WorkerDetailDrawer
+          open={Boolean(workerDrawer)}
+          sessionId={selectedSession.id}
+          dispatchId={workerDrawer?.dispatchId || null}
+          initialTitle={workerDrawer?.title}
+          focusGateId={workerDrawer?.focusGateId}
+          pollMs={active ? 3000 : 0}
+          onClose={() => setWorkerDrawer(null)}
+          onChanged={() => setWorkerRefreshKey((key) => key + 1)}
+          onOpenBoard={(runId) => {
+            setWorkerDrawer(null);
+            onOpenLegacyRun?.(runId);
+          }}
         />
       ) : null}
       {changesOpen && selectedSession && !selectedArchived ? (

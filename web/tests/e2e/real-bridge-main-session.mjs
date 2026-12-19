@@ -34,6 +34,40 @@ if "--version" in sys.argv[1:]:
 if sys.argv[1:3] == ["auth", "status"]:
     print(json.dumps({"loggedIn": True}))
     sys.exit(0)
+if "-p" in sys.argv[1:] and "--input-format" not in sys.argv[1:]:
+    import urllib.request
+    worker_args = sys.argv[1:]
+    prompt = worker_args[worker_args.index("-p") + 1] if worker_args.index("-p") + 1 < len(worker_args) else ""
+    base = os.environ.get("AGENT_OFFICE_BRIDGE_URL", "")
+    dispatch_id = os.environ.get("AGENT_OFFICE_ORCH_DISPATCH", "")
+    orch_token = os.environ.get("AGENT_OFFICE_ORCH_TOKEN", "")
+    def worker_post(path, payload, timeout=10):
+        req = urllib.request.Request(base + path,
+            data=json.dumps(payload).encode("utf-8"), method="POST",
+            headers={"Content-Type": "application/json",
+                     "X-Orchestration-Token": orch_token})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            return {"error": str(exc)}
+    print("Worker 开始处理任务", flush=True)
+    worker_post("/orchestration/dispatches/%s/tool" % dispatch_id,
+                {"tool": "Read", "args": {"path": "README.md"}, "result": "读取说明"})
+    answer = "直接完成"
+    if "WORKER_ASK" in prompt:
+        print("Worker 提问：要使用蓝色主题吗？", flush=True)
+        reply = worker_post("/orchestration/dispatches/%s/ask" % dispatch_id,
+                            {"question": "要使用蓝色主题吗？",
+                             "options": ["蓝色", "红色"], "waitSeconds": 30}, timeout=40)
+        answer = str(reply.get("answer") or "蓝色")
+    with open(os.path.join(os.getcwd(), "worker-result.txt"), "w", encoding="utf-8") as fh:
+        fh.write("answer=" + answer)
+    worker_post("/orchestration/dispatches/%s/tool" % dispatch_id,
+                {"tool": "Write", "args": {"path": "worker-result.txt"},
+                 "result": "已写入 worker-result.txt"})
+    print("Worker 完成：answer=" + answer, flush=True)
+    sys.exit(0)
 
 resume_id = ""
 args = sys.argv[1:]
@@ -416,6 +450,75 @@ async function main() {
     await page.getByTestId('changes-close').click();
     await changesModal.waitFor({ state: 'hidden', timeout: 5000 });
 
+    globalThis.console.log('主会话直接派 Worker：派工 → 日志 → 提问回答 → 验收合入');
+    await page.getByTestId('main-session-dispatch-open').click();
+    const dispatchPanel = page.getByTestId('worker-dispatch-panel');
+    await dispatchPanel.waitFor({ state: 'visible', timeout: 10_000 });
+    const claudeAgent = dispatchPanel.getByTestId('worker-dispatch-agent-claude');
+    await claudeAgent.waitFor({ state: 'visible', timeout: 15_000 });
+    await claudeAgent.click();
+    await dispatchPanel.getByTestId('worker-dispatch-title').fill('Worker 写结果文件');
+    await dispatchPanel
+      .getByTestId('worker-dispatch-spec')
+      .fill('WORKER_ASK 请先询问主题，再在当前 worktree 写入 worker-result.txt');
+    await page.screenshot({
+      path: path.join(artifactsDir, 'main-session-worker-dispatch-1440.png')
+    });
+    await dispatchPanel.getByTestId('worker-dispatch-submit').click();
+    const workerDrawer = page.getByTestId('worker-detail-drawer');
+    await workerDrawer.waitFor({ state: 'visible', timeout: 20_000 });
+    const gateCard = workerDrawer
+      .locator('[data-testid^="worker-gate-"]')
+      .filter({ has: page.locator('[data-testid^="worker-gate-submit-"]') })
+      .first();
+    await gateCard.waitFor({ state: 'visible', timeout: 30_000 });
+    const gateTestId = (await gateCard.getAttribute('data-testid')) || '';
+    const gateId = gateTestId.replace('worker-gate-', '');
+    assert.ok(gateId, 'Worker 提问 gate id 缺失');
+    await workerDrawer.getByTestId(`worker-gate-answer-${gateId}`).fill('蓝色');
+    await workerDrawer.getByTestId(`worker-gate-submit-${gateId}`).click();
+    await workerDrawer
+      .getByTestId('worker-gate-success')
+      .waitFor({ state: 'visible', timeout: 15_000 });
+    await waitForText(workerDrawer.getByTestId('worker-detail-status'), '已完成', 30_000);
+    const acceptPanel = workerDrawer.getByTestId('worker-accept-panel');
+    await acceptPanel.waitFor({ state: 'visible', timeout: 15_000 });
+    const workerLogList = workerDrawer.getByTestId('worker-log-list');
+    await waitForText(workerLogList, 'Worker 提问', 15_000);
+    await workerDrawer.getByTestId('worker-log-search').fill('Worker 完成');
+    await waitForText(workerLogList, 'Worker 完成', 10_000);
+    await workerDrawer.getByTestId('worker-log-search').fill('');
+    await page.screenshot({
+      path: path.join(artifactsDir, 'main-session-worker-detail-1440.png')
+    });
+    await workerDrawer.getByTestId('worker-accept-submit').click();
+    const acceptResult = workerDrawer.getByTestId('worker-accept-result');
+    await acceptResult.waitFor({ state: 'visible', timeout: 30_000 });
+    const acceptResultText = (await acceptResult.innerText()).trim();
+    assert.ok(acceptResultText.includes('已合入'), `验收未合入：${acceptResultText}`);
+    const mergedFile = path.join(repoDir, 'worker-result.txt');
+    const mergeDeadline = Date.now() + 10_000;
+    while (!fs.existsSync(mergedFile) && Date.now() < mergeDeadline) {
+      await new Promise((resolve) => globalThis.setTimeout(resolve, 200));
+    }
+    assert.ok(fs.existsSync(mergedFile), 'worker-result.txt 未合入主仓库');
+    assert.ok(
+      fs.readFileSync(mergedFile, 'utf8').includes('answer=蓝色'),
+      'Worker 回答未写入结果文件'
+    );
+    await page.screenshot({
+      path: path.join(artifactsDir, 'main-session-worker-accepted-1440.png')
+    });
+    await workerDrawer.getByTestId('worker-detail-close').click();
+    await workerDrawer.waitFor({ state: 'hidden', timeout: 5000 });
+    const workerBar = page.getByTestId('main-session-worker-bar');
+    await workerBar.waitFor({ state: 'visible', timeout: 10_000 });
+    const workerBarText = (await workerBar.innerText()).replace(/\s+/g, ' ');
+    assert.ok(
+      workerBarText.includes('Worker 写结果文件'),
+      `Worker 条缺少标题：${workerBarText.slice(0, 200)}`
+    );
+
     globalThis.console.log('390px 布局无横向溢出');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(500);
@@ -443,6 +546,25 @@ async function main() {
     await page.screenshot({ path: path.join(artifactsDir, 'main-session-work-panel-390.png') });
     await page.getByTestId('main-session-work-close').click();
     await narrowWorkPanel.waitFor({ state: 'hidden', timeout: 5000 });
+    const narrowWorkerCard = page.locator('[data-testid^="worker-card-disp-"]').first();
+    await narrowWorkerCard.waitFor({ state: 'visible', timeout: 10_000 });
+    await narrowWorkerCard.click();
+    const narrowWorkerDrawer = page.getByTestId('worker-detail-drawer');
+    await narrowWorkerDrawer.waitFor({ state: 'visible', timeout: 10_000 });
+    await page.waitForTimeout(250);
+    const narrowWorkerLayout = await page.evaluate(() => ({
+      innerWidth: globalThis.window.innerWidth,
+      scrollWidth: globalThis.document.documentElement.scrollWidth
+    }));
+    assert.ok(
+      narrowWorkerLayout.scrollWidth <= narrowWorkerLayout.innerWidth + 1,
+      `390px Worker 抽屉横向溢出：${JSON.stringify(narrowWorkerLayout)}`
+    );
+    await page.screenshot({
+      path: path.join(artifactsDir, 'main-session-worker-detail-390.png')
+    });
+    await narrowWorkerDrawer.getByTestId('worker-detail-close').click();
+    await narrowWorkerDrawer.waitFor({ state: 'hidden', timeout: 5000 });
     await page.setViewportSize({ width: 1440, height: 1000 });
 
     globalThis.console.log('停止会话：二次确认后状态变为已停止');

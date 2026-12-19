@@ -6,6 +6,8 @@ import type {
   AgentSessionAgentsResponse,
   AgentSessionDiff,
   AgentSessionSummary,
+  AgentSessionWorkerDetailResponse,
+  AgentSessionWorkerSummary,
   Workspace
 } from '../../api/types';
 import { MainSessionView } from './MainSessionView';
@@ -27,7 +29,12 @@ const apiMocks = vi.hoisted(() => ({
   getAgentSessionWork: vi.fn(),
   listPermissionRules: vi.fn(),
   revokePermissionRule: vi.fn(),
-  getAgentSessionAudit: vi.fn()
+  getAgentSessionAudit: vi.fn(),
+  listAgentSessionWorkers: vi.fn(),
+  dispatchAgentSessionWorker: vi.fn(),
+  getAgentSessionWorker: vi.fn(),
+  getAgentSessionWorkerEvents: vi.fn(),
+  releaseOrchestrationWorker: vi.fn()
 }));
 
 vi.mock('../../api/client', () => ({
@@ -95,6 +102,82 @@ function deferred<T>() {
     reject = rej;
   });
   return { promise, resolve, reject };
+}
+
+function makeWorkerSummary(
+  overrides: Partial<AgentSessionWorkerSummary> = {}
+): AgentSessionWorkerSummary {
+  return {
+    dispatchId: 'disp-w',
+    runId: 'run-w',
+    runObjective: '主会话 Worker 任务',
+    taskId: 'task-w',
+    title: '写结果文件',
+    specPreview: 'WORKER_ASK 请写入文件',
+    agentName: 'Claude Code',
+    status: 'running',
+    taskStatus: 'dispatched',
+    attempt: 1,
+    createdAt: '2026-12-19T08:00:00.000Z',
+    startedAt: '2026-12-19T08:00:01.000Z',
+    elapsedMs: 12000,
+    liveness: { state: 'live', proof: 'pid_alive' },
+    waitingOnHuman: false,
+    gateOpen: false,
+    openGateCount: 0,
+    gates: [],
+    toolCount: 1,
+    toolCalls: [{ id: 'call-1', tool: 'Read', args: { path: 'README.md' }, result: 'ok' }],
+    outputTail: 'Worker 开始处理任务',
+    diffStat: '1 file changed',
+    changedFiles: ['worker-result.txt'],
+    tests: '',
+    error: '',
+    failedStage: '',
+    codeRunId: 'cr-w',
+    retryOf: '',
+    circuitBroken: false,
+    released: false,
+    releaseState: '',
+    reviewReady: false,
+    permissionMode: 'auto-edits',
+    model: '',
+    effort: '',
+    baseBranch: '',
+    ...overrides
+  };
+}
+
+function makeWorkerDetailResponse(
+  worker: AgentSessionWorkerSummary
+): AgentSessionWorkerDetailResponse {
+  return {
+    ok: true,
+    dispatchId: worker.dispatchId,
+    runId: worker.runId,
+    taskId: worker.taskId,
+    events: [{ kind: 'text', text: 'Worker 开始处理任务' }],
+    cursor: 1,
+    nextCursor: null,
+    total: 1,
+    liveness: { state: 'live', proof: 'pid_alive' },
+    observation: { waitingOnHuman: worker.openGateCount > 0 },
+    worker,
+    detail: {
+      dispatch: {
+        id: worker.dispatchId,
+        branch: 'ao/worker',
+        diff: 'diff --git a/worker-result.txt b/worker-result.txt'
+      },
+      codeRun: { id: 'cr-w', branch: 'ao/worker' },
+      outputTail: 'Worker 开始处理任务',
+      resource: {},
+      helpers: [],
+      liveness: { state: 'live', proof: 'pid_alive' },
+      observation: { waitingOnHuman: worker.openGateCount > 0 },
+      files: worker.changedFiles
+    }
+  };
 }
 
 function createMemoryStorage(): Storage {
@@ -223,6 +306,14 @@ beforeEach(() => {
     entries: [],
     nextCursor: '',
     chain: { ok: true, count: 0, brokenAt: 0 }
+  });
+  apiMocks.listAgentSessionWorkers.mockResolvedValue({
+    ok: true,
+    sessionId: 'sess-1',
+    runs: [],
+    workers: [],
+    gates: [],
+    summary: { total: 0, active: 0, waiting: 0, review: 0, failed: 0, done: 0 }
   });
 });
 
@@ -1300,5 +1391,138 @@ describe('MainSessionView', () => {
       expect(screen.getAllByTestId('permission-audit-entry-aud-1').length).toBeGreaterThan(0)
     );
     expect(audit).toHaveTextContent('Bash');
+  });
+
+  it('主会话「派 Worker」打开派工面板，成功后刷新 Worker 条并打开详情抽屉', async () => {
+    apiMocks.listAgentSessionAgents.mockResolvedValue({
+      ok: true,
+      agents: [
+        {
+          ...baseAgents[0],
+          state: 'ready',
+          command: '/usr/local/bin/claude -p "$AGENT_OFFICE_PROMPT"'
+        },
+        { ...baseAgents[1], state: 'not_installed', command: '' }
+      ],
+      defaultAgentKind: 'claude'
+    });
+    apiMocks.dispatchAgentSessionWorker.mockResolvedValue({
+      ok: true,
+      sessionId: 'sess-1',
+      run: { id: 'run-w', objective: '写结果文件', status: 'ready', mainSessionId: 'sess-1' },
+      task: { id: 'task-w', title: '写结果文件', status: 'dispatched' },
+      dispatch: { id: 'disp-w', status: 'running' },
+      codeRun: {}
+    });
+    const worker = makeWorkerSummary();
+    apiMocks.listAgentSessionWorkers.mockResolvedValue({
+      ok: true,
+      sessionId: 'sess-1',
+      runs: [
+        {
+          id: 'run-w',
+          objective: '写结果文件',
+          status: 'ready',
+          taskCount: 1,
+          workers: 1,
+          updatedAt: '2026-12-19T08:00:00.000Z',
+          createdAt: '2026-12-19T08:00:00.000Z'
+        }
+      ],
+      workers: [worker],
+      gates: [],
+      summary: { total: 1, active: 1, waiting: 0, review: 0, failed: 0, done: 0 }
+    });
+    apiMocks.getAgentSessionWorker.mockResolvedValue(makeWorkerDetailResponse(worker));
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    fireEvent.click(screen.getByTestId('main-session-dispatch-open'));
+    const panel = await screen.findByTestId('worker-dispatch-panel');
+    const agentButton = await within(panel).findByTestId('worker-dispatch-agent-claude');
+    await waitFor(() => expect(agentButton).toBeEnabled());
+    fireEvent.click(agentButton);
+    fireEvent.change(within(panel).getByTestId('worker-dispatch-title'), {
+      target: { value: '写结果文件' }
+    });
+    fireEvent.change(within(panel).getByTestId('worker-dispatch-spec'), {
+      target: { value: '请写 worker-result.txt' }
+    });
+    fireEvent.click(within(panel).getByTestId('worker-dispatch-submit'));
+    await waitFor(() =>
+      expect(apiMocks.dispatchAgentSessionWorker).toHaveBeenCalledWith(
+        'sess-1',
+        expect.objectContaining({
+          title: '写结果文件',
+          spec: '请写 worker-result.txt',
+          agentKind: 'claude'
+        })
+      )
+    );
+    expect(await screen.findByTestId('worker-detail-drawer')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(apiMocks.listAgentSessionWorkers.mock.calls.length).toBeGreaterThanOrEqual(2)
+    );
+    await waitFor(() =>
+      expect(apiMocks.getAgentSessionWorker).toHaveBeenCalledWith(
+        'sess-1',
+        'disp-w',
+        expect.anything()
+      )
+    );
+  });
+
+  it('Worker 条展示等待你的 Worker，点击卡片打开详情抽屉与提问', async () => {
+    const waiting = makeWorkerSummary({
+      dispatchId: 'disp-wait',
+      taskId: 'task-wait',
+      title: '等待回答的任务',
+      openGateCount: 1,
+      gateOpen: true,
+      waitingOnHuman: true,
+      gates: [
+        {
+          id: 'gate-1',
+          kind: 'question',
+          question: '要使用蓝色主题吗？',
+          options: ['蓝色', '红色'],
+          status: 'open',
+          taskId: 'task-wait',
+          dispatchId: 'disp-wait'
+        }
+      ]
+    });
+    apiMocks.listAgentSessionWorkers.mockResolvedValue({
+      ok: true,
+      sessionId: 'sess-1',
+      runs: [
+        {
+          id: 'run-w',
+          objective: '主会话 Worker 任务',
+          status: 'running',
+          taskCount: 1,
+          workers: 1,
+          updatedAt: '2026-12-19T08:00:00.000Z',
+          createdAt: '2026-12-19T08:00:00.000Z'
+        }
+      ],
+      workers: [waiting],
+      gates: waiting.gates,
+      summary: { total: 1, active: 1, waiting: 1, review: 0, failed: 0, done: 0 }
+    });
+    apiMocks.getAgentSessionWorker.mockResolvedValue(makeWorkerDetailResponse(waiting));
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    const card = await screen.findByTestId('worker-card-disp-wait');
+    expect(card).toHaveTextContent('等待回答的任务');
+    fireEvent.click(card);
+    expect(await screen.findByTestId('worker-detail-drawer')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(apiMocks.getAgentSessionWorker).toHaveBeenCalledWith(
+        'sess-1',
+        'disp-wait',
+        expect.anything()
+      )
+    );
+    expect(await screen.findByTestId('worker-gate-gate-1')).toHaveTextContent('要使用蓝色主题吗？');
   });
 });

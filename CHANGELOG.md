@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.89.0] - 2026-12-19
+
+### Main session works (Wave B): dispatch Workers directly and manage them inline
+
+- **对照 GitHub 对标（`docs/research/GITHUB_BENCHMARK_WORKERS.md`）**：调研 Vibe Kanban、Emdash、parallel-code、Supacode、Orca 的真实结构与源码（`next-attention-task.ts`、`AttentionTray.tsx`、`DelegationPanel.tsx` 等），蒸馏出任务隔离、Needs You 置顶、就地日志/提问/验收、追问与失败下一步等能力，并加入主会话即指挥台与双入口兜底。
+- **直接派 Worker**：主会话头部新增「派 Worker」；`WorkerDispatchPanel` 选择就绪的本机 Agent（Claude Code/Codex，显示就绪徽标，未就绪不可选）、填写任务标题/说明、权限模式、可选模型/Base 分支；一次提交调用 `POST /agent-sessions/<id>/workers` 创建绑定 `mainSessionId` 的 board Run + Task + Dispatch，并在独立 worktree 中启动（复用 bridge 现有校验、启动与失败记录逻辑）。
+- **主会话 Worker 条**：`MainSessionWorkerBar` 轮询 `GET /agent-sessions/<id>/workers`（可见时 3s，页面隐藏暂停），按「等待你 → 待验收 → 失败 → 运行中/待派发 → 已完成 → 其他」排序；卡片显示状态徽标、Agent、标题、最近工具/输出、Gate 问题预览、改动统计与耗时，提供「回答」「验收」快捷入口；摘要芯片展示待处理/运行中/待验收/失败/完成数量。
+- **Worker 详情抽屉**：`WorkerDetailDrawer` 宽屏右侧抽屉/窄屏覆盖层，整合：游标分页日志（自动补齐历史最多 10 页、活跃 Worker 增量轮询、搜索、复制、工具块展开与截断提示）、Needs You Gate 回答（选项回填/输入/提交/错误与成功提示）、验收并合入（`acceptTask`，成功显示短哈希，冲突/脏工作区/分支不一致给出中文下一步）、追问/打断（运行中 `interrupt`、空闲 `immediate`）、停止/重试（已验收任务隐藏重试）/释放（证明退出后二次确认）、改动文件/diff/tests/outputTail 与元信息，并可跳转旧任务板。
+- **后端 Worker API（`session_workers.py`）**：`GET /agent-sessions/<id>/workers`（绑定 Run/Task/Dispatch/Gate 聚合、摘要、脱敏与事件裁剪）、`GET /agent-sessions/<id>/workers/<dispatchId>`（完整明细、codeRun、diff 文件、outputTail ≤ 8000）、`GET /agent-sessions/<id>/workers/<dispatchId>/events?cursor=&limit=`（worker-read 语义游标分页与 liveness/observation）、`POST /agent-sessions/<id>/workers`（中文校验：标题/说明长度、Agent 可用与登录态、Provider 就绪、权限模式、归档会话与缺工作区拦截；启动失败/并发上限/冲突映射中文错误）；`/agent-sessions/agents` 增加 `command` 字段供派工选择；`bridge.py` 仅注入回调（21540 ≤ 21564）。
+- **前端 API**：`web/src/api/types.ts` 增加 Worker 汇总/Gate/事件/详情/派工类型；`client.ts` 增加 `listAgentSessionWorkers`、`dispatchAgentSessionWorker`、`getAgentSessionWorker`、`getAgentSessionWorkerEvents`、`releaseOrchestrationWorker`。
+- **测试**：后端 `tests/test_session_workers.py` 13 项（排序与摘要、游标分页与事件裁剪、详情文件/outputTail、越权/不存在 404、派工校验、归档/缺工作区、登录态要求、并发与启动失败映射、路由 helper/503）；前端新增 6 个测试文件（workerUtils 11、MainSessionWorkerBar 9、workerDetailUtils 12、WorkerDetailDrawer 18、workerDispatchUtils 11、WorkerDispatchPanel 10），`MainSessionView.test.tsx` 扩到 27 项；真实 bridge 主会话 E2E 扩展「派 Worker → 日志 → Gate 回答 → 验收合入 → 主仓库文件校验 → 390px 抽屉无溢出」。
+- **Verification (1.89.0)**: `bash scripts/check-web.sh` green (typecheck, 97 test files / 1024 Vitest tests, lint, format:check, build, mock E2E + 11 real-bridge E2E suites; main-session E2E extended with direct worker dispatch → live log → gate answer → accept & merge → repo file check → 390px drawer overflow); `python3 -m unittest discover -s tests` 885 OK (1 skipped, 590.7s; 13 new tests); `ROUNDS=3 bash scripts/release-gate.sh` PASS 3/3 (885 tests and 45/45 browser pages each round; S8 health version=1.89.0; 578.8s / 577.8s / 582.1s python rounds); installed copy synced/restarted at 1.89.0 with read-only walkthrough (setup modal Claude ready 2.1.353 / Codex needs login 0.179.0 with copyable command, retention stateBytes=15645314 keepRuns=80, 1440/1024/390 no overflow, 0 console errors, state hashes unchanged). Details in `docs/ACCEPTANCE.md` / `docs/GLOBAL_CHECK.md`.
 ## [1.88.0] - 2026-12-19
 
 ### Daily usability (Wave A): agent readiness, provider draft test, scoped permissions & audit trail
