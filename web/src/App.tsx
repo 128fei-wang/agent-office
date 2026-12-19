@@ -169,7 +169,6 @@ export default function App() {
   const providers = useWorkspaceStore((s) => s.providers);
   const hosts = useWorkspaceStore((s) => s.hosts);
   const loadingRuns = useWorkspaceStore((s) => s.loadingRuns);
-  const metaLoaded = useWorkspaceStore((s) => s.metaLoaded);
   const loadingTranscript = useWorkspaceStore((s) => s.loadingTranscript);
   const error = useWorkspaceStore((s) => s.error);
   const sending = useWorkspaceStore((s) => s.sending);
