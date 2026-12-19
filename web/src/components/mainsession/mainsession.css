@@ -1956,3 +1956,49 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* v1.88: permission risk and scope controls */
+.ao-main-session-permission__meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ao-space-2);
+  margin-bottom: var(--ao-space-2);
+}
+.ao-main-session-permission__meta code {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--ao-muted);
+  font-family: var(--ao-font-mono);
+  font-size: var(--ao-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ao-main-session-permission__risk {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px var(--ao-space-2);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-surface-muted);
+  color: var(--ao-text-2);
+  font-size: var(--ao-text-xs);
+  font-weight: 600;
+}
+.ao-main-session-permission__risk[data-risk='medium'] {
+  background: var(--ao-warning-soft);
+  color: var(--ao-warning);
+}
+.ao-main-session-permission__risk[data-risk='high'] {
+  background: var(--ao-danger-soft);
+  color: var(--ao-danger);
+}
+.ao-main-session-permission__scope {
+  height: 32px;
+  padding: 0 var(--ao-space-2);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  color: var(--ao-text);
+  font: inherit;
+  font-size: var(--ao-text-sm);
+}

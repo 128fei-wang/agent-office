@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.88.0] - 2026-12-19
+
+### Daily usability (Wave A): agent readiness, provider draft test, scoped permissions & audit trail
+
+- **Agent 就绪状态（对标 GitHub Benchmark B / Orca onboarding）**：`local_agents.readiness()` 返回 `state`（`ready`/`not_installed`/`needs_login`/`version_unusable`/`permission_denied`/`unknown`）+ 中文原因 + `login` 命令信息（Claude `claude auth login`、Codex `codex login`）+ `install` 命令信息（官方安装命令与来源链接，只展示/复制，不自动执行）；探测结果 15s 缓存，`GET /agent-sessions/agents?refresh=1` 强制刷新；已配置 Provider key 的 Agent 直接视为 ready。设置面板显示就绪徽标、安装/登录命令与一键复制，运行中禁用重复复制。
+- **Provider 草稿测试与 Base URL 变更确认**：`POST /providers/<id>/test` 支持草稿字段 `{apiKey?, baseUrl?, model?, clearKey?, useEnvironment?, confirmBaseUrlChange?}`（`provider_setup.py`），用未保存输入做一次最小模型调用，返回 `{ok, provider, model, text, tokensIn, tokensOut, durationMs, draft: true, saved: false}`，**不写入** `providers.json`/`owner-spec.json`/会话记录；草稿切换 Base URL host 时返回 409 `base_url_change_confirmation_required`（消息只含 host，不含 query/key），用户确认后带 `confirmBaseUrlChange: true` 重试；设置面板新增「测试当前输入（未保存）」、草稿提示与确认条。Provider 密钥不再写入 owner spec 文件，仅在 `_spawn_owner` 时注入子进程环境变量。
+- **权限作用域 + 风险分类**：`agent_permissions.py` 对每次审批请求做确定性分类 `{toolKey, resourceKey, resourceLabel, risk, allowedScopes}`：low（只读工具）可 `once/session/project/user`；medium（Edit/Write 等）不可 `user`；high（工作区外/敏感文件 `.env`/`providers.json`/`*.pem`/`*.key`、危险 Bash 如 `rm -rf`/`sudo`/`curl|bash`/`git push --force`）仅 `once`。`POST /agent-sessions/<id>/permissions/<requestId>` 新增 `scope`（`once/session/project/user`）；后端校验 scope 必须在 `allowedScopes` 内（否则 400 `scope_not_allowed`），非法 scope 400 `bad_scope`；`allow_always` 为 allowedScopes 中作用域创建持久规则（high/越权时回退 `once` 或旧行为）。
+- **持久规则与审计链**：规则存储 `<state>/agent-permissions.json`（0600、`fcntl` 文件锁 + 线程锁、原子写入），支持按 session / project(workspace) / user 匹配，去重并记录撤销；哈希链审计（`prevHash`/`hash`）记录 `requested`、`resolved`（`decision=auto_allow`/用户决策）、`rule_created`、`rule_revoked`，`GET /agent-sessions/<id>/audit?limit=&cursor=` 按 seq 倒序分页并返回 `chain/chainValid/brokenAt`；新 API：`GET /agent-sessions/permissions/rules?sessionId=&workspaceId=`、`POST /agent-sessions/permissions/rules/<ruleId>/revoke`。
+- **前端权限体验**：`SessionThread` 审批卡显示中文风险徽标与资源摘要，可持久化时显示作用域下拉（本会话/本项目/全局），高风险仅允许一次并禁用「始终允许」；`MainSessionView` 头部新增「权限」「审计」入口；`PermissionPolicyModal`（按作用域分组规则、撤销、刷新/重试/空态）与 `PermissionAuditPanel`（事件筛选、风险/作用域标签、游标加载更多、链校验状态与损坏提示）由工作台 Run `run-14ca35c09b51` 的 Codex Worker 产出，主线程审查修复 `safeNextCursor` 分页判断并接入。
+- **对标文档**：`docs/ORCA_PARITY_CHECKLIST.md` 12 条 Orca 用户旅程基线（v1.87）落盘，本版更新 2/3/5/6 项状态。
+- **Verification (1.88.0)**: `bash scripts/check-web.sh` green (typecheck, 91 test files / 950 Vitest tests, lint, format:check, build, mock E2E + 11 real-bridge E2E suites; main-session E2E extended with readiness badges/login copy, risk + project-scoped allow, rule revoke, audit chain); `python3 -m unittest discover -s tests` 872 OK (1 skipped, 569.2s; 15 new tests); `ROUNDS=3 bash scripts/release-gate.sh` and deployed walkthrough evidence recorded in `docs/ACCEPTANCE.md` / `docs/GLOBAL_CHECK.md`.
+
 ## [1.87.0] - 2026-12-19
 
 ### Main session P1: session center, work & activity drawer, cursor fix, notifications

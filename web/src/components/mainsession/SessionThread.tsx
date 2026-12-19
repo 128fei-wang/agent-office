@@ -32,13 +32,17 @@ export interface SessionThreadProps {
   error: string;
   localPermissionDecisions: Record<string, string>;
   onRetry: () => void;
-  onRespondPermission: (requestId: string, decision: PermissionDecision) => Promise<void>;
+  onRespondPermission: (
+    requestId: string,
+    decision: PermissionDecision,
+    scope?: string
+  ) => Promise<void>;
 }
 
 interface PermissionCardProps {
   entry: PermissionEntry;
   localDecision?: string;
-  onRespond: (requestId: string, decision: PermissionDecision) => Promise<void>;
+  onRespond: (requestId: string, decision: PermissionDecision, scope?: string) => Promise<void>;
 }
 
 interface ToolResultBlockProps {
@@ -89,6 +93,18 @@ function PermissionCard({ entry, localDecision, onRespond }: PermissionCardProps
   const [busyDecision, setBusyDecision] = useState<PermissionDecision | null>(null);
   const [lastDecision, setLastDecision] = useState<PermissionDecision | null>(null);
   const [localError, setLocalError] = useState('');
+  const rawScopes = Array.isArray(entry.request.allowedScopes)
+    ? (entry.request.allowedScopes as unknown[]).map((item) => scalarText(item)).filter(Boolean)
+    : null;
+  const persistentScopes = rawScopes
+    ? rawScopes.filter((scope) => scope === 'session' || scope === 'project' || scope === 'user')
+    : null;
+  const initialScope = rawScopes
+    ? rawScopes.includes('session')
+      ? 'session'
+      : rawScopes.find((scope) => scope !== 'once') || 'once'
+    : '';
+  const [scope, setScope] = useState(initialScope);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -102,6 +118,15 @@ function PermissionCard({ entry, localDecision, onRespond }: PermissionCardProps
   const toolName = normalizeText(entry.request.toolName ?? entry.request.name) || '工具操作';
 
   if (resolvedDecision) {
+    const resolvedScope = scalarText(entry.resolved?.event?.scope);
+    const scopeNote =
+      resolvedScope === 'session'
+        ? '（本会话）'
+        : resolvedScope === 'project'
+          ? '（本项目）'
+          : resolvedScope === 'user'
+            ? '（全局）'
+            : '';
     return (
       <div
         className="ao-main-session-permission-resolved"
@@ -111,6 +136,7 @@ function PermissionCard({ entry, localDecision, onRespond }: PermissionCardProps
       >
         <span className="ao-main-session-decision-badge">
           {formatPermissionDecision(resolvedDecision)}
+          {scopeNote}
         </span>
         <span>{toolName} 的审批已处理</span>
       </div>
@@ -121,6 +147,11 @@ function PermissionCard({ entry, localDecision, onRespond }: PermissionCardProps
     sanitizeEventMessage(entry.request.description) || 'Agent 请求执行以下操作，请确认是否允许。';
   const inputSummary = formatToolInputSummary(toolName, entry.request.input);
   const inputJson = formatJsonValue(entry.request.input ?? {});
+  const risk = scalarText(entry.request.risk);
+  const riskLabel =
+    risk === 'high' ? '高风险' : risk === 'medium' ? '中风险' : risk === 'low' ? '低风险' : '';
+  const resourceLabel = scalarText(entry.request.resourceLabel);
+  const canPersist = !rawScopes || (persistentScopes !== null && persistentScopes.length > 0);
 
   async function submit(decision: PermissionDecision): Promise<void> {
     if (inFlightRef.current) return;
@@ -128,8 +159,10 @@ function PermissionCard({ entry, localDecision, onRespond }: PermissionCardProps
     setBusyDecision(decision);
     setLastDecision(decision);
     setLocalError('');
+    const chosenScope =
+      decision === 'allow_always' && rawScopes && scope && scope !== 'once' ? scope : undefined;
     try {
-      await onRespond(requestId, decision);
+      await onRespond(requestId, decision, chosenScope);
     } catch (err: unknown) {
       if (mountedRef.current) {
         setLocalError(formatActionError(err, '审批提交失败，请重试'));
@@ -157,6 +190,20 @@ function PermissionCard({ entry, localDecision, onRespond }: PermissionCardProps
         </div>
         <span className="ao-main-session-permission__status">等待审批</span>
       </div>
+      {riskLabel || resourceLabel ? (
+        <div className="ao-main-session-permission__meta">
+          {riskLabel ? (
+            <span
+              className="ao-main-session-permission__risk"
+              data-risk={risk}
+              data-testid={`permission-risk-${requestId}`}
+            >
+              {riskLabel}
+            </span>
+          ) : null}
+          {resourceLabel ? <code title={resourceLabel}>{resourceLabel}</code> : null}
+        </div>
+      ) : null}
       <p className="ao-main-session-permission__description">{description}</p>
       {inputSummary ? (
         <code className="ao-main-session-permission__summary">{inputSummary}</code>
@@ -196,15 +243,32 @@ function PermissionCard({ entry, localDecision, onRespond }: PermissionCardProps
         >
           {busyDecision === 'allow' ? '提交中…' : '允许'}
         </button>
+        {persistentScopes && persistentScopes.length > 0 ? (
+          <select
+            className="ao-main-session-permission__scope"
+            aria-label="始终允许范围"
+            disabled={anyBusy}
+            data-testid={`permission-scope-${requestId}`}
+            value={scope}
+            onChange={(event) => setScope(event.target.value)}
+          >
+            {persistentScopes.map((item) => (
+              <option key={item} value={item}>
+                {item === 'session' ? '本会话' : item === 'project' ? '本项目' : '全局'}
+              </option>
+            ))}
+          </select>
+        ) : null}
         <button
           type="button"
           className="ao-main-session-button"
-          disabled={anyBusy}
+          disabled={anyBusy || !canPersist}
           aria-busy={busyDecision === 'allow_always' || undefined}
+          title={canPersist ? undefined : '高风险操作只能允许一次'}
           data-testid={`permission-allow-always-${requestId}`}
           onClick={() => void submit('allow_always')}
         >
-          {busyDecision === 'allow_always' ? '提交中…' : '始终允许'}
+          {busyDecision === 'allow_always' ? '提交中…' : canPersist ? '始终允许' : '仅允许一次'}
         </button>
         <button
           type="button"

@@ -57,3 +57,11 @@
 - **通知**：`App.tsx` 使用 `collectAllLocalNotificationCandidates({ transcript, mainSessions, sessionEvents, maxCandidates: 5 })`，主会话通知点击跳转 `/?view=main&session=<id>`。
 - **Onboarding**：工作区/Agent/第一句话前置，标题/模型/推理强度/权限折叠到「更多设置」；创建中显示启动阶段提示。
 - 验证与门禁见 `docs/ACCEPTANCE.md`、`docs/GLOBAL_CHECK.md`。
+
+## v1.88 更新（2026-12-19）
+
+- **Agent 就绪与引导**：设置面板展示 `ready/not_installed/needs_login/version_unusable/permission_denied/unknown` 徽标与中文原因；未安装/未登录时展示安装/登录命令与复制按钮（不自动执行）；刷新可重新探测。
+- **Provider 草稿测试**：未保存的 API Key/Base URL/模型可直接「测试当前输入（未保存）」，不写配置；切换 Base URL host 需要二次确认；保存仍走原配置流程。
+- **权限作用域与风险**：审批卡显示「低/中/高风险」与资源摘要；低风险可选本会话/本项目/全局，中风险可选本会话/本项目，高风险仅允许一次；「始终允许」按所选作用域写入持久规则。
+- **权限管理与审计**：主会话头部「权限」打开自动放行规则（按作用域分组、撤销、重试/空态），「审计」打开哈希链审计面板（筛选、分页加载更多、链校验与损坏提示）。
+- 验证与门禁见 `docs/ACCEPTANCE.md`、`docs/GLOBAL_CHECK.md`。

@@ -1,14 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentRuntimeInfo, ProviderInfo } from '../../api/types';
 import {
+  agentStatusTone,
   buildConfigurePayload,
+  buildProviderTestPayload,
+  extractBaseUrlChange,
   formatAgentStatus,
   formatProviderStatus,
   formatSetupError,
   formatTestResult,
+  getBaseUrlHostChange,
+  hasProviderDraft,
+  isBaseUrlChangeConfirmationError,
   listCodeProviders,
   listSetupAgents,
   maskKey,
+  needsBaseUrlConfirmation,
   pickProvider,
   providerStatusTone,
   sanitizeAgentPath,
@@ -27,7 +34,7 @@ function makeProvider(overrides: Record<string, unknown>): ProviderInfo {
 
 describe('Agent 设置纯函数', () => {
   it('始终整理出 Claude Code 与 Codex CLI 两张卡片，并保留中文可用状态', () => {
-    const agents: AgentRuntimeInfo[] = [
+    const agents = [
       {
         id: 'claude',
         name: 'Claude Code',
@@ -51,16 +58,126 @@ describe('Agent 设置纯函数', () => {
         found: true,
         available: true
       }
-    ];
+    ] as unknown as AgentRuntimeInfo[];
 
     const result = listSetupAgents(agents);
 
     expect(result.map((agent) => agent.id)).toEqual(['claude', 'codex']);
-    expect(formatAgentStatus(result[0])).toBe('可用');
+    expect(formatAgentStatus(result[0])).toBe('已就绪');
+    expect(agentStatusTone(result[0])).toBe('success');
     expect(result[0].path).toBe('~/.local/bin/claude');
     expect(result[0].path).not.toContain('alice');
-    expect(formatAgentStatus(result[1])).toBe('不可用');
+    expect(result[1].state).toBe('needs_login');
+    expect(formatAgentStatus(result[1])).toBe('需要登录');
+    expect(agentStatusTone(result[1])).toBe('accent');
     expect(result[1].reason).toContain('尚未登录');
+  });
+
+  it('区分六种就绪状态并读取登录/安装命令，不丢失中文原因', () => {
+    const cases: Array<{
+      state: string;
+      label: string;
+      found: boolean;
+      available: boolean;
+      reason: string;
+    }> = [
+      { state: 'ready', label: '已就绪', found: true, available: true, reason: '' },
+      { state: 'not_installed', label: '未安装', found: false, available: false, reason: '' },
+      {
+        state: 'needs_login',
+        label: '需要登录',
+        found: true,
+        available: false,
+        reason: ''
+      },
+      {
+        state: 'version_unusable',
+        label: '版本不可用',
+        found: true,
+        available: false,
+        reason: ''
+      },
+      {
+        state: 'permission_denied',
+        label: '权限不足',
+        found: true,
+        available: false,
+        reason: ''
+      },
+      {
+        state: 'unknown',
+        label: '未知',
+        found: true,
+        available: false,
+        reason: 'Probe output could not be parsed'
+      }
+    ];
+
+    for (const item of cases) {
+      const [, agent] = listSetupAgents([
+        {
+          id: 'codex',
+          name: 'Codex CLI',
+          state: item.state,
+          found: item.found,
+          available: item.available,
+          reason: item.reason,
+          login: {
+            supported: true,
+            commandLabel: '登录命令',
+            command: 'codex login --device-auth'
+          },
+          install: {
+            kind: 'homebrew',
+            command: 'brew install --cask codex',
+            sourceUrl: 'https://example.test/install'
+          }
+        }
+      ]);
+      expect(agent.state).toBe(item.state);
+      expect(formatAgentStatus(agent)).toBe(item.label);
+      expect(agent.reason).toMatch(/[\u4e00-\u9fff]/u);
+      expect(agent.loginCommand).toBe('codex login --device-auth');
+      expect(agent.installCommand).toBe('brew install --cask codex');
+    }
+
+    const [, unknown] = listSetupAgents([
+      {
+        id: 'codex',
+        name: 'Codex CLI',
+        state: 'unknown',
+        found: true,
+        available: false,
+        reason: 'Probe output could not be parsed'
+      }
+    ]);
+    expect(unknown.reason).toContain('无法确认');
+    expect(unknown.reason).not.toContain('Probe output');
+  });
+
+  it('缺少 state 时按旧字段回退为准确状态', () => {
+    const [permission, version] = listSetupAgents([
+      {
+        id: 'claude',
+        name: 'Claude Code',
+        found: true,
+        available: false,
+        reason: 'Permission denied (EACCES)'
+      },
+      {
+        id: 'codex',
+        name: 'Codex CLI',
+        found: true,
+        available: false,
+        reason: 'Version unsupported'
+      }
+    ]);
+    expect(permission.state).toBe('permission_denied');
+    expect(formatAgentStatus(permission)).toBe('权限不足');
+    expect(permission.reason).toContain('权限不足');
+    expect(version.state).toBe('version_unusable');
+    expect(formatAgentStatus(version)).toBe('版本不可用');
+    expect(version.reason).toContain('版本不可用');
   });
 
   it('缺失 Agent 字段时回退到未安装与中文安装引导', () => {
@@ -215,7 +332,118 @@ describe('Provider 展示纯函数', () => {
     expect(Object.prototype.hasOwnProperty.call(clearPayload, 'apiKey')).toBe(false);
   });
 
-  it('格式化连接测试结果并截断返回文本', () => {
+  it('识别已保存/已检测密钥的 Base URL host 变化，忽略同 host 与无密钥 Provider', () => {
+    const fileProvider = providers[0];
+    const envProvider = providers[1];
+    const optionalProvider = providers[3];
+
+    expect(getBaseUrlHostChange(fileProvider, 'https://proxy.example.test/v1')).toEqual({
+      oldHost: 'api.example.test',
+      newHost: 'proxy.example.test'
+    });
+    expect(needsBaseUrlConfirmation(fileProvider, 'https://api.example.test/v2')).toBe(false);
+    expect(needsBaseUrlConfirmation(fileProvider, '')).toBe(false);
+    expect(needsBaseUrlConfirmation(envProvider, 'https://proxy.example.test/v1')).toBe(true);
+    expect(getBaseUrlHostChange(envProvider, 'https://proxy.example.test:8443/v1')).toEqual({
+      oldHost: 'api.openai.com',
+      newHost: 'proxy.example.test:8443'
+    });
+    expect(needsBaseUrlConfirmation(optionalProvider, 'https://proxy.example.test/v1')).toBe(false);
+    expect(needsBaseUrlConfirmation(providers[2], 'https://proxy.example.test/v1')).toBe(false);
+    expect(needsBaseUrlConfirmation(fileProvider, 'not-a-url')).toBe(false);
+    expect(
+      needsBaseUrlConfirmation(
+        { baseUrl: 'https://api.example.test/v1', apiKey: 'raw-key' },
+        'https://proxy.example.test/v1'
+      )
+    ).toBe(true);
+  });
+
+  it('构造草稿测试 payload，携带输入与确认标记且不发送 clearKey', () => {
+    expect(
+      buildProviderTestPayload(
+        {
+          apiKey: '  draft-key  ',
+          baseUrl: ' https://proxy.example.test/v1 ',
+          model: ' draft-model ',
+          clearKey: true
+        },
+        true
+      )
+    ).toEqual({
+      apiKey: 'draft-key',
+      baseUrl: 'https://proxy.example.test/v1',
+      model: 'draft-model',
+      confirmBaseUrlChange: true
+    });
+    expect(buildProviderTestPayload({ apiKey: ' ', baseUrl: '', model: ' ' })).toEqual({});
+    expect(hasProviderDraft({ apiKey: 'draft' }, providers[0])).toBe(true);
+    expect(hasProviderDraft({ clearKey: true }, providers[0])).toBe(true);
+    expect(hasProviderDraft({ baseUrl: providers[0].baseUrl }, providers[0])).toBe(false);
+    expect(hasProviderDraft({ model: 'new-model' }, providers[0])).toBe(true);
+    expect(hasProviderDraft({ apiKey: '', baseUrl: '', model: '' }, providers[0])).toBe(false);
+  });
+
+  it('识别后端 Base URL 确认错误并提取旧/新主机', () => {
+    const confirmationError = {
+      status: 400,
+      code: 'base_url_change_confirmation_required',
+      message: 'api.openai.com -> proxy.example.test; resend with confirmBaseUrlChange=true'
+    };
+    expect(isBaseUrlChangeConfirmationError(confirmationError)).toBe(true);
+    expect(
+      isBaseUrlChangeConfirmationError({
+        code: 'invalid',
+        message: 'resend with confirmBaseUrlChange'
+      })
+    ).toBe(true);
+    expect(isBaseUrlChangeConfirmationError({ code: 'provider_call_failed' })).toBe(false);
+    expect(
+      extractBaseUrlChange(confirmationError, providers[1], 'https://api.openai.com/v1')
+    ).toEqual({
+      oldHost: 'api.openai.com',
+      newHost: 'proxy.example.test'
+    });
+    expect(
+      extractBaseUrlChange(
+        { details: { oldHost: 'old.example.test', newHost: 'new.example.test' } },
+        providers[1],
+        'https://api.openai.com/v1'
+      )
+    ).toEqual({
+      oldHost: 'old.example.test',
+      newHost: 'new.example.test'
+    });
+    expect(
+      extractBaseUrlChange(
+        {
+          status: 400,
+          code: 'base_url_change_confirmation_required',
+          message: 'resend with confirmBaseUrlChange=true'
+        },
+        providers[0],
+        'https://proxy.example.test/v1'
+      )
+    ).toEqual({
+      oldHost: 'api.example.test',
+      newHost: 'proxy.example.test'
+    });
+    expect(
+      extractBaseUrlChange(
+        {
+          message:
+            'https://api.openai.com/v1?secret=hidden -> https://proxy.example.test/v1?token=hidden'
+        },
+        providers[1],
+        'https://api.openai.com/v1'
+      )
+    ).toEqual({
+      oldHost: 'api.openai.com',
+      newHost: 'proxy.example.test'
+    });
+  });
+
+  it('格式化连接测试结果、延迟与草稿标记并截断返回文本', () => {
     const result = formatTestResult({
       ok: true,
       provider: 'anthropic',
@@ -228,6 +456,32 @@ describe('Provider 展示纯函数', () => {
     expect(formatTestResult({ ok: true, provider: 'openai' }, 'openai')).toBe(
       '连接成功：openai · 返回：（无文本）'
     );
+    expect(
+      formatTestResult(
+        {
+          ok: true,
+          provider: 'openai',
+          model: 'gpt-draft',
+          text: 'OK',
+          durationMs: 128.6,
+          draft: true
+        },
+        'openai'
+      )
+    ).toBe('草稿连接成功（未保存）：gpt-draft · 耗时 129 ms · 返回：OK');
+    expect(
+      formatTestResult(
+        {
+          ok: true,
+          provider: 'anthropic',
+          model: 'claude-draft',
+          text: 'ready',
+          durationMs: 0
+        },
+        'anthropic',
+        true
+      )
+    ).toBe('草稿连接成功（未保存）：claude-draft · 耗时 0 ms · 返回：ready');
   });
 });
 
@@ -257,6 +511,16 @@ describe('设置错误中文映射', () => {
         '测试失败'
       )
     ).toBe('Provider 连接失败，请检查 API Key、模型和 Base URL 后重试');
+    expect(
+      formatSetupError(
+        {
+          status: 400,
+          code: 'base_url_change_confirmation_required',
+          message: 'resend with confirmBaseUrlChange=true'
+        },
+        '测试失败'
+      )
+    ).toBe('Base URL 主机已变化，请勾选确认后将现有密钥发送到新主机');
   });
 
   it('未知错误不会回显原始错误消息或潜在密钥', () => {

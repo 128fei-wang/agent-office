@@ -1,13 +1,31 @@
 import type { AgentRuntimeInfo, ConfigureProviderInput, ProviderInfo } from '../../api/types';
 
+export type SetupAgentState =
+  'ready' | 'not_installed' | 'needs_login' | 'version_unusable' | 'permission_denied' | 'unknown';
+
+interface SetupAgentLoginInfo {
+  supported: boolean;
+  commandLabel: string;
+  command: string;
+}
+
+interface SetupAgentInstallInfo {
+  kind: 'homebrew' | 'official-handoff';
+  command: string;
+  sourceUrl: string;
+}
+
 export interface SetupAgentView {
   id: string;
   name: string;
+  state: SetupAgentState;
   found: boolean;
   available: boolean;
   version: string;
   path: string;
   reason: string;
+  installCommand: string;
+  loginCommand: string;
   raw: AgentRuntimeInfo;
 }
 
@@ -32,6 +50,18 @@ export interface SetupProviderDraft {
   baseUrl?: string;
   model?: string;
   clearKey?: boolean;
+}
+
+export type SetupProviderTestInput = {
+  apiKey?: string;
+  baseUrl?: string;
+  model?: string;
+  confirmBaseUrlChange?: boolean;
+};
+
+export interface BaseUrlHostChange {
+  oldHost: string;
+  newHost: string;
 }
 
 interface ProviderFlags {
@@ -69,7 +99,17 @@ const PROVIDER_PRIORITY: Record<string, number> = {
 };
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+const HOST_CHARACTERS = new Set('abcdefghijklmnopqrstuvwxyz0123456789.:-[]');
 const MAX_TEST_TEXT_LENGTH = 120;
+const AGENT_STATE_LABELS: Record<SetupAgentState, string> = {
+  ready: '已就绪',
+  not_installed: '未安装',
+  needs_login: '需要登录',
+  version_unusable: '版本不可用',
+  permission_denied: '权限不足',
+  unknown: '未知'
+};
+const AGENT_STATES: ReadonlySet<string> = new Set(Object.keys(AGENT_STATE_LABELS));
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -124,31 +164,29 @@ function truncateStart(value: string, maxLength: number): string {
   return `…${value.slice(-(maxLength - 1))}`;
 }
 
-function translateAgentReason(
-  name: string,
-  reason: string,
-  found: boolean,
-  available: boolean
-): string {
+function readAgentState(value: unknown): SetupAgentState | null {
+  const state = readText(value, 40).toLowerCase();
+  return AGENT_STATES.has(state) ? (state as SetupAgentState) : null;
+}
+
+function translateAgentReason(name: string, reason: string, state: SetupAgentState): string {
   const clean = compactInline(reason, 220);
-  if (available) return clean && containsChinese(clean) ? clean : '已就绪，可创建主会话。';
   if (clean && containsChinese(clean)) return clean;
 
-  const lower = clean.toLowerCase();
-  if (/not installed|not found|missing|no such file/.test(lower)) {
-    return `${name} 尚未安装，请先安装官方 CLI 并登录。`;
+  switch (state) {
+    case 'ready':
+      return `${name} 已就绪，可创建主会话。`;
+    case 'not_installed':
+      return `${name} 尚未安装，请复制安装命令到终端执行，完成后刷新检测。`;
+    case 'needs_login':
+      return `${name} 尚未登录，请复制登录命令并在终端完成登录后刷新检测。`;
+    case 'version_unusable':
+      return `${name} 版本不可用，请升级到受支持的版本后刷新检测。`;
+    case 'permission_denied':
+      return `无法执行 ${name}，权限不足，请检查 CLI 文件权限。`;
+    default:
+      return `${name} 暂时无法确认就绪状态，请检查安装与登录状态后刷新检测。`;
   }
-  if (/login|log in|sign in|auth|unauthorized|expired/.test(lower)) {
-    return `${name} 尚未登录，请先完成登录后刷新检测。`;
-  }
-  if (/version|unsupported|too old/.test(lower)) {
-    return `${name} 版本不受支持，请升级后刷新检测。`;
-  }
-  if (/permission|denied|eacces/.test(lower)) {
-    return `无法执行 ${name}，请检查 CLI 文件权限。`;
-  }
-  if (!found) return `${name} 尚未安装，请先安装官方 CLI 并登录。`;
-  return `${name} 暂时无法运行，请检查安装与登录状态。`;
 }
 
 function agentAvailability(row: Record<string, unknown>): {
@@ -164,12 +202,54 @@ function agentAvailability(row: Record<string, unknown>): {
   return { found, available };
 }
 
+function inferAgentState(row: Record<string, unknown>): SetupAgentState {
+  const explicit = readAgentState(row.state);
+  if (explicit) return explicit;
+
+  const availableValue = readBoolean(row.available);
+  const foundValue = readBoolean(row.found);
+  const reason = readText(row.reason).toLowerCase();
+  if (availableValue === true) return 'ready';
+  if (foundValue === false) return 'not_installed';
+  if (/login|log in|sign in|auth|unauthorized|expired|登录|认证|未授权/.test(reason)) {
+    return 'needs_login';
+  }
+  if (/version|unsupported|too old|版本|升级/.test(reason)) return 'version_unusable';
+  if (/permission|denied|eacces|权限/.test(reason)) return 'permission_denied';
+  if (/not installed|not found|missing|no such file|未安装|未找到|找不到/.test(reason)) {
+    return 'not_installed';
+  }
+  return 'unknown';
+}
+
+function readAgentLoginInfo(value: unknown): SetupAgentLoginInfo | undefined {
+  if (!isRecord(value)) return undefined;
+  const command = readText(value.command, 1000);
+  const supported = readBoolean(value.supported) ?? Boolean(command);
+  const commandLabel = compactInline(value.commandLabel, 80) || '登录命令';
+  return { supported, commandLabel, command };
+}
+
+function readAgentInstallInfo(value: unknown): SetupAgentInstallInfo | null {
+  if (!isRecord(value)) return null;
+  const command = readText(value.command, 1000);
+  const sourceUrl = readText(value.sourceUrl, 500);
+  if (!command && !sourceUrl) return null;
+  const kind = readText(value.kind, 40) === 'homebrew' ? 'homebrew' : 'official-handoff';
+  return { kind, command, sourceUrl };
+}
+
 function normalizeAgentRow(target: (typeof AGENT_SPECS)[number], source: unknown): SetupAgentView {
   const row = isRecord(source) ? source : {};
-  const { found, available } = agentAvailability(row);
+  const inferred = agentAvailability(row);
+  const state = inferAgentState(row);
+  const available = state === 'ready';
+  const found = state === 'not_installed' ? false : state === 'unknown' ? inferred.found : true;
   const version = compactInline(row.version, 80) || '未检测到';
   const path = safeRawPath(row.path, 64) || '未检测到';
-  const reason = translateAgentReason(target.name, readText(row.reason), found, available);
+  const reason = translateAgentReason(target.name, readText(row.reason), state);
+  const login = readAgentLoginInfo(row.login);
+  const install = readAgentInstallInfo(row.install);
   const raw: AgentRuntimeInfo = {
     id: target.id,
     name: target.name,
@@ -177,16 +257,22 @@ function normalizeAgentRow(target: (typeof AGENT_SPECS)[number], source: unknown
     available,
     version: version === '未检测到' ? '' : version,
     path: path === '未检测到' ? '' : path,
-    reason
+    reason,
+    state,
+    ...(login ? { login } : {}),
+    install
   };
   return {
     id: target.id,
     name: target.name,
+    state,
     found,
     available,
     version,
     path,
     reason,
+    installCommand: install?.command || '',
+    loginCommand: login?.command || '',
     raw
   };
 }
@@ -217,10 +303,30 @@ export function listSetupAgents(rawAgents: unknown): SetupAgentView[] {
   });
 }
 
-export function formatAgentStatus(agent: SetupAgentView | AgentRuntimeInfo): string {
-  if (agent.available) return '可用';
-  if (agent.found === false) return '未安装';
-  return '不可用';
+export function agentStatusTone(
+  agent: Pick<SetupAgentView, 'state'> | Record<string, unknown>
+): 'success' | 'accent' | 'danger' | 'muted' {
+  const record = isRecord(agent) ? agent : {};
+  const state = readAgentState(record.state) || inferAgentState(record);
+  if (state === 'ready') return 'success';
+  if (state === 'needs_login') return 'accent';
+  if (state === 'unknown') return 'muted';
+  return 'danger';
+}
+
+export function formatAgentStatus(
+  agent:
+    | Pick<SetupAgentView, 'state'>
+    | {
+        state?: unknown;
+        available?: unknown;
+        found?: unknown;
+        reason?: unknown;
+      }
+): string {
+  const record = isRecord(agent) ? agent : {};
+  const state = readAgentState(record.state) || inferAgentState(record);
+  return AGENT_STATE_LABELS[state];
 }
 
 export function sanitizeAgentPath(rawPath: unknown, maxLength = 64): string {
@@ -415,6 +521,156 @@ export function validateBaseUrl(value: unknown): string {
   return '';
 }
 
+function baseUrlHost(value: unknown): string {
+  const raw = readText(value, 500);
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.host.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function providerHasApiKey(provider: unknown): boolean {
+  const row = isRecord(provider) ? provider : {};
+  if (readText(row.apiKey, 4096)) return true;
+  const flags = normalizeProviderFlags(provider);
+  if (flags.keyOptional) return false;
+  if (['file', 'environment', 'env'].includes(flags.keySource)) return true;
+
+  const explicit =
+    readBoolean(row.hasApiKey) ?? readBoolean(row.apiKeyPresent) ?? readBoolean(row.hasKey);
+  if (explicit !== undefined) return explicit;
+  return flags.configured || flags.detected;
+}
+
+function providerBaseUrl(provider: unknown): string {
+  if (!isRecord(provider)) return '';
+  return readText(provider.baseUrl, 500);
+}
+
+export function getBaseUrlHostChange(
+  provider: unknown,
+  draftBaseUrl: unknown
+): BaseUrlHostChange | null {
+  if (!isRecord(provider) || !providerHasApiKey(provider)) return null;
+  const existingBaseUrl = providerBaseUrl(provider);
+  const oldHost = baseUrlHost(existingBaseUrl);
+  if (!oldHost) return null;
+  const draft = readText(draftBaseUrl, 500);
+  const newHost = baseUrlHost(draft || existingBaseUrl);
+  if (!newHost || oldHost === newHost) return null;
+  return { oldHost, newHost };
+}
+
+export function needsBaseUrlConfirmation(provider: unknown, draftBaseUrl: unknown): boolean {
+  return getBaseUrlHostChange(provider, draftBaseUrl) !== null;
+}
+
+function normalizeHostValue(value: unknown): string {
+  const raw = readText(value, 500);
+  if (!raw) return '';
+  if (raw.includes('://')) return baseUrlHost(raw);
+  const host = raw.split(/[/?#\s]/, 1)[0].toLowerCase();
+  return host && [...host].every((character) => HOST_CHARACTERS.has(character)) ? host : '';
+}
+
+function findBaseUrlChangeFields(row: Record<string, unknown>): BaseUrlHostChange | null {
+  const pairs: Array<[unknown, unknown]> = [
+    [row.oldHost, row.newHost],
+    [row.old_host, row.new_host],
+    [row.fromHost, row.toHost],
+    [row.from, row.to]
+  ];
+  for (const [oldValue, newValue] of pairs) {
+    const oldHost = normalizeHostValue(oldValue);
+    const newHost = normalizeHostValue(newValue);
+    if (oldHost && newHost) return { oldHost, newHost };
+  }
+  return null;
+}
+
+export function isBaseUrlChangeConfirmationError(error: unknown): boolean {
+  const row = isRecord(error) ? error : {};
+  const details = isRecord(row.details) ? row.details : {};
+  const code = (readText(row.code, 80) || readText(details.code, 80)).toLowerCase();
+  const message = [
+    readText(row.message, 2000),
+    readText(row.error, 2000),
+    readText(details.message, 2000),
+    readText(details.error, 2000)
+  ]
+    .join(' ')
+    .toLowerCase();
+  return (
+    code === 'base_url_change_confirmation_required' ||
+    /confirmbaseurlchange|base_url_change_confirmation_required|changing the base url while an api key is stored/.test(
+      message
+    )
+  );
+}
+
+export function extractBaseUrlChange(
+  error: unknown,
+  provider: unknown,
+  draftBaseUrl: unknown
+): BaseUrlHostChange | null {
+  const row = isRecord(error) ? error : {};
+  const details = isRecord(row.details) ? row.details : {};
+  const fields = findBaseUrlChangeFields(row) || findBaseUrlChangeFields(details);
+  if (fields) return fields;
+
+  const message = [
+    readText(row.message, 2000),
+    readText(row.error, 2000),
+    readText(details.message, 2000),
+    readText(details.error, 2000)
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const urlPair = /(https?:\/\/[^\s,;]+)\s*(?:->|→|=>)\s*(https?:\/\/[^\s,;]+)/i.exec(message);
+  if (urlPair) {
+    const oldHost = normalizeHostValue(urlPair[1]);
+    const newHost = normalizeHostValue(urlPair[2]);
+    if (oldHost && newHost) return { oldHost, newHost };
+  }
+  const pair =
+    /(?:^|[\s(])(\[[0-9a-f:]+\](?::\d+)?|[a-z0-9.-]+(?::\d+)?)\s*(?:->|→|=>)\s*(\[[0-9a-f:]+\](?::\d+)?|[a-z0-9.-]+(?::\d+)?)(?=$|[\s);,])/i.exec(
+      message
+    );
+  if (pair) {
+    const oldHost = normalizeHostValue(pair[1]);
+    const newHost = normalizeHostValue(pair[2]);
+    if (oldHost && newHost) return { oldHost, newHost };
+  }
+
+  const hostChange = getBaseUrlHostChange(provider, draftBaseUrl);
+  if (hostChange) return hostChange;
+
+  const existingHost = baseUrlHost(providerBaseUrl(provider));
+  const draftHost = baseUrlHost(readText(draftBaseUrl, 500) || providerBaseUrl(provider));
+  if (existingHost && draftHost) return { oldHost: existingHost, newHost: draftHost };
+  return null;
+}
+
+export function hasProviderDraft(
+  draft: SetupProviderDraft,
+  provider?: SetupProviderView | ProviderInfo | null
+): boolean {
+  if (draft.clearKey) return true;
+  const apiKey = typeof draft.apiKey === 'string' ? draft.apiKey.trim() : '';
+  if (apiKey) return true;
+  const baseUrl = typeof draft.baseUrl === 'string' ? draft.baseUrl.trim() : '';
+  const model = typeof draft.model === 'string' ? draft.model.trim() : '';
+  if (!provider) return Boolean(baseUrl || model);
+  const current: Record<string, unknown> = isRecord(provider) ? provider : {};
+  const savedBaseUrl = readText(current.baseUrl, 500);
+  const savedModel = readText(current.model, 200);
+  return Boolean((baseUrl && baseUrl !== savedBaseUrl) || (model && model !== savedModel));
+}
+
 export function buildConfigurePayload(draft: SetupProviderDraft): ConfigureProviderInput {
   const payload: ConfigureProviderInput = {};
   const apiKey = typeof draft.apiKey === 'string' ? draft.apiKey.trim() : '';
@@ -428,11 +684,38 @@ export function buildConfigurePayload(draft: SetupProviderDraft): ConfigureProvi
   return payload;
 }
 
-export function formatTestResult(response: unknown, providerId = ''): string {
+export function buildProviderTestPayload(
+  draft: SetupProviderDraft,
+  confirmBaseUrlChange = false
+): SetupProviderTestInput {
+  const payload: SetupProviderTestInput = {};
+  const apiKey = typeof draft.apiKey === 'string' ? draft.apiKey.trim() : '';
+  const baseUrl = typeof draft.baseUrl === 'string' ? draft.baseUrl.trim() : '';
+  const model = typeof draft.model === 'string' ? draft.model.trim() : '';
+
+  if (apiKey) payload.apiKey = apiKey;
+  if (baseUrl) payload.baseUrl = baseUrl;
+  if (model) payload.model = model;
+  if (confirmBaseUrlChange) payload.confirmBaseUrlChange = true;
+  return payload;
+}
+
+export function formatTestResult(response: unknown, providerId = '', unsaved = false): string {
   const row = isRecord(response) ? response : {};
   const model = compactInline(row.model, 80) || compactInline(row.provider, 80) || providerId;
   const text = compactInline(row.text, MAX_TEST_TEXT_LENGTH);
-  return `连接成功：${model || 'Provider'} · 返回：${text || '（无文本）'}`;
+  const rawDuration =
+    typeof row.durationMs === 'number'
+      ? row.durationMs
+      : typeof row.durationMs === 'string' && row.durationMs.trim()
+        ? Number(row.durationMs)
+        : NaN;
+  const durationMs =
+    Number.isFinite(rawDuration) && rawDuration >= 0 ? Math.round(rawDuration) : null;
+  const asDraft = unsaved || readBoolean(row.draft) === true;
+  const prefix = asDraft ? '草稿连接成功（未保存）' : '连接成功';
+  const duration = durationMs === null ? '' : ` · 耗时 ${durationMs} ms`;
+  return `${prefix}：${model || 'Provider'}${duration} · 返回：${text || '（无文本）'}`;
 }
 
 export function formatSetupError(error: unknown, fallback: string): string {
@@ -482,8 +765,13 @@ export function formatSetupError(error: unknown, fallback: string): string {
   if (code === 'unknown_provider' || /unknown provider/.test(normalizedMessage)) {
     return '未找到该 Provider，请刷新列表后重试';
   }
-  if (/confirmbaseurlchange|changing the base url/.test(normalizedMessage)) {
-    return '修改 Base URL 会改变密钥发送目标，请确认目标地址或先清空密钥';
+  if (
+    code === 'base_url_change_confirmation_required' ||
+    /confirmbaseurlchange|base_url_change_confirmation_required|changing the base url/.test(
+      normalizedMessage
+    )
+  ) {
+    return 'Base URL 主机已变化，请勾选确认后将现有密钥发送到新主机';
   }
   if (/base url.*credentials|baseurl.*credentials/.test(normalizedMessage)) {
     return 'Base URL 不能包含用户名或密码';

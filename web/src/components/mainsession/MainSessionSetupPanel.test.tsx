@@ -9,6 +9,11 @@ import type {
 } from '../../api/types';
 import { MainSessionSetupPanel } from './MainSessionSetupPanel';
 
+type TestProviderResponseFixture = ProviderTestResponse & {
+  durationMs?: number;
+  draft?: boolean;
+};
+
 const apiMocks = vi.hoisted(() => ({
   listAgentSessionAgents: vi.fn(),
   listProviders: vi.fn(),
@@ -20,6 +25,16 @@ vi.mock('../../api/client', () => ({
   api: apiMocks
 }));
 
+let originalClipboardDescriptor: PropertyDescriptor | undefined;
+
+function mockClipboard(writeText: (text: string) => Promise<void>) {
+  originalClipboardDescriptor ??= Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText }
+  });
+}
+
 const SECRET_FROM_PROVIDER = 'TEST_ONLY_PROVIDER_SECRET';
 const SECRET_INPUT = 'TEST_ONLY_INPUT_KEY';
 
@@ -27,6 +42,7 @@ const baseAgents: AgentRuntimeInfo[] = [
   {
     id: 'claude',
     name: 'Claude Code',
+    state: 'ready',
     found: true,
     available: true,
     version: '2.1.0',
@@ -36,6 +52,7 @@ const baseAgents: AgentRuntimeInfo[] = [
   {
     id: 'codex',
     name: 'Codex CLI',
+    state: 'not_installed',
     found: false,
     available: false,
     reason: '未检测到 Codex CLI（codex）。请先安装并登录后点击刷新检查。'
@@ -134,6 +151,15 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  if (originalClipboardDescriptor) {
+    Object.defineProperty(navigator, 'clipboard', originalClipboardDescriptor);
+  } else {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: undefined
+    });
+  }
+  originalClipboardDescriptor = undefined;
 });
 
 describe('MainSessionSetupPanel', () => {
@@ -173,11 +199,16 @@ describe('MainSessionSetupPanel', () => {
 
     const claudeCard = await screen.findByTestId('setup-agent-claude');
     const codexCard = screen.getByTestId('setup-agent-codex');
-    expect(within(claudeCard).getByText('可用')).toBeInTheDocument();
+    expect(within(claudeCard).getByText('已就绪')).toBeInTheDocument();
+    expect(screen.getByTestId('setup-agent-state-claude')).toHaveTextContent('已就绪');
     expect(within(claudeCard).getByText('2.1.0')).toBeInTheDocument();
     expect(within(claudeCard).getByText('~/.local/bin/claude')).toBeInTheDocument();
     expect(claudeCard).not.toHaveTextContent('/Users/alice');
     expect(within(codexCard).getByText('未安装')).toBeInTheDocument();
+    expect(screen.getByTestId('setup-test-draft')).toHaveTextContent('测试草稿连接');
+    expect(screen.getByTestId('setup-provider-draft-hint')).toHaveTextContent(
+      '草稿测试使用当前配置，不写入文件'
+    );
 
     const anthropic = screen.getByTestId('setup-provider-anthropic');
     const openai = screen.getByTestId('setup-provider-openai');
@@ -242,6 +273,7 @@ describe('MainSessionSetupPanel', () => {
         {
           id: 'codex',
           name: 'Codex CLI',
+          state: 'needs_login',
           found: true,
           available: false,
           reason: '尚未登录 Codex CLI'
@@ -252,12 +284,102 @@ describe('MainSessionSetupPanel', () => {
     render(<MainSessionSetupPanel open onClose={vi.fn()} />);
 
     const codex = await screen.findByTestId('setup-agent-codex');
-    expect(within(codex).getByText('不可用')).toBeInTheDocument();
+    expect(within(codex).getByText('需要登录')).toBeInTheDocument();
     expect(within(codex).getByText('尚未登录 Codex CLI')).toBeInTheDocument();
-    expect(document.body).toHaveTextContent(
-      '请安装官方 Claude Code 或 Codex CLI 并完成登录，然后点击「刷新检测」'
+    expect(screen.getByTestId('setup-agent-state-codex')).toHaveTextContent('需要登录');
+    expect(screen.getByTestId('setup-agents-section')).toHaveTextContent(
+      '本面板不会自动执行安装或登录命令'
     );
-    expect(document.body).toHaveTextContent('本面板不会执行安装或登录命令');
+  });
+
+  it('未安装与需要登录卡片展示命令，复制具有处理中、成功、失败重试状态且不重复执行', async () => {
+    const copyRequest = deferred<void>();
+    const writeText = vi
+      .fn<(text: string) => Promise<void>>()
+      .mockReturnValueOnce(copyRequest.promise)
+      .mockRejectedValueOnce(new Error('clipboard denied'))
+      .mockResolvedValueOnce(undefined);
+    mockClipboard(writeText);
+
+    const guidedAgents = [
+      {
+        id: 'claude',
+        name: 'Claude Code',
+        found: false,
+        available: false,
+        state: 'not_installed',
+        reason: 'Claude Code 尚未安装',
+        install: {
+          kind: 'homebrew',
+          command: 'brew install --cask claude-code',
+          sourceUrl: 'https://claude.ai/install'
+        }
+      },
+      {
+        id: 'codex',
+        name: 'Codex CLI',
+        found: true,
+        available: false,
+        state: 'needs_login',
+        reason: 'Codex CLI 需要登录',
+        login: {
+          supported: true,
+          commandLabel: '登录命令',
+          command: 'codex login --device-auth'
+        }
+      }
+    ] as unknown as AgentRuntimeInfo[];
+    apiMocks.listAgentSessionAgents.mockResolvedValue(mockAgentResponse(guidedAgents));
+
+    render(<MainSessionSetupPanel open onClose={vi.fn()} />);
+
+    const claude = await screen.findByTestId('setup-agent-claude');
+    const codex = screen.getByTestId('setup-agent-codex');
+    expect(screen.getByTestId('setup-agent-state-claude')).toHaveTextContent('未安装');
+    expect(screen.getByTestId('setup-agent-state-codex')).toHaveTextContent('需要登录');
+    expect(within(claude).getByTestId('setup-agent-install-command-claude')).toHaveTextContent(
+      '安装命令'
+    );
+    expect(within(claude).getByTestId('setup-agent-install-command-claude')).toHaveTextContent(
+      'brew install --cask claude-code'
+    );
+    expect(within(codex).getByTestId('setup-agent-login-command-codex')).toHaveTextContent(
+      '登录命令'
+    );
+    expect(within(codex).getByTestId('setup-agent-login-command-codex')).toHaveTextContent(
+      'codex login --device-auth'
+    );
+
+    const copyLogin = screen.getByTestId('setup-copy-login-command-codex');
+    expect(copyLogin).toHaveTextContent('复制命令');
+    fireEvent.click(copyLogin);
+
+    expect(copyLogin).toBeDisabled();
+    expect(copyLogin).toHaveTextContent('复制中…');
+    expect(copyLogin).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByTestId('setup-copy-install-command-claude')).toBeDisabled();
+    fireEvent.click(copyLogin);
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledWith('codex login --device-auth');
+
+    await act(async () => {
+      copyRequest.resolve();
+    });
+    expect(copyLogin).toBeEnabled();
+    expect(copyLogin).toHaveTextContent('已复制');
+    expect(copyLogin).not.toHaveAttribute('aria-busy');
+    expect(screen.getByTestId('setup-copy-install-command-claude')).toBeEnabled();
+
+    const copyInstall = screen.getByTestId('setup-copy-install-command-claude');
+    fireEvent.click(copyInstall);
+    await waitFor(() => expect(copyInstall).toHaveTextContent('复制失败，重试'));
+    expect(copyInstall).toBeEnabled();
+    expect(copyInstall).not.toHaveAttribute('aria-busy');
+
+    fireEvent.click(copyInstall);
+    await waitFor(() => expect(copyInstall).toHaveTextContent('已复制'));
+    expect(writeText).toHaveBeenCalledTimes(3);
+    expect(writeText).toHaveBeenLastCalledWith('brew install --cask claude-code');
   });
 
   it('Provider 列表为空时显示中文空态并可重试', async () => {
@@ -351,7 +473,7 @@ describe('MainSessionSetupPanel', () => {
     const apiKeyInput = screen.getByTestId('setup-api-key');
     fireEvent.change(apiKeyInput, { target: { value: SECRET_INPUT } });
     fireEvent.change(screen.getByTestId('setup-base-url'), {
-      target: { value: 'https://proxy.example.test/v1' }
+      target: { value: 'https://api.anthropic.com/v2' }
     });
     fireEvent.change(screen.getByTestId('setup-model'), {
       target: { value: 'claude-custom' }
@@ -369,7 +491,7 @@ describe('MainSessionSetupPanel', () => {
     expect(apiMocks.configureProvider).toHaveBeenCalledTimes(1);
     expect(apiMocks.configureProvider).toHaveBeenCalledWith('anthropic', {
       apiKey: SECRET_INPUT,
-      baseUrl: 'https://proxy.example.test/v1',
+      baseUrl: 'https://api.anthropic.com/v2',
       model: 'claude-custom'
     });
 
@@ -437,7 +559,7 @@ describe('MainSessionSetupPanel', () => {
     const baseUrl = screen.getByTestId('setup-base-url');
     const model = screen.getByTestId('setup-model');
     fireEvent.change(apiKey, { target: { value: SECRET_INPUT } });
-    fireEvent.change(baseUrl, { target: { value: 'https://proxy.example.test/v1' } });
+    fireEvent.change(baseUrl, { target: { value: 'https://api.anthropic.com/v2' } });
     fireEvent.change(model, { target: { value: 'claude-custom' } });
 
     fireEvent.click(screen.getByTestId('setup-save'));
@@ -446,7 +568,7 @@ describe('MainSessionSetupPanel', () => {
     expect(error).toHaveTextContent('网络连接失败，请检查本地服务后重试');
     expect(error).not.toHaveTextContent(SECRET_INPUT);
     expect(apiKey).toHaveValue(SECRET_INPUT);
-    expect(baseUrl).toHaveValue('https://proxy.example.test/v1');
+    expect(baseUrl).toHaveValue('https://api.anthropic.com/v2');
     expect(model).toHaveValue('claude-custom');
     expect(screen.getByTestId('setup-save')).toBeEnabled();
     expect(screen.getByTestId('setup-save')).not.toHaveAttribute('aria-busy');
@@ -459,7 +581,7 @@ describe('MainSessionSetupPanel', () => {
     );
     error = screen.getByTestId('setup-error');
     expect(apiKey).toHaveValue(SECRET_INPUT);
-    expect(baseUrl).toHaveValue('https://proxy.example.test/v1');
+    expect(baseUrl).toHaveValue('https://api.anthropic.com/v2');
 
     fireEvent.click(screen.getByTestId('setup-save'));
     await screen.findByTestId('setup-status-message');
@@ -468,15 +590,26 @@ describe('MainSessionSetupPanel', () => {
     expect(apiKey).toHaveValue('');
   });
 
-  it('测试连接期间立即 busy、不发送未保存密钥，成功后清空密钥输入', async () => {
-    const testRequest = deferred<ProviderTestResponse>();
+  it('草稿测试发送当前输入、立即 busy、防重复且成功后不清空表单', async () => {
+    const testRequest = deferred<TestProviderResponseFixture>();
     apiMocks.testProvider.mockReturnValue(testRequest.promise);
 
     render(<MainSessionSetupPanel open onClose={vi.fn()} />);
     await screen.findByTestId('setup-provider-form');
 
     const apiKey = screen.getByTestId('setup-api-key');
+    const baseUrl = screen.getByTestId('setup-base-url');
+    const model = screen.getByTestId('setup-model');
     fireEvent.change(apiKey, { target: { value: SECRET_INPUT } });
+    fireEvent.change(baseUrl, { target: { value: 'https://api.anthropic.com/v2' } });
+    fireEvent.change(model, { target: { value: 'claude-draft' } });
+
+    expect(screen.getByTestId('setup-provider-draft-hint')).toHaveAttribute('data-draft', 'true');
+    expect(screen.getByTestId('setup-provider-draft-hint')).toHaveTextContent(
+      '未保存草稿：仅测试当前输入，不写入配置'
+    );
+    expect(screen.getByTestId('setup-test-draft')).toHaveTextContent('测试当前输入（未保存）');
+
     const testButton = screen.getByTestId('setup-test');
     fireEvent.click(testButton);
 
@@ -486,22 +619,32 @@ describe('MainSessionSetupPanel', () => {
     expect(screen.getByTestId('setup-save')).toBeDisabled();
     fireEvent.click(testButton);
     expect(apiMocks.testProvider).toHaveBeenCalledTimes(1);
-    expect(apiMocks.testProvider).toHaveBeenCalledWith('anthropic', {});
+    expect(apiMocks.testProvider).toHaveBeenCalledWith('anthropic', {
+      apiKey: SECRET_INPUT,
+      baseUrl: 'https://api.anthropic.com/v2',
+      model: 'claude-draft'
+    });
 
     await act(async () => {
       testRequest.resolve({
         ok: true,
         provider: 'anthropic',
-        model: 'claude-sonnet-test',
-        text: 'OK from model'
+        model: 'claude-draft',
+        text: 'OK from model',
+        durationMs: 120,
+        draft: true
       });
     });
 
     const status = await screen.findByTestId('setup-status-message');
-    expect(status).toHaveTextContent('连接成功：claude-sonnet-test · 返回：OK from model');
-    expect(apiKey).toHaveValue('');
+    expect(status).toHaveTextContent(
+      '草稿连接成功（未保存）：claude-draft · 耗时 120 ms · 返回：OK from model'
+    );
+    expect(apiKey).toHaveValue(SECRET_INPUT);
+    expect(baseUrl).toHaveValue('https://api.anthropic.com/v2');
+    expect(model).toHaveValue('claude-draft');
     expect(testButton).toBeEnabled();
-    expect(testButton).toHaveTextContent('测试连接');
+    expect(screen.getByTestId('setup-test-draft')).toHaveTextContent('测试当前输入（未保存）');
   });
 
   it('测试连接失败显示 Provider 中文错误、保留输入并可重试成功', async () => {
@@ -515,7 +658,9 @@ describe('MainSessionSetupPanel', () => {
         ok: true,
         provider: 'anthropic',
         model: 'claude-sonnet-test',
-        text: 'OK'
+        text: 'OK',
+        durationMs: 45,
+        draft: true
       });
 
     render(<MainSessionSetupPanel open onClose={vi.fn()} />);
@@ -533,9 +678,11 @@ describe('MainSessionSetupPanel', () => {
 
     fireEvent.click(screen.getByTestId('setup-test'));
     const status = await screen.findByTestId('setup-status-message');
-    expect(status).toHaveTextContent('连接成功：claude-sonnet-test · 返回：OK');
+    expect(status).toHaveTextContent(
+      '草稿连接成功（未保存）：claude-sonnet-test · 耗时 45 ms · 返回：OK'
+    );
     expect(screen.queryByTestId('setup-error')).not.toBeInTheDocument();
-    expect(apiKey).toHaveValue('');
+    expect(apiKey).toHaveValue(SECRET_INPUT);
   });
 
   it('清空密钥需确认文案，提交 clearKey 且不携带空 apiKey', async () => {
@@ -582,6 +729,120 @@ describe('MainSessionSetupPanel', () => {
     ).toBeInTheDocument();
   });
 
+  it('已保存密钥更改 Base URL 主机时未确认禁用，确认后测试与保存携带确认标记', async () => {
+    render(<MainSessionSetupPanel open onClose={vi.fn()} />);
+    await screen.findByTestId('setup-provider-form');
+
+    const baseUrl = screen.getByTestId('setup-base-url');
+    fireEvent.change(baseUrl, { target: { value: 'https://proxy.example.test/v1' } });
+
+    const change = screen.getByTestId('setup-base-url-change');
+    expect(change).toHaveTextContent('api.anthropic.com → proxy.example.test');
+    expect(change).toHaveTextContent('现有密钥将发送到新主机');
+    const confirm = screen.getByLabelText('我确认将现有密钥发送到新主机');
+    expect(confirm).toBe(screen.getByTestId('setup-confirm-base-url'));
+    expect(confirm).not.toBeChecked();
+
+    const save = screen.getByTestId('setup-save');
+    const testButton = screen.getByTestId('setup-test');
+    expect(save).toBeDisabled();
+    expect(testButton).toBeDisabled();
+    expect(screen.getByTestId('setup-confirm-base-url-reason')).toHaveTextContent(
+      '未确认前不能保存或测试'
+    );
+
+    fireEvent.click(save);
+    fireEvent.click(testButton);
+    expect(apiMocks.configureProvider).not.toHaveBeenCalled();
+    expect(apiMocks.testProvider).not.toHaveBeenCalled();
+
+    fireEvent.click(confirm);
+    expect(confirm).toBeChecked();
+    expect(save).toBeEnabled();
+    expect(testButton).toBeEnabled();
+    expect(screen.getByTestId('setup-confirm-base-url-reason')).toHaveTextContent(
+      'confirmBaseUrlChange=true'
+    );
+
+    fireEvent.click(testButton);
+    await waitFor(() =>
+      expect(apiMocks.testProvider).toHaveBeenCalledWith('anthropic', {
+        baseUrl: 'https://proxy.example.test/v1',
+        confirmBaseUrlChange: true
+      })
+    );
+    await screen.findByTestId('setup-status-message');
+    expect(baseUrl).toHaveValue('https://proxy.example.test/v1');
+    expect(confirm).toBeChecked();
+
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(apiMocks.configureProvider).toHaveBeenCalledWith('anthropic', {
+        baseUrl: 'https://proxy.example.test/v1',
+        confirmBaseUrlChange: true
+      })
+    );
+    await screen.findByText('配置已保存并测试成功');
+  });
+
+  it('已检测环境变量 Provider 收到确认错误后展示主机对照，勾选后重试成功', async () => {
+    apiMocks.testProvider
+      .mockRejectedValueOnce({
+        status: 400,
+        code: 'base_url_change_confirmation_required',
+        message: 'api.openai.com -> proxy.example.test; resend with confirmBaseUrlChange=true'
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        provider: 'openai',
+        model: 'gpt-test',
+        text: 'OK',
+        durationMs: 33,
+        draft: true
+      });
+
+    render(<MainSessionSetupPanel open onClose={vi.fn()} />);
+    await screen.findByTestId('setup-provider-form');
+
+    fireEvent.click(screen.getByTestId('setup-provider-openai'));
+    await waitFor(() =>
+      expect(screen.getByTestId('setup-provider-openai')).toHaveAttribute('aria-pressed', 'true')
+    );
+    const baseUrl = screen.getByTestId('setup-base-url');
+    await waitFor(() =>
+      expect(baseUrl).toHaveAttribute('placeholder', 'https://api.openai.com/v1')
+    );
+    fireEvent.change(baseUrl, { target: { value: 'https://api.openai.com/v2' } });
+    expect(screen.queryByTestId('setup-base-url-change')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('setup-test'));
+
+    const error = await screen.findByTestId('setup-error');
+    expect(error).toHaveTextContent('Base URL 主机已变化，请勾选确认后将现有密钥发送到新主机');
+    const change = screen.getByTestId('setup-base-url-change');
+    expect(change).toHaveTextContent('api.openai.com → proxy.example.test');
+    const confirm = screen.getByTestId('setup-confirm-base-url');
+    expect(confirm).not.toBeChecked();
+    expect(screen.getByTestId('setup-save')).toBeDisabled();
+    expect(screen.getByTestId('setup-test')).toBeDisabled();
+
+    fireEvent.click(confirm);
+    expect(confirm).toBeChecked();
+    expect(screen.getByTestId('setup-save')).toBeEnabled();
+    expect(screen.getByTestId('setup-test')).toBeEnabled();
+    expect(screen.queryByTestId('setup-error')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('setup-test'));
+    await waitFor(() => expect(apiMocks.testProvider).toHaveBeenCalledTimes(2));
+    expect(apiMocks.testProvider).toHaveBeenLastCalledWith('openai', {
+      baseUrl: 'https://api.openai.com/v2',
+      confirmBaseUrlChange: true
+    });
+    const status = await screen.findByTestId('setup-status-message');
+    expect(status).toHaveTextContent('草稿连接成功（未保存）：gpt-test · 耗时 33 ms · 返回：OK');
+    expect(baseUrl).toHaveValue('https://api.openai.com/v2');
+  });
+
   it('非法 Base URL 在提交前显示中文校验错误并保留输入', async () => {
     render(<MainSessionSetupPanel open onClose={vi.fn()} />);
     await screen.findByTestId('setup-provider-form');
@@ -596,11 +857,11 @@ describe('MainSessionSetupPanel', () => {
     expect(baseUrl).toHaveValue('ftp://example.com/v1');
     expect(apiMocks.configureProvider).not.toHaveBeenCalled();
 
-    fireEvent.change(baseUrl, { target: { value: 'https://api.example.test/v1' } });
+    fireEvent.change(baseUrl, { target: { value: 'https://api.anthropic.com/v2' } });
     fireEvent.click(screen.getByTestId('setup-save'));
     await screen.findByTestId('setup-status-message');
     expect(apiMocks.configureProvider).toHaveBeenCalledWith('anthropic', {
-      baseUrl: 'https://api.example.test/v1'
+      baseUrl: 'https://api.anthropic.com/v2'
     });
   });
 

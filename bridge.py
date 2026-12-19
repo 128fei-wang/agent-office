@@ -77,6 +77,7 @@ try:
 except Exception:  # sandboxed test execution is optional
     test_execution = None
 import pricing as pricing_engine
+import provider_setup
 try:
     import evidence as evidence_module
 except Exception:  # evidence receipts are optional for old installations
@@ -717,12 +718,9 @@ PROVIDER_CATALOG = {
 }
 
 
-class ProviderNotConfigured(Exception):
-    pass
-
-
-class ProviderCallError(Exception):
-    pass
+ProviderNotConfigured = provider_setup.ProviderNotConfigured
+ProviderCallError = provider_setup.ProviderCallError
+ProviderConfirmationRequired = provider_setup.ProviderConfirmationRequired
 
 
 def now_iso() -> str:
@@ -968,69 +966,8 @@ def configure_provider(provider_id: str, body):
         raise ProviderCallError("providers.json is unreadable: " + load_error)
     existing = overrides.get(provider_id)
     existing = dict(existing) if isinstance(existing, dict) else {}
-    merged = dict(existing)
-    body = body if isinstance(body, dict) else {}
-
-    if body.get("useEnvironment"):
-        env_key, env_key_name = _first_env(meta.get("env", []))
-        base_names = [meta.get("baseEnv", "")] + list(meta.get("baseEnvAliases") or [])
-        env_base, _ = _first_env(base_names)
-        model_names = [meta.get("modelEnv", "")] + list(meta.get("modelEnvAliases") or [])
-        env_model, _ = _first_env(model_names)
-        if env_key:
-            # The environment key must stay in the environment: do not persist a
-            # copy to providers.json. provider_settings() resolves it at call time.
-            merged.pop("apiKey", None)
-            merged["useEnvironment"] = True
-            merged["authType"] = "bearer" if env_key_name == "ANTHROPIC_AUTH_TOKEN" else "x-api-key"
-        if env_base:
-            merged["baseUrl"] = env_base
-        if env_model:
-            merged["model"] = env_model
-
-    if "apiKey" in body:
-        api_key = _provider_text(body.get("apiKey"), 4096, "API key")
-        if api_key:
-            merged["apiKey"] = api_key
-            if not body.get("useEnvironment"):
-                merged["authType"] = "x-api-key"
-        elif body.get("clearKey"):
-            merged["apiKey"] = ""
-    if "baseUrl" in body:
-        base_url = _provider_text(body.get("baseUrl"), 500, "base URL")
-        if base_url:
-            parsed = urlparse(base_url)
-            if parsed.scheme not in ("http", "https") or not parsed.hostname:
-                raise ProviderCallError("base URL must be an http(s) URL")
-            if parsed.username or parsed.password:
-                raise ProviderCallError("base URL must not contain credentials")
-            host = (parsed.hostname or "").lower()
-            if parsed.scheme == "http" and host not in ("127.0.0.1", "localhost", "::1"):
-                raise ProviderCallError(
-                    "base URL must use https unless it points to localhost")
-            old_base = str(existing.get("baseUrl") or meta.get("baseUrl") or "").strip().rstrip("/")
-            new_base = base_url.rstrip("/")
-            if (str(existing.get("apiKey") or "").strip() and old_base
-                    and new_base != old_base
-                    and not body.get("confirmBaseUrlChange")):
-                raise ProviderCallError(
-                    "changing the base URL while an API key is stored sends that key "
-                    "to a new host; resend with confirmBaseUrlChange=true")
-            merged["baseUrl"] = new_base
-    if "model" in body:
-        model = _provider_text(body.get("model"), 200, "model")
-        if model:
-            merged["model"] = model
-    if "pricing" in body:
-        pricing = normalize_pricing(body.get("pricing"))
-        if pricing:
-            merged["pricing"] = pricing
-            merged.pop("pricingDisabled", None)
-        else:
-            merged.pop("pricing", None)
-    if body.get("clearPricing"):
-        merged.pop("pricing", None)
-        merged["pricingDisabled"] = True
+    merged = provider_setup.merge_provider_body(
+        existing, meta, body, _first_env, normalize_pricing)
 
     candidate = dict(overrides)
     candidate[provider_id] = merged
@@ -20552,6 +20489,11 @@ class Handler(BaseHTTPRequestHandler):
             except ProviderNotConfigured as exc:
                 self.send_json({"error": str(exc), "code": "provider_not_configured"}, 409)
                 return
+            except ProviderConfirmationRequired as exc:
+                self.send_json({
+                    "error": str(exc),
+                    "code": "base_url_change_confirmation_required"}, 409)
+                return
             except ProviderCallError as exc:
                 self.send_json({"error": str(exc), "code": "provider_config_failed"}, 400)
                 return
@@ -20560,6 +20502,33 @@ class Handler(BaseHTTPRequestHandler):
         if action not in ("test", "run"):
             self.send_json({"error": "not found"}, 404)
             return
+        draft_keys = ("apiKey", "baseUrl", "model", "clearKey",
+                      "useEnvironment", "confirmBaseUrlChange")
+        if action == "test" and any(key in (body or {}) for key in draft_keys):
+            try:
+                overrides, load_error = load_provider_overrides()
+                if load_error:
+                    raise ProviderCallError("providers.json is unreadable: " + load_error)
+                existing = overrides.get(provider_id)
+                existing = dict(existing) if isinstance(existing, dict) else {}
+                result = provider_setup.test_provider_draft(
+                    provider_id, body, PROVIDER_CATALOG.get(provider_id) or {},
+                    existing, overrides, provider_settings, provider_chat,
+                    _first_env, normalize_pricing)
+                self.send_json(result)
+                return
+            except ProviderNotConfigured as exc:
+                self.send_json({"error": str(exc),
+                                "code": "provider_not_configured"}, 409)
+                return
+            except ProviderConfirmationRequired as exc:
+                self.send_json({
+                    "error": str(exc),
+                    "code": "base_url_change_confirmation_required"}, 409)
+                return
+            except ProviderCallError as exc:
+                self.send_json({"error": str(exc), "code": "provider_test_failed"}, 400)
+                return
         try:
             settings = provider_settings(provider_id)
         except ProviderCallError as exc:

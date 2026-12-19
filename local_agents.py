@@ -19,6 +19,7 @@ normal diff/test/review gate before commit.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -840,6 +841,136 @@ def _detect_uncached() -> list[dict]:
         runnable, version, reason = _version(path)
         agents.append(_entry(item, path, runnable, version, reason))
     return agents
+
+
+_READINESS_TTL = 15.0
+_READINESS_CACHE: dict = {}
+_LOGIN_INFO = {
+    "claude": {
+        "supported": True, "commandLabel": "登录 Claude Code",
+        "command": "claude auth login",
+    },
+    "codex": {
+        "supported": True, "commandLabel": "登录 Codex CLI",
+        "command": "codex login",
+    },
+}
+_INSTALL_INFO = {
+    "claude": {
+        "kind": "official-handoff",
+        "command": "curl -fsSL https://claude.ai/install.sh | bash",
+        "sourceUrl": "https://docs.anthropic.com/en/docs/claude-code/setup",
+    },
+    "codex": {
+        "kind": "official-handoff",
+        "command": "npm install -g @openai/codex",
+        "sourceUrl": "https://github.com/openai/codex",
+    },
+}
+
+
+def _probe_login(agent_id: str, path: str, provider_ready: bool = False) -> dict:
+    """Read-only login status probe. Never runs a prompt or reads secrets."""
+    if provider_ready:
+        return {"state": "ready", "reason": "", "available": True}
+    if agent_id not in ("claude", "codex"):
+        return {"state": "ready", "reason": "", "available": None}
+    args = ["auth", "status"] if agent_id == "claude" else ["login", "status"]
+    env = os.environ.copy()
+    env["PATH"] = path_env()
+    try:
+        proc = subprocess.run(
+            [path, *args], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=4, env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {"state": "unknown", "reason": "", "available": None}
+    output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    if agent_id == "claude":
+        try:
+            start = output.find("{")
+            end = output.rfind("}")
+            if start >= 0 and end > start:
+                data = json.loads(output[start:end + 1])
+                if isinstance(data, dict):
+                    if data.get("loggedIn") is True:
+                        return {"state": "ready", "reason": "", "available": True}
+                    if data.get("loggedIn") is False:
+                        return {
+                            "state": "needs_login",
+                            "reason": "尚未登录 Claude Code，请先运行 claude auth login",
+                            "available": False,
+                        }
+        except Exception:
+            pass
+        lowered = output.lower()
+        if "not logged in" in lowered or "please log in" in lowered:
+            return {
+                "state": "needs_login",
+                "reason": "尚未登录 Claude Code，请先运行 claude auth login",
+                "available": False,
+            }
+        return {"state": "unknown", "reason": "", "available": None}
+    lowered = output.lower()
+    if proc.returncode == 0 and "not logged in" not in lowered:
+        return {"state": "ready", "reason": "", "available": True}
+    if "not logged in" in lowered or "login required" in lowered:
+        return {
+            "state": "needs_login",
+            "reason": "尚未登录 Codex CLI，请先运行 codex login",
+            "available": False,
+        }
+    return {"state": "unknown", "reason": "", "available": None}
+
+
+def readiness(entry: dict, force: bool = False,
+              provider_ready: bool = False) -> dict:
+    """Return UI-facing readiness fields for one detected agent entry."""
+    agent_id = str(entry.get("id") or "").lower()
+    path = str(entry.get("path") or "")
+    key = (agent_id, path, bool(provider_ready))
+    now = time.time()
+    cached = _READINESS_CACHE.get(key)
+    if not force and cached and now - cached.get("at", 0) < _READINESS_TTL:
+        return dict(cached["value"])
+    login = dict(_LOGIN_INFO.get(agent_id) or {
+        "supported": False, "commandLabel": "", "command": ""})
+    install = _INSTALL_INFO.get(agent_id)
+    found = bool(entry.get("found") and entry.get("executable") and path)
+    result = {
+        "state": "unknown", "reason": str(entry.get("reason") or ""),
+        "login": login, "install": install,
+    }
+    if not found:
+        result.update({
+            "state": "not_installed",
+            "available": False,
+            "reason": ("未检测到 %s（%s）。请先安装后点击刷新检测。" % (
+                entry.get("name") or agent_id, entry.get("bin") or agent_id)),
+        })
+    elif not entry.get("available") or not entry.get("versionOk", True):
+        result.update({
+            "state": "version_unusable",
+            "available": False,
+            "reason": str(entry.get("reason") or "Agent CLI 无法正常运行，请检查安装与依赖。"),
+        })
+    else:
+        probe = (
+            {"state": "ready", "reason": "", "available": True}
+            if provider_ready else
+            _probe_login(agent_id, path, provider_ready=False))
+        result["state"] = probe["state"]
+        if probe["state"] == "needs_login":
+            result["available"] = False
+            result["reason"] = probe["reason"]
+        elif probe["state"] == "ready":
+            result["available"] = True
+            result["reason"] = ""
+        else:
+            # Inconclusive probe: keep the binary usable and mark state unknown.
+            result["available"] = True
+    _READINESS_CACHE[key] = {"at": now, "value": dict(result)}
+    return result
 
 
 def detect(force: bool = False, include_missing: bool = False) -> list[dict]:

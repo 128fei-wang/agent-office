@@ -31,6 +31,9 @@ def emit(obj):
 if "--version" in sys.argv[1:]:
     print("fake-claude 1.0")
     sys.exit(0)
+if sys.argv[1:3] == ["auth", "status"]:
+    print(json.dumps({"loggedIn": True}))
+    sys.exit(0)
 
 resume_id = ""
 args = sys.argv[1:]
@@ -41,6 +44,7 @@ if "--resume" in args:
 session_id = resume_id or ("fake-session-" + os.urandom(4).hex())
 init_done = False
 waiting = None
+perm_count = 0
 for raw in sys.stdin:
     raw = raw.strip()
     if not raw:
@@ -66,10 +70,11 @@ for raw in sys.stdin:
         emit({"type": "assistant", "message": {"role": "assistant", "content": [
             {"type": "text", "text": "开始处理：" + text[:80]}]}})
         if "APPROVE" in text:
+            perm_count += 1
             emit({"type": "assistant", "message": {"role": "assistant", "content": [
                 {"type": "tool_use", "id": "tool-1", "name": "Bash",
                  "input": {"command": "echo approved-test > approved.txt"}}]}})
-            emit({"type": "control_request", "request_id": "req-1", "request": {
+            emit({"type": "control_request", "request_id": "req-%d" % perm_count, "request": {
                 "subtype": "can_use_tool", "tool_name": "Bash", "display_name": "Bash",
                 "input": {"command": "echo approved-test > approved.txt"},
                 "description": "写入测试文件"}})
@@ -252,6 +257,9 @@ async function main() {
     await setupModal.waitFor({ state: 'visible', timeout: 10_000 });
     await waitForText(setupModal, 'Claude Code', 10_000);
     await waitForText(setupModal, 'Claude', 10_000);
+    const agentState = page.getByTestId('setup-agent-state-claude');
+    await agentState.waitFor({ state: 'visible', timeout: 10_000 });
+    await waitForText(agentState, '已就绪', 10_000);
     await page.screenshot({ path: path.join(artifactsDir, 'main-session-setup-1440.png') });
     await page.getByTestId('setup-close').click();
     await setupModal.waitFor({ state: 'hidden', timeout: 5000 });
@@ -317,15 +325,62 @@ async function main() {
     await page.getByTestId('main-session-work-close').click();
     await workPanel.waitFor({ state: 'hidden', timeout: 5000 });
 
-    globalThis.console.log('审批卡：允许后继续并落入工具结果');
+    globalThis.console.log('审批卡：风险标识、作用域、允许一次与按项目始终允许');
     await input.fill('APPROVE browser write');
     await page.getByTestId('main-session-composer-send').click();
     const allowButton = page.getByTestId('permission-allow-req-1');
     await allowButton.waitFor({ state: 'visible', timeout: 15_000 });
+    await waitForText(page.getByTestId('permission-risk-req-1'), '中风险', 10_000);
     await page.screenshot({ path: path.join(artifactsDir, 'main-session-permission-1440.png') });
     await allowButton.click();
     await waitForText(page.getByTestId('main-session-thread'), '审批结果：allow');
     await waitForText(page.getByTestId('main-session-thread'), '命令已执行', 10_000);
+    await waitForText(page.getByTestId('main-session-status'), '空闲', 10_000);
+
+    await input.fill('APPROVE second write');
+    await page.getByTestId('main-session-composer-send').click();
+    const scopeSelect = page.getByTestId('permission-scope-req-2');
+    await scopeSelect.waitFor({ state: 'visible', timeout: 15_000 });
+    await scopeSelect.selectOption('project');
+    await page.getByTestId('permission-allow-always-req-2').click();
+    await page.waitForFunction(
+      () =>
+        globalThis.document
+          .querySelector('[data-testid="permission-card-req-2"]')
+          ?.getAttribute('data-resolved') === 'true',
+      null,
+      { timeout: 15_000 }
+    );
+    await waitForText(page.getByTestId('main-session-status'), '空闲', 10_000);
+
+    globalThis.console.log('权限规则与审计：查看项目规则、撤销、查看审计链');
+    await page.getByTestId('main-session-permissions-open').click();
+    const policyModal = page.getByTestId('permission-policy-modal');
+    await policyModal.waitFor({ state: 'visible', timeout: 10_000 });
+    const revokeRule = policyModal.locator('[data-testid^="permission-rule-revoke-"]').first();
+    await revokeRule.waitFor({ state: 'visible', timeout: 10_000 });
+    await page.screenshot({ path: path.join(artifactsDir, 'main-session-permissions-1440.png') });
+    await revokeRule.click();
+    await page.waitForFunction(
+      () => !globalThis.document.querySelector('[data-testid^="permission-rule-revoke-"]'),
+      null,
+      { timeout: 10_000 }
+    );
+    await page.getByTestId('permission-policy-close').click();
+    await policyModal.waitFor({ state: 'hidden', timeout: 5000 });
+    await page.getByTestId('main-session-audit-open').click();
+    const auditPanel = page.getByTestId('permission-audit-panel');
+    await auditPanel.waitFor({ state: 'visible', timeout: 10_000 });
+    await page.waitForFunction(
+      () =>
+        globalThis.document.querySelectorAll('[data-testid^="permission-audit-entry-"]').length >=
+        3,
+      null,
+      { timeout: 10_000 }
+    );
+    await page.screenshot({ path: path.join(artifactsDir, 'main-session-audit-1440.png') });
+    await page.getByTestId('permission-audit-close').click();
+    await auditPanel.waitFor({ state: 'hidden', timeout: 5000 });
 
     globalThis.console.log('改动面板：展示主会话工作区未提交改动');
     await page.getByTestId('main-session-diff-toggle').click();

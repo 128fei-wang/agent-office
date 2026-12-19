@@ -614,8 +614,11 @@ class AgentChatUnitTest(unittest.TestCase):
         self.assertEqual(session["model"], "claude-sonnet-test")
         spec = agent_chat._build_spec(
             agent_chat._read_session(session["id"]), "token-test")
-        self.assertEqual(spec["env"]["ANTHROPIC_API_KEY"], "sk-ant-test-secret")
-        self.assertEqual(spec["env"]["ANTHROPIC_BASE_URL"], "https://gateway.example.com")
+        self.assertNotIn("ANTHROPIC_API_KEY", spec["env"])
+        self.assertNotIn("ANTHROPIC_BASE_URL", spec["env"])
+        spec_file = (self.state / "agent-sessions" / session["id"] / "owner-spec.json")
+        if spec_file.is_file():
+            self.assertNotIn("sk-ant-test-secret", spec_file.read_text(encoding="utf-8"))
         stored = (self.state / "agent-sessions" / session["id"] / "session.json").read_text(
             encoding="utf-8")
         self.assertNotIn("sk-ant-test-secret", stored)

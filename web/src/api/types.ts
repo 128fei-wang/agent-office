@@ -1658,6 +1658,16 @@ export interface AgentRuntimeInfo {
   supportsEffort?: boolean;
   supportedEfforts?: string[];
   permissionModes?: string[];
+  state?:
+    | 'ready'
+    | 'not_installed'
+    | 'needs_login'
+    | 'version_unusable'
+    | 'permission_denied'
+    | 'unknown'
+    | string;
+  login?: { supported: boolean; commandLabel: string; command: string } | null;
+  install?: { kind: string; command: string; sourceUrl: string } | null;
   [key: string]: unknown;
 }
 
@@ -1795,6 +1805,73 @@ export interface ProviderTestResponse {
   provider?: string;
   model?: string;
   text?: string;
+  tokensIn?: number;
+  tokensOut?: number;
+  durationMs?: number;
+  draft?: boolean;
+  saved?: boolean;
+  error?: string;
+  code?: string;
+}
+
+export type PermissionScope = 'once' | 'session' | 'project' | 'user';
+export type PermissionRisk = 'low' | 'medium' | 'high';
+
+export interface PermissionRule {
+  id: string;
+  scope: 'session' | 'project' | 'user';
+  action: 'allow' | 'deny' | string;
+  toolKey: string;
+  resourceKey?: string;
+  resourceLabel: string;
+  workspaceId?: string;
+  sessionId?: string;
+  risk: PermissionRisk | string;
+  createdAt: string;
+  createdBy?: string;
+  expiresAt?: string;
+  version?: number;
+}
+
+export interface PermissionRulesResponse {
+  ok?: boolean;
+  rules: PermissionRule[];
+}
+
+export interface PermissionRuleResponse {
+  ok?: boolean;
+  rule?: PermissionRule;
+}
+
+export interface PermissionAuditEntry {
+  seq: number;
+  ts: string;
+  auditId: string;
+  sessionId: string;
+  workspaceId?: string;
+  event: string;
+  requestId?: string;
+  requestVersion?: string;
+  toolKey?: string;
+  risk?: PermissionRisk | string;
+  resourceHash?: string;
+  resourcePreview?: string;
+  decision?: string;
+  scope?: string;
+  ruleId?: string;
+  permissionMode?: string;
+  model?: string;
+  reason?: string;
+  prevHash?: string;
+  hash?: string;
+  [key: string]: unknown;
+}
+
+export interface PermissionAuditResponse {
+  ok?: boolean;
+  entries: PermissionAuditEntry[];
+  nextCursor?: string;
+  chain?: { ok?: boolean; count?: number; brokenAt?: number };
   error?: string;
   code?: string;
 }
@@ -1808,4 +1885,5 @@ export interface SendAgentSessionMessageInput {
 export interface AgentPermissionResponseInput {
   decision: 'allow' | 'allow_always' | 'deny';
   reason?: string;
+  scope?: PermissionScope;
 }

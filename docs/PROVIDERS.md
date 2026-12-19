@@ -209,7 +209,9 @@ Keys are not entered in the modal.
 GET  /providers
 GET  /providers/<id>
 POST /providers/<id>/connect
-POST /providers/<id>/test       {"prompt": "..."}
+POST /providers/<id>/test       {"prompt": "..."}                       # 测试已保存配置
+POST /providers/<id>/test       {"apiKey?": "...", "baseUrl?": "...", "model?": "...", "confirmBaseUrlChange?": true}   # 草稿测试（不落盘，v1.88）
+POST /providers/<id>/configure  {"apiKey?": "...", "baseUrl?": "...", "model?": "...", "confirmBaseUrlChange?": true}   # 保存；host 变更需确认
 POST /providers/<id>/run        {"prompt": "...", "system": "...", "maxTokens": 512}
 ```
 
@@ -312,3 +314,9 @@ store it in `~/.agent-office/providers.json`:
 - Provider errors are returned as text and are not logged as ledger events.
 - The bridge does not retry automatically; use **试跑** again after fixing the
   configuration.
+
+### Draft test and Base URL confirmation (v1.88)
+
+- `POST /providers/<id>/test` accepts optional draft fields (`apiKey`, `baseUrl`, `model`, `clearKey`, `useEnvironment`, `confirmBaseUrlChange`, `prompt`). With any draft field it tests the unsaved candidate via `provider_setup.test_provider_draft` and returns `{ok, provider, model, text, tokensIn, tokensOut, durationMs, draft: true, saved: false}` without writing `providers.json`. With an empty body it keeps the saved-config behavior.
+- Changing the `baseUrl` host (during draft test or configure) without `confirmBaseUrlChange: true` returns `409 base_url_change_confirmation_required`; the message contains only `old_host -> new_host` (no query/path/keys). Resend with `confirmBaseUrlChange: true`.
+- Provider keys are never written into `owner-spec.json` or session records; they are injected into the session owner subprocess environment at spawn time only.
