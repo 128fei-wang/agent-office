@@ -106,7 +106,7 @@
     if(settingsRail2){settingsRail2.click();await wait(120);}
     const quickTools=$('#railFlyout [data-feature-action="tools"]');
     check('tools action in rail',!!quickTools);
-    if(quickTools){quickTools.click();await wait(1000);check('AI settings in tools',!!$('.update-ai')&&/AI 模型服务/.test($('.update-ai').textContent));check('MCP deployment in tools',!!$('.update-mcp')&&/MCP/.test($('.update-mcp').textContent));const mcpTest=$('[data-mcp-action="test"]');if(mcpTest){await wait(1200);mcpTest.click();await wait(3200);check('MCP connection test',/MCP 连接成功/.test($('.update-mcp').textContent),$('.update-mcp')?$('.update-mcp').textContent.slice(-300):'no mcp');}const closeTools=$('[data-update-close]');if(closeTools)closeTools.click();}
+    if(quickTools){quickTools.click();await wait(1000);check('AI settings in tools',!!$('.update-ai')&&/AI 模型服务/.test($('.update-ai').textContent));check('MCP deployment in tools',!!$('.update-mcp')&&/MCP/.test($('.update-mcp').textContent));const mcpTest=$('[data-mcp-action="test"]');if(mcpTest){await wait(1200);mcpTest.click();let mcpText='';for(let i=0;i<40;i++){await wait(300);mcpText=$('.update-mcp')?$('.update-mcp').textContent:'';if(/MCP 连接成功|MCP 测试失败/.test(mcpText))break;}check('MCP connection test',/MCP 连接成功/.test(mcpText),mcpText.slice(-300));}const closeTools=$('[data-update-close]');if(closeTools)closeTools.click();}
     check('capture feature removed',!$('[data-feature-action="capture"]')&&!$('.feature-capture'));
 
     finish();
