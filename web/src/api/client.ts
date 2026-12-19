@@ -101,7 +101,10 @@ import type {
   AgentRollbackResponse,
   ConfigureProviderInput,
   ProviderConfigureResponse,
-  ProviderTestResponse
+  ProviderTestResponse,
+  PermissionRulesResponse,
+  PermissionRuleResponse,
+  PermissionAuditResponse
 } from './types';
 
 const BRIDGE_KEY = 'agent-office.bridge-url';
@@ -895,6 +898,29 @@ export const api = {
       body,
       timeoutMs: 30000
     }),
+  listPermissionRules: (params: { sessionId?: string; workspaceId?: string } = {}) => {
+    const query = new URLSearchParams();
+    if (params.sessionId) query.set('sessionId', params.sessionId);
+    if (params.workspaceId) query.set('workspaceId', params.workspaceId);
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<PermissionRulesResponse>(`/agent-sessions/permissions/rules${suffix}`, {
+      timeoutMs: 15000
+    });
+  },
+  revokePermissionRule: (ruleId: string) =>
+    request<PermissionRuleResponse>(
+      `/agent-sessions/permissions/rules/${encodeURIComponent(ruleId)}/revoke`,
+      { method: 'POST', body: {}, timeoutMs: 15000 }
+    ),
+  getAgentSessionAudit: (id: string, params: { limit?: number; cursor?: string } = {}) => {
+    const query = new URLSearchParams();
+    query.set('limit', String(params.limit ?? 50));
+    if (params.cursor) query.set('cursor', params.cursor);
+    return request<PermissionAuditResponse>(
+      `/agent-sessions/${encodeURIComponent(id)}/audit?${query.toString()}`,
+      { timeoutMs: 15000 }
+    );
+  },
   configureProvider: (providerId: string, body: ConfigureProviderInput) =>
     request<ProviderConfigureResponse>(`/providers/${encodeURIComponent(providerId)}/configure`, {
       method: 'POST',

@@ -17,6 +17,7 @@ import type {
   AgentSessionSummary,
   AgentSessionWorkResponse,
   CreateAgentSessionInput,
+  PermissionScope,
   Workspace
 } from '../../api/types';
 import { createRequestId } from '../../utils/format';
@@ -25,6 +26,8 @@ import { MainSessionSetupPanel } from './MainSessionSetupPanel';
 import { MainSessionChangesPanel } from './MainSessionChangesPanel';
 import MainSessionList from './MainSessionList';
 import { MainSessionWorkPanel } from './MainSessionWorkPanel';
+import { PermissionPolicyModal } from './PermissionPolicyModal';
+import { PermissionAuditPanel } from './PermissionAuditPanel';
 import { useMainSessionActivityStore } from './mainSessionActivityStore';
 import {
   buildSessionDiffOverview,
@@ -259,6 +262,8 @@ export function MainSessionView({
   const [archiveBusyIds, setArchiveBusyIds] = useState<string[]>([]);
   const [archiveErrorById, setArchiveErrorById] = useState<Record<string, string>>({});
   const [workOpen, setWorkOpen] = useState(false);
+  const [permissionsOpen, setPermissionsOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
   const [workLoading, setWorkLoading] = useState(false);
   const [workError, setWorkError] = useState('');
   const [workData, setWorkData] = useState<AgentSessionWorkResponse | null>(null);
@@ -892,16 +897,22 @@ export function MainSessionView({
     setDiffLoading(false);
   }
 
-  async function respondPermission(requestId: string, decision: PermissionDecision): Promise<void> {
+  async function respondPermission(
+    requestId: string,
+    decision: PermissionDecision,
+    scope?: string
+  ): Promise<void> {
     const sessionId = selectedSessionId;
     if (!sessionId) throw new Error('未选择会话');
     const key = `${sessionId}:${requestId}`;
     if (permissionInFlightRef.current.has(key)) return;
     permissionInFlightRef.current.add(key);
     try {
-      const response = await api.respondAgentSessionPermission(sessionId, requestId, {
-        decision
-      });
+      const body: { decision: PermissionDecision; scope?: PermissionScope } = { decision };
+      if (scope === 'once' || scope === 'session' || scope === 'project' || scope === 'user') {
+        body.scope = scope;
+      }
+      const response = await api.respondAgentSessionPermission(sessionId, requestId, body);
       if (!mountedRef.current) return;
       if (response.session?.id) applySessionSummary(response.session);
       if (selectedIdRef.current === sessionId) {
@@ -1619,6 +1630,22 @@ export function MainSessionView({
                     >
                       设置
                     </button>
+                    <button
+                      type="button"
+                      className="ao-main-session-button is-quiet"
+                      data-testid="main-session-permissions-open"
+                      onClick={() => setPermissionsOpen(true)}
+                    >
+                      权限
+                    </button>
+                    <button
+                      type="button"
+                      className="ao-main-session-button is-quiet"
+                      data-testid="main-session-audit-open"
+                      onClick={() => setAuditOpen(true)}
+                    >
+                      审计
+                    </button>
                     {!selectedArchived ? (
                       <button
                         type="button"
@@ -1994,6 +2021,21 @@ export function MainSessionView({
           open
           onClose={() => setSetupOpen(false)}
           onProviderChanged={handleProviderChanged}
+        />
+      ) : null}
+      {selectedSession ? (
+        <PermissionPolicyModal
+          open={permissionsOpen}
+          onClose={() => setPermissionsOpen(false)}
+          sessionId={selectedSession.id}
+          workspaceId={selectedSession.workspaceId}
+        />
+      ) : null}
+      {selectedSession ? (
+        <PermissionAuditPanel
+          open={auditOpen}
+          sessionId={selectedSession.id}
+          onClose={() => setAuditOpen(false)}
         />
       ) : null}
       {changesOpen && selectedSession && !selectedArchived ? (

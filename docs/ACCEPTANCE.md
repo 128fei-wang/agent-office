@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.87.0 · 更新：2026-12-19
+> 版本：1.88.0 · 更新：2026-12-19
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,16 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.88.0 验收证据（2026-12-19）
+
+- **Agent 就绪与安装/登录引导**：`local_agents.readiness()` 输出 `state/login/install`（15s 缓存，`refresh=1` 强制刷新；已配置 Provider key 时直接 ready 不探针；探针无法判定保留可用）；`MainSessionSetupPanel` 展示就绪徽标、中文原因、安装/登录命令与一键复制（不自动执行）。真实本机 CLI 检测：Claude Code `ready`，Codex CLI `needs_login`。
+- **Provider 草稿测试与 Base URL 确认**：新增 `provider_setup.py`（`merge_provider_body` / `test_provider_draft`），`POST /providers/<id>/test` 支持草稿字段、不落盘（`draft: true, saved: false`，返回 tokens/耗时/返回文本）；host 变更未确认返回 409 `base_url_change_confirmation_required`（仅 host）；Provider 密钥移出 `owner-spec.json`/会话记录，仅 `_spawn_owner` 注入子进程 env；设置面板新增草稿提示、测试当前输入、确认条与原因展示。
+- **权限作用域、持久规则与审计**：新增 `agent_permissions.py`（确定性风险分级 low/medium/high 与 allowedScopes；`scope` 校验；`<state>/agent-permissions.json` 0600 文件锁；规则按 session/project/user 匹配、去重、撤销；追加式哈希链审计 `requested/resolved/rule_created/rule_revoked` 与篡改检测）；`agent_chat_host.py` 审批请求带 `risk/allowedScopes/resourceLabel/toolKey`、`respond_permission(scope)` 校验并写规则/审计；`agent_chat.py` 新增 `GET /agent-sessions/permissions/rules`、`POST /agent-sessions/permissions/rules/<ruleId>/revoke`、`GET /agent-sessions/<id>/audit`；主会话审批卡显示风险徽标/资源摘要/作用域下拉（high 仅允许一次），头部新增「权限」「审计」入口，`PermissionPolicyModal` 可分组查看与撤销规则，`PermissionAuditPanel` 显示筛选、分页、链校验与损坏提示（修复 `safeNextCursor` 对合法下一页游标的误判）。
+- **测试**：后端新增 `tests/test_agent_permissions.py` 5 项、`tests/test_provider_setup.py` 3 项、`tests/test_agent_readiness.py` 7 项（共 15 项），`tests/test_agent_chat.py` 更新 Provider 密钥不落盘断言；前端新增 `PermissionPolicyModal`（7 项）、`PermissionAuditPanel`（10 项）、`permissionPanelsUtils`（10 项）测试并扩展 `setupUtils`（16 项）、`MainSessionSetupPanel`（18 项）、`MainSessionView`（25 项）测试；真实 bridge 主会话 E2E 扩展覆盖设置面板就绪状态、审批风险与按项目始终允许、权限规则撤销、审计链条目、390px 与零控制台错误。
+- **独立复验**：`bash scripts/check-web.sh` 全绿（typecheck、**91 个测试文件 / 950 项 Vitest**、lint、format:check、build、mock E2E + 11 套真实 bridge E2E；主会话 E2E 扩展覆盖设置面板就绪状态/登录命令、审批风险与按项目始终允许、权限规则撤销、审计链条目）；`python3 -m unittest discover -s tests` **872 项 OK（1 项按环境跳过）**（569.2s；新增 15 项，首次全量发现空 body 的 `/providers/<id>/test` 被误路由到草稿路径导致 `cost` 字段缺失，已改为仅在存在草稿字段时走草稿测试并复跑通过）。
+- **发布门禁与部署**：`RELEASE GATE: PASS (1.88.0)` **3/3 轮**（S2–S4 872 项 OK 601.5s；S2 隔离 bridge 3/3 页面 2.3s；S5 安装副本 3/3 页面 2.0s；S6 三轮 872 项 OK 588.5s / 578.9s / 584.8s + 45/45 浏览器自检页 53.2s / 53.4s / 52.3s；S7 无密钥样式字符串；S8 `/health` `ok=true version=1.88.0 bootId=3a81f569`；S9 通过）。安装副本同步到 `AgentOffice.app/Contents/Resources/app` 并重启（bridge pid 40661、serve pid 40664）；`/health` 返回 `ok=true version=1.88.0 bootId=7d4dd47b71804d1f`。真实只读走查：默认主会话 Onboarding、侧栏会话中心、时间线自动刷新与 5 事件；设置弹窗 Agent 就绪区显示 Claude Code「已就绪」（2.1.353）与 Codex CLI「需要登录」（0.179.0，显示登录命令 `codex login` 与复制按钮，不自动执行），Provider 区显示「草稿测试使用当前配置，不写入文件」与测试草稿按钮；`GET /data/retention`（configured/enabled=true，stateBytes=15244833，keepRuns=80）；新建运行模板正常；1440/1024/390 无横向溢出；控制台/页面错误 0、无 4xx/5xx 请求；只读走查前后真实 state 四文件 SHA-256 一致（部署重启时桥接启动对 orchestration.json 做一次归一化写入，之后走查不再改动）。走查未在真实 state 保存 Provider 或创建会话；完整交互由真实 bridge 主会话 E2E 覆盖。
+- **尚未完成**：运行中会话下一回合切换模型/权限（A2）未实现，转入 v1.89；多会话后台活动聚合与统一 Needs You 留待 v1.91；v1.89+（主会话直接派 Worker/内联 Worker 日志与提问/文件树与终端/MCP 与插件生态中心/竞品观察雷达）按计划继续。
 
 ## 1.87.0 验收证据（2026-12-19）
 

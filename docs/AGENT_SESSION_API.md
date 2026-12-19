@@ -7,12 +7,12 @@
 | 方法 | 路径 | Body / Query | 响应 |
 |---|---|---|---|
 | GET | `/agent-sessions?workspaceId=` | — | `{ok, sessions: AgentSessionSummary[]}`（按 `updatedAt` 降序；stopped/exited 仍列出以便查看历史） |
-| GET | `/agent-sessions/agents?refresh=1` | — | `{ok, agents: AgentRuntimeInfo[], defaultAgentKind}`（本机 Claude Code / Codex CLI 就绪状态） |
+| GET | `/agent-sessions/agents?refresh=1` | — | `{ok, agents: AgentRuntimeInfo[], defaultAgentKind}`（本机 Claude Code / Codex CLI 就绪状态；每项含 `state`、`login`、`install` 与中文原因，见下） |
 | POST | `/agent-sessions` | `CreateAgentSessionInput` | 201 `{ok, session: AgentSessionSummary}` |
 | GET | `/agent-sessions/<id>` | — | `{ok, session}` |
 | GET | `/agent-sessions/<id>/events?since=<seq>` | — | `{ok, session, events: AgentEvent[], nextSeq, hasMore?}`：返回 `seq > since` 的事件；`nextSeq` 为最新事件 seq（无事件时为 0 或 `since`） |
 | POST | `/agent-sessions/<id>/messages` | `{text, mode?: 'queue'|'immediate'|'interrupt', requestId?}` | `{ok, accepted, session, event?}`：空闲时立即发给 Agent；运行中排队（`mode: 'interrupt'` 会请求打断当前回合后发送）；空闲排队消息在回合结束后自动继续发送 |
-| POST | `/agent-sessions/<id>/permissions/<requestId>` | `{decision: 'allow'|'allow_always'|'deny', reason?}` | `{ok, session}` |
+| POST | `/agent-sessions/<id>/permissions/<requestId>` | `{decision: 'allow'|'allow_always'|'deny', reason?, scope?: 'once'|'session'|'project'|'user'}` | `{ok, session}`；非法 scope 400 `bad_scope`，scope 不在 `allowedScopes` 内 400 `scope_not_allowed` |
 | POST | `/agent-sessions/<id>/interrupt` | `{}` | `{ok, session}` |
 | POST | `/agent-sessions/<id>/stop` | `{}` | `{ok, session}`（终止会话进程，status=`stopped`） |
 | POST | `/agent-sessions/<id>/resume` | `{}` | `{ok, session}`（owner 存活则尝试重启 Agent 进程并 `resume` 同一个 `agentSessionId`；owner 已退出则重新拉起） |
@@ -22,7 +22,10 @@
 | POST | `/agent-sessions/<id>/commit` | `{message}` | `{ok, session, commit: {hash, shortHash, subject, files[]}}`：提交当前工作区全部未提交改动；空说明/超 200 字 400 `invalid_commit_message`；无改动 409 `no_changes`；检测到 `.env`/`providers.json`/`*.pem`/`*.key` 等疑似密钥文件 400 `protected_files` 并拒绝 |
 | GET | `/providers`（已有） | — | `{providers: ProviderInfo[]}`（Provider 列表，密钥不回显） |
 | POST | `/providers/<id>/configure`（已有） | `{apiKey?, baseUrl?, model?, useEnvironment?, clearKey?, confirmBaseUrlChange?}` | 测试并保存 Provider 配置到 0600 `providers.json`，密钥不回显 |
-| POST | `/providers/<id>/test`（已有） | `{}` | 用已保存配置做一次最小模型调用测试连接 |
+| POST | `/providers/<id>/test`（已有） | `{}` 或草稿 `{apiKey?, baseUrl?, model?, clearKey?, useEnvironment?, confirmBaseUrlChange?, prompt?}` | 无草稿字段时测试已保存配置；带草稿字段时测试未保存输入，返回 `{ok, provider, model, text, tokensIn, tokensOut, durationMs, draft: true, saved: false}`，不落盘。草稿切换 Base URL host 且未确认返回 409 `base_url_change_confirmation_required`（只含 host）；未配置密钥 409 `provider_not_configured`；调用失败 400 `provider_test_failed` |
+| GET | `/agent-sessions/permissions/rules?sessionId=&workspaceId=` | — | `{ok, rules: PermissionRule[]}`（未撤销的持久自动放行规则） |
+| POST | `/agent-sessions/permissions/rules/<ruleId>/revoke` | `{}` | `{ok, rule}`；未知或已撤销 404 `rule_not_found` |
+| GET | `/agent-sessions/<id>/audit?limit=50&cursor=<seq>` | — | `{ok, entries, nextCursor, chain: {ok, count, brokenAt}, chainValid, brokenAt}`（按 `seq` 倒序分页，`cursor` 为上一页最后 `seq`） |
 
 主会话创建（`POST /agent-sessions`）可选 `providerId`：仅接受能映射到所选 Agent 的 Provider（`anthropic`→`claude`、`openai`→`codex`），且必须已配置（否则 400 `provider_not_configured`）；配置的 API Key/Base URL 只通过子进程环境变量注入，不写入 `session.json` 或事件日志；`model` 留空时默认采用 Provider 配置的模型。
 
@@ -53,8 +56,8 @@ interface AgentEvent { seq: number; ts: string; type: string; [key: string]: unk
 | `assistant_text` | `text` | 助手文本消息（Markdown 文本，可能一次回合多条） |
 | `tool_use` | `toolUseId?`, `name`, `input` (object) | 工具调用（Bash/Edit/Write/Read/Glob/Grep…） |
 | `tool_result` | `toolUseId?`, `content` (string), `isError?` | 工具结果（截断后的文本） |
-| `permission_request` | `requestId`, `toolName`, `input`, `description?`, `suggestions?` | 等待用户审批（会话同时进入 `waiting_permission`） |
-| `permission_resolved` | `requestId`, `decision` | 审批已处理（`allow`/`allow_always`/`deny`） |
+| `permission_request` | `requestId`, `toolName`, `input`, `description?`, `suggestions?`, `toolKey?`, `resourceLabel?`, `risk?` (`low`/`medium`/`high`), `allowedScopes?` | 等待用户审批（会话同时进入 `waiting_permission`）；旧事件可能缺风险字段，前端需兼容 |
+| `permission_resolved` | `requestId`, `decision`, `scope?`, `ruleId?`, `toolKey?`, `risk?`, `resourceLabel?`, `auto?` | 审批已处理（`allow`/`allow_always`/`deny`）；`auto: true` 为持久规则或会话内自动放行 |
 | `turn_complete` | `subtype?`, `isError?`, `resultText?`, `durationMs?`, `costUsd?` | 一轮结束 |
 | `error` | `message`, `code?` | 可读错误（启动失败/进程异常等），UI 显示并允许重试/恢复 |
 | `exited` | `code?`, `signal?` | Agent 进程退出（非 `stopped` 时用户可点「恢复会话」） |
@@ -84,3 +87,10 @@ export function MainSessionView(props: MainSessionViewProps): JSX.Element
 - `GET /agent-sessions/<id>/work?limit=60`：`limit` 夹在 20..200；返回 `{ ok, sessionId, runs: [{id, objective, status, taskCount, activeCount, reviewCount, updatedAt}], activity: [{id, kind, runId, taskId, dispatchId, label, detail, status, at}], summary: {activeRuns, activeWorkers, waitingGates, failedWorkers} }`；活动 detail 截断 500 字符，不返回 token/diff/原始密钥；编排不可用返回 503 `orchestration_unavailable`。
 - 事件游标：`GET /agent-sessions/<id>/events?since=` 返回 `{events, nextSeq, latestSeq, hasMore}`；`nextSeq` 是本页最后事件序号（无事件时回退为 `since`），`latestSeq` 是全局最新序号，仅用于展示；前端必须按 `nextSeq` 继续补页。
 - Run 绑定：`POST /orchestration/runs` 可传 `mainSessionId`（`[A-Za-z0-9._:-]{1,120}`），`public_run` 返回该字段；`OrchestrationStore.session_work(session_id, limit)` 只读聚合该主会话绑定的 Run/Task/Worker 工具/Gate 活动。
+
+## v1.88 就绪/权限/审计契约
+
+- `GET /agent-sessions/agents` 每项增加 `state: 'ready'|'not_installed'|'needs_login'|'version_unusable'|'permission_denied'|'unknown'`、`login: {supported, commandLabel, command}`、`install: {kind, command, sourceUrl} | null`；`state === 'ready'` 时 `available` 为 `true`；`unknown`（探针无法判定）保留二进制可用；已通过环境变量或 Provider 配置密钥的 Agent 直接为 `ready` 且不执行登录探针（15s 缓存，`refresh=1` 强制刷新）。命令只展示/复制，不自动执行。
+- 权限分类：`agent_permissions.classify_request(tool_name, tool_input, workspace_path)` 返回 `{toolKey, resourceKey, resourceLabel, risk, allowedScopes}`。规则：low（只读/搜索类）允许 `once/session/project/user`；medium（Edit/Write 等写操作）允许 `once/session/project`；high（工作区外或敏感路径、危险 Bash）仅 `once`。
+- 作用域：`once` 仅本次；`session` 当前会话；`project` 当前工作区；`user` 全局。`decision: 'allow_always'` 未带 `scope` 时旧行为为会话内放行；带 `scope` 且合法时创建持久规则（`scope: 'once'` 不创建规则）。规则文件 `<state>/agent-permissions.json`（0600），审计为追加式哈希链（`prevHash`/`hash`），事件：`requested`、`resolved`、`rule_created`、`rule_revoked`。`auto_allow` 也会写 `resolved` 审计。
+- Provider 密钥不写入 `owner-spec.json`/`session.json`/事件；仅 `_spawn_owner` 时注入子进程 env。`POST /providers/<id>/configure` 同样对 Base URL host 变更要求 `confirmBaseUrlChange: true`（409 `base_url_change_confirmation_required`）。

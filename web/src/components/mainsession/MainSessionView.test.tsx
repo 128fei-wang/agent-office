@@ -24,7 +24,10 @@ const apiMocks = vi.hoisted(() => ({
   renameAgentSession: vi.fn(),
   archiveAgentSession: vi.fn(),
   unarchiveAgentSession: vi.fn(),
-  getAgentSessionWork: vi.fn()
+  getAgentSessionWork: vi.fn(),
+  listPermissionRules: vi.fn(),
+  revokePermissionRule: vi.fn(),
+  getAgentSessionAudit: vi.fn()
 }));
 
 vi.mock('../../api/client', () => ({
@@ -212,6 +215,14 @@ beforeEach(() => {
     runs: [],
     activity: [],
     summary: { activeRuns: 0, activeWorkers: 0, waitingGates: 0, failedWorkers: 0 }
+  });
+  apiMocks.listPermissionRules.mockResolvedValue({ ok: true, rules: [] });
+  apiMocks.revokePermissionRule.mockResolvedValue({ ok: true, rule: { id: 'rule-1' } });
+  apiMocks.getAgentSessionAudit.mockResolvedValue({
+    ok: true,
+    entries: [],
+    nextCursor: '',
+    chain: { ok: true, count: 0, brokenAt: 0 }
   });
 });
 
@@ -1198,5 +1209,96 @@ describe('MainSessionView', () => {
     expect(screen.getByTestId('main-session-view').querySelector('h1')).toHaveTextContent(
       '第二会话'
     );
+  });
+
+  it('审批卡展示风险与作用域：高风险只能允许一次，中风险按所选范围提交', async () => {
+    const session = makeSession({ status: 'waiting_permission', lastSeq: 4 });
+    const events = [
+      makeEvent(1, 'permission_request', {
+        requestId: 'p-high',
+        toolName: 'Bash',
+        toolKey: 'Bash',
+        input: { command: 'sudo rm -rf /tmp/x' },
+        risk: 'high',
+        allowedScopes: ['once'],
+        resourceLabel: 'Bash · sudo rm -rf /tmp/x'
+      }),
+      makeEvent(2, 'permission_request', {
+        requestId: 'p-medium',
+        toolName: 'Edit',
+        toolKey: 'Edit',
+        input: { file_path: 'src/a.ts' },
+        risk: 'medium',
+        allowedScopes: ['once', 'session', 'project'],
+        resourceLabel: 'Edit · src/a.ts'
+      })
+    ];
+    apiMocks.listAgentSessions.mockResolvedValue({ ok: true, sessions: [session] });
+    apiMocks.getAgentSessionEvents.mockResolvedValue(eventsResponse(session, events));
+    apiMocks.respondAgentSessionPermission.mockResolvedValue({ ok: true, session });
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('permission-card-p-high');
+    expect(screen.getByTestId('permission-risk-p-high')).toHaveTextContent('高风险');
+    expect(screen.getByTestId('permission-allow-always-p-high')).toBeDisabled();
+    expect(screen.getByTestId('permission-risk-p-medium')).toHaveTextContent('中风险');
+    const scopeSelect = screen.getByTestId('permission-scope-p-medium');
+    fireEvent.change(scopeSelect, { target: { value: 'project' } });
+    fireEvent.click(screen.getByTestId('permission-allow-always-p-medium'));
+    await waitFor(() =>
+      expect(apiMocks.respondAgentSessionPermission).toHaveBeenCalledWith('sess-1', 'p-medium', {
+        decision: 'allow_always',
+        scope: 'project'
+      })
+    );
+  });
+
+  it('头部权限与审计入口打开规则管理和审计面板', async () => {
+    apiMocks.listPermissionRules.mockResolvedValue({
+      ok: true,
+      rules: [
+        {
+          id: 'rule-1',
+          scope: 'session',
+          action: 'allow',
+          toolKey: 'Bash',
+          resourceLabel: 'Bash · printf hi',
+          risk: 'medium',
+          createdAt: '2026-12-19T00:00:00Z'
+        }
+      ]
+    });
+    apiMocks.getAgentSessionAudit.mockResolvedValue({
+      ok: true,
+      entries: [
+        {
+          seq: 1,
+          ts: '2026-12-19T00:00:00Z',
+          auditId: 'aud-1',
+          sessionId: 'sess-1',
+          event: 'requested',
+          toolKey: 'Bash',
+          risk: 'medium',
+          decision: 'allow',
+          scope: 'session'
+        }
+      ],
+      nextCursor: '',
+      chain: { ok: true, count: 1, brokenAt: 0 }
+    });
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    fireEvent.click(screen.getByTestId('main-session-permissions-open'));
+    const policy = await screen.findByTestId('permission-policy-modal');
+    await waitFor(() => expect(policy).toHaveTextContent('Bash · printf hi'));
+    fireEvent.click(screen.getByTestId('permission-policy-close'));
+    await waitFor(() =>
+      expect(screen.queryByTestId('permission-policy-modal')).not.toBeInTheDocument()
+    );
+    fireEvent.click(screen.getByTestId('main-session-audit-open'));
+    const audit = await screen.findByTestId('permission-audit-panel');
+    await waitFor(() =>
+      expect(screen.getAllByTestId('permission-audit-entry-aud-1').length).toBeGreaterThan(0)
+    );
+    expect(audit).toHaveTextContent('Bash');
   });
 });

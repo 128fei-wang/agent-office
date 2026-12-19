@@ -24,6 +24,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
 
+try:
+    import agent_permissions
+except Exception:  # pragma: no cover - permissions fall back to session-only
+    agent_permissions = None  # type: ignore
+
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{4,200}$")
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TEXT_CHARS = 64000
@@ -148,6 +153,16 @@ class SessionOwner:
         self.spec_path = spec_path
         self.session_id = str(self.spec.get("sessionId") or "")
         self.session_dir = Path(str(self.spec.get("sessionDir") or "")).expanduser()
+        self.workspace_id = str(self.spec.get("workspaceId") or "")
+        state_dir = str(self.spec.get("stateDir") or "").strip()
+        if not state_dir:
+            try:
+                state_dir = str(self.session_dir.parent.parent)
+            except Exception:
+                state_dir = ""
+        self.permission_store = (
+            agent_permissions.PermissionStore(state_dir)
+            if agent_permissions is not None and state_dir else None)
         self.workspace_dir = str(self.spec.get("cwd") or "")
         self.agent_kind = str(self.spec.get("agentKind") or "claude").lower()
         self.binary = str(self.spec.get("binary") or "")
@@ -642,17 +657,52 @@ class SessionOwner:
                 return
             request_id = str(obj.get("request_id") or ("perm-" + secrets.token_hex(4)))
             tool_name = str(request.get("display_name") or request.get("tool_name") or "工具")
+            raw_tool_key = str(request.get("tool_name") or tool_name)
             tool_input = request.get("input") if isinstance(request.get("input"), dict) else {}
+            if agent_permissions is not None:
+                classification = agent_permissions.classify_request(
+                    raw_tool_key, tool_input, self.workspace_dir)
+            else:
+                classification = {
+                    "toolKey": raw_tool_key, "resourceKey": raw_tool_key,
+                    "resourceLabel": tool_name, "risk": "medium",
+                    "allowedScopes": ["once", "session", "project"],
+                }
             public = {
                 "requestId": request_id,
                 "toolName": tool_name,
-                "toolKey": str(request.get("tool_name") or ""),
+                "toolKey": classification["toolKey"],
                 "input": tool_input,
                 "description": str(request.get("description") or ""),
+                "risk": classification["risk"],
+                "allowedScopes": classification["allowedScopes"],
+                "resourceLabel": classification["resourceLabel"],
             }
-            tool_key = str(request.get("tool_name") or tool_name)
+            tool_key = classification["toolKey"]
             self._append_event_locked("permission_request", public)
-            if tool_key and tool_key in self.always_allow:
+            if self.permission_store is not None and agent_permissions is not None:
+                try:
+                    self.permission_store.append_audit(
+                        self.session_id, "requested",
+                        self.workspace_id, requestId=request_id,
+                        toolKey=tool_key, risk=classification["risk"],
+                        resourceHash=agent_permissions._hash_text(
+                            classification["resourceKey"])[:24],
+                        resourcePreview=classification["resourceLabel"])
+                except Exception:
+                    pass
+            matched_rule = None
+            if self.permission_store is not None and agent_permissions is not None:
+                try:
+                    matched_rule = self.permission_store.match_rule(
+                        self.session_id, self.workspace_id, tool_key,
+                        classification["resourceKey"])
+                except Exception:
+                    matched_rule = None
+            legacy_auto = (
+                matched_rule is None and bool(tool_key) and
+                tool_key in self.always_allow)
+            if matched_rule is not None or legacy_auto:
                 ok = self._write_claude_line({
                     "type": "control_response",
                     "response": {
@@ -663,14 +713,37 @@ class SessionOwner:
                     },
                 })
                 if ok:
+                    scope = (str(matched_rule.get("scope") or "session")
+                             if matched_rule else "session")
+                    rule_id = (str(matched_rule.get("id") or "")
+                               if matched_rule else "")
                     self._append_event_locked("permission_resolved", {
                         "requestId": request_id,
-                        "decision": "allow_always", "auto": True})
+                        "decision": "allow_always", "auto": True,
+                        "scope": scope, "ruleId": rule_id,
+                        "toolKey": tool_key,
+                        "risk": classification["risk"],
+                        "resourceLabel": classification["resourceLabel"]})
+                    if self.permission_store is not None:
+                        try:
+                            self.permission_store.append_audit(
+                                self.session_id, "resolved",
+                                self.workspace_id, requestId=request_id,
+                                toolKey=tool_key,
+                                risk=classification["risk"],
+                                decision="auto_allow", scope=scope,
+                                ruleId=rule_id,
+                                resourceHash=agent_permissions._hash_text(
+                                    classification["resourceKey"])[:24],
+                                resourcePreview=classification["resourceLabel"])
+                        except Exception:
+                            pass
                     return
             self.pending[request_id] = {
                 "public": public,
-                "toolName": tool_key,
+                "toolName": raw_tool_key,
                 "input": tool_input,
+                "classification": classification,
             }
             self.set_status_locked("waiting_permission")
             return
@@ -871,7 +944,8 @@ class SessionOwner:
             return {"ok": True, "accepted": True, "queued": False,
                     **self.summary_locked()}
 
-    def respond_permission(self, request_id: str, decision: str, reason: str = "") -> Dict[str, Any]:
+    def respond_permission(self, request_id: str, decision: str, reason: str = "",
+                           scope: str = "") -> Dict[str, Any]:
         decision = str(decision or "").lower()
         if decision not in ("allow", "allow_always", "deny"):
             return {"ok": False, "error": "无效的审批决定", "code": "bad_decision", "httpStatus": 400}
@@ -880,6 +954,21 @@ class SessionOwner:
             if not pending:
                 return {"ok": False, "error": "审批请求不存在或已处理",
                         "code": "permission_not_found", "httpStatus": 404}
+            classification = pending.get("classification") or {}
+            allowed_scopes = list(
+                classification.get("allowedScopes") or
+                ["once", "session", "project"])
+            chosen_scope = str(scope or "").strip().lower() or "session"
+            if decision == "allow_always":
+                if chosen_scope not in ("session", "project", "user"):
+                    return {"ok": False, "error": "不支持的授权范围",
+                            "code": "bad_scope", "httpStatus": 400}
+                if chosen_scope not in allowed_scopes:
+                    return {
+                        "ok": False,
+                        "error": "高风险操作只能允许一次，不能持久放行",
+                        "code": "scope_not_allowed", "httpStatus": 400,
+                    }
             proc = self.proc
             if proc is None or proc.poll() is not None:
                 return {"ok": False, "error": "会话进程未运行",
@@ -900,11 +989,55 @@ class SessionOwner:
             })
             if not ok:
                 return {"ok": False, "error": "无法写入审批结果", "code": "send_failed", "httpStatus": 502}
-            if decision == "allow_always" and pending.get("toolName"):
-                self.always_allow.add(str(pending.get("toolName")))
+            rule_id = ""
+            if decision == "allow_always":
+                if self.permission_store is not None and agent_permissions is not None:
+                    try:
+                        rule = self.permission_store.create_rule(
+                            chosen_scope, "allow",
+                            classification.get("toolKey") or pending.get("toolName") or "",
+                            classification.get("resourceKey") or pending.get("toolName") or "",
+                            classification.get("resourceLabel") or "",
+                            session_id=self.session_id,
+                            workspace_id=self.workspace_id,
+                            risk=classification.get("risk") or "medium")
+                        rule_id = str(rule.get("id") or "")
+                    except Exception:
+                        # Persisting the rule failed; keep allowing once in-session.
+                        chosen_scope = "once"
+                if chosen_scope == "once" and pending.get("toolName"):
+                    self.always_allow.add(str(pending.get("toolName")))
             self.pending.pop(request_id, None)
-            self._append_event_locked("permission_resolved", {
-                "requestId": request_id, "decision": decision})
+            resolved_fields = {
+                "requestId": request_id, "decision": decision,
+                "toolKey": classification.get("toolKey") or "",
+                "risk": classification.get("risk") or "",
+                "resourceLabel": classification.get("resourceLabel") or "",
+            }
+            if decision == "allow_always" and chosen_scope != "once":
+                resolved_fields["scope"] = chosen_scope
+                if rule_id:
+                    resolved_fields["ruleId"] = rule_id
+            if decision == "deny" and reason:
+                resolved_fields["reason"] = str(reason)[:500]
+            self._append_event_locked("permission_resolved", resolved_fields)
+            if self.permission_store is not None and agent_permissions is not None:
+                try:
+                    self.permission_store.append_audit(
+                        self.session_id, "resolved", self.workspace_id,
+                        requestId=request_id,
+                        toolKey=classification.get("toolKey") or "",
+                        risk=classification.get("risk") or "",
+                        decision=("deny" if decision == "deny" else
+                                  ("auto_allow" if False else "allow")),
+                        scope=(chosen_scope if decision == "allow_always" else "once"),
+                        ruleId=rule_id,
+                        reason=str(reason or "")[:500],
+                        resourceHash=agent_permissions._hash_text(
+                            classification.get("resourceKey") or "")[:24],
+                        resourcePreview=classification.get("resourceLabel") or "")
+                except Exception:
+                    pass
             if not self.pending and self.status == "waiting_permission":
                 self.set_status_locked("running" if self.turn_active else "idle")
             return {"ok": True, **self.summary_locked()}
@@ -1050,7 +1183,8 @@ class SessionOwner:
                         result = owner.respond_permission(
                             str(body.get("requestId") or ""),
                             str(body.get("decision") or ""),
-                            str(body.get("reason") or ""))
+                            str(body.get("reason") or ""),
+                            str(body.get("scope") or ""))
                     elif path == "/interrupt":
                         result = owner.interrupt()
                     elif path == "/stop":

@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import unquote
 
+import agent_permissions
+
 SESSION_ID_RE = re.compile(r"^ags-[a-f0-9]{8,32}$")
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,160}$")
 MODEL_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{0,120}$")
@@ -188,6 +190,22 @@ def _local_agents_module() -> Any:
     return module
 
 
+def _agent_provider_ready(agent_kind: str) -> bool:
+    if agent_kind == "claude":
+        if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+            return True
+        provider_ids = ("anthropic", "claude")
+    else:
+        if os.environ.get("OPENAI_API_KEY"):
+            return True
+        provider_ids = ("openai", "codex")
+    for provider_id in provider_ids:
+        settings = _provider_settings(provider_id)
+        if isinstance(settings, dict) and settings.get("configured"):
+            return True
+    return False
+
+
 def _agent_entries(force: bool = False) -> List[Dict[str, Any]]:
     module = _local_agents_module()
     if module is None:
@@ -210,6 +228,14 @@ def _agent_entries(force: bool = False) -> List[Dict[str, Any]]:
                 "available": False,
                 "reason": "未检测到可执行文件",
             }
+        entry = dict(entry)
+        if module is not None and hasattr(module, "readiness"):
+            try:
+                entry.update(module.readiness(
+                    entry, force=bool(force),
+                    provider_ready=_agent_provider_ready(wanted)))
+            except Exception:
+                pass
         found = bool(entry.get("found") and entry.get("executable"))
         available = bool(entry.get("available") and entry.get("versionOk", True))
         reason = str(entry.get("reason") or "")
@@ -233,8 +259,15 @@ def _agent_entries(force: bool = False) -> List[Dict[str, Any]]:
             "supportsEffort": bool(entry.get("supportsEffort", False)),
             "supportedEfforts": list(entry.get("supportedEfforts") or []),
             "permissionModes": list(modes),
+            "state": str(
+                entry.get("state") or
+                ("ready" if available else
+                 ("not_installed" if not found else "unknown"))),
+            "login": entry.get("login") if isinstance(entry.get("login"), dict) else None,
+            "install": entry.get("install") if isinstance(entry.get("install"), dict) else None,
             "installHint": (
-                "Claude Code 需本机安装并登录；Codex 需本机安装并登录。" if not found else ""),
+                "Claude Code 需本机安装并登录；Codex 需本机安装并登录。"
+                if not found else ""),
         })
     return out
 
@@ -516,11 +549,11 @@ def _build_spec(
         "ownerToken": owner_token,
         "resumeSessionId": resume_session_id or "",
         "bridgeUrl": _bridge_url(),
+        "stateDir": str(_CONFIG.get("state_dir") or ""),
         "env": {
             "PATH": _path_env(),
             "AO_BRIDGE_URL": _bridge_url(),
             "AO_AGENT_SESSION_ID": record["id"],
-            **_provider_env(record),
         },
     }
 
@@ -546,6 +579,9 @@ def _spawn_owner(record: Dict[str, Any], resume_session_id: str = "") -> Dict[st
     env = dict(os.environ)
     env["PATH"] = _path_env()
     env["AO_BRIDGE_URL"] = _bridge_url()
+    # Provider keys are injected only into the owner process environment;
+    # they must never be written to owner-spec.json or the session log.
+    env.update(_provider_env(record))
     log_path = session_dir / "owner.log"
     try:
         log_handle = open(log_path, "ab")
@@ -762,6 +798,44 @@ def _archive_session(session_id: str, archived: bool) -> Dict[str, Any]:
         return _public_session(record)
 
 
+def _permission_store() -> agent_permissions.PermissionStore:
+    state_dir = _CONFIG.get("state_dir")
+    if not state_dir:
+        raise AgentChatError("权限服务未配置", "not_configured", 503)
+    return agent_permissions.PermissionStore(state_dir)
+
+
+def _permission_rules(session_id: str = "", workspace_id: str = "") -> Dict[str, Any]:
+    store = _permission_store()
+    return {"ok": True, "rules": store.list_rules(
+        session_id=session_id, workspace_id=workspace_id)}
+
+
+def _revoke_permission_rule(rule_id: str) -> Dict[str, Any]:
+    store = _permission_store()
+    try:
+        rule = store.revoke_rule(rule_id)
+    except agent_permissions.PermissionRuleError as exc:
+        raise AgentChatError(str(exc), exc.code, exc.status)
+    return {"ok": True, "rule": rule}
+
+
+def _session_audit(session_id: str, limit: int = 50,
+                   cursor: str = "") -> Dict[str, Any]:
+    _read_session(session_id)
+    store = _permission_store()
+    result = store.list_audit(session_id, limit=limit, cursor=cursor)
+    chain = store.verify_chain()
+    return {
+        "ok": True,
+        "entries": result.get("entries") or [],
+        "nextCursor": result.get("nextCursor") or "",
+        "chain": chain,
+        "chainValid": bool(chain.get("ok")),
+        "brokenAt": chain.get("brokenAt") or 0,
+    }
+
+
 def _session_work(session_id: str, limit: int = 60) -> Dict[str, Any]:
     _read_session(session_id)
     getter = _CONFIG.get("orchestration_getter")
@@ -884,13 +958,23 @@ def _respond_permission(session_id: str, request_id: str, body: Dict[str, Any]) 
     decision = str(body.get("decision") or "").strip().lower()
     if decision not in ("allow", "allow_always", "deny"):
         raise AgentChatError("无效的审批决定", "invalid_decision", 400)
+    scope = str(body.get("scope") or "").strip().lower()
+    if scope and scope not in ("once", "session", "project", "user"):
+        raise AgentChatError("不支持的授权范围", "invalid_scope", 400)
     reason = str(body.get("reason") or "")[:500]
+    forward = {"requestId": request_id, "decision": decision, "reason": reason}
+    if scope:
+        forward["scope"] = scope
     payload = _owner_request(
-        session_dir, "POST", "/permission",
-        {"requestId": request_id, "decision": decision, "reason": reason}, timeout=15.0)
+        session_dir, "POST", "/permission", forward, timeout=15.0)
     if not payload.get("ok"):
+        try:
+            status = int(payload.get("httpStatus") or 502)
+        except (TypeError, ValueError):
+            status = 502
         raise AgentChatError(str(payload.get("error") or "审批提交失败"),
-                             str(payload.get("code") or "permission_failed"), 502)
+                             str(payload.get("code") or "permission_failed"),
+                             status)
     _record_from_summary(record, payload)
     record["updatedAt"] = _now_iso()
     _write_session(record)
@@ -1289,8 +1373,26 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
                 send({"ok": True, "agents": entries,
                       "defaultAgentKind": _default_agent_kind(entries)})
                 return
+            if len(parts) == 3 and parts[1] == "permissions" and parts[2] == "rules":
+                params = qs or {}
+                def _q(key: str) -> str:
+                    raw = params.get(key)
+                    if isinstance(raw, list):
+                        return str(raw[0] or "") if raw else ""
+                    return str(raw or "")
+                send(_permission_rules(_q("sessionId"), _q("workspaceId")))
+                return
             if len(parts) == 2:
                 send({"ok": True, "session": _get_session(parts[1])})
+                return
+            if len(parts) == 3 and parts[2] == "audit":
+                limit = _int_query(qs or {}, "limit", 50)
+                params = qs or {}
+                raw_cursor = params.get("cursor")
+                cursor = (
+                    str(raw_cursor[0] or "") if isinstance(raw_cursor, list) and raw_cursor
+                    else str(raw_cursor or ""))
+                send(_session_audit(parts[1], limit, cursor))
                 return
             if len(parts) == 3 and parts[2] == "events":
                 since = _int_query(qs or {}, "since", 0)
@@ -1317,6 +1419,10 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
                 return
             if len(parts) == 4 and parts[2] == "permissions":
                 send(_respond_permission(parts[1], parts[3], body))
+                return
+            if (len(parts) == 5 and parts[1] == "permissions" and
+                    parts[2] == "rules" and parts[4] == "revoke"):
+                send(_revoke_permission_rule(parts[3]))
                 return
             if len(parts) == 3 and parts[2] == "interrupt":
                 send(_interrupt_session(parts[1]))
