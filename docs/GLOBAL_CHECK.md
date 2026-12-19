@@ -269,3 +269,10 @@ bash scripts/deep-check.sh
 - 三轮发布门禁：`RELEASE GATE: PASS (1.85.0)` **3/3 轮**；S1 仓库/语法/必需文件/行数预算通过（bridge.py 21530 ≤ 21564）；S2–S4 全量 Python 测试 **848 项 OK（1 项按环境跳过）**（431.4s）；S2 隔离 bridge 与 S5 安装副本基本流程通过（各 3/3 浏览器页）；S6 三轮每轮 Python **848 项 OK（1 项按环境跳过）**（419.8s / 421.4s / 420.2s）+ **45/45 浏览器自检页**（30.1s / 30.7s / 30.1s）；S7 无密钥样式字符串（首次因新测试 fixture 字面量被拦截，改为运行时拼接后通过）；S8 `/health` `ok=true`、`version=1.85.0`（bootId `c647e8b9`）；S9 交付验收通过。
 - 部署与只读真实页面验证（1.85.0）：同步安装副本（VERSION 1.85.0）并重启服务（bridge pid 42203、serve pid 42206）；`/health` 返回 `ok=true version=1.85.0 bootId=4023303a`；真实只读走查主导航四项、主会话 Onboarding + 设置弹窗（Agent 可用/Provider 列表）、时间线自动刷新开关与当前 Run 7 事件、`GET /data/retention`（configured/enabled=true，stateBytes≈14.5MB，keepRuns=80）、1440/1024/390 无溢出、真实 state 四文件 SHA-256 前后一致；有 1 条既有 409 控制台错误（旧运行视图 Inspector 读取已释放 Code Run `cr-d3db7a35a1` 文件树）。未在真实 state 执行 retention 应用/创建会话/保存 Provider。
 - 1.85.0 尚未完成：MCP/插件 bridge 路由与 UI、通知候选 App 接线、主会话 P1（会话管理/多 Run/运行中切换/权限审计）、Agent CLI 一键安装/登录、U8 自动化闭环、前端 bundle 瘦身与 bridge 深度拆分、事件日志轮转/分页、External Attach，以及夜间 Wave 2–4 其余项。
+
+最近一次本机结果（2026-12-19，1.86.0）：__GATE_LINE__
+- 新增（1.86.0）：主会话成为所有工作区默认首屏（`?legacy=1` 保留旧运行视图并用于既有 E2E）；Onboarding 新增 4 个快捷模板 + 「第一句话」一步创建并发送；改动面板未跟踪文件无补丁文案修正。
+- 前端独立检查 `bash scripts/check-web.sh` 全绿（typecheck、83 文件 / 870 项 Vitest、lint、format:check、build、mock + **11 套真实 bridge E2E**）。
+- 三轮发布门禁：__GATE_DETAIL__
+- 部署与只读真实页面验证（1.86.0）：__DEPLOY__
+- 1.86.0 尚未完成：夜间 Wave 2–4（MCP/插件 route+UI、通知 App 接线、主会话 P1、Agent CLI 一键安装/登录、U8 自动化闭环、bundle 瘦身/bridge 深度拆分、事件日志轮转/分页、External Attach、retention UI 等）。

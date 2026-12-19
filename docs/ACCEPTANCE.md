@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.85.0 · 更新：2026-12-18
+> 版本：1.86.0 · 更新：2026-12-19
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,13 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.86.0 验收证据（2026-12-19）
+
+- **默认主会话 + 一步开始**：`App.tsx` 默认进入主会话（`?legacy=1`/`view=legacy` 保留旧运行视图；所有既有真实/mock E2E 显式带 legacy 参数）；主会话创建面板增加快捷模板与第一句话输入，创建后自动发送（`main-session-prompt-*`、`main-session-initial-prompt`）；改动面板无补丁但存在未跟踪文件时文案更准确。
+- **独立复验**：`bash scripts/check-web.sh` 全绿（83 文件 / 870 项 Vitest、lint、format:check、build、mock + 11 套真实 bridge E2E，含主会话 E2E 新一步创建流程）；`python3 -m unittest discover -s tests` 沿用 848 项基线（本版未改后端逻辑）。
+- **发布门禁与部署**：__GATE__
+- **尚未完成**：夜间 Wave 2–4（MCP/插件 route+UI、通知 App 接线、主会话 P1、Agent CLI 一键安装/登录、U8 自动化闭环、bundle 瘦身/bridge 深度拆分、事件日志轮转/分页、External Attach、retention UI 面板与其它体验打磨）。
 
 ## 1.85.0 验收证据（2026-12-18，夜间 Wave 1）
 

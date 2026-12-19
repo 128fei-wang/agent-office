@@ -306,4 +306,4 @@ agent-office/
 - 发布清单：[docs/OPEN_SOURCE_CHECKLIST.md](docs/OPEN_SOURCE_CHECKLIST.md)
 - Roadmap 与已知缺口：[docs/ROADMAP.md](docs/ROADMAP.md)
 
-仓库当前版本是 **1.85.0**，历史变更见 [CHANGELOG.md](CHANGELOG.md)。
+仓库当前版本是 **1.86.0**，历史变更见 [CHANGELOG.md](CHANGELOG.md)。
