@@ -94,6 +94,11 @@ import type {
   AgentSessionListResponse,
   AgentSessionResponse,
   AgentSessionWorkResponse,
+  AgentSessionWorkersResponse,
+  AgentSessionWorkerDetailResponse,
+  AgentSessionWorkerEventsResponse,
+  DispatchAgentSessionWorkerInput,
+  DispatchAgentSessionWorkerResponse,
   CreateAgentSessionInput,
   SendAgentSessionMessageInput,
   AgentCheckpointsResponse,
@@ -826,6 +831,48 @@ export const api = {
     request<AgentSessionWorkResponse>(
       `/agent-sessions/${encodeURIComponent(id)}/work?limit=${encodeURIComponent(String(limit))}`,
       { timeoutMs: 15000 }
+    ),
+  listAgentSessionWorkers: (id: string) =>
+    request<AgentSessionWorkersResponse>(`/agent-sessions/${encodeURIComponent(id)}/workers`, {
+      timeoutMs: 20000
+    }),
+  dispatchAgentSessionWorker: (id: string, body: DispatchAgentSessionWorkerInput) =>
+    request<DispatchAgentSessionWorkerResponse>(
+      `/agent-sessions/${encodeURIComponent(id)}/workers`,
+      { method: 'POST', body, timeoutMs: 45000 }
+    ),
+  getAgentSessionWorker: (
+    id: string,
+    dispatchId: string,
+    params: { cursor?: number; limit?: number } = {}
+  ) => {
+    const query = new URLSearchParams();
+    if (params.cursor !== undefined) query.set('cursor', String(params.cursor));
+    if (params.limit !== undefined) query.set('limit', String(params.limit));
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<AgentSessionWorkerDetailResponse>(
+      `/agent-sessions/${encodeURIComponent(id)}/workers/${encodeURIComponent(dispatchId)}${suffix}`,
+      { timeoutMs: 20000 }
+    );
+  },
+  getAgentSessionWorkerEvents: (
+    id: string,
+    dispatchId: string,
+    params: { cursor?: number; limit?: number } = {}
+  ) => {
+    const query = new URLSearchParams();
+    if (params.cursor !== undefined) query.set('cursor', String(params.cursor));
+    if (params.limit !== undefined) query.set('limit', String(params.limit));
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<AgentSessionWorkerEventsResponse>(
+      `/agent-sessions/${encodeURIComponent(id)}/workers/${encodeURIComponent(dispatchId)}/events${suffix}`,
+      { timeoutMs: 20000 }
+    );
+  },
+  releaseOrchestrationWorker: (dispatchId: string, reason = '') =>
+    request<Record<string, unknown>>(
+      `/orchestration/dispatches/${encodeURIComponent(dispatchId)}/release`,
+      { method: 'POST', body: reason ? { reason } : {}, timeoutMs: 30000 }
     ),
   listAgentSessionAgents: (refresh = false) =>
     request<AgentSessionAgentsResponse>(`/agent-sessions/agents${refresh ? '?refresh=1' : ''}`, {

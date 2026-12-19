@@ -487,6 +487,25 @@ if timeline:
     except Exception as exc:
         print("Timeline disabled: " + timeline.basic_redact(str(exc), 300),
               file=sys.stderr)
+def _session_worker_hooks_bundle():
+    return {
+        "orchestration": lambda: ORCHESTRATION,
+        "worker_events": lambda dispatch: _worker_events(dispatch),
+        "worker_liveness": lambda dispatch: _dispatch_liveness(dispatch),
+        "worker_observation": lambda dispatch, events=None: _worker_observation(dispatch, events),
+        "worker_detail": lambda dispatch: _worker_detail_payload(dispatch),
+        "worker_start": lambda dispatch: _start_orchestration_worker(dispatch, BRIDGE_BASE_URL),
+        "worker_validate": lambda run, task, body: (
+            _prepare_host_placement(body, run=run, task=task),
+            _validate_dispatch_selection(run, task, body)),
+        "creation_validate": lambda body: (
+            _validate_provider_fields(body, "providerId", "provider"),
+            _validate_worker_creation_selection(body),
+            _prepare_host_placement(body)),
+        "record_failure": lambda dispatch, exc: _record_orchestration_start_failure(dispatch, exc),
+    }
+
+
 AGENT_CHAT = False
 if agent_chat:
     try:
@@ -500,7 +519,8 @@ if agent_chat:
             path_env=local_agents.path_env,
             provider_settings_getter=lambda pid: provider_settings(pid),
             orchestration_getter=lambda sid, limit=60: (
-                ORCHESTRATION.session_work(sid, limit) if ORCHESTRATION else None))
+                ORCHESTRATION.session_work(sid, limit) if ORCHESTRATION else None),
+            session_worker_hooks=_session_worker_hooks_bundle)
         AGENT_CHAT = True
     except Exception as exc:
         print("Agent chat disabled: " + str(exc)[:200], file=sys.stderr)

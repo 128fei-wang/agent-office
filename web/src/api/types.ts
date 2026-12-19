@@ -1784,6 +1784,181 @@ export interface AgentCommitResponse {
   code?: string;
 }
 
+export interface AgentSessionWorkerGate {
+  id: string;
+  kind: string;
+  question: string;
+  options: string[];
+  status: string;
+  taskId: string;
+  dispatchId?: string;
+  agentName?: string;
+  createdAt?: string;
+  resolvedAt?: string;
+  resolution?: string;
+}
+
+export interface AgentSessionWorkerToolCall {
+  id?: string;
+  tool: string;
+  args?: unknown;
+  result?: string;
+  ok?: boolean;
+  at?: string;
+}
+
+export interface AgentSessionWorkerLiveness {
+  state?: string;
+  proof?: string;
+  [key: string]: unknown;
+}
+
+export interface AgentSessionWorkerObservation {
+  waitingOnHuman?: boolean;
+  source?: string;
+  reason?: string;
+  gateId?: string;
+  kind?: string;
+  [key: string]: unknown;
+}
+
+export interface AgentSessionWorkerSummary {
+  dispatchId: string;
+  runId: string;
+  runObjective: string;
+  taskId: string;
+  title: string;
+  specPreview: string;
+  agentName: string;
+  status: string;
+  taskStatus: string;
+  attempt: number;
+  createdAt: string;
+  startedAt?: string;
+  endedAt?: string;
+  elapsedMs: number;
+  liveness?: AgentSessionWorkerLiveness;
+  waitingOnHuman: boolean;
+  gateOpen: boolean;
+  openGateCount: number;
+  gates: AgentSessionWorkerGate[];
+  toolCount: number;
+  toolCalls: AgentSessionWorkerToolCall[];
+  outputTail: string;
+  diffStat: string;
+  changedFiles: string[];
+  tests: string;
+  error: string;
+  failedStage: string;
+  codeRunId: string;
+  retryOf: string;
+  circuitBroken: boolean;
+  released: boolean;
+  releaseState: string;
+  reviewReady: boolean;
+  permissionMode: string;
+  model: string;
+  effort: string;
+  baseBranch: string;
+  queuePosition?: number;
+  queueReason?: string;
+}
+
+export interface AgentSessionWorkerRun {
+  id: string;
+  objective: string;
+  status: string;
+  taskCount: number;
+  workers: number;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export interface AgentSessionWorkerSummaryCounts {
+  total: number;
+  active: number;
+  waiting: number;
+  review: number;
+  failed: number;
+  done: number;
+}
+
+export interface AgentSessionWorkersResponse {
+  ok?: boolean;
+  sessionId: string;
+  runs: AgentSessionWorkerRun[];
+  workers: AgentSessionWorkerSummary[];
+  gates: AgentSessionWorkerGate[];
+  summary: AgentSessionWorkerSummaryCounts;
+}
+
+export interface AgentSessionWorkerEvent {
+  kind?: string;
+  text?: string;
+  tool?: string;
+  input?: unknown;
+  output?: string;
+  ok?: boolean;
+  at?: string;
+  [key: string]: unknown;
+}
+
+export interface AgentSessionWorkerEventsResponse {
+  ok?: boolean;
+  dispatchId: string;
+  runId?: string;
+  taskId?: string;
+  events: AgentSessionWorkerEvent[];
+  cursor: number;
+  nextCursor: number | null;
+  total: number;
+  liveness: AgentSessionWorkerLiveness;
+  observation: AgentSessionWorkerObservation;
+}
+
+export interface AgentSessionWorkerDetail {
+  dispatch: Record<string, unknown>;
+  codeRun?: Record<string, unknown> | null;
+  outputTail: string;
+  resource: Record<string, unknown>;
+  helpers: unknown[];
+  liveness: AgentSessionWorkerLiveness;
+  observation: AgentSessionWorkerObservation;
+  files: string[];
+}
+
+export interface AgentSessionWorkerDetailResponse extends AgentSessionWorkerEventsResponse {
+  worker: AgentSessionWorkerSummary;
+  detail: AgentSessionWorkerDetail;
+}
+
+export interface DispatchAgentSessionWorkerInput {
+  title: string;
+  spec: string;
+  agentKind?: string;
+  model?: string;
+  effort?: string;
+  permissionMode?: string;
+  baseBranch?: string;
+  concurrency?: number;
+}
+
+export interface DispatchAgentSessionWorkerResponse {
+  ok?: boolean;
+  sessionId: string;
+  run: {
+    id: string;
+    objective: string;
+    status: string;
+    mainSessionId?: string;
+    workspaceId?: string;
+    createdAt?: string;
+  };
+  task: { id: string; title: string; status: string };
+  dispatch: Record<string, unknown>;
+  codeRun: Record<string, unknown>;
+}
+
 export interface ConfigureProviderInput {
   apiKey?: string;
   baseUrl?: string;

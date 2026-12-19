@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import unquote
 
 import agent_permissions
+import session_workers
 
 SESSION_ID_RE = re.compile(r"^ags-[a-f0-9]{8,32}$")
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,160}$")
@@ -49,6 +50,7 @@ _CONFIG: Dict[str, Any] = {
     "path_env": None,
     "provider_settings_getter": None,
     "orchestration_getter": None,
+    "session_worker_hooks": None,
 }
 _LOCK = threading.RLock()
 
@@ -75,6 +77,7 @@ def configure(
     path_env: Optional[Callable[[], str]] = None,
     provider_settings_getter: Optional[Callable[[str], Any]] = None,
     orchestration_getter: Optional[Callable[[str, int], Any]] = None,
+    session_worker_hooks: Optional[Callable[[], Dict[str, Any]]] = None,
 ) -> None:
     _CONFIG["state_dir"] = Path(state_dir).expanduser()
     _CONFIG["root"] = Path(root).expanduser()
@@ -85,6 +88,7 @@ def configure(
     _CONFIG["path_env"] = path_env
     _CONFIG["provider_settings_getter"] = provider_settings_getter
     _CONFIG["orchestration_getter"] = orchestration_getter
+    _CONFIG["session_worker_hooks"] = session_worker_hooks
 
 
 def _state_root() -> Path:
@@ -1341,6 +1345,64 @@ def _int_query(qs: Dict[str, Any], key: str, default: int = 0) -> int:
         return default
 
 
+def _session_worker_hooks() -> Dict[str, Any]:
+    getter = _CONFIG.get("session_worker_hooks")
+    hooks = getter() if callable(getter) else None
+    if not isinstance(hooks, dict):
+        raise AgentChatError("Worker 服务暂不可用", "worker_service_unavailable", 503)
+    return hooks
+
+
+def _session_worker_store(hooks: Dict[str, Any]) -> Any:
+    getter = hooks.get("orchestration")
+    store = getter() if callable(getter) else None
+    if store is None:
+        raise AgentChatError("编排服务暂不可用", "orchestration_unavailable", 503)
+    return store
+
+
+def _session_worker_call(fn: Callable[[], Any]) -> Any:
+    try:
+        return fn()
+    except session_workers.WorkerError as exc:
+        raise AgentChatError(str(exc), exc.code, exc.status)
+
+
+def _session_workers_list(session_id: str) -> Dict[str, Any]:
+    _read_session(session_id)
+    hooks = _session_worker_hooks()
+    store = _session_worker_store(hooks)
+    return _session_worker_call(
+        lambda: session_workers.list_workers(store, session_id, hooks))
+
+
+def _session_worker_events(session_id: str, dispatch_id: str, cursor: Any,
+                           limit: Any) -> Dict[str, Any]:
+    _read_session(session_id)
+    hooks = _session_worker_hooks()
+    store = _session_worker_store(hooks)
+    return _session_worker_call(lambda: session_workers.worker_events(
+        store, session_id, dispatch_id, hooks, cursor, limit))
+
+
+def _session_worker_detail(session_id: str, dispatch_id: str, cursor: Any = 0,
+                           limit: Any = 40) -> Dict[str, Any]:
+    _read_session(session_id)
+    hooks = _session_worker_hooks()
+    store = _session_worker_store(hooks)
+    return _session_worker_call(lambda: session_workers.worker_detail(
+        store, session_id, dispatch_id, hooks, cursor, limit))
+
+
+def _session_worker_dispatch(session_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    record = _read_session(session_id)
+    hooks = _session_worker_hooks()
+    store = _session_worker_store(hooks)
+    return _session_worker_call(lambda: session_workers.dispatch_worker(
+        store, record, body, hooks, local_agents=_CONFIG.get("local_agents"),
+        provider_ready_fn=_agent_provider_ready))
+
+
 def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any]] = None) -> None:
     def send(payload: Dict[str, Any], status: int = 200) -> None:
         handler.send_json(_redacted(payload), status)
@@ -1408,6 +1470,24 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
                 limit = _int_query(qs or {}, "limit", 60)
                 send(_session_work(parts[1], limit))
                 return
+            if len(parts) == 3 and parts[2] == "workers":
+                send(_session_workers_list(parts[1]))
+                return
+            if len(parts) == 4 and parts[2] == "workers":
+                send(_session_worker_detail(parts[1], parts[3]))
+                return
+            if (len(parts) == 5 and parts[2] == "workers" and
+                    parts[4] == "events"):
+                params = qs or {}
+                raw_cursor = params.get("cursor")
+                if isinstance(raw_cursor, list):
+                    raw_cursor = raw_cursor[0] if raw_cursor else 0
+                raw_limit = params.get("limit")
+                if isinstance(raw_limit, list):
+                    raw_limit = raw_limit[0] if raw_limit else 40
+                send(_session_worker_events(
+                    parts[1], parts[3], raw_cursor, raw_limit))
+                return
             raise AgentChatError("not found", "not_found", 404)
         if method == "POST":
             body = _read_body(handler)
@@ -1416,6 +1496,9 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
                 return
             if len(parts) == 3 and parts[2] == "messages":
                 send(_send_message(parts[1], body))
+                return
+            if len(parts) == 3 and parts[2] == "workers":
+                send(_session_worker_dispatch(parts[1], body), 201)
                 return
             if len(parts) == 4 and parts[2] == "permissions":
                 send(_respond_permission(parts[1], parts[3], body))
