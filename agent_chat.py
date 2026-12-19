@@ -258,6 +258,7 @@ def _agent_entries(force: bool = False) -> List[Dict[str, Any]]:
             "available": available,
             "version": str(entry.get("version") or ""),
             "path": str(entry.get("path") or ""),
+            "command": str(entry.get("command") or ""),
             "reason": reason,
             "supportsModel": bool(entry.get("supportsModel", True)),
             "supportsEffort": bool(entry.get("supportsEffort", False)),

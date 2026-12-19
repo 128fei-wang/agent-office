@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.88.0 · 更新：2026-12-19
+> 版本：1.89.0 · 更新：2026-12-19
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,14 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.89.0 验收证据（2026-12-19）
+
+- **主会话直接派 Worker 与内联管理**：新增 `session_workers.py` 与 `agent_chat.py` 路由（`GET /agent-sessions/<id>/workers`、`GET .../workers/<dispatchId>`、`GET .../events`、`POST .../workers`），`bridge.py` 注入 worker 事件/存活/详情/启动/校验回调（21540 ≤ 21564）；`/agent-sessions/agents` 暴露 `command`；前端新增 `MainSessionWorkerBar`、`WorkerDetailDrawer`、`WorkerDispatchPanel` 及纯函数工具、CSS 与 6 个测试文件，`MainSessionView` 接入「派 Worker」、Worker 条、详情抽屉与刷新联动（修复与 `SessionThread` 重复 key 导致 Worker 条重复渲染的问题）；已验收任务隐藏「重试」。
+- **测试**：后端 `tests/test_session_workers.py` 13 项（列表排序/摘要/脱敏裁剪、事件游标分页与越权 404、详情文件/outputTail、派工校验/归档/缺工作区/登录态/并发与启动失败映射、路由 helper 与 503）；前端新增 72 项 + `MainSessionView` 27 项（共 20 个 mainsession 测试文件 / 224 项）；真实 bridge 主会话 E2E 扩展派工→日志→Gate 回答→验收合入→主仓库文件 `worker-result.txt` 校验→390px Worker 抽屉无溢出，零控制台错误；另以临时 state 独立集成脚本验证真实 HTTP 派工全链路（dispatch 201 → gate open → resolve → completed/reviewReady → accept mergedToBase=true 且文件写入）。
+- **独立复验**：`bash scripts/check-web.sh` 全绿（typecheck、**97 个测试文件 / 1024 项 Vitest**、lint、format:check、build、mock E2E + 11 套真实 bridge E2E；主会话 E2E 扩展「派工→日志→Gate 回答→验收合入→主仓库文件校验→390px Worker 抽屉无溢出」；首轮 check-web 在旧写操作 E2E 出现一次 20s 响应等待超时、清理终态日志的竞态又导致主会话 E2E 一次「Worker 完成」搜索超时，为 `WorkerDetailDrawer` 增加活跃→终态后 700ms 补拉一次最终日志并补单测，复跑主会话 E2E 连续 2 次通过、全套 check-web 全绿）；`python3 -m unittest discover -s tests` **885 项 OK（1 项按环境跳过）**（590.7s；新增 `tests/test_session_workers.py` 13 项）。
+- **发布门禁与部署**：待回填。
+- **尚未完成**：一句话自动拆分为多个并行子任务（当前每次派工一个任务/Worker，可重复派工并行）；统一 Needs You 中心（Worker Gate/Workflow Ask/失败 Worker 跨会话聚合）留待 v1.91；v1.90+（主会话文件树/逐文件 diff/安全编辑、终端与运行命令、工作区切换多仓、MCP/插件生态中心、工作流执行优先、竞品观察雷达）按计划继续。
 
 ## 1.88.0 验收证据（2026-12-19）
 
