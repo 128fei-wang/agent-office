@@ -1,0 +1,516 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WorktreeBoard } from './WorktreeBoard';
+import type { WorktreeCardData } from './worktreeUtils';
+
+function makeCard(overrides: Partial<WorktreeCardData> = {}): WorktreeCardData {
+  return {
+    id: 'card-1',
+    codeRunId: 'cr-1',
+    workspaceId: 'ws-1',
+    workspaceName: '工作区一',
+    title: '任务',
+    status: 'working',
+    ...overrides
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushPromises(turns = 8): Promise<void> {
+  for (let index = 0; index < turns; index += 1) {
+    await Promise.resolve();
+  }
+}
+
+function setDocumentVisibility(state: 'visible' | 'hidden'): void {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: state
+  });
+  Object.defineProperty(document, 'hidden', {
+    configurable: true,
+    value: state === 'hidden'
+  });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
+beforeEach(() => {
+  setDocumentVisibility('visible');
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.clearAllMocks();
+  setDocumentVisibility('visible');
+  document.body.innerHTML = '';
+  document.body.style.overflow = '';
+  document.body.style.paddingRight = '';
+});
+
+describe('WorktreeBoard', () => {
+  it('open=false 时不渲染也不加载', () => {
+    const loadCards = vi.fn().mockResolvedValue([]);
+    render(<WorktreeBoard open={false} onClose={vi.fn()} loadCards={loadCards} />);
+    expect(screen.queryByTestId('worktree-board')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-overlay')).not.toBeInTheDocument();
+    expect(loadCards).not.toHaveBeenCalled();
+  });
+
+  it('首次加载显示 loading，完成后按工作区分组渲染、排序并透传回调', async () => {
+    const pending = deferred<WorktreeCardData[]>();
+    const loadCards = vi.fn().mockReturnValue(pending.promise);
+    const workspaces = [
+      { id: 'ws-2', name: '工作区二' },
+      { id: 'ws-1', name: '工作区一' }
+    ];
+    const cards: WorktreeCardData[] = [
+      makeCard({
+        id: 'idle-1',
+        workspaceId: 'ws-1',
+        title: '空闲任务',
+        status: 'idle',
+        updatedAt: '2026-12-20T01:00:00Z'
+      }),
+      makeCard({
+        id: 'review-1',
+        workspaceId: 'ws-1',
+        title: '待验收任务',
+        status: 'review',
+        updatedAt: '2026-12-20T02:00:00Z'
+      }),
+      makeCard({
+        id: 'working-1',
+        workspaceId: 'ws-2',
+        title: '进行中任务',
+        status: 'working',
+        updatedAt: '2026-12-20T03:00:00Z'
+      })
+    ];
+    const onOpenCard = vi.fn();
+    const onOpenDiff = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <WorktreeBoard
+        open
+        onClose={onClose}
+        workspaces={workspaces}
+        loadCards={loadCards}
+        onOpenCard={onOpenCard}
+        onOpenDiff={onOpenDiff}
+        onOpenRace={vi.fn()}
+        pollMs={60000}
+      />
+    );
+
+    expect(screen.getByRole('dialog', { name: '工作树' })).toBe(
+      screen.getByTestId('worktree-board')
+    );
+    expect(screen.getByTestId('worktree-loading')).toHaveTextContent('正在加载工作树…');
+    expect(loadCards).toHaveBeenCalledTimes(1);
+    expect(loadCards).toHaveBeenCalledWith('');
+
+    await act(async () => {
+      pending.resolve(cards);
+      await flushPromises();
+    });
+
+    expect(screen.queryByTestId('worktree-loading')).not.toBeInTheDocument();
+    expect(screen.getByTestId('worktree-summary')).toHaveTextContent('3 个工作树 · 1 个待验收');
+    expect(screen.getByTestId('worktree-board')).toHaveTextContent('工作树');
+
+    const group2 = screen.getByTestId('worktree-group-ws-2');
+    const group1 = screen.getByTestId('worktree-group-ws-1');
+    expect(group2).toHaveTextContent('工作区二');
+    expect(group2).toHaveTextContent('1 个');
+    expect(group1).toHaveTextContent('工作区一');
+    expect(group1).toHaveTextContent('2 个');
+    expect(group2.compareDocumentPosition(group1) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const group1Text = group1.textContent || '';
+    expect(group1Text.indexOf('待验收任务')).toBeLessThan(group1Text.indexOf('空闲任务'));
+
+    fireEvent.click(screen.getByTestId('worktree-card-open-review-1'));
+    expect(onOpenCard).toHaveBeenCalledTimes(1);
+    expect(onOpenCard).toHaveBeenCalledWith(cards[1]);
+
+    fireEvent.click(screen.getByTestId('worktree-card-diff-review-1'));
+    expect(onOpenDiff).toHaveBeenCalledTimes(1);
+    expect(onOpenDiff).toHaveBeenCalledWith(cards[1]);
+    expect(onOpenCard).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '关闭工作树' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('每 3s 轮询当前筛选，请求进行中不重复发，卸载后清理', async () => {
+    vi.useFakeTimers();
+    const first = [makeCard({ id: 'poll-1', title: '旧标题' })];
+    const second = [makeCard({ id: 'poll-1', title: '新标题' })];
+    const pending = deferred<WorktreeCardData[]>();
+    const loadCards = vi
+      .fn()
+      .mockResolvedValueOnce(first)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(second);
+
+    const view = render(
+      <WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={3000} />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('worktree-card-poll-1')).toHaveTextContent('旧标题');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      pending.resolve(second);
+      await flushPromises();
+    });
+    expect(screen.getByTestId('worktree-card-poll-1')).toHaveTextContent('新标题');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(3);
+    expect(loadCards).toHaveBeenLastCalledWith('');
+
+    view.unmount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(3);
+  });
+
+  it('active=false 暂停轮询，恢复后继续；open=false 停止轮询', async () => {
+    vi.useFakeTimers();
+    const loadCards = vi.fn().mockResolvedValue([makeCard({ id: 'pause-1' })]);
+    const onClose = vi.fn();
+    const view = render(
+      <WorktreeBoard open onClose={onClose} loadCards={loadCards} pollMs={3000} active={false} />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(1);
+
+    view.rerender(
+      <WorktreeBoard open onClose={onClose} loadCards={loadCards} pollMs={3000} active />
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(2);
+
+    view.rerender(
+      <WorktreeBoard open={false} onClose={onClose} loadCards={loadCards} pollMs={3000} active />
+    );
+    expect(screen.queryByTestId('worktree-board')).not.toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(2);
+  });
+
+  it('页面隐藏时暂停轮询，恢复可见后继续', async () => {
+    vi.useFakeTimers();
+    const loadCards = vi.fn().mockResolvedValue([makeCard({ id: 'vis-1' })]);
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={3000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      setDocumentVisibility('hidden');
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      setDocumentVisibility('visible');
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2999);
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(2);
+  });
+
+  it('首次加载完成前不发轮询', async () => {
+    vi.useFakeTimers();
+    const pending = deferred<WorktreeCardData[]>();
+    const loadCards = vi.fn().mockReturnValue(pending.promise);
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={3000} />);
+    expect(loadCards).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pending.resolve([makeCard({ id: 'initial-done' })]);
+      await flushPromises();
+    });
+    expect(screen.getByTestId('worktree-card-initial-done')).toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(2);
+  });
+
+  it('无数据时显示空态', async () => {
+    const loadCards = vi.fn().mockResolvedValue([]);
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+    const empty = screen.getByTestId('worktree-empty');
+    expect(empty).toHaveTextContent('还没有工作树');
+    expect(empty).toHaveTextContent('发起竞速');
+    expect(empty).toHaveTextContent('主会话派 Worker');
+    expect(screen.getByTestId('worktree-summary')).toHaveTextContent('0 个工作树');
+    expect(screen.queryByTestId('worktree-loading')).not.toBeInTheDocument();
+  });
+
+  it('首次加载失败展示错误与重试，重试成功后恢复', async () => {
+    const card = makeCard({ id: 'retry-1', title: '重试后的任务' });
+    const loadCards = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('网络暂不可用'))
+      .mockResolvedValueOnce([card]);
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+    const error = screen.getByTestId('worktree-error');
+    expect(error).toHaveAttribute('role', 'alert');
+    expect(error).toHaveTextContent('网络暂不可用');
+    expect(screen.queryByTestId('worktree-empty')).not.toBeInTheDocument();
+    expect(screen.getByTestId('worktree-retry')).toHaveTextContent('重试');
+
+    fireEvent.click(screen.getByTestId('worktree-retry'));
+    expect(loadCards).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('worktree-loading')).toHaveTextContent('正在加载工作树…');
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(screen.queryByTestId('worktree-error')).not.toBeInTheDocument();
+    expect(screen.getByTestId('worktree-card-retry-1')).toHaveTextContent('重试后的任务');
+  });
+
+  it('刷新失败时保留已有卡片并展示错误条', async () => {
+    const card = makeCard({ id: 'keep-1', title: '保留的任务' });
+    const loadCards = vi
+      .fn()
+      .mockResolvedValueOnce([card])
+      .mockRejectedValueOnce(new Error('刷新失败'));
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(screen.getByTestId('worktree-card-keep-1')).toHaveTextContent('保留的任务');
+
+    fireEvent.click(screen.getByTestId('worktree-refresh'));
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('worktree-error')).toHaveTextContent('刷新失败');
+    expect(screen.getByTestId('worktree-card-keep-1')).toHaveTextContent('保留的任务');
+  });
+
+  it('切换工作区筛选后以 workspaceId 重新加载，轮询沿用当前筛选', async () => {
+    vi.useFakeTimers();
+    const ws1Card = makeCard({ id: 'ws1-card', workspaceId: 'ws-1', title: '工作区一任务' });
+    const ws2Card = makeCard({ id: 'ws2-card', workspaceId: 'ws-2', title: '工作区二任务' });
+    const allCards = [ws1Card, ws2Card];
+    const loadCards = vi.fn(async (workspaceId: string) =>
+      workspaceId === 'ws-1' ? [ws1Card] : allCards
+    );
+    render(
+      <WorktreeBoard
+        open
+        onClose={vi.fn()}
+        workspaces={[
+          { id: 'ws-1', name: '工作区一' },
+          { id: 'ws-2', name: '工作区二' }
+        ]}
+        loadCards={loadCards}
+        pollMs={3000}
+      />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledWith('');
+    expect(screen.getByTestId('worktree-card-ws1-card')).toBeInTheDocument();
+    expect(screen.getByTestId('worktree-card-ws2-card')).toBeInTheDocument();
+
+    const filter = screen.getByTestId('worktree-workspace-filter');
+    expect(filter.querySelectorAll('option')).toHaveLength(3);
+    expect(filter).toHaveTextContent('全部工作区');
+
+    fireEvent.change(filter, { target: { value: 'ws-1' } });
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenLastCalledWith('ws-1');
+    expect(loadCards).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('worktree-card-ws1-card')).toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-card-ws2-card')).not.toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(3);
+    expect(loadCards).toHaveBeenLastCalledWith('ws-1');
+  });
+
+  it('refreshKey 变化时立即刷新', async () => {
+    const loadCards = vi.fn().mockResolvedValue([makeCard({ id: 'rk-1' })]);
+    const onClose = vi.fn();
+    const view = render(
+      <WorktreeBoard open onClose={onClose} loadCards={loadCards} pollMs={60000} refreshKey={0} />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(1);
+
+    view.rerender(
+      <WorktreeBoard open onClose={onClose} loadCards={loadCards} pollMs={60000} refreshKey={1} />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshKey 变化但面板关闭时不加载', async () => {
+    const loadCards = vi.fn().mockResolvedValue([]);
+    const onClose = vi.fn();
+    const view = render(
+      <WorktreeBoard
+        open={false}
+        onClose={onClose}
+        loadCards={loadCards}
+        pollMs={60000}
+        refreshKey={0}
+      />
+    );
+    view.rerender(
+      <WorktreeBoard
+        open={false}
+        onClose={onClose}
+        loadCards={loadCards}
+        pollMs={60000}
+        refreshKey={1}
+      />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(loadCards).not.toHaveBeenCalled();
+  });
+
+  it('提供 onOpenRace 时显示发起竞速按钮并回调', async () => {
+    const loadCards = vi.fn().mockResolvedValue([]);
+    const onOpenRace = vi.fn();
+    const onClose = vi.fn();
+    const view = render(
+      <WorktreeBoard
+        open
+        onClose={onClose}
+        loadCards={loadCards}
+        onOpenRace={onOpenRace}
+        pollMs={60000}
+      />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+    const button = screen.getByTestId('worktree-race-open');
+    expect(button).toHaveTextContent('发起竞速');
+    fireEvent.click(button);
+    expect(onOpenRace).toHaveBeenCalledTimes(1);
+
+    view.rerender(<WorktreeBoard open onClose={onClose} loadCards={loadCards} pollMs={60000} />);
+    expect(screen.queryByTestId('worktree-race-open')).not.toBeInTheDocument();
+  });
+
+  it('样式仅使用设计令牌且 390px 无横向溢出约束', () => {
+    const css = readFileSync(
+      resolve(process.cwd(), 'src/components/worktrees/worktrees.css'),
+      'utf8'
+    );
+    expect(css).toContain('.ao-worktree-card');
+    expect(css).toContain('@media (max-width: 640px)');
+    expect(css).toContain('max-width: min(920px, 100%)');
+    expect(css).toContain('overflow-x: hidden');
+    expect(css).toContain('min-width: 0');
+    expect(css).toContain('grid-template-columns: minmax(0, 1fr)');
+    expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
+    const fontSizes = Array.from(css.matchAll(/font-size\s*:\s*([^;]+);/g), (match) =>
+      match[1].trim()
+    );
+    expect(fontSizes.length).toBeGreaterThan(0);
+    expect(fontSizes.every((value) => value.startsWith('var(--ao-') && value.endsWith(')'))).toBe(
+      true
+    );
+    const colorValues = Array.from(css.matchAll(/(?:^|[;\s])color\s*:\s*([^;]+);/g), (match) =>
+      match[1].trim()
+    );
+    expect(colorValues.length).toBeGreaterThan(0);
+    expect(
+      colorValues.every(
+        (value) => value === 'transparent' || (value.startsWith('var(--ao-') && value.endsWith(')'))
+      )
+    ).toBe(true);
+  });
+});
