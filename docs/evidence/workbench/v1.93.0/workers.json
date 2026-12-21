@@ -1,0 +1,115 @@
+{
+  "version": "1.93.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "T93-0 为只读冒烟任务，因 runner 将无 diff 判为 empty_run 记 failed（Worker 实际正确输出，仅用于链路验证，不参与交付）。",
+  "workers": [
+    {
+      "title": "T93-0 · 冒烟验证（只读，不修改文件）",
+      "dispatchId": "disp-606a35b0a428",
+      "runId": "run-4d15146e9a8b",
+      "taskId": "otask-ecf04fb98856",
+      "status": "failed",
+      "taskStatus": "failed",
+      "agentName": "Claude Code",
+      "codeRunId": "cr-46439cadd1",
+      "baseBranch": "feature/v1.93-session-quick-ask",
+      "diffStat": "",
+      "changedFiles": [],
+      "error": "empty_run",
+      "createdAt": "2026-12-21T05:01:37Z",
+      "endedAt": "2026-12-21T05:01:43Z"
+    },
+    {
+      "title": "T93-4 · v1.93 接线 + 真实 bridge E2E（Wave 2，依赖 T93-1/2/3 已合入）",
+      "dispatchId": "disp-c278dc9d37cc",
+      "runId": "run-0985d050c0f4",
+      "taskId": "otask-4b40798e6697",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "codeRunId": "cr-1055712e8d",
+      "baseBranch": "feature/v1.93-session-quick-ask",
+      "diffStat": "6 files changed, +1014 -2",
+      "changedFiles": [
+        "scripts/check-web.sh",
+        "web/src/api/client.ts",
+        "web/src/api/types.ts",
+        "web/src/components/mainsession/MainSessionView.test.tsx",
+        "web/src/components/mainsession/MainSessionView.tsx",
+        "web/tests/e2e/real-bridge-quick-ask.mjs"
+      ],
+      "error": "",
+      "createdAt": "2026-12-21T05:14:58Z",
+      "endedAt": "2026-12-21T05:21:11Z"
+    },
+    {
+      "title": "T93-3 · 新会话交接对话框前端组件",
+      "dispatchId": "disp-b5cd4a80effd",
+      "runId": "run-b8473a032f9b",
+      "taskId": "otask-7e8c1e69bad3",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "codeRunId": "cr-c9f9be80fa",
+      "baseBranch": "feature/v1.93-session-quick-ask",
+      "diffStat": "4 files changed, +1261 -0",
+      "changedFiles": [
+        "web/src/components/mainsession/SessionHandoffDialog.test.tsx",
+        "web/src/components/mainsession/SessionHandoffDialog.tsx",
+        "web/src/components/mainsession/handoffUtils.test.ts",
+        "web/src/components/mainsession/handoffUtils.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-21T05:03:13Z",
+      "endedAt": "2026-12-21T05:06:04Z"
+    },
+    {
+      "title": "T93-2 · 快问快答面板与上下文仪表前端组件",
+      "dispatchId": "disp-34bf711769dd",
+      "runId": "run-b9c47d78d039",
+      "taskId": "otask-43e16a3ead12",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "codeRunId": "cr-f0e7e6eefc",
+      "baseBranch": "feature/v1.93-session-quick-ask",
+      "diffStat": "7 files changed, +1783 -0",
+      "changedFiles": [
+        "web/src/components/mainsession/ContextMeter.test.tsx",
+        "web/src/components/mainsession/ContextMeter.tsx",
+        "web/src/components/mainsession/QuickAskPanel.test.tsx",
+        "web/src/components/mainsession/QuickAskPanel.tsx",
+        "web/src/components/mainsession/quickAsk.css",
+        "web/src/components/mainsession/quickAskUtils.test.ts",
+        "web/src/components/mainsession/quickAskUtils.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-21T05:03:12Z",
+      "endedAt": "2026-12-21T05:13:24Z"
+    },
+    {
+      "title": "T93-1 · 会话上下文后端（上下文估算 / 快问快答 / 便携交接）",
+      "dispatchId": "disp-090306148499",
+      "runId": "run-72a3da8eb4a2",
+      "taskId": "otask-57dcb165add6",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "codeRunId": "cr-c78c481403",
+      "baseBranch": "feature/v1.93-session-quick-ask",
+      "diffStat": "6 files changed, +1670 -2",
+      "changedFiles": [
+        "agent_chat.py",
+        "agent_chat_host.py",
+        "bridge.py",
+        "session_context.py",
+        "tests/test_agent_chat.py",
+        "tests/test_session_context.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-21T05:03:10Z",
+      "endedAt": "2026-12-21T05:13:43Z"
+    }
+  ]
+}
