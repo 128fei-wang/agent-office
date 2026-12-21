@@ -695,6 +695,7 @@ def dispatch_worker(store: Any, session: Dict[str, Any], body: Dict[str, Any],
     model = _text(body.get("model"), 200)
     effort = _text(body.get("effort"), 20)
     base_branch = _text(body.get("baseBranch"), 200)
+    allow_empty_diff = bool(body.get("allowEmptyDiff"))
     try:
         concurrency = max(1, min(4, int(body.get("concurrency") or 4)))
     except (TypeError, ValueError):
@@ -709,6 +710,7 @@ def dispatch_worker(store: Any, session: Dict[str, Any], body: Dict[str, Any],
         "agentName": name,
         "concurrency": concurrency,
         "permissionMode": permission_mode,
+        "allowEmptyDiff": allow_empty_diff,
         "source": "main-session",
     }
     if provider_id:
@@ -733,6 +735,7 @@ def dispatch_worker(store: Any, session: Dict[str, Any], body: Dict[str, Any],
         raise WorkerError("创建 Worker 运行失败", "worker_create_failed", 500)
     task_body: Dict[str, Any] = {
         "title": title, "spec": spec, "source": "main-session",
+        "allowEmptyDiff": allow_empty_diff,
     }
     for key in ("model", "effort", "providerId", "baseBranch"):
         if run_body.get(key):
@@ -747,6 +750,7 @@ def dispatch_worker(store: Any, session: Dict[str, Any], body: Dict[str, Any],
         "agentName": name,
         "agentCmd": command,
         "source": "main-session",
+        "allowEmptyDiff": allow_empty_diff,
     }
     for key in ("model", "effort", "providerId", "baseBranch"):
         if run_body.get(key):

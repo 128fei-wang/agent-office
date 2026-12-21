@@ -1439,6 +1439,7 @@ class CodeWorkspaceStore:
                 test_command = _text(
                     project_defaults.get("testCommand"), 600)
             permission = "auto" if str(body.get("permission") or "") == "auto" else "review"
+            allow_empty_diff = bool(body.get("allowEmptyDiff"))
             timeout = body.get("timeout")
             try:
                 timeout = max(30, min(3600, float(timeout or 2400)))
@@ -1817,6 +1818,8 @@ class CodeWorkspaceStore:
                         ["--expected-paths", json.dumps(cleaned)])
             if body.get("noTests"):
                 runner_args.append("--no-tests")
+            if allow_empty_diff:
+                runner_args.append("--allow-empty-diff")
             if project_mode == "folder":
                 command = [sys.executable, "-c", _FOLDER_RUNNER_BOOTSTRAP] + \
                     runner_args
@@ -1870,6 +1873,7 @@ class CodeWorkspaceStore:
                     if isinstance(body.get("handoff"), dict) else {}),
                 "permission": permission,
                 "permissionMode": permission_mode,
+                "allowEmptyDiff": allow_empty_diff,
                 "baseBranch": base_branch,
                 "worktreeMode": worktree_mode,
                 "worktreeReused": worktree_reused,
@@ -3665,6 +3669,7 @@ class CodeWorkspaceStore:
             "modelNote": run.get("modelNote") or "",
             "permission": run.get("permission") or "review",
             "permissionMode": _effective_permission_mode(run),
+            "allowEmptyDiff": bool(run.get("allowEmptyDiff")),
             "baseBranch": run.get("baseBranch") or "",
             "worktreeMode": (
                 run.get("worktreeMode")
