@@ -34,6 +34,10 @@ import { WorkerDetailDrawer } from './WorkerDetailDrawer';
 import { WorkerDispatchPanel } from './WorkerDispatchPanel';
 import { MainSessionFilesPanel } from './MainSessionFilesPanel';
 import { MainSessionTerminalPanel } from './MainSessionTerminalPanel';
+import { QuickAskPanel } from './QuickAskPanel';
+import { ContextMeter } from './ContextMeter';
+import { SessionHandoffDialog } from './SessionHandoffDialog';
+import type { HandoffNewSessionInput } from './handoffUtils';
 import { useMainSessionActivityStore } from './mainSessionActivityStore';
 import {
   buildSessionDiffOverview,
@@ -274,6 +278,8 @@ export function MainSessionView({
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [workerRefreshKey, setWorkerRefreshKey] = useState(0);
   const [dispatchOpen, setDispatchOpen] = useState(false);
+  const [quickAskOpen, setQuickAskOpen] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
   const [workerDrawer, setWorkerDrawer] = useState<{
     dispatchId: string;
     title: string;
@@ -295,6 +301,8 @@ export function MainSessionView({
     setWorkerDrawer(null);
     setFilesOpen(false);
     setTerminalOpen(false);
+    setQuickAskOpen(false);
+    setHandoffOpen(false);
   }, [selectedSessionId]);
 
   const selectedSession = useMemo(
@@ -1160,6 +1168,48 @@ export function MainSessionView({
     setSelectedSessionId(sessionId);
   }
 
+  async function handleHandoffNewSession(
+    input: HandoffNewSessionInput
+  ): Promise<{ sessionId: string }> {
+    if (!selectedSession) throw new Error('当前没有选中的会话');
+    const created = await api.createAgentSession({
+      workspaceId: selectedSession.workspaceId,
+      agentKind: input.agentKind,
+      title: input.title,
+      model: input.model || undefined,
+      effort: input.effort || undefined,
+      permissionMode: selectedSession.permissionMode,
+      providerId: selectedSession.providerId
+    });
+    const createdSession = created.session;
+    const newId = createdSession?.id || '';
+    if (!newId) throw new Error('创建结果缺少会话标识');
+    if (mountedRef.current) applySessionSummary(createdSession);
+    try {
+      await api.sendAgentSessionMessage(newId, { text: input.handoffText, mode: 'queue' });
+    } catch (sendErr: unknown) {
+      const detail = formatActionError(sendErr, '请稍后重试');
+      throw new Error(`会话已创建（${newId}），但首条交接消息发送失败：${detail}`);
+    }
+    return { sessionId: newId };
+  }
+
+  function handleHandoffCreated(newId: string): void {
+    setHandoffOpen(false);
+    setQuickAskOpen(false);
+    selectSession(newId);
+    void api
+      .listAgentSessions({ includeArchived: true })
+      .then((response) => {
+        if (!mountedRef.current) return;
+        const list = Array.isArray(response.sessions) ? response.sessions : [];
+        if (list.some((item) => item.id === newId)) {
+          setSessions(list);
+        }
+      })
+      .catch(() => undefined);
+  }
+
   const fullInitialLoading = sessionsLoading && sessions.length === 0 && !sessionsError;
   const fullSessionsError = !sessionsLoading && Boolean(sessionsError) && sessions.length === 0;
   const showOnboarding =
@@ -1652,9 +1702,35 @@ export function MainSessionView({
                       <span>
                         权限：{formatPermissionMode(selectedSession.permissionMode, true)}
                       </span>
+                      {!selectedArchived ? (
+                        <ContextMeter
+                          sessionId={selectedSession.id}
+                          loadContext={(id) =>
+                            api.getAgentSessionContext(id).then((response) => response.context)
+                          }
+                          onOpenHandoff={() => {
+                            setQuickAskOpen(false);
+                            setHandoffOpen(true);
+                          }}
+                          refreshKey={selectedSession.lastSeq}
+                        />
+                      ) : null}
                     </div>
                   </div>
                   <div className="ao-main-session-header__actions">
+                    {!selectedArchived ? (
+                      <button
+                        type="button"
+                        className="ao-main-session-button is-quiet"
+                        data-testid="main-session-quick-ask-open"
+                        onClick={() => {
+                          setHandoffOpen(false);
+                          setQuickAskOpen(true);
+                        }}
+                      >
+                        快问快答
+                      </button>
+                    ) : null}
                     {selectedArchived ? (
                       <button
                         type="button"
@@ -2218,6 +2294,47 @@ export function MainSessionView({
               previous.map((item) => (item.id === session.id ? session : item))
             )
           }
+        />
+      ) : null}
+      {selectedSession && !selectedArchived ? (
+        <QuickAskPanel
+          open={quickAskOpen}
+          sessionId={selectedSession.id}
+          sessionTitle={selectedSession.title}
+          ask={async (id, question) => {
+            const response = await api.quickAskAgentSession(id, { question });
+            return {
+              answer: response.answer,
+              model: response.model,
+              provider: response.provider,
+              tokensIn: response.tokensIn,
+              tokensOut: response.tokensOut,
+              durationMs: response.durationMs,
+              pack: response.pack
+            };
+          }}
+          onClose={() => setQuickAskOpen(false)}
+        />
+      ) : null}
+      {selectedSession && !selectedArchived ? (
+        <SessionHandoffDialog
+          open={handoffOpen}
+          sessionId={selectedSession.id}
+          session={{
+            workspaceId: selectedSession.workspaceId,
+            agentKind: selectedSession.agentKind,
+            title: selectedSession.title,
+            model: selectedSession.model,
+            effort: selectedSession.effort,
+            permissionMode: selectedSession.permissionMode,
+            providerId: selectedSession.providerId
+          }}
+          buildHandoff={(id, budget) =>
+            api.buildAgentSessionHandoff(id, { budgetTokens: budget }).then((r) => r.handoff)
+          }
+          newSession={handleHandoffNewSession}
+          onClose={() => setHandoffOpen(false)}
+          onCreated={handleHandoffCreated}
         />
       ) : null}
       {selectedSession ? (

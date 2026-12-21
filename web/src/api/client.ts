@@ -124,7 +124,11 @@ import type {
   ProviderTestResponse,
   PermissionRulesResponse,
   PermissionRuleResponse,
-  PermissionAuditResponse
+  PermissionAuditResponse,
+  AgentSessionContextResponse,
+  QuickAskAgentSessionRequest,
+  QuickAskAgentSessionResponse,
+  AgentSessionHandoffResponse
 } from './types';
 
 const BRIDGE_KEY = 'agent-office.bridge-url';
@@ -1138,5 +1142,21 @@ export const api = {
       method: 'POST',
       body,
       timeoutMs: 45000
+    }),
+  getAgentSessionContext: (id: string) =>
+    request<AgentSessionContextResponse>(`/agent-sessions/${encodeURIComponent(id)}/context`, {
+      timeoutMs: 15000
+    }),
+  quickAskAgentSession: (id: string, body: QuickAskAgentSessionRequest) =>
+    request<QuickAskAgentSessionResponse>(`/agent-sessions/${encodeURIComponent(id)}/quick-ask`, {
+      method: 'POST',
+      body,
+      timeoutMs: 60000
+    }),
+  buildAgentSessionHandoff: (id: string, body: { budgetTokens?: number } = {}) =>
+    request<AgentSessionHandoffResponse>(`/agent-sessions/${encodeURIComponent(id)}/handoff`, {
+      method: 'POST',
+      body,
+      timeoutMs: 30000
     })
 };

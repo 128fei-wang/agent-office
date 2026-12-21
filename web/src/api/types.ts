@@ -2336,3 +2336,67 @@ export interface AgentPermissionResponseInput {
   reason?: string;
   scope?: PermissionScope;
 }
+
+export interface AgentSessionContextLastTurn {
+  usage?: Record<string, unknown>;
+  costUsd?: number;
+  durationMs?: number;
+}
+
+export interface AgentSessionContext {
+  estimatedTokens: number;
+  budgetTokens: number;
+  usageRatio: number;
+  source: 'provider' | 'estimate';
+  lastTurn?: AgentSessionContextLastTurn | null;
+  eventCount: number;
+  scannedEvents: number;
+}
+
+export interface AgentSessionContextResponse {
+  ok?: boolean;
+  context: AgentSessionContext;
+}
+
+export interface QuickAskAgentSessionRequest {
+  question: string;
+  providerId?: string;
+  model?: string;
+  budgetTokens?: number;
+}
+
+export interface QuickAskAgentSessionPack {
+  estimatedTokens: number;
+  eventCount: number;
+}
+
+export interface QuickAskAgentSessionResponse {
+  ok?: boolean;
+  answer: string;
+  model: string;
+  provider: string;
+  tokensIn: number;
+  tokensOut: number;
+  durationMs: number;
+  pack: QuickAskAgentSessionPack;
+}
+
+export interface AgentSessionHandoffCounts {
+  userMessages: number;
+  assistantMessages: number;
+  toolResults: number;
+}
+
+export interface AgentSessionHandoff {
+  text: string;
+  estimatedTokens: number;
+  budgetTokens: number;
+  included: AgentSessionHandoffCounts;
+  omitted: AgentSessionHandoffCounts;
+  sourceSeq: { from: number; to: number };
+}
+
+export interface AgentSessionHandoffResponse {
+  ok?: boolean;
+  handoff: AgentSessionHandoff;
+}
