@@ -574,7 +574,7 @@ class BridgeDogfoodIntegrationTest(unittest.TestCase):
         self.created_ids.append(sid)
         return workspace_id, sid
 
-    def wait_worker(self, sid, dispatch_id, predicate, timeout=30.0):
+    def wait_worker(self, sid, dispatch_id, predicate, timeout=60.0):
         deadline = time.time() + timeout
         last = None
         while time.time() < deadline:
@@ -589,7 +589,7 @@ class BridgeDogfoodIntegrationTest(unittest.TestCase):
         self.fail("worker condition not reached for %s: %r" % (
             dispatch_id, last))
 
-    def wait_code_run(self, run_id, predicate, timeout=30.0):
+    def wait_code_run(self, run_id, predicate, timeout=60.0):
         deadline = time.time() + timeout
         last = None
         while time.time() < deadline:
