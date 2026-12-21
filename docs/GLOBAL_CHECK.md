@@ -319,3 +319,13 @@ bash scripts/deep-check.sh
 - 全量复验（Wave E，分支 `feature/v1.92-wave-e`）：`python3 -m unittest discover -s tests` **907 项 OK（1 项按环境跳过，438.1s；新增 14 项）**；`pnpm --dir web test --run` **97 个测试文件 / 1037 项 Vitest 通过**；`pnpm --dir web typecheck|lint|format:check` 通过；`bash scripts/check.sh` 通过（`bridge.py` 21562 ≤ 21564）；全量 `bash scripts/check-web.sh` **全绿**（typecheck、97 个测试文件 / 1037 项 Vitest、lint、format:check、build、mock E2E + 13 套真实 bridge E2E，含生态中心/工作流/竞品雷达）。
 - 1.92.0 合并基线（2026-12-21）：v1.90 UI（`266056e`）与 Wave E（`a24a439`）已合入 `dev`（`5de0742`）；修复日期依赖测试 `tests/test_competitor_radar.py`（`e0e1e47`，真实 bridge 雷达测试按当日 UTC 日期断言）；`VERSION`=1.92.0；全量 unittest **907 项 OK（1 skipped，600.1s）**、Vitest **101 文件 / 1093 项**、`check-web.sh` 全绿（13 套真实 bridge E2E）、release gate **PASS 3/3**（43:20）、安装副本 1.92.0 部署（bootId=2bc5eaaa）。
 - 1.92.0 尚未完成：竞品雷达自动每日定时触发、竞品清单编辑 UI、Run 附带日报正文；统一 Needs You 中心 / 大 state 性能 / retention UI 进入 `docs/DEVELOPMENT_PLAN_v4_INTEGRATED.md`（v1.93+）。
+
+## 1.93.0（2026-12-21）
+
+最近一次本机结果（2026-12-21，1.93.0）：`ROUNDS=3 CHROME_BIN="$HOME/.local/lib/chrome-headless-shell-mac-arm64/chrome-headless-shell" bash scripts/release-gate.sh` **PASS（3/3 轮）**。
+- 新增（1.93.0，主会话提速）：`session_context.py`（上下文估算 / status pack / 便携交接 / quick-ask 只读旁路）+ `agent_chat.py` 三条路由（`GET /agent-sessions/<id>/context`、`POST /agent-sessions/<id>/quick-ask`、`POST /agent-sessions/<id>/handoff`）+ `agent_chat_host.py` Claude `result` usage 透传（`bridge.py` 21563 ≤ 21564）；前端 `QuickAskPanel` / `ContextMeter` / `SessionHandoffDialog` 与 `MainSessionView` header 接线；开发任务 T93-1/2/3/4 全部经工作台 Worker 派工/验收/合入（证据 `docs/evidence/workbench/v1.93.0/`）。
+- 前端独立检查（2026-12-21）：`bash scripts/check-web.sh` 全绿（typecheck、**106 个测试文件 / 1138 项 Vitest**、lint、format:check、build、mock E2E + **15 套真实 bridge E2E**，含新增 `real-bridge-quick-ask.mjs`）。
+- Python 全量（2026-12-21）：`python3 -m unittest discover -s tests` **920 项 OK（2 项按环境跳过，607.9s）**。
+- 三轮发布门禁（2026-12-21）：`RELEASE GATE: PASS (1.93.0)` **3/3 轮**（47:19；S1 行数预算 bridge.py 21563 ≤ 21564；S2–S4 920 项 OK 612.5s；S5 安装副本通过；S6 三轮 Python 套件 920 项 OK 585.5s / 589.2s / 757.9s + 45/45 浏览器自检页 62.8s / 55.2s / 157.5s；S7 无密钥样式字符串；S8 health version=1.93.0 bootId=5a4a4cb9；S9 通过）。上一轮门禁（同日）在 S6 第 3 轮出现一次 `Terminated: 15` 失败，复跑 3/3 通过。
+- 部署与真实入口走查：待本机活动主会话空闲后同步安装副本（`AgentOffice.app/Contents/Resources/app`）并重启 bridge/serve；当前本机工作台仍有运行中的用户主会话，重启会中断。
+- 1.93.0 尚未完成：交接文本为预算化拼接（不调用摘要模型）；后台自动压缩/阈值自动交接未实现；未配置 Provider 时快问快答不可用（中文 409 提示）；狗粮 P1 两项（只读任务 `empty_run`、`orca.yaml` setup 被空 `setupCommand` 覆盖）未在本版修复，已排入 v1.94 Wave 1 任务 T94-0；统一 Needs You 中心 / 工作树看板 / 竞速 / 批注与交付卡 / 返工 / AI 同事按 `docs/DEVELOPMENT_PLAN_v4_INTEGRATED.md` v1.94+。
