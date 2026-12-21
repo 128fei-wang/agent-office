@@ -1,6 +1,6 @@
 # 开发总计划 v4 · 在工作台上开发 Agent Office（工作台迁移 + v1.93–v1.98 升级 + 自用反馈闭环）
 
-> 日期：2026-12-21 · 状态：**待确认（完整版）**
+> 日期：2026-12-21 · 状态：**执行中**（S0/M1–M4 完成，v1.93.0 已合入 `dev` 并打 tag `v1.93.0`；v1.94 任务单见 `docs/workbench/tasks/v1.94/`）
 > 取代：[`DEVELOPMENT_PLAN_v3_BOUNDED.md`](DEVELOPMENT_PLAN_v3_BOUNDED.md)（v3 只有产品升级边界，没有把开发作业本身搬进工作台）；[`DEVELOPMENT_PLAN_LOCKED_v2_INCREMENTAL.md`](DEVELOPMENT_PLAN_LOCKED_v2_INCREMENTAL.md)、[`DEVELOPMENT_PLAN_LOCKED_v1.93_v1.97.md`](DEVELOPMENT_PLAN_LOCKED_v1.93_v1.97.md) 均已废弃。
 > 上游蓝图：[`PRODUCT_DISTILLATION_WANSHEN.md`](PRODUCT_DISTILLATION_WANSHEN.md)。
 
