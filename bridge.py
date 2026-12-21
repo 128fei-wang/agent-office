@@ -5113,14 +5113,14 @@ def _start_orchestration_worker(dispatch, base_url=""):
              run.get("model") or "")
     effort = (private.get("effort") or task.get("effort") or
               run.get("effort") or "")
-    provider_id = (
-        private.get("providerId") or run.get("providerId") or "nvidia")
-    setup_command = (
-        private.get("setupCommand") or task.get("setupCommand") or
-        run.get("setupCommand") or "")
-    setup_mode = (
-        private.get("setupMode") or task.get("setupMode") or
-        run.get("setupMode") or "run")
+    provider_id = private.get("providerId") or run.get("providerId") or "nvidia"
+    setup_command = (private.get("setupCommand") or task.get("setupCommand") or
+                     run.get("setupCommand") or "")
+    allow_empty_diff = bool(private.get(
+        "allowEmptyDiff",
+        task.get("allowEmptyDiff", run.get("allowEmptyDiff"))))
+    setup_mode = (private.get("setupMode") or task.get("setupMode") or
+                  run.get("setupMode") or "run")
     setup_key = str(private.get("setupKey") or private.get("id") or "")
     readiness_command = (
         private.get("readinessCommand") or task.get("readinessCommand") or
@@ -5205,7 +5205,8 @@ def _start_orchestration_worker(dispatch, base_url=""):
                               run.get("handoffTokenBudget") or 16000,
         "projectMode": project_mode,
         "baseBranch": base_branch,
-        "setupCommand": setup_command,
+        **({"setupCommand": setup_command} if setup_command else {}),
+        "allowEmptyDiff": allow_empty_diff,
         "setupMode": setup_mode,
         "setupKey": setup_key,
         "readinessCommand": readiness_command,
