@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.93.0] - 2026-12-21
+
+### 主会话提速（v1.93）：快问快答、上下文仪表与新会话交接
+
+- **快问快答旁路（只读）**：新增 `session_context.py`（上下文估算、status pack 预算化、便携交接文本、quick-ask）；`agent_chat.py` 新增 `GET /agent-sessions/<id>/context`、`POST /agent-sessions/<id>/quick-ask`、`POST /agent-sessions/<id>/handoff`（`configure` 注入 `provider_chat`）；只把状态摘要 + 最近消息/工具结果发给已配置 Provider，**不读完整历史、不写主会话事件、不调用 owner**；未配置 Provider 返回中文 409 `provider_not_configured`。`agent_chat_host.py` 的 Claude `result` 事件透传 `usage` 到 `turn_complete`（Codex 已有）；`bridge.py` +1 行（21563 ≤ 21564）。
+- **上下文仪表**：`ContextMeter` 显示估算 / 最近一轮 Provider 用量、预算、占比与最近一轮耗时/费用；随会话事件刷新；提供「生成交接」入口。
+- **快问快答面板**：`QuickAskPanel`（问题 → 答案 / 耗时 / 模型 / tokens、只读提示、错误重试、Escape 关闭）。
+- **新会话交接**：`SessionHandoffDialog`（预算 1024–64000、交接预览与统计、复制、用交接新建会话；新会话复用 `createAgentSession` + 首条 queue 消息发送交接文本并自动选中；原会话不修改）。
+- **测试**：后端 `tests/test_session_context.py` 15 项 + `tests/test_agent_chat.py` 增补 Claude usage 透传（合计 23 项通过）；前端新增 `quickAskUtils`（4）、`QuickAskPanel`（7）、`ContextMeter`（8）、`handoffUtils`（8）、`SessionHandoffDialog`（15）与 `MainSessionView` 增补 3 项（mainsession 29 文件 / 325 项通过）；真实 bridge 浏览器 E2E `web/tests/e2e/real-bridge-quick-ask.mjs`（200+ 事件长历史 → mock Provider 收到预算内状态摘要且不含中段标记 → 主会话事件不变 → 交接新建会话首条消息含原请求关键句 → 390px、零控制台错误），已登记 `scripts/check-web.sh`。
+- **开发作业**：本版 4 个实现任务全部在 Agent Office 工作台里派工/验收/合入（证据：`docs/evidence/workbench/v1.93.0/`）；狗粮发现见 `docs/DOGFOOD_LOG.md`。
+- **验证（1.93.0）**：`python3 -m unittest discover -s tests` 920 项 OK（2 项按环境跳过，607.9s）；`bash scripts/check-web.sh` 全绿（106 个测试文件 / 1138 项 Vitest、mock E2E + 15 套真实 bridge E2E）；`ROUNDS=3 bash scripts/release-gate.sh` `RELEASE GATE: PASS (1.93.0)` 3/3 轮（47:19）；安装副本同步与重启待本机活动会话空闲后执行。
+
 ## [1.92.0] - 2026-12-21（Wave E + v1.90 合并基线）
 
 ### Ecosystem & automation (Wave E): wire MCP runtime and local plugins into the Ecosystem Center

@@ -1,0 +1,20 @@
+# DOGFOOD_LOG · 自用反馈日志
+
+> 用 Agent Office 工作台管理 Agent Office 开发时遇到的所有摩擦/缺陷。规则见 [`docs/workbench/README.md`](workbench/README.md) §7。
+> 级别：P0 阻塞（当版 1 个工作日内修/绕过）· P1 明显影响效率（当版或下版 Wave 1 修）· P2 建议（进 backlog）。
+
+| 日期 | 场景 / 步骤 | 现象 | 期望 | 级别 | 处理版本 | 状态 | 证据 |
+|---|---|---|---|---|---|---|---|
+| 2026-12-21 | S0 收口：检查本机工作台 | 运行中的安装副本为 1.89.0（`/health`），落后 v1.92 基线 | 同步安装副本并重启到 v1.92.0 后再开始派工 | P1 | S0 | 已处理（同步并重启，`/health version=1.92.0 bootId=2bc5eaaa`） | `/health version=1.89.0` → `1.92.0` |
+| 2026-12-21 | M2 冒烟 Worker（只读任务 T93-0）：派工 → 等待完成 | Worker 实际正确完成（agentLog 有 3 行摘要，exit 0，无文件改动），但状态为 `failed: empty_run`——runner 把无 diff 视为失败 | 只读/调研型任务应能标记成功，或派工时可选任务类型 | P1 | 待排（建议 v1.94+ 或补丁） | 待处理；当前 workaround：实现类任务都有文件改动 | `~/.agent-office/code/logs/cr-46439cadd1-agent.log`；Worker 详情 `errors=empty_run` |
+| 2026-12-21 | M2 冒烟 Worker（worktree 依赖）：新 worktree 跑前端测试 | worktree 内存在 `orca.yaml` 且 `project_config` 解析出 `setupCommand`，但 run 的 `setupStatus=not_configured`：orchestration 派工 body 显式带 `setupCommand: ""`（桥接 `_start_orchestration_worker`）覆盖了 `orca.yaml` 默认值，新 worktree 无 `web/node_modules` | 派工未显式指定 setup 时应继承 `orca.yaml` 的 `setup` | P1 | 待排（建议 v1.94+）；workaround：任务单要求 Worker 先 `pnpm --dir web install --frozen-lockfile` | 待处理 | `cr-46439cadd1` run `setupStatus=not_configured`；`project_config.load_project_config(repo)` 返回 `setupCommand` |
+| 2026-12-21 | M2 冒烟 Worker（Claude CLI）：读取 agentLog | agentLog 出现 `[claude-code:unrecognized_model] {"model":"deepseek-flash[1m]"}`（anthropic Provider 默认模型被带入 Claude CLI 环境）；任务仍正常完成 | Worker 使用与 CLI 兼容的模型名，或不产生误导性警告 | P2 | 观察 | 待观察（若影响编码质量再升级） | `~/.agent-office/code/logs/cr-46439cadd1-agent.log` |
+
+## 开工前预判观察项（重点验证，未发生不记入上表）
+
+1. 主会话派 Worker 一次只建一个 Run（无跨任务依赖）——波次管理是否够顺手；v1.94 工作树看板能否缓解。
+2. Worker 详情抽屉里的日志 / diff / tests / 耗时是否足以审查，验收合入是否顺畅。
+3. Gate 提问 / 审批是否容易漏（v1.95 前分散在各 Worker 抽屉；v1.95 后看统一收件箱与顶栏计数）。
+4. 审阅 Worker 产出是否方便（v1.96 前靠 diff 与口述；v1.96 后看批注与交付卡）。
+5. 长开发主会话的上下文问题（v1.93 快问快答 / 交接是否真的更快、是否少爆窗）。
+6. worktree 依赖是否自动装好（`orca.yaml` setup）、测试是否跑得动。

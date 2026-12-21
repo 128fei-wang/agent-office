@@ -45,7 +45,10 @@ const apiMocks = vi.hoisted(() => ({
   readAgentSessionTerminal: vi.fn(),
   writeAgentSessionTerminal: vi.fn(),
   resizeAgentSessionTerminal: vi.fn(),
-  stopAgentSessionTerminal: vi.fn()
+  stopAgentSessionTerminal: vi.fn(),
+  getAgentSessionContext: vi.fn(),
+  quickAskAgentSession: vi.fn(),
+  buildAgentSessionHandoff: vi.fn()
 }));
 
 vi.mock('../../api/client', () => ({
@@ -357,6 +360,39 @@ beforeEach(() => {
     ok: true,
     terminal: { id: 'term-1', alive: false, cols: 100, rows: 30 },
     terminals: []
+  });
+  apiMocks.getAgentSessionContext.mockResolvedValue({
+    ok: true,
+    context: {
+      estimatedTokens: 4000,
+      budgetTokens: 16000,
+      usageRatio: 0.25,
+      source: 'estimate',
+      lastTurn: null,
+      eventCount: 12,
+      scannedEvents: 12
+    }
+  });
+  apiMocks.quickAskAgentSession.mockResolvedValue({
+    ok: true,
+    answer: '当前进展：正在修复登录回跳',
+    model: 'claude-sonnet',
+    provider: 'anthropic',
+    tokensIn: 320,
+    tokensOut: 48,
+    durationMs: 850,
+    pack: { estimatedTokens: 280, eventCount: 12 }
+  });
+  apiMocks.buildAgentSessionHandoff.mockResolvedValue({
+    ok: true,
+    handoff: {
+      text: '## 原请求\n修复登录回跳\n\n## 最近轮次\n助手（#2）：已完成\n\n## 关键工具结果\n（无）',
+      estimatedTokens: 120,
+      budgetTokens: 16000,
+      included: { userMessages: 1, assistantMessages: 1, toolResults: 0 },
+      omitted: { userMessages: 0, assistantMessages: 0, toolResults: 0 },
+      sourceSeq: { from: 1, to: 2 }
+    }
   });
 });
 
@@ -1652,5 +1688,132 @@ describe('MainSessionView', () => {
     await waitFor(() =>
       expect(screen.queryByTestId('main-session-terminal-panel')).not.toBeInTheDocument()
     );
+  });
+
+  it('上下文仪表显示估算值，快问快答提交问题并展示回答与元数据', async () => {
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    await waitFor(() => expect(apiMocks.getAgentSessionContext).toHaveBeenCalledWith('sess-1'));
+    const meter = await screen.findByTestId('context-meter');
+    await waitFor(() => {
+      expect(meter).toHaveTextContent('上下文');
+      expect(meter).toHaveTextContent('4k');
+    });
+    expect(meter).toHaveTextContent('16k');
+
+    fireEvent.click(screen.getByTestId('main-session-quick-ask-open'));
+    const panel = await screen.findByTestId('quick-ask-panel');
+    fireEvent.change(within(panel).getByTestId('quick-ask-input'), {
+      target: { value: '现在进展如何？' }
+    });
+    fireEvent.click(within(panel).getByTestId('quick-ask-submit'));
+
+    await waitFor(() =>
+      expect(apiMocks.quickAskAgentSession).toHaveBeenCalledWith('sess-1', {
+        question: '现在进展如何？'
+      })
+    );
+    const answer = await within(panel).findByTestId('quick-ask-answer');
+    expect(answer).toHaveTextContent('当前进展：正在修复登录回跳');
+    const meta = within(panel).getByTestId('quick-ask-meta');
+    expect(meta).toHaveTextContent('Provider：anthropic');
+    expect(meta).toHaveTextContent('模型：claude-sonnet');
+    expect(meta).toHaveTextContent('输入 320 / 输出 48');
+    expect(meta).toHaveTextContent('850ms');
+    expect(meta).toHaveTextContent('摘要包');
+  });
+
+  it('从上下文仪表打开交接对话框并展示交接文本与统计', async () => {
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    const meter = await screen.findByTestId('context-meter');
+    fireEvent.click(meter);
+    const detail = await screen.findByTestId('context-meter-detail');
+    fireEvent.click(within(detail).getByTestId('context-meter-handoff'));
+
+    const dialog = await screen.findByTestId('handoff-dialog');
+    await waitFor(() =>
+      expect(apiMocks.buildAgentSessionHandoff).toHaveBeenCalledWith('sess-1', {
+        budgetTokens: 16000
+      })
+    );
+    const handoffText = (await within(dialog).findByTestId('handoff-text')) as HTMLTextAreaElement;
+    expect(handoffText.value).toContain('## 原请求');
+    expect(handoffText.value).toContain('修复登录回跳');
+    expect(within(dialog).getByTestId('handoff-stats')).toHaveTextContent(
+      '估算 120 / 16000 tokens'
+    );
+  });
+
+  it('用交接新建会话时先创建会话再发送交接文本，并选中新会话', async () => {
+    const handoffText = '## 原请求\n修复登录回跳\n\n## 最近轮次\n助手（#2）：已完成';
+    const createdSession = makeSession({
+      id: 'sess-handoff',
+      title: '修复登录回跳 · 续'
+    });
+    const order: string[] = [];
+    apiMocks.buildAgentSessionHandoff.mockResolvedValue({
+      ok: true,
+      handoff: {
+        text: handoffText,
+        estimatedTokens: 120,
+        budgetTokens: 16000,
+        included: { userMessages: 1, assistantMessages: 1, toolResults: 0 },
+        omitted: { userMessages: 0, assistantMessages: 0, toolResults: 0 },
+        sourceSeq: { from: 1, to: 2 }
+      }
+    });
+    apiMocks.createAgentSession.mockImplementation(async () => {
+      order.push('create');
+      return { ok: true, session: createdSession };
+    });
+    apiMocks.sendAgentSessionMessage.mockImplementation(async () => {
+      order.push('send');
+      return { ok: true, accepted: true, session: createdSession };
+    });
+    apiMocks.listAgentSessions.mockResolvedValueOnce({
+      ok: true,
+      sessions: [makeSession()]
+    });
+    apiMocks.listAgentSessions.mockResolvedValue({
+      ok: true,
+      sessions: [makeSession(), createdSession]
+    });
+    apiMocks.getAgentSessionEvents.mockImplementation(async (sessionId: string) =>
+      sessionId === 'sess-handoff' ? eventsResponse(createdSession) : eventsResponse(makeSession())
+    );
+
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    fireEvent.click(await screen.findByTestId('context-meter'));
+    const detail = await screen.findByTestId('context-meter-detail');
+    fireEvent.click(within(detail).getByTestId('context-meter-handoff'));
+    const dialog = await screen.findByTestId('handoff-dialog');
+    await within(dialog).findByTestId('handoff-text');
+    fireEvent.click(within(dialog).getByTestId('handoff-create-session'));
+
+    await waitFor(() =>
+      expect(apiMocks.sendAgentSessionMessage).toHaveBeenCalledWith('sess-handoff', {
+        text: handoffText,
+        mode: 'queue'
+      })
+    );
+    expect(order).toEqual(['create', 'send']);
+    expect(apiMocks.createAgentSession).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      agentKind: 'claude',
+      title: '修复登录回跳 · 续',
+      model: 'sonnet',
+      effort: 'medium',
+      permissionMode: 'auto-edits',
+      providerId: undefined
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('main-session-view').querySelector('h1')).toHaveTextContent(
+        '修复登录回跳 · 续'
+      )
+    );
+    await waitFor(() => expect(screen.queryByTestId('handoff-dialog')).not.toBeInTheDocument());
+    expect(apiMocks.listAgentSessions).toHaveBeenCalledWith({ includeArchived: true });
   });
 });

@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.92.0 · 更新：2026-12-21
+> 版本：1.93.0 · 更新：2026-12-21
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,15 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.93.0 验收证据（2026-12-21）
+
+- **快问快答 + 上下文仪表 + 新会话交接**：新增 `session_context.py`（`estimate_context` / `build_status_pack` / `build_handoff` / `quick_ask`）与 `agent_chat.py` 三条路由（`GET /agent-sessions/<id>/context`、`POST /agent-sessions/<id>/quick-ask`、`POST /agent-sessions/<id>/handoff`，`configure` 注入 `provider_chat`）；quick-ask 只读磁盘事件 + 只读 session，不调用 owner、不追加事件，只把预算内状态摘要（状态/待审批/最近 6 条消息/最近 8 个工具调用/最近 4 个工具结果/最后错误）发给已配置 Provider，未配置返回中文 409 `provider_not_configured`；`agent_chat_host.py` 的 Claude `result` 事件透传 `usage`；`bridge.py` +1 行（21563 ≤ 21564）。前端新增 `QuickAskPanel`、`ContextMeter`、`SessionHandoffDialog` 及 utils/CSS（仅 tokens 变量）并接入 `MainSessionView` header 与弹层；`api/client.ts`/`types.ts` 新增 3 个方法与类型；`MainSessionView` 用交接新建会话 = `createAgentSession`（沿用工作区/Agent/模型/权限/Provider）+ 首条 `sendAgentSessionMessage` 发送交接文本并自动选中新会话，原会话不修改。
+- **工作台作业（狗粮）**：T93-1/2/3（Wave 1 并行）与 T93-4（Wave 2 接线/E2E）均由 Agent Office 工作台 Worker（真实 Claude Code，独立 worktree）完成；主线程在 Worker worktree 复跑验收命令与 typecheck/lint/format 后 `accept`，合入 `feature/v1.93-session-quick-ask`（merge `cae79f6` / `6ceb307` / `e75324e` / `2cb1b5a`，`mergedToBase=true`）。证据 `docs/evidence/workbench/v1.93.0/`；狗粮问题记入 `docs/DOGFOOD_LOG.md`（只读任务被判 `empty_run`、orchestration 显式空 `setupCommand` 覆盖 `orca.yaml` 两项 P1；Claude CLI 模型警告一项 P2）。
+- **测试**：后端 `tests/test_session_context.py` 15 项 + `tests/test_agent_chat.py` 增补（合计 23 项通过：`Ran 23 tests ... OK`）；前端 mainsession 29 文件 / 325 项通过（新增 quickAskUtils 4、QuickAskPanel 7、ContextMeter 8、handoffUtils 8、SessionHandoffDialog 15、MainSessionView +3）；真实 bridge 浏览器 E2E `web/tests/e2e/real-bridge-quick-ask.mjs` 通过（15.6s；200+ 事件长历史 → 仪表显示 `上下文 ≈ 14.3k / 16k · 最近一轮` → mock Provider 收到预算内状态摘要且不含中段标记 → 快问快答前后主会话事件/`user_message` 数不变 → 交接文本含 `## 原请求` 与原请求关键句 → 新会话首条 `user_message` 含交接文本 → 390px、零 console/page error）；已登记 `scripts/check-web.sh`。
+- **独立复验（2026-12-21）**：`python3 -m unittest discover -s tests` **920 项 OK（2 项按环境跳过，607.9s；新增 13 项）**；`pnpm --dir web typecheck`/`lint`/`format:check` 通过，`bash scripts/check-web.sh` 全绿（**106 个测试文件 / 1138 项 Vitest**、build、mock E2E + **15 套真实 bridge E2E**，含新增 `real-bridge-quick-ask.mjs`）；`bash scripts/check.sh` 通过（必需文件 + bridge.py 21563 ≤ 21564 行数门禁）。
+- **发布门禁与部署**：`ROUNDS=3 CHROME_BIN=... bash scripts/release-gate.sh` → `RELEASE GATE: PASS (1.93.0)` **3/3 轮**（47:19；S1 行数预算 bridge.py 21563 ≤ 21564；S2–S4 920 项 OK 612.5s；S2 隔离 bridge 与 S5 安装副本通过；S6 三轮 Python 套件 920 项 OK 585.5s / 589.2s / 757.9s + 45/45 浏览器自检页 62.8s / 55.2s / 157.5s；S7 无密钥样式字符串；S8 health version=1.93.0 bootId=5a4a4cb9；S9 通过）。安装副本同步/重启部署待本机活动主会话空闲后执行（重启 bridge 会中断正在运行的用户会话）。
+- **尚未完成（如实列出）**：交接文本为预算化拼接，不调用摘要模型（无智能摘要）；「后台自动压缩/阈值自动交接」未实现（手动生成交接 + 新建会话）；未配置 Provider 时快问快答不可用（按钮仍可打开并显示中文 409 提示）；狗粮 P1 两项（只读任务 `empty_run` 判定、orchestration 传空 `setupCommand` 使 `orca.yaml` setup 不自动执行）未在本版修复（当前由任务单要求 Worker 手动 `pnpm install` 绕过）。
 
 ## 1.92.0 验收证据（Wave E + v1.90 合并基线，2026-12-21）
 
