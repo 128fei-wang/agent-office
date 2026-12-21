@@ -1839,6 +1839,10 @@ class WorkflowsStore:
             "lastCheckpointAt": run.get("lastCheckpointAt", ""),
             "stepStates": step_states,
         }
+        if trigger_raw.get("retryOf"):
+            row["retryOf"] = str(trigger_raw.get("retryOf"))
+            row["retriedFromStatus"] = str(
+                trigger_raw.get("retriedFromStatus") or "")
         return _redact_public_value(row, secrets_list)
 
     def public_ask(self, ask):
@@ -2140,6 +2144,63 @@ class WorkflowsStore:
             _terminate_process(proc)
         with self.lock:
             return self.public_run(run, detail=True)
+
+    def retry_run(self, run_id, body=None, idempotency_key=""):
+        body = body if isinstance(body, dict) else {}
+        key = _normalize_idempotency_key(
+            idempotency_key if idempotency_key else body.get("idempotencyKey"))
+        with self.lock:
+            original = self._require_run_locked(run_id)
+            original_status = original.get("status")
+            if original_status in ACTIVE_RUN_STATUSES:
+                raise WorkflowError(
+                    "workflow run is still active; cancel it before retrying",
+                    "run_not_terminal",
+                    409,
+                )
+            if original_status == "succeeded":
+                raise WorkflowError(
+                    "succeeded workflow runs do not need a retry",
+                    "run_not_retryable",
+                    409,
+                )
+            if original_status not in TERMINAL_RUN_STATUSES:
+                raise WorkflowError(
+                    "workflow run cannot be retried",
+                    "run_not_retryable",
+                    409,
+                )
+            definition = self._require_definition_locked(
+                original.get("workflowId") or "")
+            payload = copy.deepcopy(original.get("payload") or {})
+            dedupe_key = (
+                "retry:%s:%s" % (run_id, key) if key else "")
+            run, created = self._create_run_locked(
+                definition,
+                "retry",
+                payload,
+                idempotency_key=key,
+                dedupe_key=dedupe_key,
+                trigger_extra={
+                    "retryOf": run_id,
+                    "retriedFromStatus": original_status,
+                },
+            )
+            if created:
+                self._save()
+            self._schedule_locked()
+            return self.public_run(run, detail=True), created
+
+    def run_action(self, run_id, action, body=None, idempotency_key=""):
+        """Dispatch POST /workflows/runs/<id>/<action> (cancel or retry)."""
+        if action == "retry":
+            run, created = self.retry_run(
+                run_id, body or {}, idempotency_key=idempotency_key)
+            payload = {"run": run}
+            if not created:
+                payload["existing"] = True
+            return payload, (201 if created else 200)
+        return {"run": self.cancel_run(run_id)}, 200
 
     def _processes_for_run_locked(self, run_id):
         return [

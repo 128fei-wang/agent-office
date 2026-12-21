@@ -7,10 +7,17 @@ import {
   ecosystemErrorText,
   formatDateTime,
   formatInterval,
+  isMcpRunning,
+  mcpHealthText,
+  mcpRuntimeDetail,
+  mcpRuntimeStatusLabel,
+  mcpRuntimeStatusTone,
   mcpSecretKeys,
   mcpTransportSummary,
   parseArgLines,
   parseKeyValueLines,
+  radarCapabilityTone,
+  radarInlineParts,
   triggerLabel
 } from './ecosystemUtils';
 
@@ -104,5 +111,71 @@ describe('ecosystemUtils', () => {
     expect(formatDateTime('')).toBe('—');
     expect(formatDateTime('not-a-date')).toBe('not-a-date');
     expect(formatDateTime('2026-12-17T06:28:44Z')).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/);
+  });
+
+  it('labels MCP runtime, health and plugin errors in Chinese', () => {
+    expect(mcpRuntimeStatusLabel('running')).toBe('运行中');
+    expect(mcpRuntimeStatusLabel('stopped')).toBe('已停止');
+    expect(mcpRuntimeStatusLabel('exited')).toBe('已退出');
+    expect(mcpRuntimeStatusLabel('failed')).toBe('启动失败');
+    expect(mcpRuntimeStatusLabel('unknown')).toBe('未启动');
+    expect(mcpRuntimeStatusTone('running')).toBe('ok');
+    expect(mcpRuntimeStatusTone('failed')).toBe('fail');
+    expect(mcpRuntimeStatusTone('unknown')).toBe('muted');
+    expect(isMcpRunning({ serverId: 'mcp-1', status: 'running' })).toBe(true);
+    expect(isMcpRunning({ serverId: 'mcp-1', status: 'stopped' })).toBe(false);
+    expect(isMcpRunning(undefined)).toBe(false);
+    expect(mcpRuntimeDetail({ serverId: 'mcp-1', status: 'running', pid: 99 })).toBe('PID 99');
+    expect(mcpRuntimeDetail({ serverId: 'mcp-1', status: 'failed', error: 'boom' })).toBe(
+      '启动失败：boom'
+    );
+    expect(mcpRuntimeDetail({ serverId: 'mcp-1', status: 'exited', exitCode: 3 })).toContain(
+      '退出码 3'
+    );
+    expect(mcpHealthText({ healthy: true, ok: true, transport: 'stdio' })).toBe('进程运行正常');
+    expect(mcpHealthText({ healthy: true, ok: true, transport: 'http', statusCode: 200 })).toBe(
+      '连接正常（HTTP 200）'
+    );
+    expect(mcpHealthText({ healthy: false, errorCode: 'non_loopback' })).toContain(
+      '仅支持探测本机回环地址'
+    );
+    expect(mcpHealthText({ healthy: false, errorCode: 'not_running' })).toContain('进程未运行');
+    expect(
+      ecosystemErrorText(Object.assign(new Error('spawn_failed'), { code: 'spawn_failed' }))
+    ).toContain('无法启动 MCP 服务器');
+    expect(
+      ecosystemErrorText(Object.assign(new Error('server_running'), { code: 'server_running' }))
+    ).toContain('请先停止再删除');
+    expect(
+      ecosystemErrorText(Object.assign(new Error('invalid_manifest'), { code: 'invalid_manifest' }))
+    ).toContain('插件清单');
+    expect(
+      ecosystemErrorText(Object.assign(new Error('rate_limited'), { code: 'rate_limited' }))
+    ).toContain('GitHub API 触发限流');
+    expect(
+      ecosystemErrorText(Object.assign(new Error('bad_matrix'), { code: 'bad_matrix' }))
+    ).toContain('能力矩阵');
+  });
+
+  it('parses radar markdown links and capability tones safely', () => {
+    expect(
+      radarInlineParts('新 Release：[v1.2](https://github.com/a/b/releases/tag/v1.2) 完成')
+    ).toEqual([
+      { text: '新 Release：' },
+      { text: 'v1.2', href: 'https://github.com/a/b/releases/tag/v1.2' },
+      { text: ' 完成' }
+    ]);
+    expect(radarInlineParts('裸链接 https://github.com/a/b/issues/1')).toEqual([
+      { text: '裸链接 ' },
+      { text: 'https://github.com/a/b/issues/1', href: 'https://github.com/a/b/issues/1' }
+    ]);
+    expect(radarInlineParts('javascript:alert(1) 与 [x](javascript:alert(1))')).toEqual([
+      { text: 'javascript:alert(1) 与 [x](javascript:alert(1))' }
+    ]);
+    expect(radarInlineParts('')).toEqual([]);
+    expect(radarCapabilityTone('yes')).toBe('ok');
+    expect(radarCapabilityTone('partial')).toBe('accent');
+    expect(radarCapabilityTone('no')).toBe('fail');
+    expect(radarCapabilityTone('unknown')).toBe('muted');
   });
 });

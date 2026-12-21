@@ -9,6 +9,9 @@ import type {
   CommitEntry,
   CommitResult,
   CommitTaskFolderBody,
+  CompetitorRadarRefreshResponse,
+  CompetitorRadarReportResponse,
+  CompetitorRadarResponse,
   CreateWorkflowBody,
   CreateMultiRepoPrRollupBody,
   CreateMultiRepoPrRollupResult,
@@ -41,6 +44,13 @@ import type {
   MessagePriority,
   SkillInstallResponse,
   ListGitHubIssuesParams,
+  LocalPluginInstallResponse,
+  LocalPluginResponse,
+  LocalPluginsResponse,
+  McpHealthResponse,
+  McpLogsResponse,
+  McpRuntimeListResponse,
+  McpRuntimeStatusResponse,
   MultiRepoProjectResponse,
   MultiRepoProjectsResponse,
   MultiRepoPrRollupResponse,
@@ -59,6 +69,7 @@ import type {
   ResolveWorkflowAskBody,
   ResolveWorkflowAskResponse,
   RestoreCheckpointResponse,
+  RetryWorkflowRunBody,
   ReviewComment,
   RunSummary,
   ScanResult,
@@ -695,6 +706,12 @@ export const api = {
       body: {},
       timeoutMs: 15000
     }),
+  retryWorkflowRun: (runId: string, body: RetryWorkflowRunBody = {}) =>
+    request<StartWorkflowResponse>(`/workflows/runs/${encodeURIComponent(runId)}/retry`, {
+      method: 'POST',
+      body,
+      timeoutMs: 15000
+    }),
   listWorkflowAsks: () => request<WorkflowAsksResponse>('/workflows/asks', { timeoutMs: 15000 }),
   resolveWorkflowAsk: (runId: string, stepId: string, body: ResolveWorkflowAskBody) =>
     request<ResolveWorkflowAskResponse>(
@@ -781,6 +798,62 @@ export const api = {
         timeoutMs: 15000
       }
     ),
+  getMcpRuntime: () =>
+    request<McpRuntimeListResponse>('/extensions/mcp-runtime', { timeoutMs: 15000 }),
+  getMcpRuntimeStatus: (id: string) =>
+    request<McpRuntimeStatusResponse>(`/extensions/mcp-servers/${encodeURIComponent(id)}/status`, {
+      timeoutMs: 15000
+    }),
+  mcpRuntimeAction: (id: string, action: 'start' | 'stop' | 'restart') =>
+    request<McpRuntimeStatusResponse>(
+      `/extensions/mcp-servers/${encodeURIComponent(id)}/${action}`,
+      {
+        method: 'POST',
+        body: {},
+        timeoutMs: 30000
+      }
+    ),
+  getMcpLogs: (id: string, tail = 80) =>
+    request<McpLogsResponse>(
+      `/extensions/mcp-servers/${encodeURIComponent(id)}/logs?tail=${encodeURIComponent(String(tail))}`,
+      { timeoutMs: 15000 }
+    ),
+  testMcpServer: (id: string) =>
+    request<McpHealthResponse>(`/extensions/mcp-servers/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 20000
+    }),
+  listLocalPlugins: () =>
+    request<LocalPluginsResponse>('/extensions/plugins', { timeoutMs: 15000 }),
+  installLocalPlugin: (path: string) =>
+    request<LocalPluginInstallResponse>('/extensions/plugins/install', {
+      method: 'POST',
+      body: { path },
+      timeoutMs: 30000
+    }),
+  setLocalPluginEnabled: (id: string, enabled: boolean) =>
+    request<LocalPluginResponse>(
+      `/extensions/plugins/${encodeURIComponent(id)}/${enabled ? 'enable' : 'disable'}`,
+      { method: 'POST', body: {}, timeoutMs: 15000 }
+    ),
+  uninstallLocalPlugin: (id: string) =>
+    request<{ ok?: boolean; removed?: boolean; id?: string }>(
+      `/extensions/plugins/${encodeURIComponent(id)}`,
+      { method: 'DELETE', timeoutMs: 15000 }
+    ),
+  getCompetitorRadar: () =>
+    request<CompetitorRadarResponse>('/extensions/radar', { timeoutMs: 15000 }),
+  refreshCompetitorRadar: (workspaceId = '') =>
+    request<CompetitorRadarRefreshResponse>('/extensions/radar/refresh', {
+      method: 'POST',
+      body: workspaceId ? { workspaceId } : {},
+      timeoutMs: 120000
+    }),
+  getCompetitorRadarReport: (id: string) =>
+    request<CompetitorRadarReportResponse>(`/extensions/radar/reports/${encodeURIComponent(id)}`, {
+      timeoutMs: 15000
+    }),
   getAgentCatalog: (refresh = false) =>
     request<AgentCatalogResponse>(`/system/agent-catalog${refresh ? '?refresh=1' : ''}`, {
       timeoutMs: 15000

@@ -7,7 +7,7 @@
  * 为“等待状态刷新”，由上层刷新 transcript 后自然收敛。
  */
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
-import type { Dispatch, Gate, Task, Transcript, Worker } from '../../api/types';
+import type { Dispatch, Gate, Task, Transcript, Worker, WorkflowAsk } from '../../api/types';
 import { errorMessage, formatTime, statusLabel } from '../../utils/format';
 import { Modal } from '../modal/Modal';
 import { failedStageLabel, redactSensitiveText } from '../stream/workerDetails';
@@ -46,6 +46,18 @@ interface WorkerTime {
   label: string;
 }
 
+interface WorkflowAskDraft {
+  selected: string;
+  custom: string;
+  reason: string;
+}
+
+const EMPTY_WORKFLOW_ASK_DRAFT: WorkflowAskDraft = {
+  selected: '',
+  custom: '',
+  reason: ''
+};
+
 export interface NeedsYouInboxProps {
   open: boolean;
   transcript: Transcript | null;
@@ -54,6 +66,11 @@ export interface NeedsYouInboxProps {
   onResolveGate: (gateId: string, resolution: string) => Promise<void> | void;
   onRetryDispatch?: (dispatchId: string) => Promise<void> | void;
   onStopDispatch?: (dispatchId: string) => Promise<void> | void;
+  workflowAsks?: WorkflowAsk[];
+  onResolveWorkflowAsk?: (
+    ask: WorkflowAsk,
+    body: { answer: string; reason: string }
+  ) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -192,6 +209,8 @@ export function NeedsYouInbox({
   onResolveGate,
   onRetryDispatch,
   onStopDispatch,
+  workflowAsks = [],
+  onResolveWorkflowAsk,
   onClose
 }: NeedsYouInboxProps) {
   const baseId = useId();
@@ -224,8 +243,13 @@ export function NeedsYouInbox({
   const [localDispatchErrors, setLocalDispatchErrors] = useState<
     Record<string, LocalDispatchError>
   >({});
+  const [workflowDrafts, setWorkflowDrafts] = useState<Record<string, WorkflowAskDraft>>({});
+  const [workflowLocalBusy, setWorkflowLocalBusy] = useState<Record<string, boolean>>({});
+  const [workflowLocalErrors, setWorkflowLocalErrors] = useState<Record<string, string>>({});
+  const workflowBusyRef = useRef<Set<string>>(new Set());
 
   const attention = useMemo(() => collectAttention(transcript), [transcript]);
+  const pendingWorkflowAsks = Array.isArray(workflowAsks) ? workflowAsks : [];
   const openGateIds = useMemo(
     () => new Set(attention.openGates.map((gate) => String(gate.id).trim())),
     [attention.openGates]
@@ -262,14 +286,15 @@ export function NeedsYouInbox({
   const anyBusy = Boolean(effectiveBusyGateId);
   const anyDispatchBusy = Object.keys(busyDispatchActions).length > 0;
   const modalBusy = anyBusy || anyDispatchBusy;
-  const total = countAttention(attention);
+  const total = countAttention(attention) + pendingWorkflowAsks.length;
   const linkedWaitingCount = attention.waitingWorkers.filter((worker) =>
     findLinkedOpenGate(worker, attention.openGates)
   ).length;
   const isEmpty =
     attention.openGates.length === 0 &&
     attention.waitingWorkers.length === 0 &&
-    attention.failedDispatches.length === 0;
+    attention.failedDispatches.length === 0 &&
+    pendingWorkflowAsks.length === 0;
 
   failedDispatchIdsRef.current = failedDispatchIds;
   stoppableWorkerIdsRef.current = stoppableWorkerIds;
@@ -535,6 +560,81 @@ export function NeedsYouInbox({
     if (localError?.gateId === gateId) setLocalError(null);
   }
 
+  function workflowDraft(askId: string): WorkflowAskDraft {
+    return workflowDrafts[askId] || EMPTY_WORKFLOW_ASK_DRAFT;
+  }
+
+  function updateWorkflowDraft(askId: string, field: keyof WorkflowAskDraft, value: string): void {
+    setWorkflowDrafts((current) => ({
+      ...current,
+      [askId]: {
+        ...(current[askId] || EMPTY_WORKFLOW_ASK_DRAFT),
+        [field]: value.slice(0, MAX_ANSWER_LENGTH)
+      }
+    }));
+    if (workflowLocalErrors[askId]) {
+      setWorkflowLocalErrors((current) => {
+        const next = { ...current };
+        delete next[askId];
+        return next;
+      });
+    }
+  }
+
+  async function submitWorkflowAsk(ask: WorkflowAsk): Promise<void> {
+    if (!onResolveWorkflowAsk) return;
+    const busyKey = `${ask.runId}:${ask.stepId}`;
+    if (workflowBusyRef.current.has(busyKey)) return;
+    const draft = workflowDraft(ask.id);
+    const answer = (draft.custom.trim() || draft.selected.trim()).trim();
+    const reason = draft.reason.trim();
+    if (!answer) {
+      setWorkflowLocalErrors((current) => ({
+        ...current,
+        [ask.id]: '请选择一个选项或填写回答'
+      }));
+      return;
+    }
+    if (ask.requiredReason && !reason) {
+      setWorkflowLocalErrors((current) => ({
+        ...current,
+        [ask.id]: '这次审批必须填写理由'
+      }));
+      return;
+    }
+    workflowBusyRef.current.add(busyKey);
+    setWorkflowLocalBusy((current) => ({ ...current, [ask.id]: true }));
+    setWorkflowLocalErrors((current) => {
+      if (!(ask.id in current)) return current;
+      const next = { ...current };
+      delete next[ask.id];
+      return next;
+    });
+    try {
+      await onResolveWorkflowAsk(ask, { answer, reason });
+      setWorkflowDrafts((current) => {
+        if (!(ask.id in current)) return current;
+        const next = { ...current };
+        delete next[ask.id];
+        return next;
+      });
+    } catch (err) {
+      const detail = redactSensitiveText(errorMessage(err)).trim();
+      setWorkflowLocalErrors((current) => ({
+        ...current,
+        [ask.id]: detail || '提交审批失败，请重试'
+      }));
+    } finally {
+      workflowBusyRef.current.delete(busyKey);
+      setWorkflowLocalBusy((current) => {
+        if (!(ask.id in current)) return current;
+        const next = { ...current };
+        delete next[ask.id];
+        return next;
+      });
+    }
+  }
+
   const errorGate = localError
     ? attention.openGates.find((gate) => String(gate.id).trim() === localError.gateId)
     : undefined;
@@ -580,6 +680,7 @@ export function NeedsYouInbox({
             <span>{attention.openGates.length} 个 Gate</span>
             <span>{attention.waitingWorkers.length} 个等待 Worker</span>
             <span>{attention.failedDispatches.length} 个失败</span>
+            <span>{pendingWorkflowAsks.length} 个工作流审批</span>
           </div>
           {linkedWaitingCount > 0 ? (
             <p className="ao-needsyou-count-note">
@@ -1071,6 +1172,140 @@ export function NeedsYouInbox({
                               ) : null}
                             </>
                           ) : null}
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              ) : null}
+
+              {pendingWorkflowAsks.length > 0 ? (
+                <section
+                  className="ao-needsyou-section"
+                  aria-labelledby={`${baseId}-workflow-asks-heading`}
+                  data-testid="needsyou-workflow-asks"
+                >
+                  <div className="ao-needsyou-section-head">
+                    <h3 id={`${baseId}-workflow-asks-heading`}>工作流审批</h3>
+                    <span>{pendingWorkflowAsks.length} 项</span>
+                  </div>
+                  <div className="ao-needsyou-list">
+                    {pendingWorkflowAsks.map((ask) => {
+                      const draft = workflowDraft(ask.id);
+                      const busy = Boolean(workflowLocalBusy[ask.id]);
+                      const errorText = workflowLocalErrors[ask.id] || '';
+                      const options = Array.isArray(ask.options)
+                        ? Array.from(
+                            new Set(
+                              ask.options
+                                .map((option) => String(option ?? '').trim())
+                                .filter(Boolean)
+                            )
+                          )
+                        : [];
+                      const answerId = `${baseId}-workflow-answer-${ask.id}`;
+                      const reasonId = `${baseId}-workflow-reason-${ask.id}`;
+                      const locked = busy || !onResolveWorkflowAsk;
+                      return (
+                        <article
+                          key={ask.id}
+                          className="ao-needsyou-item ao-needsyou-gate-item is-kind-approval"
+                          data-testid={`needsyou-workflow-ask-${ask.id}`}
+                        >
+                          <header className="ao-needsyou-item-head">
+                            <div className="ao-needsyou-item-title">
+                              <span className="ao-needsyou-badge is-approval">工作流审批</span>
+                              <strong>{ask.workflowName || ask.workflowId}</strong>
+                            </div>
+                            <span className="ao-needsyou-state">{busy ? '提交中…' : '待处理'}</span>
+                          </header>
+                          <p className="ao-needsyou-question">{ask.question}</p>
+                          <div className="ao-needsyou-meta">
+                            <span>
+                              步骤 <code>{ask.stepId}</code>
+                            </span>
+                            <span>
+                              运行 <code>{ask.runId}</code>
+                            </span>
+                          </div>
+                          {options.length > 0 ? (
+                            <div
+                              className="ao-needsyou-options"
+                              role="group"
+                              aria-label="可选审批结果"
+                            >
+                              {options.map((option) => (
+                                <button
+                                  key={option}
+                                  type="button"
+                                  className="ao-needsyou-button is-option"
+                                  data-testid={`needsyou-workflow-option-${ask.id}-${option}`}
+                                  disabled={locked}
+                                  aria-pressed={draft.selected === option}
+                                  onClick={() => updateWorkflowDraft(ask.id, 'selected', option)}
+                                >
+                                  {option}
+                                </button>
+                              ))}
+                            </div>
+                          ) : null}
+                          <div className="ao-needsyou-answer">
+                            <label htmlFor={answerId} className="ao-needsyou-label">
+                              自定义回答{options.length > 0 ? '（可选，覆盖选项）' : ''}
+                            </label>
+                            <input
+                              id={answerId}
+                              className="ao-needsyou-textarea"
+                              data-testid={`needsyou-workflow-custom-${ask.id}`}
+                              value={draft.custom}
+                              maxLength={MAX_ANSWER_LENGTH}
+                              placeholder="输入回答或审批意见…"
+                              disabled={locked}
+                              onChange={(event) =>
+                                updateWorkflowDraft(ask.id, 'custom', event.target.value)
+                              }
+                            />
+                          </div>
+                          {ask.requiredReason ? (
+                            <div className="ao-needsyou-answer">
+                              <label htmlFor={reasonId} className="ao-needsyou-label">
+                                理由（必填）
+                              </label>
+                              <textarea
+                                id={reasonId}
+                                className="ao-needsyou-textarea"
+                                data-testid={`needsyou-workflow-reason-${ask.id}`}
+                                value={draft.reason}
+                                maxLength={MAX_ANSWER_LENGTH}
+                                rows={2}
+                                disabled={locked}
+                                onChange={(event) =>
+                                  updateWorkflowDraft(ask.id, 'reason', event.target.value)
+                                }
+                              />
+                            </div>
+                          ) : null}
+                          {errorText ? (
+                            <p
+                              className="ao-needsyou-action-error"
+                              role="alert"
+                              data-testid={`needsyou-workflow-error-${ask.id}`}
+                            >
+                              {errorText}
+                            </p>
+                          ) : null}
+                          <div className="ao-needsyou-actions">
+                            <button
+                              type="button"
+                              className="ao-needsyou-button is-primary"
+                              data-testid={`needsyou-workflow-submit-${ask.id}`}
+                              disabled={locked}
+                              aria-busy={busy || undefined}
+                              onClick={() => void submitWorkflowAsk(ask)}
+                            >
+                              {busy ? '提交中…' : '提交审批'}
+                            </button>
+                          </div>
                         </article>
                       );
                     })}

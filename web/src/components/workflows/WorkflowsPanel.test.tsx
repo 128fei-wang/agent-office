@@ -14,6 +14,7 @@ const apiMocks = vi.hoisted(() => ({
   rotateWorkflowWebhookToken: vi.fn(),
   startWorkflow: vi.fn(),
   cancelWorkflowRun: vi.fn(),
+  retryWorkflowRun: vi.fn(),
   resolveWorkflowAsk: vi.fn()
 }));
 
@@ -122,6 +123,9 @@ beforeEach(() => {
   apiMocks.startWorkflow.mockResolvedValue({ run });
   apiMocks.cancelWorkflowRun.mockResolvedValue({
     run: { ...run, status: 'cancelled' }
+  });
+  apiMocks.retryWorkflowRun.mockResolvedValue({
+    run: { ...run, id: 'wr-retry-1', status: 'queued' }
   });
   apiMocks.resolveWorkflowAsk.mockResolvedValue({
     ask: { ...ask, status: 'resolved' },
@@ -269,6 +273,91 @@ describe('WorkflowsPanel', () => {
     );
     expect(screen.queryByRole('button', { name: `取消运行 ${run.id}` })).not.toBeInTheDocument();
     expect(screen.getByTestId('workflows-notice')).toHaveTextContent('已取消运行');
+  });
+
+  it('shows failed step errors and retries failed runs with an idempotency key', async () => {
+    const failedRun: WorkflowRun = {
+      ...run,
+      id: 'wr-222222222222',
+      status: 'failed',
+      error: 'code_failed: exit status 3',
+      currentStepId: 'run',
+      stepStates: [
+        { stepId: 'confirm', type: 'ask', status: 'succeeded', attempts: 1, output: '批准' },
+        { stepId: 'run', type: 'code', status: 'failed', attempts: 1, error: 'boom-fail' }
+      ]
+    };
+    const succeededRun: WorkflowRun = {
+      ...run,
+      id: 'wr-444444444444',
+      status: 'succeeded',
+      currentStepId: '',
+      stepStates: [{ stepId: 'confirm', type: 'ask', status: 'succeeded', attempts: 1 }]
+    };
+    const retriedRun: WorkflowRun = {
+      ...run,
+      id: 'wr-333333333333',
+      status: 'queued',
+      trigger: { type: 'retry', at: '2026-12-17T08:05:00Z' },
+      retryOf: failedRun.id,
+      retriedFromStatus: 'failed',
+      stepStates: []
+    };
+    apiMocks.listWorkflowRuns.mockResolvedValue({ runs: [failedRun, succeededRun] });
+    renderPanel();
+    await waitFor(() => expect(screen.getByTestId('workflow-run-wr-222222222222')).toBeTruthy());
+    const card = screen.getByTestId('workflow-run-wr-222222222222');
+    expect(card).toHaveAttribute('data-status', 'failed');
+    expect(screen.getByTestId('workflow-run-step-error-wr-222222222222-run').textContent).toContain(
+      'boom-fail'
+    );
+    expect(screen.queryByTestId('retry-workflow-run-wr-444444444444')).toBeNull();
+
+    const retry = deferred<{ run: WorkflowRun; existing?: boolean }>();
+    apiMocks.retryWorkflowRun.mockReturnValueOnce(retry.promise);
+    const button = screen.getByTestId('retry-workflow-run-wr-222222222222');
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    expect(button).toHaveTextContent('重试中…');
+    fireEvent.click(button);
+    expect(apiMocks.retryWorkflowRun).toHaveBeenCalledTimes(1);
+    const [runId, body] = apiMocks.retryWorkflowRun.mock.calls[0];
+    expect(runId).toBe('wr-222222222222');
+    expect(typeof body.idempotencyKey).toBe('string');
+    expect(body.idempotencyKey.length).toBeGreaterThan(0);
+
+    await act(async () => {
+      retry.resolve({ run: retriedRun });
+    });
+    await waitFor(() => expect(screen.getByTestId('workflow-run-wr-333333333333')).toBeTruthy());
+    const retriedCard = screen.getByTestId('workflow-run-wr-333333333333');
+    expect(retriedCard.textContent).toContain('重试运行');
+    expect(retriedCard.textContent).toContain('wr-222222222222');
+    expect(screen.getByTestId('workflows-notice')).toHaveTextContent('已创建重试运行');
+  });
+
+  it('shows a Chinese retry error and keeps the failed run retryable', async () => {
+    const failedRun: WorkflowRun = {
+      ...run,
+      id: 'wr-555555555555',
+      status: 'timed_out',
+      currentStepId: 'confirm',
+      stepStates: []
+    };
+    apiMocks.listWorkflowRuns.mockResolvedValue({ runs: [failedRun] });
+    apiMocks.retryWorkflowRun.mockRejectedValueOnce(
+      apiError('run_not_terminal', 'workflow run is still active', 409)
+    );
+    renderPanel();
+    const button = await screen.findByTestId('retry-workflow-run-wr-555555555555');
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    const error = await screen.findByTestId('workflow-retry-error-wr-555555555555');
+    expect(error).toHaveAttribute('role', 'alert');
+    expect(error.textContent).toContain('运行仍在进行中');
+    expect(button).toBeEnabled();
+    expect(button).toHaveTextContent('重试创建');
   });
 
   it('validates ask answers and required reason, then submits with immediate busy state', async () => {

@@ -70,6 +70,8 @@ const WORKFLOW_ERROR_MESSAGES: Record<string, string> = {
   ask_not_pending: '问题已经处理，请刷新列表',
   ask_not_found: '未找到待处理问题，请刷新列表',
   not_found: '未找到对应工作流或运行，可能已被删除',
+  run_not_terminal: '运行仍在进行中，请先取消后再重试',
+  run_not_retryable: '只有失败、超时或已取消的运行可以重试',
   workflow_active: '工作流仍有进行中的运行，暂时不能删除',
   no_workflows: '工作流服务暂不可用，请确认 bridge 正常运行',
   workflow_failed: '工作流操作失败，请稍后重试',
@@ -204,7 +206,18 @@ export function workflowTriggerLabel(trigger?: WorkflowRun['trigger']): string {
   if (type === 'schedule') return '定时运行';
   if (type === 'webhook') return 'Webhook 触发';
   if (type === 'pr') return 'PR 自动响应';
+  if (type === 'retry') return '重试运行';
   return '手动启动';
+}
+
+const RETRYABLE_RUN_STATUSES = new Set(['failed', 'timed_out', 'cancelled']);
+
+export function canRetryWorkflowRun(run: WorkflowRun | null | undefined): boolean {
+  if (!run) return false;
+  const status = String(run.status || '')
+    .trim()
+    .toLowerCase();
+  return RETRYABLE_RUN_STATUSES.has(status);
 }
 
 export function workflowStepTypeLabel(type?: string): string {
