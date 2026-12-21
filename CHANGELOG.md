@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.90.0] - 2026-12-19
+
+### Main session workspace (Wave C): file tree, per-file diff, safe editing, terminal & run/test commands
+
+- **对照 GitHub 对标（`docs/research/GITHUB_BENCHMARK_FILES_TERMINAL.md`）**：调研 parallel-code（`TaskShellSection.tsx` 终端工具栏/命令书签/退出徽标/输出回灌 Agent、ChangedFilesList/CanvasEditor）、Supacode（per-worktree 终端与自定义 scripts）、Vibe Kanban/Emdash（workspace 同屏 review diff）与 Orca（Source Control 逐文件 diff、orca.yaml 命令、设计令牌/快捷键），落地主会话内文件/改动/终端闭环。
+- **安全文件 API（`session_files.py`）**：`GET /agent-sessions/<id>/files?path=&depth=`（懒加载目录树，跳过 `.git`/`node_modules`/`dist`/`.ssh` 等，符号链接逃逸过滤，目录优先排序，limit 400/truncated）、`GET /agent-sessions/<id>/file?path=`（工作区相对路径、拒绝 `..`/绝对路径/符号链接逃逸、敏感文件 `.env*`/`providers.json`/`*.pem`/`*.key`/`.ssh` 403 `protected_file`、二进制/非 UTF-8 415、>512KB 413、返回 content/hash/language）、`POST /agent-sessions/<id>/file`（`expectedHash` 乐观锁 409 `file_changed`、敏感文件与归档会话拦截、父目录必须存在、临时文件 + fsync + 原子替换、≤512KB）、`GET /agent-sessions/<id>/commands`（解析 `orca.yaml` 的 `testCommand`/`runCommand`，配置无效 fail-closed 并返回 errors/errorMessage）。
+- **会话终端**：`POST /agent-sessions/<id>/terminal` 支持 `start/list/attach/read/input/resize/stop`，经 bridge 注入回调复用 `_workbench_terminal_*`（hosted/PTY），`cwd` 强制为会话工作区、run key 为会话 id；归档会话禁止 start/input/resize/stop（可只读 list/read）；`terminal_unsupported` 501 等错误透传；`bridge.py` hooks 追加 8 个终端回调（21548 ≤ 21564）。
+- **逐文件 diff**：`GET /agent-sessions/<id>/diff` 为每个改动文件补充 `patch`（已跟踪文件 `git diff` / staged 回退；未跟踪文件生成新建伪 diff 或二进制提示；单文件 ≤60KB、标记 `patchTruncated`）。
+- **前端**：`MainSessionFilesPanel`（文件树懒加载/搜索、查看/编辑/保存/Ctrl+S/放弃/重新加载、未保存切换确认、`file_changed` 冲突保留编辑并提示重载、只读/受保护/大文件错误中文、改动 tab 逐文件 patch 与 +/- 行数）；`MainSessionTerminalPanel`（打开自动启动或 attach、递归长轮询增量输出/ANSI 解码、orca.yaml 命令按钮一键写入终端、输入发送、停止二次确认、重连/启动失败重试、复制输出、只读提示）；主会话头部新增「文件」「终端」入口与工作区切换（已有活跃会话直接跳转，否则进入带入工作区的创建面板）；前端 API/类型新增 files/file/commands/terminal 方法与 `AgentSessionDiffFile.patch`。
+- **测试**：后端 `tests/test_session_files.py` 8 项（树过滤/越界、读取错误矩阵、写入创建/冲突/保护/原子、orca.yaml 合法/无效/缺失、路由与归档读写、终端操作作用域/不可用 503/501）；前端新增 6 个测试文件（sessionFilesUtils/MainSessionFilesPanel/terminalPanelUtils/MainSessionTerminalPanel）与 `MainSessionView` 集成测试；真实 bridge 主会话 E2E 扩展文件树 → 编辑保存 `notes.txt` → 逐文件 diff → 终端运行 `orca.yaml` 测试命令 → 交互输入 → 390px。
+- **Verification (1.90.0)**: 待回填。
 ## [1.89.0] - 2026-12-19
 
 ### Main session works (Wave B): dispatch Workers directly and manage them inline

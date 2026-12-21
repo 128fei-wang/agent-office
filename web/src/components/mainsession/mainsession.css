@@ -2002,3 +2002,32 @@
   font: inherit;
   font-size: var(--ao-text-sm);
 }
+
+.ao-main-session-workspace-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ao-space-1);
+  min-width: 0;
+}
+
+.ao-main-session-workspace-switch__label {
+  color: var(--ao-muted);
+}
+
+.ao-main-session-workspace-switch select {
+  max-width: 180px;
+  padding: 0 var(--ao-space-1);
+  border: 1px solid transparent;
+  border-radius: var(--ao-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.ao-main-session-workspace-switch select:hover,
+.ao-main-session-workspace-switch select:focus-visible {
+  border-color: var(--ao-border);
+  outline: none;
+}

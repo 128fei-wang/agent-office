@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.89.0 · 更新：2026-12-19
+> 版本：1.90.0 · 更新：2026-12-19
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,14 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.90.0 验收证据（2026-12-19）
+
+- **文件/改动/终端/工作区切换**：新增 `session_files.py`（树/读/写/orca.yaml 命令，路径逃逸/符号链接/敏感文件/二进制/大小/乐观锁/原子写防护）与 `agent_chat.py` 路由（files/file/commands/terminal），`bridge.py` 注入 8 个终端回调（21548 ≤ 21564）；`_session_diff` 为每个文件补 `patch`/`patchTruncated`；前端新增 `MainSessionFilesPanel`、`MainSessionTerminalPanel` 及工具/CSS/测试，`MainSessionView` 接入「文件」「终端」入口、工作区切换与只读态。
+- **测试**：后端 `tests/test_session_files.py` 8 项；前端新增 6 个测试文件与 `MainSessionView` 集成测试（数量待回填）；真实 bridge 主会话 E2E 扩展文件树 → 编辑保存 `notes.txt` → 逐文件 diff → 终端运行 `orca.yaml` 测试命令 → 输入 `echo E2E_INPUT_OK` → 390px。
+- **独立复验**：`bash scripts/check-web.sh` 待回填；`python3 -m unittest discover -s tests` 待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成**：自动生成/编辑 `orca.yaml`、多仓配置聚合、终端分屏/多标签、语法高亮编辑器（当前为等宽文本编辑）、查找替换/行号等编辑器高级能力留待后续；统一 Needs You 中心/retention UI/大 state 性能（v1.91）与 MCP/插件生态中心/工作流执行优先/竞品观察雷达（v1.92）按计划继续。
 
 ## 1.89.0 验收证据（2026-12-19）
 

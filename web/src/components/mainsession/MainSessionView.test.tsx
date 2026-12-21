@@ -34,7 +34,18 @@ const apiMocks = vi.hoisted(() => ({
   dispatchAgentSessionWorker: vi.fn(),
   getAgentSessionWorker: vi.fn(),
   getAgentSessionWorkerEvents: vi.fn(),
-  releaseOrchestrationWorker: vi.fn()
+  releaseOrchestrationWorker: vi.fn(),
+  listAgentSessionFiles: vi.fn(),
+  readAgentSessionFile: vi.fn(),
+  writeAgentSessionFile: vi.fn(),
+  getAgentSessionCommands: vi.fn(),
+  startAgentSessionTerminal: vi.fn(),
+  listAgentSessionTerminals: vi.fn(),
+  attachAgentSessionTerminal: vi.fn(),
+  readAgentSessionTerminal: vi.fn(),
+  writeAgentSessionTerminal: vi.fn(),
+  resizeAgentSessionTerminal: vi.fn(),
+  stopAgentSessionTerminal: vi.fn()
 }));
 
 vi.mock('../../api/client', () => ({
@@ -314,6 +325,38 @@ beforeEach(() => {
     workers: [],
     gates: [],
     summary: { total: 0, active: 0, waiting: 0, review: 0, failed: 0, done: 0 }
+  });
+  apiMocks.listAgentSessionFiles.mockResolvedValue({
+    ok: true,
+    sessionId: 'sess-1',
+    path: '',
+    entries: [],
+    truncated: false
+  });
+  apiMocks.readAgentSessionFile.mockResolvedValue({
+    ok: true,
+    sessionId: 'sess-1',
+    file: { path: 'README.md', content: '# hi', size: 4, hash: 'hash-1', language: 'markdown' }
+  });
+  apiMocks.writeAgentSessionFile.mockResolvedValue({
+    ok: true,
+    sessionId: 'sess-1',
+    file: { path: 'README.md', size: 6, hash: 'hash-2' }
+  });
+  apiMocks.getAgentSessionCommands.mockResolvedValue({
+    ok: true,
+    sessionId: 'sess-1',
+    source: 'none',
+    configFile: 'orca.yaml',
+    commands: [],
+    errors: [],
+    errorMessage: ''
+  });
+  apiMocks.listAgentSessionTerminals.mockResolvedValue({ ok: true, terminals: [] });
+  apiMocks.startAgentSessionTerminal.mockResolvedValue({
+    ok: true,
+    terminal: { id: 'term-1', alive: false, cols: 100, rows: 30 },
+    terminals: []
   });
 });
 
@@ -1524,5 +1567,90 @@ describe('MainSessionView', () => {
       )
     );
     expect(await screen.findByTestId('worker-gate-gate-1')).toHaveTextContent('要使用蓝色主题吗？');
+  });
+
+  it('头部文件入口打开文件面板并可保存，工作区切换跳转已有会话或带入创建', async () => {
+    const first = makeSession({ id: 'sess-1', title: '第一会话' });
+    const second = makeSession({
+      id: 'sess-2',
+      workspaceId: 'ws-2',
+      workspaceName: 'Beta',
+      title: '第二会话'
+    });
+    apiMocks.listAgentSessions.mockResolvedValue({ ok: true, sessions: [first, second] });
+    apiMocks.listAgentSessionFiles.mockResolvedValue({
+      ok: true,
+      sessionId: 'sess-1',
+      path: '',
+      entries: [{ path: 'README.md', name: 'README.md', kind: 'file', size: 5 }],
+      truncated: false
+    });
+    apiMocks.readAgentSessionFile.mockResolvedValue({
+      ok: true,
+      sessionId: 'sess-1',
+      file: { path: 'README.md', content: '# hi', size: 4, hash: 'hash-1', language: 'markdown' }
+    });
+    apiMocks.writeAgentSessionFile.mockResolvedValue({
+      ok: true,
+      sessionId: 'sess-1',
+      file: { path: 'README.md', size: 7, hash: 'hash-2' }
+    });
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    fireEvent.click(screen.getByTestId('main-session-files-open'));
+    const panel = await screen.findByTestId('main-session-files-panel');
+    const entry = await within(panel).findByTestId('files-entry-README.md');
+    fireEvent.click(entry);
+    const editor = await within(panel).findByTestId('files-editor');
+    await waitFor(() => expect(editor).toHaveValue('# hi'));
+    fireEvent.change(editor, { target: { value: '# hello' } });
+    fireEvent.click(within(panel).getByTestId('files-editor-save'));
+    await waitFor(() =>
+      expect(apiMocks.writeAgentSessionFile).toHaveBeenCalledWith('sess-1', {
+        path: 'README.md',
+        content: '# hello',
+        expectedHash: 'hash-1'
+      })
+    );
+    expect(await within(panel).findByTestId('files-editor-success')).toBeInTheDocument();
+    fireEvent.click(within(panel).getByTestId('files-panel-close'));
+    await waitFor(() =>
+      expect(screen.queryByTestId('main-session-files-panel')).not.toBeInTheDocument()
+    );
+    fireEvent.change(screen.getByTestId('main-session-workspace-switch'), {
+      target: { value: 'ws-2' }
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('main-session-item-sess-2')).toHaveAttribute('aria-current', 'true')
+    );
+    expect(screen.getByTestId('main-session-view').querySelector('h1')).toHaveTextContent(
+      '第二会话'
+    );
+  });
+
+  it('头部终端入口打开终端面板并展示 orca.yaml 命令按钮', async () => {
+    apiMocks.getAgentSessionCommands.mockResolvedValue({
+      ok: true,
+      sessionId: 'sess-1',
+      source: 'orca.yaml',
+      configFile: 'orca.yaml',
+      commands: [{ id: 'test', label: '运行测试', command: 'echo ok' }],
+      errors: [],
+      errorMessage: ''
+    });
+    apiMocks.listAgentSessionTerminals.mockResolvedValue({ ok: true, terminals: [] });
+    render(<MainSessionView workspaces={workspaces} />);
+    await screen.findByTestId('main-session-view');
+    fireEvent.click(screen.getByTestId('main-session-terminal-open'));
+    const panel = await screen.findByTestId('main-session-terminal-panel');
+    const commandButton = await within(panel).findByTestId('terminal-command-test');
+    expect(commandButton).toHaveTextContent('运行测试');
+    await waitFor(() =>
+      expect(apiMocks.startAgentSessionTerminal).toHaveBeenCalledWith('sess-1', expect.anything())
+    );
+    fireEvent.click(within(panel).getByTestId('terminal-panel-close'));
+    await waitFor(() =>
+      expect(screen.queryByTestId('main-session-terminal-panel')).not.toBeInTheDocument()
+    );
   });
 });

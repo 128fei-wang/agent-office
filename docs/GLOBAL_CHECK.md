@@ -300,3 +300,11 @@ bash scripts/deep-check.sh
 - 三轮发布门禁：`RELEASE GATE: PASS (1.89.0)` **3/3 轮**；S1 仓库/语法/必需文件/行数预算通过（bridge.py 21540 ≤ 21564）；S2–S4 全量 Python 测试 **885 项 OK（1 项按环境跳过）**（596.5s）；S2 隔离 bridge 与 S5 安装副本基本流程通过（各 3/3 浏览器页，2.3s/2.0s）；S6 三轮每轮 Python **885 项 OK（1 项按环境跳过）**（578.8s / 577.8s / 582.1s）+ **45/45 浏览器自检页**（54.6s / 52.6s / 52.7s）；S7 无密钥样式字符串；S8 `/health` `ok=true`、`version=1.89.0`（bootId `b2269157`）；S9 交付验收通过。
 - 部署与只读真实页面验证（1.89.0）：同步安装副本（VERSION 1.89.0）并重启服务（bridge pid 63663、serve pid 63666）；`/health` 返回 `ok=true version=1.89.0 bootId=53e83d5805f82348`；真实只读走查：打开 `/` 默认进入主会话 Onboarding；设置弹窗显示 Claude Code「已就绪」（2.1.353）与 Codex CLI「需要登录」（0.179.0，`codex login` 可复制、不自动执行）及草稿测试提示；时间线自动刷新可见、当前 Run 7 事件；`GET /data/retention`（configured/enabled=true，stateBytes=15645314，keepRuns=80）；1440/1024/390 无横向溢出；控制台/页面错误 0、无 4xx/5xx 请求；真实 state 四文件 SHA-256 走查前后一致。只读走查未在真实 state 创建会话/派工；主会话派 Worker 全链路（派工面板→日志→Gate 回答→验收合入→主仓库文件 `worker-result.txt` 校验→390px 抽屉无溢出）由真实 bridge 主会话 E2E 在临时 state/临时仓库覆盖。
 - 1.89.0 尚未完成：一句话自动拆多个并行任务；统一 Needs You 中心（v1.91）；v1.90+（主会话文件树/逐文件 diff/编辑、终端与运行命令、工作区切换/多仓、MCP/插件生态中心、工作流执行优先、竞品观察雷达、bundle 瘦身/bridge 深度拆分、事件日志轮转/retention UI）。
+
+最近一次本机结果（2026-12-19，1.90.0）：待回填（`ROUNDS=3 CHROME_BIN="$HOME/.local/lib/chrome-headless-shell-mac-arm64/chrome-headless-shell" bash scripts/release-gate.sh`）。
+- 新增（1.90.0，主会话工作区 / Wave C）：按 `docs/research/GITHUB_BENCHMARK_FILES_TERMINAL.md` 对标（parallel-code / Supacode / Vibe Kanban / Emdash / Orca）实现 **安全文件 API**（`session_files.py`：目录树、读取、乐观锁写入、敏感文件/越界/符号链接/二进制/大小防护、orca.yaml 命令解析）、**会话终端 API**（`POST /agent-sessions/<id>/terminal` 复用 bridge PTY/hosted 能力，按会话工作区隔离，归档只读）、**逐文件 diff**（每文件 patch/截断标记）、**前端文件与改动面板**（懒加载树/搜索/编辑保存/Ctrl+S/冲突/只读/逐文件 patch）、**终端面板**（长轮询输出/输入/停止/重连/复制 + orca.yaml 命令一键运行）、**工作区切换**；工作台 Run `run-7f3790e23e4a` 两路 Codex Worker 产出前端面板（Task `otask-29639be9c085` / `otask-3911dbfba6c2`），主线程做后端/API/集成/单测/E2E/发布。
+- 前端独立检查：待回填。
+- Python 全量：待回填。
+- 三轮发布门禁：待回填。
+- 部署与只读真实页面验证（1.90.0）：待回填。
+- 1.90.0 尚未完成：自动生成/编辑 orca.yaml、多仓配置聚合、终端分屏/多标签、语法高亮/行号编辑器；统一 Needs You 中心、retention UI、大 state 性能（v1.91）；MCP/插件生态中心、工作流执行优先、竞品观察雷达（v1.92）。

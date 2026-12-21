@@ -32,6 +32,8 @@ import { PermissionAuditPanel } from './PermissionAuditPanel';
 import { MainSessionWorkerBar } from './MainSessionWorkerBar';
 import { WorkerDetailDrawer } from './WorkerDetailDrawer';
 import { WorkerDispatchPanel } from './WorkerDispatchPanel';
+import { MainSessionFilesPanel } from './MainSessionFilesPanel';
+import { MainSessionTerminalPanel } from './MainSessionTerminalPanel';
 import { useMainSessionActivityStore } from './mainSessionActivityStore';
 import {
   buildSessionDiffOverview,
@@ -268,6 +270,8 @@ export function MainSessionView({
   const [workOpen, setWorkOpen] = useState(false);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [terminalOpen, setTerminalOpen] = useState(false);
   const [workerRefreshKey, setWorkerRefreshKey] = useState(0);
   const [dispatchOpen, setDispatchOpen] = useState(false);
   const [workerDrawer, setWorkerDrawer] = useState<{
@@ -289,6 +293,8 @@ export function MainSessionView({
   useEffect(() => {
     setDispatchOpen(false);
     setWorkerDrawer(null);
+    setFilesOpen(false);
+    setTerminalOpen(false);
   }, [selectedSessionId]);
 
   const selectedSession = useMemo(
@@ -1129,6 +1135,19 @@ export function MainSessionView({
     setDraftPrompt('');
   }
 
+  function handleWorkspaceSwitch(workspaceId: string): void {
+    if (!workspaceId || workspaceId === selectedSession?.workspaceId) return;
+    const existing = sessions.find(
+      (session) => session.workspaceId === workspaceId && !session.archivedAt
+    );
+    if (existing) {
+      selectSession(existing.id);
+      return;
+    }
+    setDraftWorkspaceId(workspaceId);
+    openCreatePanel();
+  }
+
   function selectSession(sessionId: string): void {
     if (sessionId !== selectedSessionId) {
       lastSeqRef.current = 0;
@@ -1605,7 +1624,30 @@ export function MainSessionView({
                       ) : null}
                     </div>
                     <div className="ao-main-session-header__meta">
-                      <span>{formatWorkspaceName(selectedSession)}</span>
+                      <label className="ao-main-session-workspace-switch">
+                        <span className="ao-main-session-workspace-switch__label">工作区</span>
+                        <select
+                          data-testid="main-session-workspace-switch"
+                          aria-label="切换工作区"
+                          value={selectedSession.workspaceId}
+                          disabled={workspaces.length === 0}
+                          onChange={(event) => handleWorkspaceSwitch(event.target.value)}
+                        >
+                          {workspaces.map((workspace) => (
+                            <option key={workspace.id} value={workspace.id}>
+                              {formatWorkspaceName(workspace)}
+                            </option>
+                          ))}
+                          {selectedSession.workspaceId &&
+                          !workspaces.some(
+                            (workspace) => workspace.id === selectedSession.workspaceId
+                          ) ? (
+                            <option value={selectedSession.workspaceId}>
+                              {formatWorkspaceName(selectedSession)}
+                            </option>
+                          ) : null}
+                        </select>
+                      </label>
                       <span>{formatSessionAgentMeta(selectedSession)}</span>
                       <span>
                         权限：{formatPermissionMode(selectedSession.permissionMode, true)}
@@ -1661,6 +1703,28 @@ export function MainSessionView({
                       onClick={() => setAuditOpen(true)}
                     >
                       审计
+                    </button>
+                    <button
+                      type="button"
+                      className="ao-main-session-button is-quiet"
+                      data-testid="main-session-files-open"
+                      onClick={() => {
+                        setTerminalOpen(false);
+                        setFilesOpen(true);
+                      }}
+                    >
+                      文件
+                    </button>
+                    <button
+                      type="button"
+                      className="ao-main-session-button is-quiet"
+                      data-testid="main-session-terminal-open"
+                      onClick={() => {
+                        setFilesOpen(false);
+                        setTerminalOpen(true);
+                      }}
+                    >
+                      终端
                     </button>
                     {!selectedArchived ? (
                       <button
@@ -2102,6 +2166,27 @@ export function MainSessionView({
               });
             }
           }}
+        />
+      ) : null}
+      {selectedSession ? (
+        <MainSessionFilesPanel
+          open={filesOpen}
+          sessionId={selectedSession.id}
+          workspaceName={selectedSession.workspaceName || selectedSession.workspaceId}
+          readOnly={selectedArchived}
+          onClose={() => setFilesOpen(false)}
+          onChanged={() => {
+            if (diffOpen) void loadDiff(selectedSession.id);
+          }}
+        />
+      ) : null}
+      {selectedSession ? (
+        <MainSessionTerminalPanel
+          open={terminalOpen}
+          sessionId={selectedSession.id}
+          workspaceName={selectedSession.workspaceName || selectedSession.workspaceId}
+          readOnly={selectedArchived}
+          onClose={() => setTerminalOpen(false)}
         />
       ) : null}
       {selectedSession ? (

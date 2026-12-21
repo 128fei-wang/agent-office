@@ -72,3 +72,10 @@
 - **Worker 条（Needs You 优先）**：主会话顶部展示绑定 Worker 卡片与摘要芯片，按等待你 → 待验收 → 失败 → 运行中/待派发 → 已完成排序；卡片提供最近工具、Gate 问题、改动统计与「回答」「验收」快捷入口；可见时 3s 轮询。
 - **Worker 详情抽屉**：日志（游标增量、搜索、复制、工具块）、Gate 回答、验收并合入（含冲突/下一步）、追问/打断、停止/重试/释放、改动文件/diff/tests/outputTail、在任务板打开；宽屏右侧抽屉、900px 以下覆盖层、640px 以下全宽。
 - 对标与计划见 `docs/research/GITHUB_BENCHMARK_WORKERS.md`；验证与门禁见 `docs/ACCEPTANCE.md`、`docs/GLOBAL_CHECK.md`。
+
+## v1.90 更新（2026-12-19）
+
+- **文件与改动面板**：头部「文件」打开 `MainSessionFilesPanel`：懒加载目录树、搜索、查看/编辑/保存（`expectedHash` 冲突检测、Ctrl/Cmd+S、未保存切换确认）、归档只读、受保护/二进制/大文件中文错误；「改动」tab 逐文件展示 patch 与 +/− 统计。
+- **终端面板**：头部「终端」打开 `MainSessionTerminalPanel`：按会话工作区启动/attach 终端，长轮询增量输出、输入发送、停止二次确认、重连与复制；`orca.yaml` 的 `testCommand`/`runCommand` 作为一键命令按钮写入终端执行；归档只读。
+- **工作区切换**：头部工作区下拉可在已有活跃会话之间跳转，或带入所选工作区进入创建面板。
+- 对标与计划见 `docs/research/GITHUB_BENCHMARK_FILES_TERMINAL.md`；验证与门禁见 `docs/ACCEPTANCE.md`、`docs/GLOBAL_CHECK.md`。

@@ -519,6 +519,59 @@ async function main() {
       `Worker 条缺少标题：${workerBarText.slice(0, 200)}`
     );
 
+    globalThis.console.log('主会话文件面板：文件树、编辑保存与逐文件 diff');
+    await page.getByTestId('main-session-files-open').click();
+    const filesPanel = page.getByTestId('main-session-files-panel');
+    await filesPanel.waitFor({ state: 'visible', timeout: 10_000 });
+    const notesEntry = filesPanel.getByTestId('files-entry-notes.txt');
+    await notesEntry.waitFor({ state: 'visible', timeout: 15_000 });
+    await notesEntry.click();
+    const filesEditor = filesPanel.getByTestId('files-editor');
+    await filesEditor.waitFor({ state: 'visible', timeout: 10_000 });
+    const notesBefore = await filesEditor.inputValue();
+    assert.ok(
+      notesBefore.includes('浏览器测试消息'),
+      `编辑器未加载 notes.txt：${notesBefore.slice(0, 120)}`
+    );
+    await filesEditor.fill(`${notesBefore}\nFILES_EDIT_OK`);
+    await filesPanel.getByTestId('files-editor-save').click();
+    await filesPanel
+      .getByTestId('files-editor-success')
+      .waitFor({ state: 'visible', timeout: 15_000 });
+    const notesOnDisk = fs.readFileSync(path.join(repoDir, 'notes.txt'), 'utf8');
+    assert.ok(notesOnDisk.includes('FILES_EDIT_OK'), '文件保存未写入磁盘');
+    await filesPanel.getByTestId('files-tab-changes').click();
+    const changedNotes = filesPanel.getByTestId('files-changes-file-notes.txt');
+    await changedNotes.waitFor({ state: 'visible', timeout: 10_000 });
+    await changedNotes.click();
+    const filePatch = filesPanel.getByTestId('files-changes-patch');
+    await waitForText(filePatch, 'FILES_EDIT_OK', 10_000);
+    await page.screenshot({ path: path.join(artifactsDir, 'main-session-files-1440.png') });
+    await filesPanel.getByTestId('files-panel-close').click();
+    await filesPanel.waitFor({ state: 'hidden', timeout: 5000 });
+
+    globalThis.console.log('主会话终端面板：orca.yaml 命令按钮与交互输入');
+    fs.writeFileSync(
+      path.join(repoDir, 'orca.yaml'),
+      'testCommand: echo E2E_TEST_OK\nrunCommand: echo E2E_RUN_OK\n',
+      'utf8'
+    );
+    await page.getByTestId('main-session-terminal-open').click();
+    const terminalPanel = page.getByTestId('main-session-terminal-panel');
+    await terminalPanel.waitFor({ state: 'visible', timeout: 10_000 });
+    const testCommandButton = terminalPanel.getByTestId('terminal-command-test');
+    await testCommandButton.waitFor({ state: 'visible', timeout: 15_000 });
+    await testCommandButton.click();
+    const terminalOutput = terminalPanel.getByTestId('terminal-output');
+    await waitForText(terminalOutput, 'E2E_TEST_OK', 25_000);
+    const terminalInput = terminalPanel.getByTestId('terminal-input');
+    await terminalInput.fill('echo E2E_INPUT_OK');
+    await terminalPanel.getByTestId('terminal-send').click();
+    await waitForText(terminalOutput, 'E2E_INPUT_OK', 20_000);
+    await page.screenshot({ path: path.join(artifactsDir, 'main-session-terminal-1440.png') });
+    await terminalPanel.getByTestId('terminal-panel-close').click();
+    await terminalPanel.waitFor({ state: 'hidden', timeout: 5000 });
+
     globalThis.console.log('390px 布局无横向溢出');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(500);
