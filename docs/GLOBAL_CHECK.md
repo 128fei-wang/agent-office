@@ -329,3 +329,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-21）：`RELEASE GATE: PASS (1.93.0)` **3/3 轮**（47:19；S1 行数预算 bridge.py 21563 ≤ 21564；S2–S4 920 项 OK 612.5s；S5 安装副本通过；S6 三轮 Python 套件 920 项 OK 585.5s / 589.2s / 757.9s + 45/45 浏览器自检页 62.8s / 55.2s / 157.5s；S7 无密钥样式字符串；S8 health version=1.93.0 bootId=5a4a4cb9；S9 通过）。上一轮门禁（同日）在 S6 第 3 轮出现一次 `Terminated: 15` 失败，复跑 3/3 通过。
 - 部署与真实入口走查：待本机活动主会话空闲后同步安装副本（`AgentOffice.app/Contents/Resources/app`）并重启 bridge/serve；当前本机工作台仍有运行中的用户主会话，重启会中断。
 - 1.93.0 尚未完成：交接文本为预算化拼接（不调用摘要模型）；后台自动压缩/阈值自动交接未实现；未配置 Provider 时快问快答不可用（中文 409 提示）；狗粮 P1 两项（只读任务 `empty_run`、`orca.yaml` setup 被空 `setupCommand` 覆盖）未在本版修复，已排入 v1.94 Wave 1 任务 T94-0；统一 Needs You 中心 / 工作树看板 / 竞速 / 批注与交付卡 / 返工 / AI 同事按 `docs/DEVELOPMENT_PLAN_v4_INTEGRATED.md` v1.94+。
+
+## 1.94.0（2026-12-21）
+
+最近一次本机结果（2026-12-21，1.94.0）：待回填。
+- 新增（1.94.0，工作树总览 + 同题竞速）：`worktree_board.py` + `/extensions/workbench/worktrees`、`/extensions/workbench/race`；前端主导航「工作树」+ `WorktreeBoard`/`WorktreeCard`/`RaceLauncher`/`WorktreeDiffDrawer`；狗粮 P1 修复（orca.yaml setup 继承、`allowEmptyDiff` 只读任务）；真实 bridge E2E `real-bridge-worktrees.mjs`。
+- Python 全量：待回填。
+- 前端检查：待回填。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 1.94.0 尚未完成：同 Agent 多组合竞速仅后端支持；卡片跳主会话未纳入 E2E；与 Orca 同旅程实测对照未做；v1.95+ 统一 Needs You / 批注与交付卡 / AI 返工 / AI 同事按计划待做。

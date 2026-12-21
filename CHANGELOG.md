@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.94.0] - 2026-12-21
+
+### 工作树总览 + 同题多 Agent 竞速（v1.94）
+
+- **工作树后端**：新增 `worktree_board.py`（`derive_status` 单一状态 resolver：`working / blocked / review / done / failed / idle` + `reason`，全分支映射见 `docs/WORKTREE_BOARD.md`；`WorktreeBoard.list_cards(workspace_id, limit)` 聚合 Code Run + Orchestration Run/Task/Dispatch + PR Watch + open Gate，按状态权重与更新时间排序；`launch_race(body)` 校验 workspace / prompt / 2–4 个 Agent / 组合去重 / readiness 与 hooks 后创建 1 个 Run + N 个 Task/Dispatch 并逐项启动，单项启动失败不阻塞其余项）。
+- **接口**：`extension_runtime.py` 新增 `/extensions/workbench/worktrees`（GET）与 `/extensions/workbench/race`（POST），沿用浏览器会话鉴权与脱敏；`bridge.py` 仅改 `EXT_RUNTIME = ...` 单行注入依赖（21564 ≤ 21564）。
+- **前端**：主导航新增「工作树」第 2 项（一个工作区，五个入口）；`components/worktrees/` 新增 `WorktreeBoard`（按工作区分组、3s 轮询、隐藏暂停、筛选、空/加载/错误态、发起竞速）、`WorktreeCard`（状态字形/原因、Agent、分支、PR 摘要、批注数、时间、查看改动）、`RaceLauncher`（题目 + 2–4 个就绪 Agent + 模型/effort/权限高级选项 + 结果/中文错误）、`WorktreeDiffDrawer`（只读 diff，`DiffViewer`）、`worktreeUtils.ts`/`raceUtils.ts`/`worktrees.css`；`client.ts`/`types.ts` 新增 `listWorkbenchWorktrees`/`launchWorkbenchRace` 与 `Workbench*` 类型；卡片有 `sessionId` 时跳主会话，否则打开只读 diff 抽屉。
+- **狗粮修复（P1 ×2）**：`orca.yaml` setup 继承（`_start_orchestration_worker` 不再显式传空 `setupCommand`，新 worktree 自动执行仓库 `setup`）；只读/调研任务 `allowEmptyDiff: true`（派工 → Run/Task/Dispatch → CodeRun → `runner.py --allow-empty-diff`，空 diff 且 exit 0 走 `waiting_approval` / `no_change_allowed`，可正常验收合入且不改 base HEAD），`scripts/workbench_dev.py dispatch` 新增 `--allow-empty-diff`。
+- **测试**：后端新增 `tests/test_worktree_board.py`（35 项）、`tests/test_dogfood_fixes.py`（9 项，含真实 bridge 派工/setup 继承/空 diff 验收合入）、`tests/test_workbench_routes.py`（路由与竞速真实 bridge）；前端新增 `worktreeUtils`/`WorktreeCard`/`WorktreeBoard`/`raceUtils`/`RaceLauncher`/`WorktreeDiffDrawer` 测试（合计 6 文件，Vitest 全量 112 文件 / 1210 项）；真实 bridge 浏览器 E2E `web/tests/e2e/real-bridge-worktrees.mjs`（已登记 `scripts/check-web.sh`）。
+- **开发作业**：T94-0/1/2/3 由工作台 Worker 完成并合入；T94-4 接线 + E2E 由 Worker 完成改动，因迭代 E2E 触发 2400s Worker 超时，主线程在 Worker worktree 复跑验收命令（Python 7+44 项、typecheck/lint/format、Vitest 112 文件/1210 项、build、真实 bridge E2E）后收口合入。
+- **验证（1.94.0）**：待回填。
+
 ## [1.93.0] - 2026-12-21
 
 ### 主会话提速（v1.93）：快问快答、上下文仪表与新会话交接
