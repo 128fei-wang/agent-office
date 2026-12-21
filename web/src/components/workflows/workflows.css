@@ -428,6 +428,14 @@
   overflow-wrap: anywhere;
 }
 
+.ao-workflows-step-error {
+  flex: 1 1 100%;
+  color: var(--ao-danger);
+  font-size: var(--ao-text-xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .ao-workflows-token,
 .ao-workflows-confirm {
   display: flex;

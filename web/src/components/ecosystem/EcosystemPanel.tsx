@@ -4,9 +4,14 @@ import type {
   AgentCatalogResponse,
   Automation,
   AutomationRun,
+  CompetitorRadarReport,
+  CompetitorRadarState,
   CreateAutomationBody,
   CreateMcpServerBody,
   ExtensionCatalogResponse,
+  LocalPlugin,
+  McpHealth,
+  McpRuntimeStatus,
   McpServer,
   Workspace
 } from '../../api/types';
@@ -19,10 +24,17 @@ import {
   ecosystemErrorText,
   formatDateTime,
   formatInterval,
+  isMcpRunning,
+  mcpHealthText,
+  mcpRuntimeDetail,
+  mcpRuntimeStatusLabel,
+  mcpRuntimeStatusTone,
   mcpSecretKeys,
   mcpTransportSummary,
   parseArgLines,
   parseKeyValueLines,
+  radarCapabilityTone,
+  radarInlineParts,
   triggerLabel,
   type EcosystemTab
 } from './ecosystemUtils';
@@ -84,6 +96,13 @@ const EMPTY_MCP_FORM: McpFormState = {
   headersText: ''
 };
 
+const EMPTY_RADAR: CompetitorRadarState = {
+  competitors: [],
+  capabilities: [],
+  matrix: [],
+  reports: []
+};
+
 function defaultAutomationForm(workspaceId = ''): AutomationFormState {
   return { ...EMPTY_AUTOMATION_FORM, workspaceId };
 }
@@ -117,7 +136,7 @@ function automationFormFromAutomation(
   };
 }
 
-function TabsIcon({ name }: { name: 'automations' | 'extensions' | 'agents' }) {
+function TabsIcon({ name }: { name: EcosystemTab }) {
   const common = {
     width: 15,
     height: 15,
@@ -143,6 +162,15 @@ function TabsIcon({ name }: { name: 'automations' | 'extensions' | 'agents' }) {
         <rect x="8.8" y="2.2" width="5" height="5" rx="1.2" />
         <rect x="2.2" y="8.8" width="5" height="5" rx="1.2" />
         <path d="M11.3 8.8v5M8.8 11.3h5" />
+      </svg>
+    );
+  }
+  if (name === 'radar') {
+    return (
+      <svg {...common}>
+        <circle cx="8" cy="8" r="5.6" />
+        <circle cx="8" cy="8" r="2.4" />
+        <path d="M8 2.4v5.6l3.8-1.4" />
       </svg>
     );
   }
@@ -208,20 +236,42 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
   const [mcpFormOpen, setMcpFormOpen] = useState(false);
   const [mcpForm, setMcpForm] = useState<McpFormState>(EMPTY_MCP_FORM);
   const [mcpFormError, setMcpFormError] = useState('');
+  const [runtimeStatuses, setRuntimeStatuses] = useState<Record<string, McpRuntimeStatus>>({});
+  const [localPlugins, setLocalPlugins] = useState<LocalPlugin[]>([]);
+  const [openLogsId, setOpenLogsId] = useState('');
+  const [runtimeLogs, setRuntimeLogs] = useState<
+    Record<string, { text: string; truncated: boolean }>
+  >({});
+  const [healthByServer, setHealthByServer] = useState<
+    Record<string, { health?: McpHealth; error?: string }>
+  >({});
+  const [pluginPath, setPluginPath] = useState('');
+  const [pluginFormError, setPluginFormError] = useState('');
+  const [confirmPluginId, setConfirmPluginId] = useState('');
+  const [radar, setRadar] = useState<CompetitorRadarState>(EMPTY_RADAR);
+  const [radarReport, setRadarReport] = useState<CompetitorRadarReport | null>(null);
+  const [radarBusy, setRadarBusy] = useState(false);
+  const [radarHistoryBusy, setRadarHistoryBusy] = useState('');
+  const [radarError, setRadarError] = useState('');
   const automationSubmittingRef = useRef(false);
   const mcpSubmittingRef = useRef(false);
+  const pluginInstallRef = useRef(false);
 
   const loadAll = useCallback(async (silent = false) => {
     const seq = ++requestSeq.current;
     if (!silent) setLoading(true);
     setError('');
     try {
-      const [automationsRes, runsRes, catalogRes, agentsRes] = await Promise.allSettled([
-        api.listAutomations(),
-        api.listAutomationRuns({ limit: 20 }),
-        api.getExtensionCatalog(),
-        api.getAgentCatalog()
-      ]);
+      const [automationsRes, runsRes, catalogRes, agentsRes, runtimeRes, pluginsRes, radarRes] =
+        await Promise.allSettled([
+          api.listAutomations(),
+          api.listAutomationRuns({ limit: 20 }),
+          api.getExtensionCatalog(),
+          api.getAgentCatalog(),
+          api.getMcpRuntime(),
+          api.listLocalPlugins(),
+          api.getCompetitorRadar()
+        ]);
       if (seq !== requestSeq.current) return;
       const failures: string[] = [];
       if (automationsRes.status === 'fulfilled') {
@@ -247,6 +297,27 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
       } else {
         failures.push(`Agent 目录：${ecosystemErrorText(agentsRes.reason)}`);
       }
+      if (runtimeRes.status === 'fulfilled') {
+        const statuses: Record<string, McpRuntimeStatus> = {};
+        for (const row of runtimeRes.value.servers || []) {
+          if (row?.serverId) statuses[row.serverId] = row;
+        }
+        setRuntimeStatuses(statuses);
+      } else {
+        failures.push(`MCP 运行时：${ecosystemErrorText(runtimeRes.reason)}`);
+      }
+      if (pluginsRes.status === 'fulfilled') {
+        setLocalPlugins(pluginsRes.value.plugins || []);
+      } else {
+        failures.push(`本地插件：${ecosystemErrorText(pluginsRes.reason)}`);
+      }
+      if (radarRes.status === 'fulfilled') {
+        const value = radarRes.value.radar;
+        setRadar(value || EMPTY_RADAR);
+        setRadarReport(value?.latestReport || null);
+      } else {
+        failures.push(`竞品雷达：${ecosystemErrorText(radarRes.reason)}`);
+      }
       if (failures.length) setError(failures.join('；'));
     } finally {
       if (seq === requestSeq.current) setLoading(false);
@@ -265,6 +336,14 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
     setAutomationEditingId('');
     setAutomationForm(EMPTY_AUTOMATION_FORM);
     setMcpFormOpen(false);
+    setConfirmPluginId('');
+    setPluginFormError('');
+    setOpenLogsId('');
+    setRuntimeLogs({});
+    setHealthByServer({});
+    setRadarError('');
+    setRadarReport(null);
+    setRadarHistoryBusy('');
     void loadAll();
   }, [open, loadAll]);
 
@@ -577,6 +656,183 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
     }
   }
 
+  function applyRuntimeStatus(status?: McpRuntimeStatus | null) {
+    if (!status?.serverId) return;
+    setRuntimeStatuses((previous) => ({ ...previous, [status.serverId]: status }));
+  }
+
+  async function refreshRuntimeStatus(serverId: string) {
+    try {
+      const response = await api.getMcpRuntimeStatus(serverId);
+      applyRuntimeStatus(response.status);
+    } catch {
+      // Best-effort refresh; the action failure is already shown in the banner.
+    }
+  }
+
+  async function runMcpAction(server: McpServer, action: 'start' | 'stop' | 'restart') {
+    const labels: Record<'start' | 'stop' | 'restart', string> = {
+      start: '启动',
+      stop: '停止',
+      restart: '重启'
+    };
+    setBusyKey(`mcp-runtime:${server.id}`, true);
+    setError('');
+    try {
+      const response = await api.mcpRuntimeAction(server.id, action);
+      applyRuntimeStatus(response.status);
+      setNotice(`已${labels[action]} MCP「${server.name}」`);
+    } catch (err) {
+      setError(`${labels[action]} MCP「${server.name}」失败：${ecosystemErrorText(err)}`);
+      await refreshRuntimeStatus(server.id);
+    } finally {
+      setBusyKey(`mcp-runtime:${server.id}`, false);
+    }
+  }
+
+  async function testMcp(server: McpServer) {
+    setBusyKey(`mcp-test:${server.id}`, true);
+    setHealthByServer((previous) => {
+      const next = { ...previous };
+      delete next[server.id];
+      return next;
+    });
+    try {
+      const response = await api.testMcpServer(server.id);
+      setHealthByServer((previous) => ({
+        ...previous,
+        [server.id]: { health: response.health }
+      }));
+    } catch (err) {
+      setHealthByServer((previous) => ({
+        ...previous,
+        [server.id]: { error: ecosystemErrorText(err) }
+      }));
+    } finally {
+      setBusyKey(`mcp-test:${server.id}`, false);
+    }
+  }
+
+  async function loadMcpLogs(server: McpServer) {
+    setBusyKey(`mcp-logs:${server.id}`, true);
+    setError('');
+    try {
+      const response = await api.getMcpLogs(server.id, 80);
+      setRuntimeLogs((previous) => ({
+        ...previous,
+        [server.id]: {
+          text: response.logs?.text || '',
+          truncated: Boolean(response.logs?.truncated)
+        }
+      }));
+    } catch (err) {
+      setError(`读取 MCP「${server.name}」日志失败：${ecosystemErrorText(err)}`);
+      setOpenLogsId('');
+    } finally {
+      setBusyKey(`mcp-logs:${server.id}`, false);
+    }
+  }
+
+  function toggleMcpLogs(server: McpServer) {
+    if (openLogsId === server.id) {
+      setOpenLogsId('');
+      return;
+    }
+    setOpenLogsId(server.id);
+    void loadMcpLogs(server);
+  }
+
+  async function installPlugin(event: FormEvent) {
+    event.preventDefault();
+    if (pluginInstallRef.current) return;
+    const pathValue = pluginPath.trim();
+    if (!pathValue) {
+      setPluginFormError('请填写本机插件目录或 zip 文件的完整路径');
+      return;
+    }
+    pluginInstallRef.current = true;
+    setPluginFormError('');
+    setError('');
+    setBusyKey('plugin:install', true);
+    try {
+      const response = await api.installLocalPlugin(pathValue);
+      const label = response.plugin?.name || response.plugin?.id || '插件';
+      setPluginPath('');
+      setNotice(
+        response.idempotent ? `插件「${label}」已存在，无需重复安装` : `已安装插件「${label}」`
+      );
+      await loadAll(true);
+    } catch (err) {
+      setPluginFormError(ecosystemErrorText(err));
+    } finally {
+      pluginInstallRef.current = false;
+      setBusyKey('plugin:install', false);
+    }
+  }
+
+  async function togglePlugin(plugin: LocalPlugin) {
+    setBusyKey(`plugin:${plugin.id}`, true);
+    setError('');
+    try {
+      await api.setLocalPluginEnabled(plugin.id, !plugin.enabled);
+      setNotice(
+        plugin.enabled
+          ? `已停用插件「${plugin.name || plugin.id}」`
+          : `已启用插件「${plugin.name || plugin.id}」`
+      );
+      await loadAll(true);
+    } catch (err) {
+      setError(ecosystemErrorText(err));
+    } finally {
+      setBusyKey(`plugin:${plugin.id}`, false);
+    }
+  }
+
+  async function uninstallPlugin(plugin: LocalPlugin) {
+    setBusyKey(`plugin:${plugin.id}`, true);
+    setError('');
+    try {
+      await api.uninstallLocalPlugin(plugin.id);
+      setConfirmPluginId('');
+      setNotice(`已卸载插件「${plugin.name || plugin.id}」`);
+      await loadAll(true);
+    } catch (err) {
+      setError(ecosystemErrorText(err));
+    } finally {
+      setBusyKey(`plugin:${plugin.id}`, false);
+    }
+  }
+
+  async function generateRadar() {
+    if (radarBusy) return;
+    setRadarBusy(true);
+    setRadarError('');
+    try {
+      const response = await api.refreshCompetitorRadar(workspaces[0]?.id || '');
+      setRadar(response.radar || EMPTY_RADAR);
+      setRadarReport(response.report || response.radar?.latestReport || null);
+      setNotice('已生成竞品观察雷达日报');
+    } catch (err) {
+      setRadarError(ecosystemErrorText(err));
+    } finally {
+      setRadarBusy(false);
+    }
+  }
+
+  async function openRadarReport(report: { id: string }) {
+    if (radarHistoryBusy === report.id) return;
+    setRadarHistoryBusy(report.id);
+    setRadarError('');
+    try {
+      const response = await api.getCompetitorRadarReport(report.id);
+      setRadarReport(response.report);
+    } catch (err) {
+      setRadarError(ecosystemErrorText(err));
+    } finally {
+      setRadarHistoryBusy('');
+    }
+  }
+
   const installedBuiltin = catalog.builtinSkills.filter((skill) => skill.installed).length;
   const mcpCount = catalog.mcpServers.length;
   const busyAny = loading || Object.values(busy).some(Boolean);
@@ -659,7 +915,8 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
             [
               { id: 'automations', label: '自动化', hint: `${automations.length}` },
               { id: 'extensions', label: '扩展与 MCP', hint: `${mcpCount}` },
-              { id: 'agents', label: 'Agent 目录', hint: `${agentCatalog.availableCount ?? 0}` }
+              { id: 'agents', label: 'Agent 目录', hint: `${agentCatalog.availableCount ?? 0}` },
+              { id: 'radar', label: '竞品雷达', hint: `${radar.reports.length}` }
             ] as Array<{ id: EcosystemTab; label: string; hint: string }>
           ).map((item) => (
             <button
@@ -1258,6 +1515,144 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                 </div>
               </div>
 
+              <div className="ao-eco-subsection" data-testid="local-plugins">
+                <div className="ao-eco-subhead">
+                  <h4>本地插件</h4>
+                  <span>{localPlugins.length} 个</span>
+                </div>
+                <p className="ao-eco-runtime-hint">
+                  从本机目录或 zip 安装带 agent-office-plugin.json 清单的插件；只复制到工作台
+                  state/plugins，不联网、不自动执行。
+                </p>
+                <form
+                  className="ao-eco-inline-form"
+                  data-testid="plugin-install-form"
+                  onSubmit={(event) => {
+                    void installPlugin(event);
+                  }}
+                >
+                  <input
+                    data-testid="plugin-path"
+                    value={pluginPath}
+                    aria-label="插件目录或 zip 文件路径"
+                    placeholder="本机插件目录或 zip 文件路径，例如 /Users/me/my-plugin"
+                    onChange={(event) => setPluginPath(event.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="ao-eco-button is-primary"
+                    data-testid="plugin-install-submit"
+                    disabled={Boolean(busy['plugin:install'])}
+                    aria-busy={busy['plugin:install'] || undefined}
+                  >
+                    {busy['plugin:install'] ? '安装中…' : '安装插件'}
+                  </button>
+                </form>
+                {pluginFormError ? (
+                  <p className="ao-eco-form-error" role="alert" data-testid="plugin-form-error">
+                    {pluginFormError}
+                  </p>
+                ) : null}
+                {localPlugins.length ? (
+                  <div className="ao-eco-cards">
+                    {localPlugins.map((plugin) => {
+                      const pluginBusy = Boolean(busy[`plugin:${plugin.id}`]);
+                      const confirmingPlugin = confirmPluginId === plugin.id;
+                      const permissionList = plugin.permissions?.length
+                        ? plugin.permissions.join(', ')
+                        : '无';
+                      const skillList = plugin.skills?.length ? plugin.skills.join(', ') : '无';
+                      return (
+                        <article
+                          key={plugin.id}
+                          className={`ao-eco-card${plugin.enabled ? '' : ' is-disabled'}`}
+                          data-testid={`plugin-card-${plugin.id}`}
+                        >
+                          <div className="ao-eco-card-head">
+                            <div className="ao-eco-card-title">
+                              <strong>{plugin.name || plugin.id}</strong>
+                              <span>
+                                {plugin.id} · v{plugin.version || '—'}
+                              </span>
+                            </div>
+                            <div className="ao-eco-badges">
+                              <span className="ao-eco-badge ao-eco-badge--muted">
+                                {plugin.sourceKind === 'zip' ? 'zip' : '目录'}
+                              </span>
+                              <span
+                                className={`ao-eco-badge${
+                                  plugin.enabled ? ' ao-eco-badge--ok' : ' ao-eco-badge--muted'
+                                }`}
+                              >
+                                {plugin.enabled ? '已启用' : '已停用'}
+                              </span>
+                            </div>
+                          </div>
+                          {plugin.description ? (
+                            <p className="ao-eco-card-desc">{plugin.description}</p>
+                          ) : null}
+                          <div className="ao-eco-meta-row">
+                            <span>入口 {plugin.entry || '—'}</span>
+                            <span>权限 {permissionList}</span>
+                            <span>Skills {skillList}</span>
+                          </div>
+                          <div className="ao-eco-card-actions">
+                            <button
+                              type="button"
+                              className="ao-eco-button"
+                              data-testid={`plugin-toggle-${plugin.id}`}
+                              disabled={pluginBusy}
+                              onClick={() => {
+                                void togglePlugin(plugin);
+                              }}
+                            >
+                              {pluginBusy ? '处理中…' : plugin.enabled ? '停用' : '启用'}
+                            </button>
+                            {confirmingPlugin ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="ao-eco-button is-danger"
+                                  data-testid={`plugin-confirm-uninstall-${plugin.id}`}
+                                  disabled={pluginBusy}
+                                  onClick={() => {
+                                    void uninstallPlugin(plugin);
+                                  }}
+                                >
+                                  {pluginBusy ? '卸载中…' : '确认卸载插件'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ao-eco-button"
+                                  disabled={pluginBusy}
+                                  onClick={() => setConfirmPluginId('')}
+                                >
+                                  取消
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="ao-eco-button is-ghost-danger"
+                                data-testid={`plugin-uninstall-${plugin.id}`}
+                                disabled={pluginBusy}
+                                onClick={() => setConfirmPluginId(plugin.id)}
+                              >
+                                卸载
+                              </button>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="ao-eco-subempty" data-testid="plugin-empty">
+                    还没有安装本地插件。填写本机目录或 zip 路径后点击「安装插件」。
+                  </p>
+                )}
+              </div>
+
               <div className="ao-eco-section-head">
                 <div>
                   <h3>MCP 服务器</h3>
@@ -1515,9 +1910,18 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                 <div className="ao-eco-cards">
                   {catalog.mcpServers.map((server) => {
                     const itemBusy = Boolean(busy[`mcp:${server.id}`]);
+                    const runtimeBusy = Boolean(busy[`mcp-runtime:${server.id}`]);
+                    const testBusy = Boolean(busy[`mcp-test:${server.id}`]);
+                    const logsBusy = Boolean(busy[`mcp-logs:${server.id}`]);
                     const confirming = confirmDeleteId === `mcp:${server.id}`;
                     const deleting = confirming && itemBusy;
                     const secretKeys = mcpSecretKeys(server);
+                    const runtime = runtimeStatuses[server.id];
+                    const running = isMcpRunning(runtime);
+                    const isStdio = server.transport === 'stdio';
+                    const healthState = healthByServer[server.id];
+                    const logsOpen = openLogsId === server.id;
+                    const logs = runtimeLogs[server.id];
                     return (
                       <article
                         key={server.id}
@@ -1559,12 +1963,146 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                               : '无密钥配置'}
                           </span>
                         </div>
+                        {runtime ? (
+                          <div
+                            className="ao-eco-runtime-row"
+                            data-testid={`mcp-runtime-${server.id}`}
+                          >
+                            <span
+                              className={`ao-eco-badge ao-eco-badge--${mcpRuntimeStatusTone(
+                                runtime.status
+                              )}`}
+                            >
+                              {isStdio ? '进程' : '服务'}：{mcpRuntimeStatusLabel(runtime.status)}
+                            </span>
+                            <span className="ao-eco-runtime-detail">
+                              {mcpRuntimeDetail(runtime)}
+                            </span>
+                          </div>
+                        ) : null}
+                        {isStdio && running ? (
+                          <p className="ao-eco-runtime-hint">
+                            运行中：请先停止，再停用或删除这个 MCP 服务器。
+                          </p>
+                        ) : null}
+                        {healthState?.health ? (
+                          <p
+                            className={`ao-eco-health${
+                              healthState.health.healthy || healthState.health.ok
+                                ? ' is-ok'
+                                : ' is-bad'
+                            }`}
+                            data-testid={`mcp-health-${server.id}`}
+                          >
+                            {mcpHealthText(healthState.health)}
+                          </p>
+                        ) : null}
+                        {healthState?.error ? (
+                          <p
+                            className="ao-eco-form-error"
+                            role="alert"
+                            data-testid={`mcp-health-error-${server.id}`}
+                          >
+                            {healthState.error}
+                          </p>
+                        ) : null}
+                        {logsOpen ? (
+                          <div className="ao-eco-logs" data-testid={`mcp-logs-${server.id}`}>
+                            <div className="ao-eco-logs-head">
+                              <strong>最近日志</strong>
+                              <span>
+                                {logs?.truncated ? '仅显示末尾部分 · ' : ''}
+                                密钥已脱敏
+                              </span>
+                              <button
+                                type="button"
+                                className="ao-eco-button"
+                                data-testid={`mcp-logs-refresh-${server.id}`}
+                                disabled={logsBusy}
+                                onClick={() => {
+                                  void loadMcpLogs(server);
+                                }}
+                              >
+                                {logsBusy ? '刷新中…' : '刷新'}
+                              </button>
+                            </div>
+                            <pre>{logs?.text || '（暂无日志输出）'}</pre>
+                          </div>
+                        ) : null}
                         <div className="ao-eco-card-actions">
+                          {isStdio ? (
+                            running ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="ao-eco-button"
+                                  data-testid={`mcp-stop-${server.id}`}
+                                  disabled={runtimeBusy}
+                                  onClick={() => {
+                                    void runMcpAction(server, 'stop');
+                                  }}
+                                >
+                                  {runtimeBusy ? '停止中…' : '停止'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ao-eco-button"
+                                  data-testid={`mcp-restart-${server.id}`}
+                                  disabled={runtimeBusy}
+                                  onClick={() => {
+                                    void runMcpAction(server, 'restart');
+                                  }}
+                                >
+                                  重启
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="ao-eco-button"
+                                data-testid={`mcp-start-${server.id}`}
+                                disabled={runtimeBusy || server.enabled === false}
+                                title={
+                                  server.enabled === false ? '请先启用这个 MCP 服务器' : undefined
+                                }
+                                onClick={() => {
+                                  void runMcpAction(server, 'start');
+                                }}
+                              >
+                                {runtimeBusy ? '启动中…' : '启动'}
+                              </button>
+                            )
+                          ) : null}
+                          <button
+                            type="button"
+                            className="ao-eco-button"
+                            data-testid={`mcp-test-${server.id}`}
+                            disabled={testBusy}
+                            onClick={() => {
+                              void testMcp(server);
+                            }}
+                          >
+                            {testBusy ? '测试中…' : '测试连接'}
+                          </button>
+                          {isStdio ? (
+                            <button
+                              type="button"
+                              className="ao-eco-button"
+                              data-testid={`mcp-logs-toggle-${server.id}`}
+                              disabled={logsBusy && !logsOpen}
+                              onClick={() => toggleMcpLogs(server)}
+                            >
+                              {logsOpen ? '收起日志' : logsBusy ? '读取中…' : '查看日志'}
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             className="ao-eco-button"
                             data-testid={`mcp-toggle-${server.id}`}
-                            disabled={itemBusy}
+                            disabled={itemBusy || (server.enabled !== false && running)}
+                            title={
+                              server.enabled !== false && running ? '运行中请先停止' : undefined
+                            }
                             onClick={() => {
                               void toggleMcp(server);
                             }}
@@ -1577,7 +2115,7 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                                 type="button"
                                 className="ao-eco-button is-danger"
                                 data-testid={`mcp-confirm-delete-${server.id}`}
-                                disabled={itemBusy}
+                                disabled={itemBusy || running}
                                 onClick={() => {
                                   void deleteMcp(server);
                                 }}
@@ -1598,7 +2136,8 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                               type="button"
                               className="ao-eco-button is-ghost-danger"
                               data-testid={`mcp-delete-${server.id}`}
-                              disabled={itemBusy}
+                              disabled={itemBusy || running}
+                              title={running ? '运行中请先停止再删除' : undefined}
                               onClick={() => setConfirmDeleteId(`mcp:${server.id}`)}
                             >
                               删除
@@ -1615,6 +2154,227 @@ export function EcosystemPanel({ open, onClose, workspaces = [] }: EcosystemPane
                   <p>还没有 MCP 服务器。点击「新增 MCP」连接外部工具服务。</p>
                 </div>
               )}
+            </section>
+          ) : null}
+
+          {tab === 'radar' ? (
+            <section className="ao-eco-panel" aria-label="竞品观察雷达">
+              <div className="ao-eco-section-head">
+                <div>
+                  <h3>竞品观察雷达 v0.1</h3>
+                  <p>
+                    按 Orca 优先采集竞品的 Stars / Releases / Commits /
+                    Issues；每日一份摘要与能力矩阵 diff，证据全部带 GitHub 链接，并创建为工作台
+                    Run。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="ao-eco-button is-primary"
+                  data-testid="radar-refresh"
+                  disabled={radarBusy}
+                  aria-busy={radarBusy || undefined}
+                  onClick={() => {
+                    void generateRadar();
+                  }}
+                >
+                  {radarBusy ? '采集中…' : radar.latestReport ? '更新今日日报' : '生成今日日报'}
+                </button>
+              </div>
+              {radarError ? (
+                <p className="ao-eco-form-error" role="alert" data-testid="radar-error">
+                  {radarError}
+                </p>
+              ) : null}
+              {radar.lastSnapshotDate || radar.competitors.length ? (
+                <p className="ao-eco-runtime-hint" data-testid="radar-meta">
+                  最近采集：{radar.lastSnapshotDate || '—'} · 竞品 {radar.competitors.length} 家 ·
+                  历史日报 {radar.reports.length} 份
+                </p>
+              ) : null}
+              {radarReport ? (
+                <div className="ao-eco-card ao-eco-radar-report" data-testid="radar-latest-report">
+                  <div className="ao-eco-card-head">
+                    <div className="ao-eco-card-title">
+                      <strong>{radarReport.id}</strong>
+                      <span>
+                        生成于 {formatDateTime(radarReport.generatedAt)} · 触发{' '}
+                        {radarReport.trigger === 'manual' || !radarReport.trigger
+                          ? '手动'
+                          : radarReport.trigger}
+                      </span>
+                    </div>
+                    <div className="ao-eco-badges">
+                      <span className="ao-eco-badge ao-eco-badge--muted">
+                        竞品 {radarReport.summary?.competitors ?? 0}
+                      </span>
+                      <span className="ao-eco-badge ao-eco-badge--accent">
+                        新 Release {radarReport.summary?.newReleases ?? 0}
+                      </span>
+                      <span className="ao-eco-badge ao-eco-badge--accent">
+                        新提交 {radarReport.summary?.newCommits ?? 0}
+                      </span>
+                      <span className="ao-eco-badge ao-eco-badge--muted">
+                        新 Issue {radarReport.summary?.newIssues ?? 0}
+                      </span>
+                      {(radarReport.summary?.matrixChanges ?? 0) > 0 ? (
+                        <span className="ao-eco-badge ao-eco-badge--ok">
+                          矩阵变更 {radarReport.summary?.matrixChanges}
+                        </span>
+                      ) : null}
+                      {(radarReport.summary?.errors ?? 0) > 0 ? (
+                        <span className="ao-eco-badge ao-eco-badge--fail">
+                          数据缺口 {radarReport.summary?.errors}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                  {radarReport.runId ? (
+                    <p className="ao-eco-runtime-hint" data-testid="radar-run-id">
+                      工作台 Run：<code>{radarReport.runId}</code>
+                      （已作为 Run 出现在工作台运行列表）
+                    </p>
+                  ) : radarReport.runError ? (
+                    <p className="ao-eco-runtime-hint" data-testid="radar-run-error">
+                      {radarReport.runError}
+                    </p>
+                  ) : null}
+                  <div className="ao-eco-radar-md" data-testid="radar-report-markdown">
+                    {(radarReport.markdown || '').split('\n').map((line, index) => {
+                      if (!line.trim()) return null;
+                      const className = line.startsWith('### ')
+                        ? 'is-h3'
+                        : line.startsWith('## ')
+                          ? 'is-h2'
+                          : line.startsWith('# ')
+                            ? 'is-h1'
+                            : line.startsWith('- ')
+                              ? 'is-li'
+                              : line.startsWith('|')
+                                ? 'is-table'
+                                : '';
+                      return (
+                        <p key={index} className={className || undefined}>
+                          {radarInlineParts(line).map((part, partIndex) =>
+                            part.href ? (
+                              <a
+                                key={partIndex}
+                                href={part.href}
+                                target="_blank"
+                                rel="noreferrer noopener"
+                              >
+                                {part.text}
+                              </a>
+                            ) : (
+                              <span key={partIndex}>{part.text}</span>
+                            )
+                          )}
+                        </p>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div className="ao-eco-empty" data-testid="radar-empty">
+                  <span aria-hidden="true">📡</span>
+                  <p>还没有竞品观察日报。点击「生成今日日报」采集 GitHub 指标并生成摘要。</p>
+                </div>
+              )}
+              {radar.matrix.length ? (
+                <>
+                  <div className="ao-eco-section-head">
+                    <div>
+                      <h3>能力矩阵</h3>
+                      <p>
+                        状态可经 POST /extensions/radar/matrix 更新，更新会在下一份日报里显示 diff；
+                        证据均带链接。
+                      </p>
+                    </div>
+                  </div>
+                  <div className="ao-eco-cards">
+                    {radar.competitors.map((competitor) => {
+                      const cells = radar.matrix.filter(
+                        (cell) => cell.competitorId === competitor.id
+                      );
+                      return (
+                        <article
+                          key={competitor.id}
+                          className="ao-eco-card"
+                          data-testid={`radar-matrix-${competitor.id}`}
+                        >
+                          <div className="ao-eco-card-head">
+                            <div className="ao-eco-card-title">
+                              <strong>{competitor.name}</strong>
+                              <span>
+                                {competitor.repo}
+                                {competitor.priority ? ' · 优先对标' : ''}
+                              </span>
+                            </div>
+                            <a
+                              className="ao-eco-radar-repo-link"
+                              href={`https://github.com/${competitor.repo}`}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                            >
+                              GitHub ↗
+                            </a>
+                          </div>
+                          <div className="ao-eco-radar-matrix-grid">
+                            {cells.map((cell) => (
+                              <div key={cell.capabilityId} className="ao-eco-radar-matrix-cell">
+                                <span>{cell.capabilityName}</span>
+                                <span
+                                  className={`ao-eco-badge ao-eco-badge--${radarCapabilityTone(
+                                    cell.status
+                                  )}`}
+                                >
+                                  {cell.statusLabel}
+                                </span>
+                                {cell.evidence ? (
+                                  <a href={cell.evidence} target="_blank" rel="noreferrer noopener">
+                                    证据
+                                  </a>
+                                ) : null}
+                              </div>
+                            ))}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </>
+              ) : null}
+              {radar.reports.length ? (
+                <div className="ao-eco-subsection" data-testid="radar-history">
+                  <div className="ao-eco-subhead">
+                    <h4>历史日报</h4>
+                    <span>{radar.reports.length} 份</span>
+                  </div>
+                  <div className="ao-eco-chips">
+                    {radar.reports.map((report) => (
+                      <button
+                        key={report.id}
+                        type="button"
+                        className={`ao-eco-skill-chip ao-eco-radar-history-item${
+                          radarReport?.id === report.id ? ' is-active' : ''
+                        }`}
+                        data-testid={`radar-history-${report.id}`}
+                        disabled={radarHistoryBusy === report.id}
+                        onClick={() => {
+                          void openRadarReport(report);
+                        }}
+                      >
+                        <strong>{report.date}</strong>
+                        <em>
+                          竞品 {report.summary?.competitors ?? 0} · 新 Release{' '}
+                          {report.summary?.newReleases ?? 0} · 提交{' '}
+                          {report.summary?.newCommits ?? 0}
+                        </em>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </section>
           ) : null}
 

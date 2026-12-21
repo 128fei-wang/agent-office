@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api/client';
-import type { Transcript } from './api/types';
+import type { Transcript, WorkflowAsk } from './api/types';
 import type { CommandAction } from './components/commandpalette/CommandPalette';
 import { Composer } from './components/composer/Composer';
 import type {
@@ -220,6 +220,7 @@ export default function App() {
   const [mainSessionMode, setMainSessionMode] = useState(() => !legacyViewRequested());
   const [needsYouOpen, setNeedsYouOpen] = useState(false);
   const [needsYouMounted, setNeedsYouMounted] = useState(false);
+  const [workflowAsks, setWorkflowAsks] = useState<WorkflowAsk[]>([]);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [removeRunOpen, setRemoveRunOpen] = useState(false);
   const [removeRunTargetId, setRemoveRunTargetId] = useState('');
@@ -469,6 +470,32 @@ export default function App() {
   function openNeedsYou() {
     setNeedsYouMounted(true);
     setNeedsYouOpen(true);
+  }
+
+  useEffect(() => {
+    if (!needsYouOpen) return;
+    let cancelled = false;
+    api
+      .listWorkflowAsks()
+      .then((response) => {
+        if (cancelled) return;
+        setWorkflowAsks(Array.isArray(response.asks) ? response.asks : []);
+      })
+      .catch(() => {
+        // Workflow backend is optional on older installs; keep the inbox usable.
+        if (!cancelled) setWorkflowAsks([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [needsYouOpen]);
+
+  async function resolveWorkflowAsk(
+    ask: WorkflowAsk,
+    body: { answer: string; reason: string }
+  ): Promise<void> {
+    await api.resolveWorkflowAsk(ask.runId, ask.stepId, body);
+    setWorkflowAsks((current) => current.filter((item) => item.id !== ask.id));
   }
 
   function openAcceptance() {
@@ -981,6 +1008,8 @@ export default function App() {
           onResolveGate={resolveGate}
           onRetryDispatch={retryDispatch}
           onStopDispatch={stopDispatch}
+          workflowAsks={workflowAsks}
+          onResolveWorkflowAsk={resolveWorkflowAsk}
           onClose={() => setNeedsYouOpen(false)}
         />
       </LazyModalBoundary>

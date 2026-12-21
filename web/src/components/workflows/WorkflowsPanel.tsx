@@ -7,6 +7,7 @@ import {
   appendWorkflowStepTemplate,
   answerFromWorkflowForm,
   BRANCH_WORKFLOW_STEPS_TEMPLATE,
+  canRetryWorkflowRun,
   createWorkflowIdempotencyKey,
   DEFAULT_WORKFLOW_STEPS_JSON,
   formatWorkflowSchedule,
@@ -128,6 +129,11 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
   const [cancellingIds, setCancellingIds] = useState<Record<string, boolean>>({});
   const [cancelErrors, setCancelErrors] = useState<Record<string, string>>({});
   const cancellingIdsRef = useRef<Set<string>>(new Set());
+
+  const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
+  const [retryErrors, setRetryErrors] = useState<Record<string, string>>({});
+  const retryingIdsRef = useRef<Set<string>>(new Set());
+  const retryKeysRef = useRef<Record<string, string>>({});
 
   const [askDrafts, setAskDrafts] = useState<Record<string, AskDraft>>({});
   const [askBusy, setAskBusy] = useState<Record<string, boolean>>({});
@@ -433,6 +439,36 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
       cancellingIdsRef.current.delete(run.id);
       if (mountedRef.current) {
         setCancellingIds((current) => removeKey(current, run.id));
+      }
+    }
+  }
+
+  async function handleRetry(run: WorkflowRun): Promise<void> {
+    if (retryingIdsRef.current.has(run.id)) return;
+    retryingIdsRef.current.add(run.id);
+    setRetryingIds((current) => ({ ...current, [run.id]: true }));
+    setRetryErrors((current) => removeKey(current, run.id));
+    setNotice('');
+    const idempotencyKey =
+      retryKeysRef.current[run.id] || createWorkflowIdempotencyKey(`ui-retry-${run.id}`);
+    retryKeysRef.current[run.id] = idempotencyKey;
+    try {
+      const response = await api.retryWorkflowRun(run.id, { idempotencyKey });
+      if (!mountedRef.current || !openRef.current) return;
+      supersedePendingLoad();
+      delete retryKeysRef.current[run.id];
+      setRuns((current) => mergeWorkflowRun(current, response.run));
+      setNotice(`已创建重试运行 ${response.run.id}`);
+    } catch (err) {
+      if (!mountedRef.current || !openRef.current) return;
+      setRetryErrors((current) => ({
+        ...current,
+        [run.id]: workflowErrorText(err)
+      }));
+    } finally {
+      retryingIdsRef.current.delete(run.id);
+      if (mountedRef.current) {
+        setRetryingIds((current) => removeKey(current, run.id));
       }
     }
   }
@@ -1088,6 +1124,9 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                         const active = !isTerminalWorkflowStatus(run.status);
                         const cancelling = Boolean(cancellingIds[run.id]);
                         const cancelError = cancelErrors[run.id] || '';
+                        const retrying = Boolean(retryingIds[run.id]);
+                        const retryError = retryErrors[run.id] || '';
+                        const retryable = canRetryWorkflowRun(run);
                         return (
                           <article
                             key={run.id}
@@ -1119,6 +1158,14 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                               ) : null}
                               {runProgressText(run) ? <span>{runProgressText(run)}</span> : null}
                             </div>
+                            {run.retryOf ? (
+                              <p className="ao-workflows-steps">
+                                重试自：<code>{run.retryOf}</code>
+                                {run.retriedFromStatus
+                                  ? `（原状态：${workflowStatusLabel(run.retriedFromStatus)}）`
+                                  : ''}
+                              </p>
+                            ) : null}
                             {run.currentStepId ? (
                               <p className="ao-workflows-steps">
                                 当前步骤：<code>{run.currentStepId}</code>
@@ -1151,6 +1198,14 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                                               `${child.stepId}:${workflowStatusLabel(child.status)}`
                                           )
                                           .join(' · ')}
+                                      </span>
+                                    ) : null}
+                                    {state.error ? (
+                                      <span
+                                        className="ao-workflows-step-error"
+                                        data-testid={`workflow-run-step-error-${run.id}-${state.stepId}`}
+                                      >
+                                        {state.error}
                                       </span>
                                     ) : null}
                                   </div>
@@ -1186,6 +1241,32 @@ export function WorkflowsPanel({ open, onClose }: WorkflowsPanelProps) {
                                 data-testid={`workflow-cancel-error-${run.id}`}
                               >
                                 {cancelError}
+                              </p>
+                            ) : null}
+                            {retryable ? (
+                              <div className="ao-workflows-item-actions">
+                                <button
+                                  type="button"
+                                  className="ao-workflows-button is-primary"
+                                  data-testid={`retry-workflow-run-${run.id}`}
+                                  aria-label={`重试运行 ${run.id}`}
+                                  disabled={retrying}
+                                  aria-busy={retrying || undefined}
+                                  onClick={() => {
+                                    void handleRetry(run);
+                                  }}
+                                >
+                                  {retrying ? '重试中…' : retryError ? '重试创建' : '重试运行'}
+                                </button>
+                              </div>
+                            ) : null}
+                            {retryError ? (
+                              <p
+                                className="ao-workflows-field-error"
+                                role="alert"
+                                data-testid={`workflow-retry-error-${run.id}`}
+                              >
+                                {retryError}
                               </p>
                             ) : null}
                           </article>

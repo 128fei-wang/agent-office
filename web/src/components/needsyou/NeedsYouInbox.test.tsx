@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Gate, Transcript, Worker } from '../../api/types';
+import type { Gate, Transcript, Worker, WorkflowAsk } from '../../api/types';
 import { NeedsYouInbox, type NeedsYouInboxProps } from './NeedsYouInbox';
 
 interface Deferred<T> {
@@ -729,5 +729,82 @@ describe('NeedsYouInbox', () => {
     expect(within(reopenedItem).queryByTestId('needsyou-stop-confirm')).not.toBeInTheDocument();
     expect(within(reopenedItem).queryByTestId('needsyou-action-error')).not.toBeInTheDocument();
     expect(within(reopenedItem).getByTestId('needsyou-stop-worker')).toBeEnabled();
+  });
+
+  it('lists pending workflow approvals, validates them, and submits answers', async () => {
+    const workflowAsk: WorkflowAsk = {
+      id: 'wa-1',
+      runId: 'wr-1',
+      workflowId: 'wf-1',
+      workflowName: '发布检查',
+      stepId: 'approve',
+      question: '是否发布 v2？',
+      options: ['批准', '拒绝'],
+      requiredReason: true,
+      status: 'pending',
+      createdAt: '2026-12-17T08:00:00Z'
+    };
+    const onResolveWorkflowAsk = vi.fn().mockResolvedValue(undefined);
+    renderInbox(makeTranscript(), { workflowAsks: [workflowAsk], onResolveWorkflowAsk });
+    expect(screen.getByTestId('needsyou-workflow-asks')).toBeInTheDocument();
+    expect(screen.getByTestId('needsyou-count')).toHaveTextContent('共 1 项需要处理');
+    expect(screen.getByTestId('needsyou-summary')).toHaveTextContent('1 个工作流审批');
+    const item = screen.getByTestId('needsyou-workflow-ask-wa-1');
+    expect(item).toHaveTextContent('发布检查');
+    expect(item).toHaveTextContent('是否发布 v2？');
+
+    fireEvent.click(screen.getByTestId('needsyou-workflow-submit-wa-1'));
+    expect(await screen.findByTestId('needsyou-workflow-error-wa-1')).toHaveTextContent(
+      '请选择一个选项或填写回答'
+    );
+    expect(onResolveWorkflowAsk).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('needsyou-workflow-option-wa-1-批准'));
+    fireEvent.click(screen.getByTestId('needsyou-workflow-submit-wa-1'));
+    expect(await screen.findByTestId('needsyou-workflow-error-wa-1')).toHaveTextContent(
+      '这次审批必须填写理由'
+    );
+    expect(onResolveWorkflowAsk).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByTestId('needsyou-workflow-reason-wa-1'), {
+      target: { value: '检查通过' }
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('needsyou-workflow-submit-wa-1'));
+    });
+    await waitFor(() =>
+      expect(onResolveWorkflowAsk).toHaveBeenCalledWith(workflowAsk, {
+        answer: '批准',
+        reason: '检查通过'
+      })
+    );
+  });
+
+  it('shows a workflow approval failure and keeps the approval pending', async () => {
+    const workflowAsk: WorkflowAsk = {
+      id: 'wa-2',
+      runId: 'wr-2',
+      workflowId: 'wf-1',
+      workflowName: '发布检查',
+      stepId: 'approve',
+      question: '继续吗？',
+      options: [],
+      requiredReason: false,
+      status: 'pending'
+    };
+    const onResolveWorkflowAsk = vi
+      .fn()
+      .mockRejectedValue(new Error('run_not_active (409)：workflow run is not active'));
+    renderInbox(makeTranscript(), { workflowAsks: [workflowAsk], onResolveWorkflowAsk });
+    fireEvent.change(screen.getByTestId('needsyou-workflow-custom-wa-2'), {
+      target: { value: '继续' }
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('needsyou-workflow-submit-wa-2'));
+    });
+    const error = await screen.findByTestId('needsyou-workflow-error-wa-2');
+    expect(error).toHaveAttribute('role', 'alert');
+    expect(error.textContent).toContain('workflow run is not active');
+    expect(screen.getByTestId('needsyou-workflow-submit-wa-2')).toBeEnabled();
   });
 });

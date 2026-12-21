@@ -165,6 +165,10 @@ try:
 except Exception:  # Extension catalog / MCP registry is optional
     extensions = None
 try:
+    import extension_runtime
+except Exception:  # MCP runtime and local plugin routes are optional
+    extension_runtime = None
+try:
     import timeline
 except Exception:  # Collaboration timeline is optional on older installs
     timeline = None
@@ -474,6 +478,12 @@ if extensions:
         )
     except Exception as exc:
         print("Extensions disabled: " + str(exc)[:300], file=sys.stderr)
+EXT_RUNTIME = None
+if extension_runtime and EXTENSIONS:
+    try:
+        EXT_RUNTIME = extension_runtime.ExtensionRuntime(STATE_DIR, EXTENSIONS, orchestration=ORCHESTRATION, workspaces=CODE_WORKSPACES)
+    except Exception as exc:
+        print("Extension runtime disabled: " + str(exc)[:300], file=sys.stderr)
 TIMELINE = None
 TIMELINE_GATEWAY = None
 if timeline:
@@ -15196,10 +15206,10 @@ class Handler(BaseHTTPRequestHandler):
                         payload["existing"] = True
                     status = 201 if created else 200
                 elif (len(parts) == 4 and parts[0] == "workflows" and
-                      parts[1] == "runs" and parts[3] == "cancel"):
-                    payload = {
-                        "run": WORKFLOWS.cancel_run(parts[2]),
-                    }
+                      parts[1] == "runs" and parts[3] in ("cancel", "retry")):
+                    payload, status = WORKFLOWS.run_action(
+                        parts[2], parts[3], body or {},
+                        idempotency_key=idempotency_key)
                 elif (len(parts) == 4 and parts[0] == "workflows" and
                       parts[2] == "webhook-token" and
                       parts[3] == "rotate"):
@@ -15576,6 +15586,10 @@ class Handler(BaseHTTPRequestHandler):
             }, 503)
             return
         qs = qs or {}
+        if EXT_RUNTIME and EXT_RUNTIME.handles(method, path):
+            EXT_RUNTIME.handle(self, method, path, qs, body,
+                               _redact_secrets, _all_remote_secret_values)
+            return
         parts = [part for part in path.split("/") if part]
         try:
             if method == "GET":

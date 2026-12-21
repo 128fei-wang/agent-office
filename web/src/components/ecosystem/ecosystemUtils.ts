@@ -1,6 +1,12 @@
-import type { AutomationAction, AutomationTrigger, McpServer } from '../../api/types';
+import type {
+  AutomationAction,
+  AutomationTrigger,
+  McpHealth,
+  McpRuntimeStatus,
+  McpServer
+} from '../../api/types';
 
-export type EcosystemTab = 'automations' | 'extensions' | 'agents';
+export type EcosystemTab = 'automations' | 'extensions' | 'agents' | 'radar';
 
 const ECOSYSTEM_ERROR_MESSAGES: Record<string, string> = {
   unauthorized: '浏览器会话无效或已过期，请刷新页面后重试',
@@ -22,8 +28,42 @@ const ECOSYSTEM_ERROR_MESSAGES: Record<string, string> = {
   too_many: '数量已达上限，请先清理不需要的条目',
   no_extensions: '扩展服务暂不可用，请确认 bridge 正在运行',
   extension_failed: '扩展操作失败，请稍后重试',
+  extension_runtime_failed: '扩展运行时操作失败，请稍后重试',
   method_not_allowed: '当前操作不受支持',
-  timeout: '请求超时，请检查服务状态后重试'
+  timeout: '请求超时，请检查服务状态后重试',
+  bad_server_id: 'MCP 服务器编号无效',
+  unknown_server: '未找到这个 MCP 服务器，可能已被删除',
+  bad_tail: '日志行数超出范围，请刷新后重试',
+  server_running: 'MCP 服务器正在运行，请先停止再删除',
+  already_running: 'MCP 服务器已在运行中',
+  unsupported_transport: 'HTTP MCP 服务由外部提供，无需在此启动；请直接用「测试连接」探测本机地址',
+  spawn_failed: '无法启动 MCP 服务器，请检查启动命令、参数和运行环境',
+  invalid_command: '请先填写本地启动命令',
+  invalid_args: '启动参数不正确，请检查后重试',
+  identity_unverified: '无法确认已记录的进程状态，为避免重复启动已拒绝操作',
+  invalid_id: '插件编号不正确',
+  invalid_source: '请填写有效的本机插件目录或 zip 文件路径',
+  invalid_manifest: '插件清单（agent-office-plugin.json）格式不正确',
+  manifest_missing: '插件目录中缺少 agent-office-plugin.json',
+  manifest_too_large: '插件清单文件过大',
+  manifest_path_missing: '插件清单中声明的文件不存在',
+  invalid_version: '插件版本号格式不正确（需为 1.0.0 形式）',
+  version_conflict: '已安装同名的其他版本或内容不同的插件，请先卸载后再安装',
+  path_traversal: '插件路径不安全，包含越界路径',
+  symlink_not_allowed: '插件不能包含符号链接',
+  unsupported_file_type: '插件包含不支持的文件类型',
+  invalid_zip: '插件 zip 文件损坏或格式不正确',
+  unreadable_plugin: '插件文件无法读取，请检查权限',
+  plugin_removed: '插件已卸载，请重新安装',
+  invalid_enabled: '启用状态参数不正确',
+  radar_collect_failed: '竞品数据采集失败，请检查网络或 GitHub API 配额后重试',
+  rate_limited: 'GitHub API 触发限流或拒绝访问，请稍后重试或配置 GITHUB_TOKEN',
+  repo_not_found: '竞品仓库不存在或无法访问',
+  network_error: '无法连接 GitHub API，请检查网络后重试',
+  github_error: 'GitHub API 请求失败，请稍后重试',
+  bad_github_response: 'GitHub API 返回异常内容，请稍后重试',
+  bad_matrix: '能力矩阵更新内容不正确',
+  bad_snapshot: '竞品数据格式异常，请稍后重试'
 };
 
 const ECOSYSTEM_FIELD_ERROR_MESSAGES: Array<[RegExp, string]> = [
@@ -184,4 +224,89 @@ export function mcpTransportSummary(server: McpServer): string {
 
 export function mcpSecretKeys(server: McpServer): string[] {
   return [...Object.keys(server.headers || {}), ...Object.keys(server.env || {})];
+}
+
+export function mcpRuntimeStatusLabel(status?: string): string {
+  if (status === 'running') return '运行中';
+  if (status === 'stopped') return '已停止';
+  if (status === 'exited') return '已退出';
+  if (status === 'failed') return '启动失败';
+  return '未启动';
+}
+
+export function mcpRuntimeStatusTone(status?: string): 'ok' | 'fail' | 'muted' {
+  if (status === 'running') return 'ok';
+  if (status === 'failed' || status === 'exited') return 'fail';
+  return 'muted';
+}
+
+export function isMcpRunning(status?: McpRuntimeStatus): boolean {
+  if (!status) return false;
+  return Boolean(status.processAlive) || status.status === 'running';
+}
+
+export function mcpRuntimeDetail(status?: McpRuntimeStatus): string {
+  if (!status) return '';
+  if (status.status === 'running') {
+    return status.pid ? `PID ${status.pid}` : '进程运行中';
+  }
+  if (status.status === 'failed') {
+    return status.error ? `启动失败：${status.error}` : '启动失败';
+  }
+  if (status.status === 'exited') {
+    if (typeof status.exitCode === 'number') return `进程已退出（退出码 ${status.exitCode}）`;
+    if (status.exitSignal) return `进程已退出（信号 ${status.exitSignal}）`;
+    return '进程已退出';
+  }
+  if (status.status === 'stopped') return '已停止，可随时重新启动';
+  return '尚未启动';
+}
+
+export function mcpHealthText(health?: McpHealth): string {
+  if (!health) return '';
+  if (health.ok || health.healthy) {
+    if (health.transport === 'stdio') return '进程运行正常';
+    return typeof health.statusCode === 'number'
+      ? `连接正常（HTTP ${health.statusCode}）`
+      : '连接正常';
+  }
+  const code = String(health.errorCode || health.status || '');
+  if (code === 'non_loopback' || code === 'unsupported_host') {
+    return '仅支持探测本机回环地址（127.0.0.1 / localhost）';
+  }
+  if (code === 'not_running') return '进程未运行，请先启动';
+  if (code === 'invalid_url') return '服务地址无效，请检查 URL';
+  if (typeof health.statusCode === 'number') return `连接失败（HTTP ${health.statusCode}）`;
+  return health.error ? `连接失败：${health.error}` : '连接失败';
+}
+
+export interface RadarInlinePart {
+  text: string;
+  href?: string;
+}
+
+const RADAR_INLINE_RE = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s)<>]+)/g;
+
+export function radarInlineParts(line: string): RadarInlinePart[] {
+  const source = String(line || '');
+  const parts: RadarInlinePart[] = [];
+  let last = 0;
+  const pattern = new RegExp(RADAR_INLINE_RE.source, 'g');
+  let match: RegExpExecArray | null = pattern.exec(source);
+  while (match !== null) {
+    if (match.index > last) parts.push({ text: source.slice(last, match.index) });
+    if (match[1] && match[2]) parts.push({ text: match[1], href: match[2] });
+    else if (match[3]) parts.push({ text: match[3], href: match[3] });
+    last = match.index + match[0].length;
+    match = pattern.exec(source);
+  }
+  if (last < source.length) parts.push({ text: source.slice(last) });
+  return parts;
+}
+
+export function radarCapabilityTone(status?: string): 'ok' | 'accent' | 'fail' | 'muted' {
+  if (status === 'yes') return 'ok';
+  if (status === 'partial') return 'accent';
+  if (status === 'no') return 'fail';
+  return 'muted';
 }

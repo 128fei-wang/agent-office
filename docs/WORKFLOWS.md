@@ -449,6 +449,7 @@ HTTP 状态码 `401`。错误体统一为扁平 `{"error": "...", "code": "..."}
 | `GET /workflows/runs` | 运行列表，支持 `workflowId`、`status`、`limit` | `200 {"runs":[...]}` |
 | `GET /workflows/runs/<runId>` | 运行详情（含步骤输出摘要） | `200 {"run":{...}}` |
 | `POST /workflows/runs/<runId>/cancel` | 取消运行并终止活动进程组 | `200 {"run":{...}}` |
+| `POST /workflows/runs/<runId>/retry` | 为 `failed` / `timed_out` / `cancelled` 运行创建重试运行（可带 `idempotencyKey`） | `201` / `200 {"run":...,"existing":true}` |
 | `GET /workflows/asks` | 问题列表，默认 `status=pending`，支持 `status=all` 与 `workflowId` | `200 {"asks":[...]}` |
 | `POST /workflows/runs/<runId>/ask/<stepId>/resolve` | 回答问题并继续运行 | `200 {"ask":...,"run":...}` |
 | `POST /workflows/pr-events` | 鉴权本地 PR 事件回调（白名单字段、过滤 + 幂等） | `202`（新运行）/ `200`（已有运行） |
@@ -462,6 +463,28 @@ HTTP 状态码 `401`。错误体统一为扁平 `{"error": "...", "code": "..."}
 
 删除存在 `queued`、`running` 或 `waiting_ask` 运行的定义返回
 `409 workflow_active`。
+
+### 运行重试（E2）
+
+`POST /workflows/runs/<runId>/retry`
+
+- 仅终态且可重试的运行（`failed`、`timed_out`、`cancelled`）可重试；活动运行返回
+  `409 run_not_terminal`，`succeeded` 返回 `409 run_not_retryable`。
+- 重试会按当前定义新建一条运行：复制原运行的 payload 与定义步骤（全新
+  `stepStates`/checkpoint），`trigger.type="retry"`，并带
+  `retryOf=<原运行 id>` 与 `retriedFromStatus=<原状态>`；`ask` 步骤会重新等待审批。
+- 支持 `idempotencyKey`（body 或 `Idempotency-Key` 头）：同一原运行 + key 重复提交
+  返回同一重试运行（`200 {"existing":true}`），不会重复执行。
+- 前端工作流面板的失败/超时/已取消运行卡片显示「重试运行」，步骤失败原因直接显示
+  在步骤行内；重试运行卡片显示「重试自 <原运行 id>（原状态）」。
+
+### Needs You 收件箱中的工作流审批（E2）
+
+- `NeedsYouInbox` 新增可选 `workflowAsks` / `onResolveWorkflowAsk` 属性：打开收件箱时
+  工作台通过 `GET /workflows/asks` 拉取待回答审批，统一汇总计数并展示「工作流审批」
+  区块（问题、选项、自定义回答、必填理由校验、本地错误提示）；提交调用
+  `POST /workflows/runs/<runId>/ask/<stepId>/resolve`，成功后从列表移除并由上层
+  刷新。工作流面板自身仍保留「需要你回答」区块作为兜底。
 
 ## 重启与恢复
 
@@ -537,7 +560,8 @@ bridge 每次启动都会调用 `WORKFLOWS.recover_runs()` 后再启动后台 ti
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
   tests.test_workflows \
   tests.test_workflow_branching \
-  tests.test_workflow_pr_trigger -v
+  tests.test_workflow_pr_trigger \
+  tests.test_workflow_retry -v
 
 export PATH="$HOME/.local/node-v24.22.3-darwin-arm64/bin:$HOME/.local/bin:$PATH"
 cd web
@@ -545,9 +569,12 @@ pnpm typecheck
 pnpm exec vitest run src/components/workflows/workflowUtils.test.ts \
   src/components/workflows/WorkflowsPanel.test.tsx \
   src/components/workflows/WorkflowsHeaderEntry.test.tsx \
+  src/components/needsyou/NeedsYouInbox.test.tsx \
   src/utils/offlineQueue.test.ts \
   src/components/composer/Composer.test.tsx \
   src/utils/notifications.test.ts
+# 真实 bridge 浏览器 E2E：UI 创建带 ask 节点的工作流 → Needs You 审批 → 结果回写 → 失败重试
+node web/tests/e2e/real-bridge-workflows.mjs
 ```
 
 后端测试使用临时 `BRIDGE_STATE_DIR`、临时 HOME/工作区、临时端口和真实 bridge

@@ -4,6 +4,7 @@ import {
   appendWorkflowStepTemplate,
   answerFromWorkflowForm,
   BRANCH_WORKFLOW_STEPS_TEMPLATE,
+  canRetryWorkflowRun,
   formatWorkflowSchedule,
   isActiveWorkflowRun,
   isTerminalWorkflowStatus,
@@ -269,5 +270,25 @@ describe('workflowUtils', () => {
       status: 'queued'
     });
     expect(inserted[0].id).toBe('wr-3');
+  });
+
+  it('labels retry triggers and decides which runs can be retried', () => {
+    expect(workflowTriggerLabel({ type: 'retry' })).toBe('重试运行');
+    const make = (status: string): WorkflowRun => ({ id: 'wr-x', workflowId: 'wf-x', status });
+    expect(canRetryWorkflowRun(make('failed'))).toBe(true);
+    expect(canRetryWorkflowRun(make('timed_out'))).toBe(true);
+    expect(canRetryWorkflowRun(make('cancelled'))).toBe(true);
+    expect(canRetryWorkflowRun(make('succeeded'))).toBe(false);
+    expect(canRetryWorkflowRun(make('running'))).toBe(false);
+    expect(canRetryWorkflowRun(make('waiting_ask'))).toBe(false);
+    expect(canRetryWorkflowRun(null)).toBe(false);
+    expect(
+      workflowErrorText(Object.assign(new Error('run_not_terminal'), { code: 'run_not_terminal' }))
+    ).toContain('先取消后再重试');
+    expect(
+      workflowErrorText(
+        Object.assign(new Error('run_not_retryable'), { code: 'run_not_retryable' })
+      )
+    ).toContain('只有失败、超时或已取消的运行可以重试');
   });
 });

@@ -703,3 +703,13 @@
     flex-basis: 100%;
   }
 }
+
+.ao-needsyou-button.is-option[aria-pressed='true'] {
+  border-color: var(--ao-accent-border);
+  background: var(--ao-accent-soft);
+  color: var(--accent-strong, var(--ao-accent));
+}
+
+input.ao-needsyou-textarea {
+  min-height: 0;
+}

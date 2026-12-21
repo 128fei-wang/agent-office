@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.92.0] - 2026-12-19 (Wave E · 进行中)
+
+### Ecosystem & automation (Wave E): wire MCP runtime and local plugins into the Ecosystem Center
+
+- **E1 生态中心接线**：新增 `extension_runtime.py`，把 `mcp_runtime.McpRuntime`（stdio 进程启动/停止/重启/状态/日志/健康/对账）与本地 `PluginManager`（`agent-office-plugin.json` 清单校验、目录/zip 安全安装、启停、卸载）接到浏览器会话路由：`GET /extensions/mcp-runtime`、`GET /extensions/mcp-servers/<id>/status|logs|health`、`POST /extensions/mcp-servers/<id>/start|stop|restart|test`、`GET /extensions/plugins`、`GET|DELETE /extensions/plugins/<id>`、`POST /extensions/plugins/install`、`POST /extensions/plugins/<id>/enable|disable`；运行中的 MCP 服务器删除返回 409 `server_running`；响应经桥接脱敏，日志密钥显示 `***`/`[redacted]`；`bridge.py` 仅注入导入、初始化与分发（21562 ≤ 21564）。
+- **前端**：`EcosystemPanel` 增加 stdio 运行状态徽标/PID/失败原因、启动/停止/重启、测试连接（中文健康结果，HTTP 仅本机回环探测）、脱敏日志面板与刷新、运行中禁用停用/删除；新增「本地插件」区（目录/zip 路径安装、manifest 信息卡片、停用/启用、两步确认卸载、中文错误映射）；`client.ts`/`types.ts` 增加对应 API 与类型，`ecosystemUtils.ts` 增加运行状态/健康/错误文案。
+- **测试**：后端 `tests/test_extension_runtime.py` 6 项（含真实 bridge HTTP 路由）；前端生态中心 3 个测试文件 21 项；真实 bridge 浏览器 E2E `real-bridge-ecosystem.mjs` 扩展 stdio MCP 启动→健康→脱敏日志→停止证明→运行中禁删→删除、本地插件安装/启停/卸载与 390px 扩展页检查并通过。
+- **E2 工作流执行优先**：`workflows.py` 新增 `retry_run`（失败/超时/已取消运行可重试，新建复制 payload 与步骤的运行，`trigger.type="retry"`、`retryOf`、`retriedFromStatus`，支持 `idempotencyKey` 幂等；活动运行 409 `run_not_terminal`，成功 409 `run_not_retryable`）与 `run_action`（cancel/retry 共用分支，`bridge.py` 行数不增）；运行详情公开重试关联字段。前端 `WorkflowsPanel` 内联显示失败步骤错误、提供「重试运行」按钮与中文错误/重试来源；`workflowUtils` 增加 `canRetryWorkflowRun` 与重试错误文案。`NeedsYouInbox` 新增工作流审批区块（选项/自定义回答/必填理由校验/错误提示/统一计数），`App` 打开收件箱时拉取 `/workflows/asks` 并调用 `resolveWorkflowAsk` 提交后移除；`ask` 审批结果回写到后续步骤模板变量。
+- **测试（E2）**：后端 `tests/test_workflow_retry.py` 3 项（store + 真实 bridge HTTP：ask 审批→结果回写 `approved:批准`→重试幂等/拒绝状态/取消兼容）；前端 workflows/needsyou/shell 12 文件 99 项通过；新增真实 bridge 浏览器 E2E `web/tests/e2e/real-bridge-workflows.mjs` 并在 `scripts/check-web.sh` 登记，覆盖 UI 创建工作流→启动→Needs You 审批→回写结果→失败步骤错误→UI 重试→390px 无溢出。
+- **E3 竞品观察雷达 v0.1**：新增 `competitor_radar.py`（`CompetitorRadar`）并在扩展中心路由下提供 `/extensions/radar`、`/extensions/radar/refresh`、`/extensions/radar/matrix`、`/extensions/radar/reports/<id>`（`bridge.py` 行数不增）：默认 5 家竞品（Orca 优先：`stablyai/orca`、`cline/cline`、`n8n-io/n8n`、`langgenius/dify`、`All-Hands-AI/OpenHands`），只读采集 Stars/Forks/未关闭 Issues、最近 Releases/Commits/Issues（过滤 PR），生成按日期归档日报（指标概览、每日动态 Δ 与带链接的 Release/提交/Issue、能力矩阵基线与变更 diff、数据缺口、证据说明），最多保留 14 份；有可用工作区时调用 `ORCHESTRATION.create_run` 创建「竞品观察雷达日报 <日期>」工作台 Run 并记录 `runId`；状态文件 `competitor-radar.json` 0600 原子写入与损坏备份；令牌仅来自 `GITHUB_TOKEN`/`GH_TOKEN` 不落盘；`AO_RADAR_GITHUB_API` 可覆盖 API 地址（测试 mock）。前端 `EcosystemPanel` 新增「竞品雷达」tab：生成/更新今日日报、摘要芯片、Run 编号、分行渲染的可点击证据链接（仅 http(s)）、能力矩阵卡片、历史日报切换与中文错误；`docs/COMPETITOR_RADAR.md`、`docs/ECOSYSTEM.md` 更新。
+- **测试（E3）**：后端 `tests/test_competitor_radar.py` 5 项（路由/错误映射、基线/次日 diff/矩阵 diff/Run 创建/重载、部分与全部失败/缺工作区、网络错误/令牌不落盘/损坏备份、真实 bridge + 本地 mock GitHub HTTP 路由）；前端生态中心 3 文件 24 项；新增真实 bridge 浏览器 E2E `web/tests/e2e/real-bridge-radar.mjs` 并在 `scripts/check-web.sh` 登记（首份日报 → 证据链接可点击 → 工作台 Run → 增量 Stars +5/新 Release v1.2/能力矩阵 diff → 390px 无溢出 → 零控制台错误）；首份真实日报落盘 `docs/evidence/competitor-radar-live-2026-12-19.md`（真实 GitHub API，证据全部带链接）。
+- **验证（Wave E 独立复验）**：`python3 -m unittest discover -s tests` 907 OK（1 skipped，438.1s）；`pnpm --dir web test --run` 97 文件 / 1037 项通过；typecheck / lint / format:check 通过；`bash scripts/check.sh` 通过（`bridge.py` 21562 ≤ 21564）；`bash scripts/check-web.sh` 全绿（mock E2E + 13 套真实 bridge E2E，含扩展后的生态中心与新增的工作流、竞品雷达两套）。
+- **尚未完成**：竞品雷达自动每日定时触发、竞品清单编辑 UI、Run 附带日报正文；发布门禁（3 轮）与安装副本部署/真实只读走查待统一收口。
+
 ## [1.89.0] - 2026-12-19
 
 ### Main session works (Wave B): dispatch Workers directly and manage them inline

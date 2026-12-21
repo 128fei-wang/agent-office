@@ -1034,6 +1034,8 @@ export interface WorkflowRun {
   updatedAt?: string;
   finishedAt?: string;
   lastCheckpointAt?: string;
+  retryOf?: string;
+  retriedFromStatus?: string;
   stepStates?: WorkflowStepState[];
   [key: string]: unknown;
 }
@@ -1094,6 +1096,10 @@ export interface StartWorkflowBody {
 export interface StartWorkflowResponse {
   run: WorkflowRun;
   existing?: boolean;
+}
+
+export interface RetryWorkflowRunBody {
+  idempotencyKey?: string;
 }
 
 export interface WorkflowRunResponse {
@@ -1506,6 +1512,212 @@ export interface McpServerResponse {
 export interface SkillInstallResponse {
   ok?: boolean;
   skill?: BuiltinSkill;
+}
+
+export interface LocalPlugin {
+  id: string;
+  name?: string;
+  version?: string;
+  description?: string;
+  entry?: string;
+  skills?: string[];
+  permissions?: string[];
+  enabled?: boolean;
+  status?: string;
+  installedAt?: string;
+  updatedAt?: string;
+  removedAt?: string;
+  installPath?: string;
+  sourceKind?: string;
+  [key: string]: unknown;
+}
+
+export interface LocalPluginsResponse {
+  plugins: LocalPlugin[];
+  count?: number;
+}
+
+export interface LocalPluginResponse {
+  plugin: LocalPlugin;
+}
+
+export interface LocalPluginInstallResponse {
+  ok?: boolean;
+  idempotent?: boolean;
+  plugin?: LocalPlugin;
+}
+
+export interface McpRuntimeStatus {
+  serverId: string;
+  name?: string;
+  transport?: string;
+  status: string;
+  pid?: number | null;
+  pgid?: number | null;
+  startedAt?: string;
+  stoppedAt?: string;
+  updatedAt?: string;
+  checkedAt?: string;
+  exitCode?: number | null;
+  exitSignal?: string;
+  errorCode?: string;
+  error?: string;
+  identityState?: string;
+  identityVerified?: boolean;
+  pidAlive?: boolean;
+  processAlive?: boolean;
+  logTail?: string;
+  logTruncated?: boolean;
+  stopProof?: {
+    confirmed?: boolean;
+    reason?: string;
+    [key: string]: unknown;
+  } | null;
+  [key: string]: unknown;
+}
+
+export interface McpRuntimeListResponse {
+  servers: McpRuntimeStatus[];
+  count?: number;
+}
+
+export interface McpRuntimeStatusResponse {
+  ok?: boolean;
+  action?: string;
+  status: McpRuntimeStatus;
+}
+
+export interface McpLogsResponse {
+  serverId?: string;
+  logs: {
+    serverId?: string;
+    lines: string[];
+    text: string;
+    count?: number;
+    tail?: number;
+    truncated?: boolean;
+    bytes?: number;
+  };
+}
+
+export interface McpHealth {
+  serverId?: string;
+  transport?: string;
+  healthy?: boolean;
+  ok?: boolean;
+  status?: string;
+  checkedAt?: string;
+  errorCode?: string;
+  error?: string;
+  statusCode?: number;
+  method?: string;
+  reachable?: boolean;
+  pid?: number;
+  identityVerified?: boolean;
+  [key: string]: unknown;
+}
+
+export interface McpHealthResponse {
+  health: McpHealth;
+}
+
+export interface CompetitorRadarCompetitor {
+  id: string;
+  name: string;
+  repo: string;
+  priority?: boolean;
+}
+
+export interface CompetitorRadarCapability {
+  id: string;
+  name: string;
+}
+
+export interface CompetitorRadarMatrixCell {
+  competitorId: string;
+  competitorName: string;
+  repo: string;
+  capabilityId: string;
+  capabilityName: string;
+  status: string;
+  statusLabel: string;
+  evidence: string;
+}
+
+export interface CompetitorRadarSummary {
+  competitors?: number;
+  newReleases?: number;
+  newCommits?: number;
+  newIssues?: number;
+  matrixChanges?: number;
+  errors?: number;
+  [key: string]: unknown;
+}
+
+export interface CompetitorRadarErrorRow {
+  competitorId?: string;
+  name?: string;
+  repo?: string;
+  code?: string;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface CompetitorRadarMatrixChange {
+  kind?: string;
+  competitorId?: string;
+  competitorName?: string;
+  capabilityId?: string;
+  capabilityName?: string;
+  from?: string;
+  to?: string;
+  fromLabel?: string;
+  toLabel?: string;
+  evidence?: string;
+  [key: string]: unknown;
+}
+
+export interface CompetitorRadarReportSummary {
+  id: string;
+  date: string;
+  trigger?: string;
+  generatedAt?: string;
+  objective?: string;
+  summary?: CompetitorRadarSummary;
+  matrixBaseline?: boolean;
+  runId?: string;
+  runError?: string;
+  errors?: CompetitorRadarErrorRow[];
+}
+
+export interface CompetitorRadarReport extends CompetitorRadarReportSummary {
+  markdown: string;
+  matrixChanges?: CompetitorRadarMatrixChange[];
+  diff?: Array<Record<string, unknown>>;
+}
+
+export interface CompetitorRadarState {
+  version?: number;
+  competitors: CompetitorRadarCompetitor[];
+  capabilities: CompetitorRadarCapability[];
+  matrix: CompetitorRadarMatrixCell[];
+  reports: CompetitorRadarReportSummary[];
+  latestReport?: CompetitorRadarReport | null;
+  lastSnapshotDate?: string;
+  statusLabels?: Record<string, string>;
+}
+
+export interface CompetitorRadarResponse {
+  radar: CompetitorRadarState;
+}
+
+export interface CompetitorRadarRefreshResponse {
+  report: CompetitorRadarReport;
+  radar: CompetitorRadarState;
+}
+
+export interface CompetitorRadarReportResponse {
+  report: CompetitorRadarReport;
 }
 
 export interface AgentAdapterInfo {

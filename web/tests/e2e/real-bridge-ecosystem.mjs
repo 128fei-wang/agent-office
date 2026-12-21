@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,6 +23,18 @@ import {
   waitForVisibleText
 } from './real-bridge-harness.mjs';
 
+async function waitForText(locator, text, label, timeout = 10_000) {
+  await locator
+    .filter({ hasText: text })
+    .first()
+    .waitFor({ state: 'visible', timeout })
+    .catch((error) => {
+      throw new Error(
+        `${label} 未出现文本「${text}」：${error instanceof Error ? error.message : String(error)}`
+      );
+    });
+}
+
 async function main() {
   const chrome = findChromium();
   if (!chrome) {
@@ -44,6 +57,44 @@ async function main() {
   fs.writeFileSync(providersFile, '{}\n', { encoding: 'utf8', mode: 0o600 });
   fs.chmodSync(providersFile, 0o600);
   makeGitRepo(repoDir);
+  const pythonBin =
+    (
+      spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], {
+        encoding: 'utf8'
+      }).stdout || ''
+    ).trim() || 'python3';
+  const mcpScript = path.join(tempRoot, 'fake_mcp.py');
+  fs.writeFileSync(
+    mcpScript,
+    "import os, time\nprint('MCP_READY_MARKER', flush=True)\nprint('TOKEN=' + os.environ.get('MCP_TEST_TOKEN', ''), flush=True)\ntime.sleep(120)\n",
+    { encoding: 'utf8' }
+  );
+  const mcpSecret = 'super-secret-e2e-token';
+  const pluginSource = path.join(tempRoot, 'plugin-src');
+  fs.mkdirSync(path.join(pluginSource, 'skills'), { recursive: true });
+  fs.writeFileSync(
+    path.join(pluginSource, 'agent-office-plugin.json'),
+    JSON.stringify(
+      {
+        id: 'e2e-plugin',
+        name: 'E2E 插件',
+        version: '1.0.0',
+        description: '真实 bridge 插件安装测试',
+        entry: 'main.py',
+        skills: ['skills/demo.md'],
+        permissions: ['filesystem:read']
+      },
+      null,
+      2
+    ),
+    { encoding: 'utf8' }
+  );
+  fs.writeFileSync(path.join(pluginSource, 'main.py'), "print('not executed')\n", {
+    encoding: 'utf8'
+  });
+  fs.writeFileSync(path.join(pluginSource, 'skills', 'demo.md'), '# Demo\n', {
+    encoding: 'utf8'
+  });
   const sessionToken = randomBytes(32).toString('hex');
   const tokenFile = path.join(stateDir, 'browser-session.token');
   fs.writeFileSync(tokenFile, `${sessionToken}\n`, { encoding: 'utf8', mode: 0o600 });
@@ -194,6 +245,63 @@ async function main() {
     await page.getByTestId('skill-install-agent-office-orchestration').click();
     await waitForVisibleText(skillCard.getByText('已安装'), 'Skill 安装状态', 10_000);
 
+    globalThis.console.log('stdio MCP 启动 → 健康探测 → 日志 → 停止 → 删除');
+    await page.getByTestId('ecosystem-new-mcp').click();
+    await page.getByTestId('mcp-name').fill('e2e-stdio');
+    await page.getByTestId('mcp-transport').selectOption('stdio');
+    await page.getByTestId('mcp-command').fill(pythonBin);
+    await page.getByTestId('mcp-args').fill(`-u\n${mcpScript}`);
+    await page.getByTestId('mcp-env').fill(`MCP_TEST_TOKEN=${mcpSecret}`);
+    await page.getByTestId('mcp-submit').click();
+    const stdioCard = page.locator('[data-testid^="mcp-card-"]').filter({ hasText: 'e2e-stdio' });
+    await waitForVisibleText(stdioCard, 'stdio MCP 卡片', 10_000);
+    const stdioId = (await stdioCard.getAttribute('data-testid'))?.replace('mcp-card-', '');
+    assert.ok(stdioId, '未读取到 stdio MCP id');
+    await waitForText(page.getByTestId(`mcp-runtime-${stdioId}`), '未启动', 'stdio MCP 初始状态');
+
+    await page.getByTestId(`mcp-start-${stdioId}`).click();
+    await waitForText(page.getByTestId(`mcp-runtime-${stdioId}`), '运行中', 'stdio MCP 启动状态');
+    assert.equal(
+      await page.getByTestId(`mcp-delete-${stdioId}`).isDisabled(),
+      true,
+      '运行中的 MCP 服务器不应允许直接删除'
+    );
+    await page.getByTestId(`mcp-test-${stdioId}`).click();
+    await waitForText(
+      page.getByTestId(`mcp-health-${stdioId}`),
+      '进程运行正常',
+      'stdio MCP 健康探测'
+    );
+
+    await page.getByTestId(`mcp-logs-toggle-${stdioId}`).click();
+    await waitForText(
+      page.getByTestId(`mcp-logs-${stdioId}`),
+      'MCP_READY_MARKER',
+      'stdio MCP 日志'
+    );
+    const logsText = await page.getByTestId(`mcp-logs-${stdioId}`).innerText();
+    assert.match(logsText, /MCP_READY_MARKER/);
+    assert.ok(!logsText.includes(mcpSecret), 'MCP 日志泄露了 env 明文密钥');
+    assert.match(logsText, /\[redacted\]|\*\*\*/);
+    await page.screenshot({
+      path: path.join(artifactsDir, 'ecosystem-mcp-runtime-1440.png')
+    });
+
+    await page.getByTestId(`mcp-stop-${stdioId}`).click();
+    await waitForText(page.getByTestId(`mcp-runtime-${stdioId}`), '已停止', 'stdio MCP 停止状态');
+    const runtimeState = await bridgeRequest(
+      bridge.baseUrl,
+      sessionToken,
+      `/extensions/mcp-servers/${stdioId}/status`
+    );
+    assert.equal(runtimeState.status, 200, bridgeFailure('读取 MCP 运行状态', runtimeState));
+    assert.equal(runtimeState.payload.status.processAlive, false);
+    assert.equal(runtimeState.payload.status.stopProof.confirmed, true);
+
+    await page.getByTestId(`mcp-delete-${stdioId}`).click();
+    await page.getByTestId(`mcp-confirm-delete-${stdioId}`).click();
+    await waitForVisibleText(page.getByTestId('mcp-empty'), 'stdio MCP 删除后的空态', 10_000);
+
     await page.getByTestId('ecosystem-new-mcp').click();
     await page.getByTestId('mcp-name').fill('e2e-mcp');
     await page.getByTestId('mcp-url').fill('https://mcp.example.test/mcp');
@@ -223,6 +331,29 @@ async function main() {
     await page.getByTestId(`mcp-confirm-delete-${mcpId}`).click();
     await waitForVisibleText(page.getByTestId('mcp-empty'), 'MCP 删除后的空态', 10_000);
 
+    globalThis.console.log('本地插件安装 → manifest 展示 → 停用/启用 → 卸载');
+    await page.getByTestId('plugin-path').fill(pluginSource);
+    await page.getByTestId('plugin-install-submit').click();
+    const pluginCard = page.getByTestId('plugin-card-e2e-plugin');
+    await waitForVisibleText(pluginCard, '本地插件卡片', 10_000);
+    const pluginText = await pluginCard.innerText();
+    assert.match(pluginText, /E2E 插件/);
+    assert.match(pluginText, /真实 bridge 插件安装测试/);
+    assert.match(pluginText, /main\.py/);
+    assert.match(pluginText, /filesystem:read/);
+    assert.match(pluginText, /skills\/demo\.md/);
+    assert.equal(fs.statSync(path.join(stateDir, 'plugins', 'registry.json')).mode & 0o777, 0o600);
+    await page.getByTestId('plugin-toggle-e2e-plugin').click();
+    await waitForText(pluginCard, '已停用', '插件停用状态');
+    await page.getByTestId('plugin-toggle-e2e-plugin').click();
+    await waitForText(pluginCard, '已启用', '插件启用状态');
+    await page.screenshot({
+      path: path.join(artifactsDir, 'ecosystem-local-plugins-1440.png')
+    });
+    await page.getByTestId('plugin-uninstall-e2e-plugin').click();
+    await page.getByTestId('plugin-confirm-uninstall-e2e-plugin').click();
+    await waitForVisibleText(page.getByTestId('plugin-empty'), '插件卸载后的空态', 10_000);
+
     globalThis.console.log('验证 Agent 目录与 390px 布局');
     await page.getByTestId('ecosystem-tab-agents').click();
     await waitForVisibleText(page.locator('.ao-eco-panel h3'), 'Agent 能力目录标题');
@@ -233,6 +364,22 @@ async function main() {
           item.method === 'GET' && item.pathname === '/system/agent-catalog' && item.status === 200
       ),
       '页面未通过真实 bridge 读取 GET /system/agent-catalog'
+    );
+    assert.ok(
+      observed.some(
+        (item) =>
+          item.method === 'GET' &&
+          item.pathname === '/extensions/mcp-runtime' &&
+          item.status === 200
+      ),
+      '页面未通过真实 bridge 读取 GET /extensions/mcp-runtime'
+    );
+    assert.ok(
+      observed.some(
+        (item) =>
+          item.method === 'GET' && item.pathname === '/extensions/plugins' && item.status === 200
+      ),
+      '页面未通过真实 bridge 读取 GET /extensions/plugins'
     );
 
     await page.setViewportSize({ width: 390, height: 844 });
@@ -258,6 +405,25 @@ async function main() {
     );
     await page.screenshot({ path: path.join(artifactsDir, 'ecosystem-agents-390.png') });
 
+    await page.getByTestId('ecosystem-tab-extensions').click();
+    await page.waitForTimeout(300);
+    const extensionsLayout = await page.evaluate(() => {
+      const doc = globalThis.document;
+      const dialog = doc.querySelector('[data-testid="ecosystem-panel"]');
+      const rect = dialog ? dialog.getBoundingClientRect() : null;
+      return {
+        innerWidth: globalThis.window.innerWidth,
+        scrollWidth: doc.documentElement.scrollWidth,
+        left: rect ? rect.left : -1,
+        right: rect ? rect.right : -1
+      };
+    });
+    assert.ok(
+      extensionsLayout.scrollWidth <= extensionsLayout.innerWidth + 1,
+      `390px 扩展页横向溢出：${JSON.stringify(extensionsLayout)}`
+    );
+    await page.screenshot({ path: path.join(artifactsDir, 'ecosystem-extensions-390.png') });
+
     await page.getByTestId('ecosystem-close').click();
     await panel.waitFor({ state: 'hidden', timeout: 5000 });
     assert.deepEqual(pageErrors, [], `页面未捕获错误：${pageErrors.join(' | ')}`);
@@ -266,6 +432,9 @@ async function main() {
     globalThis.console.log('真实 bridge 生态中心 E2E 通过：');
     globalThis.console.log('  - Header 更多菜单入口、自动化创建/立即运行/真实审计与 0600 状态');
     globalThis.console.log('  - 内置 Skill 安装、MCP 创建/密钥 *** 脱敏/删除与 0600 状态');
+    globalThis.console.log(
+      '  - stdio MCP 启动/运行状态/健康探测/脱敏日志/停止证明/运行中禁删，本地插件安装/启停/卸载'
+    );
     globalThis.console.log('  - Agent 目录真实 GET /system/agent-catalog、390px 无溢出、零错误');
     globalThis.console.log(`截图目录：${artifactsDir}`);
   } catch (error) {
@@ -288,6 +457,23 @@ async function main() {
     await stopProcess(server?.child);
     await stopProcess(bridge?.child);
     stopTrackedRunners(stateDir);
+    try {
+      const runtimeState = JSON.parse(
+        fs.readFileSync(path.join(stateDir, 'mcp-runtime', 'state.json'), 'utf8')
+      );
+      for (const row of Object.values(runtimeState.servers || {})) {
+        const pgid = Number(row?.pgid || row?.pid || 0);
+        if (pgid > 0) {
+          try {
+            globalThis.process.kill(-pgid, 'SIGTERM');
+          } catch {
+            // already gone
+          }
+        }
+      }
+    } catch {
+      // no runtime state written
+    }
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 }
