@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.92.0] - 2026-12-19 (Wave E · 进行中)
+## [1.92.0] - 2026-12-21（Wave E + v1.90 合并基线）
 
 ### Ecosystem & automation (Wave E): wire MCP runtime and local plugins into the Ecosystem Center
 
@@ -11,8 +11,8 @@
 - **测试（E2）**：后端 `tests/test_workflow_retry.py` 3 项（store + 真实 bridge HTTP：ask 审批→结果回写 `approved:批准`→重试幂等/拒绝状态/取消兼容）；前端 workflows/needsyou/shell 12 文件 99 项通过；新增真实 bridge 浏览器 E2E `web/tests/e2e/real-bridge-workflows.mjs` 并在 `scripts/check-web.sh` 登记，覆盖 UI 创建工作流→启动→Needs You 审批→回写结果→失败步骤错误→UI 重试→390px 无溢出。
 - **E3 竞品观察雷达 v0.1**：新增 `competitor_radar.py`（`CompetitorRadar`）并在扩展中心路由下提供 `/extensions/radar`、`/extensions/radar/refresh`、`/extensions/radar/matrix`、`/extensions/radar/reports/<id>`（`bridge.py` 行数不增）：默认 5 家竞品（Orca 优先：`stablyai/orca`、`cline/cline`、`n8n-io/n8n`、`langgenius/dify`、`All-Hands-AI/OpenHands`），只读采集 Stars/Forks/未关闭 Issues、最近 Releases/Commits/Issues（过滤 PR），生成按日期归档日报（指标概览、每日动态 Δ 与带链接的 Release/提交/Issue、能力矩阵基线与变更 diff、数据缺口、证据说明），最多保留 14 份；有可用工作区时调用 `ORCHESTRATION.create_run` 创建「竞品观察雷达日报 <日期>」工作台 Run 并记录 `runId`；状态文件 `competitor-radar.json` 0600 原子写入与损坏备份；令牌仅来自 `GITHUB_TOKEN`/`GH_TOKEN` 不落盘；`AO_RADAR_GITHUB_API` 可覆盖 API 地址（测试 mock）。前端 `EcosystemPanel` 新增「竞品雷达」tab：生成/更新今日日报、摘要芯片、Run 编号、分行渲染的可点击证据链接（仅 http(s)）、能力矩阵卡片、历史日报切换与中文错误；`docs/COMPETITOR_RADAR.md`、`docs/ECOSYSTEM.md` 更新。
 - **测试（E3）**：后端 `tests/test_competitor_radar.py` 5 项（路由/错误映射、基线/次日 diff/矩阵 diff/Run 创建/重载、部分与全部失败/缺工作区、网络错误/令牌不落盘/损坏备份、真实 bridge + 本地 mock GitHub HTTP 路由）；前端生态中心 3 文件 24 项；新增真实 bridge 浏览器 E2E `web/tests/e2e/real-bridge-radar.mjs` 并在 `scripts/check-web.sh` 登记（首份日报 → 证据链接可点击 → 工作台 Run → 增量 Stars +5/新 Release v1.2/能力矩阵 diff → 390px 无溢出 → 零控制台错误）；首份真实日报落盘 `docs/evidence/competitor-radar-live-2026-12-19.md`（真实 GitHub API，证据全部带链接）。
-- **验证（Wave E 独立复验）**：`python3 -m unittest discover -s tests` 907 OK（1 skipped，438.1s）；`pnpm --dir web test --run` 97 文件 / 1037 项通过；typecheck / lint / format:check 通过；`bash scripts/check.sh` 通过（`bridge.py` 21562 ≤ 21564）；`bash scripts/check-web.sh` 全绿（mock E2E + 13 套真实 bridge E2E，含扩展后的生态中心与新增的工作流、竞品雷达两套）。
-- **尚未完成**：竞品雷达自动每日定时触发、竞品清单编辑 UI、Run 附带日报正文；发布门禁（3 轮）与安装副本部署/真实只读走查待统一收口。
+- **验证（2026-12-21 合并基线，dev `5de0742` + `e0e1e47`）**：`python3 -m unittest discover -s tests` **907 项 OK（1 项按环境跳过，600.1s）**；`pnpm --dir web typecheck|lint|format:check` 通过，`pnpm --dir web test --run` **101 个测试文件 / 1093 项 Vitest 全通过**；`bash scripts/check.sh` 通过（`bridge.py` 21562 ≤ 21564）；`bash scripts/check-web.sh` 全绿（3:29；mock E2E + 13 套真实 bridge E2E）；`ROUNDS=3 bash scripts/release-gate.sh` **RELEASE GATE: PASS (1.92.0) 3/3 轮**（43:20；S2–S4 907 项 OK 600.1s；S6 三轮 Python 套件通过 + 45/45 浏览器自检页 60.2s / 57.3s / 57.7s；S8 health version=1.92.0）；同步安装副本并重启（bridge pid 29219、serve pid 29222；`/health` `ok=true version=1.92.0 bootId=2bc5eaaa`）。合并时修复 1 项日期依赖测试 `tests/test_competitor_radar.py`（真实 bridge 雷达测试按当日 UTC 日期断言，`e0e1e47`）。
+- **尚未完成**：竞品雷达自动每日定时触发、竞品清单编辑 UI、Run 附带日报正文；统一 Needs You 中心 / 大 state 性能 / retention UI 等转入后续版本计划（docs/DEVELOPMENT_PLAN_v4_INTEGRATED.md v1.93+）。
 
 ## [1.90.0] - 2026-12-19
 
@@ -24,7 +24,7 @@
 - **逐文件 diff**：`GET /agent-sessions/<id>/diff` 为每个改动文件补充 `patch`（已跟踪文件 `git diff` / staged 回退；未跟踪文件生成新建伪 diff 或二进制提示；单文件 ≤60KB、标记 `patchTruncated`）。
 - **前端**：`MainSessionFilesPanel`（文件树懒加载/搜索、查看/编辑/保存/Ctrl+S/放弃/重新加载、未保存切换确认、`file_changed` 冲突保留编辑并提示重载、只读/受保护/大文件错误中文、改动 tab 逐文件 patch 与 +/- 行数）；`MainSessionTerminalPanel`（打开自动启动或 attach、递归长轮询增量输出/ANSI 解码、orca.yaml 命令按钮一键写入终端、输入发送、停止二次确认、重连/启动失败重试、复制输出、只读提示）；主会话头部新增「文件」「终端」入口与工作区切换（已有活跃会话直接跳转，否则进入带入工作区的创建面板）；前端 API/类型新增 files/file/commands/terminal 方法与 `AgentSessionDiffFile.patch`。
 - **测试**：后端 `tests/test_session_files.py` 8 项（树过滤/越界、读取错误矩阵、写入创建/冲突/保护/原子、orca.yaml 合法/无效/缺失、路由与归档读写、终端操作作用域/不可用 503/501）；前端新增 6 个测试文件（sessionFilesUtils/MainSessionFilesPanel/terminalPanelUtils/MainSessionTerminalPanel）与 `MainSessionView` 集成测试；真实 bridge 主会话 E2E 扩展文件树 → 编辑保存 `notes.txt` → 逐文件 diff → 终端运行 `orca.yaml` 测试命令 → 交互输入 → 390px。
-- **Verification (1.90.0)**: 待回填。
+- **Verification (1.90.0 · 2026-12-21 合并基线 v1.92.0)**: 与 v1.92 Wave E 合并入 `dev` 后统一复验：Python **907 项 OK（1 skipped，600.1s）**；Vitest **101 文件 / 1093 项通过**（v1.90 新增 4 个测试文件 / 56 项）；`bash scripts/check-web.sh` 全绿（3:29，13 套真实 bridge E2E，含主会话文件树 → 编辑保存 → 逐文件 diff → 终端运行 orca.yaml 命令流程）；`ROUNDS=3 release-gate.sh` **PASS (1.92.0) 3/3**；安装副本同步并重启（`/health version=1.92.0 bootId=2bc5eaaa`）。
 
 ## [1.89.0] - 2026-12-19
 

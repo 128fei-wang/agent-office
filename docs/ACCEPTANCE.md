@@ -60,7 +60,7 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
-## 1.92.0 验收证据（Wave E，2026-12-19）
+## 1.92.0 验收证据（Wave E + v1.90 合并基线，2026-12-21）
 
 - **E1 生态中心接线**：新增 `extension_runtime.py`（`/extensions/mcp-runtime`、`/extensions/mcp-servers/<id>/status|logs|health|start|stop|restart|test`、`/extensions/plugins`、`/extensions/plugins/<id>`、`/extensions/plugins/install`、`/extensions/plugins/<id>/enable|disable`），`bridge.py` 仅加分发（21562 ≤ 21564），复用 `mcp_runtime.McpRuntime` 与 `PluginManager`（经 `ExtensionStore` 委派），浏览器会话校验、响应脱敏与错误映射沿用 `handle_extensions`；运行中删除 MCP 服务器返回 409 `server_running`。前端 `EcosystemPanel` 接入：stdio 运行徽标/PID/失败原因、启动/停止/重启、测试连接（中文健康结果）、脱敏日志查看与刷新、运行中禁用停用/删除；本地插件安装（目录/zip 路径）、manifest 信息卡片、停用/启用、两步确认卸载与中文错误映射；`client.ts`/`types.ts` 新增对应 API 与类型；`ecosystemUtils.ts` 新增运行状态/健康文案与错误翻译。
 - **测试（E1）**：后端 `tests/test_extension_runtime.py` 6 项（路由边界、stdio 生命周期/日志脱敏/健康/停止证明/运行中禁删、重启与错误映射、插件安装/启停/卸载/输入校验、真实 bridge HTTP 路由）；前端生态中心测试 3 文件 21 项（`EcosystemPanel.test.tsx` 14、`ecosystemUtils.test.ts` 5、`EcosystemHeaderEntry.test.tsx` 2）；真实 bridge 浏览器 E2E `real-bridge-ecosystem.mjs` 通过（自动化审计、Skill 安装、stdio MCP 启动→健康→脱敏日志→停止证明→运行中禁删→删除、本地插件安装/启停/卸载、Agent 目录、390px 扩展页无溢出、零控制台/页面错误）；`typecheck`/`lint`/`format:check` 通过。
@@ -70,15 +70,16 @@
 - **测试（E3）**：后端 `tests/test_competitor_radar.py` 5 项（雷达路由与错误映射、基线/次日 diff/矩阵 diff/幂等 Run 创建/重载、部分与全部失败及缺工作区、网络错误映射/令牌不落盘/损坏备份、真实 bridge + 本地 mock GitHub HTTP 路由）；前端生态中心测试 3 文件 24 项（`EcosystemPanel.test.tsx` 16、`ecosystemUtils.test.ts` 6、`EcosystemHeaderEntry.test.tsx` 2）；真实 bridge 浏览器 E2E `real-bridge-radar.mjs` 通过（mock GitHub API：雷达空态/能力矩阵 → 生成首份日报 → Release/Commit/证据链接可点击 → 工作台 Run 创建且界面显示 Run 编号 → 更新能力矩阵与增量数据 → `Stars 110（+5）`、新 Release v1.2 链接、`Cline · MCP / 插件生态：未知 → 部分支持` diff → 390px 无溢出 → `competitor-radar.json` 0600 → 零控制台/页面错误）。
 - **首份真实日报（E3 验收）**：使用真实 GitHub API（本机 `gh auth token` 注入环境变量，未写入任何文件）生成 2026-12-19 日报，5 家竞品真实数据与 GitHub 原始链接落盘：`docs/evidence/competitor-radar-live-2026-12-19.md` 与 `.json`（Orca Stars 195463、最新 Release v1.4.314 等；证据链接均可打开）；该独立脚本未接工作台 Run 服务，`runError` 如实写明未创建 Run，工作台 Run 创建由真实 bridge E2E 覆盖。
 - **Wave E 独立复验**：`python3 -m unittest discover -s tests` **907 项 OK（1 项按环境跳过，438.1s）**；`pnpm --dir web typecheck`、`lint`、`format:check` 通过，`pnpm --dir web test --run` **97 个测试文件 / 1037 项 Vitest 全通过**；`bash scripts/check.sh` 通过（必需文件 + 行数门禁 bridge.py 21562 ≤ 21564）；三套新增/扩展的真实 bridge 浏览器 E2E `real-bridge-ecosystem.mjs`、`real-bridge-workflows.mjs`、`real-bridge-radar.mjs` 均通过；全量 `bash scripts/check-web.sh` 全绿（typecheck、**97 个测试文件 / 1037 项 Vitest**、lint、format:check、build、mock E2E + **13 套真实 bridge E2E**，含新增工作流与竞品雷达两套）。
-- **尚未完成（如实列出）**：竞品雷达自动每日定时触发未实现（v0.1 手动/API 触发）；竞品清单固定 5 家、能力矩阵默认仅 Orca 有证据填充；工作台 Run 只含 objective 摘要不含日报正文；本分支基于 `dev` HEAD `c9296bf`（工作区 v1.90 未提交改动不在本分支，v1.91/Wave D 未包含，E2 的 Needs You 为收件箱增量接入，统一 Needs You 中心仍待 D1）；发布门禁（3 轮 `release-gate.sh`）与安装副本部署/真实只读走查尚未在本分支执行。
+- **合并与基线复验（2026-12-21）**：v1.90 UI（`266056e`）与 v1.92 Wave E（`a24a439`）已合并入 `dev`（`5de0742`），并修复 1 项日期依赖测试（`tests/test_competitor_radar.py`，`e0e1e47`）。全量复验：`python3 -m unittest discover -s tests` **907 项 OK（1 项按环境跳过，600.1s）**；`pnpm --dir web test --run` **101 个测试文件 / 1093 项 Vitest 通过**；`bash scripts/check-web.sh` 全绿（3:29：typecheck、101 文件/1093 项、lint、format:check、build、mock E2E + 13 套真实 bridge E2E）；`ROUNDS=3 bash scripts/release-gate.sh` **PASS (1.92.0) 3/3**（43:20；S2–S4 907 项 OK 600.1s；S5 安装副本通过；S6 三轮 Python 套件通过 + 45/45 浏览器自检页 60.2s / 57.3s / 57.7s；S7 无密钥样式字符串；S8 health version=1.92.0）；安装副本已同步到 `AgentOffice.app/Contents/Resources/app` 并重启（bridge pid 29219、serve pid 29222；`/health` `ok=true version=1.92.0 bootId=2bc5eaaa`，根页面 200）。
+- **尚未完成（如实列出）**：竞品雷达自动每日定时触发未实现（v0.1 手动/API 触发）；竞品清单固定 5 家、能力矩阵默认仅 Orca 有证据填充；工作台 Run 只含 objective 摘要不含日报正文；统一 Needs You 中心 / 大 state 性能 / retention UI 未实现（进入 `docs/DEVELOPMENT_PLAN_v4_INTEGRATED.md` v1.93+ 计划）；真实只读走查本次仅核对 `/health`、根页面与 Agent/Provider 就绪（未在真实 state 创建会话/派工）。
 
 ## 1.90.0 验收证据（2026-12-19）
 
 - **文件/改动/终端/工作区切换**：新增 `session_files.py`（树/读/写/orca.yaml 命令，路径逃逸/符号链接/敏感文件/二进制/大小/乐观锁/原子写防护）与 `agent_chat.py` 路由（files/file/commands/terminal），`bridge.py` 注入 8 个终端回调（21548 ≤ 21564）；`_session_diff` 为每个文件补 `patch`/`patchTruncated`；前端新增 `MainSessionFilesPanel`、`MainSessionTerminalPanel` 及工具/CSS/测试，`MainSessionView` 接入「文件」「终端」入口、工作区切换与只读态。
-- **测试**：后端 `tests/test_session_files.py` 8 项；前端新增 6 个测试文件与 `MainSessionView` 集成测试（数量待回填）；真实 bridge 主会话 E2E 扩展文件树 → 编辑保存 `notes.txt` → 逐文件 diff → 终端运行 `orca.yaml` 测试命令 → 输入 `echo E2E_INPUT_OK` → 390px。
-- **独立复验**：`bash scripts/check-web.sh` 待回填；`python3 -m unittest discover -s tests` 待回填。
-- **发布门禁与部署**：待回填。
-- **尚未完成**：自动生成/编辑 `orca.yaml`、多仓配置聚合、终端分屏/多标签、语法高亮编辑器（当前为等宽文本编辑）、查找替换/行号等编辑器高级能力留待后续；统一 Needs You 中心/retention UI/大 state 性能（v1.91）与 MCP/插件生态中心/工作流执行优先/竞品观察雷达（v1.92）按计划继续。
+- **测试**：后端 `tests/test_session_files.py` 8 项；前端新增 4 个测试文件（`sessionFilesUtils.test.ts`、`MainSessionFilesPanel.test.tsx`、`terminalPanelUtils.test.ts`、`MainSessionTerminalPanel.test.tsx`）共 56 项与 `MainSessionView` 集成测试增补；真实 bridge 主会话 E2E 扩展文件树 → 编辑保存 `notes.txt` → 逐文件 diff → 终端运行 `orca.yaml` 测试命令 → 输入 `echo E2E_INPUT_OK` → 390px。
+- **独立复验（2026-12-21 合并基线）**：`bash scripts/check-web.sh` 全绿（typecheck、**101 个测试文件 / 1093 项 Vitest**、lint、format:check、build、mock E2E + **13 套真实 bridge E2E**）；`python3 -m unittest discover -s tests` **907 项 OK（1 项按环境跳过，600.1s）**。
+- **发布门禁与部署**：`RELEASE GATE: PASS (1.92.0)` **3/3 轮**（2026-12-21）；安装副本同步并重启（bridge pid 29219、serve pid 29222；`/health` `ok=true version=1.92.0 bootId=2bc5eaaa`）。
+- **尚未完成**：自动生成/编辑 `orca.yaml`、多仓配置聚合、终端分屏/多标签、语法高亮编辑器（当前为等宽文本编辑）、查找替换/行号等编辑器高级能力留待后续；统一 Needs You 中心/retention UI/大 state 性能转入后续版本计划（v1.93+）；MCP/插件生态中心/工作流执行优先/竞品观察雷达已在同一合并基线（v1.92.0）交付。
 
 
 ## 1.89.0 验收证据（2026-12-19）

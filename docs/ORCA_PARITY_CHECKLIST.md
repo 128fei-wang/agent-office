@@ -1,9 +1,9 @@
 # Orca 体验对标清单（P0 基线 · 2026-12-19）
 
 > 目标：用真实任务对照 Orca，判断 Agent Office 是“能用 / 好用 / 像 Orca”。每版发布前按此表复跑并更新 Pass/Fail。
-> 本机 Orca 1.4.310；Agent Office 基线 v1.87.0，v1.88.0 / v1.92.0（Wave E）更新。
+> 本机 Orca 1.4.310；Agent Office 基线 v1.87.0，v1.88.0 / v1.90.0 / v1.92.0（Wave C + Wave E）更新。
 >
-> 注：本分支 `feature/v1.92-wave-e` 基于 `dev` HEAD `c9296bf`，不含工作区未提交的 v1.90 前端改动与 v1.91/Wave D；表中 v1.90/v1.91 相关行以主工作区为准。
+> 注：2026-12-21 合并基线 v1.92.0（dev `5de0742` / `e0e1e47`）已包含 v1.90 主会话文件/终端 UI 与 v1.92 Wave E；v1.91/Wave D 未交付（统一 Needs You、大 state 性能等由 `docs/DEVELOPMENT_PLAN_v4_INTEGRATED.md` v1.93+ 承接）。
 
 | # | 用户旅程 | Orca 的做法（基准） | Agent Office 当前 | 状态 |
 |---|---|---|---|---|
