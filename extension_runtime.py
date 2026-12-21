@@ -29,12 +29,15 @@ Routes (browser session required, inherited from ``handle_extensions``):
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 from urllib.parse import unquote
 
 import competitor_radar
 import extensions as _extensions
 import mcp_runtime
+import orchestration as _orchestration
+import worktree_board
 
 MAX_PLUGIN_PATH = 4096
 _PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -72,11 +75,22 @@ def _method_not_allowed():
         "method not allowed", "method_not_allowed", 405)
 
 
+def _qs_first(qs, key):
+    raw = qs.get(key) if isinstance(qs, dict) else None
+    if isinstance(raw, (list, tuple)):
+        raw = raw[0] if raw else ""
+    if raw is None:
+        return ""
+    return str(raw).strip()
+
+
 class ExtensionRuntime:
     """Delegate ``/extensions`` runtime + local plugin routes."""
 
     def __init__(self, state_dir, store, runtime=None, orchestration=None,
-                 workspaces=None, radar=None):
+                 workspaces=None, radar=None, workflows=None, pr_watches=None,
+                 agent_chat_module=None, local_agents=None,
+                 worker_hooks_getter=None, provider_chat_fn=None):
         self.state_dir = Path(state_dir)
         self.store = store
         self.runtime = runtime or mcp_runtime.McpRuntime(state_dir)
@@ -87,6 +101,22 @@ class ExtensionRuntime:
             create_run=(self._create_run if orchestration else None),
             workspace_provider=self._default_workspace,
         )
+        self.worktree_board = None
+        try:
+            self.worktree_board = worktree_board.WorktreeBoard(
+                state_dir,
+                orchestration=orchestration,
+                workspaces=workspaces,
+                pr_watches=pr_watches,
+                workflows=workflows,
+                agent_chat_module=agent_chat_module,
+                local_agents=local_agents,
+                worker_hooks_getter=worker_hooks_getter,
+                provider_chat_fn=provider_chat_fn,
+            )
+        except Exception as exc:
+            print("Worktree board disabled: " + str(exc)[:300],
+                  file=sys.stderr)
 
     def _create_run(self, body):
         return self.orchestration.create_run(body)
@@ -114,6 +144,9 @@ class ExtensionRuntime:
             return True
         if path == "/extensions/plugins" or path.startswith(
                 "/extensions/plugins/"):
+            return True
+        if path == "/extensions/workbench" or path.startswith(
+                "/extensions/workbench/"):
             return True
         if path.startswith("/extensions/mcp-servers/"):
             parts = [part for part in path.split("/") if part]
@@ -143,6 +176,12 @@ class ExtensionRuntime:
         except competitor_radar.RadarError as exc:
             payload = {"error": str(exc), "code": exc.code}
             status = exc.status
+        except worktree_board.WorktreeBoardError as exc:
+            payload = {"error": str(exc), "code": exc.code}
+            status = int(getattr(exc, "status", 400) or 400)
+        except _orchestration.OrchestrationError as exc:
+            payload = {"error": str(exc), "code": exc.code}
+            status = int(getattr(exc, "status", 400) or 400)
         except Exception:
             payload = {
                 "error": "extension runtime operation failed",
@@ -177,6 +216,46 @@ class ExtensionRuntime:
         if (len(parts) >= 2 and parts[0] == "extensions"
                 and parts[1] == "radar"):
             return self._dispatch_radar(method, parts, body)
+        if (len(parts) >= 2 and parts[0] == "extensions"
+                and parts[1] == "workbench"):
+            return self._dispatch_workbench(method, parts, qs, body)
+        raise _extensions.ExtensionError("not found", "not_found", 404)
+
+    # ----------------------------------------------------------- workbench
+    def _dispatch_workbench(self, method, parts, qs, body):
+        if len(parts) != 3:
+            raise _extensions.ExtensionError("not found", "not_found", 404)
+        action = parts[2]
+        if action == "worktrees":
+            if method != "GET":
+                raise _method_not_allowed()
+            if self.worktree_board is None:
+                raise _extensions.ExtensionError(
+                    "工作树服务暂不可用", "workbench_unavailable", 503)
+            workspace_id = _qs_first(qs, "workspaceId")
+            raw_limit = _qs_first(qs, "limit")
+            limit = 50
+            if raw_limit:
+                try:
+                    limit = int(raw_limit)
+                except (TypeError, ValueError):
+                    raise _extensions.ExtensionError(
+                        "limit 必须是整数", "bad_limit", 400)
+            limit = max(1, min(200, limit))
+            return {
+                "ok": True,
+                **self.worktree_board.list_cards(workspace_id, limit),
+            }, 200
+        if action == "race":
+            if method != "POST":
+                raise _method_not_allowed()
+            if self.worktree_board is None:
+                raise _extensions.ExtensionError(
+                    "工作树服务暂不可用", "workbench_unavailable", 503)
+            return {
+                "ok": True,
+                **self.worktree_board.launch_race(body),
+            }, 201
         raise _extensions.ExtensionError("not found", "not_found", 404)
 
     # ------------------------------------------------------------- radar

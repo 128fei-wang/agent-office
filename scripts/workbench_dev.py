@@ -182,6 +182,8 @@ def cmd_dispatch(args):
         body["model"] = args.model
     if args.effort:
         body["effort"] = args.effort
+    if args.allow_empty_diff:
+        body["allowEmptyDiff"] = True
     status, payload = call(
         "POST", "/agent-sessions/%s/workers" % args.session_id, body, timeout=180)
     if status not in (200, 201):
@@ -339,6 +341,7 @@ def main(argv=None):
     p.add_argument("--permission-mode", default="auto-edits",
                    choices=("supervised", "auto-edits", "auto", "full"))
     p.add_argument("--concurrency", type=int, default=1)
+    p.add_argument("--allow-empty-diff", action="store_true")
     p.set_defaults(func=cmd_dispatch)
 
     p = sub.add_parser("list", help="列出会话绑定的 Worker")

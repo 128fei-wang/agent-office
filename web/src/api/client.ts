@@ -128,7 +128,10 @@ import type {
   AgentSessionContextResponse,
   QuickAskAgentSessionRequest,
   QuickAskAgentSessionResponse,
-  AgentSessionHandoffResponse
+  AgentSessionHandoffResponse,
+  WorkbenchRaceRequest,
+  WorkbenchRaceResponse,
+  WorkbenchWorktreesResponse
 } from './types';
 
 const BRIDGE_KEY = 'agent-office.bridge-url';
@@ -1158,5 +1161,22 @@ export const api = {
       method: 'POST',
       body,
       timeoutMs: 30000
+    }),
+  listWorkbenchWorktrees: (params: { workspaceId?: string; limit?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (params.workspaceId) query.set('workspaceId', params.workspaceId);
+    if (typeof params.limit === 'number' && Number.isFinite(params.limit)) {
+      query.set('limit', String(params.limit));
+    }
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<WorkbenchWorktreesResponse>(`/extensions/workbench/worktrees${suffix}`, {
+      timeoutMs: 20000
+    });
+  },
+  launchWorkbenchRace: (body: WorkbenchRaceRequest) =>
+    request<WorkbenchRaceResponse>('/extensions/workbench/race', {
+      method: 'POST',
+      body,
+      timeoutMs: 60000
     })
 };
