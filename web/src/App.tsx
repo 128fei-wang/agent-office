@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api/client';
-import type { Transcript, WorkflowAsk } from './api/types';
+import type { Transcript, WorkbenchWorktreeCard, WorkflowAsk } from './api/types';
 import type { CommandAction } from './components/commandpalette/CommandPalette';
 import { Composer } from './components/composer/Composer';
 import type {
@@ -122,6 +122,21 @@ const LazyMainSessionView = lazy(() =>
     default: module.MainSessionView
   }))
 );
+const LazyWorktreeBoard = lazy(() =>
+  import('./components/worktrees/WorktreeBoard').then((module) => ({
+    default: module.WorktreeBoard
+  }))
+);
+const LazyRaceLauncher = lazy(() =>
+  import('./components/worktrees/RaceLauncher').then((module) => ({
+    default: module.RaceLauncher
+  }))
+);
+const LazyWorktreeDiffDrawer = lazy(() =>
+  import('./components/worktrees/WorktreeDiffDrawer').then((module) => ({
+    default: module.WorktreeDiffDrawer
+  }))
+);
 
 function legacyViewRequested(): boolean {
   if (typeof window === 'undefined') return false;
@@ -232,6 +247,11 @@ export default function App() {
   const [issuesOpen, setIssuesOpen] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [ecosystemOpen, setEcosystemOpen] = useState(false);
+  const [worktreesOpen, setWorktreesOpen] = useState(false);
+  const [raceOpen, setRaceOpen] = useState(false);
+  const [worktreeDiffCard, setWorktreeDiffCard] = useState<WorkbenchWorktreeCard | null>(null);
+  const [worktreeRefreshKey, setWorktreeRefreshKey] = useState(0);
+  const [mainSessionNonce, setMainSessionNonce] = useState(0);
   const [acceptanceOpen, setAcceptanceOpen] = useState(false);
   const [inspectorFocus, setInspectorFocus] = useState<InspectorFocusRequest | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
@@ -281,6 +301,7 @@ export default function App() {
     issuesOpen ||
     timelineOpen ||
     ecosystemOpen ||
+    worktreesOpen ||
     acceptanceOpen ||
     multiRepoOpen ||
     hasOpenPollingModal({
@@ -775,18 +796,49 @@ export default function App() {
     setComposerPrefill({ ...prefill, nonce: prefillNonceRef.current });
   }
 
-  const workspaceView: WorkspaceView = timelineOpen
-    ? 'timeline'
-    : workflowsOpen
-      ? 'workflows'
-      : ecosystemOpen
-        ? 'ecosystem'
-        : 'main';
+  function openWorktreeCard(card: WorkbenchWorktreeCard) {
+    const sessionId = typeof card.sessionId === 'string' ? card.sessionId.trim() : '';
+    if (sessionId) {
+      try {
+        window.localStorage.setItem('agent-office.main-session.selected', sessionId);
+      } catch {
+        // Local storage may be unavailable in private browsing; URL selection still applies.
+      }
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('session', sessionId);
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      } catch {
+        // History API may be unavailable in tests or sandboxed frames.
+      }
+      setMainSessionNonce((value) => value + 1);
+      mainModeDecidedRef.current = true;
+      setMainSessionMode(true);
+      setWorktreesOpen(false);
+      setRaceOpen(false);
+      setWorktreeDiffCard(null);
+      return;
+    }
+    setWorktreeDiffCard(card);
+  }
+
+  const workspaceView: WorkspaceView = worktreesOpen
+    ? 'worktrees'
+    : timelineOpen
+      ? 'timeline'
+      : workflowsOpen
+        ? 'workflows'
+        : ecosystemOpen
+          ? 'ecosystem'
+          : 'main';
 
   function selectWorkspaceView(view: WorkspaceView) {
+    setWorktreesOpen(view === 'worktrees');
     setTimelineOpen(view === 'timeline');
     setWorkflowsOpen(view === 'workflows');
     setEcosystemOpen(view === 'ecosystem');
+    setRaceOpen(false);
+    setWorktreeDiffCard(null);
     if (view === 'main') {
       mainModeDecidedRef.current = true;
       setMainSessionMode(true);
@@ -868,8 +920,11 @@ export default function App() {
               }
             >
               <LazyMainSessionView
+                key={mainSessionNonce}
                 workspaces={workspaces}
-                active={!timelineOpen && !workflowsOpen && !ecosystemOpen && !modalOpen}
+                active={
+                  !timelineOpen && !workflowsOpen && !ecosystemOpen && !worktreesOpen && !modalOpen
+                }
                 onOpenLegacyRun={(runId) => {
                   if (runId) void selectRun(runId);
                   mainModeDecidedRef.current = true;
@@ -1078,6 +1133,59 @@ export default function App() {
       </LazyModalBoundary>
       <LazyModalBoundary open={ecosystemOpen}>
         <LazyEcosystemPanel open workspaces={workspaces} onClose={() => setEcosystemOpen(false)} />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={worktreesOpen}>
+        <LazyWorktreeBoard
+          open
+          active={worktreesOpen && !raceOpen && !worktreeDiffCard}
+          workspaces={workspaces.map((workspace) => ({
+            id: workspace.id,
+            name: workspace.name || workspace.id
+          }))}
+          loadCards={(workspaceId) =>
+            api
+              .listWorkbenchWorktrees({ workspaceId: workspaceId || undefined })
+              .then((response) => response.cards || [])
+          }
+          onOpenCard={openWorktreeCard}
+          onOpenDiff={(card) => setWorktreeDiffCard(card)}
+          onOpenRace={() => setRaceOpen(true)}
+          refreshKey={worktreeRefreshKey}
+          onClose={() => setWorktreesOpen(false)}
+        />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={raceOpen}>
+        <LazyRaceLauncher
+          open
+          workspaces={workspaces.map((workspace) => ({
+            id: workspace.id,
+            name: workspace.name || workspace.id
+          }))}
+          loadAgents={(refresh) =>
+            api.listAgentSessionAgents(refresh).then((response) =>
+              (response.agents || []).map((agent) => ({
+                id: agent.id,
+                name: agent.name || agent.id,
+                ready: Boolean(agent.available ?? agent.state === 'ready'),
+                reason: agent.reason || '',
+                state: agent.state,
+                supportsModel: agent.supportsModel,
+                supportsEffort: agent.supportsEffort,
+                supportedEfforts: agent.supportedEfforts,
+                permissionModes: agent.permissionModes
+              }))
+            )
+          }
+          launchRace={(body) => api.launchWorkbenchRace(body)}
+          onLaunched={() => setWorktreeRefreshKey((key) => key + 1)}
+          onClose={() => {
+            setRaceOpen(false);
+            setWorktreeRefreshKey((key) => key + 1);
+          }}
+        />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={Boolean(worktreeDiffCard)}>
+        <LazyWorktreeDiffDrawer card={worktreeDiffCard} onClose={() => setWorktreeDiffCard(null)} />
       </LazyModalBoundary>
       <LazyModalBoundary open={acceptanceOpen}>
         <LazyAcceptanceReviewModal

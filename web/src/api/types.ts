@@ -2400,3 +2400,88 @@ export interface AgentSessionHandoffResponse {
   ok?: boolean;
   handoff: AgentSessionHandoff;
 }
+
+export type WorkbenchWorktreeStatus = 'working' | 'blocked' | 'review' | 'done' | 'failed' | 'idle';
+
+export interface WorkbenchWorktreePrChecks {
+  total?: number;
+  passing?: number;
+  failing?: number;
+  pending?: number;
+  skipped?: number;
+}
+
+export interface WorkbenchWorktreePr {
+  url?: string;
+  state?: string;
+  mergeable?: string;
+  reviewDecision?: string;
+  checks?: WorkbenchWorktreePrChecks | null;
+  failingChecks?: { name?: string; status?: string; conclusion?: string }[];
+  watchId?: string;
+  updatedAt?: string;
+}
+
+export interface WorkbenchWorktreeCard {
+  id: string;
+  codeRunId: string;
+  runId?: string;
+  dispatchId?: string;
+  taskId?: string;
+  workspaceId: string;
+  workspaceName?: string;
+  title: string;
+  branch?: string;
+  worktree?: string;
+  agentName?: string;
+  agentKind?: string;
+  model?: string;
+  status: WorkbenchWorktreeStatus;
+  statusReason?: string;
+  prUrl?: string;
+  pr?: WorkbenchWorktreePr | null;
+  commentsCount?: number;
+  sessionId?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  endedAt?: string;
+}
+
+export interface WorkbenchWorktreesResponse {
+  ok?: boolean;
+  cards: WorkbenchWorktreeCard[];
+  count: number;
+  generatedAt?: string;
+}
+
+export interface WorkbenchRaceAgentInput {
+  agentKind: string;
+  model?: string;
+  effort?: string;
+  permissionMode?: string;
+}
+
+export interface WorkbenchRaceRequest {
+  workspaceId: string;
+  prompt: string;
+  agents: WorkbenchRaceAgentInput[];
+  baseBranch?: string;
+  permissionMode?: string;
+}
+
+export interface WorkbenchRaceItem {
+  agentKind?: string;
+  agentName?: string;
+  status?: string;
+  taskId?: string;
+  dispatchId?: string;
+  codeRunId?: string;
+  error?: string;
+}
+
+export interface WorkbenchRaceResponse {
+  ok?: boolean;
+  run?: { id?: string; objective?: string; status?: string; workspaceId?: string };
+  items: WorkbenchRaceItem[];
+  count: number;
+}
