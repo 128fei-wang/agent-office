@@ -538,7 +538,8 @@ if agent_chat:
             provider_settings_getter=lambda pid: provider_settings(pid),
             orchestration_getter=lambda sid, limit=60: (
                 ORCHESTRATION.session_work(sid, limit) if ORCHESTRATION else None),
-            session_worker_hooks=_session_worker_hooks_bundle)
+            session_worker_hooks=_session_worker_hooks_bundle,
+            provider_chat=lambda *args, **kwargs: provider_chat(*args, **kwargs))
         AGENT_CHAT = True
     except Exception as exc:
         print("Agent chat disabled: " + str(exc)[:200], file=sys.stderr)

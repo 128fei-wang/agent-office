@@ -52,6 +52,7 @@ _CONFIG: Dict[str, Any] = {
     "provider_settings_getter": None,
     "orchestration_getter": None,
     "session_worker_hooks": None,
+    "provider_chat": None,
 }
 _LOCK = threading.RLock()
 
@@ -79,6 +80,7 @@ def configure(
     provider_settings_getter: Optional[Callable[[str], Any]] = None,
     orchestration_getter: Optional[Callable[[str, int], Any]] = None,
     session_worker_hooks: Optional[Callable[[], Dict[str, Any]]] = None,
+    provider_chat: Optional[Callable[..., Any]] = None,
 ) -> None:
     _CONFIG["state_dir"] = Path(state_dir).expanduser()
     _CONFIG["root"] = Path(root).expanduser()
@@ -90,6 +92,7 @@ def configure(
     _CONFIG["provider_settings_getter"] = provider_settings_getter
     _CONFIG["orchestration_getter"] = orchestration_getter
     _CONFIG["session_worker_hooks"] = session_worker_hooks
+    _CONFIG["provider_chat"] = provider_chat
 
 
 def _state_root() -> Path:
@@ -1583,6 +1586,66 @@ def _session_terminal(session_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
         raise AgentChatError("终端操作失败：" + str(exc)[:200], "terminal_failed", 500)
 
 
+def _session_context_module() -> Any:
+    import session_context
+    return session_context
+
+
+def _session_context_error(exc: Exception) -> AgentChatError:
+    return AgentChatError(
+        str(exc), str(getattr(exc, "code", "") or "bad_request"),
+        int(getattr(exc, "status", 400) or 400))
+
+
+def _session_context_record(session_id: str) -> Dict[str, Any]:
+    try:
+        return _read_session(session_id)
+    except AgentChatError as exc:
+        if exc.status == 404:
+            raise AgentChatError("会话不存在", "session_not_found", 404)
+        raise
+
+
+def _session_context_get(session_id: str) -> Dict[str, Any]:
+    module = _session_context_module()
+    _session_context_record(session_id)
+    try:
+        events = _session_events_all(session_id)
+        context = module.estimate_context(events)
+    except module.SessionContextError as exc:
+        raise _session_context_error(exc)
+    return {"ok": True, "context": context}
+
+
+def _session_quick_ask(session_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    module = _session_context_module()
+    record = _session_context_record(session_id)
+    # Quick-ask is strictly read-only: read events from disk instead of
+    # contacting the owner process, and never rewrite session state.
+    events = _events_from_disk(_session_dir(session_id))
+    try:
+        return module.quick_ask(
+            record, events, body,
+            provider_chat=_CONFIG.get("provider_chat"),
+            provider_settings_getter=_CONFIG.get("provider_settings_getter"))
+    except module.SessionContextError as exc:
+        raise _session_context_error(exc)
+
+
+def _session_handoff(session_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    module = _session_context_module()
+    record = _session_context_record(session_id)
+    try:
+        events = _session_events_all(session_id)
+        raw_budget = (
+            body.get("budgetTokens") if "budgetTokens" in body
+            else body.get("budget"))
+        result = module.build_handoff(record, events, budget=raw_budget)
+    except module.SessionContextError as exc:
+        raise _session_context_error(exc)
+    return {"ok": True, "handoff": result}
+
+
 def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any]] = None) -> None:
     def send(payload: Dict[str, Any], status: int = 200) -> None:
         handler.send_json(_redacted(payload), status)
@@ -1623,6 +1686,9 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
                         return str(raw[0] or "") if raw else ""
                     return str(raw or "")
                 send(_permission_rules(_q("sessionId"), _q("workspaceId")))
+                return
+            if len(parts) == 3 and parts[2] == "context":
+                send(_session_context_get(parts[1]))
                 return
             if len(parts) == 2:
                 send({"ok": True, "session": _get_session(parts[1])})
@@ -1692,6 +1758,12 @@ def handle_http(handler: Any, method: str, path: str, qs: Optional[Dict[str, Any
                 return
             if len(parts) == 3 and parts[2] == "messages":
                 send(_send_message(parts[1], body))
+                return
+            if len(parts) == 3 and parts[2] == "quick-ask":
+                send(_session_quick_ask(parts[1], body))
+                return
+            if len(parts) == 3 and parts[2] == "handoff":
+                send(_session_handoff(parts[1], body))
                 return
             if len(parts) == 3 and parts[2] == "file":
                 send(_session_file_write(parts[1], body))

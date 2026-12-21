@@ -92,7 +92,9 @@ for raw in sys.stdin:
                 {"type": "text", "text": "已完成：" + text[:80]}]}})
             emit({"type": "result", "subtype": "success", "is_error": False,
                   "session_id": session_id, "duration_ms": 12,
-                  "total_cost_usd": 0.002, "result": "已完成"})
+                  "total_cost_usd": 0.002, "result": "已完成",
+                  "usage": {"input_tokens": 120, "cache_read_input_tokens": 30,
+                            "output_tokens": 8}})
     elif typ == "control_response":
         if waiting is not None:
             resp = (obj.get("response") or {}).get("response") or {}
@@ -324,6 +326,9 @@ class AgentChatUnitTest(unittest.TestCase):
                             for e in events if e["type"] == "assistant_text"))
         self.assertEqual(payload["session"]["status"], "idle")
         self.assertEqual(payload["session"]["agentSessionId"], ready["agentSessionId"])
+        turn_complete = next(e for e in events if e["type"] == "turn_complete")
+        self.assertEqual(turn_complete.get("usage"), {
+            "input_tokens": 120, "cache_read_input_tokens": 30, "output_tokens": 8})
         self.assertGreater(payload["nextSeq"], 0)
         # Incremental since cursor only returns newer events.
         since = payload["nextSeq"]

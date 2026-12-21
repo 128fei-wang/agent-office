@@ -757,6 +757,8 @@ class SessionOwner:
                 "durationMs": obj.get("duration_ms"),
                 "costUsd": obj.get("total_cost_usd"),
             }
+            if isinstance(obj.get("usage"), dict):
+                fields["usage"] = obj.get("usage")
             self._append_event_locked("turn_complete", fields)
             self.turn_active = False
             if self.queued and self.proc is not None and self.proc.poll() is None:
