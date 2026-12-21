@@ -45,3 +45,6 @@
 
 ## 交付格式
 变更文件清单 / 各验收命令输出 / E2E 关键断言摘要 / 未完成与风险。
+
+## 环境准备（W1 worktree）
+- worktree 无 `web/node_modules`：先执行 `export PATH="$HOME/.local/node-v24.22.3-darwin-arm64/bin:$HOME/.local/bin:$PATH" && pnpm --dir web install --frozen-lockfile`（不要修改 lockfile）。

@@ -78,3 +78,7 @@ export interface ContextMeterProps {
 
 ## 交付格式
 变更文件清单 / 验收命令与输出 / 未完成与风险 / 需主线程接线事项（props 名称、testid 清单）。
+
+## 环境准备（W1 worktree，重要）
+- 本 worktree 初始没有 `web/node_modules`（工作台当前不会自动执行 `orca.yaml` 的 setup）；跑前端测试前先执行：`export PATH="$HOME/.local/node-v24.22.3-darwin-arm64/bin:$HOME/.local/bin:$PATH" && pnpm --dir web install --frozen-lockfile`（共享 pnpm store，不要修改 lockfile 或 package.json）。
+- 仅改后端/测试的任务可忽略此步。
