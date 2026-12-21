@@ -1,0 +1,2 @@
+# Agent Office 项目配置：新建 worktree 时安装 web 依赖，Worker 可在 worktree 内跑前端测试。
+setup: pnpm --dir web install --frozen-lockfile
