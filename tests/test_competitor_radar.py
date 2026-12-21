@@ -534,6 +534,8 @@ class CompetitorRadarBridgeTests(unittest.TestCase):
             conn.close()
 
     def test_real_bridge_radar_routes_collect_and_diff(self):
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        report_id = "radar-" + today
         status, _, _ = self.request("/extensions/radar", session=False)
         self.assertEqual(status, 401)
 
@@ -549,7 +551,7 @@ class CompetitorRadarBridgeTests(unittest.TestCase):
             "/extensions/radar/refresh", "POST", {})
         self.assertEqual(status, 200, first)
         report = first["report"]
-        self.assertEqual(report["id"], "radar-2026-12-19")
+        self.assertEqual(report["id"], report_id)
         self.assertTrue(report["matrixBaseline"])
         self.assertEqual(report["summary"]["competitors"], 5)
         self.assertIn("https://github.com/stablyai/orca/releases/tag/v1.1",
@@ -560,7 +562,7 @@ class CompetitorRadarBridgeTests(unittest.TestCase):
         self.assertNotIn("/pull/2", report["markdown"])
         self.assertIn("没有可用工作区", report["runError"])
         self.assertEqual(report["runId"], "")
-        self.assertEqual(first["radar"]["latestReport"]["id"], "radar-2026-12-19")
+        self.assertEqual(first["radar"]["latestReport"]["id"], report_id)
 
         state_file = self.state / competitor_radar.STATE_FILENAME
         self.assertEqual(state_file.stat().st_mode & 0o777, 0o600)
@@ -590,9 +592,10 @@ class CompetitorRadarBridgeTests(unittest.TestCase):
             "Cline · MCP / 插件生态：未知 → 部分支持", report2["markdown"])
 
         status, stored, _ = self.request(
-            "/extensions/radar/reports/radar-2026-12-19")
+            "/extensions/radar/reports/" + report_id)
         self.assertEqual(status, 200, stored)
-        self.assertIn("竞品观察雷达日报 · 2026-12-19", stored["report"]["markdown"])
+        self.assertIn("竞品观察雷达日报 · " + today,
+                      stored["report"]["markdown"])
 
         status, bad, _ = self.request(
             "/extensions/radar/matrix", "POST",
