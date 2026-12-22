@@ -346,6 +346,6 @@ bash scripts/deep-check.sh
 - 新增（1.95.0，统一 Needs You 收件箱 + 通知规则）：`needs_you.py` + `agent_chat.pending_permission_items()` + `GET /extensions/needs-you`；`needsYouCenterUtils.ts` + `NeedsYouInbox` 统一来源分区/徽标/已读/静音；`App.tsx` 10s 轮询/顶栏计数回落/深链/通知；`local_agents.path_env` 补 `~/.local/node-*/bin`；真实 bridge E2E `real-bridge-needs-you.mjs`。
 - Python 全量（2026-12-22）：`python3 -m unittest discover -s tests` **981 项 OK（651.9s；较 v1.94 新增 8 项）**。
 - 前端检查（2026-12-22）：`bash scripts/check-web.sh` 全绿（typecheck、**114 个测试文件 / 1244 项 Vitest**、lint、format:check、build、mock E2E + **16 套真实 bridge E2E**，含新增 `real-bridge-needs-you.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
+- 三轮发布门禁（2026-12-22）：`RELEASE GATE: PASS (1.95.0)` **3/3 轮**（约 45 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 981 项 OK 602.956s；S2 隔离 bridge 3/3 页面 2.2s；S5 安装副本 3/3 页面 1.9s；S6 三轮 Python 套件 981 项 OK 611.564s / 608.030s / 579.759s + 45/45 浏览器自检页 52.1s / 53.2s / 29.5s；S7 无密钥样式字符串；S8 health version=1.95.0 bootId=193455a6；S9 交付验收通过）。
+- 部署与真实入口走查（2026-12-22）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 1.95.0），重启 bridge（pid 66061）/ serve（pid 66064）；`/health` `ok=true version=1.95.0 bootId=d15f9910e6458a36`，根页面 200；无头浏览器走查：主导航 5 项 +「一个工作区，五个入口」、顶栏「需要你处理（6 项）」、统一收件箱工具条「共 6 项 · 6 项未读 / 刷新 / 全部已读 / 静音通知」与「Worker 失败」分组卡片、390px 无横向溢出；控制台/页面错误 0（截图 `wt/ao-look-v195/`）。
 - 1.95.0 尚未完成：Worker 失败/等待仅覆盖主会话与 orchestration；dispatch_waiting 不含普通排队；统一列表项通过深链跳转处理（新分区内不直接提交回答）；通知依赖浏览器 Notification API；v1.96+ 批注/交付卡 / AI 返工 / AI 同事按计划待做。
