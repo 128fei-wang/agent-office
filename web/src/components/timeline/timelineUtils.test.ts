@@ -8,7 +8,9 @@ import {
   DEMO_TIMELINE,
   edgeKindClass,
   filterTimelineNodes,
+  formatMinuteKey,
   formatTotalDuration,
+  nodeDurationMinutes,
   nodeSearchText,
   nodeTypeGlyph,
   nodeTypeLabel,
@@ -20,6 +22,8 @@ import {
   timelineExportFilename,
   timelineToJson,
   timelineToMarkdown,
+  timelineTrack,
+  timelineTreeLayout,
   timelineVersionOf,
   validateSessionTitle,
   timelineTimeInfo
@@ -298,5 +302,101 @@ describe('timelineUtils', () => {
       receiptResultNode({ result: { outbound: { ...waiting, status: 'replied' } } })?.status
     ).toBe('replied');
     expect(receiptResultNode(undefined)).toBeNull();
+  });
+
+  it('parses durations, formats minute ticks and maps nodes onto a shared track', () => {
+    expect(nodeDurationMinutes({ id: 'a', type: 'outbound', durationSec: 600 })).toBe(10);
+    expect(nodeDurationMinutes({ id: 'b', type: 'outbound', duration: '6 分钟' })).toBe(6);
+    expect(nodeDurationMinutes({ id: 'c', type: 'outbound', durationText: '1 小时 5 分钟' })).toBe(
+      65
+    );
+    expect(nodeDurationMinutes({ id: 'd', type: 'outbound', durationText: '45 秒' })).toBe(0.75);
+    expect(nodeDurationMinutes({ id: 'e', type: 'user' })).toBeNull();
+    expect(nodeDurationMinutes({ id: 'f', type: 'user', durationText: '很久' })).toBeNull();
+    expect(formatMinuteKey(845)).toBe('14:05');
+    expect(formatMinuteKey(1440 + 30)).toBe('00:30');
+
+    const trackNodes: TimelineNode[] = [
+      { id: 'start', type: 'user', agent: 'you', ts: 3_600_000, time: '01:00' },
+      {
+        id: 'ask',
+        type: 'outbound',
+        agent: 'claude',
+        ts: 3_660_000,
+        time: '01:01',
+        status: 'replied',
+        durationSec: 300,
+        durationText: '5 分钟'
+      },
+      { id: 'reply', type: 'reply', agent: 'codex', ts: 3_960_000, time: '01:06' }
+    ];
+    const info = timelineTimeInfo(trackNodes);
+    const track = timelineTrack(trackNodes, info);
+    expect(track.hasClock).toBe(true);
+    const start = track.entries.get('start');
+    const ask = track.entries.get('ask');
+    const reply = track.entries.get('reply');
+    expect(start).toMatchObject({ startPct: 4, hasRange: false, widthPct: 0 });
+    expect(ask?.hasRange).toBe(true);
+    expect(ask?.widthPct).toBeGreaterThan(0);
+    expect(ask?.startPct).toBeCloseTo(4 + (1 / 6) * 92, 2);
+    expect(reply?.startPct).toBeCloseTo(96, 2);
+    expect(track.ticks.map((tick) => tick.label)).toEqual(['01:00', '01:03', '01:06']);
+
+    const dots = ribbonDots(trackNodes, info, track.entries);
+    expect(dots.find((dot) => dot.node.id === 'reply')?.percent).toBeCloseTo(96, 2);
+
+    const noClock = timelineTrack(
+      [
+        { id: 'x', type: 'user', agent: 'you' },
+        { id: 'y', type: 'result', agent: 'claude' }
+      ],
+      timelineTimeInfo([
+        { id: 'x', type: 'user', agent: 'you' },
+        { id: 'y', type: 'result', agent: 'claude' }
+      ])
+    );
+    expect(noClock.hasClock).toBe(false);
+    expect(noClock.entries.get('x')?.startPct).toBe(4);
+    expect(noClock.entries.get('y')?.startPct).toBe(96);
+  });
+
+  it('lays out nodes as a causal tree with trunk continuations for replies and child runs', () => {
+    const treeNodes: TimelineNode[] = [
+      { id: 'root', type: 'user', agent: 'you' },
+      { id: 'a', type: 'outbound', agent: 'you', parentId: 'root' },
+      { id: 'a1', type: 'reply', agent: 'codex', parentId: 'a' },
+      { id: 'b', type: 'outbound', agent: 'you', parentId: 'root' },
+      { id: 'b1', type: 'child_node', agent: 'claude', parentId: 'b' },
+      { id: 'c', type: 'result', agent: 'claude' },
+      { id: 'c1', type: 'result', agent: 'claude' }
+    ];
+    const layout = timelineTreeLayout(treeNodes, [
+      { id: 'e1', from: 'c', to: 'c1', kind: 'replied' }
+    ]);
+    expect(layout.ordered.map((node) => node.id)).toEqual([
+      'root',
+      'a',
+      'a1',
+      'b',
+      'b1',
+      'c',
+      'c1'
+    ]);
+    expect(layout.rows.get('root')).toEqual({ depth: 0, isLast: false, trunk: [] });
+    expect(layout.rows.get('a')).toEqual({ depth: 1, isLast: false, trunk: [] });
+    expect(layout.rows.get('a1')).toEqual({ depth: 2, isLast: true, trunk: [true] });
+    expect(layout.rows.get('b')).toEqual({ depth: 1, isLast: true, trunk: [] });
+    expect(layout.rows.get('b1')).toEqual({ depth: 2, isLast: true, trunk: [false] });
+    expect(layout.rows.get('c')).toEqual({ depth: 0, isLast: true, trunk: [] });
+    expect(layout.rows.get('c1')).toEqual({ depth: 1, isLast: true, trunk: [] });
+
+    const filtered = timelineTreeLayout(
+      treeNodes.filter((node) => node.id !== 'root' && node.id !== 'a'),
+      []
+    );
+    expect(filtered.ordered.map((node) => node.id)).toEqual(['a1', 'b', 'b1', 'c', 'c1']);
+    expect(filtered.rows.get('a1')).toMatchObject({ depth: 0 });
+    expect(timelineTreeLayout([])).toEqual({ ordered: [], rows: new Map() });
   });
 });

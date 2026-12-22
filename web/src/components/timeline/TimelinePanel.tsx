@@ -2,7 +2,6 @@ import {
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -10,12 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent
 } from 'react';
 import { api } from '../../api/client';
-import type {
-  TimelineData,
-  TimelineEdge,
-  TimelineNode,
-  TimelineSessionSummary
-} from '../../api/types';
+import type { TimelineData, TimelineNode, TimelineSessionSummary } from '../../api/types';
 import { Modal } from '../modal/Modal';
 import {
   deleteTimelineSession,
@@ -33,15 +27,16 @@ import {
   EMPTY_TIMELINE,
   filterTimelineNodes,
   formatTotalDuration,
-  nodeTypeGlyph,
   nodeTypeLabel,
   receiptResultNode,
   ribbonDots,
   statusView,
   timelineAgentCounts,
   timelineExportFilename,
-  timelineVersionOf,
   timelineTimeInfo,
+  timelineTrack,
+  timelineTreeLayout,
+  timelineVersionOf,
   validateSessionTitle,
   type AgentMeta,
   type TimelineExportFormat,
@@ -91,21 +86,6 @@ interface RefreshIndicator {
 interface SessionActionError {
   id: string;
   message: string;
-}
-
-interface DrawnEdge {
-  id: string;
-  from: string;
-  to?: string | null;
-  kindClass: string;
-  segments: string[];
-  flowPath: string;
-  label: { x: number; y: number; text: string; width: number } | null;
-}
-
-interface Point {
-  x: number;
-  y: number;
 }
 
 const FILTERS: Array<{ id: TimelineFilter; label: string }> = [
@@ -176,46 +156,42 @@ function agentVars(meta: AgentMeta, extra: Record<string, string | number> = {})
   } as CSSProperties;
 }
 
-function cubicPoint(from: Point, c1: Point, c2: Point, to: Point, t: number): Point {
-  const mt = 1 - t;
-  return {
-    x: mt * mt * mt * from.x + 3 * mt * mt * t * c1.x + 3 * mt * t * t * c2.x + t * t * t * to.x,
-    y: mt * mt * mt * from.y + 3 * mt * mt * t * c1.y + 3 * mt * t * t * c2.y + t * t * t * to.y
-  };
+function statusGlyph(tone: string): string {
+  if (tone === 'ok') return '✓';
+  if (tone === 'fail') return '✕';
+  if (tone === 'in') return '●';
+  return '◌';
 }
 
-function edgeCurve(
-  from: Point,
-  to: Point,
-  fromSide: 'left' | 'right',
-  toSide: 'left' | 'right',
-  spineX: number
-): { path: string; mid: Point } {
-  const sameSide = fromSide === toSide;
-  const dy = to.y - from.y;
-  const bend = sameSide ? Math.sign(dy || 1) * Math.min(46, Math.abs(dy) * 0.24) : 0;
-  const c1 = { x: fromSide === 'left' ? spineX - 18 : spineX + 18, y: from.y + bend };
-  const c2 = { x: toSide === 'left' ? spineX - 18 : spineX + 18, y: to.y - bend };
-  const path = `M ${from.x} ${from.y} C ${c1.x} ${c1.y}, ${c2.x} ${c2.y}, ${to.x} ${to.y}`;
-  return { path, mid: cubicPoint(from, c1, c2, to, 0.68) };
+function statusDetailText(status: { text: string; short: string }): string {
+  return status.text.replace(/^[✕●◌✓]\s*/, '') || status.short;
 }
 
-function stubCurve(from: Point, to: Point, fromSide: 'left' | 'right'): string {
-  const direction = fromSide === 'left' ? 1 : -1;
-  const c1 = { x: from.x + direction * 20, y: from.y };
-  const c2 = { x: to.x - direction * 20, y: to.y };
-  return `M ${from.x} ${from.y} C ${c1.x} ${c1.y}, ${c2.x} ${c2.y}, ${to.x} ${to.y}`;
+function nodeTone(node: TimelineNode): string {
+  if (node.status === 'failed') return 'danger';
+  switch (String(node.type || '')) {
+    case 'user':
+      return 'accent';
+    case 'outbound':
+      return 'warn';
+    case 'reply':
+      return 'success';
+    case 'inbound':
+      return 'accent';
+    case 'result':
+      return 'purple';
+    default:
+      return 'muted';
+  }
 }
 
-function sideOf(rect: DOMRect, base: DOMRect): 'left' | 'right' {
-  return rect.left - base.left + rect.width / 2 < base.width / 2 ? 'left' : 'right';
-}
-
-function innerPoint(rect: DOMRect, base: DOMRect, side: 'left' | 'right'): Point {
-  return {
-    x: side === 'left' ? rect.right - base.left : rect.left - base.left,
-    y: rect.top - base.top + Math.min(rect.height * 0.34, 44)
-  };
+function nodeDurationText(node: TimelineNode): string {
+  if (node.duration) return String(node.duration);
+  if (node.durationText) return String(node.durationText);
+  if (typeof node.durationSec === 'number' && node.durationSec > 0) {
+    return formatTotalDuration(node.durationSec);
+  }
+  return '';
 }
 
 function Icon({ name, size = 16 }: { name: string; size?: number }) {
@@ -329,22 +305,15 @@ function Icon({ name, size = 16 }: { name: string; size?: number }) {
   return null;
 }
 
-function OrbitMark() {
+function TraceMark() {
   return (
-    <span className="ao-tl-orbit" aria-hidden="true">
-      <svg viewBox="0 0 48 48" className="ao-tl-orbit-svg">
-        <circle cx="24" cy="24" r="19" className="ao-tl-orbit-ring" />
-        <circle cx="24" cy="24" r="12" className="ao-tl-orbit-ring ao-tl-orbit-ring--inner" />
-        <g className="ao-tl-orbit-agent ao-tl-orbit-agent--a">
-          <circle cx="24" cy="5" r="4" />
-        </g>
-        <g className="ao-tl-orbit-agent ao-tl-orbit-agent--b">
-          <circle cx="24" cy="5" r="3.2" />
-        </g>
-        <g className="ao-tl-orbit-agent ao-tl-orbit-agent--c">
-          <circle cx="24" cy="5" r="2.6" />
-        </g>
-        <circle cx="24" cy="24" r="5" className="ao-tl-orbit-core" />
+    <span className="ao-tl-mark" aria-hidden="true">
+      <svg viewBox="0 0 20 20" className="ao-tl-mark-svg">
+        <path d="M6 4.5v11" className="ao-tl-mark-line" />
+        <path d="M6 5.5h6.5M6 10h4.5M6 15h7" className="ao-tl-mark-line" />
+        <circle cx="6" cy="4.2" r="2.1" className="ao-tl-mark-dot ao-tl-mark-dot--a" />
+        <circle cx="6" cy="10.6" r="1.9" className="ao-tl-mark-dot ao-tl-mark-dot--b" />
+        <circle cx="6" cy="16" r="1.9" className="ao-tl-mark-dot ao-tl-mark-dot--c" />
       </svg>
     </span>
   );
@@ -386,7 +355,6 @@ export function TimelinePanel({
   const [agentFocus, setAgentFocus] = useState('');
   const [activeNodeId, setActiveNodeId] = useState('');
   const [inspectorMode, setInspectorMode] = useState<InspectorMode | null>(null);
-  const [drawnEdges, setDrawnEdges] = useState<DrawnEdge[]>([]);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [refreshIndicator, setRefreshIndicator] = useState<RefreshIndicator>({
     tone: 'idle',
@@ -414,16 +382,16 @@ export function TimelinePanel({
     () => filterTimelineNodes(timeline.nodes, filter, { query, agentFocus }),
     [timeline.nodes, filter, query, agentFocus]
   );
-  const visibleIds = useMemo(() => new Set(visibleNodes.map((node) => node.id)), [visibleNodes]);
-  const sideById = useMemo(() => {
-    const map = new Map<string, 'left' | 'right'>();
-    visibleNodes.forEach((node, index) => {
-      map.set(node.id, index % 2 === 0 ? 'left' : 'right');
-    });
-    return map;
-  }, [visibleNodes]);
+  const track = useMemo(() => timelineTrack(timeline.nodes, timeInfo), [timeline.nodes, timeInfo]);
+  const tree = useMemo(
+    () => timelineTreeLayout(visibleNodes, timeline.edges),
+    [visibleNodes, timeline.edges]
+  );
   const agents = useMemo(() => timelineAgentCounts(timeline.nodes), [timeline.nodes]);
-  const ribbon = useMemo(() => ribbonDots(visibleNodes, timeInfo), [visibleNodes, timeInfo]);
+  const ribbon = useMemo(
+    () => ribbonDots(visibleNodes, timeInfo, track.entries),
+    [visibleNodes, timeInfo, track]
+  );
   const filterCounts = useMemo(() => {
     const counts: Record<TimelineFilter, number> = {
       all: 0,
@@ -447,6 +415,15 @@ export function TimelinePanel({
     () => timeline.nodes.find((node) => node.id === activeNodeId) || null,
     [timeline.nodes, activeNodeId]
   );
+  const relatedIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!activeNodeId) return ids;
+    for (const edge of timeline.edges) {
+      if (edge.from === activeNodeId && edge.to) ids.add(edge.to);
+      if (edge.to === activeNodeId && edge.from) ids.add(edge.from);
+    }
+    return ids;
+  }, [timeline.edges, activeNodeId]);
   const inspectorOpen =
     inspectorMode !== null && (inspectorMode === 'chat' || Boolean(selectedNode));
   const busy =
@@ -463,10 +440,6 @@ export function TimelinePanel({
         : refreshIndicator.text;
   const refreshTone: RefreshIndicator['tone'] =
     source !== '__run__' || !autoRefresh ? 'idle' : refreshIndicator.tone;
-  const firstTime = ribbon.length ? timeInfo.get(ribbon[0].node.id)?.label || '' : '';
-  const lastTime = ribbon.length
-    ? timeInfo.get(ribbon[ribbon.length - 1].node.id)?.label || ''
-    : '';
 
   const sources = useMemo(() => {
     const rows: SourceItem[] = [];
@@ -1064,96 +1037,6 @@ export function TimelinePanel({
     setReceiptError('');
   }, [activeNodeId]);
 
-  useLayoutEffect(() => {
-    if (!open) {
-      setDrawnEdges([]);
-      return;
-    }
-    let raf = 0;
-    const draw = () => {
-      const content = contentRef.current;
-      if (!content) {
-        setDrawnEdges([]);
-        return;
-      }
-      const base = content.getBoundingClientRect();
-      if (!base.width) {
-        setDrawnEdges([]);
-        return;
-      }
-      const spineX = base.width / 2;
-      const next: DrawnEdge[] = [];
-      for (const edge of timeline.edges as TimelineEdge[]) {
-        if (!visibleIds.has(edge.from)) continue;
-        if (edge.to && !visibleIds.has(edge.to)) continue;
-        const card = cardRefs.current[edge.from];
-        if (!card) continue;
-        const sourceRect = card.getBoundingClientRect();
-        if (!sourceRect.width && !sourceRect.height) continue;
-        const sourceSide = sideOf(sourceRect, base);
-        const from = innerPoint(sourceRect, base, sourceSide);
-        const kind = String(edge.kind || 'replied');
-        const kindClass = edgeKindClass(edge);
-        if ((kind === 'replied' || kind === 'child') && edge.to) {
-          const targetCard = cardRefs.current[edge.to];
-          if (!targetCard) continue;
-          const targetRect = targetCard.getBoundingClientRect();
-          if (!targetRect.width && !targetRect.height) continue;
-          const targetSide = sideOf(targetRect, base);
-          const to = innerPoint(targetRect, base, targetSide);
-          const curve = edgeCurve(from, to, sourceSide, targetSide, spineX);
-          const label = edge.label
-            ? {
-                x: curve.mid.x,
-                y: curve.mid.y - 15,
-                text: edge.label,
-                width: Math.max(58, edge.label.length * 11 + 20)
-              }
-            : null;
-          next.push({
-            id: edge.id,
-            from: edge.from,
-            to: edge.to,
-            kindClass,
-            segments: [curve.path],
-            flowPath: kind === 'replied' ? curve.path : '',
-            label
-          });
-        } else {
-          const to = { x: spineX, y: from.y };
-          const path = stubCurve(from, to, sourceSide);
-          next.push({
-            id: edge.id,
-            from: edge.from,
-            to: null,
-            kindClass,
-            segments: [path],
-            flowPath: '',
-            label: null
-          });
-        }
-      }
-      setDrawnEdges((previous) =>
-        JSON.stringify(previous) === JSON.stringify(next) ? previous : next
-      );
-    };
-    draw();
-    raf = window.requestAnimationFrame(draw);
-    const timer = window.setTimeout(draw, 420);
-    let observer: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined' && contentRef.current) {
-      observer = new ResizeObserver(draw);
-      observer.observe(contentRef.current);
-    }
-    window.addEventListener('resize', draw);
-    return () => {
-      window.cancelAnimationFrame(raf);
-      window.clearTimeout(timer);
-      if (observer) observer.disconnect();
-      window.removeEventListener('resize', draw);
-    };
-  }, [open, timeline, visibleIds]);
-
   useEffect(() => {
     if (!open) return;
     const handleKey = (event: globalThis.KeyboardEvent) => {
@@ -1166,25 +1049,33 @@ export function TimelinePanel({
     return () => window.removeEventListener('keydown', handleKey, true);
   }, [open, inspectorMode]);
 
-  function renderCard(node: TimelineNode, index: number) {
+  function renderRow(node: TimelineNode, index: number) {
     const meta = agentMeta(node.agent, node.agentLabel);
     const targetMeta = node.target ? agentMeta(node.target) : null;
     const status = statusView(node);
-    const side = sideById.get(node.id) || 'left';
+    const treeRow = tree.rows.get(node.id) || { depth: 0, isLast: true, trunk: [] };
+    const entry = track.entries.get(node.id);
     const selected = activeNodeId === node.id;
-    const duration = node.duration || node.durationText || '';
+    const related = Boolean(activeNodeId && relatedIds.has(node.id) && !selected);
+    const duration = nodeDurationText(node);
     const typeLabel = nodeTypeLabel(node);
-    const roleLine = [meta.name, typeLabel, targetMeta ? `→ ${targetMeta.name}` : '']
+    const tone = nodeTone(node);
+    const actions = Array.isArray(node.actions) ? node.actions : [];
+    const rowClass = [
+      'ao-tl-row',
+      selected ? 'is-selected' : '',
+      related ? 'is-related' : '',
+      node.status === 'failed' ? 'is-failed' : '',
+      node.status === 'active' ? 'is-active' : ''
+    ]
       .filter(Boolean)
-      .join(' · ');
+      .join(' ');
     const cardClass = [
       'ao-tl-card',
       selected ? 'is-selected' : '',
       node.status === 'failed' ? 'is-failed' : '',
       node.status === 'active' ? 'is-active' : '',
-      node.type === 'reply' ? 'is-reply' : '',
-      node.type === 'child' || node.type === 'child_node' ? 'is-child' : '',
-      node.type === 'user' ? 'is-user' : ''
+      treeRow.depth > 0 ? 'is-nested' : ''
     ]
       .filter(Boolean)
       .join(' ');
@@ -1194,23 +1085,35 @@ export function TimelinePanel({
         handleSelectCard(node.id);
       }
     };
+    const barClass = [
+      'ao-tl-track-bar',
+      node.status === 'failed' ? 'is-failed' : '',
+      node.status === 'active' ? 'is-active' : ''
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const dotClass = [
+      'ao-tl-track-dot',
+      node.status === 'failed' ? 'is-failed' : '',
+      node.status === 'active' ? 'is-active' : '',
+      node.status === 'waiting' ? 'is-waiting' : ''
+    ]
+      .filter(Boolean)
+      .join(' ');
     return (
       <div
         key={node.id}
-        className={`ao-tl-row ao-tl-row--${side}${selected ? ' is-selected' : ''}`}
-        data-side={side}
+        ref={(element) => {
+          cardRefs.current[node.id] = element;
+        }}
+        className={rowClass}
         data-node={node.id}
         data-status={node.status || 'none'}
+        data-depth={treeRow.depth}
         data-testid={`timeline-node-${node.id}`}
-        style={agentVars(meta, { '--tl-i': Math.min(index, 8) })}
+        style={agentVars(meta, { '--tl-i': Math.min(index, 12) })}
       >
-        <div className="ao-tl-spine-node" aria-hidden="true">
-          <span className="ao-tl-spine-glyph">{nodeTypeGlyph(node)}</span>
-        </div>
         <div
-          ref={(element) => {
-            cardRefs.current[node.id] = element;
-          }}
           className={cardClass}
           role="button"
           tabIndex={0}
@@ -1219,58 +1122,95 @@ export function TimelinePanel({
           onClick={() => handleSelectCard(node.id)}
           onKeyDown={onKeyDown}
         >
-          <div className="ao-tl-card-accent" aria-hidden="true" />
-          <div className="ao-tl-card-head">
-            <span className="ao-tl-avatar" style={{ color: meta.color, borderColor: meta.color }}>
+          <div className="ao-tl-cell-main">
+            <span className="ao-tl-gutter" aria-hidden="true">
+              {treeRow.trunk.map((line, lineIndex) => (
+                <span
+                  key={`trunk-${lineIndex}`}
+                  className={`ao-tl-conn ${line ? 'ao-tl-conn--v' : 'ao-tl-conn--empty'}`}
+                />
+              ))}
+              {treeRow.depth > 0 ? (
+                <span
+                  className={`ao-tl-conn ao-tl-conn--branch${treeRow.isLast ? ' is-last' : ''}`}
+                />
+              ) : null}
+            </span>
+            <span className="ao-tl-avatar" aria-hidden="true">
               {meta.icon}
             </span>
-            <div className="ao-tl-card-who">
-              <span className="ao-tl-card-title">{node.title || meta.name}</span>
-              <span className="ao-tl-card-role">{roleLine}</span>
-            </div>
-            <div className="ao-tl-card-side">
-              <span className="ao-tl-time">{node.time || ''}</span>
-              {status.short ? (
-                <span className={`ao-tl-badge ao-tl-badge--${status.tone || 'wait'}`}>
-                  {status.tone === 'fail'
-                    ? '✕ '
-                    : status.tone === 'ok'
-                      ? '✓ '
-                      : status.tone === 'in'
-                        ? '● '
-                        : '◌ '}
-                  {status.short}
-                  {node.status === 'replied' && duration ? ` · ${duration}` : ''}
+            <div className="ao-tl-copy">
+              <div className="ao-tl-title-line">
+                <span className="ao-tl-node-title">{node.title || meta.name}</span>
+                <span className={`ao-tl-kind ao-tl-kind--${tone}`}>{typeLabel}</span>
+                {status.short ? (
+                  <span className={`ao-tl-badge is-${status.tone || 'wait'}`}>
+                    <span className="ao-tl-badge-glyph" aria-hidden="true">
+                      {statusGlyph(status.tone)}
+                    </span>
+                    {status.short}
+                  </span>
+                ) : node.type === 'user' ? (
+                  <span className="ao-tl-badge is-neutral">起点</span>
+                ) : null}
+              </div>
+              <div className="ao-tl-meta-line">
+                <span className="ao-tl-who">{meta.name}</span>
+                {targetMeta ? (
+                  <>
+                    <span className="ao-tl-arrow" aria-hidden="true">
+                      →
+                    </span>
+                    <span className="ao-tl-who">{targetMeta.name}</span>
+                  </>
+                ) : null}
+                <span className="ao-tl-sep" aria-hidden="true">
+                  ·
                 </span>
-              ) : node.type === 'user' ? (
-                <span className="ao-tl-badge ao-tl-badge--neutral">起点</span>
+                <span className="ao-tl-time">{node.time || '—'}</span>
+                {node.link ? <span className="ao-tl-link-note">{node.link}</span> : null}
+              </div>
+              {node.body ? <p className="ao-tl-preview">{node.body}</p> : null}
+              {node.status === 'failed' && node.failReason ? (
+                <p className="ao-tl-fail-line" title={node.failReason}>
+                  {node.failReason}
+                </p>
+              ) : null}
+              {node.bubble || actions.length ? (
+                <div className="ao-tl-row-foot">
+                  {node.bubble ? <span className="ao-tl-quote">“{node.bubble.text}”</span> : null}
+                  {actions.slice(0, 2).map((action, actionIndex) => (
+                    <span className="ao-tl-action-chip" key={`${node.id}-action-${actionIndex}`}>
+                      <span className="ao-tl-action-icon">{action.icon || '·'}</span>
+                      <span className="ao-tl-action-text">{action.text || ''}</span>
+                      {action.diff ? (
+                        <span className="ao-tl-action-diff">{action.diff}</span>
+                      ) : null}
+                    </span>
+                  ))}
+                  {actions.length > 2 ? (
+                    <span className="ao-tl-action-more">+{actions.length - 2}</span>
+                  ) : null}
+                </div>
               ) : null}
             </div>
           </div>
-          {node.body ? <div className="ao-tl-card-body">{node.body}</div> : null}
-          {node.status === 'failed' && node.failReason ? (
-            <div className="ao-tl-fail-reason">{node.failReason}</div>
-          ) : null}
-          {node.bubble ? (
-            <div className={`ao-tl-bubble ao-tl-bubble--${node.bubble.cls || 'g'}`}>
-              {node.bubble.text}
+          <div className="ao-tl-cell-track" aria-hidden="true">
+            <div className="ao-tl-track">
+              <span className="ao-tl-track-rail" />
+              {entry?.hasRange ? (
+                <span
+                  className={barClass}
+                  style={{ left: `${entry.startPct}%`, width: `${entry.widthPct}%` }}
+                />
+              ) : (
+                <span className={dotClass} style={{ left: `${entry?.startPct ?? 50}%` }} />
+              )}
             </div>
-          ) : null}
-          {Array.isArray(node.actions) && node.actions.length ? (
-            <div className="ao-tl-actions">
-              {node.actions.slice(0, 4).map((action, actionIndex) => (
-                <span className="ao-tl-action" key={`${node.id}-action-${actionIndex}`}>
-                  <span className="ao-tl-action-icon">{action.icon || '·'}</span>
-                  <span className="ao-tl-action-text">{action.text || ''}</span>
-                  {action.diff ? <span className="ao-tl-action-diff">{action.diff}</span> : null}
-                </span>
-              ))}
-              {node.actions.length > 4 ? (
-                <span className="ao-tl-action-more">+{node.actions.length - 4}</span>
-              ) : null}
-            </div>
-          ) : null}
-          {node.link ? <div className="ao-tl-card-link">{node.link}</div> : null}
+          </div>
+          <div className="ao-tl-cell-dur">
+            {duration ? <span className="ao-tl-duration">{duration}</span> : null}
+          </div>
         </div>
       </div>
     );
@@ -1282,7 +1222,7 @@ export function TimelinePanel({
       return (
         <aside className="ao-tl-inspector" data-testid="timeline-inspector" aria-label="原始对话">
           <header className="ao-tl-inspector-head">
-            <div>
+            <div className="ao-tl-inspector-heading">
               <span className="ao-tl-inspector-eyebrow">RAW LOG</span>
               <h3>对话记录</h3>
             </div>
@@ -1314,11 +1254,16 @@ export function TimelinePanel({
                     data-testid={`timeline-chat-${node.id}`}
                     onClick={() => jumpToCard(node.id, false)}
                   >
-                    <span className="ao-tl-chat-dot" aria-hidden="true" />
-                    <span className="ao-tl-chat-who">
-                      {meta.name} · {node.time || ''}
+                    <span className="ao-tl-chat-avatar" aria-hidden="true">
+                      {meta.icon}
                     </span>
-                    <span className="ao-tl-chat-body">{node.body || node.title || ''}</span>
+                    <span className="ao-tl-chat-copy">
+                      <span className="ao-tl-chat-who">
+                        <strong>{meta.name}</strong>
+                        <span>{node.time || ''}</span>
+                      </span>
+                      <span className="ao-tl-chat-body">{node.body || node.title || ''}</span>
+                    </span>
                   </button>
                 );
               })
@@ -1333,6 +1278,7 @@ export function TimelinePanel({
     const meta = agentMeta(selectedNode.agent, selectedNode.agentLabel);
     const targetMeta = selectedNode.target ? agentMeta(selectedNode.target) : null;
     const status = statusView(selectedNode);
+    const duration = nodeDurationText(selectedNode);
     const connected = timeline.edges.filter(
       (edge) => edge.from === selectedNode.id || edge.to === selectedNode.id
     );
@@ -1344,8 +1290,8 @@ export function TimelinePanel({
         aria-label="事件详情"
       >
         <header className="ao-tl-inspector-head">
-          <div>
-            <span className="ao-tl-inspector-eyebrow">EVENT INSPECTOR</span>
+          <div className="ao-tl-inspector-heading">
+            <span className="ao-tl-inspector-eyebrow">EVENT</span>
             <h3>事件详情</h3>
           </div>
           <button
@@ -1359,228 +1305,232 @@ export function TimelinePanel({
             <Icon name="close" />
           </button>
         </header>
-        <div className="ao-tl-inspector-hero">
-          <span
-            className="ao-tl-avatar ao-tl-avatar--lg"
-            style={{ color: meta.color, borderColor: meta.color }}
-          >
-            {meta.icon}
-          </span>
-          <div className="ao-tl-inspector-title">
-            <strong>{selectedNode.title || meta.name}</strong>
-            <span>
-              {meta.name} · {nodeTypeLabel(selectedNode)}
-              {targetMeta ? ` → ${targetMeta.name}` : ''}
-            </span>
-          </div>
-        </div>
-        <div className="ao-tl-inspector-badges">
-          <span className="ao-tl-time">{selectedNode.time || ''}</span>
-          {status.short ? (
-            <span className={`ao-tl-badge ao-tl-badge--${status.tone || 'wait'}`}>
-              {status.text || status.short}
-            </span>
-          ) : null}
-          {selectedNode.duration || selectedNode.durationText ? (
-            <span className="ao-tl-badge ao-tl-badge--neutral">
-              ⏱ {selectedNode.duration || selectedNode.durationText}
-            </span>
-          ) : null}
-        </div>
-        {receiptEligible ? (
-          <section className="ao-tl-inspector-section ao-tl-receipt" data-testid="timeline-receipt">
-            <h4>回执录入</h4>
-            <div className="ao-tl-receipt-actions">
-              {selectedNode.status === 'waiting' ? (
-                <button
-                  type="button"
-                  className="ao-tl-receipt-btn is-ok"
-                  data-testid="timeline-receipt-delivered"
-                  disabled={Boolean(receiptBusy)}
-                  aria-busy={receiptBusy === 'delivered' || undefined}
-                  onClick={() => {
-                    void submitReceipt('delivered');
-                  }}
-                >
-                  {receiptBusy === 'delivered' ? '提交中…' : '录入已送达'}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className="ao-tl-receipt-btn"
-                data-testid="timeline-receipt-reply"
-                aria-expanded={receiptComposer === 'reply'}
-                disabled={Boolean(receiptBusy)}
-                onClick={() => {
-                  setReceiptComposer(receiptComposer === 'reply' ? '' : 'reply');
-                  setReceiptText('');
-                  setReceiptError('');
-                }}
-              >
-                回复
-              </button>
-              <button
-                type="button"
-                className="ao-tl-receipt-btn is-danger"
-                data-testid="timeline-receipt-failed"
-                aria-expanded={receiptComposer === 'failed'}
-                disabled={Boolean(receiptBusy)}
-                onClick={() => {
-                  setReceiptComposer(receiptComposer === 'failed' ? '' : 'failed');
-                  setReceiptText('');
-                  setReceiptError('');
-                }}
-              >
-                失败
-              </button>
+        <div className="ao-tl-inspector-scroll">
+          <div className="ao-tl-inspector-hero">
+            <span className="ao-tl-avatar ao-tl-avatar--lg">{meta.icon}</span>
+            <div className="ao-tl-inspector-title">
+              <strong>{selectedNode.title || meta.name}</strong>
+              <span>
+                {meta.name} · {nodeTypeLabel(selectedNode)}
+                {targetMeta ? ` → ${targetMeta.name}` : ''}
+              </span>
             </div>
-            {receiptComposer ? (
-              <form
-                className="ao-tl-receipt-form"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void submitReceipt(receiptComposer);
-                }}
-              >
-                <label htmlFor={`${baseId}-receipt-text`}>
-                  {receiptComposer === 'reply' ? '回复内容' : '失败原因'}
-                </label>
-                <textarea
-                  id={`${baseId}-receipt-text`}
-                  data-testid="timeline-receipt-text"
-                  rows={3}
-                  maxLength={4000}
-                  value={receiptText}
-                  disabled={Boolean(receiptBusy)}
-                  placeholder={
-                    receiptComposer === 'reply' ? '输入已收到的回复…' : '说明为何没有送达…'
-                  }
-                  onChange={(event) => {
-                    setReceiptText(event.target.value);
-                    if (receiptError) setReceiptError('');
-                  }}
-                />
-                <div className="ao-tl-receipt-form-actions">
-                  <button
-                    type="submit"
-                    className="ao-tl-button is-primary"
-                    data-testid="timeline-receipt-submit"
-                    disabled={Boolean(receiptBusy)}
-                    aria-busy={receiptBusy === receiptComposer || undefined}
-                  >
-                    {receiptBusy === receiptComposer ? '提交中…' : '确认提交'}
-                  </button>
+          </div>
+          <div className="ao-tl-inspector-badges">
+            <span className="ao-tl-time">{selectedNode.time || ''}</span>
+            {status.short ? (
+              <span className={`ao-tl-badge ao-tl-badge--wrap is-${status.tone || 'wait'}`}>
+                <span className="ao-tl-badge-glyph" aria-hidden="true">
+                  {statusGlyph(status.tone)}
+                </span>
+                {statusDetailText(status)}
+              </span>
+            ) : null}
+            {duration ? <span className="ao-tl-badge is-neutral">{duration}</span> : null}
+          </div>
+          {receiptEligible ? (
+            <section
+              className="ao-tl-inspector-section ao-tl-receipt"
+              data-testid="timeline-receipt"
+            >
+              <h4>回执录入</h4>
+              <div className="ao-tl-receipt-actions">
+                {selectedNode.status === 'waiting' ? (
                   <button
                     type="button"
-                    className="ao-tl-button"
-                    data-testid="timeline-receipt-cancel"
+                    className="ao-tl-receipt-btn is-ok"
+                    data-testid="timeline-receipt-delivered"
                     disabled={Boolean(receiptBusy)}
+                    aria-busy={receiptBusy === 'delivered' || undefined}
                     onClick={() => {
-                      setReceiptComposer('');
-                      setReceiptText('');
-                      setReceiptError('');
+                      void submitReceipt('delivered');
                     }}
                   >
-                    取消
+                    {receiptBusy === 'delivered' ? '提交中…' : '录入已送达'}
                   </button>
-                </div>
-              </form>
-            ) : null}
-            {receiptError ? (
-              <p className="ao-tl-receipt-error" role="alert" data-testid="timeline-receipt-error">
-                {receiptError}
-              </p>
-            ) : null}
-            <p className="ao-tl-receipt-hint">回执将写入当前会话的协作时间线</p>
-          </section>
-        ) : null}
-        {selectedNode.body ? (
-          <section className="ao-tl-inspector-section">
-            <h4>内容</h4>
-            <p className="ao-tl-inspector-body">{selectedNode.body}</p>
-          </section>
-        ) : null}
-        {selectedNode.failReason ? (
-          <section className="ao-tl-inspector-section">
-            <h4>未送达原因</h4>
-            <p className="ao-tl-inspector-fail">{selectedNode.failReason}</p>
-          </section>
-        ) : null}
-        {selectedNode.bubble ? (
-          <section className="ao-tl-inspector-section">
-            <h4>气泡消息</h4>
-            <p className="ao-tl-inspector-body">{selectedNode.bubble.text}</p>
-          </section>
-        ) : null}
-        {Array.isArray(selectedNode.actions) && selectedNode.actions.length ? (
-          <section className="ao-tl-inspector-section">
-            <h4>动作（{selectedNode.actions.length}）</h4>
-            <div className="ao-tl-inspector-actions">
-              {selectedNode.actions.map((action, index) => (
-                <div className="ao-tl-inspector-action" key={`detail-action-${index}`}>
-                  <span className="ao-tl-action-icon">{action.icon || '·'}</span>
-                  <span className="ao-tl-action-text">{action.text || ''}</span>
-                  {action.diff ? <span className="ao-tl-action-diff">{action.diff}</span> : null}
-                </div>
-              ))}
-            </div>
-          </section>
-        ) : null}
-        {connected.length ? (
-          <section className="ao-tl-inspector-section">
-            <h4>关联连线（{connected.length}）</h4>
-            <div className="ao-tl-inspector-links">
-              {connected.map((edge) => (
+                ) : null}
                 <button
                   type="button"
-                  key={edge.id}
-                  className="ao-tl-link-chip"
+                  className="ao-tl-receipt-btn"
+                  data-testid="timeline-receipt-reply"
+                  aria-expanded={receiptComposer === 'reply'}
+                  disabled={Boolean(receiptBusy)}
                   onClick={() => {
-                    const otherId = edge.from === selectedNode.id ? edge.to : edge.from;
-                    if (otherId) jumpToCard(otherId, true);
+                    setReceiptComposer(receiptComposer === 'reply' ? '' : 'reply');
+                    setReceiptText('');
+                    setReceiptError('');
                   }}
                 >
-                  <span className={`ao-tl-link-dot ${edgeKindClass(edge)}`} aria-hidden="true" />
-                  <span>{edge.kind || 'replied'}</span>
-                  {edge.label ? <em>{edge.label}</em> : null}
+                  回复
                 </button>
-              ))}
-            </div>
+                <button
+                  type="button"
+                  className="ao-tl-receipt-btn is-danger"
+                  data-testid="timeline-receipt-failed"
+                  aria-expanded={receiptComposer === 'failed'}
+                  disabled={Boolean(receiptBusy)}
+                  onClick={() => {
+                    setReceiptComposer(receiptComposer === 'failed' ? '' : 'failed');
+                    setReceiptText('');
+                    setReceiptError('');
+                  }}
+                >
+                  失败
+                </button>
+              </div>
+              {receiptComposer ? (
+                <form
+                  className="ao-tl-receipt-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void submitReceipt(receiptComposer);
+                  }}
+                >
+                  <label htmlFor={`${baseId}-receipt-text`}>
+                    {receiptComposer === 'reply' ? '回复内容' : '失败原因'}
+                  </label>
+                  <textarea
+                    id={`${baseId}-receipt-text`}
+                    data-testid="timeline-receipt-text"
+                    rows={3}
+                    maxLength={4000}
+                    value={receiptText}
+                    disabled={Boolean(receiptBusy)}
+                    placeholder={
+                      receiptComposer === 'reply' ? '输入已收到的回复…' : '说明为何没有送达…'
+                    }
+                    onChange={(event) => {
+                      setReceiptText(event.target.value);
+                      if (receiptError) setReceiptError('');
+                    }}
+                  />
+                  <div className="ao-tl-receipt-form-actions">
+                    <button
+                      type="submit"
+                      className="ao-tl-button is-primary"
+                      data-testid="timeline-receipt-submit"
+                      disabled={Boolean(receiptBusy)}
+                      aria-busy={receiptBusy === receiptComposer || undefined}
+                    >
+                      {receiptBusy === receiptComposer ? '提交中…' : '确认提交'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ao-tl-button"
+                      data-testid="timeline-receipt-cancel"
+                      disabled={Boolean(receiptBusy)}
+                      onClick={() => {
+                        setReceiptComposer('');
+                        setReceiptText('');
+                        setReceiptError('');
+                      }}
+                    >
+                      取消
+                    </button>
+                  </div>
+                </form>
+              ) : null}
+              {receiptError ? (
+                <p
+                  className="ao-tl-receipt-error"
+                  role="alert"
+                  data-testid="timeline-receipt-error"
+                >
+                  {receiptError}
+                </p>
+              ) : null}
+              <p className="ao-tl-receipt-hint">回执将写入当前会话的协作时间线</p>
+            </section>
+          ) : null}
+          {selectedNode.body ? (
+            <section className="ao-tl-inspector-section">
+              <h4>内容</h4>
+              <p className="ao-tl-inspector-body">{selectedNode.body}</p>
+            </section>
+          ) : null}
+          {selectedNode.failReason ? (
+            <section className="ao-tl-inspector-section">
+              <h4>未送达原因</h4>
+              <p className="ao-tl-inspector-fail">{selectedNode.failReason}</p>
+            </section>
+          ) : null}
+          {selectedNode.bubble ? (
+            <section className="ao-tl-inspector-section">
+              <h4>气泡消息</h4>
+              <p className="ao-tl-inspector-body">{selectedNode.bubble.text}</p>
+            </section>
+          ) : null}
+          {Array.isArray(selectedNode.actions) && selectedNode.actions.length ? (
+            <section className="ao-tl-inspector-section">
+              <h4>动作（{selectedNode.actions.length}）</h4>
+              <div className="ao-tl-inspector-actions">
+                {selectedNode.actions.map((action, index) => (
+                  <div className="ao-tl-inspector-action" key={`detail-action-${index}`}>
+                    <span className="ao-tl-action-icon">{action.icon || '·'}</span>
+                    <span className="ao-tl-action-text">{action.text || ''}</span>
+                    {action.diff ? <span className="ao-tl-action-diff">{action.diff}</span> : null}
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
+          {connected.length ? (
+            <section className="ao-tl-inspector-section">
+              <h4>关联连线（{connected.length}）</h4>
+              <div className="ao-tl-inspector-links">
+                {connected.map((edge) => (
+                  <button
+                    type="button"
+                    key={edge.id}
+                    className="ao-tl-link-chip"
+                    onClick={() => {
+                      const otherId = edge.from === selectedNode.id ? edge.to : edge.from;
+                      if (otherId) jumpToCard(otherId, true);
+                    }}
+                  >
+                    <span className={`ao-tl-link-dot ${edgeKindClass(edge)}`} aria-hidden="true" />
+                    <span>{edge.kind || 'replied'}</span>
+                    {edge.label ? <em>{edge.label}</em> : null}
+                  </button>
+                ))}
+              </div>
+            </section>
+          ) : null}
+          <section className="ao-tl-inspector-section">
+            <h4>元数据</h4>
+            <dl className="ao-tl-meta-list">
+              <div>
+                <dt>类型</dt>
+                <dd>{selectedNode.type}</dd>
+              </div>
+              <div>
+                <dt>Agent</dt>
+                <dd>{selectedNode.agent || '—'}</dd>
+              </div>
+              {selectedNode.target ? (
+                <div>
+                  <dt>目标</dt>
+                  <dd>{selectedNode.target}</dd>
+                </div>
+              ) : null}
+              {selectedNode.parentId ? (
+                <div>
+                  <dt>父节点</dt>
+                  <dd>{selectedNode.parentId}</dd>
+                </div>
+              ) : null}
+              <div>
+                <dt>节点 ID</dt>
+                <dd>{selectedNode.id}</dd>
+              </div>
+            </dl>
           </section>
-        ) : null}
-        <section className="ao-tl-inspector-section">
-          <h4>元数据</h4>
-          <dl className="ao-tl-meta-list">
-            <div>
-              <dt>类型</dt>
-              <dd>{selectedNode.type}</dd>
-            </div>
-            <div>
-              <dt>Agent</dt>
-              <dd>{selectedNode.agent || '—'}</dd>
-            </div>
-            {selectedNode.target ? (
-              <div>
-                <dt>目标</dt>
-                <dd>{selectedNode.target}</dd>
-              </div>
-            ) : null}
-            {selectedNode.parentId ? (
-              <div>
-                <dt>父节点</dt>
-                <dd>{selectedNode.parentId}</dd>
-              </div>
-            ) : null}
-            <div>
-              <dt>节点 ID</dt>
-              <dd>{selectedNode.id}</dd>
-            </div>
-          </dl>
-        </section>
+        </div>
       </aside>
     );
   }
 
+  const tickCount = track.ticks.length;
   return (
     <Modal
       open={open}
@@ -1596,19 +1546,14 @@ export function TimelinePanel({
       overlayTestId="timeline-overlay"
     >
       <div className="ao-tl-shell">
-        <div className="ao-tl-aurora" aria-hidden="true">
-          <span className="ao-tl-aurora-blob ao-tl-aurora-blob--a" />
-          <span className="ao-tl-aurora-blob ao-tl-aurora-blob--b" />
-          <span className="ao-tl-aurora-blob ao-tl-aurora-blob--c" />
-        </div>
-
-        <header className="ao-tl-hero">
-          <div className="ao-tl-hero-main">
-            <OrbitMark />
-            <div className="ao-tl-hero-copy">
-              <span className="ao-tl-eyebrow">MISSION REPLAY · 协作回放</span>
-              <h2 id={titleId}>协作时间线</h2>
-              <p id={descriptionId} className="ao-tl-hero-sub">
+        <header className="ao-tl-topbar">
+          <div className="ao-tl-brand">
+            <TraceMark />
+            <div className="ao-tl-brand-copy">
+              <h2 id={titleId} className="ao-tl-title">
+                协作时间线
+              </h2>
+              <div id={descriptionId} className="ao-tl-subtitle">
                 <span className="ao-tl-hero-session">
                   {timeline.session?.title || '未选择会话'}
                 </span>
@@ -1618,24 +1563,24 @@ export function TimelinePanel({
                 {timeline.session?.adapter ? (
                   <span className="ao-tl-chip-meta">{timeline.session.adapter}</span>
                 ) : null}
-              </p>
+              </div>
             </div>
           </div>
           <div className="ao-tl-stats" data-testid="timeline-summary" aria-live="polite">
             <div className="ao-tl-stat">
-              <span className="ao-tl-stat-label">事件</span>
+              <span>事件</span>
               <strong>{messageCount}</strong>
             </div>
-            <div className="ao-tl-stat ao-tl-stat--ok">
-              <span className="ao-tl-stat-label">已回复</span>
+            <div className="ao-tl-stat is-ok">
+              <span>已回复</span>
               <strong>{repliedCount}</strong>
             </div>
-            <div className={`ao-tl-stat${failedCount ? ' ao-tl-stat--fail' : ''}`}>
-              <span className="ao-tl-stat-label">未送达</span>
+            <div className={`ao-tl-stat${failedCount ? ' is-fail' : ''}`}>
+              <span>未送达</span>
               <strong>{failedCount}</strong>
             </div>
-            <div className="ao-tl-stat ao-tl-stat--time">
-              <span className="ao-tl-stat-label">总用时</span>
+            <div className="ao-tl-stat is-time">
+              <span>总用时</span>
               <strong>{totalDuration || '—'}</strong>
             </div>
           </div>
@@ -1670,7 +1615,7 @@ export function TimelinePanel({
           </div>
           <label className="ao-tl-search">
             <span className="ao-tl-search-icon" aria-hidden="true">
-              <Icon name="search" />
+              <Icon name="search" size={14} />
             </span>
             <input
               type="search"
@@ -1720,7 +1665,7 @@ export function TimelinePanel({
                   setExportFormat(event.target.value === 'json' ? 'json' : 'markdown')
                 }
               >
-                <option value="markdown">Markdown</option>
+                <option value="markdown">MD</option>
                 <option value="json">JSON</option>
               </select>
               <button
@@ -1733,7 +1678,7 @@ export function TimelinePanel({
                   void handleExport();
                 }}
               >
-                <Icon name="download" />
+                <Icon name="download" size={14} />
                 <span>{exporting ? '导出中…' : '导出'}</span>
               </button>
             </div>
@@ -1747,7 +1692,7 @@ export function TimelinePanel({
                 void refresh();
               }}
             >
-              <Icon name="refresh" />
+              <Icon name="refresh" size={14} />
               <span>{loading ? '刷新中…' : '刷新'}</span>
             </button>
             <button
@@ -1758,7 +1703,7 @@ export function TimelinePanel({
               aria-busy={importing || undefined}
               onClick={() => fileInputRef.current?.click()}
             >
-              <Icon name="upload" />
+              <Icon name="upload" size={14} />
               <span>{importing ? '导入中…' : '导入 JSONL'}</span>
             </button>
             <button
@@ -1770,7 +1715,7 @@ export function TimelinePanel({
                 void loadSource('__demo__');
               }}
             >
-              <Icon name="sparkles" />
+              <Icon name="sparkles" size={14} />
               <span>示例</span>
             </button>
             <button
@@ -1781,7 +1726,7 @@ export function TimelinePanel({
               disabled={!timeline.nodes.length}
               onClick={() => setInspectorMode(inspectorMode === 'chat' ? null : 'chat')}
             >
-              <Icon name="chat" />
+              <Icon name="chat" size={14} />
               <span>对话记录</span>
             </button>
             <input
@@ -1930,15 +1875,12 @@ export function TimelinePanel({
                               }}
                             >
                               <span className="ao-tl-source-icon" aria-hidden="true">
-                                <Icon name={item.icon} />
+                                <Icon name={item.icon} size={14} />
                               </span>
                               <span className="ao-tl-source-copy">
                                 <strong>{item.label}</strong>
                                 <small>{item.subtitle}</small>
                               </span>
-                              {source === item.id ? (
-                                <span className="ao-tl-source-live" aria-hidden="true" />
-                              ) : null}
                             </button>
                             {stored ? (
                               <div className="ao-tl-source-actions">
@@ -1951,7 +1893,7 @@ export function TimelinePanel({
                                   disabled={actionsDisabled}
                                   onClick={() => startRename(item)}
                                 >
-                                  <Icon name="edit" size={14} />
+                                  <Icon name="edit" size={13} />
                                 </button>
                                 <button
                                   type="button"
@@ -1966,7 +1908,7 @@ export function TimelinePanel({
                                     setSessionActionError({ id: '', message: '' });
                                   }}
                                 >
-                                  <Icon name="trash" size={14} />
+                                  <Icon name="trash" size={13} />
                                 </button>
                               </div>
                             ) : null}
@@ -2007,144 +1949,121 @@ export function TimelinePanel({
                       </button>
                     ))}
                   </div>
-                  <p className="ao-tl-rail-hint">
-                    {agentFocus ? '再次点击可取消聚焦' : '点击参与者聚焦相关事件'}
-                  </p>
                 </section>
               ) : null}
-
-              <section className="ao-tl-rail-section ao-tl-rail-tip">
-                <span className="ao-tl-tip-glyph" aria-hidden="true">
-                  ✦
-                </span>
-                <p>点击时间线上的事件卡片查看完整内容、动作与关联连线；对话记录可双向定位。</p>
-              </section>
             </div>
           </aside>
 
           <main className="ao-tl-stage">
-            {timeline.nodes.length ? (
-              <div className="ao-tl-ribbon" aria-label="时间概览">
-                <span className="ao-tl-ribbon-label">
-                  <Icon name="bolt" size={12} />
-                  {firstTime || '—'}
-                </span>
-                <div className="ao-tl-ribbon-track">
-                  <span className="ao-tl-ribbon-line" aria-hidden="true" />
-                  {ribbon.map((dot) => {
-                    const meta = agentMeta(dot.node.agent, dot.node.agentLabel);
-                    const selected = dot.node.id === activeNodeId;
-                    const tone = statusView(dot.node).tone;
-                    return (
-                      <button
-                        key={dot.node.id}
-                        type="button"
-                        className={`ao-tl-ribbon-dot${selected ? ' is-selected' : ''}${
-                          tone ? ` is-${tone}` : ''
+            <div className="ao-tl-board">
+              <div className="ao-tl-board-head">
+                <div className="ao-tl-head-main">
+                  <span className="ao-tl-head-title">事件</span>
+                  <span className="ao-tl-head-count">
+                    {visibleNodes.length}/{timeline.nodes.length}
+                  </span>
+                </div>
+                <div className="ao-tl-axis" aria-label="时间概览">
+                  <div className="ao-tl-axis-ticks" aria-hidden="true">
+                    {track.ticks.map((tick, index) => (
+                      <span
+                        key={`tick-${index}`}
+                        className={`ao-tl-axis-tick${
+                          tickCount === 1
+                            ? ' is-mid'
+                            : index === 0
+                              ? ' is-start'
+                              : index === tickCount - 1
+                                ? ' is-end'
+                                : ' is-mid'
                         }`}
-                        style={agentVars(meta, { left: `${dot.percent}%` })}
-                        title={`${dot.node.time || ''} ${dot.node.title || meta.name}`}
-                        aria-label={`跳转到 ${dot.node.time || ''} ${dot.node.title || meta.name}`}
-                        data-testid={`timeline-ribbon-${dot.node.id}`}
-                        onClick={() => jumpToCard(dot.node.id, true)}
-                      />
-                    );
-                  })}
-                </div>
-                <span className="ao-tl-ribbon-label">{lastTime || '—'}</span>
-                <span className="ao-tl-ribbon-caption">时间概览</span>
-              </div>
-            ) : null}
-
-            <div className="ao-tl-scroll" data-testid="timeline-canvas-wrap">
-              {loading && !timeline.nodes.length ? (
-                <div className="ao-tl-loading" data-testid="timeline-loading">
-                  <span className="ao-tl-loading-orbit" aria-hidden="true" />
-                  正在载入时间线…
-                </div>
-              ) : null}
-              <div className="ao-tl-canvas" ref={contentRef} data-testid="timeline-canvas">
-                <div className="ao-tl-spine" aria-hidden="true">
-                  <span className="ao-tl-spine-beam" />
-                </div>
-                <svg className="ao-tl-edges" aria-hidden="true">
-                  {drawnEdges.map((edge) => {
-                    const hot =
-                      activeNodeId && (edge.from === activeNodeId || edge.to === activeNodeId);
-                    const dim = activeNodeId && !hot;
-                    const classes = [
-                      'ao-tl-edge',
-                      edge.kindClass,
-                      hot ? 'is-hot' : '',
-                      dim ? 'is-dim' : ''
-                    ]
-                      .filter(Boolean)
-                      .join(' ');
-                    const width = edge.label ? Math.max(58, edge.label.text.length * 11 + 20) : 0;
-                    return (
-                      <g key={edge.id} className={classes}>
-                        {edge.segments.map((segment, index) => (
-                          <path
-                            key={`${edge.id}-glow-${index}`}
-                            d={segment}
-                            className="ao-tl-edge-glow"
-                          />
-                        ))}
-                        {edge.segments.map((segment, index) => (
-                          <path
-                            key={`${edge.id}-path-${index}`}
-                            d={segment}
-                            className="ao-tl-edge-path"
-                          />
-                        ))}
-                        {edge.flowPath ? (
-                          <path d={edge.flowPath} className="ao-tl-edge-flow" />
-                        ) : null}
-                        {edge.label ? (
-                          <g
-                            className="ao-tl-edge-pill"
-                            transform={`translate(${edge.label.x}, ${edge.label.y})`}
-                          >
-                            <rect x={-width / 2} y={-11} width={width} height={22} rx={11} />
-                            <text textAnchor="middle" y={4}>
-                              {edge.label.text}
-                            </text>
-                          </g>
-                        ) : null}
-                      </g>
-                    );
-                  })}
-                </svg>
-                {visibleNodes.length ? (
-                  visibleNodes.map((node, index) => renderCard(node, index))
-                ) : (
-                  <div className="ao-tl-empty-state">
-                    <span className="ao-tl-empty-glyph" aria-hidden="true">
-                      ✦
-                    </span>
-                    <p
-                      className="ao-tl-empty-title"
-                      data-testid={
-                        timeline.nodes.length ? 'timeline-empty-filter' : 'timeline-empty'
-                      }
-                    >
-                      {timeline.nodes.length ? '当前筛选下没有事件' : '还没有时间线数据'}
-                    </p>
-                    {timeline.nodes.length ? (
-                      <button type="button" className="ao-tl-button" onClick={clearFilters}>
-                        清除筛选
-                      </button>
-                    ) : (
-                      <p className="ao-tl-empty-sub">
-                        导入 Claude Code / Codex JSONL，或点击「示例」体验。
-                      </p>
-                    )}
+                        style={{ left: `${tick.pct}%` }}
+                      >
+                        {tick.label}
+                      </span>
+                    ))}
                   </div>
-                )}
+                  <div className="ao-tl-ribbon" aria-label="时间概览">
+                    {ribbon.map((dot) => {
+                      const meta = agentMeta(dot.node.agent, dot.node.agentLabel);
+                      const selected = dot.node.id === activeNodeId;
+                      const tone = statusView(dot.node).tone;
+                      return (
+                        <button
+                          key={dot.node.id}
+                          type="button"
+                          className={`ao-tl-ribbon-dot${selected ? ' is-selected' : ''}${
+                            tone ? ` is-${tone}` : ''
+                          }`}
+                          style={agentVars(meta, { left: `${dot.percent}%` })}
+                          title={`${dot.node.time || ''} ${dot.node.title || meta.name}`}
+                          aria-label={`跳转到 ${dot.node.time || ''} ${dot.node.title || meta.name}`}
+                          data-testid={`timeline-ribbon-${dot.node.id}`}
+                          onClick={() => jumpToCard(dot.node.id, true)}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="ao-tl-head-dur">耗时</div>
               </div>
-              <div className="ao-tl-hint">
-                连线：绿色流动=已回复/送达 · 红虚线=未送达 · 蓝=对方发来 · 灰点线=子会话
+              <div className="ao-tl-scroll" data-testid="timeline-canvas-wrap">
+                {loading && !timeline.nodes.length ? (
+                  <div className="ao-tl-loading" data-testid="timeline-loading">
+                    <span className="ao-tl-spinner" aria-hidden="true" />
+                    正在载入时间线…
+                  </div>
+                ) : null}
+                <div className="ao-tl-canvas" ref={contentRef} data-testid="timeline-canvas">
+                  {tree.ordered.length ? (
+                    tree.ordered.map((node, index) => renderRow(node, index))
+                  ) : (
+                    <div className="ao-tl-empty-state">
+                      <span className="ao-tl-empty-glyph" aria-hidden="true">
+                        <TraceMark />
+                      </span>
+                      <p
+                        className="ao-tl-empty-title"
+                        data-testid={
+                          timeline.nodes.length ? 'timeline-empty-filter' : 'timeline-empty'
+                        }
+                      >
+                        {timeline.nodes.length ? '当前筛选下没有事件' : '还没有时间线数据'}
+                      </p>
+                      {timeline.nodes.length ? (
+                        <button type="button" className="ao-tl-button" onClick={clearFilters}>
+                          清除筛选
+                        </button>
+                      ) : (
+                        <p className="ao-tl-empty-sub">
+                          导入 Claude Code / Codex JSONL，或点击「示例」体验。
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
+              <footer className="ao-tl-board-foot">
+                <span className="ao-tl-legend-item">
+                  <i className="ao-tl-legend-bar" aria-hidden="true" />
+                  耗时区间
+                </span>
+                <span className="ao-tl-legend-item">
+                  <i className="ao-tl-legend-dot" aria-hidden="true" />
+                  即时事件
+                </span>
+                <span className="ao-tl-legend-item">
+                  <i className="ao-tl-legend-dot is-failed" aria-hidden="true" />
+                  未送达
+                </span>
+                <span className="ao-tl-legend-item">
+                  <i className="ao-tl-legend-dot is-active" aria-hidden="true" />
+                  进行中
+                </span>
+                <span className="ao-tl-legend-item ao-tl-legend-note">
+                  缩进表示回复 / 子会话因果层级
+                </span>
+              </footer>
             </div>
 
             {inspectorOpen ? (
