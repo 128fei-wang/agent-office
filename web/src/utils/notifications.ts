@@ -1,8 +1,17 @@
-import type { AgentEvent, AgentSessionSummary, Transcript, WorkflowAsk } from '../api/types';
+import type {
+  AgentEvent,
+  AgentSessionSummary,
+  NeedsYouItem,
+  Transcript,
+  WorkflowAsk
+} from '../api/types';
 import { collectAttention, findLinkedOpenGate } from '../components/needsyou/attention';
 
 export const LOCAL_NOTIFICATION_PREFERENCE_KEY = 'agent-office.local-notifications.enabled.v1';
 export const LOCAL_NOTIFICATION_SEEN_KEY = 'agent-office.local-notifications.seen.v1';
+export const NEEDS_YOU_SEEN_KEY = 'agent-office.needs-you-seen.v1';
+export const NEEDS_YOU_MUTE_KEY = 'agent-office.needs-you-mute.v1';
+export const MAX_NEEDS_YOU_SEEN_IDS = 300;
 export const MAX_SEEN_NOTIFICATION_KEYS = 200;
 export const MAX_LOCAL_NOTIFICATION_CANDIDATES = 20;
 export const MAX_NOTIFICATION_LABEL_LENGTH = 36;
@@ -16,6 +25,7 @@ export type NotificationKind = 'gate' | 'waiting' | 'workflow_ask' | 'session_pe
 export interface LocalNotificationStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
 }
 
 export interface NotificationLike {
@@ -59,7 +69,22 @@ export interface LocalNotificationSnapshot {
 
 export interface NotificationDeliveryPolicy {
   allowed: boolean;
-  reason: 'disabled' | 'unsupported' | 'denied' | 'permission_pending' | 'hidden' | '';
+  reason:
+    | 'disabled'
+    | 'unsupported'
+    | 'denied'
+    | 'permission_pending'
+    | 'hidden'
+    | 'focused'
+    | 'muted'
+    | '';
+}
+
+export interface BackgroundNotificationGate {
+  hidden?: boolean;
+  visibilityState?: string;
+  hasFocus?: boolean;
+  muted?: boolean;
 }
 
 export interface NotificationDispatchResult {
@@ -78,6 +103,8 @@ export interface NotificationDispatchOptions {
   notificationApi?: NotificationConstructorLike | null;
   maxDeliveries?: number;
   onClick?: (candidate: NotificationCandidate) => void;
+  /** When set, deliver only while the page is hidden/unfocused and not muted. */
+  background?: BackgroundNotificationGate;
 }
 
 const TERMINAL_WORKFLOW_ASK_STATUSES = new Set([
@@ -314,6 +341,105 @@ export function canDeliverLocalNotification(input: {
   return { allowed: true, reason: '' };
 }
 
+export function isWindowBackgrounded(input: {
+  hidden?: boolean;
+  visibilityState?: string;
+  hasFocus?: boolean;
+}): boolean {
+  if (input.hidden === true) return true;
+  if (input.visibilityState === 'hidden') return true;
+  return input.hasFocus === false;
+}
+
+export function canSendBackgroundNotification(
+  input: BackgroundNotificationGate & {
+    enabled?: boolean;
+    permission?: LocalNotificationPermission;
+  }
+): NotificationDeliveryPolicy {
+  if (input.enabled === false) return { allowed: false, reason: 'disabled' };
+  if (input.permission === 'unsupported') return { allowed: false, reason: 'unsupported' };
+  if (input.permission === 'denied') return { allowed: false, reason: 'denied' };
+  if (input.permission !== undefined && input.permission !== 'granted') {
+    return { allowed: false, reason: 'permission_pending' };
+  }
+  if (input.muted) return { allowed: false, reason: 'muted' };
+  if (!isWindowBackgrounded(input)) return { allowed: false, reason: 'focused' };
+  return { allowed: true, reason: '' };
+}
+
+export function loadNeedsYouSeenIds(storage?: LocalNotificationStorage | null): string[] {
+  const target = resolveStorage(storage);
+  if (!target) return [];
+  try {
+    const raw = target.getItem(NEEDS_YOU_SEEN_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      if (typeof item !== 'string') continue;
+      const id = item.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+    return ids.slice(-MAX_NEEDS_YOU_SEEN_IDS);
+  } catch {
+    return [];
+  }
+}
+
+export function saveNeedsYouSeenIds(
+  ids: Iterable<string>,
+  storage?: LocalNotificationStorage | null
+): boolean {
+  const target = resolveStorage(storage);
+  if (!target) return false;
+  try {
+    const seen = new Set<string>();
+    for (const raw of ids) {
+      if (typeof raw !== 'string') continue;
+      const id = raw.trim();
+      if (id) seen.add(id);
+    }
+    target.setItem(
+      NEEDS_YOU_SEEN_KEY,
+      JSON.stringify(Array.from(seen).slice(-MAX_NEEDS_YOU_SEEN_IDS))
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadNeedsYouMuted(storage?: LocalNotificationStorage | null): boolean {
+  const target = resolveStorage(storage);
+  if (!target) return false;
+  try {
+    return target.getItem(NEEDS_YOU_MUTE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveNeedsYouMuted(
+  muted: boolean,
+  storage?: LocalNotificationStorage | null
+): boolean {
+  const target = resolveStorage(storage);
+  if (!target) return false;
+  try {
+    if (muted) target.setItem(NEEDS_YOU_MUTE_KEY, '1');
+    else if (typeof target.removeItem === 'function') target.removeItem(NEEDS_YOU_MUTE_KEY);
+    else target.setItem(NEEDS_YOU_MUTE_KEY, '0');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function limitNotificationCandidates(
   candidates: readonly NotificationCandidate[] | null | undefined,
   maxCandidates = MAX_LOCAL_NOTIFICATION_CANDIDATES
@@ -410,6 +536,61 @@ export function collectWorkflowAskNotificationCandidates(
         ? `工作流「${workflowLabel}」正在等待你的回答，请打开 Agent Office 处理。`
         : '有工作流正在等待你的回答，请打开 Agent Office 处理。'
     });
+  }
+  return limitNotificationCandidates(candidates, options.maxCandidates);
+}
+
+const NEEDS_YOU_NOTIFICATION_KINDS: Readonly<Record<string, NotificationKind>> = {
+  permission: 'session_permission',
+  gate: 'gate',
+  workflow_ask: 'workflow_ask',
+  dispatch_failed: 'waiting',
+  dispatch_waiting: 'waiting'
+};
+
+const NEEDS_YOU_NOTIFICATION_TITLES: Readonly<Record<string, string>> = {
+  permission: 'Agent Office：主会话等待审批',
+  gate: 'Agent Office：新的 Gate 待处理',
+  workflow_ask: 'Agent Office：工作流等待回答',
+  dispatch_failed: 'Agent Office：Worker 失败',
+  dispatch_waiting: 'Agent Office：Worker 正在等待处理'
+};
+
+export function collectNeedsYouNotificationCandidates(
+  items: readonly NeedsYouItem[] | null | undefined,
+  seenKeys: Iterable<string> | null | undefined = [],
+  options: NotificationCollectionOptions = {}
+): NotificationCandidate[] {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set<string>();
+  if (seenKeys) {
+    for (const raw of seenKeys) {
+      if (typeof raw !== 'string') continue;
+      const key = raw.trim();
+      if (key) seen.add(key);
+    }
+  }
+  const candidates: NotificationCandidate[] = [];
+  for (const item of items) {
+    if (!isRecord(item)) continue;
+    const id = trimmedText(item.id);
+    const kind = trimmedText(item.kind);
+    if (!id || !kind) continue;
+    const key = `needs-you:${id}`;
+    if (seen.has(key) || seen.has(id)) continue;
+    const notificationKind = NEEDS_YOU_NOTIFICATION_KINDS[kind];
+    if (!notificationKind) continue;
+    const candidate: NotificationCandidate = {
+      key,
+      kind: notificationKind,
+      title: NEEDS_YOU_NOTIFICATION_TITLES[kind] || 'Agent Office：新的待处理事项',
+      body: NOTIFICATION_BODY
+    };
+    if (kind === 'permission' && isRecord(item.deepLink)) {
+      const sessionId = trimmedText(item.deepLink.sessionId);
+      if (sessionId) candidate.sessionId = sessionId;
+    }
+    candidates.push(candidate);
   }
   return limitNotificationCandidates(candidates, options.maxCandidates);
 }
@@ -551,11 +732,17 @@ export function dispatchLocalNotifications(
   candidates: NotificationCandidate[],
   options: NotificationDispatchOptions
 ): NotificationDispatchResult {
-  const policy = canDeliverLocalNotification({
-    enabled: options.enabled,
-    permission: options.permission,
-    visibilityState: options.visibilityState
-  });
+  const policy = options.background
+    ? canSendBackgroundNotification({
+        ...options.background,
+        enabled: options.enabled,
+        permission: options.permission
+      })
+    : canDeliverLocalNotification({
+        enabled: options.enabled,
+        permission: options.permission,
+        visibilityState: options.visibilityState
+      });
   const seen = new Set(
     Array.from(options.seenKeys)
       .map((key) => key.trim())

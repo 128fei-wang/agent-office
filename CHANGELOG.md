@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.95.0] - 2026-12-22
+
+### 统一 Needs You 收件箱 + 通知规则（v1.95）
+
+- **统一 Needs You 后端**：新增 `needs_you.py`（`NeedsYouCollector.collect()` 只读聚合四源：① 主会话待审批权限 → `permission`；② orchestration 未解决 Gate → `gate`；③ 失败 Worker `dispatch_failed` / 等待人工的 Worker `dispatch_waiting`（沿用 `attention.ts` 规则成为后端单一真相：已关联 open Gate 的等待 Worker 不重复；同一 task 重试链只保留最新 failed dispatch）；④ 工作流 pending ask → `workflow_ask`）。统一 item `{id, kind, source, workspaceId, title, detail, createdAt, actions, risk, options, deepLink}`，按 `createdAt` 倒序，`counts:{total, byKind}`；单来源异常/依赖缺失自动跳过，不落盘、不存已读。`agent_chat.pending_permission_items()` 读取 owner `/status` 的 `pendingPermissions`，owner 不可用回退事件扫描（`permission_request` 无对应 `permission_resolved`）。`extension_runtime.py` 挂 `GET /extensions/needs-you`（浏览器会话鉴权 + 脱敏；`bridge.py` 0 行变化，仍 21564 ≤ 21564）。
+- **收件箱统一来源前端**：新增 `web/src/components/needsyou/needsYouCenterUtils.ts`（`normalizeNeedsYouItem`/`normalizeNeedsYouResponse`、`kindLabel`/`kindBadge`/`kindTone`、`groupNeedsYouItems`（permission → gate → dispatch_waiting → dispatch_failed → workflow_ask）、`riskLabel`、`deepLinkLabel`/`actionLabel`、`isSeen`/`unseenCount`）；`NeedsYouInbox.tsx` 新增可选 props `items, loading, error, seenIds, muted, onRefresh, onMarkAllRead, onToggleMute, onJump`，统一模式下按来源分区渲染（徽标/风险/选项 chips/未读圆点/时间/主按钮跳转）、工具条（刷新/全部已读/静音开关）与加载/错误重试/空态；`items === undefined` 时保持旧 transcript/workflowAsks 渲染与交互兼容。
+- **计数、深链与通知**：`App.tsx` 接入 `api.getNeedsYou()`（挂载即拉取 + 每 10s 轮询、不重叠；打开收件箱立即刷新），失败时回落旧 `collectAttention(transcript)` 计数；顶栏「需要你处理（N 项）」= 统一 `counts.total`；`handleNeedsYouJump` 按 `deepLink.view` 跳主会话（写 `agent-office.main-session.selected` + `?session=` 重挂载选中）/工作树看板/工作流面板；`agent-office.needs-you-seen.v1`（已读 id，≤300）与 `agent-office.needs-you-mute.v1` 持久化；`utils/notifications.ts` 新增统一候选构建 `collectNeedsYouNotificationCandidates`（kind 映射 `session_permission`/`gate`/`workflow_ask`/`waiting`），通知仅在页面隐藏/失焦且未静音时发送；`api/client.ts`/`types.ts` 新增 `getNeedsYou()` 与 `NeedsYou*` 类型。
+- **狗粮修复（P1）**：`local_agents._path_dirs()` 追加 `~/.local/node-*/bin`，修复 `orca.yaml` `setup` 钩子（`pnpm --dir web install --frozen-lockfile`）在最小 PATH 启动时 `pnpm: command not found` 导致派工失败的问题。
+- **测试**：后端新增 `tests/test_needs_you.py`（7 项：四源聚合/去重/容错/`pending_permission_items` 回退/真实 bridge 路由 401/200/405）；前端新增 `needsYouCenterUtils.test.ts`、`NeedsYouInbox.test.tsx` 扩展（needsyou 3 文件 49 项）、`notifications.test.ts` 扩展，`pnpm --dir web test --run` 全量 114 文件 / 1244 项通过；真实 bridge 浏览器 E2E `web/tests/e2e/real-bridge-needs-you.mjs`（主会话审批 + 工作流 ask + 失败 Worker 同时存在 → 顶栏「需要你处理（3 项）」→ 统一收件箱 3 类分区/徽标/未读/全部已读与静音 localStorage → 深链跳转三处并处理 → 10s 轮询归 0 → 390px 无溢出、零控制台错误），已登记 `scripts/check-web.sh`。
+- **开发作业**：T95-1 / T95-2（Wave 1 并行）与 T95-3（Wave 2 接线 + E2E）均由工作台 Worker 完成并 `accept` 合入 `feature/v1.95-unified-needs-you`（`mergedToBase=true`：`93e46b4` / `9c831ed` / `4fe3002`）；证据见 `docs/evidence/workbench/v1.95.0/`。
+- **验证（1.95.0）**：在合并提交 `4fe3002` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **981 项 OK（651.9s；较 v1.94 新增 8 项）**；`bash scripts/check-web.sh` 全绿（typecheck、**114 个测试文件 / 1244 项 Vitest**、lint、format:check、build、mock E2E + **16 套真实 bridge E2E**，含新增 `real-bridge-needs-you.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+
 ## [1.94.0] - 2026-12-22
 
 ### 工作树总览 + 同题多 Agent 竞速（v1.94）

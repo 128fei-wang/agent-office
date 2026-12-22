@@ -1,21 +1,37 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentEvent, AgentSessionSummary, Transcript, WorkflowAsk } from '../api/types';
+import type {
+  AgentEvent,
+  AgentSessionSummary,
+  NeedsYouItem,
+  Transcript,
+  WorkflowAsk
+} from '../api/types';
 import {
   canDeliverLocalNotification,
+  canSendBackgroundNotification,
   collectAllLocalNotificationCandidates,
   collectLocalNotificationCandidates,
   collectMainSessionNotificationCandidates,
+  collectNeedsYouNotificationCandidates,
   collectWorkflowAskNotificationCandidates,
   dispatchLocalNotifications,
   getNotificationPermission,
+  isWindowBackgrounded,
   limitNotificationCandidates,
+  loadNeedsYouMuted,
+  loadNeedsYouSeenIds,
   loadNotificationEnabled,
   loadSeenNotificationKeys,
   MAX_LOCAL_NOTIFICATION_CANDIDATES,
+  MAX_NEEDS_YOU_SEEN_IDS,
   LOCAL_NOTIFICATION_PREFERENCE_KEY,
   LOCAL_NOTIFICATION_SEEN_KEY,
+  NEEDS_YOU_MUTE_KEY,
+  NEEDS_YOU_SEEN_KEY,
   requestNotificationPermission,
   sanitizeNotificationText,
+  saveNeedsYouMuted,
+  saveNeedsYouSeenIds,
   saveNotificationEnabled,
   saveSeenNotificationKeys,
   type NotificationConstructorLike,
@@ -588,5 +604,233 @@ describe('local notification quality boundaries', () => {
     });
     expect(second.delivered).toEqual(['workflow-ask:ask-1']);
     expect(second.seenKeys).toEqual(['session-permission:session-1:perm-1', 'workflow-ask:ask-1']);
+  });
+});
+
+function makeNeedsYouItem(overrides: Partial<NeedsYouItem> = {}): NeedsYouItem {
+  return {
+    id: 'permission:session-1:req-1',
+    kind: 'permission',
+    source: 'main_session',
+    title: '主会话需要确认：Bash',
+    detail: '敏感命令 token=needs-you-secret',
+    actions: [{ id: 'open', label: '去处理' }],
+    risk: 'medium',
+    deepLink: { view: 'main', sessionId: 'session-1', requestId: 'req-1' },
+    ...overrides
+  };
+}
+
+describe('unified Needs You notification candidates', () => {
+  it('maps every Needs You kind to a stable candidate key, notification kind, and no detail leak', () => {
+    const items: NeedsYouItem[] = [
+      makeNeedsYouItem(),
+      makeNeedsYouItem({
+        id: 'gate:gate-1',
+        kind: 'gate',
+        source: 'orchestration',
+        title: 'Worker 提问：实现接口',
+        deepLink: { view: 'worktrees', gateId: 'gate-1' }
+      }),
+      makeNeedsYouItem({
+        id: 'dispatch_failed:disp-1',
+        kind: 'dispatch_failed',
+        source: 'orchestration',
+        title: 'Worker 失败：实现接口',
+        deepLink: { view: 'worktrees', dispatchId: 'disp-1' }
+      }),
+      makeNeedsYouItem({
+        id: 'dispatch_waiting:disp-2',
+        kind: 'dispatch_waiting',
+        source: 'orchestration',
+        title: 'Worker 等待：实现接口',
+        deepLink: { view: 'worktrees', dispatchId: 'disp-2' }
+      }),
+      makeNeedsYouItem({
+        id: 'workflow_ask:ask-1',
+        kind: 'workflow_ask',
+        source: 'workflows',
+        title: '工作流需要回答：发布检查',
+        deepLink: { view: 'workflows', stepId: 'approve' }
+      })
+    ];
+
+    const candidates = collectNeedsYouNotificationCandidates(items);
+    expect(candidates.map((item) => item.key)).toEqual([
+      'needs-you:permission:session-1:req-1',
+      'needs-you:gate:gate-1',
+      'needs-you:dispatch_failed:disp-1',
+      'needs-you:dispatch_waiting:disp-2',
+      'needs-you:workflow_ask:ask-1'
+    ]);
+    expect(candidates.map((item) => item.kind)).toEqual([
+      'session_permission',
+      'gate',
+      'waiting',
+      'waiting',
+      'workflow_ask'
+    ]);
+    expect(candidates[0].sessionId).toBe('session-1');
+    expect(candidates[1].sessionId).toBeUndefined();
+    expect(JSON.stringify(candidates)).not.toContain('needs-you-secret');
+    expect(
+      candidates.every((item) => item.body === '有新的待处理事项，请打开 Agent Office 处理。')
+    ).toBe(true);
+  });
+
+  it('skips seen candidate keys and raw item ids, deduplicates, and enforces limits', () => {
+    const items = [
+      makeNeedsYouItem({ id: 'item-1', kind: 'gate' }),
+      makeNeedsYouItem({ id: 'item-2', kind: 'gate' }),
+      makeNeedsYouItem({ id: 'item-3', kind: 'gate' }),
+      makeNeedsYouItem({ id: 'item-4', kind: 'gate' })
+    ];
+
+    expect(
+      collectNeedsYouNotificationCandidates(items, ['needs-you:item-1', 'item-3']).map(
+        (item) => item.key
+      )
+    ).toEqual(['needs-you:item-2', 'needs-you:item-4']);
+    expect(
+      collectNeedsYouNotificationCandidates([...items, items[1]], null, { maxCandidates: 2 }).map(
+        (item) => item.key
+      )
+    ).toEqual(['needs-you:item-1', 'needs-you:item-2']);
+    expect(collectNeedsYouNotificationCandidates(null)).toEqual([]);
+    expect(collectNeedsYouNotificationCandidates(items, [], { maxCandidates: 0 })).toEqual([]);
+    expect(
+      collectNeedsYouNotificationCandidates([
+        makeNeedsYouItem({ id: '', kind: 'gate' }),
+        makeNeedsYouItem({ id: 'unknown-kind', kind: 'other' as NeedsYouItem['kind'] })
+      ])
+    ).toEqual([]);
+  });
+});
+
+describe('notification focus and mute boundary', () => {
+  it('detects background state and requires hidden or unfocused without mute', () => {
+    expect(isWindowBackgrounded({ hidden: true })).toBe(true);
+    expect(isWindowBackgrounded({ visibilityState: 'hidden' })).toBe(true);
+    expect(isWindowBackgrounded({ hasFocus: false })).toBe(true);
+    expect(
+      isWindowBackgrounded({ hidden: false, visibilityState: 'visible', hasFocus: true })
+    ).toBe(false);
+
+    expect(
+      canSendBackgroundNotification({ enabled: true, permission: 'granted', hasFocus: true })
+    ).toEqual({ allowed: false, reason: 'focused' });
+    expect(
+      canSendBackgroundNotification({
+        enabled: true,
+        permission: 'granted',
+        hasFocus: true,
+        muted: true
+      })
+    ).toEqual({ allowed: false, reason: 'muted' });
+    expect(
+      canSendBackgroundNotification({ enabled: false, permission: 'granted', hidden: true })
+    ).toEqual({ allowed: false, reason: 'disabled' });
+    expect(
+      canSendBackgroundNotification({ enabled: true, permission: 'denied', hidden: true })
+    ).toEqual({ allowed: false, reason: 'denied' });
+    expect(
+      canSendBackgroundNotification({ enabled: true, permission: 'granted', hidden: true })
+    ).toEqual({ allowed: true, reason: '' });
+    expect(
+      canSendBackgroundNotification({ enabled: true, permission: 'granted', hasFocus: false })
+    ).toEqual({ allowed: true, reason: '' });
+    expect(
+      canSendBackgroundNotification({
+        enabled: true,
+        permission: 'granted',
+        hidden: true,
+        muted: true
+      })
+    ).toEqual({ allowed: false, reason: 'muted' });
+  });
+
+  it('delivers background notifications only when hidden/unfocused and unmuted, skipping seen keys', () => {
+    const candidates = collectNeedsYouNotificationCandidates([
+      makeNeedsYouItem({ id: 'perm-1', kind: 'permission' }),
+      makeNeedsYouItem({ id: 'ask-1', kind: 'workflow_ask' })
+    ]);
+
+    const focused = dispatchLocalNotifications(candidates, {
+      enabled: true,
+      permission: 'granted',
+      visibilityState: 'visible',
+      background: { hidden: false, hasFocus: true, muted: false },
+      seenKeys: [],
+      notificationApi: FakeNotification
+    });
+    expect(focused.allowed).toBe(false);
+    expect(focused.reason).toBe('focused');
+    expect(FakeNotification.instances).toHaveLength(0);
+
+    const muted = dispatchLocalNotifications(candidates, {
+      enabled: true,
+      permission: 'granted',
+      visibilityState: 'hidden',
+      background: { hidden: true, hasFocus: false, muted: true },
+      seenKeys: [],
+      notificationApi: FakeNotification
+    });
+    expect(muted.allowed).toBe(false);
+    expect(muted.reason).toBe('muted');
+    expect(FakeNotification.instances).toHaveLength(0);
+
+    const unfocused = dispatchLocalNotifications(candidates, {
+      enabled: true,
+      permission: 'granted',
+      visibilityState: 'visible',
+      background: { hidden: false, hasFocus: false, muted: false },
+      seenKeys: [],
+      notificationApi: FakeNotification
+    });
+    expect(unfocused.allowed).toBe(true);
+    expect(unfocused.delivered).toEqual(['needs-you:perm-1', 'needs-you:ask-1']);
+
+    const seenAgain = dispatchLocalNotifications(candidates, {
+      enabled: true,
+      permission: 'granted',
+      visibilityState: 'hidden',
+      background: { hidden: true, hasFocus: false, muted: false },
+      seenKeys: unfocused.seenKeys,
+      notificationApi: FakeNotification
+    });
+    expect(seenAgain.delivered).toEqual([]);
+    expect(seenAgain.skipped).toEqual(['needs-you:perm-1', 'needs-you:ask-1']);
+  });
+
+  it('persists Needs You seen ids (deduped, capped) and mute preference safely', () => {
+    expect(loadNeedsYouSeenIds()).toEqual([]);
+    const many = Array.from({ length: MAX_NEEDS_YOU_SEEN_IDS + 12 }, (_, index) => `item-${index}`);
+    expect(saveNeedsYouSeenIds([...many, 'item-1', '  '])).toBe(true);
+    const loaded = loadNeedsYouSeenIds();
+    expect(loaded).toHaveLength(MAX_NEEDS_YOU_SEEN_IDS);
+    expect(loaded[0]).toBe('item-12');
+    expect(loaded[loaded.length - 1]).toBe(`item-${MAX_NEEDS_YOU_SEEN_IDS + 11}`);
+    expect(window.localStorage.getItem(NEEDS_YOU_SEEN_KEY)).not.toBeNull();
+
+    window.localStorage.setItem(NEEDS_YOU_SEEN_KEY, '{broken');
+    expect(loadNeedsYouSeenIds()).toEqual([]);
+    window.localStorage.setItem(NEEDS_YOU_SEEN_KEY, JSON.stringify({ not: 'array' }));
+    expect(loadNeedsYouSeenIds()).toEqual([]);
+
+    expect(loadNeedsYouMuted()).toBe(false);
+    expect(saveNeedsYouMuted(true)).toBe(true);
+    expect(window.localStorage.getItem(NEEDS_YOU_MUTE_KEY)).toBe('1');
+    expect(loadNeedsYouMuted()).toBe(true);
+    expect(saveNeedsYouMuted(false)).toBe(true);
+    expect(loadNeedsYouMuted()).toBe(false);
+    expect(window.localStorage.getItem(NEEDS_YOU_MUTE_KEY)).toBeNull();
+    expect(
+      saveNeedsYouMuted(true, {
+        getItem: () => null,
+        setItem: () => {
+          throw new Error('quota');
+        }
+      })
+    ).toBe(false);
   });
 });

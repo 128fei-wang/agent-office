@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Unit tests for local agent detection and the native folder picker."""
 from types import SimpleNamespace
+import os
+import tempfile
 import unittest
+from pathlib import Path
 
 import local_agents
 
@@ -9,6 +12,23 @@ import local_agents
 class LocalAgentsTest(unittest.TestCase):
     def tearDown(self):
         local_agents._CACHE.update({"at": 0.0, "agents": []})
+
+    def test_path_env_includes_local_node_distribution_bins(self):
+        original_home = os.environ.get("HOME")
+        original_path = os.environ.get("PATH", "")
+        tmp = tempfile.TemporaryDirectory(prefix="ao-path-env-")
+        try:
+            home = Path(tmp.name)
+            node_bin = home / ".local" / "node-v24.0.0-darwin-arm64" / "bin"
+            node_bin.mkdir(parents=True)
+            os.environ["HOME"] = str(home)
+            os.environ["PATH"] = "/usr/bin:/bin"
+            self.assertIn(str(node_bin), local_agents.path_env().split(os.pathsep))
+        finally:
+            if original_home is not None:
+                os.environ["HOME"] = original_home
+            os.environ["PATH"] = original_path
+            tmp.cleanup()
 
     def test_detect_returns_runnable_agents_with_commands(self):
         original_search = local_agents._search_path

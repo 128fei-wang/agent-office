@@ -2485,3 +2485,44 @@ export interface WorkbenchRaceResponse {
   items: WorkbenchRaceItem[];
   count: number;
 }
+
+export type NeedsYouKind =
+  'permission' | 'gate' | 'dispatch_failed' | 'dispatch_waiting' | 'workflow_ask';
+
+export type NeedsYouSource = 'main_session' | 'orchestration' | 'workflows';
+
+export interface NeedsYouAction {
+  id: string;
+  label: string;
+}
+
+export interface NeedsYouDeepLink {
+  view: 'main' | 'worktrees' | 'workflows';
+  [key: string]: string | undefined;
+}
+
+export interface NeedsYouItem {
+  id: string;
+  kind: NeedsYouKind;
+  source: NeedsYouSource;
+  workspaceId?: string;
+  title: string;
+  detail?: string;
+  createdAt?: string;
+  actions?: NeedsYouAction[];
+  risk?: string;
+  options?: string[];
+  deepLink?: NeedsYouDeepLink;
+}
+
+export interface NeedsYouCounts {
+  total: number;
+  byKind: Partial<Record<NeedsYouKind, number>>;
+}
+
+export interface NeedsYouResponse {
+  ok?: boolean;
+  items: NeedsYouItem[];
+  counts: NeedsYouCounts;
+  generatedAt?: string;
+}

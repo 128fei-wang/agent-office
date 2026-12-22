@@ -54,6 +54,7 @@ import type {
   MultiRepoProjectResponse,
   MultiRepoProjectsResponse,
   MultiRepoPrRollupResponse,
+  NeedsYouResponse,
   ProviderInfo,
   PrWatchCheckResult,
   PrWatchCreateResponse,
@@ -1178,5 +1179,6 @@ export const api = {
       method: 'POST',
       body,
       timeoutMs: 60000
-    })
+    }),
+  getNeedsYou: () => request<NeedsYouResponse>('/extensions/needs-you', { timeoutMs: 15000 })
 };

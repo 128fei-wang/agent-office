@@ -765,6 +765,229 @@ def _list_sessions(workspace_id: str = "", include_archived: bool = False,
     return sessions
 
 
+_PENDING_PERMISSION_INPUT_LIMIT = 300
+_ORIGINAL_LIST_SESSIONS = _list_sessions
+
+
+def _pending_session_records() -> List[Dict[str, Any]]:
+    """Read-only session listing that never refreshes or rewrites session.json."""
+    lister = globals().get("_list_sessions")
+    if (callable(lister) and lister is not _ORIGINAL_LIST_SESSIONS):
+        try:
+            rows = lister(include_archived=False)
+        except TypeError:
+            rows = lister()
+        if not isinstance(rows, list):
+            return []
+        return [
+            row for row in rows
+            if isinstance(row, dict)
+            and not str(row.get("archivedAt") or "")
+        ]
+    root = _sessions_root()
+    if not root.is_dir():
+        return []
+    try:
+        children = list(root.iterdir())
+    except OSError:
+        return []
+    records: List[Dict[str, Any]] = []
+    for child in children:
+        if not child.is_dir() or not SESSION_ID_RE.match(child.name):
+            continue
+        record = _read_json(child / "session.json")
+        if not record or record.get("id") != child.name:
+            continue
+        if str(record.get("archivedAt") or ""):
+            continue
+        records.append(record)
+    records.sort(key=lambda row: str(row.get("updatedAt") or ""), reverse=True)
+    return records
+
+
+def _pending_events_from_disk(session_dir: Path) -> List[Dict[str, Any]]:
+    events = _events_from_disk(session_dir)
+    if events:
+        return events
+    path = session_dir / "events.jsonl"
+    if not path.is_file():
+        return []
+    rows: List[Dict[str, Any]] = []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(row, dict):
+                    rows.append(row)
+    except OSError:
+        return []
+    rows.sort(key=lambda row: int(row.get("seq") or 0))
+    return rows
+
+
+def _open_permission_events(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    last_request: Dict[str, Tuple[int, Dict[str, Any]]] = {}
+    last_resolved: Dict[str, int] = {}
+    order = 0
+    for row in events:
+        if not isinstance(row, dict):
+            continue
+        order += 1
+        kind = str(row.get("type") or "")
+        try:
+            seq_value = int(row.get("seq"))
+        except (TypeError, ValueError):
+            seq_value = order
+        request_id = str(row.get("requestId") or row.get("request_id") or "")
+        if not request_id:
+            continue
+        if kind == "permission_request":
+            last_request[request_id] = (seq_value, row)
+        elif kind == "permission_resolved":
+            if seq_value > last_resolved.get(request_id, -1):
+                last_resolved[request_id] = seq_value
+    rows = [
+        row for request_id, (seq_value, row) in last_request.items()
+        if seq_value > last_resolved.get(request_id, -1)
+    ]
+    rows.sort(key=lambda row: int(row.get("seq") or 0))
+    return rows
+
+
+def _pending_permission_input_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        text = value
+    else:
+        try:
+            text = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        except Exception:
+            text = str(value)
+    return str(text).strip()[: _PENDING_PERMISSION_INPUT_LIMIT]
+
+
+def _pending_permission_item(
+    raw: Dict[str, Any],
+    session_id: str,
+    session_title: str,
+    workspace_id: str,
+    created_at: Any,
+) -> Optional[Dict[str, Any]]:
+    request_id = str(
+        raw.get("requestId") or raw.get("request_id") or "").strip()
+    if not request_id:
+        return None
+    tool_name = str(
+        raw.get("toolName") or raw.get("tool_name") or "").strip() or "工具"
+    scopes_raw = raw.get("allowedScopes")
+    if not isinstance(scopes_raw, (list, tuple)):
+        scopes_raw = raw.get("allowed_scopes")
+    allowed_scopes = (
+        [str(item) for item in scopes_raw if item is not None]
+        if isinstance(scopes_raw, (list, tuple)) else []
+    )
+    return {
+        "sessionId": session_id,
+        "sessionTitle": session_title,
+        "workspaceId": workspace_id,
+        "requestId": request_id,
+        "toolName": tool_name,
+        "description": str(raw.get("description") or ""),
+        "risk": str(raw.get("risk") or "medium"),
+        "allowedScopes": allowed_scopes,
+        "resourceLabel": str(raw.get("resourceLabel") or ""),
+        "input": _pending_permission_input_text(raw.get("input")),
+        "createdAt": str(created_at or ""),
+    }
+
+
+def _pending_permissions_for_session(
+    record: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    session_id = str(record.get("id") or "")
+    if not session_id or not SESSION_ID_RE.match(session_id):
+        return []
+    session_dir = _sessions_root() / session_id
+    status = str(record.get("status") or "").strip().lower()
+    owner_alive = bool(record.get("ownerAlive"))
+    if status != "waiting_permission" and not owner_alive:
+        return []
+    session_title = str(record.get("title") or "")
+    workspace_id = str(record.get("workspaceId") or "")
+
+    if status == "waiting_permission" or owner_alive:
+        summary = None
+        try:
+            summary = _owner_request(
+                session_dir, "GET", "/status", timeout=1.0)
+        except Exception:
+            summary = None
+        if (isinstance(summary, dict)
+                and isinstance(summary.get("pendingPermissions"), list)):
+            event_times: Dict[str, str] = {}
+            for event in _pending_events_from_disk(session_dir):
+                if event.get("type") != "permission_request":
+                    continue
+                request_id = str(
+                    event.get("requestId") or event.get("request_id") or "")
+                if request_id and event.get("ts"):
+                    event_times[request_id] = str(event.get("ts"))
+            items: List[Dict[str, Any]] = []
+            for raw in summary.get("pendingPermissions") or []:
+                if not isinstance(raw, dict):
+                    continue
+                item = _pending_permission_item(
+                    raw, session_id, session_title, workspace_id,
+                    event_times.get(
+                        str(raw.get("requestId")
+                            or raw.get("request_id") or ""))
+                    or record.get("updatedAt")
+                    or summary.get("updatedAt")
+                    or "")
+                if item is not None:
+                    items.append(item)
+            return items
+
+    rows = _pending_events_from_disk(session_dir)
+    if not rows:
+        try:
+            rows = _session_events_all(session_id)
+        except Exception:
+            rows = []
+    items = []
+    for event in _open_permission_events(rows):
+        item = _pending_permission_item(
+            event, session_id, session_title, workspace_id,
+            event.get("ts") or record.get("updatedAt") or "")
+        if item is not None:
+            items.append(item)
+    return items
+
+
+def pending_permission_items() -> List[Dict[str, Any]]:
+    """Read-only: list pending main-session permissions across sessions."""
+    items: List[Dict[str, Any]] = []
+    try:
+        records = _pending_session_records()
+    except Exception:
+        return []
+    for record in records:
+        try:
+            items.extend(_pending_permissions_for_session(record))
+        except Exception:
+            continue
+    items.sort(
+        key=lambda row: str(row.get("createdAt") or ""), reverse=True)
+    return items
+
+
 def _rename_session(session_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     title = str((body or {}).get("title") or "").strip()
     if not title:

@@ -1,0 +1,163 @@
+{
+  "version": "1.94.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "T94-0/1/2/3 由工作台 Worker 完成并合入；T94-4 由 Worker 完成改动但因 2400s 超时由主线程复测收口（ec1c41d），后续重试记录见 t94_4_attempts（含 worktree setup hook pnpm 不在 PATH 的失败）。",
+  "workers": [
+    {
+      "title": "T94-0 · 狗粮修复：orca.yaml setup 自动继承 + 只读任务允许空 diff",
+      "dispatchId": "disp-8bf27a32614c",
+      "runId": "run-db1287c43c0e",
+      "taskId": "otask-05ee91dc11c6",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "codeRunId": "cr-2fae9a3b9d",
+      "baseBranch": "feature/v1.94-worktree-board",
+      "diffStat": "6 files changed, +736 -11",
+      "changedFiles": [
+        "bridge.py",
+        "code_workspace.py",
+        "orchestration.py",
+        "runner.py",
+        "session_workers.py",
+        "tests/test_dogfood_fixes.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-21T07:01:15Z",
+      "endedAt": "2026-12-21T07:17:17Z"
+    },
+    {
+      "title": "T94-1 · 工作树聚合与同题竞速后端",
+      "dispatchId": "disp-2a95a95c3d2c",
+      "runId": "run-1e142afb7693",
+      "taskId": "otask-7a8d21f2fbb5",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "codeRunId": "cr-eceec5ca90",
+      "baseBranch": "feature/v1.94-worktree-board",
+      "diffStat": "2 files changed, +2671 -0",
+      "changedFiles": [
+        "tests/test_worktree_board.py",
+        "worktree_board.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-21T07:01:19Z",
+      "endedAt": "2026-12-21T07:10:52Z"
+    },
+    {
+      "title": "T94-2 · 工作树看板前端（WorktreeBoard / WorktreeCard / worktreeUtils / worktrees.css）",
+      "dispatchId": "disp-ec0d5d114e2b",
+      "runId": "run-4f63477c2461",
+      "taskId": "otask-a12ef2fe8f80",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "codeRunId": "cr-ef69249437",
+      "baseBranch": "feature/v1.94-worktree-board",
+      "diffStat": "7 files changed, +2286 -0",
+      "changedFiles": [
+        "web/src/components/worktrees/WorktreeBoard.test.tsx",
+        "web/src/components/worktrees/WorktreeBoard.tsx",
+        "web/src/components/worktrees/WorktreeCard.test.tsx",
+        "web/src/components/worktrees/WorktreeCard.tsx",
+        "web/src/components/worktrees/worktreeUtils.test.ts",
+        "web/src/components/worktrees/worktreeUtils.ts",
+        "web/src/components/worktrees/worktrees.css"
+      ],
+      "error": "",
+      "createdAt": "2026-12-21T07:01:25Z",
+      "endedAt": "2026-12-21T07:18:29Z"
+    },
+    {
+      "title": "T94-3 · 同题竞速启动器前端（RaceLauncher / raceUtils）",
+      "dispatchId": "disp-9c64423a34ae",
+      "runId": "run-c49f0e960c02",
+      "taskId": "otask-5fba9b0ba273",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "codeRunId": "cr-16e771f83d",
+      "baseBranch": "feature/v1.94-worktree-board",
+      "diffStat": "4 files changed, +1664 -0",
+      "changedFiles": [
+        "web/src/components/worktrees/RaceLauncher.test.tsx",
+        "web/src/components/worktrees/RaceLauncher.tsx",
+        "web/src/components/worktrees/raceUtils.test.ts",
+        "web/src/components/worktrees/raceUtils.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-21T07:27:17Z",
+      "endedAt": "2026-12-21T07:39:13Z"
+    },
+    {
+      "title": "T94-4 · v1.94 接线 + 真实 bridge E2E（Wave 2，依赖 T94-0/1/2/3 已合入）",
+      "dispatchId": "disp-de8349ae51cd",
+      "runId": "run-d3812aea9f57",
+      "taskId": "otask-19e880757efe",
+      "status": "failed",
+      "taskStatus": "failed",
+      "agentName": "Claude Code",
+      "codeRunId": "cr-2e6fffbaa7",
+      "baseBranch": "feature/v1.94-worktree-board",
+      "diffStat": "",
+      "changedFiles": [],
+      "error": "worktree setup hook failed (exit 127): /bin/sh: pnpm: command not found",
+      "createdAt": "2026-12-21T07:45:06Z",
+      "endedAt": "2026-12-22T02:42:14Z"
+    }
+  ],
+  "t94_4_attempts": [
+    {
+      "dispatchId": "disp-d98d98da11fd",
+      "status": "failed",
+      "taskId": "otask-19e880757efe",
+      "codeRunId": "cr-23b1527e36",
+      "branch": "ao/cr-23b1527e36",
+      "error": "timeout",
+      "createdAt": null,
+      "endedAt": "2026-12-21T08:26:01Z"
+    },
+    {
+      "dispatchId": "disp-f30b63533c8f",
+      "status": "failed",
+      "taskId": "otask-19e880757efe",
+      "codeRunId": "cr-8493481582",
+      "branch": "ao/cr-8493481582",
+      "error": "empty_run",
+      "createdAt": null,
+      "endedAt": "2026-12-22T02:07:00Z"
+    },
+    {
+      "dispatchId": "disp-63ed05f960db",
+      "status": "failed",
+      "taskId": "otask-19e880757efe",
+      "codeRunId": "cr-843eba8536",
+      "branch": "ao/cr-843eba8536",
+      "error": "empty_run",
+      "createdAt": null,
+      "endedAt": "2026-12-22T02:37:00Z"
+    },
+    {
+      "dispatchId": "disp-b2824017e01c",
+      "status": "failed",
+      "taskId": "otask-19e880757efe",
+      "codeRunId": "cr-2e6fffbaa7",
+      "branch": "ao/cr-2e6fffbaa7",
+      "error": "worktree setup hook failed (exit 127): /bin/sh: pnpm: command not found",
+      "createdAt": null,
+      "endedAt": "2026-12-22T02:42:13Z"
+    },
+    {
+      "dispatchId": "disp-de8349ae51cd",
+      "status": "failed",
+      "taskId": "otask-19e880757efe",
+      "codeRunId": "cr-2e6fffbaa7",
+      "branch": "ao/cr-2e6fffbaa7",
+      "error": "worktree setup hook failed (exit 127): /bin/sh: pnpm: command not found",
+      "createdAt": null,
+      "endedAt": "2026-12-22T02:42:14Z"
+    }
+  ]
+}

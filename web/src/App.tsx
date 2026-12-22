@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api/client';
 import type { Transcript, WorkbenchWorktreeCard, WorkflowAsk } from './api/types';
 import type { CommandAction } from './components/commandpalette/CommandPalette';
@@ -18,6 +18,11 @@ import { WorkspaceNav, type WorkspaceView } from './components/shell/WorkspaceNa
 import { NextActionCenter } from './components/shell/NextActionCenter';
 import { GlobalFeedback } from './components/shell/GlobalFeedback';
 import { collectAttention, countAttention } from './components/needsyou/attention';
+import {
+  normalizeNeedsYouResponse,
+  type NeedsYouItem,
+  type NeedsYouResponse
+} from './components/needsyou/needsYouCenterUtils';
 import { QueuePanel } from './components/queue/QueuePanel';
 import { SessionStream } from './components/stream/SessionStream';
 import { WorkspaceHeader } from './components/shell/WorkspaceHeader';
@@ -29,17 +34,38 @@ import { RunUpdateStream, type RunStreamStatus } from './utils/eventStream';
 import { errorMessage } from './utils/format';
 import {
   collectAllLocalNotificationCandidates,
+  collectNeedsYouNotificationCandidates,
   dispatchLocalNotifications,
   getBrowserNotificationApi,
   getNotificationPermission,
+  loadNeedsYouMuted,
+  loadNeedsYouSeenIds,
   loadNotificationEnabled,
   loadSeenNotificationKeys,
+  MAX_NEEDS_YOU_SEEN_IDS,
   requestNotificationPermission,
+  saveNeedsYouMuted,
+  saveNeedsYouSeenIds,
   saveNotificationEnabled,
   saveSeenNotificationKeys,
   type LocalNotificationPermission
 } from './utils/notifications';
 import { hasOpenPollingModal, isRunPollingActive, PollScheduler } from './utils/polling';
+
+const NEEDS_YOU_POLL_INTERVAL_MS = 10_000;
+
+function mergeNeedsYouSeenIds(current: readonly string[], incoming: readonly string[]): string[] {
+  const seen = new Set<string>();
+  for (const raw of current) {
+    const id = typeof raw === 'string' ? raw.trim() : '';
+    if (id) seen.add(id);
+  }
+  for (const raw of incoming) {
+    const id = typeof raw === 'string' ? raw.trim() : '';
+    if (id) seen.add(id);
+  }
+  return Array.from(seen).slice(-MAX_NEEDS_YOU_SEEN_IDS);
+}
 
 const ACTIVE_REMOVE_COORDINATOR_STATUSES = new Set(['working', 'waking']);
 const ACTIVE_REMOVE_DISPATCH_STATUSES = new Set(['queued', 'starting', 'running', 'dispatched']);
@@ -235,6 +261,11 @@ export default function App() {
   const [mainSessionMode, setMainSessionMode] = useState(() => !legacyViewRequested());
   const [needsYouOpen, setNeedsYouOpen] = useState(false);
   const [needsYouMounted, setNeedsYouMounted] = useState(false);
+  const [needsYouData, setNeedsYouData] = useState<NeedsYouResponse | null>(null);
+  const [needsYouLoading, setNeedsYouLoading] = useState(false);
+  const [needsYouError, setNeedsYouError] = useState('');
+  const [needsYouSeenIds, setNeedsYouSeenIds] = useState<string[]>(() => loadNeedsYouSeenIds());
+  const [needsYouMuted, setNeedsYouMuted] = useState<boolean>(() => loadNeedsYouMuted());
   const [workflowAsks, setWorkflowAsks] = useState<WorkflowAsk[]>([]);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [removeRunOpen, setRemoveRunOpen] = useState(false);
@@ -271,10 +302,18 @@ export default function App() {
   const [notificationVisibility, setNotificationVisibility] = useState(() =>
     typeof document === 'undefined' ? 'hidden' : document.visibilityState
   );
+  const [windowFocused, setWindowFocused] = useState(() =>
+    typeof document === 'undefined' ? false : document.hasFocus()
+  );
   const notificationBusyRef = useRef(false);
   const seenNotificationKeysRef = useRef<Set<string>>(loadSeenNotificationKeys());
   const prefillNonceRef = useRef(0);
   const mainModeDecidedRef = useRef(legacyViewRequested());
+  const needsYouInFlightRef = useRef(false);
+  const needsYouPendingRefreshRef = useRef(false);
+  const needsYouLoadedRef = useRef(false);
+  const needsYouMountedRef = useRef(true);
+  const refreshNeedsYouRef = useRef<() => Promise<void>>(async () => undefined);
 
   const selectedRun = transcript?.run ?? runs.find((row) => row.id === selectedRunId) ?? null;
   const removeRunTarget =
@@ -292,7 +331,12 @@ export default function App() {
     [removeRunTargetId, transcript]
   );
   const attention = useMemo(() => collectAttention(transcript), [transcript]);
-  const needsYouCount = useMemo(() => countAttention(attention), [attention]);
+  const unifiedNeedsYou = useMemo(
+    () => (needsYouData && !needsYouError ? needsYouData : null),
+    [needsYouData, needsYouError]
+  );
+  const needsYouCount = unifiedNeedsYou ? unifiedNeedsYou.counts.total : countAttention(attention);
+  const notificationBackgrounded = notificationVisibility === 'hidden' || !windowFocused;
   const modalOpen =
     removeRunOpen ||
     healthOpen ||
@@ -328,21 +372,83 @@ export default function App() {
     void init();
   }, [init]);
 
+  refreshNeedsYouRef.current = async () => {
+    if (needsYouInFlightRef.current) {
+      needsYouPendingRefreshRef.current = true;
+      return;
+    }
+    needsYouInFlightRef.current = true;
+    if (!needsYouLoadedRef.current) setNeedsYouLoading(true);
+    try {
+      const response = await api.getNeedsYou();
+      if (!needsYouMountedRef.current) return;
+      const normalized = normalizeNeedsYouResponse(response);
+      needsYouLoadedRef.current = true;
+      setNeedsYouData(normalized);
+      setNeedsYouError('');
+    } catch (err) {
+      if (!needsYouMountedRef.current) return;
+      const detail = errorMessage(err).trim();
+      setNeedsYouError(detail || '加载需要你处理的事项失败');
+    } finally {
+      needsYouInFlightRef.current = false;
+      if (needsYouMountedRef.current) setNeedsYouLoading(false);
+      if (needsYouPendingRefreshRef.current) {
+        needsYouPendingRefreshRef.current = false;
+        void refreshNeedsYouRef.current();
+      }
+    }
+  };
+  const refreshNeedsYou = useCallback(() => refreshNeedsYouRef.current(), []);
+
+  useEffect(() => {
+    needsYouMountedRef.current = true;
+    return () => {
+      needsYouMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    // 经典工作台（?legacy=1）保留旧 transcript 收件箱与旧计数，避免破坏旧入口与旧 E2E；
+    // 默认工作台统一接入 /extensions/needs-you。
+    if (legacyViewRequested()) return;
+    void refreshNeedsYou();
+    const timer = window.setInterval(() => {
+      void refreshNeedsYou();
+    }, NEEDS_YOU_POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [refreshNeedsYou]);
+
   useEffect(() => {
     if (typeof document === 'undefined') return;
     function handleVisibilityChange() {
       setNotificationVisibility(document.visibilityState);
       setNotificationPermission(getNotificationPermission());
+      setWindowFocused(document.hasFocus());
+    }
+    function handleFocus() {
+      setWindowFocused(true);
+    }
+    function handleBlur() {
+      setWindowFocused(false);
     }
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('blur', handleBlur);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('blur', handleBlur);
+    };
   }, []);
 
   useEffect(() => {
     if (
       !notificationsEnabled ||
       notificationPermission !== 'granted' ||
-      notificationVisibility !== 'visible'
+      !notificationBackgrounded ||
+      needsYouMuted ||
+      unifiedNeedsYou
     ) {
       return;
     }
@@ -358,6 +464,11 @@ export default function App() {
       enabled: notificationsEnabled,
       permission: notificationPermission,
       visibilityState: notificationVisibility,
+      background: {
+        hidden: notificationVisibility === 'hidden',
+        hasFocus: windowFocused,
+        muted: needsYouMuted
+      },
       seenKeys: seenNotificationKeysRef.current,
       notificationApi: getBrowserNotificationApi(),
       onClick: (candidate) => {
@@ -377,7 +488,53 @@ export default function App() {
     selectedSessionId,
     notificationsEnabled,
     notificationPermission,
-    notificationVisibility
+    notificationVisibility,
+    windowFocused,
+    notificationBackgrounded,
+    needsYouMuted,
+    unifiedNeedsYou
+  ]);
+
+  useEffect(() => {
+    if (!unifiedNeedsYou || !unifiedNeedsYou.items.length) return;
+    if (!notificationsEnabled || notificationPermission !== 'granted') return;
+    if (needsYouMuted || !notificationBackgrounded) return;
+    const seen = new Set<string>(seenNotificationKeysRef.current);
+    for (const id of needsYouSeenIds) seen.add(id);
+    const candidates = collectNeedsYouNotificationCandidates(unifiedNeedsYou.items, seen, {
+      maxCandidates: 5
+    });
+    if (!candidates.length) return;
+    const result = dispatchLocalNotifications(candidates, {
+      enabled: notificationsEnabled,
+      permission: notificationPermission,
+      visibilityState: notificationVisibility,
+      background: {
+        hidden: notificationVisibility === 'hidden',
+        hasFocus: windowFocused,
+        muted: needsYouMuted
+      },
+      seenKeys: seenNotificationKeysRef.current,
+      notificationApi: getBrowserNotificationApi(),
+      maxDeliveries: 5,
+      onClick: () => {
+        setNeedsYouMounted(true);
+        setNeedsYouOpen(true);
+      }
+    });
+    if (result.delivered.length) {
+      seenNotificationKeysRef.current = new Set(result.seenKeys);
+      saveSeenNotificationKeys(seenNotificationKeysRef.current);
+    }
+  }, [
+    unifiedNeedsYou,
+    needsYouSeenIds,
+    needsYouMuted,
+    notificationsEnabled,
+    notificationPermission,
+    notificationVisibility,
+    windowFocused,
+    notificationBackgrounded
   ]);
 
   useEffect(() => {
@@ -495,6 +652,7 @@ export default function App() {
 
   useEffect(() => {
     if (!needsYouOpen) return;
+    if (!legacyViewRequested()) void refreshNeedsYou();
     let cancelled = false;
     api
       .listWorkflowAsks()
@@ -509,7 +667,77 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [needsYouOpen]);
+  }, [needsYouOpen, refreshNeedsYou]);
+
+  function handleNeedsYouMarkAllRead() {
+    const ids = (needsYouData?.items || []).map((item) => item.id);
+    setNeedsYouSeenIds((current) => {
+      const next = mergeNeedsYouSeenIds(current, ids);
+      saveNeedsYouSeenIds(next);
+      return next;
+    });
+  }
+
+  function handleNeedsYouToggleMute() {
+    setNeedsYouMuted((current) => {
+      const next = !current;
+      saveNeedsYouMuted(next);
+      return next;
+    });
+  }
+
+  function handleNeedsYouJump(item: NeedsYouItem) {
+    const deepLink = item.deepLink;
+    const view = deepLink?.view;
+    if (view === 'main') {
+      const sessionId = typeof deepLink?.sessionId === 'string' ? deepLink.sessionId.trim() : '';
+      setNeedsYouOpen(false);
+      if (sessionId) {
+        try {
+          window.localStorage.setItem('agent-office.main-session.selected', sessionId);
+        } catch {
+          // Local storage may be unavailable in private browsing; URL selection still applies.
+        }
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.set('session', sessionId);
+          window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+        } catch {
+          // History API may be unavailable in tests or sandboxed frames.
+        }
+        setMainSessionNonce((value) => value + 1);
+      }
+      mainModeDecidedRef.current = true;
+      setMainSessionMode(true);
+      setWorktreesOpen(false);
+      setTimelineOpen(false);
+      setWorkflowsOpen(false);
+      setEcosystemOpen(false);
+      setSidebarOpen(false);
+      return;
+    }
+    if (view === 'worktrees') {
+      setNeedsYouOpen(false);
+      setWorktreesOpen(true);
+      setTimelineOpen(false);
+      setWorkflowsOpen(false);
+      setEcosystemOpen(false);
+      setRaceOpen(false);
+      setWorktreeDiffCard(null);
+      setSidebarOpen(false);
+      return;
+    }
+    if (view === 'workflows') {
+      setNeedsYouOpen(false);
+      setWorkflowsOpen(true);
+      setWorktreesOpen(false);
+      setTimelineOpen(false);
+      setEcosystemOpen(false);
+      setSidebarOpen(false);
+      return;
+    }
+    setNeedsYouOpen(false);
+  }
 
   async function resolveWorkflowAsk(
     ask: WorkflowAsk,
@@ -1065,6 +1293,15 @@ export default function App() {
           onStopDispatch={stopDispatch}
           workflowAsks={workflowAsks}
           onResolveWorkflowAsk={resolveWorkflowAsk}
+          items={needsYouData ? needsYouData.items : undefined}
+          loading={needsYouLoading}
+          error={needsYouError}
+          seenIds={needsYouSeenIds}
+          muted={needsYouMuted}
+          onRefresh={refreshNeedsYou}
+          onMarkAllRead={handleNeedsYouMarkAllRead}
+          onToggleMute={handleNeedsYouToggleMute}
+          onJump={handleNeedsYouJump}
           onClose={() => setNeedsYouOpen(false)}
         />
       </LazyModalBoundary>
