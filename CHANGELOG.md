@@ -15,7 +15,7 @@
 - **主会话流式输出**：Claude 主会话启用 `--include-partial-messages`，`agent_chat_host` 把 `stream_event` 文本增量合并为 `assistant_delta` 事件（约 40 字/200ms 批次），前端 `SessionThread` 显示「主 Agent · 生成中…」实时预览，最终 `assistant_text` 到达后自动替换；增量不占用可见事件窗口。
 - **Worker 实时动态**：Claude Worker 命令模板改用 `--output-format stream-json --verbose`，`_worker_events` 解析出工具/文本步骤；`session_workers.list_workers` 对运行中 Worker 附加最近工具调用（`toolCalls`）与输出摘要，Worker 条/详情抽屉在运行中可见动态。
 - **测试（修复）**：后端 `tests/test_agent_permissions.py`、`test_agent_chat.py`（工具级 Bash 规则、高风险不自动放行、流式 `assistant_delta` 先于 `assistant_text`）、`test_session_workers.py`（运行中 Worker 实时活动）、`test_timeline.py`（Worker 活动步骤/上限/容错）、`test_local_agents.py`（stream-json Worker 模板与识别）；前端 `SessionThread.test.tsx`（流式预览/边界/替换）、`timelineUtils.test.ts`（工具调用/过程输出标签）、`TimelinePanel.test.tsx`/`real-bridge-timeline.mjs` 更新并通过。
-- **验证（1.94.0）**：`python3 -m unittest discover -s tests` 973 项 OK（1 项按环境跳过，660.1s）；`bash scripts/check-web.sh` 全绿（113 个测试文件 / 1215 项 Vitest、mock E2E + 16 套真实 bridge E2E）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）；已部署到本机安装副本（`/health` version=1.94.0 bootId=9eca299f29b42a72）；release-gate 3 轮待回填。
+- **验证（1.94.0）**：`python3 -m unittest discover -s tests` 973 项 OK（1 项按环境跳过，660.1s）；`bash scripts/check-web.sh` 全绿（113 个测试文件 / 1215 项 Vitest、mock E2E + 16 套真实 bridge E2E）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）；已部署到本机安装副本（`/health` version=1.94.0 bootId=9eca299f29b42a72）；`ROUNDS=3 bash scripts/release-gate.sh` `RELEASE GATE: PASS (1.94.0)` 3/3 轮（约 47 分钟）。
 
 ## [1.93.0] - 2026-12-21
 
