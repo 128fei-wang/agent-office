@@ -71,11 +71,13 @@ _CANDIDATES = [
         "efforts": CLAUDE_EFFORTS,
         "effortFlag": "--effort",
         "permissionModes": ("supervised", "auto-edits", "auto", "full"),
+        # stream-json keeps the agent log structured so the bridge can surface
+        # live tool/text activity while the Worker is still running.
         "command": '{path} -p "$AGENT_OFFICE_PROMPT" --restricted '
                    '--tools "Bash,Read,Edit,Write,Glob,Grep" '
                    '--allowedTools "Bash" '
                    "--permission-mode acceptEdits --permission-prompts none "
-                   "--output-format text --no-session-persistence",
+                   "--output-format stream-json --verbose --no-session-persistence",
         # A coordinator only needs Bash to drive scripts/orchctl.py; restricted
         # mode drops code-running tools unless they are named explicitly.
         "coordinatorCommand": '{path} -p "$AGENT_OFFICE_PROMPT" --restricted '
@@ -189,10 +191,9 @@ def _flag_value(tokens: list[str], flag: str) -> str:
 def _builtin_agent_kind(command: str, allow_coordinator: bool = False) -> str:
     """Identify a built-in local-agent command shape.
 
-    Worker command detection stays deliberately strict so permission rewriting
-    never mutates custom commands.  Coordinator commands use Claude's
-    ``stream-json`` output mode, which is only recognized when explicitly
-    allowed by the caller.
+    Worker and coordinator commands both use Claude's ``stream-json`` output
+    mode; a permission mode is required unless the caller explicitly allows a
+    coordinator-style command.  Custom commands still never match.
     """
     try:
         tokens = shlex.split(command, posix=True)
@@ -206,15 +207,14 @@ def _builtin_agent_kind(command: str, allow_coordinator: bool = False) -> str:
     if executable == "claude":
         if "-p" not in tokens and "--print" not in tokens:
             return ""
-        stream_json = _flag_value(tokens, "--output-format") == "stream-json"
-        if allow_coordinator:
-            if not stream_json and not _flag_value(tokens, "--permission-mode"):
+        if not _flag_value(tokens, "--permission-mode"):
+            stream_json = _flag_value(tokens, "--output-format") == "stream-json"
+            if not (allow_coordinator and stream_json):
                 return ""
-        else:
-            if not _flag_value(tokens, "--permission-mode"):
-                return ""
-            if stream_json:
-                return ""
+        # The Bash-only coordinator template stays coordinator-only.
+        if (not allow_coordinator and
+                _flag_value(tokens, "--tools").strip() == "Bash"):
+            return ""
         return "claude"
     if executable == "codex":
         if len(tokens) < 2 or tokens[1] != "exec":

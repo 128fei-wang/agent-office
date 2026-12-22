@@ -273,6 +273,34 @@ class SessionWorkersListTest(unittest.TestCase):
         self.assertEqual(len(result["gates"]), 1)
         self.assertEqual(result["gates"][0]["id"], "gate-1")
 
+    def test_list_attaches_live_activity_from_worker_events_for_running_rows(self):
+        store = make_worker_rows()
+        seen = []
+
+        def events_fn(dispatch):
+            seen.append(dispatch.get("id"))
+            if dispatch.get("id") == "d-active":
+                return [
+                    {"kind": "text", "text": "正在分析仓库"},
+                    {"kind": "tool", "id": "tool-1", "name": "Bash",
+                     "command": "pytest -q", "output": "3 passed",
+                     "status": "done"},
+                ]
+            return []
+
+        result = session_workers.list_workers(
+            store, "ags-111111111111", {"worker_events": events_fn})
+        active = next(row for row in result["workers"]
+                      if row["dispatchId"] == "d-active")
+        self.assertEqual(active["toolCount"], 1)
+        self.assertEqual(active["toolCalls"][0]["tool"], "Bash")
+        self.assertEqual(active["toolCalls"][0]["args"], "pytest -q")
+        self.assertEqual(active["outputTail"], "正在分析仓库")
+        waiting = next(row for row in result["workers"]
+                       if row["dispatchId"] == "d-wait")
+        self.assertEqual(waiting["toolCount"], 7)
+        self.assertEqual(seen, ["d-active"])
+
 
 class SessionWorkersEventsTest(unittest.TestCase):
     def setUp(self):
