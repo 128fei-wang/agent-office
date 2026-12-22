@@ -740,6 +740,19 @@ def _path_dirs() -> list[str]:
             text = str(versions[0] / "bin")
             if text not in dirs:
                 dirs.append(text)
+    # Standalone Node distributions under ~/.local (e.g. node-v24.../bin) ship
+    # pnpm next to node; GUI/minimal-PATH launches still need them for repo
+    # setup hooks such as `pnpm --dir web install`.
+    local_root = Path.home() / ".local"
+    if local_root.is_dir():
+        node_bins = sorted(
+            (child / "bin" for child in local_root.glob("node-*")
+             if (child / "bin").is_dir()),
+            key=lambda path: path.parent.name, reverse=True)
+        for path in node_bins:
+            text = str(path)
+            if text not in dirs:
+                dirs.append(text)
     return dirs
 
 
