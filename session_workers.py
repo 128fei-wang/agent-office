@@ -422,6 +422,46 @@ def _summary(rows: List[Dict[str, Any]]) -> Dict[str, int]:
     return summary
 
 
+def _attach_live_activity(row: Dict[str, Any], dispatch: Optional[Dict[str, Any]],
+                          hooks: Optional[Dict[str, Any]]) -> None:
+    """Fill 最近活动 for active workers from their parsed live log events."""
+    if not dispatch or row.get("toolCalls"):
+        return
+    if str(row.get("status") or "") not in DISPATCH_ACTIVE:
+        return
+    events_fn = hooks.get("worker_events") if isinstance(hooks, dict) else None
+    if not callable(events_fn):
+        return
+    try:
+        events = events_fn(dispatch) or []
+    except Exception:
+        return
+    if not isinstance(events, list):
+        return
+    calls: List[Dict[str, Any]] = []
+    tail_text = ""
+    for item in events:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind") or "")
+        if kind == "tool":
+            calls.append({
+                "id": _text(item.get("id"), 80),
+                "tool": _text(item.get("name"), 80) or "工具",
+                "args": _text(item.get("command"), 300),
+                "result": _text(item.get("output"), 400),
+                "ok": str(item.get("status") or "") != "failed",
+                "at": "",
+            })
+        elif kind == "text":
+            tail_text = _text(item.get("text"), 2000)
+    if calls:
+        row["toolCount"] = max(int(row.get("toolCount") or 0), len(calls))
+        row["toolCalls"] = _tool_calls_preview(calls, limit=5)
+    if tail_text and not row.get("outputTail"):
+        row["outputTail"] = tail_text
+
+
 def list_workers(store: Any, session_id: str, hooks: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     session_id = _text(session_id, 120)
     runs = _bound_runs(store, session_id)
@@ -448,7 +488,9 @@ def list_workers(store: Any, session_id: str, hooks: Optional[Dict[str, Any]] = 
                 row for row in dispatches if row.get("taskId") == task_id
             ]
             latest = _latest_dispatch(task_dispatches)
-            workers.append(_worker_row(store, run, task, latest, gates))
+            row = _worker_row(store, run, task, latest, gates)
+            _attach_live_activity(row, latest, hooks)
+            workers.append(row)
         run_rows.append({
             "id": run_id,
             "objective": _text(run.get("objective"), 300),

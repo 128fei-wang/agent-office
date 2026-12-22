@@ -184,6 +184,8 @@ class SessionOwner:
         self.queued: List[Dict[str, Any]] = []
         self.pending: Dict[str, Dict[str, Any]] = {}
         self.always_allow: set = set()
+        self.stream_buffer = ""
+        self.stream_flushed_at = 0.0
         self.proc: Optional[subprocess.Popen] = None
         self.proc_generation = 0
         self.turn_active = False
@@ -261,6 +263,15 @@ class SessionOwner:
         with self.lock:
             return self._append_event_locked(event_type, fields)
 
+    def _flush_stream_locked(self) -> None:
+        """Emit buffered assistant partial text as one ``assistant_delta`` event."""
+        text = self.stream_buffer
+        if not text:
+            return
+        self.stream_buffer = ""
+        self.stream_flushed_at = time.monotonic()
+        self._append_event_locked("assistant_delta", {"text": text})
+
     def set_status_locked(self, status: str, error: str = "") -> None:
         changed = status != self.status
         self.status = status
@@ -336,6 +347,7 @@ class SessionOwner:
             "--output-format",
             "stream-json",
             "--verbose",
+            "--include-partial-messages",
             "--permission-mode",
             claude_mode,
             "--permission-prompt-tool",
@@ -578,6 +590,7 @@ class SessionOwner:
             "message": {"role": "user", "content": [{"type": "text", "text": text}]},
         })
         if ok:
+            self.stream_buffer = ""
             self.turn_active = True
             self.set_status_locked("running")
         return ok
@@ -619,6 +632,7 @@ class SessionOwner:
                 self._append_event_locked("session_ready", fields)
             return
         if kind == "assistant":
+            self._flush_stream_locked()
             message = obj.get("message") if isinstance(obj.get("message"), dict) else {}
             content = message.get("content") if isinstance(message.get("content"), list) else []
             for block in content:
@@ -637,6 +651,7 @@ class SessionOwner:
                     })
             return
         if kind == "user":
+            self._flush_stream_locked()
             message = obj.get("message") if isinstance(obj.get("message"), dict) else {}
             content = message.get("content") if isinstance(message.get("content"), list) else []
             for block in content:
@@ -696,12 +711,14 @@ class SessionOwner:
                 try:
                     matched_rule = self.permission_store.match_rule(
                         self.session_id, self.workspace_id, tool_key,
-                        classification["resourceKey"])
+                        classification["resourceKey"],
+                        risk=classification["risk"])
                 except Exception:
                     matched_rule = None
             legacy_auto = (
                 matched_rule is None and bool(tool_key) and
-                tool_key in self.always_allow)
+                tool_key in self.always_allow and
+                classification.get("risk") != "high")
             if matched_rule is not None or legacy_auto:
                 ok = self._write_claude_line({
                     "type": "control_response",
@@ -748,6 +765,7 @@ class SessionOwner:
             self.set_status_locked("waiting_permission")
             return
         if kind == "result":
+            self._flush_stream_locked()
             subtype = str(obj.get("subtype") or "")
             is_error = bool(obj.get("is_error")) or subtype not in ("success", "")
             fields = {
@@ -769,7 +787,22 @@ class SessionOwner:
             self.set_status_locked("idle")
             return
         if kind == "stream_event":
-            # Partial deltas are intentionally not enabled; ignore if present.
+            # --include-partial-messages yields live text deltas; buffer them
+            # into bounded assistant_delta events so the thread can render the
+            # reply while the model is still generating.
+            inner = obj.get("event") if isinstance(obj.get("event"), dict) else {}
+            etype = str(inner.get("type") or "")
+            if etype == "content_block_delta":
+                delta = inner.get("delta") if isinstance(inner.get("delta"), dict) else {}
+                if str(delta.get("type") or "") == "text_delta":
+                    chunk = str(delta.get("text") or "")
+                    if chunk:
+                        self.stream_buffer += chunk
+                        if (len(self.stream_buffer) >= 40 or
+                                time.monotonic() - self.stream_flushed_at >= 0.2):
+                            self._flush_stream_locked()
+            elif etype in ("content_block_stop", "message_stop"):
+                self._flush_stream_locked()
             return
         # control_response, rate_limit_event, etc. are ignored for now.
 
@@ -993,22 +1026,42 @@ class SessionOwner:
                 return {"ok": False, "error": "无法写入审批结果", "code": "send_failed", "httpStatus": 502}
             rule_id = ""
             if decision == "allow_always":
+                tool_key = str(classification.get("toolKey") or "")
+                if not tool_key and agent_permissions is not None:
+                    tool_key = agent_permissions.normalize_tool_key(
+                        pending.get("toolName"))
+                resource_key = str(
+                    classification.get("resourceKey") or
+                    pending.get("toolName") or "")
+                resource_label = str(classification.get("resourceLabel") or "")
+                risk = str(classification.get("risk") or "medium")
+                # Bash commands differ every turn, so an exact command hash rule
+                # would almost never match again. Session/project trust therefore
+                # becomes a tool-scoped rule; high-risk commands still prompt.
+                if (tool_key == "Bash" and agent_permissions is not None and
+                        chosen_scope in ("session", "project") and
+                        risk != "high"):
+                    resource_key = agent_permissions.tool_scope_resource_key(
+                        tool_key)
+                    scope_label = ("本会话" if chosen_scope == "session"
+                                   else "本项目")
+                    resource_label = (
+                        "Bash · %s全部命令（高风险仍需确认）" % scope_label)
                 if self.permission_store is not None and agent_permissions is not None:
                     try:
                         rule = self.permission_store.create_rule(
-                            chosen_scope, "allow",
-                            classification.get("toolKey") or pending.get("toolName") or "",
-                            classification.get("resourceKey") or pending.get("toolName") or "",
-                            classification.get("resourceLabel") or "",
+                            chosen_scope, "allow", tool_key, resource_key,
+                            resource_label,
                             session_id=self.session_id,
                             workspace_id=self.workspace_id,
-                            risk=classification.get("risk") or "medium")
+                            risk=risk)
                         rule_id = str(rule.get("id") or "")
                     except Exception:
-                        # Persisting the rule failed; keep allowing once in-session.
+                        # Persisting the rule failed; keep allowing in-session.
                         chosen_scope = "once"
-                if chosen_scope == "once" and pending.get("toolName"):
-                    self.always_allow.add(str(pending.get("toolName")))
+                if not rule_id and tool_key and (
+                        chosen_scope == "once" or self.permission_store is None):
+                    self.always_allow.add(tool_key)
             self.pending.pop(request_id, None)
             resolved_fields = {
                 "requestId": request_id, "decision": decision,

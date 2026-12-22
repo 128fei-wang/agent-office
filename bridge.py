@@ -15654,7 +15654,7 @@ class Handler(BaseHTTPRequestHandler):
             gateway=TIMELINE_GATEWAY, orchestration=ORCHESTRATION,
             all_secrets=_all_remote_secret_values,
             run_secrets=_orchestration_secret_values,
-            redact=_redact_secrets)
+            redact=_redact_secrets, worker_events=_worker_events)
 
     def _browser_run_binding_handles(self):
         """Stable browser-session handles for persisted current-Run binding."""

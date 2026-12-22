@@ -101,7 +101,8 @@ class FakeTimelineHandler:
 
 
 def timeline_http(store, gateway, method, path, qs=None, body=None,
-                  handler=None, orchestration=None, redact=None):
+                  handler=None, orchestration=None, redact=None,
+                  worker_events=None):
     handler = handler or FakeTimelineHandler()
 
     def scrub(payload, secrets):
@@ -122,7 +123,7 @@ def timeline_http(store, gateway, method, path, qs=None, body=None,
         handler, method, path, qs=qs, body=body, store=store,
         gateway=gateway, orchestration=orchestration,
         all_secrets=lambda: ["all-secret"], run_secrets=lambda _run_id: [
-            "run-secret"], redact=scrub)
+            "run-secret"], redact=scrub, worker_events=worker_events)
     return handler
 
 
@@ -596,6 +597,53 @@ class RunTimelineAdapterTest(unittest.TestCase):
         self.assertEqual(data["session"]["messageCount"],
                          len(data["nodes"]))
 
+    def test_run_adapter_includes_worker_activity_steps(self):
+        snapshot = self.snapshot()
+        snapshot["workerEvents"] = {
+            "d1": [
+                {"kind": "text", "text": "先复现登录回跳"},
+                {"kind": "tool", "id": "tool-1", "name": "Bash",
+                 "command": "pytest -q", "output": "3 passed",
+                 "status": "done"},
+                {"kind": "tool", "id": "tool-2", "name": "Edit",
+                 "command": "app.py", "output": "", "status": "failed"},
+            ],
+        }
+        data = timeline.adapt_run_timeline(snapshot)
+        nodes = {node["id"]: node for node in data["nodes"]}
+        step0 = nodes["step:d1:0"]
+        self.assertEqual(step0["type"], "step")
+        self.assertEqual(step0["parentId"], "dispatch:d1")
+        self.assertIn("先复现登录回跳", step0["body"])
+        step1 = nodes["step:d1:1"]
+        self.assertEqual(step1["type"], "tool")
+        self.assertEqual(step1["title"], "Bash")
+        self.assertIn("pytest -q", step1["body"])
+        self.assertIn("3 passed", step1["body"])
+        self.assertEqual(nodes["step:d1:2"]["status"], "failed")
+        ids = [node["id"] for node in data["nodes"]]
+        self.assertLess(ids.index("dispatch:d1"), ids.index("step:d1:0"))
+        self.assertLess(ids.index("step:d1:2"),
+                        ids.index("dispatch-reply:d1"))
+        self.assertFalse(any(key.startswith("step:d2") for key in nodes))
+        # Timestamps stay within the dispatch window and sorted.
+        self.assertGreaterEqual(step0["ts"], nodes["dispatch:d1"]["ts"])
+        self.assertLessEqual(step1["ts"], nodes["dispatch-reply:d1"]["ts"])
+        stamps = [node["ts"] for node in data["nodes"]]
+        self.assertEqual(stamps, sorted(stamps))
+
+    def test_run_adapter_bounds_worker_activity_steps(self):
+        snapshot = self.snapshot()
+        snapshot["workerEvents"] = {
+            "d1": [{"kind": "tool", "name": "Bash",
+                    "command": "echo %d" % index}
+                   for index in range(100)],
+        }
+        data = timeline.adapt_run_timeline(snapshot)
+        steps = [node for node in data["nodes"]
+                 if node["id"].startswith("step:d1:")]
+        self.assertEqual(len(steps), 80)
+
     def test_run_adapter_requires_run(self):
         with self.assertRaises(timeline.TimelineError):
             timeline.adapt_run_timeline({})
@@ -852,6 +900,65 @@ class TimelineHttpRoutesTest(unittest.TestCase):
             node for node in changed.payload["timeline"]["nodes"]
             if node["id"] == "run-objective")
         self.assertEqual(objective["body"], "新的目标")
+
+    def test_run_route_attaches_worker_events_and_swallows_errors(self):
+        snapshot = {
+            "run": {"id": "run-activity", "objective": "带活动的工作",
+                    "workspaceId": "ws-demo",
+                    "createdAt": "2026-12-17T06:00:00Z"},
+            "tasks": [{"id": "t1", "title": "任务一"}],
+            "dispatches": [
+                {"id": "d1", "taskId": "t1", "agentName": "Claude Code",
+                 "status": "running",
+                 "startedAt": "2026-12-17T06:01:00Z"},
+                {"id": "d2", "taskId": "t1", "agentName": "Codex CLI",
+                 "status": "running",
+                 "startedAt": "2026-12-17T06:01:30Z"},
+            ],
+            "messages": [], "gates": [],
+        }
+        calls = []
+
+        def worker_events(dispatch):
+            calls.append(dispatch.get("id"))
+            if dispatch.get("id") == "d2":
+                raise RuntimeError("log unreadable")
+            return [{"kind": "tool", "id": "tool-1", "name": "Bash",
+                     "command": "pytest -q", "output": "3 passed",
+                     "status": "done"}]
+
+        response = timeline_http(
+            self.store, self.gateway, "GET",
+            "/timeline/runs/run-activity",
+            orchestration=StaticOrchestration(snapshot),
+            worker_events=worker_events)
+        self.assertEqual(response.status, 200, response.payload)
+        nodes = {n["id"]: n for n in response.payload["timeline"]["nodes"]}
+        self.assertIn("step:d1:0", nodes)
+        self.assertEqual(nodes["step:d1:0"]["type"], "tool")
+        self.assertEqual(nodes["step:d1:0"]["parentId"], "dispatch:d1")
+        self.assertFalse(any(key.startswith("step:d2") for key in nodes))
+        self.assertEqual(sorted(calls), ["d1", "d2"])
+        first_fp = response.payload["fingerprint"]
+
+        def more_events(dispatch):
+            if dispatch.get("id") == "d1":
+                return [
+                    {"kind": "tool", "id": "tool-1", "name": "Bash",
+                     "command": "pytest -q", "output": "3 passed",
+                     "status": "done"},
+                    {"kind": "text", "text": "测试通过"},
+                ]
+            return []
+
+        second = timeline_http(
+            self.store, self.gateway, "GET",
+            "/timeline/runs/run-activity",
+            orchestration=StaticOrchestration(snapshot),
+            worker_events=more_events)
+        self.assertNotEqual(second.payload["fingerprint"], first_fp)
+        ids = [n["id"] for n in second.payload["timeline"]["nodes"]]
+        self.assertIn("step:d1:1", ids)
 
 
 class TimelineBridgeTest(unittest.TestCase):

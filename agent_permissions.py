@@ -28,11 +28,13 @@ except Exception:  # pragma: no cover
 SCOPES = ("once", "session", "project", "user")
 PERSISTENT_SCOPES = ("session", "project", "user")
 RISKS = ("low", "medium", "high")
+RISK_RANK = {"low": 0, "medium": 1, "high": 2}
 RISK_SCOPES = {
     "low": ("once", "session", "project", "user"),
     "medium": ("once", "session", "project"),
     "high": ("once",),
 }
+TOOL_SCOPE_SUFFIX = ":*"
 MAX_RULES = 500
 MAX_AUDIT = 8000
 READ_ONLY_TOOLS = {
@@ -84,6 +86,15 @@ def normalize_tool_key(tool_name: Any) -> str:
     if lowered in TOOL_KEY_ALIASES:
         return TOOL_KEY_ALIASES[lowered]
     return raw[:80]
+
+
+def tool_scope_resource_key(tool_key: Any) -> str:
+    """Tool-wide resource key used by Bash session/project allow rules."""
+    return normalize_tool_key(tool_key) + TOOL_SCOPE_SUFFIX
+
+
+def _is_tool_scope_key(resource_key: Any, tool_key: str) -> bool:
+    return str(resource_key or "") == tool_key + TOOL_SCOPE_SUFFIX
 
 
 def _hash_text(value: str) -> str:
@@ -325,18 +336,47 @@ class PermissionStore:
         return out
 
     def match_rule(self, session_id: str, workspace_id: str, tool_key: str,
-                   resource_key: str, action: str = "allow") -> Optional[Dict[str, Any]]:
+                   resource_key: str, action: str = "allow",
+                   risk: str = "") -> Optional[Dict[str, Any]]:
+        """Find the most specific rule for a request.
+
+        Exact resource rules always win. Tool-scoped allow rules
+        (``<toolKey>:*``, used for Bash so a session/project approval is not
+        tied to one exact command string) only match when the caller supplies
+        the request risk and it does not exceed the rule's risk, so high-risk
+        commands always come back to the user.
+        """
         rules = self.list_rules(
             session_id=session_id, workspace_id=workspace_id)
         order = {"session": 0, "project": 1, "user": 2}
-        candidates = [
-            rule for rule in rules
-            if str(rule.get("action") or "") == action and
-            str(rule.get("toolKey") or "") == str(tool_key) and
-            str(rule.get("resourceKey") or "") == str(resource_key)
-        ]
-        candidates.sort(key=lambda row: order.get(str(row.get("scope")), 9))
-        return candidates[0] if candidates else None
+        tool_key = normalize_tool_key(tool_key)
+        resource_key = str(resource_key or "")
+        requested_risk = str(risk or "").strip().lower()
+        requested_rank = RISK_RANK.get(requested_risk)
+        candidates = []
+        for rule in rules:
+            if str(rule.get("action") or "") != action:
+                continue
+            if str(rule.get("toolKey") or "") != tool_key:
+                continue
+            rule_resource = str(rule.get("resourceKey") or "")
+            if rule_resource == resource_key:
+                candidates.append((0, rule))
+                continue
+            if (action != "allow" or
+                    not _is_tool_scope_key(rule_resource, tool_key)):
+                continue
+            if requested_rank is None:
+                continue
+            rule_rank = RISK_RANK.get(
+                str(rule.get("risk") or "medium").lower(), 1)
+            if requested_rank <= rule_rank:
+                candidates.append((1, rule))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda item: (
+            item[0], order.get(str(item[1].get("scope")), 9)))
+        return candidates[0][1]
 
     def create_rule(self, scope: str, action: str, tool_key: str,
                     resource_key: str, resource_label: str = "",

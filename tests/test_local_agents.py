@@ -136,7 +136,9 @@ class LocalAgentsTest(unittest.TestCase):
         )
         self.assertIn("--output-format stream-json", claude["coordinatorCommand"])
         self.assertIn("--verbose", claude["coordinatorCommand"])
-        self.assertIn("--output-format text", claude["command"])
+        # Worker logs are stream-json so live tool/text activity can be parsed.
+        self.assertIn("--output-format stream-json", claude["command"])
+        self.assertIn("--verbose", claude["command"])
 
     def test_codex_worker_command_enables_network_access(self):
         original_search = local_agents._search_path
@@ -201,7 +203,8 @@ class LocalAgentsTest(unittest.TestCase):
         self.assertNotIn("--restricted", claude_full)
         self.assertIn("--permission-mode bypassPermissions", claude_full)
         self.assertIn('"$AGENT_OFFICE_PROMPT"', claude_full)
-        self.assertIn("--output-format text", claude_full)
+        self.assertIn("--output-format stream-json", claude_full)
+        self.assertIn("--verbose", claude_full)
 
         for mode in ("supervised", "auto-edits", "auto"):
             codex_sandboxed = local_agents.permission_command(codex_cmd, mode)

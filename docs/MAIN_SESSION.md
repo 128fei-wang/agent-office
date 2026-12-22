@@ -73,6 +73,10 @@
 - **Worker 详情抽屉**：日志（游标增量、搜索、复制、工具块）、Gate 回答、验收并合入（含冲突/下一步）、追问/打断、停止/重试/释放、改动文件/diff/tests/outputTail、在任务板打开；宽屏右侧抽屉、900px 以下覆盖层、640px 以下全宽。
 - 对标与计划见 `docs/research/GITHUB_BENCHMARK_WORKERS.md`；验证与门禁见 `docs/ACCEPTANCE.md`、`docs/GLOBAL_CHECK.md`。
 
+## v1.93 修复（2026-12-21）
+
+- **「始终允许」对 Bash 生效（修复一直点允许）**：主会话 `auto-edits` 下 Claude 的 `acceptEdits` 只自动接受文件编辑，每条 Bash 命令都会作为 `can_use_tool` 回到审批卡；原规则按精确命令哈希（`Bash:cmd:<hash>`）匹配，换一条命令就不命中。现在对 Bash 选择「本会话 / 本项目」的「始终允许」会写入工具级规则（`resourceKey: "Bash:*"`），后续同作用域内低/中风险 Bash 命令自动放行（`permission_resolved` `auto: true` + `ruleId`）；**高风险命令（`rm -rf`/`sudo`/`curl|bash` 等）不会命中工具级规则，仍需逐次确认**。其他工具与「全局」作用域仍按精确资源匹配；规则可在「权限」面板查看与撤销。`match_rule` 仅在调用方传入请求风险时才启用工具级通配匹配；旧 `always_allow` 会话回退同样对高风险请求关闭。
+
 ## v1.90 更新（2026-12-19）
 
 - **文件与改动面板**：头部「文件」打开 `MainSessionFilesPanel`：懒加载目录树、搜索、查看/编辑/保存（`expectedHash` 冲突检测、Ctrl/Cmd+S、未保存切换确认）、归档只读、受保护/二进制/大文件中文错误；「改动」tab 逐文件展示 patch 与 +/− 统计。
