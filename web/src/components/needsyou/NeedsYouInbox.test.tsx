@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Gate, Transcript, Worker, WorkflowAsk } from '../../api/types';
 import { NeedsYouInbox, type NeedsYouInboxProps } from './NeedsYouInbox';
+import type { NeedsYouItem } from './needsYouCenterUtils';
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -806,5 +807,258 @@ describe('NeedsYouInbox', () => {
     expect(error).toHaveAttribute('role', 'alert');
     expect(error.textContent).toContain('workflow run is not active');
     expect(screen.getByTestId('needsyou-workflow-submit-wa-2')).toBeEnabled();
+  });
+});
+
+function makeNeedsYouItem(overrides: Partial<NeedsYouItem> = {}): NeedsYouItem {
+  return {
+    id: 'needs-1',
+    kind: 'permission',
+    source: 'main_session',
+    title: '需要批准 Bash 命令',
+    detail: '允许执行 ls -la',
+    createdAt: '2026-12-20T10:00:00.000Z',
+    ...overrides
+  };
+}
+
+describe('NeedsYouInbox unified items mode', () => {
+  it('renders unified items grouped by kind with badges, risk, options, time, and unread state', () => {
+    const items: NeedsYouItem[] = [
+      makeNeedsYouItem({
+        id: 'perm-1',
+        kind: 'permission',
+        source: 'main_session',
+        title: '主会话权限审批',
+        detail: '允许执行 Bash 命令',
+        risk: 'high',
+        options: ['允许', '拒绝'],
+        createdAt: '2026-12-20T12:00:00.000Z',
+        deepLink: { view: 'main', sessionId: 's-1' }
+      }),
+      makeNeedsYouItem({
+        id: 'gate-1',
+        kind: 'gate',
+        source: 'orchestration',
+        title: 'Worker 提问',
+        detail: '选择哪个方案？',
+        risk: 'low',
+        options: ['选项 1', '选项 2', '选项 3', '选项 4', '选项 5', '选项 6', '选项 7', '选项 8'],
+        createdAt: '2026-12-20T11:00:00.000Z',
+        actions: [{ id: 'answer', label: '去回答' }],
+        deepLink: { view: 'worktrees', runId: 'run-1', gateId: 'gate-1' }
+      }),
+      makeNeedsYouItem({
+        id: 'fail-1',
+        kind: 'dispatch_failed',
+        source: 'orchestration',
+        title: 'Worker 失败',
+        detail: '启动失败',
+        risk: 'medium',
+        createdAt: '2026-12-20T09:00:00.000Z',
+        deepLink: { view: 'worktrees', runId: 'run-1', dispatchId: 'fail-1' }
+      })
+    ];
+    renderInbox(makeTranscript(), { items, seenIds: ['gate-1'] });
+
+    const groups = Array.from(document.querySelectorAll('[data-testid^="needs-you-group-"]'));
+    expect(groups.map((group) => group.getAttribute('data-testid'))).toEqual([
+      'needs-you-group-permission',
+      'needs-you-group-gate',
+      'needs-you-group-dispatch_failed'
+    ]);
+    expect(screen.getByTestId('needs-you-group-permission')).toHaveTextContent('主会话审批');
+    expect(screen.getByTestId('needs-you-group-gate')).toHaveTextContent('Worker 提问');
+    expect(screen.getByTestId('needs-you-group-dispatch_failed')).toHaveTextContent('Worker 失败');
+
+    const permItem = screen.getByTestId('needs-you-item-perm-1');
+    expect(permItem).toHaveTextContent('主会话权限审批');
+    expect(permItem).toHaveTextContent('允许执行 Bash 命令');
+    expect(permItem).toHaveTextContent('高风险');
+    expect(within(permItem).getByTestId('needs-you-item-badge')).toHaveTextContent('审批');
+    expect(within(permItem).getByTestId('needs-you-item-badge')).toHaveClass('is-accent');
+    expect(within(permItem).getAllByTestId('needs-you-item-option')).toHaveLength(2);
+    expect(permItem.querySelector('time')).toHaveAttribute('dateTime', '2026-12-20T12:00:00.000Z');
+    expect(within(permItem).getByTestId('needs-you-item-unread-perm-1')).toBeInTheDocument();
+    expect(within(permItem).getByTestId('needs-you-item-action-perm-1')).toHaveTextContent(
+      '打开主会话'
+    );
+
+    const gateItem = screen.getByTestId('needs-you-item-gate-1');
+    expect(within(gateItem).getByTestId('needs-you-item-badge')).toHaveTextContent('提问');
+    expect(within(gateItem).getByTestId('needs-you-item-badge')).toHaveClass('is-warn');
+    expect(gateItem).toHaveTextContent('低风险');
+    expect(within(gateItem).getAllByTestId('needs-you-item-option')).toHaveLength(6);
+    expect(gateItem).not.toHaveTextContent('选项 7');
+    expect(within(gateItem).getByTestId('needs-you-item-action-gate-1')).toHaveTextContent(
+      '去回答'
+    );
+    expect(screen.queryByTestId('needs-you-item-unread-gate-1')).not.toBeInTheDocument();
+
+    const failItem = screen.getByTestId('needs-you-item-fail-1');
+    expect(within(failItem).getByTestId('needs-you-item-badge')).toHaveTextContent('失败');
+    expect(within(failItem).getByTestId('needs-you-item-badge')).toHaveClass('is-danger');
+    expect(failItem).toHaveTextContent('中风险');
+    expect(within(failItem).getByTestId('needs-you-item-action-fail-1')).toHaveTextContent(
+      '查看 Worker'
+    );
+    expect(within(failItem).getByTestId('needs-you-item-unread-fail-1')).toBeInTheDocument();
+
+    expect(screen.queryByTestId('needsyou-summary')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('needsyou-empty')).not.toBeInTheDocument();
+  });
+
+  it('calls onJump with the item when clicking the row or inline action button', () => {
+    const onJump = vi.fn();
+    const items = [
+      makeNeedsYouItem({
+        id: 'perm-1',
+        kind: 'permission',
+        title: '主会话权限审批',
+        deepLink: { view: 'main', sessionId: 's-1' }
+      }),
+      makeNeedsYouItem({
+        id: 'gate-1',
+        kind: 'gate',
+        source: 'orchestration',
+        title: 'Worker 提问',
+        actions: [{ id: 'answer', label: '去回答' }]
+      }),
+      makeNeedsYouItem({
+        id: 'fail-1',
+        kind: 'dispatch_failed',
+        source: 'orchestration',
+        title: 'Worker 失败',
+        deepLink: { view: 'worktrees', dispatchId: 'fail-1' }
+      })
+    ];
+    renderInbox(makeTranscript(), { items, onJump });
+
+    fireEvent.click(screen.getByTestId('needs-you-item-action-perm-1'));
+    expect(onJump).toHaveBeenCalledTimes(1);
+    expect(onJump).toHaveBeenLastCalledWith(items[0]);
+
+    fireEvent.click(within(screen.getByTestId('needs-you-item-gate-1')).getByText('Worker 提问'));
+    expect(onJump).toHaveBeenCalledTimes(2);
+    expect(onJump).toHaveBeenLastCalledWith(items[1]);
+
+    fireEvent.click(screen.getByTestId('needs-you-item-action-fail-1'));
+    expect(onJump).toHaveBeenCalledTimes(3);
+    expect(onJump).toHaveBeenLastCalledWith(items[2]);
+  });
+
+  it('wires refresh and mark-all-read actions and disables mark-all-read when nothing is unseen', () => {
+    const onRefresh = vi.fn();
+    const onMarkAllRead = vi.fn();
+    const items = [
+      makeNeedsYouItem({ id: 'perm-1' }),
+      makeNeedsYouItem({ id: 'gate-1', kind: 'gate' })
+    ];
+
+    const view = renderInbox(makeTranscript(), {
+      items,
+      seenIds: [],
+      onRefresh,
+      onMarkAllRead
+    });
+    const markAll = screen.getByTestId('needs-you-mark-all-read');
+    expect(markAll).toBeEnabled();
+    fireEvent.click(markAll);
+    expect(onMarkAllRead).toHaveBeenCalledTimes(1);
+
+    const refresh = screen.getByTestId('needs-you-refresh');
+    expect(refresh).toBeEnabled();
+    fireEvent.click(refresh);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    view.rerender(
+      <NeedsYouInbox {...view.props} seenIds={['perm-1', 'gate-1']} onMarkAllRead={onMarkAllRead} />
+    );
+    expect(screen.getByTestId('needs-you-mark-all-read')).toBeDisabled();
+
+    view.rerender(<NeedsYouInbox {...view.props} onMarkAllRead={undefined} />);
+    expect(screen.getByTestId('needs-you-mark-all-read')).toBeDisabled();
+
+    view.rerender(
+      <NeedsYouInbox {...view.props} onRefresh={undefined} onMarkAllRead={undefined} />
+    );
+    expect(screen.getByTestId('needs-you-refresh')).toBeDisabled();
+  });
+
+  it('toggles mute state with aria-pressed and reflects the muted label', () => {
+    const onToggleMute = vi.fn();
+    const view = renderInbox(makeTranscript(), {
+      items: [],
+      muted: false,
+      onToggleMute
+    });
+
+    const toggle = screen.getByTestId('needs-you-mute-toggle');
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(toggle).toHaveTextContent('静音通知');
+    fireEvent.click(toggle);
+    expect(onToggleMute).toHaveBeenCalledTimes(1);
+
+    view.rerender(<NeedsYouInbox {...view.props} muted />);
+    const mutedToggle = screen.getByTestId('needs-you-mute-toggle');
+    expect(mutedToggle).toHaveAttribute('aria-pressed', 'true');
+    expect(mutedToggle).toHaveTextContent('已静音');
+  });
+
+  it('renders loading, error with retry, and empty states', () => {
+    const onRefresh = vi.fn();
+
+    const loadingView = renderInbox(makeTranscript(), { items: [], loading: true, onRefresh });
+    expect(screen.getByTestId('needs-you-loading')).toHaveTextContent('正在加载需要你处理的事项…');
+    expect(screen.queryByTestId('needs-you-empty')).not.toBeInTheDocument();
+    loadingView.unmount();
+
+    renderInbox(makeTranscript(), {
+      items: [],
+      error: '加载 Needs You 失败',
+      onRefresh
+    });
+    const alert = screen.getByTestId('needs-you-error');
+    expect(alert).toHaveAttribute('role', 'alert');
+    expect(alert).toHaveTextContent('加载 Needs You 失败');
+    expect(screen.getByTestId('needs-you-empty')).toHaveTextContent('现在没有需要你处理的事项');
+    fireEvent.click(screen.getByTestId('needs-you-retry'));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps items visible while refreshing and shows the error bar alongside items', () => {
+    const items = [makeNeedsYouItem({ id: 'perm-1' })];
+    renderInbox(makeTranscript(), {
+      items,
+      loading: true,
+      error: '刷新失败，显示上次结果'
+    });
+
+    expect(screen.queryByTestId('needs-you-loading')).not.toBeInTheDocument();
+    expect(screen.getByTestId('needs-you-error')).toHaveTextContent('刷新失败，显示上次结果');
+    expect(screen.getByTestId('needs-you-item-perm-1')).toBeInTheDocument();
+  });
+
+  it('renders the unified empty state when there are no items', () => {
+    renderInbox(makeTranscript(), { items: [] });
+
+    expect(screen.getByTestId('needs-you-empty')).toHaveTextContent('现在没有需要你处理的事项');
+    expect(screen.queryByTestId('needs-you-loading')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('needs-you-error')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('needsyou-empty')).not.toBeInTheDocument();
+  });
+
+  it('keeps legacy transcript rendering when items is undefined even with new loading/error props', () => {
+    renderInbox(makeTranscript({ gates: [makeGate()] }), {
+      loading: true,
+      error: '旧模式错误'
+    });
+
+    expect(screen.getByTestId('needsyou-gate-item')).toBeInTheDocument();
+    expect(screen.getByTestId('needsyou-summary')).toBeInTheDocument();
+    expect(screen.getByTestId('needsyou-error')).toHaveTextContent('旧模式错误');
+    expect(screen.queryByTestId('needs-you-loading')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('needs-you-error')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('needs-you-toolbar')).not.toBeInTheDocument();
   });
 });
