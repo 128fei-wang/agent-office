@@ -339,3 +339,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-22）：`RELEASE GATE: PASS (1.94.0)` **3/3 轮**（S1 行数预算 bridge.py 21564 ≤ 21564；S2–S4 973 项 OK 607.0s；S2 隔离 bridge 3/3 页面 2.8s；S5 安装副本 3/3 页面 2.0s；S6 三轮 Python 套件 973 项 OK 608.1s / 609.9s / 607.2s + 45/45 浏览器自检页 53.0s / 60.2s / 54.4s；S7 无密钥样式字符串；S8 health version=1.94.0 bootId=f717e164；S9 交付验收通过）。
 - 部署与真实入口走查（2026-12-22）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 1.94.0），重启 bridge（pid 39504）/ serve（pid 39529）；`/health` `ok=true version=1.94.0 bootId=9eca299f29b42a72`，根页面 200；无头浏览器走查：主导航 5 项 +「一个工作区，五个入口」、工作树看板 50 张卡片（50 个工作树 · 1 个待验收、发起竞速、查看改动）、协作时间线 6 事件（含过程输出子步骤/耗时条/参与者图例）、主会话上下文仪表；控制台/页面错误 0（截图 `/tmp/ao-look-new/`）。
 - 1.94.0 尚未完成：同 Agent 多组合竞速仅后端支持；卡片跳主会话未纳入 E2E；与 Orca 同旅程实测对照未做；主仓库工作树被并行主会话写入时 `accept` 返回 409 `worktree_dirty`（主线程临时 worktree 手动合入绕过）；Worker 默认 2400s 超时对长 E2E 调优任务偏短；主会话流式输出按 1s 轮询展示（非 SSE）；高风险 Bash 仍需逐次确认；v1.95+ 统一 Needs You / 批注与交付卡 / AI 返工 / AI 同事按计划待做。
+
+## 1.95.0（2026-12-22）
+
+最近一次本机结果（2026-12-22，1.95.0）：Python 全量 981 项 OK；前端 114 文件 / 1244 项 Vitest + 16 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在合并提交 `4fe3002` 的干净 worktree 执行。
+- 新增（1.95.0，统一 Needs You 收件箱 + 通知规则）：`needs_you.py` + `agent_chat.pending_permission_items()` + `GET /extensions/needs-you`；`needsYouCenterUtils.ts` + `NeedsYouInbox` 统一来源分区/徽标/已读/静音；`App.tsx` 10s 轮询/顶栏计数回落/深链/通知；`local_agents.path_env` 补 `~/.local/node-*/bin`；真实 bridge E2E `real-bridge-needs-you.mjs`。
+- Python 全量（2026-12-22）：`python3 -m unittest discover -s tests` **981 项 OK（651.9s；较 v1.94 新增 8 项）**。
+- 前端检查（2026-12-22）：`bash scripts/check-web.sh` 全绿（typecheck、**114 个测试文件 / 1244 项 Vitest**、lint、format:check、build、mock E2E + **16 套真实 bridge E2E**，含新增 `real-bridge-needs-you.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 1.95.0 尚未完成：Worker 失败/等待仅覆盖主会话与 orchestration；dispatch_waiting 不含普通排队；统一列表项通过深链跳转处理（新分区内不直接提交回答）；通知依赖浏览器 Notification API；v1.96+ 批注/交付卡 / AI 返工 / AI 同事按计划待做。

@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.94.0 · 更新：2026-12-21
+> 版本：1.95.0 · 更新：2026-12-22
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,18 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.95.0 验收证据（2026-12-22）
+
+- **统一 Needs You 后端**：新增 `needs_you.py`（`NeedsYouCollector`：`collect()` 聚合 permission / gate / dispatch_failed / dispatch_waiting / workflow_ask 四源 → 统一 item `{id, kind, source, workspaceId, title, detail, createdAt, actions, risk, options, deepLink}` + `counts:{total, byKind}`，createdAt 倒序；单来源异常/依赖缺失跳过；只读不落盘）；`agent_chat.pending_permission_items()`（owner `/status` `pendingPermissions`，不可用回退事件扫描）；`extension_runtime.py` 新增 `GET /extensions/needs-you`（浏览器会话鉴权 + 脱敏，非 GET 405，`bridge.py` 仍 21564 ≤ 21564）。规则文档见 `docs/NEEDS_YOU.md`。
+- **收件箱统一来源前端**：新增 `needsyou/needsYouCenterUtils.ts`（normalize/kindLabel/kindBadge/kindTone/groupNeedsYouItems/riskLabel/deepLinkLabel/actionLabel/isSeen/unseenCount）；`NeedsYouInbox.tsx` 新增可选 props（`items/loading/error/seenIds/muted/onRefresh/onMarkAllRead/onToggleMute/onJump`），统一模式分区渲染（徽标/风险/选项/未读/主按钮）+ 刷新/全部已读/静音开关 + 加载/错误重试/空态；`items === undefined` 保持旧 transcript/workflowAsks 兼容。
+- **计数、深链与通知**：`App.tsx` 接入 `api.getNeedsYou()`（挂载立即 + 10s 轮询 + 打开收件箱即时刷新；失败回落 `countAttention(transcript)`）；顶栏计数 = `counts.total`；`handleNeedsYouJump` 跳主会话（`agent-office.main-session.selected` + `?session=` + 重挂载）/工作树看板/工作流面板；`agent-office.needs-you-seen.v1` / `agent-office.needs-you-mute.v1` 持久化；`utils/notifications.ts` 新增 `collectNeedsYouNotificationCandidates` 且通知仅在页面隐藏/失焦且未静音时发；`client.ts`/`types.ts` 新增 `getNeedsYou()` 与 `NeedsYou*` 类型。
+- **狗粮修复（P1）**：`local_agents._path_dirs()` 追加 `~/.local/node-*/bin`（`orca.yaml` setup 钩子 `pnpm` 不再因最小 PATH 失败）；单测 `test_path_env_includes_local_node_distribution_bins`。
+- **工作台作业**：T95-1（`disp-ae0220f46782` → `93e46b4`）、T95-2（`disp-fb5ac900ee86` → `9c831ed`）、T95-3（`disp-bb25d98be731` → `4fe3002`）均由工作台 Worker 完成，主线程在各自 worktree 复跑验收命令（`tests.test_needs_you` 7 项、`test_extension_runtime` + `test_agent_chat` 19 项、typecheck/lint/format、Vitest 全量 114 文件/1244 项、真实 bridge E2E `real-bridge-needs-you.mjs`、`check.sh`）后 `accept`（`mergedToBase=true`）。
+- **测试**：后端 `tests/test_needs_you.py` 7 项；前端 needsyou 3 文件 49 项 + `notifications.test.ts` 增补；`pnpm --dir web test --run` 114 文件 / 1244 项通过；真实 bridge E2E `real-bridge-needs-you.mjs` 通过（已登记 `scripts/check-web.sh`）。
+- **独立复验（2026-12-22，合并提交 `4fe3002` 的干净 worktree）**：`python3 -m unittest discover -s tests` **981 项 OK（651.9s；较 v1.94 新增 8 项）**；`pnpm --dir web test --run` **114 个测试文件 / 1244 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **16 套真实 bridge E2E**，含新增 `real-bridge-needs-you.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：Worker 失败/等待项只在主会话与 orchestration 范围内聚合（旧任务板 `/orchestration` 协调者模式的 waiting 状态按同一规则纳入，但未在真实协调者 Run 上做 E2E）；`dispatch_waiting` 只识别 `waiting*`/带 `waitingOnHuman` 的 queued，普通排队 Worker 不计入；收件箱内联回答仍复用旧工作流 ask 区块（统一列表项通过深链跳转处理，不在新分区内直接提交）；通知只在浏览器隐藏/失焦时发、依赖浏览器 Notification API；v1.96 批注/交付卡、v1.97 AI 返工、v1.98 AI 同事仍按计划待做；自用验收点「用 RaceLauncher 做真实双 Agent 竞速」未单独执行（仅 v1.94 E2E 覆盖）。
 
 ## 1.94.0 验收证据（2026-12-22）
 

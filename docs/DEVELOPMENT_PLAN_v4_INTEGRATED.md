@@ -200,17 +200,18 @@
   - 新增前端：`mainsession/SessionAnnotations.tsx`、`annotationUtils.ts`、`annotations.css` + 测试；`components/worktrees/DeliveryCard.tsx`、`deliveryUtils.ts` + 测试。
   - 修改前端：`MainSessionChangesPanel.tsx`（diff 区用 `DiffViewer` + 底部 `SessionAnnotations`，约 +60 行；提交/回滚/检查点不动）；`WorkerDetailDrawer.tsx`（头部「交付卡」按钮 + 自挂 `DeliveryCard`，约 +20 行）；`WorktreeCard.tsx`（「交付卡」按钮）；`client.ts`/`types.ts`。
   - 不改：`code_workspace.py` 的 `reviewComments` 与 `/code/runs/<id>/comments*`；`pr_watch.py`；`orchestration.py`；不重复造 commit/push/PR 对话框（交付卡 = 只读聚合 + 复制证据 + 跳转）。
-- **工作台任务拆解**（`feature/v1.96-review-delivery-card`）：
+- **工作台任务拆解**（`feature/v1.96-review-delivery-card`，Claude + Gemini 双通道，每波 2 路并行）：
 
-| Task | 执行 | 交付 / 文件白名单 | 依赖 | 预估 | 验收命令 |
+| 波次 | Task | 执行 | 交付 / 文件白名单 | 依赖 | 预估 | 验收命令 |
 |---|---|---|---|---:|---|
-| T96-1 主会话批注后端 | Worker-1（Claude） | 新建 `session_annotations.py`、`tests/test_session_annotations.py`；改 `agent_chat.py`（5 条 annotations 路由） | 契约 | 1.2d | `python3 -m unittest tests.test_session_annotations` |
-| T96-2 交付卡聚合后端 | Worker-2（Claude） | 新建 `delivery_card.py`、`tests/test_delivery_card.py`；改 `extension_runtime.py`（delivery 分支） | 契约 | 1.0d | `python3 -m unittest tests.test_delivery_card` |
-| T96-3 批注面板前端 | Worker-3（Codex） | 新建 `mainsession/SessionAnnotations.tsx`、`annotationUtils.ts`、`annotations.css` + 测试 | 契约 | 0.9d | 相关 Vitest |
-| T96-4 交付卡 + 接线 + E2E | Worker-2 → 主线程（Wave 2） | 新建 `worktrees/DeliveryCard.tsx`、`deliveryUtils.ts` + 测试；改 `MainSessionChangesPanel.tsx`、`WorkerDetailDrawer.tsx`、`WorktreeCard.tsx`、`client.ts`/`types.ts`；新建 `real-bridge-review-card.mjs`、`check-web.sh` | T96-1/2/3 | 1.0d | 新 E2E（加 2 条批注 → 批量发送 → 主会话新增 1 条含两条批注的 `user_message` → 已发送 → 交付卡 diff/证据 → 复制摘要 → 390px、零错误） |
+| W1 | T96-1 主会话批注后端 | Claude | 新建 `session_annotations.py`、`tests/test_session_annotations.py`；改 `agent_chat.py`（5 条 annotations 路由） | 契约 | 1.2d | `python3 -m unittest tests.test_session_annotations` |
+| W1 | T96-2 批注面板前端 | Gemini | 新建 `mainsession/SessionAnnotations.tsx`、`annotationUtils.ts`、`annotations.css` + 测试（只新建文件） | 契约 | 0.9d | `pnpm --dir web test --run src/components/mainsession` |
+| W2 | T96-3 交付卡聚合后端 | Claude | 新建 `delivery_card.py`、`tests/test_delivery_card.py`；改 `extension_runtime.py`（delivery 分支） | 契约 | 1.0d | `python3 -m unittest tests.test_delivery_card` |
+| W2 | T96-4 交付卡组件前端 | Gemini | 新建 `worktrees/DeliveryCard.tsx`、`deliveryUtils.ts` + 测试（只新建文件，按契约 props 渲染） | 契约（T96-3 响应结构） | 0.6d | `pnpm --dir web test --run src/components/worktrees` |
+| W3 | T96-5 接线 + 真实 E2E | Claude | 改 `MainSessionChangesPanel.tsx`、`WorkerDetailDrawer.tsx`、`WorktreeCard.tsx`、`client.ts`/`types.ts`；新建 `real-bridge-review-card.mjs`、`check-web.sh` | T96-1..4 已合入 | 1.0d | 新 E2E（加 2 条批注 → 批量发送 → 主会话新增 1 条含两条批注的 `user_message` → 已发送 → 交付卡 diff/证据 → 复制摘要 → 390px、零错误） |
 
 - **自用验收点**：v1.97 的 Worker 交付用「交付卡」查看证据；在开发主会话改动上用一次批注批量发回（例如让主会话补测试或更新文档）。
-- **工期**：3 个工作日；主线程另含契约 0.2d + 集成/门禁/发布 0.5d。
+- **工期**：约 2.5 个工作日（Claude + Gemini 双通道 3 波）；主线程另含契约 0.2d + 集成/门禁/发布 0.5d。
 
 ---
 
@@ -224,17 +225,18 @@
   - 修改后端：`pr_watch.py`（`PrWatchStore.__init__` 加 `action_observer=None`；`run_check` action 触发且消息入队后 try/except 调用，约 +8 行；不改轮询/指纹/消息格式/策略）；`bridge.py`（`PR_WATCHES = ...` 既有 `webhook_observer=...` 同一行尾追加 `action_observer=lambda *a, **k: EXT_RUNTIME and EXT_RUNTIME.on_pr_watch_action(*a, **k)`，**0 行增长**）；`extension_runtime.py`（review/rework 路由 + `on_pr_watch_action`）；`needs_you.py`（加 rework 升级源）；`delivery_card.py`（填 verdicts/rework/escalated）。
   - 修改前端：`DeliveryCard.tsx`（「AI 审阅」按钮 + verdict 卡片 + findings + 「发回返工」+ `n/3` + 预算/历史 + 升级提示）；`NeedsYouInbox` / `needsYouCenterUtils.ts`（`rework_exhausted` 项 + 跳转）；`WorktreeBoard`（`deliveryTarget` state 支持外部打开交付卡）；`client.ts`/`types.ts`。
   - 不改：`pr_watch.py` 检查/指纹/消息/策略；`orchestration.py`；`code_workspace.continue_run`；`workflows.py`。
-- **工作台任务拆解**（`feature/v1.97-reviewer-rework`）：
+- **工作台任务拆解**（`feature/v1.97-reviewer-rework`，Claude + Gemini 双通道；原「后端接线」拆为 T97-3/T97-4，原前端改为 T97-2）：
 
-| Task | 执行 | 交付 / 文件白名单 | 依赖 | 预估 | 验收命令 |
+| 波次 | Task | 执行 | 交付 / 文件白名单 | 依赖 | 预估 | 验收命令 |
 |---|---|---|---|---:|---|
-| T97-1 返工与审阅核心 | Worker-1（Claude） | 新建 `rework.py`、`tests/test_rework.py` | 契约 | 1.5d | `python3 -m unittest tests.test_rework` |
-| T97-2 后端接线 | Worker-2（Claude） | 改 `pr_watch.py`（action_observer）、`bridge.py`（PR_WATCHES 单行）、`extension_runtime.py`（review/rework/回调）、`needs_you.py`、`delivery_card.py`；补测试 | T97-1 | 0.9d | 相关 unittest + 真实 bridge HTTP |
-| T97-3 审阅/返工前端 | Worker-3（Codex） | 改 `DeliveryCard.tsx`、`deliveryUtils.ts`、`NeedsYouInbox` 相关、`WorktreeBoard` 跳转、`client.ts`/`types.ts`；补 Vitest | 契约 | 1.2d | 相关 Vitest |
-| T97-4 真实 E2E | Worker-2 → 主线程（Wave 2） | 新建 `web/tests/e2e/real-bridge-rework.mjs`、`check-web.sh` 登记 | T97-1/2/3 | 0.7d | E2E（假 gh 第 1–3 次失败检查 → 自动返工 1/2/3 次同 worktree 续作 → 第 4 次达上限 → Needs You 升级项 → 打开交付卡；AI 审阅 request_changes 显示 findings；390px、零错误） |
+| W1 | T97-1 返工与审阅核心 | Claude | 新建 `rework.py`、`tests/test_rework.py` | 契约 | 1.5d | `python3 -m unittest tests.test_rework` |
+| W1 | T97-2 审阅/返工前端 | Gemini | 改 `DeliveryCard.tsx`、`deliveryUtils.ts`、`NeedsYouInbox.tsx`/`needsYouCenterUtils.ts`、`WorktreeBoard.tsx`、`client.ts`/`types.ts`；补 Vitest | 契约 | 1.2d | `pnpm --dir web test --run src/components/worktrees src/components/needsyou` |
+| W2 | T97-3 后端接线：路由与回调 | Claude | 改 `pr_watch.py`（action_observer）、`bridge.py`（PR_WATCHES 单行，0 行增长）、`extension_runtime.py`（review/rework/`on_pr_watch_action`）；补测试 | T97-1 | 0.9d | `python3 -m unittest tests.test_extension_runtime tests.test_pr_watch` |
+| W2 | T97-4 Needs You 升级源 + 交付卡回填 | Gemini | 改 `needs_you.py`（`rework_exhausted` 源）、`delivery_card.py`（verdicts/rework/escalated）；补 `tests/test_needs_you.py`、`tests/test_delivery_card.py` | T97-1 | 0.5d | `python3 -m unittest tests.test_needs_you tests.test_delivery_card` |
+| W3 | T97-5 真实 E2E | Claude | 新建 `web/tests/e2e/real-bridge-rework.mjs`、`check-web.sh` 登记 | T97-1..4 已合入 | 0.7d | E2E（假 gh 第 1–3 次失败检查 → 自动返工 1/2/3 次同 worktree 续作 → 第 4 次达上限 → Needs You 升级项 → 打开交付卡；AI 审阅 request_changes 显示 findings；390px、零错误） |
 
 - **自用验收点**：给开发分支开 PR watch → 用假/真实失败触发一次返工；下一版 Worker 交付先用「AI 审阅」预检。
-- **工期**：4 个工作日；主线程另含契约 0.2d + 集成/门禁/发布 0.6d。
+- **工期**：约 3 个工作日（Claude + Gemini 双通道 3 波）；主线程另含契约 0.2d + 集成/门禁/发布 0.6d。
 
 ---
 
@@ -248,57 +250,62 @@
   - 新增前端 `web/src/components/bots/`：`BotsBoard.tsx`、`BotCard.tsx`、`BotEditor.tsx`、`botsUtils.ts`、`bots.css` + 测试；「对话」按钮 = `createAgentSession`（bot 的工作区/Agent/模型/权限）+ `sendAgentSessionMessage` 发首条注入消息（`"你是 <name>（<purpose>）。\n\n<SOUL.md>\n\n<MEMORY.md>\n\n请先自我介绍并等待任务。"`），会话进入主会话列表。
   - 修改前端：`WorkspaceNav.tsx`（`'bots'`「AI 同事」，排序：主会话 / 工作树 / AI 同事 / 协作时间线 / 流程与自动化 / 生态中心，文案「一个工作区，六个入口」）；`App.tsx`（`botsOpen`、`LazyBotsBoard`）；`client.ts`/`types.ts`。
   - 不改：`automations.py`、`workflows.py`、`missions.py`、旧 `/company` `/rooms` `/memories`；不做群聊、外部连接器（Slack/Linear）、eval 集、预算。
-- **工作台任务拆解**（`feature/v1.98-ai-colleagues`）：
+- **工作台任务拆解**（`feature/v1.98-ai-colleagues`，Claude + Gemini 双通道；原 T98-3 拆为 T98-3 编辑器 / T98-4 接线 / T98-5 E2E）：
 
-| Task | 执行 | 交付 / 文件白名单 | 依赖 | 预估 | 验收命令 |
+| 波次 | Task | 执行 | 交付 / 文件白名单 | 依赖 | 预估 | 验收命令 |
 |---|---|---|---|---:|---|
-| T98-1 AI 同事后端 | Worker-1（Claude） | 新建 `bots.py`、`tests/test_bots.py`；改 `extension_runtime.py`（bots 分支） | 契约 | 1.5d | `python3 -m unittest tests.test_bots` |
-| T98-2 同事看板/卡片前端 | Worker-2（Codex） | 新建 `components/bots/BotsBoard.tsx`、`BotCard.tsx`、`botsUtils.ts`、`bots.css` + 测试 | 契约 | 1.2d | 相关 Vitest |
-| T98-3 编辑器/接线/E2E | Worker-3（Codex） | 新建 `components/bots/BotEditor.tsx` + 测试；改 `WorkspaceNav.tsx`、`App.tsx`、`client.ts`/`types.ts`；新建 `real-bridge-bots.mjs`、`check-web.sh` | T98-1/2 | 1.0d | 新 E2E（创建「修 CI 的同事」→ 编辑 MEMORY → 绑定已有 webhook 自动化 → 触发 → 运行记录 → 停用/启用 → 「对话」建主会话并发送首条注入消息 → 390px、零错误） |
+| W1 | T98-1 AI 同事后端 | Claude | 新建 `bots.py`、`tests/test_bots.py`；改 `extension_runtime.py`（bots 分支） | 契约 | 1.5d | `python3 -m unittest tests.test_bots` |
+| W1 | T98-2 同事看板/卡片前端 | Gemini | 新建 `components/bots/BotsBoard.tsx`、`BotCard.tsx`、`botsUtils.ts`、`bots.css` + 测试（只新建文件） | 契约 | 1.2d | `pnpm --dir web test --run src/components/bots` |
+| W2 | T98-3 同事编辑器前端 | Gemini | 新建 `components/bots/BotEditor.tsx` + 测试（只新建文件） | 契约 + T98-2 | 0.5d | `pnpm --dir web test --run src/components/bots` |
+| W2 | T98-4 导航/接线 | Claude | 改 `WorkspaceNav.tsx`（「AI 同事」第 3 项，文案「一个工作区，六个入口」）、`App.tsx`、`client.ts`/`types.ts` + 导航测试更新 | T98-1/2 | 0.5d | 相关 Vitest（WorkspaceNav/App） |
+| W3 | T98-5 真实 E2E | Claude | 新建 `web/tests/e2e/real-bridge-bots.mjs`、`scripts/check-web.sh` | T98-1..4 已合入 | 0.5d | 新 E2E（创建「修 CI 的同事」→ 编辑 MEMORY → 绑定已有 webhook 自动化 → 触发 → 运行记录 → 停用/启用 → 「对话」建主会话并发送首条注入消息 → 390px、零错误） |
 
 - **自用验收点**：创建一位「Review 同事」绑定仓库自动化，作为后续维护的 AI 同事试用并记录体验。
-- **工期**：4 个工作日；主线程另含契约 0.2d + 集成/门禁/发布 0.6d。
+- **工期**：约 2.5 个工作日（Claude + Gemini 双通道 3 波）；主线程另含契约 0.2d + 集成/门禁/发布 0.6d。
 
 ---
 
 ## 4. 整合规划表
 
-### 4.1 总表（推荐：主线程 + 2–3 路 Worker 并行，7–8h/天；含每版门禁/发布；起算 2026-12-22，仅扣周末）
+### 4.1 总表（主线程 + Claude / Gemini 2 路并行；v1.96 起原 Codex 位由 Gemini 承接；含每版门禁/发布；起算 2026-12-22，仅扣周末）
 
-| 阶段 | 内容 | 工期（工作日） | 累计完成日 | 工作台作业 | 自用验收（本版能力用于后续开发） |
+| 阶段 | 内容 | 工期（工作日） | 完成日 | 工作台作业（Claude + Gemini） | 自用验收（本版能力用于后续开发） |
 |---|---|---:|---|---|---|
-| S0 | 收口 v1.90 UI + v1.92 Wave E 到 dev；门禁；tag v1.92.0；更新本机工作台 | 0.5 | 2026-12-22 | 准备（主线程） | — |
-| M1–M3 | 工作台迁移准备：添加工作区、开发主会话、`orca.yaml`、`workbench_dev.py`、`docs/workbench/*`、任务单入仓、Worker 冒烟 | 0.5 | 2026-12-22 | 创建开发主会话 + 冒烟 Worker | 第一个真实 Worker 闭环走通 |
-| **v1.93** | 快问快答 + 上下文仪表 + 新会话交接 | 3 | 2026-12-25 | T93-1/2/3 并行 → T93-4 接线/E2E | v1.94 开发中用快问快答/交接 |
-| **v1.94** | 工作树总览 + 同题多 Agent 竞速 | 4 | 2026-12-31 | T94-1/2/3 → T94-4 | v1.95 起用工作树看板；做一次双 Agent 竞速 |
-| **v1.95** | 统一 Needs You 收件箱 + 通知规则 | 3 | 2027-01-05 | T95-1/2/3 并行 | 后续 Gate/审批只用统一收件箱 |
-| **v1.96** | 主会话行内批注批量发回 + 交付卡 | 3 | 2027-01-08 | T96-1/2/3 → T96-4 | v1.97 Worker 交付用交付卡审查 |
-| **v1.97** | Reviewer 自动返工 + 熔断 + 升级 Needs You | 4 | 2027-01-14 | T97-1/2/3 → T97-4 | 用 AI 审阅预检 v1.98 Worker 交付 |
-| **v1.98** | AI 同事 v1（模板 Bot + SOUL/MEMORY + 自动化绑定 + 运行记录） | 4 | 2027-01-20 | T98-1/2/3 并行 | 创建「Review 同事」绑定自动化试用 |
-| **合计** | | **22 工作日（≈4.4 周）** | **2027-01-20** | 23 个 Worker Task（含 5 个 Wave 2 接线/E2E） | 每版双验收 |
+| S0 / M1–M3 | 收口 v1.92 + 工作台迁移准备（工作区、开发主会话、`orca.yaml`、`workbench_dev.py`、任务单、Worker 冒烟） | 1 | 2026-12-21（实际） | 主线程 + 冒烟 Worker | 第一个真实 Worker 闭环走通 |
+| **v1.93** | 快问快答 + 上下文仪表 + 新会话交接 | 3 | 2026-12-21（实际） | T93-1/2/3 → T93-4（Claude） | 快问快答/交接 |
+| **v1.94** | 工作树总览 + 同题多 Agent 竞速 | 4 | 2026-12-22（实际） | T94-1..4（Claude） | 工作树看板/竞速 |
+| **v1.95** | 统一 Needs You 收件箱 + 通知规则 | 3 | 2026-12-22（代码已合入，门禁/发布同日收口） | T95-1/2 → T95-3（Claude） | 后续 Gate/审批只用统一收件箱 |
+| **v1.96** | 主会话行内批注批量发回 + 交付卡 | 2.5 | 2026-12-23 | W1 Claude T96-1 + Gemini T96-2；W2 Claude T96-3 + Gemini T96-4；W3 Claude T96-5 | v1.97 Worker 交付用交付卡审查 |
+| **v1.97** | Reviewer 自动返工 + 熔断 + 升级 Needs You | 3 | 2026-12-25 | W1 Claude T97-1 + Gemini T97-2；W2 Claude T97-3 + Gemini T97-4；W3 Claude T97-5 | 用 AI 审阅预检 v1.98 Worker 交付 |
+| **v1.98** | AI 同事 v1（模板 Bot + SOUL/MEMORY + 自动化绑定 + 运行记录） | 2.5 | 2026-12-29 | W1 Claude T98-1 + Gemini T98-2；W2 Claude T98-4 + Gemini T98-3；W3 Claude T98-5 | 创建「Review 同事」绑定自动化试用 |
+| **合计（剩余 v1.96–v1.98）** | | **8 工作日** | **2026-12-29** | **15 个 Worker Task（Claude 9 / Gemini 6）** | 每版双验收 |
 
-- **4 路 Worker**：约 18 个工作日（≈3.5 周）→ 约 2027-01-14；含 20% 缓冲约 22 天 → 2027-01-20。
-- **含 25% 风险缓冲**（2–3 路）：约 28 个工作日 → 最晚 **2027-01-28**（未扣元旦；2027-01-01 落在 v1.95 窗口，按国内假期再 +1 天）。
-- **里程碑**：M0 基线 12-22 → M1–M3 工作台迁移就绪 12-22 → M4 v1.93 12-25 → M5 v1.94 12-31 → M6 v1.95 01-05 → M7 v1.96 01-08 → M8 v1.97 01-14 → M9 v1.98 01-20。
+- **双通道分工**：Claude 负责后端核心、共享文件接线、真实 bridge E2E；Gemini 负责自包含新文件模块（新组件 / 纯函数 + 测试）与小范围回填（`needs_you.py`、`delivery_card.py`）。任务单必须对 Agent 中立（不写「只给 Claude/Codex」），Claude/Gemini 都能接。
+- **Gemini 额度约束（2026-12-22 实测）**：免费 key 下 `gemini-3-flash-preview` 仅 **5 请求/分钟、20 请求/天**（每日 16:00 CST 重置）；`gemini-flash-lite-latest` 约 250k 输入 tokens/分钟。因此 Gemini 同一时刻只派 1 个 Worker；任务单要求批量调用工具（少读少来回、一次写完再跑验收命令），不接长 E2E 调试循环；遇 429 / 空输出 / 超时，主线程把**同一任务单**改派 Claude Worker（不改范围，记 `DOGFOOD_LOG.md`）。如需真正并行提速，需在 AI Studio 给该 key 开通计费。
+- **节奏与缓冲**：按 v1.93–v1.95 实测节奏（每版约 1 个工作日）保守按上表估算；含 25% 风险缓冲（Gemini 429 降级 Claude 等）最晚 **2027-01-05**（元旦假期落在 v1.98 窗口，按国内假期再 +1 天）。
+- **里程碑**：M0 基线 12-21 → M1–M3 迁移就绪 12-21 → M4 v1.93 12-21 → M5 v1.94 12-22 → M6 v1.95 12-22 → M7 v1.96 12-23 → M8 v1.97 12-25 → M9 v1.98 12-29。
 
 ### 4.2 每版波次与并发
 
 ```
 版本开始
  ├─ 主线程：契约冻结 + feature 分支 + 任务单入仓          0.2d
- ├─ Wave 1（并行 2–3 个 Worker，各自 worktree）：
- │    T-x-1 后端 / T-x-2 前端组件 A / T-x-3 前端组件 B       1–1.6d
- ├─ 主线程/接线 Worker：审查 → 复测 → accept 合入 feature
- ├─ Wave 2：接线任务（共享文件）+ 真实 bridge E2E
+ ├─ Wave 1（并行 2 路：Claude + Gemini，各自 worktree）：
+ │    Claude：后端核心（新模块 + 路由/测试）；Gemini：自包含新文件组件或小模块（纯函数 + 单测）
+ ├─ 主线程：审查 → 复测 → accept 合入 feature
+ ├─ Wave 2（并行 2 路：Claude + Gemini）：
+ │    Claude：后端接线/共享文件；Gemini：第二个自包含前端组件或小范围后端回填
+ ├─ 主线程：审查 → 复测 → accept 合入 feature
+ ├─ Wave 3（Claude）：接线（共享前端文件）+ 真实 bridge E2E
  ├─ 主线程：全量门禁 → 3 轮 release-gate → 合并 dev/main → tag → 部署走查 → 文档 + 证据导出
  └─ 自用验收 + DOGFOOD_LOG 分诊 → 进入下一版
 ```
 
 ### 4.3 关键路径与依赖
 
-- 关键路径：`S0/M1–M3 → v1.93 T93-1 → T93-4 → v1.94 T94-1 → T94-4 → v1.95 T95-1 → T95-3 → v1.96 T96-1 → T96-4 → v1.97 T97-1 → T97-4 → v1.98 T98-1 → T98-3`。
-- 每版必须上一版发布（tag）后才切下一个 feature 分支，避免基线漂移；版内 Wave 1 可并行。
-- Worker 分配参考：Worker-1 偏后端（Claude Code），Worker-2 偏后端+接线（Claude/Codex），Worker-3 偏前端（Codex）；具体按工作台就绪状态选，不固定。
+- 关键路径：`S0/M1–M3 → v1.93 T93-1 → T93-4 → v1.94 T94-1 → T94-4 → v1.95 T95-1 → T95-3 → v1.96 T96-1 → T96-5 → v1.97 T97-1 → T97-5 → v1.98 T98-1 → T98-5`。
+- 每版必须上一版发布（tag）后才切下一个 feature 分支，避免基线漂移；版内同一波的 Claude 与 Gemini 任务文件白名单互不重叠，可并行派发。
+- Worker 分配参考：Claude 偏后端 / 接线 / 真实 E2E；Gemini 偏自包含新文件模块与小范围回填；任一 Gemini 任务遇 429 / 空输出 / 超时，由 Claude 用同一任务单兜底，Gemini 额度恢复后再接后续小任务。
 
 ---
 
@@ -312,6 +319,7 @@
 | Worker 误用真实 state / 写密钥 | 低 | 任务单禁止测试碰 `~/.agent-office`；所有测试用临时 `BRIDGE_STATE_DIR`；日志/证据导出脱敏；Worker 权限 `auto-edits` |
 | `bridge.py` 行数超预算 | 低 | 已设计：会话子路由进 `agent_chat.py`，顶层接口走 `ExtensionRuntime`；`EXT_RUNTIME`/`PR_WATCHES` 只改既有单行；门禁检查行数 |
 | 真实 Provider 额度消耗（快问快答/AI 审阅/Worker） | 中 | 只在用户动作/主线程派工时调用；记录每次调用的 tokens；单 Worker 任务单要求不自动轮询模型 |
+| Gemini 免费额度极小（3-flash 5 RPM / 20 请求每天；lite 250k 输入 tokens/分钟） | 中 | Gemini 只接自包含小任务、同一时刻 1 个 Worker、任务单要求批量化工具调用；429/空输出/超时把同一任务单改派 Claude Worker 并记 `DOGFOOD_LOG.md`；需要真正并行时在 AI Studio 给 key 开通计费 |
 | 范围蔓延（DOGFOOD 中不断发现新需求） | 高 | DOGFOOD 分级：P0 当版修、P1 当版或下版首批、P2 进 backlog；任务单白名单外不改；单版超 1 天停下报告 |
 | 工作台证据与真实 state 隔离 | 中 | 真实工作台用于开发管理；自动化测试一律临时 state/端口/仓库；证据导出脱敏后再提交 |
 
