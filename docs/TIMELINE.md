@@ -35,13 +35,14 @@
 | `dispatch` 状态 `failed/stopped/cancelled/timeout/error/superseded` | `outbound`（状态 `failed`，`failReason` 取 error/stopReason/outcome/状态）+ 红虚线边 |
 | `dispatch` 状态 `running/active` | `outbound`（状态 `active`，进行中…） |
 | `dispatch` 状态 `queued/pending/starting/created` | `outbound`（状态 `waiting`，等待送达…） |
+| `workerEvents[dispatchId]`（Worker 日志解析出的工具/文本步骤，每派发最多 24 条、单 Run 最多 80 步） | `tool`（工具调用：名称 + 命令 + 输出摘要，失败标 `failed`）或 `step`（Agent 输出）子节点，`parentId = dispatch:<id>`，时间按派发起止区间插值 |
 | 子派发 `parentDispatchId` | `child` 灰边（父派发 → 子派发） |
 | `gates` 已解决 | `outbound` 提问（worker → 你，选项作为动作、状态 `replied`，耗时来自 `createdAt`→`resolvedAt`）+ `reply`（你 已回应）+ 绿色连线 |
 | `gates` 未解决 | `outbound` 提问（状态 `active`） |
 | `messages` 中 `worker_done`/`failure`（未匹配到派发时） | `result` 节点（failure 为 `failed`）；匹配到已有派发时去重跳过 |
 | `messages` 中 `system/note/question/answer/completion/tool/approval` 及镜像 gate 消息 | 跳过（避免与派发/Gate 重复） |
 
-节点 ID 前缀：`run-objective`、`dispatch:<id>`、`dispatch-reply:<id>`、`gate:<id>`、`gate-reply:<id>`、`msg:<id>`。
+节点 ID 前缀：`run-objective`、`dispatch:<id>`、`dispatch-reply:<id>`、`step:<dispatchId>:<n>`、`gate:<id>`、`gate-reply:<id>`、`msg:<id>`。`workerEvents` 由 bridge 的 `_worker_events` 注入（Worker 用 `--output-format stream-json --verbose` 输出日志）；单个派发解析异常会被吞掉，不影响其余节点。
 
 ## 回执状态机（Broker）
 

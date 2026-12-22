@@ -822,6 +822,7 @@ def _run_defaults():
         "model": "", "effort": "",
         "handoffTokenBudget": DEFAULT_HANDOFF_TOKEN_BUDGET,
         "baseBranch": "", "setupCommand": "", "setupMode": "run",
+        "allowEmptyDiff": False,
         "readinessCommand": "",
         "readinessTimeout": DEFAULT_READINESS_TIMEOUT,
         "testCommand": "", "base": "", "allowedPaths": [],
@@ -849,6 +850,7 @@ def _task_defaults():
         "source": "", "removed": False, "removedAt": "",
         "removedBy": "", "model": "", "effort": "", "providerId": "",
         "baseBranch": "", "setupCommand": "", "setupMode": "",
+        "allowEmptyDiff": False,
         "readinessCommand": "",
         "readinessTimeout": DEFAULT_READINESS_TIMEOUT,
         "handoffTokenBudget": DEFAULT_HANDOFF_TOKEN_BUDGET,
@@ -863,6 +865,7 @@ def _dispatch_defaults():
         "parentWorktree": "", "depth": 0,
         "environment": "local", "hostId": "local", "transport": "local",
         "hostSetupApplied": False, "setupExplicit": False,
+        "allowEmptyDiff": False,
         "permissionMode": DEFAULT_PERMISSION_MODE, "status": "queued",
         "agentName": "worker", "agentCmd": "", "model": "", "effort": "",
         "providerId": "nvidia", "provider": "nvidia", "source": "",
@@ -1729,6 +1732,7 @@ class OrchestrationStore:
         setup_command = _text(body.get("setupCommand"), 4000)
         setup_mode = _validate_setup_mode(
             body.get("setupMode") or body.get("setup"), "run")
+        allow_empty_diff = bool(body.get("allowEmptyDiff"))
         readiness_command = _text(
             body.get("readinessCommand") or body.get("readyCommand"), 4000)
         readiness_timeout = _validate_readiness_timeout(
@@ -1808,6 +1812,7 @@ class OrchestrationStore:
                 "baseBranch": base_branch,
                 "setupCommand": setup_command,
                 "setupMode": setup_mode,
+                "allowEmptyDiff": allow_empty_diff,
                 "readinessCommand": readiness_command,
                 "readinessTimeout": readiness_timeout,
                 "testCommand": _text(body.get("testCommand"), 600),
@@ -1940,6 +1945,8 @@ class OrchestrationStore:
                 run["setupMode"] = _validate_setup_mode(
                     body.get("setupMode") if "setupMode" in body
                     else body.get("setup"), "run")
+            if "allowEmptyDiff" in body:
+                run["allowEmptyDiff"] = bool(body.get("allowEmptyDiff"))
             if "readinessCommand" in body or "readyCommand" in body:
                 run["readinessCommand"] = _text(
                     body.get("readinessCommand")
@@ -2163,6 +2170,8 @@ class OrchestrationStore:
                 "createdAt": _now(),
                 "updatedAt": _now(),
             }
+            if "allowEmptyDiff" in body:
+                task["allowEmptyDiff"] = bool(body.get("allowEmptyDiff"))
             self.data["tasks"].append(task)
             self._message(run_id, task["id"], subject="Task added",
                           body=title, source=source or "system")
@@ -2697,6 +2706,7 @@ class OrchestrationStore:
         readiness_timeout = pick(
             "readinessTimeout", _validate_readiness_timeout,
             DEFAULT_READINESS_TIMEOUT)
+        allow_empty_diff = pick("allowEmptyDiff", bool, False)
 
         dispatch_id = _mid("disp")
         setup_source = None
@@ -2768,6 +2778,7 @@ class OrchestrationStore:
             "setupCommand": setup_command,
             "setupMode": setup_mode,
             "setupKey": setup_key,
+            "allowEmptyDiff": allow_empty_diff,
             "setupStatus": (
                 "skipped" if setup_mode == "skip" else
                 ("pending" if setup_command else "not_configured")),
@@ -3585,6 +3596,7 @@ class OrchestrationStore:
             "setupCommand": old.get("setupCommand") or "",
             "setupMode": old.get("setupMode") or "run",
             "setupKey": old.get("setupKey") or "",
+            "allowEmptyDiff": bool(old.get("allowEmptyDiff")),
             "readinessCommand": old.get("readinessCommand") or "",
             "readinessTimeout": old.get("readinessTimeout") or
                                  DEFAULT_READINESS_TIMEOUT,
@@ -3634,7 +3646,8 @@ class OrchestrationStore:
         }
         for key in (
                 "agentName", "agentCmd", "executor", "baseBranch", "setupCommand",
-                "setupMode", "setupKey", "readinessCommand", "readinessTimeout",
+                "setupMode", "setupKey", "allowEmptyDiff", "readinessCommand",
+                "readinessTimeout",
                 "projectMode", "projectWorktree", "worktreeMode",
                 "environment", "hostId", "transport", "hostSetupApplied",
                 "parentDispatchId", "parentWorktree", "worktree", "branch",
@@ -5862,6 +5875,7 @@ class OrchestrationStore:
         out["setupMode"] = (
             out.get("setupMode")
             if out.get("setupMode") in SETUP_MODES else "run")
+        out["allowEmptyDiff"] = bool(out.get("allowEmptyDiff"))
         out["source"] = _text(
             out.get("source") or out.get("from") or
             out.get("createdBy"), 160)
@@ -5962,6 +5976,7 @@ class OrchestrationStore:
         out["removed"] = bool(out.get("removed") or out.get("removedAt"))
         out["result"] = str(out.get("result") or "")
         out["note"] = str(out.get("note") or "")
+        out["allowEmptyDiff"] = bool(out.get("allowEmptyDiff"))
         out["autoReleaseSeconds"] = _normalize_auto_release_seconds(
             out.get("autoReleaseSeconds"))
         try:
@@ -6090,6 +6105,7 @@ class OrchestrationStore:
             out.get("setupMode")
             if out.get("setupMode") in SETUP_MODES else "run")
         out["setupKey"] = _text(out.get("setupKey"), 160)
+        out["allowEmptyDiff"] = bool(out.get("allowEmptyDiff"))
         out["setupStatus"] = _text(out.get("setupStatus"), 40) or (
             "not_configured" if not out["setupCommand"] else "pending")
         out["setupExecuted"] = bool(out.get("setupExecuted"))

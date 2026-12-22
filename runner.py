@@ -366,6 +366,7 @@ def main(argv):
     parser.add_argument("--test-command", default="")
     parser.add_argument("--claim", default="")          # JSON, agent self-report
     parser.add_argument("--no-tests", action="store_true")
+    parser.add_argument("--allow-empty-diff", action="store_true")
     parser.add_argument("--expected-paths", default="")  # JSON list
     parser.add_argument("--pinned-tests", default="")    # JSON list of rel paths
     parser.add_argument("--deliverable-tests", default="")  # JSON list of rel paths
@@ -541,7 +542,8 @@ def main(argv):
         status, fail_reason = "failed", "killed"
     elif exit_code != 0:
         status, fail_reason = "failed", "non_zero_exit"
-    elif not has_diff and not claim.get("noChange"):
+    elif (not has_diff and not claim.get("noChange") and
+            not args.allow_empty_diff):
         status, fail_reason = "failed", "empty_run"
     elif tampered:
         status, review_reason = "waiting_approval", "tampered_test"
@@ -549,6 +551,8 @@ def main(argv):
         status, fail_reason = "failed", "test_failed"
     elif not has_diff and claim.get("noChange"):
         status, review_reason = "waiting_approval", "no_change_claim"
+    elif not has_diff and args.allow_empty_diff:
+        status, review_reason = "waiting_approval", "no_change_allowed"
     elif expected_paths is not None and not in_expected_paths(
             changed_paths(porcelain), expected_paths)[0]:
         status, review_reason = "waiting_approval", "out_of_scope_diff"

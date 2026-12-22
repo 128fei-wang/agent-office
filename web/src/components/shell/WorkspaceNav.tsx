@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import './workspaceNav.css';
 
-export type WorkspaceView = 'main' | 'timeline' | 'workflows' | 'ecosystem';
+export type WorkspaceView = 'main' | 'worktrees' | 'timeline' | 'workflows' | 'ecosystem';
 
 export interface WorkspaceNavProps {
   activeView: WorkspaceView;
@@ -20,6 +20,20 @@ function RunIcon() {
     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
       <path d="M3.2 4.2h9.6v7.6H3.2z" rx="1.5" />
       <path d="M5.4 8h5.2M8 5.4v5.2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function WorktreeIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <circle cx="4.2" cy="3.4" r="1.6" />
+      <circle cx="11.8" cy="6.4" r="1.6" />
+      <circle cx="4.2" cy="12.6" r="1.6" />
+      <path
+        d="M4.2 5v6M5.8 3.9h2.4a2 2 0 0 1 2 2v.5M4.2 9.4h2.6a2 2 0 0 0 2-2"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }
@@ -59,6 +73,12 @@ function EcosystemIcon() {
 
 const NAV_ITEMS: NavItem[] = [
   { id: 'main', label: '主会话', hint: '和主 Agent 对话，直接完成或协调任务', icon: <RunIcon /> },
+  {
+    id: 'worktrees',
+    label: '工作树',
+    hint: 'worktree 状态、PR 与同题竞速',
+    icon: <WorktreeIcon />
+  },
   { id: 'timeline', label: '协作时间线', hint: '多 Agent 协作回放与回执', icon: <TimelineIcon /> },
   {
     id: 'workflows',
@@ -95,7 +115,7 @@ export function WorkspaceNav({ activeView, onSelect }: WorkspaceNavProps) {
         );
       })}
       <span className="ao-workspace-nav-note" aria-hidden="true">
-        一个工作区，四个入口
+        一个工作区，五个入口
       </span>
     </nav>
   );

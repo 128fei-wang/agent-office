@@ -329,3 +329,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-21）：`RELEASE GATE: PASS (1.93.0)` **3/3 轮**（47:19；S1 行数预算 bridge.py 21563 ≤ 21564；S2–S4 920 项 OK 612.5s；S5 安装副本通过；S6 三轮 Python 套件 920 项 OK 585.5s / 589.2s / 757.9s + 45/45 浏览器自检页 62.8s / 55.2s / 157.5s；S7 无密钥样式字符串；S8 health version=1.93.0 bootId=5a4a4cb9；S9 通过）。上一轮门禁（同日）在 S6 第 3 轮出现一次 `Terminated: 15` 失败，复跑 3/3 通过。
 - 部署与真实入口走查：待本机活动主会话空闲后同步安装副本（`AgentOffice.app/Contents/Resources/app`）并重启 bridge/serve；当前本机工作台仍有运行中的用户主会话，重启会中断。
 - 1.93.0 尚未完成：交接文本为预算化拼接（不调用摘要模型）；后台自动压缩/阈值自动交接未实现；未配置 Provider 时快问快答不可用（中文 409 提示）；狗粮 P1 两项（只读任务 `empty_run`、`orca.yaml` setup 被空 `setupCommand` 覆盖）未在本版修复，已排入 v1.94 Wave 1 任务 T94-0；统一 Needs You 中心 / 工作树看板 / 竞速 / 批注与交付卡 / 返工 / AI 同事按 `docs/DEVELOPMENT_PLAN_v4_INTEGRATED.md` v1.94+。
+
+## 1.94.0（2026-12-21）
+
+最近一次本机结果（2026-12-22，1.94.0）：全量复验通过并已部署到本机安装副本（`/health` version=1.94.0 bootId=9eca299f29b42a72）；发布门禁 3 轮待回填。
+- 新增（1.94.0，工作树总览 + 同题竞速）：`worktree_board.py` + `/extensions/workbench/worktrees`、`/extensions/workbench/race`；前端主导航「工作树」+ `WorktreeBoard`/`WorktreeCard`/`RaceLauncher`/`WorktreeDiffDrawer`；狗粮 P1 修复（orca.yaml setup 继承、`allowEmptyDiff` 只读任务）；真实 bridge E2E `real-bridge-worktrees.mjs`。
+- Python 全量（2026-12-22）：`python3 -m unittest discover -s tests` **973 项 OK（1 项按环境跳过，660.1s）**。
+- 前端检查（2026-12-22）：`bash scripts/check-web.sh` 全绿（typecheck、**113 个测试文件 / 1215 项 Vitest**、lint、format:check、build、mock E2E + **16 套真实 bridge E2E**，含 `real-bridge-timeline.mjs` 重做版与 `real-bridge-worktrees.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查（2026-12-22）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 1.94.0），重启 bridge（pid 39504）/ serve（pid 39529）；`/health` `ok=true version=1.94.0 bootId=9eca299f29b42a72`，根页面 200；无头浏览器走查：主导航 5 项 +「一个工作区，五个入口」、工作树看板 50 张卡片（50 个工作树 · 1 个待验收、发起竞速、查看改动）、协作时间线 6 事件（含过程输出子步骤/耗时条/参与者图例）、主会话上下文仪表；控制台/页面错误 0（截图 `/tmp/ao-look-new/`）。
+- 1.94.0 尚未完成：同 Agent 多组合竞速仅后端支持；卡片跳主会话未纳入 E2E；与 Orca 同旅程实测对照未做；主仓库工作树被并行主会话写入时 `accept` 返回 409 `worktree_dirty`（主线程临时 worktree 手动合入绕过）；Worker 默认 2400s 超时对长 E2E 调优任务偏短；主会话流式输出按 1s 轮询展示（非 SSE）；高风险 Bash 仍需逐次确认；v1.95+ 统一 Needs You / 批注与交付卡 / AI 返工 / AI 同事按计划待做。
