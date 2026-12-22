@@ -18,6 +18,7 @@ BRIDGE = ROOT / "bridge.py"
 sys.path.insert(0, str(ROOT))
 
 import agent_chat  # noqa: E402
+import agent_permissions  # noqa: E402
 
 DEFAULT_ORIGIN = "http://127.0.0.1:5173"
 
@@ -41,6 +42,7 @@ if "--resume" in args:
 session_id = resume_id or ("fake-session-" + os.urandom(4).hex())
 init_done = False
 waiting = None
+request_counter = 0
 
 for raw in sys.stdin:
     raw = raw.strip()
@@ -67,14 +69,25 @@ for raw in sys.stdin:
             emit({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 1})
         emit({"type": "assistant", "message": {"role": "assistant", "content": [
             {"type": "text", "text": "开始处理：" + text[:80]}]}})
-        if "APPROVE" in text:
+        if "APPROVE" in text or "OTHERCMD" in text or "DANGER" in text:
+            if "DANGER" in text:
+                command = "sudo rm -rf /tmp/ao-danger-test"
+                description = "危险测试命令"
+            elif "OTHERCMD" in text:
+                command = "printf second > second.txt"
+                description = "另一条测试命令"
+            else:
+                command = "echo approved-test > approved.txt"
+                description = "写入测试文件"
+            request_counter += 1
+            request_id = "req-%d" % request_counter
             emit({"type": "assistant", "message": {"role": "assistant", "content": [
                 {"type": "tool_use", "id": "tool-1", "name": "Bash",
-                 "input": {"command": "echo approved-test > approved.txt"}}]}})
-            emit({"type": "control_request", "request_id": "req-1", "request": {
+                 "input": {"command": command}}]}})
+            emit({"type": "control_request", "request_id": request_id, "request": {
                 "subtype": "can_use_tool", "tool_name": "Bash", "display_name": "Bash",
-                "input": {"command": "echo approved-test > approved.txt"},
-                "description": "写入测试文件"}})
+                "input": {"command": command},
+                "description": description}})
             waiting = text
         elif "SLOW" in text:
             time.sleep(0.45)
@@ -417,6 +430,85 @@ class AgentChatUnitTest(unittest.TestCase):
                        if e["type"] == "permission_resolved" and e.get("auto")]
         self.assertEqual(len(auto_events), 1)
         self.assertEqual(auto_events[0]["decision"], "allow_always")
+        self.assertEqual(payload["session"]["status"], "idle")
+
+    def test_allow_always_session_bash_covers_new_commands_but_not_high_risk(self):
+        sid = self.create(permissionMode="auto-edits")["id"]
+        agent_chat._send_message(sid, {"text": "APPROVE first", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: any(e["type"] == "permission_request" for e in data["events"]))
+        first = next(e for e in payload["events"] if e["type"] == "permission_request")
+        agent_chat._respond_permission(
+            sid, first["requestId"],
+            {"decision": "allow_always", "scope": "session"})
+        self.wait_events(sid, lambda data: any(
+            e["type"] == "turn_complete" for e in data["events"]))
+
+        # A different medium-risk Bash command is auto-approved by the session rule.
+        agent_chat._send_message(sid, {"text": "OTHERCMD next", "mode": "immediate"})
+        payload = self.wait_events(sid, lambda data: len([
+            e for e in data["events"] if e["type"] == "permission_resolved"
+            and e.get("auto")]) >= 1 and len([
+            e for e in data["events"] if e["type"] == "turn_complete"]) >= 2)
+        auto_events = [e for e in payload["events"]
+                       if e["type"] == "permission_resolved" and e.get("auto")]
+        self.assertEqual(len(auto_events), 1)
+        self.assertEqual(auto_events[0]["decision"], "allow_always")
+        self.assertEqual(auto_events[0]["scope"], "session")
+        self.assertTrue(auto_events[0].get("ruleId"))
+        self.assertIn("second.txt", auto_events[0].get("resourceLabel", ""))
+        self.assertEqual(payload["session"]["status"], "idle")
+
+        # A high-risk command is still sent to the user even with the session rule.
+        agent_chat._send_message(sid, {"text": "DANGER next", "mode": "immediate"})
+        payload = self.wait_events(sid, lambda data: len([
+            e for e in data["events"] if e["type"] == "permission_request"]) >= 3)
+        danger = [e for e in payload["events"]
+                  if e["type"] == "permission_request"][-1]
+        self.assertEqual(danger["risk"], "high")
+        self.assertEqual(payload["session"]["status"], "waiting_permission")
+        self.assertFalse(any(
+            e["type"] == "permission_resolved"
+            and e["requestId"] == danger["requestId"]
+            for e in payload["events"]))
+        with self.assertRaises(agent_chat.AgentChatError) as ctx:
+            agent_chat._respond_permission(
+                sid, danger["requestId"],
+                {"decision": "allow_always", "scope": "session"})
+        self.assertEqual(ctx.exception.code, "scope_not_allowed")
+        agent_chat._respond_permission(
+            sid, danger["requestId"], {"decision": "allow"})
+        payload = self.wait_events(sid, lambda data: len([
+            e for e in data["events"] if e["type"] == "turn_complete"]) >= 3)
+        self.assertEqual(payload["session"]["status"], "idle")
+
+    def test_allow_always_project_bash_rule_matches_new_commands(self):
+        sid = self.create(permissionMode="auto-edits")["id"]
+        agent_chat._send_message(sid, {"text": "APPROVE project", "mode": "immediate"})
+        payload = self.wait_events(
+            sid, lambda data: any(e["type"] == "permission_request" for e in data["events"]))
+        first = next(e for e in payload["events"] if e["type"] == "permission_request")
+        agent_chat._respond_permission(
+            sid, first["requestId"],
+            {"decision": "allow_always", "scope": "project"})
+        self.wait_events(sid, lambda data: any(
+            e["type"] == "turn_complete" for e in data["events"]))
+        store = agent_permissions.PermissionStore(self.state)
+        rules = store.list_rules(sid, "ws-test")
+        self.assertEqual(len(rules), 1)
+        self.assertEqual(rules[0]["scope"], "project")
+        self.assertEqual(rules[0]["resourceKey"], "Bash:*")
+
+        agent_chat._send_message(sid, {"text": "OTHERCMD project", "mode": "immediate"})
+        payload = self.wait_events(sid, lambda data: any(
+            e["type"] == "permission_resolved" and e.get("auto")
+            for e in data["events"]) and len([
+            e for e in data["events"] if e["type"] == "turn_complete"]) >= 2)
+        auto_events = [e for e in payload["events"]
+                       if e["type"] == "permission_resolved" and e.get("auto")]
+        self.assertEqual(len(auto_events), 1)
+        self.assertEqual(auto_events[0]["scope"], "project")
+        self.assertEqual(auto_events[0]["ruleId"], rules[0]["id"])
         self.assertEqual(payload["session"]["status"], "idle")
 
     def test_queue_while_running_and_interrupt(self):

@@ -696,12 +696,14 @@ class SessionOwner:
                 try:
                     matched_rule = self.permission_store.match_rule(
                         self.session_id, self.workspace_id, tool_key,
-                        classification["resourceKey"])
+                        classification["resourceKey"],
+                        risk=classification["risk"])
                 except Exception:
                     matched_rule = None
             legacy_auto = (
                 matched_rule is None and bool(tool_key) and
-                tool_key in self.always_allow)
+                tool_key in self.always_allow and
+                classification.get("risk") != "high")
             if matched_rule is not None or legacy_auto:
                 ok = self._write_claude_line({
                     "type": "control_response",
@@ -993,22 +995,42 @@ class SessionOwner:
                 return {"ok": False, "error": "无法写入审批结果", "code": "send_failed", "httpStatus": 502}
             rule_id = ""
             if decision == "allow_always":
+                tool_key = str(classification.get("toolKey") or "")
+                if not tool_key and agent_permissions is not None:
+                    tool_key = agent_permissions.normalize_tool_key(
+                        pending.get("toolName"))
+                resource_key = str(
+                    classification.get("resourceKey") or
+                    pending.get("toolName") or "")
+                resource_label = str(classification.get("resourceLabel") or "")
+                risk = str(classification.get("risk") or "medium")
+                # Bash commands differ every turn, so an exact command hash rule
+                # would almost never match again. Session/project trust therefore
+                # becomes a tool-scoped rule; high-risk commands still prompt.
+                if (tool_key == "Bash" and agent_permissions is not None and
+                        chosen_scope in ("session", "project") and
+                        risk != "high"):
+                    resource_key = agent_permissions.tool_scope_resource_key(
+                        tool_key)
+                    scope_label = ("本会话" if chosen_scope == "session"
+                                   else "本项目")
+                    resource_label = (
+                        "Bash · %s全部命令（高风险仍需确认）" % scope_label)
                 if self.permission_store is not None and agent_permissions is not None:
                     try:
                         rule = self.permission_store.create_rule(
-                            chosen_scope, "allow",
-                            classification.get("toolKey") or pending.get("toolName") or "",
-                            classification.get("resourceKey") or pending.get("toolName") or "",
-                            classification.get("resourceLabel") or "",
+                            chosen_scope, "allow", tool_key, resource_key,
+                            resource_label,
                             session_id=self.session_id,
                             workspace_id=self.workspace_id,
-                            risk=classification.get("risk") or "medium")
+                            risk=risk)
                         rule_id = str(rule.get("id") or "")
                     except Exception:
-                        # Persisting the rule failed; keep allowing once in-session.
+                        # Persisting the rule failed; keep allowing in-session.
                         chosen_scope = "once"
-                if chosen_scope == "once" and pending.get("toolName"):
-                    self.always_allow.add(str(pending.get("toolName")))
+                if not rule_id and tool_key and (
+                        chosen_scope == "once" or self.permission_store is None):
+                    self.always_allow.add(tool_key)
             self.pending.pop(request_id, None)
             resolved_fields = {
                 "requestId": request_id, "decision": decision,
