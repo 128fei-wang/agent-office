@@ -24,6 +24,7 @@ Routes (browser session required, inherited from ``handle_extensions``):
 - ``POST /extensions/plugins/<id>/enable``      enable an installed plugin
 - ``POST /extensions/plugins/<id>/disable``     disable an installed plugin
 - ``DELETE /extensions/plugins/<id>``           tombstone uninstall
+- ``GET  /extensions/needs-you``                unified read-only Needs You inbox
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from urllib.parse import unquote
 import competitor_radar
 import extensions as _extensions
 import mcp_runtime
+import needs_you
 import orchestration as _orchestration
 import worktree_board
 
@@ -101,6 +103,18 @@ class ExtensionRuntime:
             create_run=(self._create_run if orchestration else None),
             workspace_provider=self._default_workspace,
         )
+        self.needs_you = None
+        try:
+            self.needs_you = needs_you.NeedsYouCollector(
+                state_dir,
+                orchestration=orchestration,
+                workflows=workflows,
+                agent_chat_module=agent_chat_module,
+                workspaces=workspaces,
+            )
+        except Exception as exc:
+            print("Needs You collector disabled: " + str(exc)[:300],
+                  file=sys.stderr)
         self.worktree_board = None
         try:
             self.worktree_board = worktree_board.WorktreeBoard(
@@ -147,6 +161,8 @@ class ExtensionRuntime:
             return True
         if path == "/extensions/workbench" or path.startswith(
                 "/extensions/workbench/"):
+            return True
+        if path == "/extensions/needs-you":
             return True
         if path.startswith("/extensions/mcp-servers/"):
             parts = [part for part in path.split("/") if part]
@@ -219,6 +235,19 @@ class ExtensionRuntime:
         if (len(parts) >= 2 and parts[0] == "extensions"
                 and parts[1] == "workbench"):
             return self._dispatch_workbench(method, parts, qs, body)
+        if len(parts) == 2 and parts[0] == "extensions" and parts[1] == "needs-you":
+            if method != "GET":
+                raise _method_not_allowed()
+            collector = getattr(self, "needs_you", None)
+            if collector is None or not callable(getattr(collector, "collect", None)):
+                raise _extensions.ExtensionError(
+                    "Needs You 服务暂不可用", "needs_you_unavailable", 503)
+            try:
+                result = collector.collect()
+            except Exception:
+                raise _extensions.ExtensionError(
+                    "Needs You 服务暂不可用", "needs_you_unavailable", 503)
+            return result, 200
         raise _extensions.ExtensionError("not found", "not_found", 404)
 
     # ----------------------------------------------------------- workbench
