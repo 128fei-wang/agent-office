@@ -74,3 +74,44 @@
 - **完整回归**：`bash scripts/check-web.sh` 全绿：typecheck、**66 个测试文件 / 717 项 Vitest**、lint、build、mock E2E + 9 套真实 bridge E2E。（一次全量中 `real-bridge-golden.mjs` 出现过一次 `waitForResponse` 20s 超时，单独复跑通过，随后全量复跑通过。）
 - **视觉验证**：真实安装副本只读走查（1440 / 1920 / 390，浅色 + 深色，真实当前 Run 与示例）：13 个事件节点、6 条连线与耗时胶囊（36/17/37/38/39/35 分钟）、详情检查器与对话抽屉正常、390px 无横向溢出、控制台/页面错误 0；真实 state 文件 SHA-256 未变、未写入 `timeline.json`。截图：`/tmp/ao-tl-redesign-1440.png`、`/tmp/ao-tl-redesign-1920.png`、`/tmp/ao-tl-redesign-dark-1440.png`、`/tmp/ao-tl-redesign-demo-1440.png`、`/tmp/ao-tl-redesign-inspector-1440.png`、`/tmp/ao-tl-redesign-390.png`。
 - **未发布**：`VERSION` 保持 1.80.0，未跑 release-gate、未 push。
+
+## 8. v2 重做（2026-12-21）：参考 `evilmartians/agent-prism` Trace Viewer
+
+> 反馈：第一版（§1–§7）极光背景 + 点阵 + 中轴左右交替卡片 + 跨卡片长贝塞尔连线仍然显得拥挤、留白失衡、装饰噪音大。本次推倒重做，只保留一个明确的 GitHub 参考作品：**[evilmartians/agent-prism](https://github.com/evilmartians/agent-prism)**（414★，TypeScript，AI Agent trace 可视化 React 组件库；参考其 `TraceViewer`：左侧层级 span 列表 + 连接线、行内迷你耗时时间条、右侧 Span 详情检查器）。
+
+### 8.1 借鉴的模型与放弃的部分
+
+| AgentPrism Trace Viewer | 本次落地 | 不照搬 |
+|---|---|---|
+| 左侧轨迹列表：连接线 + 层级缩进 + 紧凑行 | Trace 行列表：`parentId` 与 `replied/child` 连线生成因果树，1px 折线连接回复与子会话，多级嵌套；行内展示头像、标题、类型标签、状态徽标、目标/时间/正文预览/动作 chips/失败原因 | 展开/折叠交互（保持当前筛选后全量可见，降低复杂度） |
+| 行内迷你时间条：共享时间轴的灰色轨道 + 彩色区间条 + 右对齐耗时 | 共享时间轴（全会话起止时间）：有持续时间的派发显示区间条（回复事件圆点落在区间末端），即时事件显示圆点；失败红色、等待空心、进行中呼吸光环；最右列显示耗时 | Token/Cost/类别统计等无关列 |
+| 顶部各 Span 自定义详情检查器（标题、状态、延迟、Actions、Attributes、RAW） | 右侧「事件详情」检查器：Agent 标题、状态/时间徽标、回执录入、内容/未送达原因/气泡/动作/关联连线/元数据；宽屏并排、≤1120px 覆盖抽屉 | Tabs 分页与 JSON 原始视图（保留原有全部信息一屏可滚动） |
+| 中性浅色底 + 少量类别色徽标 + 细边框，信息密度高 | 全部使用 `tokens.css` 变量（浅色/深色一致）；去掉极光、点阵、中轴、发光节点、SVG 流动动画与卡片顶部渐变色条 | Tailwind/Radix/Resizable 依赖，保持纯 CSS |
+| 搜索/过滤工具栏 | 保留并压缩：分段筛选（带计数）+ 搜索 + 自动刷新开关/状态 + 导出/刷新/导入/示例/对话记录 | — |
+
+### 8.2 信息结构
+
+```
+┌ 顶栏: 轨迹图标 · 协作时间线 / 会话名 + 项目/适配器标签   [事件][已回复][未送达][总用时] [×] ┐
+├ 工具栏: [全部 已回复 未送达 进行中 待回复] [搜索…] [自动刷新] [MD 导出][刷新][导入 JSONL][示例][对话记录] ┤
+├ rail (208px)        │ Trace board                                                      │ inspector (336px)
+│ 回放源              │ 表头: 事件 n/N │ 时间轴刻度 + 可点击事件圆点 ribbon │ 耗时          │ 事件详情 / 对话记录
+│ 参与者（点击聚焦）   │ 行: [缩进折线][头像][标题/类型/状态] [正文/动作/失败] │ 轨道+区间条/圆点 │ 耗时 │
+└─────────────────────┴──────────────────────────────────────────────────────────────────┴──────────────────┘
+```
+
+- 所有既有交互保留：当前运行/已存会话/示例切换、JSONL 导入、刷新与 2s 自动轮询、重命名/删除、导出 Markdown/JSON、回执录入（送达/回复/失败）、状态/搜索/参与者叠加筛选、ribbon 与对话记录双向定位、Esc 先关检查器再关弹窗、390px 响应式与零控制台错误。
+- 响应式：≤900px 左侧栏折叠为顶部横向回放源条；≤860px 行内时间条移到摘要下方；≤640px 顶栏统计与工具栏换行、检查器全宽覆盖、隐藏图例；`prefers-reduced-motion` 关闭动画。
+
+### 8.3 实现范围
+
+- 只改前端：`web/src/components/timeline/TimelinePanel.tsx`、`timelineUtils.ts`（新增 `nodeDurationMinutes`、`formatMinuteKey`、`timelineTrack`、`timelineTreeLayout`，`ribbonDots` 支持共享时间比例）、`timeline.css`（全量重写）、`timelineUtils.test.ts`、`web/tests/e2e/real-bridge-timeline.mjs`（改为验证区间条、层级缩进、检查器与 390px 布局）；后端 `timeline.py` 与 bridge 路由/数据模型未改动。
+- 删除第一版的极光/点阵/轨道徽标/中轴/CSS 连接线绘制逻辑（`TimelinePanel.tsx` 减少约 300 行测量与 SVG 代码），无新增 npm 运行时依赖。
+
+### 8.4 验证（2026-12-22）
+
+- `pnpm typecheck`、`pnpm lint`、`pnpm format:check`、`pnpm build` 全绿。
+- `pnpm test`（Node 24.22.3 / pnpm 12.21.0）：**106 个测试文件 / 1140 项通过**；时间线相关 4 个文件 35 项通过（含新增 track/树形布局/时长解析单测）。
+- `python3 -m unittest tests.test_timeline`：17 项通过（后端未改）。
+- 真实 bridge + 浏览器 E2E `web/tests/e2e/real-bridge-timeline.mjs` 通过（临时 state/端口 5174）：当前运行时间线、broker 回复耗时区间条与因果缩进、事件详情检查器与对话记录、UI 导入 JSONL（工具动作 + 嵌套子会话）、示例、390px 无横向溢出、零页面/控制台错误。
+- 视觉走查（1440/1024/390，浅色/深色，示例与真实 Run 结构）：无横向溢出，长失败原因换行、检查器在 390 全宽覆盖；对比旧版消除跨行曲线与大面积留白。

@@ -1326,7 +1326,9 @@ export function TimelinePanel({
                 {statusDetailText(status)}
               </span>
             ) : null}
-            {duration ? <span className="ao-tl-badge is-neutral">{duration}</span> : null}
+            {duration && !statusDetailText(status).includes(duration) ? (
+              <span className="ao-tl-badge is-neutral">{duration}</span>
+            ) : null}
           </div>
           {receiptEligible ? (
             <section
