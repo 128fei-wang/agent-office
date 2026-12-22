@@ -60,14 +60,18 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
-## 1.94.0 验收证据（2026-12-21）
+## 1.94.0 验收证据（2026-12-22）
 
 - **工作树看板 + 同题竞速**：新增 `worktree_board.py`（`derive_status` 六态 + reason 映射、`list_cards` 聚合 Code Run/Orchestration/PR Watch/Gate、`launch_race` 1 Run + 2–4 Task/Dispatch 逐项启动；映射表见 `docs/WORKTREE_BOARD.md`）；`extension_runtime.py` 新增 `GET /extensions/workbench/worktrees`、`POST /extensions/workbench/race`（浏览器会话鉴权 + 脱敏；`bridge.py` 只改 `EXT_RUNTIME` 单行，21564 ≤ 21564）。前端主导航新增第 2 项「工作树」（一个工作区，五个入口），`components/worktrees/` 新增 `WorktreeBoard` / `WorktreeCard` / `RaceLauncher` / `WorktreeDiffDrawer` / `worktreeUtils` / `raceUtils` / `worktrees.css`，`App.tsx` / `WorkspaceNav.tsx` / `client.ts` / `types.ts` 接线（卡片有 `sessionId` 跳主会话，否则只读 diff 抽屉）。
 - **狗粮修复（P1 ×2）**：`orca.yaml` setup 继承（派工不显式传空 `setupCommand`，新 worktree 自动执行 `setup`，显式值与 `setupMode=skip` 仍优先）；只读任务 `allowEmptyDiff: true` 全链路（派工 → Dispatch/Run → CodeRun → `runner.py --allow-empty-diff`，空 diff + exit 0 → `waiting_approval` / `no_change_allowed`，可验收合入且 base HEAD 不变）；`workbench_dev.py dispatch --allow-empty-diff`。
 - **工作台作业**：T94-0/1/2/3 由工作台 Worker 完成并验收合入（`disp-8bf27a32614c`/`disp-2a95a95c3d2c`/`disp-ec0d5d114e2b`/`disp-9c64423a34ae`）；T94-4（`disp-d98d98da11fd`）Worker 完成全部改动但因 E2E 迭代触发 2400s 超时，主线程在其 worktree 复跑全部验收命令通过后收口提交（`ec1c41d`）并合入 `feature/v1.94-worktree-board`；验收时主仓库工作树被并行主会话占用导致 `accept` 的 `mergedToBase=false`（409 `worktree_dirty`），主线程降级用干净临时 worktree 手动合入（已记 `docs/DOGFOOD_LOG.md`）。
 - **测试**：后端新增 `tests/test_worktree_board.py` 35 项、`tests/test_dogfood_fixes.py` 9 项、`tests/test_workbench_routes.py` + `tests/test_extension_runtime.py` 7 项；前端 `pnpm --dir web test --run` 112 文件 / 1210 项通过（新增 6 文件）；真实 bridge E2E `web/tests/e2e/real-bridge-worktrees.mjs` 通过（导航 5 项 → 工作树空态 → 竞速 claude + codex 起 2 个 Worker → 2 张卡片不同 branch 收敛 review/done → 刷新恢复 → 只读 diff 抽屉 → 390px 无溢出、零控制台错误），已登记 `scripts/check-web.sh`。
-- **独立复验**：待回填。
-- **发布门禁与部署**：待回填。
+- **审批提速（狗粮修复）**：Bash「始终允许（本会话/本项目）」改为工具级规则 `Bash:*` + 风险门控（低/中风险自动放行，高风险仍逐次确认）；`agent_permissions.py`/`agent_chat_host.py`，单测见 `tests/test_agent_permissions.py` 与 `tests/test_agent_chat.py`。
+- **协作时间线 v2（Trace Viewer）+ 数据流**：参考 `evilmartians/agent-prism` 重做 `TimelinePanel` / `timeline.css` / `timelineUtils.ts`（共享时间轴 + 每行耗时区间条、因果层级缩进、时间概览、详情检查器、对话记录、390px）；`timeline.adapt_run_timeline` 新增 Worker 活动步骤（`tool`/`step` 子节点，单派发 ≤24、单 Run ≤80），bridge `handle_timeline` 注入 `_worker_events`。
+- **主会话流式输出**：Claude 主会话启用 `--include-partial-messages`，`agent_chat_host.py` 合并 `assistant_delta`（约 40 字 / 200ms 一批），`SessionThread` 渲染「主 Agent · 生成中…」实时气泡并在 `assistant_text` 到达后替换，增量不占可见事件窗口。
+- **Worker 实时动态**：Claude Worker 模板改为 `--output-format stream-json --verbose`；`session_workers.list_workers` 对运行中 Worker 解析日志填入最近 `toolCalls` 与 `outputTail`（`tests/test_session_workers.py`）。
+- **独立复验（2026-12-22，合并 v1.93 修复后）**：`python3 -m unittest discover -s tests` **973 项 OK（1 项按环境跳过，660.1s；较 v1.93 新增 53 项）**；`pnpm --dir web test --run` **113 个测试文件 / 1215 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **16 套真实 bridge E2E**，含重做版 `real-bridge-timeline.mjs` 与新增 `real-bridge-worktrees.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- **发布门禁与部署**：部署完成（2026-12-22）：`scripts/sync-local.sh "$HOME/Applications/AgentOffice.app/Contents/Resources/app"` 同步 1.94.0，重启 bridge（pid 39504）/ serve（pid 39529）；`/health` `ok=true version=1.94.0 bootId=9eca299f29b42a72`，根页面 200；真实入口走查（无头浏览器 + 截图）：主导航 5 项（主会话 / 工作树 / 协作时间线 / 流程与自动化 / 生态中心，「一个工作区，五个入口」）、工作树看板 50 张卡片（状态/分支/查看改动/发起竞速）、协作时间线 6 事件（含「过程输出」子步骤与耗时条）、主会话头部上下文仪表可见，控制台/页面错误 0。发布门禁 `ROUNDS=3 release-gate.sh`：待回填（后台运行中）。
 - **尚未完成（如实列出）**：同一 Agent 不同 model/effort 组合竞速仅后端支持（UI 每 Agent 单勾选）；卡片 `sessionId → 主会话` 跳转未纳入真实 E2E（E2E 覆盖卡片 → 只读 diff 抽屉）；未做与 Orca 同旅程的实测对照；T94-4 Worker 超时暴露长任务 2400s 上限（建议后续支持派工自定义 timeout 或 E2E 迭代拆分）；v1.95+ 统一 Needs You、批注/交付卡、AI 返工、AI 同事仍按计划待做。
 
 ## 1.93.0 验收证据（2026-12-21）

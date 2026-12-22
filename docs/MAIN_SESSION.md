@@ -83,3 +83,9 @@
 - **终端面板**：头部「终端」打开 `MainSessionTerminalPanel`：按会话工作区启动/attach 终端，长轮询增量输出、输入发送、停止二次确认、重连与复制；`orca.yaml` 的 `testCommand`/`runCommand` 作为一键命令按钮写入终端执行；归档只读。
 - **工作区切换**：头部工作区下拉可在已有活跃会话之间跳转，或带入所选工作区进入创建面板。
 - 对标与计划见 `docs/research/GITHUB_BENCHMARK_FILES_TERMINAL.md`；验证与门禁见 `docs/ACCEPTANCE.md`、`docs/GLOBAL_CHECK.md`。
+
+## v1.94 更新（2026-12-22）
+
+- **流式输出**：Claude 主会话进程带 `--include-partial-messages`；`agent_chat_host.py` 把 `stream_event` 的 `text_delta` 合并为 `assistant_delta` 事件（约 40 字/200ms 一批），前端 `SessionThread` 在「主 Agent · 生成中…」气泡中实时渲染，完整 `assistant_text` 到达后替换；`permission_request`/`tool_use`/`tool_result`/`turn_complete` 等边界会清空旧增量。
+- **Worker 实时动态**：Claude Worker 命令模板改用 `--output-format stream-json --verbose`，`_worker_events` 解析工具/文本步骤；`session_workers.list_workers` 对运行中 Worker（`running/starting/queued`）解析日志填入 `toolCalls`/`outputTail`，Worker 条与详情抽屉实时显示最近工具调用。
+- **权限审批**：Bash 的「始终允许（本会话/本项目）」写入工具级规则 `Bash:*`，后续低/中风险 Bash 命令自动放行，高风险命令仍逐次确认（见 `docs/AGENT_SESSION_API.md`）。

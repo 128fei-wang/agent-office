@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.94.0] - 2026-12-21
+## [1.94.0] - 2026-12-22
 
 ### 工作树总览 + 同题多 Agent 竞速（v1.94）
 
@@ -10,7 +10,12 @@
 - **狗粮修复（P1 ×2）**：`orca.yaml` setup 继承（`_start_orchestration_worker` 不再显式传空 `setupCommand`，新 worktree 自动执行仓库 `setup`）；只读/调研任务 `allowEmptyDiff: true`（派工 → Run/Task/Dispatch → CodeRun → `runner.py --allow-empty-diff`，空 diff 且 exit 0 走 `waiting_approval` / `no_change_allowed`，可正常验收合入且不改 base HEAD），`scripts/workbench_dev.py dispatch` 新增 `--allow-empty-diff`。
 - **测试**：后端新增 `tests/test_worktree_board.py`（35 项）、`tests/test_dogfood_fixes.py`（9 项，含真实 bridge 派工/setup 继承/空 diff 验收合入）、`tests/test_workbench_routes.py`（路由与竞速真实 bridge）；前端新增 `worktreeUtils`/`WorktreeCard`/`WorktreeBoard`/`raceUtils`/`RaceLauncher`/`WorktreeDiffDrawer` 测试（合计 6 文件，Vitest 全量 112 文件 / 1210 项）；真实 bridge 浏览器 E2E `web/tests/e2e/real-bridge-worktrees.mjs`（已登记 `scripts/check-web.sh`）。
 - **开发作业**：T94-0/1/2/3 由工作台 Worker 完成并合入；T94-4 接线 + E2E 由 Worker 完成改动，因迭代 E2E 触发 2400s Worker 超时，主线程在 Worker worktree 复跑验收命令（Python 7+44 项、typecheck/lint/format、Vitest 112 文件/1210 项、build、真实 bridge E2E）后收口合入。
-- **验证（1.94.0）**：待回填。
+- **权限审批提速（狗粮修复）**：`agent_permissions.PermissionStore.match_rule` 支持工具级规则（`Bash:*`）并按风险门控——在会话/项目范围点「始终允许」后，后续低/中风险 Bash 命令自动放行，高风险命令仍需逐次确认；`agent_chat_host` 对 Bash 的 allow_always 写入工具级规则、legacy always_allow 仅对非高风险生效。
+- **协作时间线重做（Trace Viewer）**：参考 GitHub `evilmartians/agent-prism` Trace Viewer，把时间线改为中性 trace 表格：左侧回放源/参与者、共享时间轴 + 每行迷你耗时区间条、因果层级缩进（回复/子会话/工具步骤挂在父节点下）、可点击时间概览、右侧事件详情检查器与对话记录抽屉；390px 响应式。当前运行时间线 `adapt_run_timeline` 新增 Worker 活动步骤（`workerEvents` → `tool`/`step` 子节点，单 Run 最多 80 步），`/timeline/runs/<id>` 由 bridge 传入 `_worker_events` 解析器。
+- **主会话流式输出**：Claude 主会话启用 `--include-partial-messages`，`agent_chat_host` 把 `stream_event` 文本增量合并为 `assistant_delta` 事件（约 40 字/200ms 批次），前端 `SessionThread` 显示「主 Agent · 生成中…」实时预览，最终 `assistant_text` 到达后自动替换；增量不占用可见事件窗口。
+- **Worker 实时动态**：Claude Worker 命令模板改用 `--output-format stream-json --verbose`，`_worker_events` 解析出工具/文本步骤；`session_workers.list_workers` 对运行中 Worker 附加最近工具调用（`toolCalls`）与输出摘要，Worker 条/详情抽屉在运行中可见动态。
+- **测试（修复）**：后端 `tests/test_agent_permissions.py`、`test_agent_chat.py`（工具级 Bash 规则、高风险不自动放行、流式 `assistant_delta` 先于 `assistant_text`）、`test_session_workers.py`（运行中 Worker 实时活动）、`test_timeline.py`（Worker 活动步骤/上限/容错）、`test_local_agents.py`（stream-json Worker 模板与识别）；前端 `SessionThread.test.tsx`（流式预览/边界/替换）、`timelineUtils.test.ts`（工具调用/过程输出标签）、`TimelinePanel.test.tsx`/`real-bridge-timeline.mjs` 更新并通过。
+- **验证（1.94.0）**：`python3 -m unittest discover -s tests` 973 项 OK（1 项按环境跳过，660.1s）；`bash scripts/check-web.sh` 全绿（113 个测试文件 / 1215 项 Vitest、mock E2E + 16 套真实 bridge E2E）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）；已部署到本机安装副本（`/health` version=1.94.0 bootId=9eca299f29b42a72）；release-gate 3 轮待回填。
 
 ## [1.93.0] - 2026-12-21
 
