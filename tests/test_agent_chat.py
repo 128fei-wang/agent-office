@@ -89,6 +89,17 @@ for raw in sys.stdin:
                 "input": {"command": command},
                 "description": description}})
             waiting = text
+        elif "STREAM" in text:
+            for piece in ("实时", "流式", "文本"):
+                emit({"type": "stream_event", "event": {
+                    "type": "content_block_delta", "index": 0,
+                    "delta": {"type": "text_delta", "text": piece}}})
+            emit({"type": "stream_event", "event": {"type": "message_stop"}})
+            emit({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "实时流式文本"}]}})
+            emit({"type": "result", "subtype": "success", "is_error": False,
+                  "session_id": session_id, "duration_ms": 20,
+                  "total_cost_usd": 0.001, "result": "实时流式文本"})
         elif "SLOW" in text:
             time.sleep(0.45)
             emit({"type": "result", "subtype": "success", "is_error": False,
@@ -532,6 +543,24 @@ class AgentChatUnitTest(unittest.TestCase):
         # interrupt endpoint on an idle session is harmless.
         result = agent_chat._interrupt_session(sid)
         self.assertTrue(result["ok"])
+
+    def test_stream_partial_text_emits_assistant_delta_before_final(self):
+        sid = self.create()["id"]
+        sent = agent_chat._send_message(sid, {"text": "STREAM now", "mode": "immediate"})
+        self.assertTrue(sent["accepted"])
+        payload = self.wait_events(
+            sid, lambda data: any(e["type"] == "turn_complete" for e in data["events"]),
+            timeout=12)
+        events = payload["events"]
+        deltas = [e for e in events if e["type"] == "assistant_delta"]
+        self.assertTrue(deltas)
+        streamed = "".join(str(e.get("text") or "") for e in deltas)
+        self.assertEqual(streamed, "实时流式文本")
+        final = next(
+            e for e in events
+            if e["type"] == "assistant_text" and e.get("text") == "实时流式文本")
+        self.assertLess(max(e["seq"] for e in deltas), final["seq"])
+        self.assertEqual(payload["session"]["status"], "idle")
 
     def test_codex_turn_mode_events_and_resume_identifier(self):
         fake_codex = write_fake_cli(self.root / "bin", "codex", FAKE_CODEX_SOURCE)
