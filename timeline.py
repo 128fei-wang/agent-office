@@ -568,6 +568,65 @@ def adapt_run_timeline(snapshot):
     def add_edge(edge):
         edges.append(edge)
 
+    worker_events_map = (
+        snapshot.get("workerEvents")
+        if isinstance(snapshot.get("workerEvents"), dict) else {})
+    activity_budget = [80]
+
+    def add_dispatch_steps(dispatch_id, parent_node_id, agent_key,
+                           agent_name, start_ts, end_ts, raw_events):
+        """Render bounded worker activity (tools / prose) as child rows."""
+        if activity_budget[0] <= 0 or not isinstance(raw_events, list):
+            return
+        steps = [row for row in raw_events if isinstance(row, dict)]
+        if not steps:
+            return
+        span = (end_ts - start_ts) if (end_ts is not None and
+                                       end_ts > start_ts) else 0
+        for index, step in enumerate(steps):
+            if activity_budget[0] <= 0:
+                break
+            kind = str(step.get("kind") or "")
+            if kind == "tool":
+                name = _text(step.get("name"), 60) or "工具"
+                command = _text(step.get("command"), 300)
+                output = _text(step.get("output"), 240)
+                if output:
+                    body = (command + "\n→ " + output) if command else output
+                else:
+                    body = command
+                node_type, title = "tool", name
+                status = ("failed" if str(step.get("status") or "") == "failed"
+                          else "none")
+            elif kind == "text":
+                body = _text(step.get("text"), 1200)
+                if not body:
+                    continue
+                node_type = "step"
+                title = agent_name + " · 输出"
+                status = "none"
+            else:
+                continue
+            ts = (start_ts + int(span * (index + 1) / (len(steps) + 1))
+                  if span else start_ts + (index + 1))
+            add_node({
+                "id": "step:%s:%d" % (dispatch_id, index),
+                "type": node_type,
+                "agent": agent_key,
+                "agentLabel": agent_name,
+                "parentId": parent_node_id,
+                "title": title,
+                "body": body,
+                "status": status,
+                "ts": ts,
+                "time": fmt_time(ts),
+                "sourceRef": {
+                    "sessionId": session_id, "kind": "dispatch_step",
+                    "dispatchId": dispatch_id,
+                },
+            })
+            activity_budget[0] -= 1
+
     objective_node = add_node({
         "id": "run-objective",
         "type": "user",
@@ -651,6 +710,9 @@ def adapt_run_timeline(snapshot):
         duration_sec = None
         if end_ts is not None and end_ts >= start_ts:
             duration_sec = max(0, _js_round((end_ts - start_ts) / 1000.0))
+        add_dispatch_steps(
+            dispatch_id, node_id, agent_key, agent_name, start_ts, end_ts,
+            worker_events_map.get(dispatch_id) or [])
         if raw_status == "completed":
             node = dict(
                 base_node, status="replied",
@@ -1933,7 +1995,7 @@ def run_self_test():
 
 def handle_http(handler, method, path, qs=None, body=None, store=None,
                 gateway=None, orchestration=None, all_secrets=None,
-                run_secrets=None, redact=None):
+                run_secrets=None, redact=None, worker_events=None):
     """HTTP route adapter used by bridge.py for /timeline/* endpoints."""
     if not getattr(handler, "browser", False):
         handler.send_json({
@@ -2011,6 +2073,21 @@ def handle_http(handler, method, path, qs=None, body=None, store=None,
                 run_id = unquote(parts[2])
                 snapshot = orchestration.snapshot(
                     run_id, include_diff=False)
+                if callable(worker_events):
+                    worker_map = {}
+                    for item in (snapshot.get("dispatches") or []):
+                        if not isinstance(item, dict) or not item.get("id"):
+                            continue
+                        if item.get("removed"):
+                            continue
+                        try:
+                            raw_events = worker_events(item) or []
+                        except Exception:
+                            raw_events = []
+                        if isinstance(raw_events, list) and raw_events:
+                            worker_map[str(item["id"])] = raw_events[:24]
+                    snapshot = dict(snapshot)
+                    snapshot["workerEvents"] = worker_map
                 if callable(run_secrets):
                     extra_secrets = list(run_secrets(run_id) or [])
                 adapted = adapt_run_timeline(snapshot)

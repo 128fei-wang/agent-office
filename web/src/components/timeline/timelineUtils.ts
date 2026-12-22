@@ -856,6 +856,10 @@ export function nodeTypeLabel(node: TimelineNode): string {
       return '子会话';
     case 'child_node':
       return '子会话节点';
+    case 'tool':
+      return '工具调用';
+    case 'step':
+      return '过程输出';
     default:
       return '事件';
   }
@@ -875,6 +879,10 @@ export function nodeTypeGlyph(node: TimelineNode): string {
     case 'child':
     case 'child_node':
       return '⌁';
+    case 'tool':
+      return '⚙';
+    case 'step':
+      return '›';
     default:
       return '◆';
   }

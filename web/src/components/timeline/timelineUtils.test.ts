@@ -119,8 +119,11 @@ describe('timelineUtils', () => {
     expect(formatTotalDuration(7200)).toBe('2 小时');
     expect(nodeTypeLabel({ id: 'a', type: 'outbound' })).toBe('派发 / 外发');
     expect(nodeTypeLabel({ id: 'b', type: 'reply' })).toBe('回复');
+    expect(nodeTypeLabel({ id: 'e', type: 'tool' })).toBe('工具调用');
+    expect(nodeTypeLabel({ id: 'f', type: 'step' })).toBe('过程输出');
     expect(nodeTypeGlyph({ id: 'c', type: 'user' })).toBe('✦');
     expect(nodeTypeGlyph({ id: 'd', type: 'outbound', status: 'failed' })).toBe('✕');
+    expect(nodeTypeGlyph({ id: 'g', type: 'tool' })).toBe('⚙');
   });
 
   it('builds time buckets, ribbon dots and agent counts', () => {
