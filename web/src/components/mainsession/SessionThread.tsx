@@ -23,6 +23,16 @@ import {
 
 const NEAR_BOTTOM_THRESHOLD_PX = 48;
 
+const STREAM_BOUNDARY_TYPES = new Set([
+  'user_message',
+  'assistant_text',
+  'tool_use',
+  'tool_result',
+  'permission_request',
+  'turn_complete',
+  'error'
+]);
+
 export type PermissionDecision = 'allow' | 'allow_always' | 'deny';
 
 export interface SessionThreadProps {
@@ -406,8 +416,25 @@ export function SessionThread({
     () => new Map(permissionEntries.map((entry) => [entry.requestId, entry])),
     [permissionEntries]
   );
-  const recentEvents = useMemo(() => orderedEvents.slice(-MAX_VISIBLE_EVENTS), [orderedEvents]);
-  const hiddenCount = Math.max(0, orderedEvents.length - MAX_VISIBLE_EVENTS);
+  const nonDeltaEvents = useMemo(
+    () => orderedEvents.filter((event) => event.type !== 'assistant_delta'),
+    [orderedEvents]
+  );
+  const streamingText = useMemo(() => {
+    let boundary = -1;
+    for (const event of orderedEvents) {
+      if (STREAM_BOUNDARY_TYPES.has(event.type)) boundary = Math.max(boundary, event.seq);
+    }
+    let text = '';
+    for (const event of orderedEvents) {
+      if (event.type === 'assistant_delta' && event.seq > boundary) {
+        text += typeof event.text === 'string' ? event.text : '';
+      }
+    }
+    return text;
+  }, [orderedEvents]);
+  const recentEvents = useMemo(() => nonDeltaEvents.slice(-MAX_VISIBLE_EVENTS), [nonDeltaEvents]);
+  const hiddenCount = Math.max(0, nonDeltaEvents.length - MAX_VISIBLE_EVENTS);
   const renderedEvents = useMemo(() => {
     const pinnedPendingRequests = permissionEntries
       .filter((entry) => !entry.resolved && !localPermissionDecisions[entry.requestId])
@@ -536,6 +563,20 @@ export function SessionThread({
             return null;
         }
       })}
+
+      {streamingText ? (
+        <article
+          className="ao-main-session-message ao-main-session-message--assistant is-streaming"
+          data-testid="main-event-streaming"
+          aria-live="polite"
+        >
+          <span className="ao-main-session-message__author">主 Agent · 生成中…</span>
+          <div className="ao-main-session-message__bubble">
+            <MarkdownMessage text={streamingText} className="ao-main-session-markdown" />
+            <span className="ao-main-session-streaming-cursor" aria-hidden="true" />
+          </div>
+        </article>
+      ) : null}
 
       <div className="ao-main-session-thread-end" aria-hidden="true" />
     </section>

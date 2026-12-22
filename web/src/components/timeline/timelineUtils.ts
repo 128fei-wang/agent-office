@@ -576,10 +576,11 @@ export interface RibbonDot {
   percent: number;
 }
 
-/** Evenly distribute nodes along the overview ribbon in chronological order. */
+/** Chronological overview dots; falls back to even spacing when no track scale is given. */
 export function ribbonDots(
   nodes: TimelineNode[],
-  timeInfo: Map<string, NodeTimeInfo>
+  timeInfo: Map<string, NodeTimeInfo>,
+  trackEntries?: Map<string, TimelineTrackEntry>
 ): RibbonDot[] {
   if (!nodes.length) return [];
   const ordered = nodes
@@ -591,8 +592,232 @@ export function ribbonDots(
     .sort((a, b) => (a.key === b.key ? a.index - b.index : a.key - b.key));
   return ordered.map((row, position) => ({
     node: row.node,
-    percent: ordered.length === 1 ? 50 : 3 + (position / (ordered.length - 1)) * 94
+    percent:
+      trackEntries?.get(row.node.id)?.startPct ??
+      (ordered.length === 1 ? 50 : 3 + (position / (ordered.length - 1)) * 94)
   }));
+}
+
+export interface TimelineTrackEntry {
+  startPct: number;
+  endPct: number;
+  widthPct: number;
+  hasRange: boolean;
+  durationMinutes: number;
+}
+
+export interface TimelineAxisTick {
+  pct: number;
+  label: string;
+}
+
+export interface TimelineTrack {
+  hasClock: boolean;
+  ticks: TimelineAxisTick[];
+  entries: Map<string, TimelineTrackEntry>;
+}
+
+const TRACK_PAD = 4;
+const TRACK_SPAN = 92;
+const ORDINAL_BASE = 100000;
+
+/** Parse a human or numeric duration into minutes; returns null when unknown. */
+export function nodeDurationMinutes(node: TimelineNode): number | null {
+  const seconds = Number(node.durationSec);
+  if (Number.isFinite(seconds) && seconds > 0) return seconds / 60;
+  const text = String(node.durationText || node.duration || '').trim();
+  if (!text) return null;
+  let minutes = 0;
+  let matched = false;
+  const pattern = /(\d+(?:\.\d+)?)\s*(小时|时|h|分钟|分|min|m|秒|s)/gi;
+  let match = pattern.exec(text);
+  while (match) {
+    matched = true;
+    const value = Number(match[1]);
+    const unit = match[2].toLowerCase();
+    if (unit === '小时' || unit === '时' || unit === 'h') minutes += value * 60;
+    else if (unit === '分钟' || unit === '分' || unit === 'min' || unit === 'm') minutes += value;
+    else minutes += value / 60;
+    match = pattern.exec(text);
+  }
+  return matched && minutes > 0 ? minutes : null;
+}
+
+export function formatMinuteKey(key: number): string {
+  const rounded = Math.round(key);
+  const minutes = ((rounded % 1440) + 1440) % 1440;
+  const hours = Math.floor(minutes / 60);
+  return `${String(hours).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
+function clampPct(value: number): number {
+  return Math.min(100 - TRACK_PAD, Math.max(TRACK_PAD, value));
+}
+
+/** Map every node onto a shared 0–100% time axis; ranged nodes span their duration. */
+export function timelineTrack(
+  nodes: TimelineNode[],
+  timeInfo: Map<string, NodeTimeInfo>
+): TimelineTrack {
+  const entries = new Map<string, TimelineTrackEntry>();
+  if (!nodes.length) return { hasClock: false, ticks: [], entries };
+  const rows = nodes.map((node, index) => {
+    const info = timeInfo.get(node.id);
+    const startKey = typeof info?.key === 'number' ? info.key : ORDINAL_BASE + index;
+    return {
+      node,
+      index,
+      startKey,
+      duration: nodeDurationMinutes(node) || 0,
+      label: info?.label || ''
+    };
+  });
+  const hasClock = rows.some((row) => row.startKey < ORDINAL_BASE);
+  if (!hasClock) {
+    const count = rows.length;
+    rows.forEach((row, index) => {
+      const startPct = count === 1 ? 50 : TRACK_PAD + (index / (count - 1)) * TRACK_SPAN;
+      const hasRange = row.duration > 0;
+      const widthPct = hasRange ? 8 : 0;
+      const endPct = clampPct(startPct + widthPct);
+      entries.set(row.node.id, {
+        startPct,
+        endPct,
+        widthPct: hasRange ? Math.max(0, endPct - startPct) : 0,
+        hasRange,
+        durationMinutes: row.duration
+      });
+    });
+    return {
+      hasClock: false,
+      ticks: [
+        { pct: TRACK_PAD, label: rows[0].label },
+        { pct: TRACK_PAD + TRACK_SPAN / 2, label: '' },
+        { pct: TRACK_PAD + TRACK_SPAN, label: rows[rows.length - 1].label }
+      ],
+      entries
+    };
+  }
+  const clockRows = rows.filter((row) => row.startKey < ORDINAL_BASE);
+  const minKey = Math.min(...clockRows.map((row) => row.startKey));
+  const maxKey = Math.max(...clockRows.map((row) => row.startKey + row.duration));
+  const span = maxKey - minKey;
+  const toPct = (key: number) =>
+    span <= 0 ? 50 : TRACK_PAD + ((key - minKey) / span) * TRACK_SPAN;
+  for (const row of rows) {
+    if (row.startKey >= ORDINAL_BASE) {
+      entries.set(row.node.id, {
+        startPct: 50,
+        endPct: 50,
+        widthPct: 0,
+        hasRange: false,
+        durationMinutes: 0
+      });
+      continue;
+    }
+    const startPct = clampPct(toPct(row.startKey));
+    const hasRange = row.duration > 0 && span > 0;
+    const endPct = hasRange ? clampPct(toPct(row.startKey + row.duration)) : startPct;
+    entries.set(row.node.id, {
+      startPct,
+      endPct,
+      widthPct: hasRange ? Math.max(1.2, endPct - startPct) : 0,
+      hasRange,
+      durationMinutes: row.duration
+    });
+  }
+  const ticks: TimelineAxisTick[] =
+    span <= 0
+      ? [{ pct: 50, label: formatMinuteKey(minKey) }]
+      : [
+          { pct: TRACK_PAD, label: formatMinuteKey(minKey) },
+          { pct: TRACK_PAD + TRACK_SPAN / 2, label: formatMinuteKey(minKey + span / 2) },
+          { pct: TRACK_PAD + TRACK_SPAN, label: formatMinuteKey(maxKey) }
+        ];
+  return { hasClock: true, ticks, entries };
+}
+
+export interface TreeRowInfo {
+  depth: number;
+  isLast: boolean;
+  /** One entry per column before the row's own branch: whether to draw the tall trunk. */
+  trunk: boolean[];
+}
+
+export interface TimelineTreeLayout {
+  ordered: TimelineNode[];
+  rows: Map<string, TreeRowInfo>;
+}
+
+/** Order nodes into a pre-order causal tree (parentId and reply/child edges). */
+export function timelineTreeLayout(
+  nodes: TimelineNode[],
+  edges: TimelineEdge[] = []
+): TimelineTreeLayout {
+  const rows = new Map<string, TreeRowInfo>();
+  if (!nodes.length) return { ordered: [], rows };
+  const indexById = new Map<string, number>();
+  nodes.forEach((node, index) => {
+    if (!indexById.has(node.id)) indexById.set(node.id, index);
+  });
+  const parentOf = new Map<string, string>();
+  const link = (childId: string, parentId: string) => {
+    if (!parentId || parentId === childId || parentOf.has(childId)) return;
+    const parentIndex = indexById.get(parentId);
+    const childIndex = indexById.get(childId);
+    if (parentIndex === undefined || childIndex === undefined || parentIndex >= childIndex) return;
+    parentOf.set(childId, parentId);
+  };
+  for (const node of nodes) {
+    const parentId = typeof node.parentId === 'string' ? node.parentId : '';
+    if (parentId) link(node.id, parentId);
+  }
+  for (const edge of edges) {
+    const kind = String(edge.kind || 'replied');
+    if (kind !== 'replied' && kind !== 'child') continue;
+    if (edge.from && edge.to) link(edge.to, edge.from);
+  }
+  const children = new Map<string, TimelineNode[]>();
+  const roots: TimelineNode[] = [];
+  for (const node of nodes) {
+    const parentId = parentOf.get(node.id);
+    if (parentId) {
+      const list = children.get(parentId);
+      if (list) list.push(node);
+      else children.set(parentId, [node]);
+    } else {
+      roots.push(node);
+    }
+  }
+  const ordered: TimelineNode[] = [];
+  const visited = new Set<string>();
+  const visit = (
+    node: TimelineNode,
+    depth: number,
+    ancestors: Array<{ isLast: boolean }>,
+    isLast: boolean
+  ) => {
+    if (visited.has(node.id)) return;
+    visited.add(node.id);
+    rows.set(node.id, {
+      depth,
+      isLast,
+      trunk: ancestors.slice(1, depth).map((item) => !item.isLast)
+    });
+    ordered.push(node);
+    const kids = (children.get(node.id) || []).filter((kid) => !visited.has(kid.id));
+    kids.forEach((kid, index) =>
+      visit(kid, depth + 1, [...ancestors, { isLast }], index === kids.length - 1)
+    );
+  };
+  roots.forEach((root, index) => visit(root, 0, [], index === roots.length - 1));
+  for (const node of nodes) {
+    if (visited.has(node.id)) continue;
+    visited.add(node.id);
+    rows.set(node.id, { depth: 0, isLast: false, trunk: [] });
+    ordered.push(node);
+  }
+  return { ordered, rows };
 }
 
 export interface AgentCount {
@@ -631,6 +856,10 @@ export function nodeTypeLabel(node: TimelineNode): string {
       return '子会话';
     case 'child_node':
       return '子会话节点';
+    case 'tool':
+      return '工具调用';
+    case 'step':
+      return '过程输出';
     default:
       return '事件';
   }
@@ -650,6 +879,10 @@ export function nodeTypeGlyph(node: TimelineNode): string {
     case 'child':
     case 'child_node':
       return '⌁';
+    case 'tool':
+      return '⚙';
+    case 'step':
+      return '›';
     default:
       return '◆';
   }

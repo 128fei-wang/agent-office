@@ -948,6 +948,34 @@
   overflow-wrap: anywhere;
 }
 
+.ao-main-session-message.is-streaming .ao-main-session-message__bubble {
+  border-style: dashed;
+  border-color: var(--ao-accent-border);
+}
+
+.ao-main-session-streaming-cursor {
+  display: inline-block;
+  width: 7px;
+  height: 14px;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  border-radius: 1px;
+  background: var(--ao-accent);
+  animation: ao-stream-cursor 1s steps(2, start) infinite;
+}
+
+@keyframes ao-stream-cursor {
+  to {
+    visibility: hidden;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ao-main-session-streaming-cursor {
+    animation: none;
+  }
+}
+
 .ao-main-session-message__queued {
   display: inline-flex;
   align-items: center;

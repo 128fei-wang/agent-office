@@ -95,6 +95,43 @@ class PermissionStoreTest(unittest.TestCase):
         self.assertEqual(missing.exception.status, 404)
         self.assertEqual(user_rule["scope"], "user")
 
+    def test_tool_scoped_bash_rule_matches_new_commands_with_risk_gate(self):
+        wildcard = agent_permissions.tool_scope_resource_key("Bash")
+        self.assertEqual(wildcard, "Bash:*")
+        rule = self.store.create_rule(
+            "session", "allow", "Bash", wildcard,
+            "Bash · 本会话全部命令（高风险仍需确认）",
+            session_id="ags-1", workspace_id="ws-1", risk="medium")
+        other = agent_permissions.classify_request(
+            "Bash", {"command": "printf other > other.txt"}, "/tmp/ws")
+        self.assertEqual(other["risk"], "medium")
+        matched = self.store.match_rule(
+            "ags-1", "ws-1", "Bash", other["resourceKey"], risk="medium")
+        self.assertEqual(matched["id"], rule["id"])
+        self.assertEqual(
+            self.store.match_rule(
+                "ags-1", "ws-1", "Bash", other["resourceKey"], risk="low")["id"],
+            rule["id"])
+        # High-risk commands never match a tool-scoped allow rule.
+        self.assertIsNone(self.store.match_rule(
+            "ags-1", "ws-1", "Bash", other["resourceKey"], risk="high"))
+        # Callers without a risk level keep the conservative exact-match path.
+        self.assertIsNone(self.store.match_rule(
+            "ags-1", "ws-1", "Bash", other["resourceKey"]))
+        # Other tools are not covered by the Bash tool-scoped rule.
+        read = agent_permissions.classify_request(
+            "Read", {"file_path": "/tmp/ws/a.txt"}, "/tmp/ws")
+        self.assertIsNone(self.store.match_rule(
+            "ags-1", "ws-1", "Read", read["resourceKey"], risk="low"))
+        # An exact-resource rule is preferred over the tool-scoped rule.
+        exact = self.store.create_rule(
+            "session", "allow", "Bash", other["resourceKey"],
+            other["resourceLabel"], session_id="ags-1", workspace_id="ws-1",
+            risk="medium")
+        preferred = self.store.match_rule(
+            "ags-1", "ws-1", "Bash", other["resourceKey"], risk="medium")
+        self.assertEqual(preferred["id"], exact["id"])
+
     def test_scope_policy_rejects_persistent_high_risk(self):
         with self.assertRaises(agent_permissions.PermissionRuleError) as exc:
             self.store.create_rule(

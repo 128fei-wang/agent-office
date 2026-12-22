@@ -8,18 +8,19 @@
 - 命令面板（⌘K / Ctrl+K）→「协作时间线」
 - 打开后默认加载当前选中的 Run 时间线（`GET /timeline/runs/<runId>`），并列出已导入/回执持久化的会话；左侧「回放源」卡片切换当前运行、已存会话或示例回放。
 
-面板能力（视觉方案与 GitHub 对标见 `docs/TIMELINE_REDESIGN.md`）：
+面板能力（2026-12-21 v2 视觉重做：参考 GitHub `evilmartians/agent-prism` Trace Viewer，方案见 `docs/TIMELINE_REDESIGN.md` §8）：
 
-- **Mission Replay 表面**：极光渐变 + 点阵背景、轨道徽标、4 个统计瓦片（事件 / 已回复 / 未送达 / 总用时）、玻璃质感卡片；只用 `tokens.css` 变量，浅色/深色主题一致。
-- **时间线画布**：中央发光轴 + 左右交替卡片（≤860px 单列），每个 Agent 一个色相（头像、卡片顶部渐变色条、时间轴节点、连线、概览圆点统一）；状态徽标（已回复/已送达/进行中/未送达/待回复/起点）、动作 chips 与 diff、子会话虚线卡片。
-- **时间概览条（ribbon）**：按时间顺序分布的 Agent 彩色圆点，点击跳转并打开详情；左右显示起止时间。
-- **连线**：贝塞尔曲线连接卡片内缘；`replied` 绿色实线 + 流动虚线 + 耗时胶囊，`failed` 红虚线，`child` 灰点线，`inbound/delivered` 短连接；选中事件时相关连线加亮加速、无关连线淡化。
-- **筛选**：全部 / 已回复 / 未送达 / 进行中 / 待回复（带计数）+ 搜索框（标题/正文/Agent/动作/失败原因）+ 「参与者」图例点击聚焦（可与筛选、搜索叠加）。
-- **事件详情检查器**：点击卡片/ribbon 圆点/关联连线打开右侧滑出面板（宽屏为并排侧栏，≤1120px 为覆盖抽屉 + 遮罩），展示完整正文、未送达原因、气泡、全部动作、关联连线跳转与元数据；Esc 先关检查器再关弹窗。
-- **对话记录抽屉**：工具栏「对话记录」打开原始消息列表，点击消息定位到对应卡片并高亮。
+- **Trace Viewer 表面**：去掉极光/点阵/中轴交替卡片，改为中性 trace 表格表面（只用 `tokens.css` 变量）；顶栏展示标题、会话名/项目/适配器与 4 个紧凑统计（事件 / 已回复 / 未送达 / 总用时）。
+- **左侧轨迹栏**：回放源列表（当前运行 / 示例 / 已存会话，支持重命名、删除）与参与者图例（点击聚焦，可与筛选、搜索叠加）。
+- **Trace 行 + 共享时间轴**：每行左侧为事件摘要（Agent 头像、标题、类型标签、状态徽标、目标/时间/正文预览/动作 chips/失败原因），右侧为按全会话时间范围定位的迷你耗时条（有持续时间的派发显示区间条，即时事件显示圆点；失败红色、等待空心、进行中带呼吸光环），最右列显示耗时。
+- **因果层级**：按 `parentId` 与 `replied/child` 连线生成树形缩进（回复、子会话挂在父事件下），以 1px 折线连接，支持多级嵌套；筛选后父事件不可见时自动提升为根节点。
+- **时间概览（ribbon）**：表头共享时间轴刻度（起点/中点/终点时间）+ 可点击事件圆点（按 Agent 着色、失败红色），点击跳转并打开详情；圆点与行内耗时条使用同一时间比例。
+- **筛选**：全部 / 已回复 / 未送达 / 进行中 / 待回复（带计数）+ 搜索框（标题/正文/Agent/动作/失败原因）+ 参与者聚焦。
+- **事件详情检查器**：点击行 / ribbon 圆点 / 关联连线打开右侧检查器（宽屏为并排侧栏，≤1120px 为覆盖抽屉 + 遮罩），展示状态/时间徽标、回执录入、完整正文、未送达原因、气泡、全部动作、关联连线跳转与元数据；Esc 先关检查器再关弹窗。
+- **对话记录抽屉**：工具栏「对话记录」在右侧打开原始消息列表，点击消息定位到对应行并高亮。
 - **导入 JSONL**：选择 `.jsonl/.json/.txt` 文件后调用 `POST /timeline/sessions/import`（自动识别 Claude Code / Codex，持久化到 `timeline.json`，服务端脱敏、0600 权限）。
 - **示例**：客户端内置示例对话（不写状态）。
-- **响应式**：≤900px 左侧栏折叠为顶部横向回放源条；≤860px 隐藏 SVG 连线改单列卡片；390px 无横向溢出。`prefers-reduced-motion` 下关闭动画。
+- **响应式**：≤900px 左侧栏折叠为顶部横向回放源条；≤860px 行内耗时条移到摘要下方并隐藏表头标签；≤640px 顶栏统计与工具栏换行、检查器全宽覆盖；390px 无横向溢出。`prefers-reduced-motion` 下关闭动画。
 
 ## 当前运行时间线适配
 
@@ -79,9 +80,9 @@
 ## 测试
 
 - `python3 -m unittest tests.test_timeline -v`：10 项（Claude/Codex 适配器、存储持久化/损坏备份/0600、状态机/耗时/连线/汇总、脱敏、限额、Run 适配器、真实 bridge 路由导入/回执/Run 时间线/401/404/422）。
-- `web/src/components/timeline/TimelinePanel.test.tsx` 10 项、`timelineUtils.test.ts` 6 项、`TimelineHeaderEntry.test.tsx` 2 项。
-- `node web/tests/e2e/real-bridge-timeline.mjs`：真实 bridge + 浏览器 E2E（当前运行时间线、broker 回执/流动连线/耗时胶囊、事件详情检查器、对话记录抽屉、UI 导入 JSONL 持久化 0600、示例切换、390px 无溢出、零错误）。
-- 视觉对标与设计预算：`docs/TIMELINE_REDESIGN.md`（AgentPrism / React Flow / Langfuse / react-chrono / vis-timeline）。
+- `web/src/components/timeline/TimelinePanel.test.tsx` 19 项、`timelineUtils.test.ts` 11 项、`timelineApi.test.ts` 3 项、`TimelineHeaderEntry.test.tsx` 2 项（共 35 项）。
+- `node web/tests/e2e/real-bridge-timeline.mjs`：真实 bridge + 浏览器 E2E（当前运行时间线、broker 回执/耗时区间条/因果层级缩进、事件详情检查器、对话记录抽屉、UI 导入 JSONL 持久化 0600、示例切换、390px 无溢出、零错误）。
+- 视觉对标：v2 参考 `evilmartians/agent-prism` Trace Viewer；v1 历史对标见 `docs/TIMELINE_REDESIGN.md` §1–§7。
 
 ## 已知边界
 
