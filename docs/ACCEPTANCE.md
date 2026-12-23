@@ -66,7 +66,7 @@
 - **工作树搜索扩展**：`filterWorktreeCards` `fields = [card.title, card.branch, card.agentName, card.agentKind, card.model, STATUS_LABELS[card.status]]`。
 - **工作台作业**：T2110-1（`disp-e83cf35b77d3` → `ae0580c`，2 文件 +66 -2）、T2110-2（`disp-69a43ca09296` → `a18cbe3`，2 文件 +60 -1）由 Claude Code Worker 并行完成并经主线程复测 accept。
 - **独立复验（2026-12-24，提交 `ff4f977` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（473.790s）**；`pnpm --dir web test --run` **131 个测试文件 / 1602 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。（首次复验命中 `test_pr_watch` 自动轮询间隔抖动，已以 `ff4f977` 仅测试修复。）
-- **发布门禁与部署**：待回填。
+- **发布门禁与部署**：第 1 次门禁（`e8c32c6`）round 2 命中 `test_pr_watch` 自动轮询间隔抖动（`duplicate` != `notified`）→ 以 `ff4f977`（`AO_PR_WATCH_INTERVAL` 1s→60s，仅测试）修复；第 2 次在 `6323742` 上 `RELEASE GATE: PASS (2.11.0)` **3/3 轮**（约 35 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 456.559s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 458.534s / 463.350s / 461.948s + 45/45 浏览器自检页 29.7s / 29.7s / 182.1s；S7 无密钥；S8 health version=2.11.0 bootId=5e3c1712；S9 通过）；`--no-ff` 合入 `dev`（`5b56373`），`scripts/sync-local.sh` 同步 2.11.0 到安装副本，重启 bridge（pid 55004）/ serve（pid 55007），`/health` `version=2.11.0 bootId=cdd537d8fce522ab`、根页面 200；真实走查 `verify_2110.cjs`（零控制台错误）：⌘K 搜「已完成」24 条运行命中、「失败」1 条；工作树搜「待验收」显示 5 / 50（状态均待验收）、「失败」39 / 50、模型 `claude` 命中 18 张。
 - **尚未完成（如实列出）**：运行搜索只加主状态中文标签（不含 coordinatorStatus）；工作树搜索按卡片 `status` 标签匹配（不按 PR 检查状态/状态原因文本）；无后端改动。
 
 ## 2.10.0 验收证据（2026-12-24）

@@ -1,0 +1,50 @@
+{
+  "version": "2.11.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.11.0 搜得更准：T2110-1 命令面板运行条目 keywords 加中文状态标签（statusLabel(run.status)）；T2110-2 工作树看板搜索字段加 model 与中文状态标签（STATUS_LABELS[card.status]）。2 个前端任务并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T2110-2 · 工作树搜索状态标签+模型",
+      "dispatchId": "disp-69a43ca09296",
+      "runId": "run-2a217b386142",
+      "taskId": "otask-683dbdb33e71",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-0bb023e26b",
+      "baseBranch": "feature/v2.11-search-zh-status",
+      "diffStat": "2 files changed, +60 -1",
+      "changedFiles": [
+        "web/src/components/worktrees/worktreeUtils.test.ts",
+        "web/src/components/worktrees/worktreeUtils.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T22:23:40Z",
+      "endedAt": "2026-12-23T22:24:20Z",
+      "elapsedMs": 40000
+    },
+    {
+      "title": "T2110-1 · 命令面板运行中文状态搜索",
+      "dispatchId": "disp-e83cf35b77d3",
+      "runId": "run-98f9fd882573",
+      "taskId": "otask-6e5659ef889c",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-a96b07417b",
+      "baseBranch": "feature/v2.11-search-zh-status",
+      "diffStat": "2 files changed, +66 -2",
+      "changedFiles": [
+        "web/src/components/commandpalette/commandItems.test.ts",
+        "web/src/components/commandpalette/commandItems.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T22:23:39Z",
+      "endedAt": "2026-12-23T22:24:20Z",
+      "elapsedMs": 41000
+    }
+  ]
+}

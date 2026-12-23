@@ -517,6 +517,6 @@ bash scripts/deep-check.sh
 - 新增（2.11.0，搜得更准）：命令面板运行条目 keywords 加中文状态标签（`statusLabel(run.status)`）；工作树搜索字段加 `model` 与中文状态标签（`STATUS_LABELS[card.status]`）；无后端改动。
 - Python 全量（2026-12-24）：`python3 -m unittest discover -s tests` **1162 项 OK（473.790s）**。
 - 前端检查（2026-12-24）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1602 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
+- 三轮发布门禁（2026-12-24）：第 1/2 次命中 `test_pr_watch` 自动轮询抖动并以 `ff4f977`（仅测试）修复后，在 `6323742` 上 `RELEASE GATE: PASS (2.11.0)` **3/3 轮**（约 35 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 456.559s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 458.534s / 463.350s / 461.948s + 45/45 浏览器自检页 29.7s / 29.7s / 182.1s；S7 无密钥样式字符串；S8 health version=2.11.0 bootId=5e3c1712；S9 通过）。
+- 部署与真实入口走查（2026-12-24）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.11.0，`5b56373` 合入 `dev`），重启 bridge（pid 55004）/ serve（pid 55007）；`/health` `ok=true version=2.11.0 bootId=cdd537d8fce522ab`，根页面 200；`verify_2110.cjs`：⌘K「已完成」24 条运行命中、「失败」1 条；工作树搜「待验收」5 / 50、「失败」39 / 50、`claude` 18 张；零控制台错误。
 - 2.11.0 尚未完成：搜索仅覆盖主状态中文标签与 model；不含 coordinatorStatus/PR 状态原因文本。
