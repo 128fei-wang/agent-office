@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.95.0 · 更新：2026-12-22
+> 版本：1.96.0 · 更新：2026-12-23
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,14 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.96.0 验收证据（2026-12-23）
+
+- **外部 Agent 协作（添加外部 Agent + 派活 + 结果回传）**：新增 `external_agents.py`（`ExternalAgentStore` + `ExternalAgentServer`：一次性邀请码 8 位/30 分钟/可撤销、接入令牌只返回一次且落盘 sha256、心跳 60s 在线窗口、任务队列 queued→running→completed/failed、`result.output` ≤20000、ack、移除时未完成任务失败、`<state>/external-agents.json` 0600 原子写；对外 HTTP 服务仅 `GET /join/<code>` 与 `/api/claim|heartbeat|tasks|tasks/<id>/claim|result`，`AO_EXTERNAL_AGENTS_HOST` 默认 `0.0.0.0`、`AO_EXTERNAL_AGENTS_PORT` 默认 `8790`，不记录请求路径/头，`bridge.py` 0 行变化）；新增 `external_agent_join.py`（单文件纯标准库连接器：`curl -fsSL "<base>/join/<code>" | python3 - --name "…"`，`--agent claude|codex|gemini|cmd`、`--cwd`、`--timeout`、`--once`，输出尾部与退出码回传）；`extension_runtime.py` 挂 `/extensions/external-agents/*`（浏览器会话鉴权）；`needs_you.py` 新增 `external_result` 来源；前端新增 `components/external/ExternalAgentsPanel.tsx`/`externalAgentsUtils.ts`/`externalAgents.css` + 31 项测试，`WorkspaceHeader` 新增「添加外部 Agent」入口，`App.tsx` 2s 轮询 + Needs You 跳转 `external`，`client.ts`/`types.ts` 新增 API 与类型；使用说明见 `docs/EXTERNAL_AGENT_GUEST.md`。
+- **工作台作业**：T96-1（`disp-8f7766bc1afa` → `d3c61d5`）、T96-2（Gemini `disp-596ee127d841` 因 503 停止 → Claude 兜底 `disp-6da90694f72b` → `698eadb`）、T96-3（`disp-f882de131cff` → `1697e5b`）、T96-4（Gemini `disp-4f74c3a8a20d` 因 429 免费额度失败 → Claude 兜底 `disp-bcb4b8950ae1` → `3ecf4b9`）、T96-5（`disp-57086ce55a7e` 完成 10 文件 +1102 -20 后在全量 check-web 时 API 网络错误 ENOTFOUND 退出；主线程在 Worker worktree 复跑 typecheck/lint/format、Vitest 116 文件 / 1280 项、build、新 E2E 通过后收口提交 `da4d081`）。
+- **独立复验（2026-12-23，提交 `fc4c01a` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1022 项 OK（685.9s；较 v1.95 新增 41 项）**；`pnpm --dir web test --run` **116 个测试文件 / 1280 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **17 套真实 bridge E2E**，含新增 `real-bridge-external-agent.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：v1 是直连版——朋友侧需能访问我的对外地址（同局域网 IP / Tailscale / 自备隧道如 cloudflared），未内置公网 relay；无端到端加密（依赖传输层/隧道）；任务是「任务说明 → 文本输出回传」，不支持外部 Agent 直接改本机 worktree 或上传二进制附件；无 A2A 协议兼容端点；连接器默认只跑 `claude`/`codex`/`gemini`/自定义命令，不管理朋友侧工作目录隔离；原 v1.96「批注 + 交付卡」已顺延为 v1.97（分支 `feature/v1.97-review-delivery-card` 保留）、Reviewer 返工 → v1.98、AI 同事 → v1.99。
 
 ## 1.95.0 验收证据（2026-12-22）
 

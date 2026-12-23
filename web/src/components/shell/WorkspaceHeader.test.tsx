@@ -141,6 +141,33 @@ describe('WorkspaceHeader', () => {
     expect(screen.queryByRole('button', { name: '邮箱、线程与多 Run' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '主机、配对与放置' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '打开审查面板' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('open-external-agents')).not.toBeInTheDocument();
+  });
+
+  it('shows the external agents entry in the header and overflow menu only when wired', () => {
+    const onOpenExternalAgents = vi.fn();
+    render(<WorkspaceHeader {...makeProps()} onOpenExternalAgents={onOpenExternalAgents} />);
+
+    const direct = screen.getByTestId('open-external-agents');
+    expect(direct).toHaveClass(
+      'ao-header-button',
+      'ao-header-utility',
+      'ao-header-overflow-direct'
+    );
+    expect(direct).toHaveAttribute('aria-label', '添加外部 Agent');
+    expect(direct).toHaveTextContent('添加外部 Agent');
+    fireEvent.click(direct);
+    expect(onOpenExternalAgents).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    const menu = screen.getByRole('menu', { name: '更多操作' });
+    const item = within(menu).getByTestId('open-external-agents');
+    expect(item).toHaveAttribute('role', 'menuitem');
+    expect(item).toHaveAttribute('aria-label', '添加外部 Agent');
+    expect(item).toHaveTextContent('添加外部 Agent');
+    fireEvent.click(item);
+    expect(onOpenExternalAgents).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('menu', { name: '更多操作' })).not.toBeInTheDocument();
   });
 
   it('links to the root Workbench entry with stable accessible metadata', () => {

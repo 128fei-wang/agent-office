@@ -25,16 +25,26 @@ Routes (browser session required, inherited from ``handle_extensions``):
 - ``POST /extensions/plugins/<id>/disable``     disable an installed plugin
 - ``DELETE /extensions/plugins/<id>``           tombstone uninstall
 - ``GET  /extensions/needs-you``                unified read-only Needs You inbox
+- ``GET  /extensions/external-agents``          external agents status + lists
+- ``POST /extensions/external-agents/invites``  create an invite + instruction
+- ``POST /extensions/external-agents/invites/<id>/revoke``  revoke an invite
+- ``POST /extensions/external-agents/agents/<id>/remove``   remove an agent
+- ``POST /extensions/external-agents/tasks``    dispatch a task to an agent
+- ``GET  /extensions/external-agents/tasks``    list external agent tasks
+- ``POST /extensions/external-agents/tasks/<id>/ack``       acknowledge a result
 """
 
 from __future__ import annotations
 
+import os
 import re
+import socket
 import sys
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import competitor_radar
+import external_agents as _external_agents
 import extensions as _extensions
 import mcp_runtime
 import needs_you
@@ -42,6 +52,9 @@ import orchestration as _orchestration
 import worktree_board
 
 MAX_PLUGIN_PATH = 4096
+EXTERNAL_AGENTS_PATH = "/extensions/external-agents"
+EXTERNAL_AGENTS_MAX_BASE_URL = 300
+_EXTERNAL_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _SERVER_ID_RE = re.compile(r"^mcp-[0-9a-f]{12}$")
 
@@ -86,6 +99,103 @@ def _qs_first(qs, key):
     return str(raw).strip()
 
 
+def _format_base_url(hostname, port):
+    host = str(hostname or "").strip() or "127.0.0.1"
+    if ":" in host and not host.startswith("["):
+        host = "[" + host + "]"
+    return "http://%s:%d" % (host, int(port))
+
+
+def _host_header_name(request_host):
+    text = str(request_host or "").strip()
+    if not text:
+        return ""
+    try:
+        parsed = urlsplit("//" + text)
+        name = parsed.hostname or ""
+    except Exception:
+        return ""
+    return str(name).strip().lower()
+
+
+def _detect_lan_ip():
+    sock = None
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.connect(("8.8.8.8", 80))
+        address = str(sock.getsockname()[0] or "").strip()
+    except Exception:
+        return ""
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+    if not address or address.startswith("127.") or address == "::1":
+        return ""
+    return address
+
+
+def detect_base_url(request_host, port=8790):
+    """Pick the URL a friend's external agent should use to reach us."""
+    try:
+        port_value = int(port)
+    except (TypeError, ValueError):
+        port_value = 8790
+    if port_value <= 0:
+        port_value = 8790
+    hostname = _host_header_name(request_host)
+    if hostname and hostname not in _EXTERNAL_LOCAL_HOSTS:
+        return _format_base_url(hostname, port_value)
+    lan_ip = _detect_lan_ip()
+    if lan_ip:
+        return _format_base_url(lan_ip, port_value)
+    return "http://127.0.0.1:%d" % port_value
+
+
+def _validate_base_url(value):
+    text = str(value or "").strip()
+    invalid = bool(
+        not text or len(text) > EXTERNAL_AGENTS_MAX_BASE_URL
+        or any(ch.isspace() for ch in text))
+    parsed = None
+    if not invalid:
+        if not (text.startswith("http://") or text.startswith("https://")):
+            invalid = True
+        else:
+            try:
+                parsed = urlsplit(text)
+                if not parsed.hostname:
+                    invalid = True
+            except Exception:
+                invalid = True
+    if invalid or parsed is None:
+        raise _extensions.ExtensionError(
+            "接入地址无效：需以 http:// 或 https:// 开头且不超过 300 字符",
+            "invalid_base_url", 400)
+    return text.rstrip("/")
+
+
+def _external_invite_instruction(base_url, code):
+    return (
+        "你是外部 Agent，请接入我的 Agent Office 并待命（保持命令运行，不要退出）。\n"
+        "在终端执行：\n"
+        'curl -fsSL "%s/join/%s" | python3 - --name "<朋友Agent>"\n'
+        "接入后我会在工作台给你派任务；收到任务请直接执行并回传结果。"
+    ) % (base_url, code)
+
+
+def _handler_request_host(handler):
+    try:
+        headers = getattr(handler, "headers", None)
+        if headers is None:
+            return ""
+        return str(headers.get("Host") or "").strip()
+    except Exception:
+        return ""
+
+
 class ExtensionRuntime:
     """Delegate ``/extensions`` runtime + local plugin routes."""
 
@@ -103,6 +213,34 @@ class ExtensionRuntime:
             create_run=(self._create_run if orchestration else None),
             workspace_provider=self._default_workspace,
         )
+        self.external_agents = None
+        try:
+            self.external_agents = _external_agents.ExternalAgentStore(
+                state_dir)
+        except Exception as exc:
+            print("External agents disabled: " + str(exc)[:300],
+                  file=sys.stderr)
+        self.external_agents_host = (
+            os.environ.get("AO_EXTERNAL_AGENTS_HOST") or "0.0.0.0")
+        try:
+            self.external_agents_port = int(
+                os.environ.get("AO_EXTERNAL_AGENTS_PORT") or "8790")
+        except (TypeError, ValueError):
+            self.external_agents_port = 8790
+        self.external_agent_server = None
+        if self.external_agents is not None:
+            try:
+                self.external_agent_server = (
+                    _external_agents.ExternalAgentServer(
+                        self.external_agents,
+                        host=self.external_agents_host,
+                        port=self.external_agents_port))
+                host, port = self.external_agent_server.start()
+                self.external_agents_host = str(host)
+                self.external_agents_port = int(port)
+            except Exception as exc:
+                print("External agent server disabled: " + str(exc)[:300],
+                      file=sys.stderr)
         self.needs_you = None
         try:
             self.needs_you = needs_you.NeedsYouCollector(
@@ -111,6 +249,7 @@ class ExtensionRuntime:
                 workflows=workflows,
                 agent_chat_module=agent_chat_module,
                 workspaces=workspaces,
+                external_agents=self.external_agents,
             )
         except Exception as exc:
             print("Needs You collector disabled: " + str(exc)[:300],
@@ -164,6 +303,9 @@ class ExtensionRuntime:
             return True
         if path == "/extensions/needs-you":
             return True
+        if (path == EXTERNAL_AGENTS_PATH
+                or path.startswith(EXTERNAL_AGENTS_PATH + "/")):
+            return True
         if path.startswith("/extensions/mcp-servers/"):
             parts = [part for part in path.split("/") if part]
             if len(parts) >= 4:
@@ -177,10 +319,12 @@ class ExtensionRuntime:
     def handle(self, handler, method, path, qs=None, body=None,
                redact=None, secrets=None):
         qs = qs if isinstance(qs, dict) else {}
+        request_host = _handler_request_host(handler)
         try:
             payload, status = self._dispatch(
                 method, path, qs,
-                _body_object(body) if body is not None else {})
+                _body_object(body) if body is not None else {},
+                request_host=request_host)
         except _extensions.ExtensionError as exc:
             payload = {"error": str(exc), "code": exc.code}
             status = exc.status
@@ -194,6 +338,9 @@ class ExtensionRuntime:
             status = exc.status
         except worktree_board.WorktreeBoardError as exc:
             payload = {"error": str(exc), "code": exc.code}
+            status = int(getattr(exc, "status", 400) or 400)
+        except _external_agents.ExternalAgentError as exc:
+            payload = {"error": exc.message, "code": exc.code}
             status = int(getattr(exc, "status", 400) or 400)
         except _orchestration.OrchestrationError as exc:
             payload = {"error": str(exc), "code": exc.code}
@@ -213,7 +360,7 @@ class ExtensionRuntime:
                 pass
         handler.send_json(payload, status)
 
-    def _dispatch(self, method, path, qs, body):
+    def _dispatch(self, method, path, qs, body, request_host=""):
         parts = [unquote(part) for part in path.split("/") if part]
         if path == "/extensions/mcp-runtime":
             if method != "GET":
@@ -248,6 +395,140 @@ class ExtensionRuntime:
                 raise _extensions.ExtensionError(
                     "Needs You 服务暂不可用", "needs_you_unavailable", 503)
             return result, 200
+        if (len(parts) >= 2 and parts[0] == "extensions"
+                and parts[1] == "external-agents"):
+            return self._dispatch_external(
+                method, parts, qs, body, request_host)
+        raise _extensions.ExtensionError("not found", "not_found", 404)
+
+    # ---------------------------------------------------- external agents
+    def _external_store(self):
+        store = getattr(self, "external_agents", None)
+        if store is None:
+            raise _extensions.ExtensionError(
+                "外部 Agent 服务暂不可用", "external_agents_unavailable", 503)
+        return store
+
+    def _external_server_status(self, request_host):
+        server = getattr(self, "external_agent_server", None)
+        host = getattr(self, "external_agents_host", "0.0.0.0")
+        port = getattr(self, "external_agents_port", 8790)
+        running = False
+        if server is not None:
+            running = bool(getattr(server, "running", False))
+            host = getattr(server, "host", host)
+            port = getattr(server, "port", port)
+        try:
+            port_value = int(port)
+        except (TypeError, ValueError):
+            port_value = 8790
+        return {
+            "running": running,
+            "host": str(host or "0.0.0.0"),
+            "port": port_value,
+            "baseUrl": detect_base_url(request_host, port_value),
+        }
+
+    def _external_status_payload(self, request_host):
+        store = self._external_store()
+        agents = store.list_agents().get("agents") or []
+        if not isinstance(agents, list):
+            agents = []
+        invites = store.list_invites().get("invites") or []
+        if not isinstance(invites, list):
+            invites = []
+        tasks = store.list_tasks(limit=20).get("tasks") or []
+        if not isinstance(tasks, list):
+            tasks = []
+        return {
+            "ok": True,
+            "server": self._external_server_status(request_host),
+            "agents": agents,
+            "invites": invites[:10],
+            "tasks": tasks[:20],
+        }
+
+    def _create_external_invite(self, body, request_host):
+        store = self._external_store()
+        payload = body if isinstance(body, dict) else {}
+        raw_base = payload.get("baseUrl")
+        base_url = ""
+        if isinstance(raw_base, str):
+            if raw_base.strip():
+                base_url = _validate_base_url(raw_base)
+        elif raw_base is not None:
+            raise _extensions.ExtensionError(
+                "接入地址无效：需以 http:// 或 https:// 开头且不超过 300 字符",
+                "invalid_base_url", 400)
+        if not base_url:
+            port_value = self._external_server_status(request_host)["port"]
+            base_url = detect_base_url(request_host, port_value)
+        invite = store.create_invite().get("invite") or {}
+        return {
+            "ok": True,
+            "invite": invite,
+            "baseUrl": base_url,
+            "instruction": _external_invite_instruction(
+                base_url, str(invite.get("code") or "")),
+        }
+
+    def _create_external_task(self, body):
+        store = self._external_store()
+        payload = body if isinstance(body, dict) else {}
+        created = store.create_task(payload.get("agentId"), payload)
+        return {"ok": True, "task": created.get("task")}
+
+    def _list_external_tasks(self, qs):
+        store = self._external_store()
+        agent_id = _qs_first(qs, "agentId")
+        raw_limit = _qs_first(qs, "limit")
+        limit = 20
+        if raw_limit:
+            try:
+                limit = int(raw_limit)
+            except (TypeError, ValueError):
+                raise _extensions.ExtensionError(
+                    "limit 必须是整数", "bad_limit", 400)
+        tasks = store.list_tasks(agent_id, limit).get("tasks") or []
+        if not isinstance(tasks, list):
+            tasks = []
+        return {"ok": True, "tasks": tasks}
+
+    def _dispatch_external(self, method, parts, qs, body, request_host=""):
+        if len(parts) == 2:
+            if method != "GET":
+                raise _method_not_allowed()
+            return self._external_status_payload(request_host), 200
+        if len(parts) == 3:
+            action = parts[2]
+            if action == "status":
+                if method != "GET":
+                    raise _method_not_allowed()
+                return self._external_status_payload(request_host), 200
+            if action == "invites":
+                if method != "POST":
+                    raise _method_not_allowed()
+                return self._create_external_invite(
+                    body, request_host), 201
+            if action == "tasks":
+                if method == "POST":
+                    return self._create_external_task(body), 201
+                if method == "GET":
+                    return self._list_external_tasks(qs), 200
+                raise _method_not_allowed()
+            raise _extensions.ExtensionError("not found", "not_found", 404)
+        if len(parts) == 5 and parts[2] == "invites" and parts[4] == "revoke":
+            if method != "POST":
+                raise _method_not_allowed()
+            return self._external_store().revoke_invite(parts[3]), 200
+        if len(parts) == 5 and parts[2] == "agents" and parts[4] == "remove":
+            if method != "POST":
+                raise _method_not_allowed()
+            return self._external_store().remove_agent(parts[3]), 200
+        if len(parts) == 5 and parts[2] == "tasks" and parts[4] == "ack":
+            if method != "POST":
+                raise _method_not_allowed()
+            return self._external_store().ack_task(parts[3]), 200
         raise _extensions.ExtensionError("not found", "not_found", 404)
 
     # ----------------------------------------------------------- workbench

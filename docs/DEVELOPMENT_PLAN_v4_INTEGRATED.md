@@ -188,7 +188,32 @@
 
 ---
 
-### 3.4 v1.96 · 主会话行内批注批量发回 + 交付卡（只读聚合）（3 个工作日）
+### 3.3b v1.96（插队，2026-12-23）· 外部 Agent 协作：添加外部 Agent + 派活 + 结果回传（直连版 MVP）（1 个工作日）
+
+- **解决什么**：工作台一键「添加外部 Agent」→ 生成一次性接入码与一段可转发的话（含一行 `curl -fsSL "<base>/join/<code>" | python3 - --name "…"` 命令）→ 发给朋友的 Agent → 对方运行后接入、心跳、出现在外部 Agent 列表 → 我给它派任务 → 它在本机执行本地 Agent CLI（claude / codex / gemini / 自定义命令）→ 结果回传进入任务列表与统一 Needs You 收件箱。
+- **开源参考结论**（2026-12-23 GitHub 调研）：不整包引入；协议借 A2A（任务状态 / artifacts / 能力卡，v2 再兼容）、连接借 Happy（一次性邀请码 + 双方出站 relay，v2）、朋友侧适配借 acpx/agentapi（单文件连接器）。
+- **改动边界**（不碰 `bridge.py`，0 行变化）：
+  - 新增 `external_agents.py`：`<state>/external-agents.json`（0600 原子）+ 一次性邀请码（8 位、30 分钟、可撤销）+ 外部 Agent（token 只在接入时返回一次、落盘 sha256；心跳 60s 在线窗口）+ 任务队列（queued→running→completed/failed、`result.output` ≤20000、ack 确认）+ 内置对外 HTTP 服务（`AO_EXTERNAL_AGENTS_HOST` 默认 `0.0.0.0`、`AO_EXTERNAL_AGENTS_PORT` 默认 `8790`；只暴露 `GET /join/<code>` 与 `/api/claim|heartbeat|tasks|tasks/<id>/claim|result`）。
+  - 新增 `external_agent_join.py`：单文件纯标准库连接器（`/join/<code>` 下发时替换 `__AO_JOIN_BASE__` / `__AO_JOIN_CODE__`）；`--agent claude|codex|gemini|cmd`、`--cwd`、`--once`、`--timeout`。
+  - 改 `extension_runtime.py`（构造并启动对外服务 + `/extensions/external-agents/*` 管理路由：status / invites / revoke / remove / tasks / ack；baseUrl 可由请求体覆盖或按 Host/局域网 IP 推导）与 `needs_you.py`（新来源 `external_result`，deepLink `{view:'external', agentId, taskId}`，ack 后消失）。
+  - 前端：新增 `components/external/ExternalAgentsPanel.tsx`、`externalAgentsUtils.ts`、`externalAgents.css` + 测试；改 `WorkspaceHeader.tsx`（「添加外部 Agent」按钮）、`App.tsx`（面板状态、打开时 2s 轮询、Needs You 跳转 `external`）、`client.ts`/`types.ts`、`needsYouCenterUtils.ts`（`external_result` 标签/分组）；新增真实 bridge E2E `real-bridge-external-agent.mjs` + `check-web.sh`。
+  - **非目标（v2 再做）**：免配置公网 relay（WebSocket 出站 + E2E 加密）；A2A 兼容端点；外部 Agent 直接改本机 worktree（MVP 是任务说明 → 文本/diff 结果回传 → 我审阅采纳）。
+- **工作台任务拆解**（`feature/v1.96-external-agents`，Claude + Gemini 双通道；详见 `docs/workbench/tasks/v1.96/`）：
+
+| 波次 | Task | 执行 | 交付 / 文件白名单 | 依赖 | 验收命令 |
+|---|---|---|---|---|---|
+| W1 | T96-1 外部 Agent 后端核心 | Claude | 新建 `external_agents.py`、`tests/test_external_agents.py` | 契约 | `python3 -m unittest tests.test_external_agents` |
+| W1 | T96-2 连接器脚本 | Gemini（503 → Claude 兜底） | 新建 `external_agent_join.py`、`tests/test_external_agent_join.py` | 契约 | `python3 -m unittest tests.test_external_agent_join` |
+| W2 | T96-3 管理路由 + Needs You 来源 | Claude | 改 `extension_runtime.py`、`needs_you.py`；新建 `tests/test_external_agents_routes.py` | T96-1 | `python3 -m unittest tests.test_external_agents_routes tests.test_needs_you tests.test_extension_runtime` |
+| W2 | T96-4 外部 Agent 面板前端 | Gemini | 新建 `components/external/ExternalAgentsPanel.tsx`、`externalAgentsUtils.ts`、`externalAgents.css` + 测试（只新建文件） | 契约 | `pnpm --dir web test --run src/components/external` |
+| W3 | T96-5 接线 + 真实 E2E | Claude | 改 `WorkspaceHeader.tsx`、`App.tsx`、`client.ts`/`types.ts`、`needsYouCenterUtils.ts`；新建 `real-bridge-external-agent.mjs`、`check-web.sh` | T96-1..4 已合入 | 新 E2E（生成指令 → 连接器真实接入 → 派任务 → fake claude 执行回传 → Needs You「外部结果」→ 知道了 → 390px、零错误） |
+
+- **自用验收点**：把生成的接入指令发给朋友的 Agent，接入后派一个真实任务并确认结果。
+- **工期**：约 1 个工作日（插队）；主线程另含契约 0.2d + 集成/门禁/发布 0.5d。**原 v1.96（批注+交付卡）顺延为 v1.97**（分支 `feature/v1.96-review-delivery-card` 保留），原 v1.97 → v1.98，原 v1.98 → v1.99。
+
+---
+
+### 3.4 v1.96（原版，已顺延为 v1.97）· 主会话行内批注批量发回 + 交付卡（只读聚合）（3 个工作日）
 
 - **解决什么**：主会话改动面板按行批注、多处批注一次发回主 Agent；任意 Code Run/Worker 的交付用一张卡看清并复制证据、跳转。
 - **现有基础**：`DiffViewer`（行选择）、`ReviewComments`、`code_workspace.reviewComments` 与 `get_diff`、`changesUtils.ts`、`MainSessionChangesPanel`、`AcceptanceReview`、`pr_watch.public_watch`、dispatch `attach_code_run`、`continue_run` 的 `continuedBy` 链。
@@ -275,15 +300,16 @@
 | **v1.93** | 快问快答 + 上下文仪表 + 新会话交接 | 3 | 2026-12-21（实际） | T93-1/2/3 → T93-4（Claude） | 快问快答/交接 |
 | **v1.94** | 工作树总览 + 同题多 Agent 竞速 | 4 | 2026-12-22（实际） | T94-1..4（Claude） | 工作树看板/竞速 |
 | **v1.95** | 统一 Needs You 收件箱 + 通知规则 | 3 | 2026-12-22（代码已合入，门禁/发布同日收口） | T95-1/2 → T95-3（Claude） | 后续 Gate/审批只用统一收件箱 |
-| **v1.96** | 主会话行内批注批量发回 + 交付卡 | 2.5 | 2026-12-23 | W1 Claude T96-1 + Gemini T96-2；W2 Claude T96-3 + Gemini T96-4；W3 Claude T96-5 | v1.97 Worker 交付用交付卡审查 |
-| **v1.97** | Reviewer 自动返工 + 熔断 + 升级 Needs You | 3 | 2026-12-25 | W1 Claude T97-1 + Gemini T97-2；W2 Claude T97-3 + Gemini T97-4；W3 Claude T97-5 | 用 AI 审阅预检 v1.98 Worker 交付 |
-| **v1.98** | AI 同事 v1（模板 Bot + SOUL/MEMORY + 自动化绑定 + 运行记录） | 2.5 | 2026-12-29 | W1 Claude T98-1 + Gemini T98-2；W2 Claude T98-4 + Gemini T98-3；W3 Claude T98-5 | 创建「Review 同事」绑定自动化试用 |
-| **合计（剩余 v1.96–v1.98）** | | **8 工作日** | **2026-12-29** | **15 个 Worker Task（Claude 9 / Gemini 6）** | 每版双验收 |
+| **v1.96（插队 · 12-23 进行中）** | 外部 Agent 协作：添加外部 Agent + 派活 + 结果回传（直连版 MVP） | 1 | 2026-12-23 | W1 Claude T96-1 + Gemini T96-2（503 → Claude 兜底）；W2 Claude T96-3 + Gemini T96-4；W3 Claude T96-5 | 用朋友的 Agent 跑一次真实任务 |
+| **v1.97**（原 v1.96） | 主会话行内批注批量发回 + 交付卡 | 2.5 | 2026-12-24 | 原 T96-1..5（分支 `feature/v1.96-review-delivery-card` 保留；恢复时改 T97-x） | v1.98 Worker 交付用交付卡审查 |
+| **v1.98**（原 v1.97） | Reviewer 自动返工 + 熔断 + 升级 Needs You | 3 | 2026-12-28 | 原 T97-1..5（恢复时改 T98-x） | 用 AI 审阅预检 v1.99 Worker 交付 |
+| **v1.99**（原 v1.98） | AI 同事 v1（模板 Bot + SOUL/MEMORY + 自动化绑定 + 运行记录） | 2.5 | 2026-12-30 | 原 T98-1..5（恢复时改 T99-x） | 创建「Review 同事」绑定自动化试用 |
+| **合计（剩余 v1.96–v1.99）** | | **9 工作日** | **2026-12-30** | **20 个 Worker Task（名义 Claude 12 / Gemini 8）** | 每版双验收 |
 
 - **双通道分工**：Claude 负责后端核心、共享文件接线、真实 bridge E2E；Gemini 负责自包含新文件模块（新组件 / 纯函数 + 测试）与小范围回填（`needs_you.py`、`delivery_card.py`）。任务单必须对 Agent 中立（不写「只给 Claude/Codex」），Claude/Gemini 都能接。
 - **Gemini 额度约束（2026-12-22 实测）**：免费 key 下 `gemini-3-flash-preview` 仅 **5 请求/分钟、20 请求/天**（每日 16:00 CST 重置）；`gemini-flash-lite-latest` 约 250k 输入 tokens/分钟。因此 Gemini 同一时刻只派 1 个 Worker；任务单要求批量调用工具（少读少来回、一次写完再跑验收命令），不接长 E2E 调试循环；遇 429 / 空输出 / 超时，主线程把**同一任务单**改派 Claude Worker（不改范围，记 `DOGFOOD_LOG.md`）。如需真正并行提速，需在 AI Studio 给该 key 开通计费。
-- **节奏与缓冲**：按 v1.93–v1.95 实测节奏（每版约 1 个工作日）保守按上表估算；含 25% 风险缓冲（Gemini 429 降级 Claude 等）最晚 **2027-01-05**（元旦假期落在 v1.98 窗口，按国内假期再 +1 天）。
-- **里程碑**：M0 基线 12-21 → M1–M3 迁移就绪 12-21 → M4 v1.93 12-21 → M5 v1.94 12-22 → M6 v1.95 12-22 → M7 v1.96 12-23 → M8 v1.97 12-25 → M9 v1.98 12-29。
+- **节奏与缓冲**：按 v1.93–v1.95 实测节奏（每版约 1 个工作日）保守按上表估算；含 25% 风险缓冲（Gemini 429/503 降级 Claude 等）最晚 **2027-01-06**（元旦假期落在 v1.99 窗口，按国内假期再 +1 天）。
+- **里程碑**：M0 基线 12-21 → M1–M3 迁移就绪 12-21 → M4 v1.93 12-21 → M5 v1.94 12-22 → M6 v1.95 12-22 → M7 v1.96（外部 Agent 协作）12-23 → M8 v1.97 12-24 → M9 v1.98 12-28 → M10 v1.99 12-30。
 
 ### 4.2 每版波次与并发
 

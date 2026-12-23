@@ -126,6 +126,41 @@ describe('normalizeNeedsYouItem', () => {
       })?.source
     ).toBe('main_session');
   });
+
+  it('accepts external result items with external deep links', () => {
+    expect(
+      normalizeNeedsYouItem({
+        id: 'external_result:task-1',
+        kind: 'external_result',
+        source: 'external_agents',
+        title: '外部 Agent 完成：写一首秋天的诗',
+        detail: 'EXTERNAL_AGENT_DONE',
+        actions: [{ id: 'view', label: '查看结果' }],
+        deepLink: { view: 'external', agentId: 'agent-1', taskId: 'task-1' }
+      })
+    ).toEqual({
+      id: 'external_result:task-1',
+      kind: 'external_result',
+      source: 'external_agents',
+      title: '外部 Agent 完成：写一首秋天的诗',
+      detail: 'EXTERNAL_AGENT_DONE',
+      actions: [{ id: 'view', label: '查看结果' }],
+      deepLink: { view: 'external', agentId: 'agent-1', taskId: 'task-1' }
+    });
+
+    expect(
+      normalizeNeedsYouItem({
+        id: 'external_result:task-2',
+        kind: 'external_result',
+        title: '外部 Agent 完成：默认来源'
+      })
+    ).toEqual({
+      id: 'external_result:task-2',
+      kind: 'external_result',
+      source: 'external_agents',
+      title: '外部 Agent 完成：默认来源'
+    });
+  });
 });
 
 describe('kind helpers', () => {
@@ -135,18 +170,21 @@ describe('kind helpers', () => {
     expect(kindLabel('dispatch_waiting')).toBe('Worker 等待');
     expect(kindLabel('dispatch_failed')).toBe('Worker 失败');
     expect(kindLabel('workflow_ask')).toBe('工作流提问');
+    expect(kindLabel('external_result')).toBe('外部结果');
 
     expect(kindBadge('permission')).toBe('审批');
     expect(kindBadge('gate')).toBe('提问');
     expect(kindBadge('dispatch_waiting')).toBe('等待');
     expect(kindBadge('dispatch_failed')).toBe('失败');
     expect(kindBadge('workflow_ask')).toBe('工作流');
+    expect(kindBadge('external_result')).toBe('外部');
 
     expect(kindTone('permission')).toBe('accent');
     expect(kindTone('gate')).toBe('warn');
     expect(kindTone('dispatch_waiting')).toBe('neutral');
     expect(kindTone('dispatch_failed')).toBe('danger');
     expect(kindTone('workflow_ask')).toBe('success');
+    expect(kindTone('external_result')).toBe('accent');
   });
 
   it('falls back safely for unknown runtime kinds', () => {
@@ -181,6 +219,23 @@ describe('groupNeedsYouItems', () => {
     ]);
     expect(groups[0].items.map((item) => item.id)).toEqual(['perm-1']);
     expect(groupNeedsYouItems([])).toEqual([]);
+  });
+
+  it('places the external agents result group last with its label', () => {
+    const items = [
+      makeItem({
+        id: 'external_result:task-1',
+        kind: 'external_result',
+        source: 'external_agents',
+        title: '外部 Agent 完成：写一首秋天的诗'
+      }),
+      makeItem({ id: 'perm-1', kind: 'permission', source: 'main_session', title: '审批' })
+    ];
+
+    const groups = groupNeedsYouItems(items);
+    expect(groups.map((group) => group.kind)).toEqual(['permission', 'external_result']);
+    expect(groups.map((group) => group.label)).toEqual(['主会话审批', '外部 Agent 结果']);
+    expect(groups[1].items.map((item) => item.id)).toEqual(['external_result:task-1']);
   });
 
   it('sorts items inside a group by createdAt descending with invalid times last', () => {
@@ -226,8 +281,31 @@ describe('deepLinkLabel and actionLabel', () => {
     expect(
       deepLinkLabel(makeItem({ deepLink: { view: 'workflows', workflowRunId: 'wr-1' } }))
     ).toBe('去工作流');
+    expect(
+      deepLinkLabel(
+        makeItem({ deepLink: { view: 'external', agentId: 'agent-1', taskId: 'task-1' } })
+      )
+    ).toBe('查看结果');
     expect(deepLinkLabel(makeItem())).toBe('去处理');
     expect(deepLinkLabel(makeItem({ deepLink: { view: 'other' as 'main' } }))).toBe('去处理');
+  });
+
+  it('returns 查看结果 for external deep links and view actions', () => {
+    expect(
+      actionLabel(
+        makeItem({
+          actions: [{ id: 'view', label: '立即查看' }],
+          deepLink: { view: 'external', agentId: 'agent-1', taskId: 'task-1' }
+        })
+      )
+    ).toBe('查看结果');
+    expect(
+      actionLabel(
+        makeItem({
+          deepLink: { view: 'external', agentId: 'agent-1', taskId: 'task-1' }
+        })
+      )
+    ).toBe('查看结果');
   });
 
   it('prefers the first action label and falls back to the deep link label', () => {
