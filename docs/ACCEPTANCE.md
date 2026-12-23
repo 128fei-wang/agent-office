@@ -60,6 +60,15 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.10.0 验收证据（2026-12-24）
+
+- **命令面板去重**：`App.tsx` `baseCommandActions` 保留 `new-run`、`refresh`、`needs-you`、`mailbox`、`inspector`、`workbench-in-workspace`、`multi-repo`、`health`、`github-issues`、`workbench`、`classic`（11 条）；删除 `remote` / `workflows` / `timeline` / `ecosystem` / `bots`；`needs-you` 增加 `hint: 'g n'`。
+- **顶栏按钮 tooltip**：`WorkspaceHeader.tsx` `open-needsyou` title 末尾 `（g 然后 n）`；直显与溢出菜单 `open-external-agents` title `添加外部 Agent（g 然后 x）`；`aria-label` 不变；测试增补。
+- **工作台作业**：T2100-1（`disp-1ac28b93130e` → `f06322d`，1 文件 +1 -35）、T2100-2（`disp-63ac7eb99c48` → `d0c3c5e`，2 文件 +7 -3）由 Claude Code Worker 并行完成并经主线程复测 accept。
+- **独立复验（2026-12-24，提交 `16532e4` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（465.027s）**；`pnpm --dir web test --run` **131 个测试文件 / 1597 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。（首次复验命中 `test_workflows` 跨实例保存竞争抖动，已以 `16532e4` 仅测试修复。）
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：命令面板仅对「需要你处理」加了 `g n` hint（外部 Agent 无独立命令条目，只能在导航组看到「添加外部 Agent」）；顶栏 tooltip 为中文全角括号文案，未做多语言；无后端改动。
+
 ## 2.9.0 验收证据（2026-12-24）
 
 - **面板快捷键**：`shortcuts.ts` `PANEL_SHORTCUT_KEYS` / `matchPanelChord`（trim + 小写，非字符串/空 → null，视图键 m/w/b/t/f/e 不匹配）；`App.tsx` chord 分支 else 分支调用 `openNeedsYou()` / `openExternalAgents()`；`SHORTCUT_GROUPS` 新增「面板」组（`['G','N']` / `['G','X']`）。

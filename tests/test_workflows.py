@@ -590,9 +590,21 @@ class WorkflowStoreTests(unittest.TestCase):
             message="second scheduled execution",
         )
 
+        # 第二个定时运行由 restarted 实例的后台线程执行；等它落盘稳定后统一用
+        # restarted 写 webhook 定义，避免旧 store 实例的过期快照把新定义覆写掉。
+        wait_until(
+            lambda: len(restarted.list_runs(
+                workflow_id=schedule_definition["id"])) == 2
+            and all(
+                row["status"] in {"succeeded", "failed"}
+                for row in restarted.list_runs(
+                    workflow_id=schedule_definition["id"])),
+            message="scheduled runs settled before webhook",
+        )
+        time.sleep(0.05)
         webhook_output = self.workspace / "webhook.log"
         webhook_definition = self.add_definition(
-            store,
+            restarted,
             "webhook payload",
             [self.code_step(
                 "write",
@@ -616,8 +628,8 @@ class WorkflowStoreTests(unittest.TestCase):
             },
             "idempotencyKey": "event-1",
         }
-        hook_run, created = store.trigger_webhook(token, webhook_body)
-        duplicate, duplicated = store.trigger_webhook(token, webhook_body)
+        hook_run, created = restarted.trigger_webhook(token, webhook_body)
+        duplicate, duplicated = restarted.trigger_webhook(token, webhook_body)
         self.assertTrue(created)
         self.assertFalse(duplicated)
         self.assertEqual(hook_run["id"], duplicate["id"])
@@ -632,7 +644,7 @@ class WorkflowStoreTests(unittest.TestCase):
         )
         self.assertEqual(webhook_output.read_text("utf-8").splitlines(), ["hello"])
         with self.assertRaises(workflows.WorkflowError) as ctx:
-            store.trigger_webhook("0" * 64, webhook_body)
+            restarted.trigger_webhook("0" * 64, webhook_body)
         self.assertEqual(ctx.exception.status, 404)
         self.assertEqual(ctx.exception.code, "invalid_webhook")
 

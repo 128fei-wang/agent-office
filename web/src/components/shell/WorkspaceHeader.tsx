@@ -585,7 +585,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
             type="button"
             onClick={onOpenNeedsYou}
             aria-label={needsYouLabel}
-            title={`${needsYouLabel}：Gate 审批、等待输入与失败 Worker`}
+            title={`${needsYouLabel}：Gate 审批、等待输入与失败 Worker（g 然后 n）`}
             data-testid="open-needsyou"
           >
             <AttentionIcon />
@@ -640,7 +640,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
             type="button"
             onClick={onOpenExternalAgents}
             aria-label="添加外部 Agent"
-            title="添加外部 Agent"
+            title="添加外部 Agent（g 然后 x）"
             data-testid="open-external-agents"
           >
             <ExternalAgentIcon />
@@ -845,7 +845,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
                     type="button"
                     role="menuitem"
                     aria-label="添加外部 Agent"
-                    title="添加外部 Agent"
+                    title="添加外部 Agent（g 然后 x）"
                     data-testid="open-external-agents"
                     onClick={() => runMoreAction(onOpenExternalAgents)}
                   >
