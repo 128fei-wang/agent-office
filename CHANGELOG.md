@@ -8,7 +8,7 @@
 - **工作树搜索扩展**：`worktreeUtils.ts` `filterWorktreeCards` 字段增加 `card.model` 与 `STATUS_LABELS[card.status]`（`待验收`/`失败`/`已完成`/`进行中`/`需处理`/`空闲` 可搜索命中，模型名亦可命中），状态 chip 过滤不变。
 - **测试**：commandpalette 68 项、worktrees 158 项通过。
 - **开发作业**：T2110-1（`disp-e83cf35b77d3` → `ae0580c`，2 文件 +66 -2）、T2110-2（`disp-69a43ca09296` → `a18cbe3`，2 文件 +60 -1）2 个前端任务并行，由 Claude Code Worker 完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.11/`。
-- **验证（2.11.0）**：待回填。
+- **验证（2.11.0）**：在提交 `879c6d2` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1162 项 OK（463.913s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1602 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 
 ## [2.10.0] - 2026-12-24
 
