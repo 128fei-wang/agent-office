@@ -139,6 +139,8 @@ class DeliveryCard:
         diff = self._build_diff(tail_id)
         checks = self._build_checks(tail, tail_id)
         comments = self._build_comments(tail_id)
+        verdicts, rework, rework_available = (
+            self._build_rework_with_verdicts(requested))
         delivery = {
             "target": target,
             "diff": diff,
@@ -147,10 +149,11 @@ class DeliveryCard:
             "annotations": {
                 "count": self._annotations_count(target["mainSessionId"]),
             },
-            "verdicts": [],
-            "rework": self._build_rework(requested),
+            "verdicts": verdicts,
+            "rework": rework,
             "evidence": self._build_evidence(diff, checks),
-            "actions": self._build_actions(checks["prUrl"]),
+            "actions": self._build_actions(
+                checks["prUrl"], rework_available=rework_available),
         }
         return {"ok": True, "delivery": delivery}
 
@@ -534,31 +537,59 @@ class DeliveryCard:
         return len(rows)
 
     # ------------------------------------------------------------ rework
-    def _build_rework(self, code_run_id: str) -> Dict[str, Any]:
-        default = {"attempts": 0, "max": DEFAULT_REWORK_MAX, "history": []}
+    @staticmethod
+    def _empty_rework() -> Dict[str, Any]:
+        return {
+            "attempts": 0,
+            "max": DEFAULT_REWORK_MAX,
+            "history": [],
+            "budgetTokens": 0,
+            "spentTokens": 0,
+            "escalated": False,
+            "escalatedAt": "",
+        }
+
+    def _build_rework_with_verdicts(self, code_run_id: str):
+        verdicts: List[Any] = []
+        default = self._empty_rework()
         rework = self.rework
         if rework is None:
-            return default
+            return verdicts, default, False
         summary_fn = getattr(rework, "delivery_summary", None)
         if not callable(summary_fn):
-            return default
+            return verdicts, default, False
         try:
             summary = summary_fn(code_run_id)
         except Exception:
-            return default
+            return verdicts, default, False
         if isinstance(summary, dict) and isinstance(summary.get("rework"), dict):
             summary = summary["rework"]
         if not isinstance(summary, dict):
-            return default
+            return verdicts, default, False
+        raw_verdicts = summary.get("verdicts")
+        if isinstance(raw_verdicts, list):
+            verdicts = copy.deepcopy(raw_verdicts)
         history = summary.get("history")
-        raw_max = summary.get("max", summary.get("maxAttempts",
-                                                  DEFAULT_REWORK_MAX))
-        return {
+        raw_max = _nonnegative_int(summary.get("max"), 0)
+        raw_max_attempts = _nonnegative_int(summary.get("maxAttempts"), 0)
+        maximum = max(raw_max, raw_max_attempts)
+        if maximum <= 0:
+            maximum = DEFAULT_REWORK_MAX
+        return verdicts, {
             "attempts": _nonnegative_int(summary.get("attempts"), 0),
-            "max": _nonnegative_int(raw_max, DEFAULT_REWORK_MAX),
+            "max": maximum,
             "history": (copy.deepcopy(history)
                         if isinstance(history, list) else []),
-        }
+            "budgetTokens": _nonnegative_int(
+                summary.get("budgetTokens"), 0),
+            "spentTokens": _nonnegative_int(
+                summary.get("spentTokens"), 0),
+            "escalated": bool(summary.get("escalated")),
+            "escalatedAt": _text(summary.get("escalatedAt"), 80),
+        }, True
+
+    def _build_rework(self, code_run_id: str) -> Dict[str, Any]:
+        return self._build_rework_with_verdicts(code_run_id)[1]
 
     # ---------------------------------------------------------- evidence
     @staticmethod
@@ -593,8 +624,9 @@ class DeliveryCard:
             },
         ]
 
-    @staticmethod
-    def _build_actions(pr_url: str) -> List[Dict[str, str]]:
+    def _build_actions(self, pr_url: str,
+                       rework_available: Optional[bool] = None
+                       ) -> List[Dict[str, str]]:
         actions = [
             {"id": "copy_summary", "label": "复制摘要"},
             {"id": "open_worker", "label": "查看 Worker 详情"},
@@ -605,4 +637,9 @@ class DeliveryCard:
                 "label": "打开 PR",
                 "url": pr_url,
             })
+        if rework_available is None:
+            rework_available = self.rework is not None
+        if rework_available:
+            actions.append({"id": "ai_review", "label": "AI 审阅"})
+            actions.append({"id": "request_rework", "label": "发回返工"})
         return actions

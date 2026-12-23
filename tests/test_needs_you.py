@@ -87,6 +87,19 @@ class FakeWorkflows:
         return list(self.asks)
 
 
+class FakeRework:
+    def __init__(self, rows=None, error=None):
+        self.rows = list(rows or [])
+        self.error = error
+        self.calls = 0
+
+    def escalations(self):
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return list(self.rows)
+
+
 class NeedsYouCollectorTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="ao-needs-you-")
@@ -423,6 +436,140 @@ class NeedsYouCollectorTest(unittest.TestCase):
         self.assertIn("dispatch_waiting:disp-queued-human", ids)
         self.assertNotIn("dispatch_waiting:disp-queued", ids)
         self.assertNotIn("dispatch_waiting:disp-linked", ids)
+
+    def test_rework_exhausted_escalation_source(self):
+        chat, orch, workflows = self.full_fixture()
+        rework = FakeRework(rows=[{
+            "chainId": "cr-root-1",
+            "codeRunId": "cr-tail-1",
+            "attempts": 3,
+            "maxAttempts": 3,
+            "budgetTokens": 200000,
+            "spentTokens": 1234,
+            "reason": "rework_limit_reached",
+            "escalatedAt": "2026-12-22T10:00:11Z",
+        }])
+        collector = needs_you.NeedsYouCollector(
+            self.state, orchestration=orch, workflows=workflows,
+            agent_chat_module=chat, rework=rework)
+        result = collector.collect()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["counts"]["byKind"]["rework_exhausted"], 1)
+        self.assertEqual(result["counts"]["total"], 8)
+        items = [row for row in result["items"]
+                 if row["kind"] == "rework_exhausted"]
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertTrue(ITEM_KEYS.issubset(item.keys()))
+        self.assertEqual(item["id"], "rework:cr-root-1")
+        self.assertEqual(item["source"], "rework")
+        self.assertEqual(item["workspaceId"], "")
+        self.assertEqual(item["title"], "返工升级：返工已达上限")
+        self.assertEqual(
+            item["detail"],
+            "已自动返工 3/3 次 · 原因：返工次数达上限 · "
+            "已用 1234/200000 tokens")
+        self.assertEqual(item["createdAt"], "2026-12-22T10:00:11Z")
+        self.assertEqual(item["actions"],
+                         [{"id": "view", "label": "查看交付卡"}])
+        self.assertEqual(item["risk"], "medium")
+        self.assertEqual(item["options"], [])
+        self.assertEqual(item["deepLink"], {
+            "view": "worktrees",
+            "codeRunId": "cr-tail-1",
+            "open": "delivery",
+        })
+        self.assertEqual(rework.calls, 1)
+
+    def test_rework_budget_reason_title_truncation_and_bad_rows(self):
+        rework = FakeRework(rows=[
+            "not-a-dict",
+            {"codeRunId": "cr-no-chain"},
+            {
+                "chainId": "cr-root-2",
+                "codeRunId": "cr-tail-2",
+                "title": "实现" + "长" * 200,
+                "attempts": 2,
+                "maxAttempts": 3,
+                "budgetTokens": 500,
+                "spentTokens": 500,
+                "reason": "rework_budget_exhausted",
+                "escalatedAt": "2026-12-22T11:00:00Z",
+            },
+            {
+                "chainId": "cr-root-3",
+                "codeRunId": "",
+                "attempts": 1,
+                "maxAttempts": 2,
+                "budgetTokens": 100,
+                "spentTokens": 10,
+                "reason": "unknown_reason",
+                "escalatedAt": "2026-12-22T10:30:00Z",
+            },
+        ])
+        result = needs_you.NeedsYouCollector(
+            self.state, rework=rework).collect()
+        items = result["items"]
+        self.assertEqual(len(items), 2)
+        self.assertEqual(result["counts"]["byKind"],
+                         {"rework_exhausted": 2})
+        by_id = {row["id"]: row for row in items}
+        budget = by_id["rework:cr-root-2"]
+        self.assertTrue(budget["title"].startswith("返工升级：实现"))
+        self.assertEqual(len(budget["title"]), 120)
+        self.assertEqual(
+            budget["detail"],
+            "已自动返工 2/3 次 · 原因：token 预算耗尽 · "
+            "已用 500/500 tokens")
+        self.assertEqual(budget["deepLink"]["codeRunId"], "cr-tail-2")
+        fallback = by_id["rework:cr-root-3"]
+        self.assertEqual(fallback["title"], "返工升级：返工已达上限")
+        self.assertEqual(
+            fallback["detail"],
+            "已自动返工 1/2 次 · 原因：返工次数达上限 · "
+            "已用 10/100 tokens")
+        self.assertEqual(fallback["deepLink"], {
+            "view": "worktrees",
+            "codeRunId": "cr-root-3",
+            "open": "delivery",
+        })
+
+    def test_rework_source_fault_tolerance_and_optional(self):
+        runs = [{"id": "run-1", "workspaceId": "ws-1"}]
+        gates = {"run-1": [{
+            "id": "gate-1", "runId": "run-1", "taskId": "task-1",
+            "status": "open", "question": "问题", "options": [],
+            "agentName": "worker", "createdAt": "2026-12-22T10:00:00Z",
+        }]}
+        asks = [{
+            "id": "ask-1", "runId": "wfrun-1", "workflowId": "wf-1",
+            "workflowName": "流程", "stepId": "step", "question": "问？",
+            "options": [], "status": "pending",
+            "createdAt": "2026-12-22T10:00:01Z",
+        }]
+
+        def build(rework):
+            return needs_you.NeedsYouCollector(
+                self.state,
+                orchestration=FakeOrchestration(runs=runs, gates=gates),
+                workflows=FakeWorkflows(asks=asks),
+                agent_chat_module=FakeAgentChat(),
+                rework=rework,
+            ).collect()
+
+        baseline_ids = ["gate:gate-1", "workflow_ask:ask-1"]
+        for rework in (
+                None,
+                FakeRework(error=RuntimeError("rework down")),
+                object()):
+            result = build(rework)
+            self.assertTrue(result["ok"])
+            self.assertEqual(
+                sorted(row["id"] for row in result["items"]),
+                baseline_ids)
+            self.assertEqual(result["counts"]["total"], 2)
+            self.assertNotIn("rework_exhausted",
+                             result["counts"]["byKind"])
 
     def test_fault_tolerance_empty_and_read_only(self):
         # One source raising still returns the others.
