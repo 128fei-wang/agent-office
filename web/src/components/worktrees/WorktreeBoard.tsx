@@ -6,6 +6,8 @@ import {
   countWorktreeStatuses,
   filterWorktreeCards,
   groupCardsByWorkspace,
+  loadWorktreeFilterState,
+  saveWorktreeFilterState,
   type WorktreeCardData,
   type WorktreeStatusFilter,
   type WorktreeWorkspaceOption
@@ -63,9 +65,10 @@ export function WorktreeBoard({
   const baseId = useId();
   const titleId = `${baseId}-title`;
 
+  const [initialFilters] = useState(() => loadWorktreeFilterState());
   const [workspaceFilter, setWorkspaceFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState<WorktreeStatusFilter>('all');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<WorktreeStatusFilter>(initialFilters.status);
+  const [searchQuery, setSearchQuery] = useState(initialFilters.query);
   const [cards, setCards] = useState<WorktreeCardData[]>([]);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -82,6 +85,10 @@ export function WorktreeBoard({
 
   loadCardsRef.current = loadCards;
   openRef.current = open;
+
+  useEffect(() => {
+    saveWorktreeFilterState({ status: statusFilter, query: searchQuery });
+  }, [statusFilter, searchQuery]);
 
   useEffect(() => {
     mountedRef.current = true;

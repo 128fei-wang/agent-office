@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorktreeBoard } from './WorktreeBoard';
-import type { WorktreeCardData } from './worktreeUtils';
+import { WORKTREE_FILTER_STORAGE_KEY, type WorktreeCardData } from './worktreeUtils';
 
 function makeCard(overrides: Partial<WorktreeCardData> = {}): WorktreeCardData {
   return {
@@ -45,7 +45,13 @@ function setDocumentVisibility(state: 'visible' | 'hidden'): void {
   document.dispatchEvent(new Event('visibilitychange'));
 }
 
+function readStoredFilters(): unknown {
+  const raw = window.localStorage.getItem(WORKTREE_FILTER_STORAGE_KEY);
+  return raw === null ? null : JSON.parse(raw);
+}
+
 beforeEach(() => {
+  window.localStorage.clear();
   setDocumentVisibility('visible');
 });
 
@@ -708,6 +714,78 @@ describe('WorktreeBoard', () => {
       'aria-pressed',
       'true'
     );
+  });
+
+  it('挂载时从 localStorage 恢复状态筛选与搜索词，并应用过滤', async () => {
+    window.localStorage.setItem(
+      WORKTREE_FILTER_STORAGE_KEY,
+      JSON.stringify({ status: 'review', query: 'feat' })
+    );
+    const cards: WorktreeCardData[] = [
+      makeCard({ id: 'p-1', title: 'Feat Auth', branch: 'feat/auth', status: 'review' }),
+      makeCard({ id: 'p-2', title: 'Feat Docs', branch: 'feat/docs', status: 'review' }),
+      makeCard({ id: 'p-3', title: 'Fix Bug', branch: 'fix/bug', status: 'review' }),
+      makeCard({ id: 'p-4', title: 'Feat Working', branch: 'feat/working', status: 'working' })
+    ];
+    const loadCards = vi.fn().mockResolvedValue(cards);
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+
+    expect(screen.getByTestId('worktree-status-chip-review')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.getByTestId('worktree-status-chip-all')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('worktree-search')).toHaveValue('feat');
+    expect(screen.getByTestId('worktree-card-p-1')).toBeInTheDocument();
+    expect(screen.getByTestId('worktree-card-p-2')).toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-card-p-3')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-card-p-4')).not.toBeInTheDocument();
+    expect(screen.getByTestId('worktree-filter-count')).toHaveTextContent('显示 2 / 4 个');
+    expect(screen.getByTestId('worktree-clear-filters')).toBeInTheDocument();
+  });
+
+  it('筛选变更写回 localStorage，清除筛选保存默认值', async () => {
+    const cards: WorktreeCardData[] = [
+      makeCard({ id: 'w-1', title: '待验收任务', status: 'review' }),
+      makeCard({ id: 'w-2', title: '失败任务', status: 'failed' })
+    ];
+    const loadCards = vi.fn().mockResolvedValue(cards);
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(readStoredFilters()).toEqual({ status: 'all', query: '' });
+
+    fireEvent.click(screen.getByTestId('worktree-status-chip-failed'));
+    expect(readStoredFilters()).toEqual({ status: 'failed', query: '' });
+
+    fireEvent.change(screen.getByTestId('worktree-search'), { target: { value: ' 失败 ' } });
+    expect(screen.getByTestId('worktree-search')).toHaveValue(' 失败 ');
+    expect(readStoredFilters()).toEqual({ status: 'failed', query: '失败' });
+
+    fireEvent.click(screen.getByTestId('worktree-clear-filters'));
+    expect(readStoredFilters()).toEqual({ status: 'all', query: '' });
+    expect(screen.getByTestId('worktree-search')).toHaveValue('');
+    expect(screen.getByTestId('worktree-status-chip-all')).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('localStorage 中为非法 JSON 时以默认筛选正常渲染', async () => {
+    window.localStorage.setItem(WORKTREE_FILTER_STORAGE_KEY, '{broken');
+    const cards: WorktreeCardData[] = [makeCard({ id: 'bad-1', title: '任务', status: 'review' })];
+    const loadCards = vi.fn().mockResolvedValue(cards);
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+
+    expect(screen.getByTestId('worktree-board')).toBeInTheDocument();
+    expect(screen.getByTestId('worktree-status-chip-all')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('worktree-search')).toHaveValue('');
+    expect(screen.getByTestId('worktree-card-bad-1')).toBeInTheDocument();
+    expect(readStoredFilters()).toEqual({ status: 'all', query: '' });
   });
 
   it('样式仅使用设计令牌且 390px 无横向溢出约束', () => {

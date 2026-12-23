@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
+  WORKTREE_FILTER_QUERY_MAX,
+  WORKTREE_FILTER_STORAGE_KEY,
   WORKTREE_STATUS_FILTERS,
   countWorktreeStatuses,
+  defaultWorktreeFilterState,
   filterWorktreeCards,
   formatWorktreeTime,
   groupCardsByWorkspace,
   isWorktreeStatus,
+  loadWorktreeFilterState,
   matchesWorktreeStatus,
+  normalizeWorktreeFilterState,
   prSummary,
+  saveWorktreeFilterState,
   sortCards,
   statusLabel,
   statusReasonLabel,
@@ -441,6 +447,167 @@ describe('worktreeUtils status filters', () => {
     expect(filterWorktreeCards(cards, { status: 'working', query: 'no-match' })).toEqual([]);
     // 输入非法字符不崩溃，返回空
     expect(filterWorktreeCards(cards, { status: 'all', query: '.*' })).toEqual([]);
+  });
+});
+
+describe('worktreeUtils filter persistence', () => {
+  function memoryStorage(initial: Record<string, string> = {}) {
+    const data = new Map<string, string>(Object.entries(initial));
+    return {
+      getItem: (key: string) => (data.has(key) ? (data.get(key) as string) : null),
+      setItem: (key: string, value: string) => {
+        data.set(key, value);
+      },
+      removeItem: (key: string) => {
+        data.delete(key);
+      }
+    };
+  }
+
+  it('defaultWorktreeFilterState 返回全部 + 空搜索', () => {
+    expect(defaultWorktreeFilterState()).toEqual({ status: 'all', query: '' });
+    expect(defaultWorktreeFilterState()).not.toBe(defaultWorktreeFilterState());
+  });
+
+  it('normalizeWorktreeFilterState 解析合法状态与查询', () => {
+    expect(normalizeWorktreeFilterState({ status: 'review', query: 'feat' })).toEqual({
+      status: 'review',
+      query: 'feat'
+    });
+    expect(normalizeWorktreeFilterState({ status: 'done', query: '  hello  ' })).toEqual({
+      status: 'done',
+      query: 'hello'
+    });
+    for (const filter of WORKTREE_STATUS_FILTERS) {
+      expect(normalizeWorktreeFilterState({ status: filter.id, query: '' }).status).toBe(filter.id);
+    }
+  });
+
+  it('normalizeWorktreeFilterState 非法 status 回退 all，非字符串 query 回退空串', () => {
+    expect(normalizeWorktreeFilterState({ status: 'pending', query: 'x' })).toEqual({
+      status: 'all',
+      query: 'x'
+    });
+    expect(normalizeWorktreeFilterState({ status: 123, query: 'x' })).toEqual({
+      status: 'all',
+      query: 'x'
+    });
+    expect(normalizeWorktreeFilterState({ status: null, query: 'x' })).toEqual({
+      status: 'all',
+      query: 'x'
+    });
+    expect(normalizeWorktreeFilterState({ status: 'review', query: 42 })).toEqual({
+      status: 'review',
+      query: ''
+    });
+    expect(normalizeWorktreeFilterState({ status: 'review', query: null })).toEqual({
+      status: 'review',
+      query: ''
+    });
+    expect(normalizeWorktreeFilterState({ status: 'review' })).toEqual({
+      status: 'review',
+      query: ''
+    });
+    expect(normalizeWorktreeFilterState({ query: 'only-query' })).toEqual({
+      status: 'all',
+      query: 'only-query'
+    });
+  });
+
+  it('normalizeWorktreeFilterState 超长 query 截断到上限', () => {
+    const long = 'a'.repeat(WORKTREE_FILTER_QUERY_MAX + 50);
+    const normalized = normalizeWorktreeFilterState({ status: 'working', query: long });
+    expect(normalized.query).toHaveLength(WORKTREE_FILTER_QUERY_MAX);
+    expect(normalized.query).toBe('a'.repeat(WORKTREE_FILTER_QUERY_MAX));
+    // 截断前先 trim
+    const padded = `   ${'b'.repeat(WORKTREE_FILTER_QUERY_MAX + 10)}   `;
+    expect(normalizeWorktreeFilterState({ status: 'all', query: padded }).query).toBe(
+      'b'.repeat(WORKTREE_FILTER_QUERY_MAX)
+    );
+    expect(WORKTREE_FILTER_QUERY_MAX).toBe(200);
+  });
+
+  it('normalizeWorktreeFilterState 非对象一律回退默认', () => {
+    for (const raw of [null, undefined, [], ['review'], 'review', 42, true]) {
+      expect(normalizeWorktreeFilterState(raw)).toEqual({ status: 'all', query: '' });
+    }
+  });
+
+  it('loadWorktreeFilterState 无数据或非法 JSON 返回默认', () => {
+    const empty = memoryStorage();
+    expect(loadWorktreeFilterState(empty as unknown as Storage)).toEqual({
+      status: 'all',
+      query: ''
+    });
+    const broken = memoryStorage({ [WORKTREE_FILTER_STORAGE_KEY]: '{not json' });
+    expect(loadWorktreeFilterState(broken as unknown as Storage)).toEqual({
+      status: 'all',
+      query: ''
+    });
+    const nullJson = memoryStorage({ [WORKTREE_FILTER_STORAGE_KEY]: 'null' });
+    expect(loadWorktreeFilterState(nullJson as unknown as Storage)).toEqual({
+      status: 'all',
+      query: ''
+    });
+  });
+
+  it('loadWorktreeFilterState 合法回读并归一化', () => {
+    const stored = memoryStorage({
+      [WORKTREE_FILTER_STORAGE_KEY]: JSON.stringify({ status: 'review', query: ' feat ' })
+    });
+    expect(loadWorktreeFilterState(stored as unknown as Storage)).toEqual({
+      status: 'review',
+      query: 'feat'
+    });
+    const invalidStatus = memoryStorage({
+      [WORKTREE_FILTER_STORAGE_KEY]: JSON.stringify({ status: 'bogus', query: 'x' })
+    });
+    expect(loadWorktreeFilterState(invalidStatus as unknown as Storage)).toEqual({
+      status: 'all',
+      query: 'x'
+    });
+  });
+
+  it('loadWorktreeFilterState 在 getItem 抛错时回退默认', () => {
+    const throwing = {
+      getItem: () => {
+        throw new Error('storage blocked');
+      },
+      setItem: () => undefined
+    };
+    expect(loadWorktreeFilterState(throwing as unknown as Storage)).toEqual({
+      status: 'all',
+      query: ''
+    });
+  });
+
+  it('saveWorktreeFilterState 写入归一化后的 JSON', () => {
+    const storage = memoryStorage();
+    saveWorktreeFilterState({ status: 'failed', query: '  abc  ' }, storage as unknown as Storage);
+    const raw = storage.getItem(WORKTREE_FILTER_STORAGE_KEY);
+    expect(raw).toBe(JSON.stringify({ status: 'failed', query: 'abc' }));
+
+    saveWorktreeFilterState(
+      { status: 'bogus' as WorktreeStatusFilter, query: 'x'.repeat(WORKTREE_FILTER_QUERY_MAX + 5) },
+      storage as unknown as Storage
+    );
+    const parsed = JSON.parse(storage.getItem(WORKTREE_FILTER_STORAGE_KEY) as string);
+    expect(parsed).toEqual({
+      status: 'all',
+      query: 'x'.repeat(WORKTREE_FILTER_QUERY_MAX)
+    });
+  });
+
+  it('saveWorktreeFilterState 在 setItem 抛错时静默忽略', () => {
+    const throwing = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error('quota exceeded');
+      }
+    };
+    expect(() =>
+      saveWorktreeFilterState({ status: 'done', query: 'q' }, throwing as unknown as Storage)
+    ).not.toThrow();
   });
 });
 

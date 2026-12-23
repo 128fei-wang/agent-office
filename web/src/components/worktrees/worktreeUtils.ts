@@ -65,6 +65,72 @@ export const WORKTREE_STATUS_FILTERS: { id: WorktreeStatusFilter; label: string 
   { id: 'done', label: '已完成' }
 ];
 
+export const WORKTREE_FILTER_STORAGE_KEY = 'agent-office.worktrees.filters.v1';
+export const WORKTREE_FILTER_QUERY_MAX = 200;
+
+export interface WorktreeFilterState {
+  status: WorktreeStatusFilter;
+  query: string;
+}
+
+const WORKTREE_STATUS_FILTER_IDS: ReadonlySet<string> = new Set<string>(
+  WORKTREE_STATUS_FILTERS.map((filter) => filter.id)
+);
+
+export function defaultWorktreeFilterState(): WorktreeFilterState {
+  return { status: 'all', query: '' };
+}
+
+export function normalizeWorktreeFilterState(raw: unknown): WorktreeFilterState {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return defaultWorktreeFilterState();
+  }
+  const record = raw as { status?: unknown; query?: unknown };
+  const status =
+    typeof record.status === 'string' && WORKTREE_STATUS_FILTER_IDS.has(record.status)
+      ? (record.status as WorktreeStatusFilter)
+      : 'all';
+  const query =
+    typeof record.query === 'string' ? record.query.trim().slice(0, WORKTREE_FILTER_QUERY_MAX) : '';
+  return { status, query };
+}
+
+function resolveWorktreeFilterStorage(storage?: Storage): Storage | null {
+  if (storage) return storage;
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function loadWorktreeFilterState(storage?: Storage): WorktreeFilterState {
+  try {
+    const target = resolveWorktreeFilterStorage(storage);
+    if (!target) return defaultWorktreeFilterState();
+    const raw = target.getItem(WORKTREE_FILTER_STORAGE_KEY);
+    if (typeof raw !== 'string' || !raw.trim()) return defaultWorktreeFilterState();
+    return normalizeWorktreeFilterState(JSON.parse(raw));
+  } catch {
+    return defaultWorktreeFilterState();
+  }
+}
+
+export function saveWorktreeFilterState(state: WorktreeFilterState, storage?: Storage): void {
+  try {
+    const target = resolveWorktreeFilterStorage(storage);
+    if (!target) return;
+    const normalized = normalizeWorktreeFilterState(state);
+    target.setItem(
+      WORKTREE_FILTER_STORAGE_KEY,
+      JSON.stringify({ status: normalized.status, query: normalized.query })
+    );
+  } catch {
+    // 存储不可用或写入受限时静默忽略
+  }
+}
+
 const STATUS_VALUES: ReadonlySet<string> = new Set<WorktreeStatus>([
   'working',
   'blocked',
