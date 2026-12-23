@@ -407,7 +407,7 @@ bash scripts/deep-check.sh
 - 修复（2.0.1，v2.0.0 功能走查发现）：`tunnel.py` cloudflared 429 快速失败 + localhost.run（ssh）备用 provider + status.provider；`commandpalette/navigationCommands.ts` 9 条视图/面板导航命令（⌘K 搜「工作树」「AI 同事」「时间线」可直达）+ 占位文案；`tests/test_tunnel.py` 31 项、commandpalette 26 项、Vitest 全量 1434 项。
 - Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1152 项 OK（475.9s；较 v2.0.0 新增 11 项）**。
 - 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**125 个测试文件 / 1432 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
+- 三轮发布门禁（2026-12-23）：`RELEASE GATE: PASS (2.0.1)` **3/3 轮**（约 34 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1152 项 OK 472.052s；S2 隔离 bridge 3/3 页面 1.2s；S5 安装副本 3/3 页面 1.1s；S6 三轮 Python 套件 1152 项 OK 456.988s / 455.240s / 460.043s + 45/45 浏览器自检页 30.4s / 29.5s / 29.7s；S7 无密钥样式字符串；S8 health version=2.0.1 bootId=33be3b16；S9 交付验收通过）。
+- 部署与真实入口走查（2026-12-23）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.0.1），重启 bridge（pid 77649）/ serve（pid 77652）；`/health` `ok=true version=2.0.1 bootId=b614e639359b36db`，根页面 200；真实入口验证：v2.0.1 页面；⌘K 搜「工作树」→「导航 工作树」→ 回车打开工作树看板；点「开启公网入口」→ cloudflared 429 快速失败 → 自动回退 localhost.run（19 秒）→ `https://f87f03b674feb5.app.lhr.life` 公网可访问 Agent Card 200（url 含 `/a2a?key=`）、公网无 key POST /a2a 401；关闭后无残留进程、零控制台错误（截图 `wt/func/out/v201-*.png`）。
 - 2.0.1 尚未完成：localhost.run 免费隧道限速/随机域名；无 provider UI 选择器；其余见 v2.1.0。
 

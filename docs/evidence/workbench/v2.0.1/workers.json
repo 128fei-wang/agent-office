@@ -1,0 +1,53 @@
+{
+  "version": "2.0.1",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.0.1 功能测试即时修复：F1 tunnel.py 公网入口 cloudflared 429 快速失败 + localhost.run 备用 provider；F2 命令面板（⌘K）9 条视图/面板导航命令。两个任务由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "F1",
+      "dispatchId": "disp-90eccbd3da0e",
+      "runId": "run-9f7bb8a6ff7b",
+      "taskId": "otask-302dfdb63fc7",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-36c039702e",
+      "baseBranch": "fix/v2.0.1-tunnel-palette",
+      "diffStat": "2 files changed, +551 -80",
+      "changedFiles": [
+        "tests/test_tunnel.py",
+        "tunnel.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T11:55:07Z",
+      "endedAt": "2026-12-23T11:58:01Z",
+      "elapsedMs": 174000
+    },
+    {
+      "title": "F2",
+      "dispatchId": "disp-b2a5d100e8aa",
+      "runId": "run-fff46bec857e",
+      "taskId": "otask-17a1398e2ecf",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-0c6ef95a4c",
+      "baseBranch": "fix/v2.0.1-tunnel-palette",
+      "diffStat": "5 files changed, +241 -3",
+      "changedFiles": [
+        "web/src/App.tsx",
+        "web/src/components/commandpalette/CommandPalette.test.tsx",
+        "web/src/components/commandpalette/CommandPalette.tsx",
+        "web/src/components/commandpalette/navigationCommands.test.ts",
+        "web/src/components/commandpalette/navigationCommands.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T11:55:08Z",
+      "endedAt": "2026-12-23T11:56:42Z",
+      "elapsedMs": 94000
+    }
+  ]
+}
