@@ -25,6 +25,17 @@
 - 新增 lazy：
   - `const LazyBotsBoard = lazy(() => import('./components/bots/BotsBoard').then((module) => ({ default: module.BotsBoard })));`
   - `const LazyBotEditor = lazy(() => import('./components/bots/BotEditor').then((module) => ({ default: module.BotEditor })));`
+  - **必须**用内层 Suspense 包住 LazyBotEditor，避免首次打开编辑器时挂起到外层 `LazyModalBoundary` 把整个 BotsBoard 卸载（丢状态）：
+    ```tsx
+    function BotEditorSlot(props: BotEditorComponentProps) {
+      return (
+        <Suspense fallback={<div className="ao-bots-editor-loading">正在加载编辑器…</div>}>
+          <LazyBotEditor {...props} />
+        </Suspense>
+      );
+    }
+    ```
+    （`import { lazy, Suspense, ... } from 'react'`；`BotEditorComponentProps` 用 `import type` 从 `./components/bots/botsUtils` 引入；`editorComponent={BotEditorSlot}`。）
 - 状态 `const [botsOpen, setBotsOpen] = useState(false);`；`modalOpen` 聚合加入 `botsOpen`；`LazyMainSessionView` 的 `active` 加入 `!botsOpen`。
 - `workspaceView` 链：`worktreesOpen ? 'worktrees' : botsOpen ? 'bots' : timelineOpen ? 'timeline' : workflowsOpen ? 'workflows' : ecosystemOpen ? 'ecosystem' : 'main'`。
 - `selectWorkspaceView(view)` 增加 `setBotsOpen(view === 'bots')`（切换其它 view 时关闭）；`handleNeedsYouJump` 的 `main`/`worktrees`/`workflows`/`external` 分支补 `setBotsOpen(false)`；可加 `if (view === 'bots') { ... setBotsOpen(true); 关其它 view; return; }`。
@@ -32,7 +43,7 @@
 - 渲染（放 `LazyModalBoundary` 区域，参考 EcosystemsPanel）：
   ```tsx
   <LazyModalBoundary open={botsOpen}>
-    <LazyBotsBoard open onClose={() => setBotsOpen(false)} onStartChat={handleBotChat} editorComponent={LazyBotEditor} />
+    <LazyBotsBoard open onClose={() => setBotsOpen(false)} onStartChat={handleBotChat} editorComponent={BotEditorSlot} />
   </LazyModalBoundary>
   ```
 - `handleBotChat(bot: BotRecord)`（`async`，供 BotsBoard await；失败抛出带中文 message 的 Error 由 BotsBoard 显示）：
