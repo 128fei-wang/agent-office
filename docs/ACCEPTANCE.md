@@ -60,6 +60,15 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.9.0 验收证据（2026-12-24）
+
+- **面板快捷键**：`shortcuts.ts` `PANEL_SHORTCUT_KEYS` / `matchPanelChord`（trim + 小写，非字符串/空 → null，视图键 m/w/b/t/f/e 不匹配）；`App.tsx` chord 分支 else 分支调用 `openNeedsYou()` / `openExternalAgents()`；`SHORTCUT_GROUPS` 新增「面板」组（`['G','N']` / `['G','X']`）。
+- **协作时间线筛选记忆**：`timelineUtils.ts` 存储常量 + 4 纯函数；`TimelinePanel.tsx` 初值与 open effect 从存储恢复 filter/query/agentFocus、写回 effect（`!open` 不写）。
+- **工作台作业**：T290-1（`disp-ea073c1282f3` → `badc039`，3 文件 +67 -2）、T290-2（`disp-e13bd4870843` → `56b0aaa`，4 文件 +357 -8）由 Claude Code Worker 并行完成并经主线程复测 accept。
+- **独立复验（2026-12-24，提交 `ea04e9e` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（464.952s）**；`pnpm --dir web test --run` **131 个测试文件 / 1597 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：面板快捷键只有 g n / g x 两个（邮箱/审查面板/工作台等仍走 ⌘K 或按钮）；时间线筛选记忆不跨来源（切到示例/其它会话时显式重置，属既有行为）；`loadSource('__demo__')` 重置后写回默认值；无后端改动。
+
 ## 2.8.0 验收证据（2026-12-24）
 
 - **命令面板快捷键提示**：`navigationCommands.ts` `currentHint(view)` → `hint: activeView === view ? '当前' : 'g ' + VIEW_SHORTCUT_KEYS[view]`；`shortcuts-help` 命令 `hint: '?'`；导入 `VIEW_SHORTCUT_KEYS`（只读）。

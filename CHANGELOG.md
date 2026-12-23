@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.9.0] - 2026-12-24
+
+### 顺手延续 6：面板快捷键 `g n` / `g x` + 协作时间线筛选记忆（v2.9.0）
+
+- **面板快捷键**：`shell/shortcuts.ts` 新增 `PANEL_SHORTCUT_KEYS = { needsyou: 'n', external: 'x' }`、`PanelShortcut`、`matchPanelChord(key)`；`App.tsx` 全局 keydown `chordPendingRef` 分支在 `matchChordView` 未命中时匹配 `matchPanelChord`：`g` 然后 `n` 打开「需要你处理」收件箱、`g` 然后 `x` 打开「添加外部 Agent」弹层（`preventDefault` + 关命令面板）；`SHORTCUT_GROUPS` 新增「面板」分组（`G 然后 N` 需要你处理 / `G 然后 X` 添加外部 Agent），顺序 导航 → 列表 → 面板 → 全局 → 输入。
+- **协作时间线筛选记忆**：`timelineUtils.ts` 新增 `TIMELINE_FILTER_STORAGE_KEY = 'agent-office.timeline.filters.v1'`、`TimelineFilterState { filter, query, agentFocus }`、`defaultTimelineFilterState` / `normalizeTimelineFilterState`（filter 五值校验、query 截断 200、agentFocus 截断 120）/ `loadTimelineFilterState` / `saveTimelineFilterState`；`TimelinePanel` 初始状态与每次打开从存储恢复 filter/query/agentFocus（`loadSource('__demo__')` 的显式重置保留），变更写回。
+- **测试**：shell 70 项（`matchPanelChord`、`PANEL_SHORTCUT_KEYS`、分组顺序与面板组）、timeline 45 项通过。
+- **开发作业**：T290-1（`disp-ea073c1282f3` → `badc039`，3 文件 +67 -2）、T290-2（`disp-e13bd4870843` → `56b0aaa`，4 文件 +357 -8）2 个前端任务并行，由 Claude Code Worker 完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.9/`。
+- **验证（2.9.0）**：在提交 `ea04e9e` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1162 项 OK（464.952s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1597 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+
 ## [2.8.0] - 2026-12-24
 
 ### 可发现性：命令面板导航命令显示快捷键 + 快捷键帮助新增「列表」分组（v2.8.0）

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   isEditableTarget,
   matchChordView,
+  matchPanelChord,
+  PANEL_SHORTCUT_KEYS,
   SHORTCUT_GROUPS,
   VIEW_SHORTCUT_KEYS,
   viewShortcutHint
@@ -29,6 +31,24 @@ describe('shortcuts', () => {
     for (const key of ['', ' ', 'g', 'x', 'mm', 'main', '1']) {
       expect(matchChordView(key)).toBeNull();
     }
+  });
+
+  it('PANEL_SHORTCUT_KEYS 定义面板快捷键', () => {
+    expect(PANEL_SHORTCUT_KEYS).toEqual({ needsyou: 'n', external: 'x' });
+  });
+
+  it('matchPanelChord 大小写不敏感、去除空白并拒绝视图键或未知值', () => {
+    expect(matchPanelChord('n')).toBe('needsyou');
+    expect(matchPanelChord('N')).toBe('needsyou');
+    expect(matchPanelChord(' n ')).toBe('needsyou');
+    expect(matchPanelChord('x')).toBe('external');
+    expect(matchPanelChord('X')).toBe('external');
+    expect(matchPanelChord(' X ')).toBe('external');
+    for (const key of ['w', 'm', 'b', 't', 'f', 'e', '', ' ', 'nn', 'xx', 'g']) {
+      expect(matchPanelChord(key)).toBeNull();
+    }
+    expect(matchPanelChord(null as unknown as string)).toBeNull();
+    expect(matchPanelChord(undefined as unknown as string)).toBeNull();
   });
 
   it('isEditableTarget 识别输入控件、contentEditable 与 role=textbox', () => {
@@ -69,7 +89,13 @@ describe('shortcuts', () => {
   });
 
   it('SHORTCUT_GROUPS 每组有行且 keys/label 非空', () => {
-    expect(SHORTCUT_GROUPS.map((group) => group.title)).toEqual(['导航', '列表', '全局', '输入']);
+    expect(SHORTCUT_GROUPS.map((group) => group.title)).toEqual([
+      '导航',
+      '列表',
+      '面板',
+      '全局',
+      '输入'
+    ]);
     for (const group of SHORTCUT_GROUPS) {
       expect(group.title.trim().length).toBeGreaterThan(0);
       expect(group.rows.length).toBeGreaterThan(0);
@@ -93,6 +119,17 @@ describe('shortcuts', () => {
     for (const keyword of ['下一项', '上一项', '第一项', '最后一项']) {
       expect(list?.rows.some((row) => row.label.includes(keyword))).toBe(true);
     }
+  });
+
+  it('SHORTCUT_GROUPS 包含面板分组 G N / G X', () => {
+    const panel = SHORTCUT_GROUPS.find((group) => group.title === '面板');
+    expect(panel?.rows.map((row) => row.keys)).toEqual([
+      ['G', 'N'],
+      ['G', 'X']
+    ]);
+    expect(panel?.rows).toHaveLength(2);
+    expect(panel?.rows[0].label).toContain('需要你处理');
+    expect(panel?.rows[1].label).toContain('外部 Agent');
   });
 
   it('SHORTCUT_GROUPS 覆盖六个视图与关键按键', () => {

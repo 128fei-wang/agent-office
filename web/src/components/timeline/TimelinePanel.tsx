@@ -28,9 +28,11 @@ import {
   EMPTY_TIMELINE,
   filterTimelineNodes,
   formatTotalDuration,
+  loadTimelineFilterState,
   nodeTypeLabel,
   receiptResultNode,
   ribbonDots,
+  saveTimelineFilterState,
   statusView,
   timelineAgentCounts,
   timelineExportFilename,
@@ -351,9 +353,10 @@ export function TimelinePanel({
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [filter, setFilter] = useState<TimelineFilter>('all');
-  const [query, setQuery] = useState('');
-  const [agentFocus, setAgentFocus] = useState('');
+  const [initialTimelineFilters] = useState(() => loadTimelineFilterState());
+  const [filter, setFilter] = useState<TimelineFilter>(initialTimelineFilters.filter);
+  const [query, setQuery] = useState(initialTimelineFilters.query);
+  const [agentFocus, setAgentFocus] = useState(initialTimelineFilters.agentFocus);
   const [activeNodeId, setActiveNodeId] = useState('');
   const [inspectorMode, setInspectorMode] = useState<InspectorMode | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -556,9 +559,10 @@ export function TimelinePanel({
     setReceiptComposer('');
     setReceiptText('');
     setReceiptError('');
-    setFilter('all');
-    setQuery('');
-    setAgentFocus('');
+    const savedFilters = loadTimelineFilterState();
+    setFilter(savedFilters.filter);
+    setQuery(savedFilters.query);
+    setAgentFocus(savedFilters.agentFocus);
     setActiveNodeId('');
     setInspectorMode(null);
     void (async () => {
@@ -617,6 +621,11 @@ export function TimelinePanel({
       cancelled = true;
     };
   }, [open, runId]);
+
+  useEffect(() => {
+    if (!open) return;
+    saveTimelineFilterState({ filter, query, agentFocus });
+  }, [open, filter, query, agentFocus]);
 
   const refresh = useCallback(async () => {
     const seq = ++requestSeq.current;

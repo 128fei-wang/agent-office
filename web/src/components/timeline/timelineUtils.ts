@@ -230,6 +230,79 @@ export function filterTimelineNodes(
   });
 }
 
+export const TIMELINE_FILTER_STORAGE_KEY = 'agent-office.timeline.filters.v1';
+export const TIMELINE_FILTER_QUERY_MAX = 200;
+export const TIMELINE_FILTER_AGENT_MAX = 120;
+
+const TIMELINE_FILTERS: readonly TimelineFilter[] = ['all', 'replied', 'failed', 'active', 'in'];
+
+export interface TimelineFilterState {
+  filter: TimelineFilter;
+  query: string;
+  agentFocus: string;
+}
+
+export function defaultTimelineFilterState(): TimelineFilterState {
+  return { filter: 'all', query: '', agentFocus: '' };
+}
+
+export function normalizeTimelineFilterState(raw: unknown): TimelineFilterState {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return defaultTimelineFilterState();
+  }
+  const record = raw as { filter?: unknown; query?: unknown; agentFocus?: unknown };
+  const filter = TIMELINE_FILTERS.includes(record.filter as TimelineFilter)
+    ? (record.filter as TimelineFilter)
+    : 'all';
+  const query =
+    typeof record.query === 'string' ? record.query.trim().slice(0, TIMELINE_FILTER_QUERY_MAX) : '';
+  const agentFocus =
+    typeof record.agentFocus === 'string'
+      ? record.agentFocus.trim().slice(0, TIMELINE_FILTER_AGENT_MAX)
+      : '';
+  return { filter, query, agentFocus };
+}
+
+function defaultTimelineFilterStorage(): Storage | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    return window.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadTimelineFilterState(storage?: Storage): TimelineFilterState {
+  const target = storage === undefined ? defaultTimelineFilterStorage() : storage;
+  if (!target) return defaultTimelineFilterState();
+  try {
+    const raw = target.getItem(TIMELINE_FILTER_STORAGE_KEY);
+    if (typeof raw !== 'string' || !raw) return defaultTimelineFilterState();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return defaultTimelineFilterState();
+    }
+    return normalizeTimelineFilterState(parsed);
+  } catch {
+    return defaultTimelineFilterState();
+  }
+}
+
+export function saveTimelineFilterState(state: TimelineFilterState, storage?: Storage): void {
+  const target = storage === undefined ? defaultTimelineFilterStorage() : storage;
+  if (!target) return;
+  try {
+    target.setItem(
+      TIMELINE_FILTER_STORAGE_KEY,
+      JSON.stringify(normalizeTimelineFilterState(state))
+    );
+  } catch {
+    // localStorage may be unavailable or quota-limited; preference is best-effort.
+  }
+}
+
 export function edgeKindClass(edge: TimelineEdge): string {
   const kind = String(edge.kind || 'replied');
   if (kind === 'failed') return 'is-failed';

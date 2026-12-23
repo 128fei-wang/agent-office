@@ -37,6 +37,19 @@ export function matchChordView(key: string): WorkspaceView | null {
   return null;
 }
 
+export const PANEL_SHORTCUT_KEYS = { needsyou: 'n', external: 'x' } as const;
+export type PanelShortcut = keyof typeof PANEL_SHORTCUT_KEYS;
+
+export function matchPanelChord(key: string): PanelShortcut | null {
+  if (typeof key !== 'string') return null;
+  const normalized = key.trim().toLowerCase();
+  if (!normalized) return null;
+  for (const panel of Object.keys(PANEL_SHORTCUT_KEYS) as PanelShortcut[]) {
+    if (PANEL_SHORTCUT_KEYS[panel] === normalized) return panel;
+  }
+  return null;
+}
+
 export function isEditableTarget(target: EventTarget | null): boolean {
   if (!target || typeof target !== 'object') return false;
   const element = target as Partial<HTMLElement>;
@@ -84,6 +97,13 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['K'], label: '上一项（Needs You 收件箱 / 工作树看板）' },
       { keys: ['Home'], label: '第一项' },
       { keys: ['End'], label: '最后一项' }
+    ]
+  },
+  {
+    title: '面板',
+    rows: [
+      { keys: ['G', 'N'], label: '需要你处理（Needs You 收件箱）' },
+      { keys: ['G', 'X'], label: '添加外部 Agent' }
     ]
   },
   {

@@ -1,32 +1,41 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TimelineData, TimelineNode } from '../../api/types';
 import {
   agentMeta,
   buildReceiptPayload,
   buildTimelineExport,
   canRecordReceipt,
+  defaultTimelineFilterState,
   DEMO_TIMELINE,
   edgeKindClass,
   filterTimelineNodes,
   formatMinuteKey,
   formatTotalDuration,
+  loadTimelineFilterState,
   nodeDurationMinutes,
   nodeSearchText,
   nodeTypeGlyph,
   nodeTypeLabel,
+  normalizeTimelineFilterState,
   receiptResultNode,
   redactTimelineText,
   ribbonDots,
+  saveTimelineFilterState,
   statusView,
   timelineAgentCounts,
   timelineExportFilename,
+  TIMELINE_FILTER_AGENT_MAX,
+  TIMELINE_FILTER_QUERY_MAX,
+  TIMELINE_FILTER_STORAGE_KEY,
   timelineToJson,
   timelineToMarkdown,
   timelineTrack,
   timelineTreeLayout,
   timelineVersionOf,
   validateSessionTitle,
-  timelineTimeInfo
+  timelineTimeInfo,
+  type TimelineFilter,
+  type TimelineFilterState
 } from './timelineUtils';
 
 const nodes: TimelineNode[] = [
@@ -401,5 +410,161 @@ describe('timelineUtils', () => {
     expect(filtered.ordered.map((node) => node.id)).toEqual(['a1', 'b', 'b1', 'c', 'c1']);
     expect(filtered.rows.get('a1')).toMatchObject({ depth: 0 });
     expect(timelineTreeLayout([])).toEqual({ ordered: [], rows: new Map() });
+  });
+});
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (key: string) => (map.has(key) ? (map.get(key) ?? null) : null),
+    key: (index: number) => Array.from(map.keys())[index] ?? null,
+    removeItem: (key: string) => {
+      map.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      map.set(key, String(value));
+    }
+  };
+}
+
+describe('timeline filter state storage', () => {
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', createMemoryStorage());
+  });
+
+  afterEach(() => {
+    if (typeof window !== 'undefined' && window.localStorage) window.localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it('exposes the storage key and defaults', () => {
+    expect(TIMELINE_FILTER_STORAGE_KEY).toBe('agent-office.timeline.filters.v1');
+    expect(TIMELINE_FILTER_QUERY_MAX).toBe(200);
+    expect(TIMELINE_FILTER_AGENT_MAX).toBe(120);
+    expect(defaultTimelineFilterState()).toEqual({ filter: 'all', query: '', agentFocus: '' });
+    const first = defaultTimelineFilterState();
+    first.query = 'mutated';
+    expect(defaultTimelineFilterState()).toEqual({ filter: 'all', query: '', agentFocus: '' });
+  });
+
+  it('normalizes valid and invalid filter states', () => {
+    expect(
+      normalizeTimelineFilterState({ filter: 'failed', query: ' abc ', agentFocus: ' claude ' })
+    ).toEqual({ filter: 'failed', query: 'abc', agentFocus: 'claude' });
+    for (const filter of ['all', 'replied', 'failed', 'active', 'in']) {
+      expect(normalizeTimelineFilterState({ filter }).filter).toBe(filter);
+    }
+    expect(normalizeTimelineFilterState({ filter: 'bogus', query: 123, agentFocus: null })).toEqual(
+      { filter: 'all', query: '', agentFocus: '' }
+    );
+    expect(normalizeTimelineFilterState({ query: ['x'], agentFocus: { a: 1 } })).toEqual({
+      filter: 'all',
+      query: '',
+      agentFocus: ''
+    });
+    expect(
+      normalizeTimelineFilterState({
+        filter: 'active',
+        query: ` ${'q'.repeat(TIMELINE_FILTER_QUERY_MAX + 50)} `,
+        agentFocus: ` ${'a'.repeat(TIMELINE_FILTER_AGENT_MAX + 50)} `
+      })
+    ).toEqual({
+      filter: 'active',
+      query: 'q'.repeat(TIMELINE_FILTER_QUERY_MAX),
+      agentFocus: 'a'.repeat(TIMELINE_FILTER_AGENT_MAX)
+    });
+    for (const raw of [null, undefined, 'text', ['failed'], 42, true]) {
+      expect(normalizeTimelineFilterState(raw)).toEqual(defaultTimelineFilterState());
+    }
+  });
+
+  it('loads defaults when missing or invalid and round-trips valid state', () => {
+    expect(loadTimelineFilterState()).toEqual(defaultTimelineFilterState());
+
+    window.localStorage.setItem(TIMELINE_FILTER_STORAGE_KEY, '{not json');
+    expect(loadTimelineFilterState()).toEqual(defaultTimelineFilterState());
+
+    for (const raw of ['"abc"', '["failed"]', 'null', '42', 'true']) {
+      window.localStorage.setItem(TIMELINE_FILTER_STORAGE_KEY, raw);
+      expect(loadTimelineFilterState()).toEqual(defaultTimelineFilterState());
+    }
+
+    const state: TimelineFilterState = { filter: 'failed', query: 'abc', agentFocus: 'claude' };
+    saveTimelineFilterState(state);
+    expect(window.localStorage.getItem(TIMELINE_FILTER_STORAGE_KEY)).toBe(JSON.stringify(state));
+    expect(loadTimelineFilterState()).toEqual(state);
+  });
+
+  it('reads through an explicit storage and swallows getItem errors', () => {
+    const getItem = vi.fn(() => JSON.stringify({ filter: 'in', query: 'ci', agentFocus: 'codex' }));
+    expect(loadTimelineFilterState({ getItem } as unknown as Storage)).toEqual({
+      filter: 'in',
+      query: 'ci',
+      agentFocus: 'codex'
+    });
+    expect(getItem).toHaveBeenCalledWith(TIMELINE_FILTER_STORAGE_KEY);
+
+    expect(loadTimelineFilterState({ getItem: () => null } as unknown as Storage)).toEqual(
+      defaultTimelineFilterState()
+    );
+    expect(
+      loadTimelineFilterState({
+        getItem: () => {
+          throw new Error('storage blocked');
+        }
+      } as unknown as Storage)
+    ).toEqual(defaultTimelineFilterState());
+    expect(loadTimelineFilterState(null as unknown as Storage)).toEqual(
+      defaultTimelineFilterState()
+    );
+  });
+
+  it('writes normalized JSON and swallows setItem errors', () => {
+    const setItem = vi.fn();
+    const storage = { setItem } as unknown as Storage;
+    saveTimelineFilterState(
+      { filter: 'failed', query: '  review  ', agentFocus: '  claude  ' },
+      storage
+    );
+    expect(setItem).toHaveBeenCalledWith(
+      TIMELINE_FILTER_STORAGE_KEY,
+      JSON.stringify({ filter: 'failed', query: 'review', agentFocus: 'claude' })
+    );
+
+    setItem.mockClear();
+    saveTimelineFilterState(
+      {
+        filter: 'bogus' as TimelineFilter,
+        query: 'q'.repeat(TIMELINE_FILTER_QUERY_MAX + 20),
+        agentFocus: 'a'.repeat(TIMELINE_FILTER_AGENT_MAX + 20)
+      },
+      storage
+    );
+    expect(setItem).toHaveBeenCalledWith(
+      TIMELINE_FILTER_STORAGE_KEY,
+      JSON.stringify({
+        filter: 'all',
+        query: 'q'.repeat(TIMELINE_FILTER_QUERY_MAX),
+        agentFocus: 'a'.repeat(TIMELINE_FILTER_AGENT_MAX)
+      })
+    );
+
+    expect(() =>
+      saveTimelineFilterState({ filter: 'failed', query: 'review', agentFocus: 'claude' }, {
+        setItem: () => {
+          throw new Error('quota exceeded');
+        }
+      } as unknown as Storage)
+    ).not.toThrow();
+    expect(() =>
+      saveTimelineFilterState(
+        { filter: 'failed', query: 'review', agentFocus: 'claude' },
+        null as unknown as Storage
+      )
+    ).not.toThrow();
   });
 });
