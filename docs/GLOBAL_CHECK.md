@@ -391,3 +391,13 @@ bash scripts/deep-check.sh
 - 部署与真实入口走查（2026-12-23）：dev 上重新构建 web 后同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 1.99.0），用 App 启动脚本重启 bridge（pid 42751）/ serve（pid 42754）；`/health` `ok=true version=1.99.0 bootId=0dcea0f8`，根页面 200、`/workspace/` 200，对外接入服务 `127.0.0.1:8790` 已监听；无头浏览器走查：状态栏 v1.99.0 → 导航 6 项 +「一个工作区，六个入口」→ AI 同事看板 → 模板「审阅」新建「Review 同事」→ 追加 MEMORY.md → 绑定 webhook 自动化「Review 巡检（webhook）」→ 刷新持久化；390px 无横向溢出；控制台/页面错误 0（截图 `wt/ao-look-v199/`）；真实 state `bots.json` / `SOUL.md` / `MEMORY.md` 均 0600。
 - 1.99.0 尚未完成：AI 同事无群聊/多同事协作、无外部连接器（Slack/Linear）与 eval 集/预算；自动化绑定不注入 SOUL/MEMORY 到自动化 run；无记忆自动沉淀；运行记录仅最近 20 条无分页；模板不预置工作流/自动化；停用仅阻止界面「对话」。
 
+## 2.0.0（2026-12-23）
+
+最近一次本机结果（2026-12-23，2.0.0）：待回填。
+- 新增（2.0.0，外部 Agent 协作 v2）：`tunnel.py`（cloudflared quick tunnel 启停/自动下载）、`external_agents.py` A2A 兼容端点（Agent Card + JSON-RPC `message/send` / `tasks/get` + `a2aKey`）、`extension_runtime.py` `tunnel/start|stop` 与 status `tunnel`/`a2a`/`directBaseUrl`、前端公网入口区 + A2A 信息区、E2E `real-bridge-external-agent.mjs` 扩展；`bridge.py` 0 行变化（21564）。
+- Python 全量：待回填。
+- 前端检查：待回填。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 2.0.0 尚未完成：公网入口依赖 cloudflared/Cloudflare quick tunnel；A2A 为兼容子集（无 streaming/push/多轮）；自动下载仅单测覆盖；无自托管 relay；隧道重启需重开。
+

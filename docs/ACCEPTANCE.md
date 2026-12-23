@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.99.0 · 更新：2026-12-23
+> 版本：2.0.0 · 更新：2026-12-23
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,14 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 2.0.0 验收证据（2026-12-23）
+
+- **外部 Agent 协作 v2**：新增 `tunnel.py`（`TunnelManager`：cloudflared quick tunnel 启停/URL 解析/超时终止/自动下载 `AGENT_OFFICE_CLOUDFLARED_BIN` 或 `<state>/bin/cloudflared`；`AGENT_OFFICE_TUNNEL_NO_DOWNLOAD=1` 禁下载）；`external_agents.py` 对外服务新增 `GET /.well-known/agent-card.json` 与 `POST /a2a?key=<a2aKey>` JSON-RPC 2.0（`message/send` 派任务给 `metadata.agentId` 或首个在线外部 Agent 返回 A2A Task；`tasks/get` 返回 state 与 artifacts 文本；鉴权 401/-32001、-32700/-32601/-32602/-32002 错误；`a2aKey` 持久化）；`extension_runtime.py` 构造 TunnelManager、新增 `POST /extensions/external-agents/tunnel/start|stop`、status 增加 `tunnel`/`a2a`/`server.directBaseUrl`、隧道运行时 baseUrl 与邀请指令默认走隧道 URL；前端 `ExternalAgentsPanel` 新增公网入口区与 A2A 兼容区（testid `external-tunnel-status`/`external-tunnel-start`/`external-tunnel-stop`/`external-a2a-info`）+ `App.tsx`/`client.ts`/`types.ts` 接线；`bridge.py` 0 行变化（21564）。
+- **工作台作业**：T200-1（`disp-dc50c33d89ba` → `69f540f`，20 项）、T200-2（`disp-5a4142ec4e92` → `2c6cb15`，33 项含既有外部 Agent）、T200-3（`disp-4c40cd8bfa74` → `e308821`）、T200-4（`disp-f5e99606d908` → `aad6dd6`，external 40 项、全量 Vitest 1428 项）、T200-5（`disp-c1d7b8ea16c3` → `e60fbdc`，扩展 `real-bridge-external-agent.mjs` 公网入口启停 + A2A 全链路）均由 Claude Code Worker 完成并经主线程复测 accept。
+- **独立复验**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：公网入口依赖 cloudflared 与 Cloudflare quick tunnel（URL 随机、重启变化、无 SLA）；A2A 为兼容子集（不支持 streaming/push notifications/多轮 input-required）；自动下载 cloudflared 仅在本机验证逻辑（真实下载需外网，E2E 用假二进制）；无内置自托管 relay（跨网络仍依赖 cloudflared/Tailscale）；`external-agents.json` 与 `tunnel` 仅单进程内存态，重启 bridge 后隧道需重新开启。
 
 ## 1.99.0 验收证据（2026-12-23）
 
