@@ -840,7 +840,8 @@ class PrWatchStore:
 
     def __init__(self, state_dir, orchestration=None, code_workspaces=None,
                  wake_coordinator=None, secret_values=None, clock=None,
-                 default_interval=None, webhook_observer=None):
+                 default_interval=None, webhook_observer=None,
+                 action_observer=None):
         self.state_dir = Path(state_dir).expanduser().resolve()
         self.file = self.state_dir / STATE_FILENAME
         self.global_webhook_secret_file = (
@@ -853,6 +854,8 @@ class PrWatchStore:
         self.secret_values = secret_values
         self.webhook_observer = (
             webhook_observer if callable(webhook_observer) else None)
+        self.action_observer = (
+            action_observer if callable(action_observer) else None)
         self._clock = clock if callable(clock) else time.time
         self._runtime_interval = (
             float(default_interval)
@@ -1968,6 +1971,12 @@ class PrWatchStore:
                                     changed_fingerprint=(
                                         action_fp != previous_action_fp))
                                 self._save()
+                                if (action.get("triggered")
+                                        and callable(self.action_observer)):
+                                    try:
+                                        self.action_observer(watch, status, action)
+                                    except Exception:
+                                        pass
                                 result = {
                                     "watch": self.public_watch(watch),
                                     "check": {
