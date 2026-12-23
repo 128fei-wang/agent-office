@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：2.0.0 · 更新：2026-12-23
+> 版本：2.0.1 · 更新：2026-12-23
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,15 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 2.0.1 验收证据（2026-12-23）
+
+- **公网入口备用隧道**：`tunnel.py` 支持 `cloudflared` 与 `localhost_run`（ssh `-R 80:127.0.0.1:<port> nokey@localhost.run`，解析 `*.lhr.life`、去 ANSI）；cloudflared 输出 429/失败行或提前退出时立即结束该 provider 并自动回退（不再等满 `url_timeout`）；`AGENT_OFFICE_TUNNEL_PROVIDER`（auto/cloudflared/localhost_run）、`AGENT_OFFICE_SSH_BIN`；`status()` 增加 `provider`；错误信息中文摘要 ≤200 字。`tests/test_tunnel.py` 31 项通过。
+- **命令面板视图导航**：新增 `web/src/components/commandpalette/navigationCommands.ts`（`buildNavigationCommands`）并在 `App.tsx` 接入 9 条「导航」命令（6 大视图 + 添加外部 Agent + 主机、配对与放置 + 切换主题），中英文关键词过滤；`CommandPalette` 占位文案「搜索视图、运行或命令…」；commandpalette 26 项测试通过。
+- **工作台作业**：F1（`disp-90eccbd3da0e` → `1c3c879`）、F2（`disp-b2a5d100e8aa` → `a261aa7`）由 Claude Code Worker 完成并经主线程复测 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.0.1/`。
+- **独立复验（2026-12-23，提交 `0215721` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1152 项 OK（475.9s；较 v2.0.0 新增 11 项）**；`pnpm --dir web test --run` **125 个测试文件 / 1432 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：localhost.run 为免费第三方隧道（域名随机、有带宽限速与空闲延迟提示，长期使用需自有域名/付费方案或 Tailscale）；自动回退顺序 cloudflared→localhost.run 无 UI 选择器（可用环境变量固定）；其余 Orca 对齐项见 v2.1.0 计划。
 
 ## 2.0.0 验收证据（2026-12-23）
 
