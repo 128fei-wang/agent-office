@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.8.0] - 2026-12-24
+
+### 可发现性：命令面板导航命令显示快捷键 + 快捷键帮助新增「列表」分组（v2.8.0）
+
+- **命令面板快捷键提示**：`navigationCommands.ts` 6 个视图命令 hint 改为——当前视图 `'当前'`，其余显示 `g <key>`（`g m` / `g w` / `g b` / `g t` / `g f` / `g e`，取 `VIEW_SHORTCUT_KEYS`）；`键盘快捷键` 命令加 `hint: '?'`；其它命令不变。
+- **快捷键帮助「列表」分组**：`shell/shortcuts.ts` `SHORTCUT_GROUPS` 在「导航」与「全局」之间新增 `列表` 组：`J` 下一项（Needs You 收件箱 / 工作树看板）、`K` 上一项、`Home` 第一项、`End` 最后一项；`ShortcutsHelpModal` 按现有逻辑自动渲染（4 组）。
+- **测试**：commandpalette 65 项、shell 67 项通过（`navigationCommands.test.ts` / `shortcuts.test.ts` / `ShortcutsHelpModal.test.tsx` 按新行为更新并增补）。
+- **开发作业**：T280-1（`disp-afa644f0126a` → `baa1471`，2 文件 +61 -37）、T280-2（`disp-755b3f7b8164` → `171e1e2`，3 文件 +34 -3）2 个前端任务并行，由 Claude Code Worker 完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.8/`。
+- **验证（2.8.0）**：待回填。
+
 ## [2.7.0] - 2026-12-24
 
 ### 顺手延续 4：工作树看板键盘导航（j/k）+ AI 同事筛选记忆（v2.7.0）

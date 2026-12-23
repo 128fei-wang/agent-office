@@ -60,6 +60,15 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.8.0 验收证据（2026-12-24）
+
+- **命令面板快捷键提示**：`navigationCommands.ts` `currentHint(view)` → `hint: activeView === view ? '当前' : 'g ' + VIEW_SHORTCUT_KEYS[view]`；`shortcuts-help` 命令 `hint: '?'`；导入 `VIEW_SHORTCUT_KEYS`（只读）。
+- **快捷键帮助「列表」分组**：`shell/shortcuts.ts` `SHORTCUT_GROUPS` 顺序 导航 → 列表 → 全局 → 输入；列表组 4 行 `['J'], ['K'], ['Home'], ['End']`。
+- **工作台作业**：T280-1（`disp-afa644f0126a` → `baa1471`，2 文件 +61 -37）、T280-2（`disp-755b3f7b8164` → `171e1e2`，3 文件 +34 -3）由 Claude Code Worker 并行完成并经主线程复测 accept。
+- **独立复验（2026-12-24）**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：待回填。
+
 ## 2.7.0 验收证据（2026-12-24）
 
 - **工作树看板键盘导航**：`WorktreeBoard.tsx` `handleBoardKeyDown`（`boardRef` 挂 `.ao-worktree-board`；`j/J/ArrowDown`、`k/K/ArrowUp`、`Home`/`End`；`isEditableTarget` 输入目标不拦截，select 上仅放行 j/k；按钮 `[data-testid^="worktree-card-open-"]` 且 `!disabled`）；`0c05943` 补丁 + 2 条测试（select 上方向键/Home/End 仍属 select；j 从 select 进入首张卡、k 进入末张）。
