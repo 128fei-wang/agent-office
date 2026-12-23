@@ -410,7 +410,7 @@ if pr_watch and ORCHESTRATION:
             code_workspaces=CODE_WORKSPACES,
             wake_coordinator=lambda run_id: _spawn_coordinator_thread(run_id),
             secret_values=lambda run_id: _orchestration_secret_values(run_id),
-            webhook_observer=_forward_pr_event_to_workflows,
+            webhook_observer=_forward_pr_event_to_workflows, action_observer=lambda *a, **k: EXT_RUNTIME and EXT_RUNTIME.on_pr_watch_action(*a, **k),
         )
     except Exception as exc:
         print("PR watch disabled: " +
@@ -481,7 +481,7 @@ if extensions:
 EXT_RUNTIME = None
 if extension_runtime and EXTENSIONS:
     try:
-        EXT_RUNTIME = extension_runtime.ExtensionRuntime(STATE_DIR, EXTENSIONS, orchestration=ORCHESTRATION, workspaces=CODE_WORKSPACES, workflows=WORKFLOWS, pr_watches=lambda: PR_WATCHES, agent_chat_module=agent_chat, local_agents=local_agents, worker_hooks_getter=lambda: _session_worker_hooks_bundle(), provider_chat_fn=lambda *a, **k: provider_chat(*a, **k))
+        EXT_RUNTIME = extension_runtime.ExtensionRuntime(STATE_DIR, EXTENSIONS, orchestration=ORCHESTRATION, workspaces=CODE_WORKSPACES, workflows=WORKFLOWS, pr_watches=lambda: PR_WATCHES, agent_chat_module=agent_chat, local_agents=local_agents, worker_hooks_getter=lambda: _session_worker_hooks_bundle(), provider_chat_fn=lambda *a, **k: provider_chat(*a, **k), provider_ids_fn=lambda: _configured_providers())
     except Exception as exc:
         print("Extension runtime disabled: " + str(exc)[:300], file=sys.stderr)
 TIMELINE = None
