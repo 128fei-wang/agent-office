@@ -60,6 +60,16 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.4.0 验收证据（2026-12-23）
+
+- **命令面板「最近使用」**：`recentCommands.ts` 纯函数（存储读写、MRU 记录、列表重排：只匹配 `kind === 'action'` 且非 disabled，原位置移除不重复，`MAX_RECENT_COMMANDS = 5`）；`CommandPalette.tsx` 每次打开重新读存储、空查询时用 `applyRecentCommands` 置顶「最近使用」分组、执行 action 时记录写回。
+- **工作树看板筛选记忆**：`WorktreeBoard.tsx` 挂载时 `loadWorktreeFilterState()` 初始化 `statusFilter` / `searchQuery`，`useEffect` 写回存储（`agent-office.worktrees.filters.v1`）；`worktreeUtils.ts` 校验非法值并截断 query 200 字符；`workspaceFilter` 不持久化。
+- **Needs You 类型筛选记忆**：`NeedsYouInbox.tsx` `kindFilter` 初值 `loadNeedsYouKindFilter()`，`useEffect` 写回（`agent-office.needsyou.kindFilter.v1`）；`needsYouCenterUtils.ts` 校验 8 个合法 id，裸字符串/JSON 字符串均可读。
+- **工作台作业**：T240-1（`disp-3112f807ec25` → `4011d5f`，4 文件 +571 -4）、T240-2（`disp-8e902cca8cf2` → `e46164f`，4 文件 +321 -3）、T240-3（`disp-b25dc746000f` → `5d74310`，4 文件 +253 -5）由 Claude Code Worker 并行完成并经主线程复测 accept。
+- **独立复验（2026-12-23）**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：待回填。
+
 ## 2.3.0 验收证据（2026-12-23）
 
 - **网络错误统一中文文案**：`utils/format.ts` 新增 `NETWORK_UNREACHABLE_MESSAGE`、`isNetworkErrorMessage`（`failed to fetch` / `load failed` / `networkerror` / `network request failed` / `err_connection_refused` / `err_network` / `err_internet_disconnected` / `fetch failed`，大小写不敏感），`errorMessage` 网络错误返回中文；`api/client.ts` `request()` 捕获网络异常抛 `ApiError(NETWORK_UNREACHABLE_MESSAGE, 0, 'network_error', {})`（AbortError 仍「请求超时」）；`workerDetailUtils.describeWorkerError`、`changesUtils.format*Error`、`workflowUtils.workflowErrorText`、`BotEditor.tsx`、`TimelinePanel.tsx` 统一中文。

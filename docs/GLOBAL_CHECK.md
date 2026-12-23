@@ -440,3 +440,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-23）：`RELEASE GATE: PASS (2.3.0)` **3/3 轮**（约 35 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 456.550s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 455.637s / 457.781s / 457.245s + 45/45 浏览器自检页 29.9s / 29.5s / 30.7s；S7 无密钥样式字符串；S8 health version=2.3.0 bootId=16959861；S9 通过）。
 - 部署与真实入口走查（2026-12-23）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.3.0，`c07af06` 合入 `dev`），重启 bridge（pid 49034）/ serve（pid 49037）；`/health` `ok=true version=2.3.0 bootId=d859b041bb5eaccc`，根页面 200；`verify_230_reconnect.cjs`：断线显示「离线 · 正在重连…」且正文无 `Failed to fetch`，重启后自动恢复「已连接」；`verify_220_tunnel.cjs`：公网 Agent Card `url` 为 `https://…/a2a?key=…`、来源徽标 localhost.run、零控制台错误。
 - 2.3.0 尚未完成：网络错误仅识别浏览器 fetch 层文案；cloudflared 在本机网络仍 429 → 自动回退 localhost.run；首次开启隧道瞬时 503 未定位根因。
+
+## 2.4.0（2026-12-23）
+
+最近一次本机结果（2026-12-23，2.4.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+- 新增（2.4.0，顺手延续）：命令面板「最近使用」分组（MRU 最多 5 条，`agent-office.palette.recent.v1`）；工作树看板筛选记忆（状态 + 搜索词，`agent-office.worktrees.filters.v1`）；Needs You 类型筛选记忆（`agent-office.needsyou.kindFilter.v1`）；无后端改动。
+- Python 全量（2026-12-23）：待回填。
+- 前端检查（2026-12-23）：待回填。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 2.4.0 尚未完成：待回填。

@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.4.0] - 2026-12-23
+
+### 顺手延续：命令面板最近使用 + 工作树筛选记忆 + Needs You 类型筛选记忆（v2.4.0）
+
+- **命令面板「最近使用」（MRU）**：新增 `components/commandpalette/recentCommands.ts`（`RECENT_COMMANDS_KEY = 'agent-office.palette.recent.v1'`、`MAX_RECENT_COMMANDS = 5`、`loadRecentCommandIds` / `saveRecentCommandIds` / `recordRecentCommandId` / `applyRecentCommands`）；`CommandPalette` 空查询时把最近执行过的命令以「最近使用」分组置顶（从原分组移除避免重复），执行 action 时记录并持久化；输入查询时保持普通过滤顺序。
+- **工作树看板筛选记忆**：`worktreeUtils.ts` 新增 `WORKTREE_FILTER_STORAGE_KEY`、`defaultWorktreeFilterState` / `normalizeWorktreeFilterState` / `loadWorktreeFilterState` / `saveWorktreeFilterState`；`WorktreeBoard` 初始状态读取存储（状态 chip + 搜索词），变更写回；损坏/非法存储回退「全部」+ 空搜索。
+- **Needs You 类型筛选记忆**：`needsYouCenterUtils.ts` 新增 `NEEDS_YOU_FILTER_STORAGE_KEY`、`normalizeNeedsYouKindFilter` / `loadNeedsYouKindFilter` / `saveNeedsYouKindFilter`；`NeedsYouInbox` 统一模式 `kindFilter` 初值读取存储、变更写回；非法值回退 `all`。
+- **测试**：新增 `recentCommands.test.ts` 及 `CommandPalette.test.tsx`、`WorktreeBoard.test.tsx`、`worktreeUtils.test.ts`、`NeedsYouInbox.test.tsx`、`needsYouCenterUtils.test.ts` 增补。
+- **开发作业**：T240-1（`disp-3112f807ec25` → `4011d5f`）、T240-2（`disp-8e902cca8cf2` → `e46164f`）、T240-3（`disp-b25dc746000f` → `5d74310`）3 个前端任务并行，由 Claude Code Worker 完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.4/`。
+- **验证（2.4.0）**：待回填。
+
 ## [2.3.0] - 2026-12-23
 
 ### 稳定好手感：离线/断线中文提示 + StatusBar 离线重连态 + A2A Card 基址跟随 https 隧道（v2.3.0）
