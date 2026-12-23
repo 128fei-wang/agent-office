@@ -67,7 +67,7 @@
 - **Needs You 类型筛选记忆**：`NeedsYouInbox.tsx` `kindFilter` 初值 `loadNeedsYouKindFilter()`，`useEffect` 写回（`agent-office.needsyou.kindFilter.v1`）；`needsYouCenterUtils.ts` 校验 8 个合法 id，裸字符串/JSON 字符串均可读。
 - **工作台作业**：T240-1（`disp-3112f807ec25` → `4011d5f`，4 文件 +571 -4）、T240-2（`disp-8e902cca8cf2` → `e46164f`，4 文件 +321 -3）、T240-3（`disp-b25dc746000f` → `5d74310`，4 文件 +253 -5）由 Claude Code Worker 并行完成并经主线程复测 accept。
 - **独立复验（2026-12-23，提交 `1308b38` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（465.435s）**；`pnpm --dir web test --run` **129 个测试文件 / 1521 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- **发布门禁与部署**：待回填。
+- **发布门禁与部署**：`RELEASE GATE: PASS (2.4.0)` **3/3 轮**（约 34 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 457.662s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 456.223s / 455.085s / 457.452s + 45/45 浏览器自检页 144.8s / 29.5s / 29.6s；S7 无密钥；S8 health version=2.4.0 bootId=0759cb8f；S9 通过）；`--no-ff` 合入 `dev`（`8736621`），`scripts/sync-local.sh` 同步 2.4.0 到安装副本，重启 bridge（pid 87491）/ serve（pid 87494），`/health` `version=2.4.0 bootId=a02277fcbe9f112b`、根页面 200；真实走查 `verify_240.cjs`：工作树筛选「待验收」+ `agent` →「显示 1 / 50 个」且刷新后 chip/搜索/计数保留、清除后写回默认；Needs You「返工升级」刷新后保留且空态可见、点「全部」写回 all；零控制台错误。**走查发现 2 处缺陷**（排入 v2.5.0 T250-2）：命令面板「最近使用」在真实关闭（父组件卸载）时不落盘；关闭视图后刷新又弹回该视图。
 - **尚未完成（如实列出）**：最近使用只记录 action（运行项不记录）且最多 5 条，无手动清除入口；工作树 `workspaceFilter` 不持久化；Needs You 仅统一模式持久化（旧 transcript 模式不受影响）；无后端改动。
 
 ## 2.3.0 验收证据（2026-12-23）

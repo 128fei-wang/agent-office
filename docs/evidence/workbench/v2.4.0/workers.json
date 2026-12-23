@@ -1,0 +1,77 @@
+{
+  "version": "2.4.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.4.0 顺手延续：T240-1 命令面板最近使用（MRU）；T240-2 工作树看板筛选记忆；T240-3 Needs You 类型筛选记忆。3 个前端任务并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T240-1 · 命令面板最近使用",
+      "dispatchId": "disp-3112f807ec25",
+      "runId": "run-9ed21e30b8bb",
+      "taskId": "otask-f7d363a43456",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-49f8b7c9bb",
+      "baseBranch": "feature/v2.4-sticky-preferences",
+      "diffStat": "4 files changed, +571 -4",
+      "changedFiles": [
+        "web/src/components/commandpalette/CommandPalette.test.tsx",
+        "web/src/components/commandpalette/CommandPalette.tsx",
+        "web/src/components/commandpalette/recentCommands.test.ts",
+        "web/src/components/commandpalette/recentCommands.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T15:38:39Z",
+      "endedAt": "2026-12-23T15:41:14Z",
+      "elapsedMs": 154000
+    },
+    {
+      "title": "T240-2 · 工作树筛选记忆",
+      "dispatchId": "disp-8e902cca8cf2",
+      "runId": "run-9b907d98b17c",
+      "taskId": "otask-c4df1f8c1165",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-3f0fef896e",
+      "baseBranch": "feature/v2.4-sticky-preferences",
+      "diffStat": "4 files changed, +321 -3",
+      "changedFiles": [
+        "web/src/components/worktrees/WorktreeBoard.test.tsx",
+        "web/src/components/worktrees/WorktreeBoard.tsx",
+        "web/src/components/worktrees/worktreeUtils.test.ts",
+        "web/src/components/worktrees/worktreeUtils.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T15:38:41Z",
+      "endedAt": "2026-12-23T15:40:29Z",
+      "elapsedMs": 108000
+    },
+    {
+      "title": "T240-3 · Needs You 类型筛选记忆",
+      "dispatchId": "disp-b25dc746000f",
+      "runId": "run-9dcd53def5eb",
+      "taskId": "otask-4de0a744bcc5",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-381bbef12d",
+      "baseBranch": "feature/v2.4-sticky-preferences",
+      "diffStat": "4 files changed, +253 -5",
+      "changedFiles": [
+        "web/src/components/needsyou/NeedsYouInbox.test.tsx",
+        "web/src/components/needsyou/NeedsYouInbox.tsx",
+        "web/src/components/needsyou/needsYouCenterUtils.test.ts",
+        "web/src/components/needsyou/needsYouCenterUtils.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T15:38:42Z",
+      "endedAt": "2026-12-23T15:40:39Z",
+      "elapsedMs": 117000
+    }
+  ]
+}
