@@ -240,7 +240,7 @@
 
 ---
 
-### 3.5 v1.97 · Reviewer 自动返工 + 熔断 + 升级 Needs You（4 个工作日）
+### 3.5 v1.98（原 v1.97）· Reviewer 自动返工 + 熔断 + 升级 Needs You（4 个工作日）
 
 - **解决什么**：独立 Reviewer 出 verdict；PR 失败检查/冲突/要求修改/新评论自动回给 owning Worker 在同一 worktree 续作；最多 3 次、有 token 预算，超限升 Needs You。
 - **现有基础**：`pr_watch.run_check`（`lastActionInfo.fingerprint`、唤醒协调者）、`code_workspace.continue_run`（同 worktree 续作，`continuedBy` 链；路由 `POST /code/runs/<id>/continue`）、`bridge.provider_chat`、v1.95 Needs You、v1.96 交付卡。
@@ -250,22 +250,22 @@
   - 修改后端：`pr_watch.py`（`PrWatchStore.__init__` 加 `action_observer=None`；`run_check` action 触发且消息入队后 try/except 调用，约 +8 行；不改轮询/指纹/消息格式/策略）；`bridge.py`（`PR_WATCHES = ...` 既有 `webhook_observer=...` 同一行尾追加 `action_observer=lambda *a, **k: EXT_RUNTIME and EXT_RUNTIME.on_pr_watch_action(*a, **k)`，**0 行增长**）；`extension_runtime.py`（review/rework 路由 + `on_pr_watch_action`）；`needs_you.py`（加 rework 升级源）；`delivery_card.py`（填 verdicts/rework/escalated）。
   - 修改前端：`DeliveryCard.tsx`（「AI 审阅」按钮 + verdict 卡片 + findings + 「发回返工」+ `n/3` + 预算/历史 + 升级提示）；`NeedsYouInbox` / `needsYouCenterUtils.ts`（`rework_exhausted` 项 + 跳转）；`WorktreeBoard`（`deliveryTarget` state 支持外部打开交付卡）；`client.ts`/`types.ts`。
   - 不改：`pr_watch.py` 检查/指纹/消息/策略；`orchestration.py`；`code_workspace.continue_run`；`workflows.py`。
-- **工作台任务拆解**（`feature/v1.97-reviewer-rework`，Claude + Gemini 双通道；原「后端接线」拆为 T97-3/T97-4，原前端改为 T97-2）：
+- **工作台任务拆解**（`feature/v1.98-reviewer-rework`，Claude + Gemini 双通道；原「后端接线」拆为 T98-3/T98-4，原前端改为 T98-2）：
 
 | 波次 | Task | 执行 | 交付 / 文件白名单 | 依赖 | 预估 | 验收命令 |
 |---|---|---|---|---:|---|
-| W1 | T97-1 返工与审阅核心 | Claude | 新建 `rework.py`、`tests/test_rework.py` | 契约 | 1.5d | `python3 -m unittest tests.test_rework` |
-| W1 | T97-2 审阅/返工前端 | Gemini | 改 `DeliveryCard.tsx`、`deliveryUtils.ts`、`NeedsYouInbox.tsx`/`needsYouCenterUtils.ts`、`WorktreeBoard.tsx`、`client.ts`/`types.ts`；补 Vitest | 契约 | 1.2d | `pnpm --dir web test --run src/components/worktrees src/components/needsyou` |
-| W2 | T97-3 后端接线：路由与回调 | Claude | 改 `pr_watch.py`（action_observer）、`bridge.py`（PR_WATCHES 单行，0 行增长）、`extension_runtime.py`（review/rework/`on_pr_watch_action`）；补测试 | T97-1 | 0.9d | `python3 -m unittest tests.test_extension_runtime tests.test_pr_watch` |
-| W2 | T97-4 Needs You 升级源 + 交付卡回填 | Gemini | 改 `needs_you.py`（`rework_exhausted` 源）、`delivery_card.py`（verdicts/rework/escalated）；补 `tests/test_needs_you.py`、`tests/test_delivery_card.py` | T97-1 | 0.5d | `python3 -m unittest tests.test_needs_you tests.test_delivery_card` |
-| W3 | T97-5 真实 E2E | Claude | 新建 `web/tests/e2e/real-bridge-rework.mjs`、`check-web.sh` 登记 | T97-1..4 已合入 | 0.7d | E2E（假 gh 第 1–3 次失败检查 → 自动返工 1/2/3 次同 worktree 续作 → 第 4 次达上限 → Needs You 升级项 → 打开交付卡；AI 审阅 request_changes 显示 findings；390px、零错误） |
+| W1 | T98-1 返工与审阅核心 | Claude | 新建 `rework.py`、`tests/test_rework.py` | 契约 | 1.5d | `python3 -m unittest tests.test_rework` |
+| W1 | T98-2 审阅/返工前端 | Gemini | 改 `DeliveryCard.tsx`、`deliveryUtils.ts`、`NeedsYouInbox.tsx`/`needsYouCenterUtils.ts`、`WorktreeBoard.tsx`、`client.ts`/`types.ts`；补 Vitest | 契约 | 1.2d | `pnpm --dir web test --run src/components/worktrees src/components/needsyou` |
+| W2 | T98-3 后端接线：路由与回调 | Claude | 改 `pr_watch.py`（action_observer）、`bridge.py`（PR_WATCHES 单行，0 行增长）、`extension_runtime.py`（review/rework/`on_pr_watch_action`）；补测试 | T98-1 | 0.9d | `python3 -m unittest tests.test_extension_runtime tests.test_pr_watch` |
+| W2 | T98-4 Needs You 升级源 + 交付卡回填 | Gemini | 改 `needs_you.py`（`rework_exhausted` 源）、`delivery_card.py`（verdicts/rework/escalated）；补 `tests/test_needs_you.py`、`tests/test_delivery_card.py` | T98-1 | 0.5d | `python3 -m unittest tests.test_needs_you tests.test_delivery_card` |
+| W3 | T98-5 真实 E2E | Claude | 新建 `web/tests/e2e/real-bridge-rework.mjs`、`check-web.sh` 登记 | T98-1..4 已合入 | 0.7d | E2E（假 gh 第 1–3 次失败检查 → 自动返工 1/2/3 次同 worktree 续作 → 第 4 次达上限 → Needs You 升级项 → 打开交付卡；AI 审阅 request_changes 显示 findings；390px、零错误） |
 
 - **自用验收点**：给开发分支开 PR watch → 用假/真实失败触发一次返工；下一版 Worker 交付先用「AI 审阅」预检。
 - **工期**：约 3 个工作日（Claude + Gemini 双通道 3 波）；主线程另含契约 0.2d + 集成/门禁/发布 0.6d。
 
 ---
 
-### 3.6 v1.98 · AI 同事 v1（模板 Bot + 灵魂/记忆文件 + 自动化绑定 + 运行记录）（4 个工作日）
+### 3.6 v1.99（原 v1.98）· AI 同事 v1（模板 Bot + 灵魂/记忆文件 + 自动化绑定 + 运行记录）（4 个工作日）
 
 - **解决什么**：旧公司/记忆资产与新工作流/自动化接成「AI 同事」：从模板创建、有 `SOUL.md`/`MEMORY.md`、绑定已有自动化、看最近运行、一键对话。
 - **现有基础**：`automations.py`（interval/webhook → start_workflow/create_run）、`workflows.py`、`agent_chat`、`local_agents`、旧 `/company` `/rooms` `/memories`（不迁移、不删除）。
@@ -275,15 +275,15 @@
   - 新增前端 `web/src/components/bots/`：`BotsBoard.tsx`、`BotCard.tsx`、`BotEditor.tsx`、`botsUtils.ts`、`bots.css` + 测试；「对话」按钮 = `createAgentSession`（bot 的工作区/Agent/模型/权限）+ `sendAgentSessionMessage` 发首条注入消息（`"你是 <name>（<purpose>）。\n\n<SOUL.md>\n\n<MEMORY.md>\n\n请先自我介绍并等待任务。"`），会话进入主会话列表。
   - 修改前端：`WorkspaceNav.tsx`（`'bots'`「AI 同事」，排序：主会话 / 工作树 / AI 同事 / 协作时间线 / 流程与自动化 / 生态中心，文案「一个工作区，六个入口」）；`App.tsx`（`botsOpen`、`LazyBotsBoard`）；`client.ts`/`types.ts`。
   - 不改：`automations.py`、`workflows.py`、`missions.py`、旧 `/company` `/rooms` `/memories`；不做群聊、外部连接器（Slack/Linear）、eval 集、预算。
-- **工作台任务拆解**（`feature/v1.98-ai-colleagues`，Claude + Gemini 双通道；原 T98-3 拆为 T98-3 编辑器 / T98-4 接线 / T98-5 E2E）：
+- **工作台任务拆解**（`feature/v1.99-ai-colleagues`，Claude + Gemini 双通道；原 T99-3 拆为 T99-3 编辑器 / T99-4 接线 / T99-5 E2E）：
 
 | 波次 | Task | 执行 | 交付 / 文件白名单 | 依赖 | 预估 | 验收命令 |
 |---|---|---|---|---:|---|
-| W1 | T98-1 AI 同事后端 | Claude | 新建 `bots.py`、`tests/test_bots.py`；改 `extension_runtime.py`（bots 分支） | 契约 | 1.5d | `python3 -m unittest tests.test_bots` |
-| W1 | T98-2 同事看板/卡片前端 | Gemini | 新建 `components/bots/BotsBoard.tsx`、`BotCard.tsx`、`botsUtils.ts`、`bots.css` + 测试（只新建文件） | 契约 | 1.2d | `pnpm --dir web test --run src/components/bots` |
-| W2 | T98-3 同事编辑器前端 | Gemini | 新建 `components/bots/BotEditor.tsx` + 测试（只新建文件） | 契约 + T98-2 | 0.5d | `pnpm --dir web test --run src/components/bots` |
-| W2 | T98-4 导航/接线 | Claude | 改 `WorkspaceNav.tsx`（「AI 同事」第 3 项，文案「一个工作区，六个入口」）、`App.tsx`、`client.ts`/`types.ts` + 导航测试更新 | T98-1/2 | 0.5d | 相关 Vitest（WorkspaceNav/App） |
-| W3 | T98-5 真实 E2E | Claude | 新建 `web/tests/e2e/real-bridge-bots.mjs`、`scripts/check-web.sh` | T98-1..4 已合入 | 0.5d | 新 E2E（创建「修 CI 的同事」→ 编辑 MEMORY → 绑定已有 webhook 自动化 → 触发 → 运行记录 → 停用/启用 → 「对话」建主会话并发送首条注入消息 → 390px、零错误） |
+| W1 | T99-1 AI 同事后端 | Claude | 新建 `bots.py`、`tests/test_bots.py`；改 `extension_runtime.py`（bots 分支） | 契约 | 1.5d | `python3 -m unittest tests.test_bots` |
+| W1 | T99-2 同事看板/卡片前端 | Gemini | 新建 `components/bots/BotsBoard.tsx`、`BotCard.tsx`、`botsUtils.ts`、`bots.css` + 测试（只新建文件） | 契约 | 1.2d | `pnpm --dir web test --run src/components/bots` |
+| W2 | T99-3 同事编辑器前端 | Gemini | 新建 `components/bots/BotEditor.tsx` + 测试（只新建文件） | 契约 + T99-2 | 0.5d | `pnpm --dir web test --run src/components/bots` |
+| W2 | T99-4 导航/接线 | Claude | 改 `WorkspaceNav.tsx`（「AI 同事」第 3 项，文案「一个工作区，六个入口」）、`App.tsx`、`client.ts`/`types.ts` + 导航测试更新 | T99-1/2 | 0.5d | 相关 Vitest（WorkspaceNav/App） |
+| W3 | T99-5 真实 E2E | Claude | 新建 `web/tests/e2e/real-bridge-bots.mjs`、`scripts/check-web.sh` | T99-1..4 已合入 | 0.5d | 新 E2E（创建「修 CI 的同事」→ 编辑 MEMORY → 绑定已有 webhook 自动化 → 触发 → 运行记录 → 停用/启用 → 「对话」建主会话并发送首条注入消息 → 390px、零错误） |
 
 - **自用验收点**：创建一位「Review 同事」绑定仓库自动化，作为后续维护的 AI 同事试用并记录体验。
 - **工期**：约 2.5 个工作日（Claude + Gemini 双通道 3 波）；主线程另含契约 0.2d + 集成/门禁/发布 0.6d。
@@ -300,16 +300,16 @@
 | **v1.93** | 快问快答 + 上下文仪表 + 新会话交接 | 3 | 2026-12-21（实际） | T93-1/2/3 → T93-4（Claude） | 快问快答/交接 |
 | **v1.94** | 工作树总览 + 同题多 Agent 竞速 | 4 | 2026-12-22（实际） | T94-1..4（Claude） | 工作树看板/竞速 |
 | **v1.95** | 统一 Needs You 收件箱 + 通知规则 | 3 | 2026-12-22（代码已合入，门禁/发布同日收口） | T95-1/2 → T95-3（Claude） | 后续 Gate/审批只用统一收件箱 |
-| **v1.96（插队 · 12-23 进行中）** | 外部 Agent 协作：添加外部 Agent + 派活 + 结果回传（直连版 MVP） | 1 | 2026-12-23 | W1 Claude T96-1 + Gemini T96-2（503 → Claude 兜底）；W2 Claude T96-3 + Gemini T96-4；W3 Claude T96-5 | 用朋友的 Agent 跑一次真实任务 |
-| **v1.97**（原 v1.96） | 主会话行内批注批量发回 + 交付卡 | 2.5 | 2026-12-24 | 原 T96-1..5（分支 `feature/v1.96-review-delivery-card` 保留；恢复时改 T97-x） | v1.98 Worker 交付用交付卡审查 |
-| **v1.98**（原 v1.97） | Reviewer 自动返工 + 熔断 + 升级 Needs You | 3 | 2026-12-28 | 原 T97-1..5（恢复时改 T98-x） | 用 AI 审阅预检 v1.99 Worker 交付 |
-| **v1.99**（原 v1.98） | AI 同事 v1（模板 Bot + SOUL/MEMORY + 自动化绑定 + 运行记录） | 2.5 | 2026-12-30 | 原 T98-1..5（恢复时改 T99-x） | 创建「Review 同事」绑定自动化试用 |
-| **合计（剩余 v1.96–v1.99）** | | **9 工作日** | **2026-12-30** | **20 个 Worker Task（名义 Claude 12 / Gemini 8）** | 每版双验收 |
+| **v1.96（插队）** | 外部 Agent 协作：添加外部 Agent + 派活 + 结果回传（直连版 MVP） | 1 | 2026-12-23（实际，tag v1.96.0） | W1 Claude T96-1 + Gemini T96-2（503 → Claude 兜底）；W2 Claude T96-3 + Gemini T96-4（429 → Claude 兜底）；W3 Claude T96-5（API 网络错误 → 主线程收口） | 用朋友的 Agent 跑一次真实任务 |
+| **v1.97**（原 v1.96） | 主会话行内批注批量发回 + 交付卡 | 2.5 | 2026-12-23（实际，tag v1.97.0） | T97-1..5（Claude；原 T96-x 改号） | v1.98 Worker 交付用交付卡审查 |
+| **v1.98**（原 v1.97） | Reviewer 自动返工 + 熔断 + 升级 Needs You | 1.5 | 2026-12-23（进行中） | W1 Claude T98-1 + Claude T98-2（前端，Gemini 额度耗尽改派）；W2 Claude T98-3 + Claude T98-4；W3 Claude T98-5（超时 → 主线程收口） | 用 AI 审阅预检 v1.99 Worker 交付 |
+| **v1.99**（原 v1.98） | AI 同事 v1（模板 Bot + SOUL/MEMORY + 自动化绑定 + 运行记录） | 2.5 | 2026-12-24 | T99-1..5（Claude + Gemini） | 创建「Review 同事」绑定自动化试用 |
+| **合计（剩余 v1.98–v1.99）** | | **4 工作日** | **2026-12-24** | **10 个 Worker Task** | 每版双验收 |
 
 - **双通道分工**：Claude 负责后端核心、共享文件接线、真实 bridge E2E；Gemini 负责自包含新文件模块（新组件 / 纯函数 + 测试）与小范围回填（`needs_you.py`、`delivery_card.py`）。任务单必须对 Agent 中立（不写「只给 Claude/Codex」），Claude/Gemini 都能接。
 - **Gemini 额度约束（2026-12-22 实测）**：免费 key 下 `gemini-3-flash-preview` 仅 **5 请求/分钟、20 请求/天**（每日 16:00 CST 重置）；`gemini-flash-lite-latest` 约 250k 输入 tokens/分钟。因此 Gemini 同一时刻只派 1 个 Worker；任务单要求批量调用工具（少读少来回、一次写完再跑验收命令），不接长 E2E 调试循环；遇 429 / 空输出 / 超时，主线程把**同一任务单**改派 Claude Worker（不改范围，记 `DOGFOOD_LOG.md`）。如需真正并行提速，需在 AI Studio 给该 key 开通计费。
-- **节奏与缓冲**：按 v1.93–v1.95 实测节奏（每版约 1 个工作日）保守按上表估算；含 25% 风险缓冲（Gemini 429/503 降级 Claude 等）最晚 **2027-01-06**（元旦假期落在 v1.99 窗口，按国内假期再 +1 天）。
-- **里程碑**：M0 基线 12-21 → M1–M3 迁移就绪 12-21 → M4 v1.93 12-21 → M5 v1.94 12-22 → M6 v1.95 12-22 → M7 v1.96（外部 Agent 协作）12-23 → M8 v1.97 12-24 → M9 v1.98 12-28 → M10 v1.99 12-30。
+- **节奏与缓冲**：按 v1.93–v1.95 实测节奏（每版约 1 个工作日）保守按上表估算；含 25% 风险缓冲（Gemini 429/503 降级 Claude 等）最晚 **2027-01-04**（元旦假期落在 v1.99 窗口，按国内假期再 +1 天）。
+- **里程碑**：M0 基线 12-21 → M1–M3 迁移就绪 12-21 → M4 v1.93 12-21 → M5 v1.94 12-22 → M6 v1.95 12-22 → M7 v1.96（外部 Agent 协作）12-23 → M8 v1.97（批注+交付卡）12-23 → M9 v1.98（Reviewer 自动返工）12-23 → M10 v1.99（AI 同事）12-24。
 
 ### 4.2 每版波次与并发
 
