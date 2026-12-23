@@ -66,7 +66,7 @@
 - **AI 同事筛选记忆**：`botsUtils.ts` 存储常量与 4 个纯函数；`BotsBoard.tsx` open effect 从存储恢复 query/statusFilter、写回 effect `saveBotsFilterState({ query, status: statusFilter })`（仅 open 时写回）。
 - **工作台作业**：T270-1（`disp-517fdf8300da` → `33079de`，2 文件 +325 -4）+ 主线程补丁 `0c05943`、T270-2（`disp-204cd7f9430e` → `ac1c4c9`，4 文件 +378 -3）由 Claude Code Worker 并行完成并经主线程复测 accept。
 - **独立复验（2026-12-24，提交 `e94a720` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（463.333s）**；`pnpm --dir web test --run` **131 个测试文件 / 1583 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- **发布门禁与部署**：待回填。
+- **发布门禁与部署**：`RELEASE GATE: PASS (2.7.0)` **3/3 轮**一次通过（约 34 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 457.961s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 454.568s / 454.981s / 454.698s + 45/45 浏览器自检页 76.7s / 29.3s / 29.4s；S7 无密钥；S8 health version=2.7.0 bootId=e61331cb；S9 通过）；`--no-ff` 合入 `dev`（`4ffc093`），`scripts/sync-local.sh` 同步 2.7.0 到安装副本，重启 bridge（pid 64273）/ serve（pid 64276），`/health` `version=2.7.0 bootId=65916c62662bde6e`、根页面 200；真实走查 `verify_270.cjs`（零控制台错误）：工作树看板 50 卡，初始焦点在工作区下拉时 `j` 落到首张卡、`j`/`k`/`End`/`Home` 均正确（全部为 `worktree-card-open-*`），搜索框输入 `j` 不移焦点；AI 同事 `review` + 启用中 → 存储 `{"query":"review","status":"enabled"}`，刷新重开后搜索值/`aria-pressed`/计数一致。
 - **尚未完成（如实列出）**：工作树 j/k 仅移动卡片焦点（打开卡片/切换筛选仍靠 Enter 或点击）；AI 同事筛选记忆只记 query 与 status（不记 selectedId）；时间线筛选仍未持久化（切换来源会重置）；无后端改动。
 
 ## 2.6.0 验收证据（2026-12-24）

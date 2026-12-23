@@ -1,0 +1,52 @@
+{
+  "version": "2.7.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.7.0 顺手延续 4：T270-1 工作树看板键盘导航（j/k，主线程补丁 0c05943 让焦点在工作区下拉时 j/k 仍进入卡片导航）；T270-2 AI 同事筛选记忆（query + status）。2 个前端任务并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T270-2 · AI 同事筛选记忆",
+      "dispatchId": "disp-204cd7f9430e",
+      "runId": "run-a9bf2765cbbe",
+      "taskId": "otask-09325b9b0c47",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-9e43a96765",
+      "baseBranch": "feature/v2.7-keyboard-memory",
+      "diffStat": "4 files changed, +378 -3",
+      "changedFiles": [
+        "web/src/components/bots/BotsBoard.test.tsx",
+        "web/src/components/bots/BotsBoard.tsx",
+        "web/src/components/bots/botsUtils.test.ts",
+        "web/src/components/bots/botsUtils.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T19:02:38Z",
+      "endedAt": "2026-12-23T19:04:17Z",
+      "elapsedMs": 99000
+    },
+    {
+      "title": "T270-1 · 工作树看板键盘导航 j/k",
+      "dispatchId": "disp-517fdf8300da",
+      "runId": "run-4be6cfa4b3c6",
+      "taskId": "otask-68b6e1729ae8",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-08c414a97b",
+      "baseBranch": "feature/v2.7-keyboard-memory",
+      "diffStat": "2 files changed, +325 -4",
+      "changedFiles": [
+        "web/src/components/worktrees/WorktreeBoard.test.tsx",
+        "web/src/components/worktrees/WorktreeBoard.tsx"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T19:02:36Z",
+      "endedAt": "2026-12-23T19:03:57Z",
+      "elapsedMs": 81000
+    }
+  ]
+}
