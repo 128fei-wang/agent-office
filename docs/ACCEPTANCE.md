@@ -65,9 +65,9 @@
 - **工作树看板键盘导航**：`WorktreeBoard.tsx` `handleBoardKeyDown`（`boardRef` 挂 `.ao-worktree-board`；`j/J/ArrowDown`、`k/K/ArrowUp`、`Home`/`End`；`isEditableTarget` 输入目标不拦截，select 上仅放行 j/k；按钮 `[data-testid^="worktree-card-open-"]` 且 `!disabled`）；`0c05943` 补丁 + 2 条测试（select 上方向键/Home/End 仍属 select；j 从 select 进入首张卡、k 进入末张）。
 - **AI 同事筛选记忆**：`botsUtils.ts` 存储常量与 4 个纯函数；`BotsBoard.tsx` open effect 从存储恢复 query/statusFilter、写回 effect `saveBotsFilterState({ query, status: statusFilter })`（仅 open 时写回）。
 - **工作台作业**：T270-1（`disp-517fdf8300da` → `33079de`，2 文件 +325 -4）+ 主线程补丁 `0c05943`、T270-2（`disp-204cd7f9430e` → `ac1c4c9`，4 文件 +378 -3）由 Claude Code Worker 并行完成并经主线程复测 accept。
-- **独立复验（2026-12-24）**：待回填。
+- **独立复验（2026-12-24，提交 `e94a720` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（463.333s）**；`pnpm --dir web test --run` **131 个测试文件 / 1583 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **尚未完成（如实列出）**：工作树 j/k 仅移动卡片焦点（打开卡片/切换筛选仍靠 Enter 或点击）；AI 同事筛选记忆只记 query 与 status（不记 selectedId）；时间线筛选仍未持久化（切换来源会重置）；无后端改动。
 
 ## 2.6.0 验收证据（2026-12-24）
 
