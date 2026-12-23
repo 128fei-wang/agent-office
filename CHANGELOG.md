@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.10.0] - 2026-12-24
+
+### 清理重复命令 + 顶栏按钮 tooltip 快捷键提示（v2.10.0）
+
+- **命令面板去重**：`App.tsx` `baseCommandActions` 删除与 `buildNavigationCommands` 重复的 5 个旧条目（`remote`、`workflows`、`timeline`、`ecosystem`、`bots`）——此前 ⌘K 搜索「生态中心 / 协作时间线 / 工作流 / AI 同事 / 主机」各出现 2 条重复项；导航命令成为唯一来源（统一走 `selectWorkspaceView` / `setRemoteOpen`，保留视图偏好保存）。
+- **「需要你处理」命令 hint**：`baseCommandActions` 的 `needs-you` 条目增加 `hint: 'g n'`（与 v2.9.0 面板快捷键一致）。
+- **顶栏按钮 tooltip**：`WorkspaceHeader.tsx` Needs You 按钮 title 追加 `（g 然后 n）`、直显与溢出菜单「添加外部 Agent」按钮 title 追加 `（g 然后 x）`（`aria-label` 与 `data-testid` 不变）；`WorkspaceHeader.test.tsx` 增补 title 断言。
+- **测试**：commandpalette + shell 135 项通过；`pnpm --dir web build` 通过；无后端改动。
+- **开发作业**：T2100-1（`disp-1ac28b93130e` → `f06322d`，1 文件 +1 -35）、T2100-2（`disp-63ac7eb99c48` → `d0c3c5e`，2 文件 +7 -3）由 Claude Code Worker 并行完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.10/`。
+- **验证（2.10.0）**：待回填。
+
 ## [2.9.0] - 2026-12-24
 
 ### 顺手延续 6：面板快捷键 `g n` / `g x` + 协作时间线筛选记忆（v2.9.0）
