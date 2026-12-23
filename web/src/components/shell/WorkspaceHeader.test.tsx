@@ -155,6 +155,7 @@ describe('WorkspaceHeader', () => {
       'ao-header-overflow-direct'
     );
     expect(direct).toHaveAttribute('aria-label', '添加外部 Agent');
+    expect(direct).toHaveAttribute('title', '添加外部 Agent（g 然后 x）');
     expect(direct).toHaveTextContent('添加外部 Agent');
     fireEvent.click(direct);
     expect(onOpenExternalAgents).toHaveBeenCalledTimes(1);
@@ -164,6 +165,7 @@ describe('WorkspaceHeader', () => {
     const item = within(menu).getByTestId('open-external-agents');
     expect(item).toHaveAttribute('role', 'menuitem');
     expect(item).toHaveAttribute('aria-label', '添加外部 Agent');
+    expect(item.getAttribute('title')).toContain('（g 然后 x）');
     expect(item).toHaveTextContent('添加外部 Agent');
     fireEvent.click(item);
     expect(onOpenExternalAgents).toHaveBeenCalledTimes(2);
@@ -417,6 +419,7 @@ describe('WorkspaceHeader', () => {
 
     const button = screen.getByRole('button', { name: '需要你处理（3 项）' });
     expect(button).toHaveClass('ao-header-needsyou', 'has-items');
+    expect(button.getAttribute('title')).toMatch(/：Gate 审批、等待输入与失败 Worker（g 然后 n）$/);
     expect(screen.getByTestId('needsyou-badge')).toHaveTextContent('3');
     fireEvent.click(button);
     expect(onOpenNeedsYou).toHaveBeenCalledTimes(1);
@@ -428,6 +431,7 @@ describe('WorkspaceHeader', () => {
     );
     const idle = screen.getByRole('button', { name: '需要你处理' });
     expect(idle).not.toHaveClass('has-items');
+    expect(idle.getAttribute('title')).toMatch(/：Gate 审批、等待输入与失败 Worker（g 然后 n）$/);
     expect(screen.queryByTestId('needsyou-badge')).not.toBeInTheDocument();
 
     rerender(
