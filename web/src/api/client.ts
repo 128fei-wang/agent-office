@@ -156,6 +156,7 @@ import type {
   BotRunsResponse,
   BotsListResponse
 } from './types';
+import { NETWORK_UNREACHABLE_MESSAGE, isNetworkErrorMessage } from '../utils/format';
 
 const BRIDGE_KEY = 'agent-office.bridge-url';
 
@@ -235,6 +236,13 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     if (err instanceof ApiError) throw err;
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw new ApiError('请求超时', 0, 'timeout', {});
+    }
+    const networkMessage =
+      err && typeof err === 'object' && 'message' in err
+        ? String((err as { message?: unknown }).message || String(err))
+        : String(err ?? '');
+    if (isNetworkErrorMessage(networkMessage)) {
+      throw new ApiError(NETWORK_UNREACHABLE_MESSAGE, 0, 'network_error', {});
     }
     throw err;
   } finally {

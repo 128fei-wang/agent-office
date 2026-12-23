@@ -11,6 +11,7 @@ import type {
   AgentSessionWorkerToolCall,
   BaseMergeResult
 } from '../../api/types';
+import { NETWORK_UNREACHABLE_MESSAGE, isNetworkErrorMessage } from '../../utils/format';
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -751,10 +752,11 @@ export function describeWorkerError(
 ): string {
   if (errorOrResponse === null || errorOrResponse === undefined) return fallback;
   const normalized = normalizeErrorInput(errorOrResponse);
+  const message = normalized.message;
+  if (isNetworkErrorMessage(message)) return NETWORK_UNREACHABLE_MESSAGE;
   const knownCode = findKnownCode(normalized);
   if (knownCode) return WORKER_ERROR_MESSAGES[knownCode];
 
-  const message = normalized.message;
   if (/[\u4e00-\u9fff]/.test(message)) return message;
 
   const status = normalized.status;

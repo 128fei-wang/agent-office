@@ -11,6 +11,7 @@ import {
   type BotRecord,
   type BotTemplate
 } from './botsUtils';
+import { NETWORK_UNREACHABLE_MESSAGE, isNetworkErrorMessage } from '../../utils/format';
 import './botsEditor.css';
 
 function buildDraft(
@@ -25,8 +26,11 @@ function buildDraft(
 function errorMessage(err: unknown, fallback: string): string {
   if (err && typeof err === 'object' && 'message' in err) {
     const message = (err as { message?: unknown }).message;
-    if (typeof message === 'string' && message.trim()) return message;
+    if (typeof message === 'string' && message.trim()) {
+      return isNetworkErrorMessage(message) ? NETWORK_UNREACHABLE_MESSAGE : message;
+    }
   }
+  if (isNetworkErrorMessage(err)) return NETWORK_UNREACHABLE_MESSAGE;
   return fallback;
 }
 

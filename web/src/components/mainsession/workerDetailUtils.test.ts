@@ -5,6 +5,7 @@ import type {
   AgentSessionWorkerEvent,
   AgentSessionWorkerSummary
 } from '../../api/types';
+import { NETWORK_UNREACHABLE_MESSAGE } from '../../utils/format';
 import {
   canFollowUp,
   canRelease,
@@ -372,6 +373,11 @@ describe('workerDetailUtils 状态、动作与错误映射', () => {
     );
     expect(describeWorkerError({ status: 400, message: '字段无效' })).toBe('字段无效');
     expect(describeWorkerError(null, '自定义失败')).toBe('自定义失败');
+
+    const networkError = describeWorkerError(new TypeError('Failed to fetch'), '自定义失败');
+    expect(networkError).toBe(NETWORK_UNREACHABLE_MESSAGE);
+    expect(networkError).not.toContain('Failed to fetch');
+    expect(describeWorkerError('Load failed', '自定义失败')).toBe(NETWORK_UNREACHABLE_MESSAGE);
   });
 });
 

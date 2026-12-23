@@ -1,4 +1,5 @@
 import type { AgentCheckpoint, AgentSessionDiff, AgentSessionDiffFile } from '../../api/types';
+import { NETWORK_UNREACHABLE_MESSAGE, isNetworkErrorMessage } from '../../utils/format';
 
 export const MAX_COMMIT_MESSAGE_CHARS = 200;
 export const MAX_PATCH_PREVIEW_CHARS = 60_000;
@@ -231,10 +232,12 @@ export function formatChangesError(
   fallback: string,
   codeMessages: Record<string, string> = {}
 ): string {
+  const detail = extractErrorDetail(error);
+  if (isNetworkErrorMessage(detail)) return NETWORK_UNREACHABLE_MESSAGE;
+
   const code = extractErrorCode(error);
   if (code && codeMessages[code]) return codeMessages[code];
 
-  const detail = extractErrorDetail(error);
   const firstLine = detail.split(/\r?\n/)[0] || '';
   if (/[\u3400-\u9fff]/.test(firstLine)) {
     return firstLine.includes(fallback) ? firstLine : `${fallback}：${firstLine}`;

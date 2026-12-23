@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { NETWORK_UNREACHABLE_MESSAGE } from '../../utils/format';
 import { BotEditor } from './BotEditor';
 import {
   draftFromBot,
@@ -311,5 +312,14 @@ describe('BotEditor', () => {
 
     fireEvent.click(screen.getByTestId('bot-editor-submit'));
     expect(screen.getByTestId('bot-editor-error')).toHaveTextContent('请填写同事名称（1–40 字）');
+
+    cleanup();
+    const rejectedNetwork = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    setup({ mode: 'edit', bot, onSubmit: rejectedNetwork });
+    fireEvent.click(screen.getByTestId('bot-editor-submit'));
+    await waitFor(() =>
+      expect(screen.getByTestId('bot-editor-error')).toHaveTextContent(NETWORK_UNREACHABLE_MESSAGE)
+    );
+    expect(screen.getByTestId('bot-editor-error')).not.toHaveTextContent('Failed to fetch');
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentCheckpoint, AgentSessionDiff } from '../../api/types';
+import { NETWORK_UNREACHABLE_MESSAGE } from '../../utils/format';
 import {
   MAX_COMMIT_MESSAGE_CHARS,
   diffHasChanges,
@@ -9,6 +10,7 @@ import {
   formatCheckpointTime,
   formatCommitError,
   formatGitStatus,
+  formatLoadError,
   formatRollbackError,
   isNonGitDiff,
   normalizeAgentSessionDiff,
@@ -145,5 +147,11 @@ describe('changesUtils', () => {
         ECONNRESET: '网络连接中断'
       })
     ).toBe('网络连接中断');
+
+    const networkError = new TypeError('Failed to fetch');
+    expect(formatLoadError(networkError)).toBe(NETWORK_UNREACHABLE_MESSAGE);
+    expect(formatCommitError(networkError)).toBe(NETWORK_UNREACHABLE_MESSAGE);
+    expect(formatRollbackError(networkError)).toBe(NETWORK_UNREACHABLE_MESSAGE);
+    expect(formatLoadError(networkError)).not.toContain('Failed to fetch');
   });
 });

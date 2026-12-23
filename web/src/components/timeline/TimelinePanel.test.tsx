@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TimelineData, TimelineSessionSummary } from '../../api/types';
+import { NETWORK_UNREACHABLE_MESSAGE } from '../../utils/format';
 import {
   DEMO_TIMELINE,
   type TimelineExportFormat,
@@ -501,6 +502,24 @@ describe('TimelinePanel', () => {
     );
     expect(screen.getByTestId('timeline-error').textContent).toContain('no_nodes');
     expect(screen.getByTestId('timeline-node-dispatch:d1')).toBeTruthy();
+  });
+
+  it('shows Chinese network error text when import fails with Failed to fetch', async () => {
+    renderPanel();
+    await waitFor(() => expect(screen.getByTestId('timeline-node-dispatch:d1')).toBeTruthy());
+    apiMocks.importTimeline.mockRejectedValue(new TypeError('Failed to fetch'));
+    const file = new File(['{}'], 'timeline.json', { type: 'application/json' });
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('timeline-file-input'), {
+        target: { files: [file] }
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('timeline-error').textContent).toContain(
+        NETWORK_UNREACHABLE_MESSAGE
+      )
+    );
+    expect(screen.getByTestId('timeline-error').textContent).not.toContain('Failed to fetch');
   });
 
   it('refreshes and closes', async () => {

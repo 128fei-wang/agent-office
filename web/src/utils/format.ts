@@ -106,11 +106,24 @@ export function formatBytes(size?: number): string {
   return `${(value / 1024 / 1024).toFixed(1)}M`;
 }
 
+export const NETWORK_UNREACHABLE_MESSAGE = '无法连接本机服务，请确认 Agent Office 正在运行后重试';
+
+const NETWORK_ERROR_PATTERN =
+  /failed to fetch|load failed|networkerror|network request failed|err_connection_refused|err_network|err_internet_disconnected|fetch failed/i;
+
+export function isNetworkErrorMessage(message: unknown): boolean {
+  if (typeof message !== 'string') return false;
+  return NETWORK_ERROR_PATTERN.test(message);
+}
+
 export function errorMessage(err: unknown): string {
+  let raw: string;
   if (err && typeof err === 'object' && 'message' in err) {
-    return String((err as { message?: unknown }).message || err);
+    raw = String((err as { message?: unknown }).message || err);
+  } else {
+    raw = String(err || '未知错误');
   }
-  return String(err || '未知错误');
+  return isNetworkErrorMessage(raw) ? NETWORK_UNREACHABLE_MESSAGE : raw;
 }
 
 export function excerpt(value: unknown, max = 80): string {

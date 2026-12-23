@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkflowRun } from '../../api/types';
+import { NETWORK_UNREACHABLE_MESSAGE } from '../../utils/format';
 import {
   appendWorkflowStepTemplate,
   answerFromWorkflowForm,
@@ -87,7 +88,10 @@ describe('workflowUtils', () => {
         })
       )
     ).toMatch(/^操作没有完成/);
-    expect(workflowErrorText(new Error('Failed to fetch'))).toMatch(/^无法连接本地服务/);
+    const networkError = workflowErrorText(new TypeError('Failed to fetch'));
+    expect(networkError).toBe(NETWORK_UNREACHABLE_MESSAGE);
+    expect(networkError).not.toContain('Failed to fetch');
+    expect(workflowErrorText('Load failed')).toBe(NETWORK_UNREACHABLE_MESSAGE);
     expect(workflowErrorText('workflow_failed: persisted failure')).toContain('工作流操作失败');
   });
 
