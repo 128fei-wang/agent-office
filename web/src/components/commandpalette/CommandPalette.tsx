@@ -115,10 +115,19 @@ export function CommandPalette({
     () => buildCommandItems(runs, actions, selectedRunId),
     [actions, runs, selectedRunId]
   );
+  const searchItems = useMemo(
+    () =>
+      buildCommandItems(runs, actions, selectedRunId, {
+        runLimit: Array.isArray(runs) ? runs.length : 0
+      }),
+    [actions, runs, selectedRunId]
+  );
   const filteredItems = useMemo(() => {
-    const sourceItems = query.trim() === '' ? applyRecentCommands(allItems, recentIds) : allItems;
-    return filterCommandItems(sourceItems, query);
-  }, [allItems, query, recentIds]);
+    if (query.trim() === '') {
+      return filterCommandItems(applyRecentCommands(allItems, recentIds), query);
+    }
+    return filterCommandItems(searchItems, query);
+  }, [allItems, query, recentIds, searchItems]);
   const groups = useMemo(() => groupCommandItems(filteredItems), [filteredItems]);
   const allItemsRef = useRef(allItems);
   allItemsRef.current = allItems;
@@ -199,9 +208,10 @@ export function CommandPalette({
   function handleQueryChange(event: ChangeEvent<HTMLInputElement>): void {
     const nextQuery = event.target.value;
     setQuery(nextQuery);
-    const sourceItems =
-      nextQuery.trim() === '' ? applyRecentCommands(allItems, recentIds) : allItems;
-    const nextItems = filterCommandItems(sourceItems, nextQuery);
+    const nextItems =
+      nextQuery.trim() === ''
+        ? filterCommandItems(applyRecentCommands(allItems, recentIds), nextQuery)
+        : filterCommandItems(searchItems, nextQuery);
     setActiveId(firstEnabledItem(nextItems)?.id ?? null);
   }
 

@@ -134,6 +134,84 @@ describe('buildCommandItems', () => {
     }
   });
 
+  it('不传 runLimit 时 60 条 runs 仍按默认容量截断，保留 actions', () => {
+    const runs: RunSummary[] = Array.from({ length: 60 }, (_, index) => ({
+      id: `run-${index}`,
+      objective: `运行 ${index}`
+    }));
+    const actions = Array.from({ length: 2 }, (_, index) => ({
+      id: `action:${index}`,
+      label: `操作 ${index}`,
+      run: vi.fn()
+    }));
+
+    const items = buildCommandItems(runs, actions);
+
+    expect(items).toHaveLength(MAX_COMMAND_ITEMS);
+    expect(items.filter((item) => item.kind === 'run')).toHaveLength(48);
+    expect(items[47].id).toBe('run:run-47');
+    expect(items.slice(-2).map((item) => item.id)).toEqual(['action:0', 'action:1']);
+  });
+
+  it('传入 runLimit 时按数量生成运行条目且不做 50 条总上限截断', () => {
+    const runs: RunSummary[] = Array.from({ length: 60 }, (_, index) => ({
+      id: `run-${index}`,
+      objective: `运行 ${index}`
+    }));
+    const actions = Array.from({ length: 3 }, (_, index) => ({
+      id: `action:${index}`,
+      label: `操作 ${index}`,
+      run: vi.fn()
+    }));
+
+    const items = buildCommandItems(runs, actions, undefined, { runLimit: 60 });
+
+    expect(items).toHaveLength(63);
+    expect(items.filter((item) => item.kind === 'run')).toHaveLength(60);
+    expect(items[59].id).toBe('run:run-59');
+    expect(items.slice(-3).map((item) => item.id)).toEqual(['action:0', 'action:1', 'action:2']);
+  });
+
+  it('runLimit 限制运行条目数量并处理负数、小数边界', () => {
+    const runs: RunSummary[] = Array.from({ length: 10 }, (_, index) => ({
+      id: `run-${index}`,
+      objective: `运行 ${index}`
+    }));
+    const action = { id: 'action:refresh', label: '刷新', run: vi.fn() };
+
+    const limited = buildCommandItems(runs, [action], undefined, { runLimit: 5 });
+    expect(limited.filter((item) => item.kind === 'run')).toHaveLength(5);
+    expect(limited.map((item) => item.id)).toEqual([
+      'run:run-0',
+      'run:run-1',
+      'run:run-2',
+      'run:run-3',
+      'run:run-4',
+      'action:refresh'
+    ]);
+
+    const negative = buildCommandItems(runs, [action], undefined, { runLimit: -3 });
+    expect(negative.filter((item) => item.kind === 'run')).toHaveLength(0);
+    expect(negative.map((item) => item.id)).toEqual(['action:refresh']);
+
+    const fraction = buildCommandItems(runs, [], undefined, { runLimit: 1.9 });
+    expect(fraction.filter((item) => item.kind === 'run')).toHaveLength(1);
+    expect(fraction[0].id).toBe('run:run-0');
+
+    const nonFinite = buildCommandItems(
+      Array.from({ length: 60 }, (_, index) => ({
+        id: `run-${index}`,
+        objective: `运行 ${index}`
+      })),
+      [action],
+      undefined,
+      { runLimit: Number.NaN }
+    );
+    expect(nonFinite).toHaveLength(MAX_COMMAND_ITEMS);
+    expect(nonFinite[0].id).toBe('run:run-0');
+    expect(nonFinite.slice(-1).map((item) => item.id)).toEqual(['action:refresh']);
+  });
+
   it('actions 超过上限时只保留前 50 条且不破坏原数组顺序', () => {
     const actions = Array.from({ length: 60 }, (_, index) => ({
       id: `action:${index}`,
