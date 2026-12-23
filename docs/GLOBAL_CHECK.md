@@ -356,8 +356,8 @@ bash scripts/deep-check.sh
 - 新增（1.96.0，外部 Agent 协作）：`external_agents.py`（邀请/接入/心跳/任务队列/结果 + 对外 HTTP 服务 `AO_EXTERNAL_AGENTS_PORT` 默认 8790）、`external_agent_join.py` 单文件连接器、`/extensions/external-agents/*` 管理路由、Needs You `external_result` 来源、`components/external/ExternalAgentsPanel` + `WorkspaceHeader`「添加外部 Agent」入口；真实 bridge E2E `real-bridge-external-agent.mjs`；使用说明 `docs/EXTERNAL_AGENT_GUEST.md`；`bridge.py` 0 行变化（21564 ≤ 21564）。
 - Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1022 项 OK（685.9s；较 v1.95 新增 41 项）**。
 - 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**116 个测试文件 / 1280 项 Vitest**、lint、format:check、build、mock E2E + **17 套真实 bridge E2E**，含新增 `real-bridge-external-agent.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
+- 三轮发布门禁（2026-12-23）：`RELEASE GATE: PASS (1.96.0)` **3/3 轮**（约 47 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1022 项 OK 612.386s；S2 隔离 bridge 3/3 页面 2.3s；S5 安装副本 3/3 页面 1.9s；S6 三轮 Python 套件 1022 项 OK 614.098s / 631.302s / 624.628s + 45/45 浏览器自检页 52.5s / 126.4s / 61.9s；S7 无密钥样式字符串；S8 health version=1.96.0 bootId=304f8858；S9 交付验收通过）。
+- 部署与真实入口走查（2026-12-23）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 1.96.0），重启 bridge（pid 40971）/ serve（pid 40974）；`/health` `ok=true version=1.96.0 bootId=08966ff42f8b68f9`，根页面 200，对外接入服务 `127.0.0.1:8790` 已监听；无头浏览器走查：顶栏「添加外部 Agent」入口 → 模态（接入指令 / 已接入的外部 Agent / 派任务 / 任务与结果）→ 生成接入码 → 指令含 `http://192.168.10.4:8790/join/<code>` 与 `python3 - --name "<朋友Agent>"`；390px 无横向溢出；控制台/页面错误 0（截图 `wt/ao-look-v196/`）。
 - 1.96.0 尚未完成：直连版（无内置公网 relay、无端到端加密、无 A2A 兼容端点）；外部任务结果为文本输出回传（不支持外部 Agent 直接改本机 worktree / 二进制附件）；连接器不管理朋友侧工作目录隔离；原批注+交付卡顺延 v1.97、Reviewer 返工 v1.98、AI 同事 v1.99。
 
 
