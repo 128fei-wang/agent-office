@@ -60,6 +60,14 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.12.0 验收证据（2026-12-24）
+
+- **命令面板搜索全部运行**：`commandItems.ts` `BuildCommandItemsOptions { runLimit?: number }`；`buildCommandItems` 有 `runLimit` 时运行上限 = `Math.max(0, Math.floor(runLimit))` 且不 slice(50)，无则原行为；`CommandPalette.tsx` `searchItems`（`runLimit: runs.length`）+ 非空查询走 `filterCommandItems(searchItems, query)`（`filteredItems` 与 `handleQueryChange` 两处一致）。
+- **工作台作业**：T2120-1（`disp-fa76c34a55b4` → `8b059a7`，4 文件 +163 -9）由 Claude Code Worker 完成并经主线程复测 accept。
+- **独立复验（2026-12-24）**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：待回填。
+
 ## 2.11.0 验收证据（2026-12-24）
 
 - **命令面板运行中文状态**：`buildRunItem` `status = cleanText(run.status)`；keywords 追加 `...(status ? [statusLabel(status)] : [])`；`statusLabel` 自 `utils/format` 导入。
