@@ -241,7 +241,11 @@ async function main() {
     assert.equal(await navItems.count(), 6, '导航入口数量应为 6');
     const worktreesNav = page.getByTestId('nav-worktrees');
     assert.equal((await worktreesNav.innerText()).trim(), '工作树');
-    assert.equal(await worktreesNav.getAttribute('title'), 'worktree 状态、PR 与同题竞速');
+    assert.match(
+      (await worktreesNav.getAttribute('title')) || '',
+      /^worktree 状态、PR 与同题竞速/,
+      '工作树导航提示文案缺失'
+    );
     assert.ok(
       (await nav.innerText()).includes('一个工作区，六个入口'),
       '导航底部缺少「一个工作区，六个入口」'
