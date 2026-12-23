@@ -1,0 +1,118 @@
+{
+  "version": "2.0.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.0.0 外部 Agent 协作 v2（T200-1..5）：公网入口（cloudflared quick tunnel）+ A2A 兼容端点。T200-1/2（W1 并行）、T200-3/4（W2 并行）、T200-5（W3）均由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T200-1 · 公网隧道管理器（tunnel.py：cloudflared quick tunnel 生命周期 + 自动下载）",
+      "dispatchId": "disp-dc50c33d89ba",
+      "runId": "run-89d5c5f297b6",
+      "taskId": "otask-61d489c91ce0",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-0a976ef89a",
+      "baseBranch": "feature/v2.0-external-agent-v2",
+      "diffStat": "2 files changed, +1180 -0",
+      "changedFiles": [
+        "tests/test_tunnel.py",
+        "tunnel.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T10:37:23Z",
+      "endedAt": "2026-12-23T10:42:54Z",
+      "elapsedMs": 330000
+    },
+    {
+      "title": "T200-2 · 外部 Agent 对外服务增加 A2A 兼容端点（Agent Card + JSON-RPC message/send / tasks/get）",
+      "dispatchId": "disp-5a4142ec4e92",
+      "runId": "run-1af4bda85d58",
+      "taskId": "otask-d2c9cfc05887",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-0ba9802d88",
+      "baseBranch": "feature/v2.0-external-agent-v2",
+      "diffStat": "2 files changed, +853 -3",
+      "changedFiles": [
+        "external_agents.py",
+        "tests/test_external_a2a.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T10:37:27Z",
+      "endedAt": "2026-12-23T10:39:25Z",
+      "elapsedMs": 118000
+    },
+    {
+      "title": "T200-3 · 管理路由：公网隧道启停 + 状态含 tunnel/A2A（Wave 2，依赖 T200-1/2 已合入）",
+      "dispatchId": "disp-4c40cd8bfa74",
+      "runId": "run-51b6c8ee7499",
+      "taskId": "otask-863bb7ff4e26",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-2dfcdf2762",
+      "baseBranch": "feature/v2.0-external-agent-v2",
+      "diffStat": "2 files changed, +428 -1",
+      "changedFiles": [
+        "extension_runtime.py",
+        "tests/test_external_tunnel_routes.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T10:43:28Z",
+      "endedAt": "2026-12-23T10:45:13Z",
+      "elapsedMs": 105000
+    },
+    {
+      "title": "T200-4 · 外部 Agent 面板：公网入口卡片 + A2A 信息 + 接线（ExternalAgentsPanel / App / client / types）",
+      "dispatchId": "disp-f5e99606d908",
+      "runId": "run-ad585181e15b",
+      "taskId": "otask-b31abef2bcb6",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-2306366a0c",
+      "baseBranch": "feature/v2.0-external-agent-v2",
+      "diffStat": "8 files changed, +625 -3",
+      "changedFiles": [
+        "web/src/App.tsx",
+        "web/src/api/client.ts",
+        "web/src/api/types.ts",
+        "web/src/components/external/ExternalAgentsPanel.test.tsx",
+        "web/src/components/external/ExternalAgentsPanel.tsx",
+        "web/src/components/external/externalAgents.css",
+        "web/src/components/external/externalAgentsUtils.test.ts",
+        "web/src/components/external/externalAgentsUtils.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T10:43:30Z",
+      "endedAt": "2026-12-23T10:45:36Z",
+      "elapsedMs": 126000
+    },
+    {
+      "title": "T200-5 · 真实 bridge E2E 扩展：公网入口启停 UI + A2A 全链路（real-bridge-external-agent.mjs）",
+      "dispatchId": "disp-c1d7b8ea16c3",
+      "runId": "run-c6152c973f26",
+      "taskId": "otask-e34183681417",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-391f4443a0",
+      "baseBranch": "feature/v2.0-external-agent-v2",
+      "diffStat": "1 files changed, +326 -3",
+      "changedFiles": [
+        "web/tests/e2e/real-bridge-external-agent.mjs"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T10:46:51Z",
+      "endedAt": "2026-12-23T10:53:59Z",
+      "elapsedMs": 428000
+    }
+  ]
+}

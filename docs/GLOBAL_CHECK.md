@@ -397,7 +397,7 @@ bash scripts/deep-check.sh
 - 新增（2.0.0，外部 Agent 协作 v2）：`tunnel.py`（cloudflared quick tunnel 启停/自动下载）、`external_agents.py` A2A 兼容端点（Agent Card + JSON-RPC `message/send` / `tasks/get` + `a2aKey`）、`extension_runtime.py` `tunnel/start|stop` 与 status `tunnel`/`a2a`/`directBaseUrl`、前端公网入口区 + A2A 信息区、E2E `real-bridge-external-agent.mjs` 扩展；`bridge.py` 0 行变化（21564）。
 - Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1141 项 OK（648.0s；较 v1.99 新增 29 项）**。
 - 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**124 个测试文件 / 1428 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**，含扩展后的 `real-bridge-external-agent.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
+- 三轮发布门禁（2026-12-23）：`RELEASE GATE: PASS (2.0.0)` **3/3 轮**（约 49 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1141 项 OK 459.607s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 Python 套件 1141 项 OK 460.825s / 463.541s / 462.901s + 45/45 浏览器自检页 32.8s / 33.0s / 32.6s；S7 无密钥样式字符串；S8 health version=2.0.0 bootId=2a710307；S9 交付验收通过）。
+- 部署与真实入口走查（2026-12-23）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.0.0），重启 bridge（pid 97451）/ serve（pid 97454）；`/health` `ok=true version=2.0.0 bootId=2e4df6fc5c6ff55d`，根页面 200；无头浏览器全量走查 17 步全过（导航 6 项、主会话、工作树看板 50 卡片 + 交付卡 AI 审阅/发回返工、AI 同事 Review 同事、协作时间线、流程与自动化、生态中心、Needs You 11 项、添加外部 Agent 公网入口 + A2A 区、主机配对、命令面板、新建运行、侧栏搜索、移动端 390px 四视图），横向溢出 0、控制台/页面错误 0（截图 `wt/func/out/`）。
 - 2.0.0 尚未完成：公网入口依赖 cloudflared/Cloudflare quick tunnel；A2A 为兼容子集（无 streaming/push/多轮）；自动下载仅单测覆盖；无自托管 relay；隧道重启需重开。
 

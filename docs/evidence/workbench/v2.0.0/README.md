@@ -1,0 +1,13 @@
+# v2.0.0 工作台作业证据（2026-12-23）
+
+- 工作台：本机 Agent Office 1.99.0 基线 → 开发 v2.0.0（外部 Agent 协作 v2：一键公网入口 + A2A 兼容端点）→ 同步部署 2.0.0；开发主会话 `ags-6aca9e97759b`；任务单 `docs/workbench/tasks/v2.0/`（README + T200-1..5）；分支 `feature/v2.0-external-agent-v2`（从 `dev` `a86816e` 切出），主线程复测后 `accept`（`mergedToBase=true`）。
+- 任务（全部 Claude Code Worker）：
+  - T200-1 公网隧道管理器（`tunnel.py` + `tests/test_tunnel.py` 20 项）：`disp-dc50c33d89ba` → `cr-0a976ef89a` → `69f540f`。
+  - T200-2 A2A 兼容端点（`external_agents.py` + `tests/test_external_a2a.py`，与既有外部 Agent 测试合计 33 项）：`disp-5a4142ec4e92` → `cr-0ba9802d88` → `2c6cb15`。
+  - T200-3 管理路由（`extension_runtime.py` `tunnel/start|stop` + status `tunnel`/`a2a`/`directBaseUrl` + `tests/test_external_tunnel_routes.py`）：`disp-4c40cd8bfa74` → `cr-2fdf2762`…（`cr-2dfcdf2762`）→ `e308821`。
+  - T200-4 面板公网入口 + A2A 区（`components/external/*`、`App.tsx`、`client.ts`/`types.ts` 共 8 文件 +625 -3，external 40 项、全量 Vitest 1428 项）：`disp-f5e99606d908` → `cr-2306366a0c` → `aad6dd6`。
+  - T200-5 真实 bridge E2E 扩展（`real-bridge-external-agent.mjs` +326 -3：假 cloudflared 开启/关闭公网入口与地址切换、A2A Agent Card 200 / 无 key 401(-32001) / message/send → 连接器执行 → tasks/get completed 且 artifacts 含 `EXTERNAL_AGENT_DONE`）：`disp-c1d7b8ea16c3` → `cr-391f4443a0` → `e60fbdc`。
+- 独立复验（提交 `f72293f` 干净 worktree）：`python3 -m unittest discover -s tests` 1141 项 OK（648.0s）；`bash scripts/check-web.sh` 全绿（124 测试文件 / 1428 项 Vitest、mock E2E + 20 套真实 bridge E2E，含扩展后的 `real-bridge-external-agent.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564，0 行变化）。
+- 发布门禁：`ROUNDS=3 CHROME_BIN=... bash scripts/release-gate.sh` → `RELEASE GATE: PASS (2.0.0)` 3/3 轮（约 49 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1141 项 OK 459.607s；S2 隔离 bridge 3/3 页面 1.4s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1141 项 OK 460.825s / 463.541s / 462.901s + 45/45 浏览器自检页 32.8s / 33.0s / 32.6s；S7 无密钥样式字符串；S8 health version=2.0.0 bootId=2a710307；S9 通过）。
+- 部署（2026-12-23）：`scripts/sync-local.sh "$HOME/Applications/AgentOffice.app/Contents/Resources/app"` 同步 2.0.0；重启 bridge（pid 97451）/ serve（pid 97454）；`/health` `ok=true version=2.0.0 bootId=2e4df6fc5c6ff55d`，根页面 200。全量功能走查脚本（`wt/func/full_walk.cjs`，无头浏览器 17 步）：页面 v2.0.0、主导航 6 项 +「一个工作区，六个入口」、主会话 / 工作树（50 卡片 / 53 个交付卡按钮 → 交付卡模态含 AI 审阅 / 发回返工）/ AI 同事（Review 同事在列）/ 协作时间线 / 流程与自动化 / 生态中心 / Needs You 收件箱（11 项）/ 添加外部 Agent 模态（公网入口 + A2A 区）/ 主机、配对与放置 / 命令面板 / 新建运行 / 侧栏搜索 / 移动端 390px（首页、经「更多操作」打开外部 Agent 模态、工作树、AI 同事）全部通过，横向溢出 0、控制台/页面错误 0（截图与 `walk-report.json` 在 `wt/func/out/`）。
+- 发布证据：`docs/ACCEPTANCE.md` §2.0.0、`docs/GLOBAL_CHECK.md` §2.0.0、`docs/EXTERNAL_AGENT_GUEST.md`（新增「公网入口」「A2A 兼容端点」）；机器可读摘要 `workers.json`（脱敏：无 token/密钥/邀请码）。
