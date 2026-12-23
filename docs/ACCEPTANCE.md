@@ -66,9 +66,9 @@
 - **导航命令「当前」提示**：`navigationCommands.ts` `activeView` → 当前视图命令 `hint:'当前'`；`App.tsx` `workspaceView` 上移并传入 `buildNavigationCommands`。
 - **标签页标题**：`utils/documentTitle.ts` `formatDocumentTitle`（4 种组合 + appTitle 覆盖 + 非法 pending 归 0）；`App.tsx` effect 设置 `document.title`。
 - **工作台作业**：T260-1（`disp-a3068d466512` → `31a7794`，2 文件 +172 -2）+ 主线程补丁 `d7801bc`（+16 -7）、T260-2（`disp-02bec24cb3c1` → `24baab9`，5 文件 +199 -16）由 Claude Code Worker 并行完成并经主线程复测 accept。
-- **独立复验（2026-12-24）**：待回填。
+- **独立复验（2026-12-24，提交 `0bcc144` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（464.797s）**；`pnpm --dir web test --run` **131 个测试文件 / 1560 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **尚未完成（如实列出）**：j/k 仅统一模式（旧 transcript 模式不适用）；Home/End 及 j/k 不环绕；标签页标题不反映未读邮箱/其它待办；导航「当前」hint 仅覆盖 6 个视图（外部 Agent/主机为弹层不提示）。
 
 ## 2.5.0 验收证据（2026-12-24）
 

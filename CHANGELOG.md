@@ -9,7 +9,7 @@
 - **标签页标题**：新增 `utils/documentTitle.ts`（`APP_DOCUMENT_TITLE = 'Agent Office'`、`formatDocumentTitle({ pendingNeedsYou, running, appTitle })`：`运行中 · 待处理 N · Agent Office` / `待处理 N · Agent Office` / `运行中 · Agent Office` / `Agent Office`）；`App.tsx` effect 按 `needsYouCount` 与 `selectedRun?.status === 'running'` 设置 `document.title`。
 - **测试**：needsyou 77 项（新增 5 条键盘导航用例）、commandpalette + utils 16 文件 / 194 项通过；新增 `documentTitle.test.ts`。
 - **开发作业**：T260-1（`disp-a3068d466512` → `31a7794`，2 文件 +172 -2；主线程补丁 `d7801bc`，2 文件 +16 -7）、T260-2（`disp-02bec24cb3c1` → `24baab9`，5 文件 +199 -16）由 Claude Code Worker 并行完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.6/`。
-- **验证（2.6.0）**：待回填。
+- **验证（2.6.0）**：在提交 `0bcc144` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1162 项 OK（464.797s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1560 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 
 ## [2.5.0] - 2026-12-24
 
