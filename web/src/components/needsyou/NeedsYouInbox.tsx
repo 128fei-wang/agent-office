@@ -6,10 +6,19 @@
  * 组件不会自行从 transcript 移除 Gate：resolve 成功后只清空该条草稿并锁定
  * 为“等待状态刷新”，由上层刷新 transcript 后自然收敛。
  */
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent
+} from 'react';
 import type { Dispatch, Gate, Task, Transcript, Worker, WorkflowAsk } from '../../api/types';
 import { errorMessage, formatTime, statusLabel } from '../../utils/format';
 import { Modal } from '../modal/Modal';
+import { isEditableTarget } from '../shell/shortcuts';
 import { failedStageLabel, redactSensitiveText } from '../stream/workerDetails';
 import {
   collectAttention,
@@ -260,6 +269,7 @@ export function NeedsYouInbox({
   const stopCancelRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const stopButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const stopFocusRef = useRef<{ dispatchId: string; target: 'cancel' | 'stop' } | null>(null);
+  const unifiedBodyRef = useRef<HTMLDivElement | null>(null);
 
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [localBusyGateId, setLocalBusyGateId] = useState('');
@@ -692,6 +702,52 @@ export function NeedsYouInbox({
       ? redactSensitiveText(error).trim()
       : '';
 
+  function handleUnifiedBodyKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (isEditableTarget(event.target)) return;
+    const key = event.key;
+    let delta = 0;
+    let jump: 'first' | 'last' | null = null;
+    if (key === 'j' || key === 'J' || key === 'ArrowDown') {
+      delta = 1;
+    } else if (key === 'k' || key === 'K' || key === 'ArrowUp') {
+      delta = -1;
+    } else if (key === 'Home') {
+      jump = 'first';
+    } else if (key === 'End') {
+      jump = 'last';
+    } else {
+      return;
+    }
+
+    const buttons = Array.from(
+      unifiedBodyRef.current?.querySelectorAll<HTMLButtonElement>(
+        '[data-testid^="needs-you-item-action-"]'
+      ) ?? []
+    ).filter((el) => !el.disabled && el.isConnected);
+    if (buttons.length === 0) return;
+
+    const active = document.activeElement;
+    const current = buttons.indexOf(active as HTMLButtonElement);
+    let nextIndex: number;
+    if (jump === 'first') {
+      nextIndex = 0;
+    } else if (jump === 'last') {
+      nextIndex = buttons.length - 1;
+    } else if (delta > 0) {
+      nextIndex = current < 0 ? 0 : Math.min(buttons.length - 1, current + 1);
+    } else {
+      nextIndex = current < 0 ? buttons.length - 1 : Math.max(0, current - 1);
+    }
+
+    event.preventDefault();
+    const target = buttons[nextIndex];
+    target.focus();
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
   return (
     <Modal
       open={open}
@@ -778,7 +834,12 @@ export function NeedsYouInbox({
               })}
             </div>
 
-            <div className="ao-needsyou-body">
+            <div
+              className="ao-needsyou-body"
+              data-testid="needs-you-body"
+              ref={unifiedBodyRef}
+              onKeyDown={handleUnifiedBodyKeyDown}
+            >
               {loading && unifiedItems.length === 0 ? (
                 <div className="ao-needsyou-empty" data-testid="needs-you-loading" role="status">
                   <strong>正在加载需要你处理的事项…</strong>
