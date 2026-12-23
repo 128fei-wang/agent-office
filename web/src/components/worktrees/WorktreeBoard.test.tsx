@@ -45,8 +45,46 @@ function setDocumentVisibility(state: 'visible' | 'hidden'): void {
   document.dispatchEvent(new Event('visibilitychange'));
 }
 
+function ensureLocalStorage(): Storage {
+  let existing: Storage | undefined;
+  try {
+    existing = window.localStorage;
+  } catch {
+    existing = undefined;
+  }
+  if (existing) return existing;
+
+  const store = new Map<string, string>();
+  const fallback: Storage = {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    }
+  };
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    writable: true,
+    value: fallback
+  });
+  return fallback;
+}
+
 function readStoredFilters(): unknown {
-  const raw = window.localStorage.getItem(WORKTREE_FILTER_STORAGE_KEY);
+  const raw = ensureLocalStorage().getItem(WORKTREE_FILTER_STORAGE_KEY);
   return raw === null ? null : JSON.parse(raw);
 }
 
@@ -57,7 +95,7 @@ function renderedCardIds(): string[] {
 }
 
 beforeEach(() => {
-  window.localStorage.clear();
+  ensureLocalStorage().clear();
   setDocumentVisibility('visible');
 });
 
@@ -948,5 +986,231 @@ describe('WorktreeBoard', () => {
         (value) => value === 'transparent' || (value.startsWith('var(--ao-') && value.endsWith(')'))
       )
     ).toBe(true);
+  });
+});
+
+describe('WorktreeBoard 键盘导航（j/k/↑/↓/Home/End）', () => {
+  function threeCards(): WorktreeCardData[] {
+    return [
+      makeCard({ id: 'kbd-1', title: '第一张', updatedAt: '2026-12-20T03:00:00Z' }),
+      makeCard({ id: 'kbd-2', title: '第二张', updatedAt: '2026-12-20T02:00:00Z' }),
+      makeCard({ id: 'kbd-3', title: '第三张', updatedAt: '2026-12-20T01:00:00Z' })
+    ];
+  }
+
+  async function renderThreeCards(cards: WorktreeCardData[] = threeCards()) {
+    const loadCards = vi.fn().mockResolvedValue(cards);
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+    const board = screen.getByTestId('worktree-board-body');
+    const openButtons = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-testid^="worktree-card-open-"]')
+    );
+    return { board, openButtons };
+  }
+
+  function blurToBody(): void {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    expect(document.activeElement).toBe(document.body);
+  }
+
+  it('j/k/↑/↓/Home/End/J/K 在卡片打开按钮间移动焦点并阻止默认行为', async () => {
+    const { board, openButtons } = await renderThreeCards();
+    const [first, second, third] = openButtons;
+    expect(openButtons).toHaveLength(3);
+    blurToBody();
+
+    expect(fireEvent.keyDown(board, { key: 'j' })).toBe(false);
+    expect(document.activeElement).toBe(first);
+
+    expect(fireEvent.keyDown(board, { key: 'j' })).toBe(false);
+    expect(document.activeElement).toBe(second);
+
+    expect(fireEvent.keyDown(board, { key: 'k' })).toBe(false);
+    expect(document.activeElement).toBe(first);
+
+    // 越界停在第一张（不环绕）
+    expect(fireEvent.keyDown(board, { key: 'k' })).toBe(false);
+    expect(document.activeElement).toBe(first);
+
+    expect(fireEvent.keyDown(board, { key: 'End' })).toBe(false);
+    expect(document.activeElement).toBe(third);
+
+    // 越界停在最后一张（不环绕）
+    expect(fireEvent.keyDown(board, { key: 'j' })).toBe(false);
+    expect(document.activeElement).toBe(third);
+
+    expect(fireEvent.keyDown(board, { key: 'Home' })).toBe(false);
+    expect(document.activeElement).toBe(first);
+
+    expect(fireEvent.keyDown(board, { key: 'ArrowDown' })).toBe(false);
+    expect(document.activeElement).toBe(second);
+
+    expect(fireEvent.keyDown(board, { key: 'ArrowUp' })).toBe(false);
+    expect(document.activeElement).toBe(first);
+
+    expect(fireEvent.keyDown(board, { key: 'J' })).toBe(false);
+    expect(document.activeElement).toBe(second);
+
+    expect(fireEvent.keyDown(board, { key: 'K' })).toBe(false);
+    expect(document.activeElement).toBe(first);
+  });
+
+  it('从容器外按 k/ArrowUp 进入末张，按 j 进入首张', async () => {
+    const { board, openButtons } = await renderThreeCards();
+    const [first, , third] = openButtons;
+
+    blurToBody();
+    expect(fireEvent.keyDown(board, { key: 'k' })).toBe(false);
+    expect(document.activeElement).toBe(third);
+
+    blurToBody();
+    expect(fireEvent.keyDown(board, { key: 'ArrowUp' })).toBe(false);
+    expect(document.activeElement).toBe(third);
+
+    blurToBody();
+    expect(fireEvent.keyDown(board, { key: 'j' })).toBe(false);
+    expect(document.activeElement).toBe(first);
+
+    blurToBody();
+    expect(fireEvent.keyDown(board, { key: 'ArrowDown' })).toBe(false);
+    expect(document.activeElement).toBe(first);
+  });
+
+  it('在搜索输入框上按任何导航键都不移动焦点', async () => {
+    await renderThreeCards();
+    const search = screen.getByTestId('worktree-search');
+    search.focus();
+    expect(document.activeElement).toBe(search);
+
+    fireEvent.keyDown(search, { key: 'j' });
+    expect(document.activeElement).toBe(search);
+    fireEvent.keyDown(search, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(search);
+    fireEvent.keyDown(search, { key: 'End' });
+    expect(document.activeElement).toBe(search);
+  });
+
+  it('焦点在工作区/排序下拉（弹层初始焦点）时 j/k 进入卡片导航，方向键留给下拉', async () => {
+    const { openButtons } = await renderThreeCards();
+    const workspaceFilter = screen.getByTestId('worktree-workspace-filter');
+    workspaceFilter.focus();
+    expect(document.activeElement).toBe(workspaceFilter);
+
+    // 方向键 / Home / End 仍属于 select 自身（不拦截）
+    fireEvent.keyDown(workspaceFilter, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(workspaceFilter);
+    fireEvent.keyDown(workspaceFilter, { key: 'End' });
+    expect(document.activeElement).toBe(workspaceFilter);
+
+    // j 从 select 进入第一张卡
+    fireEvent.keyDown(workspaceFilter, { key: 'j' });
+    expect(document.activeElement).toBe(openButtons[0]);
+
+    const sort = screen.getByTestId('worktree-sort');
+    sort.focus();
+    fireEvent.keyDown(sort, { key: 'k' });
+    expect(document.activeElement).toBe(openButtons[2]);
+
+    // 卡片按钮上的裸按键仍可导航
+    openButtons[1].focus();
+    fireEvent.keyDown(openButtons[1], { key: 'j' });
+    expect(document.activeElement).toBe(openButtons[2]);
+  });
+
+  it('带 ctrlKey/metaKey/altKey 修饰键的按 j/k 不移动焦点', async () => {
+    const { board, openButtons } = await renderThreeCards();
+    const [first, second] = openButtons;
+    first.focus();
+    expect(document.activeElement).toBe(first);
+
+    fireEvent.keyDown(board, { key: 'j', ctrlKey: true });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(board, { key: 'j', metaKey: true });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(board, { key: 'j', altKey: true });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(board, { key: 'ArrowDown', metaKey: true });
+    expect(document.activeElement).toBe(first);
+
+    // 不在卡片上时同样不移动
+    blurToBody();
+    fireEvent.keyDown(board, { key: 'k', ctrlKey: true });
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.keyDown(board, { key: 'j', metaKey: true });
+    expect(document.activeElement).toBe(document.body);
+
+    fireEvent.keyDown(board, { key: 'j' });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(board, { key: 'j' });
+    expect(document.activeElement).toBe(second);
+  });
+
+  it('筛选后焦点列表只包含当前可见卡片', async () => {
+    const cards = [
+      makeCard({
+        id: 'flt-1',
+        title: '待验收一',
+        status: 'review',
+        updatedAt: '2026-12-20T03:00:00Z'
+      }),
+      makeCard({
+        id: 'flt-2',
+        title: '待验收二',
+        status: 'review',
+        updatedAt: '2026-12-20T02:00:00Z'
+      }),
+      makeCard({
+        id: 'flt-3',
+        title: '进行中',
+        status: 'working',
+        updatedAt: '2026-12-20T01:00:00Z'
+      })
+    ];
+    const { board, openButtons } = await renderThreeCards(cards);
+    expect(openButtons).toHaveLength(3);
+    const reviewSecond = screen.getByTestId('worktree-card-open-flt-2');
+
+    fireEvent.click(screen.getByTestId('worktree-status-chip-review'));
+    const visibleReview = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[data-testid^="worktree-card-open-"]')
+    );
+    expect(visibleReview.map((el) => el.getAttribute('data-testid'))).toEqual([
+      'worktree-card-open-flt-1',
+      'worktree-card-open-flt-2'
+    ]);
+
+    blurToBody();
+    fireEvent.keyDown(board, { key: 'End' });
+    expect(document.activeElement).toBe(reviewSecond);
+
+    // 只剩一张卡时 End/Home/j/k 都停在那一张
+    fireEvent.click(screen.getByTestId('worktree-status-chip-working'));
+    const onlyWorking = screen.getByTestId('worktree-card-open-flt-3');
+    expect(document.querySelectorAll('[data-testid^="worktree-card-open-"]')).toHaveLength(1);
+
+    blurToBody();
+    expect(fireEvent.keyDown(board, { key: 'End' })).toBe(false);
+    expect(document.activeElement).toBe(onlyWorking);
+    fireEvent.keyDown(board, { key: 'Home' });
+    expect(document.activeElement).toBe(onlyWorking);
+    fireEvent.keyDown(board, { key: 'j' });
+    expect(document.activeElement).toBe(onlyWorking);
+    fireEvent.keyDown(board, { key: 'k' });
+    expect(document.activeElement).toBe(onlyWorking);
+  });
+
+  it('空列表或无卡片时不拦截默认行为', async () => {
+    const loadCards = vi.fn().mockResolvedValue([]);
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+    const board = screen.getByTestId('worktree-board-body');
+    expect(fireEvent.keyDown(board, { key: 'j' })).toBe(true);
   });
 });

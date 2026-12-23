@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BotsBoard } from './BotsBoard';
 import {
+  BOTS_FILTER_STORAGE_KEY,
   draftFromBot,
   emptyBotDraft,
   type BotDraft,
@@ -233,8 +234,27 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (key: string) => (map.has(key) ? (map.get(key) ?? null) : null),
+    key: (index: number) => Array.from(map.keys())[index] ?? null,
+    removeItem: (key: string) => {
+      map.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      map.set(key, String(value));
+    }
+  };
+}
+
 beforeEach(() => {
   submitDraft = null;
+  vi.stubGlobal('localStorage', createMemoryStorage());
   apiMocks.listBots.mockResolvedValue({ bots: [botA, botB], templates });
   apiMocks.listWorkspaces.mockResolvedValue({ workspaces });
   apiMocks.listAutomations.mockResolvedValue({ automations });
@@ -260,6 +280,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  if (typeof window !== 'undefined' && window.localStorage) window.localStorage.clear();
+  vi.unstubAllGlobals();
   document.body.innerHTML = '';
   document.body.style.overflow = '';
   document.body.style.paddingRight = '';
@@ -447,6 +469,98 @@ describe('BotsBoard', () => {
     fireEvent.change(search, { target: { value: '' } });
     expect(screen.getAllByTestId('bot-card')).toHaveLength(2);
     expect(screen.getByTestId('bots-counts')).toHaveTextContent('共 2 位 · 启用 1 · 停用 1');
+  });
+
+  it('restores saved search and status filters from localStorage on open', async () => {
+    apiMocks.listBots.mockResolvedValueOnce({
+      bots: [botA, { ...botB, enabled: true, disabledAt: '' }],
+      templates
+    });
+    window.localStorage.setItem(
+      BOTS_FILTER_STORAGE_KEY,
+      JSON.stringify({ query: 'review', status: 'enabled' })
+    );
+    render(<BotsBoard open onClose={vi.fn()} editorComponent={StubEditor} />);
+
+    const cards = await screen.findAllByTestId('bot-card');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toHaveAttribute('data-bot-id', 'bot-b');
+    expect(screen.getByTestId('bots-search')).toHaveValue('review');
+    expect(screen.getByTestId('bot-filter-enabled')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('bot-filter-all')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('bot-filter-disabled')).toHaveAttribute('aria-pressed', 'false');
+    expect(window.localStorage.getItem(BOTS_FILTER_STORAGE_KEY)).toBe(
+      JSON.stringify({ query: 'review', status: 'enabled' })
+    );
+  });
+
+  it('persists search and status filter changes to localStorage', async () => {
+    render(<BotsBoard open onClose={vi.fn()} editorComponent={StubEditor} />);
+    await screen.findAllByTestId('bot-card');
+    const search = screen.getByTestId('bots-search');
+
+    fireEvent.change(search, { target: { value: 'review' } });
+    expect(JSON.parse(window.localStorage.getItem(BOTS_FILTER_STORAGE_KEY) || '')).toEqual({
+      query: 'review',
+      status: 'all'
+    });
+
+    fireEvent.click(screen.getByTestId('bot-filter-disabled'));
+    expect(JSON.parse(window.localStorage.getItem(BOTS_FILTER_STORAGE_KEY) || '')).toEqual({
+      query: 'review',
+      status: 'disabled'
+    });
+    expect(screen.getByTestId('bot-card')).toHaveAttribute('data-bot-id', 'bot-b');
+
+    fireEvent.change(search, { target: { value: '' } });
+    fireEvent.click(screen.getByTestId('bot-filter-all'));
+    expect(JSON.parse(window.localStorage.getItem(BOTS_FILTER_STORAGE_KEY) || '')).toEqual({
+      query: '',
+      status: 'all'
+    });
+  });
+
+  it('restores the last filters after unmount and remount', async () => {
+    const first = render(<BotsBoard open onClose={vi.fn()} editorComponent={StubEditor} />);
+    await screen.findAllByTestId('bot-card');
+    fireEvent.change(screen.getByTestId('bots-search'), { target: { value: 'review' } });
+    fireEvent.click(screen.getByTestId('bot-filter-disabled'));
+    first.unmount();
+
+    render(<BotsBoard open onClose={vi.fn()} editorComponent={StubEditor} />);
+    const cards = await screen.findAllByTestId('bot-card');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toHaveAttribute('data-bot-id', 'bot-b');
+    expect(screen.getByTestId('bots-search')).toHaveValue('review');
+    expect(screen.getByTestId('bot-filter-disabled')).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('restores saved filters when open toggles from false to true without clearing storage', async () => {
+    const stored = JSON.stringify({ query: 'review', status: 'disabled' });
+    window.localStorage.setItem(BOTS_FILTER_STORAGE_KEY, stored);
+    const view = render(<BotsBoard open={false} onClose={vi.fn()} editorComponent={StubEditor} />);
+    expect(window.localStorage.getItem(BOTS_FILTER_STORAGE_KEY)).toBe(stored);
+    expect(apiMocks.listBots).not.toHaveBeenCalled();
+
+    view.rerender(<BotsBoard open onClose={vi.fn()} editorComponent={StubEditor} />);
+    const cards = await screen.findAllByTestId('bot-card');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toHaveAttribute('data-bot-id', 'bot-b');
+    expect(screen.getByTestId('bots-search')).toHaveValue('review');
+    expect(screen.getByTestId('bot-filter-disabled')).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('falls back to default filters when stored JSON is invalid', async () => {
+    window.localStorage.setItem(BOTS_FILTER_STORAGE_KEY, '{not json');
+    render(<BotsBoard open onClose={vi.fn()} editorComponent={StubEditor} />);
+
+    const cards = await screen.findAllByTestId('bot-card');
+    expect(cards).toHaveLength(2);
+    expect(screen.getByTestId('bots-search')).toHaveValue('');
+    expect(screen.getByTestId('bot-filter-all')).toHaveAttribute('aria-pressed', 'true');
+    expect(window.localStorage.getItem(BOTS_FILTER_STORAGE_KEY)).toBe(
+      JSON.stringify({ query: '', status: 'all' })
+    );
   });
 
   it('creates a bot through the injected editor, prepends it, selects it and loads runs', async () => {

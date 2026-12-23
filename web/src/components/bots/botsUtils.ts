@@ -226,6 +226,68 @@ export function filterBots(bots: BotRecord[], query: string, status: BotStatusFi
   });
 }
 
+export const BOTS_FILTER_STORAGE_KEY = 'agent-office.bots.filters.v1';
+export const BOTS_FILTER_QUERY_MAX = 200;
+
+export interface BotsFilterState {
+  query: string;
+  status: BotStatusFilter;
+}
+
+export function defaultBotsFilterState(): BotsFilterState {
+  return { query: '', status: 'all' };
+}
+
+export function normalizeBotsFilterState(raw: unknown): BotsFilterState {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return defaultBotsFilterState();
+  }
+  const record = raw as { query?: unknown; status?: unknown };
+  const status = BOT_STATUS_FILTERS.some((filter) => filter.id === record.status)
+    ? (record.status as BotStatusFilter)
+    : 'all';
+  const query =
+    typeof record.query === 'string' ? record.query.trim().slice(0, BOTS_FILTER_QUERY_MAX) : '';
+  return { query, status };
+}
+
+function defaultFilterStorage(): Storage | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    return window.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadBotsFilterState(storage?: Storage): BotsFilterState {
+  const target = storage === undefined ? defaultFilterStorage() : storage;
+  if (!target) return defaultBotsFilterState();
+  try {
+    const raw = target.getItem(BOTS_FILTER_STORAGE_KEY);
+    if (typeof raw !== 'string' || !raw) return defaultBotsFilterState();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return defaultBotsFilterState();
+    }
+    return normalizeBotsFilterState(parsed);
+  } catch {
+    return defaultBotsFilterState();
+  }
+}
+
+export function saveBotsFilterState(state: BotsFilterState, storage?: Storage): void {
+  const target = storage === undefined ? defaultFilterStorage() : storage;
+  if (!target) return;
+  try {
+    target.setItem(BOTS_FILTER_STORAGE_KEY, JSON.stringify(normalizeBotsFilterState(state)));
+  } catch {
+    // localStorage may be unavailable or quota-limited; preference is best-effort.
+  }
+}
+
 export function botCounts(bots: BotRecord[]): { total: number; enabled: number; disabled: number } {
   let enabled = 0;
   for (const bot of bots || []) {

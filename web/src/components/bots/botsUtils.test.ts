@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BOT_AGENT_KINDS,
   BOT_PERMISSION_MODES,
   BOT_STATUS_FILTERS,
+  BOTS_FILTER_QUERY_MAX,
+  BOTS_FILTER_STORAGE_KEY,
   automationTriggerText,
   botAvatarText,
   botCounts,
@@ -10,20 +12,44 @@ import {
   botStatusTone,
   boundAutomations,
   buildBotIntroMessage,
+  defaultBotsFilterState,
   draftFromBot,
   draftFromTemplate,
   emptyBotDraft,
   filterBots,
   formatBotTime,
+  loadBotsFilterState,
   memoryPreview,
+  normalizeBotsFilterState,
   runStatusLabel,
   runStatusTone,
+  saveBotsFilterState,
   validateBotDraft,
   type AutomationLite,
   type BotDraft,
   type BotRecord,
+  type BotsFilterState,
+  type BotStatusFilter,
   type BotTemplate
 } from './botsUtils';
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (key: string) => (map.has(key) ? (map.get(key) ?? null) : null),
+    key: (index: number) => Array.from(map.keys())[index] ?? null,
+    removeItem: (key: string) => {
+      map.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      map.set(key, String(value));
+    }
+  };
+}
 
 const templates: BotTemplate[] = [
   {
@@ -283,6 +309,171 @@ describe('filterBots / botCounts', () => {
   it('counts bots by status', () => {
     expect(botCounts(bots)).toEqual({ total: 3, enabled: 2, disabled: 1 });
     expect(botCounts([])).toEqual({ total: 0, enabled: 0, disabled: 0 });
+  });
+});
+
+describe('normalizeBotsFilterState', () => {
+  it('keeps a valid query and status and trims the query', () => {
+    expect(normalizeBotsFilterState({ query: '  review  ', status: 'enabled' })).toEqual({
+      query: 'review',
+      status: 'enabled'
+    });
+    expect(normalizeBotsFilterState({ query: 'ci', status: 'disabled' })).toEqual({
+      query: 'ci',
+      status: 'disabled'
+    });
+    expect(normalizeBotsFilterState({ query: '', status: 'all' })).toEqual({
+      query: '',
+      status: 'all'
+    });
+  });
+
+  it('falls back to all for unknown statuses and empty query for non-strings', () => {
+    expect(normalizeBotsFilterState({ query: 'review', status: 'bogus' })).toEqual({
+      query: 'review',
+      status: 'all'
+    });
+    expect(normalizeBotsFilterState({ query: 'review', status: 'ENABLED' })).toEqual({
+      query: 'review',
+      status: 'all'
+    });
+    expect(normalizeBotsFilterState({ query: 'review' })).toEqual({
+      query: 'review',
+      status: 'all'
+    });
+    expect(normalizeBotsFilterState({ status: 'disabled' })).toEqual({
+      query: '',
+      status: 'disabled'
+    });
+    for (const query of [42, null, undefined, {}, ['review'], true]) {
+      expect(normalizeBotsFilterState({ query, status: 'enabled' })).toEqual({
+        query: '',
+        status: 'enabled'
+      });
+    }
+  });
+
+  it('truncates overlong queries to 200 characters after trimming', () => {
+    expect(BOTS_FILTER_QUERY_MAX).toBe(200);
+    expect(normalizeBotsFilterState({ query: 'a'.repeat(200), status: 'all' }).query).toBe(
+      'a'.repeat(200)
+    );
+    const result = normalizeBotsFilterState({
+      query: `  ${'x'.repeat(250)}  `,
+      status: 'all'
+    });
+    expect(result.query).toBe('x'.repeat(BOTS_FILTER_QUERY_MAX));
+    expect(
+      normalizeBotsFilterState({ query: `   ${'a'.repeat(210)}   `, status: 'all' }).query
+    ).toBe('a'.repeat(BOTS_FILTER_QUERY_MAX));
+  });
+
+  it('returns defaults for non-object input', () => {
+    const expected = { query: '', status: 'all' };
+    for (const raw of [null, undefined, 'review', 42, true, [], ['review'], () => {}]) {
+      expect(normalizeBotsFilterState(raw)).toEqual(expected);
+    }
+  });
+
+  it('returns a fresh default state each call', () => {
+    const first = defaultBotsFilterState();
+    expect(first).toEqual({ query: '', status: 'all' });
+    first.query = 'mutated';
+    expect(defaultBotsFilterState()).toEqual({ query: '', status: 'all' });
+  });
+});
+
+describe('loadBotsFilterState / saveBotsFilterState', () => {
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', createMemoryStorage());
+  });
+
+  afterEach(() => {
+    if (typeof window !== 'undefined' && window.localStorage) window.localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it('exposes the filter storage key', () => {
+    expect(BOTS_FILTER_STORAGE_KEY).toBe('agent-office.bots.filters.v1');
+  });
+
+  it('returns defaults when nothing is stored or the stored data is invalid', () => {
+    expect(loadBotsFilterState()).toEqual(defaultBotsFilterState());
+
+    window.localStorage.setItem(BOTS_FILTER_STORAGE_KEY, '{not json');
+    expect(loadBotsFilterState()).toEqual(defaultBotsFilterState());
+
+    for (const raw of ['"review"', '["review"]', 'null', '42', 'true']) {
+      window.localStorage.setItem(BOTS_FILTER_STORAGE_KEY, raw);
+      expect(loadBotsFilterState()).toEqual(defaultBotsFilterState());
+    }
+  });
+
+  it('round-trips a saved filter state through localStorage', () => {
+    const state: BotsFilterState = { query: 'review', status: 'enabled' };
+    saveBotsFilterState(state);
+    expect(window.localStorage.getItem(BOTS_FILTER_STORAGE_KEY)).toBe(JSON.stringify(state));
+    expect(loadBotsFilterState()).toEqual(state);
+  });
+
+  it('normalizes stored data when loading', () => {
+    window.localStorage.setItem(
+      BOTS_FILTER_STORAGE_KEY,
+      JSON.stringify({ query: ` ${'x'.repeat(250)} `, status: 'bogus' })
+    );
+    expect(loadBotsFilterState()).toEqual({
+      query: 'x'.repeat(BOTS_FILTER_QUERY_MAX),
+      status: 'all'
+    });
+  });
+
+  it('reads through an explicit storage and swallows getItem errors', () => {
+    const getItem = vi.fn((_key: string) => JSON.stringify({ query: 'ci', status: 'disabled' }));
+    expect(loadBotsFilterState({ getItem } as unknown as Storage)).toEqual({
+      query: 'ci',
+      status: 'disabled'
+    });
+    expect(getItem).toHaveBeenCalledWith(BOTS_FILTER_STORAGE_KEY);
+
+    expect(loadBotsFilterState({ getItem: () => null } as unknown as Storage)).toEqual(
+      defaultBotsFilterState()
+    );
+    expect(
+      loadBotsFilterState({
+        getItem: () => {
+          throw new Error('storage blocked');
+        }
+      } as unknown as Storage)
+    ).toEqual(defaultBotsFilterState());
+    expect(loadBotsFilterState(null as unknown as Storage)).toEqual(defaultBotsFilterState());
+  });
+
+  it('writes normalized JSON and swallows setItem errors', () => {
+    const setItem = vi.fn();
+    const storage = { setItem } as unknown as Storage;
+    saveBotsFilterState({ query: '  review  ', status: 'enabled' }, storage);
+    expect(setItem).toHaveBeenCalledWith(
+      BOTS_FILTER_STORAGE_KEY,
+      JSON.stringify({ query: 'review', status: 'enabled' })
+    );
+
+    setItem.mockClear();
+    saveBotsFilterState({ query: 'x'.repeat(250), status: 'bogus' as BotStatusFilter }, storage);
+    expect(setItem).toHaveBeenCalledWith(
+      BOTS_FILTER_STORAGE_KEY,
+      JSON.stringify({ query: 'x'.repeat(BOTS_FILTER_QUERY_MAX), status: 'all' })
+    );
+
+    expect(() =>
+      saveBotsFilterState({ query: 'review', status: 'enabled' }, {
+        setItem: () => {
+          throw new Error('quota exceeded');
+        }
+      } as unknown as Storage)
+    ).not.toThrow();
+    expect(() =>
+      saveBotsFilterState({ query: 'review', status: 'enabled' }, null as unknown as Storage)
+    ).not.toThrow();
   });
 });
 

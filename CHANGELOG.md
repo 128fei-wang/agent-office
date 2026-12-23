@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.7.0] - 2026-12-24
+
+### 顺手延续 4：工作树看板键盘导航（j/k）+ AI 同事筛选记忆（v2.7.0）
+
+- **工作树看板键盘导航**：`.ao-worktree-board` 根节点 `onKeyDown`（`boardRef`）：无修饰键、非输入目标时 `j`/`J`/`ArrowDown` 聚焦下一张卡的打开按钮（`worktree-card-open-<id>`）、`k`/`K`/`ArrowUp` 上一张、`Home`/`End` 首尾，不环绕，`preventDefault` + `scrollIntoView({block:'nearest'})`；焦点列表只取当前筛选/搜索/排序后的可见卡片。主线程补丁 `0c05943`：弹层打开时初始焦点在工作区下拉 `<select>`（`isEditableTarget(select)` 为 true）→ 焦点在 select 上时 `j`/`k` 仍进入卡片导航，方向键 / Home / End 留给 select 自身。
+- **AI 同事筛选记忆**：`botsUtils.ts` 新增 `BOTS_FILTER_STORAGE_KEY = 'agent-office.bots.filters.v1'`、`BotsFilterState { query, status }`、`defaultBotsFilterState` / `normalizeBotsFilterState` / `loadBotsFilterState` / `saveBotsFilterState`（query trim 截断 200，status 校验 all/enabled/disabled）；`BotsBoard` 打开时改为从存储恢复 `query` + `statusFilter`（其余 selectedId/runs 等仍每次重置），变更写回。
+- **测试**：worktrees 156 项（新增 8 条键盘导航用例）、bots 72 项通过；新增 `botsUtils` 存储读写用例与 `BotsBoard` 恢复/写回用例。
+- **开发作业**：T270-1（`disp-517fdf8300da` → `33079de`，2 文件 +325 -4；主线程补丁 `0c05943`）、T270-2（`disp-204cd7f9430e` → `ac1c4c9`，4 文件 +378 -3）2 个前端任务并行，由 Claude Code Worker 完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.7/`。
+- **验证（2.7.0）**：在提交 `e94a720` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1162 项 OK（463.333s）**；`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1583 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+
 ## [2.6.0] - 2026-12-24
 
 ### 顺手延续 3：Needs You 收件箱键盘导航（j/k）+ 导航命令「当前」提示 + 标签页标题反映待处理/运行中（v2.6.0）
