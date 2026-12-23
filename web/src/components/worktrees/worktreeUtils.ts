@@ -65,34 +65,60 @@ export const WORKTREE_STATUS_FILTERS: { id: WorktreeStatusFilter; label: string 
   { id: 'done', label: '已完成' }
 ];
 
+export type WorktreeSortMode = 'recent' | 'status' | 'title';
+
+export const WORKTREE_SORT_OPTIONS: { id: WorktreeSortMode; label: string }[] = [
+  { id: 'recent', label: '最近更新' },
+  { id: 'status', label: '状态优先' },
+  { id: 'title', label: '名称' }
+];
+
+export const WORKTREE_STATUS_PRIORITY: Record<WorktreeStatus, number> = {
+  review: 0,
+  blocked: 1,
+  failed: 2,
+  working: 3,
+  idle: 4,
+  done: 5
+};
+
 export const WORKTREE_FILTER_STORAGE_KEY = 'agent-office.worktrees.filters.v1';
 export const WORKTREE_FILTER_QUERY_MAX = 200;
 
 export interface WorktreeFilterState {
   status: WorktreeStatusFilter;
   query: string;
+  sort: WorktreeSortMode;
 }
 
 const WORKTREE_STATUS_FILTER_IDS: ReadonlySet<string> = new Set<string>(
   WORKTREE_STATUS_FILTERS.map((filter) => filter.id)
 );
 
+const WORKTREE_SORT_IDS: ReadonlySet<string> = new Set<string>(
+  WORKTREE_SORT_OPTIONS.map((option) => option.id)
+);
+
 export function defaultWorktreeFilterState(): WorktreeFilterState {
-  return { status: 'all', query: '' };
+  return { status: 'all', query: '', sort: 'recent' };
 }
 
 export function normalizeWorktreeFilterState(raw: unknown): WorktreeFilterState {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return defaultWorktreeFilterState();
   }
-  const record = raw as { status?: unknown; query?: unknown };
+  const record = raw as { status?: unknown; query?: unknown; sort?: unknown };
   const status =
     typeof record.status === 'string' && WORKTREE_STATUS_FILTER_IDS.has(record.status)
       ? (record.status as WorktreeStatusFilter)
       : 'all';
   const query =
     typeof record.query === 'string' ? record.query.trim().slice(0, WORKTREE_FILTER_QUERY_MAX) : '';
-  return { status, query };
+  const sort =
+    typeof record.sort === 'string' && WORKTREE_SORT_IDS.has(record.sort)
+      ? (record.sort as WorktreeSortMode)
+      : 'recent';
+  return { status, query, sort };
 }
 
 function resolveWorktreeFilterStorage(storage?: Storage): Storage | null {
@@ -124,7 +150,11 @@ export function saveWorktreeFilterState(state: WorktreeFilterState, storage?: St
     const normalized = normalizeWorktreeFilterState(state);
     target.setItem(
       WORKTREE_FILTER_STORAGE_KEY,
-      JSON.stringify({ status: normalized.status, query: normalized.query })
+      JSON.stringify({
+        status: normalized.status,
+        query: normalized.query,
+        sort: normalized.sort
+      })
     );
   } catch {
     // 存储不可用或写入受限时静默忽略
@@ -256,9 +286,45 @@ export function sortCards(cards: WorktreeCardData[]): WorktreeCardData[] {
   });
 }
 
+function worktreeRecencyTime(card: WorktreeCardData): number {
+  const raw = card.updatedAt || card.endedAt || card.createdAt || '';
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function isBlankTitle(title: unknown): boolean {
+  return typeof title !== 'string' || title.trim() === '';
+}
+
+export function sortWorktreeCards(
+  cards: readonly WorktreeCardData[],
+  sort: WorktreeSortMode
+): WorktreeCardData[] {
+  if (sort !== 'recent' && sort !== 'status' && sort !== 'title') {
+    return [...cards];
+  }
+  return [...cards].sort((left, right) => {
+    if (sort === 'status') {
+      const leftPriority = WORKTREE_STATUS_PRIORITY[left.status] ?? 6;
+      const rightPriority = WORKTREE_STATUS_PRIORITY[right.status] ?? 6;
+      if (leftPriority !== rightPriority) return leftPriority - rightPriority;
+      return worktreeRecencyTime(right) - worktreeRecencyTime(left);
+    }
+    if (sort === 'title') {
+      const leftBlank = isBlankTitle(left.title);
+      const rightBlank = isBlankTitle(right.title);
+      if (leftBlank !== rightBlank) return leftBlank ? 1 : -1;
+      if (leftBlank && rightBlank) return 0;
+      return left.title.localeCompare(right.title, 'zh-Hans-CN', { numeric: true });
+    }
+    return worktreeRecencyTime(right) - worktreeRecencyTime(left);
+  });
+}
+
 export function groupCardsByWorkspace(
   cards: WorktreeCardData[],
-  workspaces: WorktreeWorkspaceOption[] = []
+  workspaces: WorktreeWorkspaceOption[] = [],
+  options: { preserveOrder?: boolean } = {}
 ): WorktreeWorkspaceGroup[] {
   const buckets = new Map<string, WorktreeCardData[]>();
   for (const card of cards) {
@@ -271,6 +337,9 @@ export function groupCardsByWorkspace(
     }
   }
 
+  const orderGroup = (bucket: WorktreeCardData[]): WorktreeCardData[] =>
+    options.preserveOrder ? [...bucket] : sortCards(bucket);
+
   const groups: WorktreeWorkspaceGroup[] = [];
   for (const workspace of workspaces) {
     const bucket = buckets.get(workspace.id);
@@ -278,7 +347,7 @@ export function groupCardsByWorkspace(
     groups.push({
       workspaceId: workspace.id,
       workspaceName: workspace.name || bucket[0]?.workspaceName || workspace.id,
-      cards: sortCards(bucket)
+      cards: orderGroup(bucket)
     });
     buckets.delete(workspace.id);
   }
@@ -288,7 +357,7 @@ export function groupCardsByWorkspace(
     groups.push({
       workspaceId,
       workspaceName: bucket[0]?.workspaceName || workspaceId,
-      cards: sortCards(bucket)
+      cards: orderGroup(bucket)
     });
   }
   return groups;

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   WORKTREE_FILTER_QUERY_MAX,
   WORKTREE_FILTER_STORAGE_KEY,
+  WORKTREE_SORT_OPTIONS,
   WORKTREE_STATUS_FILTERS,
+  WORKTREE_STATUS_PRIORITY,
   countWorktreeStatuses,
   defaultWorktreeFilterState,
   filterWorktreeCards,
@@ -15,9 +17,11 @@ import {
   prSummary,
   saveWorktreeFilterState,
   sortCards,
+  sortWorktreeCards,
   statusLabel,
   statusReasonLabel,
   type WorktreeCardData,
+  type WorktreeSortMode,
   type WorktreeStatus,
   type WorktreeStatusFilter
 } from './worktreeUtils';
@@ -234,6 +238,139 @@ describe('worktreeUtils sortCards', () => {
     ]);
     expect(cards.map((card) => card.id)).toEqual(snapshot);
     expect(sorted).not.toBe(cards);
+  });
+});
+
+describe('worktreeUtils sortWorktreeCards', () => {
+  it('导出排序选项与状态优先级契约', () => {
+    expect(WORKTREE_SORT_OPTIONS).toEqual([
+      { id: 'recent', label: '最近更新' },
+      { id: 'status', label: '状态优先' },
+      { id: 'title', label: '名称' }
+    ]);
+    expect(WORKTREE_STATUS_PRIORITY).toEqual({
+      review: 0,
+      blocked: 1,
+      failed: 2,
+      working: 3,
+      idle: 4,
+      done: 5
+    });
+  });
+
+  it('recent：updatedAt 缺失回退 endedAt/createdAt，无效日期为 0，同值稳定', () => {
+    const cards: WorktreeCardData[] = [
+      makeCard({ id: 'tie-a', updatedAt: '2026-12-20T01:00:00Z' }),
+      makeCard({
+        id: 'ended-fallback',
+        createdAt: '2026-12-19T01:00:00Z',
+        endedAt: '2026-12-20T04:00:00Z'
+      }),
+      makeCard({ id: 'created-fallback', createdAt: '2026-12-20T02:00:00Z' }),
+      makeCard({ id: 'latest', updatedAt: '2026-12-20T06:00:00Z' }),
+      makeCard({
+        id: 'invalid-updated',
+        updatedAt: 'not-a-date',
+        endedAt: '2026-12-20T05:00:00Z'
+      }),
+      makeCard({ id: 'no-time' }),
+      makeCard({ id: 'tie-b', updatedAt: '2026-12-20T01:00:00Z' })
+    ];
+    const snapshot = cards.map((card) => card.id);
+    const sorted = sortWorktreeCards(cards, 'recent');
+    expect(sorted.map((card) => card.id)).toEqual([
+      'latest',
+      'ended-fallback',
+      'created-fallback',
+      'tie-a',
+      'tie-b',
+      'invalid-updated',
+      'no-time'
+    ]);
+    expect(cards.map((card) => card.id)).toEqual(snapshot);
+    expect(sorted).not.toBe(cards);
+  });
+
+  it('status：按 review/blocked/failed/working/idle/done 升序，同档按最近更新', () => {
+    const cards: WorktreeCardData[] = [
+      makeCard({ id: 'done', status: 'done', updatedAt: '2026-12-20T09:00:00Z' }),
+      makeCard({ id: 'idle-old', status: 'idle', updatedAt: '2026-12-20T01:00:00Z' }),
+      makeCard({ id: 'working', status: 'working', updatedAt: '2026-12-20T08:00:00Z' }),
+      makeCard({ id: 'failed', status: 'failed', updatedAt: '2026-12-20T07:00:00Z' }),
+      makeCard({ id: 'blocked', status: 'blocked', updatedAt: '2026-12-20T06:00:00Z' }),
+      makeCard({ id: 'review-old', status: 'review', updatedAt: '2026-12-20T02:00:00Z' }),
+      makeCard({ id: 'review-new', status: 'review', updatedAt: '2026-12-20T05:00:00Z' }),
+      makeCard({ id: 'idle-new', status: 'idle', updatedAt: '2026-12-20T04:00:00Z' })
+    ];
+    const snapshot = cards.map((card) => card.id);
+    const sorted = sortWorktreeCards(cards, 'status');
+    expect(sorted.map((card) => card.id)).toEqual([
+      'review-new',
+      'review-old',
+      'blocked',
+      'failed',
+      'working',
+      'idle-new',
+      'idle-old',
+      'done'
+    ]);
+    expect(cards.map((card) => card.id)).toEqual(snapshot);
+  });
+
+  it('status：同档同时间保持原顺序', () => {
+    const cards: WorktreeCardData[] = [
+      makeCard({ id: 'r1', status: 'review', updatedAt: '2026-12-20T02:00:00Z' }),
+      makeCard({ id: 'r2', status: 'review', updatedAt: '2026-12-20T02:00:00Z' }),
+      makeCard({ id: 'r3', status: 'review' })
+    ];
+    expect(sortWorktreeCards(cards, 'status').map((card) => card.id)).toEqual(['r1', 'r2', 'r3']);
+  });
+
+  it('title：中文/数字按 zh-Hans-CN numeric 排序，空标题排最后且稳定', () => {
+    const cards: WorktreeCardData[] = [
+      makeCard({ id: 'empty', title: '' }),
+      makeCard({ id: 'task-10', title: '任务 10' }),
+      makeCard({ id: 'apple', title: 'Apple' }),
+      makeCard({ id: 'blank', title: '   ' }),
+      makeCard({ id: 'task-2', title: '任务 2' }),
+      makeCard({ id: 'zh-a', title: '啊任务' }),
+      makeCard({ id: 'zh-b', title: '波任务' }),
+      makeCard({ id: 'task-1', title: '任务 1' }),
+      makeCard({ id: 'dup-1', title: '任务 1' })
+    ];
+    const snapshot = cards.map((card) => card.id);
+    const ids = sortWorktreeCards(cards, 'title').map((card) => card.id);
+    expect(ids.indexOf('task-1')).toBeLessThan(ids.indexOf('task-2'));
+    expect(ids.indexOf('task-2')).toBeLessThan(ids.indexOf('task-10'));
+    expect(ids.indexOf('zh-a')).toBeLessThan(ids.indexOf('zh-b'));
+    expect(ids.indexOf('zh-b')).toBeLessThan(ids.indexOf('task-1'));
+    expect(ids.indexOf('apple')).toBeLessThan(ids.indexOf('empty'));
+    expect(ids.slice(-2)).toEqual(['empty', 'blank']);
+    expect(ids.indexOf('dup-1')).toBe(ids.indexOf('task-1') + 1);
+    expect(cards.map((card) => card.id)).toEqual(snapshot);
+  });
+
+  it('未知 mode 返回浅拷贝原顺序，不修改入参', () => {
+    const cards: WorktreeCardData[] = [
+      makeCard({ id: 'b', title: 'B', status: 'done' }),
+      makeCard({ id: 'a', title: 'A', status: 'review' })
+    ];
+    const sorted = sortWorktreeCards(cards, 'unknown' as WorktreeSortMode);
+    expect(sorted).not.toBe(cards);
+    expect(sorted.map((card) => card.id)).toEqual(['b', 'a']);
+    expect(sorted[0]).toBe(cards[0]);
+  });
+
+  it('三种模式均不修改入参', () => {
+    for (const mode of ['recent', 'status', 'title'] as WorktreeSortMode[]) {
+      const cards: WorktreeCardData[] = [
+        makeCard({ id: 'x', title: '乙', status: 'done', updatedAt: '2026-12-20T01:00:00Z' }),
+        makeCard({ id: 'y', title: '甲', status: 'review', updatedAt: '2026-12-20T03:00:00Z' })
+      ];
+      const snapshot = cards.map((card) => ({ ...card }));
+      sortWorktreeCards(cards, mode);
+      expect(cards).toEqual(snapshot);
+    }
   });
 });
 
@@ -464,53 +601,84 @@ describe('worktreeUtils filter persistence', () => {
     };
   }
 
-  it('defaultWorktreeFilterState 返回全部 + 空搜索', () => {
-    expect(defaultWorktreeFilterState()).toEqual({ status: 'all', query: '' });
+  it('defaultWorktreeFilterState 返回全部 + 空搜索 + 最近更新', () => {
+    expect(defaultWorktreeFilterState()).toEqual({ status: 'all', query: '', sort: 'recent' });
     expect(defaultWorktreeFilterState()).not.toBe(defaultWorktreeFilterState());
   });
 
-  it('normalizeWorktreeFilterState 解析合法状态与查询', () => {
+  it('normalizeWorktreeFilterState 解析合法状态、查询与排序', () => {
     expect(normalizeWorktreeFilterState({ status: 'review', query: 'feat' })).toEqual({
       status: 'review',
-      query: 'feat'
+      query: 'feat',
+      sort: 'recent'
     });
-    expect(normalizeWorktreeFilterState({ status: 'done', query: '  hello  ' })).toEqual({
+    expect(
+      normalizeWorktreeFilterState({ status: 'done', query: '  hello  ', sort: 'title' })
+    ).toEqual({
       status: 'done',
-      query: 'hello'
+      query: 'hello',
+      sort: 'title'
+    });
+    expect(normalizeWorktreeFilterState({ status: 'working', query: '', sort: 'status' })).toEqual({
+      status: 'working',
+      query: '',
+      sort: 'status'
     });
     for (const filter of WORKTREE_STATUS_FILTERS) {
       expect(normalizeWorktreeFilterState({ status: filter.id, query: '' }).status).toBe(filter.id);
     }
   });
 
+  it('normalizeWorktreeFilterState 旧存储缺 sort 或非法 sort 回退 recent', () => {
+    expect(normalizeWorktreeFilterState({ status: 'review', query: 'x' })).toEqual({
+      status: 'review',
+      query: 'x',
+      sort: 'recent'
+    });
+    for (const bad of ['bogus', '', 'RECENT', 42, null, undefined, {}]) {
+      expect(normalizeWorktreeFilterState({ status: 'failed', query: 'q', sort: bad })).toEqual({
+        status: 'failed',
+        query: 'q',
+        sort: 'recent'
+      });
+    }
+  });
+
   it('normalizeWorktreeFilterState 非法 status 回退 all，非字符串 query 回退空串', () => {
     expect(normalizeWorktreeFilterState({ status: 'pending', query: 'x' })).toEqual({
       status: 'all',
-      query: 'x'
+      query: 'x',
+      sort: 'recent'
     });
     expect(normalizeWorktreeFilterState({ status: 123, query: 'x' })).toEqual({
       status: 'all',
-      query: 'x'
+      query: 'x',
+      sort: 'recent'
     });
     expect(normalizeWorktreeFilterState({ status: null, query: 'x' })).toEqual({
       status: 'all',
-      query: 'x'
+      query: 'x',
+      sort: 'recent'
     });
     expect(normalizeWorktreeFilterState({ status: 'review', query: 42 })).toEqual({
       status: 'review',
-      query: ''
+      query: '',
+      sort: 'recent'
     });
     expect(normalizeWorktreeFilterState({ status: 'review', query: null })).toEqual({
       status: 'review',
-      query: ''
+      query: '',
+      sort: 'recent'
     });
     expect(normalizeWorktreeFilterState({ status: 'review' })).toEqual({
       status: 'review',
-      query: ''
+      query: '',
+      sort: 'recent'
     });
     expect(normalizeWorktreeFilterState({ query: 'only-query' })).toEqual({
       status: 'all',
-      query: 'only-query'
+      query: 'only-query',
+      sort: 'recent'
     });
   });
 
@@ -529,7 +697,11 @@ describe('worktreeUtils filter persistence', () => {
 
   it('normalizeWorktreeFilterState 非对象一律回退默认', () => {
     for (const raw of [null, undefined, [], ['review'], 'review', 42, true]) {
-      expect(normalizeWorktreeFilterState(raw)).toEqual({ status: 'all', query: '' });
+      expect(normalizeWorktreeFilterState(raw)).toEqual({
+        status: 'all',
+        query: '',
+        sort: 'recent'
+      });
     }
   });
 
@@ -537,34 +709,59 @@ describe('worktreeUtils filter persistence', () => {
     const empty = memoryStorage();
     expect(loadWorktreeFilterState(empty as unknown as Storage)).toEqual({
       status: 'all',
-      query: ''
+      query: '',
+      sort: 'recent'
     });
     const broken = memoryStorage({ [WORKTREE_FILTER_STORAGE_KEY]: '{not json' });
     expect(loadWorktreeFilterState(broken as unknown as Storage)).toEqual({
       status: 'all',
-      query: ''
+      query: '',
+      sort: 'recent'
     });
     const nullJson = memoryStorage({ [WORKTREE_FILTER_STORAGE_KEY]: 'null' });
     expect(loadWorktreeFilterState(nullJson as unknown as Storage)).toEqual({
       status: 'all',
-      query: ''
+      query: '',
+      sort: 'recent'
     });
   });
 
-  it('loadWorktreeFilterState 合法回读并归一化', () => {
+  it('loadWorktreeFilterState 合法回读并归一化，兼容旧存储', () => {
     const stored = memoryStorage({
       [WORKTREE_FILTER_STORAGE_KEY]: JSON.stringify({ status: 'review', query: ' feat ' })
     });
     expect(loadWorktreeFilterState(stored as unknown as Storage)).toEqual({
       status: 'review',
-      query: 'feat'
+      query: 'feat',
+      sort: 'recent'
+    });
+    const withSort = memoryStorage({
+      [WORKTREE_FILTER_STORAGE_KEY]: JSON.stringify({
+        status: 'review',
+        query: 'feat',
+        sort: 'title'
+      })
+    });
+    expect(loadWorktreeFilterState(withSort as unknown as Storage)).toEqual({
+      status: 'review',
+      query: 'feat',
+      sort: 'title'
     });
     const invalidStatus = memoryStorage({
-      [WORKTREE_FILTER_STORAGE_KEY]: JSON.stringify({ status: 'bogus', query: 'x' })
+      [WORKTREE_FILTER_STORAGE_KEY]: JSON.stringify({ status: 'bogus', query: 'x', sort: 'status' })
     });
     expect(loadWorktreeFilterState(invalidStatus as unknown as Storage)).toEqual({
       status: 'all',
-      query: 'x'
+      query: 'x',
+      sort: 'status'
+    });
+    const invalidSort = memoryStorage({
+      [WORKTREE_FILTER_STORAGE_KEY]: JSON.stringify({ status: 'review', query: 'x', sort: 'weird' })
+    });
+    expect(loadWorktreeFilterState(invalidSort as unknown as Storage)).toEqual({
+      status: 'review',
+      query: 'x',
+      sort: 'recent'
     });
   });
 
@@ -577,24 +774,33 @@ describe('worktreeUtils filter persistence', () => {
     };
     expect(loadWorktreeFilterState(throwing as unknown as Storage)).toEqual({
       status: 'all',
-      query: ''
+      query: '',
+      sort: 'recent'
     });
   });
 
-  it('saveWorktreeFilterState 写入归一化后的 JSON', () => {
+  it('saveWorktreeFilterState 写入归一化后的 JSON（含 sort）', () => {
     const storage = memoryStorage();
-    saveWorktreeFilterState({ status: 'failed', query: '  abc  ' }, storage as unknown as Storage);
+    saveWorktreeFilterState(
+      { status: 'failed', query: '  abc  ', sort: 'status' },
+      storage as unknown as Storage
+    );
     const raw = storage.getItem(WORKTREE_FILTER_STORAGE_KEY);
-    expect(raw).toBe(JSON.stringify({ status: 'failed', query: 'abc' }));
+    expect(raw).toBe(JSON.stringify({ status: 'failed', query: 'abc', sort: 'status' }));
 
     saveWorktreeFilterState(
-      { status: 'bogus' as WorktreeStatusFilter, query: 'x'.repeat(WORKTREE_FILTER_QUERY_MAX + 5) },
+      {
+        status: 'bogus' as WorktreeStatusFilter,
+        query: 'x'.repeat(WORKTREE_FILTER_QUERY_MAX + 5),
+        sort: 'bogus' as WorktreeSortMode
+      },
       storage as unknown as Storage
     );
     const parsed = JSON.parse(storage.getItem(WORKTREE_FILTER_STORAGE_KEY) as string);
     expect(parsed).toEqual({
       status: 'all',
-      query: 'x'.repeat(WORKTREE_FILTER_QUERY_MAX)
+      query: 'x'.repeat(WORKTREE_FILTER_QUERY_MAX),
+      sort: 'recent'
     });
   });
 
@@ -606,7 +812,10 @@ describe('worktreeUtils filter persistence', () => {
       }
     };
     expect(() =>
-      saveWorktreeFilterState({ status: 'done', query: 'q' }, throwing as unknown as Storage)
+      saveWorktreeFilterState(
+        { status: 'done', query: 'q', sort: 'title' },
+        throwing as unknown as Storage
+      )
     ).not.toThrow();
   });
 });
