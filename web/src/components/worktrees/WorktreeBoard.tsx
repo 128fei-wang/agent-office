@@ -2,8 +2,12 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEv
 import { Modal } from '../modal/Modal';
 import { WorktreeCard } from './WorktreeCard';
 import {
+  WORKTREE_STATUS_FILTERS,
+  countWorktreeStatuses,
+  filterWorktreeCards,
   groupCardsByWorkspace,
   type WorktreeCardData,
+  type WorktreeStatusFilter,
   type WorktreeWorkspaceOption
 } from './worktreeUtils';
 import './worktrees.css';
@@ -60,6 +64,8 @@ export function WorktreeBoard({
   const titleId = `${baseId}-title`;
 
   const [workspaceFilter, setWorkspaceFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<WorktreeStatusFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [cards, setCards] = useState<WorktreeCardData[]>([]);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -193,11 +199,26 @@ export function WorktreeBoard({
     void runLoad(filterRef.current, true);
   }, [runLoad]);
 
-  const groups = useMemo(() => groupCardsByWorkspace(cards, workspaces), [cards, workspaces]);
-  const reviewCount = useMemo(
-    () => cards.filter((card) => card.status === 'review').length,
-    [cards]
+  const handleSearchChange = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    setSearchQuery(event.target.value);
+  }, []);
+
+  const clearFilters = useCallback(() => {
+    setStatusFilter('all');
+    setSearchQuery('');
+  }, []);
+
+  const statusCounts = useMemo(() => countWorktreeStatuses(cards), [cards]);
+  const visibleCards = useMemo(
+    () => filterWorktreeCards(cards, { status: statusFilter, query: searchQuery }),
+    [cards, statusFilter, searchQuery]
   );
+  const hasActiveFilters = statusFilter !== 'all' || searchQuery.trim() !== '';
+  const groups = useMemo(
+    () => groupCardsByWorkspace(visibleCards, workspaces),
+    [visibleCards, workspaces]
+  );
+  const reviewCount = statusCounts.review;
   const summary = `${cards.length} 个工作树${reviewCount > 0 ? ` · ${reviewCount} 个待验收` : ''}`;
   const showInitialLoading = !loaded && !error;
   const showEmpty = !showInitialLoading && !error && cards.length === 0;
@@ -273,6 +294,50 @@ export function WorktreeBoard({
         </header>
 
         <div className="ao-worktree-body">
+          <div className="ao-worktree-filter-bar" data-testid="worktree-filter-bar">
+            <div className="ao-worktree-status-chips" data-testid="worktree-status-chips">
+              {WORKTREE_STATUS_FILTERS.map((filter) => {
+                const active = statusFilter === filter.id;
+                return (
+                  <button
+                    key={filter.id}
+                    type="button"
+                    aria-pressed={active}
+                    data-testid={`worktree-status-chip-${filter.id}`}
+                    className={active ? 'ao-worktree-chip is-active' : 'ao-worktree-chip'}
+                    onClick={() => setStatusFilter(filter.id)}
+                  >
+                    {filter.label} {statusCounts[filter.id]}
+                  </button>
+                );
+              })}
+            </div>
+            <input
+              type="search"
+              className="ao-worktree-search"
+              data-testid="worktree-search"
+              aria-label="搜索工作树"
+              placeholder="搜索标题、分支或 Agent"
+              value={searchQuery}
+              onChange={handleSearchChange}
+            />
+            {hasActiveFilters ? (
+              <button
+                type="button"
+                className="ao-worktree-button is-quiet"
+                data-testid="worktree-clear-filters"
+                onClick={clearFilters}
+              >
+                清除筛选
+              </button>
+            ) : null}
+            {hasActiveFilters && cards.length > visibleCards.length ? (
+              <span className="ao-worktree-filter-count" data-testid="worktree-filter-count">
+                显示 {visibleCards.length} / {cards.length} 个
+              </span>
+            ) : null}
+          </div>
+
           {error ? (
             <div className="ao-worktree-error" role="alert" data-testid="worktree-error">
               <span className="ao-worktree-error__text">{error}</span>
@@ -299,33 +364,51 @@ export function WorktreeBoard({
               <p>正在加载工作树…</p>
             </div>
           ) : cards.length > 0 ? (
-            <div className="ao-worktree-groups">
-              {groups.map((group) => (
-                <section
-                  key={group.workspaceId}
-                  className="ao-worktree-group"
-                  data-testid={`worktree-group-${group.workspaceId}`}
+            visibleCards.length > 0 ? (
+              <div className="ao-worktree-groups">
+                {groups.map((group) => (
+                  <section
+                    key={group.workspaceId}
+                    className="ao-worktree-group"
+                    data-testid={`worktree-group-${group.workspaceId}`}
+                  >
+                    <div className="ao-worktree-group-head">
+                      <h3 className="ao-worktree-group-title">
+                        {group.workspaceName || group.workspaceId || '未命名工作区'}
+                      </h3>
+                      <span className="ao-worktree-group-count">{group.cards.length} 个</span>
+                    </div>
+                    <div className="ao-worktree-grid">
+                      {group.cards.map((card) => (
+                        <WorktreeCard
+                          key={card.id}
+                          card={card}
+                          onOpen={onOpenCard}
+                          onOpenDiff={onOpenDiff}
+                          onOpenDelivery={onOpenDelivery}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            ) : (
+              <div className="ao-worktree-empty" data-testid="worktree-filter-empty">
+                <span className="ao-worktree-empty__glyph" aria-hidden="true">
+                  ⌕
+                </span>
+                <strong>没有符合筛选条件的工作树</strong>
+                <p>试试更换关键词，或切换到其他状态筛选。</p>
+                <button
+                  type="button"
+                  className="ao-worktree-button"
+                  data-testid="worktree-filter-empty-clear"
+                  onClick={clearFilters}
                 >
-                  <div className="ao-worktree-group-head">
-                    <h3 className="ao-worktree-group-title">
-                      {group.workspaceName || group.workspaceId || '未命名工作区'}
-                    </h3>
-                    <span className="ao-worktree-group-count">{group.cards.length} 个</span>
-                  </div>
-                  <div className="ao-worktree-grid">
-                    {group.cards.map((card) => (
-                      <WorktreeCard
-                        key={card.id}
-                        card={card}
-                        onOpen={onOpenCard}
-                        onOpenDiff={onOpenDiff}
-                        onOpenDelivery={onOpenDelivery}
-                      />
-                    ))}
-                  </div>
-                </section>
-              ))}
-            </div>
+                  清除筛选
+                </button>
+              </div>
+            )
           ) : showEmpty ? (
             <div className="ao-worktree-empty" data-testid="worktree-empty">
               <span className="ao-worktree-empty__glyph" aria-hidden="true">

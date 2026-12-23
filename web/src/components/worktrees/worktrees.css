@@ -177,6 +177,96 @@
   overscroll-behavior: contain;
 }
 
+.ao-worktree-filter-bar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ao-space-2);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ao-worktree-status-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ao-space-1);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ao-worktree-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ao-space-1);
+  min-width: 0;
+  min-height: 30px;
+  max-width: 100%;
+  padding: 0 var(--ao-space-3);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-pill);
+  background: var(--ao-surface);
+  color: var(--ao-text-2);
+  font-family: var(--ao-font-sans);
+  font-size: var(--ao-text-sm);
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.ao-worktree-chip:hover {
+  background: var(--ao-hover);
+  color: var(--ao-text);
+}
+
+.ao-worktree-chip:focus-visible {
+  outline: none;
+  box-shadow: var(--ao-focus-ring);
+}
+
+.ao-worktree-chip.is-active {
+  border-color: var(--ao-accent-border);
+  background: var(--ao-accent-soft);
+  color: var(--ao-accent);
+}
+
+.ao-worktree-search {
+  flex: 1 1 200px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 34px;
+  padding: 0 var(--ao-space-3);
+  border: 1px solid var(--ao-border);
+  border-radius: var(--ao-radius-sm);
+  background: var(--ao-surface);
+  color: var(--ao-text);
+  font-family: var(--ao-font-sans);
+  font-size: var(--ao-text-sm);
+  line-height: 1.25;
+}
+
+.ao-worktree-search:focus-visible {
+  outline: none;
+  border-color: var(--ao-accent-border);
+  box-shadow: var(--ao-focus-ring);
+}
+
+.ao-worktree-filter-count {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ao-muted);
+  font-size: var(--ao-text-xs);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .ao-worktree-error {
   display: flex;
   flex-wrap: wrap;
@@ -561,6 +651,20 @@ a.ao-worktree-card-pr:hover {
   }
 
   .ao-worktree-button {
+    min-height: 40px;
+  }
+
+  .ao-worktree-status-chips {
+    flex-basis: 100%;
+  }
+
+  .ao-worktree-chip {
+    min-height: 36px;
+  }
+
+  .ao-worktree-search {
+    flex: 1 1 100%;
+    width: 100%;
     min-height: 40px;
   }
 

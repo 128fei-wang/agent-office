@@ -55,6 +55,16 @@ export interface WorktreeWorkspaceGroup {
   cards: WorktreeCardData[];
 }
 
+export type WorktreeStatusFilter = 'all' | 'review' | 'working' | 'failed' | 'done';
+
+export const WORKTREE_STATUS_FILTERS: { id: WorktreeStatusFilter; label: string }[] = [
+  { id: 'all', label: '全部' },
+  { id: 'review', label: '待验收' },
+  { id: 'working', label: '进行中' },
+  { id: 'failed', label: '失败' },
+  { id: 'done', label: '已完成' }
+];
+
 const STATUS_VALUES: ReadonlySet<string> = new Set<WorktreeStatus>([
   'working',
   'blocked',
@@ -216,6 +226,58 @@ export function groupCardsByWorkspace(
     });
   }
   return groups;
+}
+
+export function matchesWorktreeStatus(
+  card: WorktreeCardData,
+  filter: WorktreeStatusFilter
+): boolean {
+  switch (filter) {
+    case 'all':
+      return true;
+    case 'review':
+      return card.status === 'review';
+    case 'working':
+      return card.status === 'working' || card.status === 'blocked' || card.status === 'idle';
+    case 'failed':
+      return card.status === 'failed';
+    case 'done':
+      return card.status === 'done';
+    default:
+      return false;
+  }
+}
+
+export function countWorktreeStatuses(
+  cards: WorktreeCardData[]
+): Record<WorktreeStatusFilter, number> {
+  const counts: Record<WorktreeStatusFilter, number> = {
+    all: cards.length,
+    review: 0,
+    working: 0,
+    failed: 0,
+    done: 0
+  };
+  for (const card of cards) {
+    if (matchesWorktreeStatus(card, 'review')) counts.review += 1;
+    if (matchesWorktreeStatus(card, 'working')) counts.working += 1;
+    if (matchesWorktreeStatus(card, 'failed')) counts.failed += 1;
+    if (matchesWorktreeStatus(card, 'done')) counts.done += 1;
+  }
+  return counts;
+}
+
+export function filterWorktreeCards(
+  cards: WorktreeCardData[],
+  opts: { status: WorktreeStatusFilter; query: string }
+): WorktreeCardData[] {
+  const query = opts.query.trim().toLowerCase();
+  return cards.filter((card) => {
+    if (!matchesWorktreeStatus(card, opts.status)) return false;
+    if (!query) return true;
+    const fields = [card.title, card.branch, card.agentName, card.agentKind];
+    return fields.some((value) => typeof value === 'string' && value.toLowerCase().includes(query));
+  });
 }
 
 export function formatWorktreeTime(iso?: string, now: number = Date.now()): string {
