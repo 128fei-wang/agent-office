@@ -12,9 +12,11 @@ export type NeedsYouKind =
   | 'dispatch_failed'
   | 'dispatch_waiting'
   | 'workflow_ask'
-  | 'external_result';
+  | 'external_result'
+  | 'rework_exhausted';
 
-export type NeedsYouSource = 'main_session' | 'orchestration' | 'workflows' | 'external_agents';
+export type NeedsYouSource =
+  'main_session' | 'orchestration' | 'workflows' | 'external_agents' | 'rework';
 
 export interface NeedsYouAction {
   id: string;
@@ -60,14 +62,16 @@ export const NEEDS_YOU_KINDS: readonly NeedsYouKind[] = [
   'dispatch_waiting',
   'dispatch_failed',
   'workflow_ask',
-  'external_result'
+  'external_result',
+  'rework_exhausted'
 ];
 
 const NEEDS_YOU_SOURCES: readonly NeedsYouSource[] = [
   'main_session',
   'orchestration',
   'workflows',
-  'external_agents'
+  'external_agents',
+  'rework'
 ];
 
 const KIND_GROUPS: readonly NeedsYouKind[] = [
@@ -76,7 +80,8 @@ const KIND_GROUPS: readonly NeedsYouKind[] = [
   'dispatch_waiting',
   'dispatch_failed',
   'workflow_ask',
-  'external_result'
+  'external_result',
+  'rework_exhausted'
 ];
 
 const KIND_LABELS: Record<NeedsYouKind, string> = {
@@ -85,11 +90,13 @@ const KIND_LABELS: Record<NeedsYouKind, string> = {
   dispatch_waiting: 'Worker 等待',
   dispatch_failed: 'Worker 失败',
   workflow_ask: '工作流提问',
-  external_result: '外部结果'
+  external_result: '外部结果',
+  rework_exhausted: '返工升级'
 };
 
 const GROUP_LABELS: Partial<Record<NeedsYouKind, string>> = {
-  external_result: '外部 Agent 结果'
+  external_result: '外部 Agent 结果',
+  rework_exhausted: '返工升级'
 };
 
 const KIND_BADGES: Record<NeedsYouKind, string> = {
@@ -98,7 +105,8 @@ const KIND_BADGES: Record<NeedsYouKind, string> = {
   dispatch_waiting: '等待',
   dispatch_failed: '失败',
   workflow_ask: '工作流',
-  external_result: '外部'
+  external_result: '外部',
+  rework_exhausted: '返工'
 };
 
 const KIND_TONES: Record<NeedsYouKind, NeedsYouTone> = {
@@ -107,7 +115,8 @@ const KIND_TONES: Record<NeedsYouKind, NeedsYouTone> = {
   dispatch_waiting: 'neutral',
   dispatch_failed: 'danger',
   workflow_ask: 'success',
-  external_result: 'accent'
+  external_result: 'accent',
+  rework_exhausted: 'danger'
 };
 
 const SOURCE_DEFAULTS: Record<NeedsYouKind, NeedsYouSource> = {
@@ -116,7 +125,8 @@ const SOURCE_DEFAULTS: Record<NeedsYouKind, NeedsYouSource> = {
   dispatch_waiting: 'orchestration',
   dispatch_failed: 'orchestration',
   workflow_ask: 'workflows',
-  external_result: 'external_agents'
+  external_result: 'external_agents',
+  rework_exhausted: 'rework'
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -337,7 +347,7 @@ export function deepLinkLabel(item: NeedsYouItem): string {
     case 'main':
       return '打开主会话';
     case 'worktrees':
-      return '查看 Worker';
+      return item?.deepLink?.open === 'delivery' ? '查看交付卡' : '查看 Worker';
     case 'workflows':
       return '去工作流';
     case 'external':

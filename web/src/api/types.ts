@@ -340,6 +340,9 @@ export interface ProviderInfo {
   name?: string;
   models?: string[];
   model?: string;
+  configured?: boolean;
+  detected?: boolean;
+  keyOptional?: boolean;
   [key: string]: unknown;
 }
 
@@ -2492,9 +2495,11 @@ export type NeedsYouKind =
   | 'dispatch_failed'
   | 'dispatch_waiting'
   | 'workflow_ask'
-  | 'external_result';
+  | 'external_result'
+  | 'rework_exhausted';
 
-export type NeedsYouSource = 'main_session' | 'orchestration' | 'workflows' | 'external_agents';
+export type NeedsYouSource =
+  'main_session' | 'orchestration' | 'workflows' | 'external_agents' | 'rework';
 
 export interface NeedsYouAction {
   id: string;
@@ -2604,6 +2609,50 @@ export interface DeliveryPrWatch {
   lastError: string;
 }
 
+export interface DeliveryFinding {
+  severity: string;
+  file: string;
+  line: number;
+  body: string;
+}
+
+export interface DeliveryVerdict {
+  id: string;
+  verdict: string;
+  summary: string;
+  findings: DeliveryFinding[];
+  provider: string;
+  model: string;
+  tokensIn: number;
+  tokensOut: number;
+  createdAt: string;
+}
+
+export interface DeliveryReworkHistoryEntry {
+  fingerprint?: string;
+  at?: string;
+  reason?: string;
+  verdictId?: string;
+  fromCodeRunId?: string;
+  newCodeRunId?: string;
+  tokensIn?: number;
+  tokensOut?: number;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface DeliveryRework {
+  attempts: number;
+  max: number;
+  history: DeliveryReworkHistoryEntry[];
+  budgetTokens?: number;
+  spentTokens?: number;
+  escalated?: boolean;
+  escalatedAt?: string;
+  maxAttempts?: number;
+  verdicts?: DeliveryVerdict[];
+}
+
 export interface DeliveryData {
   target: {
     codeRunId: string;
@@ -2638,12 +2687,8 @@ export interface DeliveryData {
   annotations: {
     count: number;
   };
-  verdicts: unknown[];
-  rework: {
-    attempts: number;
-    max: number;
-    history: unknown[];
-  };
+  verdicts: DeliveryVerdict[];
+  rework: DeliveryRework;
   evidence: {
     id: string;
     label: string;
@@ -2659,6 +2704,32 @@ export interface DeliveryData {
 export interface WorkbenchDeliveryResponse {
   ok?: boolean;
   delivery?: DeliveryData | null;
+}
+
+export interface ReviewDeliveryRequest {
+  codeRunId: string;
+  providerId?: string;
+  model?: string;
+}
+
+export interface ReviewDeliveryResponse {
+  ok?: boolean;
+  verdict?: DeliveryVerdict;
+  rework?: DeliveryRework;
+}
+
+export interface ReworkDeliveryRequest {
+  codeRunId: string;
+  feedback?: string;
+  verdictId?: string;
+  source?: string;
+}
+
+export interface ReworkDeliveryResponse {
+  ok?: boolean;
+  attempt?: number;
+  codeRunId?: string;
+  rework?: DeliveryRework;
 }
 
 export interface ExternalServerStatus {

@@ -1,7 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeliveryCard } from './DeliveryCard';
-import { buildDeliverySummary, type DeliveryData } from './deliveryUtils';
+import {
+  buildDeliverySummary,
+  buildReworkFeedback,
+  type DeliveryData,
+  type DeliveryVerdict
+} from './deliveryUtils';
 
 type DeliveryOverrides = {
   target?: Partial<DeliveryData['target']>;
@@ -11,7 +16,7 @@ type DeliveryOverrides = {
   };
   comments?: Partial<DeliveryData['comments']>;
   annotations?: Partial<DeliveryData['annotations']>;
-  verdicts?: unknown[];
+  verdicts?: DeliveryVerdict[];
   rework?: Partial<DeliveryData['rework']>;
   evidence?: DeliveryData['evidence'];
   actions?: DeliveryData['actions'];
@@ -80,6 +85,21 @@ function makeDelivery(overrides: DeliveryOverrides = {}): DeliveryData {
       { id: 'open_worker', label: '查看 Worker 详情' },
       { id: 'open_pr', label: '打开 PR', url: PR_URL }
     ]
+  };
+}
+
+function makeVerdict(overrides: Partial<DeliveryVerdict> = {}): DeliveryVerdict {
+  return {
+    id: 'v-1',
+    verdict: 'request_changes',
+    summary: '缺少边界测试',
+    findings: [{ severity: 'major', file: 'src/a.js', line: 3, body: '请补充空输入测试' }],
+    provider: 'openai',
+    model: 'gpt-4o',
+    tokensIn: 120,
+    tokensOut: 80,
+    createdAt: '2026-12-23T03:00:00Z',
+    ...overrides
   };
 }
 
@@ -434,6 +454,22 @@ describe('DeliveryCard interactions', () => {
     expect(onOpenWorker).toHaveBeenCalledWith('cr-123');
   });
 
+  it('未提供 onReview/onRequestRework 时不渲染 AI 审阅区', () => {
+    render(
+      <DeliveryCard
+        delivery={makeDelivery({
+          verdicts: [makeVerdict()],
+          rework: { attempts: 1, max: 3, history: [] }
+        })}
+      />
+    );
+    expect(screen.queryByTestId('delivery-ai-review-section')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('delivery-ai-review')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('delivery-request-rework')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('delivery-verdict')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('delivery-rework-progress')).not.toBeInTheDocument();
+  });
+
   it('onClose 存在时渲染关闭按钮并触发回调，否则不渲染', () => {
     const onClose = vi.fn();
     const { unmount } = render(<DeliveryCard delivery={makeDelivery()} onClose={onClose} />);
@@ -444,5 +480,182 @@ describe('DeliveryCard interactions', () => {
 
     render(<DeliveryCard delivery={makeDelivery()} />);
     expect(screen.queryByRole('button', { name: '关闭交付卡' })).not.toBeInTheDocument();
+  });
+});
+
+describe('DeliveryCard AI review and rework', () => {
+  it('点击 AI 审阅调用 onReview，reviewing 时显示审阅中并禁用', () => {
+    const onReview = vi.fn();
+    const { rerender } = render(<DeliveryCard delivery={makeDelivery()} onReview={onReview} />);
+
+    const button = screen.getByTestId('delivery-ai-review');
+    expect(button).toHaveTextContent('AI 审阅');
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(onReview).toHaveBeenCalledTimes(1);
+    expect(onReview).toHaveBeenCalledWith();
+
+    rerender(<DeliveryCard delivery={makeDelivery()} onReview={onReview} reviewing />);
+    const busy = screen.getByTestId('delivery-ai-review');
+    expect(busy).toHaveTextContent('AI 审阅中…');
+    expect(busy).toBeDisabled();
+    fireEvent.click(busy);
+    expect(onReview).toHaveBeenCalledTimes(1);
+  });
+
+  it('reviewError 与 reworkError 展示中文错误文本', () => {
+    render(
+      <DeliveryCard
+        delivery={makeDelivery()}
+        onReview={vi.fn()}
+        onRequestRework={vi.fn()}
+        reviewError="未配置可用的 AI 审阅 Provider，请先在设置中配置 Provider"
+        reworkError="返工次数已达上限"
+      />
+    );
+    const reviewAlert = screen.getByTestId('delivery-review-error');
+    expect(reviewAlert).toHaveAttribute('role', 'alert');
+    expect(reviewAlert).toHaveTextContent('未配置可用的 AI 审阅 Provider');
+    const reworkAlert = screen.getByTestId('delivery-rework-error');
+    expect(reworkAlert).toHaveAttribute('role', 'alert');
+    expect(reworkAlert).toHaveTextContent('返工次数已达上限');
+  });
+
+  it('verdict 列表最新在前，渲染 findings、provider/model、tokens 与时间', () => {
+    const older = makeVerdict({
+      id: 'v-old',
+      verdict: 'approve',
+      summary: '整体可接受',
+      findings: [],
+      provider: 'anthropic',
+      model: 'claude-sonnet',
+      tokensIn: 10,
+      tokensOut: 5,
+      createdAt: '2026-12-23T01:00:00Z'
+    });
+    const newer = makeVerdict();
+    render(
+      <DeliveryCard delivery={makeDelivery({ verdicts: [older, newer] })} onReview={vi.fn()} />
+    );
+
+    const cards = screen.getAllByTestId('delivery-verdict');
+    expect(cards).toHaveLength(2);
+    expect(cards[0]).toHaveTextContent('需修改');
+    expect(cards[0]).toHaveTextContent('缺少边界测试');
+    expect(cards[0]).toHaveTextContent('[major] src/a.js:3 请补充空输入测试');
+    expect(cards[0]).toHaveTextContent('openai/gpt-4o');
+    expect(cards[0]).toHaveTextContent('tokens 120 / 80');
+    expect(cards[0]).toHaveTextContent('2026-12-23T03:00:00Z');
+
+    expect(cards[1]).toHaveTextContent('通过');
+    expect(cards[1]).toHaveTextContent('整体可接受');
+    expect(cards[1]).toHaveTextContent('无具体问题');
+    expect(cards[1]).not.toHaveTextContent('[major]');
+    expect(cards[1]).toHaveTextContent('anthropic/claude-sonnet');
+    expect(cards[1]).toHaveTextContent('tokens 10 / 5');
+  });
+
+  it('点击发回返工携带最新 verdict 反馈文本；无 verdict 时传 undefined', () => {
+    const onRequestRework = vi.fn();
+    const older = makeVerdict({ id: 'v-old', verdict: 'comment', summary: '旧建议' });
+    const newer = makeVerdict({ id: 'v-new', verdict: 'request_changes', summary: '新问题' });
+    const { unmount } = render(
+      <DeliveryCard
+        delivery={makeDelivery({
+          verdicts: [older, newer],
+          rework: { attempts: 1, max: 3, history: [] }
+        })}
+        onReview={vi.fn()}
+        onRequestRework={onRequestRework}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('delivery-request-rework'));
+    expect(onRequestRework).toHaveBeenCalledTimes(1);
+    expect(onRequestRework).toHaveBeenCalledWith(buildReworkFeedback(newer));
+    unmount();
+
+    const second = vi.fn();
+    render(
+      <DeliveryCard
+        delivery={makeDelivery({ verdicts: [], rework: { attempts: 0, max: 3, history: [] } })}
+        onReview={vi.fn()}
+        onRequestRework={second}
+      />
+    );
+    fireEvent.click(screen.getByTestId('delivery-request-rework'));
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledWith(undefined);
+  });
+
+  it('reworking 或 attempts >= max 时禁用一个发回返工并显示进度、预算、历史与升级提示', () => {
+    const delivery = makeDelivery({
+      rework: {
+        attempts: 3,
+        max: 3,
+        budgetTokens: 1000,
+        spentTokens: 900,
+        escalated: true,
+        escalatedAt: '2026-12-23T05:00:00Z',
+        history: [
+          { at: '2026-12-23T01:00:00Z', newCodeRunId: 'cr-1' },
+          { at: '2026-12-23T02:00:00Z', error: '启动失败' },
+          { at: '2026-12-23T03:00:00Z', newCodeRunId: 'cr-2' },
+          { at: '2026-12-23T04:00:00Z', newCodeRunId: 'cr-3' }
+        ]
+      }
+    });
+    const { rerender } = render(
+      <DeliveryCard delivery={delivery} onReview={vi.fn()} onRequestRework={vi.fn()} />
+    );
+
+    const progress = screen.getByTestId('delivery-rework-progress');
+    expect(progress).toHaveTextContent('返工 3/3');
+    expect(progress).toHaveTextContent('已用 900 / 1000 tokens');
+    const history = screen.getAllByTestId('delivery-rework-history-item');
+    expect(history).toHaveLength(3);
+    expect(screen.getByTestId('delivery-rework-history')).not.toHaveTextContent('cr-1');
+    expect(screen.getByTestId('delivery-rework-history')).toHaveTextContent('cr-3');
+    expect(screen.getByTestId('delivery-rework-history')).toHaveTextContent('cr-2');
+    expect(screen.getByTestId('delivery-rework-history')).toHaveTextContent('启动失败');
+    expect(screen.getByTestId('delivery-rework-escalated')).toHaveTextContent(
+      '返工已达上限，已升级到 Needs You'
+    );
+    expect(screen.getByTestId('delivery-request-rework')).toBeDisabled();
+
+    rerender(
+      <DeliveryCard
+        delivery={makeDelivery({ rework: { attempts: 0, max: 3, history: [] } })}
+        onReview={vi.fn()}
+        onRequestRework={vi.fn()}
+        reworking
+      />
+    );
+    expect(screen.getByTestId('delivery-request-rework')).toBeDisabled();
+    expect(screen.queryByTestId('delivery-rework-escalated')).not.toBeInTheDocument();
+    expect(screen.getByTestId('delivery-rework-progress')).toHaveTextContent('返工 0/3');
+    expect(screen.getByTestId('delivery-rework-progress')).toHaveTextContent('已用 0 tokens');
+  });
+
+  it('actions 中的 ai_review/request_rework 复用同一套回调', () => {
+    const onReview = vi.fn();
+    const onRequestRework = vi.fn();
+    render(
+      <DeliveryCard
+        delivery={makeDelivery({
+          verdicts: [makeVerdict()],
+          actions: [
+            { id: 'ai_review', label: 'AI 审阅' },
+            { id: 'request_rework', label: '发回返工' }
+          ]
+        })}
+        onReview={onReview}
+        onRequestRework={onRequestRework}
+      />
+    );
+    fireEvent.click(screen.getByTestId('delivery-action-ai_review'));
+    expect(onReview).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('delivery-action-request_rework'));
+    expect(onRequestRework).toHaveBeenCalledTimes(1);
   });
 });

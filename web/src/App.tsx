@@ -23,7 +23,11 @@ import { Inspector, type InspectorFocusRequest } from './components/inspector/In
 import { LazyModalBoundary } from './components/lazy/LazyModalBoundary';
 import { LiveWorkspaceBand } from './components/live/LiveWorkspaceBand';
 import { Modal } from './components/modal/Modal';
-import { normalizeDelivery, type DeliveryData } from './components/worktrees/deliveryUtils';
+import {
+  latestVerdict,
+  normalizeDelivery,
+  type DeliveryData
+} from './components/worktrees/deliveryUtils';
 import { useMainSessionActivityStore } from './components/mainsession/mainSessionActivityStore';
 import { WorkspaceNav, type WorkspaceView } from './components/shell/WorkspaceNav';
 import { NextActionCenter } from './components/shell/NextActionCenter';
@@ -191,12 +195,45 @@ interface WorktreeDeliveryDialogProps {
   onClose: () => void;
 }
 
+function workbenchActionError(err: unknown, fallback: string): string {
+  const source = err && typeof err === 'object' ? (err as { payload?: unknown }) : null;
+  const payload = source?.payload;
+  if (payload && typeof payload === 'object') {
+    const record = payload as Record<string, unknown>;
+    const raw =
+      typeof record.error === 'string'
+        ? record.error.trim()
+        : typeof record.message === 'string'
+          ? record.message.trim()
+          : '';
+    if (raw) return raw;
+  }
+  const detail = errorMessage(err)
+    .trim()
+    .replace(/^[A-Za-z0-9_.-]+\s*\(\d{3}\)[：:]\s*/, '');
+  if (!detail) return fallback;
+  return /[\u3400-\u9fff]/.test(detail) ? detail : `${fallback}：${detail}`;
+}
+
 function WorktreeDeliveryDialog({ codeRunId, onClose }: WorktreeDeliveryDialogProps): JSX.Element {
   const mountedRef = useRef(true);
   const sequenceRef = useRef(0);
+  const providers = useWorkspaceStore((s) => s.providers);
   const [delivery, setDelivery] = useState<DeliveryData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [reviewing, setReviewing] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  const [reworking, setReworking] = useState(false);
+  const [reworkError, setReworkError] = useState('');
+
+  const configuredProviderId = useMemo(() => {
+    const rows = Array.isArray(providers) ? providers : [];
+    const match = rows.find(
+      (provider) => Boolean(provider) && provider.configured === true && Boolean(provider.id)
+    );
+    return match ? String(match.id).trim() : '';
+  }, [providers]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -205,6 +242,13 @@ function WorktreeDeliveryDialog({ codeRunId, onClose }: WorktreeDeliveryDialogPr
       sequenceRef.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    setReviewing(false);
+    setReviewError('');
+    setReworking(false);
+    setReworkError('');
+  }, [codeRunId]);
 
   const loadDelivery = useCallback(async (): Promise<void> => {
     const token = ++sequenceRef.current;
@@ -230,6 +274,56 @@ function WorktreeDeliveryDialog({ codeRunId, onClose }: WorktreeDeliveryDialogPr
     void loadDelivery();
   }, [loadDelivery]);
 
+  const handleReview = useCallback(
+    async (providerId?: string): Promise<void> => {
+      if (reviewing) return;
+      setReviewing(true);
+      setReviewError('');
+      try {
+        const chosen =
+          typeof providerId === 'string' && providerId.trim()
+            ? providerId.trim()
+            : configuredProviderId;
+        const body: { providerId?: string; model?: string } = {};
+        if (chosen) body.providerId = chosen;
+        const response = await api.reviewWorkbenchDelivery(codeRunId, body);
+        if (!mountedRef.current) return;
+        if (response?.ok === false) throw new Error('AI 审阅失败，请重试');
+        await loadDelivery();
+      } catch (err: unknown) {
+        if (!mountedRef.current) return;
+        setReviewError(workbenchActionError(err, 'AI 审阅失败，请重试'));
+      } finally {
+        if (mountedRef.current) setReviewing(false);
+      }
+    },
+    [codeRunId, configuredProviderId, loadDelivery, reviewing]
+  );
+
+  const handleRequestRework = useCallback(
+    async (feedback?: string): Promise<void> => {
+      if (reworking) return;
+      setReworking(true);
+      setReworkError('');
+      try {
+        const body: { feedback?: string; verdictId?: string } = {};
+        if (typeof feedback === 'string' && feedback.trim()) body.feedback = feedback;
+        const latest = latestVerdict(delivery?.verdicts ?? []);
+        if (latest?.id) body.verdictId = latest.id;
+        const response = await api.requestWorkbenchRework(codeRunId, body);
+        if (!mountedRef.current) return;
+        if (response?.ok === false) throw new Error('发回返工失败，请重试');
+        await loadDelivery();
+      } catch (err: unknown) {
+        if (!mountedRef.current) return;
+        setReworkError(workbenchActionError(err, '发回返工失败，请重试'));
+      } finally {
+        if (mountedRef.current) setReworking(false);
+      }
+    },
+    [codeRunId, delivery, loadDelivery, reworking]
+  );
+
   return (
     <Modal
       open
@@ -247,6 +341,12 @@ function WorktreeDeliveryDialog({ codeRunId, onClose }: WorktreeDeliveryDialogPr
           void loadDelivery();
         }}
         onClose={onClose}
+        onReview={handleReview}
+        onRequestRework={handleRequestRework}
+        reviewing={reviewing}
+        reworking={reworking}
+        reviewError={reviewError}
+        reworkError={reworkError}
       />
     </Modal>
   );
@@ -952,6 +1052,7 @@ export default function App() {
       return;
     }
     if (view === 'worktrees') {
+      const codeRunId = typeof deepLink?.codeRunId === 'string' ? deepLink.codeRunId.trim() : '';
       setNeedsYouOpen(false);
       setWorktreesOpen(true);
       setTimelineOpen(false);
@@ -960,6 +1061,7 @@ export default function App() {
       setRaceOpen(false);
       setWorktreeDiffCard(null);
       setSidebarOpen(false);
+      if (codeRunId) openWorktreeDelivery(codeRunId);
       return;
     }
     if (view === 'workflows') {
@@ -1267,6 +1369,12 @@ export default function App() {
     setMailboxOpen(false);
     prefillNonceRef.current += 1;
     setComposerPrefill({ ...prefill, nonce: prefillNonceRef.current });
+  }
+
+  function openWorktreeDelivery(codeRunId: string) {
+    const trimmed = typeof codeRunId === 'string' ? codeRunId.trim() : '';
+    if (!trimmed) return;
+    setWorktreeDeliveryCodeRunId(trimmed);
   }
 
   function openWorktreeCard(card: WorkbenchWorktreeCard) {
@@ -1656,7 +1764,7 @@ export default function App() {
           }
           onOpenCard={openWorktreeCard}
           onOpenDiff={(card) => setWorktreeDiffCard(card)}
-          onOpenDelivery={(codeRunId) => setWorktreeDeliveryCodeRunId(codeRunId)}
+          onOpenDelivery={(codeRunId) => openWorktreeDelivery(codeRunId)}
           onOpenRace={() => setRaceOpen(true)}
           refreshKey={worktreeRefreshKey}
           onClose={() => {

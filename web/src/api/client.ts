@@ -134,6 +134,8 @@ import type {
   WorkbenchRaceResponse,
   WorkbenchWorktreesResponse,
   WorkbenchDeliveryResponse,
+  ReviewDeliveryResponse,
+  ReworkDeliveryResponse,
   CreateSessionAnnotationInput,
   SessionAnnotationsResponse,
   SessionAnnotationResponse,
@@ -1224,6 +1226,24 @@ export const api = {
       `/extensions/workbench/delivery?codeRunId=${encodeURIComponent(codeRunId)}`,
       { timeoutMs: 20000 }
     ),
+  reviewWorkbenchDelivery: (
+    codeRunId: string,
+    body: { providerId?: string; model?: string } = {}
+  ) =>
+    request<ReviewDeliveryResponse>('/extensions/workbench/review', {
+      method: 'POST',
+      body: { ...body, codeRunId },
+      timeoutMs: 120000
+    }),
+  requestWorkbenchRework: (
+    codeRunId: string,
+    body: { feedback?: string; verdictId?: string; source?: string } = {}
+  ) =>
+    request<ReworkDeliveryResponse>('/extensions/workbench/rework', {
+      method: 'POST',
+      body: { ...body, codeRunId },
+      timeoutMs: 60000
+    }),
   getExternalAgentsStatus: () =>
     request<ExternalAgentsStatusResponse>('/extensions/external-agents', { timeoutMs: 15000 }),
   createExternalAgentInvite: (baseUrl?: string) =>

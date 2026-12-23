@@ -972,6 +972,32 @@ describe('NeedsYouInbox unified items mode', () => {
     expect(onJump).toHaveBeenCalledWith(item);
   });
 
+  it('renders rework escalation items in the last group with delivery deep link label', () => {
+    const onJump = vi.fn();
+    const item = makeNeedsYouItem({
+      id: 'rework:chain-1',
+      kind: 'rework_exhausted',
+      source: 'rework',
+      title: '返工升级：修复登录回跳',
+      detail: '已自动返工 3/3 次 · 原因：返工次数达上限',
+      risk: 'medium',
+      actions: [{ id: 'view', label: '查看交付卡' }],
+      deepLink: { view: 'worktrees', codeRunId: 'cr-9', open: 'delivery' }
+    });
+    renderInbox(makeTranscript(), { items: [item], onJump });
+
+    const group = screen.getByTestId('needs-you-group-rework_exhausted');
+    expect(group).toHaveTextContent('返工升级');
+    const row = screen.getByTestId('needs-you-item-rework:chain-1');
+    expect(row).toHaveTextContent('返工升级：修复登录回跳');
+    expect(within(row).getByTestId('needs-you-item-badge')).toHaveTextContent('返工');
+    expect(within(row).getByTestId('needs-you-item-badge')).toHaveClass('is-danger');
+    const action = within(row).getByTestId('needs-you-item-action-rework:chain-1');
+    expect(action).toHaveTextContent('查看结果');
+    fireEvent.click(action);
+    expect(onJump).toHaveBeenCalledWith(item);
+  });
+
   it('wires refresh and mark-all-read actions and disables mark-all-read when nothing is unseen', () => {
     const onRefresh = vi.fn();
     const onMarkAllRead = vi.fn();

@@ -163,6 +163,40 @@ describe('normalizeNeedsYouItem', () => {
   });
 });
 
+describe('rework_exhausted normalization', () => {
+  it('accepts rework source and delivery deep links', () => {
+    expect(
+      normalizeNeedsYouItem({
+        id: 'rework:chain-1',
+        kind: 'rework_exhausted',
+        source: 'rework',
+        title: '返工升级：修复登录回跳',
+        detail: '已自动返工 3/3 次 · 原因：返工次数达上限',
+        actions: [{ id: 'view', label: '查看交付卡' }],
+        risk: 'medium',
+        deepLink: { view: 'worktrees', codeRunId: 'cr-9', open: 'delivery' }
+      })
+    ).toEqual({
+      id: 'rework:chain-1',
+      kind: 'rework_exhausted',
+      source: 'rework',
+      title: '返工升级：修复登录回跳',
+      detail: '已自动返工 3/3 次 · 原因：返工次数达上限',
+      actions: [{ id: 'view', label: '查看交付卡' }],
+      risk: 'medium',
+      deepLink: { view: 'worktrees', codeRunId: 'cr-9', open: 'delivery' }
+    });
+
+    expect(
+      normalizeNeedsYouItem({
+        id: 'rework:chain-2',
+        kind: 'rework_exhausted',
+        title: '返工升级'
+      })?.source
+    ).toBe('rework');
+  });
+});
+
 describe('kind helpers', () => {
   it('maps every kind to its label, badge, and tone', () => {
     expect(kindLabel('permission')).toBe('主会话审批');
@@ -171,6 +205,7 @@ describe('kind helpers', () => {
     expect(kindLabel('dispatch_failed')).toBe('Worker 失败');
     expect(kindLabel('workflow_ask')).toBe('工作流提问');
     expect(kindLabel('external_result')).toBe('外部结果');
+    expect(kindLabel('rework_exhausted')).toBe('返工升级');
 
     expect(kindBadge('permission')).toBe('审批');
     expect(kindBadge('gate')).toBe('提问');
@@ -178,6 +213,7 @@ describe('kind helpers', () => {
     expect(kindBadge('dispatch_failed')).toBe('失败');
     expect(kindBadge('workflow_ask')).toBe('工作流');
     expect(kindBadge('external_result')).toBe('外部');
+    expect(kindBadge('rework_exhausted')).toBe('返工');
 
     expect(kindTone('permission')).toBe('accent');
     expect(kindTone('gate')).toBe('warn');
@@ -185,6 +221,7 @@ describe('kind helpers', () => {
     expect(kindTone('dispatch_failed')).toBe('danger');
     expect(kindTone('workflow_ask')).toBe('success');
     expect(kindTone('external_result')).toBe('accent');
+    expect(kindTone('rework_exhausted')).toBe('danger');
   });
 
   it('falls back safely for unknown runtime kinds', () => {
@@ -238,6 +275,33 @@ describe('groupNeedsYouItems', () => {
     expect(groups[1].items.map((item) => item.id)).toEqual(['external_result:task-1']);
   });
 
+  it('places the rework escalation group last with its label', () => {
+    const items = [
+      makeItem({
+        id: 'rework:chain-1',
+        kind: 'rework_exhausted',
+        source: 'rework',
+        title: '返工升级：修复登录回跳'
+      }),
+      makeItem({
+        id: 'external_result:task-1',
+        kind: 'external_result',
+        source: 'external_agents',
+        title: '外部 Agent 完成'
+      }),
+      makeItem({ id: 'perm-1', kind: 'permission', source: 'main_session', title: '审批' })
+    ];
+
+    const groups = groupNeedsYouItems(items);
+    expect(groups.map((group) => group.kind)).toEqual([
+      'permission',
+      'external_result',
+      'rework_exhausted'
+    ]);
+    expect(groups[2].label).toBe('返工升级');
+    expect(groups[2].items.map((item) => item.id)).toEqual(['rework:chain-1']);
+  });
+
   it('sorts items inside a group by createdAt descending with invalid times last', () => {
     const items = [
       makeItem({ id: 'invalid-1', kind: 'gate', createdAt: 'not-a-date' }),
@@ -278,6 +342,13 @@ describe('deepLinkLabel and actionLabel', () => {
     expect(deepLinkLabel(makeItem({ deepLink: { view: 'worktrees', runId: 'r-1' } }))).toBe(
       '查看 Worker'
     );
+    expect(
+      deepLinkLabel(
+        makeItem({
+          deepLink: { view: 'worktrees', codeRunId: 'cr-9', open: 'delivery' }
+        })
+      )
+    ).toBe('查看交付卡');
     expect(
       deepLinkLabel(makeItem({ deepLink: { view: 'workflows', workflowRunId: 'wr-1' } }))
     ).toBe('去工作流');
