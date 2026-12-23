@@ -363,10 +363,10 @@ bash scripts/deep-check.sh
 
 ## 1.97.0（2026-12-23）
 
-最近一次本机结果（2026-12-23，1.97.0）：待回填。
+最近一次本机结果（2026-12-23，1.97.0）：Python 全量 1046 项 OK；前端 120 文件 / 1345 项 Vitest + 18 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `81be3be` 的干净 worktree 执行。
 - 新增（1.97.0，主会话行内批注批量发回 + 交付卡）：`session_annotations.py` + `agent_chat.py` 5 条 annotations 子路由；`annotationUtils.ts` / `SessionAnnotations.tsx` / `annotations.css` 接入 `MainSessionChangesPanel`（`DiffViewer` 选行 + 批注面板）；`delivery_card.py` + `extension_runtime.py` `GET /extensions/workbench/delivery`；`deliveryUtils.ts` / `DeliveryCard.tsx` / `deliveryCard.css` 接入 `WorkerDetailDrawer` 与 `WorktreeCard`/`WorktreeBoard`/`App.tsx`；真实 bridge E2E `real-bridge-review-card.mjs`。
-- Python 全量（2026-12-23）：待回填。
-- 前端检查（2026-12-23）：待回填。
+- Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1046 项 OK（658.1s；较 v1.96 新增 24 项）**。
+- 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**120 个测试文件 / 1345 项 Vitest**、lint、format:check、build、mock E2E + **18 套真实 bridge E2E**，含新增 `real-bridge-review-card.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁（2026-12-23）：待回填。
 - 部署与真实入口走查（2026-12-23）：待回填。
 - 1.97.0 尚未完成：v1 不做批注自动跟行；交付卡 verdicts/rework 为 v1.98 预留；批注面板仅接入主会话改动面板；Gemini 免费额度导致 T97-2/T97-4 改由 Claude 兜底；v1.98 AI 返工 / v1.99 AI 同事按计划待做。

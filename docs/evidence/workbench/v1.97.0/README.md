@@ -13,8 +13,8 @@
   - T97-2：worktree 内 typecheck / lint / format:check 通过；`annotationUtils.test.ts` 16 项 + `SessionAnnotations.test.tsx` 11 项通过；核对锚点/校验/状态操作/390px 样式。
   - T97-3：worktree 内 `tests.test_delivery_card` + `tests.test_extension_runtime` + `tests.test_worktree_board` 56 项 OK；核对链尾解析/降级/PR Watch/评论计数/evidence/actions。
   - T97-4：worktree 内 typecheck / lint / format:check 通过；`deliveryUtils.test.ts` 12 项 + `DeliveryCard.test.tsx` 18 项通过；核对复制降级与摘要文本。
-  - T97-5：主分支 `bash scripts/check-web.sh` 全绿（typecheck、118 测试文件 / 1309 项 Vitest、lint、format:check、build、mock E2E + 17 套真实 bridge E2E，含新增 `real-bridge-review-card.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 独立复验：待回填。
+  - T97-5：合并 v1.96.0（外部 Agent，`46920a5`）到 v1.97 分支（`81be3be`）后，`bash scripts/check-web.sh` 全绿（typecheck、120 测试文件 / 1345 项 Vitest、lint、format:check、build、mock E2E + 18 套真实 bridge E2E，含新增 `real-bridge-review-card.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 独立复验（2026-12-23，提交 `81be3be` 的干净 worktree）：`python3 -m unittest discover -s tests` **1046 项 OK（658.1s；较 v1.96 新增 24 项）**；`pnpm --dir web test --run` **120 个测试文件 / 1345 项 Vitest 通过**；typecheck / lint / format:check / build 通过；`bash scripts/check-web.sh` 全绿（mock E2E + 18 套真实 bridge E2E，含新增 `real-bridge-review-card.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 发布门禁：待回填。
 - 部署与自用验收：待回填。
 - 发布证据：`docs/ACCEPTANCE.md` §1.97.0、`docs/GLOBAL_CHECK.md` §1.97.0、`docs/REVIEW_DELIVERY.md`；机器可读摘要 `workers.json`（脱敏：无 token/密钥）。
