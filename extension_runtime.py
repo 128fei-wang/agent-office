@@ -246,7 +246,8 @@ class ExtensionRuntime:
                     _external_agents.ExternalAgentServer(
                         self.external_agents,
                         host=self.external_agents_host,
-                        port=self.external_agents_port))
+                        port=self.external_agents_port,
+                        public_base_getter=lambda: self._external_tunnel_base()))
                 host, port = self.external_agent_server.start()
                 self.external_agents_host = str(host)
                 self.external_agents_port = int(port)
