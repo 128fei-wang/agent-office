@@ -1,0 +1,49 @@
+{
+  "version": "2.10.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.10.0 清理重复命令 + tooltip：T2100-1 命令面板删除 5 个重复 baseCommandActions 条目 + needs-you 命令 hint g n；T2100-2 顶栏 Needs You / 添加外部 Agent 按钮 title 追加（g 然后 n / x）。2 个前端任务并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T2100-1 · 命令面板去重 + 需要你处理 hint",
+      "dispatchId": "disp-1ac28b93130e",
+      "runId": "run-cb5b002cacce",
+      "taskId": "otask-0c2a65afd557",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-7696f0c3ef",
+      "baseBranch": "feature/v2.10-dedupe-palette",
+      "diffStat": "1 files changed, +1 -35",
+      "changedFiles": [
+        "web/src/App.tsx"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T21:29:07Z",
+      "endedAt": "2026-12-23T21:29:57Z",
+      "elapsedMs": 50000
+    },
+    {
+      "title": "T2100-2 · 顶栏按钮 tooltip 快捷键提示",
+      "dispatchId": "disp-63ac7eb99c48",
+      "runId": "run-fe427b9236e4",
+      "taskId": "otask-fda883ba788b",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-a2c875456b",
+      "baseBranch": "feature/v2.10-dedupe-palette",
+      "diffStat": "2 files changed, +7 -3",
+      "changedFiles": [
+        "web/src/components/shell/WorkspaceHeader.test.tsx",
+        "web/src/components/shell/WorkspaceHeader.tsx"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T21:29:09Z",
+      "endedAt": "2026-12-23T21:29:45Z",
+      "elapsedMs": 36000
+    }
+  ]
+}

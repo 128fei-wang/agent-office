@@ -66,7 +66,7 @@
 - **顶栏按钮 tooltip**：`WorkspaceHeader.tsx` `open-needsyou` title 末尾 `（g 然后 n）`；直显与溢出菜单 `open-external-agents` title `添加外部 Agent（g 然后 x）`；`aria-label` 不变；测试增补。
 - **工作台作业**：T2100-1（`disp-1ac28b93130e` → `f06322d`，1 文件 +1 -35）、T2100-2（`disp-63ac7eb99c48` → `d0c3c5e`，2 文件 +7 -3）由 Claude Code Worker 并行完成并经主线程复测 accept。
 - **独立复验（2026-12-24，提交 `16532e4` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（465.027s）**；`pnpm --dir web test --run` **131 个测试文件 / 1597 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。（首次复验命中 `test_workflows` 跨实例保存竞争抖动，已以 `16532e4` 仅测试修复。）
-- **发布门禁与部署**：待回填。
+- **发布门禁与部署**：`RELEASE GATE: PASS (2.10.0)` **3/3 轮**一次通过（约 34 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 455.007s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 457.941s / 456.671s / 456.480s + 45/45 浏览器自检页 29.6s / 29.3s / 29.4s；S7 无密钥；S8 health version=2.10.0 bootId=929b7670；S9 通过）；`--no-ff` 合入 `dev`（`6fd43c4`），`scripts/sync-local.sh` 同步 2.10.0 到安装副本，重启 bridge（pid 14369）/ serve（pid 14372），`/health` `version=2.10.0 bootId=52e526ccc9eda0b4`、根页面 200；真实走查 `verify_2100.cjs`（零控制台错误）：Needs You / 外部 Agent 按钮 title 带 `（g 然后 n）`/`（g 然后 x）`；⌘K 5 个词各只剩导航命令（`dup_removed=[]`、`nav_present=true`）；「需要你处理」项带 `g n`。
 - **尚未完成（如实列出）**：命令面板仅对「需要你处理」加了 `g n` hint（外部 Agent 无独立命令条目，只能在导航组看到「添加外部 Agent」）；顶栏 tooltip 为中文全角括号文案，未做多语言；无后端改动。
 
 ## 2.9.0 验收证据（2026-12-24）

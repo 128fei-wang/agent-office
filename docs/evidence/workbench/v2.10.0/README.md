@@ -1,0 +1,11 @@
+# v2.10.0 工作台作业证据（2026-12-24）
+
+- 工作台：本机 Agent Office 2.9.0 基线 → 清理重复命令 + 顶栏按钮 tooltip 快捷键提示 → 同步部署 2.10.0；开发主会话 `ags-6aca9e97759b`；任务单 `docs/workbench/tasks/v2.10/`；分支 `feature/v2.10-dedupe-palette`（从 `dev` v2.9.0 `38462bf` 切出），主线程复测后 `accept`（`mergedToBase=true`），发布时 `--no-ff` 合入 `dev`（`6fd43c4`）。
+- 任务（Claude Code Worker，2 个前端任务并行）：
+  - T2100-1 命令面板去重（`App.tsx` `baseCommandActions` 删除 `remote`/`workflows`/`timeline`/`ecosystem`/`bots` 5 个重复条目、`needs-you` 加 `hint: 'g n'`，1 文件 +1 -35）：`disp-1ac28b93130e` → `cr-7696f0c3ef` → `f06322d`。
+  - T2100-2 顶栏按钮 tooltip（`WorkspaceHeader.tsx` Needs You title 追加 `（g 然后 n）`、直显与溢出菜单外部 Agent title 追加 `（g 然后 x）`、`WorkspaceHeader.test.tsx` 增补，2 文件 +7 -3）：`disp-63ac7eb99c48` → `cr-a2c875456b` → `d0c3c5e`。
+- 独立复验（提交 `16532e4` 干净 worktree）：`python3 -m unittest discover -s tests` 1162 项 OK（465.027s）；`bash scripts/check-web.sh` 全绿（131 测试文件 / 1597 项 Vitest、mock E2E + 20 套真实 bridge E2E）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。首次复验命中 `test_workflows.WorkflowStoreTests.test_schedule_and_webhook_trigger_deduplication` 抖动（旧 `store` 实例过期快照在 `restarted` 实例后台定时运行落盘前覆写状态文件 → webhook 定义丢失导致 `StopIteration`）→ 测试改为等 `restarted` 的定时运行落盘稳定后统一用同一实例（`16532e4`，仅测试；单测连跑 3 次 OK）。
+- 发布门禁：`ROUNDS=3 CHROME_BIN=... bash scripts/release-gate.sh` → `RELEASE GATE: PASS (2.10.0)` **3/3 轮**一次通过（05:49–06:23 约 34 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 455.007s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 457.941s / 456.671s / 456.480s + 45/45 浏览器自检页 29.6s / 29.3s / 29.4s；S7 无密钥样式字符串；S8 health version=2.10.0 bootId=929b7670；S9 通过）。
+- 部署（2026-12-24）：`--no-ff` 合入 `dev`（`6fd43c4`）；`scripts/sync-local.sh` 同步 2.10.0 到安装副本；重启 bridge（pid 14369）/ serve（pid 14372）；`/health` `version=2.10.0 bootId=52e526ccc9eda0b4`，根页面 200。
+- 真实入口走查（`wt/func/verify_2100.cjs`，零控制台错误）：页面 2.10.0；`open-needsyou` title = `需要你处理（7 项）：Gate 审批、等待输入与失败 Worker（g 然后 n）`；直显 `open-external-agents` title = `添加外部 Agent（g 然后 x）`；⌘K 搜索 5 个词：生态中心 `["view-ecosystem"]`、协作时间线 `["view-timeline"]`、工作流 `[run…, "view-workflows"]`、AI 同事 `[run…, "view-bots"]`、主机 `["open-remote-hosts"]`——`dup_removed=[]` 且 `nav_present=true`；「需要你处理」命令项 `需要你处理（7 项） g n`。
+- 发布证据：`docs/ACCEPTANCE.md` §2.10.0、`docs/GLOBAL_CHECK.md` §2.10.0；机器可读摘要 `workers.json`（脱敏）。

@@ -507,6 +507,6 @@ bash scripts/deep-check.sh
 - 新增（2.10.0，清理重复命令 + tooltip）：命令面板删除 5 个重复 `baseCommandActions` 条目、`needs-you` 带 `g n` hint；顶栏 Needs You / 添加外部 Agent 按钮 title 带 `（g 然后 n / x）`；无后端改动。
 - Python 全量（2026-12-24）：`python3 -m unittest discover -s tests` **1162 项 OK（465.027s）**。
 - 前端检查（2026-12-24）：`bash scripts/check-web.sh` 全绿（typecheck、**131 个测试文件 / 1597 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
+- 三轮发布门禁（2026-12-24）：`RELEASE GATE: PASS (2.10.0)` **3/3 轮**一次通过（约 34 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 455.007s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 457.941s / 456.671s / 456.480s + 45/45 浏览器自检页 29.6s / 29.3s / 29.4s；S7 无密钥样式字符串；S8 health version=2.10.0 bootId=929b7670；S9 通过）。
+- 部署与真实入口走查（2026-12-24）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.10.0，`6fd43c4` 合入 `dev`），重启 bridge（pid 14369）/ serve（pid 14372）；`/health` `ok=true version=2.10.0 bootId=52e526ccc9eda0b4`，根页面 200；`verify_2100.cjs`：⌘K 5 个词无重复（仅导航命令命中）、「需要你处理」带 `g n`、顶栏两按钮 title 带 `（g 然后 n / x）`；零控制台错误。
 - 2.10.0 尚未完成：仅 needs-you 命令带 g n hint；顶栏 tooltip 中文全角括号文案。
