@@ -10,7 +10,7 @@
 - **工作台 UI**：`ExternalAgentsPanel` 新增「公网入口」区（状态「未开启 / 已开启 URL」、开启/关闭公网入口、复制公网地址、未检测到 cloudflared 提示、错误展示）与「A2A 兼容」区（Agent Card 地址、端点 URL 含 key、复制按钮）；`App.tsx` 接线 `startExternalAgentTunnel` / `stopExternalAgentTunnel` 与 tunnel/a2a 状态；`api/client.ts` / `types.ts` 新增类型与方法。
 - **测试**：后端新增 `tests/test_tunnel.py` 20 项、`tests/test_external_a2a.py`（与 `test_external_agents` 合计 33 项通过）、`tests/test_external_tunnel_routes.py`；前端 external 2 文件 40 项，Vitest 全量 1428 项通过；真实 bridge 浏览器 E2E `real-bridge-external-agent.mjs` 扩展（假 cloudflared 开启公网入口 → 显示隧道地址与 A2A Card/端点 → 关闭回直连；A2A Agent Card 200、无 key 401 -32001、message/send → 连接器 fake claude 执行 → tasks/get completed 且 artifacts 含 `EXTERNAL_AGENT_DONE`；390px、零错误）。
 - **开发作业**：T200-1/2（W1 并行）、T200-3/4（W2 并行）、T200-5（W3）均由 Claude Code Worker 完成，主线程复测后 `accept`（`mergedToBase=true`）：任务单 `c6f1e64`，合并 `2c6cb15`（T200-2）、`69f540f`（T200-1）、`e308821`（T200-3）、`aad6dd6`（T200-4）、`e60fbdc`（T200-5）。证据见 `docs/evidence/workbench/v2.0.0/`。
-- **验证（2.0.0）**：待回填。
+- **验证（2.0.0）**：在提交 `f72293f` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1141 项 OK（648.0s；较 v1.99 新增 29 项）**；`bash scripts/check-web.sh` 全绿（typecheck、**124 个测试文件 / 1428 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**，含扩展后的 `real-bridge-external-agent.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 
 ## [1.99.0] - 2026-12-23
 
