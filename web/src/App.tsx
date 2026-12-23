@@ -1388,6 +1388,7 @@ export default function App() {
       label: needsYouCount > 0 ? `需要你处理（${needsYouCount} 项）` : '需要你处理',
       keywords: ['needs', 'attention', 'gate', 'approval'],
       group: '操作',
+      hint: 'g n',
       run: openNeedsYou
     },
     {
@@ -1412,13 +1413,6 @@ export default function App() {
       run: () => openWorkbench()
     },
     {
-      id: 'remote',
-      label: '主机、配对与放置',
-      keywords: ['host', 'remote', 'pair', 'device'],
-      group: '操作',
-      run: () => setRemoteOpen(true)
-    },
-    {
       id: 'multi-repo',
       label: '多仓 Task Folder',
       keywords: ['multi', 'repo', 'task', 'folder', '工作区'],
@@ -1431,34 +1425,6 @@ export default function App() {
       keywords: ['health', 'diagnose', 'system', '数据', '数据源'],
       group: '操作',
       run: openHealth
-    },
-    {
-      id: 'workflows',
-      label: '工作流',
-      keywords: ['workflow', 'durable', 'schedule', 'webhook', 'ask'],
-      group: '操作',
-      run: () => setWorkflowsOpen(true)
-    },
-    {
-      id: 'timeline',
-      label: '协作时间线',
-      keywords: ['timeline', '时间线', 'collab', '协作', 'trace'],
-      group: '操作',
-      run: () => setTimelineOpen(true)
-    },
-    {
-      id: 'ecosystem',
-      label: '生态中心',
-      keywords: ['ecosystem', 'automation', 'mcp', 'skills', 'agent', '自动化', '扩展'],
-      group: '操作',
-      run: () => setEcosystemOpen(true)
-    },
-    {
-      id: 'bots',
-      label: 'AI 同事',
-      keywords: ['bot', 'ai', '同事', 'colleague', '自动化'],
-      group: '操作',
-      run: () => selectWorkspaceView('bots')
     },
     {
       id: 'github-issues',
