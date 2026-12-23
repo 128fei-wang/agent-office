@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.6.0] - 2026-12-24
+
+### 顺手延续 3：Needs You 收件箱键盘导航（j/k）+ 导航命令「当前」提示 + 标签页标题反映待处理/运行中（v2.6.0）
+
+- **Needs You 键盘导航**：统一模式收件箱主体新增 `data-testid="needs-you-body"`；`needsyou-shell` 根节点 `onKeyDown`（仅统一模式生效）：无修饰键且非输入目标时，`j`/`J`/`ArrowDown` 聚焦下一项主操作按钮、`k`/`K`/`ArrowUp` 上一项（从外部进入时 j→第一项、k→最后一项）、`Home`/`End` 首尾项，不环绕（越界停住），`preventDefault` 防滚动并 `scrollIntoView({block:'nearest'})`；按钮列表取当前类型筛选后的可见项且跳过 disabled。主线程复测补丁 `d7801bc`：handler 挂到 shell 根（而非 body）——弹层打开时焦点在关闭按钮（body 外），挂 body 时真实路径按 `j` 不生效；补「焦点在关闭按钮也能导航」用例。
+- **导航命令「当前」提示**：`navigationCommands.ts` `NavigationHandlers.activeView`（`NavigationView`），6 个视图命令中对应当前视图的一条带 `hint: '当前'`；`App.tsx` 把 `workspaceView` 声明上移到 `commandActions` 之前（避免 TDZ）并传入 `activeView`。
+- **标签页标题**：新增 `utils/documentTitle.ts`（`APP_DOCUMENT_TITLE = 'Agent Office'`、`formatDocumentTitle({ pendingNeedsYou, running, appTitle })`：`运行中 · 待处理 N · Agent Office` / `待处理 N · Agent Office` / `运行中 · Agent Office` / `Agent Office`）；`App.tsx` effect 按 `needsYouCount` 与 `selectedRun?.status === 'running'` 设置 `document.title`。
+- **测试**：needsyou 77 项（新增 5 条键盘导航用例）、commandpalette + utils 16 文件 / 194 项通过；新增 `documentTitle.test.ts`。
+- **开发作业**：T260-1（`disp-a3068d466512` → `31a7794`，2 文件 +172 -2；主线程补丁 `d7801bc`，2 文件 +16 -7）、T260-2（`disp-02bec24cb3c1` → `24baab9`，5 文件 +199 -16）由 Claude Code Worker 并行完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.6/`。
+- **验证（2.6.0）**：待回填。
+
 ## [2.5.0] - 2026-12-24
 
 ### 顺手延续 2：工作树看板排序（持久化）+ 命令面板切换主会话 + 2 处实机缺陷修复（v2.5.0）
