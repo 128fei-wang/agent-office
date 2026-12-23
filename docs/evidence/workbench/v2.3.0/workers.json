@@ -1,0 +1,85 @@
+{
+  "version": "2.3.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.3.0 稳定好手感：T230-1 网络错误统一中文文案；T230-3 A2A Agent Card/join 基址跟随 https 隧道；T230-2 StatusBar 离线重连态（在 T230-1 合入后派工）。均由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T230-1 · 网络错误统一中文文案",
+      "dispatchId": "disp-013b21d96c43",
+      "runId": "run-6cc45a1d21be",
+      "taskId": "otask-8ae4ac14badd",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-50bdf73476",
+      "baseBranch": "feature/v2.3-offline-friendly-errors",
+      "diffStat": "13 files changed, +126 -15",
+      "changedFiles": [
+        "web/src/api/client.ts",
+        "web/src/components/bots/BotEditor.test.tsx",
+        "web/src/components/bots/BotEditor.tsx",
+        "web/src/components/mainsession/changesUtils.test.ts",
+        "web/src/components/mainsession/changesUtils.ts",
+        "web/src/components/mainsession/workerDetailUtils.test.ts",
+        "web/src/components/mainsession/workerDetailUtils.ts",
+        "web/src/components/timeline/TimelinePanel.test.tsx",
+        "web/src/components/timeline/TimelinePanel.tsx",
+        "web/src/components/workflows/workflowUtils.test.ts",
+        "web/src/components/workflows/workflowUtils.ts",
+        "web/src/utils/format.test.ts",
+        "web/src/utils/format.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T14:48:31Z",
+      "endedAt": "2026-12-23T14:51:10Z",
+      "elapsedMs": 159000
+    },
+    {
+      "title": "T230-3 · A2A Card/join 基址跟随 https 隧道",
+      "dispatchId": "disp-640b7ec618cd",
+      "runId": "run-8a2d476dd737",
+      "taskId": "otask-629ac58da345",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-3123a63ea6",
+      "baseBranch": "feature/v2.3-offline-friendly-errors",
+      "diffStat": "4 files changed, +232 -4",
+      "changedFiles": [
+        "extension_runtime.py",
+        "external_agents.py",
+        "tests/test_external_a2a.py",
+        "tests/test_external_tunnel_routes.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T14:48:33Z",
+      "endedAt": "2026-12-23T14:49:33Z",
+      "elapsedMs": 60000
+    },
+    {
+      "title": "T230-2 · StatusBar 离线重连态",
+      "dispatchId": "disp-b5d95f6be36a",
+      "runId": "run-ac8090271d4b",
+      "taskId": "otask-4e520c128477",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-2ea5f89a76",
+      "baseBranch": "feature/v2.3-offline-friendly-errors",
+      "diffStat": "3 files changed, +73 -3",
+      "changedFiles": [
+        "web/src/components/shell/StatusBar.test.tsx",
+        "web/src/components/shell/StatusBar.tsx",
+        "web/src/components/shell/shell.css"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T14:51:57Z",
+      "endedAt": "2026-12-23T14:52:40Z",
+      "elapsedMs": 43000
+    }
+  ]
+}

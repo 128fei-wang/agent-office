@@ -437,6 +437,6 @@ bash scripts/deep-check.sh
 - 新增（2.3.0，稳定好手感）：网络错误统一中文文案（`NETWORK_UNREACHABLE_MESSAGE` / `isNetworkErrorMessage`、`request()` 抛 `network_error`）；StatusBar 离线重连态「离线 · 正在重连…」；A2A Agent Card `url` 与 `/join` `__AO_JOIN_BASE__` 跟随隧道 https 基址（`_public_base` + `public_base_getter`）。
 - Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1162 项 OK（466.235s）**。
 - 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**128 个测试文件 / 1476 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
+- 三轮发布门禁（2026-12-23）：`RELEASE GATE: PASS (2.3.0)` **3/3 轮**（约 35 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 456.550s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 455.637s / 457.781s / 457.245s + 45/45 浏览器自检页 29.9s / 29.5s / 30.7s；S7 无密钥样式字符串；S8 health version=2.3.0 bootId=16959861；S9 通过）。
+- 部署与真实入口走查（2026-12-23）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.3.0，`c07af06` 合入 `dev`），重启 bridge（pid 49034）/ serve（pid 49037）；`/health` `ok=true version=2.3.0 bootId=d859b041bb5eaccc`，根页面 200；`verify_230_reconnect.cjs`：断线显示「离线 · 正在重连…」且正文无 `Failed to fetch`，重启后自动恢复「已连接」；`verify_220_tunnel.cjs`：公网 Agent Card `url` 为 `https://…/a2a?key=…`、来源徽标 localhost.run、零控制台错误。
 - 2.3.0 尚未完成：网络错误仅识别浏览器 fetch 层文案；cloudflared 在本机网络仍 429 → 自动回退 localhost.run；首次开启隧道瞬时 503 未定位根因。

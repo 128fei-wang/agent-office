@@ -1,0 +1,12 @@
+# v2.3.0 工作台作业证据（2026-12-23）
+
+- 工作台：本机 Agent Office 2.2.0 基线 → 稳定好手感（网络错误统一中文文案、StatusBar 离线重连态、A2A Agent Card / 连接器脚本基址跟随 https 隧道）→ 同步部署 2.3.0；开发主会话 `ags-6aca9e97759b`；任务单 `docs/workbench/tasks/v2.3/`；分支 `feature/v2.3-offline-friendly-errors`（从 `dev` v2.2.0 `5176e65` 切出），主线程复测后 `accept`（`mergedToBase=true`），发布时 `--no-ff` 合入 `dev`（`c07af06`）。
+- 任务（Claude Code Worker）：
+  - T230-1 网络错误统一中文文案（`utils/format.ts` `NETWORK_UNREACHABLE_MESSAGE`/`isNetworkErrorMessage`、`api/client.ts` `request()` 抛 `network_error`、`describeWorkerError`/`changesUtils`/`workflowUtils`/`BotEditor`/`TimelinePanel`，13 文件 +126 -15）：`disp-013b21d96c43` → `cr-50bdf73476` → `e08b690`。
+  - T230-3 A2A Card / join 基址跟随隧道（`external_agents.py` `_public_base` + `public_base_getter`、`extension_runtime.py` 注入 `_external_tunnel_base`、4 文件 +232 -4）：`disp-640b7ec618cd` → `cr-3123a63ea6` → `48b7f83`。修复 v2.2.0 走查发现的 `http://` 写死问题。
+  - T230-2 StatusBar 离线重连态（`StatusBar.tsx`「离线 · 正在重连…」`statusbar-offline`、`shell.css`，3 文件 +73 -3）：`disp-b5d95f6be36a` → `cr-2ea5f89a76` → `ddbe0b7`（依赖 T230-1 的 `format.ts` 导出，在 T230-1 合入后派工）。
+- 独立复验（提交 `7c23779` 干净 worktree）：`python3 -m unittest discover -s tests` 1162 项 OK（466.235s）；`bash scripts/check-web.sh` 全绿（128 测试文件 / 1476 项 Vitest、mock E2E + 20 套真实 bridge E2E）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 发布门禁：`ROUNDS=3 CHROME_BIN=... bash scripts/release-gate.sh` → `RELEASE GATE: PASS (2.3.0)` 3/3 轮（23:02–23:37 约 35 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 456.550s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 455.637s / 457.781s / 457.245s + 45/45 浏览器自检页 29.9s / 29.5s / 30.7s；S7 无密钥样式字符串；S8 health version=2.3.0 bootId=16959861；S9 通过）。
+- 部署（2026-12-23）：`scripts/sync-local.sh "$HOME/Applications/AgentOffice.app/Contents/Resources/app"` 同步 2.3.0（`c07af06` 合入 `dev`）；重启 bridge（pid 49034）/ serve（pid 49037）；`/health` `version=2.3.0 bootId=d859b041bb5eaccc`，根页面 200。
+- 真实入口走查（`wt/func/verify_230_reconnect.cjs`）：断线前 `statusbar-connected` 可见；kill bridge 后 `statusbar-offline` 可见且文本「离线 · 正在重连…」，页面正文不含 `Failed to fetch`，出现「离线 / 无法连接 / 正在重连」中文文案；重启 bridge 后自动恢复 `statusbar-connected`（offline 元素 0 个）；22 条控制台错误全部为断线期间网络拒绝（非网络错误 0）；重启后 bridge pid 49539 / bootId 61123137347743b7。`wt/func/verify_220_tunnel.cjs`：UI 开启公网入口 7.1s → 徽标「来源：localhost.run」、`https://be354b4a5ab6f1.app.lhr.life`，公网 Agent Card 200 且 `url=https://be354b4a5ab6f1.app.lhr.life/a2a?key=...`（修复前为 `http://`），关闭 0.5s 回到「未开启」，零控制台错误。
+- 发布证据：`docs/ACCEPTANCE.md` §2.3.0、`docs/GLOBAL_CHECK.md` §2.3.0；机器可读摘要 `workers.json`（脱敏）。
