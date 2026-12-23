@@ -377,7 +377,7 @@ bash scripts/deep-check.sh
 - 新增（1.98.0，Reviewer 自动返工 + 熔断 + 升级 Needs You）：`rework.py`（AI 审阅 / `continue_run` 返工 / 3 次与 200000 tokens 熔断 / PR action 指纹去重 / `delivery_summary` / `escalations`）、`extension_runtime.py` review/rework 路由与 `on_pr_watch_action`、`pr_watch.py` `action_observer`、`bridge.py` 既有单行追加参数（21564 行不变）、`needs_you.py` `rework_exhausted`、`delivery_card.py` verdicts/rework/actions 回填、前端 DeliveryCard AI 审阅/verdict/发回返工/进度/升级提示 + Needs You 返工升级分组与跳转；真实 bridge E2E `real-bridge-rework.mjs`。
 - Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1088 项 OK（632.0s；较 v1.97 新增 42 项）**。
 - 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**120 个测试文件 / 1362 项 Vitest**、lint、format:check、build、mock E2E + **19 套真实 bridge E2E**，含新增 `real-bridge-rework.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- 三轮发布门禁：待回填。
-- 部署与真实入口走查：待回填。
+- 三轮发布门禁（2026-12-23）：`RELEASE GATE: PASS (1.98.0)` **3/3 轮**（约 49 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1088 项 OK 657.933s；S2 隔离 bridge 3/3 页面 2.6s；S5 安装副本 3/3 页面 2.0s；S6 三轮 Python 套件 1088 项 OK 670.782s / 630.115s / 626.226s + 45/45 浏览器自检页 63.2s / 61.5s / 172.3s；S7 无密钥样式字符串；S8 health version=1.98.0 bootId=26a6fa97；S9 交付验收通过）。
+- 部署与真实入口走查（2026-12-23）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 1.98.0），重启 bridge（pid 16423）/ serve（pid 16426）；`/health` `ok=true version=1.98.0 bootId=19620eb54b6ac6e6`，根页面 200，对外接入服务 `127.0.0.1:8790` 已监听；无头浏览器走查：页面 v1.98.0 → 工作树看板 55 个「交付卡」→ 交付卡模态含 Run/分支/Agent/改动/检查/评论与批注/证据/AI 审阅（AI 审阅 / 发回返工 / 返工 0/3 / Token 预算）；390px 无横向溢出；控制台/页面错误 0（截图 `wt/ao-look-v198/`）。
 - 1.98.0 尚未完成：返工升级项无忽略/关闭/重开动作；AI 审阅单轮只读；PR 自动返工仅 triggered action；`rework.json` 无清理策略；v1.99 AI 同事待做。
 

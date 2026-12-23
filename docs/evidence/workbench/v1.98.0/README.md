@@ -1,0 +1,14 @@
+# v1.98.0 工作台作业证据（2026-12-23）
+
+- 工作台：本机 Agent Office 1.97.0 基线 → 开发 v1.98.0（Reviewer 自动返工 + 熔断 + 升级 Needs You）→ 同步部署 1.98.0；开发主会话 `ags-6aca9e97759b`；任务单 `docs/workbench/tasks/v1.98/`（README + T98-1..5）；分支 `feature/v1.98-reviewer-rework`（期间主工作树留给另一会话发布 v1.97.0，本分支在独立 worktree 提交/合并，接受 v1.97.0 后合并 `dev` 收口）。
+- 任务：
+  - T98-1 返工与审阅核心（`rework.py` + `tests/test_rework.py`，28 项）：`disp-5674ee4e26a0` → `cr-7d0ea9ce6c` → `7b64401` → merge `a746015`。
+  - T98-2 审阅 / 返工前端（`DeliveryCard` / `deliveryUtils` / `needsYouCenterUtils` / `App` / `client` / `types` 等 10 文件 +1248 -40，172 项相关 Vitest）：`disp-0710591adb8a` → `cr-99b4ae4f65` → `297768f` → merge `36640ad`。
+  - T98-3 后端接线（`pr_watch.py` `action_observer`、`bridge.py` 单行追加参数 0 行增长、`extension_runtime.py` review/rework 路由与 `on_pr_watch_action`、`tests/test_rework_routes.py` 等 30 项）：`disp-c8444ec6c145` → `cr-f2f09abe44` → `1ddba70` → merge `c6f6790`。
+  - T98-4 Needs You 升级源 + 交付卡回填（`needs_you.py` `rework_exhausted`、`delivery_card.py` verdicts/rework/actions，30 项）：`disp-6a6adf1bebe5` → `cr-34b954ac74` → `c0ba091` → merge `a9fca3d`。
+  - T98-5 真实 bridge E2E（`web/tests/e2e/real-bridge-rework.mjs` + `scripts/check-web.sh`）：`disp-0a5d289f4eaa` → `cr-8a6c78fc1b`；Worker 写完 E2E 并跑通 `check-web.sh`（19 套真实 E2E 全绿，日志 `/private/tmp/check-web-rework.log`）后因等待另一会话 release-gate（占用 5174/8788）触发 2400s 超时（`errors=timeout`），主线程在其 worktree 复跑 typecheck/lint/format/build、Vitest 120 文件 / 1362 项、新 E2E 后收口提交 `d4bef18`。
+- 说明：T98-2/T98-4 原计划 Gemini，因 Gemini 当日免费额度耗尽改派 Claude Worker（同一任务单）；另修正 `d4bef18` 误把 `web/node_modules` 符号链接加入索引的问题（`3962aed` 前后为 `fix: untrack accidental web/node_modules symlink and ignore node_modules`，并把 `web/.gitignore` 的 `node_modules/` 改为 `node_modules`）。
+- 独立复验（提交 `c4c8ea0` 干净 worktree）：`python3 -m unittest discover -s tests` 1088 项 OK（632.0s）；`bash scripts/check-web.sh` 全绿（120 测试文件 / 1362 项 Vitest、mock E2E + 19 套真实 bridge E2E，含新增 `real-bridge-rework.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 发布门禁：`ROUNDS=3 CHROME_BIN=... bash scripts/release-gate.sh` → `RELEASE GATE: PASS (1.98.0)` 3/3 轮（约 49 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1088 项 OK 657.933s；S2 隔离 bridge 3/3 页面 2.6s；S5 安装副本 3/3 页面 2.0s；S6 三轮 1088 项 OK 670.782s / 630.115s / 626.226s + 45/45 浏览器自检页 63.2s / 61.5s / 172.3s；S7 无密钥样式字符串；S8 health version=1.98.0 bootId=26a6fa97；S9 通过）。
+- 部署（2026-12-23）：`scripts/sync-local.sh "$HOME/Applications/AgentOffice.app/Contents/Resources/app"` 同步 1.98.0；重启 bridge（pid 16423）/ serve（pid 16426）；`/health` `ok=true version=1.98.0 bootId=19620eb54b6ac6e6`，根页面 200，对外接入服务 `127.0.0.1:8790` 已监听。无头浏览器真实入口走查：页面显示 v1.98.0 → 工作树看板 55 个「交付卡」按钮 → 打开交付卡模态（Run/分支/Agent/改动/检查/评论与批注/证据/AI 审阅区：AI 审阅、发回返工、返工 0/3、Token 预算）→ 390px 无横向溢出、零控制台/页面错误（截图 `wt/ao-look-v198/`）。
+- 发布证据：`docs/ACCEPTANCE.md` §1.98.0、`docs/GLOBAL_CHECK.md` §1.98.0、`docs/REVIEW_DELIVERY.md`（v1.97）、`docs/DOGFOOD_LOG.md`；机器可读摘要 `workers.json`（脱敏：无 token/密钥）。

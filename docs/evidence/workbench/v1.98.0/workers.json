@@ -1,0 +1,125 @@
+{
+  "version": "1.98.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v1.98.0 Reviewer 自动返工（T98-1..5）。T98-1/2/3/4 由 Claude Code Worker 完成并 accept（主工作树当时在 dev，accept 后由主线程在 v1.98 worktree git merge --no-ff 合入 feature/v1.98-reviewer-rework）；T98-2/T98-4 原计划 Gemini，因当日 Gemini 免费额度耗尽改派 Claude。T98-5 写完 E2E 并跑通 check-web.sh 后因等待另一会话 release-gate 进程占用端口触发 2400s 超时（errors=timeout），主线程在其 worktree 复跑 typecheck/lint/format/build、Vitest 120 文件/1362 项、新 E2E 后收口提交 d4bef18。",
+  "workers": [
+    {
+      "title": "T98-1 · 返工与审阅核心（rework.py：AI 审阅 / 自动返工 / 熔断 / PR 去重 / 升级查询）",
+      "dispatchId": "disp-5674ee4e26a0",
+      "runId": "run-695019511d00",
+      "taskId": "otask-0c32891f483b",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-7d0ea9ce6c",
+      "baseBranch": "feature/v1.98-reviewer-rework",
+      "diffStat": "2 files changed, +1820 -0",
+      "changedFiles": [
+        "rework.py",
+        "tests/test_rework.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T05:18:17Z",
+      "endedAt": "2026-12-23T05:24:34Z",
+      "elapsedMs": 377000
+    },
+    {
+      "title": "T98-2 · 审阅 / 返工前端（DeliveryCard + Needs You 升级项 + 跳转 + client/types）",
+      "dispatchId": "disp-0710591adb8a",
+      "runId": "run-6a9090cf9bd3",
+      "taskId": "otask-0a9a560e6dea",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-99b4ae4f65",
+      "baseBranch": "feature/v1.98-reviewer-rework",
+      "diffStat": "10 files changed, +1248 -40",
+      "changedFiles": [
+        "web/src/App.tsx",
+        "web/src/api/client.ts",
+        "web/src/api/types.ts",
+        "web/src/components/needsyou/NeedsYouInbox.test.tsx",
+        "web/src/components/needsyou/needsYouCenterUtils.test.ts",
+        "web/src/components/needsyou/needsYouCenterUtils.ts",
+        "web/src/components/worktrees/DeliveryCard.test.tsx",
+        "web/src/components/worktrees/DeliveryCard.tsx",
+        "web/src/components/worktrees/deliveryUtils.test.ts",
+        "web/src/components/worktrees/deliveryUtils.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T05:25:24Z",
+      "endedAt": "2026-12-23T05:33:16Z",
+      "elapsedMs": 472000
+    },
+    {
+      "title": "T98-3 · 后端接线：review/rework 路由 + PR 看护回调（Wave 2，依赖 T98-1 已合入）",
+      "dispatchId": "disp-c8444ec6c145",
+      "runId": "run-bdbb7db000de",
+      "taskId": "otask-823e404d8b56",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-f2f09abe44",
+      "baseBranch": "feature/v1.98-reviewer-rework",
+      "diffStat": "4 files changed, +637 -4",
+      "changedFiles": [
+        "bridge.py",
+        "extension_runtime.py",
+        "pr_watch.py",
+        "tests/test_rework_routes.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T05:25:19Z",
+      "endedAt": "2026-12-23T05:27:23Z",
+      "elapsedMs": 124000
+    },
+    {
+      "title": "T98-4 · Needs You 升级源 + 交付卡回填（Wave 2，依赖 T98-1 已合入）",
+      "dispatchId": "disp-6a6adf1bebe5",
+      "runId": "run-5e9e0b0f580f",
+      "taskId": "otask-f7b42ddc362d",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-34b954ac74",
+      "baseBranch": "feature/v1.98-reviewer-rework",
+      "diffStat": "4 files changed, +396 -25",
+      "changedFiles": [
+        "delivery_card.py",
+        "needs_you.py",
+        "tests/test_delivery_card.py",
+        "tests/test_needs_you.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T05:25:22Z",
+      "endedAt": "2026-12-23T05:26:54Z",
+      "elapsedMs": 92000
+    },
+    {
+      "title": "T98-5 · 真实 bridge E2E（real-bridge-rework.mjs：AI 审阅 verdict + PR 失败自动返工 3 次 + 熔断升级 Needs You + 交付卡）（Wave 3，依赖 T98-1..4 已合",
+      "dispatchId": "disp-0a5d289f4eaa",
+      "runId": "run-ca9eaf0710aa",
+      "taskId": "otask-4f0079b50dc9",
+      "status": "failed",
+      "taskStatus": "failed",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-8a6c78fc1b",
+      "baseBranch": "feature/v1.98-reviewer-rework",
+      "diffStat": "2 files changed, +1125 -1",
+      "changedFiles": [
+        "scripts/check-web.sh",
+        "web/tests/e2e/real-bridge-rework.mjs"
+      ],
+      "error": "timeout",
+      "createdAt": "2026-12-23T05:35:42Z",
+      "endedAt": "2026-12-23T06:15:45Z",
+      "elapsedMs": 2403000
+    }
+  ]
+}
