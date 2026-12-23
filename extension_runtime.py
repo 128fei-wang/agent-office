@@ -46,6 +46,7 @@ import sys
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+import bots as _bots
 import competitor_radar
 import delivery_card
 import external_agents as _external_agents
@@ -208,7 +209,7 @@ class ExtensionRuntime:
                  workspaces=None, radar=None, workflows=None, pr_watches=None,
                  agent_chat_module=None, local_agents=None,
                  worker_hooks_getter=None, provider_chat_fn=None,
-                 provider_ids_fn=None):
+                 provider_ids_fn=None, automations=None):
         self.state_dir = Path(state_dir)
         self.store = store
         self.provider_ids_fn = provider_ids_fn
@@ -304,6 +305,13 @@ class ExtensionRuntime:
         except Exception as exc:
             print("Delivery card disabled: " + str(exc)[:300],
                   file=sys.stderr)
+        self.automations = automations
+        self.bots = None
+        try:
+            self.bots = _bots.BotStore(state_dir, automations=automations)
+        except Exception as exc:
+            print("AI colleague bots disabled: " + str(exc)[:300],
+                  file=sys.stderr)
 
     def _create_run(self, body):
         return self.orchestration.create_run(body)
@@ -379,6 +387,9 @@ class ExtensionRuntime:
             payload = {"error": str(exc), "code": exc.code}
             status = int(getattr(exc, "status", 400) or 400)
         except rework.ReworkError as exc:
+            payload = {"error": str(exc), "code": exc.code}
+            status = int(getattr(exc, "status", 400) or 400)
+        except _bots.BotError as exc:
             payload = {"error": str(exc), "code": exc.code}
             status = int(getattr(exc, "status", 400) or 400)
         except _external_agents.ExternalAgentError as exc:
@@ -575,6 +586,8 @@ class ExtensionRuntime:
 
     # ----------------------------------------------------------- workbench
     def _dispatch_workbench(self, method, parts, qs, body):
+        if len(parts) >= 3 and parts[2] == "bots":
+            return self._dispatch_bots(method, parts, qs, body)
         if len(parts) != 3:
             raise _extensions.ExtensionError("not found", "not_found", 404)
         action = parts[2]
@@ -647,6 +660,53 @@ class ExtensionRuntime:
                 "codeRunId": result.get("codeRunId", ""),
                 "rework": result.get("rework"),
             }, 200
+        raise _extensions.ExtensionError("not found", "not_found", 404)
+
+    def _dispatch_bots(self, method, parts, qs, body):
+        store = getattr(self, "bots", None)
+        if store is None:
+            raise _extensions.ExtensionError(
+                "AI 同事服务暂不可用", "bots_unavailable", 503)
+        rest = parts[3:]
+        payload = body if isinstance(body, dict) else {}
+        if not rest:
+            if method == "GET":
+                return {"ok": True, **store.list_bots()}, 200
+            if method == "POST":
+                return {"ok": True, **store.create_bot(payload)}, 201
+            raise _method_not_allowed()
+        if len(rest) == 1:
+            if method != "GET":
+                raise _method_not_allowed()
+            return {"ok": True, **store.get_bot(rest[0])}, 200
+        if len(rest) == 2:
+            bot_id, action = rest[0], rest[1]
+            if action == "runs":
+                if method != "GET":
+                    raise _method_not_allowed()
+                raw_limit = _qs_first(qs, "limit")
+                limit = 20
+                if raw_limit:
+                    try:
+                        limit = int(raw_limit)
+                    except (TypeError, ValueError):
+                        limit = 20
+                return {"ok": True, **store.list_runs(bot_id, limit)}, 200
+            handlers = {
+                "update": store.update_bot,
+                "disable": lambda bid, _body: store.disable_bot(bid),
+                "enable": lambda bid, _body: store.enable_bot(bid),
+                "delete": store.delete_bot,
+                "memory": store.write_memory,
+                "bind-automation": store.bind_automation,
+                "unbind-automation": store.unbind_automation,
+            }
+            handler = handlers.get(action)
+            if handler is None:
+                raise _extensions.ExtensionError("not found", "not_found", 404)
+            if method != "POST":
+                raise _method_not_allowed()
+            return {"ok": True, **handler(bot_id, payload)}, 200
         raise _extensions.ExtensionError("not found", "not_found", 404)
 
     def on_pr_watch_action(self, watch, observed=None, action=None):
