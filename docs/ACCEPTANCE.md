@@ -65,9 +65,9 @@
 - **命令面板快捷键提示**：`navigationCommands.ts` `currentHint(view)` → `hint: activeView === view ? '当前' : 'g ' + VIEW_SHORTCUT_KEYS[view]`；`shortcuts-help` 命令 `hint: '?'`；导入 `VIEW_SHORTCUT_KEYS`（只读）。
 - **快捷键帮助「列表」分组**：`shell/shortcuts.ts` `SHORTCUT_GROUPS` 顺序 导航 → 列表 → 全局 → 输入；列表组 4 行 `['J'], ['K'], ['Home'], ['End']`。
 - **工作台作业**：T280-1（`disp-afa644f0126a` → `baa1471`，2 文件 +61 -37）、T280-2（`disp-755b3f7b8164` → `171e1e2`，3 文件 +34 -3）由 Claude Code Worker 并行完成并经主线程复测 accept。
-- **独立复验（2026-12-24）**：待回填。
+- **独立复验（2026-12-24，提交 `cb227ee` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（465.026s）**；`pnpm --dir web test --run` **131 个测试文件 / 1585 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **尚未完成（如实列出）**：命令面板的「需要你处理」「外部 Agent」「主题/主机/键盘快捷键」命令未显示快捷键 hint（仅 6 个视图命令 + 快捷键命令）；面板快捷键只有 g n / g x 两个；帮助里「列表」分组未逐一列出 `←/→` 等同效箭头键；无后端改动。
 
 ## 2.7.0 验收证据（2026-12-24）
 
