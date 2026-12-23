@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.3.0] - 2026-12-23
+
+### 稳定好手感：离线/断线中文提示 + StatusBar 离线重连态 + A2A Card 基址跟随 https 隧道（v2.3.0）
+
+- **网络错误统一中文文案**：`utils/format.ts` 新增 `NETWORK_UNREACHABLE_MESSAGE`（「无法连接本机服务，请确认 Agent Office 正在运行后重试」）与 `isNetworkErrorMessage`；`api/client.ts` `request()` 对 `Failed to fetch` / `Load failed` / `NetworkError` / `ERR_CONNECTION_REFUSED` 等浏览器网络异常统一抛出中文 `ApiError`（code `network_error`，status 0）；`errorMessage` / `describeWorkerError` / `changesUtils` / `workflowUtils` / `BotEditor` / `TimelinePanel` 遇网络错误统一输出中文，不再把英文 `Failed to fetch` 透传给用户。
+- **StatusBar 离线重连态**：断线期间显示红点 +「离线 · 正在重连…」（`data-testid="statusbar-offline"`，`role="status"`），非网络错误仍显示原错误文本；恢复后自动回「已连接」（`statusbar-connected`）。
+- **A2A Agent Card / 连接器脚本基址跟随隧道**：`external_agents.py` 新增 `_public_base()`：优先使用 hostname 与当前请求 Host 匹配的隧道公网地址（`public_base_getter`，由 `extension_runtime` 注入 `_external_tunnel_base`），其次 `X-Forwarded-Proto`，最后回退 `http://`；`/.well-known/agent-card.json` 的 `url` 与 `/join` 脚本 `__AO_JOIN_BASE__` 在 https 隧道下给出 `https://` 地址（修复 v2.2.0 走查发现的 `http://` 写死问题）。
+- **测试**：`format` / `workerDetailUtils` / `changesUtils` / `workflowUtils` / `BotEditor` / `TimelinePanel` / `StatusBar` 相关 Vitest 增补；`tests/test_external_a2a.py`、`tests/test_external_tunnel_routes.py` 新增 `X-Forwarded-Proto`、getter 匹配/不匹配/异常回退、路由接线用例。
+- **开发作业**：T230-1（`disp-013b21d96c43` → `e08b690`）、T230-3（`disp-640b7ec618cd` → `48b7f83`）并行，T230-2（`disp-b5d95f6be36a` → `ddbe0b7`）在 T230-1 合入后派工；均由 Claude Code Worker 完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.3/`。
+- **验证（2.3.0）**：在提交 `7c23779` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1162 项 OK（466.235s）**（较 v2.2.0 +10 项：A2A Card 基址 / 隧道路由 / 转发协议等）；`bash scripts/check-web.sh` 全绿（typecheck、**128 个测试文件 / 1476 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+
 ## [2.2.0] - 2026-12-23
 
 ### 好用升级 2：工作树看板筛选/搜索 + Needs You 类型筛选 + 公网入口来源标识（v2.2.0）

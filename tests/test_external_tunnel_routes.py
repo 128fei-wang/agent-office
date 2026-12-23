@@ -301,5 +301,95 @@ class ExternalTunnelRoutesBridgeTest(unittest.TestCase):
         self.assertIs(stopped["tunnel"].get("running"), False)
 
 
+class ExternalTunnelPublicBaseTest(unittest.TestCase):
+    """ExtensionRuntime wires the tunnel base into ExternalAgentServer."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="ao-ext-base-")
+        self.root = Path(self.tmp.name).resolve()
+        self.state = self.root / "state"
+        self.state.mkdir(mode=0o700)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.port = free_port()
+
+    def tearDown(self):
+        server = getattr(self, "ext_runtime", None)
+        server = getattr(server, "external_agent_server", None)
+        if server is not None:
+            server.stop()
+        self.tmp.cleanup()
+
+    def make_runtime(self):
+        import extension_runtime
+        import extensions
+        import mcp_runtime
+        os.environ["AO_EXTERNAL_AGENTS_HOST"] = "127.0.0.1"
+        os.environ["AO_EXTERNAL_AGENTS_PORT"] = str(self.port)
+        try:
+            store = extensions.ExtensionStore(self.state, home_dir=self.home)
+            runtime = mcp_runtime.McpRuntime(self.state)
+            self.ext_runtime = extension_runtime.ExtensionRuntime(
+                self.state, store, runtime)
+        finally:
+            os.environ.pop("AO_EXTERNAL_AGENTS_HOST", None)
+            os.environ.pop("AO_EXTERNAL_AGENTS_PORT", None)
+        return self.ext_runtime
+
+    def test_public_base_getter_wired_and_empty_without_tunnel(self):
+        ext = self.make_runtime()
+        server = ext.external_agent_server
+        self.assertIsNotNone(server)
+        getter = server.public_base_getter
+        self.assertTrue(callable(getter))
+        self.assertEqual(getter(), "")
+        self.assertEqual(ext._external_tunnel_base(), "")
+
+        # Simulate a running tunnel: getter returns the public URL and the
+        # server's Card picks it up when the request Host matches.
+        class FakeTunnel:
+            def status(self):
+                return {"running": True, "url": TUNNEL_URL + "/",
+                        "port": 0, "pid": 0, "startedAt": "",
+                        "binary": "", "available": True}
+
+        ext.tunnel_manager = FakeTunnel()
+        self.assertEqual(getter(), TUNNEL_URL)
+
+        import http.client
+        conn = http.client.HTTPConnection(
+            "127.0.0.1", server.port, timeout=5)
+        try:
+            conn.request(
+                "GET", "/.well-known/agent-card.json",
+                headers={"Host": "fake-tunnel-test.trycloudflare.com"})
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8")
+        finally:
+            conn.close()
+        self.assertEqual(resp.status, 200)
+        card = json.loads(raw)
+        self.assertEqual(
+            card["url"],
+            TUNNEL_URL + "/a2a?key=" + ext.external_agents.a2a_key())
+
+        # A request for a different Host falls back to http + request host.
+        conn = http.client.HTTPConnection(
+            "127.0.0.1", server.port, timeout=5)
+        try:
+            conn.request(
+                "GET", "/.well-known/agent-card.json",
+                headers={"Host": "127.0.0.1:%d" % server.port})
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8")
+        finally:
+            conn.close()
+        card = json.loads(raw)
+        self.assertEqual(
+            card["url"],
+            "http://127.0.0.1:%d/a2a?key=%s"
+            % (server.port, ext.external_agents.a2a_key()))
+
+
 if __name__ == "__main__":
     unittest.main()

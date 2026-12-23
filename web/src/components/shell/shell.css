@@ -454,6 +454,22 @@
   font-weight: 600;
 }
 
+.ao-statusbar-connection.is-offline {
+  color: var(--ao-warning);
+}
+
+.ao-statusbar-connection.is-offline .ao-statusbar-dot.is-danger {
+  animation: ao-shell-pulse 1.8s ease-in-out infinite;
+}
+
+.ao-statusbar-offline-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
 .ao-statusbar-divider {
   width: 1px;
   height: 12px;

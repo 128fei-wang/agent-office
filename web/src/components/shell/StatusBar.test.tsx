@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { RunSummary, Transcript } from '../../api/types';
+import { NETWORK_UNREACHABLE_MESSAGE } from '../../utils/format';
 import { StatusBar } from './StatusBar';
 
 const originalVersion = window.AGENT_OFFICE_VERSION;
@@ -63,6 +64,38 @@ describe('StatusBar', () => {
     expect(alert).toHaveTextContent(error);
     expect(alert).toHaveAttribute('title', error);
     expect(screen.queryByText('已连接')).not.toBeInTheDocument();
+  });
+
+  it('shows the offline reconnecting state for a fetch failure without English error text', () => {
+    render(<StatusBar run={run} transcript={null} error="Failed to fetch" />);
+
+    const offline = screen.getByTestId('statusbar-offline');
+    expect(offline).toHaveTextContent('离线 · 正在重连…');
+    expect(offline).toHaveAttribute('title', 'Failed to fetch');
+    expect(screen.getByRole('status')).toHaveTextContent('离线 · 正在重连…');
+    expect(screen.queryByText(/Failed to fetch/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText('已连接')).not.toBeInTheDocument();
+  });
+
+  it('shows the offline reconnecting state for the network unreachable message', () => {
+    render(<StatusBar run={run} transcript={null} error={NETWORK_UNREACHABLE_MESSAGE} />);
+
+    const offline = screen.getByTestId('statusbar-offline');
+    expect(offline).toHaveTextContent('离线 · 正在重连…');
+    expect(offline).toHaveAttribute('title', NETWORK_UNREACHABLE_MESSAGE);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('returns to the connected state after recovering from an offline error', () => {
+    const { rerender } = render(<StatusBar run={run} transcript={null} error="Failed to fetch" />);
+
+    expect(screen.getByTestId('statusbar-offline')).toBeInTheDocument();
+
+    rerender(<StatusBar run={run} transcript={null} error="" />);
+
+    expect(screen.queryByTestId('statusbar-offline')).not.toBeInTheDocument();
+    expect(screen.getByTestId('statusbar-connected')).toHaveTextContent('已连接');
   });
 
   it('handles an empty workspace without counts or version', () => {

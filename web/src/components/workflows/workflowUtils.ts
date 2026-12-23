@@ -5,7 +5,11 @@ import type {
   WorkflowRun,
   WorkflowStep
 } from '../../api/types';
-import { errorMessage } from '../../utils/format';
+import {
+  NETWORK_UNREACHABLE_MESSAGE,
+  errorMessage,
+  isNetworkErrorMessage
+} from '../../utils/format';
 
 const WORKFLOW_STATUS_LABELS: Record<string, string> = {
   queued: '排队中',
@@ -279,6 +283,9 @@ export function workflowErrorCode(err: unknown): string {
 
 export function workflowErrorText(err: unknown): string {
   const raw = errorMessage(err).trim();
+  if (raw === NETWORK_UNREACHABLE_MESSAGE || isNetworkErrorMessage(raw)) {
+    return NETWORK_UNREACHABLE_MESSAGE;
+  }
   let code = workflowErrorCode(err);
   if (!code) {
     code =
@@ -291,14 +298,12 @@ export function workflowErrorText(err: unknown): string {
           raw.startsWith(`${candidate}:`)
       ) || '';
   }
-  const networkFriendly = /failed to fetch|load failed|networkerror/i.test(raw)
-    ? '无法连接本地服务，请确认 bridge 正在运行'
-    : /abort|timed out|timeout/i.test(raw)
-      ? '请求超时，请检查服务状态后重试'
-      : '';
+  const timeoutFriendly = /abort|timed out|timeout/i.test(raw)
+    ? '请求超时，请检查服务状态后重试'
+    : '';
   const friendly =
     (code ? WORKFLOW_ERROR_MESSAGES[code] || '操作没有完成，请检查填写内容后重试' : '') ||
-    networkFriendly;
+    timeoutFriendly;
   if (!friendly) return raw || '工作流操作失败，请重试';
   const diagnostic = code ? (raw.includes(code) ? raw : `${code}: ${raw}`) : raw;
   return `${friendly}（${diagnostic}）`;

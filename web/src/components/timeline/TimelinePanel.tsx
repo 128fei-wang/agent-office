@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { api } from '../../api/client';
 import type { TimelineData, TimelineNode, TimelineSessionSummary } from '../../api/types';
+import { NETWORK_UNREACHABLE_MESSAGE, isNetworkErrorMessage } from '../../utils/format';
 import { Modal } from '../modal/Modal';
 import {
   deleteTimelineSession,
@@ -100,8 +101,8 @@ const MAX_IMPORT_CHARS = 1_000_000;
 const AUTO_REFRESH_MS = 2000;
 
 function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return String(error || '操作失败');
+  const raw = error instanceof Error && error.message ? error.message : String(error || '操作失败');
+  return isNetworkErrorMessage(raw) ? NETWORK_UNREACHABLE_MESSAGE : raw;
 }
 
 function readFileText(file: File): Promise<string> {

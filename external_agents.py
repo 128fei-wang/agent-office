@@ -1020,6 +1020,33 @@ class _ExternalRequestHandler(BaseHTTPRequestHandler):
             host_part = "[" + host_part + "]"
         return "%s:%d" % (host_part, int(address[1]))
 
+    def _public_base(self) -> str:
+        request_host = self._request_host()
+        getter = getattr(self.server, "public_base_getter", None)
+        if callable(getter):
+            try:
+                public = getter()
+            except Exception:
+                public = None
+            if (isinstance(public, str)
+                    and public.strip().lower().startswith(
+                        ("http://", "https://"))):
+                public = public.strip()
+                try:
+                    public_host = urlsplit(public).hostname
+                    request_hostname = urlsplit(
+                        "http://" + request_host).hostname
+                except ValueError:
+                    public_host = request_hostname = None
+                if (public_host is not None and request_hostname is not None
+                        and public_host.lower() == request_hostname.lower()):
+                    return public.rstrip("/")
+        raw_proto = (self.headers.get("X-Forwarded-Proto") or "")
+        proto = raw_proto.split(",", 1)[0].strip().lower()
+        if proto not in ("http", "https"):
+            proto = "http"
+        return proto + "://" + request_host
+
     def _a2a_authorized(self) -> bool:
         try:
             expected = self.store.a2a_key()
@@ -1058,7 +1085,7 @@ class _ExternalRequestHandler(BaseHTTPRequestHandler):
         })
 
     def _handle_agent_card(self) -> None:
-        base = "http://" + self._request_host()
+        base = self._public_base()
         card = {
             "name": "Agent Office External Agent",
             "description": (
@@ -1228,7 +1255,7 @@ class _ExternalRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             self._send_text(404, "连接器脚本不存在")
             return
-        base = "http://" + self._request_host()
+        base = self._public_base()
         content = script.replace(
             "__AO_JOIN_BASE__", base).replace("__AO_JOIN_CODE__", code)
         self._send(200, content.encode("utf-8"),
@@ -1314,7 +1341,8 @@ class ExternalAgentServer:
     """Standalone threading HTTP server exposing ``/join`` and ``/api/*``."""
 
     def __init__(self, store: ExternalAgentStore, host: str = "0.0.0.0",
-                 port: int = 8790, script_path: Any = None) -> None:
+                 port: int = 8790, script_path: Any = None,
+                 public_base_getter: Optional[Callable[[], Any]] = None) -> None:
         self.store = store
         self.host = str(host or "0.0.0.0")
         self._requested_port = int(port)
@@ -1322,6 +1350,7 @@ class ExternalAgentServer:
         self.script_path = (
             Path(script_path) if script_path is not None
             else Path(__file__).resolve().parent / DEFAULT_SCRIPT_NAME)
+        self.public_base_getter = public_base_getter
         self._server: Optional[_ExternalHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.RLock()
@@ -1353,6 +1382,7 @@ class ExternalAgentServer:
                 (self.host, self._requested_port), _ExternalRequestHandler)
             setattr(httpd, "store", self.store)
             setattr(httpd, "script_path", self.script_path)
+            setattr(httpd, "public_base_getter", self.public_base_getter)
             actual_port = int(httpd.server_address[1])
             thread = threading.Thread(
                 target=httpd.serve_forever,

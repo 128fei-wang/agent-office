@@ -60,6 +60,16 @@
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
 
+## 2.3.0 验收证据（2026-12-23）
+
+- **网络错误统一中文文案**：`utils/format.ts` 新增 `NETWORK_UNREACHABLE_MESSAGE`、`isNetworkErrorMessage`（`failed to fetch` / `load failed` / `networkerror` / `network request failed` / `err_connection_refused` / `err_network` / `err_internet_disconnected` / `fetch failed`，大小写不敏感），`errorMessage` 网络错误返回中文；`api/client.ts` `request()` 捕获网络异常抛 `ApiError(NETWORK_UNREACHABLE_MESSAGE, 0, 'network_error', {})`（AbortError 仍「请求超时」）；`workerDetailUtils.describeWorkerError`、`changesUtils.format*Error`、`workflowUtils.workflowErrorText`、`BotEditor.tsx`、`TimelinePanel.tsx` 统一中文。
+- **StatusBar 离线重连态**：`StatusBar.tsx` 网络错误（等于 `NETWORK_UNREACHABLE_MESSAGE` 或 `isNetworkErrorMessage`）→ `statusbar-offline`「离线 · 正在重连…」（`role="status"`，title 保留原因）；普通错误维持 `ao-statusbar-error`；无错维持「已连接」并加 `statusbar-connected`；`shell.css` 新增 `.ao-statusbar-offline-text` 等 tokens-only 样式。
+- **A2A Card / 连接器脚本基址跟随隧道**：`external_agents.py` `_public_base()`（getter hostname 匹配 → 公网基址；否则 `X-Forwarded-Proto` http/https；否则 `http://`）；`ExternalAgentServer(..., public_base_getter=None)` 透传到 handler；`extension_runtime.py` 创建时注入 `lambda: self._external_tunnel_base()`；`_handle_agent_card` 与 `/join` 的 `__AO_JOIN_BASE__` 改用 `_public_base()`。
+- **工作台作业**：T230-1（`disp-013b21d96c43` → `e08b690`，13 文件 +126 -15）、T230-3（`disp-640b7ec618cd` → `48b7f83`，4 文件 +232 -4）、T230-2（`disp-b5d95f6be36a` → `ddbe0b7`，3 文件 +73 -3）由 Claude Code Worker 完成并经主线程复测 accept。
+- **独立复验（2026-12-23，提交 `7c23779` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（466.235s）**；`pnpm --dir web test --run` **128 个测试文件 / 1476 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：网络错误仅识别浏览器 fetch 层文案（其它错误仍原文）；离线期间 StatusBar `title` 仍保留原始错误串；cloudflared quick tunnel 在本机网络仍 429 → 自动回退 localhost.run（provider 不保证 cloudflared）；首次开启隧道的瞬时 503 未定位根因（重试即成功）；公网入口与 A2A 端点无内建鉴权之外的新增访问控制。
+
 ## 2.2.0 验收证据（2026-12-23）
 
 - **工作树看板筛选/搜索**：`worktreeUtils.ts` 新增状态过滤/计数/查询过滤纯函数；`WorktreeBoard.tsx` 新增 chips（`worktree-status-chips` / `worktree-status-chip-<id>`）、`worktree-search`、`worktree-clear-filters`、筛选空态 `worktree-filter-empty`（+ 清除按钮）；筛选与工作区下拉叠加；样式 `worktrees.css` tokens-only。

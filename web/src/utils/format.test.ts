@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  NETWORK_UNREACHABLE_MESSAGE,
   createRequestId,
+  errorMessage,
   excerpt,
   formatBytes,
+  isNetworkErrorMessage,
   normalizePermissionMode,
   permissionLabel,
   statusLabel
@@ -31,5 +34,30 @@ describe('format helpers', () => {
 
   it('creates prefixed request ids', () => {
     expect(createRequestId('test').startsWith('test-')).toBe(true);
+  });
+
+  it('detects network error messages case-insensitively', () => {
+    expect(isNetworkErrorMessage('Failed to fetch')).toBe(true);
+    expect(isNetworkErrorMessage('TypeError: failed to fetch')).toBe(true);
+    expect(isNetworkErrorMessage('Load failed')).toBe(true);
+    expect(isNetworkErrorMessage('NetworkError when attempting to fetch resource.')).toBe(true);
+    expect(isNetworkErrorMessage('Network request failed')).toBe(true);
+    expect(isNetworkErrorMessage('net::ERR_CONNECTION_REFUSED')).toBe(true);
+    expect(isNetworkErrorMessage('ERR_NETWORK')).toBe(true);
+    expect(isNetworkErrorMessage('net::ERR_INTERNET_DISCONNECTED')).toBe(true);
+    expect(isNetworkErrorMessage('fetch failed')).toBe(true);
+    expect(isNetworkErrorMessage('操作失败，请重试')).toBe(false);
+    expect(isNetworkErrorMessage('')).toBe(false);
+    expect(isNetworkErrorMessage(undefined)).toBe(false);
+  });
+
+  it('normalizes network errors to Chinese while keeping other error text', () => {
+    expect(errorMessage(new TypeError('Failed to fetch'))).toBe(NETWORK_UNREACHABLE_MESSAGE);
+    expect(errorMessage(new Error('Load failed'))).toBe(NETWORK_UNREACHABLE_MESSAGE);
+    expect(errorMessage('Failed to fetch')).toBe(NETWORK_UNREACHABLE_MESSAGE);
+    expect(errorMessage(new Error('服务器返回了错误'))).toBe('服务器返回了错误');
+    expect(errorMessage('boom')).toBe('boom');
+    expect(errorMessage('')).toBe('未知错误');
+    expect(errorMessage(null)).toBe('未知错误');
   });
 });

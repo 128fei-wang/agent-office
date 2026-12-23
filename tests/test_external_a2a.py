@@ -62,6 +62,16 @@ class A2AHttpBase(unittest.TestCase):
         self.server.stop()
         self.tmp.cleanup()
 
+    def restart_server(self, public_base_getter=None):
+        self.server.stop()
+        self.server = ExternalAgentServer(
+            self.store, host="127.0.0.1", port=0,
+            script_path=self.script,
+            public_base_getter=public_base_getter)
+        _host, port = self.server.start()
+        self.port = port
+        self.base = "http://127.0.0.1:%d" % port
+
     def request(self, method, path, body=None, token=None, raw_body=None,
                 headers=None):
         req_headers = dict(headers or {})
@@ -185,6 +195,103 @@ class AgentCardTest(A2AHttpBase):
         self.assertEqual(
             ExternalAgentStore(fresh_dir, now=self.clock).a2a_key(),
             fresh_key)
+
+
+class AgentCardPublicBaseTest(A2AHttpBase):
+    def card_url(self, headers=None):
+        status, _resp_headers, raw = self.request(
+            "GET", "/.well-known/agent-card.json", headers=headers)
+        self.assertEqual(status, 200)
+        return self.json_body(raw)["url"]
+
+    def test_forwarded_proto_https(self):
+        key = self.key()
+        self.assertEqual(
+            self.card_url({"X-Forwarded-Proto": "https"}),
+            "https://127.0.0.1:%d/a2a?key=%s" % (self.port, key))
+        # Case-insensitive, first value wins.
+        self.assertEqual(
+            self.card_url({"X-Forwarded-Proto": " HTTPS , http"}),
+            "https://127.0.0.1:%d/a2a?key=%s" % (self.port, key))
+
+    def test_forwarded_proto_invalid_falls_back_to_http(self):
+        key = self.key()
+        expected = "http://127.0.0.1:%d/a2a?key=%s" % (self.port, key)
+        self.assertEqual(
+            self.card_url({"X-Forwarded-Proto": "ftp"}), expected)
+        self.assertEqual(
+            self.card_url({"X-Forwarded-Proto": "wss"}), expected)
+
+    def test_forwarded_proto_first_value_https(self):
+        key = self.key()
+        self.assertEqual(
+            self.card_url({"X-Forwarded-Proto": "https, http"}),
+            "https://127.0.0.1:%d/a2a?key=%s" % (self.port, key))
+
+    def test_matching_getter_uses_public_base_without_trailing_slash(self):
+        key = self.key()
+        self.restart_server(
+            public_base_getter=lambda: "https://127.0.0.1:%d/" % self.port)
+        self.assertEqual(
+            self.card_url(),
+            "https://127.0.0.1:%d/a2a?key=%s" % (self.port, key))
+
+    def test_getter_other_host_falls_back(self):
+        key = self.key()
+        self.restart_server(
+            public_base_getter=lambda: "https://other.example")
+        self.assertEqual(
+            self.card_url(),
+            "http://127.0.0.1:%d/a2a?key=%s" % (self.port, key))
+        # Forwarded proto still applies when getter host does not match.
+        self.assertEqual(
+            self.card_url({"X-Forwarded-Proto": "https"}),
+            "https://127.0.0.1:%d/a2a?key=%s" % (self.port, key))
+
+    def test_getter_exception_falls_back(self):
+        key = self.key()
+        def boom():
+            raise RuntimeError("tunnel status unavailable")
+        self.restart_server(public_base_getter=boom)
+        self.assertEqual(
+            self.card_url(),
+            "http://127.0.0.1:%d/a2a?key=%s" % (self.port, key))
+
+    def test_getter_invalid_values_fall_back(self):
+        key = self.key()
+        for value in ("", "ftp://127.0.0.1", 123, None, "not a url"):
+            self.restart_server(public_base_getter=lambda value=value: value)
+            self.assertEqual(
+                self.card_url(),
+                "http://127.0.0.1:%d/a2a?key=%s" % (self.port, key))
+
+    def test_join_script_base_follows_public_base(self):
+        invite1 = self.store.create_invite()["invite"]
+        status, _, raw = self.request(
+            "GET", "/join/" + invite1["code"],
+            headers={"X-Forwarded-Proto": "https"})
+        self.assertEqual(status, 200)
+        self.assertIn(
+            'JOIN_BASE = "https://127.0.0.1:%d"' % self.port,
+            raw.decode("utf-8"))
+
+        self.restart_server(
+            public_base_getter=lambda: "https://127.0.0.1:%d/" % self.port)
+        invite2 = self.store.create_invite()["invite"]
+        status, _, raw = self.request("GET", "/join/" + invite2["code"])
+        self.assertEqual(status, 200)
+        text = raw.decode("utf-8")
+        self.assertIn(
+            'JOIN_BASE = "https://127.0.0.1:%d"' % self.port, text)
+        self.assertNotIn("https://127.0.0.1:%d//" % self.port, text)
+
+    def test_join_script_default_base_http(self):
+        invite = self.store.create_invite()["invite"]
+        status, _, raw = self.request("GET", "/join/" + invite["code"])
+        self.assertEqual(status, 200)
+        self.assertIn(
+            'JOIN_BASE = "http://127.0.0.1:%d"' % self.port,
+            raw.decode("utf-8"))
 
 
 class AuthTest(A2AHttpBase):
