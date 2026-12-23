@@ -37,7 +37,7 @@ import {
 import { useMainSessionActivityStore } from './components/mainsession/mainSessionActivityStore';
 import { WorkspaceNav, type WorkspaceView } from './components/shell/WorkspaceNav';
 import { ShortcutsHelpModal } from './components/shell/ShortcutsHelpModal';
-import { isEditableTarget, matchChordView } from './components/shell/shortcuts';
+import { isEditableTarget, matchChordView, matchPanelChord } from './components/shell/shortcuts';
 import { NextActionCenter } from './components/shell/NextActionCenter';
 import { GlobalFeedback } from './components/shell/GlobalFeedback';
 import { collectAttention, countAttention } from './components/needsyou/attention';
@@ -991,6 +991,14 @@ export default function App() {
           event.preventDefault();
           setCommandPaletteOpen(false);
           selectWorkspaceViewRef.current(view);
+        } else {
+          const panel = matchPanelChord(event.key);
+          if (panel) {
+            event.preventDefault();
+            setCommandPaletteOpen(false);
+            if (panel === 'needsyou') openNeedsYou();
+            else openExternalAgents();
+          }
         }
         return;
       }
