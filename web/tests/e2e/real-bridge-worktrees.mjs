@@ -226,25 +226,25 @@ async function main() {
       }
     });
 
-    globalThis.console.log('打开工作台 → 导航 5 项，工作树入口可用');
+    globalThis.console.log('打开工作台 → 导航 6 项，工作树入口可用');
     await page.goto(serverUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     const nav = page.getByTestId('workspace-nav');
     await nav.waitFor({ state: 'visible', timeout: 20_000 });
     await page.waitForFunction(
       () =>
         globalThis.document.querySelectorAll('[data-testid="workspace-nav"] .ao-workspace-nav-item')
-          .length === 5,
+          .length === 6,
       null,
       { timeout: 15_000 }
     );
     const navItems = nav.locator('.ao-workspace-nav-item');
-    assert.equal(await navItems.count(), 5, '导航入口数量应为 5');
+    assert.equal(await navItems.count(), 6, '导航入口数量应为 6');
     const worktreesNav = page.getByTestId('nav-worktrees');
     assert.equal((await worktreesNav.innerText()).trim(), '工作树');
     assert.equal(await worktreesNav.getAttribute('title'), 'worktree 状态、PR 与同题竞速');
     assert.ok(
-      (await nav.innerText()).includes('一个工作区，五个入口'),
-      '导航底部缺少「一个工作区，五个入口」'
+      (await nav.innerText()).includes('一个工作区，六个入口'),
+      '导航底部缺少「一个工作区，六个入口」'
     );
 
     globalThis.console.log('工作树看板：空态 → 发起竞速');
@@ -417,7 +417,7 @@ async function main() {
     assert.deepEqual(consoleErrors, [], `控制台错误：${consoleErrors.join(' | ')}`);
 
     globalThis.console.log('真实 bridge 工作树 E2E 通过：');
-    globalThis.console.log('  - 导航 5 项与「一个工作区，五个入口」，工作树看板空态');
+    globalThis.console.log('  - 导航 6 项与「一个工作区，六个入口」，工作树看板空态');
     globalThis.console.log(
       '  - 同题竞速 claude + codex 启动 2 个 Worker，2 张卡片不同 branch 并收敛 review/done'
     );

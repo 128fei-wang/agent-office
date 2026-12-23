@@ -10,6 +10,8 @@ import type {
   WorkflowAsk
 } from './api/types';
 import type { ExternalTaskDraft } from './components/external/externalAgentsUtils';
+import type { BotEditorComponentProps, BotRecord } from './components/bots/botsUtils';
+import { buildBotIntroMessage } from './components/bots/botsUtils';
 import type { CommandAction } from './components/commandpalette/CommandPalette';
 import { Composer } from './components/composer/Composer';
 import type {
@@ -159,6 +161,12 @@ const LazyEcosystemPanel = lazy(() =>
     default: module.EcosystemPanel
   }))
 );
+const LazyBotsBoard = lazy(() =>
+  import('./components/bots/BotsBoard').then((module) => ({ default: module.BotsBoard }))
+);
+const LazyBotEditor = lazy(() =>
+  import('./components/bots/BotEditor').then((module) => ({ default: module.BotEditor }))
+);
 const LazyAcceptanceReviewModal = lazy(() =>
   import('./components/review/AcceptanceReviewModal').then((module) => ({
     default: module.AcceptanceReviewModal
@@ -189,6 +197,14 @@ const LazyDeliveryCard = lazy(() =>
     default: module.DeliveryCard
   }))
 );
+
+function BotEditorSlot(props: BotEditorComponentProps) {
+  return (
+    <Suspense fallback={<div className="ao-bots-editor-loading">正在加载编辑器…</div>}>
+      <LazyBotEditor {...props} />
+    </Suspense>
+  );
+}
 
 interface WorktreeDeliveryDialogProps {
   codeRunId: string;
@@ -479,6 +495,7 @@ export default function App() {
   const [issuesOpen, setIssuesOpen] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [ecosystemOpen, setEcosystemOpen] = useState(false);
+  const [botsOpen, setBotsOpen] = useState(false);
   const [worktreesOpen, setWorktreesOpen] = useState(false);
   const [raceOpen, setRaceOpen] = useState(false);
   const [worktreeDiffCard, setWorktreeDiffCard] = useState<WorkbenchWorktreeCard | null>(null);
@@ -553,6 +570,7 @@ export default function App() {
     issuesOpen ||
     timelineOpen ||
     ecosystemOpen ||
+    botsOpen ||
     worktreesOpen ||
     acceptanceOpen ||
     multiRepoOpen ||
@@ -1045,6 +1063,7 @@ export default function App() {
       mainModeDecidedRef.current = true;
       setMainSessionMode(true);
       setWorktreesOpen(false);
+      setBotsOpen(false);
       setTimelineOpen(false);
       setWorkflowsOpen(false);
       setEcosystemOpen(false);
@@ -1055,6 +1074,7 @@ export default function App() {
       const codeRunId = typeof deepLink?.codeRunId === 'string' ? deepLink.codeRunId.trim() : '';
       setNeedsYouOpen(false);
       setWorktreesOpen(true);
+      setBotsOpen(false);
       setTimelineOpen(false);
       setWorkflowsOpen(false);
       setEcosystemOpen(false);
@@ -1068,6 +1088,7 @@ export default function App() {
       setNeedsYouOpen(false);
       setWorkflowsOpen(true);
       setWorktreesOpen(false);
+      setBotsOpen(false);
       setTimelineOpen(false);
       setEcosystemOpen(false);
       setSidebarOpen(false);
@@ -1076,6 +1097,7 @@ export default function App() {
     if (view === 'external') {
       setNeedsYouOpen(false);
       setWorktreesOpen(false);
+      setBotsOpen(false);
       setTimelineOpen(false);
       setWorkflowsOpen(false);
       setEcosystemOpen(false);
@@ -1292,6 +1314,13 @@ export default function App() {
       run: () => setEcosystemOpen(true)
     },
     {
+      id: 'bots',
+      label: 'AI 同事',
+      keywords: ['bot', 'ai', '同事', 'colleague', '自动化'],
+      group: '操作',
+      run: () => selectWorkspaceView('bots')
+    },
+    {
       id: 'github-issues',
       label: 'GitHub Issues',
       keywords: ['github', 'issue', 'issues', 'integration', '生态'],
@@ -1404,18 +1433,61 @@ export default function App() {
     setWorktreeDiffCard(card);
   }
 
+  async function handleBotChat(bot: BotRecord): Promise<void> {
+    const workspaceId = bot.workspaceId || workspaces[0]?.id || '';
+    if (!workspaceId) throw new Error('请先为这位同事选择工作区');
+    const resp = await api.createAgentSession({
+      workspaceId,
+      agentKind: bot.agentKind || 'claude',
+      title: 'AI 同事 · ' + bot.name,
+      permissionMode: bot.permissionMode || 'auto-edits',
+      ...(bot.model ? { model: bot.model } : {})
+    });
+    const sessionId = resp.session?.id;
+    if (!sessionId) throw new Error('创建会话失败：缺少会话标识');
+    await api.sendAgentSessionMessage(sessionId, {
+      text: buildBotIntroMessage(bot),
+      mode: 'immediate',
+      requestId: 'bot-chat-' + bot.id + '-' + Date.now().toString(36)
+    });
+    try {
+      window.localStorage.setItem('agent-office.main-session.selected', sessionId);
+    } catch {
+      // Local storage may be unavailable in private browsing; URL selection still applies.
+    }
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('session', sessionId);
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      // History API may be unavailable in tests or sandboxed frames.
+    }
+    setMainSessionNonce((value) => value + 1);
+    mainModeDecidedRef.current = true;
+    setMainSessionMode(true);
+    setBotsOpen(false);
+    setWorktreesOpen(false);
+    setTimelineOpen(false);
+    setWorkflowsOpen(false);
+    setEcosystemOpen(false);
+    setSidebarOpen(false);
+  }
+
   const workspaceView: WorkspaceView = worktreesOpen
     ? 'worktrees'
-    : timelineOpen
-      ? 'timeline'
-      : workflowsOpen
-        ? 'workflows'
-        : ecosystemOpen
-          ? 'ecosystem'
-          : 'main';
+    : botsOpen
+      ? 'bots'
+      : timelineOpen
+        ? 'timeline'
+        : workflowsOpen
+          ? 'workflows'
+          : ecosystemOpen
+            ? 'ecosystem'
+            : 'main';
 
   function selectWorkspaceView(view: WorkspaceView) {
     setWorktreesOpen(view === 'worktrees');
+    setBotsOpen(view === 'bots');
     setTimelineOpen(view === 'timeline');
     setWorkflowsOpen(view === 'workflows');
     setEcosystemOpen(view === 'ecosystem');
@@ -1506,7 +1578,12 @@ export default function App() {
                 key={mainSessionNonce}
                 workspaces={workspaces}
                 active={
-                  !timelineOpen && !workflowsOpen && !ecosystemOpen && !worktreesOpen && !modalOpen
+                  !timelineOpen &&
+                  !workflowsOpen &&
+                  !ecosystemOpen &&
+                  !botsOpen &&
+                  !worktreesOpen &&
+                  !modalOpen
                 }
                 onOpenLegacyRun={(runId) => {
                   if (runId) void selectRun(runId);
@@ -1748,6 +1825,14 @@ export default function App() {
       </LazyModalBoundary>
       <LazyModalBoundary open={ecosystemOpen}>
         <LazyEcosystemPanel open workspaces={workspaces} onClose={() => setEcosystemOpen(false)} />
+      </LazyModalBoundary>
+      <LazyModalBoundary open={botsOpen}>
+        <LazyBotsBoard
+          open
+          onClose={() => setBotsOpen(false)}
+          onStartChat={handleBotChat}
+          editorComponent={BotEditorSlot}
+        />
       </LazyModalBoundary>
       <LazyModalBoundary open={worktreesOpen}>
         <LazyWorktreeBoard
