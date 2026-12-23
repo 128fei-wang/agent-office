@@ -340,7 +340,15 @@ async function main() {
     globalThis.console.log('刷新页面后重新进入工作树仍有 2 张卡片');
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
     await page.getByTestId('workspace-nav').waitFor({ state: 'visible', timeout: 20_000 });
-    await page.getByTestId('nav-worktrees').click();
+    // v2.1 记住上次视图：刷新后可能已恢复在工作树视图（遮罩盖住顶部导航）。
+    const restoredWorktrees = await page
+      .getByTestId('worktree-overlay')
+      .waitFor({ state: 'visible', timeout: 2500 })
+      .then(() => true)
+      .catch(() => false);
+    if (!restoredWorktrees) {
+      await page.getByTestId('nav-worktrees').click();
+    }
     const reloadedBoard = page.getByTestId('worktree-board');
     await reloadedBoard.waitFor({ state: 'visible', timeout: 15_000 });
     await page.waitForFunction(
