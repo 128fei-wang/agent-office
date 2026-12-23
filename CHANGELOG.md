@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.2.0] - 2026-12-23
+
+### 好用升级 2：工作树看板筛选/搜索 + Needs You 类型筛选 + 公网入口来源标识（v2.2.0）
+
+- **工作树看板筛选/搜索**：`WorktreeBoard` 新增状态筛选 chips（全部 / 待验收 / 进行中（含 blocked/idle）/ 失败 / 已完成，带数量）、搜索框（标题 / 分支 / Agent 名与类型，大小写不敏感）、与工作区下拉叠加；筛选无结果显示「没有符合筛选条件的工作树」+ 清除筛选；`worktreeUtils` 新增 `WORKTREE_STATUS_FILTERS`/`matchesWorktreeStatus`/`countWorktreeStatuses`/`filterWorktreeCards`。
+- **Needs You 类型筛选**：统一收件箱新增类型 chips（全部 / 审批 / Gate / 失败 / 等待 / 工作流 / 外部结果 / 返工升级，带数量）；过滤后按分区渲染，工具条总数/未读仍基于全部；筛选无结果显示「没有该类型的待处理项」+ 查看全部；旧 transcript/workflowAsks 模式不受影响；`needsYouCenterUtils` 新增 `NEEDS_YOU_KIND_FILTERS`/`countNeedsYouKinds`/`filterNeedsYouItems`。
+- **公网入口来源标识**：`ExternalTunnelStatus` 增加 `provider`，`tunnelProviderLabel` 映射 `cloudflared` / `localhost.run`，面板公网入口状态行在运行中显示来源徽标（`external-tunnel-provider`）。
+- **测试**：worktrees 124 项、needsyou 62 项、external 45 项通过；Vitest 全量 1470 项通过；无后端改动（bridge.py 21564 ≤ 21564）。
+- **开发作业**：T220-1（`disp-0e2ef0272a5f` → `dec4070`）、T220-2（`disp-5cdeb18cd4a1` → `ad16c5d`）、T220-3（`disp-2bbb75f92e45` → `265d28e`）3 个前端任务并行，由 Claude Code Worker 完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.2/`。
+- **验证（2.2.0）**：在提交 `9de6ba0` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1152 项 OK（468.5s）**；`bash scripts/check-web.sh` 全绿（typecheck、**128 个测试文件 / 1470 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+
 ## [2.1.0] - 2026-12-23
 
 ### 好用升级：键盘导航 + 快捷键帮助 + 记住上次视图（v2.1.0，Orca 式顺手）

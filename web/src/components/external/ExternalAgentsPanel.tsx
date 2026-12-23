@@ -9,6 +9,7 @@ import {
   sortTasksDesc,
   taskStatusLabel,
   tunnelDisplayUrl,
+  tunnelProviderLabel,
   tunnelStatusLabel,
   validateTaskDraft,
   type ExternalA2AInfo,
@@ -166,6 +167,7 @@ export function ExternalAgentsPanel({
   const actionLocked = Boolean(busy);
   const tunnelRunning = Boolean(tunnel?.running);
   const tunnelUrl = tunnelDisplayUrl(tunnel);
+  const tunnelProviderText = tunnelProviderLabel(tunnel?.provider);
   const tunnelErrorText = typeof tunnelError === 'string' ? tunnelError.trim() : '';
   const showTunnelSection = Boolean(tunnel || onStartTunnel || onStopTunnel);
   const showA2A = Boolean(a2a?.enabled) && Boolean(tunnel || onStartTunnel);
@@ -321,6 +323,15 @@ export function ExternalAgentsPanel({
                   >
                     {tunnelStatusText}
                   </span>
+                  {tunnelRunning && tunnelProviderText ? (
+                    <span
+                      className="ao-external-badge ao-external-tunnel-provider"
+                      data-testid="external-tunnel-provider"
+                      data-provider={tunnelProviderText}
+                    >
+                      {`来源：${tunnelProviderText}`}
+                    </span>
+                  ) : null}
                 </div>
 
                 <div className="ao-external-tunnel-actions">

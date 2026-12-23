@@ -14,6 +14,7 @@ export interface ExternalTunnelStatus {
   startedAt?: string;
   binary?: string;
   available: boolean;
+  provider?: string;
 }
 
 export interface ExternalA2AInfo {
@@ -170,6 +171,17 @@ export function tunnelStatusLabel(tunnel?: ExternalTunnelStatus | null): string 
 export function tunnelDisplayUrl(tunnel?: ExternalTunnelStatus | null): string {
   if (!tunnel?.running) return '';
   return String(tunnel.url ?? '').trim();
+}
+
+export function tunnelProviderLabel(provider?: string | null): string {
+  switch (String(provider ?? '').trim()) {
+    case 'cloudflared':
+      return 'cloudflared';
+    case 'localhost_run':
+      return 'localhost.run';
+    default:
+      return '';
+  }
 }
 
 export function formatTaskTime(value: string | null | undefined): string {

@@ -491,6 +491,225 @@ describe('WorktreeBoard', () => {
     expect(screen.queryByTestId('worktree-race-open')).not.toBeInTheDocument();
   });
 
+  it('状态 chips 渲染数量并仅显示对应状态卡片', async () => {
+    const cards: WorktreeCardData[] = [
+      makeCard({ id: 'c-review-1', title: '待验收一', status: 'review' }),
+      makeCard({ id: 'c-review-2', title: '待验收二', status: 'review' }),
+      makeCard({ id: 'c-working', title: '进行中', status: 'working' }),
+      makeCard({ id: 'c-blocked', title: '需处理', status: 'blocked' }),
+      makeCard({ id: 'c-idle', title: '空闲', status: 'idle' }),
+      makeCard({ id: 'c-failed', title: '失败任务', status: 'failed' }),
+      makeCard({ id: 'c-done', title: '已完成任务', status: 'done' })
+    ];
+    const loadCards = vi.fn().mockResolvedValue(cards);
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+
+    expect(screen.getByTestId('worktree-filter-bar')).toBeInTheDocument();
+    expect(screen.getByTestId('worktree-status-chips')).toBeInTheDocument();
+    const all = screen.getByTestId('worktree-status-chip-all');
+    expect(all).toHaveTextContent('全部 7');
+    expect(all).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('worktree-status-chip-review')).toHaveTextContent('待验收 2');
+    expect(screen.getByTestId('worktree-status-chip-working')).toHaveTextContent('进行中 3');
+    expect(screen.getByTestId('worktree-status-chip-failed')).toHaveTextContent('失败 1');
+    expect(screen.getByTestId('worktree-status-chip-done')).toHaveTextContent('已完成 1');
+    expect(screen.queryByTestId('worktree-clear-filters')).not.toBeInTheDocument();
+    expect(screen.getByTestId('worktree-summary')).toHaveTextContent('7 个工作树 · 2 个待验收');
+
+    fireEvent.click(screen.getByTestId('worktree-status-chip-review'));
+    expect(screen.getByTestId('worktree-status-chip-review')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.getByTestId('worktree-status-chip-all')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('worktree-card-c-review-1')).toBeInTheDocument();
+    expect(screen.getByTestId('worktree-card-c-review-2')).toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-card-c-working')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-card-c-failed')).not.toBeInTheDocument();
+    expect(screen.getByTestId('worktree-filter-count')).toHaveTextContent('显示 2 / 7 个');
+    expect(screen.getByTestId('worktree-clear-filters')).toBeInTheDocument();
+    // summary 仍显示总卡片数
+    expect(screen.getByTestId('worktree-summary')).toHaveTextContent('7 个工作树 · 2 个待验收');
+
+    fireEvent.click(screen.getByTestId('worktree-status-chip-working'));
+    expect(screen.getByTestId('worktree-card-c-working')).toBeInTheDocument();
+    expect(screen.getByTestId('worktree-card-c-blocked')).toBeInTheDocument();
+    expect(screen.getByTestId('worktree-card-c-idle')).toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-card-c-review-1')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('worktree-status-chip-failed'));
+    expect(screen.getByTestId('worktree-card-c-failed')).toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-card-c-done')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('worktree-status-chip-done'));
+    expect(screen.getByTestId('worktree-card-c-done')).toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-card-c-working')).not.toBeInTheDocument();
+  });
+
+  it('搜索按标题/分支/Agent 大小写不敏感过滤，并与状态筛选叠加', async () => {
+    const cards: WorktreeCardData[] = [
+      makeCard({
+        id: 's-1',
+        title: 'Fix Auth Flow',
+        branch: 'feat/Login',
+        agentName: 'Claude',
+        agentKind: 'claude',
+        status: 'review'
+      }),
+      makeCard({
+        id: 's-2',
+        title: '更新 README',
+        branch: 'docs/readme',
+        agentName: 'Codex',
+        agentKind: 'codex',
+        status: 'review'
+      }),
+      makeCard({
+        id: 's-3',
+        title: 'Auth tests',
+        branch: 'test/auth',
+        agentName: 'Codebuddy',
+        agentKind: 'workbuddy',
+        status: 'failed'
+      })
+    ];
+    const loadCards = vi.fn().mockResolvedValue(cards);
+    render(
+      <WorktreeBoard
+        open
+        onClose={vi.fn()}
+        workspaces={[{ id: 'ws-1', name: '工作区一' }]}
+        loadCards={loadCards}
+        pollMs={60000}
+      />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+
+    const search = screen.getByTestId('worktree-search');
+    expect(search).toHaveAttribute('type', 'search');
+    expect(search).toHaveAttribute('aria-label', '搜索工作树');
+    expect(search).toHaveAttribute('placeholder', '搜索标题、分支或 Agent');
+
+    fireEvent.change(search, { target: { value: 'LOGIN' } });
+    expect(screen.getByTestId('worktree-card-s-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-card-s-2')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-card-s-3')).not.toBeInTheDocument();
+
+    fireEvent.change(search, { target: { value: 'codex' } });
+    expect(screen.getByTestId('worktree-card-s-2')).toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-card-s-1')).not.toBeInTheDocument();
+
+    fireEvent.change(search, { target: { value: 'workbuddy' } });
+    expect(screen.getByTestId('worktree-card-s-3')).toBeInTheDocument();
+
+    // 状态 + 查询叠加
+    fireEvent.click(screen.getByTestId('worktree-status-chip-review'));
+    expect(screen.queryByTestId('worktree-card-s-3')).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: 'auth' } });
+    expect(screen.getByTestId('worktree-card-s-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-card-s-2')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-card-s-3')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('worktree-clear-filters'));
+    expect(screen.getByTestId('worktree-card-s-1')).toBeInTheDocument();
+    expect(screen.getByTestId('worktree-card-s-2')).toBeInTheDocument();
+    expect(screen.getByTestId('worktree-card-s-3')).toBeInTheDocument();
+    expect(search).toHaveValue('');
+    expect(screen.getByTestId('worktree-status-chip-all')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByTestId('worktree-clear-filters')).not.toBeInTheDocument();
+  });
+
+  it('无匹配结果时显示筛选空态，点击清除筛选恢复全部；cards=[] 仍是原空态', async () => {
+    const cards: WorktreeCardData[] = [
+      makeCard({ id: 'f-1', title: 'Alpha 任务', status: 'review' }),
+      makeCard({ id: 'f-2', title: 'Beta 任务', status: 'failed' })
+    ];
+    const loadCards = vi.fn().mockResolvedValue(cards);
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+
+    fireEvent.click(screen.getByTestId('worktree-status-chip-done'));
+    const filterEmpty = screen.getByTestId('worktree-filter-empty');
+    expect(filterEmpty).toHaveTextContent('没有符合筛选条件的工作树');
+    expect(screen.queryByTestId('worktree-empty')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-card-f-1')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('worktree-filter-empty-clear'));
+    expect(screen.queryByTestId('worktree-filter-empty')).not.toBeInTheDocument();
+    expect(screen.getByTestId('worktree-card-f-1')).toBeInTheDocument();
+    expect(screen.getByTestId('worktree-card-f-2')).toBeInTheDocument();
+
+    // 搜索无结果同样显示筛选空态
+    fireEvent.change(screen.getByTestId('worktree-search'), { target: { value: '不存在' } });
+    expect(screen.getByTestId('worktree-filter-empty')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('worktree-filter-empty-clear'));
+    expect(screen.getByTestId('worktree-card-f-1')).toBeInTheDocument();
+
+    cleanup();
+
+    const emptyLoad = vi.fn().mockResolvedValue([]);
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={emptyLoad} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(screen.getByTestId('worktree-empty')).toHaveTextContent('还没有工作树');
+    expect(screen.queryByTestId('worktree-filter-empty')).not.toBeInTheDocument();
+  });
+
+  it('状态/搜索筛选与工作区下拉叠加生效', async () => {
+    const ws1 = [
+      makeCard({ id: 'w1-review', workspaceId: 'ws-1', title: 'Auth 待验收', status: 'review' }),
+      makeCard({ id: 'w1-failed', workspaceId: 'ws-1', title: 'Auth 失败', status: 'failed' })
+    ];
+    const ws2 = [
+      makeCard({ id: 'w2-review', workspaceId: 'ws-2', title: 'Auth 待验收二', status: 'review' })
+    ];
+    const loadCards = vi.fn(async (workspaceId: string) =>
+      workspaceId === 'ws-1' ? ws1 : [...ws1, ...ws2]
+    );
+    render(
+      <WorktreeBoard
+        open
+        onClose={vi.fn()}
+        workspaces={[
+          { id: 'ws-1', name: '工作区一' },
+          { id: 'ws-2', name: '工作区二' }
+        ]}
+        loadCards={loadCards}
+        pollMs={60000}
+      />
+    );
+    await act(async () => {
+      await flushPromises();
+    });
+
+    fireEvent.click(screen.getByTestId('worktree-status-chip-review'));
+    expect(screen.getByTestId('worktree-card-w1-review')).toBeInTheDocument();
+    expect(screen.getByTestId('worktree-card-w2-review')).toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-card-w1-failed')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId('worktree-workspace-filter'), {
+      target: { value: 'ws-1' }
+    });
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(loadCards).toHaveBeenLastCalledWith('ws-1');
+    expect(screen.getByTestId('worktree-card-w1-review')).toBeInTheDocument();
+    expect(screen.queryByTestId('worktree-card-w2-review')).not.toBeInTheDocument();
+    expect(screen.getByTestId('worktree-status-chip-review')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+  });
+
   it('样式仅使用设计令牌且 390px 无横向溢出约束', () => {
     const css = readFileSync(
       resolve(process.cwd(), 'src/components/worktrees/worktrees.css'),

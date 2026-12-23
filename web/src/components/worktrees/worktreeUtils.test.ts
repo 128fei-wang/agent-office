@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
+  WORKTREE_STATUS_FILTERS,
+  countWorktreeStatuses,
+  filterWorktreeCards,
   formatWorktreeTime,
   groupCardsByWorkspace,
   isWorktreeStatus,
+  matchesWorktreeStatus,
   prSummary,
   sortCards,
   statusLabel,
   statusReasonLabel,
   type WorktreeCardData,
-  type WorktreeStatus
+  type WorktreeStatus,
+  type WorktreeStatusFilter
 } from './worktreeUtils';
 
 function makeCard(overrides: Partial<WorktreeCardData> = {}): WorktreeCardData {
@@ -298,6 +303,144 @@ describe('worktreeUtils groupCardsByWorkspace', () => {
 
   it('空列表返回空分组', () => {
     expect(groupCardsByWorkspace([], [{ id: 'ws-1', name: '一' }])).toEqual([]);
+  });
+});
+
+describe('worktreeUtils status filters', () => {
+  it('WORKTREE_STATUS_FILTERS 定义五个筛选项', () => {
+    expect(WORKTREE_STATUS_FILTERS.map((item) => item.id)).toEqual([
+      'all',
+      'review',
+      'working',
+      'failed',
+      'done'
+    ]);
+    expect(WORKTREE_STATUS_FILTERS.map((item) => item.label)).toEqual([
+      '全部',
+      '待验收',
+      '进行中',
+      '失败',
+      '已完成'
+    ]);
+  });
+
+  it('matchesWorktreeStatus 按状态归类', () => {
+    const cases: Array<[WorktreeStatus, Record<WorktreeStatusFilter, boolean>]> = [
+      ['working', { all: true, review: false, working: true, failed: false, done: false }],
+      ['blocked', { all: true, review: false, working: true, failed: false, done: false }],
+      ['idle', { all: true, review: false, working: true, failed: false, done: false }],
+      ['review', { all: true, review: true, working: false, failed: false, done: false }],
+      ['failed', { all: true, review: false, working: false, failed: true, done: false }],
+      ['done', { all: true, review: false, working: false, failed: false, done: true }]
+    ];
+    for (const [status, expected] of cases) {
+      const card = makeCard({ status });
+      for (const filter of Object.keys(expected) as WorktreeStatusFilter[]) {
+        expect(matchesWorktreeStatus(card, filter)).toBe(expected[filter]);
+      }
+    }
+  });
+
+  it('countWorktreeStatuses 计数，blocked/idle 计入 working', () => {
+    const cards: WorktreeCardData[] = [
+      makeCard({ id: 'c1', status: 'working' }),
+      makeCard({ id: 'c2', status: 'blocked' }),
+      makeCard({ id: 'c3', status: 'idle' }),
+      makeCard({ id: 'c4', status: 'review' }),
+      makeCard({ id: 'c5', status: 'review' }),
+      makeCard({ id: 'c6', status: 'failed' }),
+      makeCard({ id: 'c7', status: 'done' })
+    ];
+    expect(countWorktreeStatuses(cards)).toEqual({
+      all: 7,
+      review: 2,
+      working: 3,
+      failed: 1,
+      done: 1
+    });
+    expect(countWorktreeStatuses([])).toEqual({
+      all: 0,
+      review: 0,
+      working: 0,
+      failed: 0,
+      done: 0
+    });
+  });
+
+  it('filterWorktreeCards 组合状态与查询过滤', () => {
+    const cards: WorktreeCardData[] = [
+      makeCard({
+        id: 'review-auth',
+        status: 'review',
+        title: 'Fix Login Flow',
+        branch: 'feat/Auth-Refresh',
+        agentName: 'Claude',
+        agentKind: 'claude'
+      }),
+      makeCard({
+        id: 'review-other',
+        status: 'review',
+        title: '更新文档',
+        branch: 'docs/readme',
+        agentName: 'Codex',
+        agentKind: 'codex'
+      }),
+      makeCard({
+        id: 'working-auth',
+        status: 'working',
+        title: 'Auth worker',
+        branch: 'feat/auth-session',
+        agentName: 'Claude',
+        agentKind: 'claude'
+      }),
+      makeCard({
+        id: 'failed-auth',
+        status: 'failed',
+        title: 'Auth failed run',
+        branch: 'feat/auth-retry',
+        agentName: 'WorkBuddy',
+        agentKind: 'workbuddy'
+      })
+    ];
+
+    expect(filterWorktreeCards(cards, { status: 'all', query: '' }).map((c) => c.id)).toEqual([
+      'review-auth',
+      'review-other',
+      'working-auth',
+      'failed-auth'
+    ]);
+    expect(filterWorktreeCards(cards, { status: 'all', query: '   ' }).map((c) => c.id)).toEqual([
+      'review-auth',
+      'review-other',
+      'working-auth',
+      'failed-auth'
+    ]);
+
+    // 标题、分支、Agent 名称/类型均大小写不敏感
+    expect(filterWorktreeCards(cards, { status: 'all', query: 'login' }).map((c) => c.id)).toEqual([
+      'review-auth'
+    ]);
+    expect(
+      filterWorktreeCards(cards, { status: 'review', query: 'AUTH-REFRESH' }).map((c) => c.id)
+    ).toEqual(['review-auth']);
+    expect(filterWorktreeCards(cards, { status: 'all', query: 'claude' }).map((c) => c.id)).toEqual(
+      ['review-auth', 'working-auth']
+    );
+    expect(
+      filterWorktreeCards(cards, { status: 'failed', query: 'WORKBUDDY' }).map((c) => c.id)
+    ).toEqual(['failed-auth']);
+
+    // 状态与查询同时生效，不匹配返回空
+    expect(filterWorktreeCards(cards, { status: 'done', query: 'auth' })).toEqual([]);
+    expect(filterWorktreeCards(cards, { status: 'review', query: 'feat/auth-session' })).toEqual(
+      []
+    );
+    expect(
+      filterWorktreeCards(cards, { status: 'working', query: 'feat/auth-refresh' }).map((c) => c.id)
+    ).toEqual([]);
+    expect(filterWorktreeCards(cards, { status: 'working', query: 'no-match' })).toEqual([]);
+    // 输入非法字符不崩溃，返回空
+    expect(filterWorktreeCards(cards, { status: 'all', query: '.*' })).toEqual([]);
   });
 });
 

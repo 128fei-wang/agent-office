@@ -567,6 +567,66 @@ describe('ExternalAgentsPanel', () => {
     }
   });
 
+  it('shows the localhost.run provider badge when the tunnel runs via localhost_run', () => {
+    renderPanel({
+      tunnel: makeTunnel({
+        running: true,
+        url: 'https://abc.lhr.life',
+        provider: 'localhost_run'
+      }),
+      onStartTunnel: vi.fn(),
+      onStopTunnel: vi.fn()
+    });
+
+    const badge = screen.getByTestId('external-tunnel-provider');
+    expect(badge).toHaveTextContent('来源：localhost.run');
+    expect(badge).toHaveTextContent('localhost.run');
+  });
+
+  it('shows the cloudflared provider badge when the tunnel runs via cloudflared', () => {
+    renderPanel({
+      tunnel: makeTunnel({
+        running: true,
+        url: 'https://abc.trycloudflare.com',
+        provider: 'cloudflared'
+      }),
+      onStartTunnel: vi.fn(),
+      onStopTunnel: vi.fn()
+    });
+
+    expect(screen.getByTestId('external-tunnel-provider')).toHaveTextContent('来源：cloudflared');
+  });
+
+  it('omits the provider badge when the tunnel is stopped or has no known provider', () => {
+    const view = renderPanel({
+      tunnel: makeTunnel({ running: false, provider: 'localhost_run' }),
+      onStartTunnel: vi.fn()
+    });
+    expect(screen.queryByTestId('external-tunnel-provider')).not.toBeInTheDocument();
+
+    view.rerender(
+      <ExternalAgentsPanel
+        {...view.props}
+        tunnel={makeTunnel({ running: true, url: 'https://abc.trycloudflare.com' })}
+        onStartTunnel={vi.fn()}
+      />
+    );
+    expect(screen.queryByTestId('external-tunnel-provider')).not.toBeInTheDocument();
+
+    view.rerender(
+      <ExternalAgentsPanel
+        {...view.props}
+        tunnel={makeTunnel({
+          running: true,
+          url: 'https://abc.trycloudflare.com',
+          provider: 'unknown-provider'
+        })}
+        onStartTunnel={vi.fn()}
+      />
+    );
+    expect(screen.queryByTestId('external-tunnel-provider')).not.toBeInTheDocument();
+  });
+
   it('shows tunnel errors and the cloudflared unavailable hint', () => {
     renderPanel({
       tunnel: makeTunnel({ available: false }),

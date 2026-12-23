@@ -602,6 +602,13 @@
   overflow-wrap: anywhere;
 }
 
+.ao-external-tunnel-provider {
+  flex: 0 0 auto;
+  border-color: var(--ao-accent-border);
+  background: var(--ao-accent-soft);
+  color: var(--ao-accent);
+}
+
 .ao-external-tunnel-actions {
   display: flex;
   align-items: center;

@@ -19,13 +19,17 @@ import {
 } from './attention';
 import {
   actionLabel,
+  countNeedsYouKinds,
+  filterNeedsYouItems,
   groupNeedsYouItems,
   isSeen,
   kindBadge,
   kindTone,
+  NEEDS_YOU_KIND_FILTERS,
   riskLabel,
   unseenCount,
-  type NeedsYouItem
+  type NeedsYouItem,
+  type NeedsYouKindFilter
 } from './needsYouCenterUtils';
 import './needsyou.css';
 
@@ -272,6 +276,7 @@ export function NeedsYouInbox({
   const [workflowDrafts, setWorkflowDrafts] = useState<Record<string, WorkflowAskDraft>>({});
   const [workflowLocalBusy, setWorkflowLocalBusy] = useState<Record<string, boolean>>({});
   const [workflowLocalErrors, setWorkflowLocalErrors] = useState<Record<string, string>>({});
+  const [kindFilter, setKindFilter] = useState<NeedsYouKindFilter>('all');
   const workflowBusyRef = useRef<Set<string>>(new Set());
 
   const attention = useMemo(() => collectAttention(transcript), [transcript]);
@@ -323,14 +328,14 @@ export function NeedsYouInbox({
     pendingWorkflowAsks.length === 0;
 
   const unifiedMode = items !== undefined;
-  const unifiedGroups = useMemo(
-    () => (items !== undefined ? groupNeedsYouItems(items) : []),
-    [items]
+  const unifiedItems = useMemo(() => (Array.isArray(items) ? items : []), [items]);
+  const unifiedKindCounts = useMemo(() => countNeedsYouKinds(unifiedItems), [unifiedItems]);
+  const visibleItems = useMemo(
+    () => filterNeedsYouItems(unifiedItems, kindFilter),
+    [unifiedItems, kindFilter]
   );
-  const unifiedUnseen = useMemo(
-    () => (items !== undefined ? unseenCount(items, seenIds) : 0),
-    [items, seenIds]
-  );
+  const unifiedGroups = useMemo(() => groupNeedsYouItems(visibleItems), [visibleItems]);
+  const unifiedUnseen = useMemo(() => unseenCount(unifiedItems, seenIds), [unifiedItems, seenIds]);
   const unifiedError = typeof error === 'string' ? redactSensitiveText(error).trim() : '';
 
   failedDispatchIdsRef.current = failedDispatchIds;
@@ -715,7 +720,7 @@ export function NeedsYouInbox({
           <>
             <div className="ao-needsyou-toolbar" data-testid="needs-you-toolbar">
               <span className="ao-needsyou-toolbar-summary">
-                共 {items.length} 项 · {unifiedUnseen} 项未读
+                共 {unifiedItems.length} 项 · {unifiedUnseen} 项未读
               </span>
               <div className="ao-needsyou-toolbar-actions">
                 <button
@@ -749,8 +754,26 @@ export function NeedsYouInbox({
               </div>
             </div>
 
+            <div className="ao-needsyou-kind-chips" data-testid="needs-you-kind-chips">
+              {NEEDS_YOU_KIND_FILTERS.map(({ id, label }) => {
+                const active = kindFilter === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    className="ao-needsyou-kind-chip"
+                    aria-pressed={active}
+                    data-testid={`needs-you-kind-chip-${id}`}
+                    onClick={() => setKindFilter(id)}
+                  >
+                    {label} {unifiedKindCounts[id]}
+                  </button>
+                );
+              })}
+            </div>
+
             <div className="ao-needsyou-body">
-              {loading && items.length === 0 ? (
+              {loading && unifiedItems.length === 0 ? (
                 <div className="ao-needsyou-empty" data-testid="needs-you-loading" role="status">
                   <strong>正在加载需要你处理的事项…</strong>
                 </div>
@@ -774,9 +797,21 @@ export function NeedsYouInbox({
                       </button>
                     </div>
                   ) : null}
-                  {items.length === 0 ? (
+                  {unifiedItems.length === 0 ? (
                     <div className="ao-needsyou-empty" data-testid="needs-you-empty">
                       <strong>现在没有需要你处理的事项</strong>
+                    </div>
+                  ) : visibleItems.length === 0 ? (
+                    <div className="ao-needsyou-empty" data-testid="needs-you-filter-empty">
+                      <strong>没有该类型的待处理项</strong>
+                      <button
+                        type="button"
+                        className="ao-needsyou-button"
+                        data-testid="needs-you-filter-empty-clear"
+                        onClick={() => setKindFilter('all')}
+                      >
+                        查看全部
+                      </button>
                     </div>
                   ) : (
                     unifiedGroups.map((group) => (

@@ -1099,6 +1099,104 @@ describe('NeedsYouInbox unified items mode', () => {
     expect(screen.queryByTestId('needsyou-empty')).not.toBeInTheDocument();
   });
 
+  it('renders kind filter chips with counts and filters the unified list by kind', () => {
+    const items = [
+      makeNeedsYouItem({ id: 'perm-1', kind: 'permission', title: '权限审批' }),
+      makeNeedsYouItem({ id: 'gate-1', kind: 'gate', title: 'Worker 提问' }),
+      makeNeedsYouItem({ id: 'fail-1', kind: 'dispatch_failed', title: 'Worker 失败' }),
+      makeNeedsYouItem({ id: 'fail-2', kind: 'dispatch_failed', title: 'Worker 再次失败' })
+    ];
+    renderInbox(makeTranscript(), { items });
+
+    const chips = screen.getByTestId('needs-you-kind-chips');
+    expect(
+      within(chips)
+        .getAllByRole('button')
+        .map((chip) => chip.getAttribute('data-testid'))
+    ).toEqual([
+      'needs-you-kind-chip-all',
+      'needs-you-kind-chip-permission',
+      'needs-you-kind-chip-gate',
+      'needs-you-kind-chip-dispatch_failed',
+      'needs-you-kind-chip-dispatch_waiting',
+      'needs-you-kind-chip-workflow_ask',
+      'needs-you-kind-chip-external_result',
+      'needs-you-kind-chip-rework_exhausted'
+    ]);
+    expect(screen.getByTestId('needs-you-kind-chip-all')).toHaveTextContent('全部 4');
+    expect(screen.getByTestId('needs-you-kind-chip-all')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('needs-you-kind-chip-permission')).toHaveTextContent('审批 1');
+    expect(screen.getByTestId('needs-you-kind-chip-gate')).toHaveTextContent('Gate 1');
+    expect(screen.getByTestId('needs-you-kind-chip-dispatch_failed')).toHaveTextContent('失败 2');
+    expect(screen.getByTestId('needs-you-kind-chip-dispatch_waiting')).toHaveTextContent('等待 0');
+    expect(screen.getByTestId('needs-you-kind-chip-workflow_ask')).toHaveTextContent('工作流 0');
+    expect(screen.getByTestId('needs-you-kind-chip-external_result')).toHaveTextContent(
+      '外部结果 0'
+    );
+    expect(screen.getByTestId('needs-you-kind-chip-rework_exhausted')).toHaveTextContent(
+      '返工升级 0'
+    );
+    expect(screen.getByTestId('needs-you-toolbar')).toHaveTextContent('共 4 项 · 4 项未读');
+
+    fireEvent.click(screen.getByTestId('needs-you-kind-chip-gate'));
+    expect(screen.getByTestId('needs-you-kind-chip-gate')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('needs-you-kind-chip-all')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('needs-you-group-gate')).toBeInTheDocument();
+    expect(screen.getByTestId('needs-you-item-gate-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('needs-you-group-permission')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('needs-you-group-dispatch_failed')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('needs-you-item-perm-1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('needs-you-item-fail-1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('needs-you-toolbar')).toHaveTextContent('共 4 项 · 4 项未读');
+    expect(screen.getByTestId('needs-you-kind-chip-all')).toHaveTextContent('全部 4');
+
+    fireEvent.click(screen.getByTestId('needs-you-kind-chip-all'));
+    expect(screen.getByTestId('needs-you-group-permission')).toBeInTheDocument();
+    expect(screen.getByTestId('needs-you-group-gate')).toBeInTheDocument();
+    expect(screen.getByTestId('needs-you-group-dispatch_failed')).toBeInTheDocument();
+  });
+
+  it('shows a filter empty state and restores all items from 查看全部', () => {
+    const items = [makeNeedsYouItem({ id: 'perm-1', kind: 'permission' })];
+    renderInbox(makeTranscript(), { items });
+
+    fireEvent.click(screen.getByTestId('needs-you-kind-chip-external_result'));
+    const empty = screen.getByTestId('needs-you-filter-empty');
+    expect(empty).toHaveTextContent('没有该类型的待处理项');
+    expect(screen.queryByTestId('needs-you-item-perm-1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('needs-you-empty')).not.toBeInTheDocument();
+    expect(document.querySelectorAll('[data-testid^="needs-you-group-"]')).toHaveLength(0);
+
+    fireEvent.click(screen.getByTestId('needs-you-filter-empty-clear'));
+    expect(screen.queryByTestId('needs-you-filter-empty')).not.toBeInTheDocument();
+    expect(screen.getByTestId('needs-you-item-perm-1')).toBeInTheDocument();
+    expect(screen.getByTestId('needs-you-kind-chip-all')).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('keeps the active kind filter when items update', () => {
+    const view = renderInbox(makeTranscript(), {
+      items: [
+        makeNeedsYouItem({ id: 'perm-1', kind: 'permission' }),
+        makeNeedsYouItem({ id: 'gate-1', kind: 'gate' })
+      ]
+    });
+    fireEvent.click(screen.getByTestId('needs-you-kind-chip-gate'));
+
+    view.rerender(
+      <NeedsYouInbox
+        {...view.props}
+        items={[
+          makeNeedsYouItem({ id: 'perm-1', kind: 'permission' }),
+          makeNeedsYouItem({ id: 'gate-2', kind: 'gate' })
+        ]}
+      />
+    );
+    expect(screen.getByTestId('needs-you-kind-chip-gate')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('needs-you-item-gate-2')).toBeInTheDocument();
+    expect(screen.queryByTestId('needs-you-item-perm-1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('needs-you-kind-chip-permission')).toHaveTextContent('审批 1');
+  });
+
   it('keeps legacy transcript rendering when items is undefined even with new loading/error props', () => {
     renderInbox(makeTranscript({ gates: [makeGate()] }), {
       loading: true,
@@ -1111,5 +1209,7 @@ describe('NeedsYouInbox unified items mode', () => {
     expect(screen.queryByTestId('needs-you-loading')).not.toBeInTheDocument();
     expect(screen.queryByTestId('needs-you-error')).not.toBeInTheDocument();
     expect(screen.queryByTestId('needs-you-toolbar')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('needs-you-kind-chips')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('needs-you-filter-empty')).not.toBeInTheDocument();
   });
 });

@@ -56,6 +56,58 @@ export interface NeedsYouResponse {
 
 export type NeedsYouTone = 'accent' | 'warn' | 'danger' | 'neutral' | 'success';
 
+export type NeedsYouKindFilter =
+  | 'all'
+  | 'permission'
+  | 'gate'
+  | 'dispatch_failed'
+  | 'dispatch_waiting'
+  | 'workflow_ask'
+  | 'external_result'
+  | 'rework_exhausted';
+
+export const NEEDS_YOU_KIND_FILTERS: { id: NeedsYouKindFilter; label: string }[] = [
+  { id: 'all', label: '全部' },
+  { id: 'permission', label: '审批' },
+  { id: 'gate', label: 'Gate' },
+  { id: 'dispatch_failed', label: '失败' },
+  { id: 'dispatch_waiting', label: '等待' },
+  { id: 'workflow_ask', label: '工作流' },
+  { id: 'external_result', label: '外部结果' },
+  { id: 'rework_exhausted', label: '返工升级' }
+];
+
+export function countNeedsYouKinds(items: NeedsYouItem[]): Record<NeedsYouKindFilter, number> {
+  const counts: Record<NeedsYouKindFilter, number> = {
+    all: 0,
+    permission: 0,
+    gate: 0,
+    dispatch_failed: 0,
+    dispatch_waiting: 0,
+    workflow_ask: 0,
+    external_result: 0,
+    rework_exhausted: 0
+  };
+  if (!Array.isArray(items)) return counts;
+  for (const item of items) {
+    const kind = item?.kind;
+    if (kind && (NEEDS_YOU_KINDS as readonly string[]).includes(kind)) {
+      counts[kind] += 1;
+    }
+  }
+  counts.all = items.length;
+  return counts;
+}
+
+export function filterNeedsYouItems(
+  items: NeedsYouItem[],
+  filter: NeedsYouKindFilter
+): NeedsYouItem[] {
+  const safeItems = Array.isArray(items) ? items : [];
+  if (filter === 'all') return safeItems.slice();
+  return safeItems.filter((item) => item?.kind === filter);
+}
+
 export const NEEDS_YOU_KINDS: readonly NeedsYouKind[] = [
   'permission',
   'gate',
