@@ -92,7 +92,7 @@ export function CommandPalette({
   selectedRunId,
   onSelectRun,
   actions = [],
-  placeholder = '搜索运行或输入命令…'
+  placeholder = '搜索视图、运行或命令…'
 }: CommandPaletteProps) {
   const baseId = useId();
   const listboxId = `${baseId}-listbox`;

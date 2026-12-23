@@ -15,6 +15,7 @@ import type { ExternalTaskDraft } from './components/external/externalAgentsUtil
 import type { BotEditorComponentProps, BotRecord } from './components/bots/botsUtils';
 import { buildBotIntroMessage } from './components/bots/botsUtils';
 import type { CommandAction } from './components/commandpalette/CommandPalette';
+import { buildNavigationCommands } from './components/commandpalette/navigationCommands';
 import { Composer } from './components/composer/Composer';
 import type {
   ComposerPrefill,
@@ -1281,7 +1282,7 @@ export default function App() {
     setHealthError('');
   }
 
-  const commandActions: CommandAction[] = [
+  const baseCommandActions: CommandAction[] = [
     {
       id: 'new-run',
       label: '新建运行',
@@ -1398,6 +1399,29 @@ export default function App() {
         window.location.assign('/classic/');
       }
     }
+  ];
+
+  const commandActions: CommandAction[] = [
+    ...buildNavigationCommands({
+      onSelectView: (view) => {
+        setCommandPaletteOpen(false);
+        selectWorkspaceView(view);
+      },
+      onOpenExternalAgents: () => {
+        setCommandPaletteOpen(false);
+        setExternalAgentsOpen(true);
+      },
+      onOpenRemoteHosts: () => {
+        setCommandPaletteOpen(false);
+        setRemoteOpen(true);
+      },
+      onCycleTheme: () => {
+        setCommandPaletteOpen(false);
+        cycleTheme();
+      },
+      themePreference
+    }),
+    ...baseCommandActions
   ];
 
   function closeNewRun() {

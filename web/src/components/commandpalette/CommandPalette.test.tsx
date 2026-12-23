@@ -89,7 +89,7 @@ describe('CommandPalette', () => {
     expect(dialog).toContainElement(palette);
     expect(dialog).toHaveAttribute('aria-modal', 'true');
     expect(input).toBe(screen.getByLabelText('搜索命令或运行'));
-    expect(input).toHaveAttribute('placeholder', '搜索运行或输入命令…');
+    expect(input).toHaveAttribute('placeholder', '搜索视图、运行或命令…');
     expect(input).toHaveFocus();
   });
 

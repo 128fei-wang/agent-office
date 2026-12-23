@@ -1,0 +1,113 @@
+import { describe, expect, it, vi } from 'vitest';
+import { buildCommandItems, filterCommandItems } from './commandItems';
+import {
+  buildNavigationCommands,
+  themeCommandLabel,
+  type NavigationHandlers
+} from './navigationCommands';
+
+function makeHandlers(themePreference = 'light') {
+  return {
+    onSelectView: vi.fn(),
+    onOpenExternalAgents: vi.fn(),
+    onOpenRemoteHosts: vi.fn(),
+    onCycleTheme: vi.fn(),
+    themePreference
+  } satisfies NavigationHandlers;
+}
+
+function matchedIds(actions: ReturnType<typeof buildNavigationCommands>, query: string): string[] {
+  return filterCommandItems(buildCommandItems([], actions), query).map((item) => item.id);
+}
+
+describe('buildNavigationCommands', () => {
+  it('返回全部导航命令，id 唯一、分组为导航且 keywords 非空', () => {
+    const actions = buildNavigationCommands(makeHandlers());
+    const ids = actions.map((action) => action.id);
+
+    expect(actions.length).toBeGreaterThanOrEqual(9);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual([
+      'view-main',
+      'view-worktrees',
+      'view-bots',
+      'view-timeline',
+      'view-workflows',
+      'view-ecosystem',
+      'open-external-agents',
+      'open-remote-hosts',
+      'cycle-theme'
+    ]);
+    for (const action of actions) {
+      expect(action.group).toBe('导航');
+      expect(action.label.trim().length).toBeGreaterThan(0);
+      expect(action.label.length).toBeLessThanOrEqual(20);
+      expect(Array.isArray(action.keywords)).toBe(true);
+      expect(action.keywords?.length).toBeGreaterThan(0);
+      expect(action.keywords?.every((keyword) => keyword.trim().length > 0)).toBe(true);
+    }
+  });
+
+  it('支持中英文关键词命中对应视图与面板', () => {
+    const actions = buildNavigationCommands(makeHandlers());
+
+    expect(matchedIds(actions, '工作树')).toContain('view-worktrees');
+    expect(matchedIds(actions, 'worktree')).toContain('view-worktrees');
+    expect(matchedIds(actions, 'AI 同事')).toContain('view-bots');
+    expect(matchedIds(actions, 'bots')).toContain('view-bots');
+    expect(matchedIds(actions, '时间线')).toContain('view-timeline');
+    expect(matchedIds(actions, 'timeline')).toContain('view-timeline');
+    expect(matchedIds(actions, '外部')).toContain('open-external-agents');
+    expect(matchedIds(actions, 'external')).toContain('open-external-agents');
+    expect(matchedIds(actions, '主机')).toContain('open-remote-hosts');
+    expect(matchedIds(actions, 'host')).toContain('open-remote-hosts');
+    expect(matchedIds(actions, '主题')).toContain('cycle-theme');
+    expect(matchedIds(actions, 'theme')).toContain('cycle-theme');
+    expect(matchedIds(actions, '流程')).toContain('view-workflows');
+    expect(matchedIds(actions, '生态')).toContain('view-ecosystem');
+    expect(matchedIds(actions, '主会话')).toContain('view-main');
+  });
+
+  it('每条命令执行时只调用对应 handler 一次', () => {
+    const handlers = makeHandlers();
+    const actions = buildNavigationCommands(handlers);
+    const byId = new Map(actions.map((action) => [action.id, action]));
+
+    byId.get('view-main')?.run();
+    byId.get('view-worktrees')?.run();
+    byId.get('view-bots')?.run();
+    byId.get('view-timeline')?.run();
+    byId.get('view-workflows')?.run();
+    byId.get('view-ecosystem')?.run();
+    byId.get('open-external-agents')?.run();
+    byId.get('open-remote-hosts')?.run();
+    byId.get('cycle-theme')?.run();
+
+    expect(handlers.onSelectView.mock.calls).toEqual([
+      ['main'],
+      ['worktrees'],
+      ['bots'],
+      ['timeline'],
+      ['workflows'],
+      ['ecosystem']
+    ]);
+    expect(handlers.onOpenExternalAgents).toHaveBeenCalledTimes(1);
+    expect(handlers.onOpenRemoteHosts).toHaveBeenCalledTimes(1);
+    expect(handlers.onCycleTheme).toHaveBeenCalledTimes(1);
+  });
+
+  it('切换主题文案反映当前主题偏好', () => {
+    expect(themeCommandLabel('light')).toContain('浅色');
+    expect(themeCommandLabel('dark')).toContain('深色');
+    expect(themeCommandLabel('system')).toContain('跟随系统');
+    expect(themeCommandLabel(undefined)).toBe('切换主题');
+
+    const darkActions = buildNavigationCommands(makeHandlers('dark'));
+    const theme = darkActions.find((action) => action.id === 'cycle-theme');
+    expect(theme?.label).toContain('深色');
+
+    const lightActions = buildNavigationCommands(makeHandlers('light'));
+    const lightTheme = lightActions.find((action) => action.id === 'cycle-theme');
+    expect(lightTheme?.label).toContain('浅色');
+  });
+});
