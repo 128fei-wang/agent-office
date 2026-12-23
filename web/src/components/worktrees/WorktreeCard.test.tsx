@@ -41,7 +41,15 @@ describe('WorktreeCard', () => {
     });
     const onOpen = vi.fn();
     const onOpenDiff = vi.fn();
-    render(<WorktreeCard card={card} onOpen={onOpen} onOpenDiff={onOpenDiff} />);
+    const onOpenDelivery = vi.fn();
+    render(
+      <WorktreeCard
+        card={card}
+        onOpen={onOpen}
+        onOpenDiff={onOpenDiff}
+        onOpenDelivery={onOpenDelivery}
+      />
+    );
 
     const root = screen.getByTestId('worktree-card-k1');
     expect(root).toHaveClass('ao-worktree-card');
@@ -71,6 +79,13 @@ describe('WorktreeCard', () => {
     fireEvent.click(diff);
     expect(onOpenDiff).toHaveBeenCalledTimes(1);
     expect(onOpenDiff).toHaveBeenCalledWith(card);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+
+    const delivery = screen.getByTestId('worktree-card-delivery-k1');
+    expect(delivery).toHaveTextContent('交付卡');
+    fireEvent.click(delivery);
+    expect(onOpenDelivery).toHaveBeenCalledTimes(1);
+    expect(onOpenDelivery).toHaveBeenCalledWith('cr-1');
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
@@ -133,6 +148,16 @@ describe('WorktreeCard', () => {
 
     rerender(<WorktreeCard card={makeCard({ id: 'k3', pr: null, prUrl: undefined })} />);
     expect(screen.queryByTestId('worktree-card-pr')).not.toBeInTheDocument();
+  });
+
+  it('缺少 codeRunId 或未提供 onOpenDelivery 时不显示交付卡按钮', () => {
+    const { rerender } = render(
+      <WorktreeCard card={makeCard({ id: 'd1', codeRunId: '' })} onOpenDelivery={vi.fn()} />
+    );
+    expect(screen.queryByTestId('worktree-card-delivery-d1')).not.toBeInTheDocument();
+
+    rerender(<WorktreeCard card={makeCard({ id: 'd2', codeRunId: 'cr-2' })} />);
+    expect(screen.queryByTestId('worktree-card-delivery-d2')).not.toBeInTheDocument();
   });
 
   it('六种状态都有对应字形与中文标签', () => {

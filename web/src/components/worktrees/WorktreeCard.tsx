@@ -10,6 +10,7 @@ export interface WorktreeCardProps {
   card: WorktreeCardData;
   onOpen?: (card: WorktreeCardData) => void;
   onOpenDiff?: (card: WorktreeCardData) => void;
+  onOpenDelivery?: (codeRunId: string) => void;
 }
 
 const STATUS_GLYPHS: Record<WorktreeCardData['status'], string> = {
@@ -27,7 +28,12 @@ function httpUrl(value?: string): string {
   return /^https?:\/\//i.test(trimmed) ? trimmed : '';
 }
 
-export function WorktreeCard({ card, onOpen, onOpenDiff }: WorktreeCardProps): JSX.Element {
+export function WorktreeCard({
+  card,
+  onOpen,
+  onOpenDiff,
+  onOpenDelivery
+}: WorktreeCardProps): JSX.Element {
   const reason = statusReasonLabel(card.statusReason);
   const summary = prSummary(card);
   const prHref = httpUrl(card.prUrl);
@@ -40,6 +46,7 @@ export function WorktreeCard({ card, onOpen, onOpenDiff }: WorktreeCardProps): J
     (part): part is string => typeof part === 'string' && part.trim().length > 0
   );
   const glyph = STATUS_GLYPHS[card.status] || '•';
+  const canOpenDelivery = Boolean(onOpenDelivery && card.codeRunId);
 
   return (
     <article
@@ -112,19 +119,34 @@ export function WorktreeCard({ card, onOpen, onOpenDiff }: WorktreeCardProps): J
           </span>
         ) : null}
       </button>
-      {onOpenDiff ? (
+      {onOpenDiff || canOpenDelivery ? (
         <div className="ao-worktree-card-actions">
-          <button
-            type="button"
-            className="ao-worktree-button ao-worktree-card-diff"
-            data-testid={`worktree-card-diff-${card.id}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              onOpenDiff(card);
-            }}
-          >
-            查看改动
-          </button>
+          {onOpenDiff ? (
+            <button
+              type="button"
+              className="ao-worktree-button ao-worktree-card-diff"
+              data-testid={`worktree-card-diff-${card.id}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenDiff(card);
+              }}
+            >
+              查看改动
+            </button>
+          ) : null}
+          {canOpenDelivery ? (
+            <button
+              type="button"
+              className="ao-worktree-button ao-worktree-card-diff"
+              data-testid={`worktree-card-delivery-${card.id}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenDelivery?.(card.codeRunId);
+              }}
+            >
+              交付卡
+            </button>
+          ) : null}
         </div>
       ) : null}
     </article>

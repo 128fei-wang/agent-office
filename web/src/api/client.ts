@@ -132,7 +132,13 @@ import type {
   AgentSessionHandoffResponse,
   WorkbenchRaceRequest,
   WorkbenchRaceResponse,
-  WorkbenchWorktreesResponse
+  WorkbenchWorktreesResponse,
+  WorkbenchDeliveryResponse,
+  CreateSessionAnnotationInput,
+  SessionAnnotationsResponse,
+  SessionAnnotationResponse,
+  DeleteSessionAnnotationResponse,
+  SendSessionAnnotationsResponse
 } from './types';
 
 const BRIDGE_KEY = 'agent-office.bridge-url';
@@ -1180,5 +1186,35 @@ export const api = {
       body,
       timeoutMs: 60000
     }),
-  getNeedsYou: () => request<NeedsYouResponse>('/extensions/needs-you', { timeoutMs: 15000 })
+  getNeedsYou: () => request<NeedsYouResponse>('/extensions/needs-you', { timeoutMs: 15000 }),
+  listSessionAnnotations: (sessionId: string) =>
+    request<SessionAnnotationsResponse>(
+      `/agent-sessions/${encodeURIComponent(sessionId)}/annotations`,
+      { timeoutMs: 15000 }
+    ),
+  createSessionAnnotation: (sessionId: string, input: CreateSessionAnnotationInput) =>
+    request<SessionAnnotationResponse>(
+      `/agent-sessions/${encodeURIComponent(sessionId)}/annotations`,
+      { method: 'POST', body: input, timeoutMs: 15000 }
+    ),
+  resolveSessionAnnotation: (sessionId: string, annotationId: string) =>
+    request<SessionAnnotationResponse>(
+      `/agent-sessions/${encodeURIComponent(sessionId)}/annotations/${encodeURIComponent(annotationId)}/resolve`,
+      { method: 'POST', body: {}, timeoutMs: 15000 }
+    ),
+  deleteSessionAnnotation: (sessionId: string, annotationId: string) =>
+    request<DeleteSessionAnnotationResponse>(
+      `/agent-sessions/${encodeURIComponent(sessionId)}/annotations/${encodeURIComponent(annotationId)}/delete`,
+      { method: 'POST', body: {}, timeoutMs: 15000 }
+    ),
+  sendSessionAnnotations: (sessionId: string) =>
+    request<SendSessionAnnotationsResponse>(
+      `/agent-sessions/${encodeURIComponent(sessionId)}/annotations/send`,
+      { method: 'POST', body: {}, timeoutMs: 30000 }
+    ),
+  getWorkbenchDelivery: (codeRunId: string) =>
+    request<WorkbenchDeliveryResponse>(
+      `/extensions/workbench/delivery?codeRunId=${encodeURIComponent(codeRunId)}`,
+      { timeoutMs: 20000 }
+    )
 };

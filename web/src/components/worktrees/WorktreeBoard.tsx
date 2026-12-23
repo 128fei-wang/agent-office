@@ -16,6 +16,7 @@ export interface WorktreeBoardProps {
   loadCards: (workspaceId: string) => Promise<WorktreeCardData[]>;
   onOpenCard?: (card: WorktreeCardData) => void;
   onOpenDiff?: (card: WorktreeCardData) => void;
+  onOpenDelivery?: (codeRunId: string) => void;
   onOpenRace?: () => void;
   pollMs?: number;
   refreshKey?: number;
@@ -50,6 +51,7 @@ export function WorktreeBoard({
   loadCards,
   onOpenCard,
   onOpenDiff,
+  onOpenDelivery,
   onOpenRace,
   pollMs = 3000,
   refreshKey
@@ -317,6 +319,7 @@ export function WorktreeBoard({
                         card={card}
                         onOpen={onOpenCard}
                         onOpenDiff={onOpenDiff}
+                        onOpenDelivery={onOpenDelivery}
                       />
                     ))}
                   </div>
