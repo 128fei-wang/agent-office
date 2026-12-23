@@ -1337,6 +1337,19 @@ describe('NeedsYouInbox unified keyboard navigation', () => {
     expect(document.activeElement).toBe(first);
   });
 
+  it('also works when focus starts on the modal close button (outside the body)', () => {
+    renderInbox(makeTranscript(), { items: makeThreeItems() });
+    const close = screen.getByTestId('needsyou-close');
+    const first = screen.getByTestId('needs-you-item-action-perm-1');
+    close.focus();
+    expect(document.activeElement).toBe(close);
+
+    fireEvent.keyDown(close, { key: 'j' });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: 'j' });
+    expect(document.activeElement).toBe(screen.getByTestId('needs-you-item-action-gate-1'));
+  });
+
   it('enters at the last item with k/ArrowUp and the first item with j/ArrowDown', () => {
     renderInbox(makeTranscript(), { items: makeThreeItems() });
     const body = screen.getByTestId('needs-you-body');

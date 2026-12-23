@@ -703,6 +703,7 @@ export function NeedsYouInbox({
       : '';
 
   function handleUnifiedBodyKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
+    if (!unifiedMode) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (isEditableTarget(event.target)) return;
     const key = event.key;
@@ -759,7 +760,7 @@ export function NeedsYouInbox({
       testId="needsyou-modal"
       busy={modalBusy}
     >
-      <div className="ao-needsyou-shell">
+      <div className="ao-needsyou-shell" onKeyDown={handleUnifiedBodyKeyDown}>
         <header className="ao-needsyou-head">
           <div className="ao-needsyou-heading">
             <h2 id={titleId}>需要你处理</h2>
@@ -834,12 +835,7 @@ export function NeedsYouInbox({
               })}
             </div>
 
-            <div
-              className="ao-needsyou-body"
-              data-testid="needs-you-body"
-              ref={unifiedBodyRef}
-              onKeyDown={handleUnifiedBodyKeyDown}
-            >
+            <div className="ao-needsyou-body" data-testid="needs-you-body" ref={unifiedBodyRef}>
               {loading && unifiedItems.length === 0 ? (
                 <div className="ao-needsyou-empty" data-testid="needs-you-loading" role="status">
                   <strong>正在加载需要你处理的事项…</strong>
