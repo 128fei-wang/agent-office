@@ -947,6 +947,31 @@ describe('NeedsYouInbox unified items mode', () => {
     expect(onJump).toHaveBeenLastCalledWith(items[2]);
   });
 
+  it('renders external agent results with the external group, badge and view result action', () => {
+    const onJump = vi.fn();
+    const item = makeNeedsYouItem({
+      id: 'external_result:task-1',
+      kind: 'external_result',
+      source: 'external_agents',
+      title: '外部 Agent 完成：写一首秋天的诗',
+      detail: 'EXTERNAL_AGENT_DONE',
+      actions: [{ id: 'view', label: '查看结果' }],
+      deepLink: { view: 'external', agentId: 'agent-1', taskId: 'task-1' }
+    });
+    renderInbox(makeTranscript(), { items: [item], onJump });
+
+    const group = screen.getByTestId('needs-you-group-external_result');
+    expect(group).toHaveTextContent('外部 Agent 结果');
+    const row = screen.getByTestId('needs-you-item-external_result:task-1');
+    expect(row).toHaveTextContent('外部 Agent 完成：写一首秋天的诗');
+    expect(row).toHaveTextContent('EXTERNAL_AGENT_DONE');
+    expect(within(row).getByTestId('needs-you-item-badge')).toHaveTextContent('外部');
+    const action = within(row).getByTestId('needs-you-item-action-external_result:task-1');
+    expect(action).toHaveTextContent('查看结果');
+    fireEvent.click(action);
+    expect(onJump).toHaveBeenCalledWith(item);
+  });
+
   it('wires refresh and mark-all-read actions and disables mark-all-read when nothing is unseen', () => {
     const onRefresh = vi.fn();
     const onMarkAllRead = vi.fn();

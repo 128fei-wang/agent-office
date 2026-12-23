@@ -7,9 +7,14 @@
  */
 
 export type NeedsYouKind =
-  'permission' | 'gate' | 'dispatch_failed' | 'dispatch_waiting' | 'workflow_ask';
+  | 'permission'
+  | 'gate'
+  | 'dispatch_failed'
+  | 'dispatch_waiting'
+  | 'workflow_ask'
+  | 'external_result';
 
-export type NeedsYouSource = 'main_session' | 'orchestration' | 'workflows';
+export type NeedsYouSource = 'main_session' | 'orchestration' | 'workflows' | 'external_agents';
 
 export interface NeedsYouAction {
   id: string;
@@ -17,7 +22,7 @@ export interface NeedsYouAction {
 }
 
 export interface NeedsYouDeepLink {
-  view: 'main' | 'worktrees' | 'workflows';
+  view: 'main' | 'worktrees' | 'workflows' | 'external';
   [key: string]: string | undefined;
 }
 
@@ -54,17 +59,24 @@ export const NEEDS_YOU_KINDS: readonly NeedsYouKind[] = [
   'gate',
   'dispatch_waiting',
   'dispatch_failed',
-  'workflow_ask'
+  'workflow_ask',
+  'external_result'
 ];
 
-const NEEDS_YOU_SOURCES: readonly NeedsYouSource[] = ['main_session', 'orchestration', 'workflows'];
+const NEEDS_YOU_SOURCES: readonly NeedsYouSource[] = [
+  'main_session',
+  'orchestration',
+  'workflows',
+  'external_agents'
+];
 
 const KIND_GROUPS: readonly NeedsYouKind[] = [
   'permission',
   'gate',
   'dispatch_waiting',
   'dispatch_failed',
-  'workflow_ask'
+  'workflow_ask',
+  'external_result'
 ];
 
 const KIND_LABELS: Record<NeedsYouKind, string> = {
@@ -72,7 +84,12 @@ const KIND_LABELS: Record<NeedsYouKind, string> = {
   gate: 'Worker 提问',
   dispatch_waiting: 'Worker 等待',
   dispatch_failed: 'Worker 失败',
-  workflow_ask: '工作流提问'
+  workflow_ask: '工作流提问',
+  external_result: '外部结果'
+};
+
+const GROUP_LABELS: Partial<Record<NeedsYouKind, string>> = {
+  external_result: '外部 Agent 结果'
 };
 
 const KIND_BADGES: Record<NeedsYouKind, string> = {
@@ -80,7 +97,8 @@ const KIND_BADGES: Record<NeedsYouKind, string> = {
   gate: '提问',
   dispatch_waiting: '等待',
   dispatch_failed: '失败',
-  workflow_ask: '工作流'
+  workflow_ask: '工作流',
+  external_result: '外部'
 };
 
 const KIND_TONES: Record<NeedsYouKind, NeedsYouTone> = {
@@ -88,7 +106,8 @@ const KIND_TONES: Record<NeedsYouKind, NeedsYouTone> = {
   gate: 'warn',
   dispatch_waiting: 'neutral',
   dispatch_failed: 'danger',
-  workflow_ask: 'success'
+  workflow_ask: 'success',
+  external_result: 'accent'
 };
 
 const SOURCE_DEFAULTS: Record<NeedsYouKind, NeedsYouSource> = {
@@ -96,7 +115,8 @@ const SOURCE_DEFAULTS: Record<NeedsYouKind, NeedsYouSource> = {
   gate: 'orchestration',
   dispatch_waiting: 'orchestration',
   dispatch_failed: 'orchestration',
-  workflow_ask: 'workflows'
+  workflow_ask: 'workflows',
+  external_result: 'external_agents'
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -152,7 +172,9 @@ function normalizeOptionsList(value: unknown): string[] | undefined {
 function normalizeDeepLink(value: unknown): NeedsYouDeepLink | undefined {
   if (!isRecord(value)) return undefined;
   const view = value.view;
-  if (view !== 'main' && view !== 'worktrees' && view !== 'workflows') return undefined;
+  if (view !== 'main' && view !== 'worktrees' && view !== 'workflows' && view !== 'external') {
+    return undefined;
+  }
   const deepLink: NeedsYouDeepLink = { view };
   for (const [key, raw] of Object.entries(value)) {
     if (key === 'view' || typeof raw !== 'string') continue;
@@ -297,7 +319,7 @@ export function groupNeedsYouItems(
     const matched = safeItems.filter((item) => item?.kind === kind);
     if (matched.length === 0) continue;
     matched.sort(compareByCreatedAtDesc);
-    groups.push({ kind, label: kindLabel(kind), items: matched });
+    groups.push({ kind, label: GROUP_LABELS[kind] ?? kindLabel(kind), items: matched });
   }
   return groups;
 }
@@ -318,13 +340,18 @@ export function deepLinkLabel(item: NeedsYouItem): string {
       return '查看 Worker';
     case 'workflows':
       return '去工作流';
+    case 'external':
+      return '查看结果';
     default:
       return '去处理';
   }
 }
 
 export function actionLabel(item: NeedsYouItem): string {
-  const label = trimmedText(item?.actions?.[0]?.label);
+  const action = item?.actions?.[0];
+  if (action?.id === 'view') return '查看结果';
+  if (item?.deepLink?.view === 'external') return '查看结果';
+  const label = trimmedText(action?.label);
   return label || deepLinkLabel(item);
 }
 

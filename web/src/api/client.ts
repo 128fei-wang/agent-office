@@ -132,7 +132,14 @@ import type {
   AgentSessionHandoffResponse,
   WorkbenchRaceRequest,
   WorkbenchRaceResponse,
-  WorkbenchWorktreesResponse
+  WorkbenchWorktreesResponse,
+  ExternalAgentInviteActionResponse,
+  ExternalAgentInviteResponse,
+  ExternalAgentRemoveResponse,
+  ExternalAgentsStatusResponse,
+  ExternalAgentTaskResponse,
+  ExternalAgentTasksResponse,
+  DispatchExternalAgentTaskInput
 } from './types';
 
 const BRIDGE_KEY = 'agent-office.bridge-url';
@@ -1180,5 +1187,45 @@ export const api = {
       body,
       timeoutMs: 60000
     }),
-  getNeedsYou: () => request<NeedsYouResponse>('/extensions/needs-you', { timeoutMs: 15000 })
+  getNeedsYou: () => request<NeedsYouResponse>('/extensions/needs-you', { timeoutMs: 15000 }),
+  getExternalAgentsStatus: () =>
+    request<ExternalAgentsStatusResponse>('/extensions/external-agents', { timeoutMs: 15000 }),
+  createExternalAgentInvite: (baseUrl?: string) =>
+    request<ExternalAgentInviteResponse>('/extensions/external-agents/invites', {
+      method: 'POST',
+      body: baseUrl ? { baseUrl } : {},
+      timeoutMs: 20000
+    }),
+  revokeExternalAgentInvite: (id: string) =>
+    request<ExternalAgentInviteActionResponse>(
+      `/extensions/external-agents/invites/${encodeURIComponent(id)}/revoke`,
+      { method: 'POST', body: {}, timeoutMs: 15000 }
+    ),
+  removeExternalAgent: (id: string) =>
+    request<ExternalAgentRemoveResponse>(
+      `/extensions/external-agents/agents/${encodeURIComponent(id)}/remove`,
+      { method: 'POST', body: {}, timeoutMs: 15000 }
+    ),
+  dispatchExternalAgentTask: (body: DispatchExternalAgentTaskInput) =>
+    request<ExternalAgentTaskResponse>('/extensions/external-agents/tasks', {
+      method: 'POST',
+      body,
+      timeoutMs: 15000
+    }),
+  listExternalAgentTasks: (agentId?: string, limit?: number) => {
+    const query = new URLSearchParams();
+    if (agentId) query.set('agentId', agentId);
+    if (typeof limit === 'number' && Number.isFinite(limit)) {
+      query.set('limit', String(limit));
+    }
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<ExternalAgentTasksResponse>(`/extensions/external-agents/tasks${suffix}`, {
+      timeoutMs: 15000
+    });
+  },
+  ackExternalAgentTask: (id: string) =>
+    request<ExternalAgentTaskResponse>(
+      `/extensions/external-agents/tasks/${encodeURIComponent(id)}/ack`,
+      { method: 'POST', body: {}, timeoutMs: 15000 }
+    )
 };

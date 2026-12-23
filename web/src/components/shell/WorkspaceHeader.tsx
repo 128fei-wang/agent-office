@@ -91,6 +91,25 @@ function HostIcon() {
   );
 }
 
+function ExternalAgentIcon() {
+  return (
+    <svg
+      className="ao-header-icon"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="6.2" cy="5.2" r="2.4" />
+      <path d="M2.4 13.2c0-2 1.7-3.6 3.8-3.6s3.8 1.6 3.8 3.6" />
+      <path d="M12.2 4.2v4M10.2 6.2h4" />
+    </svg>
+  );
+}
+
 function WorkbenchIcon() {
   return (
     <svg
@@ -313,6 +332,7 @@ function WorkflowsIcon() {
 interface WorkspaceHeaderProps extends HeaderProps {
   onOpenWorkbench?: () => void;
   onOpenIssues?: () => void;
+  onOpenExternalAgents?: () => void;
   notificationsEnabled?: boolean;
   notificationPermission?: LocalNotificationPermission;
   notificationBusy?: boolean;
@@ -342,6 +362,7 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
     onOpenEcosystem,
     onOpenWorkbench,
     onOpenIssues,
+    onOpenExternalAgents,
     onRemoveRun,
     onTogglePause,
     notificationsEnabled = false,
@@ -613,6 +634,19 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
             <span className="ao-header-button-label">主机</span>
           </button>
         ) : null}
+        {onOpenExternalAgents ? (
+          <button
+            className="ao-header-button ao-header-utility ao-header-external ao-header-overflow-direct"
+            type="button"
+            onClick={onOpenExternalAgents}
+            aria-label="添加外部 Agent"
+            title="添加外部 Agent"
+            data-testid="open-external-agents"
+          >
+            <ExternalAgentIcon />
+            <span className="ao-header-button-label">添加外部 Agent</span>
+          </button>
+        ) : null}
         {run && onTogglePause ? (
           <button
             className={`ao-header-button ao-header-pause${paused ? ' is-paused' : ''}`}
@@ -803,6 +837,20 @@ export function WorkspaceHeader(props: WorkspaceHeaderProps) {
                   >
                     <HostIcon />
                     <span>主机、配对与放置</span>
+                  </button>
+                ) : null}
+                {onOpenExternalAgents ? (
+                  <button
+                    className="ao-header-menu-item"
+                    type="button"
+                    role="menuitem"
+                    aria-label="添加外部 Agent"
+                    title="添加外部 Agent"
+                    data-testid="open-external-agents"
+                    onClick={() => runMoreAction(onOpenExternalAgents)}
+                  >
+                    <ExternalAgentIcon />
+                    <span>添加外部 Agent</span>
                   </button>
                 ) : null}
                 <button
