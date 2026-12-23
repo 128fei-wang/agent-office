@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：1.95.0 · 更新：2026-12-22
+> 版本：1.96.0 · 更新：2026-12-23
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,18 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 1.96.0 验收证据（2026-12-23）
+
+- **行内批注后端**：新增 `session_annotations.py`（`<state>/agent-sessions/<sessionId>/annotations.json` 0600 原子写 + `RLock` + 损坏备份；annotation 字段与校验；≤100 条/会话；`list/add/resolve/delete/send`；发送按 file/line 排序拼消息经 `send_fn` 发回主 Agent，成功后才标 `sent`+`sentAt`+`requestId`）；`agent_chat.py` 新增 5 条 annotations 子路由（归档 409 `session_archived`、owner 未运行 409 `session_not_running`、无 open 400 `no_open_annotations`），`bridge.py` 0 行变化（21564 ≤ 21564）。
+- **行内批注面板前端**：新增 `annotationUtils.ts` / `SessionAnnotations.tsx` / `annotations.css`（待发送/已发送/已解决计数、状态徽标、锚点添加、校验错误、删除、标记已解决、批量发送、loading/error 重试、空态、390px 无横向溢出）；`MainSessionChangesPanel` diff 区改用 `DiffViewer`（点击行生成 `draftAnchor`）并在下方挂载 `SessionAnnotations`（操作走 API 后刷新，错误面板内显示，提交/回滚/检查点逻辑不变）。
+- **交付卡后端**：新增 `delivery_card.py`（只读聚合：`continuedBy` 链尾 ≤20 跳循环保护、target/diff（turn→uncommitted 回退、files ≤50）/checks（commit/prWatch/tests 尾部 4000 字）/comments/annotations.count/verdicts/rework 预留/evidence 4 条/actions；依赖缺失或异常降级为空不 500；缺 codeRunId 400 `bad_request`、未知 run 404 `not_found`）；`extension_runtime.py` 新增 `GET /extensions/workbench/delivery`（非 GET 405、鉴权 + 脱敏，`bridge.py` 0 行）。
+- **交付卡前端**：新增 `deliveryUtils.ts` / `DeliveryCard.tsx` / `deliveryCard.css`（normalizeDelivery / buildDeliverySummary / 状态与 scope 标签 / shortSha / formatTail；卡片展示目标、改动、检查与 PR 看护、评论与批注、证据、操作；复制摘要默认剪贴板 + 降级文本域复制并显示「已复制」约 2 秒；open_pr/open_worker 回调；loading/error 重试/空态）；入口接入 `WorkerDetailDrawer` 头部「交付卡」与 `WorktreeCard` → `WorktreeBoard.onOpenDelivery` → `App.tsx` `WorktreeDeliveryDialog`（懒加载）。
+- **工作台作业**：T96-1（Claude，`disp-b04cc8fa6efd` → `5d5de9f`）、T96-2（Gemini 首次免费额度 429 `disp-0f7229ae7f17` 失败 → 同一任务单改派 Claude `disp-45c3e892a826` → `d0ffe23`）、T96-3（Claude，`disp-618f0ac11664` → `555fbab`）、T96-4（Gemini 配额失败 `disp-f5f3ba7737e5` → 改派 Claude `disp-bee213ae9e76` → `fe72767`）、T96-5（Claude，`disp-d3cf8e5fd890` → `43a7f76`）；主线程在各自 worktree / 合并分支复跑验收命令后 `accept`（`mergedToBase=true`）。Gemini 两次失败已记入 `docs/DOGFOOD_LOG.md`。
+- **测试**：后端新增 `tests/test_session_annotations.py`（9 项）与 `tests/test_delivery_card.py`（15 项）；前端新增 `annotationUtils.test.ts`/`SessionAnnotations.test.tsx`（27 项）、`deliveryUtils.test.ts`/`DeliveryCard.test.tsx`（30 项）及接线测试扩展；`pnpm --dir web test --run` 118 文件 / 1309 项通过；真实 bridge E2E `real-bridge-review-card.mjs` 通过（已登记 `scripts/check-web.sh`）。
+- **独立复验**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：v1 不做批注自动跟行（重载 diff 后需按行文本人工核对）；交付卡 `verdicts` / `rework` 为 v1.97 预留、当前为空；批注面板仅接入主会话改动面板，发送要求主会话 owner 在运行且会话未归档；交付卡 `copy_summary` 仅复制纯文本摘要，不包含 diff 内容；Gemini 免费 key 5 请求/分钟导致 T96-2 / T96-4 改由 Claude 兜底（额度恢复后可再接小任务）；真实 E2E 使用临时 state/仓库与 fake agent，不触碰 `~/.agent-office`。
 
 ## 1.95.0 验收证据（2026-12-22）
 

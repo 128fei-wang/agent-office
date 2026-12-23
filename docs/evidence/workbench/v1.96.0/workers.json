@@ -1,0 +1,183 @@
+{
+  "version": "1.96.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "T96-1（Claude，disp-b04cc8fa6efd → merge 5d5de9f）与 T96-2（Gemini 首次 disp-0f7229ae7f17 因免费额度 5 请求/分钟在 60s 内 failed: non_zero_exit，按计划同一任务单改派 Claude disp-45c3e892a826 → merge d0ffe23）、T96-3（Claude，disp-618f0ac11664 → merge 555fbab）与 T96-4（Gemini disp-f5f3ba7737e5 配额失败，改派 Claude disp-bee213ae9e76 → merge fe72767）、T96-5（Claude，disp-d3cf8e5fd890 → merge 43a7f76）全部由工作台 Worker 在独立 worktree 完成；主线程复测/审查后 accept（mergedToBase=true 自动合入 feature/v1.96-review-delivery-card）。Gemini 两次 429 配额失败已记入 docs/DOGFOOD_LOG.md。",
+  "merges": {
+    "T96-1": "5d5de9f",
+    "T96-2": "d0ffe23",
+    "T96-3": "555fbab",
+    "T96-4": "fe72767",
+    "T96-5": "43a7f76"
+  },
+  "workers": [
+    {
+      "title": "T96-1 · 主会话行内批注后端（session_annotations.py + agent_chat.py 路由）",
+      "dispatchId": "disp-b04cc8fa6efd",
+      "runId": "run-8efc60e90f26",
+      "taskId": "otask-1eae2f2f0820",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-12634019d2",
+      "baseBranch": "feature/v1.96-review-delivery-card",
+      "diffStat": "3 files changed, +873 -0",
+      "changedFiles": [
+        "agent_chat.py",
+        "session_annotations.py",
+        "tests/test_session_annotations.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-22T09:38:58Z",
+      "endedAt": "2026-12-22T09:41:27Z",
+      "elapsedMs": 149000
+    },
+    {
+      "title": "T96-2 · 主会话行内批注面板前端（SessionAnnotations / annotationUtils）",
+      "dispatchId": "disp-0f7229ae7f17",
+      "runId": "run-77bb527a0dd0",
+      "taskId": "otask-997779edb04d",
+      "status": "failed",
+      "taskStatus": "failed",
+      "agentName": "Gemini CLI",
+      "model": "gemini-3-flash-preview",
+      "codeRunId": "cr-ee377ac7f8",
+      "baseBranch": "feature/v1.96-review-delivery-card",
+      "diffStat": "4 files changed, +679 -0",
+      "changedFiles": [
+        "web/src/components/mainsession/SessionAnnotations.tsx",
+        "web/src/components/mainsession/annotationUtils.test.ts",
+        "web/src/components/mainsession/annotationUtils.ts",
+        "web/src/components/mainsession/annotations.css"
+      ],
+      "error": "non_zero_exit",
+      "createdAt": "2026-12-22T09:39:01Z",
+      "endedAt": "2026-12-22T09:40:01Z",
+      "elapsedMs": 60000
+    },
+    {
+      "title": "T96-2 · 主会话行内批注面板前端（SessionAnnotations / annotationUtils）",
+      "dispatchId": "disp-45c3e892a826",
+      "runId": "run-36627dbd0084",
+      "taskId": "otask-799befd2a8f8",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-d41803d707",
+      "baseBranch": "feature/v1.96-review-delivery-card",
+      "diffStat": "5 files changed, +1288 -0",
+      "changedFiles": [
+        "web/src/components/mainsession/SessionAnnotations.test.tsx",
+        "web/src/components/mainsession/SessionAnnotations.tsx",
+        "web/src/components/mainsession/annotationUtils.test.ts",
+        "web/src/components/mainsession/annotationUtils.ts",
+        "web/src/components/mainsession/annotations.css"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T02:11:12Z",
+      "endedAt": "2026-12-23T02:13:14Z",
+      "elapsedMs": 122000
+    },
+    {
+      "title": "T96-3 · 交付卡只读聚合后端（delivery_card.py + extension_runtime.py）",
+      "dispatchId": "disp-618f0ac11664",
+      "runId": "run-08e209b634b8",
+      "taskId": "otask-6fe6d351fc02",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-21e3db99fe",
+      "baseBranch": "feature/v1.96-review-delivery-card",
+      "diffStat": "3 files changed, +1573 -0",
+      "changedFiles": [
+        "delivery_card.py",
+        "extension_runtime.py",
+        "tests/test_delivery_card.py"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T02:11:14Z",
+      "endedAt": "2026-12-23T02:14:49Z",
+      "elapsedMs": 215000
+    },
+    {
+      "title": "T96-4 · 交付卡前端组件（DeliveryCard / deliveryUtils）",
+      "dispatchId": "disp-f5f3ba7737e5",
+      "runId": "run-5a23caca1c53",
+      "taskId": "otask-04f1463b69d2",
+      "status": "failed",
+      "taskStatus": "failed",
+      "agentName": "Gemini CLI",
+      "model": "",
+      "codeRunId": "cr-523725efe0",
+      "baseBranch": "feature/v1.96-review-delivery-card",
+      "diffStat": "1 files changed, +271 -0",
+      "changedFiles": [
+        "web/src/components/worktrees/deliveryUtils.ts"
+      ],
+      "error": "non_zero_exit",
+      "createdAt": "2026-12-23T02:11:16Z",
+      "endedAt": "2026-12-23T02:12:13Z",
+      "elapsedMs": 57000
+    },
+    {
+      "title": "T96-4 · 交付卡前端组件（DeliveryCard / deliveryUtils）",
+      "dispatchId": "disp-bee213ae9e76",
+      "runId": "run-ffec87b16626",
+      "taskId": "otask-d6e386eaba7a",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-04c4ae3d6f",
+      "baseBranch": "feature/v1.96-review-delivery-card",
+      "diffStat": "5 files changed, +2228 -0",
+      "changedFiles": [
+        "web/src/components/worktrees/DeliveryCard.test.tsx",
+        "web/src/components/worktrees/DeliveryCard.tsx",
+        "web/src/components/worktrees/deliveryCard.css",
+        "web/src/components/worktrees/deliveryUtils.test.ts",
+        "web/src/components/worktrees/deliveryUtils.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T02:14:57Z",
+      "endedAt": "2026-12-23T02:18:33Z",
+      "elapsedMs": 216000
+    },
+    {
+      "title": "T96-5 · v1.96 接线 + 真实 bridge E2E（Wave 3，依赖 T96-1..4 已合入）",
+      "dispatchId": "disp-d3cf8e5fd890",
+      "runId": "run-9ebd38d459e0",
+      "taskId": "otask-0d03d632903e",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-74119e39b7",
+      "baseBranch": "feature/v1.96-review-delivery-card",
+      "diffStat": "14 files changed, +1690 -27",
+      "changedFiles": [
+        "scripts/check-web.sh",
+        "web/src/App.tsx",
+        "web/src/api/client.ts",
+        "web/src/api/types.ts",
+        "web/src/components/mainsession/MainSessionChangesPanel.test.tsx",
+        "web/src/components/mainsession/MainSessionChangesPanel.tsx",
+        "web/src/components/mainsession/WorkerDetailDrawer.test.tsx",
+        "web/src/components/mainsession/WorkerDetailDrawer.tsx",
+        "web/src/components/mainsession/changesPanel.css",
+        "web/src/components/worktrees/WorktreeBoard.test.tsx",
+        "web/src/components/worktrees/WorktreeBoard.tsx",
+        "web/src/components/worktrees/WorktreeCard.test.tsx",
+        "web/src/components/worktrees/WorktreeCard.tsx",
+        "web/tests/e2e/real-bridge-review-card.mjs"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T02:19:11Z",
+      "endedAt": "2026-12-23T02:30:12Z",
+      "elapsedMs": 661000
+    }
+  ]
+}
