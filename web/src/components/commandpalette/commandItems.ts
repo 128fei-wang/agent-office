@@ -1,5 +1,5 @@
 import type { RunSummary } from '../../api/types';
-import { excerpt } from '../../utils/format';
+import { excerpt, statusLabel } from '../../utils/format';
 import { displayRunTitle } from '../shell/statusMeta';
 import type { CommandAction } from './CommandPalette';
 
@@ -39,6 +39,7 @@ function buildRunItem(run: RunSummary, selectedRunId: string): CommandPaletteIte
   if (!runId) return null;
 
   const hint = runId === selectedRunId ? '当前' : undefined;
+  const status = cleanText(run.status);
   return {
     id: `run:${runId}`,
     label: excerpt(displayRunTitle(run), COMMAND_ITEM_LABEL_LIMIT - 1),
@@ -47,7 +48,8 @@ function buildRunItem(run: RunSummary, selectedRunId: string): CommandPaletteIte
       run.workspaceName,
       run.coordinatorAgent,
       run.model,
-      run.status
+      run.status,
+      ...(status ? [statusLabel(status)] : [])
     ]),
     ...(hint ? { hint } : {}),
     group: '运行',
