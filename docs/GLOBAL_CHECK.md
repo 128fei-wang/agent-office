@@ -352,10 +352,10 @@ bash scripts/deep-check.sh
 
 ## 1.96.0（2026-12-23）
 
-最近一次本机结果（2026-12-23，1.96.0）：待回填。
+最近一次本机结果（2026-12-23，1.96.0）：Python 全量 1022 项 OK；前端 116 文件 / 1280 项 Vitest + 17 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `fc4c01a` 的干净 worktree 执行。
 - 新增（1.96.0，外部 Agent 协作）：`external_agents.py`（邀请/接入/心跳/任务队列/结果 + 对外 HTTP 服务 `AO_EXTERNAL_AGENTS_PORT` 默认 8790）、`external_agent_join.py` 单文件连接器、`/extensions/external-agents/*` 管理路由、Needs You `external_result` 来源、`components/external/ExternalAgentsPanel` + `WorkspaceHeader`「添加外部 Agent」入口；真实 bridge E2E `real-bridge-external-agent.mjs`；使用说明 `docs/EXTERNAL_AGENT_GUEST.md`；`bridge.py` 0 行变化（21564 ≤ 21564）。
-- Python 全量：待回填。
-- 前端检查：待回填。
+- Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1022 项 OK（685.9s；较 v1.95 新增 41 项）**。
+- 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**116 个测试文件 / 1280 项 Vitest**、lint、format:check、build、mock E2E + **17 套真实 bridge E2E**，含新增 `real-bridge-external-agent.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁：待回填。
 - 部署与真实入口走查：待回填。
 - 1.96.0 尚未完成：直连版（无内置公网 relay、无端到端加密、无 A2A 兼容端点）；外部任务结果为文本输出回传（不支持外部 Agent 直接改本机 worktree / 二进制附件）；连接器不管理朋友侧工作目录隔离；原批注+交付卡顺延 v1.97、Reviewer 返工 v1.98、AI 同事 v1.99。

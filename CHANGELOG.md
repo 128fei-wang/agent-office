@@ -22,7 +22,7 @@
 - **工作台 UI**：新增 `components/external/ExternalAgentsPanel.tsx`、`externalAgentsUtils.ts`、`externalAgents.css`（添加外部 Agent 模态：生成/复制接入指令、等待/已接入状态、撤销邀请、外部 Agent 在线列表与移除、派任务表单、任务与结果列表与「知道了」确认）；`WorkspaceHeader.tsx` 新增「添加外部 Agent」入口（桌面 + 移动）；`App.tsx` 打开时 2s 轮询、API 状态、Needs You 跳转 `external`；`api/client.ts`/`types.ts` 新增 7 个外部 Agent 方法与类型；`needsyou/needsYouCenterUtils.ts` 新增 `external_result`（标签「外部结果」、徽标「外部」、分组「外部 Agent 结果」、`查看结果`）。
 - **测试**：后端新增 `tests/test_external_agents.py` 25 项、`tests/test_external_agent_join.py` 13 项、`tests/test_external_agents_routes.py` 16 项；前端新增 `externalAgentsUtils.test.ts` + `ExternalAgentsPanel.test.tsx`（31 项）及 Needs You / WorkspaceHeader 测试增补，Vitest 全量 116 文件 / 1280 项通过；真实 bridge 浏览器 E2E `web/tests/e2e/real-bridge-external-agent.mjs`（入口 → 生成接入码 → 连接器真实接入 → 派任务 → fake claude 执行回传 → 顶栏 Needs You 计数与「外部 Agent 结果」分组 → 知道了 归零 → 撤销/移除 → 390px、零控制台错误），已登记 `scripts/check-web.sh`。
 - **开发作业**：T96-1/3/5 由 Claude Code Worker 完成；T96-2/T96-4 Gemini Worker 遇 503/429（免费额度 20 请求/天）后由主线程把同一任务单改派 Claude Worker 完成；T96-5 Worker 完成全部改动后在全量 check-web 时 API 网络错误（ENOTFOUND）退出，主线程在 Worker worktree 复跑 typecheck/lint/format/Vitest 116 文件 1280 项/build/新 E2E 后收口提交 `da4d081`。证据见 `docs/evidence/workbench/v1.96.0/`。
-- **验证（1.96.0）**：待回填。
+- **验证（1.96.0）**：在提交 `fc4c01a` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1022 项 OK（685.9s；较 v1.95 新增 41 项）**；`bash scripts/check-web.sh` 全绿（typecheck、**116 个测试文件 / 1280 项 Vitest**、lint、format:check、build、mock E2E + **17 套真实 bridge E2E**，含新增 `real-bridge-external-agent.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 
 ## [1.95.0] - 2026-12-22
 
