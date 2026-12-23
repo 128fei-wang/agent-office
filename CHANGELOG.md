@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.11.0] - 2026-12-24
+
+### 搜得更准：命令面板运行可按中文状态搜 + 工作树搜索含中文状态标签与模型（v2.11.0）
+
+- **命令面板运行中文状态**：`commandItems.ts` `buildRunItem` keywords 增加 `statusLabel(run.status)`（`run.status` 非空时；`已完成`/`运行中`/`失败`/`等待审批` 等中文状态可命中运行），英文原值保留。
+- **工作树搜索扩展**：`worktreeUtils.ts` `filterWorktreeCards` 字段增加 `card.model` 与 `STATUS_LABELS[card.status]`（`待验收`/`失败`/`已完成`/`进行中`/`需处理`/`空闲` 可搜索命中，模型名亦可命中），状态 chip 过滤不变。
+- **测试**：commandpalette 68 项、worktrees 158 项通过。
+- **开发作业**：T2110-1（`disp-e83cf35b77d3` → `ae0580c`，2 文件 +66 -2）、T2110-2（`disp-69a43ca09296` → `a18cbe3`，2 文件 +60 -1）2 个前端任务并行，由 Claude Code Worker 完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.11/`。
+- **验证（2.11.0）**：待回填。
+
 ## [2.10.0] - 2026-12-24
 
 ### 清理重复命令 + 顶栏按钮 tooltip 快捷键提示（v2.10.0）
