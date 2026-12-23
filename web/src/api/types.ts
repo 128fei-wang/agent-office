@@ -2532,6 +2532,135 @@ export interface NeedsYouResponse {
   generatedAt?: string;
 }
 
+export type SessionAnnotationStatus = 'open' | 'sent' | 'resolved';
+
+export interface SessionAnnotation {
+  id: string;
+  file: string;
+  line: number;
+  lineEnd: number;
+  lineContent: string;
+  body: string;
+  status: SessionAnnotationStatus;
+  createdAt: string;
+  sentAt: string;
+  requestId: string;
+}
+
+export interface SessionAnnotationCounts {
+  total: number;
+  open: number;
+  sent: number;
+  resolved: number;
+}
+
+export interface SessionAnnotationsResponse {
+  ok?: boolean;
+  annotations: SessionAnnotation[];
+  counts?: SessionAnnotationCounts;
+}
+
+export interface CreateSessionAnnotationInput {
+  file: string;
+  line: number;
+  lineEnd?: number;
+  lineContent?: string;
+  body: string;
+}
+
+export interface SessionAnnotationResponse {
+  ok?: boolean;
+  annotation: SessionAnnotation;
+}
+
+export interface DeleteSessionAnnotationResponse {
+  ok?: boolean;
+  deleted: string;
+}
+
+export interface SendSessionAnnotationsResponse {
+  ok?: boolean;
+  sentAt?: string;
+  requestId?: string;
+  annotations?: SessionAnnotation[];
+  counts?: SessionAnnotationCounts;
+}
+
+export interface DeliveryDiff {
+  scope: string;
+  files: string[];
+  filesChanged: number;
+  additions: number;
+  deletions: number;
+  truncated: boolean;
+}
+
+export interface DeliveryPrWatch {
+  id: string;
+  prUrl: string;
+  enabled: boolean;
+  lastActionAt: string;
+  lastActionInfo: Record<string, unknown>;
+  lastError: string;
+}
+
+export interface DeliveryData {
+  target: {
+    codeRunId: string;
+    workspaceId: string;
+    title: string;
+    agentKind: string;
+    model: string;
+    status: string;
+    branch: string;
+    worktree: string;
+    createdAt: string;
+    endedAt: string;
+    mainSessionId: string;
+  };
+  diff: DeliveryDiff;
+  checks: {
+    commit: string;
+    pushedAt: string;
+    pushedRemote: string;
+    prUrl: string;
+    prWatch: DeliveryPrWatch | null;
+    tests: {
+      command: string;
+      outputTail: string;
+    };
+  };
+  comments: {
+    total: number;
+    open: number;
+    sent: number;
+  };
+  annotations: {
+    count: number;
+  };
+  verdicts: unknown[];
+  rework: {
+    attempts: number;
+    max: number;
+    history: unknown[];
+  };
+  evidence: {
+    id: string;
+    label: string;
+    value: string;
+  }[];
+  actions: {
+    id: string;
+    label: string;
+    url?: string;
+  }[];
+}
+
+export interface WorkbenchDeliveryResponse {
+  ok?: boolean;
+  delivery?: DeliveryData | null;
+}
+
 export interface ExternalServerStatus {
   running: boolean;
   host?: string;

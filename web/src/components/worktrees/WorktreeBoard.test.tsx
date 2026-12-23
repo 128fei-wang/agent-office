@@ -100,6 +100,7 @@ describe('WorktreeBoard', () => {
     ];
     const onOpenCard = vi.fn();
     const onOpenDiff = vi.fn();
+    const onOpenDelivery = vi.fn();
     const onClose = vi.fn();
     render(
       <WorktreeBoard
@@ -109,6 +110,7 @@ describe('WorktreeBoard', () => {
         loadCards={loadCards}
         onOpenCard={onOpenCard}
         onOpenDiff={onOpenDiff}
+        onOpenDelivery={onOpenDelivery}
         onOpenRace={vi.fn()}
         pollMs={60000}
       />
@@ -147,6 +149,11 @@ describe('WorktreeBoard', () => {
     fireEvent.click(screen.getByTestId('worktree-card-diff-review-1'));
     expect(onOpenDiff).toHaveBeenCalledTimes(1);
     expect(onOpenDiff).toHaveBeenCalledWith(cards[1]);
+    expect(onOpenCard).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('worktree-card-delivery-review-1'));
+    expect(onOpenDelivery).toHaveBeenCalledTimes(1);
+    expect(onOpenDelivery).toHaveBeenCalledWith('cr-1');
     expect(onOpenCard).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: '关闭工作树' }));
