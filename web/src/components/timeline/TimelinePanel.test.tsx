@@ -4,6 +4,7 @@ import type { TimelineData, TimelineSessionSummary } from '../../api/types';
 import { NETWORK_UNREACHABLE_MESSAGE } from '../../utils/format';
 import {
   DEMO_TIMELINE,
+  TIMELINE_FILTER_STORAGE_KEY,
   type TimelineExportFormat,
   type TimelineReceiptResponse
 } from './timelineUtils';
@@ -236,6 +237,24 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (key: string) => (map.has(key) ? (map.get(key) ?? null) : null),
+    key: (index: number) => Array.from(map.keys())[index] ?? null,
+    removeItem: (key: string) => {
+      map.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      map.set(key, String(value));
+    }
+  };
+}
+
 const ORIGINAL_CREATE_OBJECT_URL = URL.createObjectURL;
 const ORIGINAL_REVOKE_OBJECT_URL = URL.revokeObjectURL;
 
@@ -289,6 +308,7 @@ function stubDownloadApis() {
 
 beforeEach(() => {
   setDocumentVisibility('visible');
+  vi.stubGlobal('localStorage', createMemoryStorage());
   apiMocks.listTimelineSessions.mockResolvedValue({ sessions: [storedSession] });
   apiMocks.getRunTimeline.mockResolvedValue({ ok: true, timeline: runTimeline });
   apiMocks.getTimelineSession.mockResolvedValue({ ok: true, timeline: storedTimeline });
@@ -299,6 +319,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  if (typeof window !== 'undefined' && window.localStorage) window.localStorage.clear();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   restoreUrlMethod('createObjectURL', ORIGINAL_CREATE_OBJECT_URL);
@@ -1006,5 +1027,86 @@ describe('TimelinePanel', () => {
       body: '已确认'
     });
     expect(screen.queryByTestId('timeline-receipt')).toBeNull();
+  });
+
+  it('restores saved filter, search query and agent focus from localStorage on open', async () => {
+    window.localStorage.setItem(
+      TIMELINE_FILTER_STORAGE_KEY,
+      JSON.stringify({ filter: 'failed', query: 'abc', agentFocus: 'claude' })
+    );
+    renderPanel(vi.fn(), '');
+    await waitFor(() => expect(screen.getByTestId('timeline-agent-claude')).toBeTruthy());
+
+    expect(screen.getByTestId('timeline-filter-failed')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('timeline-filter-all')).toHaveAttribute('aria-pressed', 'false');
+    expect((screen.getByTestId('timeline-search') as HTMLInputElement).value).toBe('abc');
+    expect(screen.getByTestId('timeline-agent-claude')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('timeline-agent-you')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('timeline-empty-filter')).toBeTruthy();
+    expect(window.localStorage.getItem(TIMELINE_FILTER_STORAGE_KEY)).toBe(
+      JSON.stringify({ filter: 'failed', query: 'abc', agentFocus: 'claude' })
+    );
+  });
+
+  it('persists filter, search and agent focus changes to localStorage', async () => {
+    renderPanel();
+    await waitFor(() => expect(screen.getByTestId('timeline-node-dispatch:d1')).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId('timeline-filter-failed'));
+    fireEvent.change(screen.getByTestId('timeline-search'), { target: { value: '检查' } });
+    expect(JSON.parse(window.localStorage.getItem(TIMELINE_FILTER_STORAGE_KEY) || '')).toEqual({
+      filter: 'failed',
+      query: '检查',
+      agentFocus: ''
+    });
+
+    fireEvent.click(screen.getByTestId('timeline-agent-you'));
+    expect(JSON.parse(window.localStorage.getItem(TIMELINE_FILTER_STORAGE_KEY) || '')).toEqual({
+      filter: 'failed',
+      query: '检查',
+      agentFocus: 'you'
+    });
+
+    fireEvent.click(screen.getByTestId('timeline-filter-all'));
+    fireEvent.change(screen.getByTestId('timeline-search'), { target: { value: '' } });
+    fireEvent.click(screen.getByTestId('timeline-agent-you'));
+    expect(JSON.parse(window.localStorage.getItem(TIMELINE_FILTER_STORAGE_KEY) || '')).toEqual({
+      filter: 'all',
+      query: '',
+      agentFocus: ''
+    });
+  });
+
+  it('restores the last filters when the panel reopens', async () => {
+    const view = renderPanel();
+    await waitFor(() => expect(screen.getByTestId('timeline-node-dispatch:d1')).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId('timeline-filter-failed'));
+    fireEvent.change(screen.getByTestId('timeline-search'), { target: { value: '限流' } });
+    fireEvent.click(screen.getByTestId('timeline-agent-you'));
+    expect((screen.getByTestId('timeline-search') as HTMLInputElement).value).toBe('限流');
+
+    view.rerender(<TimelinePanel open={false} onClose={view.onClose} runId="run-1" />);
+    view.rerender(<TimelinePanel open onClose={view.onClose} runId="run-1" />);
+    await waitFor(() => expect(screen.getByTestId('timeline-node-dispatch:d2')).toBeTruthy());
+
+    expect(screen.getByTestId('timeline-filter-failed')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('timeline-filter-all')).toHaveAttribute('aria-pressed', 'false');
+    expect((screen.getByTestId('timeline-search') as HTMLInputElement).value).toBe('限流');
+    expect(screen.getByTestId('timeline-agent-you')).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('falls back to default filters when localStorage holds invalid JSON', async () => {
+    window.localStorage.setItem(TIMELINE_FILTER_STORAGE_KEY, '{not json');
+    renderPanel();
+    await waitFor(() => expect(screen.getByTestId('timeline-node-dispatch:d1')).toBeTruthy());
+
+    expect(screen.getByTestId('timeline-filter-all')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('timeline-filter-failed')).toHaveAttribute('aria-pressed', 'false');
+    expect((screen.getByTestId('timeline-search') as HTMLInputElement).value).toBe('');
+    expect(screen.getByTestId('timeline-agent-you')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('timeline-agent-codex')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByTestId('timeline-error')).toBeNull();
+    expect(screen.getByTestId('timeline-node-dispatch:d1')).toBeTruthy();
   });
 });
