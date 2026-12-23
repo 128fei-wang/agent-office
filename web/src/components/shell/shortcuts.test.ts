@@ -69,9 +69,7 @@ describe('shortcuts', () => {
   });
 
   it('SHORTCUT_GROUPS 每组有行且 keys/label 非空', () => {
-    expect(SHORTCUT_GROUPS.map((group) => group.title)).toEqual(
-      expect.arrayContaining(['导航', '全局', '输入'])
-    );
+    expect(SHORTCUT_GROUPS.map((group) => group.title)).toEqual(['导航', '列表', '全局', '输入']);
     for (const group of SHORTCUT_GROUPS) {
       expect(group.title.trim().length).toBeGreaterThan(0);
       expect(group.rows.length).toBeGreaterThan(0);
@@ -80,6 +78,20 @@ describe('shortcuts', () => {
         expect(row.keys.every((key) => key.trim().length > 0)).toBe(true);
         expect(row.label.trim().length).toBeGreaterThan(0);
       }
+    }
+  });
+
+  it('SHORTCUT_GROUPS 包含列表分组 J/K/Home/End', () => {
+    const list = SHORTCUT_GROUPS.find((group) => group.title === '列表');
+    expect(list?.rows.map((row) => row.keys)).toEqual([['J'], ['K'], ['Home'], ['End']]);
+    expect(list?.rows.map((row) => row.label)).toEqual([
+      '下一项（Needs You 收件箱 / 工作树看板）',
+      '上一项（Needs You 收件箱 / 工作树看板）',
+      '第一项',
+      '最后一项'
+    ]);
+    for (const keyword of ['下一项', '上一项', '第一项', '最后一项']) {
+      expect(list?.rows.some((row) => row.label.includes(keyword))).toBe(true);
     }
   });
 
