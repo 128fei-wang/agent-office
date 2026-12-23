@@ -25,8 +25,10 @@ import {
   isSeen,
   kindBadge,
   kindTone,
+  loadNeedsYouKindFilter,
   NEEDS_YOU_KIND_FILTERS,
   riskLabel,
+  saveNeedsYouKindFilter,
   unseenCount,
   type NeedsYouItem,
   type NeedsYouKindFilter
@@ -276,7 +278,7 @@ export function NeedsYouInbox({
   const [workflowDrafts, setWorkflowDrafts] = useState<Record<string, WorkflowAskDraft>>({});
   const [workflowLocalBusy, setWorkflowLocalBusy] = useState<Record<string, boolean>>({});
   const [workflowLocalErrors, setWorkflowLocalErrors] = useState<Record<string, string>>({});
-  const [kindFilter, setKindFilter] = useState<NeedsYouKindFilter>('all');
+  const [kindFilter, setKindFilter] = useState<NeedsYouKindFilter>(() => loadNeedsYouKindFilter());
   const workflowBusyRef = useRef<Set<string>>(new Set());
 
   const attention = useMemo(() => collectAttention(transcript), [transcript]);
@@ -381,6 +383,10 @@ export function NeedsYouInbox({
       stopFocusRef.current = null;
     }
   }, [open]);
+
+  useEffect(() => {
+    saveNeedsYouKindFilter(kindFilter);
+  }, [kindFilter]);
 
   useEffect(() => {
     if (pendingRejectGateId) rejectConfirmRef.current?.focus();

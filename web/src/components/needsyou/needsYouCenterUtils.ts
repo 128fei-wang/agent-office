@@ -108,6 +108,60 @@ export function filterNeedsYouItems(
   return safeItems.filter((item) => item?.kind === filter);
 }
 
+export const NEEDS_YOU_FILTER_STORAGE_KEY = 'agent-office.needsyou.kindFilter.v1';
+
+export function normalizeNeedsYouKindFilter(value: unknown): NeedsYouKindFilter {
+  if (typeof value === 'string' && NEEDS_YOU_KIND_FILTERS.some((filter) => filter.id === value)) {
+    return value as NeedsYouKindFilter;
+  }
+  return 'all';
+}
+
+function defaultFilterStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    return window.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadNeedsYouKindFilter(
+  storage?: Pick<Storage, 'getItem'> | null
+): NeedsYouKindFilter {
+  const target = storage === undefined ? defaultFilterStorage() : storage;
+  if (!target) return 'all';
+  try {
+    const raw = target.getItem(NEEDS_YOU_FILTER_STORAGE_KEY);
+    if (typeof raw !== 'string' || !raw) return 'all';
+    let parsed: unknown = raw;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = raw;
+    }
+    return normalizeNeedsYouKindFilter(parsed);
+  } catch {
+    return 'all';
+  }
+}
+
+export function saveNeedsYouKindFilter(
+  filter: NeedsYouKindFilter,
+  storage?: Pick<Storage, 'setItem'> | null
+): void {
+  const target = storage === undefined ? defaultFilterStorage() : storage;
+  if (!target) return;
+  try {
+    target.setItem(
+      NEEDS_YOU_FILTER_STORAGE_KEY,
+      JSON.stringify(normalizeNeedsYouKindFilter(filter))
+    );
+  } catch {
+    // localStorage may be unavailable or quota-limited; preference is best-effort.
+  }
+}
+
 export const NEEDS_YOU_KINDS: readonly NeedsYouKind[] = [
   'permission',
   'gate',

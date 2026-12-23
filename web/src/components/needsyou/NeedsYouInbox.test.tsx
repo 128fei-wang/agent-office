@@ -1,8 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Gate, Transcript, Worker, WorkflowAsk } from '../../api/types';
 import { NeedsYouInbox, type NeedsYouInboxProps } from './NeedsYouInbox';
-import type { NeedsYouItem } from './needsYouCenterUtils';
+import { NEEDS_YOU_FILTER_STORAGE_KEY, type NeedsYouItem } from './needsYouCenterUtils';
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -71,8 +71,32 @@ function renderInbox(transcript: Transcript | null, overrides: Partial<NeedsYouI
   return { ...view, props, onResolveGate, onClose };
 }
 
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (key: string) => (map.has(key) ? (map.get(key) ?? null) : null),
+    key: (index: number) => Array.from(map.keys())[index] ?? null,
+    removeItem: (key: string) => {
+      map.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      map.set(key, String(value));
+    }
+  };
+}
+
+beforeEach(() => {
+  vi.stubGlobal('localStorage', createMemoryStorage());
+});
+
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
+  vi.unstubAllGlobals();
   document.body.innerHTML = '';
   document.body.style.overflow = '';
   document.body.style.paddingRight = '';
@@ -1195,6 +1219,59 @@ describe('NeedsYouInbox unified items mode', () => {
     expect(screen.getByTestId('needs-you-item-gate-2')).toBeInTheDocument();
     expect(screen.queryByTestId('needs-you-item-perm-1')).not.toBeInTheDocument();
     expect(screen.getByTestId('needs-you-kind-chip-permission')).toHaveTextContent('审批 1');
+  });
+
+  it('restores the saved kind filter from localStorage on mount', () => {
+    window.localStorage.setItem(NEEDS_YOU_FILTER_STORAGE_KEY, JSON.stringify('gate'));
+    const items = [
+      makeNeedsYouItem({ id: 'perm-1', kind: 'permission', title: '权限审批' }),
+      makeNeedsYouItem({ id: 'gate-1', kind: 'gate', title: 'Worker 提问' })
+    ];
+    renderInbox(makeTranscript(), { items });
+
+    expect(screen.getByTestId('needs-you-kind-chip-gate')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('needs-you-kind-chip-all')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('needs-you-item-gate-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('needs-you-item-perm-1')).not.toBeInTheDocument();
+    expect(window.localStorage.getItem(NEEDS_YOU_FILTER_STORAGE_KEY)).toBe(JSON.stringify('gate'));
+  });
+
+  it('persists chip selections and 查看全部 to localStorage', () => {
+    const items = [
+      makeNeedsYouItem({ id: 'perm-1', kind: 'permission', title: '权限审批' }),
+      makeNeedsYouItem({ id: 'gate-1', kind: 'gate', title: 'Worker 提问' })
+    ];
+    renderInbox(makeTranscript(), { items });
+
+    fireEvent.click(screen.getByTestId('needs-you-kind-chip-permission'));
+    expect(window.localStorage.getItem(NEEDS_YOU_FILTER_STORAGE_KEY)).toBe(
+      JSON.stringify('permission')
+    );
+
+    fireEvent.click(screen.getByTestId('needs-you-kind-chip-external_result'));
+    expect(window.localStorage.getItem(NEEDS_YOU_FILTER_STORAGE_KEY)).toBe(
+      JSON.stringify('external_result')
+    );
+    expect(screen.getByTestId('needs-you-filter-empty')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('needs-you-filter-empty-clear'));
+    expect(window.localStorage.getItem(NEEDS_YOU_FILTER_STORAGE_KEY)).toBe(JSON.stringify('all'));
+    expect(screen.getByTestId('needs-you-kind-chip-all')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('needs-you-item-perm-1')).toBeInTheDocument();
+    expect(screen.getByTestId('needs-you-item-gate-1')).toBeInTheDocument();
+  });
+
+  it('falls back to the all filter when stored data is invalid', () => {
+    window.localStorage.setItem(NEEDS_YOU_FILTER_STORAGE_KEY, '{not json');
+    const items = [
+      makeNeedsYouItem({ id: 'perm-1', kind: 'permission' }),
+      makeNeedsYouItem({ id: 'gate-1', kind: 'gate' })
+    ];
+    renderInbox(makeTranscript(), { items });
+
+    expect(screen.getByTestId('needs-you-kind-chip-all')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('needs-you-item-perm-1')).toBeInTheDocument();
+    expect(screen.getByTestId('needs-you-item-gate-1')).toBeInTheDocument();
   });
 
   it('keeps legacy transcript rendering when items is undefined even with new loading/error props', () => {
