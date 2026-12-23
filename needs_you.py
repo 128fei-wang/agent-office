@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only unified "Needs You" aggregation across five sources.
+"""Read-only unified "Needs You" aggregation across six sources.
 
 Sources:
 - Main-session pending permissions (``agent_chat.pending_permission_items()``)
@@ -7,6 +7,7 @@ Sources:
 - Failed / waiting worker dispatches (orchestration)
 - Pending workflow asks
 - Unacknowledged external agent task results
+- Rework circuit-breaker escalations (``rework.escalations()``)
 
 The collector never writes to disk, never stores read state, and never changes
 any source's submit API.  Source failures are isolated so a partial outage
@@ -61,6 +62,11 @@ DISPATCH_DETAIL_LIMIT = 300
 EXTERNAL_DETAIL_LIMIT = 300
 GATE_OPTIONS_LIMIT = 10
 INPUT_SUMMARY_LIMIT = 300
+
+REWORK_REASON_LABELS = {
+    "rework_limit_reached": "返工次数达上限",
+    "rework_budget_exhausted": "token 预算耗尽",
+}
 
 
 def _utc_now() -> str:
@@ -132,6 +138,26 @@ def _is_gate_open(gate: Dict[str, Any]) -> bool:
     return status not in OPEN_GATE_TERMINAL_STATUSES
 
 
+def _nonnegative_int(value: Any, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed >= 0 else default
+
+
+def _rework_reason_label(value: Any) -> str:
+    reason = _text(value)
+    if reason in REWORK_REASON_LABELS:
+        return REWORK_REASON_LABELS[reason]
+    lowered = reason.lower()
+    if "budget" in lowered or "token" in lowered:
+        return REWORK_REASON_LABELS["rework_budget_exhausted"]
+    return REWORK_REASON_LABELS["rework_limit_reached"]
+
+
 def _dispatch_time(dispatch: Dict[str, Any]) -> str:
     return _first_nonempty(
         dispatch.get("endedAt"),
@@ -155,13 +181,14 @@ class NeedsYouCollector:
 
     def __init__(self, state_dir, *, orchestration=None, workflows=None,
                  agent_chat_module=None, workspaces=None,
-                 external_agents=None):
+                 external_agents=None, rework=None):
         self.state_dir = Path(state_dir) if state_dir is not None else None
         self.orchestration = orchestration
         self.workflows = workflows
         self.agent_chat_module = agent_chat_module
         self.workspaces = workspaces
         self.external_agents = external_agents
+        self.rework = rework
 
     # ------------------------------------------------------------- public
     def collect(self) -> Dict[str, Any]:
@@ -171,6 +198,7 @@ class NeedsYouCollector:
             self._collect_orchestration,
             self._collect_workflow_asks,
             self._collect_external_agents,
+            self._collect_rework_escalations,
         ):
             try:
                 rows = source()
@@ -573,6 +601,65 @@ class NeedsYouCollector:
                 continue
         return items
 
+    # --------------------------------------------------------------- rework
+    def _collect_rework_escalations(self) -> List[Dict[str, Any]]:
+        rework = self.rework
+        if rework is None:
+            return []
+        escalations_fn = getattr(rework, "escalations", None)
+        if not callable(escalations_fn):
+            return []
+        try:
+            rows = escalations_fn()
+        except Exception:
+            return []
+        if not isinstance(rows, list):
+            return []
+        items: List[Dict[str, Any]] = []
+        seen = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            try:
+                chain_id = _text(row.get("chainId"))
+                if not chain_id or chain_id in seen:
+                    continue
+                seen.add(chain_id)
+                code_run_id = _text(row.get("codeRunId")) or chain_id
+                label = _text(row.get("title")) or "返工已达上限"
+                attempts = _nonnegative_int(row.get("attempts"), 0)
+                max_attempts = _nonnegative_int(row.get("maxAttempts"), 0)
+                if max_attempts <= 0:
+                    max_attempts = _nonnegative_int(row.get("max"), 0)
+                budget = _nonnegative_int(row.get("budgetTokens"), 0)
+                spent = _nonnegative_int(row.get("spentTokens"), 0)
+                reason = _rework_reason_label(row.get("reason"))
+                items.append({
+                    "id": "rework:" + chain_id,
+                    "kind": "rework_exhausted",
+                    "source": "rework",
+                    "workspaceId": "",
+                    "title": _clip(
+                        "返工升级：" + label, DEFAULT_TITLE_LIMIT),
+                    "detail": (
+                        "已自动返工 %d/%d 次 · 原因：%s · "
+                        "已用 %d/%d tokens"
+                        % (attempts, max_attempts, reason,
+                           spent, budget)),
+                    "createdAt": str(row.get("escalatedAt") or ""),
+                    "actions": [{"id": "view", "label": "查看交付卡"}],
+                    "risk": "medium",
+                    "options": [],
+                    "deepLink": {
+                        "view": "worktrees",
+                        "codeRunId": code_run_id,
+                        "open": "delivery",
+                    },
+                })
+            except Exception:
+                continue
+        return items
+
     # ------------------------------------------------------------ workflows
     def _collect_workflow_asks(self) -> List[Dict[str, Any]]:
         wf = self.workflows
@@ -638,7 +725,7 @@ class NeedsYouCollector:
 
 def collect(state_dir=None, *, orchestration=None, workflows=None,
             agent_chat_module=None, workspaces=None,
-            external_agents=None) -> Dict[str, Any]:
+            external_agents=None, rework=None) -> Dict[str, Any]:
     """Module-level convenience wrapper around :class:`NeedsYouCollector`."""
     return NeedsYouCollector(
         state_dir,
@@ -647,4 +734,5 @@ def collect(state_dir=None, *, orchestration=None, workflows=None,
         agent_chat_module=agent_chat_module,
         workspaces=workspaces,
         external_agents=external_agents,
+        rework=rework,
     ).collect()

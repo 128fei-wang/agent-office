@@ -42,6 +42,14 @@ CHECKS_KEYS = {
 PR_WATCH_KEYS = {
     "id", "prUrl", "enabled", "lastActionAt", "lastActionInfo", "lastError",
 }
+REWORK_KEYS = {
+    "attempts", "max", "history", "budgetTokens", "spentTokens",
+    "escalated", "escalatedAt",
+}
+DEFAULT_REWORK = {
+    "attempts": 0, "max": 3, "history": [], "budgetTokens": 0,
+    "spentTokens": 0, "escalated": False, "escalatedAt": "",
+}
 
 
 class FakeWorkspaceError(RuntimeError):
@@ -220,8 +228,7 @@ def structure_ok(testcase, payload):
         set(delivery["comments"].keys()), {"total", "open", "sent"})
     testcase.assertEqual(set(delivery["annotations"].keys()), {"count"})
     testcase.assertIsInstance(delivery["verdicts"], list)
-    testcase.assertEqual(set(delivery["rework"].keys()),
-                         {"attempts", "max", "history"})
+    testcase.assertEqual(set(delivery["rework"].keys()), REWORK_KEYS)
     testcase.assertIsInstance(delivery["evidence"], list)
     testcase.assertIsInstance(delivery["actions"], list)
     return delivery
@@ -382,6 +389,8 @@ class DeliveryCardAggregationTest(unittest.TestCase):
         self.assertEqual(delivery["rework"], {
             "attempts": 1, "max": 3,
             "history": [{"reason": "rework_requested", "at": "t1"}],
+            "budgetTokens": 0, "spentTokens": 0,
+            "escalated": False, "escalatedAt": "",
         })
         self.assertEqual(rework.calls, ["cr-root"])
         evidence = {row["id"]: row for row in delivery["evidence"]}
@@ -402,6 +411,8 @@ class DeliveryCardAggregationTest(unittest.TestCase):
             {"id": "open_worker", "label": "查看 Worker 详情"},
             {"id": "open_pr", "label": "打开 PR",
              "url": "https://github.com/o/r/pull/9"},
+            {"id": "ai_review", "label": "AI 审阅"},
+            {"id": "request_rework", "label": "发回返工"},
         ])
 
     def test_merge_commit_preferred_and_evidence_fallbacks(self):
@@ -609,8 +620,11 @@ class DeliveryCardAggregationTest(unittest.TestCase):
             self.state, code_workspaces=FakeCodeWorkspaces(runs=[run]),
             rework=FakeRework(error=RuntimeError("rework offline")))
         delivery = structure_ok(self, card.get("cr-1"))
-        self.assertEqual(delivery["rework"],
-                         {"attempts": 0, "max": 3, "history": []})
+        self.assertEqual(delivery["verdicts"], [])
+        self.assertEqual(delivery["rework"], DEFAULT_REWORK)
+        self.assertEqual(
+            [row["id"] for row in delivery["actions"]],
+            ["copy_summary", "open_worker"])
 
         card = DeliveryCard(
             self.state, code_workspaces=FakeCodeWorkspaces(runs=[run]),
@@ -619,10 +633,96 @@ class DeliveryCardAggregationTest(unittest.TestCase):
                 "history": [{"fromCodeRunId": "cr-1"}],
             }))
         delivery = card.get("cr-1")["delivery"]
+        self.assertEqual(delivery["verdicts"], [])
         self.assertEqual(delivery["rework"], {
             "attempts": 2, "max": 3,
             "history": [{"fromCodeRunId": "cr-1"}],
+            "budgetTokens": 0, "spentTokens": 0,
+            "escalated": False, "escalatedAt": "",
         })
+        self.assertEqual(
+            [row["id"] for row in delivery["actions"]],
+            ["copy_summary", "open_worker",
+             "ai_review", "request_rework"])
+
+        # A rework object without delivery_summary degrades to defaults.
+        no_summary = DeliveryCard(
+            self.state, code_workspaces=FakeCodeWorkspaces(runs=[run]),
+            rework=object())
+        delivery = structure_ok(self, no_summary.get("cr-1"))
+        self.assertEqual(delivery["verdicts"], [])
+        self.assertEqual(delivery["rework"], DEFAULT_REWORK)
+        self.assertEqual(
+            [row["id"] for row in delivery["actions"]],
+            ["copy_summary", "open_worker"])
+
+    def test_rework_verdicts_budget_escalation_and_actions(self):
+        run = make_run("cr-1", prUrl="https://github.com/o/r/pull/5")
+        verdicts = [
+            {
+                "id": "verdict-1", "verdict": "request_changes",
+                "summary": "缺少边界测试",
+                "findings": [{
+                    "severity": "major", "file": "src/a.py",
+                    "line": 3, "body": "请补充空输入测试",
+                }],
+                "provider": "p1", "model": "m1",
+                "tokensIn": 10, "tokensOut": 20,
+                "createdAt": "2026-12-20T11:00:00Z",
+            },
+        ]
+        card = DeliveryCard(
+            self.state, code_workspaces=FakeCodeWorkspaces(runs=[run]),
+            rework=FakeRework(summary={
+                "attempts": 3, "max": 3, "maxAttempts": 3,
+                "budgetTokens": 200000, "spentTokens": 1500,
+                "history": [{"fromCodeRunId": "cr-1",
+                             "newCodeRunId": "cr-2"}],
+                "verdicts": verdicts,
+                "escalated": True,
+                "escalatedAt": "2026-12-20T11:05:00Z",
+            }))
+        delivery = structure_ok(self, card.get("cr-1"))
+        self.assertEqual(delivery["verdicts"], verdicts)
+        self.assertEqual(delivery["rework"], {
+            "attempts": 3, "max": 3,
+            "history": [{"fromCodeRunId": "cr-1",
+                         "newCodeRunId": "cr-2"}],
+            "budgetTokens": 200000, "spentTokens": 1500,
+            "escalated": True,
+            "escalatedAt": "2026-12-20T11:05:00Z",
+        })
+        self.assertEqual(delivery["actions"], [
+            {"id": "copy_summary", "label": "复制摘要"},
+            {"id": "open_worker", "label": "查看 Worker 详情"},
+            {"id": "open_pr", "label": "打开 PR",
+             "url": "https://github.com/o/r/pull/5"},
+            {"id": "ai_review", "label": "AI 审阅"},
+            {"id": "request_rework", "label": "发回返工"},
+        ])
+
+    def test_rework_wrapped_summary_and_max_is_combined(self):
+        run = make_run("cr-1")
+        verdicts = [{"id": "verdict-1", "verdict": "approve"}]
+        card = DeliveryCard(
+            self.state, code_workspaces=FakeCodeWorkspaces(runs=[run]),
+            rework=FakeRework(summary={"rework": {
+                "attempts": 2, "max": 2, "maxAttempts": 5,
+                "budgetTokens": 1000, "spentTokens": 250,
+                "history": [], "verdicts": verdicts,
+                "escalated": False, "escalatedAt": "",
+            }}))
+        delivery = structure_ok(self, card.get("cr-1"))
+        self.assertEqual(delivery["verdicts"], verdicts)
+        self.assertEqual(delivery["rework"], {
+            "attempts": 2, "max": 5, "history": [],
+            "budgetTokens": 1000, "spentTokens": 250,
+            "escalated": False, "escalatedAt": "",
+        })
+        self.assertEqual(
+            [row["id"] for row in delivery["actions"]],
+            ["copy_summary", "open_worker",
+             "ai_review", "request_rework"])
 
     def test_degradation_with_none_and_failing_dependencies(self):
         card = DeliveryCard(self.state)
@@ -644,8 +744,7 @@ class DeliveryCardAggregationTest(unittest.TestCase):
                          {"total": 0, "open": 0, "sent": 0})
         self.assertEqual(delivery["annotations"], {"count": 0})
         self.assertEqual(delivery["verdicts"], [])
-        self.assertEqual(delivery["rework"],
-                         {"attempts": 0, "max": 3, "history": []})
+        self.assertEqual(delivery["rework"], DEFAULT_REWORK)
         self.assertEqual(
             [row["id"] for row in delivery["evidence"]],
             ["diff", "tests", "commit", "pr"])
