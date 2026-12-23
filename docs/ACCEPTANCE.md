@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：2.0.1 · 更新：2026-12-23
+> 版本：2.1.0 · 更新：2026-12-23
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,14 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 2.1.0 验收证据（2026-12-23）
+
+- **键盘导航 + 快捷键帮助 + 记住上次视图（Orca 式顺手）**：新增 `web/src/utils/viewPreference.ts`（`agent-office.workspace.view.v1` 读写/校验）、`components/shell/shortcuts.ts`（`VIEW_SHORTCUT_KEYS`、`matchChordView`、`isEditableTarget`、`viewShortcutHint`、`SHORTCUT_GROUPS`）、`ShortcutsHelpModal.tsx` + `shortcutsHelp.css`（`Modal` 弹层、`<kbd>` keycap、Esc/关闭按钮）；`App.tsx` 挂载恢复上次视图并在 `selectWorkspaceView` 保存，全局键盘监听新增 `g` 序列（m/w/b/t/f/e → 6 视图，非输入目标，1.5s 超时）与 `?` 打开帮助弹层（保留 ⌘K）；`navigationCommands.ts` 新增 `onOpenShortcutsHelp` → 「键盘快捷键」命令；`WorkspaceNav.tsx` tooltip 追加快捷键提示。
+- **工作台作业**：T210-1（`disp-f092421f19ad` → `1a9a178`，12 文件 +838 -14）由 Claude Code Worker 完成，主线程复测后 accept。
+- **独立复验**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：快捷键帮助为只读清单（不可自定义）；`g` 序列仅覆盖 6 视口，不含「新建运行/添加外部 Agent」等动作（动作项走 ⌘K）；记住视图为全局单一偏好（不按工作区分开）；无后端变更。
 
 ## 2.0.1 验收证据（2026-12-23）
 
