@@ -50,6 +50,12 @@ function readStoredFilters(): unknown {
   return raw === null ? null : JSON.parse(raw);
 }
 
+function renderedCardIds(): string[] {
+  return Array.from(document.querySelectorAll('.ao-worktree-card')).map((element) =>
+    (element.getAttribute('data-testid') || '').replace(/^worktree-card-/, '')
+  );
+}
+
 beforeEach(() => {
   window.localStorage.clear();
   setDocumentVisibility('visible');
@@ -757,17 +763,17 @@ describe('WorktreeBoard', () => {
     await act(async () => {
       await flushPromises();
     });
-    expect(readStoredFilters()).toEqual({ status: 'all', query: '' });
+    expect(readStoredFilters()).toEqual({ status: 'all', query: '', sort: 'recent' });
 
     fireEvent.click(screen.getByTestId('worktree-status-chip-failed'));
-    expect(readStoredFilters()).toEqual({ status: 'failed', query: '' });
+    expect(readStoredFilters()).toEqual({ status: 'failed', query: '', sort: 'recent' });
 
     fireEvent.change(screen.getByTestId('worktree-search'), { target: { value: ' 失败 ' } });
     expect(screen.getByTestId('worktree-search')).toHaveValue(' 失败 ');
-    expect(readStoredFilters()).toEqual({ status: 'failed', query: '失败' });
+    expect(readStoredFilters()).toEqual({ status: 'failed', query: '失败', sort: 'recent' });
 
     fireEvent.click(screen.getByTestId('worktree-clear-filters'));
-    expect(readStoredFilters()).toEqual({ status: 'all', query: '' });
+    expect(readStoredFilters()).toEqual({ status: 'all', query: '', sort: 'recent' });
     expect(screen.getByTestId('worktree-search')).toHaveValue('');
     expect(screen.getByTestId('worktree-status-chip-all')).toHaveAttribute('aria-pressed', 'true');
   });
@@ -785,7 +791,133 @@ describe('WorktreeBoard', () => {
     expect(screen.getByTestId('worktree-status-chip-all')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('worktree-search')).toHaveValue('');
     expect(screen.getByTestId('worktree-card-bad-1')).toBeInTheDocument();
-    expect(readStoredFilters()).toEqual({ status: 'all', query: '' });
+    expect(readStoredFilters()).toEqual({ status: 'all', query: '', sort: 'recent' });
+  });
+
+  it('筛选变更不重置已验证的排序，清除筛选保留排序', async () => {
+    window.localStorage.setItem(
+      WORKTREE_FILTER_STORAGE_KEY,
+      JSON.stringify({ status: 'all', query: '', sort: 'title' })
+    );
+    const cards: WorktreeCardData[] = [
+      makeCard({ id: 'k1', title: '乙任务', status: 'review', updatedAt: '2026-12-20T01:00:00Z' }),
+      makeCard({ id: 'k2', title: '甲任务', status: 'review', updatedAt: '2026-12-20T02:00:00Z' })
+    ];
+    const loadCards = vi.fn().mockResolvedValue(cards);
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(renderedCardIds()).toEqual(['k2', 'k1']);
+
+    fireEvent.click(screen.getByTestId('worktree-status-chip-review'));
+    expect(readStoredFilters()).toEqual({ status: 'review', query: '', sort: 'title' });
+    fireEvent.click(screen.getByTestId('worktree-clear-filters'));
+    expect(readStoredFilters()).toEqual({ status: 'all', query: '', sort: 'title' });
+    expect(screen.getByTestId('worktree-sort')).toHaveValue('title');
+    expect(renderedCardIds()).toEqual(['k2', 'k1']);
+  });
+
+  it('切换排序下拉按最近更新/状态优先/名称重排，并写入 sort 到 localStorage', async () => {
+    const cards: WorktreeCardData[] = [
+      makeCard({
+        id: 'sort-a',
+        title: 'Beta 任务',
+        status: 'done',
+        updatedAt: '2026-12-20T05:00:00Z'
+      }),
+      makeCard({
+        id: 'sort-b',
+        title: 'Alpha 10',
+        status: 'review',
+        updatedAt: '2026-12-20T01:00:00Z'
+      }),
+      makeCard({
+        id: 'sort-c',
+        title: 'Alpha 2',
+        status: 'working',
+        updatedAt: '2026-12-20T03:00:00Z'
+      }),
+      makeCard({
+        id: 'sort-d',
+        title: '',
+        status: 'review',
+        updatedAt: '2026-12-20T02:00:00Z'
+      })
+    ];
+    const loadCards = vi.fn().mockResolvedValue(cards);
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+
+    const sortSelect = screen.getByTestId('worktree-sort');
+    expect(sortSelect).toHaveAttribute('aria-label', '排序方式');
+    expect(sortSelect.querySelectorAll('option')).toHaveLength(3);
+    expect(sortSelect).toHaveValue('recent');
+    expect(renderedCardIds()).toEqual(['sort-a', 'sort-c', 'sort-d', 'sort-b']);
+    expect(readStoredFilters()).toEqual({ status: 'all', query: '', sort: 'recent' });
+
+    fireEvent.change(sortSelect, { target: { value: 'status' } });
+    expect(sortSelect).toHaveValue('status');
+    expect(renderedCardIds()).toEqual(['sort-d', 'sort-b', 'sort-c', 'sort-a']);
+    expect(readStoredFilters()).toEqual({ status: 'all', query: '', sort: 'status' });
+
+    fireEvent.change(sortSelect, { target: { value: 'title' } });
+    expect(sortSelect).toHaveValue('title');
+    expect(renderedCardIds()).toEqual(['sort-c', 'sort-b', 'sort-a', 'sort-d']);
+    expect(readStoredFilters()).toEqual({ status: 'all', query: '', sort: 'title' });
+
+    // 排序与状态筛选叠加：先过滤再排序
+    fireEvent.click(screen.getByTestId('worktree-status-chip-review'));
+    expect(renderedCardIds()).toEqual(['sort-b', 'sort-d']);
+    expect(readStoredFilters()).toEqual({ status: 'review', query: '', sort: 'title' });
+  });
+
+  it('挂载时从 localStorage 恢复排序 title，初始即名称序', async () => {
+    window.localStorage.setItem(
+      WORKTREE_FILTER_STORAGE_KEY,
+      JSON.stringify({ status: 'all', query: '', sort: 'title' })
+    );
+    const cards: WorktreeCardData[] = [
+      makeCard({
+        id: 't-1',
+        title: '任务 10',
+        status: 'review',
+        updatedAt: '2026-12-20T05:00:00Z'
+      }),
+      makeCard({ id: 't-2', title: '任务 2', status: 'done', updatedAt: '2026-12-20T01:00:00Z' }),
+      makeCard({ id: 't-3', title: '', status: 'working', updatedAt: '2026-12-20T03:00:00Z' }),
+      makeCard({ id: 't-4', title: '啊任务', status: 'review', updatedAt: '2026-12-20T02:00:00Z' })
+    ];
+    const loadCards = vi.fn().mockResolvedValue(cards);
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+
+    expect(screen.getByTestId('worktree-sort')).toHaveValue('title');
+    expect(renderedCardIds()).toEqual(['t-4', 't-2', 't-1', 't-3']);
+  });
+
+  it('旧存储无 sort 字段时回退最近更新，并写回 sort', async () => {
+    window.localStorage.setItem(
+      WORKTREE_FILTER_STORAGE_KEY,
+      JSON.stringify({ status: 'all', query: '' })
+    );
+    const cards: WorktreeCardData[] = [
+      makeCard({ id: 'o-1', title: '旧卡', status: 'review', updatedAt: '2026-12-20T01:00:00Z' }),
+      makeCard({ id: 'o-2', title: '新卡', status: 'done', updatedAt: '2026-12-20T04:00:00Z' })
+    ];
+    const loadCards = vi.fn().mockResolvedValue(cards);
+    render(<WorktreeBoard open onClose={vi.fn()} loadCards={loadCards} pollMs={60000} />);
+    await act(async () => {
+      await flushPromises();
+    });
+
+    expect(screen.getByTestId('worktree-sort')).toHaveValue('recent');
+    expect(renderedCardIds()).toEqual(['o-2', 'o-1']);
+    expect(readStoredFilters()).toEqual({ status: 'all', query: '', sort: 'recent' });
   });
 
   it('样式仅使用设计令牌且 390px 无横向溢出约束', () => {

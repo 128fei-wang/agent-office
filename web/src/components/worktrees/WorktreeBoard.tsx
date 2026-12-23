@@ -2,13 +2,16 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEv
 import { Modal } from '../modal/Modal';
 import { WorktreeCard } from './WorktreeCard';
 import {
+  WORKTREE_SORT_OPTIONS,
   WORKTREE_STATUS_FILTERS,
   countWorktreeStatuses,
   filterWorktreeCards,
   groupCardsByWorkspace,
   loadWorktreeFilterState,
   saveWorktreeFilterState,
+  sortWorktreeCards,
   type WorktreeCardData,
+  type WorktreeSortMode,
   type WorktreeStatusFilter,
   type WorktreeWorkspaceOption
 } from './worktreeUtils';
@@ -69,6 +72,7 @@ export function WorktreeBoard({
   const [workspaceFilter, setWorkspaceFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<WorktreeStatusFilter>(initialFilters.status);
   const [searchQuery, setSearchQuery] = useState(initialFilters.query);
+  const [sortMode, setSortMode] = useState<WorktreeSortMode>(initialFilters.sort);
   const [cards, setCards] = useState<WorktreeCardData[]>([]);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -87,8 +91,8 @@ export function WorktreeBoard({
   openRef.current = open;
 
   useEffect(() => {
-    saveWorktreeFilterState({ status: statusFilter, query: searchQuery });
-  }, [statusFilter, searchQuery]);
+    saveWorktreeFilterState({ status: statusFilter, query: searchQuery, sort: sortMode });
+  }, [statusFilter, searchQuery, sortMode]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -210,6 +214,12 @@ export function WorktreeBoard({
     setSearchQuery(event.target.value);
   }, []);
 
+  const handleSortChange = useCallback((event: ChangeEvent<HTMLSelectElement>) => {
+    const next = event.target.value;
+    const matched = WORKTREE_SORT_OPTIONS.find((option) => option.id === next);
+    if (matched) setSortMode(matched.id);
+  }, []);
+
   const clearFilters = useCallback(() => {
     setStatusFilter('all');
     setSearchQuery('');
@@ -217,12 +227,16 @@ export function WorktreeBoard({
 
   const statusCounts = useMemo(() => countWorktreeStatuses(cards), [cards]);
   const visibleCards = useMemo(
-    () => filterWorktreeCards(cards, { status: statusFilter, query: searchQuery }),
-    [cards, statusFilter, searchQuery]
+    () =>
+      sortWorktreeCards(
+        filterWorktreeCards(cards, { status: statusFilter, query: searchQuery }),
+        sortMode
+      ),
+    [cards, statusFilter, searchQuery, sortMode]
   );
   const hasActiveFilters = statusFilter !== 'all' || searchQuery.trim() !== '';
   const groups = useMemo(
-    () => groupCardsByWorkspace(visibleCards, workspaces),
+    () => groupCardsByWorkspace(visibleCards, workspaces, { preserveOrder: true }),
     [visibleCards, workspaces]
   );
   const reviewCount = statusCounts.review;
@@ -328,6 +342,22 @@ export function WorktreeBoard({
               value={searchQuery}
               onChange={handleSearchChange}
             />
+            <label className="ao-worktree-sort">
+              <span className="ao-worktree-sort__label">排序</span>
+              <select
+                className="ao-worktree-sort__select"
+                data-testid="worktree-sort"
+                aria-label="排序方式"
+                value={sortMode}
+                onChange={handleSortChange}
+              >
+                {WORKTREE_SORT_OPTIONS.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
             {hasActiveFilters ? (
               <button
                 type="button"

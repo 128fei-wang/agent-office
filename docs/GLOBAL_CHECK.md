@@ -450,3 +450,13 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-24）：`RELEASE GATE: PASS (2.4.0)` **3/3 轮**（约 34 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 457.662s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 456.223s / 455.085s / 457.452s + 45/45 浏览器自检页 144.8s / 29.5s / 29.6s；S7 无密钥样式字符串；S8 health version=2.4.0 bootId=0759cb8f；S9 通过）。
 - 部署与真实入口走查（2026-12-24）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.4.0，`8736621` 合入 `dev`），重启 bridge（pid 87491）/ serve（pid 87494）；`/health` `ok=true version=2.4.0 bootId=a02277fcbe9f112b`，根页面 200；`verify_240.cjs`：工作树筛选与 Needs You 类型筛选刷新后保留；发现 2 处缺陷（命令面板「最近使用」真实关闭不落盘；关闭视图后刷新弹回）→ 排入 v2.5.0 T250-2。
 - 2.4.0 尚未完成：最近使用只记录 action 且最多 5 条无清除入口；工作树 workspaceFilter 不持久化；Needs You 仅统一模式持久化。
+
+## 2.5.0（2026-12-24）
+
+最近一次本机结果（2026-12-24，2.5.0）：Python 全量 1162 项 OK；前端 130 文件 / 1542 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `232f4ff` 的干净 worktree 执行。
+- 新增（2.5.0，顺手延续 2）：工作树看板排序 `worktree-sort`（最近更新 / 状态优先 / 名称，随筛选持久化）；命令面板「会话」分组 ⌘K 切换主会话；修复最近使用不落盘（同步保存 + ref）；修复关闭视图后刷新弹回（`closeWorkspaceView` 保存 main）；无后端改动。
+- Python 全量（2026-12-24）：`python3 -m unittest discover -s tests` **1162 项 OK（465.146s）**。
+- 前端检查（2026-12-24）：`bash scripts/check-web.sh` 全绿（typecheck、**130 个测试文件 / 1542 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 2.5.0 尚未完成：排序仅 3 种固定模式；会话关键词不含会话 id；关闭视图后总是回写 main。

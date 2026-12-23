@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import type { ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RunSummary } from '../../api/types';
+import type { AgentSessionSummary, RunSummary } from '../../api/types';
 import { CommandPalette, type CommandAction, type CommandPaletteProps } from './CommandPalette';
 import { RECENT_COMMANDS_KEY } from './recentCommands';
+import { buildSessionCommands } from './sessionCommands';
 
 const runs: RunSummary[] = [
   { id: 'run-1', objective: '修复登录页面溢出', status: 'running' },
@@ -72,6 +73,44 @@ function optionElement(id: string): HTMLElement | undefined {
 function reopen(rerender: (ui: ReactElement) => void, props: CommandPaletteProps): void {
   rerender(<CommandPalette {...props} open={false} />);
   rerender(<CommandPalette {...props} open />);
+}
+
+function ConditionalPalette({ actions }: { actions: CommandAction[] }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>
+        打开命令面板
+      </button>
+      {open ? (
+        <CommandPalette
+          open
+          onClose={() => setOpen(false)}
+          runs={[]}
+          onSelectRun={vi.fn()}
+          actions={actions}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function makeSession(overrides: Partial<AgentSessionSummary> = {}): AgentSessionSummary {
+  return {
+    id: 'sess-1',
+    workspaceId: 'ws-1',
+    workspaceName: 'Alpha',
+    title: '修复登录回跳',
+    agentKind: 'claude',
+    agentName: 'Claude Code',
+    model: 'sonnet',
+    permissionMode: 'auto-edits',
+    status: 'idle',
+    lastSeq: 0,
+    createdAt: '2026-12-18T07:50:00.000Z',
+    updatedAt: '2026-12-18T08:00:00.000Z',
+    ...overrides
+  };
 }
 
 function ensureLocalStorage(): Storage {
@@ -543,5 +582,76 @@ describe('CommandPalette', () => {
 
     expect(actionRun).toHaveBeenCalledTimes(2);
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('条件渲染的真实父组件卸载面板后仍同步写入最近使用，再开首组为最近使用', () => {
+    const actionRun = vi.fn();
+    render(
+      <ConditionalPalette
+        actions={[
+          {
+            id: 'view-ecosystem',
+            label: '生态中心',
+            group: '导航',
+            run: actionRun
+          }
+        ]}
+      />
+    );
+
+    fireEvent.click(optionElement('view-ecosystem')!);
+
+    expect(actionRun).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument();
+    expect(window.localStorage.getItem(RECENT_COMMANDS_KEY)).toBe(
+      JSON.stringify(['view-ecosystem'])
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '打开命令面板' }));
+    expect(screen.getByTestId('command-palette')).toBeInTheDocument();
+    expect(screen.getAllByTestId('command-palette-group')[0]).toHaveTextContent('最近使用');
+    expect(optionIds()).toEqual(['view-ecosystem']);
+  });
+
+  it('会话命令按「会话」分组展示，支持当前提示、关键词过滤与执行', () => {
+    const onSelectSession = vi.fn();
+    const actions = buildSessionCommands(
+      [
+        makeSession({ id: 'sess-1', title: '修复登录回跳', workspaceName: 'Alpha' }),
+        makeSession({
+          id: 'sess-2',
+          title: '整理发布说明',
+          workspaceName: 'Beta',
+          agentName: 'Codex CLI',
+          agentKind: 'codex',
+          status: 'running'
+        })
+      ],
+      { selectedSessionId: 'sess-2', onSelectSession }
+    );
+    setup({ runs: [], actions });
+
+    expect(
+      screen.getAllByTestId('command-palette-group').map((group) => group.textContent)
+    ).toEqual(['会话']);
+    expect(optionIds()).toEqual(['session:sess-1', 'session:sess-2']);
+    expect(optionElement('session:sess-1')).not.toHaveTextContent('当前');
+    expect(optionElement('session:sess-2')).toHaveTextContent('当前');
+
+    const input = screen.getByTestId('command-palette-input');
+    fireEvent.change(input, { target: { value: 'Alpha' } });
+    expect(optionIds()).toEqual(['session:sess-1']);
+
+    fireEvent.change(input, { target: { value: 'codex' } });
+    expect(optionIds()).toEqual(['session:sess-2']);
+
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.click(optionElement('session:sess-1')!);
+
+    expect(onSelectSession).toHaveBeenCalledTimes(1);
+    expect(onSelectSession).toHaveBeenCalledWith('sess-1');
+    expect(window.localStorage.getItem(RECENT_COMMANDS_KEY)).toBe(
+      JSON.stringify(['session:sess-1'])
+    );
   });
 });

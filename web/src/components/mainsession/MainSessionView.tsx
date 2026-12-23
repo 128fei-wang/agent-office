@@ -143,7 +143,7 @@ function writeUrlSessionId(sessionId: string): void {
   }
 }
 
-function storeSelectedSessionId(sessionId: string): void {
+function persistSelectedSessionId(sessionId: string): void {
   try {
     if (sessionId) window.localStorage.setItem(SELECTED_SESSION_STORAGE_KEY, sessionId);
     else window.localStorage.removeItem(SELECTED_SESSION_STORAGE_KEY);
@@ -231,6 +231,7 @@ export function MainSessionView({
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionsError, setSessionsError] = useState('');
   const [selectedSessionId, setSelectedSessionId] = useState('');
+  const storeSelectedSessionId = useMainSessionActivityStore((s) => s.selectedSessionId);
   const [creatingMode, setCreatingMode] = useState(false);
 
   const [draftWorkspaceId, setDraftWorkspaceId] = useState(() => workspaces[0]?.id || '');
@@ -433,7 +434,7 @@ export function MainSessionView({
 
   useEffect(() => {
     if (selectedSessionId) {
-      storeSelectedSessionId(selectedSessionId);
+      persistSelectedSessionId(selectedSessionId);
       writeUrlSessionId(selectedSessionId);
     }
   }, [selectedSessionId]);
@@ -445,6 +446,12 @@ export function MainSessionView({
   useEffect(() => {
     useMainSessionActivityStore.getState().setSelectedSessionId(selectedSessionId);
   }, [selectedSessionId]);
+
+  useEffect(() => {
+    if (!storeSelectedSessionId || storeSelectedSessionId === selectedSessionId) return;
+    if (!sessions.some((item) => item.id === storeSelectedSessionId)) return;
+    selectSession(storeSelectedSessionId);
+  }, [storeSelectedSessionId]);
 
   useEffect(() => {
     if (selectedSessionId) {
