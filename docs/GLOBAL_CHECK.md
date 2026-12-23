@@ -421,3 +421,13 @@ bash scripts/deep-check.sh
 - 部署与真实入口走查（2026-12-23）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.1.0），重启 bridge（pid 54030）/ serve（pid 54033）；`/health` `ok=true version=2.1.0 bootId=cdde7bb22dddab03`，根页面 200；真实入口验证：`g` 然后 `w` 打开工作树看板、`g` 然后 `b` 切 AI 同事、刷新仍恢复 AI 同事（stored=bots）、`?` 打开「键盘快捷键」弹层（导航/全局/输入三组，Esc 关闭）、`g` 然后 `m` 回主会话（stored=main）；零控制台/页面错误（截图 `wt/func/out/v210-shortcuts-help.png`）。
 - 2.1.0 尚未完成：快捷键清单只读不可自定义；`g` 序列不含动作类命令；视图记忆为全局单一偏好。
 
+## 2.2.0（2026-12-23）
+
+最近一次本机结果（2026-12-23，2.2.0）：待回填。
+- 新增（2.2.0，好用升级 2）：工作树看板状态筛选 chips + 搜索 + 筛选空态；Needs You 统一收件箱类型筛选 chips + 空态；公网入口 provider 徽标（cloudflared / localhost.run）；新增纯函数与组件测试，Vitest 全量 1470 项；无后端改动（bridge.py 21564 ≤ 21564）。
+- Python 全量：待回填。
+- 前端检查：待回填。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 2.2.0 尚未完成：工作树筛选不跨刷新持久化；搜索为子串匹配；Needs You 筛选单选；tunnel provider 仅展示。
+

@@ -1,6 +1,6 @@
 # Agent Office 验收评分卡
 
-> 版本：2.1.0 · 更新：2026-12-23
+> 版本：2.2.0 · 更新：2026-12-23
 >
 > **9.8 是目标，不是当前自评。** 1.24.0 起把“可视化 Agent 控制台”和“生产级 Agent 执行平台”分开打分。当前自评如下；没有交付证据的地方不写成 9.8。
 
@@ -59,6 +59,16 @@
 | OpenHands / Codex 类 | 真实代码执行、仓库操作 | 多 Agent 办公室、任务群、审批和人类控制面更强；单机编码执行深度不如专用 coding agent |
 | Dify / Flowise / n8n | 可视化工作流、节点编排、集成生态 | “任务 + 团队 + 审批 + 办公室”体验更强；节点编排和集成数量不如工作流平台 |
 | CrewAI / AutoGen Studio | 多 Agent 编排框架 | 可视化办公室、真实任务工作台、Boss Inbox 和交付物归档更完整 |
+
+## 2.2.0 验收证据（2026-12-23）
+
+- **工作树看板筛选/搜索**：`worktreeUtils.ts` 新增状态过滤/计数/查询过滤纯函数；`WorktreeBoard.tsx` 新增 chips（`worktree-status-chips` / `worktree-status-chip-<id>`）、`worktree-search`、`worktree-clear-filters`、筛选空态 `worktree-filter-empty`（+ 清除按钮）；筛选与工作区下拉叠加；样式 `worktrees.css` tokens-only。
+- **Needs You 类型筛选**：`needsYouCenterUtils.ts` 新增 `NEEDS_YOU_KIND_FILTERS`/`countNeedsYouKinds`/`filterNeedsYouItems`；`NeedsYouInbox.tsx` 统一模式新增 `needs-you-kind-chips`/`needs-you-kind-chip-<id>`，过滤后渲染分组，工具条总数不随筛选变，空结果 `needs-you-filter-empty` + 查看全部；旧模式不变。
+- **公网入口来源标识**：`externalAgentsUtils.ts` `tunnelProviderLabel` + `ExternalTunnelStatus.provider`；`ExternalAgentsPanel.tsx` 运行中显示 `external-tunnel-provider` 徽标（cloudflared / localhost.run）；`api/types.ts` 同步类型。
+- **工作台作业**：T220-1（`disp-0e2ef0272a5f` → `dec4070`，5 文件 +642 -31）、T220-2（`disp-5cdeb18cd4a1` → `ad16c5d`）、T220-3（`disp-2bbb75f92e45` → `265d28e`，6 文件 +115 -0）由 Claude Code Worker 并行完成并经主线程复测 accept。
+- **独立复验**：待回填。
+- **发布门禁与部署**：待回填。
+- **尚未完成（如实列出）**：工作树筛选项不跨刷新持久化（每次打开重置全部）；搜索为子串匹配（非模糊/拼音）；Needs You 筛选为单 kind 选择（不支持多选）；provider 徽标仅展示不可切换；无后端改动。
 
 ## 2.1.0 验收证据（2026-12-23）
 
