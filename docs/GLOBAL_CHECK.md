@@ -401,3 +401,13 @@ bash scripts/deep-check.sh
 - 部署与真实入口走查（2026-12-23）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.0.0），重启 bridge（pid 97451）/ serve（pid 97454）；`/health` `ok=true version=2.0.0 bootId=2e4df6fc5c6ff55d`，根页面 200；无头浏览器全量走查 17 步全过（导航 6 项、主会话、工作树看板 50 卡片 + 交付卡 AI 审阅/发回返工、AI 同事 Review 同事、协作时间线、流程与自动化、生态中心、Needs You 11 项、添加外部 Agent 公网入口 + A2A 区、主机配对、命令面板、新建运行、侧栏搜索、移动端 390px 四视图），横向溢出 0、控制台/页面错误 0（截图 `wt/func/out/`）。
 - 2.0.0 尚未完成：公网入口依赖 cloudflared/Cloudflare quick tunnel；A2A 为兼容子集（无 streaming/push/多轮）；自动下载仅单测覆盖；无自托管 relay；隧道重启需重开。
 
+## 2.0.1（2026-12-23）
+
+最近一次本机结果（2026-12-23，2.0.1）：待回填。
+- 修复（2.0.1，v2.0.0 功能走查发现）：`tunnel.py` cloudflared 429 快速失败 + localhost.run（ssh）备用 provider + status.provider；`commandpalette/navigationCommands.ts` 9 条视图/面板导航命令（⌘K 搜「工作树」「AI 同事」「时间线」可直达）+ 占位文案；`tests/test_tunnel.py` 31 项、commandpalette 26 项、Vitest 全量 1434 项。
+- Python 全量：待回填。
+- 前端检查：待回填。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 2.0.1 尚未完成：localhost.run 免费隧道限速/随机域名；无 provider UI 选择器；其余见 v2.1.0。
+

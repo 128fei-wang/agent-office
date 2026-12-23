@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.0.1] - 2026-12-23
+
+### 功能测试即时修复：公网入口备用隧道 + 命令面板视图导航（v2.0.1）
+
+- **公网入口备用 provider（`tunnel.py`）**：实测 `cloudflared` quick tunnel 在本机网络返回 429（`quick tunnel provisioning failed with status 429`）→ 现在 cloudflared 输出明显失败/退出时立即判定失败（不再等满 25s 超时）并自动回退到 `localhost.run`（`ssh -R 80:127.0.0.1:<port> nokey@localhost.run`，解析 `*.lhr.life` 域名，去 ANSI 控制符）；`AGENT_OFFICE_TUNNEL_PROVIDER=auto|cloudflared|localhost_run` 可固定 provider，`AGENT_OFFICE_SSH_BIN` 可指定 ssh；`status()` 增加 `provider`；全部失败时中文错误信息含各 provider 摘要（≤200 字）。
+- **命令面板视图导航（⌘K）**：新增 `commandpalette/navigationCommands.ts`（`buildNavigationCommands`）并在 `App.tsx` 接入 9 条导航命令：主会话 / 工作树 / AI 同事 / 协作时间线 / 流程与自动化 / 生态中心 / 添加外部 Agent / 主机、配对与放置 / 切换主题；支持中英文关键词（worktree / bots / timeline / workflow / ecosystem / external / host / theme 等）；占位文案改为「搜索视图、运行或命令…」。
+- **测试**：`tests/test_tunnel.py` 扩至 31 项（localhost.run 假 ssh、auto 回退快速失败 <4s、双失败摘要、provider 固定）；`navigationCommands.test.ts` + CommandPalette 共 26 项，Vitest 全量 1434 项通过；E2E 保持 20 套通过。
+- **开发作业**：F1（`disp-90eccbd3da0e` → `1c3c879`）、F2（`disp-b2a5d100e8aa` → `a261aa7`）由 Claude Code Worker 完成，主线程复测后 accept；来源为 v2.0.0 部署后全量功能走查 + 深挖探测（`docs/DOGFOOD_LOG.md`）。
+- **验证（2.0.1）**：待回填。
+
 ## [2.0.0] - 2026-12-23
 
 ### 外部 Agent 协作 v2：一键公网入口 + A2A 兼容端点（v2.0）
