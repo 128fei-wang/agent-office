@@ -370,3 +370,14 @@ bash scripts/deep-check.sh
 - 三轮发布门禁（2026-12-23）：`RELEASE GATE: PASS (1.97.0)` **3/3 轮**（约 52 分钟；S1 行数预算 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1046 项 OK 658.570s；S2 隔离 bridge 3/3 页面 2.3s；S5 安装副本 3/3 页面 2.0s；S6 三轮 Python 套件 1046 项 OK 648.175s / 655.321s / 654.454s + 45/45 浏览器自检页 76.6s / 150.8s / 229.7s；S7 无密钥样式字符串；S8 health version=1.97.0 bootId=e9c67c45；S9 通过）。
 - 部署与真实入口走查（2026-12-23）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 1.97.0），重启 bridge（pid 21547）/ serve（pid 21550）；`/health` `ok=true version=1.97.0 bootId=11c36bcf2f59a787`，根页面 200，外部 Agent 接入服务 8790 仍监听；无头浏览器走查 + 截图 `wt/ao-look-v197/`：主导航 5 项、主会话改动面板 DiffViewer 选行加批注/标记已解决/删除、工作树 50 张卡片均带「交付卡」并成功打开（4 条证据、复制摘要「已复制」、关闭）、390px 批注区与交付卡无横向溢出、零控制台/页面错误；自用验收用真实主会话 `ags-494a58c30714` 对 `docs/REVIEW_DELIVERY.md` 两行改动批量发回 2 条批注，owner 12.7s 内按批注修改并汇报（`requestId=annot-177a8ff5de57`），会话已停止归档。
 - 1.97.0 尚未完成：v1 不做批注自动跟行；交付卡 verdicts/rework 为 v1.98 预留；批注面板仅接入主会话改动面板；Gemini 免费额度导致 T97-2/T97-4 改由 Claude 兜底；v1.98 AI 返工 / v1.99 AI 同事按计划待做。
+
+## 1.98.0（2026-12-23）
+
+最近一次本机结果（2026-12-23，1.98.0）：Python 全量 1088 项 OK；前端 120 文件 / 1362 项 Vitest + 19 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `c4c8ea0` 的干净 worktree 执行。
+- 新增（1.98.0，Reviewer 自动返工 + 熔断 + 升级 Needs You）：`rework.py`（AI 审阅 / `continue_run` 返工 / 3 次与 200000 tokens 熔断 / PR action 指纹去重 / `delivery_summary` / `escalations`）、`extension_runtime.py` review/rework 路由与 `on_pr_watch_action`、`pr_watch.py` `action_observer`、`bridge.py` 既有单行追加参数（21564 行不变）、`needs_you.py` `rework_exhausted`、`delivery_card.py` verdicts/rework/actions 回填、前端 DeliveryCard AI 审阅/verdict/发回返工/进度/升级提示 + Needs You 返工升级分组与跳转；真实 bridge E2E `real-bridge-rework.mjs`。
+- Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1088 项 OK（632.0s；较 v1.97 新增 42 项）**。
+- 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**120 个测试文件 / 1362 项 Vitest**、lint、format:check、build、mock E2E + **19 套真实 bridge E2E**，含新增 `real-bridge-rework.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 1.98.0 尚未完成：返工升级项无忽略/关闭/重开动作；AI 审阅单轮只读；PR 自动返工仅 triggered action；`rework.json` 无清理策略；v1.99 AI 同事待做。
+

@@ -33,6 +33,8 @@ Routes (browser session required, inherited from ``handle_extensions``):
 - ``GET  /extensions/external-agents/tasks``    list external agent tasks
 - ``POST /extensions/external-agents/tasks/<id>/ack``       acknowledge a result
 - ``GET  /extensions/workbench/delivery``       read-only delivery card
+- ``POST /extensions/workbench/review``         run an AI code review
+- ``POST /extensions/workbench/rework``         start a bounded rework run
 """
 
 from __future__ import annotations
@@ -51,6 +53,7 @@ import extensions as _extensions
 import mcp_runtime
 import needs_you
 import orchestration as _orchestration
+import rework
 import worktree_board
 
 MAX_PLUGIN_PATH = 4096
@@ -204,9 +207,11 @@ class ExtensionRuntime:
     def __init__(self, state_dir, store, runtime=None, orchestration=None,
                  workspaces=None, radar=None, workflows=None, pr_watches=None,
                  agent_chat_module=None, local_agents=None,
-                 worker_hooks_getter=None, provider_chat_fn=None):
+                 worker_hooks_getter=None, provider_chat_fn=None,
+                 provider_ids_fn=None):
         self.state_dir = Path(state_dir)
         self.store = store
+        self.provider_ids_fn = provider_ids_fn
         self.runtime = runtime or mcp_runtime.McpRuntime(state_dir)
         self.orchestration = orchestration
         self.workspaces = workspaces
@@ -273,6 +278,20 @@ class ExtensionRuntime:
         except Exception as exc:
             print("Worktree board disabled: " + str(exc)[:300],
                   file=sys.stderr)
+        self.rework = None
+        try:
+            self.rework = rework.ReworkManager(
+                state_dir,
+                code_workspaces=workspaces,
+                provider_chat_fn=provider_chat_fn,
+                provider_ids_fn=provider_ids_fn,
+            )
+        except Exception as exc:
+            print("Rework disabled: " + str(exc)[:300], file=sys.stderr)
+        try:
+            self.needs_you.rework = self.rework
+        except Exception:
+            pass
         self.delivery_card = None
         try:
             self.delivery_card = delivery_card.DeliveryCard(
@@ -280,6 +299,7 @@ class ExtensionRuntime:
                 code_workspaces=workspaces,
                 orchestration=orchestration,
                 pr_watches=pr_watches,
+                rework=self.rework,
             )
         except Exception as exc:
             print("Delivery card disabled: " + str(exc)[:300],
@@ -356,6 +376,9 @@ class ExtensionRuntime:
             payload = {"error": str(exc), "code": exc.code}
             status = int(getattr(exc, "status", 400) or 400)
         except delivery_card.DeliveryCardError as exc:
+            payload = {"error": str(exc), "code": exc.code}
+            status = int(getattr(exc, "status", 400) or 400)
+        except rework.ReworkError as exc:
             payload = {"error": str(exc), "code": exc.code}
             status = int(getattr(exc, "status", 400) or 400)
         except _external_agents.ExternalAgentError as exc:
@@ -601,7 +624,38 @@ class ExtensionRuntime:
                 "ok": True,
                 **self.worktree_board.launch_race(body),
             }, 201
+        if action in ("review", "rework"):
+            if method != "POST":
+                raise _method_not_allowed()
+            manager = getattr(self, "rework", None)
+            if manager is None:
+                raise _extensions.ExtensionError(
+                    "返工服务不可用", "rework_unavailable", 503)
+            payload = body if isinstance(body, dict) else {}
+            code_run_id = payload.get("codeRunId")
+            if action == "review":
+                result = manager.review(code_run_id, payload)
+                return {
+                    "ok": True,
+                    "verdict": result.get("verdict"),
+                    "rework": result.get("rework"),
+                }, 200
+            result = manager.request_rework(code_run_id, payload)
+            return {
+                "ok": True,
+                "attempt": result.get("attempt"),
+                "codeRunId": result.get("codeRunId", ""),
+                "rework": result.get("rework"),
+            }, 200
         raise _extensions.ExtensionError("not found", "not_found", 404)
+
+    def on_pr_watch_action(self, watch, observed=None, action=None):
+        if self.rework is None:
+            return
+        try:
+            self.rework.handle_pr_action(watch, observed, action)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------- radar
     def _dispatch_radar(self, method, parts, body):
