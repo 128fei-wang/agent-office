@@ -66,7 +66,7 @@
 - **协作时间线筛选记忆**：`timelineUtils.ts` 存储常量 + 4 纯函数；`TimelinePanel.tsx` 初值与 open effect 从存储恢复 filter/query/agentFocus、写回 effect（`!open` 不写）。
 - **工作台作业**：T290-1（`disp-ea073c1282f3` → `badc039`，3 文件 +67 -2）、T290-2（`disp-e13bd4870843` → `56b0aaa`，4 文件 +357 -8）由 Claude Code Worker 并行完成并经主线程复测 accept。
 - **独立复验（2026-12-24，提交 `ea04e9e` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（464.952s）**；`pnpm --dir web test --run` **131 个测试文件 / 1597 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
-- **发布门禁与部署**：待回填。
+- **发布门禁与部署**：`RELEASE GATE: PASS (2.9.0)` **3/3 轮**一次通过（约 38 分钟；S1 bridge.py 21564 ≤ 21564、work.html 14009 ≤ 14009；S2–S4 1162 项 OK 458.007s；S2 隔离 bridge 3/3 页面 1.3s；S5 安装副本 3/3 页面 1.1s；S6 三轮 1162 项 OK 456.289s / 454.011s / 455.819s + 45/45 浏览器自检页 30.7s / 29.5s / 29.3s；S7 无密钥；S8 health version=2.9.0 bootId=1fafe643；S9 通过）；`--no-ff` 合入 `dev`（`8ee1824`），`scripts/sync-local.sh` 同步 2.9.0 到安装副本，重启 bridge（pid 49795）/ serve（pid 49798），`/health` `version=2.9.0 bootId=d3266ebf650089c6`、根页面 200；真实走查 `verify_290.cjs`（零控制台错误）：`g n` 打开 Needs You、Esc 关闭；`g x` 打开外部 Agent 弹层并关闭；时间线选「失败」+ 搜索 `zzz` 存储 `{"filter":"failed","query":"zzz","agentFocus":""}`，刷新重开后 `aria-pressed=true`、搜索框 `zzz`。**走查发现**：⌘K 搜索 5 个视图/面板词各出 2 条重复项 → 排入 v2.10.0（T2100-1）。
 - **尚未完成（如实列出）**：面板快捷键只有 g n / g x 两个（邮箱/审查面板/工作台等仍走 ⌘K 或按钮）；时间线筛选记忆不跨来源（切到示例/其它会话时显式重置，属既有行为）；`loadSource('__demo__')` 重置后写回默认值；无后端改动。
 
 ## 2.8.0 验收证据（2026-12-24）

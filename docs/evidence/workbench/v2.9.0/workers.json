@@ -1,0 +1,53 @@
+{
+  "version": "2.9.0",
+  "sessionId": "ags-6aca9e97759b",
+  "source": "Agent Office workbench /agent-sessions/<id>/workers",
+  "note": "v2.9.0 顺手延续 6：T290-1 面板快捷键（g n 需要你处理 / g x 添加外部 Agent）+ 帮助「面板」分组；T290-2 协作时间线筛选记忆（filter + query + agentFocus）。2 个前端任务并行，由 Claude Code Worker 完成并经主线程复测 accept（mergedToBase=true）。",
+  "workers": [
+    {
+      "title": "T290-2 · 时间线筛选记忆",
+      "dispatchId": "disp-e13bd4870843",
+      "runId": "run-dcb9b5f4b9f6",
+      "taskId": "otask-3c034e944659",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-9db36b6b5e",
+      "baseBranch": "feature/v2.9-chords-timeline",
+      "diffStat": "4 files changed, +357 -8",
+      "changedFiles": [
+        "web/src/components/timeline/TimelinePanel.test.tsx",
+        "web/src/components/timeline/TimelinePanel.tsx",
+        "web/src/components/timeline/timelineUtils.test.ts",
+        "web/src/components/timeline/timelineUtils.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T20:39:13Z",
+      "endedAt": "2026-12-23T20:40:43Z",
+      "elapsedMs": 90000
+    },
+    {
+      "title": "T290-1 · 面板快捷键 g n / g x",
+      "dispatchId": "disp-ea073c1282f3",
+      "runId": "run-736fcbced894",
+      "taskId": "otask-1d9eec314e99",
+      "status": "completed",
+      "taskStatus": "done",
+      "agentName": "Claude Code",
+      "model": "",
+      "codeRunId": "cr-a56ff28d6f",
+      "baseBranch": "feature/v2.9-chords-timeline",
+      "diffStat": "3 files changed, +67 -2",
+      "changedFiles": [
+        "web/src/App.tsx",
+        "web/src/components/shell/shortcuts.test.ts",
+        "web/src/components/shell/shortcuts.ts"
+      ],
+      "error": "",
+      "createdAt": "2026-12-23T20:39:11Z",
+      "endedAt": "2026-12-23T20:39:57Z",
+      "elapsedMs": 46000
+    }
+  ]
+}
