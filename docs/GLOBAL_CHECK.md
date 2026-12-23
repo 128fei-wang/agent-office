@@ -383,7 +383,7 @@ bash scripts/deep-check.sh
 
 ## 1.99.0（2026-12-23）
 
-最近一次本机结果（2026-12-23，1.99.0）：Python 全量 1112 项 OK；前端 124 文件 / 1419 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `%VERIFY_COMMIT%` 的干净 worktree 执行。
+最近一次本机结果（2026-12-23，1.99.0）：Python 全量 1112 项 OK；前端 124 文件 / 1419 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `f996825` 的干净 worktree 执行。
 - 新增（1.99.0，AI 同事 v1）：`bots.py`（8 模板 / bots.json 0600 / bots/<id>/SOUL.md+MEMORY.md 文件即真相 / CRUD·停用启用·删除 confirm / 记忆 append·overwrite / 绑定解绑自动化 / 运行聚合）；`extension_runtime.py` `/extensions/workbench/bots*` 路由与 `automations` 参数；`bridge.py` 既有单行追加 `automations=AUTOMATIONS`（0 行增长）；前端 `components/bots/`（botsUtils / BotCard / BotsBoard / BotEditor + CSS）与主导航第 3 项「AI 同事」、`App.tsx` 接线与对话流程、`api/client.ts`/`types.ts` 11 个 bots API；真实 bridge E2E `real-bridge-bots.mjs`。
 - Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1112 项 OK（620.5s；较 v1.98 新增 24 项）**。
 - 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**124 个测试文件 / 1419 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**，含新增 `real-bridge-bots.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
