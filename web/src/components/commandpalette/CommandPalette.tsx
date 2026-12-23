@@ -109,6 +109,7 @@ export function CommandPalette({
   const [query, setQuery] = useState('');
   const [activeId, setActiveId] = useState<string | null>(null);
   const [recentIds, setRecentIds] = useState<string[]>(() => loadRecentCommandIds());
+  const recentIdsRef = useRef(recentIds);
 
   const allItems = useMemo(
     () => buildCommandItems(runs, actions, selectedRunId),
@@ -142,6 +143,7 @@ export function CommandPalette({
     wasOpenRef.current = true;
     executedRef.current = false;
     const storedRecentIds = loadRecentCommandIds();
+    recentIdsRef.current = storedRecentIds;
     setRecentIds(storedRecentIds);
     setQuery('');
     setActiveId(
@@ -178,11 +180,10 @@ export function CommandPalette({
     } else {
       if (!item.action) return;
       const actionId = item.action.id;
-      setRecentIds((prev) => {
-        const next = recordRecentCommandId(prev, actionId);
-        saveRecentCommandIds(next);
-        return next;
-      });
+      const nextRecentIds = recordRecentCommandId(recentIdsRef.current, actionId);
+      recentIdsRef.current = nextRecentIds;
+      setRecentIds(nextRecentIds);
+      saveRecentCommandIds(nextRecentIds);
       try {
         result = item.action.run();
       } catch {

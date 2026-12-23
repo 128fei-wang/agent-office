@@ -16,6 +16,7 @@ import type { BotEditorComponentProps, BotRecord } from './components/bots/botsU
 import { buildBotIntroMessage } from './components/bots/botsUtils';
 import type { CommandAction } from './components/commandpalette/CommandPalette';
 import { buildNavigationCommands } from './components/commandpalette/navigationCommands';
+import { buildSessionCommands } from './components/commandpalette/sessionCommands';
 import { Composer } from './components/composer/Composer';
 import type {
   ComposerPrefill,
@@ -441,6 +442,7 @@ export default function App() {
   const mainSessions = useMainSessionActivityStore((s) => s.sessions);
   const sessionEvents = useMainSessionActivityStore((s) => s.eventsBySession);
   const selectedSessionId = useMainSessionActivityStore((s) => s.selectedSessionId);
+  const setSelectedSessionId = useMainSessionActivityStore((s) => s.setSelectedSessionId);
 
   const init = useWorkspaceStore((s) => s.init);
   const refreshAll = useWorkspaceStore((s) => s.refreshAll);
@@ -1492,6 +1494,14 @@ export default function App() {
       },
       themePreference
     }),
+    ...buildSessionCommands(mainSessions, {
+      selectedSessionId,
+      onSelectSession: (sessionId) => {
+        setCommandPaletteOpen(false);
+        setSelectedSessionId(sessionId);
+        selectWorkspaceView('main');
+      }
+    }),
     ...baseCommandActions
   ];
 
@@ -1647,6 +1657,17 @@ export default function App() {
       setMainSessionMode(true);
     }
     setSidebarOpen(false);
+  }
+
+  function closeWorkspaceView() {
+    saveViewPreference('main');
+    setWorktreesOpen(false);
+    setBotsOpen(false);
+    setTimelineOpen(false);
+    setWorkflowsOpen(false);
+    setEcosystemOpen(false);
+    setRaceOpen(false);
+    setWorktreeDiffCard(null);
   }
 
   selectWorkspaceViewRef.current = selectWorkspaceView;
@@ -1954,7 +1975,7 @@ export default function App() {
         />
       </LazyModalBoundary>
       <LazyModalBoundary open={workflowsOpen}>
-        <LazyWorkflowsPanel open onClose={() => setWorkflowsOpen(false)} />
+        <LazyWorkflowsPanel open onClose={closeWorkspaceView} />
       </LazyModalBoundary>
       <LazyModalBoundary open={workbenchOpen}>
         <LazyWorkbenchModal
@@ -1975,19 +1996,15 @@ export default function App() {
         />
       </LazyModalBoundary>
       <LazyModalBoundary open={timelineOpen}>
-        <LazyTimelinePanel
-          open
-          runId={selectedRun?.id || ''}
-          onClose={() => setTimelineOpen(false)}
-        />
+        <LazyTimelinePanel open runId={selectedRun?.id || ''} onClose={closeWorkspaceView} />
       </LazyModalBoundary>
       <LazyModalBoundary open={ecosystemOpen}>
-        <LazyEcosystemPanel open workspaces={workspaces} onClose={() => setEcosystemOpen(false)} />
+        <LazyEcosystemPanel open workspaces={workspaces} onClose={closeWorkspaceView} />
       </LazyModalBoundary>
       <LazyModalBoundary open={botsOpen}>
         <LazyBotsBoard
           open
-          onClose={() => setBotsOpen(false)}
+          onClose={closeWorkspaceView}
           onStartChat={handleBotChat}
           editorComponent={BotEditorSlot}
         />
@@ -2011,7 +2028,7 @@ export default function App() {
           onOpenRace={() => setRaceOpen(true)}
           refreshKey={worktreeRefreshKey}
           onClose={() => {
-            setWorktreesOpen(false);
+            closeWorkspaceView();
             setWorktreeDeliveryCodeRunId(null);
           }}
         />
