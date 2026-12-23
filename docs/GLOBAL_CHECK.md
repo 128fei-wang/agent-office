@@ -443,10 +443,10 @@ bash scripts/deep-check.sh
 
 ## 2.4.0（2026-12-23）
 
-最近一次本机结果（2026-12-23，2.4.0）：Python 全量待回填；前端待回填；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在干净 worktree 执行。
+最近一次本机结果（2026-12-23，2.4.0）：Python 全量 1162 项 OK；前端 129 文件 / 1521 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `1308b38` 的干净 worktree 执行。
 - 新增（2.4.0，顺手延续）：命令面板「最近使用」分组（MRU 最多 5 条，`agent-office.palette.recent.v1`）；工作树看板筛选记忆（状态 + 搜索词，`agent-office.worktrees.filters.v1`）；Needs You 类型筛选记忆（`agent-office.needsyou.kindFilter.v1`）；无后端改动。
-- Python 全量（2026-12-23）：待回填。
-- 前端检查（2026-12-23）：待回填。
+- Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1162 项 OK（465.435s）**。
+- 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**129 个测试文件 / 1521 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - 三轮发布门禁：待回填。
 - 部署与真实入口走查：待回填。
-- 2.4.0 尚未完成：待回填。
+- 2.4.0 尚未完成：最近使用只记录 action 且最多 5 条无清除入口；工作树 workspaceFilter 不持久化；Needs You 仅统一模式持久化。

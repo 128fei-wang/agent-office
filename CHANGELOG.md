@@ -9,7 +9,7 @@
 - **Needs You 类型筛选记忆**：`needsYouCenterUtils.ts` 新增 `NEEDS_YOU_FILTER_STORAGE_KEY`、`normalizeNeedsYouKindFilter` / `loadNeedsYouKindFilter` / `saveNeedsYouKindFilter`；`NeedsYouInbox` 统一模式 `kindFilter` 初值读取存储、变更写回；非法值回退 `all`。
 - **测试**：新增 `recentCommands.test.ts` 及 `CommandPalette.test.tsx`、`WorktreeBoard.test.tsx`、`worktreeUtils.test.ts`、`NeedsYouInbox.test.tsx`、`needsYouCenterUtils.test.ts` 增补。
 - **开发作业**：T240-1（`disp-3112f807ec25` → `4011d5f`）、T240-2（`disp-8e902cca8cf2` → `e46164f`）、T240-3（`disp-b25dc746000f` → `5d74310`）3 个前端任务并行，由 Claude Code Worker 完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.4/`。
-- **验证（2.4.0）**：待回填。
+- **验证（2.4.0）**：在提交 `1308b38` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1162 项 OK（465.435s）**；`bash scripts/check-web.sh` 全绿（typecheck、**129 个测试文件 / 1521 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 
 ## [2.3.0] - 2026-12-23
 

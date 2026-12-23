@@ -66,9 +66,9 @@
 - **工作树看板筛选记忆**：`WorktreeBoard.tsx` 挂载时 `loadWorktreeFilterState()` 初始化 `statusFilter` / `searchQuery`，`useEffect` 写回存储（`agent-office.worktrees.filters.v1`）；`worktreeUtils.ts` 校验非法值并截断 query 200 字符；`workspaceFilter` 不持久化。
 - **Needs You 类型筛选记忆**：`NeedsYouInbox.tsx` `kindFilter` 初值 `loadNeedsYouKindFilter()`，`useEffect` 写回（`agent-office.needsyou.kindFilter.v1`）；`needsYouCenterUtils.ts` 校验 8 个合法 id，裸字符串/JSON 字符串均可读。
 - **工作台作业**：T240-1（`disp-3112f807ec25` → `4011d5f`，4 文件 +571 -4）、T240-2（`disp-8e902cca8cf2` → `e46164f`，4 文件 +321 -3）、T240-3（`disp-b25dc746000f` → `5d74310`，4 文件 +253 -5）由 Claude Code Worker 并行完成并经主线程复测 accept。
-- **独立复验（2026-12-23）**：待回填。
+- **独立复验（2026-12-23，提交 `1308b38` 的干净 worktree）**：`python3 -m unittest discover -s tests` **1162 项 OK（465.435s）**；`pnpm --dir web test --run` **129 个测试文件 / 1521 项 Vitest 通过**；`pnpm --dir web typecheck` / `lint` / `format:check` / `build` 通过；`bash scripts/check-web.sh` 全绿（mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
 - **发布门禁与部署**：待回填。
-- **尚未完成（如实列出）**：待回填。
+- **尚未完成（如实列出）**：最近使用只记录 action（运行项不记录）且最多 5 条，无手动清除入口；工作树 `workspaceFilter` 不持久化；Needs You 仅统一模式持久化（旧 transcript 模式不受影响）；无后端改动。
 
 ## 2.3.0 验收证据（2026-12-23）
 
