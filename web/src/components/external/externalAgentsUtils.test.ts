@@ -7,10 +7,23 @@ import {
   pendingAckTasks,
   sortTasksDesc,
   taskStatusLabel,
+  tunnelDisplayUrl,
+  tunnelStatusLabel,
   validateTaskDraft,
   type ExternalAgentInfo,
-  type ExternalAgentTask
+  type ExternalAgentTask,
+  type ExternalTunnelStatus
 } from './externalAgentsUtils';
+
+function makeTunnel(overrides: Partial<ExternalTunnelStatus> = {}): ExternalTunnelStatus {
+  return {
+    running: false,
+    url: '',
+    port: 8790,
+    available: true,
+    ...overrides
+  };
+}
 
 function makeTask(overrides: Partial<ExternalAgentTask> = {}): ExternalAgentTask {
   return {
@@ -55,6 +68,34 @@ describe('externalAgentsUtils labels', () => {
     expect(inviteStatusLabel('expired')).toBe('已过期');
     expect(inviteStatusLabel('revoked')).toBe('已撤销');
     expect(inviteStatusLabel('other')).toBe('other');
+  });
+});
+
+describe('tunnel helpers', () => {
+  it('labels tunnel status as 未开启 when missing or stopped', () => {
+    expect(tunnelStatusLabel()).toBe('未开启');
+    expect(tunnelStatusLabel(null)).toBe('未开启');
+    expect(tunnelStatusLabel(makeTunnel())).toBe('未开启');
+    expect(
+      tunnelStatusLabel(makeTunnel({ running: false, url: 'https://x.trycloudflare.com' }))
+    ).toBe('未开启');
+  });
+
+  it('labels tunnel status as 已开启 when running', () => {
+    expect(
+      tunnelStatusLabel(makeTunnel({ running: true, url: 'https://x.trycloudflare.com' }))
+    ).toBe('已开启');
+  });
+
+  it('returns the tunnel url only while running', () => {
+    expect(tunnelDisplayUrl()).toBe('');
+    expect(tunnelDisplayUrl(null)).toBe('');
+    expect(
+      tunnelDisplayUrl(makeTunnel({ running: false, url: 'https://x.trycloudflare.com' }))
+    ).toBe('');
+    expect(
+      tunnelDisplayUrl(makeTunnel({ running: true, url: 'https://x.trycloudflare.com' }))
+    ).toBe('https://x.trycloudflare.com');
   });
 });
 

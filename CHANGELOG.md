@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.0.0] - 2026-12-23
+
+### 外部 Agent 协作 v2：一键公网入口 + A2A 兼容端点（v2.0）
+
+- **公网入口（tunnel.py）**：新增 `TunnelManager`：一键启动/停止 `cloudflared tunnel --url http://127.0.0.1:<对外端口>` quick tunnel 并解析 `https://xxx.trycloudflare.com`；未安装 cloudflared 时自动下载对应平台 release 到 `<state>/bin/cloudflared`（`AGENT_OFFICE_CLOUDFLARED_BIN` 指定路径、`AGENT_OFFICE_TUNNEL_NO_DOWNLOAD=1` 禁止下载、`AGENT_OFFICE_TUNNEL_URL_TIMEOUT` 默认 25s）；进程退出自动置 stopped，RLock 线程安全。
+- **A2A 兼容端点**：`external_agents.py` 对外服务新增 `GET /.well-known/agent-card.json`（Agent Card：name/description/url=`<base>/a2a?key=<a2aKey>`/capabilities/skills）；`POST /a2a?key=<a2aKey>`（或 Bearer）JSON-RPC 2.0：`message/send`（把 `message.parts` 文本拼成任务派给 `metadata.agentId` 指定或首个在线/可用外部 Agent，返回 A2A Task `submitted`）、`tasks/get`（queued→submitted / running→working / completed→completed / failed→failed，完成时返回 artifacts 文本输出）；未知方法 -32601、非法参数 -32602、无 Agent -32002、未鉴权 401/-32001；`a2aKey` 32 位 hex 持久化于 `external-agents.json`。
+- **管理路由**：`extension_runtime.py` 构造 `TunnelManager`；新增 `POST /extensions/external-agents/tunnel/start|stop`；`GET /extensions/external-agents` 返回 `tunnel`、`a2a{enabled,key,cardUrl,endpointUrl}`、`server.directBaseUrl`；隧道运行时 `server.baseUrl` 与新建邀请指令默认使用隧道 URL（仍可显式 baseUrl 覆盖）；`bridge.py` 0 行变化（21564 ≤ 21564）。
+- **工作台 UI**：`ExternalAgentsPanel` 新增「公网入口」区（状态「未开启 / 已开启 URL」、开启/关闭公网入口、复制公网地址、未检测到 cloudflared 提示、错误展示）与「A2A 兼容」区（Agent Card 地址、端点 URL 含 key、复制按钮）；`App.tsx` 接线 `startExternalAgentTunnel` / `stopExternalAgentTunnel` 与 tunnel/a2a 状态；`api/client.ts` / `types.ts` 新增类型与方法。
+- **测试**：后端新增 `tests/test_tunnel.py` 20 项、`tests/test_external_a2a.py`（与 `test_external_agents` 合计 33 项通过）、`tests/test_external_tunnel_routes.py`；前端 external 2 文件 40 项，Vitest 全量 1428 项通过；真实 bridge 浏览器 E2E `real-bridge-external-agent.mjs` 扩展（假 cloudflared 开启公网入口 → 显示隧道地址与 A2A Card/端点 → 关闭回直连；A2A Agent Card 200、无 key 401 -32001、message/send → 连接器 fake claude 执行 → tasks/get completed 且 artifacts 含 `EXTERNAL_AGENT_DONE`；390px、零错误）。
+- **开发作业**：T200-1/2（W1 并行）、T200-3/4（W2 并行）、T200-5（W3）均由 Claude Code Worker 完成，主线程复测后 `accept`（`mergedToBase=true`）：任务单 `c6f1e64`，合并 `2c6cb15`（T200-2）、`69f540f`（T200-1）、`e308821`（T200-3）、`aad6dd6`（T200-4）、`e60fbdc`（T200-5）。证据见 `docs/evidence/workbench/v2.0.0/`。
+- **验证（2.0.0）**：在提交 `f72293f` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1141 项 OK（648.0s；较 v1.99 新增 29 项）**；`bash scripts/check-web.sh` 全绿（typecheck、**124 个测试文件 / 1428 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**，含扩展后的 `real-bridge-external-agent.mjs`）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+
 ## [1.99.0] - 2026-12-23
 
 ### AI 同事 v1（模板 Bot + 灵魂/记忆文件 + 自动化绑定 + 运行记录）（v1.99）

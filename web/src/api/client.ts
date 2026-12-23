@@ -145,6 +145,7 @@ import type {
   ExternalAgentInviteResponse,
   ExternalAgentRemoveResponse,
   ExternalAgentsStatusResponse,
+  ExternalTunnelResponse,
   ExternalAgentTaskResponse,
   ExternalAgentTasksResponse,
   DispatchExternalAgentTaskInput,
@@ -1290,6 +1291,18 @@ export const api = {
       `/extensions/external-agents/tasks/${encodeURIComponent(id)}/ack`,
       { method: 'POST', body: {}, timeoutMs: 15000 }
     ),
+  startExternalAgentTunnel: () =>
+    request<ExternalTunnelResponse>('/extensions/external-agents/tunnel/start', {
+      method: 'POST',
+      body: {},
+      timeoutMs: 60000
+    }),
+  stopExternalAgentTunnel: () =>
+    request<ExternalTunnelResponse>('/extensions/external-agents/tunnel/stop', {
+      method: 'POST',
+      body: {},
+      timeoutMs: 15000
+    }),
   listBots: () => request<BotsListResponse>('/extensions/workbench/bots', { timeoutMs: 15000 }),
   createBot: (body: BotInput) =>
     request<BotResponse>('/extensions/workbench/bots', {

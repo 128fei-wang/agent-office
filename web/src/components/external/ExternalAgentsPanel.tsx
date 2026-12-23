@@ -8,12 +8,16 @@ import {
   pendingAckTasks,
   sortTasksDesc,
   taskStatusLabel,
+  tunnelDisplayUrl,
+  tunnelStatusLabel,
   validateTaskDraft,
+  type ExternalA2AInfo,
   type ExternalAgentInfo,
   type ExternalAgentInvite,
   type ExternalAgentTask,
   type ExternalServerStatus,
-  type ExternalTaskDraft
+  type ExternalTaskDraft,
+  type ExternalTunnelStatus
 } from './externalAgentsUtils';
 import './externalAgents.css';
 
@@ -30,6 +34,12 @@ export interface ExternalAgentsPanelProps {
   loading?: boolean;
   error?: string;
   busy?: boolean;
+  tunnel?: ExternalTunnelStatus | null;
+  a2a?: ExternalA2AInfo | null;
+  tunnelBusy?: boolean;
+  tunnelError?: string;
+  onStartTunnel?: () => void | Promise<void>;
+  onStopTunnel?: () => void | Promise<void>;
   onClose: () => void;
   onRefresh: () => void;
   onGenerateInvite: (baseUrl?: string) => void | Promise<void>;
@@ -78,6 +88,12 @@ export function ExternalAgentsPanel({
   loading,
   error,
   busy,
+  tunnel,
+  a2a,
+  tunnelBusy,
+  tunnelError,
+  onStartTunnel,
+  onStopTunnel,
   onClose,
   onRefresh,
   onGenerateInvite,
@@ -91,12 +107,14 @@ export function ExternalAgentsPanel({
   const titleId = `${baseId}-title`;
   const descriptionId = `${baseId}-description`;
   const copyTimerRef = useRef<number | null>(null);
+  const fieldCopyTimerRef = useRef<number | null>(null);
 
   const [baseUrlInput, setBaseUrlInput] = useState('');
   const [selectedAgentId, setSelectedAgentId] = useState('');
   const [title, setTitle] = useState('');
   const [prompt, setPrompt] = useState('');
   const [copied, setCopied] = useState(false);
+  const [copiedField, setCopiedField] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const safeAgents = useMemo(() => (Array.isArray(agents) ? agents : []), [agents]);
@@ -116,6 +134,10 @@ export function ExternalAgentsPanel({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (fieldCopyTimerRef.current !== null) {
+        window.clearTimeout(fieldCopyTimerRef.current);
+        fieldCopyTimerRef.current = null;
       }
     };
   }, []);
@@ -142,6 +164,20 @@ export function ExternalAgentsPanel({
     : '';
   const activeInviteExpiresText = activeInvite ? formatTaskTime(activeInvite.expiresAt) : '';
   const actionLocked = Boolean(busy);
+  const tunnelRunning = Boolean(tunnel?.running);
+  const tunnelUrl = tunnelDisplayUrl(tunnel);
+  const tunnelErrorText = typeof tunnelError === 'string' ? tunnelError.trim() : '';
+  const showTunnelSection = Boolean(tunnel || onStartTunnel || onStopTunnel);
+  const showA2A = Boolean(a2a?.enabled) && Boolean(tunnel || onStartTunnel);
+  const a2aCardUrl = a2a ? String(a2a.cardUrl ?? '').trim() : '';
+  const a2aEndpointUrl = a2a ? String(a2a.endpointUrl ?? '').trim() : '';
+  const tunnelStatusText = tunnelBusy
+    ? '开启中…'
+    : tunnelRunning && tunnelUrl
+      ? `公网入口：${tunnelStatusLabel(tunnel)} ${tunnelUrl}`
+      : tunnelRunning
+        ? `公网入口：${tunnelStatusLabel(tunnel)}`
+        : '公网入口：未开启';
 
   async function runSafely(action: () => void | Promise<void>): Promise<void> {
     try {
@@ -167,6 +203,22 @@ export function ExternalAgentsPanel({
       copyTimerRef.current = window.setTimeout(() => {
         copyTimerRef.current = null;
         setCopied(false);
+      }, COPY_RESET_DELAY_MS);
+    } catch {
+      // Keep the button label unchanged when copying fails.
+    }
+  }
+
+  async function handleCopyField(field: string, text: string): Promise<void> {
+    if (!text) return;
+    try {
+      if (copyText) await copyText(text);
+      else await copyWithBrowserClipboard(text);
+      setCopiedField(field);
+      if (fieldCopyTimerRef.current !== null) window.clearTimeout(fieldCopyTimerRef.current);
+      fieldCopyTimerRef.current = window.setTimeout(() => {
+        fieldCopyTimerRef.current = null;
+        setCopiedField('');
       }, COPY_RESET_DELAY_MS);
     } catch {
       // Keep the button label unchanged when copying fails.
@@ -258,6 +310,88 @@ export function ExternalAgentsPanel({
               <h3 id={`${baseId}-invite-heading`}>接入指令</h3>
             </div>
 
+            {showTunnelSection ? (
+              <div className="ao-external-tunnel">
+                <div className="ao-external-tunnel-head">
+                  <h4 className="ao-external-subheading">公网入口</h4>
+                  <span
+                    className="ao-external-tunnel-status"
+                    data-testid="external-tunnel-status"
+                    role="status"
+                  >
+                    {tunnelStatusText}
+                  </span>
+                </div>
+
+                <div className="ao-external-tunnel-actions">
+                  {onStartTunnel ? (
+                    <button
+                      type="button"
+                      className="ao-external-button is-primary"
+                      data-testid="external-tunnel-start"
+                      disabled={Boolean(tunnelBusy) || tunnelRunning}
+                      onClick={() => void runSafely(() => onStartTunnel())}
+                    >
+                      开启公网入口
+                    </button>
+                  ) : null}
+                  {tunnelRunning && onStopTunnel ? (
+                    <button
+                      type="button"
+                      className="ao-external-button is-danger"
+                      data-testid="external-tunnel-stop"
+                      disabled={Boolean(tunnelBusy)}
+                      onClick={() => void runSafely(() => onStopTunnel())}
+                    >
+                      关闭公网入口
+                    </button>
+                  ) : null}
+                  {tunnelRunning && tunnelUrl ? (
+                    <button
+                      type="button"
+                      className="ao-external-button"
+                      data-testid="external-copy-tunnel-url"
+                      onClick={() => void handleCopyField('tunnel', tunnelUrl)}
+                    >
+                      {copiedField === 'tunnel' ? '已复制' : '复制公网地址'}
+                    </button>
+                  ) : null}
+                </div>
+
+                {tunnelErrorText ? (
+                  <p
+                    className="ao-external-tunnel-error"
+                    role="alert"
+                    data-testid="external-tunnel-error"
+                  >
+                    {tunnelErrorText}
+                  </p>
+                ) : null}
+
+                {tunnel && tunnel.available === false ? (
+                  <p
+                    className="ao-external-tunnel-hint"
+                    data-testid="external-tunnel-available-hint"
+                  >
+                    未检测到 cloudflared，点击开启会自动下载（或设置 AGENT_OFFICE_CLOUDFLARED_BIN）
+                  </p>
+                ) : null}
+
+                {tunnelRunning && tunnelUrl ? (
+                  <div className="ao-external-tunnel-url-row">
+                    <span className="ao-external-label">公网地址</span>
+                    <code className="ao-external-url" data-testid="external-tunnel-url">
+                      {tunnelUrl}
+                    </code>
+                  </div>
+                ) : null}
+
+                <p className="ao-external-tunnel-hint">
+                  开启后接入指令自动使用公网地址，朋友无需同一网络；关闭即断开公网入口（管理接口仍仅本机可用）
+                </p>
+              </div>
+            ) : null}
+
             <div className="ao-external-invite-form">
               <input
                 type="text"
@@ -322,6 +456,47 @@ export function ExternalAgentsPanel({
               </div>
             ) : null}
           </section>
+
+          {showA2A && a2a ? (
+            <section className="ao-external-section" aria-labelledby={`${baseId}-a2a-heading`}>
+              <div className="ao-external-section-head">
+                <h3 id={`${baseId}-a2a-heading`}>A2A 兼容</h3>
+              </div>
+              <div className="ao-external-a2a" data-testid="external-a2a-info">
+                <p className="ao-external-a2a-desc">
+                  其他支持 A2A 的 Agent 可用此 Card 调用已接入的外部 Agent
+                </p>
+                {a2aCardUrl ? (
+                  <div className="ao-external-a2a-row">
+                    <span className="ao-external-label">Agent Card：</span>
+                    <code className="ao-external-url">{a2aCardUrl}</code>
+                    <button
+                      type="button"
+                      className="ao-external-button"
+                      data-testid="external-copy-a2a-card"
+                      onClick={() => void handleCopyField('a2a-card', a2aCardUrl)}
+                    >
+                      {copiedField === 'a2a-card' ? '已复制' : '复制 Card 地址'}
+                    </button>
+                  </div>
+                ) : null}
+                {a2aEndpointUrl ? (
+                  <div className="ao-external-a2a-row">
+                    <span className="ao-external-label">端点：</span>
+                    <code className="ao-external-url">{a2aEndpointUrl}</code>
+                    <button
+                      type="button"
+                      className="ao-external-button"
+                      data-testid="external-copy-a2a-endpoint"
+                      onClick={() => void handleCopyField('a2a-endpoint', a2aEndpointUrl)}
+                    >
+                      {copiedField === 'a2a-endpoint' ? '已复制' : '复制端点地址'}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </section>
+          ) : null}
 
           <section className="ao-external-section" aria-labelledby={`${baseId}-agents-heading`}>
             <div className="ao-external-section-head">

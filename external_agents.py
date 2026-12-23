@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 CODE_LENGTH = 8
@@ -203,15 +203,28 @@ class ExternalAgentStore:
             rows = parsed.get(key)
             if isinstance(rows, list):
                 data[key] = [dict(row) for row in rows if isinstance(row, dict)]
+        stored_key = parsed.get("a2aKey")
+        if isinstance(stored_key, str) and stored_key.strip():
+            data["a2aKey"] = stored_key.strip()
+        else:
+            data["a2aKey"] = secrets.token_hex(16)
+            try:
+                self._save(data)
+            except OSError:
+                pass
         return data
 
     def _save(self, data: Dict[str, Any]) -> None:
-        _atomic_write_json(self.path, {
+        payload: Dict[str, Any] = {
             "version": 1,
             "invites": data.get("invites") or [],
             "agents": data.get("agents") or [],
             "tasks": data.get("tasks") or [],
-        })
+        }
+        key = data.get("a2aKey")
+        if isinstance(key, str) and key:
+            payload["a2aKey"] = key
+        _atomic_write_json(self.path, payload)
 
     # ----------------------------------------------------- small helpers
     @staticmethod
@@ -619,6 +632,9 @@ class ExternalAgentStore:
                 "result": None,
                 "acknowledgedAt": "",
             }
+            context_value = payload.get("a2aContextId")
+            if isinstance(context_value, str) and context_value.strip():
+                task["a2aContextId"] = context_value.strip()
             data["tasks"].append(task)
             self._save(data)
             return {"ok": True, "task": dict(task)}
@@ -641,6 +657,31 @@ class ExternalAgentStore:
             rows = self._sorted_desc(rows, "createdAt")
             return {"ok": True,
                     "tasks": [dict(row) for row in rows[:limit_value]]}
+
+    def get_task(self, task_id: str) -> Optional[Dict[str, Any]]:
+        """Return a read-only copy of one task, or None when absent."""
+        target_id = str(task_id or "").strip()
+        if not target_id:
+            return None
+        with self._lock, _MODULE_LOCK:
+            data = self._load()
+            task = self._find_task(data, target_id)
+            return dict(task) if task is not None else None
+
+    def set_task_a2a_context(self, task_id: str,
+                             context_id: str) -> Optional[Dict[str, Any]]:
+        target_id = str(task_id or "").strip()
+        context = str(context_id or "").strip()
+        if not target_id or not context:
+            return None
+        with self._lock, _MODULE_LOCK:
+            data = self._load()
+            task = self._find_task(data, target_id)
+            if task is None:
+                return None
+            task["a2aContextId"] = context
+            self._save(data)
+            return dict(task)
 
     def ack_task(self, task_id: str) -> Dict[str, Any]:
         target_id = str(task_id or "").strip()
@@ -759,6 +800,17 @@ class ExternalAgentStore:
             return {"ok": True, "task": dict(task)}
 
     # ------------------------------------------------------ extra read
+    def a2a_key(self) -> str:
+        """Return the persistent A2A key, generating it on first use."""
+        with self._lock, _MODULE_LOCK:
+            data = self._load()
+            key = data.get("a2aKey")
+            if not isinstance(key, str) or not key:
+                key = secrets.token_hex(16)
+                data["a2aKey"] = key
+                self._save(data)
+            return key
+
     def join_code_state(self, code: str) -> Optional[str]:
         """Return pending/claimed/expired/revoked for a join code, or None."""
         target = str(code or "").strip()
@@ -806,6 +858,77 @@ class ExternalAgentStore:
                 "runningTasks": running,
                 "pendingResults": pending_results,
             }
+
+
+# ---------------------------------------------------------------- a2a
+A2A_CARD_PATH = "/.well-known/agent-card.json"
+A2A_ROUTE = "/a2a"
+A2A_UNAUTHORIZED_MESSAGE = "unauthorized: 需要有效的 A2A key"
+A2A_STATE_MAP = {
+    "queued": "submitted",
+    "running": "working",
+    "completed": "completed",
+    "failed": "failed",
+}
+
+
+def to_a2a_task(task: Any) -> Dict[str, Any]:
+    """Render a stored task as an A2A Task object."""
+    row = task if isinstance(task, dict) else {}
+    task_id = str(row.get("id") or "")
+    state = A2A_STATE_MAP.get(str(row.get("status") or ""), "submitted")
+    timestamp = (
+        str(row.get("completedAt") or "")
+        or str(row.get("claimedAt") or "")
+        or str(row.get("createdAt") or "")
+    )
+    context_id = str(row.get("a2aContextId") or "").strip()
+    if not context_id:
+        context_id = "ctx-" + (task_id.split("-")[-1] if task_id else "")
+    prompt = row.get("prompt")
+    prompt_text = (
+        prompt if isinstance(prompt, str)
+        else ("" if prompt is None else str(prompt)))
+    message_id = "msg-" + (
+        task_id.split("-")[-1] if task_id else "unknown")
+    raw_result = row.get("result")
+    result = raw_result if isinstance(raw_result, dict) else None
+    artifacts: List[Dict[str, Any]] = []
+    if result is not None:
+        output_text = str(result.get("output") or "")
+        artifacts.append({
+            "artifactId": task_id + "-output",
+            "name": "output",
+            "description": "外部 Agent 输出",
+            "parts": [{"kind": "text", "text": output_text[:MAX_OUTPUT]}],
+        })
+    status: Dict[str, Any] = {
+        "state": state,
+        "timestamp": timestamp,
+        "message": None,
+    }
+    if state == "failed":
+        failure_output = result.get("output") if result is not None else None
+        failure_text = str(failure_output or "任务失败")
+        status["message"] = {
+            "role": "agent",
+            "parts": [{"kind": "text", "text": failure_text[:2000]}],
+        }
+    return {
+        "id": task_id,
+        "kind": "task",
+        "contextId": context_id,
+        "status": status,
+        "history": [{
+            "role": "user",
+            "messageId": message_id,
+            "parts": [{"kind": "text", "text": prompt_text}],
+        }],
+        "artifacts": artifacts,
+    }
+
+
+_a2a_task = to_a2a_task
 
 
 # --------------------------------------------------------------- http
@@ -897,6 +1020,196 @@ class _ExternalRequestHandler(BaseHTTPRequestHandler):
             host_part = "[" + host_part + "]"
         return "%s:%d" % (host_part, int(address[1]))
 
+    def _a2a_authorized(self) -> bool:
+        try:
+            expected = self.store.a2a_key()
+        except Exception:
+            return False
+        expected_bytes = expected.encode("utf-8")
+        candidates: List[str] = []
+        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        for value in query.get("key") or []:
+            text = str(value).strip()
+            if text:
+                candidates.append(text)
+        header = (self.headers.get("Authorization") or "").strip()
+        parts = header.split()
+        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1]:
+            candidates.append(parts[1].strip())
+        for candidate in candidates:
+            if hmac.compare_digest(
+                    candidate.encode("utf-8"), expected_bytes):
+                return True
+        return False
+
+    def _a2a_result(self, request_id: Any, result: Any) -> None:
+        self._send_json(200, {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": result,
+        })
+
+    def _a2a_error(self, request_id: Any, code: int, message: str,
+                   status: int = 200) -> None:
+        self._send_json(status, {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "error": {"code": int(code), "message": str(message)},
+        })
+
+    def _handle_agent_card(self) -> None:
+        base = "http://" + self._request_host()
+        card = {
+            "name": "Agent Office External Agent",
+            "description": (
+                "Agent Office 外部 Agent 协作入口：把任务交给已接入的外部 Agent "
+                "执行并回传文本结果"),
+            "url": base + A2A_ROUTE + "?key=" + self.store.a2a_key(),
+            "version": "1.0.0",
+            "protocolVersion": "0.3.0",
+            "capabilities": {
+                "streaming": False,
+                "pushNotifications": False,
+                "stateTransitionHistory": False,
+            },
+            "defaultInputModes": ["text/plain"],
+            "defaultOutputModes": ["text/plain"],
+            "skills": [{
+                "id": "external-agent-task",
+                "name": "外部 Agent 任务",
+                "description": "把一段任务说明交给已接入的外部 Agent 执行并返回文本结果",
+                "tags": ["agent-office", "external-agent", "text"],
+            }],
+        }
+        self._send_json(200, card)
+
+    def _handle_a2a(self) -> None:
+        if not self._a2a_authorized():
+            self._a2a_error(
+                None, -32001, A2A_UNAUTHORIZED_MESSAGE, status=401)
+            return
+        raw_length = self.headers.get("Content-Length")
+        try:
+            length = int(raw_length or 0)
+        except (TypeError, ValueError):
+            self._a2a_error(None, -32700, "Parse error")
+            return
+        if length < 0 or length > MAX_BODY_BYTES:
+            self._a2a_error(None, -32700, "Parse error")
+            return
+        raw = self.rfile.read(length) if length > 0 else b""
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            self._a2a_error(None, -32700, "Parse error")
+            return
+        if not isinstance(payload, dict):
+            self._a2a_error(None, -32600, "Invalid Request")
+            return
+        request_id = payload.get("id") if "id" in payload else None
+        method = payload.get("method")
+        if not isinstance(method, str) or not method.strip():
+            self._a2a_error(request_id, -32600, "Invalid Request")
+            return
+        method = method.strip()
+        params = payload.get("params")
+        if not isinstance(params, dict):
+            params = {}
+        if method == "message/send":
+            self._handle_a2a_message_send(request_id, params)
+            return
+        if method == "tasks/get":
+            self._handle_a2a_tasks_get(request_id, params)
+            return
+        self._a2a_error(request_id, -32601, "Method not found: " + method)
+
+    def _handle_a2a_message_send(self, request_id: Any,
+                                 params: Dict[str, Any]) -> None:
+        message = params.get("message")
+        message = message if isinstance(message, dict) else {}
+        parts = message.get("parts")
+        texts: List[str] = []
+        if isinstance(parts, list):
+            for part in parts:
+                if not isinstance(part, dict):
+                    continue
+                kind = part.get("kind")
+                if kind is None:
+                    kind = part.get("type")
+                if kind != "text":
+                    continue
+                text = part.get("text")
+                if text is None:
+                    continue
+                texts.append(text if isinstance(text, str) else str(text))
+        prompt = "\n".join(texts).strip()
+        if not prompt:
+            self._a2a_error(request_id, -32602, "message.parts 不能为空")
+            return
+        if len(prompt) > MAX_PROMPT:
+            self._a2a_error(request_id, -32602, "任务说明不能超过 8000 字")
+            return
+        metadata = params.get("metadata")
+        metadata = metadata if isinstance(metadata, dict) else {}
+        requested_agent = metadata.get("agentId")
+        requested_id = (
+            str(requested_agent).strip()
+            if requested_agent is not None else "")
+        agents = self.store.list_agents().get("agents") or []
+        chosen: Optional[Dict[str, Any]] = None
+        if requested_id:
+            for row in agents:
+                if str(row.get("id") or "") == requested_id:
+                    chosen = row
+                    break
+            if chosen is None:
+                self._a2a_error(request_id, -32002, "外部 Agent 不存在或不可用")
+                return
+        else:
+            for row in agents:
+                if str(row.get("status") or "") == STATUS_ONLINE:
+                    chosen = row
+                    break
+            if chosen is None and agents:
+                chosen = agents[0]
+            if chosen is None:
+                self._a2a_error(request_id, -32002, "没有已接入的外部 Agent")
+                return
+        agent_id = str(chosen.get("id") or "")
+        try:
+            created = self.store.create_task(agent_id, {"prompt": prompt})
+        except ExternalAgentError as exc:
+            self._a2a_error(request_id, -32000, exc.message)
+            return
+        task = created.get("task") if isinstance(created, dict) else None
+        task = dict(task) if isinstance(task, dict) else {}
+        task_id = str(task.get("id") or "")
+        raw_context = params.get("contextId")
+        if isinstance(raw_context, str) and raw_context.strip():
+            context_id = raw_context.strip()
+        else:
+            context_id = "ctx-" + task_id[-8:]
+        updated = self.store.set_task_a2a_context(task_id, context_id)
+        if isinstance(updated, dict):
+            task = updated
+        else:
+            task["a2aContextId"] = context_id
+        self._a2a_result(request_id, to_a2a_task(task))
+
+    def _handle_a2a_tasks_get(self, request_id: Any,
+                              params: Dict[str, Any]) -> None:
+        raw_id = params.get("id")
+        if raw_id is None or (isinstance(raw_id, str) and not raw_id.strip()):
+            raw_id = params.get("taskId")
+        if raw_id is None or (isinstance(raw_id, str) and not raw_id.strip()):
+            self._a2a_error(request_id, -32602, "缺少任务 id")
+            return
+        task = self.store.get_task(str(raw_id).strip())
+        if task is None:
+            self._a2a_error(request_id, -32001, "Task not found")
+            return
+        self._a2a_result(request_id, to_a2a_task(task))
+
     def _handle_join(self, path: str) -> None:
         match = JOIN_ROUTE_RE.match(path)
         if not match:
@@ -924,6 +1237,12 @@ class _ExternalRequestHandler(BaseHTTPRequestHandler):
     def _handle(self, method: str) -> None:
         try:
             path = urlsplit(self.path).path
+            if method == "GET" and path == A2A_CARD_PATH:
+                self._handle_agent_card()
+                return
+            if method == "POST" and path == A2A_ROUTE:
+                self._handle_a2a()
+                return
             if method == "GET" and path.startswith("/join/"):
                 self._handle_join(path)
                 return
