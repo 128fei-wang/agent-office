@@ -8,6 +8,7 @@ export interface NavigationHandlers {
   onOpenRemoteHosts: () => void;
   onCycleTheme: () => void;
   themePreference?: string;
+  onOpenShortcutsHelp?: () => void;
 }
 
 const THEME_LABELS: Record<string, string> = {
@@ -22,7 +23,7 @@ export function themeCommandLabel(themePreference?: string): string {
 }
 
 export function buildNavigationCommands(handlers: NavigationHandlers): CommandAction[] {
-  return [
+  const commands: CommandAction[] = [
     {
       id: 'view-main',
       label: '主会话',
@@ -98,4 +99,16 @@ export function buildNavigationCommands(handlers: NavigationHandlers): CommandAc
       run: () => handlers.onCycleTheme()
     }
   ];
+
+  if (handlers.onOpenShortcutsHelp) {
+    commands.push({
+      id: 'shortcuts-help',
+      label: '键盘快捷键',
+      keywords: ['shortcut', 'shortcuts', 'keyboard', 'help', '快捷键', '帮助'],
+      group: '导航',
+      run: () => handlers.onOpenShortcutsHelp?.()
+    });
+  }
+
+  return commands;
 }

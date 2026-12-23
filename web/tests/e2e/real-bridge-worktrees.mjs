@@ -241,7 +241,11 @@ async function main() {
     assert.equal(await navItems.count(), 6, '导航入口数量应为 6');
     const worktreesNav = page.getByTestId('nav-worktrees');
     assert.equal((await worktreesNav.innerText()).trim(), '工作树');
-    assert.equal(await worktreesNav.getAttribute('title'), 'worktree 状态、PR 与同题竞速');
+    assert.match(
+      (await worktreesNav.getAttribute('title')) || '',
+      /^worktree 状态、PR 与同题竞速/,
+      '工作树导航提示文案缺失'
+    );
     assert.ok(
       (await nav.innerText()).includes('一个工作区，六个入口'),
       '导航底部缺少「一个工作区，六个入口」'
@@ -336,7 +340,15 @@ async function main() {
     globalThis.console.log('刷新页面后重新进入工作树仍有 2 张卡片');
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
     await page.getByTestId('workspace-nav').waitFor({ state: 'visible', timeout: 20_000 });
-    await page.getByTestId('nav-worktrees').click();
+    // v2.1 记住上次视图：刷新后可能已恢复在工作树视图（遮罩盖住顶部导航）。
+    const restoredWorktrees = await page
+      .getByTestId('worktree-overlay')
+      .waitFor({ state: 'visible', timeout: 2500 })
+      .then(() => true)
+      .catch(() => false);
+    if (!restoredWorktrees) {
+      await page.getByTestId('nav-worktrees').click();
+    }
     const reloadedBoard = page.getByTestId('worktree-board');
     await reloadedBoard.waitFor({ state: 'visible', timeout: 15_000 });
     await page.waitForFunction(

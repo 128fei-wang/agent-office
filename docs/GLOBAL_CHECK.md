@@ -411,3 +411,13 @@ bash scripts/deep-check.sh
 - 部署与真实入口走查（2026-12-23）：同步安装副本到 `AgentOffice.app/Contents/Resources/app`（Synced 2.0.1），重启 bridge（pid 77649）/ serve（pid 77652）；`/health` `ok=true version=2.0.1 bootId=b614e639359b36db`，根页面 200；真实入口验证：v2.0.1 页面；⌘K 搜「工作树」→「导航 工作树」→ 回车打开工作树看板；点「开启公网入口」→ cloudflared 429 快速失败 → 自动回退 localhost.run（19 秒）→ `https://f87f03b674feb5.app.lhr.life` 公网可访问 Agent Card 200（url 含 `/a2a?key=`）、公网无 key POST /a2a 401；关闭后无残留进程、零控制台错误（截图 `wt/func/out/v201-*.png`）。
 - 2.0.1 尚未完成：localhost.run 免费隧道限速/随机域名；无 provider UI 选择器；其余见 v2.1.0。
 
+## 2.1.0（2026-12-23）
+
+最近一次本机结果（2026-12-23，2.1.0）：Python 全量 1152 项 OK；前端 128 文件 / 1451 项 Vitest + 20 套真实 bridge E2E 通过；`check.sh` 通过（bridge.py 21564 ≤ 21564）；独立复验在提交 `ed794f6` 的干净 worktree 执行。
+- 新增（2.1.0，Orca 式顺手打磨）：键盘导航 `g` 序列（m/w/b/t/f/e → 6 视图）、`?` 快捷键帮助弹层、记住上次视图（`agent-office.workspace.view.v1`）、命令面板「键盘快捷键」命令、导航 tooltip 快捷键提示；新增 `viewPreference.ts`/`shortcuts.ts`/`ShortcutsHelpModal.tsx` + 测试，Vitest 全量 1451 项；无后端改动（bridge.py 21564 ≤ 21564）。
+- Python 全量（2026-12-23）：`python3 -m unittest discover -s tests` **1152 项 OK（465.9s）**。
+- 前端检查（2026-12-23）：`bash scripts/check-web.sh` 全绿（typecheck、**128 个测试文件 / 1451 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+- 三轮发布门禁：待回填。
+- 部署与真实入口走查：待回填。
+- 2.1.0 尚未完成：快捷键清单只读不可自定义；`g` 序列不含动作类命令；视图记忆为全局单一偏好。
+

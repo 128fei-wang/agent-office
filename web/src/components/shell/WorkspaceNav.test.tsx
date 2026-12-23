@@ -12,14 +12,30 @@ describe('WorkspaceNav', () => {
     expect(nav).toHaveAttribute('aria-label', '工作区主导航');
     expect(screen.getByTestId('nav-main')).toHaveAttribute('aria-current', 'page');
     expect(screen.getByTestId('nav-worktrees')).toHaveTextContent('工作树');
+    expect(screen.getByTestId('nav-main')).toHaveAttribute(
+      'title',
+      '和主 Agent 对话，直接完成或协调任务（g 然后 m）'
+    );
     expect(screen.getByTestId('nav-worktrees')).toHaveAttribute(
       'title',
-      'worktree 状态、PR 与同题竞速'
+      'worktree 状态、PR 与同题竞速（g 然后 w）'
     );
     expect(screen.getByTestId('nav-bots')).toHaveTextContent('AI 同事');
     expect(screen.getByTestId('nav-bots')).toHaveAttribute(
       'title',
-      '从模板创建 AI 同事，绑定自动化并对话'
+      '从模板创建 AI 同事，绑定自动化并对话（g 然后 b）'
+    );
+    expect(screen.getByTestId('nav-timeline')).toHaveAttribute(
+      'title',
+      '多 Agent 协作回放与回执（g 然后 t）'
+    );
+    expect(screen.getByTestId('nav-workflows')).toHaveAttribute(
+      'title',
+      'Durable Workflows 与触发记录（g 然后 f）'
+    );
+    expect(screen.getByTestId('nav-ecosystem')).toHaveAttribute(
+      'title',
+      '自动化、Skills/MCP 与 Agent 目录（g 然后 e）'
     );
     expect(screen.getByTestId('nav-timeline')).not.toHaveAttribute('aria-current');
     expect(screen.getByTestId('nav-workflows')).toBeInTheDocument();

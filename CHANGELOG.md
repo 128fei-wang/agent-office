@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.1.0] - 2026-12-23
+
+### 好用升级：键盘导航 + 快捷键帮助 + 记住上次视图（v2.1.0，Orca 式顺手）
+
+- **键盘导航**：非输入状态下按 `g` 再按 `m / w / b / t / f / e` 直达 主会话 / 工作树 / AI 同事 / 协作时间线 / 流程与自动化 / 生态中心（第二键 1.5 秒内有效；输入框/文本域/contenteditable 中不触发）；实测视图切换延迟 80–110ms。
+- **快捷键帮助**：按 `?`（Shift+/）打开「键盘快捷键」弹层（分组：导航 / 全局 / 输入，`<kbd>` keycap，Esc 或关闭按钮关闭）；命令面板新增「键盘快捷键」命令（关键词 shortcut/keyboard/help/快捷键/帮助）。
+- **记住上次视图**：localStorage `agent-office.workspace.view.v1` 保存/恢复上次视图（刷新/重开回到上次视图；非法值或无存储回退主会话；`selectWorkspaceView` 自动保存）。
+- **可发现性**：导航项 tooltip 追加「（g 然后 x）」提示；命令面板占位文案「搜索视图、运行或命令…」。
+- **测试**：新增 `web/src/utils/viewPreference.test.ts`、`components/shell/shortcuts.test.ts`、`ShortcutsHelpModal.test.tsx` 及 `navigationCommands` / `WorkspaceNav` 测试增补（相关 98 项），Vitest 全量 1451 项通过；无后端改动（bridge.py 21564 ≤ 21564）。
+- **开发作业**：T210-1 由 Claude Code Worker 完成（`disp-f092421f19ad` → `cr-a953a1add0` → `1a9a178`），主线程复测 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.1/`。
+- **验证（2.1.0）**：在提交 `ed794f6` 的干净 worktree 独立复验：`python3 -m unittest discover -s tests` **1152 项 OK（465.9s；与 v2.0.1 相同，无后端改动）**；`bash scripts/check-web.sh` 全绿（typecheck、**128 个测试文件 / 1451 项 Vitest**、lint、format:check、build、mock E2E + **20 套真实 bridge E2E**；同步更新 `real-bridge-worktrees.mjs` 以适配导航快捷键提示与「记住上次视图」刷新后保持工作树视图）；`bash scripts/check.sh` 通过（bridge.py 21564 ≤ 21564）。
+
 ## [2.0.1] - 2026-12-23
 
 ### 功能测试即时修复：公网入口备用隧道 + 命令面板视图导航（v2.0.1）

@@ -1,0 +1,115 @@
+import { describe, expect, it } from 'vitest';
+import {
+  isEditableTarget,
+  matchChordView,
+  SHORTCUT_GROUPS,
+  VIEW_SHORTCUT_KEYS,
+  viewShortcutHint
+} from './shortcuts';
+
+describe('shortcuts', () => {
+  it('六个视图各自对应单键', () => {
+    expect(VIEW_SHORTCUT_KEYS).toEqual({
+      main: 'm',
+      worktrees: 'w',
+      bots: 'b',
+      timeline: 't',
+      workflows: 'f',
+      ecosystem: 'e'
+    });
+  });
+
+  it('matchChordView 大小写不敏感并拒绝未知或空值', () => {
+    expect(matchChordView('m')).toBe('main');
+    expect(matchChordView('W')).toBe('worktrees');
+    expect(matchChordView('B')).toBe('bots');
+    expect(matchChordView('t')).toBe('timeline');
+    expect(matchChordView('F')).toBe('workflows');
+    expect(matchChordView('e')).toBe('ecosystem');
+    for (const key of ['', ' ', 'g', 'x', 'mm', 'main', '1']) {
+      expect(matchChordView(key)).toBeNull();
+    }
+  });
+
+  it('isEditableTarget 识别输入控件、contentEditable 与 role=textbox', () => {
+    const input = document.createElement('input');
+    const textarea = document.createElement('textarea');
+    const select = document.createElement('select');
+    const editable = document.createElement('div');
+    editable.setAttribute('contenteditable', 'true');
+    const editableEmpty = document.createElement('div');
+    editableEmpty.setAttribute('contenteditable', '');
+    const notEditable = document.createElement('div');
+    notEditable.setAttribute('contenteditable', 'false');
+    const div = document.createElement('div');
+    const button = document.createElement('button');
+    const textbox = document.createElement('div');
+    textbox.setAttribute('role', 'textbox');
+
+    expect(isEditableTarget(input)).toBe(true);
+    expect(isEditableTarget(textarea)).toBe(true);
+    expect(isEditableTarget(select)).toBe(true);
+    expect(isEditableTarget(editable)).toBe(true);
+    expect(isEditableTarget(editableEmpty)).toBe(true);
+    expect(isEditableTarget(textbox)).toBe(true);
+    expect(isEditableTarget(notEditable)).toBe(false);
+    expect(isEditableTarget(div)).toBe(false);
+    expect(isEditableTarget(button)).toBe(false);
+    expect(isEditableTarget(null)).toBe(false);
+    expect(isEditableTarget(window)).toBe(false);
+  });
+
+  it('viewShortcutHint 返回 g 然后快捷键', () => {
+    expect(viewShortcutHint('main')).toBe('g 然后 m');
+    expect(viewShortcutHint('worktrees')).toBe('g 然后 w');
+    expect(viewShortcutHint('bots')).toBe('g 然后 b');
+    expect(viewShortcutHint('timeline')).toBe('g 然后 t');
+    expect(viewShortcutHint('workflows')).toBe('g 然后 f');
+    expect(viewShortcutHint('ecosystem')).toBe('g 然后 e');
+  });
+
+  it('SHORTCUT_GROUPS 每组有行且 keys/label 非空', () => {
+    expect(SHORTCUT_GROUPS.map((group) => group.title)).toEqual(
+      expect.arrayContaining(['导航', '全局', '输入'])
+    );
+    for (const group of SHORTCUT_GROUPS) {
+      expect(group.title.trim().length).toBeGreaterThan(0);
+      expect(group.rows.length).toBeGreaterThan(0);
+      for (const row of group.rows) {
+        expect(row.keys.length).toBeGreaterThan(0);
+        expect(row.keys.every((key) => key.trim().length > 0)).toBe(true);
+        expect(row.label.trim().length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('SHORTCUT_GROUPS 覆盖六个视图与关键按键', () => {
+    const navigation = SHORTCUT_GROUPS.find((group) => group.title === '导航');
+    expect(navigation?.rows.map((row) => row.label)).toEqual([
+      '主会话',
+      '工作树',
+      'AI 同事',
+      '协作时间线',
+      '流程与自动化',
+      '生态中心'
+    ]);
+    expect(navigation?.rows.map((row) => row.keys)).toEqual([
+      ['G', 'M'],
+      ['G', 'W'],
+      ['G', 'B'],
+      ['G', 'T'],
+      ['G', 'F'],
+      ['G', 'E']
+    ]);
+
+    const allKeys = SHORTCUT_GROUPS.flatMap((group) => group.rows.flatMap((row) => row.keys));
+    for (const key of ['⌘K', '?', 'Esc', 'Enter', 'Shift', '⌘S']) {
+      expect(allKeys).toContain(key);
+    }
+
+    const allLabels = SHORTCUT_GROUPS.flatMap((group) => group.rows.map((row) => row.label));
+    expect(allLabels.some((label) => label.includes('发送'))).toBe(true);
+    expect(allLabels.some((label) => label.includes('换行'))).toBe(true);
+    expect(allLabels.some((label) => label.includes('关闭浮层'))).toBe(true);
+  });
+});

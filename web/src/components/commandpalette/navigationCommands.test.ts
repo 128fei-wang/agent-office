@@ -96,6 +96,42 @@ describe('buildNavigationCommands', () => {
     expect(handlers.onCycleTheme).toHaveBeenCalledTimes(1);
   });
 
+  it('提供 onOpenShortcutsHelp 时在末尾追加键盘快捷键命令', () => {
+    const onOpenShortcutsHelp = vi.fn();
+    const actions = buildNavigationCommands({ ...makeHandlers(), onOpenShortcutsHelp });
+
+    expect(actions.map((action) => action.id)).toEqual([
+      'view-main',
+      'view-worktrees',
+      'view-bots',
+      'view-timeline',
+      'view-workflows',
+      'view-ecosystem',
+      'open-external-agents',
+      'open-remote-hosts',
+      'cycle-theme',
+      'shortcuts-help'
+    ]);
+
+    const command = actions[actions.length - 1];
+    expect(command.label).toBe('键盘快捷键');
+    expect(command.group).toBe('导航');
+    expect(command.keywords).toEqual(
+      expect.arrayContaining(['shortcut', 'shortcuts', 'keyboard', 'help', '快捷键', '帮助'])
+    );
+    expect(matchedIds(actions, '快捷键')).toContain('shortcuts-help');
+
+    command.run();
+    expect(onOpenShortcutsHelp).toHaveBeenCalledTimes(1);
+  });
+
+  it('未提供 onOpenShortcutsHelp 时不追加键盘快捷键命令', () => {
+    const actions = buildNavigationCommands(makeHandlers());
+
+    expect(actions).toHaveLength(9);
+    expect(actions.map((action) => action.id)).not.toContain('shortcuts-help');
+  });
+
   it('切换主题文案反映当前主题偏好', () => {
     expect(themeCommandLabel('light')).toContain('浅色');
     expect(themeCommandLabel('dark')).toContain('深色');
