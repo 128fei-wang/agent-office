@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.5.0] - 2026-12-24
+
+### 顺手延续 2：工作树看板排序（持久化）+ 命令面板切换主会话 + 2 处实机缺陷修复（v2.5.0）
+
+- **工作树看板排序**：`worktreeUtils.ts` 新增 `WorktreeSortMode`（`recent` 最近更新 / `status` 状态优先 / `title` 名称）、`WORKTREE_SORT_OPTIONS`、`WORKTREE_STATUS_PRIORITY`（review → blocked → failed → working → idle → done）与 `sortWorktreeCards`（稳定排序；`title` 用 `localeCompare('zh-Hans-CN', { numeric: true })`，空标题靠后；未知模式原样拷贝）；筛选存储 `WorktreeFilterState` 增加 `sort`（旧存储缺省/非法回退 `recent`）；`WorktreeBoard` 筛选栏新增 `worktree-sort` 下拉，排序结果随筛选一起持久化。
+- **命令面板「会话」分组**：新增 `components/commandpalette/sessionCommands.ts`（`MAX_SESSION_COMMANDS = 20`、`SESSION_COMMAND_PREFIX = 'session:'`、`buildSessionCommands`：跳过归档/空 id，`hint` 当前会话为「当前」，keywords 含标题/工作区/Agent/模型/状态）；`App.tsx` 并入 `commandActions`，执行时关闭面板 → 写 store `selectedSessionId` → `selectWorkspaceView('main')`；`MainSessionView` 订阅 store `selectedSessionId`，外部改写且会话存在时调用 `selectSession(id)`。
+- **修复（v2.4.0 实机走查）①**：命令面板「最近使用」不落盘——`CommandPalette.executeItem` 改为同步 `recordRecentCommandId(recentIdsRef.current, actionId)` + 写回 + `saveRecentCommandIds`（不再放进 `setRecentIds` updater，真实父组件 `onClose()` 卸载后也能持久化）。
+- **修复（v2.4.0 实机走查）②**：关闭视图后刷新又弹回——`App.tsx` 新增 `closeWorkspaceView()`（`saveViewPreference('main')` + 关闭所有视图标志），WorktreeBoard / BotsBoard / TimelinePanel / WorkflowsPanel / EcosystemPanel 的 `onClose` 统一走它；视图仍打开时刷新仍恢复该视图。
+- **测试**：worktrees 149 项；commandpalette + mainsession 37 文件 / 422 项通过；新增 `sessionCommands.test.ts`、`CommandPalette.test.tsx` 真实卸载回归用例。
+- **开发作业**：T250-1（`disp-8fa14aef9c2b` → `1be56d9`，5 文件 +532 -45）、T250-2（`disp-e5a34a44a493` → `3c56bcb`，6 文件 +401 -18）2 个前端任务并行，由 Claude Code Worker 完成，主线程复测后 accept（`mergedToBase=true`）；任务单 `docs/workbench/tasks/v2.5/`。
+- **验证（2.5.0）**：待回填。
+
 ## [2.4.0] - 2026-12-23
 
 ### 顺手延续：命令面板最近使用 + 工作树筛选记忆 + Needs You 类型筛选记忆（v2.4.0）
